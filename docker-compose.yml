@@ -4,8 +4,6 @@ services:
   traccar_server:
     build: ./traccar_server
     container_name: kalaMaps_traccar_server
-    environment:
-      - POSTGRES_PASSWORD=changeme # This should match the password for postgres_postgis_mobilitydb
     volumes:
       - ./traccar_server/logs:/opt/traccar/logs
       - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
@@ -20,8 +18,9 @@ services:
     image: mobilitydb/mobilitydb:latest
     container_name: kalaMaps_postgis_mobilitydb
     environment:
-      - POSTGRES_PASSWORD=changeme # Ensure this matches the environment variable in traccar_server
-      - POSTGRES_DB=kaladb
+      - POSTGRES_USER=docker
+      - POSTGRES_PASSWORD=docker # Ensure this matches the environment variable in traccar_server
+      - POSTGRES_DB=mobilitydb
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
     networks:
@@ -34,6 +33,8 @@ services:
     container_name: kalaMaps_geoserver
     environment:
       - GEOSERVER_DATA_DIR=/var/lib/geoserver_data
+      - INITIAL_MEMORY=512m
+      - MAXIMUM_MEMORY=1024m
     volumes:
       - ./geoserver/data:/var/lib/geoserver_data
     ports:
@@ -44,8 +45,8 @@ services:
       - postgres_postgis_mobilitydb
 
   trackintel_processor:
-    build: ./trackintel
-    container_name: trackintel_processor
+    build: ./trackintel_processor
+    container_name: kalaMaps_trackintel_processor
     volumes:
       - ./trackintel_processor/data:/data/ # Update with the correct container path
     depends_on:
