@@ -15,12 +15,21 @@ services:
       - postgres_postgis_mobilitydb
 
   postgres_postgis_mobilitydb:
-    image: mobilitydb/mobilitydb:latest
+    build:
+      context: ./postgis/mobilityDB_docker/14-3.2-1
+      dockerfile: Dockerfile
+      args:
+        POSTGRES_DB: "traccar_db"
+        POSTGRES_USER: "traccar_user"
+        POSTGRES_PASSWORD: "changeme"
+        TRACKINTEL_DB: "trackintel_db"
+        TRACKINTEL_USER: "trackintel_user"
+        TRACKINTEL_PASSWORD: "changeme"
     container_name: kalaMaps_postgis_mobilitydb
     environment:
-      - POSTGRES_USER=docker
-      - POSTGRES_PASSWORD=docker # Ensure this matches the environment variable in traccar_server
-      - POSTGRES_DB=mobilitydb
+      - POSTGRES_USER=traccar_user
+      - POSTGRES_PASSWORD=changeme # Ensure this matches the environment variable in traccar_server
+      - POSTGRES_DB=traccar_db
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
     networks:
