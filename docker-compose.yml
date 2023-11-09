@@ -11,6 +11,7 @@ services:
       - "27888:8082"
     networks:
       - default
+    restart: on-failure:3
     depends_on:
       - postgres_postgis_mobilitydb
 
@@ -36,6 +37,13 @@ services:
       - default
     ports:
       - "5444:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -d $TRACKINTEL_DB -U $TRACKINTEL_USER --timeout=5 --quiet || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: on-failure:3
 
   geoserver:
     image: kartoza/geoserver:latest
