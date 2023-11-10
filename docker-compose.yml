@@ -1,0 +1,86 @@
+version: '3.7'
+
+services:
+  traccar_server:
+    build: ./traccar_server
+    container_name: kalaMaps_traccar_server
+    volumes:
+      - ./traccar_server/logs:/opt/traccar/logs
+      - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
+      - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
+    ports:
+      - "27888:8082"
+    networks:
+      - default
+    restart: on-failure:3
+    depends_on:
+      - postgres_postgis_mobilitydb
+
+  postgres_postgis_mobilitydb:
+    build:
+      context: ./postgis/mobilityDB_docker/14-3.2-1
+      dockerfile: Dockerfile
+      args:
+        POSTGRES_DB: "traccar_db"
+        POSTGRES_USER: "traccar_user"
+        POSTGRES_PASSWORD: "changeme"
+        TRACKINTEL_DB: "trackintel_db"
+        TRACKINTEL_USER: "trackintel_user"
+        TRACKINTEL_PASSWORD: "changeme"
+    container_name: kalaMaps_postgis_mobilitydb
+    environment:
+      - POSTGRES_USER=traccar_user
+      - POSTGRES_PASSWORD=changeme # Ensure this matches the environment variable in traccar_server
+      - POSTGRES_DB=traccar_db
+    volumes:
+      - ./postgis/data:/var/lib/postgresql/data
+    networks:
+      - default
+    ports:
+      - "5444:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -d $TRACKINTEL_DB -U $TRACKINTEL_USER --timeout=5 --quiet || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: on-failure:3
+
+  geoserver:
+    image: kartoza/geoserver:latest
+    container_name: kalaMaps_geoserver
+    environment:
+      - GEOSERVER_DATA_DIR=/var/lib/geoserver_data
+      - INITIAL_MEMORY=512m
+      - MAXIMUM_MEMORY=1024m
+    volumes:
+      - ./geoserver/data:/var/lib/geoserver_data
+    ports:
+      - "8080:8080"
+    networks:
+      - default
+    depends_on:
+      - postgres_postgis_mobilitydb
+
+  trackintel_processor:
+    build: ./trackintel_processor
+    container_name: kalaMaps_trackintel_processor
+    volumes:
+      - ./trackintel_processor/data:/data/ # Update with the correct container path
+    depends_on:
+      - postgres_postgis_mobilitydb
+    # Add environment variables if needed
+    # environment:
+    #   - SOME_ENV_VAR=value
+    networks:
+      - default
+    # Uncomment and set the ports if needed
+    # ports:
+    #   - "some_host_port:some_container_port"
+
+
+
+networks:
+  default:
+    driver: bridge
+
