@@ -7,6 +7,7 @@ services:
     volumes:
       - ./traccar_server/logs:/opt/traccar/logs
       - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
+      - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
     ports:
       - "27888:8082"
     networks:
@@ -42,7 +43,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60s
+      start_period: 10s
     restart: on-failure:3
 
   geoserver:
