@@ -1,6 +1,7 @@
 # Ignore all `data` directories
 **/data/
 **/logs/
+**/.env
 
 # Exclude `traccar_server/config` from being ignored
 !traccar_server/config/
