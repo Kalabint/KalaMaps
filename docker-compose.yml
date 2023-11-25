@@ -53,9 +53,12 @@ services:
     image: kartoza/geoserver:latest
     container_name: kalaMaps_geoserver
     environment:
+      - GEOSERVER_ADMIN_USER=kalaMaps
+      - GEOSERVER_ADMIN_PASSWORD=changeme
       - GEOSERVER_DATA_DIR=/var/lib/geoserver_data
       - INITIAL_MEMORY=512m
       - MAXIMUM_MEMORY=1024m
+      - STABLE_EXTENSIONS=authkey-plugin
     volumes:
       - ./geoserver/data:/var/lib/geoserver_data
     ports:
@@ -81,6 +84,24 @@ services:
     # ports:
     #   - "some_host_port:some_container_port"
 
+
+
+  nginx_proxy_html:
+    image: nginx:latest
+    container_name: kalaMaps_nginx_proxy_html
+    volumes:
+      - ./nginx/config:/etc/nginx/conf.d:ro # Directory containing your Nginx configuration files
+      - ./nginx/html:/usr/share/nginx/html:ro # Directory for serving static files
+    ports:
+      - "80:80" # Expose HTTP
+      - "443:443" # Expose HTTPS if SSL is configured
+    depends_on:
+      - traccar_server
+      - geoserver
+      - trackintel_processor
+      - postgres_postgis_mobilitydb
+    networks:
+      - default
 
 
 networks:
