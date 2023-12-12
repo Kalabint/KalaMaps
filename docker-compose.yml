@@ -61,6 +61,8 @@ services:
       - STABLE_EXTENSIONS=authkey-plugin
     volumes:
       - ./geoserver/data:/var/lib/geoserver_data
+      - ./geoserver/conf:/tmp/conf
+      - ./geoserver/conf/init-workspace.sh:/scripts/init-workspace.sh
     ports:
       - "8080:8080"
     networks:
