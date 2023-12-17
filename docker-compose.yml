@@ -61,8 +61,6 @@ services:
       - STABLE_EXTENSIONS=authkey-plugin
     volumes:
       - ./geoserver/data:/var/lib/geoserver_data
-      - ./geoserver/conf:/tmp/conf
-      - ./geoserver/conf/init-workspace.sh:/scripts/init-workspace.sh
     ports:
       - "8080:8080"
     networks:
@@ -70,22 +68,21 @@ services:
     depends_on:
       - postgres_postgis_mobilitydb
 
+
   trackintel_processor:
     build: ./trackintel_processor
     container_name: kalaMaps_trackintel_processor
     volumes:
-      - ./trackintel_processor/data:/data/ # Update with the correct container path
+      - ./geoserver/conf:/tmp/conf/
+      - ./trackintel_processor/data:/data/
     depends_on:
+      - traccar_server
+      - geoserver
       - postgres_postgis_mobilitydb
-    # Add environment variables if needed
     # environment:
     #   - SOME_ENV_VAR=value
     networks:
       - default
-    # Uncomment and set the ports if needed
-    # ports:
-    #   - "some_host_port:some_container_port"
-
 
 
   nginx_proxy_html:
