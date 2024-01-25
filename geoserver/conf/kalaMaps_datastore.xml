@@ -1,7 +1,7 @@
 <dataStore>
   <name>kalaMaps_traccar_db</name>
   <connectionParameters>
-    <host>postgres_postgis_mobilitydb</host>
+    <host>kalaMaps_postgis_mobilitydb</host>
     <port>5432</port>
     <database>traccar_db</database>
     <user>traccar_user</user>
