@@ -1,54 +1,56 @@
 <script>
-    import { onMount } from "svelte";
-    import { Deck } from "@deck.gl/core";
-    import { GeoJsonLayer, BitmapLayer } from "@deck.gl/layers";
-    import {TileLayer} from '@deck.gl/geo-layers';
-    import DeckGLMap from './DeckGL/DeckGLMap.svelte';
-    import { viewStateStore } from './DeckGL/store.js';
-    import BurgerMenu from './BurgerMenu.svelte';
+  import { onMount } from "svelte";
+  import DeckGLMap from './lib/DeckGL/DeckGLMap.svelte';
+  import SettingsOverlay from './lib/UI/SideMenu.svelte';
+  import IconButton from '@smui/icon-button';
+  import { isOpen } from './lib/store.js'; // Import the isOpen store
 
+  // Function to toggle the overlay visibility
+  function toggleOverlay() {
+    isOpen.update(value => !value); // Correctly toggles the overlay
+    console.log('toggleOverlay activated');
+  }
 </script>
 
+<!-- Updated: Use Svelte event handler syntax -->
 <div class="App">
-    <div class="top-bar">
-        <BurgerMenu />
-        KalaMaps
-    </div>
-    <div id="deck-gl-container" class="deckGLContainer">
-        <DeckGLMap />
-        <!-- Additional UI elements can be added here -->
-      </div>
-
-    <!-- Other UI elements here -->
+  <div id="deck-gl-container" class="deckGLContainer">
+    <DeckGLMap />
+    <!-- <canvas id="deckgl-overlay" style="z-index:1;"></canvas> -->
+    <button class="kalaMapsSettingsButton material-icons" style="z-index:2; position:absolute; top:20px; right:20px;" on:click={toggleOverlay}>build</button>
+    <SettingsOverlay />
+  </div>
 </div>
 
 
-
 <style>
-body, html {
-    margin: 0; /* Remove default margin */
-    padding: 0; /* Remove default padding */
-    overflow: hidden; /* Prevent scrollbars */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
 }
 
-.App {
-    margin: 0; /* Remove default margin */
-    padding: 0; /* Remove default padding */
-    overflow: hidden; /* Prevent scrollbars if content overflows */
+#deck-gl-container {
+  height: 100vh; /* Full viewport height */
+  width: 100vw; /* Full viewport width */
+  position: relative; /* Necessary for absolute positioning context */
+}
+
+#deckgl-overlay {
+  width: 100vw; /* Full container width */
+  height: 100vh; /* Full container height */
+  position: absolute;
+  z-index: 1; /* Lower z-index to ensure it stays behind buttons/controls */
+}
+
+.kalaMapsSettingsButton {
+  position: absolute;top: 57px;left: 10px;color: white;background: rgba(0,0,0,0.5);padding: 5px;border-radius: 5px;
 }
 
 
-/* Add top bar styles */
-.top-bar {
-    background-color: #333; /* Background color */
-    color: white; /* Text color */
-    padding: 5px 10px; /* Padding for content */
-    font-size: 18px; /* Font size */
-    position: absolute; /* Position it at the top */
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 10; /* Ensure it's above other elements */
-}
 
 </style>
+

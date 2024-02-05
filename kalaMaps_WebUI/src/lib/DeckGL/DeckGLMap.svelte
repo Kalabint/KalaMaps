@@ -3,7 +3,9 @@
     import { Deck } from "@deck.gl/core";
     import { GeoJsonLayer, BitmapLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
-    import { viewStateStore } from './store.js';
+    import { viewStateStore } from '../store.js';
+    import { kalaMapsLayerConfig } from './kalaMapsConfig.js';
+
 
 
     // Variables
@@ -19,17 +21,6 @@
         }
     });
 
-    // Configuration for kalaMaps
-    const kalaMapsConfig = [
-      { minZoom: 0, maxZoom: 5, layerName: 'kalaMaps_10000m_2880min' },
-      { minZoom: 5, maxZoom: 9, layerName: 'kalaMaps_1000m_720min' },
-      { minZoom: 9, maxZoom: 10, layerName: 'kalaMaps_500m_360min' },
-      { minZoom: 10, maxZoom: 11, layerName: 'kalaMaps_250m_180min' },
-      { minZoom: 11, maxZoom: 13, layerName: 'kalaMaps_125m_180min' },
-      { minZoom: 13, maxZoom: 18, layerName: 'kalaMaps_30m_90min' },
-      { minZoom: 18, maxZoom: 21, layerName: 'kalaMaps_15m_15min' },
-      { minZoom: 21, maxZoom: 24, layerName: 'kalaMaps_LiveData' }
-    ];
 
     // DeckGL Functions
     // Function to convert tile coordinates to WMS BBOX
@@ -43,6 +34,7 @@
     };
 
 
+
     // Custom function to fetch WMS tiles for kalaMaps
     const fetchWMSTile = (x, y, z, layerName, kalaMaps_TimeRange) => {
       const baseUrl = "http://192.0.2.10:8085/geoserver/KalaMaps/wms";
@@ -50,7 +42,6 @@
         service: 'WMS',
         version: '1.1.0',
         request: 'GetMap',
-    //    layers: 'kalaMaps_30m_15min',
         layers: layerName,
         styles: 'Speed based Styler',
         format: 'image/png',
@@ -76,7 +67,7 @@
       id: 'kalaMapsLayer',
       getTileData: ({ index: { x, y, z } }) => {
         console.log(z)
-        const config = kalaMapsConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
+        const config = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
         const kalaMaps_TimeRange = 'P6000D/PRESENT';
         if (config) {
           return fetchWMSTile(x, y, z, config.layerName, kalaMaps_TimeRange);

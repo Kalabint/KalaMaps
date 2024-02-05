@@ -1,7 +1,7 @@
 <featureType>
   <id>FeatureTypeInfoImpl-38518301:18de5e21fdbc:-7fe5</id>
   <name>kalaMaps_10000m_2880min</name>
-  <nativeName>thinned_tc_positions_10000m_2880min</nativeName>
+  <nativeName>kalaMaps_10000m_2880min</nativeName>
   <namespace>
     <id>KalaMaps</id>
   </namespace>
