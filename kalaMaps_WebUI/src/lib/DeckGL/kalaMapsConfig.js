@@ -11,3 +11,11 @@
         { minZoom: 19, maxZoom: 21, layerName: 'kalaMaps_8m_16min' },
         { minZoom: 21, maxZoom: 24, layerName: 'kalaMaps_LiveData' }
       ];
+
+// MapLayerSettings store
+export const kalaMapLayerSettings = writable({
+  dim_speed: '0:600',
+  DIM_deviceid: '1,12,14,28,30,31,32,33,34,35,36,38',
+  TimeRange: 'P6000D/PRESENT',
+  Styles: 'Device based Styler',    
+});
