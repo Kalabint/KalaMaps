@@ -24,7 +24,7 @@ export const kalaMapLayerSettings = writable({
       layerToggle: true,
       WMS: {
         version: '1.1.0',
-        layers: 'kalaMapsLayer_History',
+        layers: 'kalaMaps_256m_128min',
         styles: 'Speed based Styler',
         format: 'image/png',
         transparent: true,
@@ -32,9 +32,9 @@ export const kalaMapLayerSettings = writable({
         TILEMATRIXSET: 'EPSG:4326_128',
         width: 128,
         height: 128,
-        TimeRange: 'P320D/PRESENT',
+        TimeRange: 'P365D/PRESENT',
         dim_speed: '0:600',
-        DIM_deviceid: '1,2,3',
+        DIM_deviceid: '1,2,10,12,13,14,15,17,19,22,28,30,31,32,33,34,35,36,38',
       },
       deckgl: {
         id: 'kalaMapsLayer_History',
@@ -52,7 +52,7 @@ export const kalaMapLayerSettings = writable({
       WMS: {
         version: '1.1.0',
         layers: 'kalaMaps_LiveData',
-        styles: 'Speed based Styler',
+        styles: 'Device ID based Styler',
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
@@ -61,7 +61,7 @@ export const kalaMapLayerSettings = writable({
         height: 128,
         TimeRange: 'P1D/PRESENT',
         dim_speed: '0:600',
-        DIM_deviceid: '1,2,3',
+        DIM_deviceid: '1',
       },
       deckgl: {
         id: 'kalaMapsLayer_Live',

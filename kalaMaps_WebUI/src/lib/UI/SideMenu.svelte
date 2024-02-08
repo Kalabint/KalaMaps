@@ -3,7 +3,23 @@
   import { isOpen } from '../store.js'; // Adjust the path as necessary
   import Button from '@smui/button';
   import Slider from '@smui/slider';
+  import TextField from '@smui/textfield';
   import MapSettings from './MapSettings.svelte'; // Adjust the path as necessary
+  import { get, writable } from 'svelte/store';
+  import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
+
+  const kmlayerConfig = get(kalaMapLayerSettings);
+
+  let timeRangeInput = kmlayerConfig.GEOSERVER.KalaMapsHistory.WMS.TimeRange; // Temporary variable to hold input value
+
+// Function to update the store
+function updateTimeRange() {
+  kalaMapLayerSettings.update(currentSettings => {
+    let newSettings = { ...currentSettings };
+    newSettings.GEOSERVER.KalaMapsHistory.WMS.TimeRange = timeRangeInput;
+    return newSettings;
+  });
+}
 
 </script>
 
@@ -12,7 +28,10 @@
   
 
   <p>Date Range</p>
+  <TextField bind:value={timeRangeInput} label="Edit Date Range" />
+  <Button on:click={updateTimeRange}>Save Changes</Button>
 
+  <p>Date Range: {$kalaMapLayerSettings.GEOSERVER.KalaMaps_LiveData.WMS.TimeRange}</p>
   
 
   <!-- SMUI Buttons -->

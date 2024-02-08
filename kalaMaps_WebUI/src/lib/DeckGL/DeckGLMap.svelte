@@ -4,13 +4,12 @@
     import { GeoJsonLayer, BitmapLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { viewStateStore } from '../store.js';
-    import { kalaMapsLayerConfig, kalaMapLayerSettings } from './kalaMapsConfig.jsx';
+    import { kalaMapsLayerConfig, kalaMapLayerSettings } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
 
     // Variables
     let deck = null;
     let deckGLContainer = null;
-    let counter = 0;
     
      // Subscribe to the viewStateStore
     let viewState;
@@ -60,7 +59,7 @@ const fetchWMSTile = (x, y, z, kmlayerConfig) => {
         width: 128,
         height: 128,
         bbox: tileToBBOX(x, y, z),
-        DIM_deviceid: '1,12,14,28,30,31,32,33,34,35,36,38', // Device IDs of the devices to be displayed
+        DIM_deviceid: kmlayerConfig.WMS.DIM_deviceid, // Device IDs of the devices to be displayed
         time: kmlayerConfig.WMS.TimeRange, // Date range to be displayed
         dim_speed: '0:600' // Display speed range
       };
@@ -109,10 +108,8 @@ function createLayers() {
           let shouldAdjustLayerVisibility = kmlayerConfig.layerToggle === true;
           if (shouldAdjustLayerVisibility == true){
             console.log(z);
-            console.log(kalaMapsLayerConfig);
             const GeoServerlayerName = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
             kmlayerConfig.WMS.layers = GeoServerlayerName.layerName;
-            console.log(GeoServerlayerName);
           };
             return fetchWMSTile(x, y, z, kmlayerConfig);
       },
