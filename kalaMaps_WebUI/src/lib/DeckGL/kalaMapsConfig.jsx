@@ -1,0 +1,75 @@
+import { writable } from 'svelte/store';
+
+
+   // Configuration for kalaMaps
+    export const kalaMapsLayerConfig = [
+        { minZoom: 0, maxZoom: 5, layerName: 'kalaMaps_10000m_2880min' },
+        { minZoom: 5, maxZoom: 9, layerName: 'kalaMaps_1000m_720min' },
+        { minZoom: 9, maxZoom: 10, layerName: 'kalaMaps_500m_360min' },
+        { minZoom: 10, maxZoom: 11, layerName: 'kalaMaps_256m_128min' },
+        { minZoom: 11, maxZoom: 12, layerName: 'kalaMaps_128m_64min' },
+        { minZoom: 12, maxZoom: 14, layerName: 'kalaMaps_64m_32min' },
+        { minZoom: 14, maxZoom: 18, layerName: 'kalaMaps_32m_16min' },
+        { minZoom: 18, maxZoom: 19, layerName: 'kalaMaps_16m_16min' },
+        { minZoom: 19, maxZoom: 21, layerName: 'kalaMaps_8m_16min' },
+        { minZoom: 21, maxZoom: 24, layerName: 'kalaMaps_LiveData' }
+      ];
+
+export const kalaMapLayerSettings = writable({
+  GEOSERVER: {
+    KalaMapsHistory: {
+      baseUrl: "http://192.0.2.10:8085/geoserver/KalaMaps/wms",
+      minVisibleZoom: 0,
+      maxVisibleZoom: 24,
+      layerToggle: true,
+      WMS: {
+        version: '1.1.0',
+        layers: 'kalaMapsLayer_History',
+        styles: 'Speed based Styler',
+        format: 'image/png',
+        transparent: true,
+        srs: 'EPSG:4326',
+        TILEMATRIXSET: 'EPSG:4326_128',
+        width: 128,
+        height: 128,
+        TimeRange: 'P320D/PRESENT',
+        dim_speed: '0:600',
+        DIM_deviceid: '1,2,3',
+      },
+      deckgl: {
+        id: 'kalaMapsLayer_History',
+        maxZoom: 25,
+        minZoom: 0,
+        tileSize: 128,
+        pickable: true,
+      }
+    },
+    KalaMaps_LiveData: {
+      baseUrl: "http://192.0.2.10:8085/geoserver/KalaMaps/wms",
+      maxVisibleZoom: 17,
+      minVisibleZoom: 24,
+      layerToggle: 'False', 
+      WMS: {
+        version: '1.1.0',
+        layers: 'kalaMaps_LiveData',
+        styles: 'Speed based Styler',
+        format: 'image/png',
+        transparent: true,
+        srs: 'EPSG:4326',
+        TILEMATRIXSET: 'EPSG:4326_128',
+        width: 128,
+        height: 128,
+        TimeRange: 'P1D/PRESENT',
+        dim_speed: '0:600',
+        DIM_deviceid: '1,2,3',
+      },
+      deckgl: {
+        id: 'kalaMapsLayer_Live',
+        maxZoom: 25,
+        minZoom: 0,
+        tileSize: 128,
+        pickable: true,
+      }
+    }
+  },
+});

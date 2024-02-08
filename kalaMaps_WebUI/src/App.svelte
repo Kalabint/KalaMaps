@@ -47,7 +47,14 @@ html, body {
 }
 
 .kalaMapsSettingsButton {
-  position: absolute;top: 57px;left: 10px;color: white;background: rgba(0,0,0,0.5);padding: 5px;border-radius: 5px;
+  position: absolute;
+  top: 57px;
+  left: 10px;
+  color: white;
+  background: rgba(0,0,0,0.5);
+  padding: 5px;
+  border-radius: 5px;
+  z-index: 101;
 }
 
 

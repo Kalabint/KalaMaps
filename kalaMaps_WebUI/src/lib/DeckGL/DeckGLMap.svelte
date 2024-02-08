@@ -4,22 +4,31 @@
     import { GeoJsonLayer, BitmapLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { viewStateStore } from '../store.js';
-    import { kalaMapsLayerConfig } from './kalaMapsConfig.js';
-
-
+    import { kalaMapsLayerConfig, kalaMapLayerSettings } from './kalaMapsConfig.jsx';
+    import { get } from 'svelte/store';
 
     // Variables
     let deck = null;
     let deckGLContainer = null;
+    let counter = 0;
     
-    // Subscribe to the store
+     // Subscribe to the viewStateStore
     let viewState;
-    const unsubscribe = viewStateStore.subscribe(value => {
+    const unsubscribeViewState = viewStateStore.subscribe(value => {
         viewState = value;
         if (deck) {
             deck.setProps({ viewState });
         }
     });
+
+  // Reactive statement to automatically react to changes in kalaMapLayerSettings
+  $: {
+    if ($kalaMapLayerSettings && deck) {
+      // Call render with the current value of kalaMapLayerSettings
+      render($kalaMapLayerSettings);
+    }
+  };
+
 
 
     // DeckGL Functions
@@ -36,14 +45,14 @@
 
 
     // Custom function to fetch WMS tiles for kalaMaps
-    const fetchWMSTile = (x, y, z, layerName, kalaMaps_TimeRange) => {
-      const baseUrl = "http://192.0.2.10:8085/geoserver/KalaMaps/wms";
+const fetchWMSTile = (x, y, z, kmlayerConfig) => {
+      const baseUrl = kmlayerConfig.baseUrl; // Access properties after getting the value
       const params = {
         service: 'WMS',
         version: '1.1.0',
         request: 'GetMap',
-        layers: layerName,
-        styles: 'Speed based Styler',
+        layers: kmlayerConfig.WMS.layers,
+        styles: kmlayerConfig.WMS.styles,
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
@@ -52,7 +61,7 @@
         height: 128,
         bbox: tileToBBOX(x, y, z),
         DIM_deviceid: '1,12,14,28,30,31,32,33,34,35,36,38', // Device IDs of the devices to be displayed
-        time: kalaMaps_TimeRange, // Date range to be displayed
+        time: kmlayerConfig.WMS.TimeRange, // Date range to be displayed
         dim_speed: '0:600' // Display speed range
       };
 
@@ -61,63 +70,15 @@
     };
 
 
-    // Layers
-    // kalaMaps Layer
-    const kalaMapsLayer = new TileLayer({
-      id: 'kalaMapsLayer',
-      getTileData: ({ index: { x, y, z } }) => {
-        console.log(z)
-        const config = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
-        const kalaMaps_TimeRange = 'P6000D/PRESENT';
-        if (config) {
-          return fetchWMSTile(x, y, z, config.layerName, kalaMaps_TimeRange);
-        }
-        return null; // Example: Do not render a layer if no match is found.
-      },
-      maxZoom: 25,
-      minZoom: 0,
-      tileSize: 128,
-      pickable: true,
-      renderSubLayers: props => {
-        const { bbox: { west, south, east, north } } = props.tile;
-        return new BitmapLayer(props, {
-          data: null,
-          image: props.data,
-          bounds: [west, south, east, north]
-        });
-      }
-    });
 
+function createLayers() {
+  const settings = get(kalaMapLayerSettings); // Retrieve current settings from Svelte store
+  let layers = {};
 
-    // kalaMaps Layer
-    const kalaMapsLayer_Live = new TileLayer({
-      id: 'kalaMapsLayer_Live',
-      getTileData: ({ index: { x, y, z } }) => {
-        console.log(z)
-        const layerName = 'kalaMaps_LiveData';
-        const kalaMaps_TimeRange = 'P1D/PRESENT';
-          if (z > 17) {
-            return fetchWMSTile(x, y, z, layerName, kalaMaps_TimeRange);
-          }
-          return null; // Example: Do not render a if zoom level is less than X
-      },
-      maxZoom: 25,
-      minZoom: 0,
-      tileSize: 128,
-      pickable: true,
-      renderSubLayers: props => {
-        const { bbox: { west, south, east, north } } = props.tile;
-        return new BitmapLayer(props, {
-          data: null,
-          image: props.data,
-          bounds: [west, south, east, north]
-        });
-      }
-    });
 
 
     // OpenStreetMap Layer
-    const osmLayer = new TileLayer({
+    layers['osmLayer'] = new TileLayer({
       id: 'osmTileLayer',
       data: 'https://c.tile.openstreetmap.org/{z}/{x}/{y}.png',
       maxZoom: 19,
@@ -134,12 +95,60 @@
       }
     });
 
+
+  if (settings) {
+    // Iterate through each layer configuration in GEOSERVER settings
+    Object.entries(settings.GEOSERVER).forEach(([ConfigLayerKey, cfgContent]) => {
+      const kmlayerConfig = cfgContent;
+      const GeoServerlayerName = '';
+      // Dynamically construct each layer based on its configuration
+      layers[ConfigLayerKey] = new TileLayer({
+        id: kmlayerConfig.deckgl.id,
+        getTileData: ({ index: { x, y, z } }) => {
+          // Assume kalaMapsLayerConfig is an array of configurations, each with a minZoom, maxZoom, and layerName
+          let shouldAdjustLayerVisibility = kmlayerConfig.layerToggle === true;
+          if (shouldAdjustLayerVisibility == true){
+            console.log(z);
+            console.log(kalaMapsLayerConfig);
+            const GeoServerlayerName = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
+            kmlayerConfig.WMS.layers = GeoServerlayerName.layerName;
+            console.log(GeoServerlayerName);
+          };
+            return fetchWMSTile(x, y, z, kmlayerConfig);
+      },
+        maxZoom: kmlayerConfig.deckgl.maxZoom || 25,
+        minZoom: kmlayerConfig.deckgl.minZoom || 0,
+        tileSize: kmlayerConfig.deckgl.tileSize || 128,
+        pickable: kmlayerConfig.deckgl.true || true,
+        renderSubLayers: props => {
+          const { bbox: { west, south, east, north } } = props.tile;
+          return new BitmapLayer(props, {
+            data: null,
+            image: props.data,
+            bounds: [west, south, east, north]
+          });
+        }
+      });
+    });
+  } else {
+    console.log('GEOSERVER settings are not available.');
+  }
+
+
+
+    console.log(layers);
+    // Convert the layers object to an array as required by Deck.GL
+    return Object.values(layers);
+    }
+
     onMount(() => {
         render();
     });
 
-    function render() {
+function render() {
     if (deckGLContainer) {
+        const layers = createLayers(); // Dynamically create layers based on current settings
+
         if (!deck) {
             deck = new Deck({
               parent: deckGLContainer,
@@ -150,7 +159,7 @@
               onViewStateChange: ({ viewState }) => {
                   viewStateStore.set(viewState);
               },
-              layers: [osmLayer, kalaMapsLayer, kalaMapsLayer_Live],
+              layers, // Use dynamically created layers
               // ... other Deck properties
             });
         } else {
@@ -160,7 +169,8 @@
 }
 
 
-      function updateDeckSize() {
+
+function updateDeckSize() {
         if (deck && deckGLContainer) {
             const { width, height } = deckGLContainer.getBoundingClientRect();
             deck.setProps({
@@ -173,9 +183,9 @@
 window.addEventListener('resize', updateDeckSize);
 
 
-    onDestroy(() => {
-      unsubscribe();
-      window.removeEventListener('resize', updateDeckSize); // Remove listener
+onDestroy(() => {
+        unsubscribeViewState();
+        window.removeEventListener('resize', updateDeckSize); // Remove listener
     });
 
     $: if (deck) {
