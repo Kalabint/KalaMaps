@@ -46,8 +46,8 @@ export const kalaMapLayerSettings = writable({
     },
     KalaMaps_LiveData: {
       baseUrl: "http://192.0.2.10:8085/geoserver/KalaMaps/wms",
-      maxVisibleZoom: 17,
-      minVisibleZoom: 24,
+      minVisibleZoom: 18,
+      maxVisibleZoom: 24,
       layerToggle: 'False', 
       WMS: {
         version: '1.1.0',

@@ -4,7 +4,6 @@
   import Button from '@smui/button';
   import Slider from '@smui/slider';
   import TextField from '@smui/textfield';
-  import MapSettings from './MapSettings.svelte'; // Adjust the path as necessary
   import { get, writable } from 'svelte/store';
   import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
 

@@ -23,12 +23,10 @@
   // Reactive statement to automatically react to changes in kalaMapLayerSettings
   $: {
     if ($kalaMapLayerSettings && deck) {
-      // Call render with the current value of kalaMapLayerSettings
-      render($kalaMapLayerSettings);
+      const layers = createLayers(); // Dynamically create layers based on current $kalaMapLayerSettings
+      deck.setProps({layers}); // Explicitly update the deck instance with new layers
     }
   };
-
-
 
     // DeckGL Functions
     // Function to convert tile coordinates to WMS BBOX
@@ -111,8 +109,12 @@ function createLayers() {
             const GeoServerlayerName = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
             kmlayerConfig.WMS.layers = GeoServerlayerName.layerName;
           };
+          if (z >= kmlayerConfig.minVisibleZoom && z <= kmlayerConfig.maxVisibleZoom) {
             return fetchWMSTile(x, y, z, kmlayerConfig);
+          }
+          return null; // Return null if zoom level is outside the specified range
       },
+
         maxZoom: kmlayerConfig.deckgl.maxZoom || 25,
         minZoom: kmlayerConfig.deckgl.minZoom || 0,
         tileSize: kmlayerConfig.deckgl.tileSize || 128,
@@ -130,10 +132,6 @@ function createLayers() {
   } else {
     console.log('GEOSERVER settings are not available.');
   }
-
-
-
-    console.log(layers);
     // Convert the layers object to an array as required by Deck.GL
     return Object.values(layers);
     }
@@ -164,8 +162,6 @@ function render() {
         }
     }
 }
-
-
 
 function updateDeckSize() {
         if (deck && deckGLContainer) {
