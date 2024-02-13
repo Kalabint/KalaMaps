@@ -13,6 +13,11 @@ export const viewStateStore = writable({
 
 // Initializes the store with `false`, indicating that the overlay is initially hidden
 export const isOpen = writable(false);
+export const isAuthenticated = writable(false);
+
+export const key = "userContext";
+export const initialValue = null;
+export const userFeedback = writable("");
 
 
 
