@@ -1,4 +1,5 @@
 import { isAuthenticated, sessionData, deviceData } from "../store.js";
+import { initDeckGLView } from "./init.js";
 
 // Function to fetch device data
 function fetchDeviceData() {
@@ -44,6 +45,8 @@ function authenticate(username, password) {
         console.log("Authentication successful", data);
         isAuthenticated.set(true);
         sessionData.set(data);
+        // Update the view state with the new session data
+        initDeckGLView();
         // Fetch device data after successful authentication
         return fetchDeviceData();
     })
@@ -69,8 +72,11 @@ function verify_session() {
         return response.json(); 
     })
     .then(data => {
-        sessionData.set(data);
         // Fetch device data after successful session verification
+        console.log("Hey, i know you!", sessionData);
+        sessionData.set(data);
+        // Update the view state with the new session data
+        initDeckGLView();
         return fetchDeviceData();
     })
     .catch(error => {
