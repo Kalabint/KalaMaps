@@ -17,3 +17,4 @@ export const isAuthenticated = writable(false);
 
 export const sessionData = writable({});
 export const deviceData = writable({});
+export const authorizedNetwork = writable(false);
