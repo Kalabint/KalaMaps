@@ -52,14 +52,14 @@ const fetchWMSTile = (x, y, z, kmlayerConfig) => {
         styles: kmlayerConfig.WMS.styles[kmlayerConfig.WMS.styles_index],
         format: 'image/png',
         transparent: true,
-        srs: 'EPSG:4326',
-        TILEMATRIXSET: 'EPSG:4326_128',
-        width: 128,
-        height: 128,
+        srs: kmlayerConfig.WMS.srs,
+        TILEMATRIXSET: kmlayerConfig.WMS.TILEMATRIXSET,
+        width: kmlayerConfig.WMS.width,
+        height: kmlayerConfig.WMS.height,
         bbox: tileToBBOX(x, y, z),
-        DIM_deviceid: kmlayerConfig.WMS.DIM_deviceid, // Device IDs of the devices to be displayed
-        time: kmlayerConfig.WMS.TimeRange, // Date range to be displayed
-        dim_speed: '0:600' // Display speed range
+        ...(kmlayerConfig.WMS.DIM_deviceid && { DIM_deviceid: kmlayerConfig.WMS.DIM_deviceid }), // Conditional inclusion
+        ...(kmlayerConfig.WMS.TimeRange && { time: kmlayerConfig.WMS.TimeRange }), // Conditional inclusion
+        ...(kmlayerConfig.WMS.dim_speed && { dim_speed: kmlayerConfig.WMS.dim_speed }) // Conditional inclusion
       };
 
       const wmsUrl = `${baseUrl}?${new URLSearchParams(params).toString()}`;
