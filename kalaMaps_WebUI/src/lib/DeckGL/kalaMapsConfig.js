@@ -25,8 +25,8 @@ export const kalaMapLayerSettings = writable({
       WMS: {
         version: '1.1.0',
         layers: 'kalaMaps_256m_128min',
-        styles: ['Speed based Styler', 'Speed based Styler'],
-        styles_index: 0,
+        styles: [ 'Speed based Styler 0-200kmh', 'Speed based Styler 0-60kmh', 'Speed based Styler 0-20kmh', 'Device ID based Styler' ],
+        styles_index: 1,
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
@@ -53,8 +53,8 @@ export const kalaMapLayerSettings = writable({
       WMS: {
         version: '1.1.0',
         layers: 'kalaMaps_LiveData',
-        styles: [ 'Speed based Styler', 'Speed based Styler' ],
-        styles_index: 0,
+        styles: [ 'Speed based Styler 0-200kmh', 'Speed based Styler 0-60kmh', 'Speed based Styler 0-20kmh', 'Device ID based Styler' ],
+        styles_index: 1,
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
