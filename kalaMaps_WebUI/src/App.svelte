@@ -5,7 +5,6 @@
   import DeckGLMap from './lib/DeckGL/DeckGLMap.svelte';
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
   import { key as userContextKey, initialValue as userContextInitialValue, userFeedback } from './lib/store.js';
-  import { authenticate } from './lib/script/verifyCredentials.js';
   import { get } from 'svelte/store';
 
 
@@ -14,33 +13,24 @@
     console.log('toggleOverlay activated');
   }
 
-  const submit = ({ email, password }) => authenticate(email, password)
-  .then(userData => {
-    if (userData && userData.id) {
-      isAuthenticated.set(true);
-      setContext(userContextKey, {
-        email: userData.email,
-        name: userData.name,
-        settings: userData.attributes,
-        // Additional user info as needed
-      });
-    } else {
-      throw new Error('Authentication failed - No user data returned');
-    }
-  })
-  .catch(error => {
-    userFeedback.set(error.message); // Correctly update UI with the error message
-  });
-
-
   onMount(() => {
     setContext(userContextKey, userContextInitialValue);
   });
 </script>
 
 <style>
-  /* Combined styles */
-  section, .App {
+/* Style.css or within <style> tag in Svelte component */
+  .authenticated {
+    height: 100vh;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: rgb(255, 255, 255);
+    background: linear-gradient(90deg, rgb(255, 255, 255) rgb(255, 255, 255)5,1) 100%;
+}
+
+.unauthenticated {
     height: 100vh;
     width: 100%;
     display: flex;
@@ -50,6 +40,7 @@
     background-size: cover;
     background-repeat: no-repeat;
 }
+
 
 
 
@@ -87,7 +78,7 @@
 
 </style>
 
-<div class="App">
+<div class="App" class:authenticated={$isAuthenticated} class:unauthenticated={!$isAuthenticated}>
   {#if $isAuthenticated}
     <div id="deck-gl-container" class="deckGLContainer">
       <DeckGLMap />
@@ -96,7 +87,7 @@
     </div>
   {:else}
     <section>
-      <LoginForm {submit} />
+      <LoginForm/>
     </section>
   {/if}
 </div>

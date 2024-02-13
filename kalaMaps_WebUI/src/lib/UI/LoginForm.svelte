@@ -1,44 +1,40 @@
 <script>
 
 import { isAuthenticated } from '../store.js';
+import { authenticate } from '../script/verifyCredentials.js';
 
 
 
-    let email = "";
-    let password = "";
+let email = "";
+let password = "";
+let isLoading = false;
+let isSuccess = false;
+let errors = {};
+
   
-    let isLoading = false;
-  
-    let isSuccess = false;
-  
-    export let submit;
-  
-    let errors = {};
-  
-    const handleSubmit = () => {
-      errors = {};
-  
-      if (email.length === 0) {
-        errors.email = "Field should not be empty";
-      }
-      if (password.length === 0) {
-        errors.password = "Field should not be empty";
-      }
-  
-      if (Object.keys(errors).length === 0) {
+    const handleSubmit = async () => {
+    errors = {};
+    if (!email) errors.email = "Field should not be empty";
+    if (!password) errors.password = "Field should not be empty";
+
+    if (Object.keys(errors).length === 0) {
         isLoading = true;
-        submit({ email, password })
-          .then(() => {
+        try {
+            const userData = await authenticate(email, password);
+            if (userData && userData.id) {
+                isAuthenticated.set(true);
+                // Optionally set user context here if needed
+            } else {
+                throw new Error('Authentication failed - No user data returned');
+            }
+        } catch (error) {
+            errors.server = error.message;
+        } finally {
             isLoading = false;
-            // isAuthenticated.set(true);
-          })
-          .catch(err => {
-            errors.server = err;
-            isLoading = false;
-           //  isAuthenticated.set(false);
-          });
-      }
-    };
+        }
+    }
+};
+
   </script>
   
   <style>
