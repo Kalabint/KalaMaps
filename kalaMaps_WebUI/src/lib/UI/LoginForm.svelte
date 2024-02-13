@@ -14,13 +14,7 @@ let errors = {};
 
   
 onMount(() => {
-    authenticate().then(isValid => {
-        if (isValid) {
-            console.log("User session is still active.");
-        } else {
-            console.log("User session has expired or is invalid.");
-        }
-    });
+    authenticate();
 });
 
 
@@ -33,13 +27,9 @@ const handleSubmit = async () => {
         isLoading = true;
         try {
             const response = await authenticate(email, password); // Ensure this returns necessary data
-            if (response.sessionData && response.sessionData.id) {
-                isAuthenticated.set(true);
-                sessionData.set(response.sessionData);
-                // If manually handling tokens (not recommended):
-                // sessionToken.set(response.token);
-                // Optionally set cookies here if needed and not set by server
-                console.log(response.sessionData);
+            if (isAuthenticated) {
+                isSuccess = true;
+                console.log("User has been authenticated");
             } else {
                 throw new Error('Authentication failed - No user data returned');
             }

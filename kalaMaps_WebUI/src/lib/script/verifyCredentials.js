@@ -68,13 +68,12 @@ function verify_session() {
         }
         console.log("Session is valid");
         isAuthenticated.set(true);
-        // Assuming response.json() will correctly parse the JSON response
         return response.json(); 
     })
     .then(data => {
         // Fetch device data after successful session verification
-        console.log("Hey, i know you!", sessionData);
         sessionData.set(data);
+        console.log("Hey, i know you!", data);
         // Update the view state with the new session data
         initDeckGLView();
         return fetchDeviceData();
