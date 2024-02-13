@@ -19,5 +19,5 @@ export const key = "userContext";
 export const initialValue = null;
 export const userFeedback = writable("");
 
-
-
+export const userData = writable({});
+export const sessionToken = writable('');

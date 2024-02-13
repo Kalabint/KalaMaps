@@ -1,7 +1,8 @@
 <script>
 
+import { onMount } from "svelte";
 import { isAuthenticated } from '../store.js';
-import { authenticate } from '../script/verifyCredentials.js';
+import { authenticate, verify_session } from '../script/verifyCredentials.js';
 
 
 
@@ -12,7 +13,18 @@ let isSuccess = false;
 let errors = {};
 
   
-    const handleSubmit = async () => {
+onMount(() => {
+    verify_session().then(isValid => {
+        if (isValid) {
+            console.log("User session is still active.");
+        } else {
+            console.log("User session has expired or is invalid.");
+        }
+    });
+});
+
+
+const handleSubmit = async () => {
     errors = {};
     if (!email) errors.email = "Field should not be empty";
     if (!password) errors.password = "Field should not be empty";
@@ -20,10 +32,13 @@ let errors = {};
     if (Object.keys(errors).length === 0) {
         isLoading = true;
         try {
-            const userData = await authenticate(email, password);
-            if (userData && userData.id) {
+            const response = await authenticate(email, password); // Ensure this returns necessary data
+            if (response.userData && response.userData.id) {
                 isAuthenticated.set(true);
-                // Optionally set user context here if needed
+                userData.set(response.userData);
+                // If manually handling tokens (not recommended):
+                // sessionToken.set(response.token);
+                // Optionally set cookies here if needed and not set by server
             } else {
                 throw new Error('Authentication failed - No user data returned');
             }
@@ -34,6 +49,7 @@ let errors = {};
         }
     }
 };
+
 
   </script>
   
