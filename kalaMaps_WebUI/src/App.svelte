@@ -1,21 +1,14 @@
 <script>
-  import { onMount, setContext } from "svelte";
   import { isOpen, isAuthenticated } from './lib/store.js';
   import LoginForm from "./lib/UI/LoginForm.svelte";
   import DeckGLMap from './lib/DeckGL/DeckGLMap.svelte';
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
-  import { key as userContextKey, initialValue as userContextInitialValue, userFeedback } from './lib/store.js';
-  import { get } from 'svelte/store';
-
 
   function toggleOverlay() {
     isOpen.update(value => !value);
     console.log('toggleOverlay activated');
   }
 
-  onMount(() => {
-    setContext(userContextKey, userContextInitialValue);
-  });
 </script>
 
 <style>
