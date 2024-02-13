@@ -1,8 +1,8 @@
 <script>
 
 import { onMount } from "svelte";
-import { isAuthenticated } from '../store.js';
-import { authenticate, verify_session } from '../script/verifyCredentials.js';
+import { isAuthenticated, sessionData } from '../store.js';
+import { authenticate } from '../script/verifyCredentials.js';
 
 
 
@@ -14,7 +14,7 @@ let errors = {};
 
   
 onMount(() => {
-    verify_session().then(isValid => {
+    authenticate().then(isValid => {
         if (isValid) {
             console.log("User session is still active.");
         } else {
@@ -33,12 +33,13 @@ const handleSubmit = async () => {
         isLoading = true;
         try {
             const response = await authenticate(email, password); // Ensure this returns necessary data
-            if (response.userData && response.userData.id) {
+            if (response.sessionData && response.sessionData.id) {
                 isAuthenticated.set(true);
-                userData.set(response.userData);
+                sessionData.set(response.sessionData);
                 // If manually handling tokens (not recommended):
                 // sessionToken.set(response.token);
                 // Optionally set cookies here if needed and not set by server
+                console.log(response.sessionData);
             } else {
                 throw new Error('Authentication failed - No user data returned');
             }

@@ -15,4 +15,5 @@ export const viewStateStore = writable({
 export const isOpen = writable(false);
 export const isAuthenticated = writable(false);
 
-export const userData = writable({});
+export const sessionData = writable({});
+export const deviceData = writable({});

@@ -29,7 +29,7 @@
     display: flex;
     justify-content: center;
     align-items: center;
-    background-image: url('/public/bg.webp');
+    background-image: url('/bg.webp');
     background-size: cover;
     background-repeat: no-repeat;
 }

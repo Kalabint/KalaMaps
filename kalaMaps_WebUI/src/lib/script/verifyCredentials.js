@@ -1,50 +1,84 @@
-import { isAuthenticated } from "../store";
+import { isAuthenticated, sessionData, deviceData } from "../store.js";
+
+// Function to fetch device data
+function fetchDeviceData() {
+    return fetch('https://trc.example.com/api/devices', {
+        credentials: 'include' // Ensures cookies are included in the request
+    })
+    .then(response => {
+        if (!response.ok) {
+            throw new Error('Failed to fetch device data');
+        }
+        return response.json(); // Parse JSON response
+    })
+    .then(data => {
+        deviceData.set(data); // Update deviceData with the fetched data
+    });
+}
+
+// Updated authenticate function
 function authenticate(username, password) {
+    // if no username or password is provided, use cookies to check if the user is already authenticated
+    if (!username || !password) {
+        return verify_session();
+    }
     return fetch('https://trc.example.com/api/session', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: 'email=' + encodeURIComponent(username) + '&password=' + encodeURIComponent(password),
-        credentials: 'include'  // Ensures cookies are included in the request
+        credentials: 'include'
     })
     .then(response => {
         if (!response.ok) {
             throw new Error('Authentication failed');
-            isAuthenticated.set(false);
-            return false;
         }
-        else {
-            console.log("Authentication successful");
-            isAuthenticated.set(true);
-            return response.json();  // Assuming the response includes user data or authentication status
+        const contentType = response.headers.get('Content-Type');
+        if (!contentType || !contentType.includes('application/json')) {
+            throw new Error('Received non-JSON response');
         }
+        return response.json();
+    })
+    .then(data => {
+        console.log("Authentication successful", data);
+        isAuthenticated.set(true);
+        sessionData.set(data);
+        // Fetch device data after successful authentication
+        return fetchDeviceData();
+    })
+    .catch(error => {
+        console.error("Error during authentication:", error.message);
+        isAuthenticated.set(false);
     });
 }
+
 
 function verify_session() {
     return fetch('https://trc.example.com/api/session', {
         method: 'GET',
-        credentials: 'include'  // Ensures cookies are included in the request
+        credentials: 'include'
     })
     .then(response => {
         if (!response.ok) {
             throw new Error('Session verification failed');
-            isAuthenticated.set(false);
-            return false;
         }
-        else {
-            console.log("Session is valid");
-            isAuthenticated.set(true);
-            return response.json();  // Assuming the endpoint returns some session data or simply a success status
-        }
+        console.log("Session is valid");
+        isAuthenticated.set(true);
+        // Assuming response.json() will correctly parse the JSON response
+        return response.json(); 
+    })
+    .then(data => {
+        sessionData.set(data);
+        // Fetch device data after successful session verification
+        return fetchDeviceData();
     })
     .catch(error => {
         console.error('Session verification error:', error);
         isAuthenticated.set(false);
-        return false;
     });
 }
+
 
 function logout() {
     return fetch('https://trc.example.com/api/session', {
