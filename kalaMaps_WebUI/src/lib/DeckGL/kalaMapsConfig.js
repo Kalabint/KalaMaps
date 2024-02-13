@@ -18,14 +18,15 @@ import { writable } from 'svelte/store';
 export const kalaMapLayerSettings = writable({
   GEOSERVER: {
     KalaMapsHistory: {
-      baseUrl: "http://192.0.2.10:8085/geoserver/KalaMaps/wms",
+      baseUrl: "https://media.example.com/kalaMaps/geoserver/KalaMaps/wms",
       minVisibleZoom: 0,
       maxVisibleZoom: 24,
       layerToggle: true,
       WMS: {
         version: '1.1.0',
         layers: 'kalaMaps_256m_128min',
-        styles: 'Speed based Styler',
+        styles: ['Speed based Styler', 'Speed based Styler'],
+        styles_index: 0,
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
@@ -45,21 +46,22 @@ export const kalaMapLayerSettings = writable({
       }
     },
     KalaMaps_LiveData: {
-      baseUrl: "http://192.0.2.10:8085/geoserver/KalaMaps/wms",
+      baseUrl: "https://media.example.com/kalaMaps/geoserver/KalaMaps/wms",
       minVisibleZoom: 18,
       maxVisibleZoom: 24,
-      layerToggle: 'False', 
+      layerToggle: 'False',
       WMS: {
         version: '1.1.0',
         layers: 'kalaMaps_LiveData',
-        styles: 'Device ID based Styler',
+        styles: [ 'Speed based Styler', 'Speed based Styler' ],
+        styles_index: 0,
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
         TILEMATRIXSET: 'EPSG:4326_128',
         width: 128,
         height: 128,
-        TimeRange: 'P1D/PRESENT',
+        TimeRange: 'P3D/PRESENT',
         dim_speed: '0:600',
         DIM_deviceid: '1',
       },

@@ -1,7 +1,7 @@
 <script>
     import { onMount, onDestroy } from "svelte";
     import { Deck } from "@deck.gl/core";
-    import { GeoJsonLayer, BitmapLayer } from "@deck.gl/layers";
+    import { GeoJsonLayer, BitmapLayer, ScatterplotLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { viewStateStore } from '../store.js';
     import { kalaMapsLayerConfig, kalaMapLayerSettings } from './kalaMapsConfig.js';
@@ -24,7 +24,7 @@
   $: {
     if ($kalaMapLayerSettings && deck) {
       const layers = createLayers(); // Dynamically create layers based on current $kalaMapLayerSettings
-      deck.setProps({layers}); // Explicitly update the deck instance with new layers
+      deck.setProps({layers}); // Explicitly update the deck instance with new layers [THIS ISN'T WORKING]
     }
   };
 
@@ -43,13 +43,13 @@
 
     // Custom function to fetch WMS tiles for kalaMaps
 const fetchWMSTile = (x, y, z, kmlayerConfig) => {
-      const baseUrl = kmlayerConfig.baseUrl; // Access properties after getting the value
+      const baseUrl = kmlayerConfig.baseUrl;
       const params = {
         service: 'WMS',
         version: '1.1.0',
         request: 'GetMap',
         layers: kmlayerConfig.WMS.layers,
-        styles: kmlayerConfig.WMS.styles,
+        styles: kmlayerConfig.WMS.styles[kmlayerConfig.WMS.styles_index],
         format: 'image/png',
         transparent: true,
         srs: 'EPSG:4326',
@@ -132,6 +132,19 @@ function createLayers() {
   } else {
     console.log('GEOSERVER settings are not available.');
   }
+
+    // Scatterplot Test, to see if i could add Live Data points to the Map
+    layers['scatterplotLayer'] = new ScatterplotLayer({
+    id: 'scatterplot-layer',
+    data: [ { position: [8.536675598860770, 47.37375052716033], size: 20, color: [255, 0, 0, 255]},
+            { position: [8.5403, 47.3779], size: 50, color: [0, 255, 0, 255]},
+            { position: [8.5403, 47.3779], size: 10, color: [0, 0, 255, 255]}],
+    getPosition: d => d.position,
+    getRadius: d => d.size,
+    getColor: d => d.color,
+    pickable: true
+  });
+
     // Convert the layers object to an array as required by Deck.GL
     return Object.values(layers);
     }
