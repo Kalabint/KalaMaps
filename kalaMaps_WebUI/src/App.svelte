@@ -3,6 +3,20 @@
   import LoginForm from "./lib/UI/LoginForm.svelte";
   import DeckGLMap from './lib/DeckGL/DeckGLMap.svelte';
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
+  import LoadingScreen from './lib/UI/LoadingScreen.svelte';
+  import { writable } from 'svelte/store';
+
+
+  let showLoadingScreen = writable(false); // Set to true upon authentication
+
+  isAuthenticated.subscribe($isAuthenticated => {
+    if ($isAuthenticated) showLoadingScreen.set(true); // Show loading screen on login
+  });
+
+  function handleVideoEnd() {
+    showLoadingScreen.set(false); // Hide loading screen after video ends
+  }
+
 
   function toggleOverlay() {
     isOpen.update(value => !value);
@@ -73,14 +87,15 @@
 
 <div class="App" class:authenticated={$isAuthenticated} class:unauthenticated={!$isAuthenticated}>
   {#if $isAuthenticated}
+    {#if $showLoadingScreen}
+      <LoadingScreen on:videoEnded={handleVideoEnd} />
+    {/if}
     <div id="deck-gl-container" class="deckGLContainer">
       <DeckGLMap />
       <button class="kalaMapsSettingsButton material-icons" on:click={toggleOverlay}>build</button>
       <SettingsOverlay />
     </div>
   {:else}
-    <section>
-      <LoginForm/>
-    </section>
+    <LoginForm/>
   {/if}
 </div>
