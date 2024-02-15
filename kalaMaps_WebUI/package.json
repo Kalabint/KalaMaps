@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prepare": "npm run smui-theme-light && npm run smui-theme-dark",
+    "smui-theme-light": "smui-theme compile /path/to/traccar/LiveMAP_Frontend/web/alm/smui.css -i src/theme",
+    "smui-theme-dark": "smui-theme compile /path/to/traccar/LiveMAP_Frontend/web/alm/smui-dark.css -i src/theme/dark"
   },
   "devDependencies": {
     "@deck.gl/core": "^8.9.34",
@@ -16,9 +19,13 @@
     "@smui/dialog": "^7.0.0-beta.16",
     "@smui/form-field": "^7.0.0-beta.16",
     "@smui/icon-button": "^7.0.0-beta.16",
+    "@smui/paper": "^7.0.0-beta.16",
     "@smui/radio": "^7.0.0-beta.16",
     "@smui/select": "^7.0.0-beta.16",
     "@smui/slider": "^7.0.0-beta.16",
+    "@smui/snackbar": "^7.0.0-beta.16",
+    "@smui/tab": "^7.0.0-beta.16",
+    "@smui/tab-bar": "^7.0.0-beta.16",
     "@smui/textfield": "^7.0.0-beta.16",
     "@sveltejs/vite-plugin-svelte": "^3.0.1",
     "smui-theme": "^7.0.0-beta.16",
@@ -30,6 +37,8 @@
     "@deck.gl/core": "^8.3.0",
     "@deck.gl/geo-layers": "^8.9.34",
     "@deck.gl/layers": "^8.9.34",
+    "@smui/banner": "^7.0.0-beta.16",
+    "@smui/top-app-bar": "^7.0.0-beta.16",
     "mapbox-gl": "^1.13.3",
     "sirv-cli": "^1.0.14"
   },
