@@ -77,11 +77,11 @@ function verify_session() {
         // Update the view state with the new session data
         initDeckGLView();
         return fetchDeviceData();
-    })
+    })/*
     .catch(error => {
         console.error('Session verification error:', error);
         isAuthenticated.set(false);
-    });
+    })*/;
 }
 
 
@@ -100,12 +100,12 @@ function logout() {
             isAuthenticated.set(false);
             // Perform any additional cleanup or state reset as needed
         }
-    })
+    })/*
     .catch(error => {
         console.error('Logout error:', error);
         isAuthenticated.set(false);
         // Handle any errors that occur during the logout process
-    });
+    })*/;
 }
 
 export { authenticate, verify_session, logout };
