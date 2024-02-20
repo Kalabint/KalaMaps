@@ -4,7 +4,7 @@
     import { GeoJsonLayer, BitmapLayer, ScatterplotLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { viewStateStore } from '../store.js';
-    import { kalaMapsLayerConfig, kalaMapLayerSettings } from './kalaMapsConfig.js';
+    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
 
     // Variables
@@ -134,11 +134,10 @@ function createLayers() {
   }
 
     // Scatterplot Test, to see if i could add Live Data points to the Map
+    const data = get(scatterplot_data)
     layers['scatterplotLayer'] = new ScatterplotLayer({
     id: 'scatterplot-layer',
-    data: [ { position: [8.536675598860770, 47.37375052716033], size: 20, color: [255, 0, 0, 255]},
-            { position: [8.5403, 47.3779], size: 50, color: [0, 255, 0, 255]},
-            { position: [8.5403, 47.3779], size: 10, color: [0, 0, 255, 255]}],
+    data: data,
     getPosition: d => d.position,
     getRadius: d => d.size,
     getColor: d => d.color,
