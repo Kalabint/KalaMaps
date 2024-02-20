@@ -142,6 +142,7 @@ function createLayers() {
     getPosition: d => d.position,
     getRadius: d => d.size,
     getColor: d => d.color,
+    radiusMinPixels: 2,
     pickable: true
   });
 
