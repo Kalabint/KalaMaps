@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { viewStateStore, sessionData, authorizedNetwork } from "../store.js";
 import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
+import { openTRCWebSocket } from "./traccar_ws";
 
 function initDeckGLView() {
     const currentSession = get(sessionData);
@@ -19,6 +20,9 @@ function initDeckGLView() {
     if (Object.keys(updates).length > 0) {
         viewStateStore.update(currentViewState => ({ ...currentViewState, ...updates }));
     }
+
+        // Initialize the WebSocket connection
+    openTRCWebSocket();
 }
 
 

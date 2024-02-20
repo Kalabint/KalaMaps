@@ -16,6 +16,12 @@ export const isOpen = writable(false);
 export const isAuthenticated = writable(false);
 
 export const sessionData = writable({});
+// Define the store with initial structure
+export const LiveData = writable({
+    devices: [],
+    positions: [],
+    events: []
+  });
 export const deviceData = writable({});
 export const authorizedNetwork = writable(false);
 
