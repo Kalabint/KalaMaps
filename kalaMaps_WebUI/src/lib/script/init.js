@@ -4,6 +4,11 @@ import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
 import { openTRCWebSocket } from "./traccar_ws";
 
 function initDeckGLView() {
+    
+    // Check if the network is authorized
+    authorizedNetworkCheck();
+    
+    // Get the current session data
     const currentSession = get(sessionData);
     console.log('calling authorizedNetworkCheck from initDeckGLView');
     authorizedNetworkCheck();
