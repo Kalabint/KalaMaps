@@ -1,5 +1,5 @@
 import { get } from 'svelte/store';
-import { viewStateStore, sessionData, authorizedNetwork } from "../store.js";
+import { viewStateStore, sessionData, authorizedNetwork, deviceData } from "../store.js";
 import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
 import { openTRCWebSocket } from "./traccar_ws";
 
@@ -10,8 +10,6 @@ function initDeckGLView() {
     
     // Get the current session data
     const currentSession = get(sessionData);
-    console.log('calling authorizedNetworkCheck from initDeckGLView');
-    authorizedNetworkCheck();
 
     // Object to store the updates
     let updates = {};
@@ -48,7 +46,6 @@ function authorizedNetworkCheck() {
             authorizedNetwork.set(false);
         });
 }
-
 
 export { initDeckGLView, authorizedNetworkCheck };
 

@@ -1,7 +1,8 @@
 import { isAuthenticated, sessionData, deviceData } from "../store.js";
 import { initDeckGLView } from "./init.js";
 
-// Function to fetch device data
+
+// Adjusted function to fetch device data and index it by ID
 function fetchDeviceData() {
     return fetch('https://trc.example.com/api/devices', {
         credentials: 'include' // Ensures cookies are included in the request
@@ -13,7 +14,18 @@ function fetchDeviceData() {
         return response.json(); // Parse JSON response
     })
     .then(data => {
-        deviceData.set(data); // Update deviceData with the fetched data
+        // Transform the array into an object indexed by deviceId and rename 'id' to 'deviceId'
+        const indexedByDeviceId = data.reduce((acc, current) => {
+            // Create a new object where 'id' is renamed to 'deviceId'
+            const { id, ...rest } = current;
+            const deviceWithDeviceId = { deviceId: id, ...rest };
+            
+            acc[deviceWithDeviceId.deviceId] = deviceWithDeviceId; // Assign each device to its deviceId
+            return acc;
+        }, {});
+        
+        deviceData.set(indexedByDeviceId); // Update deviceData with the data indexed by deviceId
+        console.log("Got API Device INFO", indexedByDeviceId);
     });
 }
 

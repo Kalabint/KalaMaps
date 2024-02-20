@@ -40,7 +40,8 @@
     "@smui/banner": "^7.0.0-beta.16",
     "@smui/top-app-bar": "^7.0.0-beta.16",
     "mapbox-gl": "^1.13.3",
-    "sirv-cli": "^1.0.14"
+    "sirv-cli": "^1.0.14",
+    "websocket": "^1.0.34"
   },
   "peerDependencies": {
     "@deck.gl/core": "^8.3.0"
