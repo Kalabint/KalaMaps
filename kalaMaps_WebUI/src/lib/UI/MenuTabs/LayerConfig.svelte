@@ -1,14 +1,20 @@
 <script>
   import { writable } from 'svelte/store';
   import Accordion, { Panel, Header, Content } from '@smui-extra/accordion';
+  import TextField from '@smui/textfield';
   import { kalaMapLayerSettings } from '../../DeckGL/kalaMapsConfig.js';
 
-  function updateLayerStyle(layerKey, selectedStyleName) {
+  function updateLayerSetting(layerKey, settingKey, value) {
     kalaMapLayerSettings.update($settings => {
-      let newSettings = { ...$settings };
-      const styleIndex = newSettings.GEOSERVER[layerKey].WMS.styles.findIndex(style => style === selectedStyleName);
-      if (styleIndex !== -1) {
-        newSettings.GEOSERVER[layerKey].WMS.styles_index = styleIndex;
+      let newSettings = { ...$settings }; // Ensure reactivity with a new object
+      // Navigate through nested properties
+      if (newSettings.GEOSERVER[layerKey]) {
+        if (settingKey in newSettings.GEOSERVER[layerKey]) {
+          newSettings.GEOSERVER[layerKey][settingKey] = value;
+        } else if (settingKey.startsWith('WMS.')) {
+          const wmsKey = settingKey.split('.')[1];
+          newSettings.GEOSERVER[layerKey].WMS[wmsKey] = value;
+        }
       }
       return newSettings;
     });
@@ -22,12 +28,16 @@
         <Header>{layerKey}</Header>
         <Content>
           <div>
+            <!-- Existing Style Selector -->
             <label for="style-select-{layerKey}">Style:</label>
-            <select id="style-select-{layerKey}" on:change={(e) => updateLayerStyle(layerKey, e.target.value)}>
+            <select id="style-select-{layerKey}" on:change={(e) => updateLayerSetting(layerKey, 'WMS.styles_index', $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.styles.findIndex(style => style === e.target.value))}>
               {#each $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.styles as style, index}
                 <option value={style} selected={index === $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.styles_index}>{style}</option>
               {/each}
             </select>
+            <br>
+            <!-- Time Range Field -->
+            <TextField label="Time Range" value={$kalaMapLayerSettings.GEOSERVER[layerKey].WMS.TimeRange} on:change={(e) => updateLayerSetting(layerKey, 'WMS.TimeRange', e.target.value)} />
           </div>
         </Content>
       </Panel>
