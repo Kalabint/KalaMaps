@@ -6,6 +6,7 @@
   import LayerConfig from './MenuTabs/LayerConfig.svelte';
   import DeviceCfg from './MenuTabs/DeviceCFG.svelte';
   import TimeRangeCfg from './MenuTabs/TimeRangeCFG.svelte';
+  import Settings from './MenuTabs/Settings.svelte';
 
   // SMUI Imports
   import Button from '@smui/button';
@@ -44,11 +45,7 @@
     {:else if active === 'Devices'}
       <DeviceCfg />
     {:else if active === 'Config'}
-      <Paper variant="unelevated">
-        <Content>
-          General Settings, Loading Screen, etc.
-        </Content>
-      </Paper>
+      <Settings />
     {/if}
   </div>
 </div>
