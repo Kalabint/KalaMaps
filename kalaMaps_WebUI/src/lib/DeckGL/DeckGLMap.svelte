@@ -58,7 +58,7 @@ const fetchWMSTile = (x, y, z, kmlayerConfig) => {
         height: kmlayerConfig.WMS.height,
         bbox: tileToBBOX(x, y, z),
         ...(kmlayerConfig.WMS.DIM_deviceid && { DIM_deviceid: kmlayerConfig.WMS.DIM_deviceid }), // Conditional inclusion
-        ...(kmlayerConfig.WMS.TimeRange && { time: kmlayerConfig.WMS.TimeRange }), // Conditional inclusion
+        ...(kmlayerConfig.WMS.TimeRange_Config.Current_TimeRange && { time: kmlayerConfig.WMS.TimeRange_Config.Current_TimeRange }), // Conditional inclusion
         ...(kmlayerConfig.WMS.dim_speed && { dim_speed: kmlayerConfig.WMS.dim_speed }) // Conditional inclusion
       };
 

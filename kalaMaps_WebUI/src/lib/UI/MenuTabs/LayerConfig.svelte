@@ -32,7 +32,7 @@
             <label for="style-select-{layerKey}">Style:</label>
             <select id="style-select-{layerKey}" on:change={(e) => updateLayerSetting(layerKey, 'WMS.SLD_Config.styles_index', $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.SLD_Config.styles.findIndex(style => style === e.target.value))}>
               {#each $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.SLD_Config.styles as style, index}
-                <option value={style} selected={index === $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.SLD_Config.SLD_Config.styles_index}>{style}</option>
+                <option value={style} selected={index === $kalaMapLayerSettings.GEOSERVER[layerKey].WMS.SLD_Config.styles_index}>{style}</option>
               {/each}
             </select>
             <br>
