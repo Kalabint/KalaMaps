@@ -33,7 +33,7 @@
     <!--
       Note: tabs must be unique. (They cannot === each other.)
     -->
-    <TabBar tabs={['Layer', 'Date', 'Devices', 'Config']} let:tab bind:active>
+    <TabBar tabs={['Layer', 'Devices', 'Config']} let:tab bind:active>
       <!-- Note: the `tab` property is required! -->
       <Tab {tab}>
         <Label>{tab}</Label>
@@ -41,8 +41,6 @@
     </TabBar>
     {#if active === 'Layer'}
       <LayerConfig />
-    {:else if active === 'Date'}
-        <TimeRangeCfg />
     {:else if active === 'Devices'}
       <DeviceCfg />
     {:else if active === 'Config'}
@@ -55,7 +53,7 @@
    
     <div style="margin-top: 1em;">
       <div>Programmatically select:</div>
-      {#each ['Layer', 'Date', 'Devices', 'Config'] as tab}
+      {#each ['Layer', 'Devices', 'Config'] as tab}
         <Button on:click={() => (active = tab)}><Label>{tab}</Label></Button>
       {/each}
     </div>
