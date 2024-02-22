@@ -25,4 +25,4 @@ export const LiveData = writable({
 export const deviceData = writable({});
 export const authorizedNetwork = writable(false);
 
-export const followDevice = writable({});
+export const followDevice = writable(null);

@@ -5,6 +5,14 @@
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
   import LoadingScreen from './lib/UI/LoadingScreen.svelte';
   import { writable } from 'svelte/store';
+  // import StatusMessage from '.lib/UI/StatusMessage.svelte'
+  import { latestDevicePosition } from './lib/script/deviceFollower.js';
+
+   // Example reactive statement to handle latestDevicePosition updates
+ $: if ($latestDevicePosition) {
+    console.log("Latest position:", $latestDevicePosition);
+    // Additional logic to handle the latest device position
+  }
 
 
   let showLoadingScreen = writable(false); // Set to true upon authentication
@@ -87,14 +95,14 @@
 
 <div class="App" class:authenticated={$isAuthenticated} class:unauthenticated={!$isAuthenticated}>
   {#if $isAuthenticated}
-    {#if $showLoadingScreen}
+<!--    {#if $showLoadingScreen}
       <LoadingScreen on:videoEnded={handleVideoEnd} />
-    {/if}
+    {/if} -->
     <div id="deck-gl-container" class="deckGLContainer">
       <DeckGLMap />
       <button class="kalaMapsSettingsButton material-icons" on:click={toggleOverlay}>build</button>
-      <SettingsOverlay />
     </div>
+    <SettingsOverlay />
   {:else}
     <LoginForm/>
   {/if}

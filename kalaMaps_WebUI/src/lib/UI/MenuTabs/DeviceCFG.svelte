@@ -1,54 +1,48 @@
 <script>
-import { isAuthenticated, sessionData, deviceData, followDevice } from "../../store.js";
-import { get, writable } from 'svelte/store';
+  import { deviceData, followDevice } from "../../store.js";
+  import { derived, get } from 'svelte/store';
+  import Paper, { Content } from '@smui/paper';
+  import Select, { Option } from '@smui/select';
+  import Icon from '@smui/select/icon';
+  
 
-// SMUI Imports
-import Button from '@smui/button';
-import Slider from '@smui/slider';
-import TextField from '@smui/textfield';
-import Select, { Option } from '@smui/select';
-import Tab, { Label } from '@smui/tab';
-import TabBar from '@smui/tab-bar';
-import Paper, { Content } from '@smui/paper';
+  // Directly derive devicesArray from deviceData without depending on followDevice
+  const devicesArray = derived(deviceData, $deviceData =>
+    Object.values($deviceData).map(device => ({
+      label: `${device.name} (ID${device.deviceId})`,
+      id: device.deviceId
+    })).sort((a, b) => a.id - b.id)
+  );
 
+  // Include a "Don't Follow" option with id: 0, and ensure it's handled correctly
+  const deviceList = derived(devicesArray, $devicesArray => 
+    [{ label: "Don't Follow", id: 0 }, ...$devicesArray]
+  );
 
-// Retrieve the current state of deviceData and sort by the 'id' property
-const currentDeviceList = get(deviceData).sort((a, b) => a.id - b.id);
-let deviceList = currentDeviceList.map(device => `${device.name} (ID${device.id})`);
-deviceList.unshift("Don't Follow"); // Add the default option
-let value = "Don't Follow"; // Set the default value
+  let selectedDeviceId = get(followDevice) === null ? 0 : get(followDevice);
 
-// Function to call when the user selects a device
-function onDeviceSelect(event) {
-  const selectedDevice = event.target.value;
-  if (selectedDevice === "Don't Follow") {
-    followDevice.set(null);
-  } else {
-    const deviceID = selectedDevice.match(/\d+/)[0];
-    followDevice.set(deviceID);
+  // Ensure followDevice is correctly updated, handling the "Don't Follow" case
+  $: if (Number(selectedDeviceId) !== get(followDevice)) {
+    followDevice.set(selectedDeviceId === 0 ? null : Number(selectedDeviceId));
   }
-}
-
 </script>
 
 
 <div>
- <Paper variant="unelevated">
+  <Paper variant="unelevated">
     <Content>
-        Which Device to follow, and device list.
+      Select a device to follow:
     </Content>
   </Paper>
 </div>
 <div class="columns margins" style="width: fit-content;">
   <div>
-    <Select bind:value label="Follow Device" style="min-width: 300px;">
-      {#each deviceList as device}
-        <Option value={device}>{device}</Option>
+    <Select bind:value={selectedDeviceId} label="" style="min-width: 300px;">
+      <Icon class="material-icons" slot="leadingIcon">location_on</Icon>
+      {#each $deviceList as {label, id}}
+        <Option value={id}>{label}</Option>
       {/each}
-    </Select>
-    <pre class="status">Selected: {value}</pre>
+    </Select>    
+    <pre class="status">Selected: {selectedDeviceId}</pre>
   </div>
 </div>
-
-<style>
-</style>
