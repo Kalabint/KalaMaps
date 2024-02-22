@@ -50,14 +50,6 @@
         </Content>
       </Paper>
     {/if}
-   
-    <div style="margin-top: 1em;">
-      <div>Programmatically select:</div>
-      {#each ['Layer', 'Devices', 'Config'] as tab}
-        <Button on:click={() => (active = tab)}><Label>{tab}</Label></Button>
-      {/each}
-    </div>
-    <Button><Label>Save settings</Label></Button>
   </div>
 </div>
 </div>
