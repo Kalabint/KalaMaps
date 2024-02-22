@@ -49,7 +49,7 @@ const fetchWMSTile = (x, y, z, kmlayerConfig) => {
         version: '1.1.0',
         request: 'GetMap',
         layers: kmlayerConfig.WMS.layers,
-        styles: kmlayerConfig.WMS.styles[kmlayerConfig.WMS.styles_index],
+        styles: kmlayerConfig.WMS.SLD_Config.styles[kmlayerConfig.WMS.SLD_Config.styles_index],
         format: 'image/png',
         transparent: true,
         srs: kmlayerConfig.WMS.srs,
