@@ -1,18 +1,16 @@
 import { writable, derived } from 'svelte/store';
 import { LiveData, viewStateStore, followDevice } from "../store.js";
 import { easeCubicInOut } from 'd3-ease';
+import { FlyToInterpolator } from '@deck.gl/core';
 
 const latestDevicePosition = derived(
     [LiveData, followDevice],
     ([$LiveData, $followDevice], set) => {
-        console.log("Checking for updates in LiveData and followDevice", $followDevice);
         if ($followDevice && $followDevice !== null) { // null value indicates "Don't Follow"
             const deviceId = $followDevice;
-            console.log('followDevice: ', $followDevice);
 
             if (deviceId !== null) {
                 const latestPosition = Object.values($LiveData.positions).find(position => position.deviceId === deviceId);
-                console.log("Latest position found:", latestPosition);
                 
                 if (latestPosition) {
                     // Update viewStateStore directly here
@@ -24,6 +22,7 @@ const latestDevicePosition = derived(
                             latitude: latestPosition.latitude,
                             transitionDuration: 800,
                             transitionEasing: easeCubicInOut,
+                            transitionInterpolator: new FlyToInterpolator({speed: 1.5}),
                         };
                         console.log("Updated state with new coordinates:", updatedState);
                         return updatedState;
