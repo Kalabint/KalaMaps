@@ -1,5 +1,6 @@
 import { writable, derived } from 'svelte/store';
 import { LiveData, viewStateStore, followDevice } from "../store.js";
+import { easeCubicInOut } from 'd3-ease';
 
 const latestDevicePosition = derived(
     [LiveData, followDevice],
@@ -12,25 +13,28 @@ const latestDevicePosition = derived(
             if (deviceId !== null) {
                 const latestPosition = Object.values($LiveData.positions).find(position => position.deviceId === deviceId);
                 console.log("Latest position found:", latestPosition);
-
-                // Directly update viewStateStore here
+                
                 if (latestPosition) {
-                    const { latitude, longitude } = latestPosition;
-                    viewStateStore.update(state => ({
-                        ...state,
-                        latitude,
-                        longitude,
-                        transitionDuration: 800,
-                        //transitionEasing: "Ease-In-Cubic",
-                    }));
-                    console.log("viewStateStore updated with new coordinates:", latitude, longitude);
+                    // Update viewStateStore directly here
+                    viewStateStore.update(state => {
+                        console.log("Previous state:", state);
+                        const updatedState = {
+                            ...state,
+                            longitude: latestPosition.longitude,
+                            latitude: latestPosition.latitude,
+                            transitionDuration: 800,
+                            transitionEasing: easeCubicInOut,
+                        };
+                        console.log("Updated state with new coordinates:", updatedState);
+                        return updatedState;
+                    });
                 }
 
                 return latestPosition || null;
             }
         }
         return null;
-    }
+    }, null // Initial value of the derived store can be set to null or any relevant initial state
 );
 
 export { latestDevicePosition };
