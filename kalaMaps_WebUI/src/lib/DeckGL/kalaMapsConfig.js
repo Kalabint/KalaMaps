@@ -37,7 +37,7 @@ export const kalaMapLayerSettings = writable({
         height: 128,
         TimeRange_Config: {
           Current_TimeRange: 'P365D/PRESENT', // Can be a ISO8061 String or a Geoserver Timerange
-          TimeRangePresets: 'P365D/PRESENT',
+          TimeRangePresets: [ 'P365D/PRESENT', 'P180D/PRESENT', 'P90D/PRESENT' ],
         },
         dim_speed: '0:600',
         DIM_deviceid: '1,2,10,12,13,14,15,17,19,22,28,30,31,32,33,34,35,36,38',
@@ -70,7 +70,7 @@ export const kalaMapLayerSettings = writable({
         height: 128,
         TimeRange_Config: {
           Current_TimeRange: 'P3D/PRESENT', // Can be a ISO8061 String or a Geoserver Timerange
-          TimeRangePresets: 'P3D/PRESENT',
+          TimeRangePresets: [ 'P3D/PRESENT', 'P1D/PRESENT' ],
         },
         dim_speed: '0:600',
         DIM_deviceid: '1',
