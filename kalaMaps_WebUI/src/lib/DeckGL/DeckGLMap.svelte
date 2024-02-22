@@ -7,9 +7,14 @@
     import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
 
+
     // Variables
     let deck = null;
     let deckGLContainer = null;
+
+
+    $: $scatterplot_data, render(); // Reactive statement to automatically react to changes in scatterplot_data
+
     
      // Subscribe to the viewStateStore
     let viewState;
@@ -153,7 +158,7 @@ function createLayers() {
         render();
     });
 
-function render() {
+    function render() {
     if (deckGLContainer) {
         const layers = createLayers(); // Dynamically create layers based on current settings
 
@@ -171,10 +176,16 @@ function render() {
               // ... other Deck properties
             });
         } else {
-            updateDeckSize();
+            // When deck already exists, just update its layers and viewState
+            deck.setProps({
+              layers,
+              viewState
+            });
+            updateDeckSize(); // Ensure the deck size is correct after updates
         }
     }
 }
+
 
 function updateDeckSize() {
         if (deck && deckGLContainer) {

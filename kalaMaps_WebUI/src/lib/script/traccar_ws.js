@@ -1,5 +1,6 @@
 import { LiveData } from '../store.js'; // Adjust path as necessary
 import { writable, derived, get } from 'svelte/store';
+import { scatterplot_data } from '../DeckGL/kalaMapsConfig.js';
 
 let socket = null;
 
@@ -11,6 +12,13 @@ export function openTRCWebSocket() {
             const data = JSON.parse(event.data);
 
             LiveData.update(currentData => {
+                // New integration: Update scatterplot data with positions
+                if(data.positions) {
+                    updateScatterplotData(data.positions);
+                }
+
+
+
                 // Assuming devices and positions are objects indexed by their IDs
                 let updatedDevices = { ...currentData.devices };
                 let updatedPositions = { ...currentData.positions };
@@ -24,9 +32,6 @@ export function openTRCWebSocket() {
 
                 // Process new or updated positions
                 if (data.positions) {
-                    let Test = null;
-                    Test = get(LiveData);
-                    console.log(Test);
                     data.positions.forEach(position => {
                         // Update the device's positionId with the latest position
                         if (updatedDevices[position.deviceId]) {
@@ -55,4 +60,22 @@ export function openTRCWebSocket() {
         socket.onerror = (error) => console.error('WebSocket error:', error);
         socket.onclose = (event) => console.log('WebSocket connection closed', event);
     }
+}
+
+
+
+function updateScatterplotData(positions) {
+    console.log("Updating scatterplot data with new positions:", positions);
+    console.log("Current scatterplot data:", get(scatterplot_data));
+    scatterplot_data.update(currentData => {
+        // Map each incoming position to the required format
+        const newData = positions.map(position => ({
+            position: [position.longitude, position.latitude],
+            size: 5, // Example fixed size, can be adjusted dynamically
+            color: [255, 0, 0, 255] // Example fixed color, can be adjusted dynamically
+        }));
+
+        // Append new data to the existing scatterplot data
+        return [...currentData, ...newData];
+    });
 }
