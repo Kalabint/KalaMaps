@@ -1,10 +1,10 @@
 <script>
     import { onMount, onDestroy } from "svelte";
     import { Deck } from "@deck.gl/core";
-    import { GeoJsonLayer, BitmapLayer, ScatterplotLayer } from "@deck.gl/layers";
+    import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { viewStateStore } from '../store.js';
-    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data } from './kalaMapsConfig.js';
+    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
 
 
@@ -137,18 +137,42 @@ function createLayers() {
   } else {
     console.log('GEOSERVER settings are not available.');
   }
-
-    // Scatterplot Test, to see if i could add Live Data points to the Map
-    const data = get(scatterplot_data)
+ 
+    // Scatterplot Layer, all positions from Websocket
+    const dgl_scatterplot_data = get(scatterplot_data);
     layers['scatterplotLayer'] = new ScatterplotLayer({
     id: 'scatterplot-layer',
-    data: data,
+    data: dgl_scatterplot_data,
     getPosition: d => d.position,
     getRadius: d => d.size,
     getColor: d => d.color,
     radiusMinPixels: 2,
     pickable: true
   });
+
+  // Icon Layer Test
+  const ICON_MAPPING = {
+    marker: {x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128} // AnchorY for positioning ontop of the Datapoint
+  };
+  const dgl_lastPositions_data = get(iconLayer_data)
+  layers['LastLocationLayer'] = new IconLayer({
+    id: 'Last_Location-layer',
+    data: dgl_lastPositions_data,
+    pickable: true,
+    iconAtlas: 'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
+    iconMapping: ICON_MAPPING,
+    getIcon: d => 'marker', // Which Sprite to get
+    sizeUnits: 'meters', // Allows for Distance based Icon Scaling in Combination with Size{Min/Max}Pixels and SizeScale
+    sizeScale: 15,
+    sizeMinPixels: 30,
+    sizeMaxPixels: 75,
+    getPosition: d => d.coordinates,
+    getSize: d => d.size, // Directly uses 'size' from your data
+    getColor: d => d.color // Directly uses 'color' from your data
+  });
+
+
+
 
     // Convert the layers object to an array as required by Deck.GL
     return Object.values(layers);
@@ -167,8 +191,9 @@ function createLayers() {
               parent: deckGLContainer,
               width: window.innerWidth,
               height: window.innerHeight,
+	      maxPitch: 120,
               initialViewState: viewState,
-              controller: true,
+	      controller: {inertia: true, touchRotate: false},
               onViewStateChange: ({ viewState }) => {
                   viewStateStore.set(viewState);
               },
