@@ -10,7 +10,6 @@ export function updateScatterplotData(positions) {
             size: 5, // Example fixed size, can be adjusted dynamically
             color: [255, 0, 0, 255] // Example fixed color, can be adjusted dynamically
         }));
-            console.log("newData",newData);
         // Append new data to the existing scatterplot data
         return [...currentData, ...newData];
     });

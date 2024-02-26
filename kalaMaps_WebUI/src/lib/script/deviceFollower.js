@@ -1,22 +1,20 @@
 import { writable, derived } from 'svelte/store';
 import { LiveData, followDevice } from "../store.js";
-import { viewStateStore } from "../DeckGL/kalaMapsConfig"
+import { viewStateStore } from "../DeckGL/kalaMapsConfig";
 import { easeCubicInOut } from 'd3-ease';
 import { FlyToInterpolator } from '@deck.gl/core';
 
 const latestDevicePosition = derived(
     [LiveData, followDevice],
     ([$LiveData, $followDevice], set) => {
-        if ($followDevice && $followDevice !== null) { // null value indicates "Don't Follow"
+        if ($followDevice && $followDevice !== null) {
             const deviceId = $followDevice;
 
             if (deviceId !== null) {
                 const latestPosition = Object.values($LiveData.positions).find(position => position.deviceId === deviceId);
                 
                 if (latestPosition) {
-                    // Update viewStateStore directly here
                     viewStateStore.update(state => {
-                        console.log("Previous state:", state);
                         const updatedState = {
                             ...state,
                             longitude: latestPosition.longitude,
@@ -24,8 +22,10 @@ const latestDevicePosition = derived(
                             transitionDuration: 800,
                             transitionEasing: easeCubicInOut,
                             transitionInterpolator: new FlyToInterpolator({speed: 1.5}),
+                            transitionInterruption: 'SNAP_TO_END',
+                            // Update bearing if pitch > 15
+                            ...(state.pitch > 15 && {bearing: latestPosition.course})
                         };
-                        console.log("Updated state with new coordinates:", updatedState);
                         return updatedState;
                     });
                 }
