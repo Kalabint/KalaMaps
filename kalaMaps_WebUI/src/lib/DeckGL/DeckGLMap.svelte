@@ -3,8 +3,7 @@
     import { Deck } from "@deck.gl/core";
     import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
-    import { viewStateStore } from '../store.js';
-    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data } from './kalaMapsConfig.js';
+    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
 
 
@@ -191,9 +190,10 @@ function createLayers() {
               parent: deckGLContainer,
               width: window.innerWidth,
               height: window.innerHeight,
-	      maxPitch: 120,
+              depthTest: false,
+	            maxPitch: 120,
               initialViewState: viewState,
-	      controller: {inertia: true, touchRotate: false},
+	            controller: {inertia: true, touchRotate: false},
               onViewStateChange: ({ viewState }) => {
                   viewStateStore.set(viewState);
               },

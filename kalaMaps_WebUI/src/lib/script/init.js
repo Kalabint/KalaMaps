@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
-import { viewStateStore, sessionData, authorizedNetwork, deviceData } from "../store.js";
-import { kalaMapLayerSettings } from '../DeckGL/kalaMapsConfig.js';
+import { sessionData, authorizedNetwork, deviceData } from "../store.js";
+import { kalaMapLayerSettings, viewStateStore } from '../DeckGL/kalaMapsConfig.js';
 import { openTRCWebSocket } from "./traccar_ws";
 
 function initDeckGLView() {

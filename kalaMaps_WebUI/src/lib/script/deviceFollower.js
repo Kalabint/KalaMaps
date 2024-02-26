@@ -1,5 +1,6 @@
 import { writable, derived } from 'svelte/store';
-import { LiveData, viewStateStore, followDevice } from "../store.js";
+import { LiveData, followDevice } from "../store.js";
+import { viewStateStore } from "../DeckGL/kalaMapsConfig"
 import { easeCubicInOut } from 'd3-ease';
 import { FlyToInterpolator } from '@deck.gl/core';
 

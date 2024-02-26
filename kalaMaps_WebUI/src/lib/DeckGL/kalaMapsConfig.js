@@ -1,19 +1,30 @@
 import { writable } from 'svelte/store';
 
+// Initializes the store with the default map center and zoom level
+export const viewStateStore = writable({
+  longitude: 8.5403,
+  latitude: 47.378,
+  zoom: 15,
+  maxZoom: 25,
+  pitch: 0,
+  bearing: 0
+});
 
-   // Configuration for kalaMaps
-    export const kalaMapsLayerConfig = [
-        { minZoom: 0, maxZoom: 5, layerName: 'kalaMaps_10000m_2880min' },
-        { minZoom: 5, maxZoom: 9, layerName: 'kalaMaps_1000m_720min' },
-        { minZoom: 9, maxZoom: 10, layerName: 'kalaMaps_500m_360min' },
-        { minZoom: 10, maxZoom: 11, layerName: 'kalaMaps_256m_128min' },
-        { minZoom: 11, maxZoom: 12, layerName: 'kalaMaps_128m_64min' },
-        { minZoom: 12, maxZoom: 14, layerName: 'kalaMaps_64m_32min' },
-        { minZoom: 14, maxZoom: 18, layerName: 'kalaMaps_32m_16min' },
-        { minZoom: 18, maxZoom: 19, layerName: 'kalaMaps_16m_16min' },
-        { minZoom: 19, maxZoom: 21, layerName: 'kalaMaps_8m_16min' },
-        { minZoom: 21, maxZoom: 24, layerName: 'kalaMaps_LiveData' }
-      ];
+
+
+// Configuration for kalaMaps
+ export const kalaMapsLayerConfig = [
+     { minZoom: 0, maxZoom: 5, layerName: 'kalaMaps_10000m_2880min' },
+     { minZoom: 5, maxZoom: 9, layerName: 'kalaMaps_1000m_720min' },
+     { minZoom: 9, maxZoom: 10, layerName: 'kalaMaps_500m_360min' },
+     { minZoom: 10, maxZoom: 11, layerName: 'kalaMaps_256m_128min' },
+     { minZoom: 11, maxZoom: 12, layerName: 'kalaMaps_128m_64min' },
+     { minZoom: 12, maxZoom: 14, layerName: 'kalaMaps_64m_32min' },
+     { minZoom: 14, maxZoom: 18, layerName: 'kalaMaps_32m_16min' },
+     { minZoom: 18, maxZoom: 19, layerName: 'kalaMaps_16m_16min' },
+     { minZoom: 19, maxZoom: 21, layerName: 'kalaMaps_8m_16min' },
+     { minZoom: 21, maxZoom: 24, layerName: 'kalaMaps_LiveData' }
+   ];
 
 export const kalaMapLayerSettings = writable({
   GEOSERVER: {
