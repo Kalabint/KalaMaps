@@ -5,6 +5,7 @@
   import Button from '@smui/button';
   import Paper, { Content } from '@smui/paper';
   import { onDestroy } from 'svelte';
+  import { easeCubicInOut } from 'd3-ease';
 
   let pitch = 0.000;
   let bearing = 0.000;
@@ -13,11 +14,20 @@
   const unsubscribe = viewStateStore.subscribe(state => {
     pitch = state.pitch;
     // Correctly apply parseFloat to adjust the bearing's precision
-    bearing = parseFloat(state.bearing.toFixed(3));
+    bearing = parseFloat(state.bearing.toFixed(14));
   });
 
-  // Ensure store is updated reactively whenever pitch or bearing change
-  $: viewStateStore.update(state => ({ ...state, pitch, bearing }));
+// Ensure store is updated reactively whenever pitch or bearing change
+// and apply transition effects
+$: viewStateStore.update(state => ({
+  ...state,
+  pitch,
+  bearing,
+  transitionDuration: 100, // Duration in milliseconds
+  transitionEasing: easeCubicInOut, // Easing function
+  transitionInterruption: 'SNAP_TO_END'
+}));
+
 
   onDestroy(unsubscribe);
 
@@ -56,7 +66,7 @@
     bind:value={pitch}
     min={0}
     max={60}
-    step={0.001}
+    step={0.000000000000001}
     discrete
     label="Pitch"
   />
@@ -74,7 +84,7 @@
     bind:value={bearing}
     min={-180}
     max={180}
-    step={0.001}
+    step={0.0000000000000001}
     discrete
     label="Bearing"
   />
