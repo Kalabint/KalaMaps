@@ -202,11 +202,38 @@ function createLayers() {
             });
         } else {
             // When deck already exists, just update its layers and viewState
+            // Apply throttled layer updates
+            throttledUpdateLayers(layers);
             deck.setProps({
-              layers,
               viewState
             });
             updateDeckSize(); // Ensure the deck size is correct after updates
+        }
+    }
+}
+
+// Specific throttling for layer updates
+const throttledUpdateLayers = throttle((layers) => {
+    deck.setProps({ layers });
+}, 1000); // Adjust the interval as needed
+
+function throttle(func, limit) {
+    let lastFunc;
+    let lastRan;
+    return function() {
+        const context = this;
+        const args = arguments;
+        if (!lastRan) {
+            func.apply(context, args);
+            lastRan = Date.now();
+        } else {
+            clearTimeout(lastFunc);
+            lastFunc = setTimeout(function() {
+                if ((Date.now() - lastRan) >= limit) {
+                    func.apply(context, args);
+                    lastRan = Date.now();
+                }
+            }, limit - (Date.now() - lastRan));
         }
     }
 }
