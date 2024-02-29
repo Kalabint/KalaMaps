@@ -101,10 +101,6 @@ export const kalaMapLayerSettings = writable({
 
 
 export const scatterplot_data = writable([
-  { position: [8.536675598860770, 47.37375052716033], size: 20, color: [255, 0, 0, 255]},
-  { position: [8.5403, 47.3779], size: 50, color: [0, 255, 0, 255]},
-  { position: [8.5403, 47.3779], size: 50, color: [0, 0, 0, 255]},
-  { position: [8.5403, 47.3779], size: 10, color: [0, 0, 255, 255]}
 ])
 
 
