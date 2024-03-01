@@ -36,8 +36,10 @@ export function handleMapClick(info, event) {
     }
 }
 
-  async function queryOSRMAndDisplayRoute(manualStart, end) {
 
+
+
+async function queryOSRMAndDisplayRoute(manualStart, end) {
     const $LiveData = get(LiveData);
     const $followDevice = get(followDevice);
     let start = manualStart; // Default to manually clicked start location
@@ -51,27 +53,34 @@ export function handleMapClick(info, event) {
         }
     }
 
-
-
     const profile = 'foot'; // foot, car, bike
     const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
-
-
 
     try {
         const response = await fetch(osrmUrl);
         const data = await response.json();
         
-        // Create a layer for each route
-        const routeLayers = data.routes.map((route, index) => ({
-            id: `route-layer-${index}`,
-            data: [{ path: route.geometry.coordinates }],
-            widthMaxPixels: 10,
-            widthScale: 5,
-            widthMinPixels: 5,
-            getColor: index === 0 ? [255, 100, 100] : [100, 100, 255], // Differentiate the main and alternative routes by color
-            pickable: true,
-        }));
+        const zOffset = 10; // Define the Z offset value here
+
+        // Create a layer for each route with Z offset
+        const routeLayers = data.routes.map((route, index) => {
+            // Adjust each coordinate to add a Z offset
+            const adjustedCoordinates = route.geometry.coordinates.map(coord => [...coord, zOffset]);
+
+            return {
+                id: `route-layer-${index}`,
+                data: [{ path: adjustedCoordinates }],
+                widthMaxPixels: 10,
+                widthScale: 5,
+                widthMinPixels: 5,
+                getColor: index === 0 ? [255, 50, 50] : 
+                          index === 1 ? [100, 50, 255] : 
+                          index === 2 ? [50, 255, 50] :
+                                        [255, 255, 100],
+                pickable: true,
+                billboard: true
+            };
+        });
 
         // Update the store with the new route layer configurations
         routeLayerData.set(routeLayers);
@@ -80,3 +89,4 @@ export function handleMapClick(info, event) {
         routeLayerData.set([]); // Reset or handle error state as needed
     }
 }
+
