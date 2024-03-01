@@ -30,41 +30,48 @@ function onWebSocketOpen() {
 
 function onWebSocketMessage(event) {
     const data = JSON.parse(event.data);
-    console.log('WebSocket message received: ', data);
 
     LiveData.update(currentData => {
         let updatedDevices = { ...currentData.devices };
         let updatedPositions = { ...currentData.positions };
+        let updatedEvents = Array.isArray(currentData.events) ? [...currentData.events] : []; // Ensure it's an array.
 
+        // Update devices
         if (data.devices) {
             data.devices.forEach(device => {
                 updatedDevices[device.id] = { ...updatedDevices[device.id], ...device };
             });
         }
 
+        // Append new events if present
+        if (data.events && Array.isArray(data.events)) {
+            updatedEvents.push(...data.events); // Simpler append operation
+        }
+
+        // Update positions with a focus on keeping the latest one for each device
         if (data.positions) {
-            data.positions.forEach(position => {
-                if (updatedDevices[position.deviceId]) {
-                    updatedDevices[position.deviceId].positionId = position.id;
+            // First, clear existing positions for devices getting updates
+            data.positions.forEach(newPosition => {
+                Object.keys(updatedPositions).forEach(positionId => {
+                    if (updatedPositions[positionId].deviceId === newPosition.deviceId) {
+                        delete updatedPositions[positionId]; // Remove old positions for the device
+                    }
+                });
+            });
+
+            // Then, add new positions
+            data.positions.forEach(newPosition => {
+                updatedPositions[newPosition.id] = newPosition;
+                if (updatedDevices[newPosition.deviceId]) {
+                    updatedDevices[newPosition.deviceId].positionId = newPosition.id;
                 }
-                updatedPositions[position.id] = position;
             });
         }
 
-        // Optimized position cleanup to ensure only the latest position for each device is kept
-        Object.values(updatedDevices).forEach(device => {
-            if (device.positionId) {
-                Object.entries(updatedPositions).forEach(([positionId, position]) => {
-                    if (position.deviceId === device.id && positionId !== device.positionId) {
-                        delete updatedPositions[positionId];
-                    }
-                });
-            }
-        });
-
-        return { ...currentData, devices: updatedDevices, positions: updatedPositions };
+        return { ...currentData, devices: updatedDevices, positions: updatedPositions, events: updatedEvents };
     });
 }
+
 
 
 

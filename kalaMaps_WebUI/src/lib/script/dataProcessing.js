@@ -1,23 +1,43 @@
-import { LiveData } from '../store.js'; // Adjust path as necessary
+import { LiveData } from '../store.js';
 import { writable, derived, get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data } from '../DeckGL/kalaMapsConfig.js';
+import { updateViewStateWithLatestDevicePosition } from './deviceFollower.js';
 
-export function updateScatterplotData(positions) {
-    scatterplot_data.update(currentData => {
-        // Map each incoming position to the required format
-        const newData = positions.map(position => ({
-            position: [position.longitude, position.latitude],
-            size: 5, // Example fixed size, can be adjusted dynamically
-            color: [255, 0, 0, 255] // Example fixed color, can be adjusted dynamically
-        }));
-        // Append new data to the existing scatterplot data
-        return [...currentData, ...newData];
-    });
+// Entrypoint for the data processing script
+export function processData() {
+    extractLatLonPerDevice();
+    updateScatterplotData();
+    updateViewStateWithLatestDevicePosition();
+
 }
 
+function updateScatterplotData() {
+  const currentLiveData = get(LiveData); // Correctly access the current value of LiveData store
 
-export function extractLatLonPerDevice() {
-    const currentLiveData = get(LiveData); // Assume this function retrieves the current LiveData state
+  // Check if currentLiveData.positions exists and has data
+  if (!currentLiveData.positions || Object.keys(currentLiveData.positions).length === 0) {
+    console.warn("LiveData.positions hasn't any data yet");
+    return; // Early return to avoid further execution
+  }
+
+  const livePositions = Object.values(currentLiveData.positions);
+
+  scatterplot_data.update(currentData => {
+    const newData = livePositions.map(position => ({
+      position: [position.longitude, position.latitude],
+      size: 5, // Assuming a fixed size; adjust as needed
+      color: [255, 0, 0, 255] // Assuming a fixed color; adjust as needed
+    }));
+
+    // Directly return the new data array appended to currentData
+    return [...currentData, ...newData];
+  });
+}
+  
+
+
+function extractLatLonPerDevice() {
+    const currentLiveData = get(LiveData);
 
     // Initialize or retrieve the existing processed data structure
     let processedData = {}; // This could also be a fetching mechanism if the data is stored elsewhere

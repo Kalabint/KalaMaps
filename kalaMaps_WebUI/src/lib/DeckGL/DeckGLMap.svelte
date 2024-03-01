@@ -3,8 +3,10 @@
     import { Deck } from "@deck.gl/core";
     import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer, PathLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
-    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore } from './kalaMapsConfig.js';
+    import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore, routeLayerData, routePoints } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
+    import { processData } from "../script/dataProcessing.js";
+    import { LiveData } from "../store.js";
     import { handleMapClick } from '../script/osrm_router.js'
 
 
@@ -12,8 +14,11 @@
     let deck = null;
     let deckGLContainer = null;
 
-
-    $: $scatterplot_data, render(); // Reactive statement to automatically react to changes in scatterplot_data
+// React to Data Changes
+      $: if ($LiveData) {
+        processData();
+        render();
+    }
 
     
      // Subscribe to the viewStateStore
@@ -153,9 +158,9 @@ function createLayers() {
     data: dgl_scatterplot_data,
     getPosition: d => d.position,
     getRadius: d => d.size,
-    getColor: d => d.color,
+    getFillColor: d => d.color,
     radiusMinPixels: 2,
-    pickable: true
+    pickable: false
   });
 
   // Icon Layer Test
