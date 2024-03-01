@@ -1,10 +1,11 @@
 <script>
     import { onMount, onDestroy } from "svelte";
     import { Deck } from "@deck.gl/core";
-    import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer } from "@deck.gl/layers";
+    import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer, PathLayer } from "@deck.gl/layers";
     import { TileLayer } from '@deck.gl/geo-layers';
     import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
+    import { handleMapClick } from '../script/osrm_router.js'
 
 
     // Variables
@@ -137,6 +138,14 @@ function createLayers() {
     console.log('GEOSERVER settings are not available.');
   }
  
+  // Creating Route Layers
+  const routeDataLayers = get(routeLayerData);
+  if (routeDataLayers.length) {
+    routeDataLayers.forEach(layerConfig => {
+      layers[layerConfig.id] = new PathLayer(layerConfig);
+    });
+  }
+
     // Scatterplot Layer, all positions from Websocket
     const dgl_scatterplot_data = get(scatterplot_data);
     layers['scatterplotLayer'] = new ScatterplotLayer({
@@ -187,6 +196,7 @@ function createLayers() {
 
         if (!deck) {
             deck = new Deck({
+              onClick: handleMapClick, // Use the handleMapClick function
               parent: deckGLContainer,
               width: window.innerWidth,
               height: window.innerHeight,
