@@ -101,8 +101,14 @@ export const kalaMapLayerSettings = writable({
 
 
 export const scatterplot_data = writable([
-])
+]);
 
 
 export const iconLayer_data = writable([
-])
+]);
+
+export const routeLayerData = writable([
+]);
+
+export const routePoints = writable([
+]);
