@@ -79,7 +79,9 @@ async function queryOSRMAndDisplayRoute(manualStart, end) {
                           index === 2 ? [50, 255, 50] :
                                         [255, 255, 100],
                 pickable: true,
-                billboard: true
+                billboard: true,
+                capRounded: true,
+                jointRounded: true
             };
         });
 
