@@ -53,14 +53,15 @@ async function queryOSRMAndDisplayRoute(manualStart, end) {
         }
     }
 
-    const profile = 'foot'; // foot, car, bike
-    const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
+    const profile = 'car'; // foot, car, bike
+    
+    const osrmUrl = `https://routing.openstreetmap.de/routed-${profile}/route/v1/${profile}/${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
 
     try {
         const response = await fetch(osrmUrl);
         const data = await response.json();
         
-        const zOffset = 10; // Define the Z offset value here
+        const zOffset = 1; // Define the Z offset value here
 
         // Create a layer for each route with Z offset
         const routeLayers = data.routes.map((route, index) => {

@@ -230,7 +230,7 @@ function createLayers() {
 // Specific throttling for layer updates
 const throttledUpdateLayers = throttle((layers) => {
     deck.setProps({ layers });
-}, 1000); // Adjust the interval as needed
+}, 250); // Adjust the interval as needed
 
 function throttle(func, limit) {
     let lastFunc;

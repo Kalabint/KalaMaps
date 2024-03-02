@@ -2,6 +2,8 @@ import { get } from 'svelte/store';
 import { sessionData, authorizedNetwork, deviceData } from "../store.js";
 import { kalaMapLayerSettings, viewStateStore } from '../DeckGL/kalaMapsConfig.js';
 import { openTRCWebSocket } from "./traccar_ws";
+import { easeSinOut } from 'd3-ease';
+import { FlyToInterpolator } from '@deck.gl/core';
 
 function initDeckGLView() {
     
@@ -17,8 +19,14 @@ function initDeckGLView() {
     // Conditionally adding properties if they exist and have a value
     if (currentSession.longitude !== undefined && currentSession.longitude !== 0) updates.longitude = currentSession.longitude;
     if (currentSession.latitude !== undefined && currentSession.latitude !== 0) updates.latitude = currentSession.latitude;
-    if (currentSession.zoom !== undefined && currentSession.zoom !== 0) updates.zoom = currentSession.zoom;    
-    console.log('Updates', currentSession.longitude, currentSession.latitude, currentSession.zoom, updates);
+    if (currentSession.zoom !== undefined && currentSession.zoom !== 0) updates.zoom = currentSession.zoom;
+
+    // Always add these properties for transitioning
+    //updates.transitionDuration = 3000;
+    //updates.transitionEasing = easeSinOut; 
+    //updates.transitionInterpolator = new FlyToInterpolator({speed: 1.5});
+    //updates.transitionInterruption = 'IGNORE';
+    
     // Update viewStateStore only if there are properties to update
     if (Object.keys(updates).length > 0) {
         viewStateStore.update(currentViewState => ({ ...currentViewState, ...updates }));

@@ -5,15 +5,8 @@
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
   import LoadingScreen from './lib/UI/LoadingScreen.svelte';
   import { writable } from 'svelte/store';
-  // import StatusMessage from '.lib/UI/StatusMessage.svelte'
-  import { latestDevicePosition } from './lib/script/deviceFollower.js';
-
-   // Example reactive statement to handle latestDevicePosition updates
- $: if ($latestDevicePosition) {
-    console.log("Latest position:", $latestDevicePosition);
-    // Additional logic to handle the latest device position
-  }
-
+  // import StatusMessage from '.lib/UI/StatusMessage.svelte';
+  
 
   let showLoadingScreen = writable(false); // Set to true upon authentication
 
