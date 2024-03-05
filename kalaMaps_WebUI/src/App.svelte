@@ -75,7 +75,7 @@
 
 .kalaMapsSettingsButton {
   position: absolute;
-  top: 57px;
+  top: 40px;
   left: 10px;
   color: white;
   background: rgba(0,0,0,0.5);

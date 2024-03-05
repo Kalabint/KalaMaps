@@ -57,7 +57,7 @@
     width: fit-content;
     position: fixed;
     left: 0px;
-    top: 75px;
+    top: 80px;
     bottom: 60px;
     transform: translateX(-100%);
     transition: transform 0.3s ease;
