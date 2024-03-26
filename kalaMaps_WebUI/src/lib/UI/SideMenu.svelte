@@ -77,7 +77,7 @@
 
   .top-app-bar-container {
     width: 100%;
-    height: 40px;
+    height: 70px;
     border: 0px solid
       var(--mdc-theme-text-hint-on-background, rgba(0, 0, 0, 0.1));
     margin: 0 18px 18px 0;
