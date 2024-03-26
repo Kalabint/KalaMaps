@@ -6,7 +6,7 @@
     import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore, routeLayerData, routePoints } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
     import { processData } from "../script/dataProcessing.js";
-    import { LiveData } from "../store.js";
+    import { LiveData, selectedDeviceIDs } from "../store.js";
     import { handleMapClick } from '../script/osrm_router.js'
 
 
@@ -53,6 +53,9 @@
 
     // Custom function to fetch WMS tiles for kalaMaps
 const fetchWMSTile = (x, y, z, kmlayerConfig) => {
+      // Check if selectedDeviceIDs is empty and set DIM_deviceid accordingly
+      const selectedIDs = get(selectedDeviceIDs);
+      const DIM_deviceid = selectedIDs.length > 0 ? selectedIDs.join(',') : kmlayerConfig.WMS.DIM_deviceid;
       const baseUrl = kmlayerConfig.baseUrl;
       const params = {
         service: 'WMS',
@@ -61,13 +64,13 @@ const fetchWMSTile = (x, y, z, kmlayerConfig) => {
         layers: kmlayerConfig.WMS.layers,
         styles: kmlayerConfig.WMS.SLD_Config.styles[kmlayerConfig.WMS.SLD_Config.styles_index],
         format: 'image/png',
-        transparent: true,
+        transparent: 'true',
         srs: kmlayerConfig.WMS.srs,
         TILEMATRIXSET: kmlayerConfig.WMS.TILEMATRIXSET,
         width: kmlayerConfig.WMS.width,
         height: kmlayerConfig.WMS.height,
         bbox: tileToBBOX(x, y, z),
-        ...(kmlayerConfig.WMS.DIM_deviceid && { DIM_deviceid: kmlayerConfig.WMS.DIM_deviceid }), // Conditional inclusion
+        DIM_deviceid,
         ...(kmlayerConfig.WMS.TimeRange_Config.Current_TimeRange && { time: kmlayerConfig.WMS.TimeRange_Config.Current_TimeRange }), // Conditional inclusion
         ...(kmlayerConfig.WMS.dim_speed && { dim_speed: kmlayerConfig.WMS.dim_speed }) // Conditional inclusion
       };
@@ -163,7 +166,7 @@ function createLayers() {
     pickable: false
   });
 
-  // Icon Layer Test
+  // Device Icon Layer
   const ICON_MAPPING = {
     marker: {x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128} // AnchorY for positioning ontop of the Datapoint
   };

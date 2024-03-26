@@ -17,3 +17,4 @@ export const authorizedNetwork = writable(false);
 
 export const followDevice = writable(null);
 export const websocket_connection_lost = writable(false);
+export const selectedDeviceIDs = writable([]);
