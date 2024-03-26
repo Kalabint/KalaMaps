@@ -11,9 +11,11 @@ export function updateViewStateWithLatestDevicePosition() {
     if ($followDevice) {
         const deviceId = $followDevice;
         const latestPosition = Object.values($LiveData.positions).find(position => position.deviceId === deviceId);
-        console.log("Latest PostitiondeviceFollower: ", latestPosition)
+        console.log("Latest PositionDeviceFollower: ", latestPosition);
         if (latestPosition) {
             viewStateStore.update(state => {
+                const minSpeedInKmH = 4; // Min Speed for turning the Map View into Travel direction
+                const minSpeedInKnots = minSpeedInKmH * 0.539957; // MinSpeedKmH to Knots Conversion
                 const updatedState = {
                     ...state,
                     longitude: latestPosition.longitude,
@@ -22,8 +24,7 @@ export function updateViewStateWithLatestDevicePosition() {
                     transitionEasing: easeCubicInOut,
                     transitionInterpolator: new FlyToInterpolator({speed: 1.5}),
                     transitionInterruption: 'SNAP_TO_END',
-                    // Update bearing if pitch > 15
-                    ...(state.pitch > 15 && {bearing: latestPosition.course})
+                    ...(state.pitch > 15 && latestPosition.speed > minSpeedInKnots && {bearing: latestPosition.course}),
                 };
                 return updatedState;
             });
