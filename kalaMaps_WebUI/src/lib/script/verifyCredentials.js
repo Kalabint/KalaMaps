@@ -1,5 +1,5 @@
 import { isAuthenticated, sessionData, deviceData } from "../store.js";
-import { initDeckGLView } from "./init.js";
+import { initDeckGLView, selectedAllDeviceIDs } from "./init.js";
 
 
 // Adjusted function to fetch device data and index it by ID
@@ -25,7 +25,9 @@ function fetchDeviceData() {
         }, {});
         
         deviceData.set(indexedByDeviceId); // Update deviceData with the data indexed by deviceId
+        selectedAllDeviceIDs();
         console.log("Got API Device INFO", indexedByDeviceId);
+
     });
 }
 

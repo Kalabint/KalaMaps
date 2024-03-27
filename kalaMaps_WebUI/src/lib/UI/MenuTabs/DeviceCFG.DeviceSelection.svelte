@@ -5,7 +5,9 @@
   import Icon from '@smui/icon-button';
   import Switch from '@smui/switch';
   import FormField from '@smui/form-field';
-
+  import Button from '@smui/button';
+  
+  
   let localSelectedDeviceIDs = []; // Local state to interact with the Switch component
   selectedDeviceIDs.subscribe(value => {
     localSelectedDeviceIDs = value; // Keep local state in sync with store
@@ -42,7 +44,13 @@
 </script>
 
 <div class="device-list">
-  <button on:click="{toggleAllDevices}">Toggle All Devices</button>
+  <Button on:click={toggleAllDevices} style="margin-bottom: 8px;">
+    {#if $selectedDeviceIDs.length === Object.values($devices).length}
+      Deselect all 
+    {:else}
+      Select all Devices
+    {/if}
+  </Button>
   <List>
     {#each $devices as device (device.deviceId)}
     <Item class="device-item">
@@ -61,7 +69,6 @@
     </Item>
     {/each}
   </List>
-  <pre class="status">Selected: {$selectedDeviceIDs.join(', ')}</pre>
 </div>
 
 
