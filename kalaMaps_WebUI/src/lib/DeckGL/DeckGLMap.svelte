@@ -118,7 +118,6 @@ function createLayers() {
           // Assume kalaMapsLayerConfig is an array of configurations, each with a minZoom, maxZoom, and layerName
           let shouldAdjustLayerVisibility = kmlayerConfig.layerToggle === true;
           if (shouldAdjustLayerVisibility == true){
-            console.log(z);
             const GeoServerlayerName = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
             kmlayerConfig.WMS.layers = GeoServerlayerName.layerName;
           };
@@ -216,6 +215,16 @@ function createLayers() {
                   viewStateStore.set(viewState);
               },
               layers, // Use dynamically created layers
+              getTooltip: ({object}) => object && {
+                text: `Device ID: ${object.deviceId}\nLocation: (${object.coordinates[1]}, ${object.coordinates[0]})`,
+                style: {
+                  backgroundColor: 'rgba(255, 255, 255, 0.9)',
+                  fontSize: '12px',
+                  color: 'rgb(0, 0, 0)',
+                  padding: '5px',
+                  borderRadius: '8px'
+                }
+              }
               // ... other Deck properties
             });
         } else {
