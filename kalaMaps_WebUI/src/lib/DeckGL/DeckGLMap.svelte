@@ -216,7 +216,7 @@ function createLayers() {
               },
               layers, // Use dynamically created layers
               getTooltip: ({object}) => object && {
-                text: `Device ID: ${object.deviceId}\nLocation: (${object.coordinates[1]}, ${object.coordinates[0]})`,
+                text: `Device: ${object.name}(ID: ${object.deviceId})\nLocation: (${object.coordinates[1]}, ${object.coordinates[0]})`,
                 style: {
                   backgroundColor: 'rgba(255, 255, 255, 0.9)',
                   fontSize: '12px',

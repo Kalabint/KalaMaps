@@ -1,4 +1,4 @@
-import { LiveData } from '../store.js';
+import { LiveData, deviceData } from '../store.js';
 import { writable, derived, get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data } from '../DeckGL/kalaMapsConfig.js';
 import { updateViewStateWithLatestDevicePosition } from './deviceFollower.js';
@@ -38,6 +38,7 @@ function updateScatterplotData() {
 
 function extractLatLonPerDevice() {
     const currentLiveData = get(LiveData);
+    const currentDeviceData = get(deviceData);
 
     // Initialize or retrieve the existing processed data structure
     let processedData = {}; // This could also be a fetching mechanism if the data is stored elsewhere
@@ -57,6 +58,7 @@ function extractLatLonPerDevice() {
                 size: 5,
                 color: [0, 128, 0, 255],
                 deviceId: deviceId,
+                name: currentDeviceData[deviceId].name,
                 category: 'default' // This should be dynamically determined as needed
             };
         }
