@@ -64,3 +64,30 @@ function authorizedNetworkCheck() {
 
 export { initDeckGLView, authorizedNetworkCheck, selectedAllDeviceIDs };
 
+let previousConfigJSON = ""; // Initial empty JSON representation of the previous config
+
+setInterval(() => {
+    const currentConfig = get(kalaMapLayerSettings);
+    const selectedIDs = get(selectedDeviceIDs).join(',');
+    // Add selectedDeviceIDs to the currentConfig for comparison and hashing
+    const currentConfigWithIDs = { ...currentConfig, selectedIDs };
+
+    const currentConfigJSON = JSON.stringify(currentConfigWithIDs);
+
+    if (currentConfigJSON !== previousConfigJSON) {
+        const unixTimestamp = Math.floor(Date.now() / 1000);
+        if (currentConfig && currentConfig.GEOSERVER) {
+            Object.values(currentConfig.GEOSERVER).forEach(config => {
+                if (config.deckgl && config.deckgl.id) {
+                    // Append Unix timestamp to deckgl.id
+                    config.deckgl.id = `${config.deckgl.id.split('-')[0]}-${unixTimestamp}`;
+                }
+            });
+            // Update the previousConfigJSON with the current one for the next comparison
+            previousConfigJSON = JSON.stringify({ ...currentConfig, selectedIDs });
+
+            // Since the object was modified, update the Svelte store if necessary
+            // kalaMapLayerSettings.set(currentConfig); // Uncomment if direct setting is appropriate or use update method
+        }
+    }
+}, 1000);
