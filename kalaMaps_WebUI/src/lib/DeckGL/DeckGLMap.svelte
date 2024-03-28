@@ -1,4 +1,4 @@
-<script>
+<script lang=ts>
     import { onMount, onDestroy } from "svelte";
     import { Deck } from "@deck.gl/core";
     import { GeoJsonLayer, BitmapLayer, ScatterplotLayer, IconLayer, PathLayer } from "@deck.gl/layers";
@@ -7,7 +7,7 @@
     import { get } from 'svelte/store';
     import { processData } from "../script/dataProcessing.js";
     import { LiveData, selectedDeviceIDs } from "../store.js";
-    import { handleMapClick } from '../script/osrm_router.js'
+    import { handleMapClick } from '../script/osrm_router.js';
 
 
     // Variables

@@ -64,7 +64,7 @@ function extractLatLonPerDevice() {
 
     // Convert the object back to an array for compatibility with visualization libraries if necessary
     const processedDataArray = Object.values(processedData);
-    console.log('Processed icon layer data: ', processedDataArray);
+    // console.log('Processed icon layer data: ', processedDataArray);
 
     iconLayer_data.set(processedDataArray); // Update the iconLayer_data store with the processed data
 }

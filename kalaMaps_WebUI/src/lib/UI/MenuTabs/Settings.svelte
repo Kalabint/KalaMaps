@@ -43,7 +43,7 @@ $: viewStateStore.update(state => ({
 <div>
   <Paper variant="unelevated">
     <Content>
-      General Settings, Loading Screen, etc.
+      General Settings
     </Content>
   </Paper>
 </div>
