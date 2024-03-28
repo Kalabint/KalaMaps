@@ -4,14 +4,20 @@ import { viewStateStore } from "../DeckGL/kalaMapsConfig";
 import { easeCubicInOut } from 'd3-ease';
 import { FlyToInterpolator } from '@deck.gl/core';
 
+// Throttling mechanism
+let isThrottled = false;
+
 export function updateViewStateWithLatestDevicePosition() {
+    if (isThrottled) return; // Exit if the function call is throttled
+    isThrottled = true;
+    setTimeout(() => { isThrottled = false; }, 500); // Reset throttling after 250ms
+
     const $LiveData = get(LiveData);
     const $followDevice = get(followDevice);
 
     if ($followDevice) {
         const deviceId = $followDevice;
         const latestPosition = Object.values($LiveData.positions).find(position => position.deviceId === deviceId);
-        console.log("Latest PositionDeviceFollower: ", latestPosition);
         if (latestPosition) {
             viewStateStore.update(state => {
                 const minSpeedInKmH = 4; // Min Speed for turning the Map View into Travel direction
