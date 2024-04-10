@@ -37,32 +37,43 @@ function updateScatterplotData() {
 
 
 function extractLatLonPerDevice() {
-    const currentLiveData = get(LiveData);
-    const currentDeviceData = get(deviceData);
+  const currentLiveData = get(LiveData);
+  const currentDeviceData = get(deviceData);
 
-    // Initialize or retrieve the existing processed data structure
-    let processedData = {}; // This could also be a fetching mechanism if the data is stored elsewhere
+  // Initialize or retrieve the existing processed data structure
+  let processedData = {}; // This could also be a fetching mechanism if the data is stored elsewhere
 
-    Object.values(currentLiveData.positions).forEach(position => {
-        const deviceId = position.deviceId;
+  Object.values(currentLiveData.positions).forEach(position => {
+      const deviceId = position.deviceId;
 
-        // Check if the device already exists in the processed data
-        if (processedData.hasOwnProperty(deviceId)) {
-            // Update only the coordinates for existing device IDs
-            processedData[deviceId].coordinates = [position.longitude, position.latitude];
-        } else {
-            // Create new entries for missing device IDs
-            processedData[deviceId] = {
-                coordinates: [position.longitude, position.latitude],
-                icon: 'default', // Adjust as necessary
-                size: 5,
-                color: [0, 128, 0, 255],
-                deviceId: deviceId,
-                name: currentDeviceData[deviceId].name,
-                category: 'default' // This should be dynamically determined as needed
-            };
-        }
-    });
+      // Initially set up the object without the name
+      let deviceEntry = {
+          coordinates: [position.longitude, position.latitude],
+          icon: 'default', // Adjust as necessary
+          size: 5,
+          color: [0, 128, 0, 255],
+          deviceId: deviceId,
+          category: 'default' // This should be dynamically determined as needed
+      };
+
+      // Conditionally add the name if it exists and is not empty
+      if (currentDeviceData[deviceId] && currentDeviceData[deviceId].name) {
+          deviceEntry.name = currentDeviceData[deviceId].name;
+      }
+
+      // Check if the device already exists in the processed data
+      if (processedData.hasOwnProperty(deviceId)) {
+          // Update only the coordinates for existing device IDs
+          processedData[deviceId].coordinates = deviceEntry.coordinates;
+          // Conditionally update the name if it exists
+          if (deviceEntry.name) {
+              processedData[deviceId].name = deviceEntry.name;
+          }
+      } else {
+          // Create new entries for missing device IDs
+          processedData[deviceId] = deviceEntry;
+      }
+  });
 
     // Convert the object back to an array for compatibility with visualization libraries if necessary
     const processedDataArray = Object.values(processedData);
