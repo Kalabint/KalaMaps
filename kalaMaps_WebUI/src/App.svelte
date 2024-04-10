@@ -5,7 +5,8 @@
   import SettingsOverlay from './lib/UI/SideMenu.svelte';
   import LoadingScreen from './lib/UI/LoadingScreen.svelte';
   import { writable } from 'svelte/store';
-  // import StatusMessage from '.lib/UI/StatusMessage.svelte';
+  import StatusMessage from './lib/UI/StatusMessage.svelte';
+  import DeviceStatus from  './lib/UI/DeviceStatus.svelte';
   
 
   let showLoadingScreen = writable(false); // Set to true upon authentication
@@ -96,6 +97,8 @@
       <button class="kalaMapsSettingsButton material-icons" on:click={toggleOverlay}>build</button>
     </div>
     <SettingsOverlay />
+    <DeviceStatus />
+    <StatusMessage />
   {:else}
     <LoginForm/>
   {/if}
