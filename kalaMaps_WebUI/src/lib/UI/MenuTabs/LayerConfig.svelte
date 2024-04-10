@@ -4,6 +4,7 @@
   import Select, { Option } from '@smui/select';
   import SveltyPicker from 'svelty-picker';
   import { kalaMapLayerSettings } from '../../DeckGL/kalaMapsConfig.js';
+  import DateTimePicker from './LayerConfig.DateTimePicker.svelte';
 
   let customTimeRangeSelection = {}; // Initialize as empty object
 
@@ -73,3 +74,14 @@
     </Panel>
   </Accordion>
 {/each}
+
+<DateTimePicker />
+
+
+<style>
+.mdc-menu-surface--open {
+  z-index: 9999 !important; /* Increase to ensure it's on top */
+}
+
+
+</style>
