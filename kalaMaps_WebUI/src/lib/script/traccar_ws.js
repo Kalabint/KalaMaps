@@ -76,15 +76,20 @@ function onWebSocketMessage(event) {
 
 
 function onWebSocketClose(event) {
-    console.log('WebSocket connection closed', event);
+    console.log('WebSocket connection closed, starting Reconnection Routine...', event);
     if (!firstAttemptTime) firstAttemptTime = new Date();
+    console.log(firstAttemptTime)
     attemptReconnect();
 }
 
 
 function onWebSocketError(error) {
-    console.error('WebSocket error:', error);
+    console.error('WebSocket error:', error, '. Checking if Reopening is possible...');
+    if (socket.readyState === WebSocket.CLOSED) {
+        onWebSocketClose();
+    }
 }
+
 
 
 function attemptReconnect() {
@@ -99,11 +104,18 @@ function attemptReconnect() {
 
     let reconnectInterval = calculateReconnectInterval(elapsed);
     setTimeout(() => {
-        if (!websocket_connection_lost) {
+        let connectionLost = false;
+        const unsubscribe = websocket_connection_lost.subscribe(value => {
+            connectionLost = value;
+        });
+        unsubscribe(); // Immediately unsubscribe after getting the current value
+    
+        if (!connectionLost) {
             console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
             openTRCWebSocket();
         }
     }, reconnectInterval * 1000);
+       
 }
 
 
