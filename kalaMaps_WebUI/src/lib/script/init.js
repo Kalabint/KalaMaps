@@ -45,7 +45,7 @@ function selectedAllDeviceIDs() {
 
 
 function authorizedNetworkCheck() {
-    fetch('https://media.example.com/kalaMaps/geoserver/KalaMaps/wms')
+    return fetch('https://media.example.com/kalaMaps/geoserver/KalaMaps/wms')
         .then(response => {
             if (response.ok) {
                 console.log('GeoServer is up and running');
@@ -56,7 +56,6 @@ function authorizedNetworkCheck() {
             }
         })
         .catch(error => {
-            // More specific error handling could be implemented here
             console.error('Network error occurred:', error.message);
             authorizedNetwork.set(false);
         });
