@@ -6,7 +6,7 @@
     import { kalaMapsLayerConfig, kalaMapLayerSettings, scatterplot_data, iconLayer_data, viewStateStore, routeLayerData, routePoints } from './kalaMapsConfig.js';
     import { get } from 'svelte/store';
     import { processData } from "../script/dataProcessing.js";
-    import { LiveData, selectedDeviceIDs } from "../store.js";
+    import { LiveData, selectedDeviceIDs, authorizedNetwork } from "../store.js";
     import { handleMapClick } from '../script/osrm_router.js';
 
 
@@ -121,8 +121,11 @@ function createLayers() {
             const GeoServerlayerName = kalaMapsLayerConfig.find(c => z >= c.minZoom && z <= c.maxZoom);
             kmlayerConfig.WMS.layers = GeoServerlayerName.layerName;
           };
-          if (z >= kmlayerConfig.minVisibleZoom && z <= kmlayerConfig.maxVisibleZoom) {
-            return fetchWMSTile(x, y, z, kmlayerConfig);
+          const authorizedNetworkCheck = get(authorizedNetwork);
+          if (authorizedNetworkCheck == true) {
+            if (z >= kmlayerConfig.minVisibleZoom && z <= kmlayerConfig.maxVisibleZoom) {
+              return fetchWMSTile(x, y, z, kmlayerConfig);
+            }
           }
           return null; // Return null if zoom level is outside the specified range
       },
