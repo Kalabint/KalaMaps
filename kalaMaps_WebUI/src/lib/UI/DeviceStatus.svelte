@@ -30,10 +30,15 @@
       if (!speedGauge && document.getElementById('speed-gauge')) {
         speedGauge = new JustGage({
           id: "speed-gauge",
+          pointer: true,
+          decimals: 2,
           value: 0,
           min: 0,
           max: 200,
-          title: "Speed (km/h)",
+          label: "Speed (km/h)",
+          gaugeWidthScale: 0.6,
+          counter: true,
+          customSectors: [justGaugeTurboRamp],
         });
       }
 
@@ -44,9 +49,11 @@
         rpmGauge = new JustGage({
           id: "rpm-gauge",
           value: 0,
+          pointer: true,
           min: 0,
           max: 6000,
-          title: "RPM",
+          label: "RPM",
+          counter: true,
         });
       }
 
