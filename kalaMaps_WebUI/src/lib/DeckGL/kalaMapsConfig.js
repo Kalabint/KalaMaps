@@ -52,7 +52,7 @@ export const kalaMapLayerSettings = writable({
           CustomTimeRange: '2024-01-02T00:00:00/2024-02-02T00:00:00',
         },
         dim_speed: '0:600',
-        DIM_deviceid: '1,2,10,12,13,14,15,17,19,22,28,30,31,32,33,34,35,36,38',
+        DIM_deviceid: '',
       },
       deckgl: {
         id: 'kalaMapsLayer_History',
