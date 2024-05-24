@@ -7,12 +7,10 @@
   let initAttempted = false;
   let ignitionOn = false;
   let rpmShouldDisplay = false;
-  let telemetryShouldDisplay = false;
 
   function updateDisplayConditions() {
     const screenWidth = window.innerWidth;
     rpmShouldDisplay = screenWidth > 800; // Example breakpoint for RPM gauge
-    telemetryShouldDisplay = screenWidth > 1200; // Example breakpoint for telemetry table
   }
 
 
@@ -105,10 +103,6 @@
 
   $: if (!$followDevice || !rpmShouldDisplay) {
     cleanupGauges();
-  }
-
-  $: if (!telemetryShouldDisplay) {
-    cleanupRpmGauge();
   }
 
   function cleanupGauges() {
@@ -213,22 +207,16 @@
     z-index: 1000;
   }
 
-  .gauge-container, .telemetry-container {
+  .gauge-container {
     flex: none;
     background: #fff;
-    border-radius: 8px;
+    border-radius: 2px;
     box-shadow: 0 -2px 10px rgba(0,0,0,0.3);
-    margin: 0 5px;
+    margin: 0 0px;
   }
 
   .gauge-container {
     width: 300px;
-  }
-
-  .telemetry-container {
-    width: auto;
-    padding: 10px;
-    overflow-x: auto;
   }
 
   .data-table {
