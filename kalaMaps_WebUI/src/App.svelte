@@ -7,6 +7,7 @@
   import { writable } from 'svelte/store';
   import StatusMessage from './lib/UI/StatusMessage.svelte';
   import DeviceStatus from  './lib/UI/DeviceStatus.svelte';
+  import FuturePositionStats from  './lib/UI/FuturePositionStats.svelte';
   
 
   let showLoadingScreen = writable(false); // Set to true upon authentication
@@ -98,6 +99,7 @@
     </div>
     <SettingsOverlay />
     <DeviceStatus />
+    <FuturePositionStats />
     <StatusMessage />
   {:else}
     <LoginForm/>
