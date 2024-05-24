@@ -45,21 +45,24 @@ function selectedAllDeviceIDs() {
 
 
 function authorizedNetworkCheck() {
-    return fetch('https://media.example.com/kalaMaps/geoserver/KalaMaps/wms')
-        .then(response => {
-            if (response.ok) {
-                console.log('GeoServer is up and running');
-                authorizedNetwork.set(true);
-            } else {
-                console.log('GeoServer is down');
-                authorizedNetwork.set(false);
-            }
-        })
-        .catch(error => {
-            console.error('Network error occurred:', error.message);
+    return fetch('https://media.example.com/kalaMaps/geoserver/KalaMaps/wms', {
+        credentials: 'include'  // This will ensure cookies are included in the request
+    })
+    .then(response => {
+        if (response.ok) {
+            console.log('GeoServer is up and running');
+            authorizedNetwork.set(true);
+        } else {
+            console.log(`GeoServer is down, status: ${response.status}`);
             authorizedNetwork.set(false);
-        });
+        }
+    })
+    .catch(error => {
+        console.error('Network error occurred:', error.message);
+        authorizedNetwork.set(false);
+    });
 }
+
 
 export { initDeckGLView, authorizedNetworkCheck, selectedAllDeviceIDs };
 

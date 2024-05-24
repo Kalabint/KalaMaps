@@ -32,8 +32,8 @@
 
   // React to unauthorized network access
   $: if ($authorizedNetwork == false) {
-    console.log('Unauthorized network detected, showing banner');
-    BannerGeoserverError.set(true);
+    console.log('Checking Geoserver Status...');
+    RetryGeoserverCheck();
   }
 
   async function RetryGeoserverCheck() {
