@@ -133,7 +133,7 @@ const handleSubmit = async () => {
       <input name="email" placeholder="Username" bind:value={email} />
   
       <label>Password</label>
-      <input name="password" type="password" bind:value={password} />
+      <input name="password" type="current-password" bind:value={password} />
   
       <button type="submit">
         {#if isLoading}Logging in...{:else}Log in 🔒{/if}
