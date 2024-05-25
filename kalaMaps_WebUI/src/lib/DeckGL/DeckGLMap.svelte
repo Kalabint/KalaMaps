@@ -218,7 +218,9 @@ function createLayers() {
                   viewStateStore.set(viewState);
               },
               layers, // Use dynamically created layers
-              getTooltip: ({object}) => object && {
+              getTooltip: ({ object }) => {
+               if (object && object.coordinates && object.coordinates.length >= 2) {
+                 return {
                 text: `Device: ${object.name}(ID: ${object.deviceId})\nLocation: (${object.coordinates[1]}, ${object.coordinates[0]})`,
                 style: {
                   backgroundColor: 'rgba(255, 255, 255, 0.9)',
@@ -227,7 +229,11 @@ function createLayers() {
                   padding: '5px',
                   borderRadius: '8px'
                 }
+                 };
+               }
+               return null; // or return a default tooltip or empty object if preferred
               }
+              
               // ... other Deck properties
             });
         } else {
