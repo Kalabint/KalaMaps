@@ -4,29 +4,42 @@ import { kalaMapLayerSettings, viewStateStore } from '../DeckGL/kalaMapsConfig.j
 import { openTRCWebSocket } from "./traccar_ws";
 import { easeSinOut } from 'd3-ease';
 import { FlyToInterpolator } from '@deck.gl/core';
+import { getInitialViewStateFromURL, initializeViewStateSubscription } from './viewstateXurl'; // Import the helper module
 
 function initDeckGLView() {
-   
     // Check if the network is authorized
     authorizedNetworkCheck();
-    
+
+    // Get the initial viewState from URL if available
+    const initialViewStateFromURL = getInitialViewStateFromURL();
+
+    // Init URL Updater
+    initializeViewStateSubscription();
+
     // Get the current session data
     const currentSession = get(sessionData);
+
+    // Get the initial viewState from viewStateStore if URL and session data are not available
+    let initialViewStateFromStore = get(viewStateStore);
 
     // Object to store the updates
     let updates = {};
 
-    // Conditionally adding properties if they exist and have a value
-    if (currentSession.longitude !== undefined && currentSession.longitude !== 0) updates.longitude = currentSession.longitude;
-    if (currentSession.latitude !== undefined && currentSession.latitude !== 0) updates.latitude = currentSession.latitude;
-    if (currentSession.zoom !== undefined && currentSession.zoom !== 0) updates.zoom = currentSession.zoom;
+    // Order: URL parameters, session data, existing viewStateStore values
+    updates = {
+        longitude: initialViewStateFromURL.longitude || currentSession.longitude || initialViewStateFromStore.longitude,
+        latitude: initialViewStateFromURL.latitude || currentSession.latitude || initialViewStateFromStore.latitude,
+        zoom: initialViewStateFromURL.zoom || currentSession.zoom || initialViewStateFromStore.zoom,
+        pitch: initialViewStateFromURL.pitch || currentSession.pitch || initialViewStateFromStore.pitch,
+        bearing: initialViewStateFromURL.bearing || currentSession.bearing || initialViewStateFromStore.bearing,
+    };
 
     // Always add these properties for transitioning
     //updates.transitionDuration = 3000;
     //updates.transitionEasing = easeSinOut; 
     //updates.transitionInterpolator = new FlyToInterpolator({speed: 1.5});
     //updates.transitionInterruption = 'IGNORE';
-    
+
     // Update viewStateStore only if there are properties to update
     if (Object.keys(updates).length > 0) {
         viewStateStore.update(currentViewState => ({ ...currentViewState, ...updates }));
