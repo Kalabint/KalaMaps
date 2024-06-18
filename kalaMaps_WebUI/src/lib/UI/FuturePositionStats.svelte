@@ -79,124 +79,124 @@
     }
   }
 
-  // Function to render the boxplot
-  function renderBoxplot(data, speed) {
-    if (!data) return;
-    const width = 300;
-    const height = 90;
-    const margin = { top: 5, right: 5, bottom: 5, left: 5 };
+// Function to render the boxplot
+function renderBoxplot(data, speed) {
+  if (!data) return;
+  const width = 300;
+  const height = 90;
+  const margin = { top: 5, right: 5, bottom: 5, left: 5 };
 
-    // Adjust the bounds to include the current speed if it's outside the existing range
+  // Adjust the bounds to include the current speed if it's outside the existing range
     const minSpeed = Math.min(data.min, speed);
     const maxSpeed = Math.max(data.max, speed);
 
-    const x = scaleLinear()
-      .domain([minSpeed, maxSpeed])
-      .range([margin.left, width - margin.right]);
+  const x = scaleLinear()
+    .domain([minSpeed, maxSpeed])
+    .range([margin.left, width - margin.right]);
 
-    const y = scaleLinear()
-      .domain([0, 1])
-      .range([height - margin.bottom, margin.top]);
+  const y = scaleLinear()
+    .domain([0, 1])
+    .range([height - margin.bottom, margin.top]);
 
-    const svg = select('#boxplot')
-      .attr('viewBox', `0 0 ${width} ${height}`)
-      .style('max-width', '100%')
-      .style('height', 'auto')
-      .style('overflow', 'visible');
+  const svg = select('#boxplot')
+    .attr('viewBox', `0 0 ${width} ${height}`)
+    .style('max-width', '100%')
+    .style('height', 'auto')
+    .style('overflow', 'visible');
 
-    svg.selectAll('*').remove(); // Clear previous content
+  svg.selectAll('*').remove(); // Clear previous content
 
-    svg.append('g')
-      .attr('transform', `translate(0,${height - margin.bottom})`)
-      .call(axisBottom(x));
+  svg.append('g')
+    .attr('transform', `translate(0,${height - margin.bottom})`)
+    .call(axisBottom(x));
 
-    svg.append('g')
-      .attr('transform', `translate(${margin.left},0)`)
-      .call(axisLeft(y).ticks(0));
+  svg.append('g')
+    .attr('transform', `translate(${margin.left},0)`)
+    .call(axisLeft(y).ticks(0));
 
-    // Boxplot elements
-    const boxHeight = 30;
-    const centerY = y(0.5);
+  // Boxplot elements
+  const boxHeight = 30;
+  const centerY = y(0.5);
 
-    // Box
-    svg.append('rect')
-      .attr('x', x(data['25th_percentile']))
-      .attr('y', centerY - boxHeight / 2)
-      .attr('width', x(data['75th_percentile']) - x(data['25th_percentile']))
-      .attr('height', boxHeight)
-      .attr('fill', 'lightgray')
-      .attr('stroke', 'black');
+  // Box
+  svg.append('rect')
+    .attr('x', x(data['25th_percentile']))
+    .attr('y', centerY - boxHeight / 2)
+    .attr('width', x(data['75th_percentile']) - x(data['25th_percentile']))
+    .attr('height', boxHeight)
+    .attr('fill', 'lightgray')
+    .attr('stroke', 'black');
 
-    // Median line
-    svg.append('line')
-      .attr('x1', x(data.average))
-      .attr('x2', x(data.average))
-      .attr('y1', centerY - boxHeight / 2)
-      .attr('y2', centerY + boxHeight / 2)
-      .attr('stroke', 'black')
-      .attr('stroke-width', 2);
+  // Median line
+  svg.append('line')
+    .attr('x1', x(data.average))
+    .attr('x2', x(data.average))
+    .attr('y1', centerY - boxHeight / 2)
+    .attr('y2', centerY + boxHeight / 2)
+    .attr('stroke', 'black')
+    .attr('stroke-width', 2);
 
-    // Whiskers
-    svg.append('line')
-      .attr('x1', x(data.min))
-      .attr('x2', x(data['25th_percentile']))
-      .attr('y1', centerY)
-      .attr('y2', centerY)
-      .attr('stroke', 'black')
-      .attr('stroke-width', 2);
+  // Whiskers
+  svg.append('line')
+    .attr('x1', x(data.min_speed))
+    .attr('x2', x(data['25th_percentile']))
+    .attr('y1', centerY)
+    .attr('y2', centerY)
+    .attr('stroke', 'black')
+    .attr('stroke-width', 2);
 
-    svg.append('line')
-      .attr('x1', x(data['75th_percentile']))
-      .attr('x2', x(data.max))
-      .attr('y1', centerY)
-      .attr('y2', centerY)
-      .attr('stroke', 'black')
-      .attr('stroke-width', 2);
+  svg.append('line')
+    .attr('x1', x(data['75th_percentile']))
+    .attr('x2', x(data.max_speed))
+    .attr('y1', centerY)
+    .attr('y2', centerY)
+    .attr('stroke', 'black')
+    .attr('stroke-width', 2);
 
-    // Whisker caps
-    svg.append('line')
-      .attr('x1', x(data.min))
-      .attr('x2', x(data.min))
-      .attr('y1', centerY - boxHeight / 4)
-      .attr('y2', centerY + boxHeight / 4)
-      .attr('stroke', 'black')
-      .attr('stroke-width', 2);
+  // Whisker caps
+  svg.append('line')
+    .attr('x1', x(data.min_speed))
+    .attr('x2', x(data.min_speed))
+    .attr('y1', centerY - boxHeight / 4)
+    .attr('y2', centerY + boxHeight / 4)
+    .attr('stroke', 'black')
+    .attr('stroke-width', 2);
 
-    svg.append('line')
-      .attr('x1', x(data.max))
-      .attr('x2', x(data.max))
-      .attr('y1', centerY - boxHeight / 4)
-      .attr('y2', centerY + boxHeight / 4)
-      .attr('stroke', 'black')
-      .attr('stroke-width', 2);
+  svg.append('line')
+    .attr('x1', x(data.max_speed))
+    .attr('x2', x(data.max_speed))
+    .attr('y1', centerY - boxHeight / 4)
+    .attr('y2', centerY + boxHeight / 4)
+    .attr('stroke', 'black')
+    .attr('stroke-width', 2);
 
-    // Draw the dynamic bar for current speed
-    svg.append('line')
-      .attr('x1', x(speed))
-      .attr('x2', x(speed))
-      .attr('y1', centerY - boxHeight)
-      .attr('y2', centerY + boxHeight)
-      .attr('stroke', 'red')
-      .attr('stroke-width', 2);
+  // Draw the dynamic bar for current speed
+  svg.append('line')
+    .attr('x1', x(speed))
+    .attr('x2', x(speed))
+    .attr('y1', centerY - boxHeight)
+    .attr('y2', centerY + boxHeight)
+    .attr('stroke', 'red')
+    .attr('stroke-width', 2);
 
-    // Add text for Points used
-    svg.append('text')
+  // Add text for Points used
+  svg.append('text')
+    .attr('x', width - margin.right)
+    .attr('y', margin.top)
+    .attr('text-anchor', 'end')
+    .style('font-size', '12px')
+    .style('fill', 'black')
+    .text(data.num_points > 200000 ? "Points: too many" : `Points: ${data.num_points.toFixed(0)}`);
+
+  // Add text for skewness
+  svg.append('text')
       .attr('x', width - margin.right)
-      .attr('y', margin.top)
+      .attr('y', margin.top + 15)
       .attr('text-anchor', 'end')
       .style('font-size', '12px')
       .style('fill', 'black')
-      .text(data.num_points > 20000 ? "Points: too many" : `Points: ${data.num_points.toFixed(0)}`);
-
-    // Add text for skewness
-    svg.append('text')
-        .attr('x', width - margin.right)
-        .attr('y', margin.top + 15)
-        .attr('text-anchor', 'end')
-        .style('font-size', '12px')
-        .style('fill', 'black')
-        .text(`Skewness: ${data.skewness.toFixed(5)}`);
-  }
+      .text(`Skewness: ${data.skewness.toFixed(5)}`);
+}
 
   onMount(() => {
     updateApiData();
