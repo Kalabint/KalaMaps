@@ -190,8 +190,6 @@ function createLayers() {
   });
 
 
-
-
     // Convert the layers object to an array as required by Deck.GL
     return Object.values(layers);
     }

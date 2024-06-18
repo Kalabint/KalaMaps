@@ -1,15 +1,15 @@
 <featureType>
-  <id>FeatureTypeInfoImpl-38518301:18de5252fa1fdbc:-7fe5</id>
-  <name>kalaMaps_8m_16min</name>
-  <nativeName>kalaMaps_8m_16min</nativeName>
+  <id>FeatureTypeInfoImpl-38518301:18de21252fa1fdbc:-7fe5</id>
+  <name>kalaMaps_8m_64min</name>
+  <nativeName>kalaMaps_8m_64min</nativeName>
   <namespace>
     <id>KalaMaps</id>
   </namespace>
-  <title>kalaMaps_8m_16min</title>
+  <title>kalaMaps_8m_64min</title>
   <abstract>Live Map, based on data from the Traccar Server</abstract>
   <keywords>
     <string>features</string>
-    <string>kalaMaps_8m_16min</string>
+    <string>kalaMaps_8m_64min</string>
   </keywords>
   <nativeCRS>GEOGCS[&quot;WGS 84&quot;, 
   DATUM[&quot;World Geodetic System 1984&quot;, 
