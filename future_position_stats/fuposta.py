@@ -1,15 +1,37 @@
 from flask import Flask, Blueprint, request, jsonify, g
 from flask_cors import CORS
+from flask_sqlalchemy import SQLAlchemy
 import json
-import psycopg2
-import numpy as np
-from configparser import ConfigParser
-from scipy import stats as sp_stats
 import time
+import h3
+from configparser import ConfigParser
+import pandas as pd
+from datetime import datetime, timedelta
+from h3_cell_stats import calculate_statistics, bin_courses  # Assuming you have a separate module named statistics_functions.py
+import numpy as np
 
 # Initialize Flask app
 app = Flask(__name__)
 CORS(app)
+
+# Load database configuration from config file
+config = ConfigParser()
+config.read('db_config.ini')
+
+db_config = {
+    'dbname': config.get('database', 'dbname'),
+    'user': config.get('database', 'user'),
+    'password': config.get('database', 'password'),
+    'host': config.get('database', 'host'),
+    'port': config.get('database', 'port')
+}
+
+# Configure SQLAlchemy with the database URL
+app.config['SQLALCHEMY_DATABASE_URI'] = f"postgresql://{db_config['user']}:{db_config['password']}@{db_config['host']}:{db_config['port']}/{db_config['dbname']}"
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# Initialize SQLAlchemy
+db = SQLAlchemy(app)
 
 # Define your blueprint
 blueprint = Blueprint('blueprint', __name__)
@@ -33,166 +55,130 @@ def after_request(response):
 def test():
     return "test success"
 
-# Load database configuration from config file
-config = ConfigParser()
-config.read('db_config.ini')
+class KalaMapsH3Stats(db.Model):
+    __tablename__ = 'kalaMaps_h3_Stats'
 
-db_config = {
-    'dbname': config.get('database', 'dbname'),
-    'user': config.get('database', 'user'),
-    'password': config.get('database', 'password'),
-    'host': config.get('database', 'host'),
-    'port': config.get('database', 'port')
-}
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    h3_index = db.Column(db.String, index=True)
+    device_id = db.Column(db.String, index=True)
+    direction_bin = db.Column(db.String, index=True)
+    num_points = db.Column(db.Integer)
+    max_speed = db.Column(db.Float)
+    min_speed = db.Column(db.Float)
+    average_speed = db.Column(db.Float)
+    std_dev_speed = db.Column(db.Float)
+    variance_speed = db.Column(db.Float)
+    percentile_25 = db.Column(db.Float)
+    percentile_75 = db.Column(db.Float)
+    iqr = db.Column(db.Float)
+    skewness = db.Column(db.Float)
+    kurtosis = db.Column(db.Float)
+    range_speed = db.Column(db.Float)
+    coefficient_of_variation = db.Column(db.Float)
+    histogram = db.Column(db.Text)
+    stats_creation_date = db.Column(db.DateTime)
+    average_direction = db.Column(db.Float)
 
-# Database query function
-def query_database(lat, lon, box_size, course=None):
-    conn = None
-    db_start_time = time.time()
-    try:
-        conn = psycopg2.connect(**db_config)
-        cur = conn.cursor()
-        
-        # Prepare query with conditional logic for course
-        if course is None:
-            query = """
-            SELECT * FROM future_position_stats(%s, %s, %s)
-            """
-            cur.execute(query, (lat, lon, box_size))
-        else:
-            query = """
-            SELECT * FROM future_position_stats(%s, %s, %s, %s)
-            """
-            cur.execute(query, (lat, lon, box_size, course))
-        
-        rows = cur.fetchall()
-        
-        results = []
-        for row in rows:
-            results.append({
-                'fixtime': row[0],
-                'speed_kmh': row[1],
-                'course': row[2]
-            })
-        
-        cur.close()
-        db_end_time = time.time()
-        return results, db_end_time - db_start_time
-    except Exception as e:
-        print(f"Error: {e}")
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-    
-
-def calculate_statistics(data):
-    if not data:
-        return {
-            'max': None,
-            'min': None,
-            'average': None,
-            'std_dev': None,
-            'variance': None,
-            '25th_percentile': None,
-            '75th_percentile': None,
-            'iqr': None,
-            'skewness': None,
-            'kurtosis': None,
-            'range': None,
-            'coefficient_of_variation': None,
-            'num_points': 0,  # Number of points used
-            'histogram': None
-        }
-
-    speeds = [entry['speed_kmh'] for entry in data]
-
-    if not speeds:
-        return {
-            'max': None,
-            'min': None,
-            'average': None,
-            'std_dev': None,
-            'variance': None,
-            '25th_percentile': None,
-            '75th_percentile': None,
-            'iqr': None,
-            'skewness': None,
-            'kurtosis': None,
-            'range': None,
-            'coefficient_of_variation': None,
-            'num_points': 0,  # Number of points used
-            'histogram': None
-        }
-
-    # Calculate 2.5th and 97.5th percentiles
-    lower_bound = np.percentile(speeds, 2.5)
-    upper_bound = np.percentile(speeds, 97.5)
-
-    # Filter speeds within the 95% range
-    filtered_speeds = [speed for speed in speeds if lower_bound <= speed <= upper_bound]
-
-    # Return safe defaults if filtered_speeds is empty
-    if not filtered_speeds:
-        return {
-            'max': None,
-            'min': None,
-            'average': None,
-            'std_dev': None,
-            'variance': None,
-            '25th_percentile': None,
-            '75th_percentile': None,
-            'iqr': None,
-            'skewness': None,
-            'kurtosis': None,
-            'range': None,
-            'coefficient_of_variation': None,
-            'num_points': 0,  # Number of points used
-            'histogram': None
-        }
-
-    histogram = {}
-    if len(filtered_speeds) > 60:
-        # Calculate histogram
-        hist, bin_edges = np.histogram(filtered_speeds, bins=50)
-
-        # Calculate the middle value of each bin
-        bin_middles = [(bin_edges[i] + bin_edges[i+1]) / 2 for i in range(len(hist))]
-
-        # Create histogram dictionary with middle values
-        histogram = {f"{bin_middles[i]:.2f}": int(hist[i]) for i in range(len(hist))}
-
-        # Sort the histogram by numeric keys
-        histogram = dict(sorted(histogram.items(), key=lambda item: float(item[0])))
-
-    mean_speed = np.mean(filtered_speeds)
-    std_dev_speed = np.std(filtered_speeds)
-
-    # Calculate the coefficient of variation only if mean_speed is not zero
-    if mean_speed != 0:
-        coefficient_of_variation = std_dev_speed / mean_speed
+def get_direction_bin(course):
+    if course is None:
+        return '0-360'
+    elif 0 <= course < 90:
+        return '0-90'
+    elif 45 <= course < 135:
+        return '45-135'
+    elif 90 <= course < 180:
+        return '90-180'
+    elif 135 <= course < 225:
+        return '135-225'
+    elif 180 <= course < 270:
+        return '180-270'
+    elif 225 <= course < 315:
+        return '225-315'
+    elif 270 <= course < 360:
+        return '270-360'
     else:
-        coefficient_of_variation = None
+        return '315-45'
 
-    statistics = {
-        'max': np.max(filtered_speeds),
-        'min': np.min(filtered_speeds),
-        'average': mean_speed,
-        'std_dev': std_dev_speed,
-        'variance': np.var(filtered_speeds),
-        '25th_percentile': np.percentile(filtered_speeds, 25),
-        '75th_percentile': np.percentile(filtered_speeds, 75),
-        'iqr': np.percentile(filtered_speeds, 75) - np.percentile(filtered_speeds, 25),
-        'skewness': sp_stats.skew(filtered_speeds),
-        'kurtosis': sp_stats.kurtosis(filtered_speeds),
-        'range': np.max(filtered_speeds) - np.min(filtered_speeds),
-        'coefficient_of_variation': coefficient_of_variation,
-        'num_points': len(filtered_speeds),  # Number of points used
-        'histogram': histogram
-    }
-    return statistics
+def query_database(lat, lon, h3_cell_res, course):
+    h3_index = h3.geo_to_h3(lat, lon, h3_cell_res)
+    direction_bin = get_direction_bin(course)
 
+    print(f"Querying database with H3 index: {h3_index} and direction bin: {direction_bin}")
+
+    start_time = time.time()
+    data = KalaMapsH3Stats.query.filter_by(h3_index=h3_index, direction_bin=direction_bin, device_id='ALL_DEVICES').first()
+    db_response_time = time.time() - start_time
+
+    if data:
+        print(f"Data found in database: {data}")
+        stats = {
+            'num_points': data.num_points or 0,
+            'min_speed': data.min_speed or 0.0,
+            'max_speed': data.max_speed or 0.0,
+            'average': data.average_speed or 0.0,
+            'std_dev_speed': data.std_dev_speed or 0.0,
+            'variance_speed': data.variance_speed or 0.0,
+            '25th_percentile': data.percentile_25 or 0.0,
+            '75th_percentile': data.percentile_75 or 0.0,
+            'iqr': data.iqr or 0.0,
+            'skewness': data.skewness or 0.0,
+            'kurtosis': data.kurtosis or 0.0,
+            'range': data.range_speed or 0.0,
+            'coefficient_of_variation': data.coefficient_of_variation or 0.0,
+            'histogram': data.histogram if isinstance(data.histogram, dict) else json.loads(data.histogram or '{}'),
+            'stats_creation_date': data.stats_creation_date.strftime('%a, %d %b %Y %H:%M:%S GMT') if data.stats_creation_date else '',
+            'average_direction': data.average_direction or 0.0,
+            'db_response_time': f"{db_response_time:.6f}s"
+        }
+        return stats, db_response_time
+    else:
+        print("No data found in database. Querying tc_positions.")
+        # Fetch data directly from tc_positions
+        position_query = f'''
+        SELECT tc.speed, tc.course
+        FROM public."kalaMaps_h3_indexes" km
+        JOIN public."tc_positions" tc ON km.tc_position_id = tc.id
+        WHERE km.h3_{h3_cell_res} = '{h3_index}'
+        '''
+        positions_df = pd.read_sql_query(position_query, db.engine)
+
+        if len(positions_df) > 0:
+            print(f"Data found in tc_positions: {len(positions_df)} records")
+            speeds = positions_df['speed'].values * 1.852  # Convert knots to km/h
+            courses = positions_df['course'].values
+            binned_stats = bin_courses(courses, speeds, bin_ranges={'0-360': (0, 360)})
+            stats = calculate_statistics(speeds, courses, margin=False)
+
+            # Replace NaN values with None
+            for key, value in stats.items():
+                if isinstance(value, float) and np.isnan(value):
+                    stats[key] = None
+
+            # Prepare the stats for response
+            response_stats = {
+                'num_points': stats['num_points'] or 0,
+                'min_speed': stats['min_speed'] or 0.0,
+                'max_speed': stats['max_speed'] or 0.0,
+                'average': stats['average_speed'] or 0.0,
+                'std_dev_speed': stats['std_dev_speed'] or 0.0,
+                'variance_speed': stats['variance_speed'] or 0.0,
+                '25th_percentile': stats['percentile_25'] or 0.0,
+                '75th_percentile': stats['percentile_75'] or 0.0,
+                'iqr': stats['iqr'] or 0.0,
+                'skewness': stats['skewness'] or 0.0,
+                'kurtosis': stats['kurtosis'] or 0.0,
+                'range': stats['range_speed'] or 0.0,
+                'coefficient_of_variation': stats['coefficient_of_variation'] or 0.0,
+                'histogram': stats['histogram'] if isinstance(stats['histogram'], dict) else json.loads(stats['histogram'] or '{}'),
+                'stats_creation_date': datetime.now().strftime('%a, %d %b %Y %H:%M:%S GMT'),
+                'average_direction': stats['average_direction'] or 0.0,
+                'db_response_time': f"{db_response_time:.6f}s"
+            }
+
+            return response_stats, db_response_time
+        else:
+            print("No data found in tc_positions.")
+            return None, db_response_time
 
 
 @blueprint.route('/query', methods=['GET'])
@@ -200,19 +186,16 @@ def query():
     lat = request.args.get('lat', type=float)
     lon = request.args.get('lon', type=float)
     course = request.args.get('course', type=int, default=None)
-    box_size = 100  # Define a default box size if not provided
+    h3_cell_res = 11  # Define a default H3 Cell Resolution
 
     if lat is None or lon is None:
         return jsonify({'error': 'Missing required parameters: lat and lon'}), 400
 
-    data, db_response_time = query_database(lat, lon, box_size, course)
+    data, db_response_time = query_database(lat, lon, h3_cell_res, course)
     if not data:
         return jsonify({'error': 'No data available for the provided parameters', 'db_response_time': f"{db_response_time:.6f}s"}), 404
 
-    stats = calculate_statistics(data)
-    stats['db_response_time'] = f"{db_response_time:.6f}s"
-    return jsonify(stats)
-
+    return jsonify(data)
 
 # Register blueprint
 app.register_blueprint(blueprint, url_prefix='/api')
