@@ -74,29 +74,25 @@
       <img src="/images/logo.svg" alt="KalaMaps Logo">
     </div>
     <h1>Welcome to KalaMaps</h1>
+    <p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
+
     <form on:submit|preventDefault={handleSubmit}>
-      <div class="form-group">
-        <label for="username">Username</label>
-        <input
-          type="text"
-          id="username"
-          name="username"
-          bind:value={username}
-          placeholder="Enter your username"
-          required
-        />
-      </div>
-      <div class="form-group">
-        <label for="password">Password</label>
-        <input
-          type="password"
-          id="password"
-          name="password"
-          bind:value={password}
-          placeholder="Enter your password"
-          required
-        />
-      </div>
+      <input
+        type="text"
+        id="username"
+        name="username"
+        bind:value={username}
+        placeholder="Username"
+        required
+      />
+      <input
+        type="password"
+        id="password"
+        name="password"
+        bind:value={password}
+        placeholder="Password"
+        required
+      />
       <button type="submit" disabled={loading}>
         {loading ? 'Logging in...' : 'Login'}
       </button>
@@ -105,124 +101,118 @@
       {/if}
     </form>
     <div class="footer">
-      &copy; {new Date().getFullYear()} KalaMaps. All rights reserved.
+      © {new Date().getFullYear()} KalaMaps · v3.0
     </div>
   </div>
 </div>
 
 <style>
-  /* CSS Reset and root styles */
   :global(html), :global(body) {
     margin: 0;
     padding: 0;
-    width: 100%;
     height: 100%;
+    width: 100%;
     overflow: hidden;
+    position: fixed;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
   .login-page {
-    margin: 0;
-    padding: 0;
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    background-image: url('/images/bg.webp');
-    background-size: cover;
-    background-position: center;
-    background-repeat: no-repeat;
-    height: 100vh;
-    width: 100vw;
+    height: 100%;
+    width: 100%;
     display: flex;
     justify-content: center;
     align-items: center;
+    background-image: url('/images/bg.webp');
+    background-size: cover;
+    background-position: center;
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    overflow: hidden;
   }
-  
+
   .login-container {
-    background-color: rgba(255, 255, 255, 0.9);
-    border-radius: 8px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
-    padding: 40px;
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
     width: 100%;
-    max-width: 400px;
+    max-width: 320px;
+    padding: 2rem;
     text-align: center;
   }
-  
+
   .logo {
-    margin-bottom: 30px;
+    margin-bottom: 0.5rem;
   }
-  
+
   .logo img {
-    max-width: 200px;
-    height: auto;
+    width: 80px;
+    height: 80px;
   }
-  
+
   h1 {
     color: #333;
-    margin-bottom: 30px;
-    font-size: 24px;
-  }
-  
-  .form-group {
-    margin-bottom: 20px;
-    text-align: left;
-  }
-  
-  label {
-    display: block;
-    margin-bottom: 8px;
-    color: #555;
+    font-size: 1.5rem;
     font-weight: 500;
+    margin: 0.5rem 0 0.25rem;
   }
-  
+
+  .subtitle {
+    color: #666;
+    font-size: 0.875rem;
+    margin: 0 0 1.5rem;
+  }
+
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
   input {
     width: 100%;
-    padding: 12px;
-    border: 1px solid #ddd;
-    border-radius: 4px;
-    font-size: 16px;
+    padding: 0.75rem;
+    border: 1px solid #e1e1e1;
+    border-radius: 6px;
+    font-size: 0.9375rem;
     box-sizing: border-box;
-    transition: border-color 0.3s;
   }
-  
-  input:focus {
-    border-color: #4a90e2;
-    outline: none;
+
+  input::placeholder {
+    color: #999;
   }
-  
+
   button {
-    background-color: #4a90e2;
+    width: 100%;
+    padding: 0.75rem;
+    background: #2196f3;
     color: white;
     border: none;
-    border-radius: 4px;
-    padding: 12px 20px;
-    font-size: 16px;
+    border-radius: 6px;
+    font-size: 0.9375rem;
     cursor: pointer;
-    width: 100%;
-    transition: background-color 0.3s;
+    margin-top: 0.25rem;
   }
-  
-  button:hover:not(:disabled) {
-    background-color: #357abd;
-  }
-  
+
   button:disabled {
-    background-color: #a0c3e8;
-    cursor: not-allowed;
+    background: #ccc;
   }
-  
+
   .error-message {
     color: #e74c3c;
-    margin-top: 15px;
-    font-size: 14px;
-    min-height: 20px;
+    font-size: 0.875rem;
+    margin-top: 0.75rem;
   }
-  
+
   .footer {
-    margin-top: 30px;
-    font-size: 14px;
-    color: #777;
+    margin-top: 2rem;
+    color: #666;
+    font-size: 0.75rem;
+  }
+
+  @media (max-width: 480px) {
+    .login-container {
+      margin: 1rem;
+      border-radius: 8px;
+    }
   }
 </style> 
