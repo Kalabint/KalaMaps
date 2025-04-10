@@ -24,7 +24,9 @@
 		"@sveltejs/vite-plugin-svelte": "^5.0.0",
 		"@testing-library/jest-dom": "^6.6.3",
 		"@testing-library/svelte": "^5.2.4",
+		"@types/date-fns": "^2.6.3",
 		"@vitejs/plugin-basic-ssl": "^2.0.0",
+		"date-picker-svelte": "^2.16.0",
 		"eslint": "^9.18.0",
 		"eslint-config-prettier": "^10.0.1",
 		"eslint-plugin-svelte": "^3.0.0",
@@ -45,9 +47,12 @@
 		"@deck.gl/geo-layers": "^9.1.8",
 		"@deck.gl/layers": "^9.1.8",
 		"@deck.gl/mesh-layers": "^9.1.8",
+		"@types/pg": "^8.11.11",
 		"autoprefixer": "^10.4.21",
+		"d3-ease": "^3.0.1",
 		"deck.gl": "^9.1.8",
 		"maplibre-gl": "^3.6.2",
+		"pg": "^8.14.1",
 		"postcss": "^8.5.3"
 	}
 }

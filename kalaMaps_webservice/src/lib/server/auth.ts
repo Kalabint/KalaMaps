@@ -1,40 +1,37 @@
 import { redirect } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import type { AuthResponse } from '$lib/types';
+import { sessionCache } from './sessionCache';
+import { logger } from '$lib/logger';
+import { traccarConfig } from '$lib/config'; // Import config
 
-const TRACCAR_API_URL = 'https://trc.example.com/api';
 
 export function extractJSessionId(cookieHeaderValue: string | null): string | null {
   if (!cookieHeaderValue) return null;
-  
-  // Decode potentially URL-encoded value
   const decodedValue = decodeURIComponent(cookieHeaderValue);
-  console.log('[extractJSessionId] Input (decoded): ', decodedValue);
-  
-  // Pattern 1: Looks like a full Set-Cookie header string (e.g., from login response)
-  // JSESSIONID=value; Path=... 
-  let match = decodedValue.match(/^JSESSIONID=([^;]+)/);
+  // logger.debug('[extractJSessionId] Input (decoded): ', decodedValue); // Keep commented unless debugging cookies
+
+  // Use cookie name from config
+  const cookieName = traccarConfig.sessionCookie;
+  const regexSimple = new RegExp(`^${cookieName}=([^;]+)`);
+  const regexCorrupt = new RegExp(`^${cookieName}=${cookieName}=([^;]+)`);
+
+  let match = decodedValue.match(regexSimple);
   if (match) {
-    console.log('[extractJSessionId] Matched Set-Cookie pattern. Value:', match[1]);
-    return match[1]; // Return only the value part
+    // logger.debug('[extractJSessionId] Matched Set-Cookie pattern. Value:', match[1]);
+    return match[1];
   }
-
-  // Pattern 2: Looks like the corrupted cookie value from the browser
-  // JSESSIONID=JSESSIONID=value; Path=...
-  match = decodedValue.match(/^JSESSIONID=JSESSIONID=([^;]+)/);
+  match = decodedValue.match(regexCorrupt);
    if (match) {
-    console.log('[extractJSessionId] Matched corrupted pattern. Value:', match[1]);
-    return match[1]; // Return only the value part
+    // logger.debug('[extractJSessionId] Matched corrupted pattern. Value:', match[1]);
+    return match[1];
   }
-
-  // Pattern 3: Might be just the raw session ID value itself
-  // Check if it looks like a session ID (no ';', not empty)
+  // Assuming raw value if no specific pattern matched and it's not empty
   if (!decodedValue.includes(';') && decodedValue.trim() !== '') {
-     console.log('[extractJSessionId] Assuming raw session ID value:', decodedValue);
+     // logger.debug('[extractJSessionId] Assuming raw session ID value:', decodedValue);
      return decodedValue;
   }
-  
-  console.warn('[extractJSessionId] Failed to extract session ID from:', decodedValue);
+  logger.warn('[extractJSessionId] Failed to extract session ID from:', { value: decodedValue });
   return null;
 }
 
@@ -43,27 +40,27 @@ export function extractJSessionId(cookieHeaderValue: string | null): string | nu
  */
 export async function verifyCredentials(username: string, password: string): Promise<AuthResponse> {
   try {
-    const response = await fetch(`${TRACCAR_API_URL}/session`, {
+    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: `email=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`,
     });
-    
+
     if (!response.ok) {
       console.warn(`Authentication failed for user ${username}: ${response.status} ${response.statusText}`);
       return { success: false, message: 'Authentication failed' };
     }
-    
+
     const data = await response.json();
     const setCookie = response.headers.get('set-cookie');
-    
+
     if (!setCookie) {
       console.error('No Set-Cookie header found in response');
       return { success: false, message: 'Authentication failed - no session cookie' };
     }
-    
+
     console.info(`Authentication successful for user ${username}`);
     return { 
       success: true, 
@@ -82,57 +79,33 @@ export async function verifyCredentials(username: string, password: string): Pro
  */
 export async function verifySession(sessionId: string | null): Promise<AuthResponse> {
   if (!sessionId) {
-    console.warn('Session verification failed: No session ID provided');
-    return { 
-      success: false,
-      message: 'No session ID provided'
-    };
+    return { success: false, message: 'No session ID provided' };
   }
 
   try {
-    const cleanSessionId = extractJSessionId(sessionId) || sessionId;
-    if (!cleanSessionId) {
-       console.warn('Session verification failed: Could not extract clean session ID');
-       return { success: false, message: 'Invalid session ID format' };
-    }
-    console.log('Verifying session with clean ID:', cleanSessionId);
-    console.log('Making request to:', `${TRACCAR_API_URL}/session`);
-    console.log('With cookie header:', `JSESSIONID=${cleanSessionId}`);
-    
-    const response = await fetch(`${TRACCAR_API_URL}/session`, {
+    logger.debug('verifySession: Making GET request to Traccar API', { sessionId });
+    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
       method: 'GET',
-      headers: {
-        'Cookie': `JSESSIONID=${cleanSessionId}`
-      },
-      credentials: 'include'
+      headers: { 'Cookie': `${traccarConfig.sessionCookie}=${sessionId}` }, // Use config
+      credentials: 'include' // This might not be needed/relevant for server-to-server fetch
     });
 
     if (!response.ok) {
-      console.warn(`Session verification failed: ${response.status} ${response.statusText}`);
-      console.log('Response headers:', Object.fromEntries(response.headers.entries()));
-      try {
-        const errorData = await response.json();
-        console.log('Error response:', errorData);
-      } catch (e) { /* ignore */ }
+      logger.warn(`verifySession: Traccar API request failed`, { sessionId, status: response.status, statusText: response.statusText });
       return { success: false, message: `Session verification failed: ${response.status} ${response.statusText}` };
     }
 
     const data = await response.json();
-    console.log('User data:', data);
-    console.info('Session verification successful');
     return { success: true, data, message: 'Session valid' };
-  } catch (error) {
-    console.error('Session verification error:', error);
-    return { 
-      success: false,
-      message: 'Server error during verification'
-    };
+  } catch (error: any) {
+    logger.error('verifySession: Error during Traccar API request', { sessionId, error: error.message });
+    return { success: false, message: 'Server error during verification' };
   }
 }
 
 // Simple function to check if user is authenticated
 export async function checkAuth(event: RequestEvent) {
-  const rawSessionCookie = event.cookies.get('JSESSIONID') || null;
+  const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie) || null; // Use config
   if (!rawSessionCookie) {
     console.warn('No session ID found in cookies, redirecting to root');
     throw redirect(303, '/');
@@ -144,13 +117,13 @@ export async function checkAuth(event: RequestEvent) {
      throw redirect(303, '/');
   }
   console.log('Checking auth with session ID from cookies:', cleanSessionId);
-  console.log('Making request to:', `${TRACCAR_API_URL}/session`);
-  console.log('With cookie header:', `JSESSIONID=${cleanSessionId}`);
+  console.log('Making request to:', `${traccarConfig.apiUrl}/session`); // Use config
+  console.log('With cookie header:', `${traccarConfig.sessionCookie}=${cleanSessionId}`); // Use config
   
-  const response = await fetch(`${TRACCAR_API_URL}/session`, {
+  const response = await fetch(`${traccarConfig.apiUrl}/session`, { // Use config
     method: 'GET',
     headers: {
-      'Cookie': `JSESSIONID=${cleanSessionId}`
+      'Cookie': `${traccarConfig.sessionCookie}=${cleanSessionId}` // Use config
     },
     credentials: 'include'
   });
@@ -172,7 +145,7 @@ export async function checkAuth(event: RequestEvent) {
  */
 export async function login(username: string, password: string): Promise<AuthResponse> {
   try {
-    const response = await fetch(`${TRACCAR_API_URL}/session`, {
+    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -236,12 +209,16 @@ export async function logout(sessionId: string | null): Promise<AuthResponse> {
   }
 
   try {
-    await fetch(`${TRACCAR_API_URL}/session`, {
+    await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
       method: 'DELETE',
       headers: {
-        'Cookie': `JSESSIONID=${sessionId}`
+        'Cookie': `${traccarConfig.sessionCookie}=${sessionId}` // Use config
       }
     });
+
+    // Clear the session from cache
+    sessionCache.delete(sessionId);
+
     return { 
       success: true,
       message: 'Logout successful'
@@ -279,11 +256,11 @@ export async function handleLoginEndpoint(event: RequestEvent) {
     }
     
     console.log('>>> Value PASSED to event.cookies.set:', sessionId);
-    event.cookies.set('JSESSIONID', sessionId, {
+    event.cookies.set(traccarConfig.sessionCookie, sessionId, { // Use config
        path: '/',
        httpOnly: true,
-       secure: true,
-       sameSite: 'none',
+       secure: true, // Consider making this env dependent (true in production, false in development)
+       sameSite: 'none', // Consider changing to 'lax' or 'strict' if appropriate
        maxAge: 60 * 60 * 24 * 7 // 1 week
      });
     
@@ -314,7 +291,7 @@ export async function handleLoginEndpoint(event: RequestEvent) {
  * Use this in /auth/logout/+server.ts
  */
 export async function handleLogoutEndpoint(event: RequestEvent) {
-  const sessionId = event.cookies.get('JSESSIONID') || null;
+  const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null; // Use config
   
   console.log('Logout endpoint: Attempting to logout session:', sessionId);
   
@@ -328,10 +305,10 @@ export async function handleLogoutEndpoint(event: RequestEvent) {
   
   // Always clear the cookie on the client side
   console.log('Logout endpoint: Clearing JSESSIONID cookie.');
-  event.cookies.set('JSESSIONID', '', {
+  event.cookies.set(traccarConfig.sessionCookie, '', { // Use config
     path: '/',
     httpOnly: true,
-    secure: true,
+    secure: true, // Match the setting policy
     sameSite: 'none', // Match the setting policy
     maxAge: 0 // Expire immediately
   });

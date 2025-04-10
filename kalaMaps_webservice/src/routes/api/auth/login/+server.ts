@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
-import { verifyCredentials } from '$lib/server/auth';
+import { verifyCredentials, extractJSessionId } from '$lib/server/auth';
 import type { RequestEvent } from '@sveltejs/kit';
+import { traccarConfig } from '$lib/config';
 
 export async function POST({ request, cookies }: RequestEvent) {
   try {
@@ -28,19 +29,38 @@ export async function POST({ request, cookies }: RequestEvent) {
       return json(result, { status: 401 });
     }
     
-    // Set the raw cookie value from Traccar
+    // Use extractJSessionId to get the clean ID from the Set-Cookie header
     if (result.cookies) {
-      // Extract just the cookie value without attributes
-      const cookieValue = result.cookies.split(';')[0].split('=')[1];
-      cookies.set('JSESSIONID', cookieValue, {
+      const sessionId = extractJSessionId(result.cookies);
+      
+      if (!sessionId) {
+        console.error('Login endpoint: Failed to extract session ID from Set-Cookie:', result.cookies);
+        // Don't fail the login, but log the error. User might still have issues later.
+        // Optionally, return an error here if a valid cookie is critical.
+        return json({ 
+          success: false, 
+          message: 'Login succeeded but failed to process session cookie' 
+        }, { status: 500 }); 
+      }
+
+      // Use config for cookie name
+      cookies.set(traccarConfig.sessionCookie, sessionId, {
         path: '/',
         httpOnly: true,
-        secure: false, // Set to false for development
-        sameSite: 'lax'
+        secure: process.env.NODE_ENV === 'production', // Use secure in production
+        sameSite: 'lax', // Lax is generally recommended over none
+        maxAge: 60 * 60 * 24 * 7 // 1 week
       });
+    } else {
+      // This case should ideally be caught by verifyCredentials returning success: false
+      console.error('Login endpoint: verifyCredentials succeeded but returned no cookie header.');
+       return json({ 
+          success: false, 
+          message: 'Login succeeded but no session cookie received from Traccar' 
+        }, { status: 500 });
     }
     
-    // Return user data without sensitive information
+    // Return user data without sensitive information or cookie
     const userData = {
       id: result.data.id,
       name: result.data.name,

@@ -1,48 +1,25 @@
-import { verifySession } from '$lib/server/auth';
 import type { Handle } from '@sveltejs/kit';
+import { logger } from '$lib/logger';
 
+/**
+ * Basic hook. Authentication/Authorization for specific route groups
+ * should be handled by layout.server.ts files within those groups.
+ */
 export const handle: Handle = async ({ event, resolve }) => {
-  // Public routes that don't need auth
-  const publicRoutes = ['/', '/auth/login'];
-  if (publicRoutes.includes(event.url.pathname)) {
-    return resolve(event);
-  }
+  const reqId = Math.random().toString(36).substring(2, 8);
+  logger.debug(`HOOK START [${reqId}]`, { path: event.url.pathname });
 
-  // Get session cookie
-  const sessionId = event.cookies.get('JSESSIONID');
-  if (!sessionId) {
-    console.log('No session cookie found, redirecting to root');
-    return new Response('Redirect', {
-      status: 303,
-      headers: { Location: '/' }
-    });
-  }
+  // Hooks are good for:
+  // - Logging all requests
+  // - Setting up global context (if any)
+  // - Handling themes, language, etc.
+  // - Very basic, universal checks (e.g., blocking IPs)
 
-  // Log all cookies for debugging
-  console.log('All cookies:', event.cookies.getAll());
+  // We remove the session verification logic from here.
+  // It will be handled by the (protected)/+layout.server.ts
 
-  // Verify session
-  try {
-    console.log('Verifying session in hooks.server.ts with ID:', sessionId);
-    const result = await verifySession(sessionId);
-    if (!result.success) {
-      console.log('Session verification failed, redirecting to root');
-      return new Response('Redirect', {
-        status: 303,
-        headers: { Location: '/' }
-      });
-    }
-
-    // Add user data to event.locals
-    event.locals = { user: result.data };
-    console.log('Session verified successfully in hooks.server.ts');
-  } catch (error) {
-    console.error('Error verifying session:', error);
-    return new Response('Redirect', {
-      status: 303,
-      headers: { Location: '/' }
-    });
-  }
-
-  return resolve(event);
+  logger.debug(`HOOK END [${reqId}]`, { path: event.url.pathname });
+  // Pass the request down the chain to layouts and endpoints/pages
+  const response = await resolve(event);
+  return response;
 }; 
