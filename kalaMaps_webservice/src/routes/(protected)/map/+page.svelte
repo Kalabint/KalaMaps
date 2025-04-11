@@ -10,16 +10,20 @@
     import getSpeedColor from '$lib/utils/colors';
     import type { Expression } from 'maplibre-gl';
     import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
-    import DevicePanel from '$lib/components/DevicePanel.svelte';
-    import DatePanel from '$lib/components/DatePanel.svelte';
     import type { PickingInfo } from '@deck.gl/core';
-    import { createSpeedColorLookup } from '$lib/utils/colorUtils';
+
+    // Date Picker Imports
+    import { DateInput } from 'date-picker-svelte';
+    // import 'date-picker-svelte/dist/DatePicker.css'; // Moved CSS import to onMount
     // @ts-ignore - Silencing error as @types/date-fns was not installed
-    import { formatISO, isValid, subDays } from 'date-fns';
+    import {
+        subDays, subHours, addDays, subWeeks, addWeeks, subMonths, addMonths, 
+        formatISO, isValid, differenceInMilliseconds
+    } from 'date-fns';
 
     interface PageData {
         user: any;
-        authorizedDeviceIds?: number[];
+        authorizedDeviceIds?: number[]; // Add this field from layout load
     }
 
     export let data: PageData;
@@ -76,10 +80,7 @@
         return [rgb[0], rgb[1], rgb[2], 204]; // Add alpha (80% opacity)
     }
 
-    // --- Color Setup ---
-    const speedColorLookup = createSpeedColorLookup(); // Generate lookup function
-
-    // --- View State Setup ---
+    // Default view settings
     const defaultView = {
         longitude: data.user.longitude || 0,
         latitude: data.user.latitude || 0,
@@ -87,60 +88,71 @@
         pitch: 0,
         bearing: 0
     };
+
     let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
     $viewStateStore = initialViewState;
 
-    // --- Map & Component Instances ---
     let mapContainer: HTMLDivElement;
     let map: maplibregl.Map | null = null;
-    let deckOverlayComponent: DeckGLOverlay; 
 
     // --- Device State ---
     let allDeviceIdsList: number[] = [];
-    let allDeviceIdsString: string = '';
+    let allDeviceIdsString: string = ''; // Will be generated from list
     let visibleDeviceIds: Set<number> = new Set();
-    let visibleDeviceIdsArray: number[] = []; // Bound to DevicePanel
+    let visibleDeviceIdsArray: number[] = [];
     $: visibleDeviceIds = new Set(visibleDeviceIdsArray);
 
     // --- Date State ---
-    let t_end: Date = new Date(); 
-    let t_start: Date = subDays(t_end, 7); // Bound to DatePanel
+    let t_end: Date = new Date(); // Initialize end to now
+    let t_start: Date = subDays(t_end, 7); // Initialize start to 7 days ago
 
     // --- MVT URL State ---
-    let baseUrl = ''; 
-    let currentMvtUrl = ''; 
+    let baseUrl = ''; // Base URL for API calls
+    let currentMvtUrl = ''; // The final URL passed to Deck
 
     // --- UI State ---
-    let showDevicePanel = true; // Bound to DevicePanel
-    let showDatePanel = true; // Bound to DatePanel
+    let showDevicePanel = true; // Or load from localStorage
+    let showDatePanel = true;
 
     // --- Reactive MVT URL Construction ---
     $: {
         if (baseUrl && allDeviceIdsString && isValid(t_start) && isValid(t_end)) {
-            const startISO = formatISO(t_start); 
+            const startISO = formatISO(t_start); // Use ISO 8601 format
             const endISO = formatISO(t_end);
+            // Construct the URL template part first
             const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
+            // Add query parameters
             currentMvtUrl = `${urlTemplate}?device_ids=${allDeviceIdsString}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}`;
+            // console.log('MVT URL Updated:', currentMvtUrl); // Debug log
         } else {
-            currentMvtUrl = '';
+            currentMvtUrl = ''; // Clear URL if dependencies are missing
         }
     }
 
-    // --- Lifecycle ---
+    // Component instance (optional, if needed for direct interaction)
+    let deckOverlayComponent: DeckGLOverlay;
+
     onMount(async () => {
-        // Set base URL
+        // Dynamically import CSS on client side - REMOVED
+        // await import('date-picker-svelte/dist/DatePicker.css');
+
+        // Set base URL (needed for reactive URL construction)
         const protocol = window.location.protocol;
         const host = window.location.host;
         baseUrl = `${protocol}//${host}`;
 
-        // Initialize Device Lists
+        // --- Initialize Device Lists from Server Data ---
+        // Use optional chaining and provide a default empty array
         allDeviceIdsList = (data.authorizedDeviceIds ?? []).sort((a, b) => a - b);
-        allDeviceIdsString = allDeviceIdsList.join(',');
-        visibleDeviceIdsArray = [...allDeviceIdsList];
+        allDeviceIdsString = allDeviceIdsList.join(','); // Generate string from list
+        visibleDeviceIdsArray = [...allDeviceIdsList]; // Initialize visible to all
+        
+        console.log("Initialized device IDs:", allDeviceIdsList);
+        console.log("Device IDs string:", allDeviceIdsString);
 
         if (!mapContainer) return;
 
-        // Initialize Map
+        // --- 1. Initialize MapLibre Base Map ---
         map = new maplibregl.Map({
             container: mapContainer,
             style: 'https://tiles.openfreemap.org/styles/liberty',
@@ -148,13 +160,25 @@
             zoom: initialViewState.zoom,
             pitch: initialViewState.pitch,
             bearing: initialViewState.bearing,
-            attributionControl: false
+            attributionControl: false // We'll add it manually
         });
+
         map.addControl(new maplibregl.AttributionControl({ compact: true }));
 
-        map.on('load', () => { console.log('Map loaded'); });
+        // --- 2. Setup MVT Data Source URL ---
+        // The actual device_ids string will be passed as a prop
 
-        // Map Move Handler
+        // --- 3. Initialize DeckGLOverlay Component ---
+        // The component will add itself to the map via its own onMount
+        // We bind the component instance and pass props
+
+        map.on('load', () => {
+            // Ensure map is loaded before DeckGLOverlay tries to add itself
+            // Though DeckGLOverlay waits for map prop, let's be safe
+            console.log('Map loaded, DeckGLOverlay should initialize now.');
+        });
+
+        // --- 4. Sync View State (MapLibre -> Store/URL) ---
         map.on('moveend', () => {
             if (!map) return;
             const center = map.getCenter();
@@ -166,29 +190,60 @@
                 bearing: map.getBearing(),
             };
             viewStateStore.set(newViewState);
-            if (browser) updateURL(newViewState);
+            if (browser) {
+                updateURL(newViewState);
+            }
         });
     });
 
     onDestroy(() => {
+        // --- 5. Cleanup ---
+        // DeckGLOverlay handles its own cleanup in its onDestroy
         if (map) {
             map.remove();
             map = null;
         }
     });
 
-    // --- DeckGL Event Handlers ---
+    // --- Event Handlers ---
     function handleFeatureClick(event: CustomEvent<{ feature: any, coordinate: [number, number], layer: any }>) {
         console.log("Feature clicked:", event.detail.feature?.properties);
+        // Could display info popup here
     }
 
-    // REMOVED Device Panel Handlers (now in DevicePanel.svelte)
-    // function selectAllDevices() { ... }
-    // function deselectAllDevices() { ... }
+    function selectAllDevices() {
+        visibleDeviceIdsArray = [...allDeviceIdsList];
+    }
 
-    // REMOVED Date Panel Handlers (now in DatePanel.svelte)
-    // function setPreset(...) { ... }
-    // function shiftRange(...) { ... }
+    function deselectAllDevices() {
+        visibleDeviceIdsArray = [];
+    }
+
+    // --- Date Panel Handlers ---
+    // Presets
+    function setPreset(unit: 'hours' | 'days', amount: number) {
+        const now = new Date();
+        t_end = now;
+        if (unit === 'hours') {
+            t_start = subHours(now, amount);
+        } else { // days
+            t_start = subDays(now, amount);
+        }
+    }
+    // Shifting (entire range)
+    function shiftRange(amount: number, unit: 'day' | 'week' | 'month') {
+        if (!isValid(t_start) || !isValid(t_end)) return;
+        if (unit === 'day') {
+            t_start = addDays(t_start, amount);
+            t_end = addDays(t_end, amount);
+        } else if (unit === 'week') {
+            t_start = addWeeks(t_start, amount);
+            t_end = addWeeks(t_end, amount);
+        } else { // month
+            t_start = addMonths(t_start, amount);
+            t_end = addMonths(t_end, amount);
+        }
+    }
 </script>
 
 <div class="page-container">
@@ -209,24 +264,68 @@
 
     <!-- Device Panel -->
     {#if showDevicePanel && allDeviceIdsList.length > 0}
-        <DevicePanel 
-            bind:showDevicePanel 
-            bind:visibleDeviceIdsArray 
-            {allDeviceIdsList} 
-        />
-        {#if !showDevicePanel}
-            <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
-        {/if}
+    <div class="side-panel device-panel">
+        <button class="close-button" on:click={() => showDevicePanel = false} title="Close Devices">×</button>
+        <h3>Devices</h3>
+        <div class="panel-controls device-controls">
+             <button on:click={selectAllDevices}>All</button>
+             <button on:click={deselectAllDevices}>None</button>
+        </div>
+        <div class="panel-list device-list">
+            {#each allDeviceIdsList as deviceId (deviceId)}
+                <label>
+                    <input type="checkbox" bind:group={visibleDeviceIdsArray} value={deviceId}/>
+                    Device {deviceId}
+                </label>
+            {/each}
+        </div>
+        <p>Visible: {visibleDeviceIdsArray.length} / {allDeviceIdsList.length}</p>
+    </div>
+    {:else if !showDevicePanel && allDeviceIdsList.length > 0}
+        <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
     {/if}
 
     <!-- Date Panel -->
-    <DatePanel 
-        bind:showDatePanel
-        bind:t_start
-        bind:t_end
-    />
-    {#if !showDatePanel}
-        <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
+    {#if showDatePanel}
+    <div class="side-panel date-panel">
+         <button class="close-button" on:click={() => showDatePanel = false} title="Close Dates">×</button>
+         <h3>Date Range</h3>
+         <div class="date-inputs">
+            <label> Start:
+                <DateInput 
+                    bind:value={t_start} 
+                    timePrecision="minute" 
+                    format="yyyy-MM-dd HH:mm"
+                    placeholder="Start date/time"
+                    dynamicPositioning={false}
+                />
+            </label>
+             <label class="s-F5_cX5aYFx-p"> End:
+                <DateInput 
+                    bind:value={t_end} 
+                    timePrecision="minute" 
+                    format="yyyy-MM-dd HH:mm"
+                    placeholder="End date/time"
+                    dynamicPositioning={false}
+                />
+            </label>
+         </div>
+         <div class="panel-controls date-presets">
+             <button on:click={() => setPreset('hours', 24)}>24h</button>
+             <button on:click={() => setPreset('days', 3)}>3d</button>
+             <button on:click={() => setPreset('days', 7)}>7d</button>
+         </div>
+         <div class="panel-controls date-shifts">
+             <button on:click={() => shiftRange(-1, 'day')} title="Shift Back 1 Day">&#x2190; D</button>
+             <button on:click={() => shiftRange(1, 'day')} title="Shift Forward 1 Day">D &#x2192;</button>
+             <button on:click={() => shiftRange(-1, 'week')} title="Shift Back 1 Week">&#x2190; W</button>
+             <button on:click={() => shiftRange(1, 'week')} title="Shift Forward 1 Week">W &#x2192;</button>
+             <button on:click={() => shiftRange(-1, 'month')} title="Shift Back 1 Month">&#x2190; M</button>
+             <button on:click={() => shiftRange(1, 'month')} title="Shift Forward 1 Month">M &#x2192;</button>
+         </div>
+    </div>
+    {:else}
+         <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
     {/if}
 </div>
 
@@ -281,9 +380,9 @@
 
     .date-panel {
         top: 10px;
-        left: 240px; /* Positioned next to device panel */
+        right: 10px; 
         width: 260px;
-        background: white;
+        background: white; /* ADDED specific background */
     }
 
     .device-panel h3 {
@@ -357,7 +456,8 @@
         left: 10px;
     }
     .date-open-button {
-        left: 130px; /* Positioned next to device open button */
+        right: 10px; /* Position on the right */
+        left: auto; /* Override default left positioning from .open-button */
     }
 
     :global(.maplibregl-canvas) {
@@ -449,12 +549,12 @@
 
     :global(.date-picker-calendar-container) {
         z-index: 100; /* Ensure calendar is on top */
-        /* START: Attempt to force position to the right - REMOVED */
-        /* left: 100% !important; */
-        /* top: 0 !important; */   
-        /* right: auto !important; */
-        /* transform: translateX(5px); */
-        /* END: Attempt - REMOVED */
+        /* START: Attempt to force position to the right */
+        left: 100% !important; /* Position left edge at 100% of parent's width */
+        top: 0 !important;    /* Align top edge with parent's top */
+        right: auto !important; /* Ensure left positioning takes precedence */
+        transform: translateX(5px); /* Add small gap */
+        /* END: Attempt */
     }
 
     .date-shifts button {

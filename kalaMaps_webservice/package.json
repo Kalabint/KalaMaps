@@ -24,6 +24,7 @@
 		"@sveltejs/vite-plugin-svelte": "^5.0.0",
 		"@testing-library/jest-dom": "^6.6.3",
 		"@testing-library/svelte": "^5.2.4",
+		"@types/d3-ease": "^3.0.2",
 		"@types/date-fns": "^2.6.3",
 		"@vitejs/plugin-basic-ssl": "^2.0.0",
 		"date-picker-svelte": "^2.16.0",

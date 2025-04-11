@@ -1,0 +1,36 @@
+/* Write your global styles here, in PostCSS syntax */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Add styles for the panel open buttons */
+.open-button {
+    position: absolute;
+    top: 10px;
+    z-index: 10;
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, 0.9);
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.device-open-button {
+    left: 10px;
+}
+
+.date-open-button {
+    /* Positioned next to device open button */
+    left: 130px; 
+}
+
+/* Ensure MapLibre attribution is above Deck.gl overlay */
+:global(.maplibregl-ctrl-attrib) {
+    z-index: 10 !important; /* Ensure it's above overlays (Deck usually around 1-5) */
+}
+
+/* Explicitly position bottom-right controls relative to viewport bottom */
+:global(.maplibregl-ctrl-bottom-right) {
+    bottom: -10px !important; /* Position from viewport bottom, use !important to override defaults */
+} 

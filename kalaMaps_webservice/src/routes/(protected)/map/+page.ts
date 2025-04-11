@@ -1,5 +1,11 @@
 import { browser } from '$app/environment';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
+import { writable, get } from 'svelte/store';
+import {
+    LiveData, deviceData, followDevice,
+    scatterplot_data, iconLayer_data, // Import layer data stores if needed directly
+    websocket_connection_lost // Add this
+} from '$lib/stores';
 
 interface MapData {
     layers: any[];
