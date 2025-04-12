@@ -481,21 +481,23 @@
          <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
     {/if}
 
-    <!-- Direction Filter Panel -->
-    <div class="side-panel direction-panel">
-        <h4>Direction Filter</h4>
-        <div class="direction-buttons">
-            {#each Object.entries(DIRECTION_BINS) as [key, binValue] (key)}
-                <button 
-                    class:selected={selectedDirectionKey === key}
-                    on:click={() => selectedDirectionKey = key as keyof typeof DIRECTION_BINS}
-                    data-direction-key={key}
-                >
-                    {key}
-                </button>
-            {/each}
+    <!-- Direction Filter Panel - Conditionally render based on H3 layer visibility -->
+    {#if showH3Layer}
+        <div class="side-panel direction-panel">
+            <h4>Direction Filter</h4>
+            <div class="direction-buttons">
+                {#each Object.entries(DIRECTION_BINS) as [key, binValue] (key)}
+                    <button 
+                        class:selected={selectedDirectionKey === key}
+                        on:click={() => selectedDirectionKey = key as keyof typeof DIRECTION_BINS}
+                        data-direction-key={key}
+                    >
+                        {key}
+                    </button>
+                {/each}
+            </div>
         </div>
-    </div>
+    {/if}
 
     <!-- Layer Toggle Panel - Moved outside map-container -->
     <div class="side-panel layer-toggle-panel">
