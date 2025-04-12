@@ -1,12 +1,16 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { verifySession } from '$lib/server/auth';
 import { redirect } from '@sveltejs/kit';
+import { traccarConfig } from '$lib/config';
 
 export const load = async (event: RequestEvent) => {
+  const { fetch } = event;
   console.log('Root layout load - Path:', event.url.pathname);
   
-  // Skip auth for public routes
-  if (event.url.pathname === '/' || event.url.pathname === '/auth/login') {
+  // Skip auth checks for specific public routes and the session check API route
+  if (event.url.pathname === '/' || 
+      event.url.pathname === '/auth/login' || 
+      event.url.pathname === '/auth/session') {
     return {};
   }
   
@@ -16,8 +20,8 @@ export const load = async (event: RequestEvent) => {
   }
 
   // For all other routes, verify session
-  const sessionId = event.cookies.get('JSESSIONID') || null;
-  const result = await verifySession(sessionId);
+  const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
+  const result = await verifySession(sessionId, fetch);
 
   if (!result.success) {
     throw redirect(303, '/');

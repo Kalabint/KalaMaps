@@ -35,12 +35,12 @@ export async function GET(event: RequestEvent) {
     logger.debug(`API /api/devices [${reqId}]: Using cookie`, { cookieHeader });
 
     // 2. Fetch devices from external Traccar API using config
-    const targetUrl = `${traccarConfig.apiUrl}/api/devices`;
+    const targetUrl = `${traccarConfig.apiUrl}/devices`;
     logger.debug(`API /api/devices [${reqId}]: Fetching from external Traccar`, { url: targetUrl });
 
     let traccarResponse;
     try {
-        traccarResponse = await fetch(targetUrl, {
+        traccarResponse = await svelteFetch(targetUrl, {
             method: 'GET',
             headers: {
                 'Cookie': cookieHeader,

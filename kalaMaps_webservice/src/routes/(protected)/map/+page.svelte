@@ -11,6 +11,8 @@
     import type { Expression } from 'maplibre-gl';
     import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
     import type { PickingInfo } from '@deck.gl/core';
+    import { logger } from '$lib/logger'; // Import logger
+    import 'maplibre-gl/dist/maplibre-gl.css';
 
     // Date Picker Imports
     import { DateInput } from 'date-picker-svelte';
@@ -110,9 +112,36 @@
     let baseUrl = ''; // Base URL for API calls
     let currentMvtUrl = ''; // The final URL passed to Deck
 
+    // --- State for H3 Cells fetched from /cells_in_radius --- 
+    let h3CellsWithStats: { 
+        h3Index: string; 
+        bins: Record<string, { num_points: number; average_speed: number | null }> 
+    }[] = [];
+    let isFetchingCells = false;
+    let lastFetchedLat: number | null = null;
+    let lastFetchedLon: number | null = null;
+    const FETCH_RADIUS_KM = 10; // Radius around center to fetch cells for
+    const H3_RESOLUTION = 11; // Resolution to fetch/display
+    const FETCH_THRESHOLD_KM = FETCH_RADIUS_KM / 3; // Re-fetch if map center moves more than this distance (X/3)
+
+    // --- State for Direction Filtering ---
+    const DIRECTION_BINS = {
+        'All': null, // Special value for no filter
+        'N'    : '0-90',   // Example mapping, adjust based on your needs
+        'NE'   : '45-135',
+        'E'    : '90-180',
+        'SE'   : '135-225',
+        'S'    : '180-270',
+        'SW'   : '225-315',
+        'W'    : '270-360',
+        'NW'   : '315-45'
+    };
+    let selectedDirectionKey: keyof typeof DIRECTION_BINS = 'All';
+
     // --- UI State ---
     let showDevicePanel = true; // Or load from localStorage
     let showDatePanel = true;
+    let showH3Layer = false; // State for H3 layer visibility - Set default to false
 
     // --- Reactive MVT URL Construction ---
     $: {
@@ -128,6 +157,41 @@
             currentMvtUrl = ''; // Clear URL if dependencies are missing
         }
     }
+
+    // Log cache size whenever it changes
+    $: {
+        if (browser) { // Only log in the browser
+            console.log(`H3 Cache Size: ${h3CellsWithStats.length}`);
+        }
+    }
+
+    // --- Reactive Filtering for DeckGL ---
+    // This filters the cached data based on the selected direction 
+    // and transforms it into the flat structure expected by DeckGLOverlay
+    $: filteredH3Data = h3CellsWithStats.map(cellData => {
+        const selectedBinName = DIRECTION_BINS[selectedDirectionKey];
+        let binStats = null;
+
+        if (selectedBinName === null) {
+            // 'All' selected - try to get the '0-360' bin if it exists
+            binStats = cellData.bins['0-360']; 
+        } else {
+            // Specific direction selected
+            binStats = cellData.bins[selectedBinName];
+        }
+
+        // If the selected bin (or '0-360' for 'All') exists for this cell, include it
+        if (binStats) {
+            return {
+                h3Index: cellData.h3Index,
+                num_points: binStats.num_points ?? 0,
+                average_speed: binStats.average_speed // Pass null if null
+            };
+        }
+
+        return null; // Exclude cell if the selected bin doesn't exist
+
+    }).filter(item => item !== null) as { h3Index: string; num_points: number; average_speed: number | null }[]; // Filter out nulls and assert type
 
     // Component instance (optional, if needed for direct interaction)
     let deckOverlayComponent: DeckGLOverlay;
@@ -163,8 +227,8 @@
             attributionControl: false // We'll add it manually
         });
 
-        map.addControl(new maplibregl.AttributionControl({ compact: true }));
-
+        
+        map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
         // --- 2. Setup MVT Data Source URL ---
         // The actual device_ids string will be passed as a prop
 
@@ -176,6 +240,12 @@
             // Ensure map is loaded before DeckGLOverlay tries to add itself
             // Though DeckGLOverlay waits for map prop, let's be safe
             console.log('Map loaded, DeckGLOverlay should initialize now.');
+            // Fetch initial H3 data based on starting view
+            // Call the new function for initial load
+            fetchCellsInRadius(initialViewState.latitude, initialViewState.longitude);
+
+            // Force resize after a short delay
+            setTimeout(() => map?.resize(), 100);
         });
 
         // --- 4. Sync View State (MapLibre -> Store/URL) ---
@@ -193,6 +263,9 @@
             if (browser) {
                 updateURL(newViewState);
             }
+            // Fetch H3 cells for the new center (will check threshold internally)
+            // TODO: Debounce this call!
+            fetchCellsInRadius(center.lat, center.lng);
         });
     });
 
@@ -244,6 +317,82 @@
             t_end = addMonths(t_end, amount);
         }
     }
+
+    // --- Fetch H3 Cells from /cells_in_radius ---
+    async function fetchCellsInRadius(lat: number, lon: number) {
+        if (isFetchingCells) return; // Prevent concurrent requests
+
+        // Check if map center has moved enough
+        if (lastFetchedLat !== null && lastFetchedLon !== null) {
+            const distanceMoved = haversine(lastFetchedLat, lastFetchedLon, lat, lon);
+            if (distanceMoved < FETCH_THRESHOLD_KM) {
+                // logger.debug('Map center hasn\'t moved enough, skipping fetch.', { distanceMoved, threshold: FETCH_THRESHOLD_KM });
+                return; // Not moved enough, don't fetch
+            }
+        }
+
+        isFetchingCells = true;
+        logger.debug('Fetching H3 cells with stats for radius', { lat, lon, radius: FETCH_RADIUS_KM, res: H3_RESOLUTION });
+
+        try {
+            const apiUrl = `/api/cells_in_radius?lat=${lat}&lon=${lon}&radius_km=${FETCH_RADIUS_KM}&resolution=${H3_RESOLUTION}`;
+            const response = await fetch(apiUrl);
+
+            if (!response.ok) {
+                logger.error(`Error fetching H3 cells: ${response.status} ${response.statusText}`, { url: apiUrl });
+                return; // Don't clear cache on error
+            }
+
+            const result = await response.json();
+            // Check the new response structure (result.cells is array of {h3Index, bins})
+            if (result && Array.isArray(result.cells)) { 
+                // Merge new data with existing data, updating bins for each h3Index
+                const existingCellsMap = new Map(h3CellsWithStats.map(cell => [cell.h3Index, cell]));
+                
+                result.cells.forEach((newCellData: { h3Index: string; bins: Record<string, { num_points: number; average_speed: number | null }> }) => {
+                    if (existingCellsMap.has(newCellData.h3Index)) {
+                        // Merge bins if h3Index exists
+                        const existingCell = existingCellsMap.get(newCellData.h3Index)!;
+                        // Overwrite existing bins with new data for those bins
+                        existingCell.bins = { ...existingCell.bins, ...newCellData.bins }; 
+                    } else {
+                        // Add new h3Index with its bins
+                        existingCellsMap.set(newCellData.h3Index, newCellData);
+                    }
+                });
+
+                // Convert the map back to an array for the state
+                h3CellsWithStats = Array.from(existingCellsMap.values());
+
+                lastFetchedLat = lat; 
+                lastFetchedLon = lon;
+                logger.debug('Successfully fetched and merged H3 cells with stats', { fetchedCount: result.count, totalCount: h3CellsWithStats.length });
+            } else {
+                logger.warn('Received invalid data structure from /cells_in_radius', { result });
+            }
+
+        } catch (error: any) {
+            logger.error('Error during fetchCellsInRadius', { message: error.message });
+        } finally {
+            isFetchingCells = false;
+        }
+    }
+
+    // --- Haversine distance function (needed for threshold check) ---
+    function haversine(lat1: number, lon1: number, lat2: number, lon2: number): number {
+        const toRadians = (degrees: number): number => degrees * (Math.PI / 180);
+
+        const R = 6371; // Radius of Earth in kilometers
+        const dLat = toRadians(lat2 - lat1);
+        const dLon = toRadians(lon2 - lon1);
+        lat1 = toRadians(lat1);
+        lat2 = toRadians(lat2);
+
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.sin(dLon / 2) * Math.sin(dLon / 2) * Math.cos(lat1) * Math.cos(lat2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
 </script>
 
 <div class="page-container">
@@ -255,6 +404,8 @@
                 mvtDataUrl={currentMvtUrl} 
                 visibleDeviceIdsSet={visibleDeviceIds}
                 speedColorLookup={getColorForSpeed}
+                h3CellData={filteredH3Data}
+                h3LayerVisible={showH3Layer}
                 on:featureClick={handleFeatureClick}
             />
         {:else if map && allDeviceIdsList.length === 0}
@@ -284,6 +435,8 @@
     {:else if !showDevicePanel && allDeviceIdsList.length > 0}
         <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
     {/if}
+
+    <!-- Cache Info Display Removed -->
 
     <!-- Date Panel -->
     {#if showDatePanel}
@@ -327,9 +480,39 @@
     {:else}
          <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
     {/if}
+
+    <!-- Direction Filter Panel -->
+    <div class="side-panel direction-panel">
+        <h4>Direction Filter</h4>
+        <div class="direction-buttons">
+            {#each Object.entries(DIRECTION_BINS) as [key, binValue] (key)}
+                <button 
+                    class:selected={selectedDirectionKey === key}
+                    on:click={() => selectedDirectionKey = key as keyof typeof DIRECTION_BINS}
+                    data-direction-key={key}
+                >
+                    {key}
+                </button>
+            {/each}
+        </div>
+    </div>
+
+    <!-- Layer Toggle Panel - Moved outside map-container -->
+    <div class="side-panel layer-toggle-panel">
+        <label>
+            <input type="checkbox" bind:checked={showH3Layer} /> Show H3 Layer
+        </label>
+    </div>
+
 </div>
 
 <style>
+    /* Add global reset for body margin/padding */
+    :global(body) {
+        margin: 0;
+        padding: 0;
+    }
+
     /* Add style for no-devices message */
     .no-devices-message {
         position: absolute;
@@ -345,17 +528,21 @@
     }
     
     .page-container {
-        position: relative;
-        width: 100vw;
-        height: 100vh;
+        width: 100%;
+        overflow: hidden;
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        right: 0;
     }
 
     .map-container {
         width: 100%;
-        height: 100%;
-        position: absolute; /* Ensure it fills the page container */
-        top: 0;
+        position: absolute;
         left: 0;
+        top: 0px;
+        height: 100%;
     }
 
     .side-panel {
@@ -464,28 +651,6 @@
         outline: none;
     }
 
-    /* Deck.gl canvas sits on top, ensure base map attribution is styled */
-     :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl) {
-         margin: 0 10px 10px 0 !important;
-    }
-
-    :global(.maplibregl-ctrl-attrib) {
-        background: rgba(255, 255, 255, 0.9) !important;
-        padding: 4px 8px !important;
-        border-radius: 4px !important;
-        font-size: 12px !important;
-        color: #404040 !important;
-    }
-
-    :global(.maplibregl-ctrl-attrib a) {
-        color: #404040 !important;
-        text-decoration: none !important;
-    }
-
-    :global(.maplibregl-ctrl-attrib a:hover) {
-        text-decoration: underline !important;
-    }
-
     /* Optional: Style for Deck.gl tooltip if using picking */
     :global(.deck-tooltip) {
         font-family: Arial, sans-serif;
@@ -559,5 +724,87 @@
 
     .date-shifts button {
          flex-grow: 0; /* Don't let shift buttons grow too much */
+    }
+
+    /* Styling for Direction Panel */
+    .direction-panel {
+        position: absolute;
+        bottom: 10px; /* Increased bottom margin */
+        left: 50%; /* Center horizontally */
+        transform: translateX(-50%); /* Adjust for centering */
+        width: auto; /* Adjust width based on content */
+        max-width: 90%;
+        background: rgba(255, 255, 255, 0.85);
+        padding: 5px 10px;
+        border-radius: 4px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        z-index: 10; 
+        font-size: 12px;
+        color: #333;
+        flex-direction: column; /* Stack title and buttons */
+        align-items: center;
+    }
+    .direction-panel h4 {
+        margin: 0 0 5px 0;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .direction-buttons {
+        display: grid;
+        grid-template-areas:
+            "nw n ne"
+            "w all e"  /* <-- 'all' is defined for the center cell */
+            "sw s se";
+        gap: 4px;
+    }
+    .direction-buttons button {
+        padding: 3px 6px;
+        font-size: 11px;
+        border: 1px solid #ccc;
+        background-color: #f0f0f0;
+        border-radius: 3px;
+        cursor: pointer;
+        text-align: center;
+        min-width: 35px;
+    }
+
+    /* Assign grid areas based on data attribute */
+    :global(.direction-buttons button[data-direction-key="NW"]) { grid-area: nw; }
+    :global(.direction-buttons button[data-direction-key="N"])   { grid-area: n; }
+    :global(.direction-buttons button[data-direction-key="NE"])  { grid-area: ne; }
+    :global(.direction-buttons button[data-direction-key="W"])   { grid-area: w; }
+    :global(.direction-buttons button[data-direction-key="ALL"])  { grid-area: all; }
+    :global(.direction-buttons button[data-direction-key="E"])   { grid-area: e; }
+    :global(.direction-buttons button[data-direction-key="SE"])   { grid-area: se; }
+    :global(.direction-buttons button[data-direction-key="S"])    { grid-area: s; }
+    :global(.direction-buttons button[data-direction-key="SW"])   { grid-area: sw; }
+
+    .direction-buttons button.selected {
+        background-color: #a0c0e0; /* Highlight selected */
+        border-color: #5080b0;
+        font-weight: bold;
+    }
+
+    /* Styling for Layer Toggle Panel */
+    .layer-toggle-panel {
+        position: absolute;
+        bottom: 10px; /* Position near the bottom */
+        left: 225px; /* Position to the right of the device panel (200px + margin) */
+        width: auto;
+        background: rgba(255, 255, 255, 0.85);
+        padding: 8px 12px;
+        border-radius: 4px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        z-index: 10; 
+    }
+    .layer-toggle-panel label {
+        display: flex;
+        align-items: center;
+        font-size: 13px;
+        color: #333;
+        cursor: pointer;
+    }
+    .layer-toggle-panel input {
+        margin-right: 6px;
     }
 </style>

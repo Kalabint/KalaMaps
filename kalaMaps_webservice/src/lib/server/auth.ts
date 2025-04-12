@@ -5,6 +5,9 @@ import { sessionCache } from './sessionCache';
 import { logger } from '$lib/logger';
 import { traccarConfig } from '$lib/config'; // Import config
 
+// Helper function type for fetch
+type FetchFn = typeof fetch;
+
 
 export function extractJSessionId(cookieHeaderValue: string | null): string | null {
   if (!cookieHeaderValue) return null;
@@ -40,7 +43,7 @@ export function extractJSessionId(cookieHeaderValue: string | null): string | nu
  */
 export async function verifyCredentials(username: string, password: string): Promise<AuthResponse> {
   try {
-    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
+    const response = await fetch(`${traccarConfig.apiUrl}/session`, { // Use config
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -77,25 +80,49 @@ export async function verifyCredentials(username: string, password: string): Pro
 /**
  * Verifies if a session is valid by checking with Traccar API
  */
-export async function verifySession(sessionId: string | null): Promise<AuthResponse> {
+export async function verifySession(
+  sessionId: string | null,
+  fetchFn: FetchFn = fetch // Add fetchFn with default
+): Promise<AuthResponse> {
   if (!sessionId) {
     return { success: false, message: 'No session ID provided' };
   }
 
+  const verifyUrl = `${traccarConfig.apiUrl}/session`;
+  const headersToSend = { 'Cookie': `${traccarConfig.sessionCookie}=${sessionId}` };
+
   try {
-    logger.debug('verifySession: Making GET request to Traccar API', { sessionId });
-    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
+    logger.debug('[verifySession] Attempting verification', { 
+      url: verifyUrl, 
+      sessionId: sessionId, 
+      headers: headersToSend 
+    });
+    
+    const response = await fetchFn(verifyUrl, { // Use fetchFn
       method: 'GET',
-      headers: { 'Cookie': `${traccarConfig.sessionCookie}=${sessionId}` }, // Use config
-      credentials: 'include' // This might not be needed/relevant for server-to-server fetch
+      headers: headersToSend,
+    });
+
+    logger.debug('[verifySession] Received response from Traccar', { 
+      url: verifyUrl, 
+      status: response.status, 
+      statusText: response.statusText, 
+      ok: response.ok 
     });
 
     if (!response.ok) {
-      logger.warn(`verifySession: Traccar API request failed`, { sessionId, status: response.status, statusText: response.statusText });
+      logger.warn(`[verifySession] Traccar API request failed`, { sessionId, status: response.status, statusText: response.statusText });
+      // Try to read body for more info, but don't fail if it's not JSON
+      let errorBody = '[Could not read error body]';
+      try {
+        errorBody = await response.text();
+        logger.warn('[verifySession] Error response body', { body: errorBody });
+      } catch (e) { /* Ignore body read error */ }
       return { success: false, message: `Session verification failed: ${response.status} ${response.statusText}` };
     }
 
     const data = await response.json();
+    logger.debug('[verifySession] Verification successful', { sessionId });
     return { success: true, data, message: 'Session valid' };
   } catch (error: any) {
     logger.error('verifySession: Error during Traccar API request', { sessionId, error: error.message });
@@ -104,7 +131,8 @@ export async function verifySession(sessionId: string | null): Promise<AuthRespo
 }
 
 // Simple function to check if user is authenticated
-export async function checkAuth(event: RequestEvent) {
+// Modified to require fetchFn as it's called within RequestEvent context
+export async function checkAuth(event: RequestEvent, fetchFn: FetchFn) {
   const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie) || null; // Use config
   if (!rawSessionCookie) {
     console.warn('No session ID found in cookies, redirecting to root');
@@ -120,12 +148,12 @@ export async function checkAuth(event: RequestEvent) {
   console.log('Making request to:', `${traccarConfig.apiUrl}/session`); // Use config
   console.log('With cookie header:', `${traccarConfig.sessionCookie}=${cleanSessionId}`); // Use config
   
-  const response = await fetch(`${traccarConfig.apiUrl}/session`, { // Use config
+  const response = await fetchFn(`${traccarConfig.apiUrl}/session`, { // Use fetchFn
     method: 'GET',
     headers: {
       'Cookie': `${traccarConfig.sessionCookie}=${cleanSessionId}` // Use config
     },
-    credentials: 'include'
+    // credentials: 'include' // Not needed/allowed
   });
 
   if (!response.ok) {
@@ -145,7 +173,7 @@ export async function checkAuth(event: RequestEvent) {
  */
 export async function login(username: string, password: string): Promise<AuthResponse> {
   try {
-    const response = await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
+    const response = await fetch(`${traccarConfig.apiUrl}/session`, { // Use config
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -200,7 +228,10 @@ export async function login(username: string, password: string): Promise<AuthRes
 /**
  * Handles user logout
  */
-export async function logout(sessionId: string | null): Promise<AuthResponse> {
+export async function logout(
+    sessionId: string | null,
+    fetchFn: FetchFn = fetch // Add fetchFn with default
+): Promise<AuthResponse> {
   if (!sessionId) {
     return { 
       success: false,
@@ -209,12 +240,20 @@ export async function logout(sessionId: string | null): Promise<AuthResponse> {
   }
 
   try {
-    await fetch(`${traccarConfig.apiUrl}/api/session`, { // Use config
+    const response = await fetchFn(`${traccarConfig.apiUrl}/session`, { // Use fetchFn and config
       method: 'DELETE',
       headers: {
         'Cookie': `${traccarConfig.sessionCookie}=${sessionId}` // Use config
       }
     });
+
+    // Check if Traccar logout was successful (optional, 204 No Content is common)
+    if (!response.ok && response.status !== 204) {
+        logger.warn('Traccar DELETE /session request failed', { sessionId, status: response.status });
+        // Decide if this should be a failure for the user - probably not, 
+        // as we will clear the cookie anyway. But good to know.
+        // return { success: false, message: `Traccar logout failed: ${response.status}` };
+    }
 
     // Clear the session from cache
     sessionCache.delete(sessionId);

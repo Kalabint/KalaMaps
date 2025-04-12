@@ -3,6 +3,7 @@ import { verifySession, extractJSessionId } from '$lib/server/auth';
 import { sessionCache } from '$lib/server/sessionCache';
 import { redirect, error, json } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
+import { traccarConfig } from '$lib/config'; // Import config
 
 // Helper function to fetch authorized device IDs
 async function fetchAuthorizedDeviceIds(fetch: typeof globalThis.fetch, reqId: string): Promise<number[]> {
@@ -38,9 +39,9 @@ export const load = async (event: RequestEvent) => {
   logger.debug(`LAYOUT LOAD START [${reqId}]`, { path: event.url.pathname });
   
   // Always verify session for protected routes
-  const rawSessionCookie = event.cookies.get('JSESSIONID') || null;
+  const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie) || null; // Use config value
   if (!rawSessionCookie) {
-    logger.warn(`LAYOUT LOAD [${reqId}]: No session cookie, redirecting`);
+    logger.warn(`LAYOUT LOAD [${reqId}]: No session cookie (${traccarConfig.sessionCookie}), redirecting`);
     throw redirect(303, '/');
   }
   
@@ -76,7 +77,7 @@ export const load = async (event: RequestEvent) => {
     // Always verify session if path changed or user data is stale
     if (pathChanged || needsUserRefresh) {
       logger.info(`LAYOUT LOAD [${reqId}]: Path changed or user refresh needed, VERIFYING SESSION...`, { sessionId, pathChanged, needsUserRefresh });
-      const result = await verifySession(sessionId);
+      const result = await verifySession(sessionId, fetch); // Pass fetch again
       logger.debug(`LAYOUT LOAD [${reqId}]: Verification result`, { success: result.success });
       if (!result.success) {
         logger.warn(`LAYOUT LOAD [${reqId}]: Verification failed, deleting cache & redirecting`);
@@ -118,7 +119,7 @@ export const load = async (event: RequestEvent) => {
   } else {
      // --- Scenario 4: Cache Miss --- 
      logger.debug(`LAYOUT LOAD [${reqId}]: Cache miss. Verifying session and fetching devices...`);
-     const result = await verifySession(sessionId);
+     const result = await verifySession(sessionId, fetch); // Pass fetch again
      logger.debug(`LAYOUT LOAD [${reqId}]: Verification result`, { success: result.success });
      if (!result.success) {
          logger.warn(`LAYOUT LOAD [${reqId}]: Verification failed, deleting cache & redirecting`);

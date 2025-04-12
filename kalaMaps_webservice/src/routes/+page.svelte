@@ -9,20 +9,34 @@
   
   // Check session on page load
   onMount(async () => {
+    console.log('[+page.svelte onMount] Starting session check...');
     try {
       const response = await fetch('/auth/session', {
         method: 'GET',
-        credentials: 'include'
       });
-      
-      if (response.ok) {
+
+      const contentType = response.headers.get('content-type');
+      console.log('[+page.svelte onMount] Received response:', {
+        status: response.status,
+        ok: response.ok,
+        contentType: contentType
+      });
+
+      // Check Content-Type BEFORE parsing JSON
+      if (response.ok && contentType && contentType.includes('application/json')) {
         const data = await response.json();
-        if (data.valid) {
+        console.log('[+page.svelte onMount] Parsed JSON data:', data);
+        if (data && data.valid) {
+          console.log('[+page.svelte onMount] Session is valid, redirecting to /map...');
           goto('/map', { replaceState: true });
+        } else {
+          console.log('[+page.svelte onMount] Session check returned JSON but data was invalid or missing validity flag.');
         }
+      } else {
+        console.log('[+page.svelte onMount] No valid session found (response not OK or not JSON). User needs to login.');
       }
     } catch (e) {
-      console.error('Session check error:', e);
+      console.error('[+page.svelte onMount] Session check fetch error:', e);
     }
   });
   

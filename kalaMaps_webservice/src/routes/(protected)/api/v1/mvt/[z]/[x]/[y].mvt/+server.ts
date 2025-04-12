@@ -53,7 +53,10 @@ interface AuthResult {
 }
 
 // Updated Authentication and Authorization using Cache
-async function authenticateAndAuthorize(event: RequestEvent): Promise<AuthResult> {
+async function authenticateAndAuthorize(
+    event: RequestEvent, // Keep event to access cookies
+    fetchFn: typeof fetch // Add fetchFn parameter
+): Promise<AuthResult> {
     const reqId = Math.random().toString(36).substring(2, 8);
     logger.debug(`MVT Auth START [${reqId}]`);
 
@@ -84,23 +87,23 @@ async function authenticateAndAuthorize(event: RequestEvent): Promise<AuthResult
             needsDeviceRefresh 
         });
         // --- 3. Fetch Authorized Devices from Traccar (if needed) --- 
-        const targetUrl = `${traccarConfig.apiUrl}/api/devices`;
+        const targetUrl = `${traccarConfig.apiUrl}/devices`;
         let traccarResponse;
         try {
-            traccarResponse = await fetch(targetUrl, {
+            traccarResponse = await fetchFn(targetUrl, { // Use fetchFn
                 method: 'GET',
                 headers: { 'Cookie': cookieHeader, 'Accept': 'application/json' }
             });
 
             if (!traccarResponse.ok) {
-                logger.warn(`MVT Auth [${reqId}]: Traccar /api/devices call failed`, { status: traccarResponse.status, statusText: traccarResponse.statusText });
+                logger.warn(`MVT Auth [${reqId}]: Traccar /devices call failed`, { status: traccarResponse.status, statusText: traccarResponse.statusText });
                 // Don't invalidate entire session, just fail this request
                 return { authorized: false, reason: `Failed to fetch authorized devices: ${traccarResponse.statusText}` };
             }
 
             const devicesData: TraccarDevice[] = await traccarResponse.json();
             if (!Array.isArray(devicesData)) {
-                logger.error(`MVT Auth [${reqId}]: Traccar /api/devices response was not an array.`);
+                logger.error(`MVT Auth [${reqId}]: Traccar /devices response was not an array.`);
                 return { authorized: false, reason: 'Invalid response format from authorization server' };
             }
             
@@ -159,12 +162,12 @@ async function authenticateAndAuthorize(event: RequestEvent): Promise<AuthResult
 
 export async function GET(event: RequestEvent) {
     try {
-        const { params, url } = event;
+        const { params, url, fetch: svelteFetch } = event; // Destructure fetch here
 
         // logger.info('MVT request params:', { params, query: Object.fromEntries(url.searchParams) });
 
         // --- 1. Authentication & Authorization --- 
-        const authResult = await authenticateAndAuthorize(event);
+        const authResult = await authenticateAndAuthorize(event, svelteFetch); // Pass fetch here
         if (!authResult.authorized) {
             throw error(401, authResult.reason || 'Unauthorized');
         }
