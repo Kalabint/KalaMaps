@@ -21,27 +21,35 @@ interface SourceInfo {
     tolerance: number;
 }
 
-function getSourceTable(zoom: number): SourceInfo {
+// Modified getSourceTable to accept optional densityFactor
+function getSourceTable(zoom: number, densityFactor: number | null = null): SourceInfo {
     const layer = kalaMapsLayerConfig.find(
         config => zoom >= config.minZoom && zoom < config.maxZoom
     );
 
     const targetLayer = layer || kalaMapsLayerConfig[kalaMapsLayerConfig.length - 1]; // Fallback to most detailed
 
-    let tolerance = 1; // Default tolerance
+    // Use provided densityFactor if valid, otherwise default
+    const defaultMultiplier = 1; // Set default multiplier to 1
+    const toleranceMultiplier = (densityFactor !== null && densityFactor > 0) ? densityFactor : defaultMultiplier; 
+
+    let baseTolerance = 1; // Default tolerance
     const match = targetLayer.layerName.match(/kalaMaps_(\d+)m_/);
     if (match && match[1]) {
-        tolerance = parseInt(match[1], 10);
+        baseTolerance = parseInt(match[1], 10);
     }
 
     // Special handling for live data layer if needed (adjust name if different)
     if (targetLayer.layerName === 'tc_positions') {
-        tolerance = 1;
+        baseTolerance = 1;
     }
+
+    // Apply the multiplier, ensuring a minimum tolerance (e.g., 1)
+    const finalTolerance = Math.max(1, baseTolerance * toleranceMultiplier);
 
     return {
         layerName: targetLayer.layerName,
-        tolerance: tolerance
+        tolerance: finalTolerance // Use the adjusted tolerance
     };
 }
 
@@ -186,15 +194,19 @@ export async function GET(event: RequestEvent) {
         const x = parseInt(params.x!);
         const y = parseInt(params.y!.replace('.mvt', ''));
 
-        if (isNaN(z) || isNaN(x) || isNaN(y)) {
-            throw error(400, 'Invalid tile coordinates');
+        // Extract density factor from URL query parameters
+        const densityFactorParam = url.searchParams.get('density_factor');
+        const densityFactor = densityFactorParam ? parseFloat(densityFactorParam) : null;
+
+        if (isNaN(z) || isNaN(x) || isNaN(y) || (densityFactor !== null && isNaN(densityFactor))) {
+            throw error(400, 'Invalid tile coordinates or density factor');
         }
 
         // logger.info('Processed tile coordinates:', { z, x, y });
 
-        // Get source table based on zoom
-        const { layerName: sourceTable, tolerance: snapTolerance } = getSourceTable(z);
-        // logger.info('Selected source info:', { zoom: z, table: sourceTable, tolerance: snapTolerance });
+        // Get source table AND tolerance based on zoom, potentially overridden by densityFactor
+        const { layerName: sourceTable, tolerance: snapTolerance } = getSourceTable(z, densityFactor);
+        logger.info('Selected source info:', { zoom: z, table: sourceTable, tolerance: snapTolerance, requestedFactor: densityFactor }); // Update log
 
         // --- 3. Extract Time Range Parameters --- 
         const now = new Date();
@@ -245,10 +257,11 @@ export async function GET(event: RequestEvent) {
                 SELECT
                     deviceid,
                     geom,
-                    "timestamp", -- Use quoted name
+                    "timestamp",
                     speed,
                     direction,
-                    ROW_NUMBER() OVER (PARTITION BY deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn -- Use quoted name
+                    snapped_geom,
+                    ROW_NUMBER() OVER (PARTITION BY deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn
                 FROM snapped
             ),
             filtered AS (
@@ -264,7 +277,7 @@ export async function GET(event: RequestEvent) {
                         ${mvtConfig.clip}
                     ) AS geom,
                     filtered.deviceid,
-                    filtered."timestamp", -- Use quoted name
+                    filtered."timestamp",
                     filtered.speed,
                     filtered.direction
                 FROM filtered, bounds

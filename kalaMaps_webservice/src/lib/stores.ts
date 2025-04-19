@@ -1,5 +1,4 @@
 import { writable } from 'svelte/store';
-import type { ViewState } from '@deck.gl/core';
 
 // --- Live Data Stores ---
 
@@ -26,23 +25,3 @@ export const scatterplot_data = writable<any[]>([]);
 
 // Data formatted for IconLayer (example)
 export const iconLayer_data = writable<any[]>([]);
-
-// --- View State Store ---
-
-// Re-export or define viewStateStore if not already globally available
-// This might come from your DeckGL config or a dedicated view state module
-
-// Example definition if needed:
-// export const viewStateStore = writable<Partial<ViewState>>({
-//     longitude: 0,
-//     latitude: 0,
-//     zoom: 2,
-//     pitch: 0,
-//     bearing: 0
-// });
-
-// Re-exporting from DeckGL config is likely better if it exists there:
-// export { viewStateStore } from '$lib/DeckGL/kalaMapsConfig'; // Adjust path as needed
-
-// IMPORTANT: Ensure viewStateStore is correctly defined/exported somewhere 
-// accessible to both deviceFollower.js and your map page/DeckGL component. 

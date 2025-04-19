@@ -8,20 +8,36 @@
     import { browser } from '$app/environment';
     import { pushState } from '$app/navigation';
     import getSpeedColor from '$lib/utils/colors';
-    import type { Expression } from 'maplibre-gl';
     import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
     import type { PickingInfo } from '@deck.gl/core';
     import { logger } from '$lib/logger'; // Import logger
     import 'maplibre-gl/dist/maplibre-gl.css';
+    // Import from correct new location
+    import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+    // Import new component
+    import DatePanel from '$lib/components/map/DatePanel.svelte';
+    import DirectionJoystick from '$lib/components/map/DirectionJoystick.svelte'; // Import the joystick component
 
-    // Date Picker Imports
+    // Date Picker Imports - REMOVE (moved to component)
     import { DateInput } from 'date-picker-svelte';
-    // import 'date-picker-svelte/dist/DatePicker.css'; // Moved CSS import to onMount
-    // @ts-ignore - Silencing error as @types/date-fns was not installed
     import {
-        subDays, subHours, addDays, subWeeks, addWeeks, subMonths, addMonths, 
-        formatISO, isValid, differenceInMilliseconds
+        subDays, // Re-add subDays specifically for initial state
+        formatISO, // Keep formatISO if used elsewhere (e.g., MVT URL)
+        isValid, // Keep isValid if used elsewhere
+        subYears // Import subYears
     } from 'date-fns';
+
+    import {
+        DataFilterExtension
+    } from '@deck.gl/extensions'; // Import needed extension
+
+    // Import the new H3 data store
+    import {
+        selectedAngle as h3SelectedAngleStore, // Rename on import to avoid conflict
+        filteredH3Cells,
+        updateMapCenter as updateH3MapCenter,
+        isFetchingH3Data
+    } from '$lib/stores/h3DataStore';
 
     interface PageData {
         user: any;
@@ -99,14 +115,14 @@
 
     // --- Device State ---
     let allDeviceIdsList: number[] = [];
-    let allDeviceIdsString: string = ''; // Will be generated from list
+    let allDeviceIdsString: string = '';
     let visibleDeviceIds: Set<number> = new Set();
     let visibleDeviceIdsArray: number[] = [];
     $: visibleDeviceIds = new Set(visibleDeviceIdsArray);
 
-    // --- Date State ---
-    let t_end: Date = new Date(); // Initialize end to now
-    let t_start: Date = subDays(t_end, 7); // Initialize start to 7 days ago
+    // --- Date State --- (Keep t_start, t_end here for binding)
+    let t_end: Date = new Date();
+    let t_start: Date = subYears(t_end, 1); // Default to last 1 year
 
     // --- MVT URL State ---
     let baseUrl = ''; // Base URL for API calls
@@ -124,24 +140,26 @@
     const H3_RESOLUTION = 11; // Resolution to fetch/display
     const FETCH_THRESHOLD_KM = FETCH_RADIUS_KM / 3; // Re-fetch if map center moves more than this distance (X/3)
 
-    // --- State for Direction Filtering ---
-    const DIRECTION_BINS = {
-        'All': null, // Special value for no filter
-        'N'    : '0-90',   // Example mapping, adjust based on your needs
-        'NE'   : '45-135',
-        'E'    : '90-180',
-        'SE'   : '135-225',
-        'S'    : '180-270',
-        'SW'   : '225-315',
-        'W'    : '270-360',
-        'NW'   : '315-45'
-    };
-    let selectedDirectionKey: keyof typeof DIRECTION_BINS = 'All';
-
     // --- UI State ---
     let showDevicePanel = true; // Or load from localStorage
     let showDatePanel = true;
     let showH3Layer = false; // State for H3 layer visibility - Set default to false
+    let selectedStat: string = 'average_speed'; // NEW: State for selected statistic
+    let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
+    let densityRampedUp = false; // Flag to ensure ramp-up happens only once
+
+    // Function to handle the density ramp-up
+    function rampUpDensity() {
+        if (!densityRampedUp && mvtDensityFactor !== 0.1) {
+            mvtDensityFactor = 0.1;
+            densityRampedUp = true;
+            console.log('Initial viewport loaded, ramping up MVT density to:', mvtDensityFactor);
+        }
+    }
+
+    const availableStats = [ // NEW: List of selectable stats
+        { value: 'average_speed', label: 'Avg Speed (km/h)' },
+    ];
 
     // --- Reactive MVT URL Construction ---
     $: {
@@ -151,7 +169,7 @@
             // Construct the URL template part first
             const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
             // Add query parameters
-            currentMvtUrl = `${urlTemplate}?device_ids=${allDeviceIdsString}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}`;
+            currentMvtUrl = `${urlTemplate}?device_ids=${allDeviceIdsString}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
             // console.log('MVT URL Updated:', currentMvtUrl); // Debug log
         } else {
             currentMvtUrl = ''; // Clear URL if dependencies are missing
@@ -165,33 +183,92 @@
         }
     }
 
-    // --- Reactive Filtering for DeckGL ---
-    // This filters the cached data based on the selected direction 
-    // and transforms it into the flat structure expected by DeckGLOverlay
-    $: filteredH3Data = h3CellsWithStats.map(cellData => {
-        const selectedBinName = DIRECTION_BINS[selectedDirectionKey];
-        let binStats = null;
+    // --- Layer Configurations (NEW) ---
+    $: pageLayerConfigs = [
+        // MVT Layer Configuration
+        {
+            id: 'device-tracks-mvt',
+            type: 'MVTLayer',
+            visible: !!currentMvtUrl, // Only show if URL is provided
+            props: { // Layer-specific props
+                data: currentMvtUrl,
+                binary: true,
+                // Point Styling (example, adjust as needed)
+                pointType: 'circle', // Can remove if only lines
+                getFillColor: [0,0,0,0], // Transparent fill if only lines
+                pointRadiusUnits: 'pixels',
+                // Line Styling (using device visibility filter)
+                getLineColor: (feature: any) => {
+                    const deviceId = feature?.properties?.deviceid;
+                    if (deviceId !== undefined && visibleDeviceIds.has(deviceId)) {
+                        const speed = feature?.properties?.speed;
+                        return getColorForSpeed(speed); // Use existing color util
+                    }
+                    return [0, 0, 0, 0]; // Transparent if not visible
+                },
+                getLineWidth: (feature: any) => {
+                    const deviceId = feature?.properties?.deviceid;
+                    return (deviceId !== undefined && visibleDeviceIds.has(deviceId)) ? 3 : 0;
+                },
+                lineWidthMinPixels: 1,
+                 // Filtering Extension
+                getFilterValue: (d: any) => visibleDeviceIds.has(d.properties.deviceid) ? 1 : 0,
+                filterRange: [1, 1],
+                // Ramp up density once initial tiles are loaded
+                onViewportLoad: rampUpDensity
+            },
+            extensions: [new DataFilterExtension({ filterSize: 1 })],
+            updateTriggers: { // Triggers for specific accessors
+                getLineColor: [visibleDeviceIds, getColorForSpeed],
+                getLineWidth: [visibleDeviceIds],
+                getFilterValue: [visibleDeviceIds],
+                // Add trigger for data prop based on URL change
+                data: [currentMvtUrl] 
+            },
+            pickable: true, // Enable picking for this layer
+        },
+        // H3 Hexagon Layer Configuration
+        {
+            id: 'h3-radius-cells',
+            type: 'H3HexagonLayer',
+            visible: showH3Layer && $filteredH3Cells.length > 0, 
+            props: { // Layer-specific props
+                data: $filteredH3Cells, 
+                getHexagon: (d: { h3Index: string }) => d.h3Index,
+                getFillColor: (d: { stats: Record<string, any> }) => {
+                    const rawValue = d.stats[selectedStat];
 
-        if (selectedBinName === null) {
-            // 'All' selected - try to get the '0-360' bin if it exists
-            binStats = cellData.bins['0-360']; 
-        } else {
-            // Specific direction selected
-            binStats = cellData.bins[selectedBinName];
+                    if (rawValue === null || rawValue === undefined) {
+                        return [128, 128, 128, 100]; // Grey for null/undefined stats
+                    }
+
+                    const statsRanges: Record<string, { min: number; max: number }> = {
+                        'average_speed': { min: 0, max: 200 },
+                        'std_dev_speed': { min: 0, max: 50 },
+                        'percentile_75': { min: 0, max: 200 },
+                        'num_points': { min: 0, max: 1000 }
+                    };
+                    const range = statsRanges[selectedStat] || { min: 0, max: 1 }; 
+                    const normalizedValue = Math.max(0, Math.min(1, (rawValue - range.min) / (range.max - range.min)));
+                    const scaledValue = normalizedValue * 200; // Scale to 0-200 range for getColorForSpeed
+                    return getColorForSpeed(scaledValue);
+                },
+                getLineColor: [0, 0, 0, 50], 
+                lineWidthMinPixels: 1,
+                stroked: true,
+                filled: true,
+                extruded: true, // RE-ENABLE extrusion
+                elevationScale: 1, // Adjust scale as needed
+                getElevation: (d: { stats: Record<string, any> }) => d.stats.num_points ?? 0, // Use num_points for height
+            },
+            updateTriggers: { // Triggers for specific accessors
+                getFillColor: [$filteredH3Cells, selectedStat, getColorForSpeed],
+                getElevation: [$filteredH3Cells] // Update elevation when data changes
+            },
+            pickable: true, // Enable picking for this layer
         }
-
-        // If the selected bin (or '0-360' for 'All') exists for this cell, include it
-        if (binStats) {
-            return {
-                h3Index: cellData.h3Index,
-                num_points: binStats.num_points ?? 0,
-                average_speed: binStats.average_speed // Pass null if null
-            };
-        }
-
-        return null; // Exclude cell if the selected bin doesn't exist
-
-    }).filter(item => item !== null) as { h3Index: string; num_points: number; average_speed: number | null }[]; // Filter out nulls and assert type
+        // Add more layer configurations here...
+    ].filter(config => !!config); // Ensure no null/undefined configs
 
     // Component instance (optional, if needed for direct interaction)
     let deckOverlayComponent: DeckGLOverlay;
@@ -227,7 +304,13 @@
             attributionControl: false // We'll add it manually
         });
 
-        
+        // Add standard map controls
+        map.addControl(new maplibregl.NavigationControl(), 'top-right');
+        map.addControl(new maplibregl.ScaleControl({
+            maxWidth: 100, // Optional: Max width of the scale control
+            unit: 'metric' // Optional: Use metric units
+        }), 'bottom-left');
+
         map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
         // --- 2. Setup MVT Data Source URL ---
         // The actual device_ids string will be passed as a prop
@@ -240,9 +323,7 @@
             // Ensure map is loaded before DeckGLOverlay tries to add itself
             // Though DeckGLOverlay waits for map prop, let's be safe
             console.log('Map loaded, DeckGLOverlay should initialize now.');
-            // Fetch initial H3 data based on starting view
-            // Call the new function for initial load
-            fetchCellsInRadius(initialViewState.latitude, initialViewState.longitude);
+            // Fetch initial H3 data is handled by moveend
 
             // Force resize after a short delay
             setTimeout(() => map?.resize(), 100);
@@ -265,12 +346,15 @@
             }
             // Fetch H3 cells for the new center (will check threshold internally)
             // TODO: Debounce this call!
-            fetchCellsInRadius(center.lat, center.lng);
+            // fetchCellsInRadius(center.lat, center.lng); // REMOVE THIS LINE
+            // Trigger fetch via the store (already debounced), ONLY if H3 layer is visible
+            if (showH3Layer) {
+                updateH3MapCenter(center.lat, center.lng);
+            }
         });
     });
 
     onDestroy(() => {
-        // --- 5. Cleanup ---
         // DeckGLOverlay handles its own cleanup in its onDestroy
         if (map) {
             map.remove();
@@ -282,40 +366,6 @@
     function handleFeatureClick(event: CustomEvent<{ feature: any, coordinate: [number, number], layer: any }>) {
         console.log("Feature clicked:", event.detail.feature?.properties);
         // Could display info popup here
-    }
-
-    function selectAllDevices() {
-        visibleDeviceIdsArray = [...allDeviceIdsList];
-    }
-
-    function deselectAllDevices() {
-        visibleDeviceIdsArray = [];
-    }
-
-    // --- Date Panel Handlers ---
-    // Presets
-    function setPreset(unit: 'hours' | 'days', amount: number) {
-        const now = new Date();
-        t_end = now;
-        if (unit === 'hours') {
-            t_start = subHours(now, amount);
-        } else { // days
-            t_start = subDays(now, amount);
-        }
-    }
-    // Shifting (entire range)
-    function shiftRange(amount: number, unit: 'day' | 'week' | 'month') {
-        if (!isValid(t_start) || !isValid(t_end)) return;
-        if (unit === 'day') {
-            t_start = addDays(t_start, amount);
-            t_end = addDays(t_end, amount);
-        } else if (unit === 'week') {
-            t_start = addWeeks(t_start, amount);
-            t_end = addWeeks(t_end, amount);
-        } else { // month
-            t_start = addMonths(t_start, amount);
-            t_end = addMonths(t_end, amount);
-        }
     }
 
     // --- Fetch H3 Cells from /cells_in_radius ---
@@ -397,15 +447,11 @@
 
 <div class="page-container">
     <div class="map-container" bind:this={mapContainer}>
-        {#if map && currentMvtUrl}
+        {#if map}
             <DeckGLOverlay
                 bind:this={deckOverlayComponent}
                 {map}
-                mvtDataUrl={currentMvtUrl} 
-                visibleDeviceIdsSet={visibleDeviceIds}
-                speedColorLookup={getColorForSpeed}
-                h3CellData={filteredH3Data}
-                h3LayerVisible={showH3Layer}
+                layerConfigs={pageLayerConfigs} 
                 on:featureClick={handleFeatureClick}
             />
         {:else if map && allDeviceIdsList.length === 0}
@@ -413,97 +459,52 @@
         {/if}
     </div>
 
-    <!-- Device Panel -->
+    <!-- Device Panel - Use Component -->
     {#if showDevicePanel && allDeviceIdsList.length > 0}
-    <div class="side-panel device-panel">
-        <button class="close-button" on:click={() => showDevicePanel = false} title="Close Devices">×</button>
-        <h3>Devices</h3>
-        <div class="panel-controls device-controls">
-             <button on:click={selectAllDevices}>All</button>
-             <button on:click={deselectAllDevices}>None</button>
-        </div>
-        <div class="panel-list device-list">
-            {#each allDeviceIdsList as deviceId (deviceId)}
-                <label>
-                    <input type="checkbox" bind:group={visibleDeviceIdsArray} value={deviceId}/>
-                    Device {deviceId}
-                </label>
-            {/each}
-        </div>
-        <p>Visible: {visibleDeviceIdsArray.length} / {allDeviceIdsList.length}</p>
-    </div>
+        <DevicePanel
+            {allDeviceIdsList}
+            bind:visibleDeviceIdsArray
+            on:close={() => showDevicePanel = false}
+        />
     {:else if !showDevicePanel && allDeviceIdsList.length > 0}
         <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
     {/if}
 
     <!-- Cache Info Display Removed -->
 
-    <!-- Date Panel -->
+    <!-- Date Panel - Use Component -->
     {#if showDatePanel}
-    <div class="side-panel date-panel">
-         <button class="close-button" on:click={() => showDatePanel = false} title="Close Dates">×</button>
-         <h3>Date Range</h3>
-         <div class="date-inputs">
-            <label> Start:
-                <DateInput 
-                    bind:value={t_start} 
-                    timePrecision="minute" 
-                    format="yyyy-MM-dd HH:mm"
-                    placeholder="Start date/time"
-                    dynamicPositioning={false}
-                />
-            </label>
-             <label class="s-F5_cX5aYFx-p"> End:
-                <DateInput 
-                    bind:value={t_end} 
-                    timePrecision="minute" 
-                    format="yyyy-MM-dd HH:mm"
-                    placeholder="End date/time"
-                    dynamicPositioning={false}
-                />
-            </label>
-         </div>
-         <div class="panel-controls date-presets">
-             <button on:click={() => setPreset('hours', 24)}>24h</button>
-             <button on:click={() => setPreset('days', 3)}>3d</button>
-             <button on:click={() => setPreset('days', 7)}>7d</button>
-         </div>
-         <div class="panel-controls date-shifts">
-             <button on:click={() => shiftRange(-1, 'day')} title="Shift Back 1 Day">&#x2190; D</button>
-             <button on:click={() => shiftRange(1, 'day')} title="Shift Forward 1 Day">D &#x2192;</button>
-             <button on:click={() => shiftRange(-1, 'week')} title="Shift Back 1 Week">&#x2190; W</button>
-             <button on:click={() => shiftRange(1, 'week')} title="Shift Forward 1 Week">W &#x2192;</button>
-             <button on:click={() => shiftRange(-1, 'month')} title="Shift Back 1 Month">&#x2190; M</button>
-             <button on:click={() => shiftRange(1, 'month')} title="Shift Forward 1 Month">M &#x2192;</button>
-         </div>
-    </div>
-    {:else}
-         <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
-    {/if}
-
-    <!-- Direction Filter Panel - Conditionally render based on H3 layer visibility -->
-    {#if showH3Layer}
-        <div class="side-panel direction-panel">
-            <h4>Direction Filter</h4>
-            <div class="direction-buttons">
-                {#each Object.entries(DIRECTION_BINS) as [key, binValue] (key)}
-                    <button 
-                        class:selected={selectedDirectionKey === key}
-                        on:click={() => selectedDirectionKey = key as keyof typeof DIRECTION_BINS}
-                        data-direction-key={key}
-                    >
-                        {key}
-                    </button>
-                {/each}
-            </div>
+        <div class="date-panel-wrapper">
+            <DatePanel
+                bind:t_start
+                bind:t_end
+                on:close={() => showDatePanel = false}
+            />
         </div>
+    {:else}
+        <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
     {/if}
 
-    <!-- Layer Toggle Panel - Moved outside map-container -->
+    <!-- Direction Filter Panel - Joystick -->
+    {#if showH3Layer}
+        <DirectionJoystick bind:selectedAngle={$h3SelectedAngleStore} />
+    {/if}
+
+    <!-- Layer Toggle Panel -->
     <div class="side-panel layer-toggle-panel">
         <label>
             <input type="checkbox" bind:checked={showH3Layer} /> Show H3 Layer
         </label>
+        <!-- MVT Density Slider -->
+        <label title="Lower value = more points (higher density)">
+            Density Factor: {mvtDensityFactor.toFixed(2)}
+            <input type="range" min="0.05" max="1.5" step="0.05" bind:value={mvtDensityFactor} style="width: 100%;"/>
+        </label>
+        {#if showH3Layer}
+            <label>
+                H3 Angle Filter: {$h3SelectedAngleStore === null ? 'Off' : $h3SelectedAngleStore + '°'}
+            </label>
+        {/if}
     </div>
 
 </div>
@@ -549,7 +550,6 @@
 
     .side-panel {
         position: absolute;
-        /* background: white; */ /* REMOVED - Will be set specifically below */
         border-radius: 4px;
         padding: 10px;
         box-shadow: 0 2px 4px rgba(0,0,0,0.2);
@@ -559,78 +559,10 @@
         font-size: 14px;
         max-height: calc(100vh - 20px);
     }
-    
-    .device-panel {
-        top: 10px;
-        left: 10px;
-        width: 200px;
-        background: white; /* ADDED specific background */
-    }
 
-    .date-panel {
-        top: 10px;
-        right: 10px; 
-        width: 260px;
-        background: white; /* ADDED specific background */
-    }
-
-    .device-panel h3 {
-        margin-top: 0;
-        margin-bottom: 10px;
-        font-size: 16px;
-        text-align: center;
-    }
-
-    .device-controls {
-        display: flex;
-        justify-content: space-between;
-        margin-bottom: 10px;
-    }
-
-     .device-controls button {
-         padding: 4px 8px;
-         font-size: 12px;
-     }
-
-    .device-list {
-        overflow-y: auto; /* Make list scrollable */
-        flex-grow: 1;
-        border: 1px solid #ccc;
-        padding: 5px;
-        background: #fff;
-    }
-
-    .device-list label {
-        display: block;
-        margin-bottom: 4px;
-        cursor: pointer;
-    }
-    .device-list label input {
-        margin-right: 5px;
-    }
-
-     .device-panel p {
-        margin-top: 10px;
-        margin-bottom: 0;
-        font-size: 12px;
-        text-align: center;
-     }
-
-    .close-button {
+    .open-button {
         position: absolute;
-        top: 5px;
-        right: 5px;
-        background: none;
-        border: none;
-        font-size: 18px;
-        cursor: pointer;
-        padding: 0;
-        line-height: 1;
-    }
-
-     .open-button {
-        position: absolute;
-        top: 10px;
+        top: 10px; /* Revert to original 10px */
         left: 10px;
         z-index: 10;
         padding: 8px 12px;
@@ -640,13 +572,13 @@
         cursor: pointer;
         font-size: 14px;
     }
-
     .device-open-button {
         left: 10px;
     }
     .date-open-button {
-        right: 10px; /* Position on the right */
+        right: 50px; /* Position consistently with the open panel wrapper */
         left: auto; /* Override default left positioning from .open-button */
+        /* Top position is inherited from .open-button */
     }
 
     :global(.maplibregl-canvas) {
@@ -664,128 +596,6 @@
         pointer-events: none; /* Important */
     }
 
-    .date-inputs {
-        display: flex;
-        flex-direction: column;
-        gap: 10px; /* Increased gap between start/end rows */
-        margin-bottom: 15px; /* More space before presets */
-    }
-    .date-inputs label {
-        display: flex;
-        align-items: center;
-        justify-content: space-between; /* Push label and input apart */
-        gap: 8px; /* Space between label and input */
-        font-size: 13px;
-        font-weight: 500; /* Slightly bolder label */
-    }
-
-    .date-presets,
-    .date-shifts {
-        /* These already use panel-controls which uses space-around */
-        margin-bottom: 12px; /* Space between button groups */
-        padding-top: 8px; /* Add some space above button groups */
-        border-top: 1px solid #eee; /* Separator line */
-    }
-    
-    /* Ensure all buttons in panel controls have consistent look */
-    .panel-controls button {
-         padding: 5px 8px; /* Slightly more vertical padding */
-         font-size: 12px;
-         flex-grow: 1; 
-         border: 1px solid #ccc;
-         background-color: #f0f0f0;
-         border-radius: 3px;
-         cursor: pointer;
-         text-align: center;
-         min-width: 40px; /* Ensure minimum size */
-     }
-
-    /* Style the DateInput component globally if needed */
-    :global(.date-picker-svelte-input) {
-        padding: 5px 8px; /* Match button padding */
-        border: 1px solid #ccc;
-        border-radius: 3px;
-        font-size: 13px;
-        width: 165px; /* Explicit width for alignment */
-        text-align: center;
-    }
-
-    :global(.date-picker-svelte-input:disabled) {
-        background-color: #eee;
-    }
-
-    :global(.date-picker-calendar-container) {
-        z-index: 100; /* Ensure calendar is on top */
-        /* START: Attempt to force position to the right */
-        left: 100% !important; /* Position left edge at 100% of parent's width */
-        top: 0 !important;    /* Align top edge with parent's top */
-        right: auto !important; /* Ensure left positioning takes precedence */
-        transform: translateX(5px); /* Add small gap */
-        /* END: Attempt */
-    }
-
-    .date-shifts button {
-         flex-grow: 0; /* Don't let shift buttons grow too much */
-    }
-
-    /* Styling for Direction Panel */
-    .direction-panel {
-        position: absolute;
-        bottom: 10px; /* Increased bottom margin */
-        left: 50%; /* Center horizontally */
-        transform: translateX(-50%); /* Adjust for centering */
-        width: auto; /* Adjust width based on content */
-        max-width: 90%;
-        background: rgba(255, 255, 255, 0.85);
-        padding: 5px 10px;
-        border-radius: 4px;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-        z-index: 10; 
-        font-size: 12px;
-        color: #333;
-        flex-direction: column; /* Stack title and buttons */
-        align-items: center;
-    }
-    .direction-panel h4 {
-        margin: 0 0 5px 0;
-        font-size: 13px;
-        font-weight: 600;
-    }
-    .direction-buttons {
-        display: grid;
-        grid-template-areas:
-            "nw n ne"
-            "w all e"  /* <-- 'all' is defined for the center cell */
-            "sw s se";
-        gap: 4px;
-    }
-    .direction-buttons button {
-        padding: 3px 6px;
-        font-size: 11px;
-        border: 1px solid #ccc;
-        background-color: #f0f0f0;
-        border-radius: 3px;
-        cursor: pointer;
-        text-align: center;
-        min-width: 35px;
-    }
-
-    /* Assign grid areas based on data attribute */
-    :global(.direction-buttons button[data-direction-key="NW"]) { grid-area: nw; }
-    :global(.direction-buttons button[data-direction-key="N"])   { grid-area: n; }
-    :global(.direction-buttons button[data-direction-key="NE"])  { grid-area: ne; }
-    :global(.direction-buttons button[data-direction-key="W"])   { grid-area: w; }
-    :global(.direction-buttons button[data-direction-key="ALL"])  { grid-area: all; }
-    :global(.direction-buttons button[data-direction-key="E"])   { grid-area: e; }
-    :global(.direction-buttons button[data-direction-key="SE"])   { grid-area: se; }
-    :global(.direction-buttons button[data-direction-key="S"])    { grid-area: s; }
-    :global(.direction-buttons button[data-direction-key="SW"])   { grid-area: sw; }
-
-    .direction-buttons button.selected {
-        background-color: #a0c0e0; /* Highlight selected */
-        border-color: #5080b0;
-        font-weight: bold;
-    }
 
     /* Styling for Layer Toggle Panel */
     .layer-toggle-panel {
@@ -805,8 +615,37 @@
         font-size: 13px;
         color: #333;
         cursor: pointer;
+        margin-bottom: 5px; /* Add margin below checkbox */
+        /* Allow label text to wrap */
+        flex-wrap: wrap;
     }
-    .layer-toggle-panel input {
+    .layer-toggle-panel input[type="checkbox"] {
         margin-right: 6px;
+    }
+    /* Style the range input */
+    .layer-toggle-panel input[type="range"] {
+        margin-top: 2px;
+        margin-left: 4px;
+        cursor: pointer;
+    }
+
+    /* Add margins to MapLibre controls to avoid overlap */
+    :global(.maplibregl-ctrl-top-right) {
+        margin: 10px;
+    }
+    :global(.maplibregl-ctrl-bottom-left) {
+        margin: 10px;
+    }
+    :global(.maplibregl-ctrl-bottom-right) {
+        /* Existing attribution likely needs default margin or adjustment if needed */
+        margin: 0 10px 10px 0; /* Example for attribution if it overlaps */
+    }
+
+    /* Wrapper for Date Panel positioning */
+    .date-panel-wrapper {
+        position: absolute;
+        top: 10px; /* Align with other top elements */
+        right: 50px; /* Adjust this value to move further inward */
+        z-index: 11; /* Ensure it's above map controls if needed */
     }
 </style>
