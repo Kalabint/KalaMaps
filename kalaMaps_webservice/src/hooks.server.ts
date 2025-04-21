@@ -18,6 +18,7 @@ const PUBLIC_PREFIXES: string[] = [
 	'/favicon.png'
 ];
 
+// --- SvelteKit Handle Hook ---
 /**
  * Basic hook. Authentication/Authorization for specific route groups
  * should be handled by layout.server.ts files within those groups.
@@ -44,12 +45,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	try {
-		// console.debug(`Hooks: Verifying session in hooks.server.ts with ID: ${sessionId}`);
 		const result = await verifySession(sessionId, fetch);
 
 		if (!result.success || !result.data) {
-			// console.debug(`Hooks: Session verification failed for ${pathname}, clearing cookie and redirecting to root. Reason: ${result.message}`);
-			// Clear the invalid/expired cookie
 			event.cookies.set(TRACCAR_SESSION_COOKIE, '', {
 				path: '/',
 				maxAge: 0
@@ -57,18 +55,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 			throw redirect(303, '/');
 		}
 
-		// Session is valid, store user data in locals for access in server routes/layouts
-		event.locals.user = result.data as UserSessionData; // Cast to specific session type if needed
-		// console.debug(`Hooks: Session verified successfully for user ${result.data.name} accessing ${pathname}`);
+		event.locals.user = result.data as UserSessionData;
 
 	} catch (error: any) {
-		// Handle potential redirects thrown by `verifySession` or `redirect` itself
 		if (error?.status >= 300 && error?.status < 400 && error?.location) {
 			throw error; // Re-throw redirects
 		}
 
 		console.error(`Hooks: Error verifying session for path ${pathname}:`, error);
-		// Throw a generic server error if verification fails unexpectedly
 		throw skError(500, 'Session verification failed');
 	}
 

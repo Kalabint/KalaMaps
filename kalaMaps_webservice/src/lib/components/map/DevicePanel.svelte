@@ -1,16 +1,31 @@
 <script lang="ts">
-	export let allDeviceIdsList: number[] = [];
+	import { writable, get } from 'svelte/store'; // Import get if needed for toggleAll
+	import { createEventDispatcher } from 'svelte';
+	import { followDevice } from '$lib/stores'; // Import the followDevice store
+
+	// Props
+	export let devices: { deviceId: number; name?: string; disabled?: boolean }[] = []; // Expect array of device objects
 	export let visibleDeviceIdsArray: number[] = []; // Use two-way binding in parent: bind:visibleDeviceIdsArray
 
-	import { createEventDispatcher } from 'svelte';
 	const dispatch = createEventDispatcher();
 
+	// Subscribe to followDevice store to reactively update icons
+	let currentFollowedDeviceId: number | null = null;
+	followDevice.subscribe(value => {
+		currentFollowedDeviceId = value;
+	});
+
 	function selectAllDevices() {
-		visibleDeviceIdsArray = [...allDeviceIdsList];
+		visibleDeviceIdsArray = devices.map(d => d.deviceId);
 	}
 
 	function deselectAllDevices() {
 		visibleDeviceIdsArray = [];
+	}
+
+	function toggleFollowDevice(deviceId: number) {
+		// event.stopPropagation(); // No need for event if called directly
+		followDevice.update(current => (current === deviceId ? null : deviceId));
 	}
 
 	function closePanel() {
@@ -22,18 +37,34 @@
 	<button class="close-button" on:click={closePanel} title="Close Devices">×</button>
 	<h3>Devices</h3>
 	<div class="panel-controls device-controls">
-		 <button on:click={selectAllDevices}>All</button>
-		 <button on:click={deselectAllDevices}>None</button>
+		 <button on:click={selectAllDevices} disabled={devices.length === 0}>All</button>
+		 <button on:click={deselectAllDevices} disabled={devices.length === 0}>None</button>
 	</div>
 	<div class="panel-list device-list">
-		{#each allDeviceIdsList as deviceId (deviceId)}
-			<label>
-				<input type="checkbox" bind:group={visibleDeviceIdsArray} value={deviceId}/>
-				Device {deviceId}
-			</label>
+		{#each devices as device (device.deviceId)}
+			<div class="list-item-container">
+				<label class="device-label">
+					<input 
+						type="checkbox" 
+						bind:group={visibleDeviceIdsArray} 
+						value={device.deviceId}
+					/>
+					<span class="device-name">{device.name ?? 'Unnamed'} (ID: {device.deviceId})</span>
+					{#if device.disabled}<span class="device-disabled"> (disabled)</span>{/if}
+				</label>
+				<button 
+					class="follow-button material-icons" 
+					on:click={() => toggleFollowDevice(device.deviceId)} 
+					title={currentFollowedDeviceId === device.deviceId ? 'Stop Following' : 'Follow Device'}
+				>
+					{currentFollowedDeviceId === device.deviceId ? 'near_me' : 'near_me_disabled'}
+				</button>
+			</div>
+		{:else}
+			<p class="no-items">No devices available.</p>
 		{/each}
 	</div>
-	<p>Visible: {visibleDeviceIdsArray.length} / {allDeviceIdsList.length}</p>
+	<p>Visible: {visibleDeviceIdsArray.length} / {devices.length}</p>
 </div>
 
 <style>
@@ -41,7 +72,7 @@
 	.device-panel {
 		top: 10px;
 		left: 10px;
-		width: 200px;
+		width: 250px; /* Increased width slightly */
 		background: white;
 	}
 
@@ -71,7 +102,8 @@
 		border: 1px solid #ccc;
 		padding: 5px;
 		background: #fff;
-		min-height: 100px; /* Ensure it has some minimum height */
+		min-height: 50px;
+		max-height: 300px; /* Example max height */
 	}
 
 	.device-list label {
@@ -114,4 +146,57 @@
         font-size: 14px;
         max-height: calc(100vh - 20px);
     }
+
+	.list-item-container {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 4px 0; /* Add some padding */
+		width: 100%;
+	}
+
+	.device-label {
+		display: flex;
+		align-items: center;
+		flex-grow: 1; /* Allow label to take space */
+		margin-right: 5px; /* Space before button */
+		cursor: pointer;
+	}
+
+	.device-label input {
+		margin-right: 5px;
+	}
+
+	.device-name {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis; /* Prevent long names breaking layout */
+	}
+
+	.device-disabled {
+		font-style: italic;
+		color: #888;
+		margin-left: 4px;
+	}
+
+	.follow-button {
+		background: none;
+		border: none;
+		cursor: pointer;
+		padding: 0 4px; /* Adjust padding */
+		font-size: 20px; /* Material icon size */
+		line-height: 1;
+		color: #555; /* Default icon color */
+		flex-shrink: 0; /* Prevent button from shrinking */
+	}
+	.follow-button:hover {
+		color: #000;
+	}
+
+	.no-items {
+		text-align: center;
+		color: #777;
+		font-style: italic;
+		margin-top: 10px;
+	}
 </style> 

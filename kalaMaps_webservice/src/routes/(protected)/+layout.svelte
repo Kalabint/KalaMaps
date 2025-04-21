@@ -1,6 +1,8 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
+  import { onMount } from 'svelte';
+  import { openTRCWebSocket } from '$lib/live/traccar_ws';
   
   /** @type {import('./$types').LayoutData} */
   export let data;
@@ -48,6 +50,11 @@
       console.error('Logout failed:', error);
     }
   }
+
+  // Initialize WebSocket connection when layout mounts
+  onMount(() => {
+    openTRCWebSocket();
+  });
 </script>
 
 <div class="layout">

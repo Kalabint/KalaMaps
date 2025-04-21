@@ -22,6 +22,9 @@ function updateScatterplotData() {
 
   const livePositions = Object.values(currentLiveData.positions);
 
+  // *** Log before update ***
+  console.log("[dataProcessing] Scatterplot: Updating with positions count:", livePositions.length);
+
   scatterplot_data.update(currentData => {
     const newData = livePositions.map(position => ({
       position: [position.longitude, position.latitude],
@@ -29,8 +32,10 @@ function updateScatterplotData() {
       color: [255, 0, 0, 255] // Assuming a fixed color; adjust as needed
     }));
 
-    // Directly return the new data array appended to currentData
-    return [...currentData, ...newData];
+    // *** Log data being returned ***
+    const nextData = [...currentData, ...newData];
+    // console.log("[dataProcessing] Scatterplot: New total points:", nextData.length); // Potentially verbose
+    return nextData;
   });
 }
   
@@ -39,21 +44,28 @@ function updateScatterplotData() {
 function extractLatLonPerDevice() {
   const currentLiveData = get(LiveData);
   const currentDeviceData = get(deviceData);
+  
+  // Initialize as a null-prototype object for cleaner key handling in JS
+  let processedData = Object.create(null); 
 
-  // Initialize or retrieve the existing processed data structure
-  let processedData = {}; // This could also be a fetching mechanism if the data is stored elsewhere
+  // *** Log input data ***
+  // console.log("[dataProcessing] IconLayer: Processing LiveData positions count:", Object.keys(currentLiveData.positions || {}).length);
+  // console.log("[dataProcessing] IconLayer: Processing deviceData keys:", Object.keys(currentDeviceData || {}));
 
-  Object.values(currentLiveData.positions).forEach(position => {
+  Object.values(currentLiveData.positions || {}).forEach(position => {
       const deviceId = position.deviceId;
+      const deviceIdStr = String(deviceId); // Ensure string key
 
-      // Initially set up the object without the name
+      // Define structure with optional name
+      // Remove TypeScript type annotation
       let deviceEntry = {
           coordinates: [position.longitude, position.latitude],
-          icon: 'default', // Adjust as necessary
-          size: 5,
-          color: [0, 128, 0, 255],
-          deviceId: deviceId,
-          category: 'default' // This should be dynamically determined as needed
+          icon: 'marker', // Set default icon name to match mapping
+          size: 20, // Default size for icon layer
+          color: [0, 128, 0, 255], // Default color
+          deviceId: deviceId, // Keep original ID for data
+          category: 'default', // This should be dynamically determined as needed
+          name: undefined // Initialize optional name
       };
 
       // Conditionally add the name if it exists and is not empty
@@ -61,23 +73,23 @@ function extractLatLonPerDevice() {
           deviceEntry.name = currentDeviceData[deviceId].name;
       }
 
-      // Check if the device already exists in the processed data
-      if (processedData.hasOwnProperty(deviceId)) {
-          // Update only the coordinates for existing device IDs
-          processedData[deviceId].coordinates = deviceEntry.coordinates;
-          // Conditionally update the name if it exists
+      // Check if the device already exists using the 'in' operator
+      if (deviceIdStr in processedData) {
+          // Update existing device
+          processedData[deviceIdStr].coordinates = deviceEntry.coordinates;
           if (deviceEntry.name) {
-              processedData[deviceId].name = deviceEntry.name;
+              processedData[deviceIdStr].name = deviceEntry.name;
           }
       } else {
-          // Create new entries for missing device IDs
-          processedData[deviceId] = deviceEntry;
+          // Create new entry using string key
+          processedData[deviceIdStr] = deviceEntry;
       }
   });
 
-    // Convert the object back to an array for compatibility with visualization libraries if necessary
-    const processedDataArray = Object.values(processedData);
-    // console.log('Processed icon layer data: ', processedDataArray);
+  const processedDataArray = Object.values(processedData);
+  
+  // *** Log before set ***
+  console.log("[dataProcessing] IconLayer: Setting data with count:", processedDataArray.length, "Data:", JSON.stringify(processedDataArray).substring(0, 200) + "..."); // Log snippet
 
-    iconLayer_data.set(processedDataArray); // Update the iconLayer_data store with the processed data
+  iconLayer_data.set(processedDataArray); // Update the iconLayer_data store with the processed data
 } 

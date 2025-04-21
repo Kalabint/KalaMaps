@@ -1,7 +1,7 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
     import { onMount, onDestroy, tick } from 'svelte';
-    import { writable } from 'svelte/store';
+    import { writable, get } from 'svelte/store';
     import maplibregl from 'maplibre-gl';
     import { viewStateStore } from '$lib/stores/viewState';
     import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -27,6 +27,9 @@
         subYears // Import subYears
     } from 'date-fns';
 
+    // Import d3-ease for map transitions
+    import { easeCubicInOut } from 'd3-ease';
+
     import {
         DataFilterExtension
     } from '@deck.gl/extensions'; // Import needed extension
@@ -38,6 +41,16 @@
         updateMapCenter as updateH3MapCenter,
         isFetchingH3Data
     } from '$lib/stores/h3DataStore';
+
+    // *** Live Data Imports ***
+    import { 
+        LiveData, 
+        scatterplot_data, 
+        iconLayer_data, 
+        deviceData, 
+        followDevice // Import the store itself
+    } from '$lib/stores';
+    import { processData } from '$lib/live/dataProcessing';
 
     interface PageData {
         user: any;
@@ -112,36 +125,19 @@
 
     let mapContainer: HTMLDivElement;
     let map: maplibregl.Map | null = null;
+    let deckOverlayComponent: DeckGLOverlay;
 
     // --- Device State ---
-    let allDeviceIdsList: number[] = [];
-    let allDeviceIdsString: string = '';
     let visibleDeviceIds: Set<number> = new Set();
     let visibleDeviceIdsArray: number[] = [];
     $: visibleDeviceIds = new Set(visibleDeviceIdsArray);
 
-    // --- Date State --- (Keep t_start, t_end here for binding)
-    let t_end: Date = new Date();
-    let t_start: Date = subYears(t_end, 1); // Default to last 1 year
-
-    // --- MVT URL State ---
-    let baseUrl = ''; // Base URL for API calls
-    let currentMvtUrl = ''; // The final URL passed to Deck
-
-    // --- State for H3 Cells fetched from /cells_in_radius --- 
-    let h3CellsWithStats: { 
-        h3Index: string; 
-        bins: Record<string, { num_points: number; average_speed: number | null }> 
-    }[] = [];
-    let isFetchingCells = false;
-    let lastFetchedLat: number | null = null;
-    let lastFetchedLon: number | null = null;
-    const FETCH_RADIUS_KM = 10; // Radius around center to fetch cells for
-    const H3_RESOLUTION = 11; // Resolution to fetch/display
-    const FETCH_THRESHOLD_KM = FETCH_RADIUS_KM / 3; // Re-fetch if map center moves more than this distance (X/3)
+    // Derive the list of device objects for the panel from the deviceData store
+    $: devicesForPanel = Object.values($deviceData ?? {}).sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
 
     // --- UI State ---
-    let showDevicePanel = true; // Or load from localStorage
+    let showDevicePanel = false; // Start closed
+    let initialDevicesLoaded = false; // Flag to track first load
     let showDatePanel = true;
     let showH3Layer = false; // State for H3 layer visibility - Set default to false
     let selectedStat: string = 'average_speed'; // NEW: State for selected statistic
@@ -163,15 +159,19 @@
 
     // --- Reactive MVT URL Construction ---
     $: {
-        if (baseUrl && allDeviceIdsString && isValid(t_start) && isValid(t_end)) {
-            const startISO = formatISO(t_start); // Use ISO 8601 format
+        // Log dependencies before constructing URL
+        console.log(`[MVT URL Calc] Base: ${baseUrl}, Visible IDs Count: ${visibleDeviceIds?.size}, Start Valid: ${isValid(t_start)}, End Valid: ${isValid(t_end)}`);
+        
+        if (baseUrl && visibleDeviceIds.size > 0 && isValid(t_start) && isValid(t_end)) {
+            const startISO = formatISO(t_start); 
             const endISO = formatISO(t_end);
-            // Construct the URL template part first
             const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
-            // Add query parameters
-            currentMvtUrl = `${urlTemplate}?device_ids=${allDeviceIdsString}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
-            // console.log('MVT URL Updated:', currentMvtUrl); // Debug log
+            currentMvtUrl = `${urlTemplate}?device_ids=${Array.from(visibleDeviceIds).join(',')}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
+            console.log('[MVT URL Calc] Updated URL:', currentMvtUrl); // Log the constructed URL
         } else {
+            if (currentMvtUrl !== '') {
+                 console.log('[MVT URL Calc] Clearing URL due to missing dependencies.');
+            }
             currentMvtUrl = ''; // Clear URL if dependencies are missing
         }
     }
@@ -183,18 +183,58 @@
         }
     }
 
-    // --- Layer Configurations (NEW) ---
-    $: pageLayerConfigs = [
-        // MVT Layer Configuration
+    // *** Auto-open device panel on first data load ***
+    $: {
+        if (devicesForPanel.length > 0 && !initialDevicesLoaded) {
+            showDevicePanel = true; // Open panel
+            initialDevicesLoaded = true; // Set flag so it doesn't reopen automatically
+            console.log("Device data loaded, auto-opening panel.");
+        }
+    }
+
+    // *** Reactive Layer Configurations (Combined) ***
+    $: deckLayerConfigs = [
+        // --- Icon Layer (Live Devices) --- 
+        {
+            id: 'live-devices-icon-layer',
+            type: 'IconLayer',
+            visible: true, // Always visible for now
+            pickable: true,
+            props: {
+                data: $iconLayer_data, // Use reactive store data
+                getPosition: (d: any) => d.coordinates,
+                getIcon: (d: any) => d.icon ?? 'marker', 
+                getSize: (d: any) => d.size ?? 20, 
+                getColor: (d: any) => d.color ?? [0, 128, 0, 255], 
+                sizeScale: 1, 
+                billboard: true,
+            }
+        },
+        // --- Scatterplot Layer (Live Track) ---
+        {
+            id: 'live-track-scatterplot-layer',
+            type: 'ScatterplotLayer',
+            visible: true, // Always visible for now
+            pickable: false, 
+            props: {
+                data: $scatterplot_data, // Use reactive store data
+                getPosition: (d: any) => d.position,
+                getRadius: (d: any) => d.size ?? 1, 
+                getFillColor: (d: any) => d.color ?? [255, 0, 0, 255], 
+                radiusMinPixels: 1,
+                radiusMaxPixels: 3, 
+            }
+        },
+        // --- MVT Layer (Historical Tracks) --- 
         {
             id: 'device-tracks-mvt',
             type: 'MVTLayer',
-            visible: !!currentMvtUrl, // Only show if URL is provided
-            props: { // Layer-specific props
+            visible: !!currentMvtUrl, 
+            props: { 
                 data: currentMvtUrl,
                 binary: true,
-                // Point Styling (example, adjust as needed)
-                pointType: 'circle', // Can remove if only lines
+                // Point Styling (can remove if not needed)
+                pointType: 'circle',
                 getFillColor: [0,0,0,0], // Transparent fill if only lines
                 pointRadiusUnits: 'pixels',
                 // Line Styling (using device visibility filter)
@@ -202,7 +242,7 @@
                     const deviceId = feature?.properties?.deviceid;
                     if (deviceId !== undefined && visibleDeviceIds.has(deviceId)) {
                         const speed = feature?.properties?.speed;
-                        return getColorForSpeed(speed); // Use existing color util
+                        return getColorForSpeed(speed);
                     }
                     return [0, 0, 0, 0]; // Transparent if not visible
                 },
@@ -218,78 +258,153 @@
                 onViewportLoad: rampUpDensity
             },
             extensions: [new DataFilterExtension({ filterSize: 1 })],
-            updateTriggers: { // Triggers for specific accessors
+            updateTriggers: { 
                 getLineColor: [visibleDeviceIds, getColorForSpeed],
                 getLineWidth: [visibleDeviceIds],
                 getFilterValue: [visibleDeviceIds],
-                // Add trigger for data prop based on URL change
                 data: [currentMvtUrl] 
             },
-            pickable: true, // Enable picking for this layer
+            pickable: true,
         },
-        // H3 Hexagon Layer Configuration
+        // --- H3 Hexagon Layer --- 
         {
             id: 'h3-radius-cells',
             type: 'H3HexagonLayer',
             visible: showH3Layer && $filteredH3Cells.length > 0, 
-            props: { // Layer-specific props
+            props: { 
                 data: $filteredH3Cells, 
                 getHexagon: (d: { h3Index: string }) => d.h3Index,
                 getFillColor: (d: { stats: Record<string, any> }) => {
                     const rawValue = d.stats[selectedStat];
-
-                    if (rawValue === null || rawValue === undefined) {
-                        return [128, 128, 128, 100]; // Grey for null/undefined stats
-                    }
-
+                    if (rawValue === null || rawValue === undefined) return [128, 128, 128, 100];
+                    // Simplified color logic example - replace with your actual logic
                     const statsRanges: Record<string, { min: number; max: number }> = {
                         'average_speed': { min: 0, max: 200 },
-                        'std_dev_speed': { min: 0, max: 50 },
-                        'percentile_75': { min: 0, max: 200 },
-                        'num_points': { min: 0, max: 1000 }
+                        'num_points': { min: 0, max: 1000 } 
                     };
                     const range = statsRanges[selectedStat] || { min: 0, max: 1 }; 
                     const normalizedValue = Math.max(0, Math.min(1, (rawValue - range.min) / (range.max - range.min)));
-                    const scaledValue = normalizedValue * 200; // Scale to 0-200 range for getColorForSpeed
+                    const scaledValue = normalizedValue * 200; 
                     return getColorForSpeed(scaledValue);
                 },
                 getLineColor: [0, 0, 0, 50], 
                 lineWidthMinPixels: 1,
                 stroked: true,
                 filled: true,
-                extruded: true, // RE-ENABLE extrusion
-                elevationScale: 1, // Adjust scale as needed
-                getElevation: (d: { stats: Record<string, any> }) => d.stats.num_points ?? 0, // Use num_points for height
+                extruded: true, 
+                elevationScale: 1, 
+                getElevation: (d: { stats: Record<string, any> }) => d.stats.num_points ?? 0,
             },
-            updateTriggers: { // Triggers for specific accessors
+            updateTriggers: { 
                 getFillColor: [$filteredH3Cells, selectedStat, getColorForSpeed],
-                getElevation: [$filteredH3Cells] // Update elevation when data changes
+                getElevation: [$filteredH3Cells]
             },
-            pickable: true, // Enable picking for this layer
+            pickable: true,
         }
-        // Add more layer configurations here...
-    ].filter(config => !!config); // Ensure no null/undefined configs
 
-    // Component instance (optional, if needed for direct interaction)
-    let deckOverlayComponent: DeckGLOverlay;
+    ].filter(config => config !== null); // Filter out any potential null configs
 
-    onMount(async () => {
-        // Dynamically import CSS on client side - REMOVED
-        // await import('date-picker-svelte/dist/DatePicker.css');
+    // *** Reactive Statement to Trigger Data Processing ***
+    $: if (browser && $LiveData) { 
+        processData(); 
+    }
 
-        // Set base URL (needed for reactive URL construction)
+    // *** Subscribe to followDevice store ***
+    let currentFollowedDeviceId: number | null = null;
+    followDevice.subscribe(value => {
+        currentFollowedDeviceId = value;
+    });
+
+    // *** Reactive Statement to Sync Store -> Map View ***
+    let isFollowingTransition = false; // Flag to prevent feedback loop
+    $: if (browser && map && $viewStateStore) {
+        const mapCenter = map.getCenter();
+        const currentZoom = map.getZoom();
+        const currentPitch = map.getPitch();
+        const currentBearing = map.getBearing();
+        const storeState = $viewStateStore;
+
+        // Check if map state significantly differs from store state
+        const needsSync = 
+            Math.abs(mapCenter.lng - storeState.longitude) > 0.00001 ||
+            Math.abs(mapCenter.lat - storeState.latitude) > 0.00001 ||
+            // Don't trigger sync based on zoom/pitch differences if following
+            // Only check bearing difference
+            (currentFollowedDeviceId !== null && Math.abs(currentBearing - storeState.bearing) > 0.1) || 
+            // OR check all if *not* following (allows normal sync from URL etc.)
+            (currentFollowedDeviceId === null && (
+                 Math.abs(currentZoom - storeState.zoom) > 0.01 ||
+                 Math.abs(currentPitch - storeState.pitch) > 0.1 ||
+                 Math.abs(currentBearing - storeState.bearing) > 0.1
+            ));
+
+        if (needsSync && !isFollowingTransition) {
+            console.log("Map Sync: View store changed, flying map. Following:", currentFollowedDeviceId);
+            isFollowingTransition = true; 
+
+            // Construct flyTo options - only include zoom/pitch if NOT following
+            const flyToOptions: any = {
+                center: [storeState.longitude, storeState.latitude],
+                bearing: storeState.bearing,
+                duration: 800, 
+                easing: (t: number) => easeCubicInOut(t),
+            };
+            if (currentFollowedDeviceId === null) {
+                 // Only sync zoom and pitch if we are NOT actively following a device
+                 flyToOptions.zoom = storeState.zoom;
+                 flyToOptions.pitch = storeState.pitch;
+            }
+            
+            map.flyTo(flyToOptions);
+            
+            setTimeout(() => { isFollowingTransition = false; }, 900); 
+        }
+    }
+
+    // *** Define baseUrl at top level, guarded by browser check ***
+    let baseUrl = '';
+    if (browser) {
         const protocol = window.location.protocol;
         const host = window.location.host;
         baseUrl = `${protocol}//${host}`;
+    }
 
-        // --- Initialize Device Lists from Server Data ---
-        // Use optional chaining and provide a default empty array
-        allDeviceIdsList = (data.authorizedDeviceIds ?? []).sort((a, b) => a - b);
-        allDeviceIdsString = allDeviceIdsList.join(','); // Generate string from list
-        visibleDeviceIdsArray = [...allDeviceIdsList]; // Initialize visible to all
+    // onMount: Initialize stores and map
+    onMount(() => {
+        // Initialize deviceData with authorized IDs if it's initially empty
+        const initialDeviceData = get(deviceData);
+        const authorizedIds = data.authorizedDeviceIds ?? [];
         
-        console.log("Initialized device IDs:", allDeviceIdsList);
-        console.log("Device IDs string:", allDeviceIdsString);
+        if (Object.keys(initialDeviceData).length === 0 && authorizedIds.length > 0) {
+            console.log("Initializing deviceData store with authorized IDs...");
+            const placeholderDeviceData: { [key: number]: any } = {};
+            authorizedIds.forEach(id => {
+                placeholderDeviceData[id] = { 
+                    deviceId: id, 
+                    name: `Device ${id}`, // Placeholder name 
+                    // Add other default fields if needed by deviceEntry structure
+                };
+            });
+            deviceData.set(placeholderDeviceData);
+            // Now devicesForPanel should reactively update
+            
+            // Set visible IDs to all authorized devices initially
+            visibleDeviceIdsArray = [...authorizedIds];
+        } else {
+            // If deviceData was already populated (e.g., from previous state or faster load),
+            // ensure visibility is set correctly.
+            // If devicesForPanel is populated, select all from it.
+            const currentDevicesForPanel = Object.values(get(deviceData) ?? {}).sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
+            if (currentDevicesForPanel.length > 0) {
+                 visibleDeviceIdsArray = currentDevicesForPanel.map(d => d.deviceId);
+            } else {
+                // Fallback if deviceData is populated but somehow empty panel derived?
+                 visibleDeviceIdsArray = [...authorizedIds];
+            }
+        }
+
+        // baseUrl is now defined outside, no need to set it here
+        console.log("Initialized device IDs:", visibleDeviceIdsArray);
 
         if (!mapContainer) return;
 
@@ -331,7 +446,8 @@
 
         // --- 4. Sync View State (MapLibre -> Store/URL) ---
         map.on('moveend', () => {
-            if (!map) return;
+            if (!map || isFollowingTransition) return; // Skip update if map is animating from store change
+            
             const center = map.getCenter();
             const newViewState = {
                 longitude: center.lng,
@@ -340,14 +456,11 @@
                 pitch: map.getPitch(),
                 bearing: map.getBearing(),
             };
-            viewStateStore.set(newViewState);
+            // console.log("Map Sync: moveend updating store:", newViewState);
+            viewStateStore.set(newViewState); // Update store from map interaction
             if (browser) {
                 updateURL(newViewState);
             }
-            // Fetch H3 cells for the new center (will check threshold internally)
-            // TODO: Debounce this call!
-            // fetchCellsInRadius(center.lat, center.lng); // REMOVE THIS LINE
-            // Trigger fetch via the store (already debounced), ONLY if H3 layer is visible
             if (showH3Layer) {
                 updateH3MapCenter(center.lat, center.lng);
             }
@@ -443,6 +556,26 @@
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
         return R * c;
     }
+
+    // --- Date State --- (Keep t_start, t_end here for binding)
+    let t_end: Date = new Date();
+    let t_start: Date = subYears(t_end, 1); // Default to last 1 year
+
+    // --- MVT URL State ---
+    let currentMvtUrl = ''; // The final URL passed to Deck
+
+    // --- State for H3 Cells fetched from /cells_in_radius --- 
+    let h3CellsWithStats: { 
+        h3Index: string; 
+        bins: Record<string, { num_points: number; average_speed: number | null }> 
+    }[] = [];
+    let isFetchingCells = false;
+    let lastFetchedLat: number | null = null;
+    let lastFetchedLon: number | null = null;
+    const FETCH_RADIUS_KM = 10; // Radius around center to fetch cells for
+    const H3_RESOLUTION = 11; // Resolution to fetch/display
+    const FETCH_THRESHOLD_KM = FETCH_RADIUS_KM / 3; // Re-fetch if map center moves more than this distance (X/3)
+
 </script>
 
 <div class="page-container">
@@ -451,23 +584,25 @@
             <DeckGLOverlay
                 bind:this={deckOverlayComponent}
                 {map}
-                layerConfigs={pageLayerConfigs} 
+                layerConfigs={deckLayerConfigs} 
                 on:featureClick={handleFeatureClick}
             />
-        {:else if map && allDeviceIdsList.length === 0}
+        {:else if map && (!data.authorizedDeviceIds || data.authorizedDeviceIds.length === 0)}
              <p class="no-devices-message">No authorized devices found for this user.</p>
         {/if}
     </div>
 
     <!-- Device Panel - Use Component -->
-    {#if showDevicePanel && allDeviceIdsList.length > 0}
-        <DevicePanel
-            {allDeviceIdsList}
-            bind:visibleDeviceIdsArray
-            on:close={() => showDevicePanel = false}
-        />
-    {:else if !showDevicePanel && allDeviceIdsList.length > 0}
-        <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
+    {#if data.authorizedDeviceIds && data.authorizedDeviceIds.length > 0}
+        {#if showDevicePanel}
+            <DevicePanel
+                devices={devicesForPanel} 
+                bind:visibleDeviceIdsArray
+                on:close={() => showDevicePanel = false}
+            />
+        {:else}
+            <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
+        {/if}
     {/if}
 
     <!-- Cache Info Display Removed -->
