@@ -10,13 +10,13 @@
     import getSpeedColor from '$lib/utils/colors';
     import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
     import type { PickingInfo } from '@deck.gl/core';
-    import { logger } from '$lib/logger'; // Import logger
+    import { logger } from '$lib/logger';
     import 'maplibre-gl/dist/maplibre-gl.css';
     // Import from correct new location
     import DevicePanel from '$lib/components/map/DevicePanel.svelte';
     // Import new component
     import DatePanel from '$lib/components/map/DatePanel.svelte';
-    import DirectionJoystick from '$lib/components/map/DirectionJoystick.svelte'; // Import the joystick component
+    import DirectionJoystick from '$lib/components/map/DirectionJoystick.svelte';
 
     // Date Picker Imports - REMOVE (moved to component)
     import { DateInput } from 'date-picker-svelte';
@@ -34,92 +34,91 @@
         DataFilterExtension
     } from '@deck.gl/extensions'; // Import needed extension
 
-    // Import the new H3 data store
-    import {
-        selectedAngle as h3SelectedAngleStore, // Rename on import to avoid conflict
-        filteredH3Cells,
-        updateMapCenter as updateH3MapCenter,
-        isFetchingH3Data
-    } from '$lib/stores/h3DataStore';
-
     // *** Live Data Imports ***
     import { 
         LiveData, 
         scatterplot_data, 
         iconLayer_data, 
         deviceData, 
-        followDevice // Import the store itself
-    } from '$lib/stores';
-    import { processData } from '$lib/live/dataProcessing';
+        followDevice, // Import the store itself
+        selectedDeviceIDs
+    } from '$lib/stores/shared';
+    import { processData } from '$lib/utils/live/dataProcessing';
+
+    // Define structure matching the layout load return
+    interface FrontendDevice {
+        id: number;
+        name: string;
+        disabled: boolean;
+    }
+
+    // Assume this type matches the structure of objects in the deviceData store
+    interface DeviceStoreEntry {
+        id: number;
+        deviceId: number; // Keep for compatibility if needed
+        name?: string;
+        disabled: boolean;
+        // Add other potential properties from the store if needed
+        // position?: [number, number] | null; 
+        // status?: string; 
+    }
 
     interface PageData {
         user: any;
-        authorizedDeviceIds?: number[]; // Add this field from layout load
+        authorizedDevices?: FrontendDevice[]; // Updated property name and type
     }
 
     export let data: PageData;
 
-    // Pre-compute colors for different speed ranges
+    // Pre-compute colors for different speed ranges (Restore this section)
     const speedColors = Array.from({ length: 51 }, (_, i) => {
         const speed = i * 4; // 0, 4, 8, ..., 200
         return getSpeedColor(speed*1.85, 0, 200);
     });
 
-    // Helper to parse hex (#RRGGBB) or rgb (rgb(R, G, B)) color strings
+    // Helper to parse hex/rgb (Restore this section)
     function parseColorString(colorStr: string): [number, number, number] | null {
-        // Try hex first
         let match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(colorStr);
-        if (match) {
-            return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
-        }
-        
-        // Try rgb(R, G, B)
+        if (match) return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
         match = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(colorStr);
         if (match) {
-             const r = parseInt(match[1], 10);
-             const g = parseInt(match[2], 10);
-             const b = parseInt(match[3], 10);
-             if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
-                 return [r, g, b];
-             }
+             const r = parseInt(match[1], 10), g = parseInt(match[2], 10), b = parseInt(match[3], 10);
+             if (!isNaN(r) && !isNaN(g) && !isNaN(b)) return [r, g, b];
         }
-
-        // Optionally handle other formats like rgba() or color names if needed
-
-        return null; // Return null if format is unrecognized
+        return null;
     }
 
-    // Color lookup function - Uses the updated parser
+    // Color lookup function (Restore this section)
     function getColorForSpeed(speed: number | undefined | null): [number, number, number, number] {
         const defaultColorRgb: [number, number, number, number] = [0, 124, 191, 204];
         if (speed === undefined || speed === null) return defaultColorRgb;
         const index = Math.min(Math.max(0, Math.floor(speed / 4)), 50);
-        const colorString = speedColors[index]; // Assuming speedColors holds strings
-
+        const colorString = speedColors[index]; 
         if (typeof colorString !== 'string') {
             console.warn('getSpeedColor did not return a string, using default.');
             return defaultColorRgb;
         }
-
-        const rgb = parseColorString(colorString); // Use the updated parser
-
+        const rgb = parseColorString(colorString); 
         if (!rgb) {
             console.warn(`Failed to parse color string: ${colorString}, using default.`);
             return defaultColorRgb;
         }
-
-        return [rgb[0], rgb[1], rgb[2], 204]; // Add alpha (80% opacity)
+        return [rgb[0], rgb[1], rgb[2], 204]; 
     }
 
-    // Default view settings
+    // Define SAFE fallback defaults (Restore this section)
+    const SAFE_DEFAULT_LONGITUDE = 8.54;
+    const SAFE_DEFAULT_LATITUDE = 47.378;
+    const SAFE_DEFAULT_ZOOM = 6;
+
+    // Default view settings (Restore this section)
     const defaultView = {
-        longitude: data.user.longitude || 0,
-        latitude: data.user.latitude || 0,
-        zoom: data.user.zoom || 2,
+        longitude: data.user?.longitude ?? SAFE_DEFAULT_LONGITUDE, 
+        latitude: data.user?.latitude ?? SAFE_DEFAULT_LATITUDE,   
+        zoom: data.user?.zoom ?? SAFE_DEFAULT_ZOOM,           
         pitch: 0,
         bearing: 0
     };
-
     let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
     $viewStateStore = initialViewState;
 
@@ -127,20 +126,23 @@
     let map: maplibregl.Map | null = null;
     let deckOverlayComponent: DeckGLOverlay;
 
-    // --- Device State ---
-    let visibleDeviceIds: Set<number> = new Set();
-    let visibleDeviceIdsArray: number[] = [];
-    $: visibleDeviceIds = new Set(visibleDeviceIdsArray);
+    // --- Device State (Local Management) ---
+    // REMOVED: let visibleDeviceIDs: Set<number> = new Set(); // Use Set
+    // REMOVED: let visibleDeviceIDsArray: number[] = []; // Use Array for binding
+    // REMOVED: $: visibleDeviceIDs = new Set(visibleDeviceIDsArray); // Derive Set from Array
 
     // Derive the list of device objects for the panel from the deviceData store
-    $: devicesForPanel = Object.values($deviceData ?? {}).sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
+    let devicesForPanel: DeviceStoreEntry[] = [];
+    $: {
+        const storeData = ($deviceData ?? {}) as Record<number, DeviceStoreEntry>;
+        const devicesArray = Object.values(storeData);
+        devicesForPanel = devicesArray.sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
+    }
 
     // --- UI State ---
     let showDevicePanel = false; // Start closed
     let initialDevicesLoaded = false; // Flag to track first load
     let showDatePanel = true;
-    let showH3Layer = false; // State for H3 layer visibility - Set default to false
-    let selectedStat: string = 'average_speed'; // NEW: State for selected statistic
     let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
     let densityRampedUp = false; // Flag to ensure ramp-up happens only once
 
@@ -153,62 +155,80 @@
         }
     }
 
-    const availableStats = [ // NEW: List of selectable stats
-        { value: 'average_speed', label: 'Avg Speed (km/h)' },
-    ];
-
-    // --- Reactive MVT URL Construction ---
+    // --- Reactive MVT URL Construction (Use STORE) ---
+    let currentMvtUrl = ''; // Define here
     $: {
-        // Log dependencies before constructing URL
-        console.log(`[MVT URL Calc] Base: ${baseUrl}, Visible IDs Count: ${visibleDeviceIds?.size}, Start Valid: ${isValid(t_start)}, End Valid: ${isValid(t_end)}`);
-        
-        if (baseUrl && visibleDeviceIds.size > 0 && isValid(t_start) && isValid(t_end)) {
-            const startISO = formatISO(t_start); 
+        console.log('[%s] Recalculating MVT URL because dependencies changed...', '+page.svelte', { visibleIDsCount: $selectedDeviceIDs.length, baseUrl, t_start_valid: isValid(t_start), t_end_valid: isValid(t_end) });
+        if (baseUrl && $selectedDeviceIDs.length > 0 && isValid(t_start) && isValid(t_end)) {
+            const startISO = formatISO(t_start);
             const endISO = formatISO(t_end);
             const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
-            currentMvtUrl = `${urlTemplate}?device_ids=${Array.from(visibleDeviceIds).join(',')}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
-            console.log('[MVT URL Calc] Updated URL:', currentMvtUrl); // Log the constructed URL
+            currentMvtUrl = `${urlTemplate}?device_ids=${$selectedDeviceIDs.join(',')}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
+            console.log('[MVT URL Calc] Updated URL (Using Store):%s', currentMvtUrl);
         } else {
             if (currentMvtUrl !== '') {
                  console.log('[MVT URL Calc] Clearing URL due to missing dependencies.');
             }
-            currentMvtUrl = ''; // Clear URL if dependencies are missing
-        }
-    }
-
-    // Log cache size whenever it changes
-    $: {
-        if (browser) { // Only log in the browser
-            console.log(`H3 Cache Size: ${h3CellsWithStats.length}`);
+            currentMvtUrl = '';
         }
     }
 
     // *** Auto-open device panel on first data load ***
     $: {
         if (devicesForPanel.length > 0 && !initialDevicesLoaded) {
-            showDevicePanel = true; // Open panel
-            initialDevicesLoaded = true; // Set flag so it doesn't reopen automatically
+            showDevicePanel = true;
+            initialDevicesLoaded = true;
             console.log("Device data loaded, auto-opening panel.");
         }
     }
 
-    // *** Reactive Layer Configurations (Combined) ***
+    // *** Reactive Layer Configurations (Use STORE) ***
     $: deckLayerConfigs = [
-        // --- Icon Layer (Live Devices) --- 
+        // --- MVT Layer (Historical Tracks) --- 
         {
-            id: 'live-devices-icon-layer',
-            type: 'IconLayer',
-            visible: true, // Always visible for now
+            id: 'device-tracks-mvt',
+            type: 'MVTLayer',
+            visible: !!currentMvtUrl, 
+            props: { 
+                data: currentMvtUrl,
+                binary: true,
+                pointType: 'circle',
+                filled: true,
+                getFillColor: (feature: any) => {
+                    const deviceId = feature?.properties?.deviceid;
+                    if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
+                        const speed = feature?.properties?.speed;
+                        // Use the same color as line, or adjust alpha if you want
+                        return getColorForSpeed(speed);
+                    }
+                    return [0, 0, 0, 0];
+                },
+                getLineColor: (feature: any) => {
+                    const deviceId = feature?.properties?.deviceid;
+                    if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
+                        const speed = feature?.properties?.speed;
+                        return getColorForSpeed(speed);
+                    }
+                    return [0, 0, 0, 0];
+                },
+                getLineWidth: (feature: any) => {
+                    const deviceId = feature?.properties?.deviceid;
+                    return (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) ? 3 : 0;
+                },
+                lineWidthMinPixels: 1,
+                getFilterValue: (d: any) => $selectedDeviceIDs.includes(d.properties.deviceid) ? 1 : 0,
+                filterRange: [1, 1],
+                onViewportLoad: rampUpDensity,
+                pointRadiusMinPixels: 2
+            },
+            extensions: [new DataFilterExtension({ filterSize: 1 })],
+            updateTriggers: { 
+                getLineColor: [$selectedDeviceIDs, getColorForSpeed],
+                getLineWidth: [$selectedDeviceIDs],
+                getFilterValue: [$selectedDeviceIDs],
+                data: [currentMvtUrl] 
+            },
             pickable: true,
-            props: {
-                data: $iconLayer_data, // Use reactive store data
-                getPosition: (d: any) => d.coordinates,
-                getIcon: (d: any) => d.icon ?? 'marker', 
-                getSize: (d: any) => d.size ?? 20, 
-                getColor: (d: any) => d.color ?? [0, 128, 0, 255], 
-                sizeScale: 1, 
-                billboard: true,
-            }
         },
         // --- Scatterplot Layer (Live Track) ---
         {
@@ -221,87 +241,33 @@
                 getPosition: (d: any) => d.position,
                 getRadius: (d: any) => d.size ?? 1, 
                 getFillColor: (d: any) => d.color ?? [255, 0, 0, 255], 
-                radiusMinPixels: 1,
-                radiusMaxPixels: 3, 
+                radiusMinPixels: 2,
+                // radiusMaxPixels: 3, // Remove max radius constraint to match old behavior
             }
         },
-        // --- MVT Layer (Historical Tracks) --- 
+        // --- Icon Layer (Live Devices) --- 
         {
-            id: 'device-tracks-mvt',
-            type: 'MVTLayer',
-            visible: !!currentMvtUrl, 
-            props: { 
-                data: currentMvtUrl,
-                binary: true,
-                // Point Styling (can remove if not needed)
-                pointType: 'circle',
-                getFillColor: [0,0,0,0], // Transparent fill if only lines
-                pointRadiusUnits: 'pixels',
-                // Line Styling (using device visibility filter)
-                getLineColor: (feature: any) => {
-                    const deviceId = feature?.properties?.deviceid;
-                    if (deviceId !== undefined && visibleDeviceIds.has(deviceId)) {
-                        const speed = feature?.properties?.speed;
-                        return getColorForSpeed(speed);
-                    }
-                    return [0, 0, 0, 0]; // Transparent if not visible
-                },
-                getLineWidth: (feature: any) => {
-                    const deviceId = feature?.properties?.deviceid;
-                    return (deviceId !== undefined && visibleDeviceIds.has(deviceId)) ? 3 : 0;
-                },
-                lineWidthMinPixels: 1,
-                 // Filtering Extension
-                getFilterValue: (d: any) => visibleDeviceIds.has(d.properties.deviceid) ? 1 : 0,
-                filterRange: [1, 1],
-                // Ramp up density once initial tiles are loaded
-                onViewportLoad: rampUpDensity
-            },
-            extensions: [new DataFilterExtension({ filterSize: 1 })],
-            updateTriggers: { 
-                getLineColor: [visibleDeviceIds, getColorForSpeed],
-                getLineWidth: [visibleDeviceIds],
-                getFilterValue: [visibleDeviceIds],
-                data: [currentMvtUrl] 
-            },
+            id: 'live-devices-icon-layer',
+            type: 'IconLayer',
+            visible: true, // Always visible for now
             pickable: true,
+            props: {
+                data: $iconLayer_data, // Use reactive store data
+                iconAtlas: 'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
+                iconMapping: {
+                    marker: {x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128}
+                },
+                getPosition: (d: any) => d.coordinates,
+                getIcon: (d: any) => d.icon ?? 'marker', 
+                getSize: (d: any) => d.size ?? 20, // Still uses data.size or defaults
+                getColor: (d: any) => d.color ?? [0, 128, 0, 255], 
+                sizeUnits: 'meters',
+                sizeScale: 15, 
+                sizeMinPixels: 30,
+                sizeMaxPixels: 75,
+                // billboard: true, // Remove billboard when using sizeUnits: 'meters'
+            }
         },
-        // --- H3 Hexagon Layer --- 
-        {
-            id: 'h3-radius-cells',
-            type: 'H3HexagonLayer',
-            visible: showH3Layer && $filteredH3Cells.length > 0, 
-            props: { 
-                data: $filteredH3Cells, 
-                getHexagon: (d: { h3Index: string }) => d.h3Index,
-                getFillColor: (d: { stats: Record<string, any> }) => {
-                    const rawValue = d.stats[selectedStat];
-                    if (rawValue === null || rawValue === undefined) return [128, 128, 128, 100];
-                    // Simplified color logic example - replace with your actual logic
-                    const statsRanges: Record<string, { min: number; max: number }> = {
-                        'average_speed': { min: 0, max: 200 },
-                        'num_points': { min: 0, max: 1000 } 
-                    };
-                    const range = statsRanges[selectedStat] || { min: 0, max: 1 }; 
-                    const normalizedValue = Math.max(0, Math.min(1, (rawValue - range.min) / (range.max - range.min)));
-                    const scaledValue = normalizedValue * 200; 
-                    return getColorForSpeed(scaledValue);
-                },
-                getLineColor: [0, 0, 0, 50], 
-                lineWidthMinPixels: 1,
-                stroked: true,
-                filled: true,
-                extruded: true, 
-                elevationScale: 1, 
-                getElevation: (d: { stats: Record<string, any> }) => d.stats.num_points ?? 0,
-            },
-            updateTriggers: { 
-                getFillColor: [$filteredH3Cells, selectedStat, getColorForSpeed],
-                getElevation: [$filteredH3Cells]
-            },
-            pickable: true,
-        }
-
     ].filter(config => config !== null); // Filter out any potential null configs
 
     // *** Reactive Statement to Trigger Data Processing ***
@@ -311,7 +277,7 @@
 
     // *** Subscribe to followDevice store ***
     let currentFollowedDeviceId: number | null = null;
-    followDevice.subscribe(value => {
+    followDevice.subscribe((value: number | null) => {
         currentFollowedDeviceId = value;
     });
 
@@ -323,6 +289,17 @@
         const currentPitch = map.getPitch();
         const currentBearing = map.getBearing();
         const storeState = $viewStateStore;
+
+        // *** ADD LOGGING HERE ***
+        console.log("Map Sync Check:", {
+             following: currentFollowedDeviceId,
+             mapLng: mapCenter.lng, storeLng: storeState.longitude,
+             mapLat: mapCenter.lat, storeLat: storeState.latitude,
+             mapZoom: currentZoom, storeZoom: storeState.zoom,
+             mapPitch: currentPitch, storePitch: storeState.pitch,
+             mapBearing: currentBearing, storeBearing: storeState.bearing
+        });
+        // *** END LOGGING ***
 
         // Check if map state significantly differs from store state
         const needsSync = 
@@ -371,40 +348,32 @@
 
     // onMount: Initialize stores and map
     onMount(() => {
-        // Initialize deviceData with authorized IDs if it's initially empty
-        const initialDeviceData = get(deviceData);
-        const authorizedIds = data.authorizedDeviceIds ?? [];
+        const authorizedDevs = data.authorizedDevices ?? []; 
+        console.log("[+page.svelte onMount] Received data.authorizedDevices:", JSON.stringify(authorizedDevs));
         
-        if (Object.keys(initialDeviceData).length === 0 && authorizedIds.length > 0) {
-            console.log("Initializing deviceData store with authorized IDs...");
-            const placeholderDeviceData: { [key: number]: any } = {};
-            authorizedIds.forEach(id => {
-                placeholderDeviceData[id] = { 
-                    deviceId: id, 
-                    name: `Device ${id}`, // Placeholder name 
-                    // Add other default fields if needed by deviceEntry structure
+        if (authorizedDevs.length > 0) {
+            console.log("Initializing deviceData store with fetched authorized devices...");
+            const initialDeviceStoreData: { [key: number]: any } = {};
+            authorizedDevs.forEach(device => {
+                initialDeviceStoreData[device.id] = {
+                    id: device.id,       
+                    deviceId: device.id, 
+                    name: device.name,    
+                    disabled: device.disabled,
                 };
             });
-            deviceData.set(placeholderDeviceData);
-            // Now devicesForPanel should reactively update
-            
-            // Set visible IDs to all authorized devices initially
-            visibleDeviceIdsArray = [...authorizedIds];
-        } else {
-            // If deviceData was already populated (e.g., from previous state or faster load),
-            // ensure visibility is set correctly.
-            // If devicesForPanel is populated, select all from it.
-            const currentDevicesForPanel = Object.values(get(deviceData) ?? {}).sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
-            if (currentDevicesForPanel.length > 0) {
-                 visibleDeviceIdsArray = currentDevicesForPanel.map(d => d.deviceId);
-            } else {
-                // Fallback if deviceData is populated but somehow empty panel derived?
-                 visibleDeviceIdsArray = [...authorizedIds];
-            }
-        }
+            deviceData.set(initialDeviceStoreData);
 
-        // baseUrl is now defined outside, no need to set it here
-        console.log("Initialized device IDs:", visibleDeviceIdsArray);
+            // Set initial visibility using the STORE
+            selectedDeviceIDs.set(authorizedDevs.map(d => d.id));
+            console.log("Initialized shared selectedDeviceIDs store:", get(selectedDeviceIDs));
+        } else {
+            console.log("No authorized devices received from layout load.");
+            deviceData.set({}); 
+            // Clear the STORE
+            selectedDeviceIDs.set([]); 
+            console.log("Cleared shared selectedDeviceIDs store.");
+        }
 
         if (!mapContainer) return;
 
@@ -438,7 +407,6 @@
             // Ensure map is loaded before DeckGLOverlay tries to add itself
             // Though DeckGLOverlay waits for map prop, let's be safe
             console.log('Map loaded, DeckGLOverlay should initialize now.');
-            // Fetch initial H3 data is handled by moveend
 
             // Force resize after a short delay
             setTimeout(() => map?.resize(), 100);
@@ -461,9 +429,6 @@
             if (browser) {
                 updateURL(newViewState);
             }
-            if (showH3Layer) {
-                updateH3MapCenter(center.lat, center.lng);
-            }
         });
     });
 
@@ -475,106 +440,25 @@
         }
     });
 
-    // --- Event Handlers ---
-    function handleFeatureClick(event: CustomEvent<{ feature: any, coordinate: [number, number], layer: any }>) {
-        console.log("Feature clicked:", event.detail.feature?.properties);
-        // Could display info popup here
-    }
-
-    // --- Fetch H3 Cells from /cells_in_radius ---
-    async function fetchCellsInRadius(lat: number, lon: number) {
-        if (isFetchingCells) return; // Prevent concurrent requests
-
-        // Check if map center has moved enough
-        if (lastFetchedLat !== null && lastFetchedLon !== null) {
-            const distanceMoved = haversine(lastFetchedLat, lastFetchedLon, lat, lon);
-            if (distanceMoved < FETCH_THRESHOLD_KM) {
-                // logger.debug('Map center hasn\'t moved enough, skipping fetch.', { distanceMoved, threshold: FETCH_THRESHOLD_KM });
-                return; // Not moved enough, don't fetch
-            }
-        }
-
-        isFetchingCells = true;
-        logger.debug('Fetching H3 cells with stats for radius', { lat, lon, radius: FETCH_RADIUS_KM, res: H3_RESOLUTION });
-
-        try {
-            const apiUrl = `/api/cells_in_radius?lat=${lat}&lon=${lon}&radius_km=${FETCH_RADIUS_KM}&resolution=${H3_RESOLUTION}`;
-            const response = await fetch(apiUrl);
-
-            if (!response.ok) {
-                logger.error(`Error fetching H3 cells: ${response.status} ${response.statusText}`, { url: apiUrl });
-                return; // Don't clear cache on error
-            }
-
-            const result = await response.json();
-            // Check the new response structure (result.cells is array of {h3Index, bins})
-            if (result && Array.isArray(result.cells)) { 
-                // Merge new data with existing data, updating bins for each h3Index
-                const existingCellsMap = new Map(h3CellsWithStats.map(cell => [cell.h3Index, cell]));
-                
-                result.cells.forEach((newCellData: { h3Index: string; bins: Record<string, { num_points: number; average_speed: number | null }> }) => {
-                    if (existingCellsMap.has(newCellData.h3Index)) {
-                        // Merge bins if h3Index exists
-                        const existingCell = existingCellsMap.get(newCellData.h3Index)!;
-                        // Overwrite existing bins with new data for those bins
-                        existingCell.bins = { ...existingCell.bins, ...newCellData.bins }; 
-                    } else {
-                        // Add new h3Index with its bins
-                        existingCellsMap.set(newCellData.h3Index, newCellData);
-                    }
-                });
-
-                // Convert the map back to an array for the state
-                h3CellsWithStats = Array.from(existingCellsMap.values());
-
-                lastFetchedLat = lat; 
-                lastFetchedLon = lon;
-                logger.debug('Successfully fetched and merged H3 cells with stats', { fetchedCount: result.count, totalCount: h3CellsWithStats.length });
-            } else {
-                logger.warn('Received invalid data structure from /cells_in_radius', { result });
-            }
-
-        } catch (error: any) {
-            logger.error('Error during fetchCellsInRadius', { message: error.message });
-        } finally {
-            isFetchingCells = false;
-        }
-    }
-
-    // --- Haversine distance function (needed for threshold check) ---
-    function haversine(lat1: number, lon1: number, lat2: number, lon2: number): number {
-        const toRadians = (degrees: number): number => degrees * (Math.PI / 180);
-
-        const R = 6371; // Radius of Earth in kilometers
-        const dLat = toRadians(lat2 - lat1);
-        const dLon = toRadians(lon2 - lon1);
-        lat1 = toRadians(lat1);
-        lat2 = toRadians(lat2);
-
-        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                Math.sin(dLon / 2) * Math.sin(dLon / 2) * Math.cos(lat1) * Math.cos(lat2);
-        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        return R * c;
-    }
-
     // --- Date State --- (Keep t_start, t_end here for binding)
     let t_end: Date = new Date();
     let t_start: Date = subYears(t_end, 1); // Default to last 1 year
 
-    // --- MVT URL State ---
-    let currentMvtUrl = ''; // The final URL passed to Deck
-
-    // --- State for H3 Cells fetched from /cells_in_radius --- 
-    let h3CellsWithStats: { 
-        h3Index: string; 
-        bins: Record<string, { num_points: number; average_speed: number | null }> 
-    }[] = [];
-    let isFetchingCells = false;
-    let lastFetchedLat: number | null = null;
-    let lastFetchedLon: number | null = null;
-    const FETCH_RADIUS_KM = 10; // Radius around center to fetch cells for
-    const H3_RESOLUTION = 11; // Resolution to fetch/display
-    const FETCH_THRESHOLD_KM = FETCH_RADIUS_KM / 3; // Re-fetch if map center moves more than this distance (X/3)
+    // *** Handler for Device Toggle Event ***
+    function handleToggleDevice(event: CustomEvent<{deviceId: number, checked: boolean}>) {
+        const { deviceId, checked } = event.detail;
+        console.log(`[+page.svelte] handleToggleDevice: ID=${deviceId}, Checked=${checked}`); // Debug log
+        selectedDeviceIDs.update(currentIDs => {
+            if (checked) {
+                // Add ID if not already present
+                return [...new Set([...currentIDs, deviceId])];
+            } else {
+                // Remove ID
+                return currentIDs.filter(id => id !== deviceId);
+            }
+        });
+    }
+    // *** End Handler ***
 
 </script>
 
@@ -585,27 +469,27 @@
                 bind:this={deckOverlayComponent}
                 {map}
                 layerConfigs={deckLayerConfigs} 
-                on:featureClick={handleFeatureClick}
             />
-        {:else if map && (!data.authorizedDeviceIds || data.authorizedDeviceIds.length === 0)}
+        {:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
              <p class="no-devices-message">No authorized devices found for this user.</p>
         {/if}
     </div>
 
     <!-- Device Panel - Use Component -->
-    {#if data.authorizedDeviceIds && data.authorizedDeviceIds.length > 0}
+    {#if data.authorizedDevices && data.authorizedDevices.length > 0}
         {#if showDevicePanel}
             <DevicePanel
                 devices={devicesForPanel} 
-                bind:visibleDeviceIdsArray
+                selectedDeviceIDs={$selectedDeviceIDs}
                 on:close={() => showDevicePanel = false}
+                on:setAll={() => $selectedDeviceIDs = devicesForPanel.map(d => d.deviceId)}
+                on:setNone={() => $selectedDeviceIDs = []}
+                on:toggleDevice={handleToggleDevice}
             />
         {:else}
             <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
         {/if}
     {/if}
-
-    <!-- Cache Info Display Removed -->
 
     <!-- Date Panel - Use Component -->
     {#if showDatePanel}
@@ -619,28 +503,6 @@
     {:else}
         <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
     {/if}
-
-    <!-- Direction Filter Panel - Joystick -->
-    {#if showH3Layer}
-        <DirectionJoystick bind:selectedAngle={$h3SelectedAngleStore} />
-    {/if}
-
-    <!-- Layer Toggle Panel -->
-    <div class="side-panel layer-toggle-panel">
-        <label>
-            <input type="checkbox" bind:checked={showH3Layer} /> Show H3 Layer
-        </label>
-        <!-- MVT Density Slider -->
-        <label title="Lower value = more points (higher density)">
-            Density Factor: {mvtDensityFactor.toFixed(2)}
-            <input type="range" min="0.05" max="1.5" step="0.05" bind:value={mvtDensityFactor} style="width: 100%;"/>
-        </label>
-        {#if showH3Layer}
-            <label>
-                H3 Angle Filter: {$h3SelectedAngleStore === null ? 'Off' : $h3SelectedAngleStore + '°'}
-            </label>
-        {/if}
-    </div>
 
 </div>
 
@@ -683,18 +545,6 @@
         height: 100%;
     }
 
-    .side-panel {
-        position: absolute;
-        border-radius: 4px;
-        padding: 10px;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-        z-index: 10;
-        display: flex;
-        flex-direction: column;
-        font-size: 14px;
-        max-height: calc(100vh - 20px);
-    }
-
     .open-button {
         position: absolute;
         top: 10px; /* Revert to original 10px */
@@ -731,56 +581,15 @@
         pointer-events: none; /* Important */
     }
 
-
-    /* Styling for Layer Toggle Panel */
-    .layer-toggle-panel {
-        position: absolute;
-        bottom: 10px; /* Position near the bottom */
-        left: 225px; /* Position to the right of the device panel (200px + margin) */
-        width: auto;
-        background: rgba(255, 255, 255, 0.85);
-        padding: 8px 12px;
-        border-radius: 4px;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-        z-index: 10; 
-    }
-    .layer-toggle-panel label {
-        display: flex;
-        align-items: center;
-        font-size: 13px;
-        color: #333;
-        cursor: pointer;
-        margin-bottom: 5px; /* Add margin below checkbox */
-        /* Allow label text to wrap */
-        flex-wrap: wrap;
-    }
-    .layer-toggle-panel input[type="checkbox"] {
-        margin-right: 6px;
-    }
-    /* Style the range input */
-    .layer-toggle-panel input[type="range"] {
-        margin-top: 2px;
-        margin-left: 4px;
-        cursor: pointer;
-    }
-
-    /* Add margins to MapLibre controls to avoid overlap */
-    :global(.maplibregl-ctrl-top-right) {
-        margin: 10px;
-    }
-    :global(.maplibregl-ctrl-bottom-left) {
-        margin: 10px;
-    }
-    :global(.maplibregl-ctrl-bottom-right) {
-        /* Existing attribution likely needs default margin or adjustment if needed */
-        margin: 0 10px 10px 0; /* Example for attribution if it overlaps */
-    }
-
-    /* Wrapper for Date Panel positioning */
+    /* Styling for Date Panel Wrapper */
     .date-panel-wrapper {
         position: absolute;
-        top: 10px; /* Align with other top elements */
-        right: 50px; /* Adjust this value to move further inward */
-        z-index: 11; /* Ensure it's above map controls if needed */
+        top: 10px;
+        right: 50px; /* Match the date open button positioning */
+        z-index: 10; /* Ensure it's above the map */
+        background: rgba(255, 255, 255, 0.9); /* Optional: add background/styling */
+        border-radius: 4px;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.2);
     }
+
 </style>

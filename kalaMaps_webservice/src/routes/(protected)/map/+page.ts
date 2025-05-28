@@ -5,7 +5,7 @@ import {
     LiveData, deviceData, followDevice,
     scatterplot_data, iconLayer_data, // Import layer data stores if needed directly
     websocket_connection_lost // Add this
-} from '$lib/stores';
+} from '$lib/stores/shared';
 
 interface MapData {
     layers: any[];
@@ -36,19 +36,6 @@ export async function load({ url }) {
     const t_end = url.searchParams.get('t_end');
     const device_ids = url.searchParams.get('device_ids')?.split(',') ?? [];
     const view = url.searchParams.get('view') ?? 'default';
-
-    // Initialize viewState if we're in the browser
-    if (browser) {
-        const viewState: ViewState = {
-            longitude: lon,
-            latitude: lat,
-            zoom,
-            pitch,
-            bearing,
-            transitionDuration: 0
-        };
-        viewStateStore.set(viewState);
-    }
 
     // Load initial map data based on parameters
     const mapData = await loadMapData({
