@@ -2,7 +2,8 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
-  import { openTRCWebSocket } from '$lib/live/traccar_ws';
+  import { browser } from '$app/environment';
+  import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
   
   /** @type {import('./$types').LayoutData} */
   export let data;
@@ -10,6 +11,7 @@
   const navItems = [
     { href: '/map', label: 'Map', icon: '🗺️' },
     { href: '/dashboard', label: 'Dashboard', icon: '📊' },
+    { href: '/h3-stats', label: 'H3-Stats', icon: '▦' },
     { href: '/settings', label: 'Settings', icon: '⚙️' }
   ];
 
@@ -18,11 +20,14 @@
   }
 
   function getHrefWithParams(baseHref: string): string {
-    // If we're already on the same base path, keep all params
+    if (!browser) {
+      return baseHref;
+    }
+
     if ($page.url.pathname.startsWith(baseHref)) {
       return $page.url.toString();
     }
-    // If going to map, preserve view state params
+
     if (baseHref === '/map') {
       const currentParams = $page.url.searchParams;
       const url = new URL(baseHref, window.location.origin);
@@ -33,6 +38,7 @@
       });
       return url.toString();
     }
+
     return baseHref;
   }
 
@@ -169,15 +175,5 @@
     flex: 1;
     overflow: hidden;
     position: relative;
-  }
-
-  .page-container {
-    width: 100%;
-    overflow: hidden;
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    right: 0;
   }
 </style> 

@@ -81,18 +81,24 @@ export async function GET(event: RequestEvent) {
         throw error(500, 'Internal Server Error: Invalid response from Traccar API');
     }
 
-    // 5. Extract Device IDs
+    // 5. Validate and Prepare Device Data for Frontend
     if (!Array.isArray(devicesData)) {
         logger.error(`API /api/devices [${reqId}]: Traccar response was not an array`, { responseType: typeof devicesData });
         throw error(500, 'Internal Server Error: Unexpected response format from Traccar API');
     }
 
-    const deviceIds = devicesData
-        .map(device => device?.id) // Get the id field
-        .filter(id => typeof id === 'number' && !isNaN(id)); // Filter out any null/undefined/non-numeric ids
+    // Filter and map to ensure basic structure and required fields
+    const frontendDevices = devicesData
+        .filter(device => device && typeof device.id === 'number' && !isNaN(device.id))
+        .map(device => ({
+            id: device.id,
+            name: device.name ?? `Device ${device.id}`, // Provide a fallback name
+            // Optionally include other fields like uniqueId, disabled, etc.
+            disabled: device.disabled ?? false 
+        }));
 
-    logger.debug(`API /api/devices [${reqId}]: Successfully fetched and parsed device IDs`, { count: deviceIds.length });
+    logger.debug(`API /api/devices [${reqId}]: Successfully fetched and prepared device data`, { count: frontendDevices.length });
 
-    // 6. Return IDs as JSON
-    return json(deviceIds);
+    // 6. Return the array of device objects
+    return json(frontendDevices);
 } 

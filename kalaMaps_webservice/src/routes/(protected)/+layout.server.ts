@@ -5,9 +5,17 @@ import { redirect, error, json } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { traccarConfig } from '$lib/config'; // Import config
 
-// Helper function to fetch authorized device IDs
-async function fetchAuthorizedDeviceIds(fetch: typeof globalThis.fetch, reqId: string): Promise<number[]> {
-    logger.debug(`LAYOUT LOAD [${reqId}]: Fetching authorized device IDs from internal API...`);
+// Define the structure for frontend device data
+interface FrontendDevice {
+    id: number;
+    name: string;
+    disabled: boolean;
+    // Add other fields passed from /api/devices if needed later
+}
+
+// Helper function to fetch authorized device objects
+async function fetchAuthorizedDevices(fetch: typeof globalThis.fetch, reqId: string): Promise<FrontendDevice[]> {
+    logger.debug(`LAYOUT LOAD [${reqId}]: Fetching authorized device objects from internal API...`);
     try {
         const response = await fetch('/api/devices'); // Use relative path and provided fetch
         logger.debug(`LAYOUT LOAD [${reqId}]: Internal /api/devices response status`, { status: response.status });
@@ -20,13 +28,18 @@ async function fetchAuthorizedDeviceIds(fetch: typeof globalThis.fetch, reqId: s
             });
             return [];
         }
-        const deviceIds = await response.json();
-        if (!Array.isArray(deviceIds) || !deviceIds.every(id => typeof id === 'number')) {
-            logger.error(`LAYOUT LOAD [${reqId}]: Invalid format received from /api/devices`, { response: deviceIds });
+        const devicesData = await response.json();
+
+        // Validate the received data structure
+        if (!Array.isArray(devicesData) || !devicesData.every(d =>
+            d && typeof d.id === 'number' && typeof d.name === 'string' && typeof d.disabled === 'boolean'
+        )) {
+            logger.error(`LAYOUT LOAD [${reqId}]: Invalid format received from /api/devices. Expected array of {id, name, disabled}`, { response: devicesData });
             return [];
         }
-        logger.debug(`LAYOUT LOAD [${reqId}]: Successfully fetched devices`, { count: deviceIds.length });
-        return deviceIds;
+
+        logger.debug(`LAYOUT LOAD [${reqId}]: Successfully fetched devices`, { count: devicesData.length });
+        return devicesData as FrontendDevice[]; // Cast to the defined interface
     } catch (err: any) {
         logger.error(`LAYOUT LOAD [${reqId}]: Error calling internal /api/devices`, { message: err.message, stack: err.stack });
         return []; // Return empty on fetch error
@@ -34,7 +47,7 @@ async function fetchAuthorizedDeviceIds(fetch: typeof globalThis.fetch, reqId: s
 }
 
 export const load = async (event: RequestEvent) => {
-  const { fetch } = event; // Destructure fetch for use
+  const { fetch } = event;
   const reqId = Math.random().toString(36).substring(2, 8);
   logger.debug(`LAYOUT LOAD START [${reqId}]`, { path: event.url.pathname });
   
@@ -56,7 +69,6 @@ export const load = async (event: RequestEvent) => {
   
   // Check cache first
   logger.debug(`LAYOUT LOAD [${reqId}]: Checking cache`, { sessionId });
-  // Get cache data, including refresh flags
   const { data: cachedData, needsUserRefresh, needsDeviceRefresh, lastPath } = sessionCache.get(sessionId);
   logger.debug(`LAYOUT LOAD [${reqId}]: Cache check result`, { 
       hasCache: !!cachedData, 
@@ -66,7 +78,9 @@ export const load = async (event: RequestEvent) => {
   });
   
   let userData = cachedData?.user;
-  let authorizedDeviceIds = cachedData?.authorizedDeviceIds;
+  // Still fetch full devices, but cache interaction might use IDs for now
+  let authorizedDevices: FrontendDevice[] | undefined;
+  let cachedDeviceIds = cachedData?.authorizedDeviceIds; // Use existing cache property name
 
   if (cachedData) {
     logger.debug(`LAYOUT LOAD [${reqId}]: Cache hit. Checking path change...`, { currentPath });
@@ -74,52 +88,74 @@ export const load = async (event: RequestEvent) => {
     logger.debug(`LAYOUT LOAD [${reqId}]: Path change check result`, { pathChanged });
 
     // --- Scenario 1: Path Changed or User Refresh Needed --- 
-    // Always verify session if path changed or user data is stale
     if (pathChanged || needsUserRefresh) {
       logger.info(`LAYOUT LOAD [${reqId}]: Path changed or user refresh needed, VERIFYING SESSION...`, { sessionId, pathChanged, needsUserRefresh });
-      const result = await verifySession(sessionId, fetch); // Pass fetch again
+      const result = await verifySession(sessionId, fetch);
       logger.debug(`LAYOUT LOAD [${reqId}]: Verification result`, { success: result.success });
       if (!result.success) {
         logger.warn(`LAYOUT LOAD [${reqId}]: Verification failed, deleting cache & redirecting`);
         sessionCache.delete(sessionId);
         throw redirect(303, '/');
       }
-      userData = result.data; // Update user data
+      userData = result.data;
       
       // Now check if device refresh is also needed
-      if (needsDeviceRefresh || !authorizedDeviceIds) {
+      if (needsDeviceRefresh || !cachedDeviceIds) { // Check against cached IDs
          logger.info(`LAYOUT LOAD [${reqId}]: Devices need refresh, fetching...`);
-         authorizedDeviceIds = await fetchAuthorizedDeviceIds(fetch, reqId);
+         authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
+         // Extract IDs to update the cache
+         const deviceIdsToCache = authorizedDevices.map(d => d.id);
+         sessionCache.set(sessionId, { user: userData, authorizedDeviceIds: deviceIdsToCache }, currentPath); // Use authorizedDeviceIds for cache
       } else {
          logger.debug(`LAYOUT LOAD [${reqId}]: Devices OK from cache.`);
+         // If devices are ok from cache (IDs), we still need the full objects if requested elsewhere?
+         // For now, assume if cache is ok, we don't need to return full objects unless fetched.
+         // If authorizedDevices wasn't populated by fetch, we need to return something based on cached IDs.
+         // This part is tricky without knowing full cache logic. Let's return cached IDs for now if fetch didn't happen.
+         // If fetch *did* happen, authorizedDevices will have the data.
+         if (!authorizedDevices) {
+             // If we didn't fetch, return the IDs from cache as 'authorizedDevices' for consistency in return type?
+             // Or maybe fetch anyway if cachedDeviceIds exist but authorizedDevices is undefined?
+             // Let's stick to returning what we have: user + IDs from cache
+             logger.debug(`LAYOUT LOAD [${reqId}]: Returning user and cached device IDs.`);
+             return { user: userData, authorizedDeviceIds: cachedDeviceIds }; // Return IDs here
+         }
+         // If fetch happened, update cache with IDs but return full objects
+         const deviceIdsToCache = authorizedDevices.map(d => d.id);
+         sessionCache.set(sessionId, { user: userData, authorizedDeviceIds: deviceIdsToCache }, currentPath);
       }
 
-      // Update cache with potentially new user data and device IDs
-      logger.debug(`LAYOUT LOAD [${reqId}]: Updating cache after verification/refresh.`);
-      sessionCache.set(sessionId, { user: userData, authorizedDeviceIds }, currentPath);
-      return { user: userData, authorizedDeviceIds };
+      logger.debug(`LAYOUT LOAD [${reqId}]: Returning user data and fetched/processed device data.`);
+      // Return full device objects if they were fetched
+      return { user: userData, authorizedDevices: authorizedDevices ?? [] }; // Ensure return value is defined
     }
 
     // --- Scenario 2: Path Unchanged, User OK, Check Devices --- 
     logger.debug(`LAYOUT LOAD [${reqId}]: Path unchanged, user OK. Checking device refresh...`, { needsDeviceRefresh });
-    if (needsDeviceRefresh || !authorizedDeviceIds) { // Also fetch if devices missing from cache somehow
+    if (needsDeviceRefresh || !cachedDeviceIds) {
         logger.info(`LAYOUT LOAD [${reqId}]: Path unchanged, user OK, but devices need refresh, fetching...`);
-        authorizedDeviceIds = await fetchAuthorizedDeviceIds(fetch, reqId);
+        authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
         // Update only the device IDs in the cache
-        sessionCache.setDeviceIds(sessionId, authorizedDeviceIds);
+        const deviceIdsToCache = authorizedDevices.map(d => d.id);
+        sessionCache.setDeviceIds(sessionId, deviceIdsToCache); // Use original setDeviceIds
         logger.debug(`LAYOUT LOAD [${reqId}]: Device cache updated.`);
-        // Return existing user data + new device data
-        return { user: userData, authorizedDeviceIds }; 
+        // Return existing user data + new device data (full objects)
+        return { user: userData, authorizedDevices };
     }
 
     // --- Scenario 3: Path Unchanged, User OK, Devices OK --- 
     logger.debug(`LAYOUT LOAD [${reqId}]: Cache fully valid. Using cached data.`);
-    return { user: userData, authorizedDeviceIds };
+    // Return user data + IDs from cache (as page expects 'authorizedDevices' prop, but we only have IDs)
+    // We SHOULD fetch here if page *needs* full objects, but layout doesn't know that.
+    // TEMPORARY: Return IDs under the new prop name until page is updated.
+    // OR fetch devices here? Let's fetch to ensure page gets what it expects.
+    authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
+    return { user: userData, authorizedDevices };
 
   } else {
      // --- Scenario 4: Cache Miss --- 
      logger.debug(`LAYOUT LOAD [${reqId}]: Cache miss. Verifying session and fetching devices...`);
-     const result = await verifySession(sessionId, fetch); // Pass fetch again
+     const result = await verifySession(sessionId, fetch);
      logger.debug(`LAYOUT LOAD [${reqId}]: Verification result`, { success: result.success });
      if (!result.success) {
          logger.warn(`LAYOUT LOAD [${reqId}]: Verification failed, deleting cache & redirecting`);
@@ -127,11 +163,12 @@ export const load = async (event: RequestEvent) => {
          throw redirect(303, '/');
      }
      userData = result.data;
-     authorizedDeviceIds = await fetchAuthorizedDeviceIds(fetch, reqId);
+     authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
+     const deviceIdsToCache = authorizedDevices.map(d => d.id);
      
-     // Update cache with new data
+     // Update cache with new data (using IDs for devices)
      logger.debug(`LAYOUT LOAD [${reqId}]: Storing fetched data in cache.`);
-     sessionCache.set(sessionId, { user: userData, authorizedDeviceIds }, currentPath);
-     return { user: userData, authorizedDeviceIds };
+     sessionCache.set(sessionId, { user: userData, authorizedDeviceIds: deviceIdsToCache }, currentPath);
+     return { user: userData, authorizedDevices }; // Return full objects
   }
 }; 
