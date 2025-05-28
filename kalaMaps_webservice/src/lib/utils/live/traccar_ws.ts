@@ -1,17 +1,37 @@
 // Imports
-import { LiveData, websocket_connection_lost } from '$lib/stores';
+import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
+import { get } from 'svelte/store'; // Added get for potential use
 
+// Define interfaces for Traccar data (Ensure these match your actual data)
+interface TraccarDevice { id: number; positionId?: number; [key: string]: any; }
+interface TraccarPosition { id: number; deviceId: number; longitude: number; latitude: number; fixTime?: string; speed?: number; course?: number; [key: string]: any; }
+interface TraccarEvent { id: number; [key: string]: any; }
+interface TraccarWSData {
+    devices?: TraccarDevice[];
+    positions?: TraccarPosition[];
+    events?: TraccarEvent[];
+}
 
 // Variables
-let socket = null;
-let reconnectAttempts = 0;
-let firstAttemptTime = null;
+let socket: WebSocket | null = null;
+let reconnectAttempts: number = 0;
+let firstAttemptTime: Date | null = null;
 
+// Function to construct WebSocket URL - Use SvelteKit backend endpoint
+function getWebSocketUrl(): string {
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws/traccar`; 
+    console.log('Constructed WebSocket Relay URL:', wsUrl);
+    return wsUrl;
+}
 
 // Functions
-export function openTRCWebSocket() {
+export function openTRCWebSocket(): void {
+    const wsUrl = getWebSocketUrl();
+
     if (socket === null || socket.readyState === WebSocket.CLOSED) {
-        socket = new WebSocket('wss://trc.example.com/api/socket');
+        console.log('Attempting to open WebSocket to:', wsUrl);
+        socket = new WebSocket(wsUrl);
         socket.onopen = onWebSocketOpen;
         socket.onmessage = onWebSocketMessage;
         socket.onerror = onWebSocketError;
@@ -19,82 +39,96 @@ export function openTRCWebSocket() {
     }
 }
 
-
-function onWebSocketOpen() {
+function onWebSocketOpen(): void {
     console.log('WebSocket connection opened');
     reconnectAttempts = 0;
     websocket_connection_lost.set(false);
-
 }
 
-
-function onWebSocketMessage(event) {
-    const data = JSON.parse(event.data);
-
-    LiveData.update(currentData => {
-        let updatedDevices = { ...currentData.devices };
-        let updatedPositions = { ...currentData.positions };
-        let updatedEvents = Array.isArray(currentData.events) ? [...currentData.events] : []; // Ensure it's an array.
-
-        // Update devices
-        if (data.devices) {
-            data.devices.forEach(device => {
-                updatedDevices[device.id] = { ...updatedDevices[device.id], ...device };
-            });
+function onWebSocketMessage(event: MessageEvent): void {
+    // Handle Blob or string data
+    if (event.data instanceof Blob) {
+        event.data.text().then(textData => {
+            try {
+                const data: TraccarWSData = JSON.parse(textData);
+                processParsedData(data);
+            } catch (e) {
+                console.error("Error parsing Blob text data as JSON:", e, "Data:", textData);
+            }
+        }).catch(err => {
+            console.error("Error reading Blob data as text:", err);
+        });
+    } else if (typeof event.data === 'string') {
+        try {
+            const data: TraccarWSData = JSON.parse(event.data);
+            processParsedData(data);
+        } catch (e) {
+            console.error("Error parsing string data as JSON:", e, "Data:", event.data);
         }
-
-        // Append new events if present
-        if (data.events && Array.isArray(data.events)) {
-            updatedEvents.push(...data.events); // Simpler append operation
-        }
-
-        // Update positions with a focus on keeping the latest one for each device
-        if (data.positions) {
-            // First, clear existing positions for devices getting updates
-            data.positions.forEach(newPosition => {
-                Object.keys(updatedPositions).forEach(positionId => {
-                    if (updatedPositions[positionId].deviceId === newPosition.deviceId) {
-                        delete updatedPositions[positionId]; // Remove old positions for the device
-                    }
-                });
-            });
-
-            // Then, add new positions
-            data.positions.forEach(newPosition => {
-                updatedPositions[newPosition.id] = newPosition;
-                if (updatedDevices[newPosition.deviceId]) {
-                    updatedDevices[newPosition.deviceId].positionId = newPosition.id;
-                }
-            });
-        }
-
-        return { ...currentData, devices: updatedDevices, positions: updatedPositions, events: updatedEvents };
-    });
-}
-
-
-
-
-function onWebSocketClose(event) {
-    console.log('WebSocket connection closed, starting Reconnection Routine...', event);
-    if (!firstAttemptTime) firstAttemptTime = new Date();
-    console.log(firstAttemptTime)
-    attemptReconnect();
-}
-
-
-function onWebSocketError(error) {
-    console.error('WebSocket error:', error, '. Checking if Reopening is possible...');
-    if (socket.readyState === WebSocket.CLOSED) {
-        onWebSocketClose();
+    } else {
+        console.warn('Received WebSocket message of unexpected type:', typeof event.data, event.data);
     }
 }
 
+// Helper function to process the parsed data
+function processParsedData(data: TraccarWSData): void {
+    try {
+        LiveData.update((currentData) => {
+            const currentDevices = currentData?.devices ?? {};
+            const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
+            const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
+            let updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
+            let updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
+            let updatedEvents: TraccarEvent[] = [...currentEvents];
 
-function attemptReconnect() {
+            if (data.devices) {
+                data.devices.forEach((device) => {
+                    updatedDevices[device.id] = { ...(updatedDevices[device.id] || {}), ...device };
+                });
+            }
+
+            if (data.events && Array.isArray(data.events)) {
+                updatedEvents.push(...data.events);
+            }
+
+            if (data.positions) {
+                data.positions.forEach((newPosition) => {
+                    // Use deviceId as the key, overwriting previous entry for this device
+                    updatedPositions[newPosition.deviceId] = newPosition;
+                    
+                    // Update positionId on the corresponding device (if it exists)
+                    if (updatedDevices[newPosition.deviceId]) {
+                        updatedDevices[newPosition.deviceId].positionId = newPosition.id; 
+                    }
+                });
+            }
+            // --- End Update positions logic ---
+
+            const finalUpdatedState = { ...(currentData || {}), devices: updatedDevices, positions: updatedPositions, events: updatedEvents };
+            return finalUpdatedState;
+        });
+    } catch (updateError) {
+        console.error('Error updating LiveData:', updateError, "Parsed Data was:", data);
+    }
+}
+
+function onWebSocketClose(event: CloseEvent): void {
+    console.log('WebSocket connection closed, starting Reconnection Routine...', event);
+    if (!firstAttemptTime) firstAttemptTime = new Date();
+    attemptReconnect();
+}
+
+function onWebSocketError(error: Event): void {
+    console.error('WebSocket error:', error, '. Checking if Reopening is possible...');
+    if (socket && socket.readyState === WebSocket.CLOSED) {
+        onWebSocketClose(new CloseEvent('errorclose')); // Pass a CloseEvent
+    }
+}
+
+function attemptReconnect(): void {
     const now = new Date();
-    const elapsed = (now - firstAttemptTime) / 1000; // Elapsed time in seconds
+    const elapsed = firstAttemptTime ? (now.getTime() - firstAttemptTime.getTime()) / 1000 : 0;
 
     if (elapsed > 1800) { // 30 minutes
         console.log('Reconnection timeout reached. Stopping attempts.');
@@ -104,32 +138,25 @@ function attemptReconnect() {
 
     let reconnectInterval = calculateReconnectInterval(elapsed);
     setTimeout(() => {
-        let connectionLost = false;
-        const unsubscribe = websocket_connection_lost.subscribe(value => {
-            connectionLost = value;
-        });
-        unsubscribe(); // Immediately unsubscribe after getting the current value
-    
+        let connectionLost = get(websocket_connection_lost); // Check current store value
         if (!connectionLost) {
             console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
             openTRCWebSocket();
         }
     }, reconnectInterval * 1000);
-       
 }
 
-
-function calculateReconnectInterval(elapsed) {
-    if (elapsed < 30) return 1; // Every 1 second for the first 30 seconds
-    if (elapsed < 60) return 2; // Every 2 seconds until 1 minute
-    if (elapsed < 300) return 5; // Every 5 seconds until 5 minutes
-    if (elapsed < 900) return 10; // Every 10 seconds until 15 minutes
-    return 15; // Every 15 seconds until 30 minutes
+function calculateReconnectInterval(elapsed: number): number {
+    if (elapsed < 30) return 1;
+    if (elapsed < 60) return 2;
+    if (elapsed < 300) return 5;
+    if (elapsed < 900) return 10;
+    return 15;
 }
 
-export function manualReconnect() {
+export function manualReconnect(): void {
     console.log('Manual reconnect initiated');
-    firstAttemptTime = new Date(); // Reset the first attempt time
-    websocket_connection_lost.set(false); // Reset the connection lost flag
-    openTRCWebSocket(); // Attempt to open the WebSocket connection
+    firstAttemptTime = new Date();
+    websocket_connection_lost.set(false);
+    openTRCWebSocket();
 } 
