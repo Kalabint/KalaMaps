@@ -1,0 +1,28 @@
+import { join } from 'path';
+import forms from '@tailwindcss/forms';
+// 1. Import the Skeleton plugin
+import { skeleton } from '@skeletonlabs/skeleton-svelte';
+
+/** @type {import('tailwindcss').Config} */
+export default {
+	// 2. Opt for dark mode to be handled via the class method
+	darkMode: 'class',
+	content: [
+		'./src/**/*.{html,js,svelte,ts}',
+		// 3. Append the path to the Skeleton package
+		join(require.resolve(
+			'@skeletonlabs/skeleton-svelte'),
+			'../**/*.{html,js,svelte,ts}'
+		)
+	],
+	theme: {
+		extend: {},
+	},
+	plugins: [
+		forms,
+		// 4. Add the Skeleton plugin to the plugins array
+		skeleton({
+			themes: { preset: [ "skeleton" ] } // Using the default Skeleton theme
+		})
+	]
+} 

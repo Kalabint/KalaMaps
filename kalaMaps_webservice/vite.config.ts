@@ -7,6 +7,9 @@ import fs from 'fs'; // Import the fs module
 const certPath = './192.0.2.10+3.pem';
 const keyPath = './192.0.2.10+3-key.pem';
 
+// Define the target backend port (adjust if your 'npm start' runs on a different port)
+const BACKEND_PORT = 3005;
+
 export default defineConfig({
 	plugins: [sveltekit(), svelteTesting()],
 	server: {
@@ -15,6 +18,23 @@ export default defineConfig({
 		https: {
 			key: fs.readFileSync(keyPath),
 			cert: fs.readFileSync(certPath)
+		},
+		// Add proxy configuration
+		proxy: {
+			// Proxy WebSocket requests to /ws/traccar
+			'/ws/traccar': {
+				// Target the backend server (likely running on localhost)
+				target: `ws://localhost:${BACKEND_PORT}`,
+				ws: true, // IMPORTANT: Enable WebSocket proxying
+				secure: false, // Allow proxying from https dev server to http backend if needed
+				changeOrigin: true // Recommended for virtual hosted sites
+			},
+			// Add proxy for any regular HTTP API calls if needed (example)
+			// '/api': {
+			// 	target: `http://localhost:${BACKEND_PORT}`,
+			// 	secure: false,
+			// 	changeOrigin: true
+			// }
 		}
 	},
 	test: {

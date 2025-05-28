@@ -18,6 +18,10 @@ export const websocket_connection_lost = writable<boolean>(false);
 // ID of the device to follow, or null
 export const followDevice = writable<number | null>(null);
 
+// Array of device IDs that are currently selected for viewing
+export const selectedDeviceIDs = writable<number[]>([]);
+
+
 // --- Deck.gl Layer Data Stores ---
 
 // Data formatted for ScatterplotLayer (example)
