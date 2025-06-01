@@ -106,16 +106,16 @@
 <style>
 	/* Minimal styles - rely mostly on Tailwind/Skeleton */
 	.side-panel {
-        position: absolute;
-        top: 10px;
-        left: 10px;
-        width: 250px; 
-        z-index: 10;
-        display: flex;
-        flex-direction: column;
-        max-height: calc(100vh - 20px);
-    }
-
+	        position: absolute;
+	        top: 10px;
+	        left: 10px;
+	        width: 250px; 
+	        z-index: 10;
+	        display: flex;
+	        flex-direction: column;
+	        max-height: calc(100vh - 20px);
+	}
+	
 	.close-button {
 		position: absolute;
 		top: 5px;
@@ -128,7 +128,7 @@
 		line-height: 1;
 		color: var(--theme-font-color-base); /* Use theme variable */
 	}
-
+	
 	.follow-button {
 		background: none; 
 		border: none; 
@@ -136,7 +136,7 @@
 		cursor: pointer; 
 		line-height: 1; 
 	}
-
+	
 	/* Style the SMUI icon if kept */
 	.follow-button .material-icons {
 		color: var(--theme-font-color-secondary); /* Use theme variable */
@@ -145,17 +145,20 @@
 	.follow-button:hover .material-icons {
 		color: var(--theme-font-color-base); /* Use theme variable */
 	}
-
+	
 	/* Add custom scrollbar styling if desired */
+	.device-list {
+		list-style-type: none;
+	}
 	.device-list::-webkit-scrollbar {
-        width: 6px;
-    }
-    .device-list::-webkit-scrollbar-track {
-        background: transparent;
-    }
-    .device-list::-webkit-scrollbar-thumb {
-        background-color: var(--theme-color-secondary-400); /* Use theme variable */
-        border-radius: 3px;
-    }
+	        width: 6px;
+	}
+	.device-list::-webkit-scrollbar-track {
+	        background: transparent;
+	}
+	.device-list::-webkit-scrollbar-thumb {
+	        background-color: var(--theme-color-secondary-400); /* Use theme variable */
+	        border-radius: 3px;
+	}
 
 </style> 
