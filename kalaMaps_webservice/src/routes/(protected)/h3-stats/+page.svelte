@@ -6,10 +6,9 @@
     import { viewStateStore } from '$lib/stores/viewState';
     import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
     import { browser } from '$app/environment';
-    import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
+    import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
     import { logger } from '$lib/logger';
     import 'maplibre-gl/dist/maplibre-gl.css';
-    // Removed DevicePanel, DatePanel, DirectionJoystick imports
     
 
     // Import d3-ease for map transitions
