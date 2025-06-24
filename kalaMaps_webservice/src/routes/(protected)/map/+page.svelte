@@ -1,6 +1,7 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
     import { onMount, onDestroy, tick } from 'svelte';
+
     import { writable, get } from 'svelte/store';
     import maplibregl from 'maplibre-gl';
     import { viewStateStore } from '$lib/stores/viewState';
@@ -8,31 +9,26 @@
     import { browser } from '$app/environment';
     import { pushState } from '$app/navigation';
     import getSpeedColor from '$lib/utils/colors';
-    import DeckGLOverlay from '$lib/components/DeckGLOverlay.svelte';
+    import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
+    import Sidebar from '$lib/components/Sidebar.svelte';
     import type { PickingInfo } from '@deck.gl/core';
     import { logger } from '$lib/logger';
     import 'maplibre-gl/dist/maplibre-gl.css';
-    // Import from correct new location
-    import DevicePanel from '$lib/components/map/DevicePanel.svelte';
-    // Import new component
-    import DatePanel from '$lib/components/map/DatePanel.svelte';
-    import DirectionJoystick from '$lib/components/map/DirectionJoystick.svelte';
 
-    // Date Picker Imports - REMOVE (moved to component)
-    import { DateInput } from 'date-picker-svelte';
-    import {
+        import {
         subDays, // Re-add subDays specifically for initial state
         formatISO, // Keep formatISO if used elsewhere (e.g., MVT URL)
         isValid, // Keep isValid if used elsewhere
-        subYears // Import subYears
+        subYears,
+        format,
+        parseISO
     } from 'date-fns';
 
-    // Import d3-ease for map transitions
     import { easeCubicInOut } from 'd3-ease';
 
     import {
         DataFilterExtension
-    } from '@deck.gl/extensions'; // Import needed extension
+    } from '@deck.gl/extensions';
 
     // *** Live Data Imports ***
     import { 
@@ -40,9 +36,11 @@
         scatterplot_data, 
         iconLayer_data, 
         deviceData, 
-        followDevice, // Import the store itself
-        selectedDeviceIDs
+        followDevice
     } from '$lib/stores/shared';
+
+    // selectedDeviceIDs store (with helper methods) lives in devices store
+    import { selectedDeviceIDs } from '$lib/stores/devices';
     import { processData } from '$lib/utils/live/dataProcessing';
 
     // Define structure matching the layout load return
@@ -125,24 +123,7 @@
     let mapContainer: HTMLDivElement;
     let map: maplibregl.Map | null = null;
     let deckOverlayComponent: DeckGLOverlay;
-
-    // --- Device State (Local Management) ---
-    // REMOVED: let visibleDeviceIDs: Set<number> = new Set(); // Use Set
-    // REMOVED: let visibleDeviceIDsArray: number[] = []; // Use Array for binding
-    // REMOVED: $: visibleDeviceIDs = new Set(visibleDeviceIDsArray); // Derive Set from Array
-
-    // Derive the list of device objects for the panel from the deviceData store
-    let devicesForPanel: DeviceStoreEntry[] = [];
-    $: {
-        const storeData = ($deviceData ?? {}) as Record<number, DeviceStoreEntry>;
-        const devicesArray = Object.values(storeData);
-        devicesForPanel = devicesArray.sort((a, b) => (a.deviceId ?? 0) - (b.deviceId ?? 0));
-    }
-
-    // --- UI State ---
-    let showDevicePanel = false; // Start closed
-    let initialDevicesLoaded = false; // Flag to track first load
-    let showDatePanel = true;
+    
     let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
     let densityRampedUp = false; // Flag to ensure ramp-up happens only once
 
@@ -170,15 +151,6 @@
                  console.log('[MVT URL Calc] Clearing URL due to missing dependencies.');
             }
             currentMvtUrl = '';
-        }
-    }
-
-    // *** Auto-open device panel on first data load ***
-    $: {
-        if (devicesForPanel.length > 0 && !initialDevicesLoaded) {
-            showDevicePanel = true;
-            initialDevicesLoaded = true;
-            console.log("Device data loaded, auto-opening panel.");
         }
     }
 
@@ -443,27 +415,20 @@
     // --- Date State --- (Keep t_start, t_end here for binding)
     let t_end: Date = new Date();
     let t_start: Date = subYears(t_end, 1); // Default to last 1 year
-
-    // *** Handler for Device Toggle Event ***
-    function handleToggleDevice(event: CustomEvent<{deviceId: number, checked: boolean}>) {
-        const { deviceId, checked } = event.detail;
-        console.log(`[+page.svelte] handleToggleDevice: ID=${deviceId}, Checked=${checked}`); // Debug log
-        selectedDeviceIDs.update(currentIDs => {
-            if (checked) {
-                // Add ID if not already present
-                return [...new Set([...currentIDs, deviceId])];
-            } else {
-                // Remove ID
-                return currentIDs.filter(id => id !== deviceId);
-            }
-        });
-    }
-    // *** End Handler ***
+    
 
 </script>
 
 <div class="page-container">
-    <div class="map-container" bind:this={mapContainer}>
+    <!-- Sidebar overlay -->
+    <Sidebar
+        devices={data.authorizedDevices ?? []}
+        selectedDeviceIDs={$selectedDeviceIDs}
+        bind:t_start
+        bind:t_end
+    />
+
+<div class="map-container" bind:this={mapContainer}>
         {#if map}
             <DeckGLOverlay
                 bind:this={deckOverlayComponent}
@@ -475,34 +440,6 @@
         {/if}
     </div>
 
-    <!-- Device Panel - Use Component -->
-    {#if data.authorizedDevices && data.authorizedDevices.length > 0}
-        {#if showDevicePanel}
-            <DevicePanel
-                devices={devicesForPanel} 
-                selectedDeviceIDs={$selectedDeviceIDs}
-                on:close={() => showDevicePanel = false}
-                on:setAll={() => $selectedDeviceIDs = devicesForPanel.map(d => d.deviceId)}
-                on:setNone={() => $selectedDeviceIDs = []}
-                on:toggleDevice={handleToggleDevice}
-            />
-        {:else}
-            <button class="open-button device-open-button" on:click={() => showDevicePanel = true} title="Show Devices">☰ Devices</button>
-        {/if}
-    {/if}
-
-    <!-- Date Panel - Use Component -->
-    {#if showDatePanel}
-        <div class="date-panel-wrapper">
-            <DatePanel
-                bind:t_start
-                bind:t_end
-                on:close={() => showDatePanel = false}
-            />
-        </div>
-    {:else}
-        <button class="open-button date-open-button" on:click={() => showDatePanel = true} title="Show Dates">☰ Dates</button>
-    {/if}
 
 </div>
 
@@ -537,37 +474,27 @@
         right: 0;
     }
 
+    /* Overlay sidebar above map */
+    .sidebar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 1000; /* higher than maplibre canvas */
+    }
+
     .map-container {
         width: 100%;
         position: absolute;
         left: 0;
         top: 0px;
         height: 100%;
-    }
-
-    .open-button {
-        position: absolute;
-        top: 10px; /* Revert to original 10px */
-        left: 10px;
-        z-index: 10;
-        padding: 8px 12px;
-        background: rgba(255, 255, 255, 0.9);
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 14px;
-    }
-    .device-open-button {
-        left: 10px;
-    }
-    .date-open-button {
-        right: 50px; /* Position consistently with the open panel wrapper */
-        left: auto; /* Override default left positioning from .open-button */
-        /* Top position is inherited from .open-button */
+        z-index: 1; /* Ensure map stays below UI elements */
     }
 
     :global(.maplibregl-canvas) {
         outline: none;
+        position: relative; /* Ensure proper stacking context */
+        z-index: 1; /* Keep map canvas below UI elements */
     }
 
     /* Optional: Style for Deck.gl tooltip if using picking */
@@ -579,17 +506,6 @@
         padding: 5px 8px;
         border-radius: 4px;
         pointer-events: none; /* Important */
-    }
-
-    /* Styling for Date Panel Wrapper */
-    .date-panel-wrapper {
-        position: absolute;
-        top: 10px;
-        right: 50px; /* Match the date open button positioning */
-        z-index: 10; /* Ensure it's above the map */
-        background: rgba(255, 255, 255, 0.9); /* Optional: add background/styling */
-        border-radius: 4px;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.2);
     }
 
 </style>

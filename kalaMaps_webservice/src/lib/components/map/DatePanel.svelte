@@ -39,6 +39,12 @@
         t_end = endOfYesterday();
     }
 
+    // All-time preset
+    function setAll() {
+        t_start = new Date(2010, 0, 1);
+        t_end = new Date();
+    }
+
     // --- Shift Entire Range ---
     function shiftRange(amount: number, unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year') {
         if (!isValid(t_start) || !isValid(t_end)) return;
@@ -102,6 +108,7 @@
             <button on:click={setYesterday} title="Set range to yesterday (00:00 - 23:59)">Yesterday</button>
             <button on:click={() => setPreset('hours', 24)} title="Set range to last 24 hours from now">Last 24h</button>
             <button on:click={() => setPreset('days', 7)} title="Set range to last 7 days from now">Last 7d</button>
+            <button on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
         </div>
     </div>
 
@@ -136,10 +143,12 @@
             <button on:click={() => adjustStartTime(1, 'week')} title="Move start time 1 week later (shorter range)">W &rarr;</button>
         </div>
         <div class="panel-controls">
-            <button on:click={() => adjustStartTime(-1, 'hour')} title="Move start time 1 hour earlier (longer range)">&larr; h</button>
-            <button on:click={() => adjustStartTime(1, 'hour')} title="Move start time 1 hour later (shorter range)">h &rarr;</button>
-             <button on:click={() => adjustStartTime(-15, 'minute')} title="Move start time 15 mins earlier (longer range)">&larr; m</button>
-            <button on:click={() => adjustStartTime(15, 'minute')} title="Move start time 15 mins later (shorter range)">m &rarr;</button>
+            <button on:click={() => adjustStartTime(-1, 'hour')} title="Move start 1 hour earlier">&larr; 1h</button>
+            <button on:click={() => adjustStartTime(1, 'hour')} title="Move start 1 hour later">1h &rarr;</button>
+            <button on:click={() => adjustStartTime(-6, 'hour')} title="Move start 6 hours earlier">&larr; 6h</button>
+            <button on:click={() => adjustStartTime(6, 'hour')} title="Move start 6 hours later">6h &rarr;</button>
+            <button on:click={() => adjustStartTime(-1, 'year')} title="Move start 1 year earlier">&larr; 1Y</button>
+            <button on:click={() => adjustStartTime(1, 'year')} title="Move start 1 year later">1Y &rarr;</button>
         </div>
     </div>
 
@@ -153,10 +162,12 @@
             <button on:click={() => adjustEndTime(1, 'week')} title="Move end time 1 week later (longer range)">W &rarr;</button>
         </div>
         <div class="panel-controls">
-            <button on:click={() => adjustEndTime(-1, 'hour')} title="Move end time 1 hour earlier (shorter range)">&larr; h</button>
-            <button on:click={() => adjustEndTime(1, 'hour')} title="Move end time 1 hour later (longer range)">h &rarr;</button>
-             <button on:click={() => adjustEndTime(-15, 'minute')} title="Move end time 15 mins earlier (shorter range)">&larr; m</button>
-            <button on:click={() => adjustEndTime(15, 'minute')} title="Move end time 15 mins later (longer range)">m &rarr;</button>
+            <button on:click={() => adjustEndTime(-1, 'hour')} title="Move end 1 hour earlier">&larr; 1h</button>
+            <button on:click={() => adjustEndTime(1, 'hour')} title="Move end 1 hour later">1h &rarr;</button>
+            <button on:click={() => adjustEndTime(-6, 'hour')} title="Move end 6 hours earlier">&larr; 6h</button>
+            <button on:click={() => adjustEndTime(6, 'hour')} title="Move end 6 hours later">6h &rarr;</button>
+            <button on:click={() => adjustEndTime(-1, 'year')} title="Move end 1 year earlier">&larr; 1Y</button>
+            <button on:click={() => adjustEndTime(1, 'year')} title="Move end 1 year later">1Y &rarr;</button>
         </div>
     </div>
 
@@ -167,7 +178,7 @@
     .side-panel {
         position: absolute;
         border-radius: 4px;
-        padding: 10px;
+        padding: 0px;
         box-shadow: 0 2px 4px rgba(0,0,0,0.2);
         z-index: 10;
         display: flex;
@@ -180,7 +191,7 @@
     /* Date Panel Specific Styles */
     .date-panel {
         top: 10px;
-        right: 10px; /* Back to edge for now */
+        right: 0px; /* Back to edge for now */
         width: 300px; /* Wider to accommodate controls */
         background: white;
     }
@@ -255,9 +266,10 @@
         border: 1px solid #ccc;
         border-radius: 3px;
         font-size: 13px;
-        /* width: 165px; */
-        flex-grow: 1; /* Allow input to take available space */
+        width: 100%; /* Fill available width */
+        flex: 1 1 auto;
         text-align: center;
+        box-sizing: border-box;
     }
 
     :global(.date-picker-svelte-input:disabled) {
