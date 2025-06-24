@@ -173,7 +173,7 @@ import { selectedDeviceIDs } from '$lib/stores/devices';
 		opacity: 0.5;
 		cursor: not-allowed;
 	}
-	
+
 	.follow-button {
 		background: none;
 		border: none;
@@ -226,11 +226,8 @@ import { selectedDeviceIDs } from '$lib/stores/devices';
 	.open-button:hover {
 		background: rgba(255, 255, 255, 1);
 	}
-	
+
 	/* Add custom scrollbar styling if desired */
-	.device-list {
-		list-style-type: none;
-	}
 	.device-list::-webkit-scrollbar {
         width: 6px;
         height: 6px;
