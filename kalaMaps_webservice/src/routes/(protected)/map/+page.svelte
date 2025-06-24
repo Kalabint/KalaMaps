@@ -360,14 +360,31 @@
             attributionControl: false // We'll add it manually
         });
 
-        // Add standard map controls
-        map.addControl(new maplibregl.NavigationControl(), 'top-right');
-        map.addControl(new maplibregl.ScaleControl({
-            maxWidth: 100, // Optional: Max width of the scale control
-            unit: 'metric' // Optional: Use metric units
-        }), 'bottom-left');
-
-        map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+        // Add standard map controls with custom positioning for mobile
+        const isMobile = window.matchMedia('(max-width: 767px)').matches;
+        
+        // On mobile, move controls away from browser UI elements
+        if (isMobile) {
+            // For mobile, place navigation controls at top-left instead
+            map.addControl(new maplibregl.NavigationControl(), 'top-left');
+            
+            // On mobile, place scale in a visible area
+            map.addControl(new maplibregl.ScaleControl({
+                maxWidth: 100,
+                unit: 'metric'
+            }), 'bottom-left');
+            
+            // Move attribution to a visible area on mobile
+            map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+        } else {
+            // Desktop controls in standard positions
+            map.addControl(new maplibregl.NavigationControl(), 'top-right');
+            map.addControl(new maplibregl.ScaleControl({
+                maxWidth: 100,
+                unit: 'metric'
+            }), 'bottom-left');
+            map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+        }
         // --- 2. Setup MVT Data Source URL ---
         // The actual device_ids string will be passed as a prop
 
@@ -382,6 +399,25 @@
 
             // Force resize after a short delay
             setTimeout(() => map?.resize(), 100);
+            
+            // Handle mobile browser UI bars resizing the viewport
+            if (browser) {
+                // Initial trigger to make sure map fits viewport correctly
+                adjustMapForMobile();
+                
+                // Handle orientation changes and browser UI show/hide
+                window.addEventListener('resize', handleViewportChange);
+                window.addEventListener('orientationchange', handleViewportChange);
+                
+                // iOS Safari specific workaround for address bar show/hide
+                window.addEventListener('scroll', delayedMapResize);
+                
+                // Add visual viewport listeners for modern browsers
+                if (window.visualViewport) {
+                    window.visualViewport.addEventListener('resize', handleViewportChange);
+                    window.visualViewport.addEventListener('scroll', handleViewportChange);
+                }
+            }
         });
 
         // --- 4. Sync View State (MapLibre -> Store/URL) ---
@@ -404,6 +440,44 @@
         });
     });
 
+    // Handle viewport changes (browser UI appearing/disappearing)
+    function handleViewportChange() {
+        if (!map) return;
+        adjustMapForMobile();
+        // Delay resize to catch complete UI changes
+        setTimeout(() => map?.resize(), 150);
+    }
+    
+    // Helper for iOS Safari that tends to hide/show UI bars on scroll
+    let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
+    function delayedMapResize() {
+        if (resizeTimeout) clearTimeout(resizeTimeout);
+        resizeTimeout = setTimeout(() => {
+            if (map) map.resize();
+        }, 300);
+    }
+    
+    // Adjust map container to account for browser UI overlaps
+    function adjustMapForMobile() {
+        if (!map || !mapContainer) return;
+        
+        // Get actual usable viewport height
+        const viewportHeight = window.visualViewport ? 
+            window.visualViewport.height : 
+            window.innerHeight;
+            
+        // Check if we're on mobile
+        const isMobile = window.matchMedia('(max-width: 767px)').matches;
+        
+        if (isMobile) {
+            // Apply the viewport height to the map container
+            mapContainer.style.height = `${viewportHeight}px`;
+        } else {
+            // Reset to percentage height on desktop
+            mapContainer.style.height = '100%';
+        }
+    }
+
     onDestroy(() => {
         // DeckGLOverlay handles its own cleanup in its onDestroy
         if (map) {
@@ -420,27 +494,26 @@
 </script>
 
 <div class="page-container">
-    <!-- Sidebar overlay -->
-    <Sidebar
-        devices={data.authorizedDevices ?? []}
-        selectedDeviceIDs={$selectedDeviceIDs}
-        bind:t_start
-        bind:t_end
-    />
+    <!-- Map content container -->
+        <!-- Sidebar overlay -->
+        <Sidebar
+            devices={data.authorizedDevices ?? []}
+            selectedDeviceIDs={$selectedDeviceIDs}
+            bind:t_start
+            bind:t_end
+        />
 
-<div class="map-container" bind:this={mapContainer}>
-        {#if map}
-            <DeckGLOverlay
-                bind:this={deckOverlayComponent}
-                {map}
-                layerConfigs={deckLayerConfigs} 
-            />
-        {:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
-             <p class="no-devices-message">No authorized devices found for this user.</p>
-        {/if}
-    </div>
-
-
+        <div class="map-container" bind:this={mapContainer}>
+            {#if map}
+                <DeckGLOverlay
+                    bind:this={deckOverlayComponent}
+                    {map}
+                    layerConfigs={deckLayerConfigs} 
+                />
+            {:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
+                <p class="no-devices-message">No authorized devices found for this user.</p>
+            {/if}
+        </div>
 </div>
 
 <style>
@@ -448,6 +521,15 @@
     :global(body) {
         margin: 0;
         padding: 0;
+        height: 100%;
+        overflow: hidden;
+        position: fixed;
+        width: 100%;
+    }
+
+    :global(html) {
+        height: 100%;
+        overflow: hidden;
     }
 
     /* Add style for no-devices message */
@@ -466,13 +548,18 @@
     
     .page-container {
         width: 100%;
-        overflow: hidden;
-        position: absolute;
+        height: 100%;
+        position: fixed;
         top: 0;
         bottom: 0;
         left: 0;
         right: 0;
+        display: flex;
+        flex-direction: column;
     }
+    
+    /* Content container takes available space between safe areas */
+    /* Clean up - removed unused CSS */
 
     /* Overlay sidebar above map */
     .sidebar {
@@ -483,12 +570,15 @@
     }
 
     .map-container {
-        width: 100%;
         position: absolute;
-        left: 0;
-        top: 0px;
+        width: 100%;
         height: 100%;
-        z-index: 1; /* Ensure map stays below UI elements */
+        left: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 1;
+        overflow: hidden;
     }
 
     :global(.maplibregl-canvas) {
@@ -506,6 +596,44 @@
         padding: 5px 8px;
         border-radius: 4px;
         pointer-events: none; /* Important */
+    }
+
+:root {
+        --sidebar-width: 450px; /* keep in sync with sidebar width */
+    }
+
+    /* Position MapLibre bottom-left control group to the right of sidebar on desktop */
+    :global(.maplibregl-ctrl-bottom-left) {
+        left: var(--sidebar-width);
+        right: auto;
+        bottom: 20px;
+        transition: left 0.3s ease;
+    }
+
+    /* On mobile/tablet revert to default corner */
+    @media (max-width: 1023px) {
+        :global(.maplibregl-ctrl-bottom-left) {
+            left: 10px;
+            bottom: 10px; /* Default position */
+        }
+        
+        /* Adjust top controls to avoid notches and status bars */
+        :global(.maplibregl-ctrl-top-left),
+        :global(.maplibregl-ctrl-top-right) {
+            top: 60px; /* Move down from the top where browser controls often appear */
+        }
+        
+        /* Move bottom-right controls up */
+        :global(.maplibregl-ctrl-bottom-right) {
+            bottom: 70px;
+        }
+    }
+    
+    /* Stack controls in mobile to avoid overlap */
+    @media (max-width: 767px) {
+        :global(.maplibregl-ctrl-group) {
+            margin: 5px 0;
+        }
     }
 
 </style>

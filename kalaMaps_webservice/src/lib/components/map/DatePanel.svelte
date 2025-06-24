@@ -86,95 +86,169 @@
          t_end = new_t_end; // Reassign for reactivity
     }
 
+    // ---- New shift UI state ----
+    let target: 'range' | 'start' | 'end' = 'range';
+    let direction: -1 | 1 = 1;
+    let amount: number = 1; // 1-48
+    let unit: 'hour' | 'day' | 'week' | 'month' | 'year' = 'hour';
+
+    function applyShift() {
+        const signedAmount = amount * direction;
+        if (target === 'range') {
+            shiftRange(signedAmount, unit);
+        } else if (target === 'start') {
+            adjustStartTime(signedAmount, unit as any);
+        } else {
+            adjustEndTime(signedAmount, unit as any);
+        }
+    }
+
 </script>
 
-<div class="side-panel date-panel">
-    <button class="close-button" on:click={closePanel} title="Close Dates">×</button>
-    <h3>Date Range</h3>
-    <div class="date-inputs">
-       <label> Start:
-           <DateInput bind:value={t_start} timePrecision="minute" format="yyyy-MM-dd HH:mm" placeholder="Start date/time" dynamicPositioning={false} />
+
+
+<div class="side-panel date-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm">
+    <h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">Date Selector</h3>
+    <div class="date-inputs px-4 py-2">
+       <label class="flex items-center justify-between gap-2"> Start:
+           <DateInput bind:value={t_start} timePrecision="minute" format="yyyy-MM-dd HH:mm" placeholder="Start date/time" dynamicPositioning={true} position="right" />
        </label>
-        <label> End:
-           <DateInput bind:value={t_end} timePrecision="minute" format="yyyy-MM-dd HH:mm" placeholder="End date/time" dynamicPositioning={false} />
+        <label class="flex items-center justify-between gap-2"> End:
+           <DateInput bind:value={t_end} timePrecision="minute" format="yyyy-MM-dd HH:mm" placeholder="End date/time" dynamicPositioning={true} position="right" />
        </label>
     </div>
 
     <!-- Presets -->
-    <div class="panel-section">
-        <h4>Presets</h4>
-        <div class="panel-controls">
-            <button on:click={setToday} title="Set range to today (00:00 - 23:59)">Today</button>
-            <button on:click={setYesterday} title="Set range to yesterday (00:00 - 23:59)">Yesterday</button>
-            <button on:click={() => setPreset('hours', 24)} title="Set range to last 24 hours from now">Last 24h</button>
-            <button on:click={() => setPreset('days', 7)} title="Set range to last 7 days from now">Last 7d</button>
-            <button on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
+    <div class="panel-section border-t border-neutral-600 px-4 py-2">
+        <h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
+        <div class="panel-controls flex flex-wrap gap-2">
+            <button class="btn-panel" on:click={setToday} title="Set range to today (00:00 - 23:59)">Today</button>
+            <button class="btn-panel" on:click={setYesterday} title="Set range to yesterday (00:00 - 23:59)">Yesterday</button>
+            <button class="btn-panel" on:click={() => setPreset('days', 7)} title="Set range to last 7 days from now">Last 7d</button>
+            <button class="btn-panel" on:click={() => setPreset('days', 30)} title="Set range to last month from now">Last month</button>
+            <button class="btn-panel" on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
         </div>
     </div>
 
-    <!-- Shift Range -->
-    <div class="panel-section">
-        <h4>Shift Range</h4>
-        <div class="panel-controls">
-            <button on:click={() => shiftRange(-1, 'day')} title="Shift range back 1 day">&larr; D</button>
-            <button on:click={() => shiftRange(1, 'day')} title="Shift range forward 1 day">D &rarr;</button>
-            <button on:click={() => shiftRange(-1, 'week')} title="Shift range back 1 week">&larr; W</button>
-            <button on:click={() => shiftRange(1, 'week')} title="Shift range forward 1 week">W &rarr;</button>
-             <button on:click={() => shiftRange(-1, 'month')} title="Shift range back 1 month">&larr; M</button>
-            <button on:click={() => shiftRange(1, 'month')} title="Shift range forward 1 month">M &rarr;</button>
+    <!-- New Shift Controls -->
+    <div class="panel-section border-t border-neutral-600 px-4 py-2">
+        <h4 class="text-sm font-semibold text-center text-white mb-3">Shift</h4>
+        <!-- Target selection -->
+        <div class="flex justify-center gap-2 mb-2">
+            {#each ['start','range','end'] as t}
+                <button class="btn-panel px-3 py-1 {target===t ? 'bg-white/20' : ''}" on:click={() => target = t as any}>
+                    {t.charAt(0).toUpperCase() + t.slice(1)}
+                </button>
+            {/each}
         </div>
-         <div class="panel-controls">
-             <button on:click={() => shiftRange(-1, 'hour')} title="Shift range back 1 hour">&larr; h</button>
-            <button on:click={() => shiftRange(1, 'hour')} title="Shift range forward 1 hour">h &rarr;</button>
-            <button on:click={() => shiftRange(-6, 'hour')} title="Shift range back 6 hours">&larr; 6h</button>
-            <button on:click={() => shiftRange(6, 'hour')} title="Shift range forward 6 hours">6h &rarr;</button>
-             <button on:click={() => shiftRange(-1, 'year')} title="Shift range back 1 year">&larr; Y</button>
-            <button on:click={() => shiftRange(1, 'year')} title="Shift range forward 1 year">Y &rarr;</button>
+        <!-- Split unit buttons with visual cues -->
+        <div class="flex flex-col items-center gap-4 mb-3 mt-2 w-full">
+            <div class="grid grid-cols-3 gap-2 w-full">
+                {#each ['Minute', 'Hour', 'Day', 'Week', 'Month', 'Year'] as label}
+                    <div class="flex flex-col items-center w-full">
+                        <div class="split-container relative group w-full">
+                            <button 
+                                class="split-button left" 
+                                on:click={() => { unit = label.toLowerCase() as any; amount = 1; direction = -1; applyShift(); }}
+                                aria-label={`Shift ${label} backward`}
+                            >
+                                ←
+                            </button>
+                            <button 
+                                class="split-button right" 
+                                on:click={() => { unit = label.toLowerCase() as any; amount = 1; direction = 1; applyShift(); }}
+                                aria-label={`Shift ${label} forward`}
+                            >
+                                →
+                            </button>
+                            <span class="split-text">{label}</span>
+                        </div>
+                    </div>
+                {/each}
+            </div>
+            <div class="text-xs text-gray-400 text-center">
+                Tap left/right side of each unit to shift time
+            </div>
         </div>
-    </div>
 
-    <!-- Adjust Start -->
-    <div class="panel-section">
-        <h4>Adjust Start Time</h4>
-        <div class="panel-controls">
-            <button on:click={() => adjustStartTime(-1, 'day')} title="Move start time 1 day earlier (longer range)">&larr; D</button>
-            <button on:click={() => adjustStartTime(1, 'day')} title="Move start time 1 day later (shorter range)">D &rarr;</button>
-            <button on:click={() => adjustStartTime(-1, 'week')} title="Move start time 1 week earlier (longer range)">&larr; W</button>
-            <button on:click={() => adjustStartTime(1, 'week')} title="Move start time 1 week later (shorter range)">W &rarr;</button>
-        </div>
-        <div class="panel-controls">
-            <button on:click={() => adjustStartTime(-1, 'hour')} title="Move start 1 hour earlier">&larr; 1h</button>
-            <button on:click={() => adjustStartTime(1, 'hour')} title="Move start 1 hour later">1h &rarr;</button>
-            <button on:click={() => adjustStartTime(-6, 'hour')} title="Move start 6 hours earlier">&larr; 6h</button>
-            <button on:click={() => adjustStartTime(6, 'hour')} title="Move start 6 hours later">6h &rarr;</button>
-            <button on:click={() => adjustStartTime(-1, 'year')} title="Move start 1 year earlier">&larr; 1Y</button>
-            <button on:click={() => adjustStartTime(1, 'year')} title="Move start 1 year later">1Y &rarr;</button>
-        </div>
-    </div>
-
-    <!-- Adjust End -->
-     <div class="panel-section">
-        <h4>Adjust End Time</h4>
-        <div class="panel-controls">
-            <button on:click={() => adjustEndTime(-1, 'day')} title="Move end time 1 day earlier (shorter range)">&larr; D</button>
-            <button on:click={() => adjustEndTime(1, 'day')} title="Move end time 1 day later (longer range)">D &rarr;</button>
-            <button on:click={() => adjustEndTime(-1, 'week')} title="Move end time 1 week earlier (shorter range)">&larr; W</button>
-            <button on:click={() => adjustEndTime(1, 'week')} title="Move end time 1 week later (longer range)">W &rarr;</button>
-        </div>
-        <div class="panel-controls">
-            <button on:click={() => adjustEndTime(-1, 'hour')} title="Move end 1 hour earlier">&larr; 1h</button>
-            <button on:click={() => adjustEndTime(1, 'hour')} title="Move end 1 hour later">1h &rarr;</button>
-            <button on:click={() => adjustEndTime(-6, 'hour')} title="Move end 6 hours earlier">&larr; 6h</button>
-            <button on:click={() => adjustEndTime(6, 'hour')} title="Move end 6 hours later">6h &rarr;</button>
-            <button on:click={() => adjustEndTime(-1, 'year')} title="Move end 1 year earlier">&larr; 1Y</button>
-            <button on:click={() => adjustEndTime(1, 'year')} title="Move end 1 year later">1Y &rarr;</button>
-        </div>
     </div>
 
 </div>
 
 <style>
-    /* Base side-panel styles (can be inherited or defined here/globally) */
+    /* Split button styles */
+    .split-container {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 44px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 6px;
+        overflow: hidden;
+        transition: all 0.2s ease;
+        padding: 0 2px;
+    }
+    
+    .split-container:hover {
+        background: rgba(255, 255, 255, 0.15);
+        transform: translateY(-1px);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    }
+    
+    .split-container:active {
+        transform: translateY(0);
+    }
+    .split-button {
+        background: none;
+        border: none;
+        padding: 0;
+        margin: 0;
+        font: inherit;
+        color: rgba(255, 255, 255, 0.7);
+        cursor: pointer;
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        font-weight: 500;
+        font-size: 0.9rem;
+        transition: all 0.2s ease;
+    }
+    
+    .split-button.left {
+        clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%);
+    }
+    
+    .split-button.right {
+        clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%);
+    }
+    
+    .split-button.left:hover {
+        background: linear-gradient(90deg, rgba(59, 130, 246, 0.2) 0%, transparent 50%);
+    }
+    
+    .split-button.right:hover {
+        background: linear-gradient(90deg, transparent 50%, rgba(59, 130, 246, 0.2) 100%);
+    }
+    
+    .split-text {
+        position: relative;
+        z-index: 1;
+        pointer-events: none;
+        padding: 0 12px;
+        font-size: 1rem;
+        font-weight: 500;
+    }
+    .split-button:focus {
+        outline: none;
+    }
+
+
+    /* Base side-panel styles */
     .side-panel {
         position: absolute;
         border-radius: 4px;
@@ -184,16 +258,16 @@
         display: flex;
         flex-direction: column;
         font-size: 14px;
-        max-height: calc(100vh - 40px); /* Adjusted max-height */
-        overflow-y: auto; /* Add scroll if content overflows */
+        max-height: calc(100vh - 40px);
+        overflow-y: auto;
     }
 
     /* Date Panel Specific Styles */
     .date-panel {
         top: 10px;
-        right: 0px; /* Back to edge for now */
-        width: 300px; /* Wider to accommodate controls */
-        background: white;
+        right: 0;
+        width: 300px;
+        background: #2a2a2a;
     }
 
     .close-button {
@@ -212,7 +286,7 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
-        margin-bottom: 10px; /* Reduced margin */
+        margin-bottom: 10px;
     }
     .date-inputs label {
         display: flex;
@@ -247,42 +321,57 @@
         flex-wrap: wrap;
     }
 
-    /* Shared button style within panel controls */
-    .panel-controls button {
-         padding: 4px 6px; /* Slightly smaller padding */
-         font-size: 11px; /* Smaller font */
-         flex-grow: 1; /* Allow buttons to grow */
-         min-width: 35px; /* Adjust min-width */
-         border: 1px solid #ccc;
-         background-color: #f0f0f0;
-         border-radius: 3px;
-         cursor: pointer;
-         text-align: center;
-     }
+    /* Button style matching DevicePanel */
+    .btn-panel {
+        @apply px-2 py-1 text-xs font-medium text-white bg-transparent border border-neutral-500 hover:bg-neutral-700 rounded disabled:opacity-50;
+    }
 
-    /* Global styles needed by DateInput */
+    .panel-controls button {
+        @apply btn-panel flex-1 min-w-[35px];
+    }
+
+    /* Date inputs dark background */
     :global(.date-picker-svelte-input) {
-        padding: 5px 8px;
-        border: 1px solid #ccc;
-        border-radius: 3px;
-        font-size: 13px;
-        width: 100%; /* Fill available width */
-        flex: 1 1 auto;
-        text-align: center;
-        box-sizing: border-box;
+        background-color: #1f2937; /* gray-800 */
+        color: #f9fafb;            /* gray-100 */
+        border-color: #374151;     /* gray-700 */
     }
 
     :global(.date-picker-svelte-input:disabled) {
         background-color: #eee;
     }
 
+    @media (max-width: 1023px) {
+        :global(.date-picker-calendar-container) {
+            right: 0 !important;
+            left: auto !important;
+            transform: translateX(0) !important;
+        }
+        
+        :global(.picker) {
+            right: 0 !important;
+            left: auto !important;
+            transform: translateX(0) !important;
+        }
+    }
+    
     :global(.date-picker-calendar-container) {
-        z-index: 100;
-        /* Position relative to input - adjust if needed */
-        /* left: 0 !important; */
-        /* top: 100% !important; */
-        /* right: auto !important; */
-        /* transform: translateY(2px); */
+        z-index: 1000 !important;
+        position: fixed !important;
+        width: auto !important;
+        max-width: none !important;
+    }
+    
+    :global(.picker) {
+        position: fixed !important;
+        z-index: 1001 !important;
+        max-width: none !important;
+        width: auto !important;
+    }
+    
+    :global(.date-time-picker) {
+        position: relative !important;
+        z-index: 1002 !important;
     }
 
 </style> 

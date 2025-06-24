@@ -125,8 +125,8 @@
       width: 400px;
       left: 40px;
       top: 30px;
-      bottom: 60px;
-      height: calc(100vh - 80px);
+      bottom: 30px;
+      height: calc(100vh - 60px);
       right: auto; /* Important to override .ui-container */
       border-radius: 12px; /* For a modern, rounded look */
       overflow: hidden; /* Clip child elements to the rounded corners */
@@ -147,7 +147,7 @@
 
   .sidebar-header {
     padding: 0;
-    border-bottom: none;
+    border-bottom: 1px solid #374151; /* divider line */
     background-color: #2a2a2a;
   }
 
