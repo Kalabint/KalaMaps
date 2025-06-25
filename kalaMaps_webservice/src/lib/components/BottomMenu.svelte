@@ -2,6 +2,7 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { createEventDispatcher } from 'svelte';
+import { fade } from 'svelte/transition';
 
   const dispatch = createEventDispatcher();
 
@@ -18,8 +19,14 @@
 
   // --- Account dropdown state & actions ---
   let accountMenuOpen = false;
-  function handleLogout() {
-    goto('/logout');
+  async function handleLogout() {
+    try {
+      await fetch('/auth/logout', { method: 'POST' });
+    } catch (e) {
+      console.error('Logout error:', e);
+    } finally {
+      goto('/');
+    }
   }
 
   // Menu items with Material Icons class names
@@ -27,7 +34,7 @@
     { id: 'map', label: 'Map', icon: 'map', path: '/map' },
     { id: 'reports', label: 'Reports', icon: 'description', path: '/h3-stats' },
     { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
-    { id: 'account', label: 'Account', icon: 'person', path: '/account' }
+    { id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
   ];
 
   // Get current route
@@ -35,6 +42,11 @@
 
   // Handle menu item click
   function handleAction(item: (typeof menuItems)[0]) {
+    // Special handling for account icon to toggle popup
+    if (item.id === 'account') {
+      accountMenuOpen = !accountMenuOpen;
+      return;
+    }
     if (item.action) {
       dispatch(item.action);
     } else if (item.path) {
