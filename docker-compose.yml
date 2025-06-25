@@ -1,5 +1,3 @@
-version: '3.7'
-
 services:
   traccar_server:
     build: ./traccar_server
@@ -155,23 +153,26 @@ services:
       - kalamaps_network
 
 
-  nginx_proxy_html:
-    image: nginx:latest
-    container_name: kalaMaps_nginx_proxy_html
-    volumes:
-      - ./nginx/config:/etc/nginx/conf.d:ro # Directory containing your Nginx configuration files
-      - ./nginx/html:/usr/share/nginx/html:ro # Directory for serving static files
+  kalamaps_webservice:
+    container_name: kalamaps_webservice
+    build: ./kalaMaps_webservice
     ports:
-      - "85:80" # Expose HTTP
-      - "445:443" # Expose HTTPS if SSL is configured
-    depends_on:
-      - traccar_server
-      - geoserver
-      - trackintel_processor
-      - postgres_postgis_mobilitydb
+      - "27155:3000"
     networks:
       - kalamaps_network
-
+      - traefik_proxy
+    labels:
+      traefik.enable: true
+      traefik.http.routers.kalaMaps_webservice.entrypoints: websecure
+      traefik.http.routers.kalaMaps_webservice.rule: 'Host(`media.example.com`) && PathPrefix(`/Maps{regex:$$|/.*}`)'
+      traefik.http.routers.kalaMaps_webservice.middlewares: kalaMaps_webservice-stripprefix, kalaMaps_webservice-allowed_ip_range
+      traefik.http.middlewares.kalaMaps_webservice-stripprefix.stripprefix.prefixes: /Maps"
+      traefik.http.routers.kalaMaps_webservice.tls: true
+      traefik.http.routers.kalaMaps_webservice.tls.certresolver: http
+    environment:
+      - NODE_ENV=production
+      # Add other environment variables here
+    restart: unless-stopped
 
 networks:
   kalamaps_network:

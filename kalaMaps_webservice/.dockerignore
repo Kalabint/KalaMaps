@@ -1,0 +1,14 @@
+# Ignore dependencies and build output
+node_modules
+build
+dist
+
+# Git and Docker artifacts
+.git
+.gitignore
+Dockerfile
+.dockerignore
+
+# OS / Editor metadata
+.DS_Store
+*.log
