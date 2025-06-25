@@ -43,7 +43,7 @@
 	}
 </script>
 
-<div class="device-panel w-full h-full flex flex-col bg-white dark:bg-neutral-800 shadow-sm">
+<div class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm">
 	<div class="relative">
 		<div class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"></div>
 		<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
@@ -67,11 +67,13 @@
 	<div class="device-list-container flex-1 overflow-y-auto">
 		{#each devices as device, i (getDeviceId(device) ?? i)}
 			{@const deviceId = getDeviceId(device)}
-			<div
-				class="device-item group cursor-pointer"
+			<button
+				type="button"
+				class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 				class:selected={$selectedDeviceIDs.includes(deviceId)}
 				class:followed={currentFollowedDeviceId === deviceId}
 				on:click={() => toggleFollow(deviceId)}
+				on:keydown={(e) => e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null}
 			>
 				<div class="px-3 py-2">
 					<div class="flex items-center">
@@ -83,16 +85,16 @@
 							on:click|stopPropagation
 							disabled={device.disabled}
 						/>
-						<span class="device-name ml-3 text-sm font-medium text-neutral-900 dark:text-white truncate">
+						<span class="device-name ml-3 text-sm font-medium text-white truncate">
 							{device.name ?? `Device ${deviceId}`}
 						</span>
 					</div>
-					<div class="device-meta mt-1 ml-8 text-xs text-neutral-500 dark:text-neutral-400">
+					<div class="device-meta mt-1 ml-8 text-xs text-neutral-400">
 						{device.uniqueId ?? `ID: ${deviceId}`}
 					</div>
 				</div>
-				<div class="divider h-px bg-neutral-200 dark:bg-neutral-700"></div>
-			</div>
+			</button>
+			<div class="divider h-px bg-neutral-700"></div>
 		{:else}
 			<div class="p-4 text-center text-neutral-500 italic">
 				No devices available.
@@ -102,20 +104,51 @@
 </div>
 
 <style>
+	/* Base button styles */
+	.device-item {
+		position: relative;
+		display: block;
+		width: 100%;
+		text-align: left;
+		cursor: pointer;
+		padding: 0;
+		margin: 0;
+		border: none;
+		background: none;
+	}
+
+
+
+	/* Base transition for all states */
+	.device-item > div:first-child {
+		transition: background-color 0.2s ease;
+	}
+
+	/* Unselected state */
+	.device-item:not(.selected):not(.followed) > div:first-child {
+		background-color: transparent;
+	}
+
+	.device-item:not(.selected):not(.followed):hover > div:first-child {
+		background-color: rgba(255, 255, 255, 0.1);
+	}
+
+	/* Selected items */
 	.device-item.selected {
-		background-color: #000000; /* bg-gray-100 */
+		background-color: #1e1e1e;
 	}
 
-	:global(.dark) .device-item.selected {
-		background-color: #1e1e1e; /* dark:bg-gray-700 */
+	.device-item.selected:hover:not(:disabled) {
+		background-color: #3a3a3a !important;
 	}
 
+	/* Followed items */
 	.device-item.followed {
-		background-color: #4b4b4b; /* darker grey */
+		background-color: #3a3a3a;
 	}
 
-	:global(.dark) .device-item.followed {
-		background-color: #4b4b4b;
+	.device-item.followed:hover:not(:disabled) {
+		background-color: #4a4a4a !important;
 	}
 
 	.device-list-container {
@@ -136,7 +169,7 @@
 		border-radius: 3px;
 	}
 
-	/* Base text colours for dark row background */
+	/* Base text colours */
 	.device-name {
 		color: #f5f5f5; /* near white */
 	}
@@ -183,6 +216,4 @@
 		border-top-left-radius: 0;
 		border-bottom-left-radius: 0;
 	}
-
-	
 </style>
