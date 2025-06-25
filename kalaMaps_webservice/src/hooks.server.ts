@@ -8,7 +8,7 @@ const PUBLIC_ROUTES: string[] = [
 	'/', // Root/Login page
 	'/auth/login', // Login action endpoint
 	'/auth/logout', // Logout action endpoint
-	'/auth/session' // Session check API endpoint
+	'/api/session' // Session check API endpoint
 	// Add any other public routes like /about, /privacy-policy, etc.
 ];
 

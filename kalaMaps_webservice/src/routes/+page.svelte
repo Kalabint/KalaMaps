@@ -11,7 +11,7 @@
   onMount(async () => {
     console.log('[+page.svelte onMount] Starting session check...');
     try {
-      const response = await fetch('/auth/session', {
+      const response = await fetch('/api/session', {
         method: 'GET',
       });
 

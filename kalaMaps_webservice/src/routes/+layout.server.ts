@@ -10,14 +10,17 @@ export const load = async (event: RequestEvent) => {
   // Skip auth checks for specific public routes and the session check API route
   if (event.url.pathname === '/' || 
       event.url.pathname === '/auth/login' || 
-      event.url.pathname === '/auth/session') {
+      event.url.pathname === '/api/session' ||
+      event.url.pathname === '/auth/logout' ||
+      event.url.pathname === '/terms' ||
+      event.url.pathname === '/privacy') {
     return {};
   }
   
-  // Skip auth for protected routes (they handle their own auth)
-  if (event.url.pathname.startsWith('/(protected)')) {
-    return {};
-  }
+  // Skip auth for protected routes (they handle their own auth) !!! Commented out for security reasons
+  //if (event.url.pathname.startsWith('/(protected)')) {
+  //  return {};
+  //}
 
   // For all other routes, verify session
   const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
