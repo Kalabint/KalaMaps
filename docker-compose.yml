@@ -137,23 +137,7 @@ services:
       - traefik_proxy
     depends_on:
       - postgres_postgis_mobilitydb
-
-
-  trackintel_processor:
-    build: ./trackintel_processor
-    container_name: kalaMaps_trackintel_processor
-    volumes:
-      - ./geoserver/conf:/tmp/conf/
-      - ./trackintel_processor/data:/data/
-    depends_on:
-      - traccar_server
-      - geoserver
-      - postgres_postgis_mobilitydb
-    # environment:
-    #   - SOME_ENV_VAR=value
-    networks:
-      - kalamaps_network
-
+      
 
 networks:
   kalamaps_network:
