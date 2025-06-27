@@ -6,7 +6,7 @@ const config = {
 	kit: {
 		adapter: adapter(),
 		csrf: {
-			checkOrigin: false, // Since we're behind a proxy
+			checkOrigin: false // Since we're behind a proxy
 		}
 	}
 };

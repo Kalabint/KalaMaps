@@ -20,7 +20,9 @@ export const POST: RequestHandler = async ({ cookies, fetch }) => {
 		});
 	} catch (cookieError: any) {
 		// Log the error but proceed with redirect, as Traccar logout might still work
-		logger.error('Logout Endpoint: Error setting cookie during logout', { message: cookieError.message });
+		logger.error('Logout Endpoint: Error setting cookie during logout', {
+			message: cookieError.message
+		});
 	}
 
 	let traccarLogoutSuccess = true;
@@ -41,4 +43,4 @@ export const POST: RequestHandler = async ({ cookies, fetch }) => {
 
 	// Redirect to login page after logout
 	throw redirect(303, '/');
-}; 
+};

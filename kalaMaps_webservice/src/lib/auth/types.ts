@@ -59,4 +59,4 @@ export interface VerifySessionResult {
 	success: boolean;
 	message: string;
 	data?: TraccarUser; // User data if session is valid
-} 
+}

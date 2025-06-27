@@ -28,7 +28,7 @@ export default defineConfig({
 				ws: true, // IMPORTANT: Enable WebSocket proxying
 				secure: false, // Allow proxying from https dev server to http backend if needed
 				changeOrigin: true // Recommended for virtual hosted sites
-			},
+			}
 			// Add proxy for any regular HTTP API calls if needed (example)
 			// '/api': {
 			// 	target: `http://localhost:${BACKEND_PORT}`,
@@ -48,8 +48,8 @@ export default defineConfig({
 			exclude: ['src/app.html']
 		},
 		alias: {
-			'$lib': './src/lib',
-			'$app': './node_modules/@sveltejs/kit/src/runtime/app'
+			$lib: './src/lib',
+			$app: './node_modules/@sveltejs/kit/src/runtime/app'
 		},
 		deps: {
 			inline: [/^svelte/]

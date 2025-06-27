@@ -1,190 +1,190 @@
 <script lang="ts">
-  import { page } from '$app/stores';
-  import { goto } from '$app/navigation';
-  import { createEventDispatcher } from 'svelte';
-import { fade } from 'svelte/transition';
+	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
+	import { createEventDispatcher } from 'svelte';
+	import { fade } from 'svelte/transition';
 
-  const dispatch = createEventDispatcher();
+	const dispatch = createEventDispatcher();
 
-  // --- Responsive helper ---
-  let isMobileView = false;
-  import { onMount } from 'svelte';
-  onMount(() => {
-    const mq = window.matchMedia('(max-width: 1023px)');
-    const update = () => (isMobileView = mq.matches);
-    update();
-    mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
-  });
+	// --- Responsive helper ---
+	let isMobileView = false;
+	import { onMount } from 'svelte';
+	onMount(() => {
+		const mq = window.matchMedia('(max-width: 1023px)');
+		const update = () => (isMobileView = mq.matches);
+		update();
+		mq.addEventListener('change', update);
+		return () => mq.removeEventListener('change', update);
+	});
 
-  // --- Account dropdown state & actions ---
-  let accountMenuOpen = false;
-  async function handleLogout() {
-    try {
-      await fetch('/auth/logout', { method: 'POST' });
-    } catch (e) {
-      console.error('Logout error:', e);
-    } finally {
-      goto('/');
-    }
-  }
+	// --- Account dropdown state & actions ---
+	let accountMenuOpen = false;
+	async function handleLogout() {
+		try {
+			await fetch('/auth/logout', { method: 'POST' });
+		} catch (e) {
+			console.error('Logout error:', e);
+		} finally {
+			goto('/');
+		}
+	}
 
-  // Menu items with Material Icons class names
-  const menuItems = [
-    { id: 'map', label: 'Map', icon: 'map', path: '/map' },
-    { id: 'reports', label: 'Reports', icon: 'description', path: '/h3-stats' },
-    { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
-    { id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
-  ];
+	// Menu items with Material Icons class names
+	const menuItems = [
+		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
+		{ id: 'reports', label: 'Reports', icon: 'description', path: '/h3-stats' },
+		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
+		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
+	];
 
-  // Get current route
-  $: currentPath = $page.url.pathname;
+	// Get current route
+	$: currentPath = $page.url.pathname;
 
-  // Handle menu item click
-  function handleAction(item: (typeof menuItems)[0]) {
-    // Special handling for account icon to toggle popup
-    if (item.id === 'account') {
-      accountMenuOpen = !accountMenuOpen;
-      return;
-    }
-    if (item.action) {
-      dispatch(item.action);
-    } else if (item.path) {
-      goto(item.path);
-    }
-  }
+	// Handle menu item click
+	function handleAction(item: (typeof menuItems)[0]) {
+		// Special handling for account icon to toggle popup
+		if (item.id === 'account') {
+			accountMenuOpen = !accountMenuOpen;
+			return;
+		}
+		if (item.action) {
+			dispatch(item.action);
+		} else if (item.path) {
+			goto(item.path);
+		}
+	}
 </script>
 
 <div class="bottom-menu" class:mobile={isMobileView}>
-  <div class="menu-items">
-    {#each menuItems as item}
-      <button
-        class="menu-item {currentPath.startsWith(item.path || '') ? 'active' : ''}"
-        on:click={() => handleAction(item)}
-        aria-label={item.label}
-      >
-        <span class="material-icons">{item.icon}</span>
-        <span class="label">{item.label}</span>
-      </button>
-    {/each}
-  </div>
-  
-  <!-- Account Menu Dropdown -->
-  {#if accountMenuOpen}
-    <div class="account-menu" class:mobile={isMobileView} transition:fade>
-      <div class="account-menu-item" on:click|preventDefault={() => goto('/settings/user/')}>
-        <span>Account Settings</span>
-      </div>
-      <div class="account-menu-item logout" on:click|preventDefault={handleLogout}>
-        <span>Logout</span>
-      </div>
-    </div>
-  {/if}
+	<div class="menu-items">
+		{#each menuItems as item}
+			<button
+				class="menu-item {currentPath.startsWith(item.path || '') ? 'active' : ''}"
+				on:click={() => handleAction(item)}
+				aria-label={item.label}
+			>
+				<span class="material-icons">{item.icon}</span>
+				<span class="label">{item.label}</span>
+			</button>
+		{/each}
+	</div>
+
+	<!-- Account Menu Dropdown -->
+	{#if accountMenuOpen}
+		<div class="account-menu" class:mobile={isMobileView} transition:fade>
+			<div class="account-menu-item" on:click|preventDefault={() => goto('/settings/user/')}>
+				<span>Account Settings</span>
+			</div>
+			<div class="account-menu-item logout" on:click|preventDefault={handleLogout}>
+				<span>Logout</span>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
-  .bottom-menu {
-    background-color: #1e1e1e;
-    border-top: 1px solid #333;
-    z-index: 100;
-    height: 56px;
-    display: flex;
-    justify-content: center;
-    width: 100%;
-    box-sizing: border-box;
-  }
-  
-  /* Mobile styles */
-  .bottom-menu.mobile {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-  }
-  
-  /* Desktop styles */
-  @media (min-width: 1024px) {
-    .bottom-menu:not(.mobile) {
-      position: sticky;
-      bottom: 0;
-      margin-top: auto;
-    }
-    
-    .account-menu:not(.mobile) {
-      bottom: 56px;
-      top: auto !important;
-    }
-  }
-  
-  .menu-items {
-    display: flex;
-    width: 100%;
-    height: 100%;
-    padding: 0 8px;
-  }
+	.bottom-menu {
+		background-color: #1e1e1e;
+		border-top: 1px solid #333;
+		z-index: 100;
+		height: 56px;
+		display: flex;
+		justify-content: center;
+		width: 100%;
+		box-sizing: border-box;
+	}
 
-  .menu-item {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-decoration: none;
-    min-width: 0;
-    background: none;
-    border: none;
-    cursor: pointer;
-    padding: 0;
-    color: #9e9e9e;
-    font-family: inherit;
-  }
+	/* Mobile styles */
+	.bottom-menu.mobile {
+		position: fixed;
+		bottom: 0;
+		left: 0;
+		right: 0;
+	}
 
-  .menu-item.active {
-    color: #ffffff;
-    font-weight: 500;
-  }
+	/* Desktop styles */
+	@media (min-width: 1024px) {
+		.bottom-menu:not(.mobile) {
+			position: sticky;
+			bottom: 0;
+			margin-top: auto;
+		}
 
-  .menu-item .material-icons {
-    font-size: 24px;
-    margin-bottom: 2px;
-  }
+		.account-menu:not(.mobile) {
+			bottom: 56px;
+			top: auto !important;
+		}
+	}
 
-  .menu-item .label {
-    font-size: 12px;
-    line-height: 1.2;
-    text-align: center;
-  }
+	.menu-items {
+		display: flex;
+		width: 100%;
+		height: 100%;
+		padding: 0 8px;
+	}
 
-  .account-menu {
-    position: absolute;
-    bottom: 56px;
-    right: 16px;
-    background-color: #2a2a2a;
-    border-radius: 4px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-    overflow: hidden;
-    z-index: 1000;
-  }
-  
-  .account-menu.mobile {
-    bottom: 60px;
-    right: 16px;
-  }
-  
-  .account-menu-item {
-    padding: 12px 24px;
-    color: #fff;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color 0.2s;
-  }
-  
-  .account-menu-item:hover {
-    background-color: rgba(255, 255, 255, 0.1);
-  }
-  
-  .account-menu-item.logout {
-    color: #ff6b6b;
-    border-top: 1px solid #444;
-  }
+	.menu-item {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		text-decoration: none;
+		min-width: 0;
+		background: none;
+		border: none;
+		cursor: pointer;
+		padding: 0;
+		color: #9e9e9e;
+		font-family: inherit;
+	}
+
+	.menu-item.active {
+		color: #ffffff;
+		font-weight: 500;
+	}
+
+	.menu-item .material-icons {
+		font-size: 24px;
+		margin-bottom: 2px;
+	}
+
+	.menu-item .label {
+		font-size: 12px;
+		line-height: 1.2;
+		text-align: center;
+	}
+
+	.account-menu {
+		position: absolute;
+		bottom: 56px;
+		right: 16px;
+		background-color: #2a2a2a;
+		border-radius: 4px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		overflow: hidden;
+		z-index: 1000;
+	}
+
+	.account-menu.mobile {
+		bottom: 60px;
+		right: 16px;
+	}
+
+	.account-menu-item {
+		padding: 12px 24px;
+		color: #fff;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background-color 0.2s;
+	}
+
+	.account-menu-item:hover {
+		background-color: rgba(255, 255, 255, 0.1);
+	}
+
+	.account-menu-item.logout {
+		color: #ff6b6b;
+		border-top: 1px solid #444;
+	}
 </style>

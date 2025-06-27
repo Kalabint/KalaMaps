@@ -137,22 +137,6 @@ services:
       - postgres_postgis_mobilitydb
 
 
-  trackintel_processor:
-    build: ./trackintel_processor
-    container_name: kalaMaps_trackintel_processor
-    volumes:
-      - ./geoserver/conf:/tmp/conf/
-      - ./trackintel_processor/data:/data/
-    depends_on:
-      - traccar_server
-      - geoserver
-      - postgres_postgis_mobilitydb
-    # environment:
-    #   - SOME_ENV_VAR=value
-    networks:
-      - kalamaps_network
-
-
   kalamaps_webservice:
     container_name: kalamaps_webservice
     build: ./kalaMaps_webservice
@@ -173,6 +157,7 @@ services:
       - NODE_ENV=production
       # Add other environment variables here
     restart: unless-stopped
+
 
 networks:
   kalamaps_network:

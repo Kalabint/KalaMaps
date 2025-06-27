@@ -12,7 +12,8 @@
 		disabled?: boolean;
 	}[] = [];
 
-	const getDeviceId = (d: { deviceId?: number; id?: number }): number => (d.deviceId ?? d.id) as number;
+	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
+		(d.deviceId ?? d.id) as number;
 
 	const dispatch = createEventDispatcher<{
 		close: void;
@@ -45,7 +46,9 @@
 
 <div class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm">
 	<div class="relative">
-		<div class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"></div>
+		<div
+			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"
+		></div>
 		<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
 			<button
 				class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed relative"
@@ -73,7 +76,7 @@
 				class:selected={$selectedDeviceIDs.includes(deviceId)}
 				class:followed={currentFollowedDeviceId === deviceId}
 				on:click={() => toggleFollow(deviceId)}
-				on:keydown={(e) => e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null}
+				on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
 			>
 				<div class="px-3 py-2">
 					<div class="flex items-center">
@@ -96,9 +99,7 @@
 			</button>
 			<div class="divider h-px bg-neutral-700"></div>
 		{:else}
-			<div class="p-4 text-center text-neutral-500 italic">
-				No devices available.
-			</div>
+			<div class="p-4 text-center text-neutral-500 italic">No devices available.</div>
 		{/each}
 	</div>
 </div>
@@ -116,8 +117,6 @@
 		border: none;
 		background: none;
 	}
-
-
 
 	/* Base transition for all states */
 	.device-item > div:first-child {

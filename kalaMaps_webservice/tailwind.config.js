@@ -10,19 +10,16 @@ export default {
 	content: [
 		'./src/**/*.{html,js,svelte,ts}',
 		// 3. Append the path to the Skeleton package
-		join(require.resolve(
-			'@skeletonlabs/skeleton-svelte'),
-			'../**/*.{html,js,svelte,ts}'
-		)
+		join(require.resolve('@skeletonlabs/skeleton-svelte'), '../**/*.{html,js,svelte,ts}')
 	],
 	theme: {
-		extend: {},
+		extend: {}
 	},
 	plugins: [
 		forms,
 		// 4. Add the Skeleton plugin to the plugins array
 		skeleton({
-			themes: { preset: [ "skeleton" ] } // Using the default Skeleton theme
+			themes: { preset: ['skeleton'] } // Using the default Skeleton theme
 		})
 	]
-} 
+};

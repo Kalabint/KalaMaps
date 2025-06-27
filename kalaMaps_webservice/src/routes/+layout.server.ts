@@ -4,33 +4,35 @@ import { redirect } from '@sveltejs/kit';
 import { traccarConfig } from '$lib/config';
 
 export const load = async (event: RequestEvent) => {
-  const { fetch } = event;
-  console.log('Root layout load - Path:', event.url.pathname);
-  
-  // Skip auth checks for specific public routes and the session check API route
-  if (event.url.pathname === '/' || 
-      event.url.pathname === '/auth/login' || 
-      event.url.pathname === '/api/session' ||
-      event.url.pathname === '/auth/logout' ||
-      event.url.pathname === '/terms' ||
-      event.url.pathname === '/privacy') {
-    return {};
-  }
-  
-  // Skip auth for protected routes (they handle their own auth) !!! Commented out for security reasons
-  //if (event.url.pathname.startsWith('/(protected)')) {
-  //  return {};
-  //}
+	const { fetch } = event;
+	console.log('Root layout load - Path:', event.url.pathname);
 
-  // For all other routes, verify session
-  const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
-  const result = await verifySession(sessionId, fetch);
+	// Skip auth checks for specific public routes and the session check API route
+	if (
+		event.url.pathname === '/' ||
+		event.url.pathname === '/auth/login' ||
+		event.url.pathname === '/api/session' ||
+		event.url.pathname === '/auth/logout' ||
+		event.url.pathname === '/terms' ||
+		event.url.pathname === '/privacy'
+	) {
+		return {};
+	}
 
-  if (!result.success) {
-    throw redirect(303, '/');
-  }
+	// Skip auth for protected routes (they handle their own auth) !!! Commented out for security reasons
+	//if (event.url.pathname.startsWith('/(protected)')) {
+	//  return {};
+	//}
 
-  return {
-    user: result.data
-  };
-}; 
+	// For all other routes, verify session
+	const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
+	const result = await verifySession(sessionId, fetch);
+
+	if (!result.success) {
+		throw redirect(303, '/');
+	}
+
+	return {
+		user: result.data
+	};
+};
