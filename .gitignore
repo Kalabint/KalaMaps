@@ -9,3 +9,9 @@ bench/
 # Exclude `traccar_server/config` from being ignored
 !traccar_server/config/
 traccar_server/build/*
+
+*.log
+dist/
+coverage/
+.DS_Store
+traccar_server/build/*

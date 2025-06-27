@@ -2,7 +2,9 @@
 <script lang="ts">
     import { onMount, onDestroy } from 'svelte';
     import { get } from 'svelte/store';
-    import maplibregl, { LngLatBounds } from 'maplibre-gl'; // Import LngLatBounds
+    import maplibregl from 'maplibre-gl';
+    import type { LngLatBounds } from 'maplibre-gl';
+    // Use maplibregl.LngLatBounds at runtime, LngLatBounds is only for typing
     import { viewStateStore } from '$lib/stores/viewState';
     import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
     import { browser } from '$app/environment';
