@@ -155,24 +155,6 @@ services:
       - kalamaps_network
 
 
-  nginx_proxy_html:
-    image: nginx:latest
-    container_name: kalaMaps_nginx_proxy_html
-    volumes:
-      - ./nginx/config:/etc/nginx/conf.d:ro # Directory containing your Nginx configuration files
-      - ./nginx/html:/usr/share/nginx/html:ro # Directory for serving static files
-    ports:
-      - "85:80" # Expose HTTP
-      - "445:443" # Expose HTTPS if SSL is configured
-    depends_on:
-      - traccar_server
-      - geoserver
-      - trackintel_processor
-      - postgres_postgis_mobilitydb
-    networks:
-      - kalamaps_network
-
-
 networks:
   kalamaps_network:
     driver: bridge
