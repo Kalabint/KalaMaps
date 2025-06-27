@@ -2,7 +2,8 @@
 // Load environment variables from .env file
 import 'dotenv/config';
 
-import https from 'https'; // Import https instead of http
+import http from 'http';
+import https from 'https'; // Optional HTTPS
 import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js'; 
 import { WebSocketServer, WebSocket } from 'ws';
@@ -17,10 +18,13 @@ const TRACCAR_URL = process.env.TRACCAR_URL;
 const TRACCAR_SESSION_COOKIE = process.env.TRACCAR_SESSION_COOKIE;
 
 // Define certificate paths (relative to project root)
-const certPath = './192.0.2.10+3.pem'; 
+const certPath = './192.0.2.10+3.pem';
 const keyPath = './192.0.2.10+3-key.pem';
 
-// --- Validate Environment Variables & Certs ---
+// Flag to decide whether HTTPS should be used. Default: only if USE_HTTPS env var === 'true' AND cert files are present.
+const USE_HTTPS = process.env.USE_HTTPS === 'true';
+
+// --- Validate Environment Variables ---
 if (!TRACCAR_URL) {
     console.error("FATAL: TRACCAR_URL environment variable is not set.");
     process.exit(1);
@@ -30,15 +34,18 @@ if (!TRACCAR_SESSION_COOKIE) {
     process.exit(1);
 }
 
-let httpsOptions: { key: Buffer; cert: Buffer };
-try {
-    httpsOptions = {
-        key: fs.readFileSync(keyPath),
-        cert: fs.readFileSync(certPath)
-    };
-} catch (e: any) {
-    console.error(`FATAL: Could not read SSL certificate/key files. Key: ${keyPath}, Cert: ${certPath}. Error: ${e.message}`);
-    process.exit(1);
+let httpsOptions: { key: Buffer; cert: Buffer } | undefined;
+let useHttps = false;
+if (USE_HTTPS) {
+    if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+        httpsOptions = {
+            key: fs.readFileSync(keyPath),
+            cert: fs.readFileSync(certPath)
+        };
+        useHttps = true;
+    } else {
+        console.warn(`USE_HTTPS=true but certificate files not found. Falling back to HTTP.`);
+    }
 }
 
 let traccarWsUrl = '';
@@ -52,20 +59,18 @@ try {
     process.exit(1);
 }
 
-// --- Create HTTPS Server ---
-// Type assertion for the SvelteKit handler function signature
+// --- Create HTTP/HTTPS Server ---
 const skHandler = handler as (req: IncomingMessage, res: ServerResponse, opts?: { origin?: string }) => void;
 
-// Use https.createServer with options and the SvelteKit handler
-const httpsServer = https.createServer(httpsOptions, (req, res) => {
-    skHandler(req, res);
-});
+const baseServer = useHttps && httpsOptions ?
+    https.createServer(httpsOptions, (req, res) => skHandler(req, res)) :
+    http.createServer((req, res) => skHandler(req, res));
 
 // --- Create WebSocket Server (without attaching it yet) ---
 const wss = new WebSocketServer({ noServer: true });
 
 // --- Handle WebSocket Upgrades (Attach to HTTPS Server) ---
-httpsServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+baseServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (!req || !req.url) {
         socket.destroy();
         return;
@@ -172,11 +177,11 @@ httpsServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) =
     }
 });
 
-// --- Start Listening (HTTPS Server) ---
-httpsServer.listen(parseInt(PORT, 10), HOST, () => {
-    console.log(`HTTPS Server listening on ${HOST}:${PORT}`);
-    console.log(`SvelteKit handler attached for HTTPS requests.`);
-    console.log(`WebSocket upgrade handler attached for /ws/traccar (WSS)`);
+// --- Start Listening (HTTP or HTTPS Server) ---
+baseServer.listen(parseInt(PORT, 10), HOST, () => {
+    console.log(`${useHttps ? 'HTTPS' : 'HTTP'} Server listening on ${HOST}:${PORT}`);
+    console.log(`SvelteKit handler attached for ${useHttps ? 'HTTPS' : 'HTTP'} requests.`);
+    console.log(`WebSocket upgrade handler attached for /ws/traccar (${useHttps ? 'WSS' : 'WS'})`);
 });
 
 // --- Graceful Shutdown (Target HTTPS Server) --- 
@@ -185,9 +190,9 @@ const shutdown = () => {
     wss.close(() => {
         console.log('WebSocket server closed.');
     });
-    // Close the httpsServer
-    httpsServer.close(() => {
-        console.log('HTTPS server closed.');
+    // Close the HTTP/HTTPS server
+    baseServer.close(() => {
+        console.log('HTTP(S) server closed.');
         process.exit(0);
     });
     // Force close after timeout

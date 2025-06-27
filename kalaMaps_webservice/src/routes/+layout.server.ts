@@ -2,32 +2,27 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { verifySession } from '$lib/server/auth';
 import { redirect } from '@sveltejs/kit';
 import { traccarConfig } from '$lib/config';
+import { isPublicRoute, PUBLIC_ROUTES } from '$lib/constants';
 
+/**
+ * Root layout server load function
+ * Handles authentication for all routes that aren't public
+ */
 export const load = async (event: RequestEvent) => {
-  const { fetch } = event;
-  console.log('Root layout load - Path:', event.url.pathname);
+  const { fetch, url } = event;
   
-  // Skip auth checks for specific public routes and the session check API route
-  if (event.url.pathname === '/' || 
-      event.url.pathname === '/auth/login' || 
-      event.url.pathname === '/api/session' ||
-      event.url.pathname === '/auth/logout' ||
-      event.url.pathname === '/terms' ||
-      event.url.pathname === '/privacy') {
+  // Skip authentication for public routes (already handled in hooks.server.ts)
+  // This is just a fallback check
+  if (isPublicRoute(url.pathname)) {
     return {};
   }
-  
-  // Skip auth for protected routes (they handle their own auth) !!! Commented out for security reasons
-  //if (event.url.pathname.startsWith('/(protected)')) {
-  //  return {};
-  //}
 
   // For all other routes, verify session
   const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
   const result = await verifySession(sessionId, fetch);
 
   if (!result.success) {
-    throw redirect(303, '/');
+    throw redirect(303, PUBLIC_ROUTES.ROOT);
   }
 
   return {

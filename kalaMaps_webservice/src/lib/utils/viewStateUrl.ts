@@ -17,8 +17,15 @@ const CONFIG = {
     debounceDelay: 1000
 };
 
-let debounceTimer: ReturnType<typeof setTimeout>;
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastViewState: ViewState | null = null;
+
+export function cancelPendingUrlUpdate(): void {
+    if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+    }
+}
 
 function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean {
     return CONFIG.urlParams.some(param => {
@@ -30,7 +37,7 @@ function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean
 export function updateURL(viewState: ViewState): void {
     if (!browser) return;
 
-    clearTimeout(debounceTimer);
+    if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
         // Only update if there's significant change
         if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {

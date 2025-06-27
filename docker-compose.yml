@@ -163,16 +163,32 @@ services:
       - traefik_proxy
     labels:
       traefik.enable: true
-      traefik.http.routers.kalaMaps_webservice.entrypoints: websecure
-      traefik.http.routers.kalaMaps_webservice.rule: 'Host(`media.example.com`) && PathPrefix(`/Maps{regex:$$|/.*}`)'
-      traefik.http.routers.kalaMaps_webservice.middlewares: kalaMaps_webservice-stripprefix, kalaMaps_webservice-allowed_ip_range
-      traefik.http.middlewares.kalaMaps_webservice-stripprefix.stripprefix.prefixes: /Maps"
-      traefik.http.routers.kalaMaps_webservice.tls: true
-      traefik.http.routers.kalaMaps_webservice.tls.certresolver: http
+
+      # Insecure router
+      # TRACCAR FRONTEND
+      traefik.http.routers.kalamaps_webservice_insecure .entrypoints: web
+      traefik.http.routers.kalamaps_webservice_insecure.rule: '(Host("maps.example.com"))'
+      traefik.http.routers.kalamaps_webservice_insecure.middlewares: kalamaps_webservice_insecure
+
+      # Insecure to secure redirect middleware FRONTEND
+      traefik.http.middlewares.kalamaps_webservice_insecure.redirectscheme.scheme: https
+      traefik.http.middlewares.kalamaps_webservice_insecure.redirectscheme.permanent: true
+
+      traefik.http.routers.kalamaps_webservice_secure.entrypoints: websecure
+      traefik.http.routers.kalamaps_webservice_secure.rule: 'Host("maps.example.com")'
+      traefik.http.routers.kalamaps_webservice_secure.service: kalamaps_webservice_secure
+      traefik.http.services.kalamaps_webservice_secure.loadbalancer.server.port: 3000
+      traefik.http.routers.kalamaps_webservice_secure.tls: true
+      traefik.http.routers.kalamaps_webservice_secure.tls.certresolver: http
+  
     environment:
       - NODE_ENV=production
-      # Add other environment variables here
+    volumes:
+      - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
+    depends_on:
+      - postgres_postgis_mobilitydb
+      - traccar_server
 
 networks:
   kalamaps_network:

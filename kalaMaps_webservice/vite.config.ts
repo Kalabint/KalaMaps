@@ -1,58 +1,72 @@
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
-import fs from 'fs'; // Import the fs module
-
-// Define certificate paths (adjust filenames if mkcert created different ones)
-const certPath = './192.0.2.10+3.pem';
-const keyPath = './192.0.2.10+3-key.pem';
+import fs from 'fs';
 
 // Define the target backend port (adjust if your 'npm start' runs on a different port)
 const BACKEND_PORT = 3005;
 
+// Create server config
+const serverConfig: {
+  host: string;
+  port: number;
+  https?: { key: Buffer; cert: Buffer };
+} = {
+  host: '0.0.0.0',
+  port: 5173
+};
+
+// Only enable HTTPS in development if certs exist
+if (process.env.NODE_ENV === 'development') {
+  try {
+    serverConfig.https = {
+      key: fs.readFileSync('./localhost-key.pem'),
+      cert: fs.readFileSync('./localhost.pem')
+    };
+    console.log('Using HTTPS with local certificates');
+  } catch (e) {
+    console.log('Running without HTTPS in development');
+  }
+}
+
 export default defineConfig({
-	plugins: [sveltekit(), svelteTesting()],
-	server: {
-		host: '0.0.0.0',
-		port: 5173,
-		https: {
-			key: fs.readFileSync(keyPath),
-			cert: fs.readFileSync(certPath)
-		},
-		// Add proxy configuration
-		proxy: {
-			// Proxy WebSocket requests to /ws/traccar
-			'/ws/traccar': {
-				// Target the backend server (likely running on localhost)
-				target: `ws://localhost:${BACKEND_PORT}`,
-				ws: true, // IMPORTANT: Enable WebSocket proxying
-				secure: false, // Allow proxying from https dev server to http backend if needed
-				changeOrigin: true // Recommended for virtual hosted sites
-			},
-			// Add proxy for any regular HTTP API calls if needed (example)
-			// '/api': {
-			// 	target: `http://localhost:${BACKEND_PORT}`,
-			// 	secure: false,
-			// 	changeOrigin: true
-			// }
-		}
-	},
-	test: {
-		include: ['tests/**/*.{test,spec}.{js,ts}'],
-		globals: true,
-		environment: 'jsdom',
-		setupFiles: ['./tests/setup.ts'],
-		coverage: {
-			provider: 'v8',
-			reporter: ['text', 'html'],
-			exclude: ['src/app.html']
-		},
-		alias: {
-			'$lib': './src/lib',
-			'$app': './node_modules/@sveltejs/kit/src/runtime/app'
-		},
-		deps: {
-			inline: [/^svelte/]
-		}
-	}
+  plugins: [sveltekit(), svelteTesting()],
+  server: {
+    ...serverConfig,
+    // Add proxy configuration
+    proxy: {
+      // Proxy WebSocket requests to /ws/traccar
+      '/ws/traccar': {
+        // Target the backend server (likely running on localhost)
+        target: `ws://localhost:${BACKEND_PORT}`,
+        ws: true, // IMPORTANT: Enable WebSocket proxying
+        secure: false, // Allow proxying from https dev server to http backend if needed
+        changeOrigin: true // Recommended for virtual hosted sites
+      },
+      // Add proxy for any regular HTTP API calls if needed (example)
+      // '/api': {
+      //   target: `http://localhost:${BACKEND_PORT}`,
+      //   secure: false,
+      //   changeOrigin: true
+      // }
+    }
+  },
+  test: {
+    include: ['tests/**/*.{test,spec}.{js,ts}'],
+    globals: true,
+    environment: 'jsdom',
+    setupFiles: ['./tests/setup.ts'],
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'html'],
+      exclude: ['src/app.html']
+    },
+    alias: {
+      '$lib': './src/lib',
+      '$app': './node_modules/@sveltejs/kit/src/runtime/app'
+    },
+    deps: {
+      inline: [/^svelte/]
+    }
+  }
 });

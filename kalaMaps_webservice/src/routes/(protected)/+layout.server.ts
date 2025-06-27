@@ -114,11 +114,14 @@ export const load = async (event: RequestEvent) => {
          // This part is tricky without knowing full cache logic. Let's return cached IDs for now if fetch didn't happen.
          // If fetch *did* happen, authorizedDevices will have the data.
          if (!authorizedDevices) {
-             // If we didn't fetch, return the IDs from cache as 'authorizedDevices' for consistency in return type?
-             // Or maybe fetch anyway if cachedDeviceIds exist but authorizedDevices is undefined?
-             // Let's stick to returning what we have: user + IDs from cache
-             logger.debug(`LAYOUT LOAD [${reqId}]: Returning user and cached device IDs.`);
-             return { user: userData, authorizedDeviceIds: cachedDeviceIds }; // Return IDs here
+              // We need to return full device objects for frontend pages like /map.
+              // If we only have cached IDs, fetch the full objects now.
+              logger.debug(`LAYOUT LOAD [${reqId}]: Cached IDs present but full device objects missing – fetching objects now.`);
+              authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
+              // Note: we intentionally do NOT update the cache here to avoid unnecessary writes on every navigation.
+              //       The cache already holds the IDs, which is sufficient for staleness detection. Full objects can
+              //       be refetched cheaply by the server whenever required.
+              return { user: userData, authorizedDevices };
          }
          // If fetch happened, update cache with IDs but return full objects
          const deviceIdsToCache = authorizedDevices.map(d => d.id);
