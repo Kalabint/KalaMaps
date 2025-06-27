@@ -10,7 +10,10 @@ export const POST: RequestHandler = async ({ request, cookies, fetch }) => {
 	try {
 		credentials = await request.json();
 		if (!credentials.username || !credentials.password) {
-			return json({ success: false, message: 'Username and password are required' }, { status: 400 });
+			return json(
+				{ success: false, message: 'Username and password are required' },
+				{ status: 400 }
+			);
 		}
 		if (typeof credentials.username !== 'string' || typeof credentials.password !== 'string') {
 			return json({ success: false, message: 'Invalid credential format' }, { status: 400 });
@@ -29,13 +32,18 @@ export const POST: RequestHandler = async ({ request, cookies, fetch }) => {
 			console.log('Login Endpoint: Cookie Name:', TRACCAR_SESSION_COOKIE); // Log cookie name
 
 			if (!sessionId) {
-				console.error('Login Endpoint: Failed to extract session ID from Traccar Set-Cookie header:', result.cookies);
+				console.error(
+					'Login Endpoint: Failed to extract session ID from Traccar Set-Cookie header:',
+					result.cookies
+				);
 				// Don't expose internal error details directly
 				throw skError(500, 'Login failed due to session processing error.');
 			}
 
 			// console.debug('Login Endpoint: Setting session cookie with ID:', sessionId);
-			console.log(`Login Endpoint: Attempting to set cookie: Name='${TRACCAR_SESSION_COOKIE}', Value='${sessionId}'`); // Log before set
+			console.log(
+				`Login Endpoint: Attempting to set cookie: Name='${TRACCAR_SESSION_COOKIE}', Value='${sessionId}'`
+			); // Log before set
 			cookies.set(TRACCAR_SESSION_COOKIE, sessionId, {
 				path: '/',
 				httpOnly: true,
@@ -50,12 +58,13 @@ export const POST: RequestHandler = async ({ request, cookies, fetch }) => {
 			// If this endpoint is used via form action, SvelteKit handles the redirect automatically on 303.
 			// We choose redirect here assuming form action usage or client-side fetch handling.
 			throw redirect(303, '/map'); // Redirect to the map page after login
-
 		} else {
 			// Login failed at Traccar
-			return json({ success: false, message: result.message || 'Invalid credentials' }, { status: 401 });
+			return json(
+				{ success: false, message: result.message || 'Invalid credentials' },
+				{ status: 401 }
+			);
 		}
-
 	} catch (error: any) {
 		// Handle potential redirects thrown by `redirect()`
 		if (error?.status >= 300 && error?.status < 400 && error?.location) {
@@ -66,4 +75,4 @@ export const POST: RequestHandler = async ({ request, cookies, fetch }) => {
 		// Avoid leaking internal error details
 		throw skError(500, 'An unexpected server error occurred during login.');
 	}
-}; 
+};

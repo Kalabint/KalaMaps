@@ -4,9 +4,9 @@ import { writable } from 'svelte/store';
 
 // Holds raw data from WebSocket
 export const LiveData = writable<{
-    devices: { [key: number]: any }; 
-    positions: { [key: number]: any }; 
-    events: any[]; 
+	devices: { [key: number]: any };
+	positions: { [key: number]: any };
+	events: any[];
 }>({ devices: {}, positions: {}, events: [] });
 
 // Holds supplementary device data (e.g., from initial API load)
@@ -21,11 +21,10 @@ export const followDevice = writable<number | null>(null);
 // Array of device IDs that are currently selected for viewing
 export const selectedDeviceIDs = writable<number[]>([]);
 
-
 // --- Deck.gl Layer Data Stores ---
 
 // Data formatted for ScatterplotLayer (example)
-export const scatterplot_data = writable<any[]>([]); 
+export const scatterplot_data = writable<any[]>([]);
 
 // Data formatted for IconLayer (example)
 export const iconLayer_data = writable<any[]>([]);

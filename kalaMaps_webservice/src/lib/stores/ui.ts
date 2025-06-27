@@ -2,20 +2,20 @@ import { readable } from 'svelte/store';
 import { browser } from '$app/environment';
 
 export const isMobile = readable(false, (set) => {
-  if (!browser) return;
+	if (!browser) return;
 
-  const query = '(max-width: 1023px)';
-  const mediaQuery = window.matchMedia(query);
+	const query = '(max-width: 1023px)';
+	const mediaQuery = window.matchMedia(query);
 
-  function update(e: MediaQueryListEvent) {
-    set(e.matches);
-  }
+	function update(e: MediaQueryListEvent) {
+		set(e.matches);
+	}
 
-  set(mediaQuery.matches);
+	set(mediaQuery.matches);
 
-  mediaQuery.addEventListener('change', update);
+	mediaQuery.addEventListener('change', update);
 
-  return () => mediaQuery.removeEventListener('change', update);
+	return () => mediaQuery.removeEventListener('change', update);
 });
 
 import { writable } from 'svelte/store';

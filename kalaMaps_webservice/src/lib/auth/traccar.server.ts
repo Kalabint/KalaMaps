@@ -1,10 +1,5 @@
 import { TRACCAR_URL, TRACCAR_SESSION_COOKIE } from '$env/static/private';
-import type {
-	AuthResponse,
-	LoginCredentials,
-	TraccarUser,
-	VerifySessionResult
-} from './types';
+import type { AuthResponse, LoginCredentials, TraccarUser, VerifySessionResult } from './types';
 import type { Cookies } from '@sveltejs/kit';
 
 // Helper function type for fetch
@@ -31,7 +26,9 @@ export function extractSessionId(cookieHeaderValue: string | null | undefined): 
 	}
 
 	// Handle potential corruption observed: JSESSIONID=JSESSIONID=value; ...
-	match = decodedValue.match(new RegExp(`^${TRACCAR_SESSION_COOKIE}=${TRACCAR_SESSION_COOKIE}=([^;]+)`));
+	match = decodedValue.match(
+		new RegExp(`^${TRACCAR_SESSION_COOKIE}=${TRACCAR_SESSION_COOKIE}=([^;]+)`)
+	);
 	if (match) {
 		// console.debug('[extractSessionId] Matched corrupted pattern. Value:', match[1]);
 		return match[1];
@@ -40,13 +37,20 @@ export function extractSessionId(cookieHeaderValue: string | null | undefined): 
 	// Handle case where only the value is passed (e.g., from event.cookies.get)
 	// Check if it looks like a session ID (alphanumeric, possibly with dots/hyphens)
 	// and doesn't contain typical cookie attribute separators like ';' or '=' (unless it's the initial one)
-	if (!decodedValue.includes(';') && !decodedValue.substring(1).includes('=') && decodedValue.trim() !== '') {
+	if (
+		!decodedValue.includes(';') &&
+		!decodedValue.substring(1).includes('=') &&
+		decodedValue.trim() !== ''
+	) {
 		// Basic check if it might be just the ID itself
 		// console.debug('[extractSessionId] Assuming raw session ID value:', decodedValue);
 		return decodedValue;
 	}
 
-	console.warn(`[extractSessionId] Failed to extract session ID (${TRACCAR_SESSION_COOKIE}) from:`, decodedValue);
+	console.warn(
+		`[extractSessionId] Failed to extract session ID (${TRACCAR_SESSION_COOKIE}) from:`,
+		decodedValue
+	);
 	return null;
 }
 
@@ -77,7 +81,9 @@ export async function verifyCredentials(
 		});
 
 		if (!response.ok) {
-			console.warn(`[Traccar Auth] Authentication failed for user ${username}: ${response.status} ${response.statusText}`);
+			console.warn(
+				`[Traccar Auth] Authentication failed for user ${username}: ${response.status} ${response.statusText}`
+			);
 			return { success: false, message: `Authentication failed (${response.status})` };
 		}
 
@@ -134,7 +140,7 @@ export async function verifySession(
 		const response = await fetchFn(`${TRACCAR_URL}/api/session`, {
 			method: 'GET',
 			headers: {
-				'Cookie': `${TRACCAR_SESSION_COOKIE}=${cleanSessionId}`
+				Cookie: `${TRACCAR_SESSION_COOKIE}=${cleanSessionId}`
 			}
 			// `credentials: 'include'` is not needed/allowed in server-side fetch
 		});
@@ -143,11 +149,15 @@ export async function verifySession(
 			// console.warn(`[Traccar Auth] Session verification failed: ${response.status} ${response.statusText}`);
 			// It's common for this to fail with 401/404 if the session is invalid, so don't log excessively unless debugging
 			if (response.status !== 401 && response.status !== 404) {
-				console.warn(`[Traccar Auth] Session verification returned unexpected status: ${response.status}`);
+				console.warn(
+					`[Traccar Auth] Session verification returned unexpected status: ${response.status}`
+				);
 				try {
 					const errorData = await response.text(); // Try text first
 					console.warn('[Traccar Auth] Error response body:', errorData);
-				} catch (e) { /* ignore if body cannot be read */ }
+				} catch (e) {
+					/* ignore if body cannot be read */
+				}
 			}
 			return { success: false, message: `Session invalid or expired (${response.status})` };
 		}
@@ -200,13 +210,15 @@ export async function logoutFromTraccar(
 			const response = await fetchFn(`${TRACCAR_URL}/api/session`, {
 				method: 'DELETE',
 				headers: {
-					'Cookie': `${TRACCAR_SESSION_COOKIE}=${cleanSessionId}`
+					Cookie: `${TRACCAR_SESSION_COOKIE}=${cleanSessionId}`
 				}
 			});
 
 			// Traccar DELETE /session might return 204 No Content on success
 			if (!response.ok && response.status !== 204) {
-				console.warn(`[Traccar Auth] Traccar logout failed: ${response.status} ${response.statusText}`);
+				console.warn(
+					`[Traccar Auth] Traccar logout failed: ${response.status} ${response.statusText}`
+				);
 				// Don't necessarily treat this as a hard failure for the user,
 				// as we will clear the cookie anyway. But log it.
 				return {
@@ -218,7 +230,9 @@ export async function logoutFromTraccar(
 			console.warn('[Traccar Auth] Logout from Traccar skipped as TRACCAR_URL is not set.');
 		}
 
-		console.info('[Traccar Auth] Traccar logout successful (or session already invalid/URL not set).');
+		console.info(
+			'[Traccar Auth] Traccar logout successful (or session already invalid/URL not set).'
+		);
 		return {
 			success: true,
 			message: 'Logout successful'
@@ -230,4 +244,4 @@ export async function logoutFromTraccar(
 			message: 'Server error during logout'
 		};
 	}
-} 
+}

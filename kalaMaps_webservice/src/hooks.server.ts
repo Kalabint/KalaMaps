@@ -29,7 +29,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Check if the route is explicitly public or starts with a public prefix
 	const isPublicRoute =
-		PUBLIC_ROUTES.includes(pathname) || PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+		PUBLIC_ROUTES.includes(pathname) ||
+		PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 
 	// Allow access to public routes without session check
 	if (isPublicRoute) {
@@ -56,7 +57,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 
 		event.locals.user = result.data as UserSessionData;
-
 	} catch (error: any) {
 		if (error?.status >= 300 && error?.status < 400 && error?.location) {
 			throw error; // Re-throw redirects
@@ -68,4 +68,4 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Proceed with resolving the request for authenticated users
 	return resolve(event);
-}; 
+};
