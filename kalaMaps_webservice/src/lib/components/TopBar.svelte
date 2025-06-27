@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher, onMount } from 'svelte';
+	import { searchQuery } from '$lib/stores/search';
 
 	const dispatch = createEventDispatcher();
 
@@ -24,7 +25,7 @@
 	</button>
 
 	<div class="search-container">
-		<input class="search-input" type="text" placeholder="Search Devices" />
+		<input class="search-input" type="text" placeholder="Search Devices" bind:value={$searchQuery} />
 	</div>
 
 	<button

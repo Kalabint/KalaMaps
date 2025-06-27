@@ -3,8 +3,10 @@
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	// Store for selected device IDs (shared across app)
 	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
+	import { searchQuery, filterDevices } from '$lib/stores/search';
 
 	// Props to receive data from the page
 	export let devices: any[] = [];
@@ -23,6 +25,12 @@
 
 	// Sync exported prop with shared store so child panels receive fresh data
 	$: selectedDeviceIDs = $selectedDeviceIDsStore;
+
+	// Filter devices based on search query
+	$: filteredDevices = filterDevices(devices, $searchQuery);
+
+	// Show search popup when search is active and device panel is not open
+	$: showSearchPopup = $searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0;
 
 	// --- DevicePanel interaction handlers ---
 	function handleSetAll() {
@@ -91,7 +99,7 @@
 		<div class="panel-container">
 			{#if devicePanelOpen}
 				<DevicePanel
-					{devices}
+					devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
 					on:close={() => (devicePanelOpen = false)}
 					on:setAll={handleSetAll}
 					on:setNone={handleSetNone}
@@ -102,6 +110,15 @@
 			{/if}
 		</div>
 	{/if}
+
+	<SearchPopup 
+		devices={filteredDevices}
+		visible={showSearchPopup}
+		on:switchToDevicePanel={() => {
+			devicePanelOpen = true;
+			datePanelOpen = false;
+		}}
+	/>
 
 	<!-- Bottom navigation strip always visible -->
 	<BottomMenu
