@@ -28,6 +28,9 @@
 
 	import { DataFilterExtension } from '@deck.gl/extensions';
 
+	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+
 	// *** Live Data Imports ***
 	import {
 		LiveData,
@@ -123,6 +126,7 @@
 	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
 	let deckOverlayComponent: DeckGLOverlay;
+	let viewportManager: ViewportManager | null = null;
 
 	let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
 	let densityRampedUp = false; // Flag to ensure ramp-up happens only once
@@ -259,68 +263,8 @@
 		currentFollowedDeviceId = value;
 	});
 
-	// *** Reactive Statement to Sync Store -> Map View ***
-	let isFollowingTransition = false; // Flag to prevent feedback loop
-	$: if (browser && map && $viewStateStore) {
-		const mapCenter = map.getCenter();
-		const currentZoom = map.getZoom();
-		const currentPitch = map.getPitch();
-		const currentBearing = map.getBearing();
-		const storeState = $viewStateStore;
-
-		// *** ADD LOGGING HERE ***
-		console.log('Map Sync Check:', {
-			following: currentFollowedDeviceId,
-			mapLng: mapCenter.lng,
-			storeLng: storeState.longitude,
-			mapLat: mapCenter.lat,
-			storeLat: storeState.latitude,
-			mapZoom: currentZoom,
-			storeZoom: storeState.zoom,
-			mapPitch: currentPitch,
-			storePitch: storeState.pitch,
-			mapBearing: currentBearing,
-			storeBearing: storeState.bearing
-		});
-		// *** END LOGGING ***
-
-		// Check if map state significantly differs from store state
-		const needsSync =
-			Math.abs(mapCenter.lng - storeState.longitude) > 0.00001 ||
-			Math.abs(mapCenter.lat - storeState.latitude) > 0.00001 ||
-			// Don't trigger sync based on zoom/pitch differences if following
-			// Only check bearing difference
-			(currentFollowedDeviceId !== null && Math.abs(currentBearing - storeState.bearing) > 0.1) ||
-			// OR check all if *not* following (allows normal sync from URL etc.)
-			(currentFollowedDeviceId === null &&
-				(Math.abs(currentZoom - storeState.zoom) > 0.01 ||
-					Math.abs(currentPitch - storeState.pitch) > 0.1 ||
-					Math.abs(currentBearing - storeState.bearing) > 0.1));
-
-		if (needsSync && !isFollowingTransition) {
-			console.log('Map Sync: View store changed, flying map. Following:', currentFollowedDeviceId);
-			isFollowingTransition = true;
-
-			// Construct flyTo options - only include zoom/pitch if NOT following
-			const flyToOptions: any = {
-				center: [storeState.longitude, storeState.latitude],
-				bearing: storeState.bearing,
-				duration: 800,
-				easing: (t: number) => easeCubicInOut(t)
-			};
-			if (currentFollowedDeviceId === null) {
-				// Only sync zoom and pitch if we are NOT actively following a device
-				flyToOptions.zoom = storeState.zoom;
-				flyToOptions.pitch = storeState.pitch;
-			}
-
-			map.flyTo(flyToOptions);
-
-			setTimeout(() => {
-				isFollowingTransition = false;
-			}, 900);
-		}
-	}
+	// ViewportManager handles all map synchronization
+	// No more complex reactive statements needed!
 
 	// *** Define baseUrl at top level, guarded by browser check ***
 	let baseUrl = '';
@@ -374,6 +318,10 @@
 			bearing: initialViewState.bearing,
 			attributionControl: false // We'll add it manually
 		});
+
+		// --- 2. Initialize ViewportManager ---
+		viewportManager = new ViewportManager(map, initialViewState);
+		setViewportManager(viewportManager);
 
 		// Add standard map controls with custom positioning for mobile
 		const isMobile = window.matchMedia('(max-width: 767px)').matches;
@@ -441,24 +389,8 @@
 			}
 		});
 
-		// --- 4. Sync View State (MapLibre -> Store/URL) ---
-		map.on('moveend', () => {
-			if (!map || isFollowingTransition) return; // Skip update if map is animating from store change
-
-			const center = map.getCenter();
-			const newViewState = {
-				longitude: center.lng,
-				latitude: center.lat,
-				zoom: map.getZoom(),
-				pitch: map.getPitch(),
-				bearing: map.getBearing()
-			};
-			// console.log("Map Sync: moveend updating store:", newViewState);
-			viewStateStore.set(newViewState); // Update store from map interaction
-			if (browser) {
-				updateURL(newViewState);
-			}
-		});
+		// ViewportManager handles all map synchronization
+		// No manual moveend handler needed
 	});
 
 	// Handle viewport changes (browser UI appearing/disappearing)
@@ -500,6 +432,12 @@
 	}
 
 	onDestroy(() => {
+		// Clean up ViewportManager
+		if (viewportManager) {
+			viewportManager.destroy();
+			viewportManager = null;
+		}
+		
 		// DeckGLOverlay handles its own cleanup in its onDestroy
 		if (map) {
 			map.remove();
