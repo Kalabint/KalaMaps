@@ -12,7 +12,7 @@ export function updateViewStateWithLatestDevicePosition(): void {
 		console.warn('[deviceFollower] ViewportManager not initialized');
 		return;
 	}
-	
+
 	viewportManager.updateWithLatestDevicePosition();
 }
 

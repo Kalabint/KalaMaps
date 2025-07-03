@@ -10,8 +10,9 @@ export interface ViewState {
 	transitionEasing?: (t: number) => number;
 	transitionInterpolator?: any;
 	transitionInterruption?: string;
+	followStateChanged?: boolean;
 	// Allow for future parameters
-	[key: string]: number | undefined | ((t: number) => number) | any;
+	[key: string]: number | boolean | undefined | ((t: number) => number) | any;
 }
 
 // Initialize with default values
