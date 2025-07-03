@@ -6,8 +6,13 @@ export interface ViewState {
 	zoom: number;
 	pitch: number;
 	bearing: number;
-	// Add any future parameters here
-	[key: string]: number | undefined; // Allow for future numeric parameters
+	transitionDuration?: number;
+	transitionEasing?: (t: number) => number;
+	transitionInterpolator?: any;
+	transitionInterruption?: string;
+	followStateChanged?: boolean;
+	// Allow for future parameters
+	[key: string]: number | boolean | undefined | ((t: number) => number) | any;
 }
 
 // Initialize with default values

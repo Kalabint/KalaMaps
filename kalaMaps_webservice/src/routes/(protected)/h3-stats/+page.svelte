@@ -7,6 +7,8 @@
 	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
+	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { setViewportManager } from '$lib/utils/live/deviceFollower';
 	import { logger } from '$lib/logger';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -48,6 +50,7 @@
 	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
 	let deckOverlayComponent: DeckGLOverlay;
+	let viewportManager: ViewportManager | null = null;
 
 	// --- UI State ---
 	let showH3Layer = true; // Default H3 layer to visible on this page
@@ -107,36 +110,8 @@
 		}
 	].filter((config) => config !== null);
 
-	// *** Reactive Statement to Sync Store -> Map View ***
-	$: if (browser && map && $viewStateStore) {
-		const mapCenter = map.getCenter();
-		const currentZoom = map.getZoom();
-		const currentPitch = map.getPitch();
-		const currentBearing = map.getBearing();
-		const storeState = $viewStateStore;
-
-		const needsSync =
-			Math.abs(mapCenter.lng - storeState.longitude) > 0.00001 ||
-			Math.abs(mapCenter.lat - storeState.latitude) > 0.00001 ||
-			Math.abs(currentZoom - storeState.zoom) > 0.01 ||
-			Math.abs(currentPitch - storeState.pitch) > 0.1 ||
-			Math.abs(currentBearing - storeState.bearing) > 0.1;
-
-		if (needsSync) {
-			// console.log("H3 Map Sync: View store changed, flying map."); // Optional logging
-
-			const flyToOptions: any = {
-				center: [storeState.longitude, storeState.latitude],
-				bearing: storeState.bearing,
-				zoom: storeState.zoom,
-				pitch: storeState.pitch,
-				duration: 800,
-				easing: (t: number) => easeCubicInOut(t)
-			};
-
-			map.flyTo(flyToOptions);
-		}
-	}
+	// ViewportManager handles all map synchronization
+	// No more complex reactive statements needed!
 
 	// Removed baseUrl definition (not used)
 
@@ -168,7 +143,11 @@
 		);
 		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
 
-		// --- 3. Initialize DeckGLOverlay Component ---
+		// --- 3. Initialize ViewportManager ---
+		viewportManager = new ViewportManager(map, initialViewState);
+		setViewportManager(viewportManager);
+
+		// --- 4. Initialize DeckGLOverlay Component ---
 		// (DeckGLOverlay handles its own setup)
 
 		map.on('load', () => {
@@ -182,24 +161,10 @@
 			setTimeout(() => map?.resize(), 100);
 		});
 
-		// --- 4. Sync View State (MapLibre -> Store/URL & Trigger Fetch) ---
+		// --- 5. Sync View State (MapLibre -> Store/URL & Trigger Fetch) ---
+		// ViewportManager handles map sync, but we still need H3 data fetching
 		map.on('moveend', () => {
 			if (!map) return;
-
-			// Update viewState store and URL
-			const center = map.getCenter();
-			const currentZoom = map.getZoom(); // Get current zoom
-			const newViewState = {
-				longitude: center.lng,
-				latitude: center.lat,
-				zoom: currentZoom, // Use currentZoom
-				pitch: map.getPitch(),
-				bearing: map.getBearing()
-			};
-			viewStateStore.set(newViewState);
-			if (browser) {
-				updateURL(newViewState);
-			}
 
 			// Trigger H3 data fetch based only on new bounds
 			const currentBounds = map.getBounds();
@@ -219,6 +184,12 @@
 	}
 
 	onDestroy(() => {
+		// Clean up ViewportManager
+		if (viewportManager) {
+			viewportManager.destroy();
+			viewportManager = null;
+		}
+		
 		if (map) {
 			map.remove();
 			map = null;

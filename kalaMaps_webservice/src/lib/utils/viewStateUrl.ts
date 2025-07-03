@@ -13,8 +13,8 @@ const CONFIG = {
 		pitch: 1,
 		bearing: 1
 	},
-	// Debounce delay in milliseconds
-	debounceDelay: 1000
+	// Debounce delay in milliseconds (updated to 5s max as requested)
+	debounceDelay: 5000
 };
 
 let debounceTimer: ReturnType<typeof setTimeout>;
