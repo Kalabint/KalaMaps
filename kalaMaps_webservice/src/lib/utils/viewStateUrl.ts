@@ -17,8 +17,15 @@ const CONFIG = {
 	debounceDelay: 5000
 };
 
-let debounceTimer: ReturnType<typeof setTimeout>;
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastViewState: ViewState | null = null;
+
+export function cancelPendingUrlUpdate(): void {
+    if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+    }
+}
 
 function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean {
 	return CONFIG.urlParams.some((param) => {
@@ -30,18 +37,18 @@ function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean
 export function updateURL(viewState: ViewState): void {
 	if (!browser) return;
 
-	clearTimeout(debounceTimer);
-	debounceTimer = setTimeout(() => {
-		// Only update if there's significant change
-		if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {
-			const params = new URLSearchParams();
-
-			CONFIG.urlParams.forEach((param) => {
-				const value = viewState[param];
-				if (typeof value === 'number') {
-					params.set(param, value.toString());
-				}
-			});
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+        // Only update if there's significant change
+        if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {
+            const params = new URLSearchParams();
+            
+            CONFIG.urlParams.forEach(param => {
+                const value = viewState[param];
+                if (typeof value === 'number') {
+                    params.set(param, value.toString());
+                }
+            });
 
 			window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
 

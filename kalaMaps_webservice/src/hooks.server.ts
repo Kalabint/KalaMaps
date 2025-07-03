@@ -27,7 +27,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 
 	// Allow access to public routes without session check
-	if (isPublicRoute) {
+	if (isRoutePublic) {
 		return resolve(event);
 	}
 

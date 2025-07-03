@@ -149,24 +149,38 @@
 		overflow: hidden;
 	}
 
-	.login-container {
-		background: white;
-		border-radius: 12px;
-		box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-		width: 100%;
-		max-width: 320px;
-		padding: 2rem;
-		text-align: center;
-	}
+  .login-container {
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
+    padding: 2.5rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 400px;
+    margin: 0 auto;
+  }
 
-	.logo {
-		margin-bottom: 0.5rem;
-	}
+  .logo {
+    margin-bottom: 0.75rem;
+    width: 96px;
+    height: 96px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+    overflow: hidden;
+  }
 
-	.logo img {
-		width: 80px;
-		height: 80px;
-	}
+  .logo img {
+    width: 72px;
+    height: 72px;
+    object-fit: contain;
+  }
 
 	h1 {
 		color: #333;

@@ -2,7 +2,8 @@
 // Load environment variables from .env file
 import 'dotenv/config';
 
-import https from 'https'; // Import https instead of http
+import http from 'http';
+import https from 'https'; // Optional HTTPS
 import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -18,9 +19,13 @@ const TRACCAR_SESSION_COOKIE = process.env.TRACCAR_SESSION_COOKIE;
 
 // Define certificate paths (relative to project root)
 const certPath = './192.0.2.10+3.pem';
+const certPath = './192.0.2.10+3.pem';
 const keyPath = './192.0.2.10+3-key.pem';
 
-// --- Validate Environment Variables & Certs ---
+// Flag to decide whether HTTPS should be used. Default: only if USE_HTTPS env var === 'true' AND cert files are present.
+const USE_HTTPS = process.env.USE_HTTPS === 'true';
+
+// --- Validate Environment Variables ---
 if (!TRACCAR_URL) {
 	console.error('FATAL: TRACCAR_URL environment variable is not set.');
 	process.exit(1);

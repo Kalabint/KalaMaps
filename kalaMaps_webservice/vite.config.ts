@@ -1,14 +1,33 @@
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
-import fs from 'fs'; // Import the fs module
-
-// Define certificate paths (adjust filenames if mkcert created different ones)
-const certPath = './192.0.2.10+3.pem';
-const keyPath = './192.0.2.10+3-key.pem';
+import fs from 'fs';
 
 // Define the target backend port (adjust if your 'npm start' runs on a different port)
 const BACKEND_PORT = 3005;
+
+// Create server config
+const serverConfig: {
+  host: string;
+  port: number;
+  https?: { key: Buffer; cert: Buffer };
+} = {
+  host: '0.0.0.0',
+  port: 5173
+};
+
+// Only enable HTTPS in development if certs exist
+if (process.env.NODE_ENV === 'development') {
+  try {
+    serverConfig.https = {
+      key: fs.readFileSync('./localhost-key.pem'),
+      cert: fs.readFileSync('./localhost.pem')
+    };
+    console.log('Using HTTPS with local certificates');
+  } catch (e) {
+    console.log('Running without HTTPS in development');
+  }
+}
 
 export default defineConfig({
 	plugins: [sveltekit(), svelteTesting()],
