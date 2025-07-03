@@ -7,13 +7,11 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
-	import { pushState } from '$app/navigation';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
-	import type { PickingInfo } from '@deck.gl/core';
-	import { logger } from '$lib/logger';
 	import 'maplibre-gl/dist/maplibre-gl.css';
+	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 
 	import {
 		subDays, // Re-add subDays specifically for initial state
@@ -466,6 +464,7 @@
 		{:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
+		<VehicleGauges />
 	</div>
 </div>
 

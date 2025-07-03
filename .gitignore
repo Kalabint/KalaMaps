@@ -8,3 +8,4 @@ bench/
 
 # Exclude `traccar_server/config` from being ignored
 !traccar_server/config/
+traccar_server/build/*
