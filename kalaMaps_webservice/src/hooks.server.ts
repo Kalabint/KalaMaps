@@ -1,16 +1,10 @@
 import { verifySession } from '$lib/server/auth';
+import { PUBLIC_ROUTE_PATHS } from '$lib/routes/constants';
 import { TRACCAR_SESSION_COOKIE } from '$env/static/private';
 import { redirect, type Handle, error as skError } from '@sveltejs/kit';
 import type { UserSessionData } from '$lib/auth/types';
 
-// Define routes that do NOT require authentication
-const PUBLIC_ROUTES: string[] = [
-	'/', // Root/Login page
-	'/auth/login', // Login action endpoint
-	'/auth/logout', // Logout action endpoint
-	'/api/session' // Session check API endpoint
-	// Add any other public routes like /about, /privacy-policy, etc.
-];
+
 
 // Define prefixes for routes that should be treated as public (e.g., static assets)
 const PUBLIC_PREFIXES: string[] = [
@@ -29,7 +23,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Check if the route is explicitly public or starts with a public prefix
 	const isPublicRoute =
-		PUBLIC_ROUTES.includes(pathname) ||
+		PUBLIC_ROUTE_PATHS.includes(pathname as any) ||
 		PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 
 	// Allow access to public routes without session check
