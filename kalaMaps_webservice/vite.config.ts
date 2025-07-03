@@ -32,12 +32,7 @@ if (process.env.NODE_ENV === 'development') {
 export default defineConfig({
 	plugins: [sveltekit(), svelteTesting()],
 	server: {
-		host: '0.0.0.0',
-		port: 5173,
-		https: {
-			key: fs.readFileSync(keyPath),
-			cert: fs.readFileSync(certPath)
-		},
+		...serverConfig,
 		// Add proxy configuration
 		proxy: {
 			// Proxy WebSocket requests to /ws/traccar
