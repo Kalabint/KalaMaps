@@ -10,7 +10,7 @@ import { browser } from '$app/environment';
 const TRANSITION_DURATION = {
     NORMAL: 800,
     IMMEDIATE: 50,
-    FOLLOW: 300
+    FOLLOW: 800
 };
 const POSITION_TOLERANCE = 0.000001;
 const TILT_ROTATION_THRESHOLD = 15;
@@ -34,6 +34,7 @@ export class ViewportManager {
     private transitionTimeout: ReturnType<typeof setTimeout> | null = null;
     private currentMoveendHandler: (() => void) | null = null;
     private pendingUrlSync: Partial<ViewState> | null = null;
+    private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -250,6 +251,11 @@ export class ViewportManager {
     
     public userInteractionStarted(): void {
         console.log('[ViewportManager] Event: userDidStartInteraction');
+        // Cancel any scheduled resume as user continued interacting
+        if (this.resumeFollowTimeout) {
+            clearTimeout(this.resumeFollowTimeout);
+            this.resumeFollowTimeout = null;
+        }
         
         if (this.isTransitioning && this.currentPriority !== ViewportPriority.USER_INTERACTION) {
             console.log('[ViewportManager] Ignoring interaction during transition');
@@ -261,10 +267,12 @@ export class ViewportManager {
         }
         
         if (this.state === ViewportState.FOLLOWING) {
-            console.log('[ViewportManager] User interaction while following device - stopping follow');
-            this.stopFollowing();
+            console.log('[ViewportManager] User interaction while following device - pausing follow');
+            // Keep the currentFollowedDeviceId so we can resume later, but mark state as user interaction
+            this.state = ViewportState.USER_INTERACTION;
         }
         
+        // State may have been set above when pausing follow; ensure it is USER_INTERACTION
         this.state = ViewportState.USER_INTERACTION;
         this.currentPriority = ViewportPriority.USER_INTERACTION;
     }
@@ -272,7 +280,20 @@ export class ViewportManager {
     public userInteractionEnded(): void {
         console.log('[ViewportManager] Event: userDidEndInteraction');
         
+        // Always enter IDLE immediately after interaction ends
         this.state = ViewportState.IDLE;
+
+        // Schedule follow resume after 2 s if a device is selected
+        if (this.currentFollowedDeviceId !== null) {
+            this.resumeFollowTimeout = setTimeout(() => {
+                // Ensure no new interaction started meanwhile
+                if (this.state === ViewportState.IDLE && this.currentFollowedDeviceId !== null) {
+                    this.state = ViewportState.FOLLOWING;
+                    this.updateWithLatestDevicePosition();
+                }
+                this.resumeFollowTimeout = null;
+            }, 2000);
+        }
         this.currentPriority = null;
         
         const center = this.map.getCenter();
