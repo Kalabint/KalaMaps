@@ -19,7 +19,6 @@ const TRACCAR_SESSION_COOKIE = process.env.TRACCAR_SESSION_COOKIE;
 
 // Define certificate paths (relative to project root)
 const certPath = './192.0.2.10+3.pem';
-const certPath = './192.0.2.10+3.pem';
 const keyPath = './192.0.2.10+3-key.pem';
 
 // Flag to decide whether HTTPS should be used. Default: only if USE_HTTPS env var === 'true' AND cert files are present.
