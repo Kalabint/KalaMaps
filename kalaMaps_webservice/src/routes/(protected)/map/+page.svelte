@@ -562,11 +562,12 @@
 		transition: left 0.3s ease;
 	}
 
-	/* On mobile/tablet revert to default corner */
+	/* On mobile/tablet position controls on the right side */
 	@media (max-width: 1023px) {
 		:global(.maplibregl-ctrl-bottom-left) {
-			left: 10px;
-			bottom: 10px; /* Default position */
+			left: auto;
+			right: 10px;
+			bottom: 10px;
 		}
 
 		/* Adjust top controls to avoid notches and status bars */
