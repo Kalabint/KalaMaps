@@ -34,18 +34,24 @@ if (!TRACCAR_SESSION_COOKIE) {
 	process.exit(1);
 }
 
-let httpsOptions: { key: Buffer; cert: Buffer };
-try {
-	httpsOptions = {
-		key: fs.readFileSync(keyPath),
-		cert: fs.readFileSync(certPath)
-	};
-} catch (e: any) {
-	console.error(
-		`FATAL: Could not read SSL certificate/key files. Key: ${keyPath}, Cert: ${certPath}. Error: ${e.message}`
-	);
-	process.exit(1);
+let useHttps = USE_HTTPS;
+let httpsOptions: { key: Buffer; cert: Buffer } | undefined;
+
+if (useHttps) {
+	try {
+		if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+			httpsOptions = {
+				key: fs.readFileSync(keyPath),
+				cert: fs.readFileSync(certPath)
+			};
+		} else {
+			useHttps = false;
+		}
+	} catch {
+		useHttps = false;
+	}
 }
+
 
 let traccarWsUrl = '';
 try {
@@ -68,16 +74,16 @@ const skHandler = handler as (
 	opts?: { origin?: string }
 ) => void;
 
-// Use https.createServer with options and the SvelteKit handler
-const httpsServer = https.createServer(httpsOptions, (req, res) => {
-	skHandler(req, res);
-});
+// Create HTTP or HTTPS server, depending on availability
+const server: http.Server | https.Server = useHttps
+	? https.createServer(httpsOptions as https.ServerOptions, (req, res) => skHandler(req, res))
+	: http.createServer((req, res) => skHandler(req, res));
 
 // --- Create WebSocket Server (without attaching it yet) ---
 const wss = new WebSocketServer({ noServer: true });
 
-// --- Handle WebSocket Upgrades (Attach to HTTPS Server) ---
-httpsServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+// --- Handle WebSocket Upgrades ---
+server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	if (!req || !req.url) {
 		socket.destroy();
 		return;
@@ -195,11 +201,10 @@ httpsServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) =
 	}
 });
 
-// --- Start Listening (HTTPS Server) ---
-httpsServer.listen(parseInt(PORT, 10), HOST, () => {
-	console.log(`HTTPS Server listening on ${HOST}:${PORT}`);
-	console.log(`SvelteKit handler attached for HTTPS requests.`);
-	console.log(`WebSocket upgrade handler attached for /ws/traccar (WSS)`);
+// --- Start Listening ---
+server.listen(parseInt(PORT, 10), HOST, () => {
+	const proto = useHttps ? 'HTTPS' : 'HTTP';
+	console.log(`${proto} Server listening on ${HOST}:${PORT}`);
 });
 
 // --- Graceful Shutdown (Target HTTPS Server) ---
@@ -208,9 +213,9 @@ const shutdown = () => {
 	wss.close(() => {
 		console.log('WebSocket server closed.');
 	});
-	// Close the httpsServer
-	httpsServer.close(() => {
-		console.log('HTTPS server closed.');
+	// Close the main HTTP/HTTPS server
+	server.close(() => {
+		console.log('Server closed.');
 		process.exit(0);
 	});
 	// Force close after timeout
