@@ -105,9 +105,10 @@
 	/* Desktop styles */
 	@media (min-width: 1024px) {
 		.bottom-menu:not(.mobile) {
-			position: sticky;
+			position: absolute;
 			bottom: 0;
-			margin-top: auto;
+			left: 0;
+			right: 0;
 		}
 
 		.account-menu:not(.mobile) {
