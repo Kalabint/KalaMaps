@@ -208,6 +208,9 @@
 				endAngle: 230,
 				startAnimationTime: 660,
 				refreshAnimationTime: 660,
+				valueFontColor: '#ffffff',
+				labelFontColor: '#ffffff',
+				titleFontColor: '#ffffff',
 				textRenderer: (v: number) => `${v} km/h`
 			});
 		} else {
@@ -234,6 +237,9 @@
 				pointerOptions: { toplength: 95, bottomlength: 0, bottomwidth: 2, color: '#ff0000' },
 				startAnimationTime: 660,
 				refreshAnimationTime: 660,
+				valueFontColor: '#ffffff',
+				labelFontColor: '#ffffff',
+				titleFontColor: '#ffffff',
 				customSectors: rpmSectors
 			});
 		} else {
@@ -303,7 +309,7 @@
 	}
 
 	/* Ensure the gauge canvas fills its container */
-	.gauge canvas {
+	:global(.gauge canvas) {
 		width: 100% !important;
 		height: 100% !important;
 	}
@@ -338,5 +344,14 @@
 			width: 130px;
 			height: 130px;
 		}
+	}
+
+	/* Make gauge text readable on dark background */
+	:global(.gauge .value),
+	:global(.gauge .label),
+	:global(.gauge .title) {
+		fill: #ffffff !important;
+		color: #ffffff !important; /* fallback for some renderers */
+		text-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
 	}
 </style>
