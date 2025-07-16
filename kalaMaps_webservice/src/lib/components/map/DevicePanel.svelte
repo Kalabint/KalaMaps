@@ -67,7 +67,7 @@
 			</button>
 		</div>
 	</div>
-	<div class="device-list-container flex-1 overflow-y-auto">
+	<div class="device-list-container flex-1 overflow-y-auto pb-14">
 		{#each devices as device, i (getDeviceId(device) ?? i)}
 			{@const deviceId = getDeviceId(device)}
 			<button
