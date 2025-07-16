@@ -46,6 +46,9 @@ services:
       - ./traccar_server/logs:/opt/traccar/logs
       - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
+      - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
+      - ./traccar_server/config/devices.xlsx:/opt/traccar/templates/export/devices.xlsx:ro
+
     ports:
       - "27889:8082"
       - "5056:5055"
@@ -53,11 +56,11 @@ services:
       - kalamaps_network
       - traefik_proxy
     depends_on:
-      postgres_postgis_mobilitydb:
+      kalamaps_postgis:
         condition: service_healthy
 
-  postgres_postgis_mobilitydb:
-    container_name: kalaMaps_postgis_mobilitydb
+  kalamaps_postgis:
+    container_name: kalaMaps_postgis
     build: ./postgis/build
     environment:
       - POSTGRES_USER=traccar_user
@@ -66,7 +69,7 @@ services:
       - TRACKINTEL_DB=trackintel_db
       - TRACKINTEL_USER=trackintel_user
     volumes:
-      - ./postgis/data:/var/lib/postgresql/data
+      - ./postgis/data17:/var/lib/postgresql/data
       - ./backup:/backup
 
     networks:
@@ -74,7 +77,7 @@ services:
     ports:
       - "5445:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -d $TRACKINTEL_DB -U $TRACKINTEL_USER --timeout=5 --quiet || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -d $TRACCAR_DB -U $TRACCAR_USER --timeout=5 --quiet || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -125,7 +128,7 @@ services:
       - kalamaps_network
       - traefik_proxy
     depends_on:
-      - postgres_postgis_mobilitydb
+      - kalamaps_postgis
 
 
   kalamaps_webservice:
@@ -162,7 +165,7 @@ services:
       - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
     depends_on:
-      - postgres_postgis_mobilitydb
+      - kalamaps_postgis
       - traccar_server
 
 
