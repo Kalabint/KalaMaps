@@ -72,12 +72,20 @@
 	<!-- Account Menu Dropdown -->
 	{#if accountMenuOpen}
 		<div class="account-menu" class:mobile={isMobileView} transition:fade>
-			<div class="account-menu-item" on:click|preventDefault={() => goto('/settings/user/')}>
+			<button
+				type="button"
+				class="account-menu-item"
+				on:click|preventDefault={() => goto('/settings/user/')}
+			>
 				<span>Account Settings</span>
-			</div>
-			<div class="account-menu-item logout" on:click|preventDefault={handleLogout}>
+			</button>
+			<button
+				type="button"
+				class="account-menu-item logout"
+				on:click|preventDefault={handleLogout}
+			>
 				<span>Logout</span>
-			</div>
+			</button>
 		</div>
 	{/if}
 </div>
