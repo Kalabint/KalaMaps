@@ -84,52 +84,6 @@ services:
       start_period: 30s
     restart: on-failure:3
 
-  geoserver:
-    image: kartoza/geoserver:latest
-    container_name: kalaMaps_geoserver
-    environment:
-      - GEOSERVER_ADMIN_USER=kalaMaps
-      - GEOSERVER_ADMIN_PASSWORD=changeme
-      - GEOSERVER_DATA_DIR=/var/lib/geoserver_data
-      - INITIAL_MEMORY=2G
-      - MAXIMUM_MEMORY=10G
-      - STABLE_EXTENSIONS=authkey-plugin
-
-    labels:
-      traefik.enable: true
-      traefik.http.routers.kalaMaps_geoserver.entrypoints: websecure
-      traefik.http.routers.kalaMaps_geoserver.rule: 'Host(`media.example.com`) && PathPrefix(`/kalaMaps{regex:$$|/.*}`)'
-  
-      # Correctly apply both middlewares
-      traefik.http.routers.kalaMaps_geoserver.middlewares: kalaMaps_geoserver-stripprefix, kalaMaps_geoserver-allowed_ip_range
-
-      traefik.http.middlewares.kalaMaps_geoserver-stripprefix.stripprefix.prefixes: /kalaMaps
-
-      # Define the IP whitelist middleware
-      traefik.http.middlewares.kalaMaps_geoserver-allowed_ip_range.ipwhitelist.sourcerange: "10.0.0.0/8, 192.0.2.20, 192.0.2.21"
-
-      traefik.http.routers.kalaMaps_geoserver.tls: true
-      traefik.http.routers.kalaMaps_geoserver.tls.certresolver: http
-
-      traefik.http.routers.kalaMaps_geoserver_insecure.entrypoints: web
-      traefik.http.routers.kalaMaps_geoserver_insecure.middlewares: https@file
-      traefik.http.routers.kalaMaps_geoserver_insecure.rule: (Host("media.example.com") && PathPrefix("/kalaMaps"))
-      traefik.http.middlewares.kalaMaps_geoserver_insecure.redirectscheme.scheme: https
-      traefik.http.middlewares.kalaMaps_geoserver_insecure.redirectscheme.permanent: true
-
-      traefik.http.services.kalaMaps_geoserver_stripprefix.loadbalancer.server.port: 8080
-
-    volumes:
-      - ./geoserver/data:/var/lib/geoserver_data
-      - ./geoserver/conf/web.xml:/usr/local/tomcat/webapps/geoserver/WEB-INF/web.xml
-    ports:
-      - "8085:8080"
-    networks:
-      - kalamaps_network
-      - traefik_proxy
-    depends_on:
-      - kalamaps_postgis
-
 
   kalamaps_webservice:
     container_name: kalamaps_webservice
