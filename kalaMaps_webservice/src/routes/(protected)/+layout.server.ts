@@ -37,34 +37,32 @@ export const load = async (event: RequestEvent) => {
     
     // 3. Handle cache status
     if (!cachedData) {
-        return handleCacheMiss(sessionId, fetch, currentPath, reqId);
+        return handleCacheMiss(event, sessionId, currentPath, reqId);
     }
     
     // Update path in cache and check if it changed
     const pathChanged = sessionCache.setPath(sessionId, currentPath);
     
-    // 4. Refresh user data if needed
+    // 4. Refresh user and device data if needed
     let userData = cachedData.user;
-    if (pathChanged || needsUserRefresh) {
-        userData = await verifyUserSession(sessionId, fetch, reqId);
-    }
-    
-    // 5. Refresh device data if needed
-    let authorizedDevices: FrontendDevice[] = [];
-    
-    if (pathChanged || needsUserRefresh || needsDeviceRefresh || !cachedData.authorizedDeviceIds) {
-        // Devices need refresh
+    let authorizedDevices = cachedData.authorizedDevices || [];
+
+    const needsDataRefresh = pathChanged || needsUserRefresh || needsDeviceRefresh;
+
+    if (needsDataRefresh) {
+        logger.debug(`LAYOUT LOAD [${reqId}]: Refreshing session data...`, { pathChanged, needsUserRefresh, needsDeviceRefresh });
+        // Refresh user data
+        userData = await verifyUserSession(event, sessionId, reqId);
+        
+        // Refresh device data
         authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
         
-        // Update cache with fresh data
+        // Update cache with the fresh data
         updateSessionCache(sessionId, userData, authorizedDevices, currentPath, reqId);
-    } else {
-        // Devices don't need refresh, but we still need to fetch them to return full objects
-        // This is because we only cache IDs but need to return full objects
-        authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);
     }
-    
-    // 6. Return data to layout
+
+    // 5. Return data to layout
+    logger.debug(`LAYOUT LOAD [${reqId}]: Returning data to layout`, { user: !!userData, deviceCount: authorizedDevices.length });
     return { 
         user: userData, 
         authorizedDevices 
@@ -75,15 +73,16 @@ export const load = async (event: RequestEvent) => {
  * Handle the case when there's no cached data
  */
 async function handleCacheMiss(
+    event: RequestEvent,
     sessionId: string,
-    fetch: typeof globalThis.fetch,
     currentPath: string,
     reqId: string
 ) {
+    const { fetch } = event;
     logger.debug(`LAYOUT LOAD [${reqId}]: Cache miss. Verifying session and fetching devices...`);
     
     // Verify session
-    const userData = await verifyUserSession(sessionId, fetch, reqId);
+    const userData = await verifyUserSession(event, sessionId, reqId);
     
     // Fetch devices
     const authorizedDevices = await fetchAuthorizedDevices(fetch, reqId);

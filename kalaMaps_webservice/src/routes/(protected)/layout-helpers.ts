@@ -105,13 +105,16 @@ export async function fetchAuthorizedDevices(
  * @returns User data if successful
  * @throws Redirect to login page if unsuccessful
  */
-export async function verifyUserSession(sessionId: string, fetch: typeof globalThis.fetch, reqId: string): Promise<any> {
+export async function verifyUserSession(event: RequestEvent, sessionId: string, reqId: string): Promise<any> {
+    const { cookies, fetch } = event;
     const result = await verifySession(sessionId, fetch);
     logger.debug(`LAYOUT LOAD [${reqId}]: Verification result`, { success: result.success });
     
     if (!result.success) {
         logger.warn(`LAYOUT LOAD [${reqId}]: Verification failed, deleting cache & redirecting`);
         sessionCache.delete(sessionId);
+        // Clear the invalid cookie from the browser
+        cookies.delete(traccarConfig.sessionCookie, { path: '/' });
         throw redirect(303, '/');
     }
     
@@ -133,12 +136,11 @@ export function updateSessionCache(
     currentPath: string,
     reqId: string
 ): void {
-    const deviceIdsToCache = devices.map((d) => d.id);
     logger.debug(`LAYOUT LOAD [${reqId}]: Storing data in cache.`);
     
     sessionCache.set(
         sessionId,
-        { user: userData, authorizedDeviceIds: deviceIdsToCache },
+        { user: userData, authorizedDevices: devices },
         currentPath
     );
 }

@@ -1,65 +1,23 @@
-import { verifySession } from '$lib/server/auth';
-import { PUBLIC_ROUTE_PATHS } from '$lib/routes/constants';
-import { TRACCAR_SESSION_COOKIE } from '$env/static/private';
-import { redirect, type Handle, error as skError } from '@sveltejs/kit';
-import type { UserSessionData } from '$lib/auth/types';
 
 
-
-// Define prefixes for routes that should be treated as public (e.g., static assets)
-const PUBLIC_PREFIXES: string[] = [
-	'/images/', // Example: Public images
-	'/favicon.png'
-];
-
-// --- SvelteKit Handle Hook ---
 /**
- * Basic hook. Authentication/Authorization for specific route groups
- * should be handled by layout.server.ts files within those groups.
+ * SvelteKit server-side hooks.
+ *
+ * Note: Global session verification has been removed from this file.
+ * Authentication and authorization are now handled by the `(protected)` layout
+ * in `src/routes/(protected)/+layout.server.ts`.
+ *
+ * This ensures that only protected routes trigger session verification,
+ * centralizing the logic and preventing unnecessary checks on public pages.
  */
-export const handle: Handle = async ({ event, resolve }) => {
-	const pathname = event.url.pathname;
-	const { fetch } = event; // Destructure fetch
 
-	// Check if the route is explicitly public or starts with a public prefix
-	const isPublicRoute =
-		PUBLIC_ROUTE_PATHS.includes(pathname as any) ||
-		PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+// This file is intentionally left simple. If you need to add other global
+// hooks (like logging, theming, etc.), you can do so here. For now,
+// we export an empty handle function or nothing at all, as auth is handled
+// at the layout level.
 
-	// Allow access to public routes without session check
-	if (isPublicRoute) {
-		return resolve(event);
-	}
-
-	// For all other routes, verify the session
-	const sessionId = event.cookies.get(TRACCAR_SESSION_COOKIE);
-
-	if (!sessionId) {
-		// console.debug(`Hooks: No session cookie (${TRACCAR_SESSION_COOKIE}) found for protected route ${pathname}, redirecting to root.`);
-		throw redirect(303, '/'); // Use 303 for GET requests following POST redirect logic
-	}
-
-	try {
-		const result = await verifySession(sessionId, fetch);
-
-		if (!result.success || !result.data) {
-			event.cookies.set(TRACCAR_SESSION_COOKIE, '', {
-				path: '/',
-				maxAge: 0
-			});
-			throw redirect(303, '/');
-		}
-
-		event.locals.user = result.data as UserSessionData;
-	} catch (error: any) {
-		if (error?.status >= 300 && error?.status < 400 && error?.location) {
-			throw error; // Re-throw redirects
-		}
-
-		console.error(`Hooks: Error verifying session for path ${pathname}:`, error);
-		throw skError(500, 'Session verification failed');
-	}
-
-	// Proceed with resolving the request for authenticated users
-	return resolve(event);
-};
+// You can leave this file empty or with just the comment block if no hooks are needed.
+// export const handle: Handle = async ({ event, resolve }) => {
+// 	// ... other non-auth hooks
+// 	return resolve(event);
+// };
