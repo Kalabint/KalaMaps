@@ -12,6 +12,7 @@
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
+	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 
 	import {
 		subDays, // Re-add subDays specifically for initial state
@@ -465,6 +466,7 @@
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
+		<FuturePositionStats />
 	</div>
 </div>
 

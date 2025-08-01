@@ -200,6 +200,3 @@ def query():
 # Register blueprint
 app.register_blueprint(blueprint, url_prefix='/api')
 
-if __name__ == '__main__':
-    context = ('cert.pem', 'key.pem')  # Path to the SSL certificate and key files
-    app.run(host='0.0.0.0', port=5000, ssl_context=context)

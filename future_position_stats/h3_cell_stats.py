@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 Base = declarative_base()
 
 # PostgreSQL connection details
-db_url = 'postgresql://traccar_user:changeme@127.0.0.1:5445/traccar_db'
+db_url = 'postgresql://traccar_user:changeme@kalamaps_postgis:5432/traccar_db'
 engine = create_engine(db_url)
 Session = sessionmaker(bind=engine)
 

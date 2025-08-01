@@ -122,7 +122,16 @@ services:
       - kalamaps_postgis
       - traccar_server
 
-
+  future_position_stats:
+    container_name: future_position_stats
+    build: ./future_position_stats
+    networks:
+      - kalamaps_network
+    restart: unless-stopped
+    depends_on:
+      kalamaps_postgis:
+        condition: service_healthy
+        
 networks:
   kalamaps_network:
     driver: bridge
