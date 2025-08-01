@@ -9,7 +9,7 @@ import { browser } from '$app/environment';
 
 const TRANSITION_DURATION = {
     NORMAL: 800,
-    IMMEDIATE: 50,
+    IMMEDIATE: 660,
     FOLLOW: 800
 };
 const POSITION_TOLERANCE = 0.000001;
@@ -68,6 +68,9 @@ export class ViewportManager {
     
     public followDevice(deviceId: number): void {
         console.log(`[ViewportManager] Command: followDevice(${deviceId})`);
+
+        // If there's a new follow device incoming, cancel the current one.
+        this.cancelCurrentTransition();
         
         if (this.currentFollowedDeviceId === deviceId) {
             console.log(`[ViewportManager] Already following device ${deviceId}`);
@@ -246,6 +249,9 @@ export class ViewportManager {
         
         if (this.isTransitioning) {
             this.map.stop();
+            this.isTransitioning = false;
+            this.currentPriority = null;
+            console.log('[ViewportManager] Transition cancelled and state reset');
         }
     }
     
