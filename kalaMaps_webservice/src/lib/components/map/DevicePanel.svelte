@@ -22,10 +22,7 @@
 		toggleDevice: { deviceId: number; checked: boolean };
 	}>();
 
-	let currentFollowedDeviceId: number | null = null;
-	followDevice.subscribe((value) => {
-		currentFollowedDeviceId = value;
-	});
+
 
 	const toggleCheckbox = (deviceId: number, checked: boolean) => {
 		dispatch('toggleDevice', { deviceId, checked });
@@ -40,8 +37,10 @@
 	}
 
 	function toggleFollow(deviceId: number) {
-		followDevice.set(currentFollowedDeviceId === deviceId ? null : deviceId);
+		followDevice.set($followDevice === deviceId ? null : deviceId);
 	}
+
+	$: currentFollowedDeviceId = $followDevice;
 </script>
 
 <div class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm">
