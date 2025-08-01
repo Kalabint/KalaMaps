@@ -25,6 +25,49 @@ function getPool() {
 const KNOTS_TO_KMH = 1.852;
 const DEFAULT_H3_RESOLUTION = 11;
 
+// Pick the 45°-wide direction bin whose midpoint is *closest* to the given course.
+// This mirrors the Python implementation (bin_courses) and avoids order-bias:
+//   0-90   (mid 45)
+//   45-135 (mid 90)
+//   90-180 (mid 135)
+//   135-225 (mid 180)
+//   180-270 (mid 225)
+//   225-315 (mid 270)
+//   270-360 (mid 315)
+//   315-45  (mid 0 / 360) – wrap-around
+function getDirectionBin(course: number | null): string {
+	if (course === null || isNaN(course)) return '0-360';
+	// Ensure 0 ≤ course < 360
+	const deg = ((course % 360) + 360) % 360;
+
+	// Define bins with their midpoints for quick closest-distance lookup
+	const bins: { label: string; start: number; end: number; mid: number }[] = [
+		{ label: '0-90', start: 0, end: 90, mid: 45 },
+		{ label: '45-135', start: 45, end: 135, mid: 90 },
+		{ label: '90-180', start: 90, end: 180, mid: 135 },
+		{ label: '135-225', start: 135, end: 225, mid: 180 },
+		{ label: '180-270', start: 180, end: 270, mid: 225 },
+		{ label: '225-315', start: 225, end: 315, mid: 270 },
+		{ label: '270-360', start: 270, end: 360, mid: 315 },
+		{ label: '315-45', start: 315, end: 405, mid: 360 } // 360 treated as wrap-around
+	];
+
+	// Find bin that actually covers the angle (allowing overlap up to 45°)
+	// and minimize angular distance to its midpoint.
+	let best = bins[0];
+	let bestDist = 360;
+	for (const b of bins) {
+		const inRange = deg >= b.start % 360 && deg < b.end % 360 || (b.end > 360 && (deg >= b.start || deg < b.end - 360));
+		if (!inRange) continue;
+		const d = Math.min(Math.abs(deg - b.mid), 360 - Math.abs(deg - b.mid));
+		if (d < bestDist) {
+			best = b;
+			bestDist = d;
+		}
+	}
+	return best.label;
+}
+
 /**
  * GET /protected/api/fuposta
  * Replicates the core logic of the fuposta.py API.
@@ -39,7 +82,7 @@ export const GET = async (event: RequestEvent) => {
 	// --- 1. Get and Validate Parameters ---
 	const latStr = url.searchParams.get('lat');
 	const lonStr = url.searchParams.get('lon');
-	// const courseStr = url.searchParams.get('course'); // TODO: Add course filtering later if needed
+	const courseStr = url.searchParams.get('course'); // optional
 	const h3Resolution = DEFAULT_H3_RESOLUTION; // Use default for now
 
 	if (!latStr || !lonStr) {
@@ -49,6 +92,12 @@ export const GET = async (event: RequestEvent) => {
 
 	const lat = parseFloat(latStr);
 	const lon = parseFloat(lonStr);
+	const courseParam: number | null = courseStr !== null ? Number(courseStr) : null;
+
+	if (courseParam !== null && (isNaN(courseParam) || courseParam < 0 || courseParam >= 360)) {
+		logger.warn(`API /fuposta [${reqId}]: Invalid course parameter.`, { courseParam });
+		throw error(400, 'Invalid course parameter');
+	}
 
 	if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
 		logger.warn(`API /fuposta [${reqId}]: Invalid lat/lon parameters.`, { lat, lon });
@@ -120,12 +169,19 @@ export const GET = async (event: RequestEvent) => {
 
 	const speedsKmh: number[] = [];
 	const courses: (number | null)[] = [];
+	const requestedBin = getDirectionBin(courseParam);
 
 	for (const row of queryResult.rows) {
+		const rowCourse: number | null = row.course !== null && row.course !== undefined ? Number(row.course) : null;
+		// When client supplied a course, keep only rows that fall into the same bin
+		if (courseParam !== null && getDirectionBin(rowCourse) !== requestedBin) {
+			continue;
+		}
+
 		if (row.speed !== null && row.speed !== undefined) {
 			speedsKmh.push(Number(row.speed) * KNOTS_TO_KMH);
 		}
-		courses.push(row.course !== null && row.course !== undefined ? Number(row.course) : null);
+		courses.push(rowCourse);
 	}
 
 	// --- 5. Return Data with Basic Stats ---
@@ -135,12 +191,12 @@ export const GET = async (event: RequestEvent) => {
 		h3Resolution: h3Resolution,
 		requestedLat: lat,
 		requestedLon: lon,
-		dataCount: queryResult.rows.length, // Keep top-level count for now
+		dataCount: speedsKmh.length, // reflect post-filtering count
 		// speedsKmh: speedsKmh, // Optional: Remove raw data if not needed by client
 		// courses: courses,   // Optional: Remove raw data if not needed by client
 		// Add a basic statistics object
 		statistics: {
-			count: queryResult.rows.length // Example stat
+			count: speedsKmh.length // Example stat
 			// Add other calculated stats here later (avg_speed, etc.)
 		}
 	};
