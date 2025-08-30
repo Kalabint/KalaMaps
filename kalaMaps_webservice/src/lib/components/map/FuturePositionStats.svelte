@@ -10,9 +10,14 @@
     import { futurePositionStatsConfig } from '$lib/publicConfig';
     import { isMobile } from '$lib/stores/ui';
     let isTransparent = false;
+    let isVisible = true; // Used to hide the component on double-click
 
     function toggleTransparency() {
         isTransparent = !isTransparent;
+    }
+
+    function hideComponent() {
+        isVisible = false;
     }
     console.log('[FuturePositionStats] FuturePositionStats.svelte script executing');
 
@@ -242,7 +247,8 @@
     });
   
     $: if ($followDevice) {
-      // When a new device is followed, trigger an immediate data update.
+      // When a new device is followed, reset visibility and trigger an immediate data update.
+      isVisible = true;
       updateApiData();
     } else {
       // When unfollowed, clean up the component state.
@@ -260,8 +266,8 @@
      */
   </script>
   
-  {#if $followDevice && apiData}
-    <div class="api-data" class:transparent={isTransparent} class:mobile={$isMobile} on:click={toggleTransparency}>
+  {#if $followDevice && apiData && isVisible}
+    <div class="api-data" class:transparent={isTransparent} class:mobile={$isMobile} on:click={toggleTransparency} on:dblclick|stopPropagation={hideComponent}>
       <svg id="boxplot"></svg>
     </div>
   {/if}
