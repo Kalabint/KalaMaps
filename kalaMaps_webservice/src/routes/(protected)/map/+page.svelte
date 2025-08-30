@@ -13,6 +13,9 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import { handleMapClick } from '$lib/utils/osrm_router.js';
+	import { routeLayerData } from '$lib/stores/shared';
+	import { PathLayer } from '@deck.gl/layers';
 
 	import {
 		subDays, // Re-add subDays specifically for initial state
@@ -249,7 +252,8 @@
 				// billboard: true, // Remove billboard when using sizeUnits: 'meters'
 			}
 		}
-	].filter((config) => config !== null); // Filter out any potential null configs
+	].filter((config) => config !== null)
+		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })));
 
 	// *** Reactive Statement to Trigger Data Processing ***
 	$: if (browser && $LiveData) {
@@ -461,7 +465,12 @@
 
 	<div class="map-container" bind:this={mapContainer}>
 		{#if map}
-			<DeckGLOverlay bind:this={deckOverlayComponent} {map} layerConfigs={deckLayerConfigs} />
+			<DeckGLOverlay
+				bind:this={deckOverlayComponent}
+				{map}
+				layerConfigs={deckLayerConfigs}
+				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
+			/>
 		{:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}

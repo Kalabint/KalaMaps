@@ -5,7 +5,7 @@
 	// Layer types that the factory function might create
 	import { MVTLayer, TileLayer, type TileLayerProps, H3HexagonLayer } from '@deck.gl/geo-layers';
 	// Import specific layer types we need
-	import { IconLayer, ScatterplotLayer } from '@deck.gl/layers';
+	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
 	import { MapboxOverlay } from '@deck.gl/mapbox';
 	import { DataFilterExtension } from '@deck.gl/extensions';
@@ -87,13 +87,13 @@
 
 		switch (config.type) {
 			case 'MVTLayer':
-				return new MVTLayer(commonProps);
+				return new MVTLayer({ ...commonProps, ...config });
 
 			case 'H3HexagonLayer':
-				return new H3HexagonLayer(commonProps);
+				return new H3HexagonLayer({ ...commonProps, ...config });
 
 			case 'ScatterplotLayer':
-				return new ScatterplotLayer({
+				return new ScatterplotLayer({ ...config,
 					...commonProps,
 					// Default accessors if not provided in config.props
 					getPosition: commonProps.getPosition ?? ((d: any) => d.position),
@@ -104,7 +104,7 @@
 				});
 
 			case 'IconLayer':
-				return new IconLayer({
+				return new IconLayer({ ...config,
 					...commonProps,
 					iconAtlas:
 						commonProps.iconAtlas ??
@@ -118,9 +118,11 @@
 					getIcon: commonProps.getIcon ?? ((d: any) => d.icon ?? 'marker'),
 					getSize: commonProps.getSize ?? ((d: any) => d.size ?? 20),
 					getColor: commonProps.getColor ?? ((d: any) => d.color ?? [0, 0, 0, 255]),
-					sizeScale: commonProps.sizeScale ?? 1, // Ensure sizeScale is defined
-					getSize: commonProps.getSize ?? 20 // Ensure getSize returns a number
+					sizeScale: commonProps.sizeScale ?? 1 // Ensure sizeScale is defined
 				});
+
+			case 'PathLayer':
+				return new PathLayer({ ...commonProps, ...config });
 
 			// --- Add cases for other layer types here ---
 			// case 'TileLayer':
@@ -138,6 +140,9 @@
 	onMount(() => {
 		if (map) {
 			deckOverlay = new MapboxOverlay({
+				onClick: (info, event) => {
+					dispatch('click', { info, event });
+				},
 				interleaved: true,
 				layers: layers // Initial layers
 			});

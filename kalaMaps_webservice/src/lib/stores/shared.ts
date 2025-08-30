@@ -18,9 +18,6 @@ export const websocket_connection_lost = writable<boolean>(false);
 // ID of the device to follow, or null
 export const followDevice = writable<number | null>(null);
 
-// Array of device IDs that are currently selected for viewing
-export const selectedDeviceIDs = writable<number[]>([]);
-
 // --- Deck.gl Layer Data Stores ---
 
 // Data formatted for ScatterplotLayer (example)
@@ -28,3 +25,9 @@ export const scatterplot_data = writable<any[]>([]);
 
 // Data formatted for IconLayer (example)
 export const iconLayer_data = writable<any[]>([]);
+
+// Data formatted for the route PathLayer
+export const routeLayerData = writable<any[]>([]);
+
+// Points for the OSRM route query
+export const routePoints = writable<any[]>([]);

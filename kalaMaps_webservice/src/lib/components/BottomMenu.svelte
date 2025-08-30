@@ -4,6 +4,8 @@
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
 
+	export let routing = false;
+
 	const dispatch = createEventDispatcher();
 
 	// --- Responsive helper ---
@@ -32,6 +34,7 @@
 	// Menu items with Material Icons class names
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
+		{ id: 'route', label: 'Route', icon: 'directions', action: 'toggleRouting' },
 		{ id: 'reports', label: 'Reports', icon: 'description', path: '/h3-stats' },
 		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
 		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
@@ -59,7 +62,10 @@
 	<div class="menu-items">
 		{#each menuItems as item}
 			<button
-				class="menu-item {currentPath.startsWith(item.path || '') ? 'active' : ''}"
+				class="menu-item"
+				class:active={
+					(item.path && currentPath.startsWith(item.path)) || (item.id === 'route' && routing)
+				}
 				on:click={() => handleAction(item)}
 				aria-label={item.label}
 			>

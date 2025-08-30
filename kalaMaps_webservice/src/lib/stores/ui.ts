@@ -24,3 +24,8 @@ import { writable } from 'svelte/store';
  * A store to control the visibility of the sidebar on mobile devices.
  */
 export const isMobileSidebarOpen = writable(false);
+
+/**
+ * A store to control whether OSRM routing mode is active.
+ */
+export const routingMode = writable(false);

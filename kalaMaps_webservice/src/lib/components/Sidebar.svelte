@@ -7,12 +7,7 @@
 	// Store for selected device IDs (shared across app)
 	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
-
-	// Props to receive data from the page
-	export let devices: any[] = [];
-	export let selectedDeviceIDs: number[] = [];
-	export let t_start: Date;
-	export let t_end: Date;
+	import { routingMode } from '$lib/stores/ui';
 
 	// State to manage panel visibility
 	// Initialize based on viewport, but allow user to change it
@@ -122,6 +117,8 @@
 
 	<!-- Bottom navigation strip always visible -->
 	<BottomMenu
+		routing={$routingMode}
+		on:toggleRouting={() => routingMode.update((mode: boolean) => !mode)}
 		on:toggleDates={() => {
 			datePanelOpen = !datePanelOpen;
 			if (datePanelOpen) devicePanelOpen = false;
