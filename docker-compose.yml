@@ -42,13 +42,20 @@ services:
       traefik.tcp.routers.traccar_teltonika_clients_secure.tls.certresolver: http
 
 
+    env_file:
+      - .env
+    environment:
+      - CONFIG_USE_ENVIRONMENT_VARIABLES=true
+      - DATABASE_DRIVER=org.postgresql.Driver
+      - DATABASE_URL=jdbc:postgresql://kalamaps_postgis:5432/traccar_db
+      - DATABASE_USER=${POSTGRES_USER}
+      - DATABASE_PASSWORD=${POSTGRES_PASSWORD}
     volumes:
       - ./traccar_server/logs:/opt/traccar/logs
-      - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
+      - ./traccar_server/config/traccar_config.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
       - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
-      - ./traccar_server/config/devices.xlsx:/opt/traccar/templates/export/devices.xlsx:ro
 
     ports:
       - "27889:8082"
@@ -63,12 +70,14 @@ services:
   kalamaps_postgis:
     container_name: kalaMaps_postgis
     build: ./postgis/build
+    env_file:
+      - .env
     environment:
-      - POSTGRES_USER=traccar_user
-      - POSTGRES_PASSWORD=changeme
-      - POSTGRES_DB=traccar_db
-      - TRACKINTEL_DB=trackintel_db
-      - TRACKINTEL_USER=trackintel_user
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - TRACKINTEL_DB=${TRACKINTEL_DB}
+      - TRACKINTEL_USER=${TRACKINTEL_USER}
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
       - ./backup:/backup
@@ -115,6 +124,8 @@ services:
       traefik.http.routers.kalamaps_webservice_secure.tls: true
       traefik.http.routers.kalamaps_webservice_secure.tls.certresolver: http
   
+    env_file:
+      - .env
     environment:
       - NODE_ENV=production
     volumes:
@@ -127,6 +138,8 @@ services:
   future_position_stats:
     container_name: future_position_stats
     build: ./future_position_stats
+    env_file:
+      - .env
     networks:
       - kalamaps_network
     restart: unless-stopped

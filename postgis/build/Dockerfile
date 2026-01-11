@@ -6,8 +6,7 @@ FROM postgis/postgis:${POSTGRES_VERSION}-${POSTGIS_VERSION}
 
 # ---- Environment variables ----
 ENV POSTGRES_DB=traccar_db \
-    POSTGRES_USER=traccar_user \
-    POSTGRES_PASSWORD=your_secure_password_here
+    POSTGRES_USER=traccar_user
 
 USER root
 
