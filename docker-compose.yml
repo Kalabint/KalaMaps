@@ -47,6 +47,7 @@ services:
       - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
+      - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
       - ./traccar_server/config/devices.xlsx:/opt/traccar/templates/export/devices.xlsx:ro
 
     ports:
@@ -69,8 +70,9 @@ services:
       - TRACKINTEL_DB=trackintel_db
       - TRACKINTEL_USER=trackintel_user
     volumes:
-      - ./postgis/data17:/var/lib/postgresql/data
+      - ./postgis/data:/var/lib/postgresql/data
       - ./backup:/backup
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb,pg_cron", "-c", "cron.database_name=traccar_db"]
 
     networks:
       - kalamaps_network
