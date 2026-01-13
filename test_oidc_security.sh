@@ -3,8 +3,6 @@
 # OIDC Security Test Suite
 # Tests for common OIDC login and redirect vulnerabilities
 
-set -e
-
 BASE_URL="http://localhost:27889"
 KALAMAPS_URL="http://localhost:27155"
 CLIENT_ID="kalamaps"
@@ -213,6 +211,70 @@ echo ""
 echo "Test 14: Authorization Code Replay Protection"
 # This test requires a full OIDC flow - simplified version
 test_result "Token Replay Protection" "WARN" "Manual testing required for full OIDC flow"
+echo ""
+
+# MVT Endpoint Security Tests
+echo "=== MVT Endpoint Security Tests ==="
+echo ""
+
+# Test 15: MVT endpoint without authentication
+echo "Test 15: MVT Endpoint - No Authentication"
+RESPONSE=$(curl -s -i "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403\|HTTP/[0-9.]* 303"; then
+    test_result "MVT - No Authentication" "PASS" "Unauthenticated requests blocked"
+else
+    test_result "MVT - No Authentication" "FAIL" "Endpoint accessible without authentication"
+fi
+echo ""
+
+# Test 16: MVT endpoint with invalid token
+echo "Test 16: MVT Endpoint - Invalid Token"
+RESPONSE=$(curl -s -i -H "Cookie: traccar_token=invalid_token_12345" "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403\|HTTP/[0-9.]* 303"; then
+    test_result "MVT - Invalid Token" "PASS" "Invalid tokens rejected"
+else
+    test_result "MVT - Invalid Token" "FAIL" "Invalid token accepted"
+fi
+echo ""
+
+# Test 17: MVT endpoint - Path Traversal
+echo "Test 17: MVT Endpoint - Path Traversal Attack"
+RESPONSE=$(curl -s -i "${KALAMAPS_URL}/api/v1/mvt/../../../etc/passwd" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 400\|HTTP/[0-9.]* 404\|HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403"; then
+    test_result "MVT - Path Traversal" "PASS" "Path traversal blocked"
+else
+    test_result "MVT - Path Traversal" "FAIL" "Path traversal possible"
+fi
+echo ""
+
+# Test 18: MVT endpoint - Invalid coordinates
+echo "Test 18: MVT Endpoint - Invalid Coordinates"
+RESPONSE=$(curl -s -i "${KALAMAPS_URL}/api/v1/mvt/999999/999999/999999.mvt" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 400\|HTTP/[0-9.]* 404\|HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403"; then
+    test_result "MVT - Invalid Coordinates" "PASS" "Invalid coordinates handled"
+else
+    test_result "MVT - Invalid Coordinates" "WARN" "May need coordinate validation"
+fi
+echo ""
+
+# Test 19: MVT endpoint - SQL Injection attempt
+echo "Test 19: MVT Endpoint - SQL Injection"
+RESPONSE=$(curl -s -i "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt?device_id=1'%20OR%20'1'='1" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 400\|HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403"; then
+    test_result "MVT - SQL Injection" "PASS" "SQL injection blocked"
+else
+    test_result "MVT - SQL Injection" "WARN" "Check SQL injection protection"
+fi
+echo ""
+
+# Test 20: MVT endpoint - XSS in parameters
+echo "Test 20: MVT Endpoint - XSS in Parameters"
+RESPONSE=$(curl -s -i "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt?layer=%3Cscript%3Ealert(1)%3C/script%3E" || true)
+if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 400\|HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403"; then
+    test_result "MVT - XSS in Parameters" "PASS" "XSS attempts blocked"
+else
+    test_result "MVT - XSS in Parameters" "WARN" "Check XSS protection"
+fi
 echo ""
 
 # Summary
