@@ -173,15 +173,85 @@ else
 fi
 echo ""
 
+# Track test results
+PASSED=0
+FAILED=0
+TOTAL=0
+
 echo "=== Test Summary ==="
-echo "✅ OIDC authorization flow"
-echo "✅ Token exchange"
-echo "✅ Bearer token authentication"
-echo "✅ KalaMaps callback and protected routes"
-echo "✅ URL parameter preservation"
-echo "✅ Logout functionality"
+
+# Test 1-2: Authorization and Login
+if [ ! -z "$CODE" ]; then
+    echo "✅ OIDC authorization flow"
+    ((PASSED++))
+else
+    echo "❌ OIDC authorization flow"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 3: Token exchange
+if [ ! -z "$ACCESS_TOKEN" ]; then
+    echo "✅ Token exchange"
+    ((PASSED++))
+else
+    echo "❌ Token exchange"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 4: Bearer token authentication
+if [ ! -z "$USER_SUB" ] && [ ! -z "$USER_NAME" ]; then
+    echo "✅ Bearer token authentication"
+    ((PASSED++))
+else
+    echo "❌ Bearer token authentication"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 5: KalaMaps callback
+if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
+    echo "✅ KalaMaps callback and protected routes"
+    ((PASSED++))
+else
+    echo "❌ KalaMaps callback and protected routes"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 6: URL parameter preservation
+if echo "$REDIRECT_LOC" | grep -q "longitude"; then
+    echo "✅ URL parameter preservation"
+    ((PASSED++))
+else
+    echo "❌ URL parameter preservation"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 7: Logout functionality
+if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
+    echo "✅ Logout functionality"
+    ((PASSED++))
+else
+    echo "❌ Logout functionality"
+    ((FAILED++))
+fi
+((TOTAL++))
+
 echo ""
-echo "=== Test Complete ==="
+echo "Results: $PASSED/$TOTAL tests passed"
+if [ $FAILED -gt 0 ]; then
+    echo "⚠️  $FAILED test(s) failed - review output above"
+    echo ""
+    echo "=== Test Complete with Failures ==="
+    exit 1
+else
+    echo ""
+    echo "=== All Tests Passed ==="
+    exit 0
+fi
 
 # Cleanup
 rm -f /tmp/traccar_cookies.txt /tmp/kalamaps_cookies.txt /tmp/after_logout.txt

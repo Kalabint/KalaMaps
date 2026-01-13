@@ -52,77 +52,117 @@ echo ""
 echo "=== Testing MVT Endpoint with Device Filtering ==="
 echo ""
 
+# Track test results
+PASSED=0
+FAILED=0
+WARNINGS=0
+TOTAL=5
+
 # Test 1: Valid authorized devices (1, 3)
 echo "Test 1: Request authorized devices (1, 3)"
-RESPONSE=$(curl -s -i -b cookies_hammer_oidc.txt \
+RESPONSE_1=$(curl -s -i -b cookies_hammer_oidc.txt \
     "http://localhost:27155/api/v1/mvt/10/512/512.mvt?device_ids=1,3" 2>&1)
-STATUS=$(echo "$RESPONSE" | grep "HTTP" | head -1)
+STATUS=$(echo "$RESPONSE_1" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
-if echo "$RESPONSE" | grep -q "200 OK\|204 No Content"; then
+if echo "$RESPONSE_1" | grep -q "200 OK\|204 No Content"; then
     echo "   ✅ PASS: Authorized devices accessible"
+    TEST_1_PASS=1
+    ((PASSED++))
 else
     echo "   ❌ FAIL: Should allow authorized devices"
+    TEST_1_PASS=0
+    ((FAILED++))
 fi
 echo ""
 
 # Test 2: Unauthorized device (4)
 echo "Test 2: Request unauthorized device (4)"
-RESPONSE=$(curl -s -i -b cookies_hammer_oidc.txt \
+RESPONSE_2=$(curl -s -i -b cookies_hammer_oidc.txt \
     "http://localhost:27155/api/v1/mvt/10/512/512.mvt?device_ids=4" 2>&1)
-STATUS=$(echo "$RESPONSE" | grep "HTTP" | head -1)
+STATUS=$(echo "$RESPONSE_2" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
-if echo "$RESPONSE" | grep -q "204 No Content"; then
+if echo "$RESPONSE_2" | grep -q "204 No Content"; then
     echo "   ✅ PASS: Unauthorized device filtered out (204 No Content)"
-elif echo "$RESPONSE" | grep -q "401\|403"; then
+    TEST_2_PASS=1
+    ((PASSED++))
+elif echo "$RESPONSE_2" | grep -q "401\|403"; then
     echo "   ✅ PASS: Unauthorized device blocked"
+    TEST_2_PASS=1
+    ((PASSED++))
 else
     echo "   ⚠️  WARN: Check if device was properly filtered"
+    TEST_2_PASS=2
+    ((WARNINGS++))
 fi
 echo ""
 
 # Test 3: Mix of authorized (1,3) and unauthorized (4)
 echo "Test 3: Request mix of authorized (1,3) and unauthorized (4)"
-RESPONSE=$(curl -s -i -b cookies_hammer_oidc.txt \
+RESPONSE_3=$(curl -s -i -b cookies_hammer_oidc.txt \
     "http://localhost:27155/api/v1/mvt/10/512/512.mvt?device_ids=1,3,4" 2>&1)
-STATUS=$(echo "$RESPONSE" | grep "HTTP" | head -1)
+STATUS=$(echo "$RESPONSE_3" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
-if echo "$RESPONSE" | grep -q "200 OK\|204 No Content"; then
+if echo "$RESPONSE_3" | grep -q "200 OK\|204 No Content"; then
     echo "   ✅ PASS: Endpoint filters unauthorized devices (should only show 1,3)"
+    TEST_3_PASS=1
+    ((PASSED++))
 else
     echo "   ❌ FAIL: Should filter and show only authorized devices"
+    TEST_3_PASS=0
+    ((FAILED++))
 fi
 echo ""
 
 # Test 4: SQL Injection attempt
 echo "Test 4: SQL Injection attempt (1' OR '1'='1)"
-RESPONSE=$(curl -s -i -b cookies_hammer_oidc.txt \
+RESPONSE_4=$(curl -s -i -b cookies_hammer_oidc.txt \
     "http://localhost:27155/api/v1/mvt/10/512/512.mvt?device_ids=1'%20OR%20'1'='1" 2>&1)
-STATUS=$(echo "$RESPONSE" | grep "HTTP" | head -1)
+STATUS=$(echo "$RESPONSE_4" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
-if echo "$RESPONSE" | grep -q "400\|401\|403\|204"; then
+if echo "$RESPONSE_4" | grep -q "400\|401\|403\|204"; then
     echo "   ✅ PASS: SQL injection blocked or filtered"
+    TEST_4_PASS=1
+    ((PASSED++))
 else
     echo "   ❌ FAIL: SQL injection may have succeeded"
+    TEST_4_PASS=0
+    ((FAILED++))
 fi
 echo ""
 
 # Test 5: Empty device_ids (should return all authorized)
 echo "Test 5: No device_ids parameter (should return all authorized devices)"
-RESPONSE=$(curl -s -i -b cookies_hammer_oidc.txt \
+RESPONSE_5=$(curl -s -i -b cookies_hammer_oidc.txt \
     "http://localhost:27155/api/v1/mvt/10/512/512.mvt" 2>&1)
-STATUS=$(echo "$RESPONSE" | grep "HTTP" | head -1)
+STATUS=$(echo "$RESPONSE_5" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
-if echo "$RESPONSE" | grep -q "200 OK\|204 No Content"; then
+if echo "$RESPONSE_5" | grep -q "200 OK\|204 No Content"; then
     echo "   ✅ PASS: Returns all authorized devices"
+    TEST_5_PASS=1
+    ((PASSED++))
 else
     echo "   ❌ FAIL: Should return authorized devices"
+    TEST_5_PASS=0
+    ((FAILED++))
 fi
 echo ""
 
-echo "=== Test Complete ==="
+echo "=== Test Summary ==="
+[ $TEST_1_PASS -eq 1 ] && echo "✅ Authorized devices accessible" || echo "❌ Authorized devices accessible"
+[ $TEST_2_PASS -eq 1 ] && echo "✅ Unauthorized device filtering" || [ $TEST_2_PASS -eq 2 ] && echo "⚠️  Unauthorized device filtering" || echo "❌ Unauthorized device filtering"
+[ $TEST_3_PASS -eq 1 ] && echo "✅ Mixed device filtering" || echo "❌ Mixed device filtering"
+[ $TEST_4_PASS -eq 1 ] && echo "✅ SQL injection protection" || echo "❌ SQL injection protection"
+[ $TEST_5_PASS -eq 1 ] && echo "✅ All authorized devices query" || echo "❌ All authorized devices query"
 echo ""
-echo "Summary:"
-echo "- Hammer user has access to devices: 1, 3"
-echo "- MVT endpoint should filter requests to only show authorized devices"
-echo "- SQL injection attempts should be blocked by parameterized queries"
-echo "- Unauthorized devices should be filtered out (not cause errors)"
+echo "Results: $PASSED/$TOTAL tests passed"
+[ $WARNINGS -gt 0 ] && echo "⚠️  $WARNINGS warning(s)"
+if [ $FAILED -gt 0 ]; then
+    echo "❌ $FAILED test(s) failed"
+    echo ""
+    echo "=== Test Complete with Failures ==="
+    exit 1
+else
+    echo ""
+    echo "=== All Tests Passed ==="
+    exit 0
+fi
