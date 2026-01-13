@@ -84,20 +84,33 @@ export async function verifyCredentials(username: string, password: string): Pro
  */
 export async function verifySession(
 	sessionId: string | null,
-	fetchFn: FetchFn = fetch // Add fetchFn with default
+	fetchFn: FetchFn = fetch, // Add fetchFn with default
+	bearerToken: string | null = null
 ): Promise<AuthResponse> {
-	if (!sessionId) {
-		return { success: false, message: 'No session ID provided' };
+	if (!sessionId && !bearerToken) {
+		return { success: false, message: 'No session ID or Bearer token provided' };
 	}
 
-	const verifyUrl = `${traccarConfig.apiUrl}/session`;
-	const headersToSend = { Cookie: `${traccarConfig.sessionCookie}=${sessionId}` };
+	// Use different endpoint for Bearer token (OIDC) vs session cookie
+	const verifyUrl = bearerToken 
+		? `${traccarConfig.apiUrl}/oidc/userinfo`
+		: `${traccarConfig.apiUrl}/session`;
+	
+	const headersToSend: Record<string, string> = {};
+	
+	// Use Bearer token if available (OIDC), otherwise use session cookie
+	if (bearerToken) {
+		headersToSend['Authorization'] = `Bearer ${bearerToken}`;
+	} else if (sessionId) {
+		headersToSend['Cookie'] = `${traccarConfig.sessionCookie}=${sessionId}`;
+	}
 
 	try {
 		logger.debug('[verifySession] Attempting verification', {
 			url: verifyUrl,
 			sessionId: sessionId,
-			headers: headersToSend
+			hasBearerToken: !!bearerToken,
+			headers: bearerToken ? { Authorization: 'Bearer ***' } : headersToSend
 		});
 
 		const response = await fetchFn(verifyUrl, {
@@ -148,23 +161,36 @@ export async function verifySession(
 // Simple function to check if user is authenticated
 // Modified to require fetchFn as it's called within RequestEvent context
 export async function checkAuth(event: RequestEvent, fetchFn: FetchFn) {
-	const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie) || null; // Use config
-	if (!rawSessionCookie) {
-		console.warn('No session ID found in cookies, redirecting to root');
+	// Check for OIDC token first, then session cookie
+	const bearerToken = event.cookies.get('traccar_token') || null;
+	const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie) || null;
+	
+	if (!bearerToken && !rawSessionCookie) {
+		console.warn('No session ID or Bearer token found in cookies, redirecting to root');
 		throw redirect(303, '/');
 	}
 
+	// If using Bearer token (OIDC), verify with that
+	if (bearerToken) {
+		const authResult = await verifySession(null, fetchFn, bearerToken);
+		if (!authResult.success) {
+			console.warn('checkAuth failed: Bearer token verification failed');
+			throw redirect(303, '/');
+		}
+		return authResult.data;
+	}
+
+	// Otherwise use session cookie
 	const cleanSessionId = extractJSessionId(rawSessionCookie);
 	if (!cleanSessionId) {
 		console.warn('checkAuth failed: Could not extract clean session ID');
 		throw redirect(303, '/');
 	}
 	console.log('Checking auth with session ID from cookies:', cleanSessionId);
-	console.log('Making request to:', `${traccarConfig.apiUrl}/session`); // Use config
-	console.log('With cookie header:', `${traccarConfig.sessionCookie}=${cleanSessionId}`); // Use config
+	console.log('Making request to:', `${traccarConfig.apiUrl}/session`);
+	console.log('With cookie header:', `${traccarConfig.sessionCookie}=${cleanSessionId}`);
 
 	const response = await fetchFn(`${traccarConfig.apiUrl}/session`, {
-		// Use fetchFn
 		method: 'GET',
 		headers: {
 			Cookie: `${traccarConfig.sessionCookie}=${cleanSessionId}` // Use config

@@ -1,6 +1,14 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import type { PageData } from './$types';
+
+	export let data: PageData = {
+		oidcEnabled: false,
+		oidcAuthUrl: '',
+		oidcClientId: '',
+		oidcRedirectUri: ''
+	};
 
 	let username = '';
 	let password = '';
@@ -10,6 +18,11 @@
 	// Check session on page load
 	onMount(async () => {
 		console.log('[+page.svelte onMount] Starting session check...');
+		
+		// Check for redirect parameter in URL
+		const urlParams = new URLSearchParams(window.location.search);
+		const redirectPath = urlParams.get('redirect');
+		
 		try {
 			const response = await fetch('/api/session', {
 				method: 'GET'
@@ -19,16 +32,19 @@
 			console.log('[+page.svelte onMount] Received response:', {
 				status: response.status,
 				ok: response.ok,
-				contentType: contentType
+				contentType: contentType,
+				redirectPath: redirectPath
 			});
 
 			// Check Content-Type BEFORE parsing JSON
 			if (response.ok && contentType && contentType.includes('application/json')) {
-				const data = await response.json();
-				console.log('[+page.svelte onMount] Parsed JSON data:', data);
-				if (data && data.valid) {
-					console.log('[+page.svelte onMount] Session is valid, redirecting to /map...');
-					goto('/map', { replaceState: true });
+				const responseData = await response.json();
+				console.log('[+page.svelte onMount] Parsed JSON data:', responseData);
+				if (responseData && responseData.valid) {
+					// If there's a redirect parameter, go there; otherwise go to /map
+					const destination = redirectPath || '/map';
+					console.log('[+page.svelte onMount] Session is valid, redirecting to:', destination);
+					goto(destination, { replaceState: true });
 				} else {
 					console.log(
 						'[+page.svelte onMount] Session check returned JSON but data was invalid or missing validity flag.'
@@ -43,6 +59,26 @@
 			console.error('[+page.svelte onMount] Session check fetch error:', e);
 		}
 	});
+
+	function handleOidcLogin() {
+		if (!data?.oidcAuthUrl || !data?.oidcClientId || !data?.oidcRedirectUri) {
+			console.error('OIDC configuration is missing');
+			error = 'OIDC is not properly configured';
+			return;
+		}
+		
+		const state = Math.random().toString(36).substring(7);
+		const scope = 'openid profile email';
+		
+		const authUrl = new URL(data.oidcAuthUrl);
+		authUrl.searchParams.set('client_id', data.oidcClientId);
+		authUrl.searchParams.set('redirect_uri', data.oidcRedirectUri);
+		authUrl.searchParams.set('response_type', 'code');
+		authUrl.searchParams.set('scope', scope);
+		authUrl.searchParams.set('state', state);
+		
+		window.location.href = authUrl.toString();
+	}
 
 	async function handleSubmit() {
 		loading = true;
@@ -64,15 +100,18 @@
 				return;
 			}
 
-			const data = await response.json();
+			const responseData = await response.json();
 
-			if (!data.success) {
-				error = data.message;
+			if (!responseData.success) {
+				error = responseData.message;
 				return;
 			}
 
-			// On successful login, go to /map
-			goto('/map', { replaceState: true });
+			// On successful login, check for redirect parameter
+			const urlParams = new URLSearchParams(window.location.search);
+			const redirectPath = urlParams.get('redirect');
+			const destination = redirectPath || '/map';
+			goto(destination, { replaceState: true });
 		} catch (e) {
 			error = 'An error occurred during login';
 			console.error('Login error:', e);
@@ -93,6 +132,20 @@
 		</div>
 		<h1>Welcome to KalaMaps</h1>
 		<p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
+
+		{#if data?.oidcEnabled}
+			<button class="oidc-button" on:click={handleOidcLogin} type="button">
+				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+					<polyline points="10 17 15 12 10 7"/>
+					<line x1="15" y1="12" x2="3" y2="12"/>
+				</svg>
+				Sign in with Traccar
+			</button>
+			<div class="divider">
+				<span>or</span>
+			</div>
+		{/if}
 
 		<form on:submit|preventDefault={handleSubmit}>
 			<input
@@ -212,6 +265,46 @@
 
 	input::placeholder {
 		color: #999;
+	}
+
+	.oidc-button {
+		width: 100%;
+		padding: 0.75rem;
+		background: #4CAF50;
+		color: white;
+		border: none;
+		border-radius: 6px;
+		font-size: 0.9375rem;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		transition: background 0.2s;
+	}
+
+	.oidc-button:hover {
+		background: #45a049;
+	}
+
+	.divider {
+		display: flex;
+		align-items: center;
+		text-align: center;
+		margin: 1rem 0;
+		color: #999;
+		font-size: 0.875rem;
+	}
+
+	.divider::before,
+	.divider::after {
+		content: '';
+		flex: 1;
+		border-bottom: 1px solid #e1e1e1;
+	}
+
+	.divider span {
+		padding: 0 0.75rem;
 	}
 
 	button {

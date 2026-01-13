@@ -18,3 +18,10 @@ postgis/upgrade/*
 postgis/trc_logs/*
 
 
+
+# Secrets and temporary files
+.env.secrets
+cookies*.txt
+*_test_results.txt
+traccar_server/web/
+kalaMaps_webservice/tests/shell/gps_data.csv.zip

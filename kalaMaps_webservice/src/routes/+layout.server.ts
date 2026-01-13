@@ -18,15 +18,20 @@ export const load = async (event: RequestEvent) => {
   }
 
 	// For all other routes, verify session
+	// Check for OIDC token first, then session cookie
+	const traccarToken = event.cookies.get('traccar_token') || null;
 	const sessionId = event.cookies.get(traccarConfig.sessionCookie) || null;
-	const result = await verifySession(sessionId, fetch);
+	
+	// Determine if we're using Bearer token or session cookie
+	const isBearerToken = traccarToken && (traccarToken.length > 100 || traccarToken.includes('.'));
+	
+	const result = isBearerToken
+		? await verifySession(null, fetch, traccarToken)
+		: await verifySession(sessionId, fetch);
 
 	if (!result.success) {
 		throw redirect(303, '/');
 	}
-  if (!result.success) {
-    throw redirect(303, PUBLIC_ROUTES.ROOT);
-  }
 
 	return {
 		user: result.data

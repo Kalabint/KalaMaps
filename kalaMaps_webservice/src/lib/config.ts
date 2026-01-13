@@ -76,3 +76,15 @@ export const h3ResolutionMap = {
 	11: parseInt(env.H3_RESOLUTION_11 || '11'), // ~35m cells
 	13: parseInt(env.H3_RESOLUTION_13 || '13') // ~10m cells
 } as const;
+
+// OIDC configuration
+export const oidcConfig = {
+	enabled: env.OIDC_ENABLED === 'true',
+	clientId: env.OIDC_CLIENT_ID || '',
+	clientSecret: env.OIDC_CLIENT_SECRET || '',
+	issuerUrl: env.OIDC_ISSUER_URL || '',
+	authorizationUrl: env.OIDC_AUTHORIZATION_URL || '',
+	tokenUrl: env.OIDC_TOKEN_URL || '',
+	userInfoUrl: env.OIDC_USERINFO_URL || '',
+	redirectUri: env.OIDC_REDIRECT_URI || ''
+} as const;

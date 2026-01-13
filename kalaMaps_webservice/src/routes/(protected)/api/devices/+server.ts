@@ -14,39 +14,27 @@ interface TraccarDevice {
 }
 
 export async function GET(event: RequestEvent) {
-	const { cookies, fetch: svelteFetch } = event;
+	const { locals, fetch: svelteFetch } = event;
 	const reqId = Math.random().toString(36).substring(2, 8);
-	logger.debug(`API /api/devices START [${reqId}]`);
+	logger.debug(`API /api/devices START [${reqId}]`, { userId: locals.user?.sub });
 
-	// 1. Get Session Cookie
-	const rawSessionCookie = cookies.get(traccarConfig.sessionCookie); // Use cookie name from config
-	if (!rawSessionCookie) {
-		logger.warn(`API /api/devices [${reqId}]: No ${traccarConfig.sessionCookie} cookie found.`);
-		throw error(401, 'Unauthorized: Missing session cookie');
-	}
-
-	// Optional: Clean the session ID
-	const sessionId = extractJSessionId(rawSessionCookie);
-	if (!sessionId) {
-		logger.warn(`API /api/devices [${reqId}]: Invalid ${traccarConfig.sessionCookie} format.`);
-		throw error(401, 'Unauthorized: Invalid session format');
-	}
-	const cookieHeader = `${traccarConfig.sessionCookie}=${sessionId}`;
-	logger.debug(`API /api/devices [${reqId}]: Using cookie`, { cookieHeader });
-
-	// 2. Fetch devices from external Traccar API using config
+	// Auth is handled by hooks.server.ts, just use the token from locals
+	const traccarToken = locals.traccarToken!;
+	
+	// Fetch devices from external Traccar API using config
 	const targetUrl = `${traccarConfig.apiUrl}/devices`;
 	logger.debug(`API /api/devices [${reqId}]: Fetching from external Traccar`, { url: targetUrl });
 
 	let traccarResponse;
 	try {
-		traccarResponse = await svelteFetch(targetUrl, {
+		const response = await svelteFetch(traccarConfig.apiUrl + '/devices', {
 			method: 'GET',
 			headers: {
-				Cookie: cookieHeader,
-				Accept: 'application/json'
+				'Authorization': `Bearer ${traccarToken}`,
+				'Accept': 'application/json'
 			}
 		});
+		traccarResponse = response;
 	} catch (fetchError: any) {
 		logger.error(`API /api/devices [${reqId}]: Fetch error connecting to Traccar`, {
 			message: fetchError.message,
