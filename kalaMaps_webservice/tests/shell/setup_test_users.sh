@@ -36,9 +36,9 @@ if [ -n "$USER_ID" ]; then
         if echo "$DEVICE_RESPONSE" | grep -q '"id"'; then
             DEVICE_ID=$(echo "$DEVICE_RESPONSE" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
             DEVICE_IDS+=($DEVICE_ID)
-            echo "   ✅ Device $i created (ID: $DEVICE_ID)"
+            echo "   [OK] Device $i created (ID: $DEVICE_ID)"
         else
-            echo "   ❌ Failed to create device $i"
+            echo "   [ERROR] Failed to create device $i"
         fi
     done
     
@@ -109,7 +109,7 @@ if [ -n "$USER_ID" ]; then
                 
                 # Verify device 6 positions
                 DEV6_COUNT=$(docker exec $DB_CONTAINER psql -U $DB_USER -d $DB_NAME -t -c "SELECT COUNT(*) FROM tc_positions WHERE deviceid = ${DEVICE_IDS[5]};" 2>/dev/null | tr -d ' ')
-                echo "   ✅ Imported hovering positions for device 6 (${DEV6_COUNT} positions)"
+                echo "   [OK] Imported hovering positions for device 6 (${DEV6_COUNT} positions)"
             fi
             
             # Cleanup hovering data
@@ -117,15 +117,15 @@ if [ -n "$USER_ID" ]; then
             
             # Verify all positions
             POS_COUNT=$(docker exec $DB_CONTAINER psql -U $DB_USER -d $DB_NAME -t -c "SELECT COUNT(*) FROM tc_positions WHERE deviceid IN (${DEVICE_IDS[0]},${DEVICE_IDS[1]},${DEVICE_IDS[2]},${DEVICE_IDS[3]},${DEVICE_IDS[4]},${DEVICE_IDS[5]});" 2>/dev/null | tr -d ' ')
-            echo "   ✅ Total imported: $POS_COUNT positions"
+            echo "   [OK] Total imported: $POS_COUNT positions"
         else
-            echo "   ⚠️  Failed to load Utrecht position data (got ${UTRECHT_COUNT:-0} rows, expected 80000)"
+            echo "   [WARN] Failed to load Utrecht position data (got ${UTRECHT_COUNT:-0} rows, expected 80000)"
         fi
         
         # Cleanup
         docker exec $DB_CONTAINER rm -f /tmp/import_utrecht_positions.sql 2>/dev/null
     else
-        echo "   ⚠️  Not all devices created, skipping position import"
+        echo "   [WARN] Not all devices created, skipping position import"
     fi
     
     echo ""
@@ -138,7 +138,7 @@ if [ -n "$USER_ID" ]; then
     echo "    • Device 6: 20k hovering positions (central point with outliers)"
     echo "  - Total: 100,000 positions imported"
 else
-    echo "❌ Hammer user login failed"
+    echo "[ERROR] Hammer user login failed"
     echo "$HAMMER_LOGIN" | head -20
 fi
 

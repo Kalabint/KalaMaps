@@ -50,9 +50,9 @@ echo "Checking table row counts..."
 for table in "${TABLES[@]}"; do
     COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
     if [ "$COUNT" -gt 0 ]; then
-        echo "  ✅ ${table}: ${COUNT} rows"
+        echo "  [OK] ${table}: ${COUNT} rows"
     else
-        echo "  ❌ ${table}: ${COUNT} rows (EMPTY!)"
+        echo "  [ERROR] ${table}: ${COUNT} rows (EMPTY!)"
     fi
 done
 echo ""
@@ -76,8 +76,9 @@ echo ""
 
 # Calculate appropriate tile coordinates for zoom 10
 IFS=',' read -r LON_MIN LAT_MIN LON_MAX LAT_MAX <<< "$BBOX"
-CENTER_LON=$(echo "scale=6; ($LON_MIN + $LON_MAX) / 2" | bc)
-CENTER_LAT=$(echo "scale=6; ($LAT_MIN + $LAT_MAX) / 2" | bc)
+CENTER_COORDS=$(python3 -c "print(f'{($LON_MIN + $LON_MAX) / 2:.6f},{($LAT_MIN + $LAT_MAX) / 2:.6f}')")
+CENTER_LON=$(echo "$CENTER_COORDS" | cut -d',' -f1)
+CENTER_LAT=$(echo "$CENTER_COORDS" | cut -d',' -f2)
 
 echo "  Data center point: ${CENTER_LON}, ${CENTER_LAT}"
 echo ""
@@ -94,18 +95,18 @@ curl -s -c cookies_hammer.txt -X POST ${TRACCAR_URL}/api/session \
 echo "Getting OIDC authorization code..."
 AUTH_CODE=$(get_auth_code)
 if [ -z "$AUTH_CODE" ]; then
-    echo "❌ Failed to get authorization code"
+    echo "[ERROR] Failed to get authorization code"
     exit 1
 fi
-echo "  ✅ Got authorization code"
+echo "  [OK] Got authorization code"
 
 echo "Exchanging code for OIDC token..."
 OIDC_TOKEN=$(get_oidc_token "$AUTH_CODE")
 if [ -z "$OIDC_TOKEN" ]; then
-    echo "❌ Failed to get OIDC token"
+    echo "[ERROR] Failed to get OIDC token"
     exit 1
 fi
-echo "  ✅ Got OIDC token"
+echo "  [OK] Got OIDC token"
 echo ""
 
 # Save token as cookie
@@ -121,15 +122,16 @@ lat_lon_to_tile() {
     local lat=$2
     local lon=$3
     
-    # Calculate tile X
-    local n=$(echo "2^$zoom" | bc)
-    local x=$(echo "scale=0; ($lon + 180) / 360 * $n" | bc)
-    
-    # Calculate tile Y
-    local lat_rad=$(echo "scale=10; $lat * 3.14159265359 / 180" | bc -l)
-    local y=$(echo "scale=0; (1 - l(s($lat_rad) + 1) / l(s($lat_rad) - 1) / 2 / 3.14159265359) / 2 * $n" | bc -l)
-    
-    echo "${x%.*} ${y%.*}"
+    python3 -c "
+import math
+zoom = $zoom
+lat = $lat
+lon = $lon
+tile_x = int((lon + 180) / 360 * (2 ** zoom))
+lat_rad = math.radians(lat)
+tile_y = int((1 - math.log(math.tan(lat_rad) + 1/math.cos(lat_rad)) / math.pi) / 2 * (2 ** zoom))
+print(f'{tile_x} {tile_y}')
+"
 }
 
 # Test different zoom levels
@@ -207,10 +209,16 @@ echo "=== Test Summary ==="
 echo "MVT Endpoint Tests: $PASSED passed, $FAILED failed"
 echo ""
 
+if [ "$DATA_IN_TILE" -gt 0 ]; then
+    echo "  [OK] Data exists in calculated tile bounds"
+else
+    echo "  [ERROR] No data in calculated tile - coordinate calculation may be off"
+    exit 1
+fi
 if [ $FAILED -gt 0 ]; then
-    echo "❌ Some tests failed - check MVT endpoint configuration"
+    echo "Some tests failed - check MVT endpoint configuration"
     exit 1
 else
-    echo "✅ All MVT data verification tests passed"
+    echo "[OK] MVT data verification complete!"
     exit 0
 fi

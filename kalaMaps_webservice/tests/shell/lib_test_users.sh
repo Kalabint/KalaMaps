@@ -19,7 +19,7 @@ create_or_verify_hammer_user() {
     echo "Waiting for Traccar to start..."
     for i in {1..30}; do
         if curl -s "${BASE_URL}/api/server" > /dev/null 2>&1; then
-            echo "✅ Traccar is ready"
+            echo "[OK] Traccar is ready"
             break
         fi
         sleep 1
@@ -28,7 +28,7 @@ create_or_verify_hammer_user() {
     # Check if server is in newServer mode
     SERVER_INFO=$(curl -s "${BASE_URL}/api/server" 2>&1)
     if ! echo "$SERVER_INFO" | grep -q '"newServer":true'; then
-        echo "⚠️  Server is not in newServer mode. Users may already exist."
+        echo "[WARN] Server is not in newServer mode. Users may already exist."
         echo "   Checking if test user exists..."
         
         # Try to login as hammer to verify credentials
@@ -38,14 +38,14 @@ create_or_verify_hammer_user() {
             -d "email=${_HAMMER_EMAIL}&password=${_HAMMER_PASSWORD}" 2>&1)
         
         if echo "$HAMMER_CHECK" | grep -q '"id"'; then
-            echo "✅ Hammer user verified with correct password"
+            echo "[OK] Hammer user verified with correct password"
             
             # Extract user ID
             HAMMER_USER_ID=$(echo "$HAMMER_CHECK" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
             echo "   User ID: $HAMMER_USER_ID"
             return 0
         else
-            echo "❌ Cannot proceed - server not in newServer mode and hammer login failed"
+            echo "[ERROR] Cannot proceed - server not in newServer mode and hammer login failed"
             echo "   Password may be incorrect or user doesn't exist"
             echo "   Please reset the Traccar database or create users manually"
             return 1
@@ -60,10 +60,10 @@ create_or_verify_hammer_user() {
         -d '{"name":"Hammer User","email":"hammer","password":"changeme"}' 2>&1)
     
     if echo "$REGISTER_RESPONSE" | grep -q "200 OK\|201"; then
-        echo "✅ Hammer user created"
+        echo "[OK] Hammer user created"
         sleep 2
     else
-        echo "⚠️  Hammer creation response:"
+        echo "[WARN] Hammer creation response:"
         echo "$REGISTER_RESPONSE" | head -20
     fi
     
@@ -75,14 +75,14 @@ create_or_verify_hammer_user() {
         -d "email=${_HAMMER_EMAIL}&password=${_HAMMER_PASSWORD}" 2>&1)
     
     if echo "$HAMMER_LOGIN" | grep -q '"id"'; then
-        echo "✅ Hammer user login successful"
+        echo "[OK] Hammer user login successful"
         
         # Extract user ID from login response
         HAMMER_USER_ID=$(echo "$HAMMER_LOGIN" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
         echo "   User ID: $HAMMER_USER_ID"
         return 0
     else
-        echo "❌ Hammer user login failed"
+        echo "[ERROR] Hammer user login failed"
         echo "$HAMMER_LOGIN" | head -20
         return 1
     fi
