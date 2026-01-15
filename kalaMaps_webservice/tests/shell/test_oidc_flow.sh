@@ -7,14 +7,19 @@
 # - Logout functionality
 # - Protected route access
 
+# Load shared library for user management
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib_test_users.sh"
+
 BASE_URL="http://localhost:27889"
 KALAMAPS_URL="http://localhost:27155"
 CLIENT_ID="kalamaps"
 CLIENT_SECRET="kalamaps_secret_change_in_production"
 
 # Read callback URL from .env file
-if [ -f "kalaMaps_webservice/.env" ]; then
-    CALLBACK_URL=$(grep "^OIDC_REDIRECT_URI=" kalaMaps_webservice/.env | cut -d'=' -f2)
+ENV_FILE="$SCRIPT_DIR/../../.env"
+if [ -f "$ENV_FILE" ]; then
+    CALLBACK_URL=$(grep "^OIDC_REDIRECT_URI=" "$ENV_FILE" | cut -d'=' -f2)
     if [ -z "$CALLBACK_URL" ]; then
         CALLBACK_URL="${KALAMAPS_URL}/auth/callback"
     fi
@@ -26,6 +31,39 @@ echo "=== OIDC Flow Test - Consolidated Architecture ==="
 echo "Traccar URL: $BASE_URL"
 echo "KalaMaps URL: $KALAMAPS_URL"
 echo "Callback URL: $CALLBACK_URL"
+echo ""
+
+# Setup: Create or verify test user using shared library
+echo "0. Setting up test user..."
+if ! create_or_verify_hammer_user "$BASE_URL" "/tmp/oidc_test_session.txt"; then
+    echo "   ❌ Failed to setup test user"
+    exit 1
+fi
+echo "   ✅ Test user ready (ID: $HAMMER_USER_ID)"
+
+# Create test devices if they don't exist
+DEVICE_COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
+
+if [ "$DEVICE_COUNT" = "0" ] || [ -z "$DEVICE_COUNT" ]; then
+    echo "   Creating 5 test devices..."
+    
+    # Create 5 devices
+    for i in {1..5}; do
+        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_devices (id, name, uniqueid, disabled) VALUES ($i, 'Test Device $i', 'device_$i', false) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, uniqueid = EXCLUDED.uniqueid;" > /dev/null 2>&1
+    done
+    
+    # Assign devices to hammer user (id=2)
+    for i in {1..5}; do
+        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_user_device (userid, deviceid) VALUES (2, $i) ON CONFLICT DO NOTHING;" > /dev/null 2>&1
+    done
+    
+    # Update sequence
+    docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
+    
+    echo "   ✅ Test devices created and assigned to hammer user"
+else
+    echo "   ✅ Test devices already exist"
+fi
 echo ""
 
 # Test 1: OIDC Authorization Flow
@@ -48,7 +86,7 @@ echo ""
 echo "2. Testing login and authorization code flow..."
 LOGIN_RESPONSE=$(curl -s -c /tmp/traccar_cookies.txt -X POST "${BASE_URL}/api/session" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "email=hammer&password=19741b3d67bbf711e7627038f7f6719e" 2>&1)
+  -d "email=${HAMMER_EMAIL}&password=${HAMMER_PASSWORD}" 2>&1)
 
 if echo "$LOGIN_RESPONSE" | grep -q '"id":'; then
     echo "   ✅ Login successful"
@@ -113,24 +151,33 @@ if [ ! -z "$CODE" ]; then
     AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=kalamaps_test" 2>&1)
     KALA_CODE=$(echo "$AUTH_REDIRECT" | grep -i "Location:" | grep -o "code=[^&]*" | cut -d'=' -f2 | tr -d '\r')
     
-    # Call KalaMaps callback
-    CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
+    # Call KalaMaps callback - replace IP with localhost but keep the path
+    # This ensures the code matches the redirect_uri but we can still reach the local service
+    CALLBACK_ENDPOINT=$(echo "$CALLBACK_URL" | sed 's|http://[^/]*|http://localhost:27155|')
+    CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_ENDPOINT}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
     
     if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
         echo "   ✅ KalaMaps callback set traccar_token cookie"
+        CALLBACK_SUCCESS=1
         
         # Test protected route
         MAP_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/map" 2>&1)
         if echo "$MAP_RESP" | grep -q "200 OK"; then
             echo "   ✅ Protected route /map accessible with cookie"
+            MAP_SUCCESS=1
         else
             echo "   ❌ Protected route /map not accessible"
+            MAP_SUCCESS=0
         fi
     else
         echo "   ❌ KalaMaps callback did not set cookie"
+        CALLBACK_SUCCESS=0
+        MAP_SUCCESS=0
     fi
 else
     echo "5. Skipping KalaMaps flow test - no authorization code"
+    CALLBACK_SUCCESS=0
+    MAP_SUCCESS=0
 fi
 echo ""
 
@@ -210,8 +257,8 @@ else
 fi
 ((TOTAL++))
 
-# Test 5: KalaMaps callback
-if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
+# Test 5: KalaMaps callback and protected routes
+if [ "$CALLBACK_SUCCESS" = "1" ] && [ "$MAP_SUCCESS" = "1" ]; then
     echo "✅ KalaMaps callback and protected routes"
     ((PASSED++))
 else
