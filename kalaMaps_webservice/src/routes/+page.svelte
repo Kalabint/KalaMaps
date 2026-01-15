@@ -61,23 +61,7 @@
 	});
 
 	function handleOidcLogin() {
-		if (!data?.oidcAuthUrl || !data?.oidcClientId || !data?.oidcRedirectUri) {
-			console.error('OIDC configuration is missing');
-			error = 'OIDC is not properly configured';
-			return;
-		}
-		
-		const state = Math.random().toString(36).substring(7);
-		const scope = 'openid profile email';
-		
-		const authUrl = new URL(data.oidcAuthUrl);
-		authUrl.searchParams.set('client_id', data.oidcClientId);
-		authUrl.searchParams.set('redirect_uri', data.oidcRedirectUri);
-		authUrl.searchParams.set('response_type', 'code');
-		authUrl.searchParams.set('scope', scope);
-		authUrl.searchParams.set('state', state);
-		
-		window.location.href = authUrl.toString();
+		window.location.href = '/auth/oidc';
 	}
 
 	async function handleSubmit() {

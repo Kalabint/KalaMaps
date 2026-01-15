@@ -9,10 +9,18 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 
 	const code = url.searchParams.get('code');
 	const state = url.searchParams.get('state');
+	const storedState = cookies.get('oidc_state');
 
 	if (!code) {
 		throw error(400, 'Missing authorization code');
 	}
+
+	if (!state || !storedState || state !== storedState) {
+		cookies.delete('oidc_state', { path: '/' });
+		throw error(400, 'Invalid OIDC state');
+	}
+
+	cookies.delete('oidc_state', { path: '/' });
 
 	try {
 		const credentials = Buffer.from(`${oidcConfig.clientId}:${oidcConfig.clientSecret}`).toString('base64');
