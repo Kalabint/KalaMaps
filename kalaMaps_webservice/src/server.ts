@@ -15,7 +15,6 @@ import type { Socket } from 'net';
 const PORT = process.env.PORT || '3000';
 const HOST = process.env.HOST || '0.0.0.0';
 const TRACCAR_URL = process.env.TRACCAR_URL;
-const TRACCAR_SESSION_COOKIE = process.env.TRACCAR_SESSION_COOKIE;
 
 // Define certificate paths (relative to project root)
 const certPath = './192.0.2.10+3.pem';
@@ -27,10 +26,6 @@ const USE_HTTPS = process.env.USE_HTTPS === 'true';
 // --- Validate Environment Variables ---
 if (!TRACCAR_URL) {
 	console.error('FATAL: TRACCAR_URL environment variable is not set.');
-	process.exit(1);
-}
-if (!TRACCAR_SESSION_COOKIE) {
-	console.error('FATAL: TRACCAR_SESSION_COOKIE environment variable is not set.');
 	process.exit(1);
 }
 
@@ -110,9 +105,10 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 			{} as Record<string, string>
 		);
 
-		const traccarSessionId = cookies[TRACCAR_SESSION_COOKIE];
+		// Use OIDC Bearer token instead of session cookie
+		const traccarToken = cookies['traccar_token'];
 
-		if (!traccarSessionId) {
+		if (!traccarToken) {
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
@@ -124,7 +120,7 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 			try {
 				backendWs = new WebSocket(traccarWsUrl, {
 					headers: {
-						Cookie: `${TRACCAR_SESSION_COOKIE}=${traccarSessionId}`
+						Authorization: `Bearer ${traccarToken}`
 					}
 				});
 			} catch (err: any) {

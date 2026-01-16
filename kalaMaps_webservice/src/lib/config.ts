@@ -15,8 +15,7 @@ export const dbConfig = {
 // Traccar API configuration
 export const traccarConfig = {
 	traccarUrl: env.TRACCAR_URL,
-	apiUrl: env.TRACCAR_URL + '/api',
-	sessionCookie: env.TRACCAR_SESSION_COOKIE || 'JSESSIONID'
+	apiUrl: env.TRACCAR_URL + '/api'
 } as const;
 
 // Server configuration

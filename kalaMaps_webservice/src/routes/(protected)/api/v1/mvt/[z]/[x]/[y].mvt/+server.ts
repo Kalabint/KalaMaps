@@ -1,10 +1,9 @@
-import { error, json } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import pg from 'pg';
 import { dbConfig, mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { extractJSessionId } from '$lib/server/auth';
-import { sessionCache } from '$lib/server/sessionCache'; // Import session cache
+import { sessionCache } from '$lib/server/sessionCache';
 
 // Define the expected structure of a device object from Traccar API
 interface TraccarDevice {
@@ -68,11 +67,20 @@ async function authenticateAndAuthorize(
 ): Promise<AuthResult> {
 	const reqId = Math.random().toString(36).substring(2, 8);
 	const { locals } = event;
-	
-	// Auth is handled by hooks.server.ts, use token from locals
-	const traccarToken = locals.traccarToken!;
+
+	// Auth is handled by hooks.server.ts, but defensively handle missing token
+	if (!locals.traccarToken) {
+		logger.warn(`MVT Auth [${reqId}]: Missing Traccar token in locals`, {
+			userId: locals.user?.sub
+		});
+		return {
+			authorized: false,
+			reason: 'Missing Traccar token in session'
+		};
+	}
+
+	const traccarToken = locals.traccarToken;
 	const cacheKey = traccarToken;
-	
 	logger.debug(`MVT Auth START [${reqId}]`, { userId: locals.user?.sub });
 
 	// --- 1. Check Cache for Authorized Devices (performance optimization) ---

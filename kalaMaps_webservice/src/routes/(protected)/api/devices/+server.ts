@@ -1,8 +1,6 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-// import { TRACCAR_API_URL } from '$env/static/private'; // Use private env variables
-import { traccarConfig } from '$lib/config'; // Import config object
-import { extractJSessionId } from '$lib/server/auth'; // Helper to clean cookie
+import { traccarConfig } from '$lib/config';
 
 // Define the expected structure of a device object from Traccar API
 interface TraccarDevice {
