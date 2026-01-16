@@ -15,19 +15,21 @@ source "${SCRIPT_DIR}/lib_test_users.sh"
 BASE_URL="http://localhost:27155"
 TRACCAR_URL="http://localhost:27889"
 
+# Read callback URL from .env file (must match OIDC_REDIRECT_URI)
+ENV_FILE="$SCRIPT_DIR/../../.env"
+if [ -f "$ENV_FILE" ]; then
+    CALLBACK_URL=$(grep "^OIDC_REDIRECT_URI=" "$ENV_FILE" | cut -d'=' -f2)
+    if [ -z "$CALLBACK_URL" ]; then
+        CALLBACK_URL="${BASE_URL}/auth/callback"
+    fi
+else
+    CALLBACK_URL="${BASE_URL}/auth/callback"
+fi
+
 # Extract authorization code from redirect
 get_auth_code() {
-    local response=$(curl -s -b cookies_hammer.txt -i "${TRACCAR_URL}/api/oidc/authorize?client_id=kalamaps&redirect_uri=${BASE_URL}/auth/callback&response_type=code&state=test123")
+    local response=$(curl -s -b cookies_hammer.txt -i "${TRACCAR_URL}/api/oidc/authorize?client_id=kalamaps&redirect_uri=${CALLBACK_URL}&response_type=code&state=test123")
     echo "$response" | grep -oP 'code=\K[^&]*' | head -1
-}
-
-# Exchange code for token
-get_oidc_token() {
-    local code=$1
-    local response=$(curl -s -X POST "${TRACCAR_URL}/api/oidc/token" \
-        -H "Content-Type: application/x-www-form-urlencoded" \
-        -d "grant_type=authorization_code&code=$code&client_id=kalamaps&client_secret=kalamaps_secret_change_in_production&redirect_uri=${BASE_URL}/auth/callback")
-    echo "$response" | grep -oP '"access_token":"\K[^"]*'
 }
 
 # 1. Check database for data in thinned tables
@@ -92,25 +94,25 @@ curl -s -c cookies_hammer.txt -X POST ${TRACCAR_URL}/api/session \
     -H "Content-Type: application/x-www-form-urlencoded" \
     -d "email=hammer&password=changeme" > /dev/null
 
-echo "Getting OIDC authorization code..."
+echo "Getting fresh OIDC authorization code and calling callback..."
+# Get fresh code immediately before callback to avoid expiration
 AUTH_CODE=$(get_auth_code)
 if [ -z "$AUTH_CODE" ]; then
     echo "[ERROR] Failed to get authorization code"
     exit 1
 fi
-echo "  [OK] Got authorization code"
 
-echo "Exchanging code for OIDC token..."
-OIDC_TOKEN=$(get_oidc_token "$AUTH_CODE")
-if [ -z "$OIDC_TOKEN" ]; then
-    echo "[ERROR] Failed to get OIDC token"
+# Immediately call callback with fresh code (use localhost endpoint)
+CALLBACK_ENDPOINT=$(echo "$CALLBACK_URL" | sed 's|http://[^/]*|http://localhost:27155|')
+CALLBACK_RESP=$(curl -s -i -c cookies_hammer_oidc.txt "${CALLBACK_ENDPOINT}?code=${AUTH_CODE}&state=test123" 2>&1)
+
+if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
+    echo "  [OK] KalaMaps callback set traccar_token cookie"
+else
+    echo "[ERROR] Failed to set cookie via callback"
     exit 1
 fi
-echo "  [OK] Got OIDC token"
 echo ""
-
-# Save token as cookie
-echo "traccar_token=$OIDC_TOKEN" > cookies_hammer_oidc.txt
 
 # 3. Test MVT endpoints at different zoom levels
 echo "=== Step 3: Test MVT Endpoints ==="
