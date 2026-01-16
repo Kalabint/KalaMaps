@@ -188,32 +188,46 @@ if [ ! -z "$CODE" ]; then
         fi
     fi
     
-    # Get new code for KalaMaps test
-    AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=kalamaps_test" 2>&1)
-    KALA_CODE=$(echo "$AUTH_REDIRECT" | grep -i "Location:" | grep -o "code=[^&]*" | cut -d'=' -f2 | tr -d '\r')
+    # Use proper OIDC start flow to get state cookie (don't follow redirects)
+    echo "   Starting OIDC flow through /auth/oidc..."
+    OIDC_START=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/auth/oidc" 2>&1)
     
-    # Call KalaMaps callback using the same host as KALAMAPS_URL
-    # This ensures cookies work correctly across requests
-    CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
+    # Extract the state from the redirect URL
+    STATE_PARAM=$(echo "$OIDC_START" | grep -i "Location:" | tail -1 | grep -o "state=[^&]*" | cut -d'=' -f2 | tr -d '\r')
     
-    if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
-        echo "   [OK] KalaMaps callback set traccar_token cookie"
-        CALLBACK_SUCCESS=1
-        
-        # Test protected route using the same host
-        MAP_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/map" 2>&1)
-        if echo "$MAP_RESP" | grep -q "200 OK"; then
-            echo "   [OK] Protected route /map accessible with cookie"
-            MAP_SUCCESS=1
-        else
-            echo "   [FAIL] Protected route /map not accessible"
-            MAP_SUCCESS=0
-        fi
-    else
-        echo "   [FAIL] KalaMaps callback did not set cookie"
-        echo "   [TIP] Check KalaMaps logs: docker logs kalamaps_webservice --tail 50"
+    if [ -z "$STATE_PARAM" ]; then
+        echo "   [FAIL] Could not extract state parameter from /auth/oidc redirect"
         CALLBACK_SUCCESS=0
         MAP_SUCCESS=0
+    else
+        echo "   State parameter: ${STATE_PARAM:0:20}..."
+        
+        # Get authorization code with the proper state (using Traccar session)
+        AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=${STATE_PARAM}" 2>&1)
+        KALA_CODE=$(echo "$AUTH_REDIRECT" | grep -i "Location:" | grep -o "code=[^&]*" | cut -d'=' -f2 | tr -d '\r')
+    
+        # Call KalaMaps callback with valid state cookie
+        CALLBACK_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=${STATE_PARAM}" 2>&1)
+        
+        if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
+            echo "   [OK] KalaMaps callback set traccar_token cookie"
+            CALLBACK_SUCCESS=1
+            
+            # Test protected route using the same host
+            MAP_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/map" 2>&1)
+            if echo "$MAP_RESP" | grep -q "200 OK"; then
+                echo "   [OK] Protected route /map accessible with cookie"
+                MAP_SUCCESS=1
+            else
+                echo "   [FAIL] Protected route /map not accessible"
+                MAP_SUCCESS=0
+            fi
+        else
+            echo "   [FAIL] KalaMaps callback did not set cookie"
+            echo "   [TIP] Check KalaMaps logs: docker logs kalamaps_webservice --tail 50"
+            CALLBACK_SUCCESS=0
+            MAP_SUCCESS=0
+        fi
     fi
 else
     echo "5. Skipping KalaMaps flow test - no authorization code"
@@ -222,8 +236,26 @@ else
 fi
 echo ""
 
-# Test 6: URL parameter preservation
-echo "6. Testing URL parameter preservation..."
+# Test 6: CSRF Protection - State validation
+echo "6. Testing CSRF protection (state validation)..."
+# Try to call callback without state cookie (should fail with 400)
+CSRF_TEST=$(curl -s -i "${CALLBACK_URL}?code=fake_code&state=fake_state" 2>&1)
+HTTP_STATUS=$(echo "$CSRF_TEST" | grep "HTTP" | head -1)
+echo "   Response: $HTTP_STATUS"
+
+if echo "$CSRF_TEST" | grep -qE "400|Invalid OIDC state"; then
+    echo "   [OK] Callback rejects request without valid state cookie"
+    CSRF_SUCCESS=1
+else
+    echo "   [FAIL] Callback accepted request without valid state (CSRF vulnerability!)"
+    echo "   Debug: First 5 lines of response:"
+    echo "$CSRF_TEST" | head -5
+    CSRF_SUCCESS=0
+fi
+echo ""
+
+# Test 7: URL parameter preservation
+echo "7. Testing URL parameter preservation..."
 PARAM_TEST=$(curl -s -i "${KALAMAPS_URL}/map?longitude=8.54&latitude=47.378&zoom=6" 2>&1)
 REDIRECT_LOC=$(echo "$PARAM_TEST" | grep -i "location:" | sed 's/location: //' | tr -d '\r')
 
@@ -308,7 +340,17 @@ else
 fi
 ((TOTAL++))
 
-# Test 6: URL parameter preservation
+# Test 6: CSRF protection
+if [ "$CSRF_SUCCESS" = "1" ]; then
+    echo "[OK] CSRF protection (state validation)"
+    ((PASSED++))
+else
+    echo "[FAIL] CSRF protection (state validation)"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 7: URL parameter preservation
 if echo "$REDIRECT_LOC" | grep -q "longitude"; then
     echo "[OK] URL parameter preservation"
     ((PASSED++))
@@ -318,7 +360,7 @@ else
 fi
 ((TOTAL++))
 
-# Test 7: Logout functionality
+# Test 8: Logout functionality
 if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
     echo "[OK] Logout functionality"
     ((PASSED++))

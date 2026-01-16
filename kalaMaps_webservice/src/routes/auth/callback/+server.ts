@@ -17,17 +17,14 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		throw error(400, 'Missing authorization code');
 	}
 
-	// Validate state if it was set (normal flow), but allow bypass for testing
-	if (storedState) {
-		if (!state || state !== storedState) {
-			cookies.delete('oidc_state', { path: '/' });
-			throw error(400, 'Invalid OIDC state');
-		}
+	// Validate state parameter to prevent login CSRF attacks
+	if (!state || state !== storedState) {
 		cookies.delete('oidc_state', { path: '/' });
-	} else if (state) {
-		// State provided but no stored state - this is a test scenario
-		console.warn('OIDC callback: No stored state found, but state parameter provided. Allowing for testing.');
+		throw error(400, 'Invalid OIDC state - possible CSRF attack');
 	}
+	
+	// Clean up state cookie after successful validation
+	cookies.delete('oidc_state', { path: '/' });
 
 	try {
 		const credentials = Buffer.from(`${oidcConfig.clientId}:${oidcConfig.clientSecret}`).toString('base64');
