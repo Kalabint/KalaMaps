@@ -12,8 +12,18 @@ echo ""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib_test_users.sh"
 
-BASE_URL="http://localhost:27155"
-TRACCAR_URL="http://localhost:27889"
+# Read configuration from .env file
+ENV_FILE="$SCRIPT_DIR/../../../.env"
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+    BASE_URL="$(echo "${OIDC_REDIRECT_URI:-http://localhost:27155/auth/callback}" | sed 's|/auth/callback||')"
+    TRACCAR_URL="${OIDC_ISSUER_URL:-http://localhost:27889}"
+else
+    BASE_URL="http://localhost:27155"
+    TRACCAR_URL="http://localhost:27889"
+fi
 
 # Extract authorization code from redirect
 get_auth_code() {

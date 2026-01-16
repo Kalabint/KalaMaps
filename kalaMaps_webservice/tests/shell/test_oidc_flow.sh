@@ -11,20 +11,38 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib_test_users.sh"
 
-BASE_URL="http://localhost:27889"
-KALAMAPS_URL="http://localhost:27155"
-CLIENT_ID="kalamaps"
-CLIENT_SECRET="kalamaps_secret_change_in_production"
-
-# Read callback URL from .env file
-ENV_FILE="$SCRIPT_DIR/../../.env"
+# Read configuration from .env file
+ENV_FILE="$SCRIPT_DIR/../../../.env"
 if [ -f "$ENV_FILE" ]; then
-    CALLBACK_URL=$(grep "^OIDC_REDIRECT_URI=" "$ENV_FILE" | cut -d'=' -f2)
-    if [ -z "$CALLBACK_URL" ]; then
-        CALLBACK_URL="${KALAMAPS_URL}/auth/callback"
+    # Source the .env file to get variables
+    set -a
+    source "$ENV_FILE"
+    set +a
+    
+    # Extract host and port from OIDC_ISSUER_URL or fall back to defaults
+    if [ -n "$OIDC_ISSUER_URL" ]; then
+        BASE_URL="$OIDC_ISSUER_URL"
+    else
+        BASE_URL="http://localhost:27889"
     fi
+    
+    # Extract KalaMaps URL from OIDC_REDIRECT_URI or use default
+    if [ -n "$OIDC_REDIRECT_URI" ]; then
+        KALAMAPS_URL=$(echo "$OIDC_REDIRECT_URI" | sed 's|/auth/callback||')
+    else
+        KALAMAPS_URL="http://localhost:27155"
+    fi
+    
+    CALLBACK_URL="${OIDC_REDIRECT_URI:-${KALAMAPS_URL}/auth/callback}"
+    CLIENT_ID="${OIDC_CLIENT_ID:-kalamaps}"
+    CLIENT_SECRET="${OIDC_CLIENT_SECRET:-kalamaps_secret_change_in_production}"
 else
+    # Fallback to defaults if .env not found
+    BASE_URL="http://localhost:27889"
+    KALAMAPS_URL="http://localhost:27155"
     CALLBACK_URL="${KALAMAPS_URL}/auth/callback"
+    CLIENT_ID="kalamaps"
+    CLIENT_SECRET="kalamaps_secret_change_in_production"
 fi
 
 echo "=== OIDC Flow Test - Consolidated Architecture ==="

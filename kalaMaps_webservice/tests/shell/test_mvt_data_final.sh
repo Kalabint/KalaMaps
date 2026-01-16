@@ -6,8 +6,19 @@
 echo "=== MVT Data Verification Test ==="
 echo ""
 
-BASE_URL="http://localhost:27155"
-TRACCAR_URL="http://localhost:27889"
+# Read configuration from .env file
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/../../../.env"
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+    BASE_URL="$(echo "${OIDC_REDIRECT_URI:-http://localhost:27155/auth/callback}" | sed 's|/auth/callback||')"
+    TRACCAR_URL="${OIDC_ISSUER_URL:-http://localhost:27889}"
+else
+    BASE_URL="http://localhost:27155"
+    TRACCAR_URL="http://localhost:27889"
+fi
 
 # 1. Verify database tables have data
 echo "=== Step 1: Database Verification ==="

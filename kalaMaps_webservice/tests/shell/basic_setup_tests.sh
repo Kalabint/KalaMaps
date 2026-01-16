@@ -122,10 +122,23 @@ else
     print_error "PostgreSQL database is not healthy"
 fi
 
+# Read URLs from .env for display
+ENV_FILE="$SCRIPT_DIR/../../../.env"
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+    DISPLAY_KALAMAPS_URL="$(echo "${OIDC_REDIRECT_URI:-http://localhost:27155/auth/callback}" | sed 's|/auth/callback||')"
+    DISPLAY_TRACCAR_URL="${OIDC_ISSUER_URL:-http://localhost:27889}"
+else
+    DISPLAY_KALAMAPS_URL="http://localhost:27155"
+    DISPLAY_TRACCAR_URL="http://localhost:27889"
+fi
+
 echo ""
 print_info "Access URLs:"
-echo "  - KalaMaps Application: http://localhost:27155"
-echo "  - Traccar Server: http://localhost:27889"
+echo "  - KalaMaps Application: $DISPLAY_KALAMAPS_URL"
+echo "  - Traccar Server: $DISPLAY_TRACCAR_URL"
 echo ""
 print_info "Test Credentials:"
 source "$SCRIPT_DIR/lib_test_users.sh"
@@ -134,7 +147,7 @@ echo "  - Password: ${_HAMMER_PASSWORD}"
 echo ""
 print_info "Next steps:"
 echo "  1. Address any issues found during testing"
-echo "  2. Access the application at http://localhost:27155"
+echo "  2. Access the application at $DISPLAY_KALAMAPS_URL"
 echo "  3. Run additional test scripts if needed:"
 echo "     - test_oidc_security.sh (comprehensive OIDC security testing)"
 echo "     - test_mvt_data_final.sh (comprehensive MVT testing)"

@@ -3,7 +3,17 @@
 # OIDC Security Test Suite
 # Tests for common OIDC login and redirect vulnerabilities
 
-BASE_URL="http://localhost:27889"
+# Read configuration from .env file
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/../../../.env"
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+    BASE_URL="${OIDC_ISSUER_URL:-http://localhost:27889}"
+else
+    BASE_URL="http://localhost:27889"
+fi
 KALAMAPS_URL="http://localhost:27155"
 CLIENT_ID="kalamaps"
 CLIENT_SECRET="kalamaps_secret_change_in_production"
