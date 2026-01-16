@@ -8,6 +8,7 @@ Generate 20k GPS positions with hovering behavior around a central point.
 
 import random
 import math
+import struct
 from datetime import datetime, timedelta
 
 # Central point (Utrecht city center)
@@ -19,6 +20,21 @@ EARTH_RADIUS_M = 6371000  # Earth radius in meters
 TOTAL_POSITIONS = 20000
 OUTLIER_PROBABILITY = 0.05  # 5% of positions are outliers
 FAST_OUTLIER_PROBABILITY = 0.3  # 30% of outliers are fast
+
+def _wkb_encode_point(lon, lat):
+    """Encode longitude and latitude as WKB point geometry for PostGIS"""
+    # WKB format for point (little endian, SRID 4326)
+    # Structure: byteOrder(1) + geometryType(4) + SRID(4) + X(8) + Y(8)
+    byte_order = 1  # Little endian
+    geometry_type = 0x20000001  # Point with SRID
+    srid = 4326  # WGS84
+    
+    # Pack the components
+    wkb = struct.pack('<BII', byte_order, geometry_type, srid)
+    wkb += struct.pack('<dd', lon, lat)
+    
+    # Convert to hex string (without the '0101000020E6100000' prefix which is already in the template)
+    return wkb[12:].hex().upper()  # Skip the first 12 bytes (header) since they're in the template
 
 def offset_coordinates(lat, lon, distance_m, bearing_deg):
     """Offset lat/lon by distance in meters at given bearing"""
@@ -118,7 +134,7 @@ for i in range(TOTAL_POSITIONS):
         f'{accuracy:.2f}',  # accuracy
         'null',  # network
         'null',  # geofenceids
-        f'0101000020E6100000{random.randint(1000000000, 9999999999):010X}{random.randint(1000000000, 9999999999):010X}'  # geom placeholder
+        f'0101000020E6100000{_wkb_encode_point(lon, lat)}'  # Proper WKB point geometry
     ]
     
     positions.append('\t'.join(row))
