@@ -17,6 +17,7 @@ services:
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
       - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
       - ./traccar/target/tracker-server.jar:/opt/traccar/tracker-server.jar:ro
+      - ./traccar_server/web/index.html:/opt/traccar/web/index.html:ro
 
     ports:
       - "27889:8082"
