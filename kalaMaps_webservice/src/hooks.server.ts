@@ -20,7 +20,7 @@ return PUBLIC_ROUTES.slice(1).some(route => pathname === route || pathname.start
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
-const { url, cookies, fetch } = event;
+const { url, cookies, fetch: serverFetch } = event;
 
 // Skip auth for public routes
 if (isPublicRoute(url.pathname)) {
@@ -39,7 +39,7 @@ throw redirect(303, redirectUrl);
 
 // Verify token with Traccar OIDC userinfo endpoint
 try {
-const response = await fetch(oidcConfig.userInfoUrl, {
+const response = await serverFetch(oidcConfig.userInfoUrl, {
 headers: {
 'Authorization': `Bearer ${traccarToken}`
 }
