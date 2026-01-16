@@ -8,7 +8,8 @@ import { logger } from '$lib/logger';
 async function handleLogout({ cookies }: { cookies: any }) {
 	logger.debug('Logout: Clearing OIDC token cookie');
 
-	// Clear the OIDC token cookie by setting it to empty with Max-Age=0
+	// Clear the OIDC token cookie by setting it with Max-Age=0
+	// This sends a Set-Cookie header that tells the browser to delete the cookie
 	cookies.set('traccar_token', '', {
 		path: '/',
 		httpOnly: true,

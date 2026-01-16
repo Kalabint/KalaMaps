@@ -7,13 +7,9 @@
 		oidcEnabled: false,
 		oidcAuthUrl: '',
 		oidcClientId: '',
-		oidcRedirectUri: ''
+		oidcRedirectUri: '',
+		version: 'v3.1'
 	};
-
-	let username = '';
-	let password = '';
-	let error = '';
-	let loading = false;
 
 	// Check session on page load
 	onMount(async () => {
@@ -63,46 +59,6 @@
 	function handleOidcLogin() {
 		window.location.href = '/auth/oidc';
 	}
-
-	async function handleSubmit() {
-		loading = true;
-		error = '';
-
-		try {
-			const response = await fetch('/auth/login', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
-				body: JSON.stringify({ username, password })
-			});
-
-			// For both redirects and JSON responses, try to get the response data
-			if (response.redirected) {
-				// If it's a redirect, use SvelteKit's goto
-				goto(response.url);
-				return;
-			}
-
-			const responseData = await response.json();
-
-			if (!responseData.success) {
-				error = responseData.message;
-				return;
-			}
-
-			// On successful login, check for redirect parameter
-			const urlParams = new URLSearchParams(window.location.search);
-			const redirectPath = urlParams.get('redirect');
-			const destination = redirectPath || '/map';
-			goto(destination, { replaceState: true });
-		} catch (e) {
-			error = 'An error occurred during login';
-			console.error('Login error:', e);
-		} finally {
-			loading = false;
-		}
-	}
 </script>
 
 <svelte:head>
@@ -126,37 +82,11 @@
 				</svg>
 				Sign in with Traccar
 			</button>
-			<div class="divider">
-				<span>or</span>
-			</div>
+		{:else}
+			<p class="error-message">OIDC authentication is not configured</p>
 		{/if}
-
-		<form on:submit|preventDefault={handleSubmit}>
-			<input
-				type="text"
-				id="username"
-				name="username"
-				bind:value={username}
-				placeholder="Username"
-				required
-			/>
-			<input
-				type="password"
-				id="password"
-				name="password"
-				bind:value={password}
-				placeholder="Password"
-				required
-			/>
-			<button type="submit" disabled={loading}>
-				{loading ? 'Logging in...' : 'Login'}
-			</button>
-			{#if error}
-				<div class="error-message">{error}</div>
-			{/if}
-		</form>
 		<div class="footer">
-			© {new Date().getFullYear()} KalaMaps · v3.0
+			© {new Date().getFullYear()} KalaMaps · {data.version}
 		</div>
 	</div>
 </div>
@@ -232,25 +162,6 @@
 		margin: 0 0 1.5rem;
 	}
 
-	form {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	input {
-		width: 100%;
-		padding: 0.75rem;
-		border: 1px solid #e1e1e1;
-		border-radius: 6px;
-		font-size: 0.9375rem;
-		box-sizing: border-box;
-	}
-
-	input::placeholder {
-		color: #999;
-	}
-
 	.oidc-button {
 		width: 100%;
 		padding: 0.75rem;
@@ -269,42 +180,6 @@
 
 	.oidc-button:hover {
 		background: #45a049;
-	}
-
-	.divider {
-		display: flex;
-		align-items: center;
-		text-align: center;
-		margin: 1rem 0;
-		color: #999;
-		font-size: 0.875rem;
-	}
-
-	.divider::before,
-	.divider::after {
-		content: '';
-		flex: 1;
-		border-bottom: 1px solid #e1e1e1;
-	}
-
-	.divider span {
-		padding: 0 0.75rem;
-	}
-
-	button {
-		width: 100%;
-		padding: 0.75rem;
-		background: #2196f3;
-		color: white;
-		border: none;
-		border-radius: 6px;
-		font-size: 0.9375rem;
-		cursor: pointer;
-		margin-top: 0.25rem;
-	}
-
-	button:disabled {
-		background: #ccc;
 	}
 
 	.error-message {
