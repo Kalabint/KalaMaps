@@ -3,13 +3,9 @@
 	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
 
-	export let data: PageData = {
-		oidcEnabled: false,
-		oidcAuthUrl: '',
-		oidcClientId: '',
-		oidcRedirectUri: '',
-		version: 'v3.1'
-	};
+	// OIDC configuration is required - no defaults provided
+	// Missing OIDC config should cause a configuration error
+	export let data: PageData;
 
 	// Check session on page load
 	onMount(async () => {
@@ -73,7 +69,9 @@
 		<h1>Welcome to KalaMaps</h1>
 		<p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
 
-		{#if data?.oidcEnabled}
+		{#if !data?.oidcEnabled || !data?.oidcAuthUrl || !data?.oidcClientId}
+			<p class="error-message">OIDC authentication is not properly configured. Please check your environment variables.</p>
+		{:else}
 			<button class="oidc-button" on:click={handleOidcLogin} type="button">
 				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
@@ -82,8 +80,6 @@
 				</svg>
 				Sign in with Traccar
 			</button>
-		{:else}
-			<p class="error-message">OIDC authentication is not configured</p>
 		{/if}
 		<div class="footer">
 			© {new Date().getFullYear()} KalaMaps · {data.version}
