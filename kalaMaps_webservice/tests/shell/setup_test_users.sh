@@ -29,16 +29,32 @@ if [ -n "$USER_ID" ]; then
     
     DEVICE_IDS=()
     for i in {1..6}; do
-        DEVICE_RESPONSE=$(curl -s -b /tmp/admin_setup.txt -X POST "${BASE_URL}/api/devices" \
-            -H "Content-Type: application/json" \
-            -d "{\"name\":\"Test Device $i\",\"uniqueId\":\"test_device_22$((i+2))\",\"category\":\"default\"}" 2>&1)
+        # Check if device already exists
+        DEVICE_UNIQUE_ID="test_device_22$((i+2))"
+        EXISTING_DEVICE=$(curl -s -b /tmp/admin_setup.txt "${BASE_URL}/api/devices" | grep -o "\"uniqueId\":\"${DEVICE_UNIQUE_ID}\"" | head -1)
         
-        if echo "$DEVICE_RESPONSE" | grep -q '"id"'; then
-            DEVICE_ID=$(echo "$DEVICE_RESPONSE" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
-            DEVICE_IDS+=($DEVICE_ID)
-            echo "   [OK] Device $i created (ID: $DEVICE_ID)"
+        if [ -n "$EXISTING_DEVICE" ]; then
+            # Device already exists, get its ID using jq for proper JSON parsing
+            DEVICE_ID=$(curl -s -b /tmp/admin_setup.txt "${BASE_URL}/api/devices" | jq -r ".[] | select(.uniqueId==\"${DEVICE_UNIQUE_ID}\") | .id" 2>/dev/null)
+            if [ -n "$DEVICE_ID" ] && [ "$DEVICE_ID" != "null" ]; then
+                DEVICE_IDS+=($DEVICE_ID)
+                echo "   [OK] Device $i already exists (ID: $DEVICE_ID)"
+            else
+                echo "   [ERROR] Device $i exists but couldn't get ID"
+            fi
         else
-            echo "   [ERROR] Failed to create device $i"
+            # Create new device
+            DEVICE_RESPONSE=$(curl -s -b /tmp/admin_setup.txt -X POST "${BASE_URL}/api/devices" \
+                -H "Content-Type: application/json" \
+                -d "{\"name\":\"Test Device $i\",\"uniqueId\":\"${DEVICE_UNIQUE_ID}\",\"category\":\"default\"}" 2>&1)
+            
+            if echo "$DEVICE_RESPONSE" | grep -q '"id"'; then
+                DEVICE_ID=$(echo "$DEVICE_RESPONSE" | grep -o '"id":[0-9]*' | head -1 | cut -d':' -f2)
+                DEVICE_IDS+=($DEVICE_ID)
+                echo "   [OK] Device $i created (ID: $DEVICE_ID)"
+            else
+                echo "   [ERROR] Failed to create device $i"
+            fi
         fi
     done
     
