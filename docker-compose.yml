@@ -1,6 +1,10 @@
 services:
   traccar_server:
-    build: ./traccar_server
+    build:
+      context: ./traccar_server
+      dockerfile: Dockerfile.build
+      additional_contexts:
+        traccar: ./traccar
     container_name: kalaMaps_traccar_server
     env_file:
       - .env
@@ -16,7 +20,6 @@ services:
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
       - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
-      - ./traccar/target/tracker-server.jar:/opt/traccar/tracker-server.jar:ro
       - ./traccar_server/web/index.html:/opt/traccar/web/index.html:ro
 
     ports:
