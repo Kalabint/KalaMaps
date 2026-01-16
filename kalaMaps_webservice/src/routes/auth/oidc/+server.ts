@@ -20,7 +20,7 @@ export const GET: RequestHandler = async ({ cookies }) => {
 	cookies.set('oidc_state', state, {
 		path: '/',
 		httpOnly: true,
-		secure: process.env.NODE_ENV === 'production',
+		secure: process.env.NODE_ENV !== 'development',
 		sameSite: 'lax',
 		maxAge: 60 * 5
 	});

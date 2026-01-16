@@ -11,7 +11,6 @@
  */
 export type PublicRoutePath =
   | '/'
-  | '/auth/login'
   | '/auth/logout'
   | '/api/session'
   | '/api/health'
@@ -25,7 +24,6 @@ export type PublicRoutePath =
 export const PUBLIC_ROUTES = {
   // Authentication
   ROOT: '/' as const,
-  LOGIN: '/auth/login' as const,
   LOGOUT: '/auth/logout' as const,
   
   // API Endpoints
