@@ -32,18 +32,18 @@ curl -s -c cookies_hammer.txt -X POST http://localhost:27889/api/session \
 echo "2. Getting OIDC authorization code..."
 AUTH_CODE=$(get_auth_code)
 if [ -z "$AUTH_CODE" ]; then
-    echo "❌ Failed to get authorization code"
+    echo "[FAIL] Failed to get authorization code"
     exit 1
 fi
-echo "   ✅ Got authorization code: ${AUTH_CODE:0:20}..."
+echo "   [OK] Got authorization code: ${AUTH_CODE:0:20}..."
 
 echo "3. Exchanging code for OIDC token..."
 OIDC_TOKEN=$(get_oidc_token "$AUTH_CODE")
 if [ -z "$OIDC_TOKEN" ]; then
-    echo "❌ Failed to get OIDC token"
+    echo "[FAIL] Failed to get OIDC token"
     exit 1
 fi
-echo "   ✅ Got OIDC token: ${OIDC_TOKEN:0:20}..."
+echo "   [OK] Got OIDC token: ${OIDC_TOKEN:0:20}..."
 
 # Save token as cookie
 echo "traccar_token=$OIDC_TOKEN" > cookies_hammer_oidc.txt
@@ -65,11 +65,11 @@ RESPONSE_1=$(curl -s -i -b cookies_hammer_oidc.txt \
 STATUS=$(echo "$RESPONSE_1" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_1" | grep -q "200 OK\|204 No Content"; then
-    echo "   ✅ PASS: Authorized devices accessible"
+    echo "   [OK] PASS: Authorized devices accessible"
     TEST_1_PASS=1
     ((PASSED++))
 else
-    echo "   ❌ FAIL: Should allow authorized devices"
+    echo "   [FAIL] FAIL: Should allow authorized devices"
     TEST_1_PASS=0
     ((FAILED++))
 fi
@@ -82,15 +82,15 @@ RESPONSE_2=$(curl -s -i -b cookies_hammer_oidc.txt \
 STATUS=$(echo "$RESPONSE_2" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_2" | grep -q "204 No Content"; then
-    echo "   ✅ PASS: Unauthorized device filtered out (204 No Content)"
+    echo "   [OK] PASS: Unauthorized device filtered out (204 No Content)"
     TEST_2_PASS=1
     ((PASSED++))
 elif echo "$RESPONSE_2" | grep -q "401\|403"; then
-    echo "   ✅ PASS: Unauthorized device blocked"
+    echo "   [OK] PASS: Unauthorized device blocked"
     TEST_2_PASS=1
     ((PASSED++))
 else
-    echo "   ⚠️  WARN: Check if device was properly filtered"
+    echo "   [WARN]  WARN: Check if device was properly filtered"
     TEST_2_PASS=2
     ((WARNINGS++))
 fi
@@ -103,11 +103,11 @@ RESPONSE_3=$(curl -s -i -b cookies_hammer_oidc.txt \
 STATUS=$(echo "$RESPONSE_3" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_3" | grep -q "200 OK\|204 No Content"; then
-    echo "   ✅ PASS: Endpoint filters unauthorized devices (should only show 1,3)"
+    echo "   [OK] PASS: Endpoint filters unauthorized devices (should only show 1,3)"
     TEST_3_PASS=1
     ((PASSED++))
 else
-    echo "   ❌ FAIL: Should filter and show only authorized devices"
+    echo "   [FAIL] FAIL: Should filter and show only authorized devices"
     TEST_3_PASS=0
     ((FAILED++))
 fi
@@ -120,11 +120,11 @@ RESPONSE_4=$(curl -s -i -b cookies_hammer_oidc.txt \
 STATUS=$(echo "$RESPONSE_4" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_4" | grep -q "400\|401\|403\|204"; then
-    echo "   ✅ PASS: SQL injection blocked or filtered"
+    echo "   [OK] PASS: SQL injection blocked or filtered"
     TEST_4_PASS=1
     ((PASSED++))
 else
-    echo "   ❌ FAIL: SQL injection may have succeeded"
+    echo "   [FAIL] FAIL: SQL injection may have succeeded"
     TEST_4_PASS=0
     ((FAILED++))
 fi
@@ -137,27 +137,27 @@ RESPONSE_5=$(curl -s -i -b cookies_hammer_oidc.txt \
 STATUS=$(echo "$RESPONSE_5" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_5" | grep -q "200 OK\|204 No Content"; then
-    echo "   ✅ PASS: Returns all authorized devices"
+    echo "   [OK] PASS: Returns all authorized devices"
     TEST_5_PASS=1
     ((PASSED++))
 else
-    echo "   ❌ FAIL: Should return authorized devices"
+    echo "   [FAIL] FAIL: Should return authorized devices"
     TEST_5_PASS=0
     ((FAILED++))
 fi
 echo ""
 
 echo "=== Test Summary ==="
-[ $TEST_1_PASS -eq 1 ] && echo "✅ Authorized devices accessible" || echo "❌ Authorized devices accessible"
-[ $TEST_2_PASS -eq 1 ] && echo "✅ Unauthorized device filtering" || [ $TEST_2_PASS -eq 2 ] && echo "⚠️  Unauthorized device filtering" || echo "❌ Unauthorized device filtering"
-[ $TEST_3_PASS -eq 1 ] && echo "✅ Mixed device filtering" || echo "❌ Mixed device filtering"
-[ $TEST_4_PASS -eq 1 ] && echo "✅ SQL injection protection" || echo "❌ SQL injection protection"
-[ $TEST_5_PASS -eq 1 ] && echo "✅ All authorized devices query" || echo "❌ All authorized devices query"
+[ $TEST_1_PASS -eq 1 ] && echo "[OK] Authorized devices accessible" || echo "[FAIL] Authorized devices accessible"
+[ $TEST_2_PASS -eq 1 ] && echo "[OK] Unauthorized device filtering" || [ $TEST_2_PASS -eq 2 ] && echo "[WARN]  Unauthorized device filtering" || echo "[FAIL] Unauthorized device filtering"
+[ $TEST_3_PASS -eq 1 ] && echo "[OK] Mixed device filtering" || echo "[FAIL] Mixed device filtering"
+[ $TEST_4_PASS -eq 1 ] && echo "[OK] SQL injection protection" || echo "[FAIL] SQL injection protection"
+[ $TEST_5_PASS -eq 1 ] && echo "[OK] All authorized devices query" || echo "[FAIL] All authorized devices query"
 echo ""
 echo "Results: $PASSED/$TOTAL tests passed"
-[ $WARNINGS -gt 0 ] && echo "⚠️  $WARNINGS warning(s)"
+[ $WARNINGS -gt 0 ] && echo "[WARN]  $WARNINGS warning(s)"
 if [ $FAILED -gt 0 ]; then
-    echo "❌ $FAILED test(s) failed"
+    echo "[FAIL] $FAILED test(s) failed"
     echo ""
     echo "=== Test Complete with Failures ==="
     exit 1

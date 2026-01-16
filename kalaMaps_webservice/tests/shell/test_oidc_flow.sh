@@ -36,10 +36,10 @@ echo ""
 # Setup: Create or verify test user using shared library
 echo "0. Setting up test user..."
 if ! create_or_verify_hammer_user "$BASE_URL" "/tmp/oidc_test_session.txt"; then
-    echo "   ❌ Failed to setup test user"
+    echo "   [FAIL] Failed to setup test user"
     exit 1
 fi
-echo "   ✅ Test user ready (ID: $HAMMER_USER_ID)"
+echo "   [OK] Test user ready (ID: $HAMMER_USER_ID)"
 
 # Create test devices if they don't exist
 DEVICE_COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
@@ -60,9 +60,9 @@ if [ "$DEVICE_COUNT" = "0" ] || [ -z "$DEVICE_COUNT" ]; then
     # Update sequence
     docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
     
-    echo "   ✅ Test devices created and assigned to hammer user"
+    echo "   [OK] Test devices created and assigned to hammer user"
 else
-    echo "   ✅ Test devices already exist"
+    echo "   [OK] Test devices already exist"
 fi
 echo ""
 
@@ -76,9 +76,9 @@ echo "   Status: $STATUS"
 RETURN_PARAM=$(echo "$LOCATION" | grep -o 'return=[^&]*' | cut -d'=' -f2-)
 if [ ! -z "$RETURN_PARAM" ]; then
     DECODED_RETURN=$(echo "$RETURN_PARAM" | sed 's/%2F/\//g; s/%3A/:/g; s/%3F/?/g; s/%3D/=/g; s/%26/\&/g; s/%2B/+/g')
-    echo "   ✅ Return parameter found: $DECODED_RETURN"
+    echo "   [OK] Return parameter found: $DECODED_RETURN"
 else
-    echo "   ❌ No return parameter in redirect"
+    echo "   [FAIL] No return parameter in redirect"
 fi
 echo ""
 
@@ -89,18 +89,18 @@ LOGIN_RESPONSE=$(curl -s -c /tmp/traccar_cookies.txt -X POST "${BASE_URL}/api/se
   -d "email=${HAMMER_EMAIL}&password=${HAMMER_PASSWORD}" 2>&1)
 
 if echo "$LOGIN_RESPONSE" | grep -q '"id":'; then
-    echo "   ✅ Login successful"
+    echo "   [OK] Login successful"
     
     AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=test456" 2>&1)
     CODE=$(echo "$AUTH_REDIRECT" | grep -i "Location:" | grep -o "code=[^&]*" | cut -d'=' -f2 | tr -d '\r')
     
     if [ ! -z "$CODE" ]; then
-        echo "   ✅ Authorization code received: ${CODE:0:20}..."
+        echo "   [OK] Authorization code received: ${CODE:0:20}..."
     else
-        echo "   ❌ No authorization code received"
+        echo "   [FAIL] No authorization code received"
     fi
 else
-    echo "   ❌ Login failed"
+    echo "   [FAIL] Login failed"
 fi
 echo ""
 
@@ -115,9 +115,9 @@ if [ ! -z "$CODE" ]; then
     
     ACCESS_TOKEN=$(echo $TOKEN_RESPONSE | grep -o '"access_token":"[^"]*"' | cut -d'"' -f4)
     if [ ! -z "$ACCESS_TOKEN" ]; then
-        echo "   ✅ Access token received: ${ACCESS_TOKEN:0:30}..."
+        echo "   [OK] Access token received: ${ACCESS_TOKEN:0:30}..."
     else
-        echo "   ❌ No access token received"
+        echo "   [FAIL] No access token received"
     fi
 else
     echo "3. Skipping token exchange - no authorization code"
@@ -133,10 +133,10 @@ if [ ! -z "$ACCESS_TOKEN" ]; then
     USER_NAME=$(echo "$USERINFO" | grep -o '"name":"[^"]*"' | cut -d'"' -f4)
     
     if [ ! -z "$USER_SUB" ] && [ ! -z "$USER_NAME" ]; then
-        echo "   ✅ User ID: $USER_SUB, Name: $USER_NAME"
-        echo "   ✅ Bearer token authentication works!"
+        echo "   [OK] User ID: $USER_SUB, Name: $USER_NAME"
+        echo "   [OK] Bearer token authentication works!"
     else
-        echo "   ❌ Could not get user info from Bearer token"
+        echo "   [FAIL] Could not get user info from Bearer token"
     fi
 else
     echo "4. Skipping userinfo test - no access token"
@@ -146,6 +146,28 @@ echo ""
 # Test 5: Complete KalaMaps flow (callback + protected route)
 if [ ! -z "$CODE" ]; then
     echo "5. Testing complete KalaMaps OIDC flow..."
+    
+    # Check KalaMaps .env configuration
+    KALAMAPS_ENV="$SCRIPT_DIR/../../../.env"
+    if [ -f "$KALAMAPS_ENV" ]; then
+        OIDC_ISSUER=$(grep "^OIDC_ISSUER_URL=" "$KALAMAPS_ENV" | cut -d'=' -f2)
+        OIDC_TOKEN=$(grep "^OIDC_TOKEN_URL=" "$KALAMAPS_ENV" | cut -d'=' -f2)
+        
+        # Check if OIDC URLs point to external URLs instead of local
+        if echo "$OIDC_ISSUER" | grep -qE "https?://[^/]*[^localhost]"; then
+            if ! echo "$OIDC_ISSUER" | grep -q "localhost\|127.0.0.1"; then
+                echo "WARNING: OIDC_ISSUER_URL points to external URL: $OIDC_ISSUER"
+                echo "Fix: Update .env to use http://localhost:27889"
+                echo "Then restart: docker compose restart kalamaps_webservice"
+            fi
+        fi
+        if echo "$OIDC_TOKEN" | grep -qE "https?://[^/]*[^localhost]"; then
+            if ! echo "$OIDC_TOKEN" | grep -q "localhost\|127.0.0.1"; then
+                echo "WARNING: OIDC_TOKEN_URL points to external URL: $OIDC_TOKEN"
+                echo "Fix: Update .env to use http://localhost:27889/api/oidc/token"
+            fi
+        fi
+    fi
     
     # Get new code for KalaMaps test
     AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=kalamaps_test" 2>&1)
@@ -157,20 +179,21 @@ if [ ! -z "$CODE" ]; then
     CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_ENDPOINT}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
     
     if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
-        echo "   ✅ KalaMaps callback set traccar_token cookie"
+        echo "   [OK] KalaMaps callback set traccar_token cookie"
         CALLBACK_SUCCESS=1
         
         # Test protected route
         MAP_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/map" 2>&1)
         if echo "$MAP_RESP" | grep -q "200 OK"; then
-            echo "   ✅ Protected route /map accessible with cookie"
+            echo "   [OK] Protected route /map accessible with cookie"
             MAP_SUCCESS=1
         else
-            echo "   ❌ Protected route /map not accessible"
+            echo "   [FAIL] Protected route /map not accessible"
             MAP_SUCCESS=0
         fi
     else
-        echo "   ❌ KalaMaps callback did not set cookie"
+        echo "   [FAIL] KalaMaps callback did not set cookie"
+        echo "   [TIP] Check KalaMaps logs: docker logs kalamaps_webservice --tail 50"
         CALLBACK_SUCCESS=0
         MAP_SUCCESS=0
     fi
@@ -187,10 +210,10 @@ PARAM_TEST=$(curl -s -i "${KALAMAPS_URL}/map?longitude=8.54&latitude=47.378&zoom
 REDIRECT_LOC=$(echo "$PARAM_TEST" | grep -i "location:" | sed 's/location: //' | tr -d '\r')
 
 if echo "$REDIRECT_LOC" | grep -q "longitude"; then
-    echo "   ✅ URL parameters preserved in redirect"
+    echo "   [OK] URL parameters preserved in redirect"
     echo "   Redirect: $REDIRECT_LOC"
 else
-    echo "   ❌ URL parameters NOT preserved"
+    echo "   [FAIL] URL parameters NOT preserved"
     echo "   Redirect: $REDIRECT_LOC"
 fi
 echo ""
@@ -203,17 +226,17 @@ if [ -f /tmp/kalamaps_cookies.txt ]; then
     LOGOUT_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/after_logout.txt "${KALAMAPS_URL}/auth/logout" 2>&1)
     
     if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
-        echo "   ✅ Logout clears traccar_token cookie"
+        echo "   [OK] Logout clears traccar_token cookie"
         
         # Try to access protected route after logout
         MAP_AFTER=$(curl -s -i -b /tmp/after_logout.txt "${KALAMAPS_URL}/map" 2>&1)
         if echo "$MAP_AFTER" | grep -q "303"; then
-            echo "   ✅ Protected route redirects after logout"
+            echo "   [OK] Protected route redirects after logout"
         else
-            echo "   ❌ Protected route still accessible after logout"
+            echo "   [FAIL] Protected route still accessible after logout"
         fi
     else
-        echo "   ❌ Logout did not clear cookie properly"
+        echo "   [FAIL] Logout did not clear cookie properly"
     fi
 else
     echo "7. Skipping logout test - no session cookie"
@@ -229,60 +252,60 @@ echo "=== Test Summary ==="
 
 # Test 1-2: Authorization and Login
 if [ ! -z "$CODE" ]; then
-    echo "✅ OIDC authorization flow"
+    echo "[OK] OIDC authorization flow"
     ((PASSED++))
 else
-    echo "❌ OIDC authorization flow"
+    echo "[FAIL] OIDC authorization flow"
     ((FAILED++))
 fi
 ((TOTAL++))
 
 # Test 3: Token exchange
 if [ ! -z "$ACCESS_TOKEN" ]; then
-    echo "✅ Token exchange"
+    echo "[OK] Token exchange"
     ((PASSED++))
 else
-    echo "❌ Token exchange"
+    echo "[FAIL] Token exchange"
     ((FAILED++))
 fi
 ((TOTAL++))
 
 # Test 4: Bearer token authentication
 if [ ! -z "$USER_SUB" ] && [ ! -z "$USER_NAME" ]; then
-    echo "✅ Bearer token authentication"
+    echo "[OK] Bearer token authentication"
     ((PASSED++))
 else
-    echo "❌ Bearer token authentication"
+    echo "[FAIL] Bearer token authentication"
     ((FAILED++))
 fi
 ((TOTAL++))
 
 # Test 5: KalaMaps callback and protected routes
 if [ "$CALLBACK_SUCCESS" = "1" ] && [ "$MAP_SUCCESS" = "1" ]; then
-    echo "✅ KalaMaps callback and protected routes"
+    echo "[OK] KalaMaps callback and protected routes"
     ((PASSED++))
 else
-    echo "❌ KalaMaps callback and protected routes"
+    echo "[FAIL] KalaMaps callback and protected routes"
     ((FAILED++))
 fi
 ((TOTAL++))
 
 # Test 6: URL parameter preservation
 if echo "$REDIRECT_LOC" | grep -q "longitude"; then
-    echo "✅ URL parameter preservation"
+    echo "[OK] URL parameter preservation"
     ((PASSED++))
 else
-    echo "❌ URL parameter preservation"
+    echo "[FAIL] URL parameter preservation"
     ((FAILED++))
 fi
 ((TOTAL++))
 
 # Test 7: Logout functionality
 if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
-    echo "✅ Logout functionality"
+    echo "[OK] Logout functionality"
     ((PASSED++))
 else
-    echo "❌ Logout functionality"
+    echo "[FAIL] Logout functionality"
     ((FAILED++))
 fi
 ((TOTAL++))
@@ -290,7 +313,7 @@ fi
 echo ""
 echo "Results: $PASSED/$TOTAL tests passed"
 if [ $FAILED -gt 0 ]; then
-    echo "⚠️  $FAILED test(s) failed - review output above"
+    echo "[WARN]  $FAILED test(s) failed - review output above"
     echo ""
     echo "=== Test Complete with Failures ==="
     exit 1

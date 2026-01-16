@@ -111,7 +111,7 @@ echo ""
 
 # Check if webservice is running
 if ! curl -s -f http://localhost:27155/ > /dev/null 2>&1; then
-    echo "⚠️  Webservice not responding at $BASE_URL"
+    echo "[WARN]  Webservice not responding at $BASE_URL"
     echo "   Skipping MVT endpoint test"
     echo ""
 else

@@ -166,16 +166,16 @@ for zoom in "${ZOOM_LEVELS[@]}"; do
     
     if [ "$STATUS" = "200" ]; then
         if [ "$BODY_SIZE" -gt 0 ]; then
-            echo "  ✅ PASS: Data returned"
+            echo "  [OK] PASS: Data returned"
             ((PASSED++))
         else
-            echo "  ❌ FAIL: 200 OK but no data"
+            echo "  [FAIL] FAIL: 200 OK but no data"
             ((FAILED++))
         fi
     elif [ "$STATUS" = "204" ]; then
-        echo "  ⚠️  WARN: No content (204) - tile may be outside data extent"
+        echo "  [WARN]  WARN: No content (204) - tile may be outside data extent"
     else
-        echo "  ❌ FAIL: Unexpected status $STATUS"
+        echo "  [FAIL] FAIL: Unexpected status $STATUS"
         ((FAILED++))
     fi
     echo ""
@@ -199,9 +199,9 @@ for table in "${TABLES[@]}"; do
     LIMIT 1;" 2>/dev/null)
     
     if [ -n "$SAMPLE" ]; then
-        echo "  ✅ Sample data found: ${SAMPLE}"
+        echo "  [OK] Sample data found: ${SAMPLE}"
     else
-        echo "  ❌ No data in ${table}"
+        echo "  [FAIL] No data in ${table}"
     fi
 done
 echo ""

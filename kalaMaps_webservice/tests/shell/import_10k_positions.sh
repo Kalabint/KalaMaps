@@ -27,12 +27,12 @@ sed -i 's/public\.temp_tc_positions_sept_24/tc_positions/g' /tmp/positions_10k.s
 sed -i 's/INSERT INTO tc_positions (id, /INSERT INTO tc_positions (/g' /tmp/positions_10k.sql
 sed -i 's/VALUES ([0-9]*, /VALUES (/g' /tmp/positions_10k.sql
 
-echo "   ✅ Transformed SQL"
+echo "   [OK] Transformed SQL"
 echo ""
 
 echo "3. Clearing existing positions..."
 docker exec $DB_CONTAINER psql -U $DB_USER -d $DB_NAME -c "DELETE FROM tc_positions;" > /dev/null
-echo "   ✅ Cleared"
+echo "   [OK] Cleared"
 echo ""
 
 echo "4. Importing positions (this may take a minute)..."
@@ -60,14 +60,14 @@ for batch in $(seq 1 $BATCHES); do
         echo -ne "   Progress: $PROGRESS% ($((batch * BATCH_SIZE))/$TOTAL_LINES)\r"
     else
         echo ""
-        echo "   ⚠️  Batch $batch had errors (continuing...)"
+        echo "   [WARN]  Batch $batch had errors (continuing...)"
     fi
     
     rm -f /tmp/batch_${batch}.sql
 done
 
 echo ""
-echo "   ✅ Import complete"
+echo "   [OK] Import complete"
 echo ""
 
 echo "5. Mapping device IDs to test devices (1-5)..."
@@ -81,7 +81,7 @@ END
 WHERE deviceid NOT IN (1,2,3,4,5);
 EOF
 
-echo "   ✅ Device IDs mapped"
+echo "   [OK] Device IDs mapped"
 echo ""
 
 echo "6. Verifying imported positions..."
