@@ -171,18 +171,19 @@ if [ ! -z "$CODE" ]; then
         OIDC_ISSUER=$(grep "^OIDC_ISSUER_URL=" "$KALAMAPS_ENV" | cut -d'=' -f2)
         OIDC_TOKEN=$(grep "^OIDC_TOKEN_URL=" "$KALAMAPS_ENV" | cut -d'=' -f2)
         
-        # Check if OIDC URLs point to external URLs instead of local
-        if echo "$OIDC_ISSUER" | grep -qE "https?://[^/]*[^localhost]"; then
-            if ! echo "$OIDC_ISSUER" | grep -q "localhost\|127.0.0.1"; then
+        # Check if OIDC URLs point to external URLs instead of local network
+        # Allow localhost, 127.0.0.1, and private IP ranges (10.x.x.x, 192.168.x.x, 172.16-31.x.x)
+        if echo "$OIDC_ISSUER" | grep -qE "https?://"; then
+            if ! echo "$OIDC_ISSUER" | grep -qE "localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\."; then
                 echo "WARNING: OIDC_ISSUER_URL points to external URL: $OIDC_ISSUER"
-                echo "Fix: Update .env to use http://localhost:27889"
+                echo "Fix: Update .env to use local network address"
                 echo "Then restart: docker compose restart kalamaps_webservice"
             fi
         fi
-        if echo "$OIDC_TOKEN" | grep -qE "https?://[^/]*[^localhost]"; then
-            if ! echo "$OIDC_TOKEN" | grep -q "localhost\|127.0.0.1"; then
+        if echo "$OIDC_TOKEN" | grep -qE "https?://"; then
+            if ! echo "$OIDC_TOKEN" | grep -qE "localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\."; then
                 echo "WARNING: OIDC_TOKEN_URL points to external URL: $OIDC_TOKEN"
-                echo "Fix: Update .env to use http://localhost:27889/api/oidc/token"
+                echo "Fix: Update .env to use local network address"
             fi
         fi
     fi
@@ -191,16 +192,15 @@ if [ ! -z "$CODE" ]; then
     AUTH_REDIRECT=$(curl -s -b /tmp/traccar_cookies.txt -I "${BASE_URL}/api/oidc/authorize?client_id=${CLIENT_ID}&redirect_uri=${CALLBACK_URL}&response_type=code&scope=openid+profile+email&state=kalamaps_test" 2>&1)
     KALA_CODE=$(echo "$AUTH_REDIRECT" | grep -i "Location:" | grep -o "code=[^&]*" | cut -d'=' -f2 | tr -d '\r')
     
-    # Call KalaMaps callback - replace IP with localhost but keep the path
-    # This ensures the code matches the redirect_uri but we can still reach the local service
-    CALLBACK_ENDPOINT=$(echo "$CALLBACK_URL" | sed 's|http://[^/]*|http://localhost:27155|')
-    CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_ENDPOINT}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
+    # Call KalaMaps callback using the same host as KALAMAPS_URL
+    # This ensures cookies work correctly across requests
+    CALLBACK_RESP=$(curl -s -i -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=kalamaps_test" 2>&1)
     
     if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
         echo "   [OK] KalaMaps callback set traccar_token cookie"
         CALLBACK_SUCCESS=1
         
-        # Test protected route
+        # Test protected route using the same host
         MAP_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/map" 2>&1)
         if echo "$MAP_RESP" | grep -q "200 OK"; then
             echo "   [OK] Protected route /map accessible with cookie"

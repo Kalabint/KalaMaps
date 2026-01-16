@@ -157,40 +157,50 @@ else
 fi
 echo ""
 
-# Run refresh to populate all tables immediately
-echo "Step 9: Running refresh to populate all thinned tables..."
-echo "This will process all GPS data and may take a few minutes..."
-echo ""
+# Check if tc_positions has data before running refresh
+echo "Step 9: Checking for GPS position data..."
+POSITION_COUNT=$(docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -c "SELECT COUNT(*) FROM tc_positions;" 2>/dev/null | tr -d ' ')
 
-SQL_REFRESH="$PROJECT_ROOT/postgis/refresh_all_tables.sql"
-if [ ! -f "$SQL_REFRESH" ]; then
-    print_error "Refresh SQL file not found: $SQL_REFRESH"
-    exit 1
-fi
-
-# Copy and execute refresh script
-docker cp "$SQL_REFRESH" "$DB_CONTAINER:/tmp/refresh_all_tables.sql"
-
-if docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -f /tmp/refresh_all_tables.sql; then
-    print_success "All tables refreshed and populated"
+if [ "${POSITION_COUNT:-0}" -gt 0 ]; then
+    echo "Found $POSITION_COUNT positions, running refresh to populate thinned tables..."
+    echo "This will process all GPS data and may take a few minutes..."
+    echo ""
+    
+    SQL_REFRESH="$PROJECT_ROOT/postgis/refresh_all_tables.sql"
+    if [ ! -f "$SQL_REFRESH" ]; then
+        print_error "Refresh SQL file not found: $SQL_REFRESH"
+        exit 1
+    fi
+    
+    # Copy and execute refresh script
+    docker cp "$SQL_REFRESH" "$DB_CONTAINER:/tmp/refresh_all_tables.sql"
+    
+    if docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -f /tmp/refresh_all_tables.sql; then
+        print_success "All tables refreshed and populated"
+    else
+        print_error "Failed to refresh tables"
+        exit 1
+    fi
+    echo ""
+    
+    # Show final table counts
+    echo "Step 10: Final table row counts..."
+    docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -c "
+    SELECT 
+        table_name,
+        (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I', table_name), false, true, '')))[1]::text::int AS row_count
+    FROM information_schema.tables 
+    WHERE table_schema = 'public' 
+    AND table_name LIKE 'kalaMaps_%'
+    ORDER BY table_name;" 2>/dev/null
+    
+    echo ""
 else
-    print_error "Failed to refresh tables"
-    exit 1
+    print_warning "No GPS position data found in tc_positions table"
+    print_info "Thinned tables will be populated after test data is imported"
+    print_info "Run this script again after importing data, or the cron jobs will process it automatically"
+    echo ""
 fi
-echo ""
-
-# Show final table counts
-echo "Step 10: Final table row counts..."
-docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -c "
-SELECT 
-    table_name,
-    (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I', table_name), false, true, '')))[1]::text::int AS row_count
-FROM information_schema.tables 
-WHERE table_schema = 'public' 
-AND table_name LIKE 'kalaMaps_%'
-ORDER BY table_name;" 2>/dev/null
-
-echo ""
 
 # Summary
 echo "========================================="
@@ -205,4 +215,4 @@ echo "Monitoring:"
 echo "  - View cron schedule: SELECT jobid, jobname, schedule, active FROM cron.job WHERE jobname LIKE 'kalamaps_%';"
 echo "  - Monitor execution: SELECT * FROM cron.job_run_details ORDER BY start_time DESC LIMIT 10;"
 echo ""
-echo "[OK] KalaMaps server is ready to serve MVT tiles!"
+echo "Please check MVT functionality with MVT-Tests to confirm proper setup"

@@ -81,6 +81,36 @@ run_script "$SCRIPT_DIR/setup_test_users.sh" "Test Users & Devices Setup" || {
     print_warning "Test setup failed, but continuing with verification tests..."
 }
 
+# Step 2.5: Refresh MVT tables after data import
+echo ""
+echo "Step 2.5/4: Refreshing MVT Tables"
+print_info "Running spatial pruner to populate thinned tables..."
+DB_CONTAINER="kalaMaps_postgis"
+DB_USER="kalamaps_user"
+DB_NAME="traccar_db"
+PROJECT_ROOT="$SCRIPT_DIR/../../.."
+
+SQL_REFRESH="$PROJECT_ROOT/postgis/refresh_all_tables.sql"
+if [ -f "$SQL_REFRESH" ]; then
+    docker cp "$SQL_REFRESH" "$DB_CONTAINER:/tmp/refresh_all_tables.sql"
+    if docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -f /tmp/refresh_all_tables.sql; then
+        echo ""
+        print_success "MVT tables refreshed successfully"
+        
+        # Show table counts
+        TOTAL_ROWS=$(docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -c "
+        SELECT SUM((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I', table_name), false, true, '')))[1]::text::int)
+        FROM information_schema.tables 
+        WHERE table_schema = 'public' AND table_name LIKE 'kalaMaps_%';" 2>/dev/null | tr -d ' ')
+        print_info "Total rows in MVT tables: ${TOTAL_ROWS:-0}"
+    else
+        print_warning "Failed to refresh MVT tables"
+    fi
+else
+    print_warning "Refresh script not found, skipping MVT table refresh"
+fi
+echo ""
+
 # Step 3: Basic MVT Data Verification
 echo ""
 echo "Step 3/4: Data Verification"
