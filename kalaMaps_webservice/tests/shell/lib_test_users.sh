@@ -3,9 +3,22 @@
 # Shared library for test user management
 # Source this file in other scripts: source "$(dirname "$0")/lib_test_users.sh"
 
-# Hammer user credentials (exported for use in other scripts)
-export HAMMER_EMAIL="hammer"
-export HAMMER_PASSWORD="changeme"
+# Hammer user credentials.
+# The password is not hardcoded here. It is generated on first use and cached
+# in .hammer_password, because the same value must come back on later runs to
+# log into an already-created hammer user.
+# Override with KM_TEST_PASSWORD to point the tests at an existing instance.
+_HAMMER_EMAIL="hammer"
+_HAMMER_PW_FILE="${KM_TEST_PW_FILE:-${BASH_SOURCE[0]%/*}/.hammer_password}"
+if [ -n "${KM_TEST_PASSWORD:-}" ]; then
+    _HAMMER_PASSWORD="$KM_TEST_PASSWORD"
+elif [ -s "$_HAMMER_PW_FILE" ]; then
+    _HAMMER_PASSWORD="$(cat "$_HAMMER_PW_FILE")"
+else
+    _HAMMER_PASSWORD="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20)"
+    (umask 077; printf '%s' "$_HAMMER_PASSWORD" > "$_HAMMER_PW_FILE")
+    echo "[INFO] generated a new hammer password -> $_HAMMER_PW_FILE"
+fi
 
 # Create or verify hammer test user
 # Usage: create_or_verify_hammer_user [base_url]
@@ -57,7 +70,7 @@ create_or_verify_hammer_user() {
     echo "Creating hammer user via registration..."
     REGISTER_RESPONSE=$(curl -s -i -X POST "${BASE_URL}/api/users" \
         -H "Content-Type: application/json" \
-        -d '{"name":"Hammer User","email":"hammer","password":"changeme"}' 2>&1)
+        -d "{\"name\":\"Hammer User\",\"email\":\"${_HAMMER_EMAIL}\",\"password\":\"${_HAMMER_PASSWORD}\"}" 2>&1)
     
     if echo "$REGISTER_RESPONSE" | grep -q "200 OK\|201"; then
         echo "[OK] Hammer user created"

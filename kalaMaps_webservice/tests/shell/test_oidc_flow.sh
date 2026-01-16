@@ -104,7 +104,7 @@ echo ""
 echo "2. Testing login and authorization code flow..."
 LOGIN_RESPONSE=$(curl -s -c /tmp/traccar_cookies.txt -X POST "${BASE_URL}/api/session" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "email=${HAMMER_EMAIL}&password=${HAMMER_PASSWORD}" 2>&1)
+  -d "email=${_HAMMER_EMAIL}&password=${_HAMMER_PASSWORD}" 2>&1)
 
 if echo "$LOGIN_RESPONSE" | grep -q '"id":'; then
     echo "   [OK] Login successful"
