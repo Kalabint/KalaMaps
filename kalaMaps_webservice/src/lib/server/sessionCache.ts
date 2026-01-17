@@ -70,16 +70,38 @@ class SessionCache {
 	// Added: Method to specifically update device IDs
 	public setDeviceIds(sessionId: string, deviceIds: number[]): void {
 		const cached = this.cache.get(sessionId);
+		const now = Date.now();
+		
 		if (!cached) {
-			logger.warn('CACHE SET_DEVICES: Session not found in cache', { sessionId });
+			logger.info('CACHE SET_DEVICES: Session not found, creating new cache entry', { sessionId });
+			// Auto-create cache entry with minimal data
+			const validationResult: AuthResponse = {
+				success: true,
+				data: null, // User data not available yet
+				message: 'Auto-created for device IDs'
+			};
+			
+			this.cache.set(sessionId, {
+				validationResult,
+				timestamp: now,
+				lastRefreshed: now,
+				authorizedDeviceIds: deviceIds,
+				devicesTimestamp: now
+			});
+			
+			logger.debug('CACHE SET_DEVICES: Created new cache entry with device IDs', {
+				sessionId,
+				count: deviceIds.length,
+				timestamp: now
+			});
 			return;
 		}
-		const now = Date.now();
+		
+		// Update existing cache entry
 		cached.authorizedDeviceIds = deviceIds;
 		cached.devicesTimestamp = now;
-		// Re-set the object to update the map reference if needed (though modifying might work)
 		this.cache.set(sessionId, { ...cached });
-		logger.debug('CACHE SET_DEVICES: Updated device IDs in cache', {
+		logger.debug('CACHE SET_DEVICES: Updated device IDs in existing cache', {
 			sessionId,
 			count: deviceIds.length,
 			timestamp: now
