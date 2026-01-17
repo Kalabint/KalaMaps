@@ -1,59 +1,21 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
 
 	// OIDC configuration is required - no defaults provided
 	// Missing OIDC config should cause a configuration error
 	export let data: PageData;
+	
+	// Note: Logged-in user redirect is handled server-side in +page.server.ts
+	// because traccar_token is an httpOnly cookie and cannot be read by JavaScript
 
-	// Check session on page load
-	onMount(async () => {
-		console.log('[+page.svelte onMount] Starting session check...');
-		
-		// Check for redirect parameter in URL
+	function handleOidcLogin() {
+		// Get redirect parameter from URL if present
 		const urlParams = new URLSearchParams(window.location.search);
 		const redirectPath = urlParams.get('redirect');
 		
-		try {
-			const response = await fetch('/api/session', {
-				method: 'GET'
-			});
-
-			const contentType = response.headers.get('content-type');
-			console.log('[+page.svelte onMount] Received response:', {
-				status: response.status,
-				ok: response.ok,
-				contentType: contentType,
-				redirectPath: redirectPath
-			});
-
-			// Check Content-Type BEFORE parsing JSON
-			if (response.ok && contentType && contentType.includes('application/json')) {
-				const responseData = await response.json();
-				console.log('[+page.svelte onMount] Parsed JSON data:', responseData);
-				if (responseData && responseData.valid) {
-					// If there's a redirect parameter, go there; otherwise go to /map
-					const destination = redirectPath || '/map';
-					console.log('[+page.svelte onMount] Session is valid, redirecting to:', destination);
-					goto(destination, { replaceState: true });
-				} else {
-					console.log(
-						'[+page.svelte onMount] Session check returned JSON but data was invalid or missing validity flag.'
-					);
-				}
-			} else {
-				console.log(
-					'[+page.svelte onMount] No valid session found (response not OK or not JSON). User needs to login.'
-				);
-			}
-		} catch (e) {
-			console.error('[+page.svelte onMount] Session check fetch error:', e);
-		}
-	});
-
-	function handleOidcLogin() {
-		window.location.href = '/auth/oidc';
+		// Pass redirect to OIDC endpoint
+		const oidcUrl = redirectPath ? `/auth/oidc?redirect=${encodeURIComponent(redirectPath)}` : '/auth/oidc';
+		window.location.href = oidcUrl;
 	}
 </script>
 
@@ -82,7 +44,7 @@
 			</button>
 		{/if}
 		<div class="footer">
-			© {new Date().getFullYear()} KalaMaps · {data.version}
+			&copy; {new Date().getFullYear()} KalaMaps &middot; {data.version}
 		</div>
 	</div>
 </div>

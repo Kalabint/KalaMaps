@@ -11,7 +11,6 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	const state = url.searchParams.get('state');
 	const storedState = cookies.get('oidc_state');
 
-	console.log('OIDC callback:', { hasCode: !!code, hasState: !!state, hasStoredState: !!storedState });
 
 	if (!code) {
 		throw error(400, 'Missing authorization code');
@@ -60,7 +59,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		cookies.set('traccar_token', accessToken, {
 			path: '/',
 			httpOnly: true,
-			secure: false, // Set to true only when using HTTPS
+			secure: process.env.NODE_ENV !== 'development',
 			sameSite: 'lax',
 			maxAge: 60 * 60 * 24 * 7
 		});
@@ -68,6 +67,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect');
 		const destination = redirectParam || '/map';
+		
 		
 		// Clean up redirect cookie
 		if (redirectParam) {

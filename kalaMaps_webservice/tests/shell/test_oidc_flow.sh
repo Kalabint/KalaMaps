@@ -262,13 +262,41 @@ REDIRECT_LOC=$(echo "$PARAM_TEST" | grep -i "location:" | sed 's/location: //' |
 if echo "$REDIRECT_LOC" | grep -q "longitude"; then
     echo "   [OK] URL parameters preserved in redirect"
     echo "   Redirect: $REDIRECT_LOC"
+    PARAM_SUCCESS=1
 else
     echo "   [FAIL] URL parameters NOT preserved"
     echo "   Redirect: $REDIRECT_LOC"
+    PARAM_SUCCESS=0
 fi
 echo ""
 
-# Test 7: Logout functionality
+# Test 8: Logged-in user redirect to /map
+if [ -f /tmp/kalamaps_cookies.txt ] && [ "$CALLBACK_SUCCESS" = "1" ]; then
+    echo "8. Testing logged-in user auto-redirect from / to /map..."
+    
+    # Visit root page with valid token
+    ROOT_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt "${KALAMAPS_URL}/" 2>&1)
+    
+    # Check if server redirects to /map
+    if echo "$ROOT_RESP" | grep -q "303 See Other" && echo "$ROOT_RESP" | grep -q "location: /map"; then
+        echo "   [OK] Server automatically redirects logged-in users from / to /map"
+        AUTOLOGIN_SUCCESS=1
+    elif echo "$ROOT_RESP" | grep -q "200 OK"; then
+        echo "   [FAIL] Server returned login page instead of redirecting"
+        echo "   Response: $(echo "$ROOT_RESP" | head -5)"
+        AUTOLOGIN_SUCCESS=0
+    else
+        echo "   [FAIL] Unexpected response from root page"
+        echo "   Response: $(echo "$ROOT_RESP" | head -5)"
+        AUTOLOGIN_SUCCESS=0
+    fi
+else
+    echo "8. Skipping logged-in redirect test - no valid session"
+    AUTOLOGIN_SUCCESS=0
+fi
+echo ""
+
+# Test 9: Logout functionality
 if [ -f /tmp/kalamaps_cookies.txt ]; then
     echo "7. Testing logout functionality..."
     
@@ -351,7 +379,7 @@ fi
 ((TOTAL++))
 
 # Test 7: URL parameter preservation
-if echo "$REDIRECT_LOC" | grep -q "longitude"; then
+if [ "$PARAM_SUCCESS" = "1" ]; then
     echo "[OK] URL parameter preservation"
     ((PASSED++))
 else
@@ -360,7 +388,17 @@ else
 fi
 ((TOTAL++))
 
-# Test 8: Logout functionality
+# Test 8: Logged-in user redirect
+if [ "$AUTOLOGIN_SUCCESS" = "1" ]; then
+    echo "[OK] Logged-in user auto-redirect to /map"
+    ((PASSED++))
+else
+    echo "[FAIL] Logged-in user auto-redirect to /map"
+    ((FAILED++))
+fi
+((TOTAL++))
+
+# Test 9: Logout functionality
 if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
     echo "[OK] Logout functionality"
     ((PASSED++))
