@@ -14,9 +14,7 @@ import { logger } from '$lib/logger';
 const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/api/health'];
 
 function isPublicRoute(pathname: string): boolean {
-// Exact match for root, or starts with other public routes (with trailing slash check)
-if (pathname === '/') return true;
-return PUBLIC_ROUTES.slice(1).some(route => pathname === route || pathname.startsWith(route + '/'));
+	return PUBLIC_ROUTES.includes(pathname);
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
