@@ -20,6 +20,7 @@ services:
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
       - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
+      - ./traccar_server/web/index.html:/opt/traccar/web/index.html:ro
 
     ports:
       - "27889:8082"
@@ -67,7 +68,7 @@ services:
     env_file:
       - .env
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=${NODE_ENV}
     volumes:
       - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped

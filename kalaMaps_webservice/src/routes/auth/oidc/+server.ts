@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { oidcConfig } from '$lib/config';
 import { randomUUID } from 'crypto';
 
-export const GET: RequestHandler = async ({ cookies }) => {
+export const GET: RequestHandler = async ({ url, cookies }) => {
 	if (!oidcConfig.enabled) {
 		throw error(404, 'OIDC is not enabled');
 	}
@@ -24,6 +24,18 @@ export const GET: RequestHandler = async ({ cookies }) => {
 		sameSite: 'lax',
 		maxAge: 60 * 5
 	});
+
+	// Preserve redirect parameter through OIDC flow
+	const redirectParam = url.searchParams.get('redirect');
+	if (redirectParam) {
+		cookies.set('oidc_redirect', redirectParam, {
+			path: '/',
+			httpOnly: true,
+			secure: process.env.NODE_ENV !== 'development',
+			sameSite: 'lax',
+			maxAge: 60 * 5
+		});
+	}
 
 	throw redirect(303, authUrl.toString());
 };

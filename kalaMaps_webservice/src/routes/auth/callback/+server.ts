@@ -65,7 +65,16 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			maxAge: 60 * 60 * 24 * 7
 		});
 
-		throw redirect(303, '/map');
+		// Check for redirect destination from cookie (set during OIDC start)
+		const redirectParam = cookies.get('oidc_redirect');
+		const destination = redirectParam || '/map';
+		
+		// Clean up redirect cookie
+		if (redirectParam) {
+			cookies.delete('oidc_redirect', { path: '/' });
+		}
+		
+		throw redirect(303, destination);
 	} catch (err: any) {
 		if (err?.status >= 300 && err?.status < 400 && err?.location) {
 			throw err;
