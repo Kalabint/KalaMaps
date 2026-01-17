@@ -1,6 +1,6 @@
 import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
-import { traccarConfig, oidcConfig } from '$lib/config';
+import { oidcConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 
 /**
