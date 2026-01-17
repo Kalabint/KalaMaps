@@ -87,13 +87,19 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	const { pathname } = parse(req.url);
 
 	if (pathname === '/ws/traccar') {
+		console.log('WSS: WebSocket upgrade request received');
+		console.log('WSS: Request headers:', JSON.stringify(req.headers, null, 2));
+		
 		// --- Authentication via Cookie ---
 		const cookieHeader = req.headers.cookie;
 		if (!cookieHeader) {
+			console.log('WSS: No cookie header present - rejecting connection');
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
 		}
+
+		console.log('WSS: Cookie header:', cookieHeader);
 
 		// Basic cookie parsing
 		const cookies: Record<string, string> = cookieHeader.split(';').reduce(
@@ -105,24 +111,29 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 			{} as Record<string, string>
 		);
 
+		console.log('WSS: Parsed cookies:', Object.keys(cookies));
+
 		// Use OIDC Bearer token instead of session cookie
 		const traccarToken = cookies['traccar_token'];
 
 		if (!traccarToken) {
+			console.log('WSS: No traccar_token cookie found - rejecting connection');
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
 		}
 
+		console.log('WSS: traccar_token found, proceeding with connection');
+
 		// --- Upgrade the connection using 'ws' library ---
 		wss.handleUpgrade(req, socket, head, (clientWs) => {
 			let backendWs: WebSocket | null = null;
 			try {
-				backendWs = new WebSocket(traccarWsUrl, {
-					headers: {
-						Authorization: `Bearer ${traccarToken}`
-					}
-				});
+				// Traccar WebSocket supports token authentication via query parameter
+				// See AsyncSocketServlet.java:63-67 - loginService.login(token)
+				const traccarWsUrlWithToken = `${traccarWsUrl}?token=${encodeURIComponent(traccarToken)}`;
+				console.log('WSS: Connecting to Traccar WebSocket with token auth');
+				backendWs = new WebSocket(traccarWsUrlWithToken);
 			} catch (err: any) {
 				console.error('WSS: Failed to connect to Traccar backend:', err.message);
 				clientWs.close(1011, 'Backend connection failed');
