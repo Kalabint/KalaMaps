@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, select, update, insert, Column, Float, String, Integer, DateTime
+from sqlalchemy import create_engine, select, update, insert, Column, Float, String, Integer, DateTime, BigInteger, text, inspect
 from sqlalchemy.orm import sessionmaker, declarative_base
 import pandas as pd
 import numpy as np
@@ -6,11 +6,25 @@ import scipy.stats as sp_stats
 import json
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from configparser import ConfigParser
+import os
 
 Base = declarative_base()
 
+# Load database configuration from config file
+config = ConfigParser()
+config.read('db_config.ini')
+
+db_config = {
+    'dbname': config.get('database', 'dbname'),
+    'user': config.get('database', 'user'),
+    'password': os.environ.get('POSTGRES_PASSWORD', config.get('database', 'password')),
+    'host': config.get('database', 'host'),
+    'port': config.get('database', 'port')
+}
+
 # PostgreSQL connection details
-db_url = 'postgresql://traccar_user:changeme@kalamaps_postgis:5432/traccar_db'
+db_url = f"postgresql://{db_config['user']}:{db_config['password']}@{db_config['host']}:{db_config['port']}/{db_config['dbname']}"
 engine = create_engine(db_url)
 Session = sessionmaker(bind=engine)
 
@@ -51,6 +65,107 @@ class KalaMapsH3Stats(Base):
     average_direction = Column('average_direction', Float)
 
 Base.metadata.create_all(engine)
+
+# Function to check if table exists
+def table_exists(table_name):
+    inspector = inspect(engine)
+    return inspector.has_table(table_name)
+
+# Function to create kalaMaps_h3_indexes table if it doesn't exist
+def create_h3_indexes_table():
+    if not table_exists('kalaMaps_h3_indexes'):
+        print("Creating kalaMaps_h3_indexes table...")
+        create_table_sql = '''
+        CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_indexes" (
+            id BIGSERIAL PRIMARY KEY,
+            tc_position_id BIGINT,
+            h3_3 VARCHAR(20),
+            h3_5 VARCHAR(20),
+            h3_6 VARCHAR(20),
+            h3_8 VARCHAR(20),
+            h3_9 VARCHAR(20),
+            h3_10 VARCHAR(20),
+            h3_11 VARCHAR(20),
+            h3_13 VARCHAR(20),
+            CONSTRAINT fk_tc_position
+                FOREIGN KEY(tc_position_id) 
+                REFERENCES public.tc_positions(id)
+                ON DELETE CASCADE
+        );
+        
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_tc_position_id ON public."kalaMaps_h3_indexes"(tc_position_id);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_3 ON public."kalaMaps_h3_indexes"(h3_3);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_5 ON public."kalaMaps_h3_indexes"(h3_5);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_6 ON public."kalaMaps_h3_indexes"(h3_6);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_8 ON public."kalaMaps_h3_indexes"(h3_8);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_9 ON public."kalaMaps_h3_indexes"(h3_9);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_10 ON public."kalaMaps_h3_indexes"(h3_10);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_11 ON public."kalaMaps_h3_indexes"(h3_11);
+        CREATE INDEX IF NOT EXISTS idx_h3_indexes_h3_13 ON public."kalaMaps_h3_indexes"(h3_13);
+        '''
+        
+        with engine.connect() as conn:
+            conn.execute(text(create_table_sql))
+            conn.commit()
+        print("kalaMaps_h3_indexes table created successfully.")
+    else:
+        print("kalaMaps_h3_indexes table already exists.")
+
+# Function to populate h3_indexes table from tc_positions if empty
+def populate_h3_indexes_table():
+    try:
+        # Check if h3 module is available
+        import h3
+    except ImportError:
+        print("ERROR: h3 module not found. Please install it: pip install h3")
+        return
+    
+    with engine.connect() as conn:
+        # Check if table has data
+        result = conn.execute(text('SELECT COUNT(*) FROM public."kalaMaps_h3_indexes"'))
+        count = result.scalar()
+        
+        if count == 0:
+            print("kalaMaps_h3_indexes table is empty. Populating from tc_positions...")
+            
+            # Get positions that don't have h3 indexes yet
+            positions_query = '''
+            SELECT id, latitude, longitude 
+            FROM public.tc_positions 
+            WHERE id NOT IN (SELECT tc_position_id FROM public."kalaMaps_h3_indexes" WHERE tc_position_id IS NOT NULL)
+            LIMIT 10000
+            '''
+            
+            positions_df = pd.read_sql_query(positions_query, engine)
+            
+            if len(positions_df) > 0:
+                print(f"Processing {len(positions_df)} positions...")
+                
+                # Calculate H3 indexes for each position
+                h3_data = []
+                for _, row in positions_df.iterrows():
+                    lat, lon = row['latitude'], row['longitude']
+                    h3_indexes = {
+                        'tc_position_id': row['id'],
+                        'h3_3': h3.geo_to_h3(lat, lon, 3),
+                        'h3_5': h3.geo_to_h3(lat, lon, 5),
+                        'h3_6': h3.geo_to_h3(lat, lon, 6),
+                        'h3_8': h3.geo_to_h3(lat, lon, 8),
+                        'h3_9': h3.geo_to_h3(lat, lon, 9),
+                        'h3_10': h3.geo_to_h3(lat, lon, 10),
+                        'h3_11': h3.geo_to_h3(lat, lon, 11),
+                        'h3_13': h3.geo_to_h3(lat, lon, 13)
+                    }
+                    h3_data.append(h3_indexes)
+                
+                # Bulk insert
+                h3_df = pd.DataFrame(h3_data)
+                h3_df.to_sql('kalaMaps_h3_indexes', engine, if_exists='append', index=False)
+                print(f"Successfully populated {len(h3_data)} H3 index records.")
+            else:
+                print("No positions found to process.")
+        else:
+            print(f"kalaMaps_h3_indexes table already has {count} records.")
 
 def calculate_statistics(filtered_speeds, filtered_courses, margin=True):
     if len(filtered_speeds) == 0:
@@ -213,6 +328,22 @@ older_than_X_to_update = datetime.now() - timedelta(days=2)
 minimum_data_age_limit = 3
 
 def main():
+    # Ensure tables exist before processing
+    print("Checking and creating required tables...")
+    create_h3_indexes_table()
+    populate_h3_indexes_table()
+    
+    # Check if we have data to process
+    with engine.connect() as conn:
+        result = conn.execute(text('SELECT COUNT(*) FROM public."kalaMaps_h3_indexes"'))
+        h3_count = result.scalar()
+        
+        if h3_count == 0:
+            print("ERROR: No H3 index data available. Please populate kalaMaps_h3_indexes table first.")
+            return
+    
+    print(f"Found {h3_count} H3 index records. Starting statistics calculation...")
+    
     for resolution in resolutions:
         print(f"Processing resolution: {resolution}")
         query = f'''
@@ -224,6 +355,8 @@ def main():
         '''
         indexes_df = pd.read_sql_query(query, engine)
         deduplicated_h3_indexes = indexes_df[['h3_index', 'deviceid']].drop_duplicates()
+        
+        print(f"Found {len(deduplicated_h3_indexes)} unique H3 indexes at resolution {resolution}")
 
         with ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(fetch_and_process_data, index, device_id, resolution) for index, device_id in deduplicated_h3_indexes.itertuples(index=False)]
