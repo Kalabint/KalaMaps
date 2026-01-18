@@ -3,6 +3,18 @@ import type { RequestHandler } from './$types';
 import { oidcConfig } from '$lib/config';
 import { randomUUID } from 'crypto';
 
+/**
+ * Validates that a redirect path is safe (relative path within the application).
+ * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
+ */
+function isValidRedirectPath(path: string | null): boolean {
+	if (!path) return false;
+	if (!path.startsWith('/')) return false;
+	if (path.startsWith('//')) return false;
+	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
+	return true;
+}
+
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	if (!oidcConfig.enabled) {
 		throw error(404, 'OIDC is not enabled');
@@ -27,8 +39,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 
 	// Preserve redirect parameter through OIDC flow
 	const redirectParam = url.searchParams.get('redirect');
-	if (redirectParam) {
-		cookies.set('oidc_redirect', redirectParam, {
+	if (isValidRedirectPath(redirectParam)) {
+		cookies.set('oidc_redirect', redirectParam!, {
 			path: '/',
 			httpOnly: true,
 			secure: process.env.NODE_ENV !== 'development',

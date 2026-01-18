@@ -3,6 +3,18 @@ import { redirect } from '@sveltejs/kit';
 import { oidcConfig } from '$lib/config';
 import { env } from '$env/dynamic/public';
 
+/**
+ * Validates that a redirect path is safe (relative path within the application).
+ * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
+ */
+function isValidRedirectPath(path: string | null): boolean {
+	if (!path) return false;
+	if (!path.startsWith('/')) return false;
+	if (path.startsWith('//')) return false;
+	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
+	return true;
+}
+
 export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
 	const traccarToken = cookies.get('traccar_token');
 	const redirectPath = url.searchParams.get('redirect');
@@ -19,7 +31,7 @@ export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
 			
 			if (response.ok) {
 				// Token is valid, redirect to destination
-				const destination = redirectPath || '/map';
+				const destination = isValidRedirectPath(redirectPath) ? redirectPath! : '/map';
 				throw redirect(303, destination);
 			} else {
 				// Token is invalid, clear it

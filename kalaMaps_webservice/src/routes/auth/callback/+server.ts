@@ -2,6 +2,18 @@ import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { oidcConfig, traccarConfig } from '$lib/config';
 
+/**
+ * Validates that a redirect path is safe (relative path within the application).
+ * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
+ */
+function isValidRedirectPath(path: string | null): boolean {
+	if (!path) return false;
+	if (!path.startsWith('/')) return false;
+	if (path.startsWith('//')) return false;
+	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
+	return true;
+}
+
 export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	if (!oidcConfig.enabled) {
 		throw error(404, 'OIDC is not enabled');
@@ -65,8 +77,8 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		});
 
 		// Check for redirect destination from cookie (set during OIDC start)
-		const redirectParam = cookies.get('oidc_redirect');
-		const destination = redirectParam || '/map';
+		const redirectParam = cookies.get('oidc_redirect') ?? null;
+		const destination = isValidRedirectPath(redirectParam) ? redirectParam! : '/map';
 		
 		
 		// Clean up redirect cookie
