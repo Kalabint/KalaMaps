@@ -6,21 +6,17 @@ import scipy.stats as sp_stats
 import json
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from configparser import ConfigParser
 import os
 
 Base = declarative_base()
 
-# Load database configuration from config file
-config = ConfigParser()
-config.read('db_config.ini')
-
+# Load database configuration from environment variables
 db_config = {
-    'dbname': config.get('database', 'dbname'),
-    'user': config.get('database', 'user'),
-    'password': os.environ.get('POSTGRES_PASSWORD', config.get('database', 'password')),
-    'host': config.get('database', 'host'),
-    'port': config.get('database', 'port')
+    'dbname': os.environ.get('POSTGRES_DB', 'traccar_db'),
+    'user': os.environ.get('POSTGRES_USER', 'kalamaps_user'),
+    'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
+    'host': os.environ.get('POSTGRES_HOST', 'kalamaps_postgis'),
+    'port': os.environ.get('POSTGRES_PORT', '5432')
 }
 
 # PostgreSQL connection details
