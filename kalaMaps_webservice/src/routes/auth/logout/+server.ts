@@ -13,7 +13,7 @@ async function handleLogout({ cookies }: { cookies: any }) {
 	cookies.set('traccar_token', '', {
 		path: '/',
 		httpOnly: true,
-		secure: process.env.NODE_ENV !== 'development',
+		secure: process.env.NODE_ENV === 'production',
 		sameSite: 'lax',
 		maxAge: 0
 	});

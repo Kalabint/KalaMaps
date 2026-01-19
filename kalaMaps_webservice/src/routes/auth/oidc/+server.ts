@@ -32,7 +32,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	cookies.set('oidc_state', state, {
 		path: '/',
 		httpOnly: true,
-		secure: process.env.NODE_ENV !== 'development',
+		secure: process.env.NODE_ENV === 'production',
 		sameSite: 'lax',
 		maxAge: 60 * 5
 	});
@@ -43,7 +43,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		cookies.set('oidc_redirect', redirectParam!, {
 			path: '/',
 			httpOnly: true,
-			secure: process.env.NODE_ENV !== 'development',
+			secure: process.env.NODE_ENV === 'production',
 			sameSite: 'lax',
 			maxAge: 60 * 5
 		});

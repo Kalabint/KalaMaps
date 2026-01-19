@@ -71,7 +71,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		cookies.set('traccar_token', accessToken, {
 			path: '/',
 			httpOnly: true,
-			secure: process.env.NODE_ENV !== 'development',
+			secure: process.env.NODE_ENV === 'production',
 			sameSite: 'lax',
 			maxAge: 60 * 60 * 24 * 7
 		});
