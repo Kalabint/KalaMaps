@@ -11,17 +11,16 @@ interface CachedSession {
 }
 
 class SessionCache {
-	private cache: Map<string, CachedSession>;
+	private sessionStore: Map<string, CachedSession>;
 	private static instance: SessionCache;
-	private readonly CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours for session validity
-	private readonly REFRESH_INTERVAL = 1000 * 60 * 30; // 30 minutes for user data refresh (/session)
-	// Added: Shorter interval for device list refresh
-	private readonly DEVICE_REFRESH_INTERVAL = 1000 * 60 * 5; // 5 minutes for device list refresh
-	private cleanupInterval: NodeJS.Timeout;
+	private readonly SESSION_VALIDITY_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
+	private readonly USER_DATA_REFRESH_INTERVAL_MS = 1000 * 60 * 30; // 30 minutes
+	private readonly DEVICE_LIST_REFRESH_INTERVAL_MS = 1000 * 60 * 1; // 1 minute (MVT authorization)
+	private cleanupIntervalTimer: NodeJS.Timeout;
 
 	private constructor() {
-		this.cache = new Map();
-		this.cleanupInterval = setInterval(() => this.cleanup(), 1000 * 60 * 60);
+		this.sessionStore = new Map();
+		this.cleanupIntervalTimer = setInterval(() => this.cleanup(), 1000 * 60 * 60);
 	}
 
 	public static getInstance(): SessionCache {
@@ -57,7 +56,7 @@ class SessionCache {
 			hasDeviceData
 		});
 
-		this.cache.set(sessionId, {
+		this.sessionStore.set(sessionId, {
 			validationResult,
 			timestamp: now, // Session creation/validation time
 			lastRefreshed: now, // User data refresh time
@@ -69,7 +68,7 @@ class SessionCache {
 
 	// Added: Method to specifically update device IDs
 	public setDeviceIds(sessionId: string, deviceIds: number[]): void {
-		const cached = this.cache.get(sessionId);
+		const cached = this.sessionStore.get(sessionId);
 		const now = Date.now();
 		
 		if (!cached) {
@@ -81,7 +80,7 @@ class SessionCache {
 				message: 'Auto-created for device IDs'
 			};
 			
-			this.cache.set(sessionId, {
+			this.sessionStore.set(sessionId, {
 				validationResult,
 				timestamp: now,
 				lastRefreshed: now,
@@ -100,7 +99,7 @@ class SessionCache {
 		// Update existing cache entry
 		cached.authorizedDeviceIds = deviceIds;
 		cached.devicesTimestamp = now;
-		this.cache.set(sessionId, { ...cached });
+		this.sessionStore.set(sessionId, { ...cached });
 		logger.debug('CACHE SET_DEVICES: Updated device IDs in existing cache', {
 			sessionId,
 			count: deviceIds.length,
@@ -118,7 +117,7 @@ class SessionCache {
 		needsDeviceRefresh: boolean;
 		lastPath?: string;
 	} {
-		const cached = this.cache.get(sessionId);
+		const cached = this.sessionStore.get(sessionId);
 
 		if (!cached) {
 			logger.debug('CACHE GET: Miss', { sessionId });
@@ -126,15 +125,15 @@ class SessionCache {
 		}
 
 		const now = Date.now();
-		const sessionExpired = now - cached.timestamp > this.CACHE_TTL;
+		const sessionExpired = now - cached.timestamp > this.SESSION_VALIDITY_TTL_MS;
 		if (sessionExpired) {
 			logger.debug('CACHE GET: Session Expired', { sessionId });
-			this.cache.delete(sessionId);
+			this.sessionStore.delete(sessionId);
 			return { data: null, needsUserRefresh: true, needsDeviceRefresh: true };
 		}
 
 		const timeSinceUserRefresh = now - cached.lastRefreshed;
-		const userRefreshNeeded = forceRefresh || timeSinceUserRefresh > this.REFRESH_INTERVAL;
+		const userRefreshNeeded = forceRefresh || timeSinceUserRefresh > this.USER_DATA_REFRESH_INTERVAL_MS;
 
 		const timeSinceDeviceRefresh = cached.devicesTimestamp
 			? now - cached.devicesTimestamp
@@ -142,7 +141,7 @@ class SessionCache {
 		const deviceRefreshNeeded =
 			forceRefresh ||
 			!cached.devicesTimestamp ||
-			timeSinceDeviceRefresh > this.DEVICE_REFRESH_INTERVAL;
+			timeSinceDeviceRefresh > this.DEVICE_LIST_REFRESH_INTERVAL_MS;
 
 		// Combine user data and device IDs for return
 		const returnData = {
@@ -170,11 +169,11 @@ class SessionCache {
 	// Keep other methods (updateLastRefreshed - maybe remove/adapt?, delete, clear, cleanup, destroy, setPath)
 	// Let's adapt updateLastRefreshed
 	public updateUserRefreshed(sessionId: string, userData: any): void {
-		const cached = this.cache.get(sessionId);
+		const cached = this.sessionStore.get(sessionId);
 		if (cached) {
 			cached.lastRefreshed = Date.now();
 			cached.validationResult = { ...cached.validationResult, data: userData }; // Update user data too
-			this.cache.set(sessionId, cached);
+			this.sessionStore.set(sessionId, cached);
 			logger.debug('CACHE UPDATE_USER_REFRESHED', { sessionId });
 		}
 	}
@@ -182,21 +181,21 @@ class SessionCache {
 	// Delete, clear, cleanup, destroy remain mostly the same
 	public delete(sessionId: string): void {
 		logger.debug('Deleting cached session', { sessionId });
-		this.cache.delete(sessionId);
+		this.sessionStore.delete(sessionId);
 	}
 
 	public clear(): void {
 		logger.debug('Clearing entire session cache');
-		this.cache.clear();
+		this.sessionStore.clear();
 	}
 
 	private cleanup(): void {
 		const now = Date.now();
 		let expiredCount = 0;
 
-		for (const [sessionId, session] of this.cache.entries()) {
-			if (now - session.timestamp > this.CACHE_TTL) {
-				this.cache.delete(sessionId);
+		for (const [sessionId, session] of this.sessionStore.entries()) {
+			if (now - session.timestamp > this.SESSION_VALIDITY_TTL_MS) {
+				this.sessionStore.delete(sessionId);
 				expiredCount++;
 			}
 		}
@@ -204,21 +203,21 @@ class SessionCache {
 		if (expiredCount > 0) {
 			logger.debug('Cleaned up expired sessions', {
 				expiredCount,
-				remainingCount: this.cache.size
+				remainingCount: this.sessionStore.size
 			});
 		}
 	}
 
 	public destroy(): void {
-		if (this.cleanupInterval) {
-			clearInterval(this.cleanupInterval);
+		if (this.cleanupIntervalTimer) {
+			clearInterval(this.cleanupIntervalTimer);
 		}
 		this.clear();
 	}
 
 	// setPath remains the same
 	public setPath(sessionId: string, newPath: string): boolean {
-		const cached = this.cache.get(sessionId);
+		const cached = this.sessionStore.get(sessionId);
 		if (!cached) {
 			logger.warn('CACHE SETPATH: No cache entry found', { sessionId });
 			return false;
@@ -226,7 +225,7 @@ class SessionCache {
 		const pathChanged = cached.lastPath !== newPath;
 		if (pathChanged) {
 			cached.lastPath = newPath;
-			this.cache.set(sessionId, { ...cached });
+			this.sessionStore.set(sessionId, { ...cached });
 			logger.debug('CACHE SETPATH: Path updated in cache', { sessionId, newPath });
 			return true;
 		}
