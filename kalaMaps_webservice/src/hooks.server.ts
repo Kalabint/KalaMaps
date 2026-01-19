@@ -31,7 +31,7 @@ const traccarToken = cookies.get('traccar_token');
 if (!traccarToken) {
 logger.warn('No OIDC token found, redirecting to login', { path: url.pathname });
 // Preserve full path and URL parameters when redirecting to login
-const redirectUrl = url.search ? `/?redirect=${encodeURIComponent(url.pathname + url.search)}` : '/';
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
 throw redirect(303, redirectUrl);
 }
 
@@ -51,7 +51,7 @@ path: url.pathname
 // Clear invalid token
 cookies.delete('traccar_token', { path: '/' });
 // Preserve full path and URL parameters when redirecting to login
-const redirectUrl = url.search ? `/?redirect=${encodeURIComponent(url.pathname + url.search)}` : '/';
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
 throw redirect(303, redirectUrl);
 }
 
@@ -74,7 +74,7 @@ throw err; // Re-throw redirects
 logger.error('Auth middleware error', { error: err.message });
 cookies.delete('traccar_token', { path: '/' });
 // Preserve full path and URL parameters when redirecting to login
-const redirectUrl = url.search ? `/?redirect=${encodeURIComponent(url.pathname + url.search)}` : '/';
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
 throw redirect(303, redirectUrl);
 }
 
