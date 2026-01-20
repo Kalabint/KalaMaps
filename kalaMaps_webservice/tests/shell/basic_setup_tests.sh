@@ -10,7 +10,11 @@ echo "KalaMaps Basic Setup & Tests"
 echo "========================================="
 echo ""
 
-apt install jq
+# Check if jq is installed, install if missing
+if ! command -v jq &> /dev/null; then
+    echo "Installing jq..."
+    sudo apt-get update && sudo apt-get install -y jq
+fi
 
 # Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
