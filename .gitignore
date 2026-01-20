@@ -18,3 +18,6 @@ postgis/upgrade/*
 postgis/trc_logs/*
 
 
+
+# Local test cookie files
+**/tests/**/cookie*.txt
