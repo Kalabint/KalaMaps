@@ -21,3 +21,8 @@ postgis/trc_logs/*
 
 # Local test cookie files
 **/tests/**/cookie*.txt
+
+# Secrets and temporary files
+.env.secrets
+*_test_results.txt
+traccar_server/web/

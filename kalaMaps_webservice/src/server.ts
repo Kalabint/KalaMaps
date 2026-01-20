@@ -15,7 +15,6 @@ import type { Socket } from 'net';
 const PORT = process.env.PORT || '3000';
 const HOST = process.env.HOST || '0.0.0.0';
 const TRACCAR_URL = process.env.TRACCAR_URL;
-const TRACCAR_SESSION_COOKIE = process.env.TRACCAR_SESSION_COOKIE;
 
 // Define certificate paths (relative to project root)
 const certPath = './192.0.2.10+3.pem';
@@ -27,10 +26,6 @@ const USE_HTTPS = process.env.USE_HTTPS === 'true';
 // --- Validate Environment Variables ---
 if (!TRACCAR_URL) {
 	console.error('FATAL: TRACCAR_URL environment variable is not set.');
-	process.exit(1);
-}
-if (!TRACCAR_SESSION_COOKIE) {
-	console.error('FATAL: TRACCAR_SESSION_COOKIE environment variable is not set.');
 	process.exit(1);
 }
 
@@ -92,9 +87,13 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	const { pathname } = parse(req.url);
 
 	if (pathname === '/ws/traccar') {
+		const clientIp = req.socket.remoteAddress;
+		console.log(`WSS: WebSocket upgrade request from ${clientIp}`);
+		
 		// --- Authentication via Cookie ---
 		const cookieHeader = req.headers.cookie;
 		if (!cookieHeader) {
+			console.log(`WSS: Auth failed - no Cookie header present (client: ${clientIp})`);
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
@@ -110,25 +109,30 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 			{} as Record<string, string>
 		);
 
-		const traccarSessionId = cookies[TRACCAR_SESSION_COOKIE];
+		// Use OIDC Bearer token instead of session cookie
+		const traccarToken = cookies['traccar_token'];
 
-		if (!traccarSessionId) {
+		if (!traccarToken) {
+			const availableCookies = Object.keys(cookies).join(', ') || 'none';
+			console.log(`WSS: Auth failed - traccar_token cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`);
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
 		}
 
+		console.log(`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`);
+
 		// --- Upgrade the connection using 'ws' library ---
 		wss.handleUpgrade(req, socket, head, (clientWs) => {
 			let backendWs: WebSocket | null = null;
 			try {
-				backendWs = new WebSocket(traccarWsUrl, {
-					headers: {
-						Cookie: `${TRACCAR_SESSION_COOKIE}=${traccarSessionId}`
-					}
-				});
+				// Traccar WebSocket supports token authentication via query parameter
+				// See AsyncSocketServlet.java:63-67 - loginService.login(token)
+				const traccarWsUrlWithToken = `${traccarWsUrl}?token=${encodeURIComponent(traccarToken)}`;
+				console.log(`WSS: Initiating backend connection to ${traccarWsUrl} (client: ${clientIp})`);
+				backendWs = new WebSocket(traccarWsUrlWithToken);
 			} catch (err: any) {
-				console.error('WSS: Failed to connect to Traccar backend:', err.message);
+				console.error(`WSS: Backend connection failed (client: ${clientIp}):`, err.message);
 				clientWs.close(1011, 'Backend connection failed');
 				return;
 			}
@@ -158,7 +162,7 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 
 			// --- Error Handling ---
 			clientWs.on('error', (error) => {
-				console.error('WSS Client WS Error:', error);
+				console.error(`WSS: Client connection error (${clientIp}):`, error.message);
 				if (
 					backendWs &&
 					backendWs.readyState !== WebSocket.CLOSED &&
@@ -168,7 +172,7 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 				}
 			});
 			backendWs.on('error', (error) => {
-				console.error('WSS Backend WS Error:', error);
+				console.error(`WSS: Backend connection error (client: ${clientIp}):`, error.message);
 				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
 					clientWs.close(1011, 'Backend connection error');
 				}

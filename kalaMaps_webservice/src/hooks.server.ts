@@ -1,23 +1,82 @@
-
+import type { Handle } from '@sveltejs/kit';
+import { redirect } from '@sveltejs/kit';
+import { oidcConfig } from '$lib/config';
+import { logger } from '$lib/logger';
 
 /**
- * SvelteKit server-side hooks.
- *
- * Note: Global session verification has been removed from this file.
- * Authentication and authorization are now handled by the `(protected)` layout
- * in `src/routes/(protected)/+layout.server.ts`.
- *
- * This ensures that only protected routes trigger session verification,
- * centralizing the logic and preventing unnecessary checks on public pages.
+ * Consolidated OIDC-only authentication middleware
+ * - All authentication goes through Traccar OIDC
+ * - Single source of truth for user identity
+ * - User data stored in event.locals for all routes
  */
 
-// This file is intentionally left simple. If you need to add other global
-// hooks (like logging, theming, etc.), you can do so here. For now,
-// we export an empty handle function or nothing at all, as auth is handled
-// at the layout level.
+// Public routes that don't require authentication
+const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/api/health'];
 
-// You can leave this file empty or with just the comment block if no hooks are needed.
-// export const handle: Handle = async ({ event, resolve }) => {
-// 	// ... other non-auth hooks
-// 	return resolve(event);
-// };
+function isPublicRoute(pathname: string): boolean {
+	return PUBLIC_ROUTES.includes(pathname);
+}
+
+export const handle: Handle = async ({ event, resolve }) => {
+const { url, cookies, fetch: serverFetch } = event;
+
+// Skip auth for public routes
+if (isPublicRoute(url.pathname)) {
+return resolve(event);
+}
+
+// Check for OIDC token (only authentication method)
+const traccarToken = cookies.get('traccar_token');
+
+if (!traccarToken) {
+logger.warn('No OIDC token found, redirecting to login', { path: url.pathname });
+// Preserve full path and URL parameters when redirecting to login
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
+throw redirect(303, redirectUrl);
+}
+
+// Verify token with Traccar OIDC userinfo endpoint
+try {
+const response = await serverFetch(oidcConfig.userInfoUrl, {
+headers: {
+'Authorization': `Bearer ${traccarToken}`
+}
+});
+
+if (!response.ok) {
+logger.warn('OIDC token verification failed', { 
+status: response.status,
+path: url.pathname 
+});
+// Clear invalid token
+cookies.delete('traccar_token', { path: '/' });
+// Preserve full path and URL parameters when redirecting to login
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
+throw redirect(303, redirectUrl);
+}
+
+const userData = await response.json();
+
+// Store user in event.locals for all routes to access
+event.locals.user = userData;
+event.locals.traccarToken = traccarToken;
+
+logger.debug('User authenticated via OIDC', { 
+userId: userData.sub,
+name: userData.name,
+path: url.pathname
+});
+
+} catch (err: any) {
+if (err?.status >= 300 && err?.status < 400) {
+throw err; // Re-throw redirects
+}
+logger.error('Auth middleware error', { error: err.message });
+cookies.delete('traccar_token', { path: '/' });
+// Preserve full path and URL parameters when redirecting to login
+const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
+throw redirect(303, redirectUrl);
+}
+
+return resolve(event);
+};

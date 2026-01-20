@@ -1,84 +1,21 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import type { PageData } from './$types';
 
-	let username = '';
-	let password = '';
-	let error = '';
-	let loading = false;
+	// OIDC configuration is required - no defaults provided
+	// Missing OIDC config should cause a configuration error
+	export let data: PageData;
+	
+	// Note: Logged-in user redirect is handled server-side in +page.server.ts
+	// because traccar_token is an httpOnly cookie and cannot be read by JavaScript
 
-	// Check session on page load
-	onMount(async () => {
-		console.log('[+page.svelte onMount] Starting session check...');
-		try {
-			const response = await fetch('/api/session', {
-				method: 'GET'
-			});
-
-			const contentType = response.headers.get('content-type');
-			console.log('[+page.svelte onMount] Received response:', {
-				status: response.status,
-				ok: response.ok,
-				contentType: contentType
-			});
-
-			// Check Content-Type BEFORE parsing JSON
-			if (response.ok && contentType && contentType.includes('application/json')) {
-				const data = await response.json();
-				console.log('[+page.svelte onMount] Parsed JSON data:', data);
-				if (data && data.valid) {
-					console.log('[+page.svelte onMount] Session is valid, redirecting to /map...');
-					goto('/map', { replaceState: true });
-				} else {
-					console.log(
-						'[+page.svelte onMount] Session check returned JSON but data was invalid or missing validity flag.'
-					);
-				}
-			} else {
-				console.log(
-					'[+page.svelte onMount] No valid session found (response not OK or not JSON). User needs to login.'
-				);
-			}
-		} catch (e) {
-			console.error('[+page.svelte onMount] Session check fetch error:', e);
-		}
-	});
-
-	async function handleSubmit() {
-		loading = true;
-		error = '';
-
-		try {
-			const response = await fetch('/auth/login', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
-				body: JSON.stringify({ username, password })
-			});
-
-			// For both redirects and JSON responses, try to get the response data
-			if (response.redirected) {
-				// If it's a redirect, use SvelteKit's goto
-				goto(response.url);
-				return;
-			}
-
-			const data = await response.json();
-
-			if (!data.success) {
-				error = data.message;
-				return;
-			}
-
-			// On successful login, go to /map
-			goto('/map', { replaceState: true });
-		} catch (e) {
-			error = 'An error occurred during login';
-			console.error('Login error:', e);
-		} finally {
-			loading = false;
-		}
+	function handleOidcLogin() {
+		// Get redirect parameter from URL if present
+		const urlParams = new URLSearchParams(window.location.search);
+		const redirectPath = urlParams.get('redirect');
+		
+		// Pass redirect to OIDC endpoint
+		const oidcUrl = redirectPath ? `/auth/oidc?redirect=${encodeURIComponent(redirectPath)}` : '/auth/oidc';
+		window.location.href = oidcUrl;
 	}
 </script>
 
@@ -94,32 +31,20 @@
 		<h1>Welcome to KalaMaps</h1>
 		<p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
 
-		<form on:submit|preventDefault={handleSubmit}>
-			<input
-				type="text"
-				id="username"
-				name="username"
-				bind:value={username}
-				placeholder="Username"
-				required
-			/>
-			<input
-				type="password"
-				id="password"
-				name="password"
-				bind:value={password}
-				placeholder="Password"
-				required
-			/>
-			<button type="submit" disabled={loading}>
-				{loading ? 'Logging in...' : 'Login'}
+		{#if !data?.oidcEnabled || !data?.oidcAuthUrl || !data?.oidcClientId}
+			<p class="error-message">OIDC authentication is not properly configured. Please check your environment variables.</p>
+		{:else}
+			<button class="oidc-button" on:click={handleOidcLogin} type="button">
+				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+					<polyline points="10 17 15 12 10 7"/>
+					<line x1="15" y1="12" x2="3" y2="12"/>
+				</svg>
+				Sign in with Traccar
 			</button>
-			{#if error}
-				<div class="error-message">{error}</div>
-			{/if}
-		</form>
+		{/if}
 		<div class="footer">
-			© {new Date().getFullYear()} KalaMaps · v3.0
+			&copy; {new Date().getFullYear()} KalaMaps &middot; {data.version}
 		</div>
 	</div>
 </div>
@@ -195,39 +120,24 @@
 		margin: 0 0 1.5rem;
 	}
 
-	form {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	input {
+	.oidc-button {
 		width: 100%;
 		padding: 0.75rem;
-		border: 1px solid #e1e1e1;
-		border-radius: 6px;
-		font-size: 0.9375rem;
-		box-sizing: border-box;
-	}
-
-	input::placeholder {
-		color: #999;
-	}
-
-	button {
-		width: 100%;
-		padding: 0.75rem;
-		background: #2196f3;
+		background: #4CAF50;
 		color: white;
 		border: none;
 		border-radius: 6px;
 		font-size: 0.9375rem;
 		cursor: pointer;
-		margin-top: 0.25rem;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		transition: background 0.2s;
 	}
 
-	button:disabled {
-		background: #ccc;
+	.oidc-button:hover {
+		background: #45a049;
 	}
 
 	.error-message {

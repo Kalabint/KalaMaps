@@ -1,10 +1,9 @@
-import { error, json } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import pg from 'pg';
 import { dbConfig, mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { extractJSessionId } from '$lib/server/auth';
-import { sessionCache } from '$lib/server/sessionCache'; // Import session cache
+import { sessionCache } from '$lib/server/sessionCache';
 
 // Define the expected structure of a device object from Traccar API
 interface TraccarDevice {
@@ -63,28 +62,29 @@ interface AuthResult {
 
 // Updated Authentication and Authorization using Cache
 async function authenticateAndAuthorize(
-	event: RequestEvent, // Keep event to access cookies
-	fetchFn: typeof fetch // Add fetchFn parameter
+	event: RequestEvent,
+	fetchFn: typeof fetch
 ): Promise<AuthResult> {
 	const reqId = Math.random().toString(36).substring(2, 8);
-	logger.debug(`MVT Auth START [${reqId}]`);
+	const { locals } = event;
 
-	// --- 1. Get Session Cookie & ID ---
-	const rawSessionCookie = event.cookies.get(traccarConfig.sessionCookie);
-	if (!rawSessionCookie) {
-		logger.warn(`MVT Auth [${reqId}]: No ${traccarConfig.sessionCookie} cookie found.`);
-		return { authorized: false, reason: 'Unauthorized: Missing session cookie' };
+	// Auth is handled by hooks.server.ts, but defensively handle missing token
+	if (!locals.traccarToken) {
+		logger.warn(`MVT Auth [${reqId}]: Missing Traccar token in locals`, {
+			userId: locals.user?.sub
+		});
+		return {
+			authorized: false,
+			reason: 'Missing Traccar token in session'
+		};
 	}
-	const sessionId = extractJSessionId(rawSessionCookie);
-	if (!sessionId) {
-		logger.warn(`MVT Auth [${reqId}]: Invalid ${traccarConfig.sessionCookie} format.`);
-		return { authorized: false, reason: 'Unauthorized: Invalid session format' };
-	}
-	const cookieHeader = `${traccarConfig.sessionCookie}=${sessionId}`;
-	// logger.debug(`MVT Auth [${reqId}]: Using session ID`, { sessionId }); // No need to log cookie value
 
-	// --- 2. Check Cache for Authorized Devices ---
-	const { data: cachedData, needsDeviceRefresh } = sessionCache.get(sessionId);
+	const traccarToken = locals.traccarToken;
+	const cacheKey = traccarToken;
+	logger.debug(`MVT Auth START [${reqId}]`, { userId: locals.user?.sub });
+
+	// --- 1. Check Cache for Authorized Devices (performance optimization) ---
+	const { data: cachedData, needsDeviceRefresh } = sessionCache.get(cacheKey);
 	let trulyAuthorizedIdsSet: Set<number> | null = null;
 
 	if (cachedData?.authorizedDeviceIds && !needsDeviceRefresh) {
@@ -102,12 +102,15 @@ async function authenticateAndAuthorize(
 		);
 		// --- 3. Fetch Authorized Devices from Traccar (if needed) ---
 		const targetUrl = `${traccarConfig.apiUrl}/devices`;
+		const authHeaders = {
+			Authorization: `Bearer ${traccarToken}`
+		};
 		let traccarResponse;
 		try {
 			traccarResponse = await fetchFn(targetUrl, {
 				// Use fetchFn
 				method: 'GET',
-				headers: { Cookie: cookieHeader, Accept: 'application/json' }
+				headers: { ...authHeaders, Accept: 'application/json' }
 			});
 
 			if (!traccarResponse.ok) {
@@ -135,7 +138,7 @@ async function authenticateAndAuthorize(
 			});
 
 			// --- 3a. Update Cache ---
-			sessionCache.setDeviceIds(sessionId, fetchedDeviceIds);
+			sessionCache.setDeviceIds(cacheKey, fetchedDeviceIds);
 		} catch (fetchError: any) {
 			logger.error(`MVT Auth [${reqId}]: Error fetching authorized devices from Traccar`, {
 				message: fetchError.message

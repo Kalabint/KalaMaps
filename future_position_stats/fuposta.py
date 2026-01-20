@@ -4,26 +4,23 @@ from flask_sqlalchemy import SQLAlchemy
 import json
 import time
 import h3
-from configparser import ConfigParser
 import pandas as pd
 from datetime import datetime, timedelta
 from h3_cell_stats import calculate_statistics, bin_courses  # Assuming you have a separate module named statistics_functions.py
 import numpy as np
+import os
 
 # Initialize Flask app
 app = Flask(__name__)
 CORS(app)
 
-# Load database configuration from config file
-config = ConfigParser()
-config.read('db_config.ini')
-
+# Load database configuration from environment variables
 db_config = {
-    'dbname': config.get('database', 'dbname'),
-    'user': config.get('database', 'user'),
-    'password': config.get('database', 'password'),
-    'host': config.get('database', 'host'),
-    'port': config.get('database', 'port')
+    'dbname': os.environ.get('POSTGRES_DB', 'traccar_db'),
+    'user': os.environ.get('POSTGRES_USER', 'kalamaps_user'),
+    'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
+    'host': os.environ.get('POSTGRES_HOST', 'kalamaps_postgis'),
+    'port': os.environ.get('POSTGRES_PORT', '5432')
 }
 
 # Configure SQLAlchemy with the database URL
