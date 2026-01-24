@@ -26,3 +26,5 @@ postgis/trc_logs/*
 .env.secrets
 *_test_results.txt
 traccar_server/web/
+cookies_hammer_oidc.txt
+cookies_hammer.txt
