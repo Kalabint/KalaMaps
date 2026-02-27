@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { PageData } from './$types';
+	import { onMount } from 'svelte';
 
 	// OIDC configuration is required - no defaults provided
 	// Missing OIDC config should cause a configuration error
@@ -7,6 +8,19 @@
 	
 	// Note: Logged-in user redirect is handled server-side in +page.server.ts
 	// because traccar_token is an httpOnly cookie and cannot be read by JavaScript
+
+	let errorMessage = '';
+
+	onMount(() => {
+		// Check for error message in URL parameter
+		const urlParams = new URLSearchParams(window.location.search);
+		const error = urlParams.get('error');
+		if (error) {
+			errorMessage = error;
+			// Clean up URL without reloading page
+			window.history.replaceState({}, '', '/');
+		}
+	});
 
 	function handleOidcLogin() {
 		// Get redirect parameter from URL if present
@@ -30,6 +44,17 @@
 		</div>
 		<h1>Welcome to KalaMaps</h1>
 		<p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
+
+		{#if errorMessage}
+			<div class="error-banner">
+				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<circle cx="12" cy="12" r="10"/>
+					<line x1="12" y1="8" x2="12" y2="12"/>
+					<line x1="12" y1="16" x2="12.01" y2="16"/>
+				</svg>
+				<span>{errorMessage}</span>
+			</div>
+		{/if}
 
 		{#if !data?.oidcEnabled || !data?.oidcAuthUrl || !data?.oidcClientId}
 			<p class="error-message">OIDC authentication is not properly configured. Please check your environment variables.</p>
@@ -138,6 +163,26 @@
 
 	.oidc-button:hover {
 		background: #45a049;
+	}
+
+	.error-banner {
+		width: 100%;
+		padding: 0.75rem;
+		background: #fee;
+		border: 1px solid #fcc;
+		border-radius: 6px;
+		color: #c33;
+		font-size: 0.875rem;
+		margin-bottom: 1rem;
+		display: flex;
+		align-items: flex-start;
+		gap: 0.5rem;
+		text-align: left;
+	}
+
+	.error-banner svg {
+		flex-shrink: 0;
+		margin-top: 0.125rem;
 	}
 
 	.error-message {

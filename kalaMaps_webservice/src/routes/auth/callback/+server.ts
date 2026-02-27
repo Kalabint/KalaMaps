@@ -25,13 +25,13 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 
 
 	if (!code) {
-		throw error(400, 'Missing authorization code');
+		throw redirect(303, '/?error=' + encodeURIComponent('Missing authorization code. Please try logging in again.'));
 	}
 
 	// Validate state parameter to prevent login CSRF attacks
 	if (!state || state !== storedState) {
 		cookies.delete('oidc_state', { path: '/' });
-		throw error(400, 'Invalid OIDC state - possible CSRF attack');
+		throw redirect(303, '/?error=' + encodeURIComponent('Invalid login session. This may be due to an expired link or security check. Please try logging in again.'));
 	}
 	
 	// Clean up state cookie after successful validation
@@ -56,15 +56,28 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		});
 
 		if (!tokenResponse.ok) {
-			const errorText = await tokenResponse.text();
-			throw error(401, 'Failed to exchange authorization code for token');
+			const status = tokenResponse.status;
+			let message = '';
+			
+			if (status === 401) {
+				message = 'Your login session may have expired. Please try logging in again.';
+			} else if (status === 400) {
+				message = 'The authorization code is invalid or has already been used. Please try logging in again.';
+			} else if (status >= 500) {
+				message = 'The authentication server is experiencing issues. Please try again in a few moments.';
+			} else {
+				message = 'An unexpected error occurred. Please try logging in again.';
+			}
+			
+			// Redirect to login page with error message instead of showing blank error page
+			throw redirect(303, `/?error=${encodeURIComponent(message)}`);
 		}
 
 		const tokenData = await tokenResponse.json();
 		const accessToken = tokenData.access_token;
 
 		if (!accessToken) {
-			throw error(500, 'No access token received');
+			throw error(500, 'Authentication completed but no access token was received. Please contact support if this persists.');
 		}
 
 		// Store the OIDC access token - it will be used as Bearer token for Traccar API calls
