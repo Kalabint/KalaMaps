@@ -1,6 +1,15 @@
 -- H3 Index Population Functions
--- This script creates functions to populate H3 indexes for tc_positions
--- and link them for efficient spatial queries
+-- This script creates functions and triggers to automatically populate H3 indexes for tc_positions
+-- 
+-- AUTOMATIC INDEX CREATION:
+-- - A trigger automatically creates H3 indexes when new positions are inserted into tc_positions
+-- - H3 indexes are generated at resolutions: 13, 11, 10, 9, 8, and 6
+-- - The trigger runs AFTER INSERT, so it doesn't block the position insert operation
+-- 
+-- BACKFILL FUNCTIONS:
+-- - kalamaps_populate_all_h3_indexes() - Process all unindexed positions (for historical data)
+-- - kalamaps_populate_h3_indexes_batch() - Process positions in batches of 100
+-- - These are only needed for backfilling data that existed before the trigger was created
 
 -- Create H3 hash storage table if not exists
 CREATE TABLE IF NOT EXISTS kalamaps_h3_hashes (
@@ -200,6 +209,45 @@ BEGIN
     PERFORM kalamaps_populate_all_h3_indexes();
 END;
 $$ LANGUAGE plpgsql;
+
+-- Trigger function to automatically create H3 indexes on INSERT
+CREATE OR REPLACE FUNCTION kalamaps_auto_create_h3_indexes()
+RETURNS TRIGGER AS $$
+DECLARE
+    h3_13_id INTEGER;
+    h3_11_id INTEGER;
+    h3_10_id INTEGER;
+    h3_9_id INTEGER;
+    h3_8_id INTEGER;
+    h3_6_id INTEGER;
+BEGIN
+    -- Generate H3 indexes for all resolutions
+    h3_13_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 13), 13);
+    h3_11_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 11), 11);
+    h3_10_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 10), 10);
+    h3_9_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 9), 9);
+    h3_8_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 8), 8);
+    h3_6_id := _kalamaps_insert_h3_hash_and_get_id(h3_lat_lng_to_cell(point(NEW.longitude, NEW.latitude), 6), 6);
+    
+    -- Insert H3 indexes into the link table
+    INSERT INTO "kalaMaps_h3_indexes" (tc_position_id, h3_13_id, h3_11_id, h3_10_id, h3_9_id, h3_8_id, h3_6_id)
+    VALUES (NEW.id, h3_13_id, h3_11_id, h3_10_id, h3_9_id, h3_8_id, h3_6_id)
+    ON CONFLICT (tc_position_id) DO NOTHING;
+    
+    RETURN NEW;
+EXCEPTION
+    WHEN OTHERS THEN
+        RAISE WARNING 'Failed to create H3 indexes for tc_position_id %: %', NEW.id, SQLERRM;
+        RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Create trigger on tc_positions table
+DROP TRIGGER IF EXISTS trigger_auto_create_h3_indexes ON tc_positions;
+CREATE TRIGGER trigger_auto_create_h3_indexes
+    AFTER INSERT ON tc_positions
+    FOR EACH ROW
+    EXECUTE FUNCTION kalamaps_auto_create_h3_indexes();
 
 -- Grant permissions
 GRANT EXECUTE ON FUNCTION _kalamaps_insert_h3_hash_and_get_id(h3index, INT) TO kalamaps_user;
