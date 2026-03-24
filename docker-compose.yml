@@ -1,60 +1,32 @@
 services:
   traccar_server:
-    build: ./traccar_server
+    build:
+      context: ./traccar_server
+      dockerfile: Dockerfile.build
+      additional_contexts:
+        traccar: ./traccar
     container_name: kalaMaps_traccar_server
-    labels:
-      traefik.docker.network: traefik_proxy
-      traefik.enable: true
-
-      # Insecure router
-      # TRACCAR FRONTEND
-      traefik.http.routers.traccar_frontend_insecure.entrypoints: web
-      traefik.http.routers.traccar_frontend_insecure.rule: '(Host("traccar-ch.example.com") || Host("traccar-de.example.com") || Host("traccar.example.com") || Host("trc.example.com") || Host("traccar.example.com"))'
-      traefik.http.routers.traccar_frontend_insecure.middlewares: traccar_frontend_insecure
-
-      # Insecure to secure redirect middleware FRONTEND
-      traefik.http.middlewares.traccar_frontend_insecure.redirectscheme.scheme: https
-      traefik.http.middlewares.traccar_frontend_insecure.redirectscheme.permanent: true
-
-      # Secure router FRONTEND
-      traefik.http.routers.traccar_frontend_secure.entrypoints: websecure
-      traefik.http.routers.traccar_frontend_secure.rule: '(Host("traccar-ch.example.com") || Host("traccar-de.example.com") || Host("traccar.example.com") || Host("trc.example.com") || Host("traccar.example.com"))'
-      traefik.http.routers.traccar_frontend_secure.service: traccar_frontend_secure
-      traefik.http.services.traccar_frontend_secure.loadbalancer.server.port: 8082
-      traefik.http.routers.traccar_frontend_secure.tls: true
-      traefik.http.routers.traccar_frontend_secure.tls.certresolver: http
-
-      # TRACCAR APP CLIENTS
-      traefik.http.routers.traccar_app_clients_secure.entrypoints: traccar_5055
-      traefik.http.routers.traccar_app_clients_secure.rule: '(Host("traccar-ch.example.com") || Host("traccar-de.example.com") || Host("traccar.example.com") || Host("trc.example.com") || Host("traccar.example.com"))'
-      traefik.http.routers.traccar_app_clients_secure.service: traccar_app_clients_secure
-      traefik.http.services.traccar_app_clients_secure.loadbalancer.server.port: 5055
-      traefik.http.routers.traccar_app_clients_secure.tls: true
-      traefik.http.routers.traccar_app_clients_secure.tls.certresolver: http
-
-      # TRACCAR Teltonika CLIENTS
-      traefik.tcp.routers.traccar_teltonika_clients_secure.entrypoints: traccar_5027
-      traefik.tcp.routers.traccar_teltonika_clients_secure.rule: '(HostSNI("traccar-ch.example.com") || HostSNI("traccar-de.example.com") || HostSNI("traccar.example.com") || HostSNI("trc.example.com") || HostSNI("traccar.example.com"))'
-      #      traefik.tcp.routers.traccar_teltonika_clients_secure.rule: 'HostSNI(`*`)'
-      traefik.tcp.routers.traccar_teltonika_clients_secure.service: traccar_teltonika_clients_secure
-      traefik.tcp.services.traccar_teltonika_clients_secure.loadbalancer.server.port: 5027
-      traefik.tcp.routers.traccar_teltonika_clients_secure.tls: true
-      traefik.tcp.routers.traccar_teltonika_clients_secure.tls.certresolver: http
-
-
+    env_file:
+      - .env
+    environment:
+      - CONFIG_USE_ENVIRONMENT_VARIABLES=true
+      - DATABASE_DRIVER=org.postgresql.Driver
+      - DATABASE_URL=jdbc:postgresql://kalamaps_postgis:5432/traccar_db
+      - DATABASE_USER=${POSTGRES_USER}
+      - DATABASE_PASSWORD=${POSTGRES_PASSWORD}
     volumes:
       - ./traccar_server/logs:/opt/traccar/logs
-      - ./traccar_server/config/traccar_5_9.xml:/opt/traccar/conf/traccar.xml:ro
+      - ./traccar_server/config/traccar_config.xml:/opt/traccar/conf/traccar.xml:ro
       - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
       - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
-      - ./traccar_server/config/devices.xlsx:/opt/traccar/templates/export/devices.xlsx:ro
+      - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
+      - ./traccar_server/web/index.html:/opt/traccar/web/index.html:ro
 
     ports:
       - "27889:8082"
       - "5056:5055"
     networks:
       - kalamaps_network
-      - traefik_proxy
     depends_on:
       kalamaps_postgis:
         condition: service_healthy
@@ -62,22 +34,23 @@ services:
   kalamaps_postgis:
     container_name: kalaMaps_postgis
     build: ./postgis/build
+    env_file:
+      - .env
     environment:
-      - POSTGRES_USER=traccar_user
-      - POSTGRES_PASSWORD=changeme
-      - POSTGRES_DB=traccar_db
-      - TRACKINTEL_DB=trackintel_db
-      - TRACKINTEL_USER=trackintel_user
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
     volumes:
-      - ./postgis/data17:/var/lib/postgresql/data
+      - ./postgis/data:/var/lib/postgresql/data
       - ./backup:/backup
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb,pg_cron", "-c", "cron.database_name=traccar_db"]
 
     networks:
       - kalamaps_network
     ports:
       - "5445:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -d $TRACCAR_DB -U $TRACCAR_USER --timeout=5 --quiet || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB} --timeout=5 --quiet || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -92,29 +65,10 @@ services:
       - "27155:3000"
     networks:
       - kalamaps_network
-      - traefik_proxy
-    labels:
-      traefik.enable: true
-
-      # Insecure router
-      # TRACCAR FRONTEND
-      traefik.http.routers.kalamaps_webservice_insecure .entrypoints: web
-      traefik.http.routers.kalamaps_webservice_insecure.rule: '(Host("maps.example.com"))'
-      traefik.http.routers.kalamaps_webservice_insecure.middlewares: kalamaps_webservice_insecure
-
-      # Insecure to secure redirect middleware FRONTEND
-      traefik.http.middlewares.kalamaps_webservice_insecure.redirectscheme.scheme: https
-      traefik.http.middlewares.kalamaps_webservice_insecure.redirectscheme.permanent: true
-
-      traefik.http.routers.kalamaps_webservice_secure.entrypoints: websecure
-      traefik.http.routers.kalamaps_webservice_secure.rule: 'Host("maps.example.com")'
-      traefik.http.routers.kalamaps_webservice_secure.service: kalamaps_webservice_secure
-      traefik.http.services.kalamaps_webservice_secure.loadbalancer.server.port: 3000
-      traefik.http.routers.kalamaps_webservice_secure.tls: true
-      traefik.http.routers.kalamaps_webservice_secure.tls.certresolver: http
-  
+    env_file:
+      - .env
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=${NODE_ENV}
     volumes:
       - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
@@ -125,6 +79,8 @@ services:
   future_position_stats:
     container_name: future_position_stats
     build: ./future_position_stats
+    env_file:
+      - .env
     networks:
       - kalamaps_network
     restart: unless-stopped
@@ -135,5 +91,3 @@ services:
 networks:
   kalamaps_network:
     driver: bridge
-  traefik_proxy:
-    external: true

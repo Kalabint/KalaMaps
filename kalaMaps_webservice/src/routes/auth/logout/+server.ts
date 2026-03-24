@@ -1,46 +1,26 @@
-import { json, redirect, type RequestHandler } from '@sveltejs/kit';
-import { logout, extractJSessionId } from '$lib/server/auth';
-import { traccarConfig } from '$lib/config';
+import { redirect, type RequestHandler } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 
-export const POST: RequestHandler = async ({ cookies, fetch }) => {
-	const rawSessionCookie = cookies.get(traccarConfig.sessionCookie);
-	const sessionId = rawSessionCookie ? extractJSessionId(rawSessionCookie) : null;
-	logger.debug('Logout Endpoint: Attempting logout for session ID:', { sessionId });
+/**
+ * OIDC-only logout endpoint
+ * Clears the traccar_token cookie and redirects to login page
+ */
+async function handleLogout({ cookies }: { cookies: any }) {
+	logger.debug('Logout: Clearing OIDC token cookie');
 
-	// Always try to clear the local cookie, regardless of Traccar result
-	logger.debug('Logout Endpoint: Clearing local session cookie.');
-	try {
-		cookies.set(traccarConfig.sessionCookie, '', {
-			path: '/',
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: 'lax',
-			maxAge: 0 // Expire immediately
-		});
-	} catch (cookieError: any) {
-		// Log the error but proceed with redirect, as Traccar logout might still work
-		logger.error('Logout Endpoint: Error setting cookie during logout', {
-			message: cookieError.message
-		});
-	}
+	// Clear the OIDC token cookie by setting it with Max-Age=0
+	// This sends a Set-Cookie header that tells the browser to delete the cookie
+	cookies.set('traccar_token', '', {
+		path: '/',
+		httpOnly: true,
+		secure: process.env.NODE_ENV === 'production',
+		sameSite: 'lax',
+		maxAge: 0
+	});
 
-	let traccarLogoutSuccess = true;
-	if (sessionId) {
-		try {
-			const result = await logout(sessionId, fetch);
-			if (!result.success) {
-				logger.warn('Logout Endpoint: Traccar logout failed:', { message: result.message });
-				traccarLogoutSuccess = false;
-			}
-		} catch (error: any) {
-			logger.error('Logout Endpoint: Error during Traccar logout:', { message: error.message });
-			traccarLogoutSuccess = false;
-		}
-	} else {
-		logger.debug('Logout Endpoint: No session ID found in cookies to logout from Traccar.');
-	}
-
-	// Redirect to login page after logout
+	// Redirect to login page
 	throw redirect(303, '/');
-};
+}
+
+export const POST: RequestHandler = handleLogout;
+export const GET: RequestHandler = handleLogout;

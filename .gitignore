@@ -18,3 +18,13 @@ postgis/upgrade/*
 postgis/trc_logs/*
 
 
+
+# Local test cookie files
+**/tests/**/cookie*.txt
+
+# Secrets and temporary files
+.env.secrets
+*_test_results.txt
+traccar_server/web/
+cookies_hammer_oidc.txt
+cookies_hammer.txt

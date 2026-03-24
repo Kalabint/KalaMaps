@@ -2,18 +2,11 @@
 ARG POSTGRES_VERSION=17
 ARG POSTGIS_VERSION=3.5
 
-###############################################
-# Stage 1 : Builder – compile MobilityDB      #
-###############################################
 FROM postgis/postgis:${POSTGRES_VERSION}-${POSTGIS_VERSION}
 
 # ---- Environment variables ----
 ENV POSTGRES_DB=traccar_db \
-    POSTGRES_USER=traccar_user \
-    POSTGRES_PASSWORD=your_secure_password_here \
-    TRACKINTEL_DB=trackintel_db \
-    TRACKINTEL_USER=trackintel_user \
-    TRACKINTEL_PASSWORD=your_secure_password_here
+    POSTGRES_USER=traccar_user
 
 USER root
 
@@ -39,6 +32,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     timescaledb-2-postgresql-${PG_MAJOR} \
     libh3-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# Copy initialization scripts
+COPY ./docker-entrypoint-initdb.d/ /docker-entrypoint-initdb.d/
 
 # Default command kept from parent image
 CMD ["docker-entrypoint.sh", "postgres"]
