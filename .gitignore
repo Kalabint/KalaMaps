@@ -28,3 +28,4 @@ postgis/trc_logs/*
 traccar_server/web/
 cookies_hammer_oidc.txt
 cookies_hammer.txt
+traccar_server/config/traccar_config.xml
