@@ -19,11 +19,23 @@ export const selectedTimeBin = writable<number>(
 	typeof window !== 'undefined' ? currentHourOfWeek() : 42
 );
 
+/** Time aggregation mode:
+ *  'none' = exact hour-of-week (0-167)
+ *  'day'  = hour-of-day average across all days (0-23)
+ *  'all'  = everything aggregated, no time filter
+ */
+export const collapseMode = writable<'none' | 'day' | 'all'>('all');
+
 /** 0–11 H3 direction bin, or null for all-direction aggregate. */
 export const selectedDirectionBin = writable<number | null>(null);
 
-/** Color metric: 'density' = point count n, 'speed' = speed P50. */
-export const colorMode = writable<'density' | 'speed'>('density');
+/**
+ * Color metric:
+ *   'speed'  = speed P50 (typical speed, 0–200 km/h)
+ *   'spread' = P90 − P50 (speed inconsistency, 0–60 km/h range)
+ *   'density' = point count n (redundant with height, kept for reference)
+ */
+export const colorMode = writable<'speed' | 'spread' | 'density'>('speed');
 
 /** Whether to render hexagons as extruded 3D columns. */
 export const extruded = writable<boolean>(true);
