@@ -9,7 +9,9 @@ export const dbConfig = {
 	user: env.POSTGRES_USER,
 	password: env.POSTGRES_PASSWORD,
 	max: parseInt(env.POSTGRES_MAX_CONNECTIONS || '20'),
-	idleTimeoutMillis: parseInt(env.POSTGRES_IDLE_TIMEOUT || '30000')
+	idleTimeoutMillis: parseInt(env.POSTGRES_IDLE_TIMEOUT || '30000'),
+	// Slowest indexed path (none+dir) benchmarks at ~430ms; 5s covers p95×3 with headroom.
+	statement_timeout: 5000
 } as const;
 
 // Traccar API configuration
