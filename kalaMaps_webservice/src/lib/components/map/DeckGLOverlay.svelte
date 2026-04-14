@@ -124,9 +124,46 @@
 			case 'PathLayer':
 				return new PathLayer({ ...commonProps, ...config });
 
-			// --- Add cases for other layer types here ---
-			// case 'TileLayer':
-			//     return new TileLayer(commonProps);
+			// TileLayer wrapping H3HexagonLayer — server returns [{h3_index, n, p50, mean_speed}] JSON,
+			// DeckGL computes hex boundaries client-side (no PostGIS geometry needed).
+			case 'TiledH3HexagonLayer': {
+				// Capture props at construction time for the renderSubLayers closure.
+				// updateTriggers on the TileLayer forces new sub-layer instances when
+				// extruded/colorMode/etc change, so cached tiles re-render correctly.
+				const hexFillColor = commonProps.getFillColor;
+				const hexElevation = commonProps.getElevation ?? 0;
+				const hexExtruded = commonProps.extruded ?? false;
+				const hexElevScale = commonProps.elevationScale ?? 1;
+				const hexOpacity = commonProps.opacity ?? 0.7;
+				return new TileLayer({
+					id: config.id,
+					data: commonProps.data,
+					pickable: commonProps.pickable ?? true,
+					autoHighlight: commonProps.autoHighlight ?? true,
+					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
+					updateTriggers: config.updateTriggers ?? {},
+					onClick: commonProps.onClick,
+					renderSubLayers: (props: any) =>
+						new H3HexagonLayer({
+							...props,
+							id: `${config.id}-hex`,
+							data: props.data,
+							getHexagon: (d: any) => d.h3_index,
+							getFillColor: hexFillColor,
+							getElevation: hexElevation,
+							extruded: hexExtruded,
+							elevationScale: hexElevScale,
+							opacity: hexOpacity,
+							pickable: true,
+							autoHighlight: commonProps.autoHighlight ?? true,
+							highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
+							wireframe: false,
+							coverage: 0.9,
+							material: false,
+							updateTriggers: config.updateTriggers ?? {}
+						})
+				} as any);
+			}
 
 			default:
 				console.warn(
