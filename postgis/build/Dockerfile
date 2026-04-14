@@ -33,6 +33,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libh3-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# build tdigest extension from source (no Debian package available)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git build-essential postgresql-server-dev-${PG_MAJOR} \
+    && git clone --depth 1 https://github.com/tvondra/tdigest.git /tmp/tdigest \
+    && cd /tmp/tdigest && make && make install \
+    && rm -rf /tmp/tdigest \
+    && apt-get purge -y git build-essential postgresql-server-dev-${PG_MAJOR} \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy initialization scripts
 COPY ./docker-entrypoint-initdb.d/ /docker-entrypoint-initdb.d/
 

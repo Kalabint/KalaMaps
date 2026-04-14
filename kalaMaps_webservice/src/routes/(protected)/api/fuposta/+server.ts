@@ -16,6 +16,7 @@ export const GET = async (event: RequestEvent) => {
 	const lat = url.searchParams.get('lat');
 	const lon = url.searchParams.get('lon');
 	const course = url.searchParams.get('course');
+	const detail = url.searchParams.get('detail');
 
 	if (!lat || !lon) {
 		logger.warn(`API /fuposta PROXY [${reqId}]: Missing lat/lon parameters.`);
@@ -26,9 +27,8 @@ export const GET = async (event: RequestEvent) => {
 	const pythonServiceUrl = new URL('http://future_position_stats:5000/api/query');
 	pythonServiceUrl.searchParams.append('lat', lat);
 	pythonServiceUrl.searchParams.append('lon', lon);
-	if (course) {
-		pythonServiceUrl.searchParams.append('course', course);
-	}
+	if (course) pythonServiceUrl.searchParams.append('course', course);
+	if (detail) pythonServiceUrl.searchParams.append('detail', detail);
 
 	logger.debug(`API /fuposta PROXY [${reqId}]: Calling Python service`, { url: pythonServiceUrl.toString() });
 
