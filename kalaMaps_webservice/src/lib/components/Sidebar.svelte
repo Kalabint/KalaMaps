@@ -4,33 +4,34 @@
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
-	// Store for selected device IDs (shared across app)
 	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode } from '$lib/stores/ui';
+	import { onMount } from 'svelte';
 
-	// State to manage panel visibility
-	// Initialize based on viewport, but allow user to change it
-	let devicePanelOpen: boolean;
-	let datePanelOpen = false;
-	let isInitialized = false;
+	let {
+		devices = [],
+		t_start = $bindable(),
+		t_end = $bindable()
+	}: {
+		devices?: any[];
+		t_start: Date;
+		t_end: Date;
+	} = $props();
 
-	// Reactive helper
-	$: panelOpen = devicePanelOpen || datePanelOpen;
+	let devicePanelOpen = $state(false);
+	let datePanelOpen = $state(false);
+	let isInitialized = $state(false);
+	let isMobileView = $state(false);
 
-	// Sync exported prop with shared store so child panels receive fresh data
-	$: selectedDeviceIDs = $selectedDeviceIDsStore;
+	let panelOpen = $derived(devicePanelOpen || datePanelOpen);
+	let filteredDevices = $derived(filterDevices(devices, $searchQuery));
+	let showSearchPopup = $derived(
+		$searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0
+	);
 
-	// Filter devices based on search query
-	$: filteredDevices = filterDevices(devices, $searchQuery);
-
-	// Show search popup when search is active and device panel is not open
-	$: showSearchPopup = $searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0;
-
-	// --- DevicePanel interaction handlers ---
 	function handleSetAll() {
-		// Select all device IDs present in the current devices list
-		selectedDeviceIDsStore.set(devices.map((d) => d.deviceId ?? d.id));
+		selectedDeviceIDsStore.set(devices.map((d: any) => d.deviceId ?? d.id));
 	}
 
 	function handleSetNone() {
@@ -48,17 +49,11 @@
 		});
 	}
 
-	// --- viewport helper for mobile/desktop classes ---
-	import { onMount } from 'svelte';
-	let isMobileView = false;
 	onMount(() => {
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => {
 			const wasMobile = isMobileView;
 			isMobileView = mq.matches;
-
-			// Only set the initial state if not already initialized
-			// or if switching between mobile/desktop for the first time
 			if (!isInitialized || (wasMobile !== isMobileView && !isInitialized)) {
 				devicePanelOpen = !isMobileView;
 				isInitialized = true;
@@ -101,7 +96,7 @@
 					on:toggleDevice={handleToggleDevice}
 				/>
 			{:else if datePanelOpen}
-				<DatePanel bind:t_start bind:t_end on:close={() => (datePanelOpen = false)} />
+				<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
 			{/if}
 		</div>
 	{/if}

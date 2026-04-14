@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { createEventDispatcher } from 'svelte';
 	import { DateInput } from 'date-picker-svelte';
 	// @ts-ignore - Silencing error as @types/date-fns was not installed
 	import {
@@ -22,13 +21,14 @@
 		endOfYesterday
 	} from 'date-fns';
 
-	export let t_start: Date;
-	export let t_end: Date;
-
-	const dispatch = createEventDispatcher();
+	let {
+		t_start = $bindable(),
+		t_end = $bindable(),
+		onclose = () => {}
+	}: { t_start: Date; t_end: Date; onclose?: () => void } = $props();
 
 	function closePanel() {
-		dispatch('close');
+		onclose();
 	}
 
 	// --- Presets ---
@@ -164,10 +164,10 @@
 	}
 
 	// ---- New shift UI state ----
-	let target: 'range' | 'start' | 'end' = 'range';
-	let direction: -1 | 1 = 1;
-	let amount: number = 1; // 1-48
-	let unit: 'hour' | 'day' | 'week' | 'month' | 'year' = 'hour';
+	let target: 'range' | 'start' | 'end' = $state('range');
+	let direction: -1 | 1 = $state(1);
+	let amount: number = $state(1); // 1-48
+	let unit: 'hour' | 'day' | 'week' | 'month' | 'year' = $state('hour');
 
 	function applyShift() {
 		const signedAmount = amount * direction;
@@ -194,7 +194,6 @@
 				format="yyyy-MM-dd HH:mm"
 				placeholder="Start date/time"
 				dynamicPositioning={true}
-				position="right"
 			/>
 		</label>
 		<label class="flex items-center justify-between gap-2">
@@ -205,7 +204,6 @@
 				format="yyyy-MM-dd HH:mm"
 				placeholder="End date/time"
 				dynamicPositioning={true}
-				position="right"
 			/>
 		</label>
 	</div>
