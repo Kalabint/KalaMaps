@@ -1,8 +1,7 @@
-<!-- Main Map Interface component -->
+<!-- H3 Stats Heatmap page -->
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { get } from 'svelte/store';
-	import maplibregl, { LngLatBounds } from 'maplibre-gl'; // Import LngLatBounds
+	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
@@ -12,30 +11,58 @@
 	import { logger } from '$lib/logger';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
-	// Import d3-ease for map transitions
-	import { easeCubicInOut } from 'd3-ease';
-
-	// Removed DataFilterExtension import (assuming not needed for H3 layer only)
-
-	// Import H3 data store functions
 	import {
-		selectedAngle as h3SelectedAngleStore,
-		filteredH3Cells,
-		updateDataForView,
-		isFetchingH3Data,
-		selectedDataResolution
-	} from '$lib/stores/h3DataStore';
+		selectedTimeBin,
+		selectedDirectionBin,
+		colorMode,
+		extruded,
+		showHeatmap,
+		angleToBin
+	} from '$lib/stores/h3HeatmapStore';
 
 	interface PageData {
 		user: any;
-		// authorizedDeviceIds removed (not used)
 	}
-
 	export let data: PageData;
 
-	// Removed color pre-computation and helper functions (assuming handled in store or not needed for H3 color scale)
+	// ── Turbo colormap LUT (11 stops, linearly interpolated) ──────────────────
+	// Source: Turbo, An Improved Rainbow Colormap for Visualization (Google, 2019)
+	const TURBO: [number, number, number][] = [
+		[48, 18, 59],
+		[67, 89, 188],
+		[49, 151, 223],
+		[26, 204, 183],
+		[89, 231, 121],
+		[186, 247, 53],
+		[248, 197, 38],
+		[250, 128, 22],
+		[237, 60, 15],
+		[185, 15, 5],
+		[122, 4, 3]
+	];
 
-	// Default view settings
+	function turboColor(t: number, alpha = 200): [number, number, number, number] {
+		const clamped = Math.max(0, Math.min(0.9999, t)) * (TURBO.length - 1);
+		const lo = Math.floor(clamped);
+		const hi = lo + 1;
+		const f = clamped - lo;
+		const a = TURBO[lo];
+		const b = TURBO[hi];
+		return [
+			Math.round(a[0] + (b[0] - a[0]) * f),
+			Math.round(a[1] + (b[1] - a[1]) * f),
+			Math.round(a[2] + (b[2] - a[2]) * f),
+			alpha
+		];
+	}
+
+	// ── Time label helper ────────────────────────────────────────────────────
+	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+	function timeBinLabel(bin: number): string {
+		return `${DAYS[Math.floor(bin / 24)]} ${String(bin % 24).padStart(2, '0')}:00`;
+	}
+
+	// ── Map setup ────────────────────────────────────────────────────────────
 	const defaultView = {
 		longitude: data.user.longitude || 0,
 		latitude: data.user.latitude || 0,
@@ -51,77 +78,73 @@
 	let map: maplibregl.Map | null = null;
 	let deckOverlayComponent: DeckGLOverlay;
 	let viewportManager: ViewportManager | null = null;
+	let currentZoom = initialViewState.zoom;
 
-	// --- UI State ---
-	let showH3Layer = true; // Default H3 layer to visible on this page
-	let selectedStat: string = 'average_speed'; // State for selected statistic
-
-	const availableStats = [
-		// List of selectable stats
-		{ value: 'average_speed', label: 'Avg Speed (km/h)' },
-		{ value: 'num_points', label: 'Point Count' }
+	// ── Compass direction grid ───────────────────────────────────────────────
+	// 3×3 grid: NW N NE / W ⊙ E / SW S SE
+	const COMPASS_GRID: Array<{ label: string; angle: number | null }> = [
+		{ label: 'NW', angle: 315 },
+		{ label: 'N', angle: 0 },
+		{ label: 'NE', angle: 45 },
+		{ label: 'W', angle: 270 },
+		{ label: '⊙', angle: null },
+		{ label: 'E', angle: 90 },
+		{ label: 'SW', angle: 225 },
+		{ label: 'S', angle: 180 },
+		{ label: 'SE', angle: 135 }
 	];
 
-	// Define available resolutions for the dropdown
-	const availableResolutions = [3, 5, 6, 8, 9, 10, 11, 13];
+	function selectDirection(angle: number | null) {
+		selectedDirectionBin.set(angle !== null ? angleToBin(angle) : null);
+	}
 
-	// *** Reactive Layer Configurations (H3 Only) ***
+	// ── Reactive: heatmap URL rebuilds whenever time_bin or direction_bin changes ──
+	// When the URL changes the MVTLayer re-fetches all tiles automatically.
+	$: heatmapTileUrl = (() => {
+		if (!$showHeatmap) return null;
+		let u = `/api/h3-heatmap/{z}/{x}/{y}.mvt?time_bin=${$selectedTimeBin}`;
+		if ($selectedDirectionBin !== null) u += `&direction_bin=${$selectedDirectionBin}`;
+		return u;
+	})();
+
+	// ── Reactive layer configs ───────────────────────────────────────────────
 	$: deckLayerConfigs = [
-		// --- H3 Hexagon Layer ---
-		{
-			id: 'h3-radius-cells',
-			type: 'H3HexagonLayer',
-			visible: showH3Layer,
-			props: {
-				data: $filteredH3Cells,
-				getHexagon: (d: { h3Index: string }) => d.h3Index,
-				getFillColor: (d: { stats: Record<string, any> }) => {
-					const rawValue = d.stats[selectedStat];
-					if (rawValue === null || rawValue === undefined) return [128, 128, 128, 100];
+		heatmapTileUrl
+			? {
+					id: 'h3-heatmap',
+					type: 'MVTLayer',
+					visible: true,
+					props: {
+						data: heatmapTileUrl,
+						// Color by density (n) or speed median (p50) via Turbo ramp
+						getFillColor: (f: any) => {
+							const props = f.properties ?? {};
+							const t =
+								$colorMode === 'density'
+									? Math.min((props.n ?? 0) / 5000, 1)
+									: Math.min((props.p50 ?? 0) / 130, 1);
+							return turboColor(t);
+						},
+						extruded: $extruded,
+						getElevation: (f: any) => f.properties?.n ?? 0,
+						elevationScale: $extruded ? 1 : 0,
+						opacity: 0.7,
+						pickable: true,
+						autoHighlight: true,
+						highlightColor: [255, 255, 255, 80]
+					},
+					updateTriggers: {
+						getFillColor: [$colorMode],
+						getElevation: []
+					}
+				}
+			: null
+	].filter(Boolean);
 
-					const statsRanges: Record<string, { min: number; max: number }> = {
-						average_speed: { min: 0, max: 100 },
-						num_points: { min: 0, max: 1000 }
-					};
-
-					const range = statsRanges[selectedStat] || { min: 0, max: 1 };
-					const normalizedValue = Math.max(
-						0,
-						Math.min(1, (rawValue - range.min) / (range.max - range.min))
-					);
-
-					const r = Math.round(255 * normalizedValue);
-					const g = Math.round(255 * (1 - normalizedValue));
-					return [r, g, 0, 180];
-				},
-				getLineColor: [0, 0, 0, 50],
-				lineWidthMinPixels: 1,
-				stroked: true,
-				filled: true,
-				extruded: true,
-				elevationScale: 1,
-				getElevation: (d: { stats: Record<string, any> }) => d.stats.num_points ?? 0
-			},
-			updateTriggers: {
-				getFillColor: [$filteredH3Cells, selectedStat],
-				getElevation: [$filteredH3Cells]
-			},
-			pickable: true
-		}
-	].filter((config) => config !== null);
-
-	// ViewportManager handles all map synchronization
-	// No more complex reactive statements needed!
-
-	// Removed baseUrl definition (not used)
-
-	// onMount: Initialize stores and map
+	// ── Map lifecycle ────────────────────────────────────────────────────────
 	onMount(() => {
-		console.log('H3 Stats Page Mounted');
-
 		if (!mapContainer) return;
 
-		// --- 1. Initialize MapLibre Base Map ---
 		map = new maplibregl.Map({
 			container: mapContainer,
 			style: 'https://tiles.openfreemap.org/styles/liberty',
@@ -132,81 +155,35 @@
 			attributionControl: false
 		});
 
-		// Add standard map controls
 		map.addControl(new maplibregl.NavigationControl(), 'top-right');
-		map.addControl(
-			new maplibregl.ScaleControl({
-				maxWidth: 100,
-				unit: 'metric'
-			}),
-			'bottom-left'
-		);
+		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
 
-		// --- 3. Initialize ViewportManager ---
 		viewportManager = new ViewportManager(map, initialViewState);
 		setViewportManager(viewportManager);
 
-		// --- 4. Initialize DeckGLOverlay Component ---
-		// (DeckGLOverlay handles its own setup)
-
 		map.on('load', () => {
-			console.log('H3 Map loaded');
-			if (map) {
-				const initialBounds = map.getBounds();
-				if (initialBounds) {
-					updateDataForView(initialBounds);
-				}
-			}
 			setTimeout(() => map?.resize(), 100);
 		});
 
-		// --- 5. Sync View State (MapLibre -> Store/URL & Trigger Fetch) ---
-		// ViewportManager handles map sync, but we still need H3 data fetching
-		map.on('moveend', () => {
-			if (!map) return;
-
-			// Trigger H3 data fetch based only on new bounds
-			const currentBounds = map.getBounds();
-			if (currentBounds) {
-				updateDataForView(currentBounds);
-			}
+		map.on('zoom', () => {
+			currentZoom = map?.getZoom() ?? currentZoom;
 		});
 	});
 
-	// Reactive statement to trigger fetch when dropdown changes
-	$: if (browser && $selectedDataResolution && map) {
-		console.log(`Resolution changed to: ${$selectedDataResolution}, triggering update.`);
-		const currentBounds = map.getBounds();
-		if (currentBounds) {
-			updateDataForView(currentBounds);
-		}
-	}
-
 	onDestroy(() => {
-		// Clean up ViewportManager
-		if (viewportManager) {
-			viewportManager.destroy();
-			viewportManager = null;
-		}
-		
-		if (map) {
-			map.remove();
-			map = null;
-		}
+		viewportManager?.destroy();
+		viewportManager = null;
+		map?.remove();
+		map = null;
 	});
 
-	// --- Event Handlers ---
 	function handleFeatureClick(
 		event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>
 	) {
-		console.log('H3 Feature clicked:', event.detail.feature?.properties, event.detail.feature);
-	}
-
-	// Log visible cell count whenever it changes
-	$: {
-		if (browser) {
-			// console.log(`Visible H3 Cells Count: ${$filteredH3Cells.length}`); // Optional logging
+		const props = event.detail.feature?.properties;
+		if (props) {
+			logger.debug('H3 heatmap cell clicked', props);
 		}
 	}
 </script>
@@ -223,36 +200,92 @@
 		{/if}
 	</div>
 
-	<!-- H3 Control Panel -->
-	<div class="control-panel h3-controls">
-		<h3 class="panel-title">H3 Controls</h3>
-		<label class="control-item">
-			<input type="checkbox" bind:checked={showH3Layer} /> Show H3 Layer
+	<!-- Control Panel -->
+	<div class="control-panel">
+		<h3 class="panel-title">H3 Heatmap</h3>
+
+		<!-- Show/hide toggle -->
+		<label class="control-row">
+			<input type="checkbox" bind:checked={$showHeatmap} />
+			<span>Show layer</span>
 		</label>
 
-		{#if showH3Layer}
-			<div class="control-item">
-				<label for="h3-stat-select">Statistic:</label>
-				<select id="h3-stat-select" bind:value={selectedStat} class="stat-select">
-					{#each availableStats as stat}
-						<option value={stat.value}>{stat.label}</option>
-					{/each}
-				</select>
+		{#if $showHeatmap}
+			<!-- Hour-of-week slider -->
+			<div class="control-section">
+				<div class="section-label">
+					Time: <span class="value-label">{timeBinLabel($selectedTimeBin)}</span>
+				</div>
+				<input
+					type="range"
+					min="0"
+					max="167"
+					bind:value={$selectedTimeBin}
+					class="slider"
+				/>
 			</div>
 
-			<div class="control-item">
-				<label for="h3-resolution-select">Resolution:</label>
-				<select id="h3-resolution-select" bind:value={$selectedDataResolution} class="stat-select">
-					{#each availableResolutions as res}
-						<option value={res}>Level {res}</option>
-					{/each}
-				</select>
+			<!-- Color mode toggle -->
+			<div class="control-section">
+				<div class="section-label">Color</div>
+				<div class="btn-group">
+					<button
+						class="btn"
+						class:active={$colorMode === 'density'}
+						on:click={() => colorMode.set('density')}
+					>
+						Density
+					</button>
+					<button
+						class="btn"
+						class:active={$colorMode === 'speed'}
+						on:click={() => colorMode.set('speed')}
+					>
+						Speed P50
+					</button>
+				</div>
 			</div>
 
-			{#if $isFetchingH3Data}
-				<p class="status-text">Loading H3 data...</p>
-			{/if}
-			<p class="status-text">Visible H3 Cells: {$filteredH3Cells.length}</p>
+			<!-- Extrusion toggle -->
+			<label class="control-row">
+				<input type="checkbox" bind:checked={$extruded} />
+				<span>3D extrusion</span>
+			</label>
+
+			<!-- Direction compass -->
+			<div class="control-section">
+				<div class="section-label">Direction</div>
+				<div class="compass-grid">
+					{#each COMPASS_GRID as cell}
+						<button
+							class="compass-btn"
+							class:active={cell.angle === null
+								? $selectedDirectionBin === null
+								: angleToBin(cell.angle) === $selectedDirectionBin}
+							on:click={() => selectDirection(cell.angle)}
+							title={cell.angle !== null ? `${cell.label} (~${cell.angle}°)` : 'All directions'}
+						>
+							{cell.label}
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<!-- Colour scale legend -->
+			<div class="control-section">
+				<div class="legend">
+					<div
+						class="legend-bar"
+						style="background: linear-gradient(to right,
+              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+					></div>
+					<div class="legend-labels">
+						<span>{$colorMode === 'density' ? '0' : '0 km/h'}</span>
+						<span>{$colorMode === 'density' ? '5000+' : '130+ km/h'}</span>
+					</div>
+				</div>
+			</div>
 		{/if}
 	</div>
 </div>
@@ -264,90 +297,148 @@
 	}
 
 	.page-container {
-		width: 100%;
-		overflow: hidden;
 		position: absolute;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		right: 0;
+		inset: 0;
+		overflow: hidden;
 	}
 
 	.map-container {
-		width: 100%;
 		position: absolute;
-		left: 0;
-		top: 0px;
-		height: 100%;
+		inset: 0;
 	}
 
 	.control-panel {
 		position: absolute;
 		top: 10px;
 		left: 10px;
-		background: rgba(30, 30, 30, 0.85);
+		background: rgba(20, 20, 20, 0.88);
 		color: #eee;
-		padding: 10px 15px;
-		border-radius: 6px;
-		box-shadow: 0 2px 5px rgba(0, 0, 0, 0.3);
+		padding: 12px 14px;
+		border-radius: 8px;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
 		z-index: 10;
-		max-width: 250px;
+		width: 210px;
 		font-family: sans-serif;
-		font-size: 14px;
+		font-size: 13px;
 	}
 
 	.panel-title {
-		margin-top: 0;
-		margin-bottom: 10px;
-		font-size: 1.1em;
-		font-weight: bold;
-		border-bottom: 1px solid #555;
-		padding-bottom: 5px;
+		margin: 0 0 10px;
+		font-size: 1em;
+		font-weight: 700;
+		border-bottom: 1px solid #444;
+		padding-bottom: 6px;
 	}
 
-	.control-item {
-		display: block;
-		margin-bottom: 8px;
-	}
-
-	.control-item label {
+	.control-row {
 		display: flex;
 		align-items: center;
+		gap: 8px;
+		margin-bottom: 8px;
 		cursor: pointer;
 	}
 
-	.control-item input[type='checkbox'] {
-		margin-right: 8px;
+	.control-row input[type='checkbox'] {
 		accent-color: #4a90e2;
 	}
 
-	.control-item select.stat-select {
-		width: 100%;
-		padding: 5px;
-		margin-top: 3px;
-		background-color: #333;
-		color: #eee;
-		border: 1px solid #555;
-		border-radius: 4px;
+	.control-section {
+		margin-bottom: 10px;
 	}
 
-	.status-text {
-		font-size: 0.9em;
+	.section-label {
+		font-size: 0.85em;
 		color: #aaa;
-		margin-top: 5px;
+		margin-bottom: 4px;
+	}
+
+	.value-label {
+		color: #eee;
+		font-weight: 600;
+	}
+
+	.slider {
+		width: 100%;
+		accent-color: #4a90e2;
+	}
+
+	/* Two-button toggle */
+	.btn-group {
+		display: flex;
+		gap: 4px;
+	}
+
+	.btn {
+		flex: 1;
+		padding: 4px 0;
+		background: #333;
+		color: #ccc;
+		border: 1px solid #555;
+		border-radius: 4px;
+		cursor: pointer;
+		font-size: 12px;
+		transition: background 0.15s;
+	}
+
+	.btn.active {
+		background: #4a90e2;
+		color: #fff;
+		border-color: #4a90e2;
+	}
+
+	.btn:hover:not(.active) {
+		background: #444;
+	}
+
+	/* 3×3 compass grid */
+	.compass-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 3px;
+	}
+
+	.compass-btn {
+		padding: 5px 0;
+		background: #333;
+		color: #ccc;
+		border: 1px solid #555;
+		border-radius: 3px;
+		cursor: pointer;
+		font-size: 11px;
+		text-align: center;
+		transition: background 0.15s;
+	}
+
+	.compass-btn.active {
+		background: #4a90e2;
+		color: #fff;
+		border-color: #4a90e2;
+	}
+
+	.compass-btn:hover:not(.active) {
+		background: #444;
+	}
+
+	/* Colour legend */
+	.legend {
+		margin-top: 4px;
+	}
+
+	.legend-bar {
+		height: 10px;
+		border-radius: 3px;
+		width: 100%;
+	}
+
+	.legend-labels {
+		display: flex;
+		justify-content: space-between;
+		font-size: 10px;
+		color: #888;
+		margin-top: 2px;
 	}
 
 	:global(.maplibregl-canvas) {
 		outline: none;
-	}
-
-	:global(.deck-tooltip) {
-		font-family: Arial, sans-serif;
-		font-size: 12px;
-		background: rgba(0, 0, 0, 0.8);
-		color: white;
-		padding: 5px 8px;
-		border-radius: 4px;
-		pointer-events: none;
 	}
 </style>
