@@ -4,7 +4,7 @@
 -- time_bin 0-167: day-of-week * 24 + hour (168-bin week resolution).
 -- Rollup to coarser time/space via standard SQL SUM + parallel Welford identity.
 
-CREATE TABLE IF NOT EXISTS public.kalamaps_h3_stats (
+CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_Stats" (
 
     -- ── Composite Primary Key (Dimensional Space) ────────────────────────────
     h3_index        BIGINT      NOT NULL,   -- h3index uint64; CAST(h3_index AS h3index) on demand

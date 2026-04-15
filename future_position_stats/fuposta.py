@@ -25,6 +25,7 @@ import time
 
 import h3
 import psycopg2
+import psycopg2.pool
 from flask import Flask, Blueprint, g, jsonify, request
 from flask_cors import CORS
 from datetime import datetime
@@ -41,6 +42,8 @@ DB_CONFIG = {
 }
 
 H3_RES = 12
+
+_pool = psycopg2.pool.SimpleConnectionPool(1, 1, **DB_CONFIG)
 
 blueprint = Blueprint('blueprint', __name__)
 
@@ -176,7 +179,7 @@ def _sql_single_bin(where_extra: str) -> str:
     return f"""
 WITH _agg AS (
     SELECT {_AGG_COLS}
-    FROM public.kalamaps_h3_stats
+    FROM public."kalaMaps_h3_Stats"
     WHERE {where_extra}
     HAVING SUM(n) >= 5
 )
@@ -201,7 +204,7 @@ def _sql_omni(where_extra: str) -> str:
     return f"""
 WITH _agg AS (
     SELECT {_AGG_COLS}
-    FROM public.kalamaps_h3_stats
+    FROM public."kalaMaps_h3_Stats"
     WHERE {where_extra}
     HAVING SUM(n) >= 5
 )
@@ -230,7 +233,7 @@ FROM _agg
 SQL_FULL_T1 = f"""
 WITH _agg AS (
     SELECT {_AGG_BY_BIN}
-    FROM public.kalamaps_h3_stats
+    FROM public."kalaMaps_h3_Stats"
     WHERE h3_index = %s AND time_bin = %s
     GROUP BY direction_bin HAVING SUM(n) >= 5
 ) {_OUTER_FULL}"""
@@ -238,7 +241,7 @@ WITH _agg AS (
 SQL_FULL_T2 = f"""
 WITH _agg AS (
     SELECT {_AGG_BY_BIN}
-    FROM public.kalamaps_h3_stats
+    FROM public."kalaMaps_h3_Stats"
     WHERE h3_index = %s AND (time_bin %% 24) = %s
     GROUP BY direction_bin HAVING SUM(n) >= 5
 ) {_OUTER_FULL}"""
@@ -246,7 +249,7 @@ WITH _agg AS (
 SQL_FULL_T3 = f"""
 WITH _agg AS (
     SELECT {_AGG_BY_BIN}
-    FROM public.kalamaps_h3_stats
+    FROM public."kalaMaps_h3_Stats"
     WHERE h3_index = %s
     GROUP BY direction_bin HAVING SUM(n) >= 5
 ) {_OUTER_FULL}"""
@@ -317,33 +320,92 @@ def query():
     current_hour = now.hour
 
     t_db = time.time()
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = _pool.getconn()
     cur  = conn.cursor()
+    try:
+        # ── Mode C: full 12-bin profile ───────────────────────────────────────────
+        if detail == 'full':
+            bin_bearings = get_bin_bearings(cell_str)
+            nearest_bin  = None
+            if course is not None:
+                nearest_bin = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
 
-    # ── Mode C: full 12-bin profile ───────────────────────────────────────────
-    if detail == 'full':
-        bin_bearings = get_bin_bearings(cell_str)
-        nearest_bin  = None
+            rows, resolution = _fetch_bins(cur, TIERS_FULL, _params(h3_int, time_bin, current_hour))
+            db_ms = (time.time() - t_db) * 1000
+
+            if not rows:
+                return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
+
+            data_by_bin = {r['direction_bin']: r for r in rows}
+            bins_out = []
+            for i, bearing in enumerate(bin_bearings):
+                if i not in data_by_bin:
+                    continue
+                r = data_by_bin[i]
+                s = derive_stats(r, resolution, bin_bearing=bearing)
+                s['direction_bin']     = i
+                s['nearest_to_course'] = (i == nearest_bin)
+                bins_out.append(s)
+
+            return jsonify({
+                'cell':            cell_str,
+                'h3_resolution':   H3_RES,
+                'time_bin':        time_bin,
+                'resolution_used': resolution,
+                'db_ms':           round(db_ms, 2),
+                'course_provided': course,
+                'nearest_bin':     nearest_bin,
+                'bins':            bins_out,
+            })
+
+        # ── Mode A: course provided → current cell + next cell ───────────────────
         if course is not None:
-            nearest_bin = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
+            bin_bearings = get_bin_bearings(cell_str)
+            nearest_bin  = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
+            bin_bearing  = bin_bearings[nearest_bin]
 
-        rows, resolution = _fetch_bins(cur, TIERS_FULL, _params(h3_int, time_bin, current_hour))
-        cur.close(); conn.close()
+            cur_row, cur_res = _fetch_one(
+                cur, TIERS_SINGLE,
+                _params(h3_int, time_bin, current_hour, direction_bin=nearest_bin)
+            )
+
+            nxt_str  = next_cell_in_direction(cell_str, course)
+            nxt_int  = int(nxt_str, 16)
+            nxt_bins = get_bin_bearings(nxt_str)
+            nxt_bin  = min(range(12), key=lambda i: _circ_diff(course, nxt_bins[i]))
+            nxt_bearing = nxt_bins[nxt_bin]
+
+            nxt_row, nxt_res = _fetch_one(
+                cur, TIERS_SINGLE,
+                _params(nxt_int, time_bin, current_hour, direction_bin=nxt_bin)
+            )
+
+            db_ms = (time.time() - t_db) * 1000
+
+            if cur_row is None and nxt_row is None:
+                return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
+
+            return jsonify({
+                'cell':            cell_str,
+                'next_cell':       nxt_str,
+                'h3_resolution':   H3_RES,
+                'time_bin':        time_bin,
+                'course':          course,
+                'bin_bearing':     round(bin_bearing, 1),
+                'db_ms':           round(db_ms, 2),
+                'current':         derive_stats(cur_row, cur_res, bin_bearing) if cur_row else None,
+                'next':            derive_stats(nxt_row, nxt_res, nxt_bearing) if nxt_row else None,
+            })
+
+        # ── Mode B: no course → all-direction aggregate ───────────────────────────
+        omni_row, resolution = _fetch_one(
+            cur, TIERS_OMNI,
+            _params(h3_int, time_bin, current_hour)
+        )
         db_ms = (time.time() - t_db) * 1000
 
-        if not rows:
+        if omni_row is None:
             return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
-
-        data_by_bin = {r['direction_bin']: r for r in rows}
-        bins_out = []
-        for i, bearing in enumerate(bin_bearings):
-            if i not in data_by_bin:
-                continue
-            r = data_by_bin[i]
-            s = derive_stats(r, resolution, bin_bearing=bearing)
-            s['direction_bin']     = i
-            s['nearest_to_course'] = (i == nearest_bin)
-            bins_out.append(s)
 
         return jsonify({
             'cell':            cell_str,
@@ -351,72 +413,11 @@ def query():
             'time_bin':        time_bin,
             'resolution_used': resolution,
             'db_ms':           round(db_ms, 2),
-            'course_provided': course,
-            'nearest_bin':     nearest_bin,
-            'bins':            bins_out,
+            'stats':           derive_stats(omni_row, resolution),
         })
-
-    # ── Mode A: course provided → current cell + next cell ───────────────────
-    if course is not None:
-        bin_bearings = get_bin_bearings(cell_str)
-        nearest_bin  = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
-        bin_bearing  = bin_bearings[nearest_bin]
-
-        # Current cell, nearest direction bin
-        cur_row, cur_res = _fetch_one(
-            cur, TIERS_SINGLE,
-            _params(h3_int, time_bin, current_hour, direction_bin=nearest_bin)
-        )
-
-        # Next cell in direction of travel
-        nxt_str  = next_cell_in_direction(cell_str, course)
-        nxt_int  = int(nxt_str, 16)
-        nxt_bins = get_bin_bearings(nxt_str)
-        nxt_bin  = min(range(12), key=lambda i: _circ_diff(course, nxt_bins[i]))
-        nxt_bearing = nxt_bins[nxt_bin]
-
-        nxt_row, nxt_res = _fetch_one(
-            cur, TIERS_SINGLE,
-            _params(nxt_int, time_bin, current_hour, direction_bin=nxt_bin)
-        )
-
-        cur.close(); conn.close()
-        db_ms = (time.time() - t_db) * 1000
-
-        if cur_row is None and nxt_row is None:
-            return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
-
-        return jsonify({
-            'cell':            cell_str,
-            'next_cell':       nxt_str,
-            'h3_resolution':   H3_RES,
-            'time_bin':        time_bin,
-            'course':          course,
-            'bin_bearing':     round(bin_bearing, 1),
-            'db_ms':           round(db_ms, 2),
-            'current':         derive_stats(cur_row, cur_res, bin_bearing) if cur_row else None,
-            'next':            derive_stats(nxt_row, nxt_res, nxt_bearing) if nxt_row else None,
-        })
-
-    # ── Mode B: no course → all-direction aggregate ───────────────────────────
-    omni_row, resolution = _fetch_one(
-        cur, TIERS_OMNI,
-        _params(h3_int, time_bin, current_hour)
-    )
-    cur.close(); conn.close()
-    db_ms = (time.time() - t_db) * 1000
-
-    if omni_row is None:
-        return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
-
-    return jsonify({
-        'cell':            cell_str,
-        'h3_resolution':   H3_RES,
-        'time_bin':        time_bin,
-        'resolution_used': resolution,
-        'db_ms':           round(db_ms, 2),
-        'stats':           derive_stats(omni_row, resolution),
-    })
+    finally:
+        cur.close()
+        _pool.putconn(conn)
 
 
 app.register_blueprint(blueprint, url_prefix='/api')

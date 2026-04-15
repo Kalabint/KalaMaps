@@ -200,8 +200,6 @@ export async function GET(event: RequestEvent) {
 	try {
 		const { params, url, fetch: svelteFetch } = event; // Destructure fetch here
 
-		// logger.info('MVT request params:', { params, query: Object.fromEntries(url.searchParams) });
-
 		// --- 1. Authentication & Authorization ---
 		const authResult = await authenticateAndAuthorize(event, svelteFetch); // Pass fetch here
 		if (!authResult.authorized) {
@@ -233,8 +231,6 @@ export async function GET(event: RequestEvent) {
 		if (isNaN(z) || isNaN(x) || isNaN(y) || (densityFactor !== null && isNaN(densityFactor))) {
 			throw error(400, 'Invalid tile coordinates or density factor');
 		}
-
-		// logger.info('Processed tile coordinates:', { z, x, y });
 
 		// Get source table AND tolerance based on zoom, potentially overridden by densityFactor
 		const { layerName: sourceTable, tolerance: snapTolerance } = getSourceTable(z, densityFactor);
@@ -324,15 +320,6 @@ export async function GET(event: RequestEvent) {
                 (SELECT count(*) FROM transformed)::integer AS count_before_thinning,
                 (SELECT count(*) FROM filtered)::integer AS count_after_thinning;
         `;
-
-		// logger.debug('Executing MVT query with params:', {
-		//     z, x, y,
-		//     sourceTable,
-		//     snapTolerance,
-		//     allowedDeviceIds: authResult.allowedDeviceIds,
-		//     t_start: t_start.toISOString(),
-		//     t_end: t_end.toISOString()
-		// });
 
 		const client = await pool.connect();
 		try {

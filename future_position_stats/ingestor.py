@@ -3,7 +3,7 @@
 H3 Stats Ingestor
 =================
 Streams tc_positions chronologically (ORDER BY id ASC) and accumulates
-Welford statistics into kalamaps_h3_stats.
+Welford statistics into "kalaMaps_h3_Stats".
 
 Design constraints:
   1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
@@ -129,28 +129,28 @@ def assign_direction_bins(
 # ── Database helpers ──────────────────────────────────────────────────────────
 
 UPSERT_SQL = """
-INSERT INTO public.kalamaps_h3_stats (
+INSERT INTO public."kalaMaps_h3_Stats" (
     h3_index, time_bin, direction_bin, device_id,
     lowest_fixtime, highest_fixtime, highest_pos_id,
     n, sum_speed, m2, sum_cos, sum_sin, t_digest_state
 ) VALUES %s
 ON CONFLICT (h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
-    n         = kalamaps_h3_stats.n + EXCLUDED.n,
-    sum_speed = kalamaps_h3_stats.sum_speed + EXCLUDED.sum_speed,
-    m2        = kalamaps_h3_stats.m2 + EXCLUDED.m2
+    n         = "kalaMaps_h3_Stats".n + EXCLUDED.n,
+    sum_speed = "kalaMaps_h3_Stats".sum_speed + EXCLUDED.sum_speed,
+    m2        = "kalaMaps_h3_Stats".m2 + EXCLUDED.m2
               + POWER(
                     EXCLUDED.sum_speed / NULLIF(EXCLUDED.n, 0)
-                  - kalamaps_h3_stats.sum_speed / NULLIF(kalamaps_h3_stats.n, 0),
+                  - "kalaMaps_h3_Stats".sum_speed / NULLIF("kalaMaps_h3_Stats".n, 0),
                   2)
-              * (kalamaps_h3_stats.n::FLOAT8 * EXCLUDED.n)
-              / NULLIF(kalamaps_h3_stats.n + EXCLUDED.n, 0),
-    sum_cos         = kalamaps_h3_stats.sum_cos + EXCLUDED.sum_cos,
-    sum_sin         = kalamaps_h3_stats.sum_sin + EXCLUDED.sum_sin,
-    lowest_fixtime  = LEAST(kalamaps_h3_stats.lowest_fixtime,  EXCLUDED.lowest_fixtime),
-    highest_fixtime = GREATEST(kalamaps_h3_stats.highest_fixtime, EXCLUDED.highest_fixtime),
-    highest_pos_id  = GREATEST(kalamaps_h3_stats.highest_pos_id, EXCLUDED.highest_pos_id),
+              * ("kalaMaps_h3_Stats".n::FLOAT8 * EXCLUDED.n)
+              / NULLIF("kalaMaps_h3_Stats".n + EXCLUDED.n, 0),
+    sum_cos         = "kalaMaps_h3_Stats".sum_cos + EXCLUDED.sum_cos,
+    sum_sin         = "kalaMaps_h3_Stats".sum_sin + EXCLUDED.sum_sin,
+    lowest_fixtime  = LEAST("kalaMaps_h3_Stats".lowest_fixtime,  EXCLUDED.lowest_fixtime),
+    highest_fixtime = GREATEST("kalaMaps_h3_Stats".highest_fixtime, EXCLUDED.highest_fixtime),
+    highest_pos_id  = GREATEST("kalaMaps_h3_Stats".highest_pos_id, EXCLUDED.highest_pos_id),
     t_digest_state  = (SELECT tdigest(t) FROM (
-                           VALUES (kalamaps_h3_stats.t_digest_state),
+                           VALUES ("kalaMaps_h3_Stats".t_digest_state),
                                   (EXCLUDED.t_digest_state)
                        ) v(t))
 """

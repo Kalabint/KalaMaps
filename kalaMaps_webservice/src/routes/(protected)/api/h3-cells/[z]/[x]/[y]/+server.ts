@@ -141,7 +141,7 @@ export async function GET(event: RequestEvent) {
       SELECT h3_cell_to_parent(s.h3_index::h3index, $4::int) AS cell,
              SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
              tdigest(s.t_digest_state) AS td
-      FROM kalamaps_h3_stats s
+      FROM "kalaMaps_h3_Stats" s
       WHERE s.time_bin = $5::smallint
         ${dirFilter}
         AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
