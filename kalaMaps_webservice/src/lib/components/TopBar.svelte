@@ -4,6 +4,9 @@
 
 	const dispatch = createEventDispatcher();
 
+	export let leftIcon  = 'map';
+	export let rightIcon = 'schedule';
+
 	let isMobileView = false;
 
 	onMount(() => {
@@ -21,7 +24,7 @@
 		aria-label="Toggle devices"
 		on:click={() => dispatch('toggleDevices')}
 	>
-		<span class="material-icons">map</span>
+		<span class="material-icons">{leftIcon}</span>
 	</button>
 
 	<div class="search-container">
@@ -33,7 +36,7 @@
 		aria-label="Toggle dates"
 		on:click={() => dispatch('toggleDates')}
 	>
-		<span class="material-icons">schedule</span>
+		<span class="material-icons">{rightIcon}</span>
 	</button>
 </div>
 

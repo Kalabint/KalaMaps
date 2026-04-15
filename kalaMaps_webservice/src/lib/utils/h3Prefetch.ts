@@ -96,20 +96,27 @@ export class PrefetchManager {
 		tiles: [number, number][],
 		z: number,
 		collapse: 'none' | 'day',
-		dirBin: number | null
+		dirBin: number | null,
+		customOrder?: number[]
 	) {
 		this.warmController?.abort();
 		const ctrl = new AbortController();
 		this.warmController = ctrl;
 		const signal = ctrl.signal;
 
-		// Order: currentBin first, then alternate outward without wrapping
-		const ordered: number[] = [currentBin];
-		for (let d = 1; ordered.length < maxBin + 1; d++) {
-			const hi = currentBin + d;
-			const lo = currentBin - d;
-			if (hi <= maxBin) ordered.push(hi);
-			if (lo >= 0) ordered.push(lo);
+		// Use caller-supplied order when provided (e.g. horizontal-first for week mode),
+		// otherwise alternate outward from currentBin.
+		let ordered: number[];
+		if (customOrder) {
+			ordered = customOrder;
+		} else {
+			ordered = [currentBin];
+			for (let d = 1; ordered.length < maxBin + 1; d++) {
+				const hi = currentBin + d;
+				const lo = currentBin - d;
+				if (hi <= maxBin) ordered.push(hi);
+				if (lo >= 0) ordered.push(lo);
+			}
 		}
 
 		// Fire all requests immediately; browser connection pool queues excess.
