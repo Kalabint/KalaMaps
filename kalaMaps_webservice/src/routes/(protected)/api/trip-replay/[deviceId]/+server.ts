@@ -6,7 +6,7 @@ import { logger } from '$lib/logger';
 
 const pool = new pg.Pool(dbConfig);
 
-const MAX_POINTS = 100_000;
+const MAX_POINTS = 500_000;
 
 export async function GET(event: RequestEvent) {
 	const { params, url, locals } = event;
@@ -27,8 +27,6 @@ export async function GET(event: RequestEvent) {
 	const from = new Date(fromParam);
 	const to = new Date(toParam);
 	if (isNaN(from.getTime()) || isNaN(to.getTime())) throw error(400, 'Invalid date range');
-	if (to.getTime() - from.getTime() > 30 * 24 * 3600 * 1000)
-		throw error(400, 'Range must be ≤ 30 days');
 
 	const sql = `
 		SELECT

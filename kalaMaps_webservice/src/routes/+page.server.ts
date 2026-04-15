@@ -1,6 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
-import { oidcConfig } from '$lib/config';
+import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { env } from '$env/dynamic/public';
 
 /**
@@ -18,38 +18,38 @@ function isValidRedirectPath(path: string | null): boolean {
 export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
 	const traccarToken = cookies.get('traccar_token');
 	const redirectPath = url.searchParams.get('redirect');
-	
+
+	// Discover OIDC endpoints — cached after first call
+	let discovery: Awaited<ReturnType<typeof getOidcDiscovery>> | null = null;
+	try {
+		discovery = await getOidcDiscovery();
+	} catch {
+		// Discovery failed — show config error on login page
+	}
+
 	// If user has a token, verify it's valid before redirecting
-	if (traccarToken) {
+	if (traccarToken && discovery) {
 		try {
-			// Verify token with Traccar's userinfo endpoint
-			const response = await fetch(oidcConfig.userInfoUrl, {
-				headers: {
-					'Authorization': `Bearer ${traccarToken}`
-				}
+			const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
+			const response = await fetch(userInfoUrl, {
+				headers: { 'Authorization': `Bearer ${traccarToken}` }
 			});
-			
+
 			if (response.ok) {
-				// Token is valid, redirect to destination
 				const destination = isValidRedirectPath(redirectPath) ? redirectPath! : '/map';
 				throw redirect(303, destination);
 			} else {
-				// Token is invalid, clear it
 				cookies.delete('traccar_token', { path: '/' });
 			}
 		} catch (err: any) {
-			// Re-throw redirects
-			if (err?.status >= 300 && err?.status < 400) {
-				throw err;
-			}
-			// Error verifying token, clear it
+			if (err?.status >= 300 && err?.status < 400) throw err;
 			cookies.delete('traccar_token', { path: '/' });
 		}
 	}
-	
+
 	return {
 		oidcEnabled: oidcConfig.enabled,
-		oidcAuthUrl: oidcConfig.authorizationUrl,
+		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
 		oidcClientId: oidcConfig.clientId,
 		oidcRedirectUri: oidcConfig.redirectUri,
 		version: env.PUBLIC_KALAMAPS_VERSION || 'v3.1'

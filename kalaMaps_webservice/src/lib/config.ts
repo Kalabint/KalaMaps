@@ -84,8 +84,40 @@ export const oidcConfig = {
 	clientId: env.OIDC_CLIENT_ID || '',
 	clientSecret: env.OIDC_CLIENT_SECRET || '',
 	issuerUrl: env.OIDC_ISSUER_URL || '',
-	authorizationUrl: env.OIDC_AUTHORIZATION_URL || '',
-	tokenUrl: env.OIDC_TOKEN_URL || '',
-	userInfoUrl: env.OIDC_USERINFO_URL || '',
+	// Internal base URL for container-to-container calls (token exchange, userinfo).
+	// Falls back to issuerUrl when not set.
+	internalBase: env.OIDC_INTERNAL_BASE || env.OIDC_ISSUER_URL || '',
 	redirectUri: env.OIDC_REDIRECT_URI || ''
 } as const;
+
+interface OidcDiscovery {
+	issuer: string;
+	authorization_endpoint: string;
+	token_endpoint: string;
+	userinfo_endpoint: string;
+	jwks_uri: string;
+}
+
+let _oidcDiscovery: OidcDiscovery | null = null;
+
+/** Fetch and cache the OIDC discovery document from the internal Traccar URL. */
+export async function getOidcDiscovery(): Promise<OidcDiscovery> {
+	if (_oidcDiscovery) return _oidcDiscovery;
+	const base = oidcConfig.internalBase;
+	const resp = await fetch(`${base}/.well-known/openid-configuration`);
+	if (!resp.ok) {
+		throw new Error(`OIDC discovery failed: ${resp.status} ${resp.statusText}`);
+	}
+	_oidcDiscovery = (await resp.json()) as OidcDiscovery;
+	return _oidcDiscovery;
+}
+
+/**
+ * Rewrite a discovered endpoint URL to use the internal base URL.
+ * Discovery returns external URLs (browser-facing host); server-side calls must
+ * use the internal container address.
+ */
+export function toInternalUrl(externalUrl: string): string {
+	if (!oidcConfig.internalBase || !oidcConfig.issuerUrl) return externalUrl;
+	return externalUrl.replace(oidcConfig.issuerUrl, oidcConfig.internalBase);
+}
