@@ -27,6 +27,21 @@ export function cancelPendingUrlUpdate(): void {
     }
 }
 
+/** Write the current view state to the URL immediately, bypassing the debounce. */
+export function flushViewStateToUrl(viewState: ViewState): void {
+    if (!browser) return;
+    cancelPendingUrlUpdate();
+    const params = new URLSearchParams();
+    CONFIG.urlParams.forEach((param) => {
+        const value = viewState[param];
+        if (typeof value === 'number') {
+            params.set(param, value.toString());
+        }
+    });
+    window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+    lastViewState = { ...viewState };
+}
+
 function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean {
 	return CONFIG.urlParams.some((param) => {
 		const threshold = CONFIG.thresholds[param] || 0;

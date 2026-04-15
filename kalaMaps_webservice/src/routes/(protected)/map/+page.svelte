@@ -1,11 +1,12 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 
 	import { writable, get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
+	import { updateURL, getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -433,6 +434,18 @@
 			mapContainer.style.height = '100%';
 		}
 	}
+
+	// On nav away: stop following, flush viewport to URL so it's restored on return
+	beforeNavigate(() => {
+		followDevice.set(null);
+		flushViewStateToUrl(get(viewStateStore));
+	});
+
+	// On nav away: stop following, flush viewport to URL so it's restored on return
+	beforeNavigate(() => {
+		followDevice.set(null);
+		flushViewStateToUrl(get(viewStateStore));
+	});
 
 	onDestroy(() => {
 		// Clean up ViewportManager

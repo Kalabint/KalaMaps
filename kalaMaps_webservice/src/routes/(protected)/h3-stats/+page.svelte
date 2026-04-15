@@ -8,6 +8,7 @@
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
+	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { logger } from '$lib/logger';
 	import { turboColor } from '$lib/utils/colormap';
@@ -269,10 +270,13 @@
 	$: if (browser) prefetchDirs($selectedDirectionBin);
 
 	// ── Map setup ────────────────────────────────────────────────────────────
+	// Use the shared viewStateStore (populated by the map page) as the default,
+	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
+	const storedView = browser ? get(viewStateStore) : null;
 	const defaultView = {
-		longitude: data.user.longitude || 0,
-		latitude: data.user.latitude || 0,
-		zoom: data.user.zoom || 2,
+		longitude: (storedView?.longitude || data.user.longitude) || 0,
+		latitude: (storedView?.latitude || data.user.latitude) || 0,
+		zoom: (storedView?.zoom || data.user.zoom) || 2,
 		pitch: 0,
 		bearing: 0
 	};
