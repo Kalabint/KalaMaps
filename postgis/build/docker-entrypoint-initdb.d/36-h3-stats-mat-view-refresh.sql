@@ -14,26 +14,26 @@ DELETE FROM cron.job WHERE jobname IN (
 SELECT cron.schedule(
   'refresh_h3_stats_all',
   '5 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_all'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_all"'
 );
 
 -- Per-direction view: refresh at :10
 SELECT cron.schedule(
   'refresh_h3_stats_by_dir',
   '10 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_by_dir'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_by_dir"'
 );
 
 -- 24h view: refresh at :20
 SELECT cron.schedule(
   'refresh_h3_stats_24h',
   '20 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_24h'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_24h"'
 );
 
 -- 24h+direction view: heaviest — refresh at :30
 SELECT cron.schedule(
   'refresh_h3_stats_24h_by_dir',
   '30 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_24h_by_dir'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_24h_by_dir"'
 );

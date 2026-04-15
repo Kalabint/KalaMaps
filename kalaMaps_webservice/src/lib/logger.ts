@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/public';
+import { PUBLIC_LOG_LEVEL } from '$env/static/public';
 
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -9,7 +9,7 @@ const LOG_LEVELS: Record<LogLevel, number> = {
 	error: 3
 };
 
-const clientSafeLogLevel = (env.PUBLIC_LOG_LEVEL || 'info') as LogLevel;
+const clientSafeLogLevel = (PUBLIC_LOG_LEVEL || 'info') as LogLevel;
 const currentLogLevel = LOG_LEVELS[clientSafeLogLevel] ?? LOG_LEVELS.info;
 
 function formatMessage(level: LogLevel, message: string, ...args: unknown[]): string {
