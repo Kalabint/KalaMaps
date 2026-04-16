@@ -40,17 +40,10 @@ export async function load({ url }) {
 	const device_ids = url.searchParams.get('device_ids')?.split(',') ?? [];
 	const view = url.searchParams.get('view') ?? 'default';
 
-	// Initialize viewState if we're in the browser
-	if (browser) {
-		const viewState: ViewState = {
-			longitude: lon,
-			latitude: lat,
-			zoom,
-			pitch,
-			bearing,
-			transitionDuration: 0
-		};
-		viewStateStore.set(viewState);
+	// Only override the store when the URL explicitly carries position params.
+	// Otherwise leave the store as-is so the viewport from the map page is inherited.
+	if (browser && (url.searchParams.has('lon') || url.searchParams.has('lat') || url.searchParams.has('zoom'))) {
+		viewStateStore.set({ longitude: lon, latitude: lat, zoom, pitch, bearing, transitionDuration: 0 });
 	}
 
 	// Load initial map data based on parameters

@@ -1,13 +1,14 @@
 <!-- H3 Stats Heatmap page -->
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import H3DirectionJoystick from '$lib/components/map/H3DirectionJoystick.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
-	import { getInitialViewState } from '$lib/utils/viewStateUrl';
+	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { logger } from '$lib/logger';
@@ -386,6 +387,10 @@
 		});
 		map.on('moveend', prefetchViewport);
 		map.on('zoomend', prefetchViewport);
+	});
+
+	beforeNavigate(() => {
+		flushViewStateToUrl(get(viewStateStore));
 	});
 
 	onDestroy(() => {
