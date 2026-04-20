@@ -3,16 +3,9 @@ import type { RequestEvent } from '@sveltejs/kit';
 import pg from 'pg';
 import { dbConfig } from '$lib/config';
 import { logger } from '$lib/logger';
+import { zoomToResolution } from '$lib/server/h3Resolution';
 
 const pool = new pg.Pool(dbConfig);
-
-function zoomToResolution(z: number): number {
-	if (z < 5) return 4;
-	if (z < 8) return 6;
-	if (z < 11) return 8;
-	if (z < 14) return 10;
-	return 12;
-}
 
 function currentHourOfWeek(): number {
 	const d = new Date();
@@ -79,7 +72,7 @@ export async function GET(event: RequestEvent) {
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_all" s
-      WHERE s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+      WHERE s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution];
@@ -90,7 +83,7 @@ export async function GET(event: RequestEvent) {
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_by_dir" s
       WHERE s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution];
@@ -101,7 +94,7 @@ export async function GET(event: RequestEvent) {
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_24h" s
       WHERE s.hour_of_day = $5::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution, timeBin];
@@ -113,7 +106,7 @@ export async function GET(event: RequestEvent) {
       FROM "kalaMaps_h3_Stats_24h_by_dir" s
       WHERE s.hour_of_day = $5::smallint
         AND s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution, timeBin];

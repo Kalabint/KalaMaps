@@ -3,16 +3,9 @@ import type { RequestEvent } from '@sveltejs/kit';
 import pg from 'pg';
 import { dbConfig } from '$lib/config';
 import { logger } from '$lib/logger';
+import { zoomToResolution } from '$lib/server/h3Resolution';
 
 const pool = new pg.Pool(dbConfig);
-
-function zoomToResolution(z: number): number {
-	if (z < 5) return 4;
-	if (z < 8) return 6;
-	if (z < 11) return 8;
-	if (z < 14) return 10;
-	return 12;
-}
 
 function currentHourOfWeek(): number {
 	const d = new Date();
@@ -93,7 +86,7 @@ export async function GET(event: RequestEvent) {
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_all" s
-      WHERE s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+      WHERE s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution];
@@ -105,7 +98,7 @@ export async function GET(event: RequestEvent) {
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_by_dir" s
       WHERE s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution];
@@ -117,7 +110,7 @@ export async function GET(event: RequestEvent) {
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM "kalaMaps_h3_Stats_24h" s
       WHERE s.hour_of_day = $5::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution, timeBin];
@@ -130,12 +123,15 @@ export async function GET(event: RequestEvent) {
       FROM "kalaMaps_h3_Stats_24h_by_dir" s
       WHERE s.hour_of_day = $5::smallint
         AND s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::text FROM viewport_cells))
+        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
 		queryParams = [z, x, y, resolution, timeBin];
 	} else {
-		// Path 5+6: base table (none mode) — uses (time_bin, [direction_bin,] h3_index) index
+		// Path 5+6: base table (none mode) — uses (time_bin, [direction_bin,] h3_index) index.
+		// Cells with n < MIN_POINTS fall back to the parent resolution (resolution - 2).
+		const fallbackRes = Math.max(resolution - 2, 4);
+		const minPoints = 30;
 		aggCte = `
     agg AS (
       SELECT h3_cell_to_parent(s.h3_index::h3index, $4::int) AS cell,
@@ -148,6 +144,23 @@ export async function GET(event: RequestEvent) {
             ARRAY(SELECT vc FROM viewport_cells)
         )
       GROUP BY 1
+    ),
+    fallback_agg AS (
+      SELECT h3_cell_to_parent(s.h3_index::h3index, ${fallbackRes}::int) AS cell,
+             SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
+             tdigest(s.t_digest_state) AS td
+      FROM "kalaMaps_h3_Stats" s
+      WHERE s.time_bin = $5::smallint
+        ${dirFilter}
+        AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
+            ARRAY(SELECT cell FROM agg WHERE n < ${minPoints})
+        )
+      GROUP BY 1
+    ),
+    combined AS (
+      SELECT cell, n, sum_speed, td FROM agg WHERE n >= ${minPoints}
+      UNION ALL
+      SELECT cell, n, sum_speed, td FROM fallback_agg
     )`;
 		queryParams = [z, x, y, resolution, timeBin];
 	}
@@ -181,7 +194,7 @@ export async function GET(event: RequestEvent) {
       (SELECT tdigest_percentile(t, 0.1) FROM (VALUES (td)) v(t))::float AS p10,
       (SELECT tdigest_percentile(t, 0.5) FROM (VALUES (td)) v(t))::float AS p50,
       (SELECT tdigest_percentile(t, 0.9) FROM (VALUES (td)) v(t))::float AS p90
-    FROM agg
+    FROM ${collapse === 'none' ? 'combined' : 'agg'}
     WHERE n > 0
   `;
 
