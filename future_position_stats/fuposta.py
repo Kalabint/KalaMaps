@@ -1,7 +1,7 @@
 """
-fuposta.py — v5
+fuposta.py — v6
 ===============
-Queries kalamaps_h3_stats (streaming Welford + tdigest accumulators).
+Queries kalaMaps_h3_Stats (streaming Welford + tdigest accumulators).
 
 Endpoint: GET /api/query?lat=...&lon=...&course=...&detail=full
   lat, lon  — required
@@ -13,11 +13,19 @@ Response modes:
   course omitted         → all-direction aggregate for the cell
   course + detail=full   → all 12 direction bins (routing / full profile use case)
 
-Fallback cascade (applied independently to current and next cell):
+Fallback cascade (6 tiers, resolved in a single DB round-trip via UNION ALL):
   Tier 1 — exact hour-of-week (time_bin = dow*24+hour),       n >= 50
   Tier 2 — same clock-hour across all weekdays,               n >= 30
   Tier 3 — all-time for this cell,                            n >= 10
-  Tier 4 — h3_grid_disk ring-1 neighbors, same T1→T2→T3,     n >= 3
+  Tier 4 — h3_grid_disk ring-1 neighbors, hour-of-week,       n >= 3
+  Tier 5 — h3_grid_disk ring-1 neighbors, hour-of-day,        n >= 3
+  Tier 6 — h3_grid_disk ring-1 neighbors, all-time,           n >= 3
+
+v6 changes vs v5:
+  - ThreadedConnectionPool(1, 20) replaces SimpleConnectionPool(1, 1) to
+    prevent PoolError under concurrent WSGI workers.
+  - All 3 response modes now execute a single SQL round-trip (UNION ALL with
+    DISTINCT ON tier priority) instead of up to 12 sequential queries.
 """
 
 import math
@@ -49,15 +57,25 @@ H3_RES = 12
 # Tier 1 at n≥50 requires ~2-3 years of consistent coverage at that exact hour.
 # Tier 2 (24h collapse) has ~7× more data → n≥30 is safely reachable.
 # Tier 3 (all-time) has ~133× more data → n≥10 is nearly always met.
-# Tier 4 (grid_disk) is a spatial fallback; accept any n≥3.
-MIN_N = {
-    'hour_of_week': 50,
-    'hour_of_day':  30,
-    'all_time':     10,
-    'grid_disk':     3,
+# Tiers 4-6 (grid_disk) are a spatial fallback; accept any n≥3.
+T1 = 50   # hour_of_week
+T2 = 30   # hour_of_day
+T3 = 10   # all_time
+T4 = 3    # grid_disk (all three sub-tiers)
+
+TIER_LABELS = {
+    1: 'hour_of_week',
+    2: 'hour_of_day',
+    3: 'all_time',
+    4: 'grid_disk/hour_of_week',
+    5: 'grid_disk/hour_of_day',
+    6: 'grid_disk/all_time',
 }
 
-_pool = psycopg2.pool.SimpleConnectionPool(1, 1, **DB_CONFIG)
+# ThreadedConnectionPool is safe for concurrent WSGI workers (gunicorn threads
+# or multiple workers sharing the pool object).  max=20 matches a typical
+# gunicorn --workers 4 --threads 4 deployment with headroom.
+_pool = psycopg2.pool.ThreadedConnectionPool(1, 20, **DB_CONFIG)
 
 blueprint = Blueprint('blueprint', __name__)
 
@@ -171,199 +189,221 @@ def derive_stats(row: dict, resolution: str, bin_bearing: float = None) -> dict:
     return out
 
 
-# ── SQL templates ─────────────────────────────────────────────────────────────
+# ── SQL — unified single-round-trip UNION ALL queries ────────────────────────
+#
+# Each mode fires one query that covers all 6 fallback tiers.  PostgreSQL
+# evaluates every UNION ALL branch and the planner can use indexes for each;
+# DISTINCT ON (key) ORDER BY key, tier then selects the minimum tier (highest
+# priority) that returned rows for each key.
+#
+# %% in f-strings → %% in the resulting string → psycopg2 renders as literal %
+# in the final SQL (correct for `time_bin %% 24`).
 
-# Shared Welford + tdigest aggregation fragment.
-# The m2 expression correctly merges parallel batches via the parallel algorithm:
-#   M2_total = Σ M2_i  +  Σ(sum_i²/n_i)  −  (Σsum_i)² / Σn_i
-_AGG_COLS = """
-       SUM(n)         AS n,
-       SUM(sum_speed) AS sum_speed,
-       SUM(m2) + SUM(sum_speed * sum_speed / NULLIF(n, 0))
-           - SUM(sum_speed)^2 / NULLIF(SUM(n), 0)  AS m2,
-       SUM(sum_cos)   AS sum_cos,
-       SUM(sum_sin)   AS sum_sin,
-       tdigest(t_digest_state) AS td
-"""
-
-_PERCENTILE_SUBQ = """(SELECT tdigest_percentile(t, ARRAY[0.05, 0.25, 0.50, 0.75, 0.95])
-        FROM (VALUES (td)) v(t)) AS percentiles"""
-
-
-def _sql_single_bin(where_extra: str, min_n: int) -> str:
-    return f"""
-WITH _agg AS (
-    SELECT {_AGG_COLS}
-    FROM public."kalaMaps_h3_Stats"
-    WHERE {where_extra}
-    HAVING SUM(n) >= {min_n}
+_AGG = (
+    "SUM(n)::bigint AS n, "
+    "SUM(sum_speed) AS sum_speed, "
+    "SUM(m2) + SUM(sum_speed * sum_speed / NULLIF(n, 0))"
+    " - SUM(sum_speed)^2 / NULLIF(SUM(n), 0) AS m2, "
+    "SUM(sum_cos) AS sum_cos, "
+    "SUM(sum_sin) AS sum_sin, "
+    "tdigest(t_digest_state) AS td"
 )
-SELECT n, sum_speed, m2, sum_cos, sum_sin, {_PERCENTILE_SUBQ}
-FROM _agg
-"""
 
-
-def _sql_omni(where_extra: str, min_n: int) -> str:
-    return f"""
-WITH _agg AS (
-    SELECT {_AGG_COLS}
-    FROM public."kalaMaps_h3_Stats"
-    WHERE {where_extra}
-    HAVING SUM(n) >= {min_n}
+_PCTS = (
+    "(SELECT tdigest_percentile(t, ARRAY[0.05,0.25,0.50,0.75,0.95])"
+    " FROM (VALUES (td)) v(t)) AS percentiles"
 )
-SELECT n, sum_speed, m2, sum_cos, sum_sin, {_PERCENTILE_SUBQ}
-FROM _agg
+
+_TBL = 'public."kalaMaps_h3_Stats"'
+
+# ── Mode A: current + next cell, single direction bin each ───────────────────
+# Parameters (32 total, in order):
+#   cur T1: h3_int, time_bin, dir_bin
+#   cur T2: h3_int, current_hour, dir_bin
+#   cur T3: h3_int, dir_bin
+#   cur T4: nbr_ints, time_bin, dir_bin
+#   cur T5: nbr_ints, current_hour, dir_bin
+#   cur T6: nbr_ints, dir_bin
+#   nxt T1: nxt_int, time_bin, nxt_bin
+#   nxt T2: nxt_int, current_hour, nxt_bin
+#   nxt T3: nxt_int, nxt_bin
+#   nxt T4: nxt_nbrs, time_bin, nxt_bin
+#   nxt T5: nxt_nbrs, current_hour, nxt_bin
+#   nxt T6: nxt_nbrs, nxt_bin
+SQL_MODE_A = f"""
+WITH tiers AS (
+    SELECT 'cur'::text AS cid, 1::smallint AS tier, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T1}
+  UNION ALL
+    SELECT 'cur', 2, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T2}
+  UNION ALL
+    SELECT 'cur', 3, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T3}
+  UNION ALL
+    SELECT 'cur', 4, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 'cur', 5, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 'cur', 6, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 'nxt'::text, 1, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T1}
+  UNION ALL
+    SELECT 'nxt', 2, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T2}
+  UNION ALL
+    SELECT 'nxt', 3, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T3}
+  UNION ALL
+    SELECT 'nxt', 4, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 'nxt', 5, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 'nxt', 6, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin = %s
+      HAVING SUM(n) >= {T4}
+),
+best AS (
+    SELECT DISTINCT ON (cid) cid, tier, n, sum_speed, m2, sum_cos, sum_sin, td
+    FROM tiers ORDER BY cid, tier
+)
+SELECT cid, tier, n, sum_speed, m2, sum_cos, sum_sin, {_PCTS}
+FROM best
 """
 
-
-# ── Mode A: single direction bin ──────────────────────────────────────────────
-
-SQL_SINGLE_T1 = _sql_single_bin("h3_index = %s AND time_bin = %s         AND direction_bin = %s", MIN_N['hour_of_week'])
-SQL_SINGLE_T2 = _sql_single_bin("h3_index = %s AND (time_bin %% 24) = %s  AND direction_bin = %s", MIN_N['hour_of_day'])
-SQL_SINGLE_T3 = _sql_single_bin("h3_index = %s                            AND direction_bin = %s", MIN_N['all_time'])
-
-TIERS_SINGLE = [
-    ('hour_of_week', SQL_SINGLE_T1),
-    ('hour_of_day',  SQL_SINGLE_T2),
-    ('all_time',     SQL_SINGLE_T3),
-]
-
-# Grid-disk variants (ring-1 neighbors, ANY array)
-SQL_GRID_SINGLE_T1 = _sql_single_bin("h3_index = ANY(%s) AND time_bin = %s         AND direction_bin = %s", MIN_N['grid_disk'])
-SQL_GRID_SINGLE_T2 = _sql_single_bin("h3_index = ANY(%s) AND (time_bin %% 24) = %s  AND direction_bin = %s", MIN_N['grid_disk'])
-SQL_GRID_SINGLE_T3 = _sql_single_bin("h3_index = ANY(%s)                            AND direction_bin = %s", MIN_N['grid_disk'])
-
-TIERS_GRID_SINGLE = [
-    ('hour_of_week', SQL_GRID_SINGLE_T1),
-    ('hour_of_day',  SQL_GRID_SINGLE_T2),
-    ('all_time',     SQL_GRID_SINGLE_T3),
-]
-
-# ── Mode B: all-direction aggregate ───────────────────────────────────────────
-
-SQL_OMNI_T1 = _sql_omni("h3_index = %s AND time_bin = %s",         MIN_N['hour_of_week'])
-SQL_OMNI_T2 = _sql_omni("h3_index = %s AND (time_bin %% 24) = %s", MIN_N['hour_of_day'])
-SQL_OMNI_T3 = _sql_omni("h3_index = %s",                           MIN_N['all_time'])
-
-TIERS_OMNI = [
-    ('hour_of_week', SQL_OMNI_T1),
-    ('hour_of_day',  SQL_OMNI_T2),
-    ('all_time',     SQL_OMNI_T3),
-]
-
-SQL_GRID_OMNI_T1 = _sql_omni("h3_index = ANY(%s) AND time_bin = %s",         MIN_N['grid_disk'])
-SQL_GRID_OMNI_T2 = _sql_omni("h3_index = ANY(%s) AND (time_bin %% 24) = %s", MIN_N['grid_disk'])
-SQL_GRID_OMNI_T3 = _sql_omni("h3_index = ANY(%s)",                           MIN_N['grid_disk'])
-
-TIERS_GRID_OMNI = [
-    ('hour_of_week', SQL_GRID_OMNI_T1),
-    ('hour_of_day',  SQL_GRID_OMNI_T2),
-    ('all_time',     SQL_GRID_OMNI_T3),
-]
-
-# ── Mode C: full 12-bin profile ───────────────────────────────────────────────
-
-_AGG_BY_BIN = f"direction_bin, {_AGG_COLS}"
-_OUTER_FULL = f"""
-SELECT direction_bin, n, sum_speed, m2, sum_cos, sum_sin, {_PERCENTILE_SUBQ}
-FROM _agg
+# ── Mode B: no course, all-direction aggregate ────────────────────────────────
+# Parameters (11 total):
+#   T1: h3_int, time_bin
+#   T2: h3_int, current_hour
+#   T3: h3_int
+#   T4: nbr_ints, time_bin
+#   T5: nbr_ints, current_hour
+#   T6: nbr_ints
+SQL_MODE_B = f"""
+WITH tiers AS (
+    SELECT 1::smallint AS tier, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s
+      HAVING SUM(n) >= {T1}
+  UNION ALL
+    SELECT 2, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s
+      HAVING SUM(n) >= {T2}
+  UNION ALL
+    SELECT 3, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s
+      HAVING SUM(n) >= {T3}
+  UNION ALL
+    SELECT 4, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 5, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s
+      HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 6, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s)
+      HAVING SUM(n) >= {T4}
+)
+SELECT tier, n, sum_speed, m2, sum_cos, sum_sin, {_PCTS}
+FROM tiers ORDER BY tier LIMIT 1
 """
 
+# ── Mode C: full 12-bin profile, all direction bins ───────────────────────────
+# Parameters (11 total, same order as Mode B):
+#   T1: h3_int, time_bin
+#   T2: h3_int, current_hour
+#   T3: h3_int
+#   T4: nbr_ints, time_bin
+#   T5: nbr_ints, current_hour
+#   T6: nbr_ints
+# Returns up to 12 rows (one per direction_bin), each at its best available tier.
+SQL_MODE_C = f"""
+WITH tiers AS (
+    SELECT 1::smallint AS tier, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s
+      GROUP BY direction_bin HAVING SUM(n) >= {T1}
+  UNION ALL
+    SELECT 2, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s
+      GROUP BY direction_bin HAVING SUM(n) >= {T2}
+  UNION ALL
+    SELECT 3, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = %s
+      GROUP BY direction_bin HAVING SUM(n) >= {T3}
+  UNION ALL
+    SELECT 4, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s
+      GROUP BY direction_bin HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 5, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s
+      GROUP BY direction_bin HAVING SUM(n) >= {T4}
+  UNION ALL
+    SELECT 6, direction_bin, {_AGG}
+      FROM {_TBL} WHERE h3_index = ANY(%s)
+      GROUP BY direction_bin HAVING SUM(n) >= {T4}
+),
+best AS (
+    SELECT DISTINCT ON (direction_bin) direction_bin, tier, n, sum_speed, m2, sum_cos, sum_sin, td
+    FROM tiers ORDER BY direction_bin, tier
+)
+SELECT direction_bin, tier, n, sum_speed, m2, sum_cos, sum_sin, {_PCTS}
+FROM best ORDER BY direction_bin
+"""
 
-def _sql_full(where_extra: str, min_n: int) -> str:
-    return f"""
-WITH _agg AS (
-    SELECT {_AGG_BY_BIN}
-    FROM public."kalaMaps_h3_Stats"
-    WHERE {where_extra}
-    GROUP BY direction_bin HAVING SUM(n) >= {min_n}
-) {_OUTER_FULL}"""
-
-
-SQL_FULL_T1 = _sql_full("h3_index = %s AND time_bin = %s",         MIN_N['hour_of_week'])
-SQL_FULL_T2 = _sql_full("h3_index = %s AND (time_bin %% 24) = %s", MIN_N['hour_of_day'])
-SQL_FULL_T3 = _sql_full("h3_index = %s",                           MIN_N['all_time'])
-
-TIERS_FULL = [
-    ('hour_of_week', SQL_FULL_T1),
-    ('hour_of_day',  SQL_FULL_T2),
-    ('all_time',     SQL_FULL_T3),
-]
-
-SQL_GRID_FULL_T1 = _sql_full("h3_index = ANY(%s) AND time_bin = %s",         MIN_N['grid_disk'])
-SQL_GRID_FULL_T2 = _sql_full("h3_index = ANY(%s) AND (time_bin %% 24) = %s", MIN_N['grid_disk'])
-SQL_GRID_FULL_T3 = _sql_full("h3_index = ANY(%s)",                           MIN_N['grid_disk'])
-
-TIERS_GRID_FULL = [
-    ('hour_of_week', SQL_GRID_FULL_T1),
-    ('hour_of_day',  SQL_GRID_FULL_T2),
-    ('all_time',     SQL_GRID_FULL_T3),
-]
-
-# ── Database fetch helpers ────────────────────────────────────────────────────
-
-COLS_FLAT = ('n', 'sum_speed', 'm2', 'sum_cos', 'sum_sin', 'percentiles')
-COLS_BINS  = ('direction_bin',) + COLS_FLAT
-
-
-def _fetch_one(cur, tiers, params_map, grid_tiers=None, grid_params_map=None) -> tuple:
-    """Try cell tiers, then grid-disk tiers. Returns (row_dict, label) or (None, 'no_data')."""
-    for label, sql in tiers:
-        cur.execute(sql, params_map[label])
-        rows = cur.fetchall()
-        if rows:
-            return dict(zip(COLS_FLAT, rows[0])), label
-    if grid_tiers and grid_params_map:
-        for label, sql in grid_tiers:
-            cur.execute(sql, grid_params_map[label])
-            rows = cur.fetchall()
-            if rows:
-                return dict(zip(COLS_FLAT, rows[0])), f'grid_disk/{label}'
-    return None, 'no_data'
+# Column name tuples for dict(zip(...)) unpacking
+_COLS_A = ('cid', 'tier', 'n', 'sum_speed', 'm2', 'sum_cos', 'sum_sin', 'percentiles')
+_COLS_B = ('tier', 'n', 'sum_speed', 'm2', 'sum_cos', 'sum_sin', 'percentiles')
+_COLS_C = ('direction_bin', 'tier', 'n', 'sum_speed', 'm2', 'sum_cos', 'sum_sin', 'percentiles')
 
 
-def _fetch_bins(cur, tiers, params_map, grid_tiers=None, grid_params_map=None) -> tuple:
-    """Try cell tiers, then grid-disk tiers. Returns (list[dict], label) or ([], 'no_data')."""
-    for label, sql in tiers:
-        cur.execute(sql, params_map[label])
-        rows = cur.fetchall()
-        if rows:
-            return [dict(zip(COLS_BINS, r)) for r in rows], label
-    if grid_tiers and grid_params_map:
-        for label, sql in grid_tiers:
-            cur.execute(sql, grid_params_map[label])
-            rows = cur.fetchall()
-            if rows:
-                return [dict(zip(COLS_BINS, r)) for r in rows], f'grid_disk/{label}'
-    return [], 'no_data'
+# ── Parameter builders ────────────────────────────────────────────────────────
+
+def _params_mode_a(h3_int, nbr_ints, time_bin, current_hour, dir_bin,
+                   nxt_int, nxt_nbrs, nxt_bin):
+    return (
+        h3_int,   time_bin,      dir_bin,   # cur T1
+        h3_int,   current_hour,  dir_bin,   # cur T2
+        h3_int,   dir_bin,                  # cur T3
+        nbr_ints, time_bin,      dir_bin,   # cur T4
+        nbr_ints, current_hour,  dir_bin,   # cur T5
+        nbr_ints, dir_bin,                  # cur T6
+        nxt_int,  time_bin,      nxt_bin,   # nxt T1
+        nxt_int,  current_hour,  nxt_bin,   # nxt T2
+        nxt_int,  nxt_bin,                  # nxt T3
+        nxt_nbrs, time_bin,      nxt_bin,   # nxt T4
+        nxt_nbrs, current_hour,  nxt_bin,   # nxt T5
+        nxt_nbrs, nxt_bin,                  # nxt T6
+    )
 
 
-def _params(h3_int, time_bin, current_hour, direction_bin=None):
-    if direction_bin is None:
-        return {
-            'hour_of_week': (h3_int, time_bin),
-            'hour_of_day':  (h3_int, current_hour),
-            'all_time':     (h3_int,),
-        }
-    return {
-        'hour_of_week': (h3_int, time_bin,     direction_bin),
-        'hour_of_day':  (h3_int, current_hour, direction_bin),
-        'all_time':     (h3_int,               direction_bin),
-    }
-
-
-def _grid_params(nbr_ints, time_bin, current_hour, direction_bin=None):
-    if direction_bin is None:
-        return {
-            'hour_of_week': (nbr_ints, time_bin),
-            'hour_of_day':  (nbr_ints, current_hour),
-            'all_time':     (nbr_ints,),
-        }
-    return {
-        'hour_of_week': (nbr_ints, time_bin,     direction_bin),
-        'hour_of_day':  (nbr_ints, current_hour, direction_bin),
-        'all_time':     (nbr_ints,               direction_bin),
-    }
+def _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour):
+    return (
+        h3_int,   time_bin,      # T1
+        h3_int,   current_hour,  # T2
+        h3_int,                  # T3
+        nbr_ints, time_bin,      # T4
+        nbr_ints, current_hour,  # T5
+        nbr_ints,                # T6
+    )
 
 
 # ── Route ─────────────────────────────────────────────────────────────────────
@@ -390,21 +430,23 @@ def query():
     conn = _pool.getconn()
     cur  = conn.cursor()
     try:
-        # ── Mode C: full 12-bin profile ───────────────────────────────────────────
+        # ── Mode C: full 12-bin profile ───────────────────────────────────────
         if detail == 'full':
             bin_bearings = get_bin_bearings(cell_str)
             nearest_bin  = None
             if course is not None:
                 nearest_bin = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
 
-            rows, resolution = _fetch_bins(
-                cur, TIERS_FULL, _params(h3_int, time_bin, current_hour),
-                TIERS_GRID_FULL, _grid_params(nbr_ints, time_bin, current_hour),
-            )
+            cur.execute(SQL_MODE_C, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+            rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
             db_ms = (time.time() - t_db) * 1000
 
             if not rows:
                 return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
+
+            # Best (lowest) tier used across all returned bins
+            best_tier = min(r['tier'] for r in rows)
+            resolution_used = TIER_LABELS[best_tier]
 
             data_by_bin = {r['direction_bin']: r for r in rows}
             bins_out = []
@@ -412,6 +454,7 @@ def query():
                 if i not in data_by_bin:
                     continue
                 r = data_by_bin[i]
+                resolution = TIER_LABELS[r['tier']]
                 s = derive_stats(r, resolution, bin_bearing=bearing)
                 s['direction_bin']     = i
                 s['nearest_to_course'] = (i == nearest_bin)
@@ -421,25 +464,18 @@ def query():
                 'cell':            cell_str,
                 'h3_resolution':   H3_RES,
                 'time_bin':        time_bin,
-                'resolution_used': resolution,
+                'resolution_used': resolution_used,
                 'db_ms':           round(db_ms, 2),
                 'course_provided': course,
                 'nearest_bin':     nearest_bin,
                 'bins':            bins_out,
             })
 
-        # ── Mode A: course provided → current cell + next cell ───────────────────
+        # ── Mode A: course provided → current cell + next cell ────────────────
         if course is not None:
             bin_bearings = get_bin_bearings(cell_str)
             nearest_bin  = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
             bin_bearing  = bin_bearings[nearest_bin]
-
-            cur_row, cur_res = _fetch_one(
-                cur, TIERS_SINGLE,
-                _params(h3_int, time_bin, current_hour, direction_bin=nearest_bin),
-                TIERS_GRID_SINGLE,
-                _grid_params(nbr_ints, time_bin, current_hour, direction_bin=nearest_bin),
-            )
 
             nxt_str  = next_cell_in_direction(cell_str, course)
             nxt_int  = int(nxt_str, 16)
@@ -448,17 +484,24 @@ def query():
             nxt_bin  = min(range(12), key=lambda i: _circ_diff(course, nxt_bins[i]))
             nxt_bearing = nxt_bins[nxt_bin]
 
-            nxt_row, nxt_res = _fetch_one(
-                cur, TIERS_SINGLE,
-                _params(nxt_int, time_bin, current_hour, direction_bin=nxt_bin),
-                TIERS_GRID_SINGLE,
-                _grid_params(nxt_nbrs, time_bin, current_hour, direction_bin=nxt_bin),
+            params = _params_mode_a(
+                h3_int, nbr_ints, time_bin, current_hour, nearest_bin,
+                nxt_int, nxt_nbrs, nxt_bin,
             )
-
+            cur.execute(SQL_MODE_A, params)
+            rows = {r[0]: dict(zip(_COLS_A, r)) for r in cur.fetchall()}
             db_ms = (time.time() - t_db) * 1000
+
+            cur_row = rows.get('cur')
+            nxt_row = rows.get('nxt')
 
             if cur_row is None and nxt_row is None:
                 return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
+
+            def _to_stats(row, bearing):
+                if row is None:
+                    return None
+                return derive_stats(row, TIER_LABELS[row['tier']], bearing)
 
             return jsonify({
                 'cell':            cell_str,
@@ -468,21 +511,20 @@ def query():
                 'course':          course,
                 'bin_bearing':     round(bin_bearing, 1),
                 'db_ms':           round(db_ms, 2),
-                'current':         derive_stats(cur_row, cur_res, bin_bearing) if cur_row else None,
-                'next':            derive_stats(nxt_row, nxt_res, nxt_bearing) if nxt_row else None,
+                'current':         _to_stats(cur_row, bin_bearing),
+                'next':            _to_stats(nxt_row, nxt_bearing),
             })
 
-        # ── Mode B: no course → all-direction aggregate ───────────────────────────
-        omni_row, resolution = _fetch_one(
-            cur, TIERS_OMNI,
-            _params(h3_int, time_bin, current_hour),
-            TIERS_GRID_OMNI,
-            _grid_params(nbr_ints, time_bin, current_hour),
-        )
+        # ── Mode B: no course → all-direction aggregate ───────────────────────
+        cur.execute(SQL_MODE_B, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+        row = cur.fetchone()
         db_ms = (time.time() - t_db) * 1000
 
-        if omni_row is None:
+        if row is None:
             return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
+
+        omni_row = dict(zip(_COLS_B, row))
+        resolution = TIER_LABELS[omni_row['tier']]
 
         return jsonify({
             'cell':            cell_str,
