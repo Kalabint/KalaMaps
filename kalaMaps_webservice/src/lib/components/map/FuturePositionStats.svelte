@@ -177,14 +177,29 @@
             .style('fill', 'black')
             .text(data.n > 200000 ? 'Points: too many' : `Points: ${data.n}`);
 
-        if (data.cv !== undefined) {
+        const cv = (data.mean_speed && data.stddev != null)
+            ? data.stddev / data.mean_speed
+            : null;
+        if (cv !== null) {
             svg.append('text')
                 .attr('x', width - margin.right)
                 .attr('y', margin.top + 15)
                 .attr('text-anchor', 'end')
                 .style('font-size', '12px')
                 .style('fill', 'black')
-                .text(`CV: ${data.cv.toFixed(3)}`);
+                .text(`CV: ${cv.toFixed(3)}`);
+        }
+
+        const resolution = apiData?.resolution_used ?? data?.resolution ?? null;
+        if (resolution) {
+            const isGrid = resolution.startsWith('grid_disk/');
+            svg.append('text')
+                .attr('x', width - margin.right)
+                .attr('y', margin.top + 30)
+                .attr('text-anchor', 'end')
+                .style('font-size', '11px')
+                .style('fill', isGrid ? '#e67e22' : '#888')
+                .text(resolution);
         }
     }
 
