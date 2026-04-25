@@ -58,10 +58,10 @@ H3_RES = 12
 # Tier 2 (24h collapse) has ~7× more data → n≥30 is safely reachable.
 # Tier 3 (all-time) has ~133× more data → n≥10 is nearly always met.
 # Tiers 4-6 (grid_disk) are a spatial fallback; accept any n≥3.
-T1 = 50   # hour_of_week
+T1 = 25   # hour_of_week
 T2 = 30   # hour_of_day
-T3 = 10   # all_time
-T4 = 3    # grid_disk (all three sub-tiers)
+T3 = 25   # all_time
+T4 = 10   # grid_disk (all three sub-tiers)
 
 TIER_LABELS = {
     1: 'hour_of_week',
@@ -151,6 +151,47 @@ def neighbor_ints(cell_str: str) -> list:
     return [int(n, 16) for n in (set(h3.grid_disk(cell_str, 1)) - {cell_str})]
 
 
+# ── Direction-bin geometry ─────────────────────────────────────────────────────
+
+BIN_COUNT      = 12
+BIN_OUTER_FRAC = 0.25   # outer fraction of a bin that triggers boundary pair-merge
+
+
+def _nearest_bin_with_offset(course: float, bearings: list) -> tuple[int, float]:
+    """Return (bin_index, angular_offset_from_center)."""
+    idx = min(range(BIN_COUNT), key=lambda i: _circ_diff(course, bearings[i]))
+    return idx, _circ_diff(course, bearings[idx])
+
+
+def _neighbour_bin(nearest: int, course: float, bearings: list) -> int:
+    """Adjacent bin the course leans toward."""
+    prev = (nearest - 1) % BIN_COUNT
+    nxt  = (nearest + 1) % BIN_COUNT
+    return prev if _circ_diff(course, bearings[prev]) < _circ_diff(course, bearings[nxt]) else nxt
+
+
+def _bin_half_width(nearest: int, bearings: list) -> float:
+    """Half-angular-width of a bin, derived from actual neighbour spacing."""
+    prev = (nearest - 1) % BIN_COUNT
+    nxt  = (nearest + 1) % BIN_COUNT
+    return (_circ_diff(bearings[nearest], bearings[prev]) +
+            _circ_diff(bearings[nearest], bearings[nxt])) / 4
+
+
+def _bin_pair(course: float, bearings: list) -> tuple[int, int, float, bool]:
+    """
+    Return (primary, secondary, offset, rolled_up).
+    When course is in the outer BIN_OUTER_FRAC of the bin, secondary is the
+    adjacent neighbour so SQL uses direction_bin IN (primary, secondary).
+    Otherwise secondary == primary, which degrades to = primary with no extra rows.
+    """
+    nearest, offset = _nearest_bin_with_offset(course, bearings)
+    half_width      = _bin_half_width(nearest, bearings)
+    in_outer        = offset > half_width * (1.0 - BIN_OUTER_FRAC)
+    secondary       = _neighbour_bin(nearest, course, bearings) if in_outer else nearest
+    return nearest, secondary, offset, in_outer
+
+
 # ── Stats derivation ──────────────────────────────────────────────────────────
 
 def derive_stats(row: dict, resolution: str, bin_bearing: float = None) -> dict:
@@ -216,68 +257,73 @@ _PCTS = (
 
 _TBL = 'public."kalaMaps_h3_Stats"'
 
-# ── Mode A: current + next cell, single direction bin each ───────────────────
-# Parameters (32 total, in order):
-#   cur T1: h3_int, time_bin, dir_bin
-#   cur T2: h3_int, current_hour, dir_bin
-#   cur T3: h3_int, dir_bin
-#   cur T4: nbr_ints, time_bin, dir_bin
-#   cur T5: nbr_ints, current_hour, dir_bin
-#   cur T6: nbr_ints, dir_bin
-#   nxt T1: nxt_int, time_bin, nxt_bin
-#   nxt T2: nxt_int, current_hour, nxt_bin
-#   nxt T3: nxt_int, nxt_bin
-#   nxt T4: nxt_nbrs, time_bin, nxt_bin
-#   nxt T5: nxt_nbrs, current_hour, nxt_bin
-#   nxt T6: nxt_nbrs, nxt_bin
+# ── Mode A: current + next cell ───────────────────────────────────────────────
+# direction_bin IN (%s, %s) is used for both cells.  When the course is in the
+# inner 75% of a bin, both params are the same index (IN (x,x) = = x).  When
+# in the outer 25%, the two params are adjacent bins so SQL merges them exactly
+# via the tdigest() aggregate — correct variance and real percentiles.
+#
+# Parameters (44 total, in order):
+#   cur T1: h3_int,   time_bin,     dir_a, dir_b
+#   cur T2: h3_int,   current_hour, dir_a, dir_b
+#   cur T3: h3_int,   dir_a, dir_b
+#   cur T4: nbr_ints, time_bin,     dir_a, dir_b
+#   cur T5: nbr_ints, current_hour, dir_a, dir_b
+#   cur T6: nbr_ints, dir_a, dir_b
+#   nxt T1: nxt_int,  time_bin,     nxt_a, nxt_b
+#   nxt T2: nxt_int,  current_hour, nxt_a, nxt_b
+#   nxt T3: nxt_int,  nxt_a, nxt_b
+#   nxt T4: nxt_nbrs, time_bin,     nxt_a, nxt_b
+#   nxt T5: nxt_nbrs, current_hour, nxt_a, nxt_b
+#   nxt T6: nxt_nbrs, nxt_a, nxt_b
 SQL_MODE_A = f"""
 WITH tiers AS (
     SELECT 'cur'::text AS cid, 1::smallint AS tier, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T1}
   UNION ALL
     SELECT 'cur', 2, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 'cur', 3, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T3}
   UNION ALL
     SELECT 'cur', 4, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'cur', 5, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'cur', 6, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'nxt'::text, 1, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND time_bin = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T1}
   UNION ALL
     SELECT 'nxt', 2, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND (time_bin %% 24) = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 'nxt', 3, {_AGG}
-      FROM {_TBL} WHERE h3_index = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T3}
   UNION ALL
     SELECT 'nxt', 4, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'nxt', 5, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND (time_bin %% 24) = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'nxt', 6, {_AGG}
-      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin = %s
+      FROM {_TBL} WHERE h3_index = ANY(%s) AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T4}
 ),
 best AS (
@@ -377,21 +423,21 @@ _COLS_C = ('direction_bin', 'tier', 'n', 'sum_speed', 'm2', 'sum_cos', 'sum_sin'
 
 # ── Parameter builders ────────────────────────────────────────────────────────
 
-def _params_mode_a(h3_int, nbr_ints, time_bin, current_hour, dir_bin,
-                   nxt_int, nxt_nbrs, nxt_bin):
+def _params_mode_a(h3_int, nbr_ints, time_bin, current_hour, dir_a, dir_b,
+                   nxt_int, nxt_nbrs, nxt_a, nxt_b):
     return (
-        h3_int,   time_bin,      dir_bin,   # cur T1
-        h3_int,   current_hour,  dir_bin,   # cur T2
-        h3_int,   dir_bin,                  # cur T3
-        nbr_ints, time_bin,      dir_bin,   # cur T4
-        nbr_ints, current_hour,  dir_bin,   # cur T5
-        nbr_ints, dir_bin,                  # cur T6
-        nxt_int,  time_bin,      nxt_bin,   # nxt T1
-        nxt_int,  current_hour,  nxt_bin,   # nxt T2
-        nxt_int,  nxt_bin,                  # nxt T3
-        nxt_nbrs, time_bin,      nxt_bin,   # nxt T4
-        nxt_nbrs, current_hour,  nxt_bin,   # nxt T5
-        nxt_nbrs, nxt_bin,                  # nxt T6
+        h3_int,   time_bin,      dir_a, dir_b,   # cur T1
+        h3_int,   current_hour,  dir_a, dir_b,   # cur T2
+        h3_int,   dir_a, dir_b,                  # cur T3
+        nbr_ints, time_bin,      dir_a, dir_b,   # cur T4
+        nbr_ints, current_hour,  dir_a, dir_b,   # cur T5
+        nbr_ints, dir_a, dir_b,                  # cur T6
+        nxt_int,  time_bin,      nxt_a, nxt_b,   # nxt T1
+        nxt_int,  current_hour,  nxt_a, nxt_b,   # nxt T2
+        nxt_int,  nxt_a, nxt_b,                  # nxt T3
+        nxt_nbrs, time_bin,      nxt_a, nxt_b,   # nxt T4
+        nxt_nbrs, current_hour,  nxt_a, nxt_b,   # nxt T5
+        nxt_nbrs, nxt_a, nxt_b,                  # nxt T6
     )
 
 
@@ -473,20 +519,20 @@ def query():
 
         # ── Mode A: course provided → current cell + next cell ────────────────
         if course is not None:
-            bin_bearings = get_bin_bearings(cell_str)
-            nearest_bin  = min(range(12), key=lambda i: _circ_diff(course, bin_bearings[i]))
-            bin_bearing  = bin_bearings[nearest_bin]
+            bin_bearings                    = get_bin_bearings(cell_str)
+            cur_a, cur_b, offset, rolled_up = _bin_pair(course, bin_bearings)
+            bin_bearing                     = bin_bearings[cur_a]
 
-            nxt_str  = next_cell_in_direction(cell_str, course)
-            nxt_int  = int(nxt_str, 16)
-            nxt_nbrs = neighbor_ints(nxt_str)
-            nxt_bins = get_bin_bearings(nxt_str)
-            nxt_bin  = min(range(12), key=lambda i: _circ_diff(course, nxt_bins[i]))
-            nxt_bearing = nxt_bins[nxt_bin]
+            nxt_str                          = next_cell_in_direction(cell_str, course)
+            nxt_int                          = int(nxt_str, 16)
+            nxt_nbrs                         = neighbor_ints(nxt_str)
+            nxt_bins                         = get_bin_bearings(nxt_str)
+            nxt_a, nxt_b, _, nxt_rolled_up   = _bin_pair(course, nxt_bins)
+            nxt_bearing                      = nxt_bins[nxt_a]
 
             params = _params_mode_a(
-                h3_int, nbr_ints, time_bin, current_hour, nearest_bin,
-                nxt_int, nxt_nbrs, nxt_bin,
+                h3_int, nbr_ints, time_bin, current_hour, cur_a, cur_b,
+                nxt_int, nxt_nbrs, nxt_a, nxt_b,
             )
             cur.execute(SQL_MODE_A, params)
             rows = {r[0]: dict(zip(_COLS_A, r)) for r in cur.fetchall()}
@@ -498,21 +544,25 @@ def query():
             if cur_row is None and nxt_row is None:
                 return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
 
-            def _to_stats(row, bearing):
+            def _to_stats(row, bearing, is_rolled_up):
                 if row is None:
                     return None
-                return derive_stats(row, TIER_LABELS[row['tier']], bearing)
+                s = derive_stats(row, TIER_LABELS[row['tier']], bearing)
+                if is_rolled_up:
+                    s['rolled_up'] = True
+                return s
 
             return jsonify({
-                'cell':            cell_str,
-                'next_cell':       nxt_str,
-                'h3_resolution':   H3_RES,
-                'time_bin':        time_bin,
-                'course':          course,
-                'bin_bearing':     round(bin_bearing, 1),
-                'db_ms':           round(db_ms, 2),
-                'current':         _to_stats(cur_row, bin_bearing),
-                'next':            _to_stats(nxt_row, nxt_bearing),
+                'cell':          cell_str,
+                'next_cell':     nxt_str,
+                'h3_resolution': H3_RES,
+                'time_bin':      time_bin,
+                'course':        course,
+                'bin_bearing':   round(bin_bearing, 1),
+                'bin_offset':    round(offset, 2),
+                'db_ms':         round(db_ms, 2),
+                'current':       _to_stats(cur_row, bin_bearing, rolled_up),
+                'next':          _to_stats(nxt_row, nxt_bearing, nxt_rolled_up),
             })
 
         # ── Mode B: no course → all-direction aggregate ───────────────────────
