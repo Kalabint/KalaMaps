@@ -153,43 +153,20 @@ def neighbor_ints(cell_str: str) -> list:
 
 # ── Direction-bin geometry ─────────────────────────────────────────────────────
 
-BIN_COUNT      = 12
-BIN_OUTER_FRAC = 0.25   # outer fraction of a bin that triggers boundary pair-merge
+BIN_COUNT = 12
 
 
-def _nearest_bin_with_offset(course: float, bearings: list) -> tuple[int, float]:
-    """Return (bin_index, angular_offset_from_center)."""
-    idx = min(range(BIN_COUNT), key=lambda i: _circ_diff(course, bearings[i]))
-    return idx, _circ_diff(course, bearings[idx])
-
-
-def _neighbour_bin(nearest: int, course: float, bearings: list) -> int:
-    """Adjacent bin the course leans toward."""
-    prev = (nearest - 1) % BIN_COUNT
-    nxt  = (nearest + 1) % BIN_COUNT
-    return prev if _circ_diff(course, bearings[prev]) < _circ_diff(course, bearings[nxt]) else nxt
-
-
-def _bin_half_width(nearest: int, bearings: list) -> float:
-    """Half-angular-width of a bin, derived from actual neighbour spacing."""
-    prev = (nearest - 1) % BIN_COUNT
-    nxt  = (nearest + 1) % BIN_COUNT
-    return (_circ_diff(bearings[nearest], bearings[prev]) +
-            _circ_diff(bearings[nearest], bearings[nxt])) / 4
-
-
-def _bin_pair(course: float, bearings: list) -> tuple[int, int, float, bool]:
+def _bin_pair(course: float, bearings: list) -> tuple[int, int]:
     """
-    Return (primary, secondary, offset, rolled_up).
-    When course is in the outer BIN_OUTER_FRAC of the bin, secondary is the
-    adjacent neighbour so SQL uses direction_bin IN (primary, secondary).
-    Otherwise secondary == primary, which degrades to = primary with no extra rows.
+    Return (primary, secondary) — the nearest bin and its leaning neighbour.
+    SQL always uses direction_bin IN (primary, secondary); GPS course noise
+    (~±10°) makes the adjacent bin always relevant.
     """
-    nearest, offset = _nearest_bin_with_offset(course, bearings)
-    half_width      = _bin_half_width(nearest, bearings)
-    in_outer        = offset > half_width * (1.0 - BIN_OUTER_FRAC)
-    secondary       = _neighbour_bin(nearest, course, bearings) if in_outer else nearest
-    return nearest, secondary, offset, in_outer
+    nearest = min(range(BIN_COUNT), key=lambda i: _circ_diff(course, bearings[i]))
+    prev    = (nearest - 1) % BIN_COUNT
+    nxt     = (nearest + 1) % BIN_COUNT
+    secondary = prev if _circ_diff(course, bearings[prev]) < _circ_diff(course, bearings[nxt]) else nxt
+    return nearest, secondary
 
 
 # ── Stats derivation ──────────────────────────────────────────────────────────
@@ -519,16 +496,16 @@ def query():
 
         # ── Mode A: course provided → current cell + next cell ────────────────
         if course is not None:
-            bin_bearings                    = get_bin_bearings(cell_str)
-            cur_a, cur_b, offset, rolled_up = _bin_pair(course, bin_bearings)
-            bin_bearing                     = bin_bearings[cur_a]
+            bin_bearings    = get_bin_bearings(cell_str)
+            cur_a, cur_b    = _bin_pair(course, bin_bearings)
+            bin_bearing     = bin_bearings[cur_a]
 
-            nxt_str                          = next_cell_in_direction(cell_str, course)
-            nxt_int                          = int(nxt_str, 16)
-            nxt_nbrs                         = neighbor_ints(nxt_str)
-            nxt_bins                         = get_bin_bearings(nxt_str)
-            nxt_a, nxt_b, _, nxt_rolled_up   = _bin_pair(course, nxt_bins)
-            nxt_bearing                      = nxt_bins[nxt_a]
+            nxt_str     = next_cell_in_direction(cell_str, course)
+            nxt_int     = int(nxt_str, 16)
+            nxt_nbrs    = neighbor_ints(nxt_str)
+            nxt_bins    = get_bin_bearings(nxt_str)
+            nxt_a, nxt_b = _bin_pair(course, nxt_bins)
+            nxt_bearing = nxt_bins[nxt_a]
 
             params = _params_mode_a(
                 h3_int, nbr_ints, time_bin, current_hour, cur_a, cur_b,
@@ -544,13 +521,10 @@ def query():
             if cur_row is None and nxt_row is None:
                 return jsonify({'error': 'No data for this location', 'cell': cell_str}), 404
 
-            def _to_stats(row, bearing, is_rolled_up):
+            def _to_stats(row, bearing):
                 if row is None:
                     return None
-                s = derive_stats(row, TIER_LABELS[row['tier']], bearing)
-                if is_rolled_up:
-                    s['rolled_up'] = True
-                return s
+                return derive_stats(row, TIER_LABELS[row['tier']], bearing)
 
             return jsonify({
                 'cell':          cell_str,
@@ -559,10 +533,9 @@ def query():
                 'time_bin':      time_bin,
                 'course':        course,
                 'bin_bearing':   round(bin_bearing, 1),
-                'bin_offset':    round(offset, 2),
                 'db_ms':         round(db_ms, 2),
-                'current':       _to_stats(cur_row, bin_bearing, rolled_up),
-                'next':          _to_stats(nxt_row, nxt_bearing, nxt_rolled_up),
+                'current':       _to_stats(cur_row, bin_bearing),
+                'next':          _to_stats(nxt_row, nxt_bearing),
             })
 
         # ── Mode B: no course → all-direction aggregate ───────────────────────
