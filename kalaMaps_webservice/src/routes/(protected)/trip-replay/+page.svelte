@@ -69,8 +69,7 @@
 	// ── Playback ──────────────────────────────────────────────────────────────
 	let currentIndex = 0;
 	let playing = false;
-	let speedMult = 1; // 1×, 5×, 10×, 60×
-	const SPEEDS = [1, 5, 10, 60];
+	let speedMult = 1; // 0.5× – 60×
 	let playInterval: ReturnType<typeof setInterval> | null = null;
 	const TICK_MS = 100;
 
@@ -372,12 +371,12 @@
 					</button>
 
 					<div class="speed-group">
-						{#each SPEEDS as s}
-							<button
-								class="speed-btn" class:active={speedMult === s}
-								on:click={() => (speedMult = s)}
-							>{s}×</button>
-						{/each}
+						<span class="speed-label">{speedMult < 1 ? speedMult.toFixed(1) : speedMult.toFixed(0)}×</span>
+						<input
+							type="range" min="0.5" max="60" step="0.5"
+							bind:value={speedMult}
+							class="speed-slider"
+						/>
 					</div>
 				</div>
 
@@ -519,12 +518,9 @@
 	.play-btn:hover { background: #333; }
 	.play-btn.playing, .play-btn.active { background: #4a90e2; border-color: #4a90e2; }
 
-	.speed-group { display: flex; gap: 3px; margin-left: auto; }
-	.speed-btn {
-		background: #2a2a2a; border: 1px solid #444; border-radius: 3px;
-		color: #aaa; cursor: pointer; font-size: 11px; padding: 3px 6px;
-	}
-	.speed-btn.active { background: #4a90e2; border-color: #4a90e2; color: #fff; }
+	.speed-group { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+	.speed-label { font-size: 11px; color: #eee; min-width: 32px; text-align: right; }
+	.speed-slider { width: 90px; accent-color: #4a90e2; cursor: pointer; }
 
 	.progress-text { font-size: 10px; color: #555; text-align: right; margin-bottom: 8px; }
 

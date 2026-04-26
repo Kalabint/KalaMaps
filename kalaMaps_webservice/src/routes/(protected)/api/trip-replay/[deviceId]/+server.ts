@@ -33,7 +33,7 @@ export async function GET(event: RequestEvent) {
 			EXTRACT(EPOCH FROM fixtime)::bigint * 1000  AS ts,
 			latitude::float                             AS lat,
 			longitude::float                            AS lng,
-			COALESCE(speed, 0)::float                   AS speed,
+			COALESCE(speed, 0)::float * 1.852              AS speed,  -- knots → km/h
 			COALESCE(course, 0)::float                  AS course,
 			COALESCE(altitude, 0)::float                AS alt
 		FROM tc_positions
