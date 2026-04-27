@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""
+H3 Stats Ingestor
+=================
+Streams tc_positions chronologically (ORDER BY id ASC) and accumulates
+Welford statistics into "kalaMaps_h3_Stats".
+
+Design constraints:
+  1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
+  2. Resumable   — system_cursors high-water mark + idempotency guard
+  3. Streamable  — configurable CHUNK_SIZE, clean SIGINT/SIGTERM shutdown
+  4. Global      — ORDER BY id = chronological fleet-wide slices, not region-by-region
+
+Run:
+    python3 ingestor.py
+
+Environment variables:
+    POSTGRES_DB / USER / PASSWORD / HOST / PORT
+    INGESTOR_CHUNK_SIZE   (default 50000)
+    INGESTOR_H3_RES       (default 12 — use even resolutions: 12, 10, 8…)
+    INGESTOR_MIN_KMH      (default 2.0)
+    INGESTOR_SLEEP_S      (default 5 — seconds to sleep when queue is empty)
+"""
+
+import os
+import math
+import signal
+import time
+import logging
+
+import h3
+import numpy as np
+import pandas as pd
+import psycopg2
+import psycopg2.extras
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(message)s',
+    datefmt='%H:%M:%S',
+)
+log = logging.getLogger('ingestor')
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+
+DB_CONFIG = {
+    'dbname':   os.environ.get('POSTGRES_DB',       'traccar_db'),
+    'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
+    'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
+    'host':     os.environ.get('POSTGRES_HOST',     'kalamaps_postgis'),
+    'port':     int(os.environ.get('POSTGRES_PORT', '5432')),
+}
+
+CHUNK_SIZE    = int(os.environ.get('INGESTOR_CHUNK_SIZE', 50_000))
+H3_RES        = int(os.environ.get('INGESTOR_H3_RES',    12))
+MIN_SPEED_KMH = float(os.environ.get('INGESTOR_MIN_KMH', 2.0))
+SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
+WORKER_NAME   = 'h3_ingestor'
+
+MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
+
+SCHEMA_FILE = os.path.join(os.path.dirname(__file__), 'ingestor_schema.sql')
+
+# ── Graceful shutdown ─────────────────────────────────────────────────────────
+
+_stop = False
+
+def _handle_signal(sig, _frame):
+    global _stop
+    log.info(f'Signal {sig} received — will stop after current chunk')
+    _stop = True
+
+signal.signal(signal.SIGINT,  _handle_signal)
+signal.signal(signal.SIGTERM, _handle_signal)
+
+# ── H3 helpers ────────────────────────────────────────────────────────────────
+
+# np.vectorize wraps the h3 call; faster than df.apply but still per-element.
+# For 50k rows with ~1k unique cells this is the practical ceiling without C extensions.
+_latlng_to_cell = np.vectorize(lambda lat, lon: h3.latlng_to_cell(lat, lon, H3_RES))
+
+def compass_bearing(lat1, lon1, lat2, lon2):
+    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
+    dlon = lon2 - lon1
+    x = math.sin(dlon) * math.cos(lat2)
+    y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
+    return (math.degrees(math.atan2(x, y)) + 360) % 360
+
+def circ_mid(a, b):
+    return (a + ((b - a) % 360) / 2) % 360
+
+def get_12_bin_centers(cell: str) -> np.ndarray:
+    """
+    12 H3-aligned bin center bearings for cell:
+      6 edge bins  = bearing from centroid to each of 6 neighbor centroids
+      6 vertex bins = circular midpoint between consecutive edge bearings
+    Returns sorted float64 array of 12 values in [0, 360).
+    """
+    clat, clon = h3.cell_to_latlng(cell)
+    edge_b = sorted(
+        compass_bearing(clat, clon, *h3.cell_to_latlng(n))
+        for n in (set(h3.grid_disk(cell, 1)) - {cell})
+    )
+    vertex_b = [circ_mid(edge_b[i], edge_b[(i + 1) % 6]) for i in range(6)]
+    return np.array(sorted(edge_b + vertex_b), dtype=np.float64)
+
+# ── Direction bin assignment ───────────────────────────────────────────────────
+
+def assign_direction_bins(
+    course_arr: np.ndarray,
+    cell_str_arr: np.ndarray,
+    bin_cache: dict,
+) -> np.ndarray:
+    """
+    Assign each GPS course to one of 12 H3-aligned bins for its cell.
+    Vectorized: O(unique_cells) cache misses + O(n * 12) distance matrix per unique cell.
+    """
+    result = np.empty(len(course_arr), dtype=np.int16)
+    for cell in np.unique(cell_str_arr):
+        if cell not in bin_cache:
+            bin_cache[cell] = get_12_bin_centers(cell)
+        mask = cell_str_arr == cell
+        c       = course_arr[mask, np.newaxis]          # (m, 1)
+        centers = bin_cache[cell][np.newaxis, :]         # (1, 12)
+        diffs   = np.abs(c - centers) % 360
+        result[mask] = np.minimum(diffs, 360 - diffs).argmin(axis=1)
+    return result
+
+# ── Database helpers ──────────────────────────────────────────────────────────
+
+UPSERT_SQL = """
+INSERT INTO public."kalaMaps_h3_Stats" (
+    h3_index, time_bin, direction_bin, device_id,
+    lowest_fixtime, highest_fixtime, highest_pos_id,
+    n, sum_speed, m2, sum_cos, sum_sin, t_digest_state
+) VALUES %s
+ON CONFLICT (h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
+    n         = "kalaMaps_h3_Stats".n + EXCLUDED.n,
+    sum_speed = "kalaMaps_h3_Stats".sum_speed + EXCLUDED.sum_speed,
+    m2        = "kalaMaps_h3_Stats".m2 + EXCLUDED.m2
+              + POWER(
+                    EXCLUDED.sum_speed / NULLIF(EXCLUDED.n, 0)
+                  - "kalaMaps_h3_Stats".sum_speed / NULLIF("kalaMaps_h3_Stats".n, 0),
+                  2)
+              * ("kalaMaps_h3_Stats".n::FLOAT8 * EXCLUDED.n)
+              / NULLIF("kalaMaps_h3_Stats".n + EXCLUDED.n, 0),
+    sum_cos         = "kalaMaps_h3_Stats".sum_cos + EXCLUDED.sum_cos,
+    sum_sin         = "kalaMaps_h3_Stats".sum_sin + EXCLUDED.sum_sin,
+    lowest_fixtime  = LEAST("kalaMaps_h3_Stats".lowest_fixtime,  EXCLUDED.lowest_fixtime),
+    highest_fixtime = GREATEST("kalaMaps_h3_Stats".highest_fixtime, EXCLUDED.highest_fixtime),
+    highest_pos_id  = GREATEST("kalaMaps_h3_Stats".highest_pos_id, EXCLUDED.highest_pos_id),
+    t_digest_state  = (SELECT tdigest(t) FROM (
+                           VALUES ("kalaMaps_h3_Stats".t_digest_state),
+                                  (EXCLUDED.t_digest_state)
+                       ) v(t))
+"""
+
+# Template for execute_values: build tdigest from speed array on INSERT side
+UPSERT_TEMPLATE = (
+    "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+    " tdigest_add(NULL::tdigest, %s::float8[], 100))"
+)
+
+def apply_schema(conn):
+    with open(SCHEMA_FILE) as f:
+        sql = f.read()
+    with conn.cursor() as cur:
+        cur.execute(sql)
+    conn.commit()
+    log.info('Schema applied')
+
+def get_cursor_pos(conn) -> int:
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO public.system_cursors (worker_name, last_pos_id)
+            VALUES (%s, 0)
+            ON CONFLICT (worker_name) DO NOTHING
+        """, (WORKER_NAME,))
+        cur.execute(
+            'SELECT last_pos_id FROM public.system_cursors WHERE worker_name = %s',
+            (WORKER_NAME,)
+        )
+        pos = cur.fetchone()[0]
+    conn.commit()
+    return pos
+
+def advance_cursor(conn, pos: int):
+    with conn.cursor() as cur:
+        cur.execute(
+            'UPDATE public.system_cursors SET last_pos_id = %s WHERE worker_name = %s',
+            (pos, WORKER_NAME)
+        )
+    conn.commit()
+
+# ── Batch processing ──────────────────────────────────────────────────────────
+
+def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
+    """
+    Vectorized pipeline: raw tc_positions chunk → aggregated stat rows.
+    Returns DataFrame with columns matching UPSERT_SQL parameter order.
+    """
+    # ① Filter: Traccar motion flag + speed threshold (both vectorized)
+    moving = (
+        df['attributes'].str.contains('"motion":true', na=False)
+        & (df['speed'] > MIN_SPEED_KNOTS)
+    )
+    df = df[moving]
+    if df.empty:
+        return pd.DataFrame()
+
+    # ② Speed: knots → km/h
+    speed_kmh = df['speed'].to_numpy() * 1.852
+
+    # ③ H3 cell strings at H3_RES, then convert to int64
+    lat_arr = df['latitude'].to_numpy()
+    lon_arr = df['longitude'].to_numpy()
+    cell_strs = _latlng_to_cell(lat_arr, lon_arr)         # object array of hex strings
+    h3_ints   = np.array([int(c, 16) for c in cell_strs], dtype=np.int64)
+
+    # ④ time_bin: 0-167 = dow * 24 + hour
+    ft = pd.to_datetime(df['fixtime'])
+    time_bins = (ft.dt.dayofweek * 24 + ft.dt.hour).to_numpy(dtype=np.int16)
+
+    # ⑤ direction_bin: H3-aligned 12-bin assignment
+    course_arr   = df['course'].to_numpy(dtype=np.float64)
+    dir_bins     = assign_direction_bins(course_arr, cell_strs, bin_cache)
+
+    # ⑥ Heading vectors
+    course_rad = np.radians(course_arr)
+    cos_h = np.cos(course_rad)
+    sin_h = np.sin(course_rad)
+
+    # ⑦ Assemble working DataFrame for groupby
+    work = pd.DataFrame({
+        'h3_index':     h3_ints,
+        'time_bin':     time_bins,
+        'direction_bin': dir_bins,
+        'device_id':    df['deviceid'].to_numpy(),
+        'speed_kmh':    speed_kmh,
+        'cos_h':        cos_h,
+        'sin_h':        sin_h,
+        'fixtime':      df['fixtime'].to_numpy(),
+        'pos_id':       df['id'].to_numpy(),
+    })
+
+    # ⑧ Intra-batch aggregation — pre-aggregate before DB upsert
+    def batch_m2(x):
+        # var(ddof=0) * n = Σ(xi - mean)²  = correct batch M2
+        return x.var(ddof=0) * len(x) if len(x) > 1 else 0.0
+
+    grp_keys = ['h3_index', 'time_bin', 'direction_bin', 'device_id']
+    agg = work.groupby(grp_keys, sort=False).agg(
+        n               = ('speed_kmh',  'count'),
+        sum_speed       = ('speed_kmh',  'sum'),
+        m2              = ('speed_kmh',  batch_m2),
+        sum_cos         = ('cos_h',      'sum'),
+        sum_sin         = ('sin_h',      'sum'),
+        lowest_fixtime  = ('fixtime',    'min'),
+        highest_fixtime = ('fixtime',    'max'),
+        highest_pos_id  = ('pos_id',     'max'),
+        speeds          = ('speed_kmh',  list),   # raw list for tdigest
+    ).reset_index()
+
+    return agg
+
+# ── Main loop ─────────────────────────────────────────────────────────────────
+
+FETCH_SQL = """
+SELECT id, deviceid, fixtime, latitude, longitude, speed, course, attributes
+FROM public.tc_positions
+WHERE id > %s
+ORDER BY id ASC
+LIMIT %s
+"""
+
+def main():
+    log.info(f'Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} '
+             f'MIN_SPEED={MIN_SPEED_KMH:.1f} km/h')
+
+    conn = psycopg2.connect(**DB_CONFIG)
+    apply_schema(conn)
+
+    last_pos_id = get_cursor_pos(conn)
+    log.info(f'Resuming from pos_id={last_pos_id}')
+
+    bin_cache: dict = {}
+    chunks_done = 0
+    rows_done   = 0
+
+    while not _stop:
+        t0 = time.perf_counter()
+
+        # ① Fetch chunk
+        with conn.cursor() as cur:
+            cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
+            rows = cur.fetchall()
+            cols = [d[0] for d in cur.description]
+
+        if not rows:
+            log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
+            time.sleep(SLEEP_S)
+            continue
+
+        df_raw = pd.DataFrame(rows, columns=cols)
+        max_pos_id = int(df_raw['id'].max())
+
+        # ② Vectorized processing
+        agg = process_chunk(df_raw, bin_cache)
+
+        if agg.empty:
+            advance_cursor(conn, max_pos_id)
+            last_pos_id = max_pos_id
+            continue
+
+        # ③ Bulk upsert
+        records = [
+            (
+                int(row.h3_index),
+                int(row.time_bin),
+                int(row.direction_bin),
+                int(row.device_id),
+                row.lowest_fixtime,
+                row.highest_fixtime,
+                int(row.highest_pos_id),
+                int(row.n),
+                float(row.sum_speed),
+                float(row.m2),
+                float(row.sum_cos),
+                float(row.sum_sin),
+                row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
+            )
+            for row in agg.itertuples(index=False)
+        ]
+
+        with conn.cursor() as cur:
+            psycopg2.extras.execute_values(
+                cur, UPSERT_SQL, records,
+                template=UPSERT_TEMPLATE, page_size=1000,
+            )
+        conn.commit()
+
+        # ④ Advance cursor
+        advance_cursor(conn, max_pos_id)
+        last_pos_id = max_pos_id
+
+        elapsed = time.perf_counter() - t0
+        chunks_done += 1
+        rows_done   += len(df_raw)
+        log.info(
+            f'chunk={chunks_done:4d} | raw={len(df_raw):6d} '
+            f'agg={len(agg):5d} | pos_id={last_pos_id} '
+            f'| {elapsed*1000:.0f}ms | cache={len(bin_cache)} cells'
+        )
+
+    log.info(f'Stopped cleanly at pos_id={last_pos_id} '
+             f'(total rows={rows_done}, chunks={chunks_done})')
+    conn.close()
+
+if __name__ == '__main__':
+    main()

@@ -28,3 +28,11 @@ postgis/trc_logs/*
 traccar_server/web/
 cookies_hammer_oidc.txt
 cookies_hammer.txt
+traccar_server/config/traccar_config.xml
+cookie*.txt
+.hammer_password
+future_position_stats/cert.pem
+future_position_stats/key.pem
+postgres-data/*
+postgis/data17*
+docker-compose.yml

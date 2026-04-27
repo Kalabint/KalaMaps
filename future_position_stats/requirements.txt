@@ -1,9 +1,7 @@
 Flask
-psycopg2-binary==2.9.3
-numpy==1.21.5
-scipy==1.8.0
-Flask-Cors==3.0.10
+psycopg2-binary
+numpy
+Flask-Cors
 gunicorn
-Flask-SQLAlchemy
-h3==3.7.6
+h3==4.4.2
 pandas

@@ -1,6 +1,6 @@
 import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, traccarConfig } from '$lib/config';
+import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 
 /**
  * Validates that a redirect path is safe (relative path within the application).
@@ -39,9 +39,12 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 
 	try {
 		const credentials = Buffer.from(`${oidcConfig.clientId}:${oidcConfig.clientSecret}`).toString('base64');
-		
+
+		const discovery = await getOidcDiscovery();
+		const tokenEndpoint = toInternalUrl(discovery.token_endpoint);
+
 		// Exchange authorization code for access token
-		const tokenResponse = await fetch(oidcConfig.tokenUrl, {
+		const tokenResponse = await fetch(tokenEndpoint, {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/x-www-form-urlencoded',

@@ -9,8 +9,11 @@
 	import { followDevice, LiveData } from '$lib/stores/shared';
 	import { get } from 'svelte/store';
 
+	// Optional prop: when set, drives the gauge directly (replay mode).
+	// When null/undefined the component falls back to the live-tracking stores.
+	export let speed: number | null = null;
+
 	// --- Reactive store values -------------------------------------------------
-	// Using Svelte's reactive declarations for store values
 	$: followDeviceValue = $followDevice;
 	$: liveDataValue = $LiveData;
 
@@ -246,20 +249,22 @@
 			rpmGauge.refresh(value);
 		}
 	}
-	// --- Main Reactive Logic Block -----------------------------------------------------
-	// This single block handles all gauge updates based on the followed device and live data.
+	// --- Main Reactive Logic Block -----------------------------------------------
 	$: {
-		if (followDeviceValue && liveDataValue) {
+		if (speed !== null) {
+			// Replay mode: drive gauge directly from prop
+			renderSpeedGauge(Math.round(speed));
+			canShowRpm = false;
+		} else if (followDeviceValue && liveDataValue) {
+			// Live tracking mode: read from stores
 			const latestPosition = Object.values(liveDataValue.positions || {}).find(
 				(pos: any) => pos.deviceId === followDeviceValue
 			);
 
 			if (latestPosition) {
-				// Update speed gauge
 				const speedKmH = Math.round((latestPosition.speed || 0) * 1.852);
 				renderSpeedGauge(speedKmH);
 
-				// Determine RPM gauge visibility and update if needed
 				const ignition = latestPosition.attributes?.ignition ?? false;
 				const rpmVal = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
 				canShowRpm = rpmShouldDisplay && ignition && rpmVal != null;
@@ -269,7 +274,6 @@
 				}
 			}
 		} else {
-			// No device is being followed, so clean up gauges and hide RPM container
 			cleanupGauges();
 			canShowRpm = false;
 		}
@@ -277,7 +281,7 @@
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<div class="gauges" class:hidden={!$followDevice}>
+<div class="gauges" class:hidden={speed === null && !$followDevice}>
 	<div id="speed-gauge" bind:this={speedGaugeElement} class="gauge"></div>
 	<div id="rpm-gauge" bind:this={rpmGaugeElement} class="gauge" class:hidden={!canShowRpm}></div>
 </div>
@@ -289,8 +293,14 @@
 		right: 20px;
 		display: flex;
 		gap: 1rem;
-		z-index: 10;
+		z-index: 500;
 		pointer-events: none;
+	}
+
+	@media (max-width: 1023px) {
+		.gauges {
+			bottom: 72px;
+		}
 	}
 
 	.gauge {

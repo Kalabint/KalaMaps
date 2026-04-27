@@ -1,6 +1,6 @@
 import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig } from '$lib/config';
+import { oidcConfig, getOidcDiscovery } from '$lib/config';
 import { randomUUID } from 'crypto';
 
 /**
@@ -21,7 +21,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	}
 
 	const state = randomUUID();
-	const authUrl = new URL(oidcConfig.authorizationUrl);
+	const discovery = await getOidcDiscovery();
+	const authUrl = new URL(discovery.authorization_endpoint);
 
 	authUrl.searchParams.set('client_id', oidcConfig.clientId);
 	authUrl.searchParams.set('redirect_uri', oidcConfig.redirectUri);

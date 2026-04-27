@@ -5,6 +5,7 @@
 	import { fade } from 'svelte/transition';
 
 	export let routing = false;
+	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
 	const dispatch = createEventDispatcher();
 
@@ -35,7 +36,8 @@
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
 		{ id: 'route', label: 'Route', icon: 'directions', action: 'toggleRouting' },
-		{ id: 'reports', label: 'Reports', icon: 'description', path: '/h3-stats' },
+		{ id: 'replay', label: 'Replay', icon: 'play_circle', path: '/trip-replay' },
+		{ id: 'reports', label: 'Reports', icon: 'bar_chart', path: '/h3-stats' },
 		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
 		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
 	];
@@ -58,7 +60,7 @@
 	}
 </script>
 
-<div class="bottom-menu" class:mobile={isMobileView}>
+<div class="bottom-menu" class:mobile={isMobileView && !anchored} class:anchored>
 	<div class="menu-items">
 		{#each menuItems as item}
 			<button
@@ -108,7 +110,12 @@
 		box-sizing: border-box;
 	}
 
-	/* Mobile styles */
+	/* When anchored in a flex column, must be non-static so z-index takes effect */
+	.bottom-menu.anchored {
+		position: relative;
+	}
+
+	/* Mobile styles — only when not anchored in a flex column */
 	.bottom-menu.mobile {
 		position: fixed;
 		bottom: 0;
@@ -116,9 +123,9 @@
 		right: 0;
 	}
 
-	/* Desktop styles */
+	/* Desktop styles — only when not anchored */
 	@media (min-width: 1024px) {
-		.bottom-menu:not(.mobile) {
+		.bottom-menu:not(.mobile):not(.anchored) {
 			position: absolute;
 			bottom: 0;
 			left: 0;

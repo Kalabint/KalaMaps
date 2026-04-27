@@ -1,7 +1,6 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig, mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
+import { mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
 
@@ -11,8 +10,7 @@ interface TraccarDevice {
 	// Add other fields if needed
 }
 
-// Initialize connection pool
-const pool = new pg.Pool(dbConfig);
+import { pool } from '$lib/server/db';
 
 // Get the appropriate source table and tolerance for a zoom level
 interface SourceInfo {
@@ -200,8 +198,6 @@ export async function GET(event: RequestEvent) {
 	try {
 		const { params, url, fetch: svelteFetch } = event; // Destructure fetch here
 
-		// logger.info('MVT request params:', { params, query: Object.fromEntries(url.searchParams) });
-
 		// --- 1. Authentication & Authorization ---
 		const authResult = await authenticateAndAuthorize(event, svelteFetch); // Pass fetch here
 		if (!authResult.authorized) {
@@ -233,8 +229,6 @@ export async function GET(event: RequestEvent) {
 		if (isNaN(z) || isNaN(x) || isNaN(y) || (densityFactor !== null && isNaN(densityFactor))) {
 			throw error(400, 'Invalid tile coordinates or density factor');
 		}
-
-		// logger.info('Processed tile coordinates:', { z, x, y });
 
 		// Get source table AND tolerance based on zoom, potentially overridden by densityFactor
 		const { layerName: sourceTable, tolerance: snapTolerance } = getSourceTable(z, densityFactor);
@@ -325,17 +319,13 @@ export async function GET(event: RequestEvent) {
                 (SELECT count(*) FROM filtered)::integer AS count_after_thinning;
         `;
 
-		// logger.debug('Executing MVT query with params:', {
-		//     z, x, y,
-		//     sourceTable,
-		//     snapTolerance,
-		//     allowedDeviceIds: authResult.allowedDeviceIds,
-		//     t_start: t_start.toISOString(),
-		//     t_end: t_end.toISOString()
-		// });
-
 		const client = await pool.connect();
 		try {
+			// MVT generation over dense tiles (e.g. urban corridors) can exceed the
+			// pool-level statement_timeout of 5 s.  Use SET LOCAL inside a transaction
+			// so the 30 s limit applies only to this query and auto-reverts on commit.
+			await client.query('BEGIN');
+			await client.query("SET LOCAL statement_timeout = '30s'");
 			const result = await client.query(query, [
 				z,
 				x,
@@ -345,6 +335,7 @@ export async function GET(event: RequestEvent) {
 				t_end.toISOString(),
 				snapTolerance
 			]);
+			await client.query('COMMIT');
 
 			if (result.rows.length === 0) {
 				logger.warn('MVT query returned no rows, expected one row with counts/mvt.');
@@ -379,6 +370,7 @@ export async function GET(event: RequestEvent) {
 				}
 			});
 		} catch (queryErr: any) {
+			await client.query('ROLLBACK').catch(() => {});
 			const errorDetails = {
 				message: queryErr.message,
 				code: queryErr.code,

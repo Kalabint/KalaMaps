@@ -1,6 +1,6 @@
 import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
-import { oidcConfig } from '$lib/config';
+import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
 
@@ -55,7 +55,9 @@ if (cachedData?.user && !needsUserRefresh) {
 
 // Cache miss or refresh needed - verify token with Traccar OIDC userinfo endpoint
 try {
-	const response = await serverFetch(oidcConfig.userInfoUrl, {
+	const discovery = await getOidcDiscovery();
+	const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
+	const response = await serverFetch(userInfoUrl, {
 		headers: {
 			'Authorization': `Bearer ${traccarToken}`
 		}

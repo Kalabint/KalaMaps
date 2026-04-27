@@ -1,11 +1,12 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 
 	import { writable, get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
+	import { updateURL, getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -114,14 +115,19 @@
 	const SAFE_DEFAULT_LATITUDE = 47.378;
 	const SAFE_DEFAULT_ZOOM = 6;
 
-	// Default view settings (Restore this section)
-	const defaultView = {
-		longitude: data.user?.longitude ?? SAFE_DEFAULT_LONGITUDE,
-		latitude: data.user?.latitude ?? SAFE_DEFAULT_LATITUDE,
-		zoom: data.user?.zoom ?? SAFE_DEFAULT_ZOOM,
-		pitch: 0,
-		bearing: 0
-	};
+	// Prefer the shared store (populated by h3-stats or a previous map visit) when
+	// the URL carries no explicit position params — avoids snapping back to defaults.
+	const storedView = browser ? get(viewStateStore) : null;
+	const hasStoredView = storedView != null && (storedView.zoom > 1 || storedView.longitude !== 0 || storedView.latitude !== 0);
+	const defaultView = hasStoredView
+		? { longitude: storedView.longitude, latitude: storedView.latitude, zoom: storedView.zoom, pitch: storedView.pitch ?? 0, bearing: storedView.bearing ?? 0 }
+		: {
+			longitude: data.user?.longitude || SAFE_DEFAULT_LONGITUDE,
+			latitude: data.user?.latitude || SAFE_DEFAULT_LATITUDE,
+			zoom: data.user?.zoom || SAFE_DEFAULT_ZOOM,
+			pitch: 0,
+			bearing: 0
+		};
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
@@ -343,8 +349,7 @@
 				'bottom-left'
 			);
 
-			// Move attribution to a visible area on mobile
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 		} else {
 			// Desktop controls in standard positions
 			map.addControl(new maplibregl.NavigationControl(), 'top-right');
@@ -433,6 +438,12 @@
 			mapContainer.style.height = '100%';
 		}
 	}
+
+	// On nav away: stop following, flush viewport to URL so it's restored on return
+	beforeNavigate(() => {
+		followDevice.set(null);
+		flushViewStateToUrl(get(viewStateStore));
+	});
 
 	onDestroy(() => {
 		// Clean up ViewportManager
