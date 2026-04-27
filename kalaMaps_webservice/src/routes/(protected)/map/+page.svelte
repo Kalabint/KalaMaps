@@ -65,9 +65,16 @@
 		// status?: string;
 	}
 
+	interface MapDefaults {
+		latitude: number | null;
+		longitude: number | null;
+		zoom: number | null;
+	}
+
 	interface PageData {
 		user: any;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
+		mapDefaults?: MapDefaults;
 	}
 
 	export let data: PageData;
@@ -117,14 +124,17 @@
 
 	// Prefer the shared store (populated by h3-stats or a previous map visit) when
 	// the URL carries no explicit position params — avoids snapping back to defaults.
+	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;
-	const hasStoredView = storedView != null && (storedView.zoom > 1 || storedView.longitude !== 0 || storedView.latitude !== 0);
+	const hasStoredView = storedView != null &&
+		storedView.zoom > 1 &&
+		(storedView.longitude !== 0 || storedView.latitude !== 0);
 	const defaultView = hasStoredView
 		? { longitude: storedView.longitude, latitude: storedView.latitude, zoom: storedView.zoom, pitch: storedView.pitch ?? 0, bearing: storedView.bearing ?? 0 }
 		: {
-			longitude: data.user?.longitude || SAFE_DEFAULT_LONGITUDE,
-			latitude: data.user?.latitude || SAFE_DEFAULT_LATITUDE,
-			zoom: data.user?.zoom || SAFE_DEFAULT_ZOOM,
+			longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
+			latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
+			zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
 			pitch: 0,
 			bearing: 0
 		};
