@@ -9,6 +9,10 @@
     import { futurePositionStatsConfig } from '$lib/publicConfig';
     import { isMobile } from '$lib/stores/ui';
 
+    // Optional replay override — when set, drives the component from trip replay
+    // instead of live tracking stores. Updated externally at a throttled rate.
+    export let replayPos: { lat: number; lon: number; course: number; speed: number } | null = null;
+
     let isTransparent = false;
     let isVisible = true;
 
@@ -211,17 +215,27 @@
         return () => unsubscribe();
     });
 
-    $: if ($followDevice) {
+    // Replay mode: fetch when position prop changes (caller throttles the rate)
+    $: if (replayPos) {
         isVisible = true;
-        updateApiData();
-    } else {
-        cleanupBoxplot();
-        apiData = null;
-        currentSpeed = 0;
+        currentSpeed = replayPos.speed;
+        fetchApiData(replayPos.lat, replayPos.lon, replayPos.course);
+    }
+
+    // Live mode
+    $: if (!replayPos) {
+        if ($followDevice) {
+            isVisible = true;
+            updateApiData();
+        } else {
+            cleanupBoxplot();
+            apiData = null;
+            currentSpeed = 0;
+        }
     }
 </script>
 
-{#if $followDevice && apiData && isVisible}
+{#if (replayPos || $followDevice) && apiData && isVisible}
     <div class="api-data" class:transparent={isTransparent} class:mobile={$isMobile} on:click={toggleTransparency} on:dblclick|stopPropagation={hideComponent}>
         <svg id="boxplot"></svg>
     </div>

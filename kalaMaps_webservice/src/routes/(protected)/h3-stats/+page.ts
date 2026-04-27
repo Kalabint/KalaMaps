@@ -28,7 +28,7 @@ interface MapDataParams {
 }
 
 /** @type {import('./$types').PageLoad} */
-export async function load({ url }) {
+export async function load({ url, fetch }) {
 	// Extract URL parameters with defaults
 	const lon = parseFloat(url.searchParams.get('lon') ?? '0');
 	const lat = parseFloat(url.searchParams.get('lat') ?? '0');
@@ -54,6 +54,17 @@ export async function load({ url }) {
 		view
 	});
 
+	// Fetch resolution breakpoints — single source of truth lives on the server.
+	// The result is serialized into page data so DeckGLOverlay and PrefetchManager
+	// both derive snap logic from the same values without hardcoding.
+	let resolutionBreakpoints: unknown[] = [];
+	try {
+		const configResp = await fetch('/api/h3-resolution-config');
+		if (configResp.ok) resolutionBreakpoints = await configResp.json();
+	} catch {
+		// Non-fatal: fall back to no-snap behaviour (correct, just suboptimal).
+	}
+
 	return {
 		initialViewState: {
 			longitude: lon,
@@ -68,7 +79,8 @@ export async function load({ url }) {
 		},
 		deviceIds: device_ids,
 		view,
-		mapData
+		mapData,
+		resolutionBreakpoints
 	};
 }
 

@@ -27,6 +27,24 @@
 		onclose = () => {}
 	}: { t_start: Date; t_end: Date; onclose?: () => void } = $props();
 
+	// Local $state variables — DateInput binds to these, not directly to the
+	// $bindable() props. This avoids Svelte 5 runes/legacy interop issues where
+	// bind:value on a $bindable() prop may not propagate correctly to the parent.
+	let startVal = $state(t_start);
+	let endVal   = $state(t_end);
+
+	// Push local changes → parent when DateInput edits the value directly.
+	// Preset functions bypass this by also writing to t_start/t_end directly
+	// ($bindable() direct assignment is synchronous; $effect is not).
+	$effect(() => { t_start = startVal; });
+	$effect(() => { t_end   = endVal;   });
+
+	/** Synchronously update both local DateInput state and parent $bindable() props. */
+	function setDates(newStart: Date, newEnd: Date) {
+		startVal = newStart; t_start = newStart;
+		endVal   = newEnd;   t_end   = newEnd;
+	}
+
 	function closePanel() {
 		onclose();
 	}
@@ -34,34 +52,26 @@
 	// --- Presets ---
 	function setPreset(unit: 'hours' | 'days', amount: number) {
 		const now = new Date();
-		t_end = now;
-		if (unit === 'hours') {
-			t_start = subHours(now, amount);
-		} else {
-			// days
-			t_start = subDays(now, amount);
-		}
+		const start = unit === 'hours' ? subHours(now, amount) : subDays(now, amount);
+		setDates(start, now);
 	}
 
 	function setToday() {
-		t_start = startOfToday();
-		t_end = endOfToday();
+		setDates(startOfToday(), endOfToday());
 	}
 
 	function setYesterday() {
-		t_start = startOfYesterday();
-		t_end = endOfYesterday();
+		setDates(startOfYesterday(), endOfYesterday());
 	}
 
 	// All-time preset
 	function setAll() {
-		t_start = new Date(2010, 0, 1);
-		t_end = new Date();
+		setDates(new Date(2010, 0, 1), new Date());
 	}
 
 	// --- Shift Entire Range ---
 	function shiftRange(amount: number, unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year') {
-		if (!isValid(t_start) || !isValid(t_end)) return;
+		if (!isValid(startVal) || !isValid(endVal)) return;
 		const addFn =
 			amount > 0
 				? unit === 'minute'
@@ -87,16 +97,15 @@
 									? subMonths
 									: subYears;
 		const absAmount = Math.abs(amount);
-		// Need to reassign for reactivity
-		t_start = addFn(t_start, absAmount);
-		t_end = addFn(t_end, absAmount);
+		startVal = addFn(startVal, absAmount);
+		endVal = addFn(endVal, absAmount);
 	}
 
 	// --- Adjust Start/End Independently ---
 	type AdjustUnit = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
 
 	function adjustStartTime(amount: number, unit: AdjustUnit) {
-		if (!isValid(t_start)) return;
+		if (!isValid(startVal)) return;
 		const addFn =
 			amount > 0
 				? unit === 'minute'
@@ -121,16 +130,13 @@
 								: unit === 'month'
 									? subMonths
 									: subYears;
-		let new_t_start = addFn(t_start, Math.abs(amount));
-		// Ensure start doesn't go past end
-		if (new_t_start > t_end) {
-			new_t_start = t_end;
-		}
-		t_start = new_t_start; // Reassign for reactivity
+		let newStart = addFn(startVal, Math.abs(amount));
+		if (newStart > endVal) newStart = endVal;
+		startVal = newStart;
 	}
 
 	function adjustEndTime(amount: number, unit: AdjustUnit) {
-		if (!isValid(t_end)) return;
+		if (!isValid(endVal)) return;
 		const addFn =
 			amount > 0
 				? unit === 'minute'
@@ -155,12 +161,9 @@
 								: unit === 'month'
 									? subMonths
 									: subYears;
-		let new_t_end = addFn(t_end, Math.abs(amount));
-		// Ensure end doesn't go before start
-		if (new_t_end < t_start) {
-			new_t_end = t_start;
-		}
-		t_end = new_t_end; // Reassign for reactivity
+		let newEnd = addFn(endVal, Math.abs(amount));
+		if (newEnd < startVal) newEnd = startVal;
+		endVal = newEnd;
 	}
 
 	// ---- New shift UI state ----
@@ -178,6 +181,9 @@
 		} else {
 			adjustEndTime(signedAmount, unit as any);
 		}
+		// Sync to parent immediately (don't rely solely on $effect timing)
+		t_start = startVal;
+		t_end   = endVal;
 	}
 </script>
 
@@ -189,7 +195,7 @@
 		<label class="flex items-center justify-between gap-2">
 			Start:
 			<DateInput
-				bind:value={t_start}
+				bind:value={startVal}
 				timePrecision="minute"
 				format="yyyy-MM-dd HH:mm"
 				placeholder="Start date/time"
@@ -199,7 +205,7 @@
 		<label class="flex items-center justify-between gap-2">
 			End:
 			<DateInput
-				bind:value={t_end}
+				bind:value={endVal}
 				timePrecision="minute"
 				format="yyyy-MM-dd HH:mm"
 				placeholder="End date/time"

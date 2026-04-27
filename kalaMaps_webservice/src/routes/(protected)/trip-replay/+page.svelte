@@ -11,17 +11,38 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
+	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	interface Position {
 		ts: number; lat: number; lng: number;
 		speed: number; course: number; alt: number;
 	}
-	interface PageData { user: any; devices: { id: number; name: string }[]; }
+	interface LayerConfig { minZoom: number; maxZoom: number; layerName: string; }
+	interface PageData { user: any; devices: { id: number; name: string }[]; layerConfig: LayerConfig[]; }
 	export let data: PageData;
 
 	// ── Panel state ───────────────────────────────────────────────────────────
 	let panelOpen = true;
+	let fupostaOpen = false;
+
+	// Fuposta: throttled position snapshot fed to FuturePositionStats (3 s real time)
+	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
+	let fupostaInterval: ReturnType<typeof setInterval> | null = null;
+
+	$: {
+		if (fupostaOpen && positions.length > 0) {
+			if (!fupostaInterval) {
+				fupostaInterval = setInterval(() => {
+					if (currentPos) fupostaPos = { lat: currentPos.lat, lon: currentPos.lng, course: currentPos.course, speed: currentPos.speed };
+				}, 3000);
+			}
+		} else {
+			if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
+			if (!fupostaOpen) fupostaPos = null;
+		}
+	}
 
 	// ── Device / date selection ───────────────────────────────────────────────
 	let selectedDeviceId: number | null = data.devices[0]?.id ?? null;
@@ -35,21 +56,57 @@
 	let loading = false;
 	let loadError = '';
 	let maxSpeed = 1;
+	let detail = '';
+	let loadedBracket = -1;
 
-	async function loadTrip() {
+	// ── Bracket detection (derived from server-passed layerConfig) ────────────
+	function zoomBracket(zoom: number): number {
+		const idx = data.layerConfig.findIndex((l: LayerConfig) => zoom < l.maxZoom);
+		return idx === -1 ? data.layerConfig.length : idx;
+	}
+
+	// ── Fetch ─────────────────────────────────────────────────────────────────
+	let fetchController: AbortController | null = null;
+	let zoomDebounce: ReturnType<typeof setTimeout> | null = null;
+	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
+
+	async function loadTrip(zoom?: number, isZoomReload = false) {
 		if (!selectedDeviceId) return;
+		if (fetchController) fetchController.abort();
+		fetchController = new AbortController();
 		loading = true; loadError = '';
+
+		// For zoom reloads: keep playback running on the old data while we fetch.
+		// Stopping and resuming across chained aborts is fragile — just let the
+		// RAF loop advance on stale positions; snapToTimestamp fixes the index
+		// atomically once the new data arrives.
+
 		try {
+			const z = zoom ?? Math.round(map?.getZoom() ?? 14);
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}`,
-				{ credentials: 'include' }
+				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${z}`,
+				{ credentials: 'include', signal: fetchController.signal }
 			);
 			if (!res.ok) { loadError = await res.text(); return; }
-			positions = await res.json();
-			maxSpeed = Math.max(1, ...positions.map(p => p.speed));
-			currentIndex = 0;
-			fitMap();
+			const body = await res.json();
+
+			detail = body.metadata.detail;
+			loadedBracket = zoomBracket(z);
+
+			// Atomic swap — old data stays on map until here
+			positions = body.positions;
+			maxSpeed = Math.max(1, ...positions.map((p: Position) => p.speed));
+
+			if (!isZoomReload) {
+				currentIndex = 0;
+				playheadTs = positions[0]?.ts ?? 0;
+				interpPos = positions[0] ?? null;
+				fitMap();
+			} else {
+				snapToTimestamp(playheadTs);
+			}
 		} catch (e: any) {
+			if (e.name === 'AbortError') return;
 			loadError = e.message;
 		} finally {
 			loading = false;
@@ -66,57 +123,121 @@
 		);
 	}
 
-	// ── Playback ──────────────────────────────────────────────────────────────
+	// ── Playback state ────────────────────────────────────────────────────────
 	let currentIndex = 0;
 	let playing = false;
-	let speedMult = 1; // 0.5× – 60×
-	let playInterval: ReturnType<typeof setInterval> | null = null;
-	const TICK_MS = 100;
+	let speedMult = 1;           // 0.5× – 60×
+	let playheadTs = 0;          // wall-clock trip timestamp (ms)
+	let lastTickAt: number | null = null;
+	let rafHandle: number | null = null;
+	let interpPos: Position | null = null;
 
-	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
-	let followMode = false;
-	let userInteracting = false;
-
-	function enableFollow() {
-		followMode = true;
-		userInteracting = false;
-		if (currentPos && map) flyToPos(currentPos);
+	// ── O(log n) binary search — scrub / zoom reload ──────────────────────────
+	function snapToTimestamp(ts: number) {
+		if (!positions.length) return;
+		let lo = 0, hi = positions.length - 1, result = 0;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			if (positions[mid].ts <= ts) { result = mid; lo = mid + 1; }
+			else { hi = mid - 1; }
+		}
+		// Round to nearest neighbour — not always the earlier point
+		if (result + 1 < positions.length) {
+			const distCurr = Math.abs(positions[result].ts - ts);
+			const distNext = Math.abs(positions[result + 1].ts - ts);
+			if (distNext < distCurr) result++;
+		}
+		currentIndex = result;
+		playheadTs = positions[result].ts; // keep slider in sync with snapped point
+		interpPos = positions[result];
 	}
 
-	function flyToPos(pos: Position) {
-		if (!map) return;
-		const MIN_SPEED_FOR_BEARING = 5; // km/h
-		map.easeTo({
-			center: [pos.lng, pos.lat],
-			bearing: pos.speed >= MIN_SPEED_FOR_BEARING ? pos.course : map.getBearing(),
-			pitch: 45,
-			zoom: map.getZoom() < 14 ? 15 : map.getZoom(),
-			duration: TICK_MS * Math.max(1, Math.round(speedMult / 2)) * 0.9
-		});
+	// ── Linear interpolation between two recorded points ─────────────────────
+	function interpolate(idx: number, ts: number): Position {
+		const a = positions[idx];
+		const b = positions[idx + 1];
+		if (!b || b.ts === a.ts) return a;
+		const t = Math.min(1, (ts - a.ts) / (b.ts - a.ts));
+		return {
+			ts,
+			lat: a.lat + (b.lat - a.lat) * t,
+			lng: a.lng + (b.lng - a.lng) * t,
+			speed: a.speed + (b.speed - a.speed) * t,
+			course: a.course,
+			alt: a.alt + (b.alt - a.alt) * t
+		};
 	}
 
-	function togglePlay() { playing ? stopPlay() : startPlay(); }
+	// ── RAF tick — O(1) forward pointer ───────────────────────────────────────
+	function tick(now: number) {
+		if (!playing) return;
+		if (lastTickAt !== null) {
+			playheadTs += (now - lastTickAt) * speedMult;
+
+			while (
+				currentIndex < positions.length - 1 &&
+				positions[currentIndex + 1].ts <= playheadTs
+			) { currentIndex++; }
+
+			interpPos = interpolate(currentIndex, playheadTs);
+
+			if (currentIndex >= positions.length - 1) { stopPlay(); return; }
+			if (followMode && !userInteracting && interpPos) {
+				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
+				if (snapZoom !== undefined) followDidSnap = true;
+				flyToPos(interpPos, snapZoom);
+			}
+		}
+		lastTickAt = now;
+		rafHandle = requestAnimationFrame(tick);
+	}
 
 	function startPlay() {
 		if (positions.length < 2) return;
 		playing = true;
-		playInterval = setInterval(() => {
-			const step = Math.max(1, Math.round(speedMult / 2));
-			currentIndex = Math.min(currentIndex + step, positions.length - 1);
-			if (followMode && !userInteracting && positions[currentIndex]) {
-				flyToPos(positions[currentIndex]);
-			}
-			if (currentIndex >= positions.length - 1) stopPlay();
-		}, TICK_MS);
+		playheadTs = positions[currentIndex].ts;
+		lastTickAt = null;
+		rafHandle = requestAnimationFrame(tick);
 	}
 
 	function stopPlay() {
 		playing = false;
-		if (playInterval) { clearInterval(playInterval); playInterval = null; }
+		if (rafHandle) { cancelAnimationFrame(rafHandle); rafHandle = null; }
+		lastTickAt = null;
 	}
 
-	// ── Stats ─────────────────────────────────────────────────────────────────
-	$: currentPos = positions[currentIndex] ?? null;
+	function togglePlay() { playing ? stopPlay() : startPlay(); }
+
+	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
+	let followMode = false;
+	let userInteracting = false;
+	let followDidSnap = false; // true after the first zoom-snap so tick() never re-snaps
+
+	function enableFollow() {
+		followMode = true;
+		followDidSnap = false; // allow one zoom snap on next frame
+		userInteracting = false;
+		const pos = interpPos ?? positions[currentIndex];
+		if (pos && map) flyToPos(pos);
+	}
+
+	function flyToPos(pos: Position, zoom?: number) {
+		if (!map) return;
+		const MIN_SPEED_KMH = 5;
+		map.easeTo({
+			center: [pos.lng, pos.lat],
+			bearing: pos.speed >= MIN_SPEED_KMH ? pos.course : map.getBearing(),
+			pitch: 45,
+			...(zoom !== undefined ? { zoom } : {}),
+			duration: 80
+		});
+	}
+
+	// ── Reactive stats ────────────────────────────────────────────────────────
+	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
+	// Rounded to integer so VehicleGauges only re-renders when the displayed value changes
+	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
+
 	$: totalDistanceKm = (() => {
 		if (positions.length < 2) return 0;
 		let d = 0;
@@ -129,6 +250,7 @@
 		}
 		return d;
 	})();
+
 	$: avgSpeed = positions.length
 		? positions.reduce((s, p) => s + p.speed, 0) / positions.length
 		: 0;
@@ -139,6 +261,7 @@
 	$: pathSegments = (() => {
 		if (positions.length < 2) return [];
 		return positions.slice(0, -1).map((p, i) => ({
+			idx: i,
 			path: [[p.lng, p.lat], [positions[i + 1].lng, positions[i + 1].lat]],
 			speed: p.speed,
 			isPast: i < currentIndex
@@ -148,7 +271,6 @@
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
 	$: deckLayerConfigs = positions.length < 2 ? [] : [
-		// Full route — dim
 		{
 			id: 'full-route',
 			type: 'PathLayer',
@@ -168,7 +290,6 @@
 			},
 			updateTriggers: { getColor: [currentIndex, maxSpeed] }
 		},
-		// Bright trail behind playhead
 		{
 			id: 'trail',
 			type: 'PathLayer',
@@ -188,7 +309,6 @@
 			},
 			updateTriggers: { getColor: [currentIndex, maxSpeed], data: [currentIndex] }
 		},
-		// Current position dot
 		...(currentPos ? [{
 			id: 'current-pos',
 			type: 'ScatterplotLayer',
@@ -205,7 +325,7 @@
 				radiusMaxPixels: 14,
 				pickable: false
 			},
-			updateTriggers: { getPosition: [currentIndex] }
+			updateTriggers: { getPosition: [currentIndex, interpPos?.lat, interpPos?.lng] }
 		}] : [])
 	];
 
@@ -241,7 +361,7 @@
 		if (isMobile) {
 			map.addControl(new maplibregl.NavigationControl(), 'top-left');
 			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 		} else {
 			map.addControl(new maplibregl.NavigationControl(), 'top-right');
 			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
@@ -252,27 +372,77 @@
 		setViewportManager(viewportManager);
 		map.on('load', () => setTimeout(() => map?.resize(), 100));
 
-		// Pause follow on user drag; resume after 3 s of inactivity
+		// Pause follow on user drag or scroll-zoom; resume after 3 s of inactivity.
+		// Without this, flyToPos() calls map.easeTo() every RAF frame and fights
+		// the user's scroll input, making zooming feel sluggish/restricted.
 		let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-		map.on('dragstart', () => {
+		function onUserInteraction() {
 			userInteracting = true;
+			followDidSnap = false; // reset so next re-activation can snap zoom once
 			if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
-		});
-		map.on('dragend', () => {
-			resumeTimer = setTimeout(() => {
-				userInteracting = false;
-				resumeTimer = null;
-			}, 3000);
+		}
+		function onUserInteractionEnd() {
+			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
+		}
+		map.on('dragstart',  onUserInteraction);
+		map.on('dragend',    onUserInteractionEnd);
+		map.on('zoomstart',  onUserInteraction);
+		map.on('zoomend',    onUserInteractionEnd);
+
+		// LOD: reload from the appropriate pruned table on zoom change.
+		// LOD reload: fire once when you first leave the loaded bracket.
+		// Don't reset the timer on every scroll tick — only cancel it if you
+		// zoom back into the current bracket before it fires.
+		map.on('zoom', () => {
+			if (!map || positions.length === 0) return;
+			const z = Math.round(map.getZoom());
+			if (zoomBracket(z) === loadedBracket) {
+				// Returned to loaded bracket — abort any pending reload
+				if (zoomDebounce) { clearTimeout(zoomDebounce); zoomDebounce = null; }
+				return;
+			}
+			if (zoomDebounce) return; // Timer already running — let it fire
+			zoomDebounce = setTimeout(() => {
+				zoomDebounce = null;
+				if (map) loadTrip(Math.round(map.getZoom()), true);
+			}, 400);
 		});
 	});
 
 	onDestroy(() => {
 		stopPlay();
+		if (fetchController) fetchController.abort();
+		if (zoomDebounce) clearTimeout(zoomDebounce);
+		if (scrubDebounce) clearTimeout(scrubDebounce);
+		if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
 		viewportManager?.destroy();
 		viewportManager = null;
 		map?.remove();
 		map = null;
 	});
+
+	function onPathClick(e: CustomEvent) {
+		const { feature, coordinate, layer } = e.detail;
+		if (layer?.id !== 'full-route' && layer?.id !== 'trail') return;
+		if (feature?.idx === undefined || !coordinate) return;
+
+		const idx = feature.idx as number;
+		const a = positions[idx];
+		const b = positions[idx + 1];
+		if (!a) return;
+
+		// Pick the endpoint spatially closer to the click coordinate
+		let target = a;
+		if (b) {
+			const [cLng, cLat] = coordinate as [number, number];
+			const distA = (a.lng - cLng) ** 2 + (a.lat - cLat) ** 2;
+			const distB = (b.lng - cLng) ** 2 + (b.lat - cLat) ** 2;
+			if (distB < distA) target = b;
+		}
+
+		playheadTs = target.ts;
+		snapToTimestamp(playheadTs);
+	}
 
 	function fmtTime(ts: number) {
 		return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -285,21 +455,28 @@
 <div class="page-container">
 	<div class="map-container" bind:this={mapContainer}>
 		{#if map}
-			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} />
+			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
+		{/if}
+		<VehicleGauges speed={gaugeSpeed} />
+		{#if fupostaOpen}
+			<FuturePositionStats replayPos={fupostaPos} />
 		{/if}
 	</div>
 
-	<!-- Sidebar — same structure as h3-stats -->
 	<div class="sidebar ui-container">
 		<div class="sidebar-header">
-			<button class="toggle-btn" on:click={() => (panelOpen = !panelOpen)} aria-label="Toggle panel">
-				<span class="material-icons">{panelOpen ? 'expand_less' : 'expand_more'}</span>
+			<button class="panel-btn" class:active={panelOpen} on:click={() => panelOpen = !panelOpen} title="Trip controls">
+				<span class="material-icons">play_circle</span>
 			</button>
 			<span class="sidebar-title">Trip Replay</span>
+			<button class="panel-btn" class:active={fupostaOpen} on:click={() => fupostaOpen = !fupostaOpen} title="Speed statistics">
+				<span class="material-icons">query_stats</span>
+			</button>
 		</div>
 
 		{#if panelOpen}
 		<div class="panel-container">
+		<div class="panel-scroll">
 
 			<!-- Device selector -->
 			<div class="control-section">
@@ -311,12 +488,12 @@
 				</select>
 			</div>
 
-			<!-- Date range — same picker as map view -->
+			<!-- Date range -->
 			<div class="date-panel-wrap">
 				<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
 			</div>
 
-			<button class="load-btn" on:click={loadTrip} disabled={loading || !selectedDeviceId}>
+			<button class="load-btn" on:click={() => loadTrip()} disabled={loading || !selectedDeviceId}>
 				{#if loading}Loading…{:else}Load Trip{/if}
 			</button>
 
@@ -324,12 +501,13 @@
 				<div class="error">{loadError}</div>
 			{/if}
 
-			<!-- Trip stats (shown after load) -->
+			<!-- Trip stats -->
 			{#if positions.length > 0}
 				<div class="stats-row">
 					<span class="stat"><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span>
 					<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
 					<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+					{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span>{/if}
 				</div>
 
 				<div class="divider"></div>
@@ -342,13 +520,22 @@
 					</div>
 				{/if}
 
-				<!-- Scrub slider -->
+				<!-- Scrub slider — normalized [0,1]: epoch ms too large for HTML range precision -->
 				<div class="control-section">
 					<input
-						type="range" min="0" max={positions.length - 1}
-						bind:value={currentIndex}
+						type="range" min="0" max="1" step="0.0001"
+						value={positions.length > 1
+							? (playheadTs - positions[0].ts) / (positions[positions.length - 1].ts - positions[0].ts)
+							: 0}
 						class="slider"
-						on:input={stopPlay}
+						on:input={(e) => {
+							stopPlay();
+							const t0 = positions[0]?.ts ?? 0;
+							const t1 = positions[positions.length - 1]?.ts ?? 0;
+							playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+							if (scrubDebounce) clearTimeout(scrubDebounce);
+							scrubDebounce = setTimeout(() => snapToTimestamp(playheadTs), 60);
+						}}
 					/>
 				</div>
 
@@ -358,20 +545,20 @@
 						<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
 					</button>
 
-					<button class="play-btn" on:click={() => { currentIndex = 0; stopPlay(); }} title="Rewind">
+					<button class="play-btn" on:click={() => { stopPlay(); playheadTs = positions[0]?.ts ?? 0; snapToTimestamp(playheadTs); }} title="Rewind">
 						<span class="material-icons">skip_previous</span>
 					</button>
 
 					<button
 						class="play-btn" class:active={followMode}
 						on:click={() => followMode ? (followMode = false) : enableFollow()}
-						title="{followMode ? 'Disable' : 'Enable'} follow / 3D chase cam"
+						title="{followMode ? 'Disable' : 'Enable'} follow"
 					>
 						<span class="material-icons">navigation</span>
 					</button>
 
 					<div class="speed-group">
-						<span class="speed-label">{speedMult < 1 ? speedMult.toFixed(1) : speedMult.toFixed(0)}×</span>
+						<span class="speed-label">{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span>
 						<input
 							type="range" min="0.5" max="60" step="0.5"
 							bind:value={speedMult}
@@ -397,37 +584,42 @@
 				</div>
 			{/if}
 		</div>
+		</div>
 		{/if}
 
-		<BottomMenu routing={false} />
+		<BottomMenu anchored routing={false} />
 	</div>
 </div>
 
 <style>
 	:global(body) { margin: 0; padding: 0; }
-	.page-container { position: absolute; inset: 0; overflow: hidden; }
+
+	/* page-container fills the actual visible viewport (fixed, not absolute,
+	   so it ignores app-layout's 100vh which overflows on mobile) */
+	.page-container { position: fixed; inset: 0; overflow: hidden; }
 	.map-container  { position: absolute; inset: 0; }
 
-	/* Sidebar chrome — identical to h3-stats */
 	.ui-container {
-		z-index: 1000; position: absolute;
-		top: 0; left: 0; right: 0; bottom: 0;
+		z-index: 1000; position: absolute; inset: 0;
 		display: flex; flex-direction: column;
 		pointer-events: none;
 	}
 	.ui-container > :global(*) { pointer-events: auto; }
 
+	/* Mobile: full-width overlay (mirrors Sidebar.svelte — no overflow clip) */
 	.sidebar {
-		pointer-events: none; width: 100%; height: 100%;
+		pointer-events: none; width: 100%;
+		height: 100%;
 		display: flex; flex-direction: column;
 		background: transparent; color: #eee;
 	}
 
+	/* Desktop: floating card */
 	@media (min-width: 1024px) {
 		.sidebar {
 			width: 400px; position: absolute;
 			left: 40px; top: 30px; bottom: 30px;
-			height: calc(100vh - 60px);
+			height: calc(100% - 60px);
 			border-radius: 12px; overflow: hidden;
 			pointer-events: auto;
 		}
@@ -439,25 +631,36 @@
 		padding: 0 16px; flex-shrink: 0; pointer-events: auto;
 		gap: 8px;
 	}
-	.sidebar-title { font-weight: 700; font-size: 1em; flex: 1; }
+	.sidebar-title { font-weight: 700; font-size: 1em; flex: 1; text-align: center; }
 
-	.toggle-btn {
-		background: none; border: none; color: #eee; padding: 8px;
-		display: none; align-items: center; justify-content: center;
+	.panel-btn {
+		background: none; border: none; color: #9e9e9e; padding: 8px;
+		display: flex; align-items: center; justify-content: center;
 		cursor: pointer; border-radius: 4px; flex-shrink: 0;
+		transition: color 0.15s;
 	}
-	.toggle-btn .material-icons { font-size: 24px; }
-	@media (max-width: 1023px) { .toggle-btn { display: flex; } }
+	.panel-btn:hover { color: #eee; }
+	.panel-btn.active { color: #fff; }
+	.panel-btn .material-icons { font-size: 24px; }
 
+	/* Mirrors Sidebar.svelte panel-container: flex host, overflow hidden */
 	.panel-container {
-		background-color: #1e1e1e; flex: 1; overflow-y: auto;
-		padding: 14px 16px; pointer-events: auto;
+		background-color: #1e1e1e;
+		flex: 1 1 auto;
+		display: flex; flex-direction: column;
+		overflow: hidden;
+		pointer-events: auto;
 	}
 
-	/* Controls */
+	/* Inner scroll wrapper — mirrors DevicePanel/DatePanel pattern */
+	.panel-scroll {
+		flex: 1; min-height: 0; overflow-y: auto;
+		padding: 14px 16px;
+		overscroll-behavior: contain;
+	}
+
 	.control-section { margin-bottom: 10px; }
 	.section-label { display: block; font-size: 0.8em; color: #aaa; margin-bottom: 4px; }
-	.section-label.mt { margin-top: 8px; }
 
 	.select {
 		width: 100%; background: #2a2a2a; color: #eee;
@@ -466,7 +669,6 @@
 	}
 	.select:focus { outline: none; border-color: #666; }
 
-	/* Override DatePanel's absolute/floating positioning for inline sidebar use */
 	.date-panel-wrap { position: relative; margin-bottom: 10px; }
 	.date-panel-wrap :global(.date-panel) {
 		position: static !important;
@@ -488,10 +690,11 @@
 
 	.stats-row {
 		display: flex; gap: 8px; margin-bottom: 10px;
-		font-size: 11px; color: #aaa;
+		font-size: 11px; color: #aaa; flex-wrap: wrap;
 	}
-	.stat { flex: 1; background: #2a2a2a; border-radius: 4px; padding: 6px; text-align: center; }
+	.stat { flex: 1; background: #2a2a2a; border-radius: 4px; padding: 6px; text-align: center; min-width: 48px; }
 	.stat-val { display: block; font-size: 14px; font-weight: 700; color: #eee; }
+	.detail-chip .stat-val { font-size: 11px; color: #4a90e2; }
 
 	.divider { height: 1px; background: #333; margin: 10px 0; }
 

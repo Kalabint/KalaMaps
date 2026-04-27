@@ -349,8 +349,7 @@
 				'bottom-left'
 			);
 
-			// Move attribution to a visible area on mobile
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 		} else {
 			// Desktop controls in standard positions
 			map.addControl(new maplibregl.NavigationControl(), 'top-right');
