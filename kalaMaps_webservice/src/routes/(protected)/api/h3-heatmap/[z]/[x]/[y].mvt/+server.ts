@@ -1,10 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-
-const pool = new pg.Pool(dbConfig);
+import { pool } from '$lib/server/db';
 
 function zoomToResolution(z: number): number {
 	if (z < 5) return 4;

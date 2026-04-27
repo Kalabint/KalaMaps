@@ -146,7 +146,7 @@
 					renderSubLayers: (props: any) =>
 						new H3HexagonLayer({
 							...props,
-							id: `${config.id}-hex`,
+							id: `${props.id}-hex`,
 							data: props.data,
 							getHexagon: (d: any) => d.h3_index,
 							getFillColor: hexFillColor,

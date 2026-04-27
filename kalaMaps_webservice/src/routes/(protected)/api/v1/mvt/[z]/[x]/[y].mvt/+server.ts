@@ -1,7 +1,6 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig, mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
+import { mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
 
@@ -11,8 +10,7 @@ interface TraccarDevice {
 	// Add other fields if needed
 }
 
-// Initialize connection pool
-const pool = new pg.Pool(dbConfig);
+import { pool } from '$lib/server/db';
 
 // Get the appropriate source table and tolerance for a zoom level
 interface SourceInfo {

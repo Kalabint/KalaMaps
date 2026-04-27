@@ -10,19 +10,28 @@
 -- so the viewport filter becomes a pure index scan (no function call per row).
 -- UNIQUE indexes are required for REFRESH MATERIALIZED VIEW CONCURRENTLY.
 --
--- Guard: if "kalaMaps_h3_Stats" does not yet exist (ingestor not started),
--- this is a no-op; the views will be created empty and populated by
--- the hourly pg_cron refresh job once data arrives.
+-- Create the base table if it doesn't exist yet (ingestor may not have started).
+-- The ingestor's own CREATE TABLE IF NOT EXISTS is a no-op once this runs.
+-- Mat-views are created empty here and populated once data arrives.
+CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_Stats" (
+    h3_index        BIGINT      NOT NULL,
+    time_bin        SMALLINT    NOT NULL,
+    direction_bin   SMALLINT    NOT NULL,
+    device_id       BIGINT      NOT NULL,
+    lowest_fixtime  TIMESTAMP   NOT NULL,
+    highest_fixtime TIMESTAMP   NOT NULL,
+    highest_pos_id  BIGINT      NOT NULL,
+    n               INT         NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    m2              FLOAT8      NOT NULL DEFAULT 0,
+    sum_cos         FLOAT8      NOT NULL DEFAULT 0,
+    sum_sin         FLOAT8      NOT NULL DEFAULT 0,
+    t_digest_state  tdigest,
+    PRIMARY KEY (h3_index, time_bin, direction_bin, device_id)
+);
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-      SELECT 1 FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_name = 'kalaMaps_h3_Stats'
-  ) THEN
-    RAISE NOTICE '28-h3-stats-mat-views: "kalaMaps_h3_Stats" not yet present, skipping.';
-    RETURN;
-  END IF;
 
   -- ── 1. All-time, no direction ────────────────────────────────────────────
   IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'kalaMaps_h3_Stats_all') THEN

@@ -1,12 +1,9 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig, kalaMapsLayerConfig } from '$lib/config';
+import { kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-
-const pool = new pg.Pool(dbConfig);
-
-const MAX_POINTS = 100_000;
+import { sessionCache } from '$lib/server/sessionCache';
+import { pool } from '$lib/server/db';
 
 function tableForZoom(zoom: number): string {
 	for (const layer of kalaMapsLayerConfig) {
@@ -27,10 +24,25 @@ export async function GET(event: RequestEvent) {
 	const deviceId = parseInt(params.deviceId!);
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
 
-	const authorizedIds: number[] = (locals as any).authorizedDeviceIds ?? [];
-	if (authorizedIds.length > 0 && !authorizedIds.includes(deviceId)) {
-		throw error(403, 'Not authorised for this device');
+	if (!locals.traccarToken) throw error(401, 'Unauthorized');
+	const traccarToken = locals.traccarToken;
+
+	const { data: cachedData, needsDeviceRefresh } = sessionCache.get(traccarToken);
+	let authorizedIds: Set<number>;
+	if (cachedData?.authorizedDeviceIds && !needsDeviceRefresh) {
+		authorizedIds = new Set(cachedData.authorizedDeviceIds);
+	} else {
+		const resp = await event.fetch(`${traccarConfig.apiUrl}/devices`, {
+			headers: { Authorization: `Bearer ${traccarToken}`, Accept: 'application/json' }
+		});
+		if (!resp.ok) throw error(403, 'Could not verify device authorization');
+		const devices: { id: number }[] = await resp.json();
+		const ids = devices.map((d) => d.id).filter((id) => typeof id === 'number');
+		authorizedIds = new Set(ids);
+		sessionCache.setDeviceIds(traccarToken, ids);
 	}
+
+	if (!authorizedIds.has(deviceId)) throw error(403, 'Not authorised for this device');
 
 	const fromParam = url.searchParams.get('from');
 	const toParam = url.searchParams.get('to');
@@ -42,45 +54,26 @@ export async function GET(event: RequestEvent) {
 
 	const zoom = parseInt(url.searchParams.get('zoom') ?? '14');
 	const tableName = tableForZoom(isNaN(zoom) ? 14 : zoom);
-	const isRaw = tableName === 'tc_positions';
 
-	const sql = isRaw
-		? `
-			SELECT
-				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
-				latitude::float                               AS lat,
-				longitude::float                              AS lng,
-				COALESCE(speed, 0)::float * 1.852             AS speed,
-				COALESCE(course, 0)::float                    AS course,
-				COALESCE(altitude, 0)::float                  AS alt
-			FROM tc_positions
-			WHERE deviceid = $1
-			  AND fixtime >= $2::timestamptz
-			  AND fixtime <= $3::timestamptz
-			  AND NOT (longitude = 0 AND latitude = 0)
-			ORDER BY fixtime
-			LIMIT $4
-		`
-		: `
-			SELECT
-				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
-				ST_Y(geom)::float                             AS lat,
-				ST_X(geom)::float                             AS lng,
-				COALESCE(speed, 0)::float * 1.852             AS speed,
-				COALESCE(course, 0)::float                    AS course,
-				COALESCE(altitude, 0)::float                  AS alt
-			FROM "${tableName}"
-			WHERE deviceid = $1
-			  AND fixtime >= $2::timestamptz
-			  AND fixtime <= $3::timestamptz
-			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			ORDER BY fixtime
-			LIMIT $4
-		`;
+	const sql = `
+		SELECT
+			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
+			ST_Y(geom)::float                             AS lat,
+			ST_X(geom)::float                             AS lng,
+			COALESCE(speed, 0)::float * 1.852             AS speed,
+			COALESCE(course, 0)::float                    AS course,
+			COALESCE(altitude, 0)::float                  AS alt
+		FROM "${tableName}"
+		WHERE deviceid = $1
+		  AND fixtime >= $2::timestamptz
+		  AND fixtime <= $3::timestamptz
+		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		ORDER BY fixtime
+	`;
 
 	const client = await pool.connect();
 	try {
-		const result = await client.query(sql, [deviceId, from.toISOString(), to.toISOString(), MAX_POINTS]);
+		const result = await client.query(sql, [deviceId, from.toISOString(), to.toISOString()]);
 		logger.debug(`Trip replay: ${result.rows.length} pts for device ${deviceId} from ${tableName} (zoom ${zoom})`);
 		return json({
 			metadata: {

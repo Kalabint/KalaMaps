@@ -65,52 +65,105 @@
 		return idx === -1 ? data.layerConfig.length : idx;
 	}
 
+	// ── Multi-resolution loading ──────────────────────────────────────────────
+	// Overview  : full user-selected range at a fixed coarse zoom → gives the big
+	//             picture instantly with minimal data transfer.
+	// Inner zone: ±INNER_WINDOW_MS around the cursor at the current map zoom →
+	//             high-detail chunk that replaces the coarse points in that window.
+	// As the cursor plays through the inner zone edge, a new chunk is fetched
+	// automatically. Scrubbing far outside the zone also triggers a reload.
+	// The two layers are merged into `positions` sorted by timestamp.
+
+	const COARSE_ZOOM     = 4;                          // → kalaMaps_8192m table
+	const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;        // ±1 day fine-detail zone
+	const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;        // reload when within 6 h of edge
+
+	let coarsePositions: Position[] = [];
+	let innerFromTs = 0;
+	let innerToTs   = 0;
+	let innerLoading = false;
+
+	function mergePositions(coarse: Position[], fine: Position[], fromTs: number, toTs: number): Position[] {
+		const outside = coarse.filter(p => p.ts < fromTs || p.ts > toTs);
+		return [...outside, ...fine].sort((a, b) => a.ts - b.ts);
+	}
+
 	// ── Fetch ─────────────────────────────────────────────────────────────────
-	let fetchController: AbortController | null = null;
+	let overviewController: AbortController | null = null;
+	let innerController:    AbortController | null = null;
 	let zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 
-	async function loadTrip(zoom?: number, isZoomReload = false) {
+	/** Full-range coarse load. Resets playback to the start. */
+	async function loadOverview() {
 		if (!selectedDeviceId) return;
-		if (fetchController) fetchController.abort();
-		fetchController = new AbortController();
+		if (overviewController) overviewController.abort();
+		overviewController = new AbortController();
 		loading = true; loadError = '';
-
-		// For zoom reloads: keep playback running on the old data while we fetch.
-		// Stopping and resuming across chained aborts is fragile — just let the
-		// RAF loop advance on stale positions; snapToTimestamp fixes the index
-		// atomically once the new data arrives.
-
 		try {
-			const z = zoom ?? Math.round(map?.getZoom() ?? 14);
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${z}`,
-				{ credentials: 'include', signal: fetchController.signal }
+				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
+				{ credentials: 'include', signal: overviewController.signal }
 			);
 			if (!res.ok) { loadError = await res.text(); return; }
 			const body = await res.json();
 
-			detail = body.metadata.detail;
-			loadedBracket = zoomBracket(z);
+			coarsePositions = body.positions;
+			positions        = coarsePositions;
+			maxSpeed         = Math.max(1, ...positions.map((p: Position) => p.speed));
+			detail           = body.metadata.detail;
+			loadedBracket    = zoomBracket(COARSE_ZOOM);
 
-			// Atomic swap — old data stays on map until here
-			positions = body.positions;
-			maxSpeed = Math.max(1, ...positions.map((p: Position) => p.speed));
-
-			if (!isZoomReload) {
-				currentIndex = 0;
-				playheadTs = positions[0]?.ts ?? 0;
-				interpPos = positions[0] ?? null;
-				fitMap();
-			} else {
-				snapToTimestamp(playheadTs);
-			}
+			currentIndex = 0;
+			playheadTs   = positions[0]?.ts ?? 0;
+			interpPos    = positions[0] ?? null;
+			fitMap();
 		} catch (e: any) {
 			if (e.name === 'AbortError') return;
 			loadError = e.message;
 		} finally {
 			loading = false;
 		}
+	}
+
+	/** Fine-detail chunk load centred on cursorTs. Merges into coarse base. */
+	async function loadInner(cursorTs: number, zoom?: number) {
+		if (!selectedDeviceId || coarsePositions.length === 0) return;
+		if (innerController) innerController.abort();
+		innerController = new AbortController();
+		innerLoading = true;
+
+		const z    = zoom ?? Math.round(map?.getZoom() ?? 14);
+		const from = new Date(Math.max(tStart.getTime(), cursorTs - INNER_WINDOW_MS));
+		const to   = new Date(Math.min(tEnd.getTime(),   cursorTs + INNER_WINDOW_MS));
+		innerFromTs = from.getTime();
+		innerToTs   = to.getTime();
+
+		try {
+			const res = await fetch(
+				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
+				{ credentials: 'include', signal: innerController.signal }
+			);
+			if (!res.ok) return;
+			const body = await res.json();
+			const fine: Position[] = body.positions;
+
+			detail    = body.metadata.detail;
+			maxSpeed  = Math.max(1, ...coarsePositions.map(p => p.speed), ...fine.map(p => p.speed));
+			positions = mergePositions(coarsePositions, fine, innerFromTs, innerToTs);
+			snapToTimestamp(playheadTs);
+		} catch (e: any) {
+			if (e.name === 'AbortError') return;
+		} finally {
+			innerLoading = false;
+		}
+	}
+
+	/** Called by the Load Trip button: overview first, then inner chunk. */
+	async function loadAll() {
+		innerFromTs = 0; innerToTs = 0; coarsePositions = [];
+		await loadOverview();
+		if (positions.length > 0) loadInner(playheadTs || tStart.getTime());
 	}
 
 	function fitMap() {
@@ -182,6 +235,13 @@
 			interpPos = interpolate(currentIndex, playheadTs);
 
 			if (currentIndex >= positions.length - 1) { stopPlay(); return; }
+
+			// Advance inner chunk when approaching the right edge of the fine zone
+			if (!innerLoading && innerToTs < tEnd.getTime() &&
+				playheadTs > innerToTs - INNER_ADVANCE_MS) {
+				loadInner(playheadTs);
+			}
+
 			if (followMode && !userInteracting && interpPos) {
 				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
 				if (snapZoom !== undefined) followDidSnap = true;
@@ -389,29 +449,30 @@
 		map.on('zoomstart',  onUserInteraction);
 		map.on('zoomend',    onUserInteractionEnd);
 
-		// LOD: reload from the appropriate pruned table on zoom change.
-		// LOD reload: fire once when you first leave the loaded bracket.
-		// Don't reset the timer on every scroll tick — only cancel it if you
-		// zoom back into the current bracket before it fires.
+		// LOD: when zoom bracket changes, reload the inner fine chunk at the new
+		// zoom level (different table). Overview is always coarse — no change needed.
 		map.on('zoom', () => {
-			if (!map || positions.length === 0) return;
+			if (!map || coarsePositions.length === 0) return;
 			const z = Math.round(map.getZoom());
 			if (zoomBracket(z) === loadedBracket) {
-				// Returned to loaded bracket — abort any pending reload
 				if (zoomDebounce) { clearTimeout(zoomDebounce); zoomDebounce = null; }
 				return;
 			}
-			if (zoomDebounce) return; // Timer already running — let it fire
+			if (zoomDebounce) return;
 			zoomDebounce = setTimeout(() => {
 				zoomDebounce = null;
-				if (map) loadTrip(Math.round(map.getZoom()), true);
+				if (map) {
+					loadedBracket = zoomBracket(Math.round(map.getZoom()));
+					loadInner(playheadTs, Math.round(map.getZoom()));
+				}
 			}, 400);
 		});
 	});
 
 	onDestroy(() => {
 		stopPlay();
-		if (fetchController) fetchController.abort();
+		if (overviewController) overviewController.abort();
+		if (innerController) innerController.abort();
 		if (zoomDebounce) clearTimeout(zoomDebounce);
 		if (scrubDebounce) clearTimeout(scrubDebounce);
 		if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
@@ -493,7 +554,7 @@
 				<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
 			</div>
 
-			<button class="load-btn" on:click={() => loadTrip()} disabled={loading || !selectedDeviceId}>
+			<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
 				{#if loading}Loading…{:else}Load Trip{/if}
 			</button>
 
@@ -524,17 +585,23 @@
 				<div class="control-section">
 					<input
 						type="range" min="0" max="1" step="0.0001"
-						value={positions.length > 1
-							? (playheadTs - positions[0].ts) / (positions[positions.length - 1].ts - positions[0].ts)
+						value={tEnd > tStart
+							? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
 							: 0}
 						class="slider"
 						on:input={(e) => {
 							stopPlay();
-							const t0 = positions[0]?.ts ?? 0;
-							const t1 = positions[positions.length - 1]?.ts ?? 0;
+							const t0 = tStart.getTime();
+							const t1 = tEnd.getTime();
 							playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
 							if (scrubDebounce) clearTimeout(scrubDebounce);
-							scrubDebounce = setTimeout(() => snapToTimestamp(playheadTs), 60);
+							scrubDebounce = setTimeout(() => {
+								snapToTimestamp(playheadTs);
+								// Reload inner zone if cursor jumped outside the fine window
+								if (playheadTs < innerFromTs || playheadTs > innerToTs) {
+									loadInner(playheadTs);
+								}
+							}, 200);
 						}}
 					/>
 				</div>
@@ -587,7 +654,9 @@
 		</div>
 		{/if}
 
-		<BottomMenu anchored routing={false} />
+		<div style="margin-top: auto;">
+			<BottomMenu anchored routing={false} />
+		</div>
 	</div>
 </div>
 

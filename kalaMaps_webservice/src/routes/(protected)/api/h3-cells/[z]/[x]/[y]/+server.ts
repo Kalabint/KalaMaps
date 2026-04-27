@@ -1,10 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-
-const pool = new pg.Pool(dbConfig);
+import { pool } from '$lib/server/db';
 
 function zoomToResolution(z: number): number {
 	if (z < 5) return 4;
@@ -34,13 +31,6 @@ function cellCol(res: number): string {
  * Returns [{h3_index, n, mean_speed, p10, p50, p90}] JSON for the given tile.
  * DeckGL H3HexagonLayer computes hex geometry client-side — no PostGIS geometry work.
  *
- * Routing logic (6 paths, all indexed):
- *   collapse=all,  dir=null → kalamaps_h3_stats_all           (indexed on cell_rX)
- *   collapse=all,  dir=N    → kalamaps_h3_stats_by_dir         (indexed on dir+cell_rX)
- *   collapse=day,  dir=null → kalamaps_h3_stats_24h            (indexed on hour+cell_rX)
- *   collapse=day,  dir=N    → kalamaps_h3_stats_24h_by_dir     (indexed on hour+dir+cell_rX)
- *   collapse=none, dir=null → kalamaps_h3_stats base table     ((time_bin,h3_index) index)
- *   collapse=none, dir=N    → kalamaps_h3_stats base table     ((time_bin,dir,h3_index) index)
  */
 export async function GET(event: RequestEvent) {
 	const { params, url } = event;
