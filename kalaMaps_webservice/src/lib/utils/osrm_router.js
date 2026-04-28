@@ -1,24 +1,42 @@
 import { get } from 'svelte/store';
-import { routingMode } from '$lib/stores/ui';
+import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 import {
 	routeLayerData,
 	routePoints,
 	routeInfo,
 	routeActivatedAt,
+	routeEndpoints,
 	LiveData,
 	followDevice
 } from '$lib/stores/shared';
 
 export function handleMapClick(info, event) {
+	const { coordinate } = info;
+
+	// Endpoint editing takes priority over normal routing mode
+	const editing = get(editingEndpoint);
+	if (editing) {
+		const eps = get(routeEndpoints);
+		if (eps) {
+			editingEndpoint.set(null);
+			if (editing === 'start') {
+				queryOSRMAndDisplayRoute(coordinate, eps.end);
+			} else {
+				queryOSRMAndDisplayRoute(eps.start, coordinate);
+			}
+		}
+		return;
+	}
+
 	const isRouting = get(routingMode);
 	if (!isRouting) return;
 
-	const { coordinate } = info;
 	const followedDeviceId = get(followDevice);
 	const $LiveData = get(LiveData);
 
-	if (followedDeviceId !== null && $LiveData.positions[followedDeviceId]?.position) {
-		const start = $LiveData.positions[followedDeviceId].position;
+	const followedPos = followedDeviceId !== null ? $LiveData.positions[followedDeviceId] : null;
+	if (followedPos?.latitude != null) {
+		const start = [followedPos.longitude, followedPos.latitude];
 		queryOSRMAndDisplayRoute(start, coordinate);
 		routePoints.set([]);
 	} else {
@@ -41,10 +59,13 @@ export function handleMapClick(info, event) {
  * @param {[number, number]} end    [lon, lat]
  */
 export async function queryOSRMAndDisplayRoute(start, end) {
-	const profile = 'car';
+	const profile = get(routeProfile);
+	const alts    = get(routeAlternatives) ? 2 : 0;
+	routeEndpoints.set({ start, end });
+
 	const osrmUrl =
 		`https://routing.openstreetmap.de/routed-${profile}/route/v1/${profile}/` +
-		`${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
+		`${start.join(',')};${end.join(',')}?alternatives=${alts}&overview=full&geometries=geojson`;
 
 	try {
 		const response = await fetch(osrmUrl);
@@ -72,7 +93,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		});
 
 		// Populate routeInfo with OSRM data immediately (ETA filled in async below)
-		const initialInfo = data.routes.map((route, index) => ({
+		const initialInfo = data.routes.map((route) => ({
 			duration:      route.duration,
 			distance:      route.distance,
 			coords:        route.geometry.coordinates.map((c) => [...c, zOffset]),
@@ -80,7 +101,8 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 			eta_min_s:     null,
 			eta_max_s:     null,
 			p50_speed_kmh: null,
-			confidence:    null
+			confidence:    null,
+			eta_profile:   null
 		}));
 
 		routeLayerData.set(routeLayers);
@@ -99,8 +121,19 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		console.error('OSRM query failed:', err);
 		routeLayerData.set([]);
 		routeInfo.set([]);
+		routeEndpoints.set(null);
 		routeActivatedAt.set(null);
 	}
+}
+
+/**
+ * Re-runs the last route with the current profile / alternatives settings.
+ * No-op if no endpoints are stored yet.
+ */
+export function rerouteWithCurrentSettings() {
+	const eps = get(routeEndpoints);
+	if (!eps) return;
+	queryOSRMAndDisplayRoute(eps.start, eps.end);
 }
 
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
@@ -132,7 +165,7 @@ async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
 				eta_max_s:     eta.eta_max_s,
 				p50_speed_kmh: eta.p50_speed_kmh,
 				confidence:    eta.confidence,
-				eta_profile:   eta.eta_profile ?? null,
+				eta_profile:   eta.eta_profile ?? null
 			};
 			return updated;
 		});

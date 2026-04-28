@@ -7,6 +7,7 @@
 	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode } from '$lib/stores/ui';
+	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
 
 	let {
@@ -113,7 +114,14 @@
 	<!-- Bottom navigation strip always visible -->
 	<BottomMenu
 		routing={$routingMode}
-		on:toggleRouting={() => routingMode.update((mode: boolean) => !mode)}
+		on:toggleRouting={() => {
+				const entering = !get(routingMode);
+				routingMode.update((mode: boolean) => !mode);
+				if (entering) {
+					devicePanelOpen = false;
+					datePanelOpen = false;
+				}
+			}}
 		on:toggleDates={() => {
 			datePanelOpen = !datePanelOpen;
 			if (datePanelOpen) devicePanelOpen = false;

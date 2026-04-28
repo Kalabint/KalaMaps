@@ -97,6 +97,23 @@ export function nearestCoordEta(coords, etaProfile, deviceLonLat) {
 	return etaProfile[bestIdx] ?? null;
 }
 
+/**
+ * Format the ETA confidence bounds as a "+X / -Y min" string.
+ * Returns null if bounds are unavailable or both deltas are zero.
+ *
+ * @param {number} eta_s
+ * @param {number|null} eta_min_s
+ * @param {number|null} eta_max_s
+ * @returns {string|null}
+ */
+export function fmtBounds(eta_s, eta_min_s, eta_max_s) {
+	if (eta_min_s == null || eta_max_s == null || eta_s == null) return null;
+	const plus  = Math.round((eta_max_s - eta_s) / 60);
+	const minus = Math.round((eta_s - eta_min_s) / 60);
+	if (plus === 0 && minus === 0) return null;
+	return `+${plus} / -${minus} min`;
+}
+
 // ── Internal ──────────────────────────────────────────────────────────────────
 
 function _haversine(lon1, lat1, lon2, lat2) {

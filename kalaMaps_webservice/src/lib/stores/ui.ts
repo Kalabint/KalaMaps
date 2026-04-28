@@ -29,3 +29,12 @@ export const isMobileSidebarOpen = writable(false);
  * A store to control whether OSRM routing mode is active.
  */
 export const routingMode = writable(false);
+
+/** Active OSRM routing profile. */
+export const routeProfile = writable<'car' | 'bike' | 'foot'>('car');
+
+/** Whether to request alternative routes from OSRM. */
+export const routeAlternatives = writable(false);
+
+/** Which endpoint is currently being re-picked by clicking the map. */
+export const editingEndpoint = writable<'start' | 'end' | null>(null);

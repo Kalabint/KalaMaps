@@ -17,6 +17,7 @@
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 	import { routeLayerData, futurePathData } from '$lib/stores/shared';
 	import { PathLayer } from '@deck.gl/layers';
 
@@ -533,6 +534,7 @@
 		<VehicleGauges />
 		<FuturePositionStats />
 		<RouteInfoPanel />
+		<RouteEtaOverlay />
 	</div>
 </div>
 
