@@ -15,7 +15,9 @@
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
-	import { routeLayerData } from '$lib/stores/shared';
+	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import { routeLayerData, futurePathData } from '$lib/stores/shared';
 	import { PathLayer } from '@deck.gl/layers';
 
 	import {
@@ -115,6 +117,11 @@
 			return defaultColorRgb;
 		}
 		return [rgb[0], rgb[1], rgb[2], 204];
+	}
+
+	// Speed color for future path segments
+	function _speedColor(speed_kmh: number): [number, number, number, number] {
+		return getColorForSpeed(speed_kmh);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
@@ -269,16 +276,44 @@
 			}
 		}
 	].filter((config) => config !== null)
-		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })));
+		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })))
+		.concat(
+			$futurePathData.map((seg, i) => ({
+				id:            `future-path-${i}`,
+				type:          'PathLayer',
+				data:          [{ path: seg.path }],
+				getPath:       (d: any) => d.path,
+				getColor:      _speedColor(seg.speed_kmh),
+				widthMinPixels: 3,
+				widthMaxPixels: 6,
+				widthScale:    3,
+				opacity:       0.6,
+				capRounded:    true,
+				jointRounded:  true,
+				depthTest:     false
+			}))
+		);
 
 	// *** Reactive Statement to Trigger Data Processing ***
 	$: if (browser && $LiveData) {
 		processData();
+		// Update future path for the followed device
+		const _followedId = $followDevice;
+		if (_followedId !== null) {
+			const _pos = $LiveData.positions?.[_followedId];
+			if (_pos?.position) {
+				const [_lon, _lat] = _pos.position;
+				updateFuturePath({ longitude: _lon, latitude: _lat, course: _pos.course });
+			}
+		}
 	}
 
 	// *** Subscribe to followDevice store ***
 	let currentFollowedDeviceId: number | null = null;
 	followDevice.subscribe((value: number | null) => {
+		if (value === null && currentFollowedDeviceId !== null) {
+			clearFuturePath();
+		}
 		currentFollowedDeviceId = value;
 	});
 
@@ -497,6 +532,7 @@
 		{/if}
 		<VehicleGauges />
 		<FuturePositionStats />
+		<RouteInfoPanel />
 	</div>
 </div>
 
