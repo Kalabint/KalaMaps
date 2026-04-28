@@ -27,21 +27,39 @@
 	let panelOpen = true;
 	let fupostaOpen = false;
 
-	// Fuposta: throttled position snapshot fed to FuturePositionStats (3 s real time)
+	// Fuposta: request-gated updates. A new request is only sent once the previous
+	// one has resolved — so rapid playback never queues up concurrent fetches.
+	// If the position changed while a request was in flight, one follow-up fires
+	// immediately after the response arrives.
 	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
-	let fupostaInterval: ReturnType<typeof setInterval> | null = null;
+	let fupostaInflight = false;
+	let fupostaPending: Position | null = null;
 
-	$: {
-		if (fupostaOpen && positions.length > 0) {
-			if (!fupostaInterval) {
-				fupostaInterval = setInterval(() => {
-					if (currentPos) fupostaPos = { lat: currentPos.lat, lon: currentPos.lng, course: currentPos.course, speed: currentPos.speed };
-				}, 3000);
-			}
-		} else {
-			if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
-			if (!fupostaOpen) fupostaPos = null;
+	async function fupostaFetch(pos: Position) {
+		fupostaInflight = true;
+		fupostaPending = null;
+		try {
+			const res = await fetch(
+				`/api/fuposta?lat=${pos.lat}&lon=${pos.lng}&course=${pos.course}`,
+				{ credentials: 'include' }
+			);
+			if (res.ok) fupostaPos = { lat: pos.lat, lon: pos.lng, course: pos.course, speed: pos.speed };
+		} catch { /* non-fatal */ } finally {
+			fupostaInflight = false;
+			// If a newer position arrived while we were in flight, fire for it now.
+			if (fupostaPending) fupostaFetch(fupostaPending);
 		}
+	}
+
+	$: if (fupostaOpen && currentPos) {
+		if (!fupostaInflight) {
+			fupostaFetch(currentPos);
+		} else {
+			fupostaPending = currentPos;
+		}
+	} else if (!fupostaOpen) {
+		fupostaPending = null;
+		fupostaPos = null;
 	}
 
 	// ── Device / date selection ───────────────────────────────────────────────
@@ -475,7 +493,7 @@
 		if (innerController) innerController.abort();
 		if (zoomDebounce) clearTimeout(zoomDebounce);
 		if (scrubDebounce) clearTimeout(scrubDebounce);
-		if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
+		fupostaPending = null;
 		viewportManager?.destroy();
 		viewportManager = null;
 		map?.remove();

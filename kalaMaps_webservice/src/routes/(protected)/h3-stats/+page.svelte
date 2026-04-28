@@ -29,7 +29,11 @@
 		collapseMode
 	} from '$lib/stores/h3HeatmapStore';
 
-	interface PageData { user: any; resolutionBreakpoints?: ResolutionBreakpoint[]; }
+	interface PageData {
+		user: any;
+		resolutionBreakpoints?: ResolutionBreakpoint[];
+		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+	}
 	export let data: PageData;
 
 	const resolutionBreakpoints: ResolutionBreakpoint[] = data.resolutionBreakpoints ?? [];
@@ -277,10 +281,13 @@
 	// Use the shared viewStateStore (populated by the map page) as the default,
 	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
 	const storedView = browser ? get(viewStateStore) : null;
+	const SAFE_DEFAULT_LONGITUDE = 8.54;
+	const SAFE_DEFAULT_LATITUDE  = 47.378;
+	const SAFE_DEFAULT_ZOOM      = 6;
 	const defaultView = {
-		longitude: (storedView?.longitude || data.user.longitude) || 0,
-		latitude: (storedView?.latitude || data.user.latitude) || 0,
-		zoom: (storedView?.zoom || data.user.zoom) || 2,
+		longitude: storedView?.longitude || data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
+		latitude:  storedView?.latitude  || data.mapDefaults?.latitude  || SAFE_DEFAULT_LATITUDE,
+		zoom:      storedView?.zoom      || data.mapDefaults?.zoom      || SAFE_DEFAULT_ZOOM,
 		pitch: 0,
 		bearing: 0
 	};

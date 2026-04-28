@@ -143,8 +143,9 @@
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
 					onClick: commonProps.onClick,
-					renderSubLayers: (props: any) =>
-						new H3HexagonLayer({
+					renderSubLayers: (props: any) => {
+						if (!props.data) return null;
+						return new H3HexagonLayer({
 							...props,
 							id: `${props.id}-hex`,
 							data: props.data,
@@ -161,7 +162,8 @@
 							coverage: 0.9,
 							material: false,
 							updateTriggers: config.updateTriggers ?? {}
-						})
+						});
+					}
 				} as any);
 			}
 

@@ -89,6 +89,14 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 			}
 		});
 
+		// If URL has longitude=0 AND latitude=0, the position was never set to a real
+		// location — discard it so the server-side Traccar defaults take effect.
+		if (urlState.longitude === 0 && urlState.latitude === 0) {
+			delete urlState.longitude;
+			delete urlState.latitude;
+			delete urlState.zoom;
+		}
+
 		return { ...defaultState, ...urlState };
 	} catch (error) {
 		console.warn('Error parsing URL parameters:', error);

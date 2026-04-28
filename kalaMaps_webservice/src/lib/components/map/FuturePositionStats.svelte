@@ -6,6 +6,7 @@
     import { scaleLinear } from 'd3-scale';
     import { select } from 'd3-selection';
     import { axisBottom } from 'd3-axis';
+    import 'd3-transition';
     import { futurePositionStatsConfig } from '$lib/publicConfig';
     import { isMobile } from '$lib/stores/ui';
 

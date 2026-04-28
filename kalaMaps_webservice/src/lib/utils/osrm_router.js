@@ -1,10 +1,13 @@
 import { get } from 'svelte/store';
 import { routingMode } from '$lib/stores/ui';
-import { routeLayerData, routePoints, LiveData, followDevice } from '$lib/stores/shared';
-
-
-
-let routeLayer = null;
+import {
+	routeLayerData,
+	routePoints,
+	routeInfo,
+	routeActivatedAt,
+	LiveData,
+	followDevice
+} from '$lib/stores/shared';
 
 export function handleMapClick(info, event) {
 	const isRouting = get(routingMode);
@@ -14,88 +17,126 @@ export function handleMapClick(info, event) {
 	const followedDeviceId = get(followDevice);
 	const $LiveData = get(LiveData);
 
-	// If a device is being followed, use its position as the start point.
 	if (followedDeviceId !== null && $LiveData.positions[followedDeviceId]?.position) {
 		const start = $LiveData.positions[followedDeviceId].position;
-		const end = coordinate; // The click location is the destination.
-
-		console.log(`Routing from followed device at ${start} to ${end}`);
-		routePoints.set([start, end]);
-		queryOSRMAndDisplayRoute(start, end);
-		// Since we are creating a new route, clear any old multi-step points
+		queryOSRMAndDisplayRoute(start, coordinate);
 		routePoints.set([]);
 	} else {
-		// Standard two-click routing if no device is followed.
 		const currentPoints = get(routePoints);
 		if (currentPoints.length === 0) {
-			// First click: Set the start point
 			routePoints.set([coordinate]);
-			console.log('Start point set. Waiting for end point...');
 		} else {
-			// Second click: Set the end point and query for the route
 			const start = currentPoints[0];
-			const end = coordinate;
-			routePoints.set([start, end]);
-			console.log(`End point set. Querying route from ${start} to ${end}`);
-			queryOSRMAndDisplayRoute(start, end);
-
-			// Reset points for the next route calculation
+			queryOSRMAndDisplayRoute(start, coordinate);
 			routePoints.set([]);
 		}
 	}
 }
 
-
-
-
 /**
- * Queries OSRM for a route and updates the map layer.
- * @param {[number, number]} start - The starting coordinates [longitude, latitude].
- * @param {[number, number]} end - The ending coordinates [longitude, latitude].
+ * Queries OSRM for a route, renders it, then fires /api/route-eta to fetch
+ * the historical ETA from the fuposta service.
+ *
+ * @param {[number, number]} start  [lon, lat]
+ * @param {[number, number]} end    [lon, lat]
  */
 export async function queryOSRMAndDisplayRoute(start, end) {
-	console.log(`Querying OSRM for route between ${start} and ${end}`);
+	const profile = 'car';
+	const osrmUrl =
+		`https://routing.openstreetmap.de/routed-${profile}/route/v1/${profile}/` +
+		`${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
 
-	const profile = 'car'; // foot, car, bike
-	const osrmUrl = `https://routing.openstreetmap.de/routed-${profile}/route/v1/${profile}/${start.join(',')};${end.join(',')}?alternatives=2&overview=full&geometries=geojson`;
+	try {
+		const response = await fetch(osrmUrl);
+		const data     = await response.json();
+		const zOffset  = 1;
 
-	console.log(`Fetching OSRM URL: ${osrmUrl}`);
+		const routeLayers = data.routes.map((route, index) => {
+			const adjustedCoords = route.geometry.coordinates.map((c) => [...c, zOffset]);
+			return {
+				id:            `route-layer-${index}`,
+				data:          [{ path: adjustedCoords }],
+				getPath:       (d) => d.path,
+				widthMaxPixels: 10,
+				widthScale:    5,
+				widthMinPixels: 5,
+				getColor:
+					index === 0 ? [255, 50, 50]  :
+					index === 1 ? [100, 50, 255] :
+					index === 2 ? [50, 255, 50]  :
+					              [255, 255, 100],
+				pickable:     true,
+				capRounded:   true,
+				jointRounded: true
+			};
+		});
 
-    try {
-        const response = await fetch(osrmUrl);
-        const data = await response.json();
-        console.log('OSRM API Response:', JSON.stringify(data, null, 2));
-        
-        const zOffset = 1; // Define the Z offset value here
+		// Populate routeInfo with OSRM data immediately (ETA filled in async below)
+		const initialInfo = data.routes.map((route, index) => ({
+			duration:      route.duration,
+			distance:      route.distance,
+			coords:        route.geometry.coordinates.map((c) => [...c, zOffset]),
+			eta_s:         null,
+			eta_min_s:     null,
+			eta_max_s:     null,
+			p50_speed_kmh: null,
+			confidence:    null
+		}));
 
-        // Create a layer for each route with Z offset
-        const routeLayers = data.routes.map((route, index) => {
-            // Adjust each coordinate to add a Z offset
-            const adjustedCoordinates = route.geometry.coordinates.map(coord => [...coord, zOffset]);
+		routeLayerData.set(routeLayers);
+		routeInfo.set(initialInfo);
+		routeActivatedAt.set(Date.now());
 
-            return {
-                id: `route-layer-${index}`,
-                data: [{ path: adjustedCoordinates }],
-                getPath: (d) => d.path, // Tell the PathLayer how to access the coordinates
-                widthMaxPixels: 10,
-                widthScale: 5,
-                widthMinPixels: 5,
-                getColor: index === 0 ? [255, 50, 50] : 
-                          index === 1 ? [100, 50, 255] : 
-                          index === 2 ? [50, 255, 50] : 
-                                        [255, 255, 100],
-                pickable: true,
-                capRounded: true,
-                jointRounded: true
-            };
-        });
+		// Fire ETA request for the primary route (async — updates routeInfo[0] when done)
+		if (data.routes.length > 0) {
+			_fetchRouteEta(
+				data.routes[0].geometry.coordinates,
+				data.routes[0].duration,
+				data.routes[0].distance
+			);
+		}
+	} catch (err) {
+		console.error('OSRM query failed:', err);
+		routeLayerData.set([]);
+		routeInfo.set([]);
+		routeActivatedAt.set(null);
+	}
+}
 
-        console.log('Generated Route Layers Config:', JSON.stringify(routeLayers, null, 2));
+async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
+	try {
+		const res = await fetch('/api/route-eta', {
+			method:  'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body:    JSON.stringify({ coords, osrm_duration_s, osrm_distance_m })
+		});
+		if (!res.ok) {
+			routeInfo.update((info) => {
+				if (!info.length) return info;
+				const updated = [...info];
+				updated[0] = { ...updated[0], eta_s: undefined };
+				return updated;
+			});
+			return;
+		}
 
-        // Update the store with the new route layer configurations
-        routeLayerData.set(routeLayers);
-    } catch (error) {
-        console.error('Error querying OSRM:', error);
-        routeLayerData.set([]); // Reset or handle error state as needed
-    }
+		const eta = await res.json();
+
+		routeInfo.update((info) => {
+			if (!info.length) return info;
+			const updated = [...info];
+			updated[0] = {
+				...updated[0],
+				eta_s:         eta.eta_s,
+				eta_min_s:     eta.eta_min_s,
+				eta_max_s:     eta.eta_max_s,
+				p50_speed_kmh: eta.p50_speed_kmh,
+				confidence:    eta.confidence,
+				eta_profile:   eta.eta_profile ?? null,
+			};
+			return updated;
+		});
+	} catch {
+		// ETA unavailable — panel shows OSRM duration only
+	}
 }
