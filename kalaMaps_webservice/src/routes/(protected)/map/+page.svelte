@@ -1,12 +1,11 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
 
 	import { writable, get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { updateURL, getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
+	import { updateURL, getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -15,7 +14,9 @@
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
-	import { routeLayerData } from '$lib/stores/shared';
+	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import { routeLayerData, futurePathData } from '$lib/stores/shared';
 	import { PathLayer } from '@deck.gl/layers';
 
 	import {
@@ -110,24 +111,24 @@
 		return [rgb[0], rgb[1], rgb[2], 204];
 	}
 
+	// Speed color for future path segments
+	function _speedColor(speed_kmh: number): [number, number, number, number] {
+		return getColorForSpeed(speed_kmh);
+	}
+
 	// Define SAFE fallback defaults (Restore this section)
 	const SAFE_DEFAULT_LONGITUDE = 8.54;
 	const SAFE_DEFAULT_LATITUDE = 47.378;
 	const SAFE_DEFAULT_ZOOM = 6;
 
-	// Prefer the shared store (populated by h3-stats or a previous map visit) when
-	// the URL carries no explicit position params — avoids snapping back to defaults.
-	const storedView = browser ? get(viewStateStore) : null;
-	const hasStoredView = storedView != null && (storedView.zoom > 1 || storedView.longitude !== 0 || storedView.latitude !== 0);
-	const defaultView = hasStoredView
-		? { longitude: storedView.longitude, latitude: storedView.latitude, zoom: storedView.zoom, pitch: storedView.pitch ?? 0, bearing: storedView.bearing ?? 0 }
-		: {
-			longitude: data.user?.longitude || SAFE_DEFAULT_LONGITUDE,
-			latitude: data.user?.latitude || SAFE_DEFAULT_LATITUDE,
-			zoom: data.user?.zoom || SAFE_DEFAULT_ZOOM,
-			pitch: 0,
-			bearing: 0
-		};
+	// Default view settings (Restore this section)
+	const defaultView = {
+		longitude: data.user?.longitude ?? SAFE_DEFAULT_LONGITUDE,
+		latitude: data.user?.latitude ?? SAFE_DEFAULT_LATITUDE,
+		zoom: data.user?.zoom ?? SAFE_DEFAULT_ZOOM,
+		pitch: 0,
+		bearing: 0
+	};
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
@@ -259,16 +260,44 @@
 			}
 		}
 	].filter((config) => config !== null)
-		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })));
+		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })))
+		.concat(
+			$futurePathData.map((seg, i) => ({
+				id:            `future-path-${i}`,
+				type:          'PathLayer',
+				data:          [{ path: seg.path }],
+				getPath:       (d: any) => d.path,
+				getColor:      _speedColor(seg.speed_kmh),
+				widthMinPixels: 3,
+				widthMaxPixels: 6,
+				widthScale:    3,
+				opacity:       0.6,
+				capRounded:    true,
+				jointRounded:  true,
+				depthTest:     false
+			}))
+		);
 
 	// *** Reactive Statement to Trigger Data Processing ***
 	$: if (browser && $LiveData) {
 		processData();
+		// Update future path for the followed device
+		const _followedId = $followDevice;
+		if (_followedId !== null) {
+			const _pos = $LiveData.positions?.[_followedId];
+			if (_pos?.position) {
+				const [_lon, _lat] = _pos.position;
+				updateFuturePath({ longitude: _lon, latitude: _lat, course: _pos.course });
+			}
+		}
 	}
 
 	// *** Subscribe to followDevice store ***
 	let currentFollowedDeviceId: number | null = null;
 	followDevice.subscribe((value: number | null) => {
+		if (value === null && currentFollowedDeviceId !== null) {
+			clearFuturePath();
+		}
 		currentFollowedDeviceId = value;
 	});
 
@@ -440,12 +469,6 @@
 		}
 	}
 
-	// On nav away: stop following, flush viewport to URL so it's restored on return
-	beforeNavigate(() => {
-		followDevice.set(null);
-		flushViewStateToUrl(get(viewStateStore));
-	});
-
 	onDestroy(() => {
 		// Clean up ViewportManager
 		if (viewportManager) {
@@ -488,6 +511,7 @@
 		{/if}
 		<VehicleGauges />
 		<FuturePositionStats />
+		<RouteInfoPanel />
 	</div>
 </div>
 

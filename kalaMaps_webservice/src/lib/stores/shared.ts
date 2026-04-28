@@ -31,3 +31,21 @@ export const routeLayerData = writable<any[]>([]);
 
 // Points for the OSRM route query
 export const routePoints = writable<any[]>([]);
+
+// Per-route ETA info (index matches routeLayerData)
+export const routeInfo = writable<{
+	duration: number;         // OSRM duration in seconds
+	distance: number;         // OSRM distance in metres
+	coords: number[][];       // full route geometry [lon, lat, z]
+	eta_s: number | null;
+	eta_min_s: number | null;
+	eta_max_s: number | null;
+	p50_speed_kmh: number | null;
+	confidence: number | null;
+}[]>([]);
+
+// Wall-clock timestamp (Date.now()) when the current route was activated
+export const routeActivatedAt = writable<number | null>(null);
+
+// Future path prediction segments from /api/predict-path
+export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]>([]);
