@@ -10,6 +10,10 @@
     import { futurePositionStatsConfig } from '$lib/publicConfig';
     import { isMobile } from '$lib/stores/ui';
 
+    // Optional replay override — when set, drives the component from trip replay
+    // instead of live tracking stores. Updated externally at a throttled rate.
+    export let replayPos: { lat: number; lon: number; course: number; speed: number } | null = null;
+
     let isTransparent = false;
     let isVisible = true;
 
@@ -178,14 +182,29 @@
             .style('fill', 'black')
             .text(data.n > 200000 ? 'Points: too many' : `Points: ${data.n}`);
 
-        if (data.cv !== undefined) {
+        const cv = (data.mean_speed && data.stddev != null)
+            ? data.stddev / data.mean_speed
+            : null;
+        if (cv !== null) {
             svg.append('text')
                 .attr('x', width - margin.right)
                 .attr('y', margin.top + 15)
                 .attr('text-anchor', 'end')
                 .style('font-size', '12px')
                 .style('fill', 'black')
-                .text(`CV: ${data.cv.toFixed(3)}`);
+                .text(`CV: ${cv.toFixed(3)}`);
+        }
+
+        const resolution = apiData?.resolution_used ?? data?.resolution ?? null;
+        if (resolution) {
+            const isGrid = resolution.startsWith('grid_disk/');
+            svg.append('text')
+                .attr('x', width - margin.right)
+                .attr('y', margin.top + 30)
+                .attr('text-anchor', 'end')
+                .style('font-size', '11px')
+                .style('fill', isGrid ? '#e67e22' : '#888')
+                .text(resolution);
         }
     }
 
@@ -197,17 +216,27 @@
         return () => unsubscribe();
     });
 
-    $: if ($followDevice) {
+    // Replay mode: fetch when position prop changes (caller throttles the rate)
+    $: if (replayPos) {
         isVisible = true;
-        updateApiData();
-    } else {
-        cleanupBoxplot();
-        apiData = null;
-        currentSpeed = 0;
+        currentSpeed = replayPos.speed;
+        fetchApiData(replayPos.lat, replayPos.lon, replayPos.course);
+    }
+
+    // Live mode
+    $: if (!replayPos) {
+        if ($followDevice) {
+            isVisible = true;
+            updateApiData();
+        } else {
+            cleanupBoxplot();
+            apiData = null;
+            currentSpeed = 0;
+        }
     }
 </script>
 
-{#if $followDevice && apiData && isVisible}
+{#if (replayPos || $followDevice) && apiData && isVisible}
     <div class="api-data" class:transparent={isTransparent} class:mobile={$isMobile} on:click={toggleTransparency} on:dblclick|stopPropagation={hideComponent}>
         <svg id="boxplot"></svg>
     </div>

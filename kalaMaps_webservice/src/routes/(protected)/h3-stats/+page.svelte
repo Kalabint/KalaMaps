@@ -14,6 +14,7 @@
 	import { logger } from '$lib/logger';
 	import { turboColor } from '$lib/utils/colormap';
 	import { PrefetchManager, buildTileUrls, viewportCenterTiles, viewportAllTiles } from '$lib/utils/h3Prefetch';
+	import type { ResolutionBreakpoint } from '$lib/utils/h3Prefetch';
 	import { tileXY } from '$lib/utils/tileUtils';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -28,8 +29,14 @@
 		collapseMode
 	} from '$lib/stores/h3HeatmapStore';
 
-	interface PageData { user: any; }
+	interface PageData {
+		user: any;
+		resolutionBreakpoints?: ResolutionBreakpoint[];
+		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+	}
 	export let data: PageData;
+
+	const resolutionBreakpoints: ResolutionBreakpoint[] = data.resolutionBreakpoints ?? [];
 
 	// ── Time label ───────────────────────────────────────────────────────────
 	const DAYS     = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -193,7 +200,7 @@
 		const z = Math.round(map.getZoom());
 		const tiles = viewportCenterTiles(map, z);
 		const order = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-		prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, dir, order);
+		prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, dir, order, resolutionBreakpoints);
 	}
 
 	$: if (browser) maybeRestartWarm($collapseMode, $selectedDirectionBin);
@@ -208,13 +215,13 @@
 			const wrap = (b: number) => ((b % (maxBin + 1)) + maxBin + 1) % (maxBin + 1);
 			for (const d of [-4, -3, -2, -1, 1, 2, 3, 4]) {
 				const b = wrap(bin + d);
-				prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin), signal, b);
+				prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints), signal, b);
 			}
 			const idleFn = () => {
 				if (signal.aborted) return;
 				for (const d of [-8, -7, -6, -5, 5, 6, 7, 8]) {
 					const b = wrap(bin + d);
-					prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin), signal, b);
+					prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints), signal, b);
 				}
 			};
 			if ('requestIdleCallback' in window) (window as any).requestIdleCallback(idleFn);
@@ -230,7 +237,7 @@
 			const tiles = viewportCenterTiles(map, z);
 			const adjacent = [(dir + 10) % 12, (dir + 11) % 12, (dir + 1) % 12, (dir + 2) % 12];
 			const urls = adjacent.flatMap((d) =>
-				buildTileUrls([$selectedTimeBin], tiles, z, $collapseMode, d)
+				buildTileUrls([$selectedTimeBin], tiles, z, $collapseMode, d, resolutionBreakpoints)
 			);
 			prefetcher.fetch(urls, signal);
 		});
@@ -245,7 +252,7 @@
 		// Immediately fetch current bin for all visible tiles
 		const allTiles = viewportAllTiles(map, z);
 		prefetcher.fetch(
-			buildTileUrls([$selectedTimeBin], allTiles, z, $collapseMode, $selectedDirectionBin),
+			buildTileUrls([$selectedTimeBin], allTiles, z, $collapseMode, $selectedDirectionBin, resolutionBreakpoints),
 			new AbortController().signal
 		);
 
@@ -261,7 +268,7 @@
 			prefetcher.cancel();
 			resetLoadedBins(maxBin + 1);
 			const order2 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-			prefetcher.startWarm($selectedTimeBin, maxBin, centerTiles, newZ, collapse, $selectedDirectionBin, order2);
+			prefetcher.startWarm($selectedTimeBin, maxBin, centerTiles, newZ, collapse, $selectedDirectionBin, order2, resolutionBreakpoints);
 			warmCollapseMode = $collapseMode;
 			warmDirectionBin = $selectedDirectionBin;
 		}, 400);
@@ -274,10 +281,13 @@
 	// Use the shared viewStateStore (populated by the map page) as the default,
 	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
 	const storedView = browser ? get(viewStateStore) : null;
+	const SAFE_DEFAULT_LONGITUDE = 8.54;
+	const SAFE_DEFAULT_LATITUDE  = 47.378;
+	const SAFE_DEFAULT_ZOOM      = 6;
 	const defaultView = {
-		longitude: (storedView?.longitude || data.user.longitude) || 0,
-		latitude: (storedView?.latitude || data.user.latitude) || 0,
-		zoom: (storedView?.zoom || data.user.zoom) || 2,
+		longitude: storedView?.longitude || data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
+		latitude:  storedView?.latitude  || data.mapDefaults?.latitude  || SAFE_DEFAULT_LATITUDE,
+		zoom:      storedView?.zoom      || data.mapDefaults?.zoom      || SAFE_DEFAULT_ZOOM,
 		pitch: 0,
 		bearing: 0
 	};
@@ -309,6 +319,7 @@
 					visible: true,
 					props: {
 						data: h3CellsTileUrl,
+						resolutionBreakpoints,
 						getFillColor: (d: any) => {
 							let t: number;
 							if ($colorMode === 'density') {
@@ -356,7 +367,7 @@
 		if (isMobile) {
 			map.addControl(new maplibregl.NavigationControl(), 'top-left');
 			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 		} else {
 			map.addControl(new maplibregl.NavigationControl(), 'top-right');
 			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
@@ -375,7 +386,7 @@
 				const tiles = viewportCenterTiles(map, z);
 				resetLoadedBins(maxBin + 1);
 				const order3 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-				prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, $selectedDirectionBin, order3);
+				prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, $selectedDirectionBin, order3, resolutionBreakpoints);
 				warmCollapseMode = $collapseMode;
 				warmDirectionBin = $selectedDirectionBin;
 			}
@@ -625,12 +636,6 @@
 		position: relative; /* for prefetch-dot absolute positioning */
 	}
 
-	/* On mobile: hide the TopBar when no panel is open so it doesn't block the map */
-	@media (max-width: 1023px) {
-		.sidebar:not(.panel-open) .sidebar-header {
-			display: none;
-		}
-	}
 	/* Make TopBar fill sidebar width */
 	.sidebar-header :global(.top-bar) {
 		background-color: #2a2a2a;

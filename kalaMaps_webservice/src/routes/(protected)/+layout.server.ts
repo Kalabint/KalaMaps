@@ -1,7 +1,7 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
-import { fetchAuthorizedDevices, type FrontendDevice } from './layout-helpers';
+import { fetchAuthorizedDevices, fetchUserMapDefaults, type FrontendDevice } from './layout-helpers';
 
 /**
  * Simplified protected layout - auth handled in hooks.server.ts
@@ -39,8 +39,11 @@ export const load = async (event: RequestEvent) => {
         sessionCache.setDeviceIds(cacheKey, deviceIds);
     }
     
-    return { 
-        user, 
-        authorizedDevices 
+    const mapDefaults = await fetchUserMapDefaults(fetch, user.sub, locals.traccarToken!);
+
+    return {
+        user,
+        authorizedDevices,
+        mapDefaults
     };
 }

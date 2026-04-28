@@ -1,7 +1,6 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import pg from 'pg';
-import { dbConfig, mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
+import { mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
 
@@ -11,8 +10,7 @@ interface TraccarDevice {
 	// Add other fields if needed
 }
 
-// Initialize connection pool
-const pool = new pg.Pool(dbConfig);
+import { pool } from '$lib/server/db';
 
 // Get the appropriate source table and tolerance for a zoom level
 interface SourceInfo {
@@ -323,6 +321,11 @@ export async function GET(event: RequestEvent) {
 
 		const client = await pool.connect();
 		try {
+			// MVT generation over dense tiles (e.g. urban corridors) can exceed the
+			// pool-level statement_timeout of 5 s.  Use SET LOCAL inside a transaction
+			// so the 30 s limit applies only to this query and auto-reverts on commit.
+			await client.query('BEGIN');
+			await client.query("SET LOCAL statement_timeout = '30s'");
 			const result = await client.query(query, [
 				z,
 				x,
@@ -332,6 +335,7 @@ export async function GET(event: RequestEvent) {
 				t_end.toISOString(),
 				snapTolerance
 			]);
+			await client.query('COMMIT');
 
 			if (result.rows.length === 0) {
 				logger.warn('MVT query returned no rows, expected one row with counts/mvt.');
@@ -366,6 +370,7 @@ export async function GET(event: RequestEvent) {
 				}
 			});
 		} catch (queryErr: any) {
+			await client.query('ROLLBACK').catch(() => {});
 			const errorDetails = {
 				message: queryErr.message,
 				code: queryErr.code,
