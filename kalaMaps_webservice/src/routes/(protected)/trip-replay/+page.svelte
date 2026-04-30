@@ -55,57 +55,55 @@
 	let loaded    = false;           // true after at least one device's skeleton is ready
 	let pinned    = false;           // true after tStart/tEnd pinned from 8m table
 
-	// ── Flat track (PathLayer) ────────────────────────────────────────────────
-	let trackPositions: Array<{ ts: number; lat: number; lng: number; speed: number; deviceId: number }> = [];
-	let trackLoading    = false;
-	let trackZoomBracket = -1;
-	let trackController: AbortController | null = null;
+	// ── Global tile feature store ─────────────────────────────────────────────
+	// MVTLayer handles viewport-based tile loading/eviction automatically.
+	// onTileLoad / onTileUnload aggregate features across all loaded tiles so a
+	// single PathLayer can render without per-tile boundary artifacts.
 
-	const MAX_TRACK_GAP_MS  = 2  * 60 * 60 * 1000; // 2 h — skip across data gaps
+	const MAX_TRACK_GAP_MS  = 2  * 60 * 60 * 1000; // 2 h — don't connect across data gaps
 	const TRAIL_DURATION_MS = 30 * 60 * 1000;        // 30 min trailing highlight
 
-	function zoomBracket(zoom: number): number {
-		const idx = data.layerConfig.findIndex((l: LayerConfig) => zoom < l.maxZoom);
-		return idx === -1 ? data.layerConfig.length : idx;
+	// Non-reactive: mutated by tile callbacks, triggers rebuild
+	const tileFeatureStore = new Map<string, any[]>(); // "z/x/y" → GeoJSON features
+
+	// Reactive: rebuilt whenever tileFeatureStore changes
+	let globalTrack: any[] = [];   // sorted, deduped GeoJSON features from all loaded tiles
+
+	function extractFeatures(tileData: any): any[] {
+		const raw: any[] = Array.isArray(tileData) ? tileData : (tileData?.features ?? []);
+		if (raw.length > 0 && raw[0]?.type === 'FeatureCollection') {
+			return raw.flatMap((fc: any) => fc.features ?? []);
+		}
+		return raw;
 	}
 
-	async function loadTrack(deviceIds: number[], fromTs: number, toTs: number, zoom: number) {
-		if (!deviceIds.length) return;
-		if (trackController) trackController.abort();
-		trackController = new AbortController();
-		const signal = trackController.signal;
-		trackLoading = true;
-
-		const all: Array<{ ts: number; lat: number; lng: number; speed: number; deviceId: number }> = [];
-		await Promise.all(deviceIds.map(async (deviceId) => {
-			try {
-				const res = await fetch(
-					`/api/trip-replay/${deviceId}` +
-					`?from=${encodeURIComponent(new Date(fromTs).toISOString())}` +
-					`&to=${encodeURIComponent(new Date(toTs).toISOString())}` +
-					`&zoom=${zoom}`,
-					{ credentials: 'include', signal }
-				);
-				if (!res.ok) return;
-				const body = await res.json();
-				const pts = (body.positions ?? []) as Array<{ ts: number; lat: number; lng: number; speed: number }>;
-				all.push(...pts.map(p => ({ ...p, deviceId })));
-			} catch { /* AbortError or network failure — silently skip */ }
-		}));
-
-		if (signal.aborted) { trackLoading = false; return; }
-
-		all.sort((a, b) => a.ts - b.ts);
-		trackPositions    = all;
-		trackZoomBracket  = zoomBracket(zoom);
-
-		// Update maxSpeed from fine track if higher than skeleton estimate
-		if (all.length > 0) {
-			const sorted = all.map(p => p.speed).sort((a, b) => a - b);
-			const p95 = sorted[Math.floor(sorted.length * 0.95)] ?? sorted[sorted.length - 1];
-			if (p95 > maxSpeed) maxSpeed = p95;
+	function rebuildGlobalTrack() {
+		const seen = new Set<number>();
+		const all: any[] = [];
+		for (const features of tileFeatureStore.values()) {
+			for (const f of features) {
+				const ts = f.properties?.timestamp as number;
+				if (ts != null && !seen.has(ts)) {
+					seen.add(ts);
+					all.push(f);
+				}
+			}
 		}
-		trackLoading = false;
+		all.sort((a, b) => (a.properties?.timestamp ?? 0) - (b.properties?.timestamp ?? 0));
+		globalTrack = all;
+	}
+
+	// Stable callbacks — defined once, not recreated on every reactive tick
+	function onMVTTileLoad(tile: any) {
+		const { x, y, z } = tile.index;
+		tileFeatureStore.set(`${z}/${x}/${y}`, extractFeatures(tile.data));
+		rebuildGlobalTrack();
+	}
+
+	function onMVTTileUnload(tile: any) {
+		const { x, y, z } = tile.index;
+		tileFeatureStore.delete(`${z}/${x}/${y}`);
+		rebuildGlobalTrack();
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────
@@ -168,6 +166,10 @@
 		pinned    = false;
 		interpPositions.clear();
 
+		// Clear tile store — new tileUrl will trigger fresh tile loads via MVTLayer
+		tileFeatureStore.clear();
+		globalTrack = [];
+
 		tripStartTs = tStart.getTime();
 		tripEndTs   = tEnd.getTime();
 		playheadTs  = tripEndTs;   // show full trip on load; rewind to replay
@@ -176,20 +178,14 @@
 
 		// Start worker — skeleton provides playhead interpolation
 		initWorker();
-		const z = Math.round(map?.getZoom() ?? 14);
 		worker?.postMessage({
 			type: 'LOAD',
 			deviceIds,
 			tStart:      tripStartTs,
 			tEnd:        tripEndTs,
-			zoom:        z,
+			zoom:        Math.round(map?.getZoom() ?? 14),
 			layerConfig: data.layerConfig
 		});
-
-		// Load flat track for PathLayer (parallel with worker skeleton load)
-		trackPositions   = [];
-		trackZoomBracket = zoomBracket(z);
-		loadTrack(deviceIds, tripStartTs, tripEndTs, z);
 		// loading stays true until PINNED (8m edge points ready)
 	}
 
@@ -244,51 +240,87 @@
 	$: currentPos = interpPositions.get($followDevice ?? ($selectedDeviceIDs[0] ?? -1)) ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 
-	// ── Track segments — per-device, gap-filtered ────────────────────────────
+	// ── Track segments — per-device, gap-filtered, built from globalTrack ───
+	// globalTrack is rebuilt by onMVTTileLoad/onMVTTileUnload as MVTLayer
+	// loads/evicts tiles based on the current viewport.
 	$: trackSegments = (() => {
-		if (trackPositions.length < 2) return [] as Array<{ path: number[][]; speed: number; ts: number }>;
-		const byDevice = new Map<number, typeof trackPositions>();
-		for (const p of trackPositions) {
-			if (!byDevice.has(p.deviceId)) byDevice.set(p.deviceId, []);
-			byDevice.get(p.deviceId)!.push(p);
+		if (globalTrack.length < 2) return [] as Array<{ path: number[][]; speed: number; ts: number }>;
+		const byDevice = new Map<number, any[]>();
+		for (const f of globalTrack) {
+			const did = f.properties?.deviceid as number;
+			if (!byDevice.has(did)) byDevice.set(did, []);
+			byDevice.get(did)!.push(f);
 		}
 		const segs: Array<{ path: number[][]; speed: number; ts: number }> = [];
 		for (const pts of byDevice.values()) {
 			for (let i = 0; i < pts.length - 1; i++) {
-				if (pts[i + 1].ts - pts[i].ts > MAX_TRACK_GAP_MS) continue;
+				const tsA = pts[i].properties?.timestamp as number;
+				const tsB = pts[i + 1].properties?.timestamp as number;
+				if (tsB - tsA > MAX_TRACK_GAP_MS) continue;
 				segs.push({
-					path:  [[pts[i].lng, pts[i].lat], [pts[i + 1].lng, pts[i + 1].lat]],
-					speed: pts[i].speed,
-					ts:    pts[i].ts
+					path:  [pts[i].geometry.coordinates, pts[i + 1].geometry.coordinates],
+					speed: (pts[i].properties?.speed ?? 0) as number,
+					ts:    tsA
 				});
 			}
 		}
 		return segs;
 	})();
 
-	$: tileLayerConfig = trackSegments.length > 0 ? [{
-		id:      'trip-route',
-		type:    'PathLayer',
-		visible: true,
-		props: {
-			data:    trackSegments,
-			getPath: (d: any) => d.path,
-			getColor: (d: any) => {
-				const [r, g, b] = turboColor(d.speed / maxSpeed);
-				if (d.ts > playheadTs)                        return [r, g, b, 35];  // future
-				if (d.ts > playheadTs - TRAIL_DURATION_MS)    return [r, g, b, 255]; // trail
-				return [r, g, b, 150];                                                // past
+	// ── Reactive MVT tile URL — full trip range, all selected devices ─────────
+	$: tileUrl = loaded && $selectedDeviceIDs.length
+		? `/api/v1/mvt/{z}/{x}/{y}.mvt` +
+		  `?device_ids=${$selectedDeviceIDs.join(',')}` +
+		  `&t_start=${new Date(tripStartTs).toISOString()}` +
+		  `&t_end=${new Date(tripEndTs).toISOString()}`
+		: null;
+
+	$: tileLayerConfig = [
+		// Tile manager: MVTLayer with no visual output — deck.gl handles spatial tile
+		// loading/eviction based on the viewport; onTileLoad/onTileUnload maintain
+		// the globalTrack feature store which feeds the PathLayer below.
+		...(tileUrl ? [{
+			id:      'trip-tile-mgr',
+			type:    'MVTLayer',
+			visible: true,
+			pickable: false,
+			props: {
+				data:         tileUrl,
+				binary:       false,  // need GeoJSON feature objects in onTileLoad
+				minZoom:      0,
+				maxCacheSize: 200,
+				onTileLoad:   onMVTTileLoad,
+				onTileUnload: onMVTTileUnload,
+				renderSubLayers: () => null  // suppress per-tile drawing
 			},
-			getWidth: (d: any) =>
-				(d.ts <= playheadTs && d.ts > playheadTs - TRAIL_DURATION_MS) ? 5 : 3,
-			widthMinPixels: 2,
-			widthMaxPixels: 8,
-			capRounded:  true,
-			jointRounded: true,
-			pickable:    true
-		},
-		updateTriggers: { getColor: [playheadTs, maxSpeed], getWidth: [playheadTs] }
-	}] : [];
+			updateTriggers: {}
+		}] : []),
+		// Route renderer: single PathLayer built from all loaded tile features.
+		// No tile boundaries — no spurious diagonal segments.
+		...(trackSegments.length > 0 ? [{
+			id:      'trip-route',
+			type:    'PathLayer',
+			visible: true,
+			props: {
+				data:    trackSegments,
+				getPath: (d: any) => d.path,
+				getColor: (d: any) => {
+					const [r, g, b] = turboColor(d.speed / maxSpeed);
+					if (d.ts > playheadTs)                      return [r, g, b, 35];  // future
+					if (d.ts > playheadTs - TRAIL_DURATION_MS)  return [r, g, b, 255]; // trail
+					return [r, g, b, 150];                                               // past
+				},
+				getWidth: (d: any) =>
+					(d.ts <= playheadTs && d.ts > playheadTs - TRAIL_DURATION_MS) ? 5 : 3,
+				widthMinPixels: 2,
+				widthMaxPixels: 8,
+				capRounded:   true,
+				jointRounded: true,
+				pickable:     true
+			},
+			updateTriggers: { getColor: [playheadTs, maxSpeed], getWidth: [playheadTs] }
+		}] : [])
+	];
 
 	// ── Current-position dots ─────────────────────────────────────────────────
 	$: dotLayerConfigs = interpPositions.size ? [{
@@ -366,22 +398,19 @@
 		map.on('dragstart', onInteract);   map.on('dragend',  onInteractEnd);
 		map.on('zoomstart', onInteract);   map.on('zoomend',  onInteractEnd);
 
-		// Notify worker of zoom changes; reload track if bracket changed
+		// Notify worker of zoom changes (MVTLayer handles tile switching automatically)
 		map.on('zoom', () => {
 			if (!map) return;
 			const z = Math.round(map.getZoom());
 			currentZoom = z;
 			worker?.postMessage({ type: 'ZOOM', zoom: z });
-			if (loaded && trackPositions.length > 0 && zoomBracket(z) !== trackZoomBracket) {
-				loadTrack($selectedDeviceIDs, tripStartTs, tripEndTs, z);
-			}
 		});
 	});
 
 	onDestroy(() => {
 		stopPlay();
 		if (seekTimer) { clearTimeout(seekTimer); seekTimer = null; }
-		trackController?.abort();
+		tileFeatureStore.clear();
 		worker?.postMessage({ type: 'UNLOAD' });
 		worker?.terminate();
 		worker = null;
@@ -393,10 +422,10 @@
 	// ── Map click — set playhead from clicked segment ────────────────────────
 	function onPathClick(e: CustomEvent) {
 		const { feature, coordinate, layer } = e.detail;
-		if (layer?.id?.startsWith('trip-route')) {
+		if (layer?.id === 'trip-route') {
 			const ts = feature?.ts as number | undefined;
 			if (!ts) return;
-			playheadTs = ts; // already epoch ms
+			playheadTs = ts; // epoch ms from trackSegments
 			if (coordinate) map?.easeTo({ center: coordinate as [number, number], duration: 200 });
 			worker?.postMessage({ type: 'SEEK', ts: playheadTs, zoom: currentZoom });
 		}
