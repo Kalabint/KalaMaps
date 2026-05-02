@@ -15,6 +15,8 @@ import h3_utils
 app = Flask(__name__)
 CORS(app)
 
+VERSION = '2.0.0'
+
 DB_CONFIG = {
     'dbname':   os.environ.get('POSTGRES_DB',       'traccar_db'),
     'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
@@ -67,6 +69,11 @@ def after_request(response):
 @blueprint.route('/test')
 def test():
     return 'test success'
+
+
+@blueprint.route('/version')
+def version():
+    return jsonify({'version': VERSION})
 
 
 def derive_stats(row: dict, resolution: str, bin_bearing: float = None) -> dict:
