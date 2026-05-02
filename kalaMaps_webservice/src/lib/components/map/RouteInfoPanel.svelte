@@ -92,6 +92,9 @@
 	// ── Active profile meta ───────────────────────────────────────────────────
 	$: activeProfile = PROFILES.find(p => p.id === $routeProfile) ?? PROFILES[0];
 
+	// ── Panel visibility (minimize vs clear) ─────────────────────────────────
+	let panelMinimized = false;
+
 	// ── Clear route ───────────────────────────────────────────────────────────
 	function clearRoutes() {
 		routeLayerData.set([]);
@@ -102,6 +105,7 @@
 		editingEndpoint.set(null);
 		settingsOpen = true;
 		_hasAutoCollapsed = false;
+		panelMinimized = false;
 	}
 
 	$: visible     = $routeLayerData.length > 0;
@@ -112,6 +116,31 @@
 </script>
 
 {#if visible}
+
+<!-- ── Minimized restore chip ──────────────────────────────────────────── -->
+{#if panelMinimized}
+<div
+	class="route-chip"
+	style="left:{x}px; top:{y}px"
+	on:click={() => panelMinimized = false}
+	role="button"
+	tabindex="0"
+	aria-label="Restore route panel"
+>
+	<span class="material-icons chip-icon">{activeProfile.icon}</span>
+	<span class="chip-time">{fmtDuration($routeInfo[0]?.duration ?? null)}</span>
+	<button
+		class="chip-clear-btn"
+		on:click|stopPropagation={clearRoutes}
+		aria-label="Clear route"
+		title="Clear route"
+	>
+		<span class="material-icons">close</span>
+	</button>
+</div>
+
+<!-- ── Full panel ──────────────────────────────────────────────────────── -->
+{:else}
 <div
 	class="route-panel"
 	class:dragging
@@ -152,8 +181,14 @@
 			<span class="material-icons">{settingsOpen ? 'expand_less' : 'tune'}</span>
 		</button>
 
-		<button class="close-btn" on:click={clearRoutes} aria-label="Clear route">
-			<span class="material-icons">close</span>
+		<!-- Minimize (hide panel, keep route) -->
+		<button class="minimize-btn" on:click={() => panelMinimized = true} aria-label="Minimize panel" title="Minimize">
+			<span class="material-icons">minimize</span>
+		</button>
+
+		<!-- Clear route -->
+		<button class="close-btn" on:click={clearRoutes} aria-label="Clear route" title="Clear route">
+			<span class="material-icons">delete_outline</span>
 		</button>
 	</div>
 
@@ -270,6 +305,8 @@
 </div>
 {/if}
 
+{/if}
+
 <style>
 	.route-panel {
 		position: absolute;
@@ -361,6 +398,22 @@
 	.chevron-btn:hover { color: #aaa; }
 	.chevron-btn .material-icons { font-size: 18px; }
 
+	.minimize-btn {
+		background: none;
+		border: none;
+		cursor: pointer;
+		color: #555;
+		padding: 0;
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
+		transition: color 0.15s;
+		/* align the minimize bar icon visually */
+		padding-bottom: 4px;
+	}
+	.minimize-btn:hover { color: #aaa; }
+	.minimize-btn .material-icons { font-size: 18px; }
+
 	.close-btn {
 		background: none;
 		border: none;
@@ -372,8 +425,50 @@
 		line-height: 1;
 		transition: color 0.15s;
 	}
-	.close-btn:hover { color: #ccc; }
+	.close-btn:hover { color: #f47474; }
 	.close-btn .material-icons { font-size: 16px; }
+
+	/* ── Minimized restore chip ─────────────────────────────────────────────── */
+	.route-chip {
+		position: absolute;
+		z-index: 1100;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		background: rgba(20, 20, 20, 0.9);
+		backdrop-filter: blur(6px);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		border-radius: 20px;
+		padding: 6px 8px 6px 10px;
+		cursor: pointer;
+		user-select: none;
+		box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+		transition: background 0.15s;
+	}
+	.route-chip:hover { background: rgba(35, 35, 35, 0.95); }
+
+	.chip-icon { font-size: 16px; color: #6faff5; }
+
+	.chip-time {
+		font-size: 13px;
+		font-weight: 600;
+		color: #eee;
+		white-space: nowrap;
+	}
+
+	.chip-clear-btn {
+		background: none;
+		border: none;
+		cursor: pointer;
+		color: #555;
+		padding: 2px;
+		display: flex;
+		align-items: center;
+		border-radius: 50%;
+		transition: color 0.15s, background 0.15s;
+	}
+	.chip-clear-btn:hover { color: #f47474; background: rgba(255,255,255,0.06); }
+	.chip-clear-btn .material-icons { font-size: 14px; }
 
 	/* ── Profile selector ───────────────────────────────────────────────────── */
 	.profile-row {
