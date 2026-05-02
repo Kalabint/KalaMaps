@@ -623,6 +623,8 @@
 			height: calc(100vh - 60px);
 			border-radius: 12px;
 			overflow: hidden;
+		}
+		.sidebar.panel-open {
 			pointer-events: auto;
 		}
 	}
