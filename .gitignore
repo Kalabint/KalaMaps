@@ -35,4 +35,3 @@ future_position_stats/cert.pem
 future_position_stats/key.pem
 postgres-data/*
 postgis/data17*
-docker-compose.yml
