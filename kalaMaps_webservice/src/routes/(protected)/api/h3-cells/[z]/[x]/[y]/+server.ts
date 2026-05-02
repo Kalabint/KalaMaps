@@ -75,7 +75,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats_all" s
+      FROM kalamaps_h3_stats_all s
       WHERE s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
@@ -86,7 +86,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats_by_dir" s
+      FROM kalamaps_h3_stats_by_dir s
       WHERE s.direction_bin = ${directionBin}::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
@@ -98,7 +98,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats_24h" s
+      FROM kalamaps_h3_stats_24h s
       WHERE s.hour_of_day = $5::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
@@ -110,7 +110,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats_24h_by_dir" s
+      FROM kalamaps_h3_stats_24h_by_dir s
       WHERE s.hour_of_day = $5::smallint
         AND s.direction_bin = ${directionBin}::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))

@@ -3,10 +3,10 @@
 -- CONCURRENTLY allows reads to continue during refresh (requires unique index on each view).
 --
 -- Refresh order and timing:
---   :05  all              (many rows,  lightest)
---   :10  by_dir           (many rows)
---   :20  24h              (many rows)
---   :30  24h_by_dir       (many rows,  heaviest — base views)
+--   :05  kalamaps_h3_stats_all              (many rows,  lightest)
+--   :10  kalamaps_h3_stats_by_dir           (many rows)
+--   :20  kalamaps_h3_stats_24h              (many rows)
+--   :30  kalamaps_h3_stats_24h_by_dir       (many rows,  heaviest — base views)
 --   :35  by_dir_r8        (many rows, all-time directional T2 tier)
 --   :38  by_dir_r10       (many  rows,  all-time directional T2 tier)
 --   :40  all_r8           (many rows,  T3 tier)
@@ -35,28 +35,28 @@ DELETE FROM cron.job WHERE jobname IN (
 SELECT cron.schedule(
   'refresh_h3_stats_all',
   '5 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_all"'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_all'
 );
 
 -- Per-direction view: refresh at :10
 SELECT cron.schedule(
   'refresh_h3_stats_by_dir',
   '10 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_by_dir"'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_by_dir'
 );
 
 -- 24h view: refresh at :20
 SELECT cron.schedule(
   'refresh_h3_stats_24h',
   '20 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_24h"'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_24h'
 );
 
 -- 24h+direction view: heaviest base view — refresh at :30
 SELECT cron.schedule(
   'refresh_h3_stats_24h_by_dir',
   '30 * * * *',
-  'REFRESH MATERIALIZED VIEW CONCURRENTLY "kalaMaps_h3_Stats_24h_by_dir"'
+  'REFRESH MATERIALIZED VIEW CONCURRENTLY kalamaps_h3_stats_24h_by_dir'
 );
 
 -- All-time directional views (T2 tier): refresh after base by_dir at :10
