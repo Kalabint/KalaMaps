@@ -195,6 +195,7 @@ export async function GET(event: RequestEvent) {
 		logger.debug(
 			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse}${directionBin !== null ? ` dir=${directionBin}` : ''}`
 		);
+		await client.query("SET LOCAL statement_timeout = '30s'");
 		const result = await client.query(sql, queryParams);
 		return new Response(JSON.stringify(result.rows), {
 			status: 200,

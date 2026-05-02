@@ -1,13 +1,3 @@
--- Materialized views for H3 heatmap tile queries.
---
---
--- Each view pre-computes h3_cell_to_parent at all display resolutions (r4..r12)
--- so the viewport filter becomes a pure index scan (no function call per row).
--- UNIQUE indexes are required for REFRESH MATERIALIZED VIEW CONCURRENTLY.
---
--- Create the base table if it doesn't exist yet (ingestor may not have started).
--- The ingestor's own CREATE TABLE IF NOT EXISTS is a no-op once this runs.
--- Mat-views are created empty here and populated once data arrives.
 CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_Stats" (
     h3_index        BIGINT      NOT NULL,
     time_bin        SMALLINT    NOT NULL,
@@ -28,7 +18,6 @@ CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_Stats" (
 DO $$
 BEGIN
 
-  -- ── 1. All-time, no direction (m2 included for route-eta Welford variance) ──
   IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'kalamaps_h3_stats_all') THEN
     CREATE MATERIALIZED VIEW kalamaps_h3_stats_all AS
     SELECT
@@ -55,7 +44,6 @@ BEGIN
     RAISE NOTICE 'Created kalamaps_h3_stats_all';
   END IF;
 
-  -- ── 2. All-time, per direction ───────────────────────────────────────────
   IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'kalamaps_h3_stats_by_dir') THEN
     CREATE MATERIALIZED VIEW kalamaps_h3_stats_by_dir AS
     SELECT
@@ -81,7 +69,6 @@ BEGIN
     RAISE NOTICE 'Created kalamaps_h3_stats_by_dir';
   END IF;
 
-  -- ── 3. Hour-of-day, no direction ────────────────────────────────────────
   IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'kalamaps_h3_stats_24h') THEN
     CREATE MATERIALIZED VIEW kalamaps_h3_stats_24h AS
     SELECT
@@ -107,7 +94,6 @@ BEGIN
     RAISE NOTICE 'Created kalamaps_h3_stats_24h';
   END IF;
 
-  -- ── 4. Hour-of-day, per direction ───────────────────────────────────────
   IF NOT EXISTS (SELECT 1 FROM pg_matviews WHERE matviewname = 'kalamaps_h3_stats_24h_by_dir') THEN
     CREATE MATERIALIZED VIEW kalamaps_h3_stats_24h_by_dir AS
     SELECT

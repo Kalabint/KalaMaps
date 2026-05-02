@@ -1,0 +1,42 @@
+import { json, error, type RequestEvent } from '@sveltejs/kit';
+import { logger } from '$lib/logger';
+
+/**
+ * GET /api/reachability?lat=&lon=&minutes=
+ * Proxy to the fuposta Python service /api/reachability endpoint.
+ * Returns H3 res-8 cells reachable within the given travel-time budget.
+ */
+export const GET = async (event: RequestEvent) => {
+	const { url } = event;
+	const reqId = Math.random().toString(36).substring(2, 8);
+
+	const lat     = url.searchParams.get('lat');
+	const lon     = url.searchParams.get('lon');
+	const minutes = url.searchParams.get('minutes');
+
+	if (!lat || !lon) {
+		throw error(400, 'Missing required parameters: lat and lon');
+	}
+
+	const upstream = new URL('http://future_position_stats:5000/api/reachability');
+	upstream.searchParams.set('lat', lat);
+	upstream.searchParams.set('lon', lon);
+	if (minutes) upstream.searchParams.set('minutes', minutes);
+
+	logger.debug(`API /reachability PROXY [${reqId}]`, { url: upstream.toString() });
+
+	try {
+		const res  = await fetch(upstream.toString());
+		const data = await res.json();
+
+		if (!res.ok) {
+			logger.error(`API /reachability PROXY [${reqId}]: upstream error`, { status: res.status, data });
+			return json(data, { status: res.status });
+		}
+
+		return json(data);
+	} catch (e: any) {
+		logger.error(`API /reachability PROXY [${reqId}]: fetch failed`, { error: e.message });
+		throw error(502, 'Bad Gateway: could not reach statistics service');
+	}
+};

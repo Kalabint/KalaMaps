@@ -1,38 +1,4 @@
-"""
-fuposta.py — v7
-===============
-Queries kalaMaps_h3_Stats (streaming Welford + tdigest accumulators).
-
-Endpoints:
-  GET  /api/query?lat=&lon=&course=&detail=full   — live position stats
-  POST /api/route-eta                             — historical ETA for an OSRM route
-  GET  /api/predict-path?lat=&lon=&course=&steps= — future path prediction
-
-/api/query response modes:
-  course provided        → stats for nearest bin (current cell) + nearest bin (next cell)
-  course omitted         → all-direction aggregate for the cell
-  course + detail=full   → all 12 direction bins (routing / full profile use case)
-
-/api/query fallback cascade (6 tiers, single DB round-trip via UNION ALL):
-  Tier 1 — exact hour-of-week (time_bin = dow*24+hour),       n >= T1
-  Tier 2 — same clock-hour across all weekdays,               n >= T2
-  Tier 3 — all-time for this cell,                            n >= T3
-  Tier 4 — h3_grid_disk ring-1 neighbors, hour-of-week,       n >= T4
-  Tier 5 — h3_grid_disk ring-1 neighbors, hour-of-day,        n >= T4
-  Tier 6 — h3_grid_disk ring-1 neighbors, all-time,           n >= T4
-
-/api/route-eta fallback cascade (3 tiers, mat-view batch query):
-  T1 — exact hour-of-day + H3-aligned direction bin pair  (kalamaps_h3_stats_24h_by_dir_r10)
-  T2 — all-time           + H3-aligned direction bin pair  (kalamaps_h3_stats_by_dir_r10)
-  T3 — all-time           + any direction                  (kalamaps_h3_stats_all_r10)
-  Gaps (no tier match) filled by averaging adjacent route-cell speeds.
-
-v7 changes vs v6:
-  - H3 geometry extracted to h3_utils.py (DRY with ingestor)
-  - Added /api/route-eta  (POST)
-  - Added /api/predict-path (GET)
-"""
-
+import heapq
 import math
 import os
 import time
@@ -59,17 +25,14 @@ DB_CONFIG = {
 
 H3_RES = 12
 
-# ── /api/query fallback thresholds ────────────────────────────────────────────
-T1 = 25   # hour_of_week
-T2 = 30   # hour_of_day
-T3 = 25   # all_time
-T4 = 10   # grid_disk tiers 4/5/6
+T1 = 25
+T2 = 30
+T3 = 25
+T4 = 10
 
-# ── /api/route-eta threshold ──────────────────────────────────────────────────
-N_FLOOR = 10   # minimum observations to trust a mat-view cell
+N_FLOOR = 10
 
-# ── /api/predict-path config ──────────────────────────────────────────────────
-TIME_STEP_S = 10   # seconds of travel per step (12 steps = 120 s horizon)
+TIME_STEP_S = 10
 MAX_STEPS   = 24
 
 TIER_LABELS = {
@@ -106,8 +69,6 @@ def test():
     return 'test success'
 
 
-# ── Stats derivation ───────────────────────────────────────────────────────────
-
 def derive_stats(row: dict, resolution: str, bin_bearing: float = None) -> dict:
     n         = row['n']
     sum_speed = row['sum_speed']
@@ -140,8 +101,6 @@ def derive_stats(row: dict, resolution: str, bin_bearing: float = None) -> dict:
         out['iqr'] = round(pcts[3] - pcts[1], 2)
     return out
 
-
-# ── /api/query SQL — single UNION ALL round-trip ──────────────────────────────
 
 _AGG = (
     "SUM(n)::bigint AS n, "
@@ -316,12 +275,6 @@ def _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour):
     )
 
 
-# ── /api/route-eta SQL ─────────────────────────────────────────────────────────
-#
-# route_cells VALUES are unique per cell (Python pre-aggregates dist_m).
-# Direction bins are H3-aligned via h3_utils.bin_pair — matches what ingestor stored.
-# tdigest_percentile subquery uses fuposta's established scalar-aggregate pattern.
-
 SQL_ROUTE_ETA = """
 WITH
   route_cells(cell, dbin_a, dbin_b, dist_m) AS (VALUES {values}),
@@ -350,7 +303,6 @@ WITH
     HAVING SUM(s.n) >= {n_floor}
   ),
   t3 AS (
-    -- All-direction, all-time: used for mean fallback AND variance (most observations)
     SELECT rc.cell,
            s.n::bigint AS n,
            s.sum_speed AS ss,
@@ -383,10 +335,7 @@ LEFT   JOIN t3 ON t3.cell = rc.cell
 """
 
 
-# ── Gap-fill helper ────────────────────────────────────────────────────────────
-
 def _gap_fill(values: list) -> list:
-    """Fill None entries with the average of nearest non-None past/forward neighbors."""
     result = list(values)
     for i, v in enumerate(result):
         if v is None:
@@ -400,8 +349,6 @@ def _gap_fill(values: list) -> list:
                 result[i] = nxt
     return result
 
-
-# ── /api/query ─────────────────────────────────────────────────────────────────
 
 @blueprint.route('/query', methods=['GET'])
 def query():
@@ -525,20 +472,13 @@ def query():
         _pool.putconn(conn)
 
 
-# ── /api/route-eta ─────────────────────────────────────────────────────────────
-
 @blueprint.route('/route-eta', methods=['POST'])
 def route_eta():
-    """Compute personalized ETA for an OSRM route from historical H3 speed data.
-
-    Body: { "coords": [[lon, lat], ...] }  (raw OSRM geometry array)
-    """
     body   = request.get_json(force=True, silent=True) or {}
     coords = body.get('coords')
     if not coords or len(coords) < 2:
         return jsonify({'error': 'coords must be a list of at least 2 [lon, lat] pairs'}), 400
 
-    # Optional OSRM baseline — used as fallback speed for cells with no H3 data
     osrm_speed_kmh: float | None = None
     try:
         d_s = float(body['osrm_duration_s'])
@@ -548,9 +488,6 @@ def route_eta():
     except (KeyError, TypeError, ValueError):
         pass
 
-    # ── Build per-segment data ────────────────────────────────────────────────
-    # seg_cell_full / seg_dist_full: one entry per coord pair (None for skipped).
-    # segments: only non-trivial segments, fed to the batch SQL query.
     segments     = []
     seg_cell_full: list[int | None]   = []
     seg_dist_full: list[float]        = []
@@ -574,7 +511,6 @@ def route_eta():
     if not segments:
         return jsonify({'error': 'Route too short'}), 400
 
-    # ── Aggregate by cell (first-occurrence dbin pair; sum dist_m) ────────────
     ordered_cells: list[int]        = []
     cell_dbin:     dict[int, tuple] = {}
     cell_dist:     dict[int, float] = {}
@@ -593,7 +529,6 @@ def route_eta():
         for c in ordered_cells
     )
 
-    # ── Single batch query against mat-views ──────────────────────────────────
     conn = _pool.getconn()
     cur  = conn.cursor()
     try:
@@ -603,7 +538,6 @@ def route_eta():
         cur.close()
         _pool.putconn(conn)
 
-    # ── Map DB results → per-cell dicts ───────────────────────────────────────
     db_results: dict[int, dict] = {}
     cells_matched = 0
     for cell_int, dist_m, speed_kmh, tier, m2, n_all in db_rows:
@@ -618,7 +552,6 @@ def route_eta():
         if speed_kmh is not None:
             cells_matched += 1
 
-    # ── Gap-fill speeds; OSRM fallback for unmatched cells ────────────────────
     def _fill(vals, fallback):
         result = _gap_fill(vals)
         if fallback is not None:
@@ -631,21 +564,10 @@ def route_eta():
     if all(s is None for s in speeds):
         return jsonify({'error': 'No historical speed data for this route'}), 404
 
-    # ── Compute ETA (per r12) + route σ via r8-grouped Welford variance ────────
-    #
-    # ETA: Σ d_i/v_i per r12 cell (fine-grained speed accuracy).
-    # Variance: grouped by r8 parent (~750 m cells). Adjacent r12 cells within
-    # the same r8 segment share the same congestion state, so treating them as
-    # one unit avoids the independence assumption that underestimates variance.
-    #
-    # Parallel Welford combination within each r8 group:
-    #   m2_combined = Σm2_i + Σ(ss_i²/n_i) − (Σss_i)²/Σn_i
-    # Delta method per group:  Var(d_grp/v_grp) ≈ (d_grp/μ_grp²)² × σ²_grp
     eta_s       = 0.0
     w_speed_sum = 0.0
     w_speed_den = 0.0
 
-    # r8 variance accumulators keyed by r8 parent integer
     r8_groups: dict[int, dict] = {}
 
     for i, (dist, speed) in enumerate(zip(dists, speeds)):
@@ -677,7 +599,6 @@ def route_eta():
             g['ss']       += ss
             g['valid']     = True
 
-    # Combine r8 groups → route variance
     route_var = 0.0
     for g in r8_groups.values():
         if not g['valid'] or g['n'] <= 1 or g['dist'] <= 0:
@@ -697,10 +618,6 @@ def route_eta():
     eta_min_s = max(eta_s - 1.96 * route_sigma, eta_s * 0.5)
     eta_max_s = eta_s + 1.96 * route_sigma
 
-    # ── Build eta_profile: seconds remaining from each coord index to end ─────
-    # eta_profile[i] = time to travel coords[i..end] using historical speeds.
-    # Allows the frontend to snap device position to the nearest coord and do a
-    # direct lookup instead of re-computing ETA from a single average speed.
     cell_speed_map: dict[int, float] = {}
     for i, c in enumerate(ordered_cells):
         if speeds[i] is not None:
@@ -729,19 +646,8 @@ def route_eta():
     })
 
 
-# ── /api/predict-path ──────────────────────────────────────────────────────────
-
 @blueprint.route('/predict-path', methods=['GET'])
 def predict_path():
-    """Predict next N steps of travel using historical H3 speed + heading data.
-
-    Query params: lat, lon, course (default 0), steps (default 12, max 24)
-
-    Each step = TIME_STEP_S seconds; position advances by (speed / 3.6 * TIME_STEP_S)
-    metres along the cell's historical mean_heading.  Stops if no tier resolves.
-
-    Response: { segments: [{lon, lat, speed_kmh, heading, eta_s, tier}], horizon_s }
-    """
     lat    = request.args.get('lat',    type=float)
     lon    = request.args.get('lon',    type=float)
     course = request.args.get('course', type=float, default=0.0)
@@ -811,6 +717,149 @@ def predict_path():
     return jsonify({
         'segments':  segments,
         'horizon_s': len(segments) * TIME_STEP_S,
+    })
+
+
+FLOOD_FILL_RES  = 10
+MAX_FILL_CELLS  = 100_000
+_DIJKSTRA_BATCH = 200
+
+_FILL_MIN_OBS_R10 = 5
+_FILL_MIN_OBS_R8  = 50
+_FILL_MAX_SPEED   = 400.0
+
+_SQL_FILL_R10 = """
+SELECT cell_r10,
+       sum_speed / NULLIF(n::float8, 0) AS spd
+FROM   kalamaps_h3_stats_all_r10
+WHERE  cell_r10 = ANY(%s)
+  AND  n >= %s
+  AND  sum_speed / NULLIF(n::float8, 0) <= %s
+"""
+
+_SQL_FILL_R8 = """
+SELECT cell_r8,
+       sum_speed / NULLIF(n::float8, 0) AS spd
+FROM   kalamaps_h3_stats_all_r8
+WHERE  cell_r8 = ANY(%s)
+  AND  n >= %s
+  AND  sum_speed / NULLIF(n::float8, 0) <= %s
+"""
+
+_SQL_TOUCHED_R10 = """
+SELECT cell_r10
+FROM   kalamaps_h3_stats_all_r10
+WHERE  cell_r10 = ANY(%s)
+  AND  n >= 1
+"""
+
+
+def _speeds_for_cells(cells: list, conn) -> dict:
+    if not cells:
+        return {}
+
+    cur = conn.cursor()
+    result: dict[str, float] = {}
+    remaining = list(cells)
+
+    int_to_str = {int(c, 16): c for c in remaining}
+    cur.execute(_SQL_FILL_R10, (list(int_to_str.keys()), _FILL_MIN_OBS_R10, _FILL_MAX_SPEED))
+    for row in cur.fetchall():
+        if row[1] is not None and row[0] in int_to_str:
+            result[int_to_str[row[0]]] = float(row[1])
+    remaining = [c for c in remaining if c not in result]
+
+    if remaining:
+        cur.execute(_SQL_TOUCHED_R10, (list(int_to_str.keys()),))
+        touched = {row[0] for row in cur.fetchall()}
+        bridge = [c for c in remaining if int(c, 16) in touched]
+
+        if bridge:
+            r8_to_r10: dict[int, list[str]] = {}
+            for c in bridge:
+                parent = int(h3.cell_to_parent(c, 8), 16)
+                r8_to_r10.setdefault(parent, []).append(c)
+
+            cur.execute(_SQL_FILL_R8, (list(r8_to_r10.keys()), _FILL_MIN_OBS_R8, _FILL_MAX_SPEED))
+            for row in cur.fetchall():
+                if row[1] is not None and row[0] in r8_to_r10:
+                    spd = float(row[1])
+                    for child in r8_to_r10[row[0]]:
+                        result[child] = spd
+
+    cur.close()
+    return result
+
+
+@blueprint.route('/reachability', methods=['GET'])
+def reachability():
+    lat     = request.args.get('lat',     type=float)
+    lon     = request.args.get('lon',     type=float)
+    minutes = request.args.get('minutes', type=float, default=20.0)
+
+    if lat is None or lon is None:
+        return jsonify({'error': 'lat and lon are required'}), 400
+
+    minutes    = min(max(minutes, 1.0), 60.0)
+    t_start    = time.time()
+    start_cell = h3.latlng_to_cell(lat, lon, FLOOD_FILL_RES)
+
+    heap        = [(0.0, start_cell)]
+    visited     = {}
+    speed_cache = {}
+
+    conn = _pool.getconn()
+    try:
+        while heap and len(visited) < MAX_FILL_CELLS:
+            batch:    list[tuple[float, str]] = []
+            uncached: set[str]               = set()
+
+            while heap and len(batch) < _DIJKSTRA_BATCH:
+                cost, cell = heapq.heappop(heap)
+                if cell in visited:
+                    continue
+                if cost > minutes:
+                    heap.clear()
+                    break
+                batch.append((cost, cell))
+                for nb in set(h3.grid_disk(cell, 1)) - {cell}:
+                    if nb not in speed_cache:
+                        uncached.add(nb)
+
+            if uncached:
+                fetched = _speeds_for_cells(list(uncached), conn)
+                for nb in uncached:
+                    speed_cache[nb] = fetched.get(nb)
+
+            for cost, cell in batch:
+                if cell in visited:
+                    continue
+                visited[cell] = cost
+                clat, clon = h3.cell_to_latlng(cell)
+                for nb in set(h3.grid_disk(cell, 1)) - {cell}:
+                    if nb in visited:
+                        continue
+                    speed_kmh = speed_cache.get(nb)
+                    if speed_kmh is None:
+                        continue
+                    nlat, nlon = h3.cell_to_latlng(nb)
+                    dist_m   = h3_utils.haversine_m(clon, clat, nlon, nlat)
+                    new_cost = cost + (dist_m / 1000.0) / speed_kmh * 60.0
+                    if new_cost <= minutes:
+                        heapq.heappush(heap, (new_cost, nb))
+    finally:
+        _pool.putconn(conn)
+
+    elapsed_ms = (time.time() - t_start) * 1000
+    return jsonify({
+        'origin_cell': start_cell,
+        'max_minutes': minutes,
+        'cell_count':  len(visited),
+        'elapsed_ms':  round(elapsed_ms, 1),
+        'cells': [
+            {'h3_index': c, 'minutes': round(v, 2)}
+            for c, v in visited.items()
+        ],
     })
 
 
