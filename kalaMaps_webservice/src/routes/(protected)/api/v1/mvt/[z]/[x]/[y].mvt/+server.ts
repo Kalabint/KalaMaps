@@ -1,16 +1,10 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import { mvtConfig, kalaMapsLayerConfig, traccarConfig } from '$lib/config';
+import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { sessionCache } from '$lib/server/sessionCache';
-
-// Define the expected structure of a device object from Traccar API
-interface TraccarDevice {
-	id: number;
-	// Add other fields if needed
-}
-
 import { pool } from '$lib/server/db';
+import { authenticateAndAuthorize } from '$lib/server/traccarAuth';
+import { buildMvtQuery } from '$lib/server/queries/mvt';
 
 // Get the appropriate source table and tolerance for a zoom level
 interface SourceInfo {
@@ -51,148 +45,6 @@ function getSourceTable(zoom: number, densityFactor: number | null = null): Sour
 	};
 }
 
-interface AuthResult {
-	authorized: boolean;
-	reason?: string;
-	// userId?: number; // We don't have user ID easily here, focus on device IDs
-	allowedDeviceIds?: number[];
-}
-
-// Updated Authentication and Authorization using Cache
-async function authenticateAndAuthorize(
-	event: RequestEvent,
-	fetchFn: typeof fetch
-): Promise<AuthResult> {
-	const reqId = Math.random().toString(36).substring(2, 8);
-	const { locals } = event;
-
-	// Auth is handled by hooks.server.ts, but defensively handle missing token
-	if (!locals.traccarToken) {
-		logger.warn(`MVT Auth [${reqId}]: Missing Traccar token in locals`, {
-			userId: locals.user?.sub
-		});
-		return {
-			authorized: false,
-			reason: 'Missing Traccar token in session'
-		};
-	}
-
-	const traccarToken = locals.traccarToken;
-	const cacheKey = traccarToken;
-	logger.debug(`MVT Auth START [${reqId}]`, { userId: locals.user?.sub });
-
-	// --- 1. Check Cache for Authorized Devices (performance optimization) ---
-	const { data: cachedData, needsDeviceRefresh } = sessionCache.get(cacheKey);
-	let trulyAuthorizedIdsSet: Set<number> | null = null;
-
-	if (cachedData?.authorizedDeviceIds && !needsDeviceRefresh) {
-		logger.debug(`MVT Auth [${reqId}]: Using cached device IDs`, {
-			count: cachedData.authorizedDeviceIds.length
-		});
-		trulyAuthorizedIdsSet = new Set(cachedData.authorizedDeviceIds);
-	} else {
-		logger.debug(
-			`MVT Auth [${reqId}]: Cache miss or device refresh needed. Fetching from Traccar...`,
-			{
-				hasCachedData: !!cachedData,
-				needsDeviceRefresh
-			}
-		);
-		// --- 3. Fetch Authorized Devices from Traccar (if needed) ---
-		const targetUrl = `${traccarConfig.apiUrl}/devices`;
-		const authHeaders = {
-			Authorization: `Bearer ${traccarToken}`
-		};
-		let traccarResponse;
-		try {
-			traccarResponse = await fetchFn(targetUrl, {
-				// Use fetchFn
-				method: 'GET',
-				headers: { ...authHeaders, Accept: 'application/json' }
-			});
-
-			if (!traccarResponse.ok) {
-				logger.warn(`MVT Auth [${reqId}]: Traccar /devices call failed`, {
-					status: traccarResponse.status,
-					statusText: traccarResponse.statusText
-				});
-				// Don't invalidate entire session, just fail this request
-				return {
-					authorized: false,
-					reason: `Failed to fetch authorized devices: ${traccarResponse.statusText}`
-				};
-			}
-
-			const devicesData: TraccarDevice[] = await traccarResponse.json();
-			if (!Array.isArray(devicesData)) {
-				logger.error(`MVT Auth [${reqId}]: Traccar /devices response was not an array.`);
-				return { authorized: false, reason: 'Invalid response format from authorization server' };
-			}
-
-			const fetchedDeviceIds = devicesData.map((d) => d.id).filter((id) => typeof id === 'number');
-			trulyAuthorizedIdsSet = new Set(fetchedDeviceIds);
-			logger.debug(`MVT Auth [${reqId}]: Fetched authorized device IDs from Traccar`, {
-				count: trulyAuthorizedIdsSet.size
-			});
-
-			// --- 3a. Update Cache ---
-			sessionCache.setDeviceIds(cacheKey, fetchedDeviceIds);
-		} catch (fetchError: any) {
-			logger.error(`MVT Auth [${reqId}]: Error fetching authorized devices from Traccar`, {
-				message: fetchError.message
-			});
-			// If fetch fails, we can't authorize based on devices
-			return {
-				authorized: false,
-				reason: 'Could not connect to authorization server to verify devices'
-			};
-		}
-	}
-
-	if (trulyAuthorizedIdsSet === null) {
-		// This case should ideally not happen if logic above is correct
-		logger.error(`MVT Auth [${reqId}]: Failed to determine authorized devices.`);
-		return { authorized: false, reason: 'Internal error verifying device authorization' };
-	}
-
-	// --- 4. Get Requested Device IDs from URL ---
-	const requestedDeviceIdsStr = event.url.searchParams.get('device_ids');
-	if (!requestedDeviceIdsStr) {
-		logger.debug(`MVT Auth [${reqId}]: No device_ids param, returning all authorized`, {
-			count: trulyAuthorizedIdsSet.size
-		});
-		return {
-			authorized: true,
-			allowedDeviceIds: Array.from(trulyAuthorizedIdsSet)
-		};
-	}
-
-	const requestedDeviceIds = requestedDeviceIdsStr
-		.split(',')
-		.map((id) => parseInt(id.trim()))
-		.filter((id) => !isNaN(id));
-
-	if (requestedDeviceIds.length === 0) {
-		logger.warn(`MVT Auth [${reqId}]: Invalid device_ids format or empty list`, {
-			input: requestedDeviceIdsStr
-		});
-		return { authorized: false, reason: 'Invalid or empty device_ids format' };
-	}
-	// logger.debug(`MVT Auth [${reqId}]: Parsed requested device IDs`, { count: requestedDeviceIds.length });
-
-	// --- 5. Intersect Requested with Authorized ---
-	const allowedDeviceIds = requestedDeviceIds.filter((id) => trulyAuthorizedIdsSet!.has(id)); // Use non-null assertion as we check above
-
-	logger.debug(`MVT Auth [${reqId}]: Filtered allowed device IDs`, {
-		count: allowedDeviceIds.length
-	});
-
-	// --- 6. Return Result ---
-	return {
-		authorized: true,
-		allowedDeviceIds: allowedDeviceIds
-	};
-}
 
 export async function GET(event: RequestEvent) {
 	try {
@@ -258,66 +110,7 @@ export async function GET(event: RequestEvent) {
 		}
 
 		// --- 4. Generate MVT ---
-		const query = `
-            WITH bounds AS (
-                SELECT 
-                    ST_TileEnvelope($1::integer, $2::integer, $3::integer) AS bbox_3857,
-                    ST_Transform(ST_TileEnvelope($1::integer, $2::integer, $3::integer), 4326) AS bbox_4326
-            ),
-            transformed AS (
-                SELECT 
-                    p.deviceid,
-                    p.geom,
-                    extract(epoch from p.fixtime)::integer AS "timestamp", -- Quoted timestamp
-                    p.speed::float,
-                    p.course::float AS direction,
-                    p.altitude::float,
-                    ST_Transform(p.geom, 3857) AS geom_3857
-                FROM "${sourceTable}" p, bounds
-                WHERE p.deviceid = ANY($4) -- Use the AUTHORIZED device IDs
-                  AND p.fixtime BETWEEN $5 AND $6
-                  AND ST_Intersects(p.geom, bounds.bbox_4326)
-            ),
-            snapped AS (
-                SELECT
-                    *,
-                    ST_SnapToGrid(geom_3857, $7::float) AS snapped_geom -- Use dynamic tolerance
-                FROM transformed
-            ),
-            ranked AS (
-                SELECT
-                    deviceid,
-                    geom,
-                    "timestamp",
-                    speed,
-                    direction,
-                    snapped_geom,
-                    ROW_NUMBER() OVER (PARTITION BY deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn
-                FROM snapped
-            ),
-            filtered AS (
-                SELECT * FROM ranked WHERE rn = 1
-            ),
-            mvt_geom AS (
-                SELECT
-                    ST_AsMVTGeom(
-                        ST_Transform(filtered.geom, 3857),
-                        bounds.bbox_3857,
-                        ${mvtConfig.extent},
-                        ${mvtConfig.buffer},
-                        ${mvtConfig.clip}
-                    ) AS geom,
-                    filtered.deviceid,
-                    filtered."timestamp",
-                    filtered.speed,
-                    filtered.direction
-                FROM filtered, bounds
-            )
-            SELECT
-                (SELECT ST_AsMVT(mvt_geom.*, 'base_features', ${mvtConfig.extent}) FROM mvt_geom) AS mvt,
-                (SELECT count(*) FROM transformed)::integer AS count_before_thinning,
-                (SELECT count(*) FROM filtered)::integer AS count_after_thinning;
-        `;
+		const query = buildMvtQuery(sourceTable);
 
 		const client = await pool.connect();
 		try {

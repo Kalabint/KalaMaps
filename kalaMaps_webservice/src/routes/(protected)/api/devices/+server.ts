@@ -1,15 +1,7 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { traccarConfig } from '$lib/config';
-
-// Define the expected structure of a device object from Traccar API
-interface TraccarDevice {
-	id: number;
-	// Add other fields if needed, but we only care about id for now
-	name?: string;
-	uniqueId?: string;
-	// ... other properties
-}
+import type { TraccarDevice } from '$lib/server/traccarAuth';
 
 export async function GET(event: RequestEvent) {
 	const { locals, fetch: svelteFetch } = event;
