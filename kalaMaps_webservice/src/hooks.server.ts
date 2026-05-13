@@ -78,8 +78,7 @@ try {
 
 	const userData = await response.json();
 
-	// Update cache with fresh user data
-	sessionCache.set(traccarToken, { user: userData }, url.pathname);
+	sessionCache.set(traccarToken, { user: userData });
 
 	// Store user in event.locals for all routes to access
 	event.locals.user = userData;
@@ -96,7 +95,7 @@ try {
 		throw err; // Re-throw redirects
 	}
 	logger.error('Auth middleware error', { error: err.message });
-	cookies.delete('traccarToken', { path: '/' });
+	cookies.delete('traccar_token', { path: '/' });
 	sessionCache.delete(traccarToken);
 	// Preserve full path and URL parameters when redirecting to login
 	const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
