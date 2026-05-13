@@ -1,7 +1,8 @@
+import { fupostaConfig } from '$lib/config';
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { logger } from '$lib/logger';
+import { logger, genReqId } from '$lib/logger';
 
-const FUPOSTA_URL = 'http://future_position_stats:5000/api/route-eta';
+const FUPOSTA_URL = fupostaConfig.baseUrl + '/api/route-eta';
 
 /**
  * POST /api/route-eta
@@ -14,7 +15,7 @@ const FUPOSTA_URL = 'http://future_position_stats:5000/api/route-eta';
  * and ETA arithmetic happen in the Python service.
  */
 export const POST = async (event: RequestEvent) => {
-	const reqId = Math.random().toString(36).substring(2, 8);
+	const reqId = genReqId();
 
 	let body: unknown;
 	try {

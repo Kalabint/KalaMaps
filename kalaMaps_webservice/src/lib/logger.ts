@@ -19,6 +19,10 @@ function formatMessage(level: LogLevel, message: string, ...args: unknown[]): st
 		.join(' ')}`;
 }
 
+export function genReqId(): string {
+	return Math.random().toString(36).substring(2, 8);
+}
+
 export const logger = {
 	debug: (message: string, ...args: unknown[]): void => {
 		if (currentLogLevel <= LOG_LEVELS.debug) {

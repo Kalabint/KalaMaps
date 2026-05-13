@@ -1,5 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { logger } from '$lib/logger';
+import { logger, genReqId } from '$lib/logger';
 import { traccarConfig } from '$lib/config';
 import { sessionCache } from '$lib/server/sessionCache';
 
@@ -27,7 +27,7 @@ export async function authenticateAndAuthorize(
 	event: RequestEvent,
 	fetchFn: typeof fetch
 ): Promise<AuthResult> {
-	const reqId = Math.random().toString(36).substring(2, 8);
+	const reqId = genReqId();
 	const { locals } = event;
 
 	if (!locals.traccarToken) {

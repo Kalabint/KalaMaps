@@ -1,92 +1,59 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { logger } from '$lib/logger';
+import { logger, genReqId } from '$lib/logger';
 import { traccarConfig } from '$lib/config';
 import type { TraccarDevice } from '$lib/server/traccarAuth';
 
 export async function GET(event: RequestEvent) {
 	const { locals, fetch: svelteFetch } = event;
-	const reqId = Math.random().toString(36).substring(2, 8);
-	logger.debug(`API /api/devices START [${reqId}]`, { userId: locals.user?.sub });
+	const reqId = genReqId();
+	logger.debug(`API /api/devices [${reqId}]`, { userId: locals.user?.sub });
 
-	// Auth is handled by hooks.server.ts, just use the token from locals
 	const traccarToken = locals.traccarToken!;
-	
-	// Fetch devices from external Traccar API using config
 	const targetUrl = `${traccarConfig.apiUrl}/devices`;
-	logger.debug(`API /api/devices [${reqId}]: Fetching from external Traccar`, { url: targetUrl });
 
 	let traccarResponse;
 	try {
-		const response = await svelteFetch(traccarConfig.apiUrl + '/devices', {
-			method: 'GET',
-			headers: {
-				'Authorization': `Bearer ${traccarToken}`,
-				'Accept': 'application/json'
-			}
+		traccarResponse = await svelteFetch(targetUrl, {
+			headers: { Authorization: `Bearer ${traccarToken}`, Accept: 'application/json' }
 		});
-		traccarResponse = response;
 	} catch (fetchError: any) {
-		logger.error(`API /api/devices [${reqId}]: Fetch error connecting to Traccar`, {
+		logger.error(`API /api/devices [${reqId}]: fetch failed`, {
 			message: fetchError.message,
-			cause: fetchError.cause,
 			url: targetUrl
 		});
 		throw error(502, 'Bad Gateway: Could not connect to Traccar API');
 	}
 
-	logger.debug(`API /api/devices [${reqId}]: Received response from Traccar`, {
-		status: traccarResponse.status,
-		statusText: traccarResponse.statusText
-	});
-
-	// 3. Check Traccar Response Status
 	if (!traccarResponse.ok) {
-		// Attempt to read body for more info, but don't fail if it's empty/not json
-		let errorBody = await traccarResponse.text().catch(() => 'Could not read error body');
-		logger.warn(`API /api/devices [${reqId}]: Traccar API returned non-OK status`, {
+		const body = await traccarResponse.text().catch(() => '');
+		logger.warn(`API /api/devices [${reqId}]: Traccar non-OK`, {
 			status: traccarResponse.status,
-			statusText: traccarResponse.statusText,
-			body: errorBody.substring(0, 200) // Log snippet of body
+			body: body.substring(0, 200)
 		});
-		// Forward the status code if possible, otherwise use 502
 		const statusCode =
 			traccarResponse.status >= 400 && traccarResponse.status < 600 ? traccarResponse.status : 502;
 		throw error(statusCode, `Traccar API Error: ${traccarResponse.statusText}`);
 	}
 
-	// 4. Parse JSON Response
 	let devicesData: TraccarDevice[];
 	try {
 		devicesData = await traccarResponse.json();
-	} catch (parseError: any) {
-		logger.error(`API /api/devices [${reqId}]: Failed to parse JSON response from Traccar`, {
-			message: parseError.message
-		});
+	} catch {
 		throw error(500, 'Internal Server Error: Invalid response from Traccar API');
 	}
 
-	// 5. Validate and Prepare Device Data for Frontend
 	if (!Array.isArray(devicesData)) {
-		logger.error(`API /api/devices [${reqId}]: Traccar response was not an array`, {
-			responseType: typeof devicesData
-		});
 		throw error(500, 'Internal Server Error: Unexpected response format from Traccar API');
 	}
 
-	// Filter and map to ensure basic structure and required fields
 	const frontendDevices = devicesData
 		.filter((device) => device && typeof device.id === 'number' && !isNaN(device.id))
 		.map((device) => ({
 			id: device.id,
-			name: device.name ?? `Device ${device.id}`, // Provide a fallback name
-			// Optionally include other fields like uniqueId, disabled, etc.
+			name: device.name ?? `Device ${device.id}`,
 			disabled: device.disabled ?? false
 		}));
 
-	logger.debug(`API /api/devices [${reqId}]: Successfully fetched and prepared device data`, {
-		count: frontendDevices.length
-	});
-
-	// 6. Return the array of device objects
+	logger.debug(`API /api/devices [${reqId}]: ok`, { count: frontendDevices.length });
 	return json(frontendDevices);
 }
