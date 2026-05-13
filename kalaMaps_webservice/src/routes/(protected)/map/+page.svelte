@@ -36,6 +36,7 @@
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { createKalaMap } from '$lib/utils/mapInit';
 
 	// *** Live Data Imports ***
 	import {
@@ -363,57 +364,9 @@
 
 		if (!mapContainer) return;
 
-		// --- 1. Initialize MapLibre Base Map ---
-		map = new maplibregl.Map({
-			container: mapContainer,
-			style: 'https://tiles.openfreemap.org/styles/liberty',
-			center: [initialViewState.longitude, initialViewState.latitude],
-			zoom: initialViewState.zoom,
-			pitch: initialViewState.pitch,
-			bearing: initialViewState.bearing,
-			attributionControl: false // We'll add it manually
-		});
-
-		// --- 2. Initialize ViewportManager ---
+		map = createKalaMap(mapContainer, initialViewState);
 		viewportManager = new ViewportManager(map, initialViewState);
 		setViewportManager(viewportManager);
-
-		// Add standard map controls with custom positioning for mobile
-		const isMobile = window.matchMedia('(max-width: 767px)').matches;
-
-		// On mobile, move controls away from browser UI elements
-		if (isMobile) {
-			// For mobile, place navigation controls at top-left instead
-			map.addControl(new maplibregl.NavigationControl(), 'top-left');
-
-			// On mobile, place scale in a visible area
-			map.addControl(
-				new maplibregl.ScaleControl({
-					maxWidth: 100,
-					unit: 'metric'
-				}),
-				'bottom-left'
-			);
-
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
-		} else {
-			// Desktop controls in standard positions
-			map.addControl(new maplibregl.NavigationControl(), 'top-right');
-			map.addControl(
-				new maplibregl.ScaleControl({
-					maxWidth: 100,
-					unit: 'metric'
-				}),
-				'bottom-left'
-			);
-			map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
-		}
-		// --- 2. Setup MVT Data Source URL ---
-		// The actual device_ids string will be passed as a prop
-
-		// --- 3. Initialize DeckGLOverlay Component ---
-		// The component will add itself to the map via its own onMount
-		// We bind the component instance and pass props
 
 		map.on('load', () => {
 			// Ensure map is loaded before DeckGLOverlay tries to add itself

@@ -7,6 +7,7 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { createKalaMap } from '$lib/utils/mapInit';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -282,15 +283,10 @@
 	}
 
 	function flyToPos(pos: Position, zoom?: number) {
-		if (!map) return;
-		const MIN_SPEED_KMH = 5;
-		map.easeTo({
-			center: [pos.lng, pos.lat],
-			bearing: pos.speed >= MIN_SPEED_KMH ? pos.course : map.getBearing(),
-			pitch: 45,
-			...(zoom !== undefined ? { zoom } : {}),
-			duration: 80
-		});
+		viewportManager?.replayGoTo(
+			{ latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed },
+			zoom
+		);
 	}
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
@@ -406,28 +402,8 @@
 
 	onMount(() => {
 		if (!mapContainer) return;
-		const isMobile = browser && window.matchMedia('(max-width: 767px)').matches;
 
-		map = new maplibregl.Map({
-			container: mapContainer,
-			style: 'https://tiles.openfreemap.org/styles/liberty',
-			center: [initialViewState.longitude, initialViewState.latitude],
-			zoom: initialViewState.zoom,
-			pitch: initialViewState.pitch,
-			bearing: initialViewState.bearing,
-			attributionControl: false
-		});
-
-		if (isMobile) {
-			map.addControl(new maplibregl.NavigationControl(), 'top-left');
-			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
-		} else {
-			map.addControl(new maplibregl.NavigationControl(), 'top-right');
-			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
-		}
-
+		map = createKalaMap(mapContainer, initialViewState);
 		viewportManager = new ViewportManager(map, initialViewState);
 		setViewportManager(viewportManager);
 		map.on('load', () => setTimeout(() => map?.resize(), 100));

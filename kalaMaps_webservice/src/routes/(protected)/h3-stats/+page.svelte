@@ -8,6 +8,7 @@
 	import H3DirectionJoystick from '$lib/components/map/H3DirectionJoystick.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { createKalaMap } from '$lib/utils/mapInit';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -18,6 +19,7 @@
 	import { tileXY } from '$lib/utils/tileUtils';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
+	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	import {
@@ -352,28 +354,7 @@
 	onMount(() => {
 		if (!mapContainer) return;
 
-		const isMobile = browser && window.matchMedia('(max-width: 767px)').matches;
-
-		map = new maplibregl.Map({
-			container: mapContainer,
-			style: 'https://tiles.openfreemap.org/styles/liberty',
-			center: [initialViewState.longitude, initialViewState.latitude],
-			zoom: initialViewState.zoom,
-			pitch: initialViewState.pitch,
-			bearing: initialViewState.bearing,
-			attributionControl: false
-		});
-
-		if (isMobile) {
-			map.addControl(new maplibregl.NavigationControl(), 'top-left');
-			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
-		} else {
-			map.addControl(new maplibregl.NavigationControl(), 'top-right');
-			map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-			map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
-		}
-
+		map = createKalaMap(mapContainer, initialViewState);
 		viewportManager = new ViewportManager(map, initialViewState);
 		setViewportManager(viewportManager);
 
@@ -436,10 +417,9 @@
 		{/if}
 	</div>
 
-	<!-- Sidebar — same structure as Sidebar.svelte -->
-	<div class="sidebar ui-container" class:panel-open={panelOpen} style="--bar-max: 500px">
-		<!-- TopBar — same component as map view -->
-		<div class="sidebar-header">
+	<!-- Sidebar -->
+	<SidebarLayout {panelOpen} scrollablePanel>
+		{#snippet header()}
 			<TopBar
 				leftIcon="bar_chart"
 				rightIcon="tune"
@@ -449,137 +429,135 @@
 			{#if prefetchingCount > 0}
 				<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
 			{/if}
-		</div>
+		{/snippet}
 
-		<!-- Scrollable panel content -->
-		{#if panelOpen}
-		<div class="panel-container">
-		{#if thresholdsOpen}
-			<div class="placeholder-pane">
-				<span class="material-icons" style="font-size:40px;color:#444">tune</span>
-				<p>Threshold settings coming soon</p>
-			</div>
-		{:else}
-			<label class="control-row">
-				<input type="checkbox" bind:checked={$showHeatmap} />
-				<span>Show layer</span>
-			</label>
-
-			{#if $showHeatmap}
-				<!-- Collapse mode -->
-				<div class="control-section">
-					<div class="btn-group">
-						<button class="btn" class:active={$collapseMode === 'none'} on:click={() => collapseMode.set('none')} title="Hour of day per day of week">Week</button>
-						<button class="btn" class:active={$collapseMode === 'day'}  on:click={() => collapseMode.set('day')}  title="Average across all days per hour">24h avg</button>
-						<button class="btn" class:active={$collapseMode === 'all'}  on:click={() => collapseMode.set('all')}  title="All time — total aggregate">All</button>
-					</div>
+		{#snippet panel()}
+			{#if thresholdsOpen}
+				<div class="placeholder-pane">
+					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
+					<p>Threshold settings coming soon</p>
 				</div>
+			{:else}
+				<label class="control-row">
+					<input type="checkbox" bind:checked={$showHeatmap} />
+					<span>Show layer</span>
+				</label>
 
-				<!-- Time controls (hidden in 'all' mode) -->
-				{#if $collapseMode !== 'all'}
+				{#if $showHeatmap}
+					<!-- Collapse mode -->
 					<div class="control-section">
-						<!-- Row: label + play button -->
-						<div class="time-row">
-							<span class="section-label">
+						<div class="btn-group">
+							<button class="btn" class:active={$collapseMode === 'none'} on:click={() => collapseMode.set('none')} title="Hour of day per day of week">Week</button>
+							<button class="btn" class:active={$collapseMode === 'day'}  on:click={() => collapseMode.set('day')}  title="Average across all days per hour">24h avg</button>
+							<button class="btn" class:active={$collapseMode === 'all'}  on:click={() => collapseMode.set('all')}  title="All time — total aggregate">All</button>
+						</div>
+					</div>
+
+					<!-- Time controls (hidden in 'all' mode) -->
+					{#if $collapseMode !== 'all'}
+						<div class="control-section">
+							<!-- Row: label + play button -->
+							<div class="time-row">
+								<span class="section-label">
+									{#if $collapseMode === 'none'}
+										<span class="value-label">{DAYS[selectedDay]}</span>
+										<span style="color:#aaa"> · </span>
+										<span class="value-label">{String(hourBin).padStart(2,'0')}:00</span>
+									{:else}
+										<span class="value-label">{String($selectedTimeBin).padStart(2,'0')}:00</span>
+										<span style="color:#777; font-size:0.85em"> avg</span>
+									{/if}
+								</span>
+								<button class="play-btn" class:playing on:click={togglePlay}
+									title={playing ? 'Pause' : 'Play'}>
+									{#if playing}⏸{:else}▶{/if}
+								</button>
+							</div>
+
+							<!-- Week mode: day slider -->
+							{#if $collapseMode === 'none'}
+								<div class="slider-wrap" style="margin-bottom:4px">
+									<canvas width={208} height={14} class="track-canvas day-track-canvas"
+										style="opacity:0"></canvas>
+									<input type="range" min="0" max="6" bind:value={selectedDay}
+										class="track-input" />
+								</div>
+								<div class="day-tick-row">
+									{#each DAYS as d, i}
+										<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
+									{/each}
+								</div>
+							{/if}
+
+							<!-- Hour slider with cache progress canvas underneath -->
+							<div class="slider-wrap">
+								<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"></canvas>
 								{#if $collapseMode === 'none'}
-									<span class="value-label">{DAYS[selectedDay]}</span>
-									<span style="color:#aaa"> · </span>
-									<span class="value-label">{String(hourBin).padStart(2,'0')}:00</span>
+									<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
 								{:else}
-									<span class="value-label">{String($selectedTimeBin).padStart(2,'0')}:00</span>
-									<span style="color:#777; font-size:0.85em"> avg</span>
+									<input type="range" min="0" max="23" bind:value={$selectedTimeBin} class="track-input" />
 								{/if}
-							</span>
-							<button class="play-btn" class:playing on:click={togglePlay}
-								title={playing ? 'Pause' : 'Play'}>
-								{#if playing}⏸{:else}▶{/if}
-							</button>
-						</div>
-
-						<!-- Week mode: day slider -->
-						{#if $collapseMode === 'none'}
-							<div class="slider-wrap" style="margin-bottom:4px">
-								<canvas width={208} height={14} class="track-canvas day-track-canvas"
-									style="opacity:0"></canvas>
-								<input type="range" min="0" max="6" bind:value={selectedDay}
-									class="track-input" />
 							</div>
-							<div class="day-tick-row">
-								{#each DAYS as d, i}
-									<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
-								{/each}
+							<div class="cache-label">
+								{#if $collapseMode === 'none'}
+									{loadedCount} / 7 days cached at {String(hourBin).padStart(2,'0')}:00
+								{:else}
+									{loadedCount} / 24 bins cached
+								{/if}
 							</div>
-						{/if}
-
-						<!-- Hour slider with cache progress canvas underneath -->
-						<div class="slider-wrap">
-							<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"></canvas>
-							{#if $collapseMode === 'none'}
-								<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
-							{:else}
-								<input type="range" min="0" max="23" bind:value={$selectedTimeBin} class="track-input" />
-							{/if}
 						</div>
-						<div class="cache-label">
-							{#if $collapseMode === 'none'}
-								{loadedCount} / 7 days cached at {String(hourBin).padStart(2,'0')}:00
-							{:else}
-								{loadedCount} / 24 bins cached
-							{/if}
+					{/if}
+
+					<!-- Color mode -->
+					<div class="control-section">
+						<div class="section-label">Color</div>
+						<div class="btn-group">
+							<button class="btn" class:active={$colorMode === 'speed'}   on:click={() => colorMode.set('speed')}>Speed P50</button>
+							<button class="btn" class:active={$colorMode === 'spread'}  on:click={() => colorMode.set('spread')} title="P90−P50: speed inconsistency">Spread</button>
+							<button class="btn" class:active={$colorMode === 'density'} on:click={() => colorMode.set('density')}>Density</button>
+						</div>
+					</div>
+
+					<!-- Extrusion -->
+					<label class="control-row">
+						<input type="checkbox" bind:checked={$extruded} />
+						<span>3D extrusion</span>
+					</label>
+
+					<!-- Direction joystick -->
+					<div class="control-section">
+						<div class="section-label">Direction</div>
+						<div class="joystick-wrap">
+							<H3DirectionJoystick
+								value={$selectedDirectionBin}
+								on:change={(e) => selectedDirectionBin.set(e.detail.bin)}
+							/>
+						</div>
+					</div>
+
+					<!-- Legend -->
+					<div class="control-section">
+						<div class="legend">
+							<div
+								class="legend-bar"
+								style="background: linear-gradient(to right,
+		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+							></div>
+							<div class="legend-labels">
+								<span>{legendMin}</span>
+								<span>{legendMax}</span>
+							</div>
 						</div>
 					</div>
 				{/if}
-
-				<!-- Color mode -->
-				<div class="control-section">
-					<div class="section-label">Color</div>
-					<div class="btn-group">
-						<button class="btn" class:active={$colorMode === 'speed'}   on:click={() => colorMode.set('speed')}>Speed P50</button>
-						<button class="btn" class:active={$colorMode === 'spread'}  on:click={() => colorMode.set('spread')} title="P90−P50: speed inconsistency">Spread</button>
-						<button class="btn" class:active={$colorMode === 'density'} on:click={() => colorMode.set('density')}>Density</button>
-					</div>
-				</div>
-
-				<!-- Extrusion -->
-				<label class="control-row">
-					<input type="checkbox" bind:checked={$extruded} />
-					<span>3D extrusion</span>
-				</label>
-
-				<!-- Direction joystick -->
-				<div class="control-section">
-					<div class="section-label">Direction</div>
-					<div class="joystick-wrap">
-						<H3DirectionJoystick
-							value={$selectedDirectionBin}
-							on:change={(e) => selectedDirectionBin.set(e.detail.bin)}
-						/>
-					</div>
-				</div>
-
-				<!-- Legend -->
-				<div class="control-section">
-					<div class="legend">
-						<div
-							class="legend-bar"
-							style="background: linear-gradient(to right,
-		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-						></div>
-						<div class="legend-labels">
-							<span>{legendMin}</span>
-							<span>{legendMax}</span>
-						</div>
-					</div>
-				</div>
 			{/if}
-		{/if}
-		</div>
-		{/if}
+		{/snippet}
 
-		<!-- Cross-page navigation -->
-		<BottomMenu routing={false} />
-	</div>
+		{#snippet bottom()}
+			<BottomMenu routing={false} />
+		{/snippet}
+	</SidebarLayout>
 </div>
 
 <style>
@@ -587,62 +565,6 @@
 
 	.page-container { position: absolute; inset: 0; overflow: hidden; }
 	.map-container  { position: absolute; inset: 0; }
-
-	/* ── Sidebar chrome — mirrors Sidebar.svelte ── */
-	.ui-container {
-		z-index: 1000;
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		display: flex;
-		flex-direction: column;
-		pointer-events: none;
-	}
-	.ui-container > :global(*) { pointer-events: auto; }
-
-	.sidebar {
-		pointer-events: none;
-		width: 100%;
-		height: 100%;
-		display: flex;
-		flex-direction: column;
-		background: transparent;
-		color: #eee;
-	}
-
-	/* Desktop: fixed-width column matching Sidebar.svelte exactly */
-	@media (min-width: 1024px) {
-		.sidebar {
-			width: 400px;
-			position: absolute;
-			left: 40px;
-			top: 30px;
-			bottom: 30px;
-			height: calc(100vh - 60px);
-			border-radius: 12px;
-			overflow: hidden;
-		}
-		.sidebar.panel-open {
-			pointer-events: auto;
-		}
-	}
-
-	.sidebar-header {
-		padding: 0;
-		border-bottom: 1px solid #374151;
-		background-color: #2a2a2a;
-		flex-shrink: 0;
-		pointer-events: auto;
-		position: relative; /* for prefetch-dot absolute positioning */
-	}
-
-	/* Make TopBar fill sidebar width */
-	.sidebar-header :global(.top-bar) {
-		background-color: #2a2a2a;
-		max-width: 100%;
-	}
 
 	.prefetch-dot {
 		position: absolute;
@@ -659,14 +581,6 @@
 	@keyframes pulse {
 		0%, 100% { opacity: 1; }
 		50%       { opacity: 0.25; }
-	}
-
-	.panel-container {
-		background-color: #1e1e1e;
-		flex: 1;
-		overflow-y: auto;
-		padding: 12px 16px;
-		pointer-events: auto;
 	}
 
 	.placeholder-pane {

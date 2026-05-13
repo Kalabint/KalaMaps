@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
+	import { createKalaMap } from '$lib/utils/mapInit';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -95,17 +96,7 @@
 	onMount(() => {
 		if (!mapContainer) return;
 
-		map = new maplibregl.Map({
-			container:          mapContainer,
-			style:              'https://tiles.openfreemap.org/styles/liberty',
-			center:             [defaultView.longitude, defaultView.latitude],
-			zoom:               defaultView.zoom,
-			attributionControl: false,
-		});
-
-		map.addControl(new maplibregl.NavigationControl(),            'top-right');
-		map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
-		map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+		map = createKalaMap(mapContainer, defaultView);
 
 		map.on('load', () => map?.resize());
 
