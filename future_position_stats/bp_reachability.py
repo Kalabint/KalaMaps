@@ -6,7 +6,7 @@ from flask import Blueprint, jsonify, request
 
 import h3_utils
 from db import get_conn
-from speed_lookup import _speeds_for_cells
+from speed_lookup import _speeds_for_cells, _dir_speeds_for_cells
 
 bp_reachability = Blueprint('bp_reachability', __name__)
 
@@ -30,7 +30,8 @@ def reachability():
 
     heap        = [(0.0, start_cell)]
     visited     = {}
-    speed_cache = {}
+    speed_cache = {}                    # cell_str -> (speed_kmh, cv2) | None
+    dir_cache   = {}                    # cell_str -> {dir_bin: (n, sum_speed)}
 
     with get_conn() as conn:
         while heap and len(visited) < MAX_FILL_CELLS:
@@ -50,9 +51,14 @@ def reachability():
                         uncached.add(nb)
 
             if uncached:
-                fetched = _speeds_for_cells(list(uncached), conn)
+                uncached_list = list(uncached)
+                fetched     = _speeds_for_cells(uncached_list, conn)
+                # Only query directional speeds for cells that have all-dir data
+                passable    = [c for c in uncached_list if c in fetched]
+                fetched_dir = _dir_speeds_for_cells(passable, conn) if passable else {}
                 for nb in uncached:
-                    speed_cache[nb] = fetched.get(nb)
+                    speed_cache[nb] = fetched.get(nb)      # None = wall
+                    dir_cache[nb]   = fetched_dir.get(nb, {})
 
             for cost, cell in batch:
                 if cell in visited:
@@ -62,12 +68,28 @@ def reachability():
                 for nb in set(h3.grid_disk(cell, 1)) - {cell}:
                     if nb in visited:
                         continue
-                    speed_kmh = speed_cache.get(nb)
-                    if speed_kmh is None:
-                        continue
-                    nlat, nlon = h3.cell_to_latlng(nb)
-                    dist_m   = h3_utils.haversine_m(clon, clat, nlon, nlat)
-                    new_cost = cost + (dist_m / 1000.0) / speed_kmh * 60.0
+                    if speed_cache.get(nb) is None:
+                        continue                             # wall
+                    nlat, nlon  = h3.cell_to_latlng(nb)
+                    bearing       = h3_utils.bearing(clat, clon, nlat, nlon)
+                    bin_centers   = h3_utils.cell_bin_centers(nb)
+                    dbin_a, dbin_b = h3_utils.bin_pair(bearing, bin_centers)
+                    alldir_spd, cv2 = speed_cache[nb]
+                    nb_dir          = dir_cache[nb]
+                    if nb_dir:
+                        bins = [nb_dir[b] for b in (dbin_a, dbin_b) if b in nb_dir]
+                        if bins:
+                            total_n   = sum(b[0] for b in bins)
+                            total_ss  = sum(b[1] for b in bins)
+                            base_spd  = total_ss / total_n if total_n else alldir_spd
+                        else:
+                            base_spd  = alldir_spd
+                    else:
+                        base_spd      = alldir_spd
+                    # Jensen correction: E[t] ≥ dist/E[v]; penalty ∝ CV²
+                    speed_kmh   = base_spd / (1.0 + min(cv2, 2.0))
+                    dist_m      = h3_utils.haversine_m(clon, clat, nlon, nlat)
+                    new_cost    = cost + (dist_m / 1000.0) / speed_kmh * 60.0
                     if new_cost <= minutes:
                         heapq.heappush(heap, (new_cost, nb))
 
