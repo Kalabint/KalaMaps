@@ -2,20 +2,17 @@
 -- Staggered start times to avoid simultaneous heavy I/O.
 -- CONCURRENTLY allows reads to continue during refresh (requires unique index on each view).
 --
--- Refresh order and timing:
---   :05  kalamaps_h3_stats_all              (many rows,  lightest)
---   :10  kalamaps_h3_stats_by_dir           (many rows)
---   :20  kalamaps_h3_stats_24h              (many rows)
---   :30  kalamaps_h3_stats_24h_by_dir       (many rows,  heaviest — base views)
---   :35  by_dir_r8        (many rows, all-time directional T2 tier)
---   :38  by_dir_r10       (many  rows,  all-time directional T2 tier)
---   :40  all_r8           (many rows,  T3 tier)
---   :42  all_r10          (many rows, T3 tier)
---   :45  24h_by_dir_r8    (many  rows,  T1 tier)
---   :50  24h_by_dir_r10   (many  rows,  T1 tier)
---
--- Resolution-collapsed views (29-h3-stats-resolution-views.sql) refresh after the
--- base views since they read from the same "kalaMaps_h3_Stats" source table directly.
+-- Refresh order:
+--   :05  kalamaps_h3_stats_all
+--   :10  kalamaps_h3_stats_by_dir
+--   :20  kalamaps_h3_stats_24h
+--   :30  kalamaps_h3_stats_24h_by_dir      (heaviest — base views)
+--   :35  by_dir_r8
+--   :38  by_dir_r10
+--   :40  all_r8
+--   :42  all_r10                           (reads from kalamaps_h3_stats_all)
+--   :45  24h_by_dir_r8
+--   :50  24h_by_dir_r10
 
 -- Remove stale jobs if they exist (idempotent re-run)
 DELETE FROM cron.job WHERE jobname IN (

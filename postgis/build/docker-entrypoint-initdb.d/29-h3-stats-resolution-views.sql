@@ -71,6 +71,7 @@ BEGIN
     GROUP BY 1, 2;
 
     CREATE UNIQUE INDEX ON kalamaps_h3_stats_by_dir_r10 (direction_bin, cell_r10);
+    CREATE INDEX ON kalamaps_h3_stats_by_dir_r10 (cell_r10);
     RAISE NOTICE 'Done: kalamaps_h3_stats_by_dir_r10';
   END IF;
 
@@ -93,11 +94,14 @@ BEGIN
     RAISE NOTICE 'Creating kalamaps_h3_stats_all_r10 ...';
     CREATE MATERIALIZED VIEW kalamaps_h3_stats_all_r10 AS
     SELECT
-      h3_cell_to_parent(h3_index::h3index, 10)::bigint       AS cell_r10,
+      cell_r10,
       SUM(n)::bigint                                          AS n,
       SUM(sum_speed)                                          AS sum_speed,
+      SUM(m2) + SUM(sum_speed * sum_speed / NULLIF(n::float8, 0))
+        - SUM(sum_speed)^2 / NULLIF(SUM(n)::float8, 0)       AS m2,
       tdigest(t_digest_state)                                 AS t_digest_state
-    FROM "kalaMaps_h3_Stats"
+    FROM kalamaps_h3_stats_all
+    WHERE cell_r10 IS NOT NULL
     GROUP BY 1;
 
     CREATE UNIQUE INDEX ON kalamaps_h3_stats_all_r10 (cell_r10);
