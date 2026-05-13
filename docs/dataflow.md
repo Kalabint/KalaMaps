@@ -1,0 +1,132 @@
+# Data Flow
+
+## Tile Endpoints
+
+KalaMaps serves spatial data through two independent endpoints, both auth-gated via SvelteKit's `(protected)` route group.
+
+| Endpoint | Path | Format | Purpose |
+|----------|------|--------|---------|
+| MVT | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks — rendered by DeckGL MVTLayer |
+| H3 Cells | `/api/h3-cells/[z]/[x]/[y]` | JSON | H3 speed/density statistics — rendered by DeckGL H3HexagonLayer |
+
+---
+
+## MVT Endpoint
+
+**Path:** `GET /api/v1/mvt/{z}/{x}/{y}.mvt`
+
+**Auth:** Full session + device authorization. Returns 204 if the user has no authorized devices.
+
+**Query parameters:**
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `t_start` | now − 14 days | Start of time window (ISO 8601) |
+| `t_end` | now | End of time window (ISO 8601) |
+| `density_factor` | 1.0 | Multiplies snap-to-grid tolerance; increase to thin dense tiles |
+
+Device IDs are not passed by the client — the endpoint uses the server-side authorized device list only.
+
+**Zoom → source table mapping:**
+
+| Zoom | Table |
+|------|-------|
+| 0–5 | `kalaMaps_8192m_2048min` |
+| 5–9 | `kalaMaps_1024m_512min` |
+| 9–10 | `kalaMaps_512m_256min` |
+| 10–11 | `kalaMaps_256m_128min` |
+| 11–12 | `kalaMaps_128m_64min` |
+| 12–14 | `kalaMaps_64m_64min` |
+| 14–18 | `kalaMaps_32m_64min` |
+| 18–19 | `kalaMaps_16m_64min` |
+| 19–21 | `kalaMaps_8m_64min` |
+| 21+ | `tc_positions` (raw) |
+
+**Thinning pipeline:**
+
+1. Spatial filter: `ST_Intersects(geom, tile_bbox)`
+2. Time filter: `fixtime BETWEEN t_start AND t_end`
+3. Device filter: `deviceid = ANY(allowedDeviceIds)`
+4. Snap to grid: `ST_SnapToGrid` with tolerance derived from table name × `density_factor`
+5. Deduplicate snapped positions per device
+6. `ST_AsMVT` → protobuf response
+
+**Caching:** `Cache-Control: public, max-age=3600`
+
+---
+
+## H3 Cells Endpoint
+
+**Path:** `GET /api/h3-cells/{z}/{x}/{y}`
+
+**Auth:** Layout-level session check. No per-device authorization — H3 stats are aggregate.
+
+**Query parameters:**
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `resolution` | derived from zoom | H3 resolution (4–12) |
+| `collapse` | `none` | Time aggregation: `none`, `day`, or `all` |
+| `time_bin` | current hour-of-week | 0–167 (hour-of-week) or 0–23 when `collapse=day` |
+| `direction_bin` | null | Filter to a 30° direction slice (0–11) |
+
+**Response:** JSON array of `{h3_index, n, mean_speed, p10, p50, p90}`.
+
+**Data source selection:**
+
+| collapse | direction_bin | Source |
+|----------|---------------|--------|
+| `all` | null | `kalamaps_h3_stats_all` |
+| `all` | set | `kalamaps_h3_stats_by_dir` |
+| `day` | null | `kalamaps_h3_stats_24h` |
+| `day` | set | `kalamaps_h3_stats_24h_by_dir` |
+| `none` | any | `kalaMaps_h3_Stats` (base table) |
+
+**Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise.
+
+---
+
+## Reachability / Travel Time
+
+**Path:** `GET /api/fuposta/reachability`
+
+Proxied to the `future_position_stats` Python service. Runs an H3 flood fill from a starting coordinate, expanding into neighbouring cells using historical speed data.
+
+**Parameters:** `lat`, `lon`, `minutes`
+
+**Algorithm:**
+
+- Dijkstra flood fill on H3 resolution-10 cells
+- Speed per cell from `kalamaps_h3_stats_all_r10`
+- Directional speed refinement from `kalamaps_h3_stats_by_dir_r10` (primary + secondary bearing bin interpolation)
+- Jensen's inequality correction: `effective_speed = speed / (1 + cv²)` to account for speed variance
+
+---
+
+## Database Tables
+
+### Pruned position tables (maintained by pg_cron)
+
+| Table | Distance | Time | Refresh |
+|-------|----------|------|---------|
+| `kalaMaps_8192m_2048min` | 8192 m | 2048 min | Every 2 hours |
+| `kalaMaps_1024m_512min` | 1024 m | 512 min | Every hour |
+| `kalaMaps_512m_256min` | 512 m | 256 min | Every 30 min |
+| `kalaMaps_256m_128min` | 256 m | 128 min | Every 15 min |
+| `kalaMaps_128m_64min` | 128 m | 64 min | Every 8 min |
+| `kalaMaps_64m_64min` | 64 m | 64 min | Every 7 min |
+| `kalaMaps_32m_64min` | 32 m | 64 min | Every 6 min |
+| `kalaMaps_16m_64min` | 16 m | 64 min | Every 5 min |
+| `kalaMaps_8m_64min` | 8 m | 64 min | Every 4 min |
+
+### H3 statistics tables
+
+| Table | Granularity |
+|-------|-------------|
+| `kalaMaps_h3_Stats` | Per H3 cell, per 168-slot hour-of-week bin |
+| `kalamaps_h3_stats_all` | Per H3 cell, all time (materialized view) |
+| `kalamaps_h3_stats_24h` | Per H3 cell, per 24-slot hour-of-day (materialized view) |
+| `kalamaps_h3_stats_by_dir` | Per H3 cell + 30° direction bin, all time (materialized view) |
+| `kalamaps_h3_stats_24h_by_dir` | Per H3 cell + direction bin + hour-of-day (materialized view) |
+
+H3 index entries are created by a PostGIS trigger on `tc_positions` insert. Statistics are computed by the `future_position_stats` Python service.
