@@ -1,20 +1,20 @@
 <!-- Trip Replay page -->
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import MapShell from '$lib/components/map/MapShell.svelte';
+	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
-	import { createKalaMap } from '$lib/utils/mapInit';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
-	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	interface Position {
 		ts: number; lat: number; lng: number;
@@ -28,7 +28,6 @@
 	let panelOpen = true;
 	let fupostaOpen = false;
 
-	// Fuposta: throttled position snapshot fed to FuturePositionStats (3 s real time)
 	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
 	let fupostaInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -60,24 +59,14 @@
 	let detail = '';
 	let loadedBracket = -1;
 
-	// ── Bracket detection (derived from server-passed layerConfig) ────────────
 	function zoomBracket(zoom: number): number {
 		const idx = data.layerConfig.findIndex((l: LayerConfig) => zoom < l.maxZoom);
 		return idx === -1 ? data.layerConfig.length : idx;
 	}
 
-	// ── Multi-resolution loading ──────────────────────────────────────────────
-	// Overview  : full user-selected range at a fixed coarse zoom → gives the big
-	//             picture instantly with minimal data transfer.
-	// Inner zone: ±INNER_WINDOW_MS around the cursor at the current map zoom →
-	//             high-detail chunk that replaces the coarse points in that window.
-	// As the cursor plays through the inner zone edge, a new chunk is fetched
-	// automatically. Scrubbing far outside the zone also triggers a reload.
-	// The two layers are merged into `positions` sorted by timestamp.
-
-	const COARSE_ZOOM     = 4;                          // → kalaMaps_8192m table
-	const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;        // ±1 day fine-detail zone
-	const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;        // reload when within 6 h of edge
+	const COARSE_ZOOM     = 4;
+	const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
+	const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
 
 	let coarsePositions: Position[] = [];
 	let innerFromTs = 0;
@@ -94,8 +83,8 @@
 	let innerController:    AbortController | null = null;
 	let zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
+	let map: maplibregl.Map | null = null;
 
-	/** Full-range coarse load. Resets playback to the start. */
 	async function loadOverview() {
 		if (!selectedDeviceId) return;
 		if (overviewController) overviewController.abort();
@@ -127,7 +116,6 @@
 		}
 	}
 
-	/** Fine-detail chunk load centred on cursorTs. Merges into coarse base. */
 	async function loadInner(cursorTs: number, zoom?: number) {
 		if (!selectedDeviceId || coarsePositions.length === 0) return;
 		if (innerController) innerController.abort();
@@ -160,7 +148,6 @@
 		}
 	}
 
-	/** Called by the Load Trip button: overview first, then inner chunk. */
 	async function loadAll() {
 		innerFromTs = 0; innerToTs = 0; coarsePositions = [];
 		await loadOverview();
@@ -180,13 +167,12 @@
 	// ── Playback state ────────────────────────────────────────────────────────
 	let currentIndex = 0;
 	let playing = false;
-	let speedMult = 1;           // 0.5× – 60×
-	let playheadTs = 0;          // wall-clock trip timestamp (ms)
+	let speedMult = 1;
+	let playheadTs = 0;
 	let lastTickAt: number | null = null;
 	let rafHandle: number | null = null;
 	let interpPos: Position | null = null;
 
-	// ── O(log n) binary search — scrub / zoom reload ──────────────────────────
 	function snapToTimestamp(ts: number) {
 		if (!positions.length) return;
 		let lo = 0, hi = positions.length - 1, result = 0;
@@ -195,18 +181,16 @@
 			if (positions[mid].ts <= ts) { result = mid; lo = mid + 1; }
 			else { hi = mid - 1; }
 		}
-		// Round to nearest neighbour — not always the earlier point
 		if (result + 1 < positions.length) {
 			const distCurr = Math.abs(positions[result].ts - ts);
 			const distNext = Math.abs(positions[result + 1].ts - ts);
 			if (distNext < distCurr) result++;
 		}
 		currentIndex = result;
-		playheadTs = positions[result].ts; // keep slider in sync with snapped point
+		playheadTs = positions[result].ts;
 		interpPos = positions[result];
 	}
 
-	// ── Linear interpolation between two recorded points ─────────────────────
 	function interpolate(idx: number, ts: number): Position {
 		const a = positions[idx];
 		const b = positions[idx + 1];
@@ -222,7 +206,6 @@
 		};
 	}
 
-	// ── RAF tick — O(1) forward pointer ───────────────────────────────────────
 	function tick(now: number) {
 		if (!playing) return;
 		if (lastTickAt !== null) {
@@ -237,7 +220,6 @@
 
 			if (currentIndex >= positions.length - 1) { stopPlay(); return; }
 
-			// Advance inner chunk when approaching the right edge of the fine zone
 			if (!innerLoading && innerToTs < tEnd.getTime() &&
 				playheadTs > innerToTs - INNER_ADVANCE_MS) {
 				loadInner(playheadTs);
@@ -272,11 +254,12 @@
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	let followMode = false;
 	let userInteracting = false;
-	let followDidSnap = false; // true after the first zoom-snap so tick() never re-snaps
+	let followDidSnap = false;
+	let viewportManager: ViewportManager | null = null;
 
 	function enableFollow() {
 		followMode = true;
-		followDidSnap = false; // allow one zoom snap on next frame
+		followDidSnap = false;
 		userInteracting = false;
 		const pos = interpPos ?? positions[currentIndex];
 		if (pos && map) flyToPos(pos);
@@ -291,7 +274,6 @@
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
-	// Rounded to integer so VehicleGauges only re-renders when the displayed value changes
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 
 	$: totalDistanceKm = (() => {
@@ -396,38 +378,28 @@
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
-	let mapContainer: HTMLDivElement;
-	let map: maplibregl.Map | null = null;
-	let viewportManager: ViewportManager | null = null;
-
-	onMount(() => {
-		if (!mapContainer) return;
-
-		map = createKalaMap(mapContainer, initialViewState);
-		viewportManager = new ViewportManager(map, initialViewState);
+	function setupMap(m: maplibregl.Map): () => void {
+		map = m;
+		viewportManager = new ViewportManager(m, initialViewState);
 		setViewportManager(viewportManager);
-		map.on('load', () => setTimeout(() => map?.resize(), 100));
 
-		// Pause follow on user drag or scroll-zoom; resume after 3 s of inactivity.
-		// Without this, flyToPos() calls map.easeTo() every RAF frame and fights
-		// the user's scroll input, making zooming feel sluggish/restricted.
+		m.on('load', () => setTimeout(() => m.resize(), 100));
+
 		let resumeTimer: ReturnType<typeof setTimeout> | null = null;
 		function onUserInteraction() {
 			userInteracting = true;
-			followDidSnap = false; // reset so next re-activation can snap zoom once
+			followDidSnap = false;
 			if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
 		}
 		function onUserInteractionEnd() {
 			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
 		}
-		map.on('dragstart',  onUserInteraction);
-		map.on('dragend',    onUserInteractionEnd);
-		map.on('zoomstart',  onUserInteraction);
-		map.on('zoomend',    onUserInteractionEnd);
+		m.on('dragstart',  onUserInteraction);
+		m.on('dragend',    onUserInteractionEnd);
+		m.on('zoomstart',  onUserInteraction);
+		m.on('zoomend',    onUserInteractionEnd);
 
-		// LOD: when zoom bracket changes, reload the inner fine chunk at the new
-		// zoom level (different table). Overview is always coarse — no change needed.
-		map.on('zoom', () => {
+		m.on('zoom', () => {
 			if (!map || coarsePositions.length === 0) return;
 			const z = Math.round(map.getZoom());
 			if (zoomBracket(z) === loadedBracket) {
@@ -443,7 +415,13 @@
 				}
 			}, 400);
 		});
-	});
+
+		return () => {
+			viewportManager?.destroy();
+			viewportManager = null;
+			map = null;
+		};
+	}
 
 	onDestroy(() => {
 		stopPlay();
@@ -452,10 +430,6 @@
 		if (zoomDebounce) clearTimeout(zoomDebounce);
 		if (scrubDebounce) clearTimeout(scrubDebounce);
 		if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
-		viewportManager?.destroy();
-		viewportManager = null;
-		map?.remove();
-		map = null;
 	});
 
 	function onPathClick(e: CustomEvent) {
@@ -468,7 +442,6 @@
 		const b = positions[idx + 1];
 		if (!a) return;
 
-		// Pick the endpoint spatially closer to the click coordinate
 		let target = a;
 		if (b) {
 			const [cLng, cLat] = coordinate as [number, number];
@@ -489,8 +462,8 @@
 	}
 </script>
 
-<div class="page-container">
-	<div class="map-container" bind:this={mapContainer}>
+<MapShell {initialViewState} onmapready={setupMap}>
+	{#snippet overlay(map)}
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
@@ -498,183 +471,145 @@
 		{#if fupostaOpen}
 			<FuturePositionStats replayPos={fupostaPos} />
 		{/if}
-	</div>
+	{/snippet}
 
-	<div class="sidebar ui-container">
-		<div class="sidebar-header">
-			<button class="panel-btn" class:active={panelOpen} on:click={() => panelOpen = !panelOpen} title="Trip controls">
-				<span class="material-icons">play_circle</span>
-			</button>
-			<span class="sidebar-title">Trip Replay</span>
-			<button class="panel-btn" class:active={fupostaOpen} on:click={() => fupostaOpen = !fupostaOpen} title="Speed statistics">
-				<span class="material-icons">query_stats</span>
-			</button>
-		</div>
-
-		{#if panelOpen}
-		<div class="panel-container">
-		<div class="panel-scroll">
-
-			<!-- Device selector -->
-			<div class="control-section">
-				<label class="section-label" for="device-select">Device</label>
-				<select id="device-select" class="select" bind:value={selectedDeviceId}>
-					{#each data.devices as d}
-						<option value={d.id}>{d.name}</option>
-					{/each}
-				</select>
-			</div>
-
-			<!-- Date range -->
-			<div class="date-panel-wrap">
-				<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
-			</div>
-
-			<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
-				{#if loading}Loading…{:else}Load Trip{/if}
-			</button>
-
-			{#if loadError}
-				<div class="error">{loadError}</div>
-			{/if}
-
-			<!-- Trip stats -->
-			{#if positions.length > 0}
-				<div class="stats-row">
-					<span class="stat"><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span>
-					<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
-					<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-					{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span>{/if}
+	{#snippet children()}
+		<SidebarLayout {panelOpen}>
+			{#snippet header()}
+				<div class="replay-header">
+					<button class="panel-btn" class:active={panelOpen} on:click={() => panelOpen = !panelOpen} title="Trip controls">
+						<span class="material-icons">play_circle</span>
+					</button>
+					<span class="sidebar-title">Trip Replay</span>
+					<button class="panel-btn" class:active={fupostaOpen} on:click={() => fupostaOpen = !fupostaOpen} title="Speed statistics">
+						<span class="material-icons">query_stats</span>
+					</button>
 				</div>
+			{/snippet}
 
-				<div class="divider"></div>
-
-				<!-- Current position info -->
-				{#if currentPos}
-					<div class="pos-info">
-						<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-						<div class="pos-speed">{currentPos.speed.toFixed(0)} <span class="unit">km/h</span></div>
+			{#snippet panel()}
+				<div class="panel-scroll">
+					<div class="control-section">
+						<label class="section-label" for="device-select">Device</label>
+						<select id="device-select" class="select" bind:value={selectedDeviceId}>
+							{#each data.devices as d}
+								<option value={d.id}>{d.name}</option>
+							{/each}
+						</select>
 					</div>
-				{/if}
 
-				<!-- Scrub slider — normalized [0,1]: epoch ms too large for HTML range precision -->
-				<div class="control-section">
-					<input
-						type="range" min="0" max="1" step="0.0001"
-						value={tEnd > tStart
-							? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
-							: 0}
-						class="slider"
-						on:input={(e) => {
-							stopPlay();
-							const t0 = tStart.getTime();
-							const t1 = tEnd.getTime();
-							playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-							if (scrubDebounce) clearTimeout(scrubDebounce);
-							scrubDebounce = setTimeout(() => {
-								snapToTimestamp(playheadTs);
-								// Reload inner zone if cursor jumped outside the fine window
-								if (playheadTs < innerFromTs || playheadTs > innerToTs) {
-									loadInner(playheadTs);
-								}
-							}, 200);
-						}}
-					/>
-				</div>
+					<div class="date-panel-wrap">
+						<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
+					</div>
 
-				<!-- Playback controls -->
-				<div class="playback-row">
-					<button class="play-btn" class:playing on:click={togglePlay}>
-						<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+					<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
+						{#if loading}Loading…{:else}Load Trip{/if}
 					</button>
 
-					<button class="play-btn" on:click={() => { stopPlay(); playheadTs = positions[0]?.ts ?? 0; snapToTimestamp(playheadTs); }} title="Rewind">
-						<span class="material-icons">skip_previous</span>
-					</button>
+					{#if loadError}
+						<div class="error">{loadError}</div>
+					{/if}
 
-					<button
-						class="play-btn" class:active={followMode}
-						on:click={() => followMode ? (followMode = false) : enableFollow()}
-						title="{followMode ? 'Disable' : 'Enable'} follow"
-					>
-						<span class="material-icons">navigation</span>
-					</button>
+					{#if positions.length > 0}
+						<div class="stats-row">
+							<span class="stat"><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span>
+							<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
+							<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+							{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span>{/if}
+						</div>
 
-					<div class="speed-group">
-						<span class="speed-label">{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span>
-						<input
-							type="range" min="0.5" max="60" step="0.5"
-							bind:value={speedMult}
-							class="speed-slider"
-						/>
-					</div>
+						<div class="divider"></div>
+
+						{#if currentPos}
+							<div class="pos-info">
+								<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+								<div class="pos-speed">{currentPos.speed.toFixed(0)} <span class="unit">km/h</span></div>
+							</div>
+						{/if}
+
+						<div class="control-section">
+							<input
+								type="range" min="0" max="1" step="0.0001"
+								value={tEnd > tStart
+									? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
+									: 0}
+								class="slider"
+								on:input={(e) => {
+									stopPlay();
+									const t0 = tStart.getTime();
+									const t1 = tEnd.getTime();
+									playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+									if (scrubDebounce) clearTimeout(scrubDebounce);
+									scrubDebounce = setTimeout(() => {
+										snapToTimestamp(playheadTs);
+										if (playheadTs < innerFromTs || playheadTs > innerToTs) {
+											loadInner(playheadTs);
+										}
+									}, 200);
+								}}
+							/>
+						</div>
+
+						<div class="playback-row">
+							<button class="play-btn" class:playing on:click={togglePlay}>
+								<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+							</button>
+
+							<button class="play-btn" on:click={() => { stopPlay(); playheadTs = positions[0]?.ts ?? 0; snapToTimestamp(playheadTs); }} title="Rewind">
+								<span class="material-icons">skip_previous</span>
+							</button>
+
+							<button
+								class="play-btn" class:active={followMode}
+								on:click={() => followMode ? (followMode = false) : enableFollow()}
+								title="{followMode ? 'Disable' : 'Enable'} follow"
+							>
+								<span class="material-icons">navigation</span>
+							</button>
+
+							<div class="speed-group">
+								<span class="speed-label">{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span>
+								<input
+									type="range" min="0.5" max="60" step="0.5"
+									bind:value={speedMult}
+									class="speed-slider"
+								/>
+							</div>
+						</div>
+
+						<div class="progress-text">
+							{currentIndex + 1} / {positions.length}
+						</div>
+
+						<div class="control-section">
+							<div class="legend-bar" style="background: linear-gradient(to right,
+								rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))">
+							</div>
+							<div class="legend-labels">
+								<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
+							</div>
+						</div>
+					{/if}
 				</div>
+			{/snippet}
 
-				<!-- Progress -->
-				<div class="progress-text">
-					{currentIndex + 1} / {positions.length}
-				</div>
-
-				<!-- Speed legend -->
-				<div class="control-section">
-					<div class="legend-bar" style="background: linear-gradient(to right,
-						rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-						rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))">
-					</div>
-					<div class="legend-labels">
-						<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
-					</div>
-				</div>
-			{/if}
-		</div>
-		</div>
-		{/if}
-
-		<div style="margin-top: auto;">
-			<BottomMenu anchored routing={false} />
-		</div>
-	</div>
-</div>
+			{#snippet bottom()}
+				<BottomMenu anchored routing={false} />
+			{/snippet}
+		</SidebarLayout>
+	{/snippet}
+</MapShell>
 
 <style>
-	:global(body) { margin: 0; padding: 0; }
-
-	/* page-container fills the actual visible viewport (fixed, not absolute,
-	   so it ignores app-layout's 100vh which overflows on mobile) */
-	.page-container { position: fixed; inset: 0; overflow: hidden; }
-	.map-container  { position: absolute; inset: 0; }
-
-	.ui-container {
-		z-index: 1000; position: absolute; inset: 0;
-		display: flex; flex-direction: column;
-		pointer-events: none;
-	}
-	.ui-container > :global(*) { pointer-events: auto; }
-
-	/* Mobile: full-width overlay (mirrors Sidebar.svelte — no overflow clip) */
-	.sidebar {
-		pointer-events: none; width: 100%;
-		height: 100%;
-		display: flex; flex-direction: column;
-		background: transparent; color: #eee;
-	}
-
-	/* Desktop: floating card */
-	@media (min-width: 1024px) {
-		.sidebar {
-			width: 400px; position: absolute;
-			left: 40px; top: 30px; bottom: 30px;
-			height: calc(100% - 60px);
-			border-radius: 12px; overflow: hidden;
-			pointer-events: auto;
-		}
-	}
-
-	.sidebar-header {
-		background-color: #2a2a2a; border-bottom: 1px solid #374151;
-		height: 56px; display: flex; align-items: center;
-		padding: 0 16px; flex-shrink: 0; pointer-events: auto;
+	/* ── Replay header (custom, not TopBar) ── */
+	.replay-header {
+		height: 56px;
+		display: flex;
+		align-items: center;
+		padding: 0 16px;
 		gap: 8px;
+		color: #eee;
 	}
 	.sidebar-title { font-weight: 700; font-size: 1em; flex: 1; text-align: center; }
 
@@ -688,16 +623,7 @@
 	.panel-btn.active { color: #fff; }
 	.panel-btn .material-icons { font-size: 24px; }
 
-	/* Mirrors Sidebar.svelte panel-container: flex host, overflow hidden */
-	.panel-container {
-		background-color: #1e1e1e;
-		flex: 1 1 auto;
-		display: flex; flex-direction: column;
-		overflow: hidden;
-		pointer-events: auto;
-	}
-
-	/* Inner scroll wrapper — mirrors DevicePanel/DatePanel pattern */
+	/* ── Panel scroll wrapper ── */
 	.panel-scroll {
 		flex: 1; min-height: 0; overflow-y: auto;
 		padding: 14px 16px;

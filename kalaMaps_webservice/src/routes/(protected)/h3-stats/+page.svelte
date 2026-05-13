@@ -1,6 +1,6 @@
 <!-- H3 Stats Heatmap page -->
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
@@ -8,7 +8,7 @@
 	import H3DirectionJoystick from '$lib/components/map/H3DirectionJoystick.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
-	import { createKalaMap } from '$lib/utils/mapInit';
+	import MapShell from '$lib/components/map/MapShell.svelte';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -20,7 +20,6 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
-	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	import {
 		selectedTimeBin,
@@ -297,9 +296,8 @@
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
-	let mapContainer: HTMLDivElement;
-	let map: maplibregl.Map | null = null;
 	let deckOverlayComponent: DeckGLOverlay;
+	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 
 	// Stop play when switching modes
@@ -351,35 +349,38 @@
 			: null
 	].filter(Boolean);
 
-	onMount(() => {
-		if (!mapContainer) return;
-
-		map = createKalaMap(mapContainer, initialViewState);
-		viewportManager = new ViewportManager(map, initialViewState);
+	function setupMap(m: maplibregl.Map): () => void {
+		map = m;
+		viewportManager = new ViewportManager(m, initialViewState);
 		setViewportManager(viewportManager);
 
-		map.on('load', () => {
-			setTimeout(() => map?.resize(), 100);
-			if (prefetcher && $collapseMode !== 'all' && map) {
+		m.on('load', () => {
+			setTimeout(() => m.resize(), 100);
+			if (prefetcher && $collapseMode !== 'all') {
 				const collapse = $collapseMode as 'none' | 'day';
 				const maxBin = collapse === 'day' ? 23 : 167;
-				const z = Math.round(map.getZoom());
-				const tiles = viewportCenterTiles(map, z);
+				const z = Math.round(m.getZoom());
+				const tiles = viewportCenterTiles(m, z);
 				resetLoadedBins(maxBin + 1);
 				const order3 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
 				prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, $selectedDirectionBin, order3, resolutionBreakpoints);
 				warmCollapseMode = $collapseMode;
 				warmDirectionBin = $selectedDirectionBin;
 			}
-			// Set canvas width now that the DOM is stable
 			if (progressCanvas) {
 				progressCanvas.width = progressCanvas.offsetWidth || 208;
 				redrawProgress();
 			}
 		});
-		map.on('moveend', prefetchViewport);
-		map.on('zoomend', prefetchViewport);
-	});
+		m.on('moveend', prefetchViewport);
+		m.on('zoomend', prefetchViewport);
+
+		return () => {
+			viewportManager?.destroy();
+			viewportManager = null;
+			map = null;
+		};
+	}
 
 	beforeNavigate(() => {
 		flushViewStateToUrl(get(viewStateStore));
@@ -390,10 +391,6 @@
 		if (rafId) cancelAnimationFrame(rafId);
 		if (viewportWarmTimer) clearTimeout(viewportWarmTimer);
 		prefetcher?.cancel();
-		viewportManager?.destroy();
-		viewportManager = null;
-		map?.remove();
-		map = null;
 	});
 
 	function handleFeatureClick(event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>) {
@@ -405,19 +402,19 @@
 	$: legendMax = $colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
 </script>
 
-<div class="page-container">
-	<div class="map-container" bind:this={mapContainer}>
-		{#if map}
+<MapShell {initialViewState} onmapready={setupMap}>
+	{#snippet overlay(m)}
+		{#if m}
 			<DeckGLOverlay
 				bind:this={deckOverlayComponent}
-				{map}
+				map={m}
 				layerConfigs={deckLayerConfigs}
 				on:featureClick={handleFeatureClick}
 			/>
 		{/if}
-	</div>
+	{/snippet}
 
-	<!-- Sidebar -->
+	{#snippet children()}
 	<SidebarLayout {panelOpen} scrollablePanel>
 		{#snippet header()}
 			<TopBar
@@ -558,14 +555,10 @@
 			<BottomMenu routing={false} />
 		{/snippet}
 	</SidebarLayout>
-</div>
+	{/snippet}
+</MapShell>
 
 <style>
-	:global(body) { margin: 0; padding: 0; }
-
-	.page-container { position: absolute; inset: 0; overflow: hidden; }
-	.map-container  { position: absolute; inset: 0; }
-
 	.prefetch-dot {
 		position: absolute;
 		top: 8px;

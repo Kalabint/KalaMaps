@@ -1,6 +1,6 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
-	import { onMount, onDestroy, tick } from 'svelte';
+	import { onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 
 	import { writable, get } from 'svelte/store';
@@ -11,7 +11,6 @@
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
-	import 'maplibre-gl/dist/maplibre-gl.css';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
@@ -36,7 +35,7 @@
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
-	import { createKalaMap } from '$lib/utils/mapInit';
+	import MapShell from '$lib/components/map/MapShell.svelte';
 
 	// *** Live Data Imports ***
 	import {
@@ -150,7 +149,6 @@
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
-	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
 	let deckOverlayComponent: DeckGLOverlay;
 	let viewportManager: ViewportManager | null = null;
@@ -333,13 +331,7 @@
 	// onMount: Initialize stores and map
 	onMount(() => {
 		const authorizedDevs = data.authorizedDevices ?? [];
-		console.log(
-			'[+page.svelte onMount] Received data.authorizedDevices:',
-			JSON.stringify(authorizedDevs)
-		);
-
 		if (authorizedDevs.length > 0) {
-			console.log('Initializing deviceData store with fetched authorized devices...');
 			const initialDeviceStoreData: { [key: number]: any } = {};
 			authorizedDevs.forEach((device) => {
 				initialDeviceStoreData[device.id] = {
@@ -350,146 +342,102 @@
 				};
 			});
 			deviceData.set(initialDeviceStoreData);
-
-			// Set initial visibility using the STORE
 			selectedDeviceIDs.set(authorizedDevs.map((d) => d.id));
-			console.log('Initialized shared selectedDeviceIDs store:', get(selectedDeviceIDs));
 		} else {
-			console.log('No authorized devices received from layout load.');
 			deviceData.set({});
-			// Clear the STORE
 			selectedDeviceIDs.set([]);
-			console.log('Cleared shared selectedDeviceIDs store.');
 		}
+	});
 
-		if (!mapContainer) return;
-
-		map = createKalaMap(mapContainer, initialViewState);
-		viewportManager = new ViewportManager(map, initialViewState);
+	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
+		map = m;
+		viewportManager = new ViewportManager(m, initialViewState);
 		setViewportManager(viewportManager);
 
-		map.on('load', () => {
-			// Ensure map is loaded before DeckGLOverlay tries to add itself
-			// Though DeckGLOverlay waits for map prop, let's be safe
-			console.log('Map loaded, DeckGLOverlay should initialize now.');
+		const adjustForMobile = () => {
+			const vh = window.visualViewport?.height ?? window.innerHeight;
+			container.style.height = window.matchMedia('(max-width: 767px)').matches
+				? `${vh}px` : '100%';
+		};
+		const onViewportChange = () => {
+			if (!map) return;
+			adjustForMobile();
+			setTimeout(() => map?.resize(), 150);
+		};
+		let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
+		const onDelayedResize = () => {
+			if (resizeTimeout) clearTimeout(resizeTimeout);
+			resizeTimeout = setTimeout(() => { if (map) map.resize(); }, 300);
+		};
 
-			// Force resize after a short delay
-			setTimeout(() => map?.resize(), 100);
-
-			// Handle mobile browser UI bars resizing the viewport
+		m.on('load', () => {
+			setTimeout(() => m.resize(), 100);
 			if (browser) {
-				// Initial trigger to make sure map fits viewport correctly
-				adjustMapForMobile();
-
-				// Handle orientation changes and browser UI show/hide
-				window.addEventListener('resize', handleViewportChange);
-				window.addEventListener('orientationchange', handleViewportChange);
-
-				// iOS Safari specific workaround for address bar show/hide
-				window.addEventListener('scroll', delayedMapResize);
-
-				// Add visual viewport listeners for modern browsers
+				adjustForMobile();
+				window.addEventListener('resize', onViewportChange);
+				window.addEventListener('orientationchange', onViewportChange);
+				window.addEventListener('scroll', onDelayedResize);
 				if (window.visualViewport) {
-					window.visualViewport.addEventListener('resize', handleViewportChange);
-					window.visualViewport.addEventListener('scroll', handleViewportChange);
+					window.visualViewport.addEventListener('resize', onViewportChange);
+					window.visualViewport.addEventListener('scroll', onViewportChange);
 				}
 			}
 		});
 
-		// ViewportManager handles all map synchronization
-		// No manual moveend handler needed
-	});
-
-	// Handle viewport changes (browser UI appearing/disappearing)
-	function handleViewportChange() {
-		if (!map) return;
-		adjustMapForMobile();
-		// Delay resize to catch complete UI changes
-		setTimeout(() => map?.resize(), 150);
+		return () => {
+			if (resizeTimeout) clearTimeout(resizeTimeout);
+			viewportManager?.destroy();
+			viewportManager = null;
+			map = null;
+			window.removeEventListener('resize', onViewportChange);
+			window.removeEventListener('orientationchange', onViewportChange);
+			window.removeEventListener('scroll', onDelayedResize);
+			if (window.visualViewport) {
+				window.visualViewport.removeEventListener('resize', onViewportChange);
+				window.visualViewport.removeEventListener('scroll', onViewportChange);
+			}
+		};
 	}
 
-	// Helper for iOS Safari that tends to hide/show UI bars on scroll
-	let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
-	function delayedMapResize() {
-		if (resizeTimeout) clearTimeout(resizeTimeout);
-		resizeTimeout = setTimeout(() => {
-			if (map) map.resize();
-		}, 300);
-	}
-
-	// Adjust map container to account for browser UI overlaps
-	function adjustMapForMobile() {
-		if (!map || !mapContainer) return;
-
-		// Get actual usable viewport height
-		const viewportHeight = window.visualViewport
-			? window.visualViewport.height
-			: window.innerHeight;
-
-		// Check if we're on mobile
-		const isMobile = window.matchMedia('(max-width: 767px)').matches;
-
-		if (isMobile) {
-			// Apply the viewport height to the map container
-			mapContainer.style.height = `${viewportHeight}px`;
-		} else {
-			// Reset to percentage height on desktop
-			mapContainer.style.height = '100%';
-		}
-	}
-
-	// On nav away: stop following, flush viewport to URL so it's restored on return
 	beforeNavigate(() => {
 		followDevice.set(null);
 		flushViewStateToUrl(get(viewStateStore));
 	});
 
-	onDestroy(() => {
-		// Clean up ViewportManager
-		if (viewportManager) {
-			viewportManager.destroy();
-			viewportManager = null;
-		}
-		
-		// DeckGLOverlay handles its own cleanup in its onDestroy
-		if (map) {
-			map.remove();
-			map = null;
-		}
-	});
 
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
 </script>
 
-<div class="page-container">
-	<!-- Map content container -->
-	<!-- Sidebar overlay -->
-	<Sidebar
-		devices={data.authorizedDevices ?? []}
-		selectedDeviceIDs={$selectedDeviceIDs}
-		bind:t_start
-		bind:t_end
-	/>
-
-	<div class="map-container" bind:this={mapContainer}>
-		{#if map}
+<MapShell {initialViewState} onmapready={setupMap}>
+	{#snippet overlay(m)}
+		{#if m}
 			<DeckGLOverlay
 				bind:this={deckOverlayComponent}
-				{map}
+				map={m}
 				layerConfigs={deckLayerConfigs}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 			/>
-		{:else if map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
+		{/if}
+		{#if !map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
 		<FuturePositionStats />
 		<RouteInfoPanel />
 		<RouteEtaOverlay />
-	</div>
-</div>
+	{/snippet}
+
+	{#snippet children()}
+		<Sidebar
+			devices={data.authorizedDevices ?? []}
+			selectedDeviceIDs={$selectedDeviceIDs}
+			bind:t_start
+			bind:t_end
+		/>
+	{/snippet}
+</MapShell>
 
 <style>
 	/* Add global reset for body margin/padding */
@@ -521,40 +469,6 @@
 		color: #333;
 	}
 
-	.page-container {
-		width: 100%;
-		height: 100%;
-		position: fixed;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		right: 0;
-		display: flex;
-		flex-direction: column;
-	}
-
-	/* Content container takes available space between safe areas */
-	/* Clean up - removed unused CSS */
-
-	/* Overlay sidebar above map */
-	.sidebar {
-		position: absolute;
-		top: 0;
-		left: 0;
-		z-index: 1000; /* higher than maplibre canvas */
-	}
-
-	.map-container {
-		position: absolute;
-		width: 100%;
-		height: 100%;
-		left: 0;
-		top: 0;
-		right: 0;
-		bottom: 0;
-		z-index: 1;
-		overflow: hidden;
-	}
 
 	:global(.maplibregl-canvas) {
 		outline: none;

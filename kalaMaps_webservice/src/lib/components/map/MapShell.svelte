@@ -1,0 +1,65 @@
+<script lang="ts">
+	import { onMount, onDestroy } from 'svelte';
+	import type { Snippet } from 'svelte';
+	import maplibregl from 'maplibre-gl';
+	import { createKalaMap } from '$lib/utils/mapInit';
+	import 'maplibre-gl/dist/maplibre-gl.css';
+
+	type ViewInit = {
+		longitude: number;
+		latitude: number;
+		zoom: number;
+		pitch?: number;
+		bearing?: number;
+	};
+
+	let {
+		initialViewState,
+		onmapready,
+		overlay,
+		children,
+	}: {
+		initialViewState: ViewInit;
+		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
+		onmapready?: (map: maplibregl.Map, container: HTMLDivElement) => (() => void) | void;
+		/** Rendered inside the map container div. Receives `map | null`. */
+		overlay?: Snippet<[maplibregl.Map | null]>;
+		/** Rendered outside the map container (sidebar, panels). */
+		children?: Snippet;
+	} = $props();
+
+	let mapContainer: HTMLDivElement;
+	let map = $state<maplibregl.Map | null>(null);
+	let mapReadyCleanup: (() => void) | null = null;
+
+	onMount(() => {
+		const m = createKalaMap(mapContainer, initialViewState);
+		m.on('load', () => m.resize());
+		map = m;
+		const result = onmapready?.(m, mapContainer);
+		if (typeof result === 'function') mapReadyCleanup = result;
+	});
+
+	onDestroy(() => {
+		mapReadyCleanup?.();
+		map?.remove();
+		map = null;
+	});
+</script>
+
+<div class="page-container">
+	<div class="map-container" bind:this={mapContainer}>
+		{#if overlay}
+			{@render overlay(map)}
+		{/if}
+	</div>
+	{#if children}
+		{@render children()}
+	{/if}
+</div>
+
+<style>
+	:global(body) { margin: 0; padding: 0; }
+	.page-container { position: fixed; inset: 0; overflow: hidden; }
+	.map-container  { position: absolute; inset: 0; }
+</style>
