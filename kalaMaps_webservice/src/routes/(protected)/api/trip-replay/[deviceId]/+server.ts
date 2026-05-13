@@ -1,9 +1,9 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import { kalaMapsLayerConfig, traccarConfig } from '$lib/config';
+import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { sessionCache } from '$lib/server/sessionCache';
 import { pool } from '$lib/server/db';
+import { authenticateAndAuthorize } from '$lib/server/traccarAuth';
 
 function tableForZoom(zoom: number): string {
 	for (const layer of kalaMapsLayerConfig) {
@@ -24,25 +24,9 @@ export async function GET(event: RequestEvent) {
 	const deviceId = parseInt(params.deviceId!);
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
 
-	if (!locals.traccarToken) throw error(401, 'Unauthorized');
-	const traccarToken = locals.traccarToken;
-
-	const { data: cachedData, needsDeviceRefresh } = sessionCache.get(traccarToken);
-	let authorizedIds: Set<number>;
-	if (cachedData?.authorizedDeviceIds && !needsDeviceRefresh) {
-		authorizedIds = new Set(cachedData.authorizedDeviceIds);
-	} else {
-		const resp = await event.fetch(`${traccarConfig.apiUrl}/devices`, {
-			headers: { Authorization: `Bearer ${traccarToken}`, Accept: 'application/json' }
-		});
-		if (!resp.ok) throw error(403, 'Could not verify device authorization');
-		const devices: { id: number }[] = await resp.json();
-		const ids = devices.map((d) => d.id).filter((id) => typeof id === 'number');
-		authorizedIds = new Set(ids);
-		sessionCache.setDeviceIds(traccarToken, ids);
-	}
-
-	if (!authorizedIds.has(deviceId)) throw error(403, 'Not authorised for this device');
+	const authResult = await authenticateAndAuthorize(event, event.fetch);
+	if (!authResult.authorized) throw error(401, authResult.reason || 'Unauthorized');
+	if (!authResult.allowedDeviceIds?.includes(deviceId)) throw error(403, 'Not authorised for this device');
 
 	const fromParam = url.searchParams.get('from');
 	const toParam = url.searchParams.get('to');
