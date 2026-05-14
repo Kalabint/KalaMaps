@@ -322,7 +322,7 @@
 				},
 				getWidth: 3,
 				widthMinPixels: 2,
-				widthMaxPixels: 6,
+				widthMaxPixels: 24,
 				capRounded: true,
 				jointRounded: true
 			},
@@ -341,7 +341,7 @@
 				},
 				getWidth: 5,
 				widthMinPixels: 3,
-				widthMaxPixels: 10,
+				widthMaxPixels: 36,
 				capRounded: true,
 				jointRounded: true
 			},
@@ -394,10 +394,10 @@
 		function onUserInteractionEnd() {
 			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
 		}
-		m.on('dragstart',  onUserInteraction);
-		m.on('dragend',    onUserInteractionEnd);
-		m.on('zoomstart',  onUserInteraction);
-		m.on('zoomend',    onUserInteractionEnd);
+		const startEvents = ['dragstart', 'zoomstart', 'pitchstart', 'rotatestart'] as const;
+		const endEvents   = ['dragend',   'zoomend',   'pitchend',   'rotateend'  ] as const;
+		startEvents.forEach(evt => m.on(evt, onUserInteraction));
+		endEvents.forEach(evt => m.on(evt, onUserInteractionEnd));
 
 		m.on('zoom', () => {
 			if (!map || coarsePositions.length === 0) return;
