@@ -301,9 +301,8 @@
 		const _followedId = $followDevice;
 		if (_followedId !== null) {
 			const _pos = $LiveData.positions?.[_followedId];
-			if (_pos?.position) {
-				const [_lon, _lat] = _pos.position;
-				updateFuturePath({ longitude: _lon, latitude: _lat, course: _pos.course });
+			if (_pos?.longitude != null && _pos?.latitude != null) {
+				updateFuturePath({ longitude: _pos.longitude, latitude: _pos.latitude, course: _pos.course });
 			}
 		}
 	}
