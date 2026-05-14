@@ -35,6 +35,7 @@ export class ViewportManager {
     private currentMoveendHandler: (() => void) | null = null;
     private pendingUrlSync: Partial<ViewState> | null = null;
     private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
+    private isReplayMove = false;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -98,7 +99,49 @@ export class ViewportManager {
         this.currentFollowedDeviceId = null;
         this.state = ViewportState.IDLE;
     }
-    
+
+    /**
+     * Move the map during trip replay. Bypasses the priority/transition system
+     * (replay fires every RAF frame; flyTo's 800ms transitions would queue up).
+     * Respects USER_INTERACTION state so user drag/zoom isn't fought.
+     */
+    public replayGoTo(
+        pos: { latitude: number; longitude: number; course: number; speed: number },
+        zoom?: number
+    ): void {
+        if (this.state === ViewportState.USER_INTERACTION) return;
+
+        const MIN_SPEED_KMH = 5;
+        const currentState = get(viewStateStore) as ViewState;
+        const bearing = pos.speed >= MIN_SPEED_KMH ? pos.course : (currentState.bearing ?? 0);
+        const pitch = currentState.pitch > 0 ? currentState.pitch : 45;
+
+        const newViewState: ViewState = {
+            ...currentState,
+            longitude: pos.longitude,
+            latitude: pos.latitude,
+            bearing,
+            pitch,
+            ...(zoom !== undefined ? { zoom } : {})
+        };
+
+        this.isUpdatingFromManager = true;
+        viewStateStore.set(newViewState);
+        this.isUpdatingFromManager = false;
+
+        this.isReplayMove = true;
+        this.map.easeTo({
+            center: [pos.longitude, pos.latitude],
+            bearing,
+            pitch,
+            ...(zoom !== undefined ? { zoom } : {}),
+            duration: 80
+        });
+        this.map.once('moveend', () => { this.isReplayMove = false; });
+
+        if (browser) updateURL(newViewState);
+    }
+
     public updateWithLatestDevicePosition(): void {
         if (this.state !== ViewportState.FOLLOWING || this.currentFollowedDeviceId === null) {
             return;
@@ -346,11 +389,10 @@ export class ViewportManager {
 
     private setupMapListeners(): void {
         this.map.on('movestart', () => {
-            if (this.isTransitioning) {
-                console.log('[ViewportManager] Ignoring movestart during transition');
+            if (this.isTransitioning || this.isReplayMove) {
                 return;
             }
-            
+
             this.userInteractionStarted();
         });
         

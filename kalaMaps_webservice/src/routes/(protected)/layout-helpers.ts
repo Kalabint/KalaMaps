@@ -42,20 +42,12 @@ export async function fetchUserMapDefaults(
     return { latitude: null, longitude: null, zoom: null };
 }
 
-// Define the structure for frontend device data
 export interface FrontendDevice {
     id: number;
     name: string;
     disabled: boolean;
-    // Add other fields passed from /api/devices if needed later
 }
 
-/**
- * Fetches authorized devices from the API
- * @param fetch Fetch function
- * @param reqId Request ID for logging
- * @returns Array of authorized devices
- */
 export async function fetchAuthorizedDevices(
     fetch: typeof globalThis.fetch,
     reqId: string
@@ -78,7 +70,6 @@ export async function fetchAuthorizedDevices(
         
         const devicesData = await response.json();
 
-        // Validate the received data structure
         if (
             !Array.isArray(devicesData) ||
             !devicesData.every(

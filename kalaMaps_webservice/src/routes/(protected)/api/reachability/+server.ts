@@ -1,5 +1,6 @@
+import { fupostaConfig } from '$lib/config';
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { logger } from '$lib/logger';
+import { logger, genReqId } from '$lib/logger';
 
 /**
  * GET /api/reachability?lat=&lon=&minutes=
@@ -8,7 +9,7 @@ import { logger } from '$lib/logger';
  */
 export const GET = async (event: RequestEvent) => {
 	const { url } = event;
-	const reqId = Math.random().toString(36).substring(2, 8);
+	const reqId = genReqId();
 
 	const lat     = url.searchParams.get('lat');
 	const lon     = url.searchParams.get('lon');
@@ -18,7 +19,7 @@ export const GET = async (event: RequestEvent) => {
 		throw error(400, 'Missing required parameters: lat and lon');
 	}
 
-	const upstream = new URL('http://future_position_stats:5000/api/reachability');
+	const upstream = new URL(fupostaConfig.baseUrl + '/api/reachability');
 	upstream.searchParams.set('lat', lat);
 	upstream.searchParams.set('lon', lon);
 	if (minutes) upstream.searchParams.set('minutes', minutes);

@@ -1,7 +1,8 @@
+import { fupostaConfig } from '$lib/config';
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { logger } from '$lib/logger';
+import { logger, genReqId } from '$lib/logger';
 
-const FUPOSTA_URL = 'http://future_position_stats:5000/api/predict-path';
+const FUPOSTA_URL = fupostaConfig.baseUrl + '/api/predict-path';
 
 /**
  * GET /api/predict-path?lat=&lon=&course=&steps=
@@ -13,7 +14,7 @@ const FUPOSTA_URL = 'http://future_position_stats:5000/api/predict-path';
  */
 export const GET = async (event: RequestEvent) => {
 	const { url } = event;
-	const reqId   = Math.random().toString(36).substring(2, 8);
+	const reqId = genReqId();
 
 	const lat    = url.searchParams.get('lat');
 	const lon    = url.searchParams.get('lon');

@@ -1,4 +1,3 @@
-import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
 
 // Database configuration
@@ -20,31 +19,9 @@ export const traccarConfig = {
 	apiUrl: env.TRACCAR_URL + '/api'
 } as const;
 
-// Server configuration
-export const serverConfig = {
-	port: parseInt(env.PORT || '3000'),
-	host: env.HOST || '0.0.0.0',
-	env: env.NODE_ENV || 'development',
-	isDev: dev
-} as const;
-
-// Security configuration
-export const securityConfig = {
-	sessionSecret: env.SESSION_SECRET,
-	jwtSecret: env.JWT_SECRET,
-	corsOrigin: env.CORS_ORIGIN || 'http://localhost:5173'
-} as const;
-
-// Cache configuration
-export const cacheConfig = {
-	ttl: parseInt(env.CACHE_TTL || '3600'),
-	maxSize: parseInt(env.CACHE_MAX_SIZE || '1000')
-} as const;
-
-// Logging configuration
-export const logConfig = {
-	level: env.LOG_LEVEL || 'debug',
-	format: env.LOG_FORMAT || 'json'
+// Fuposta (future_position_stats) service configuration
+export const fupostaConfig = {
+	baseUrl: env.FUPOSTA_BASE_URL ?? 'http://future_position_stats:5000'
 } as const;
 
 // MVT configuration
@@ -70,12 +47,12 @@ export const kalaMapsLayerConfig = [
 
 // H3 resolution mapping
 export const h3ResolutionMap = {
-	0: parseInt(env.H3_RESOLUTION_0 || '6'), // ~1km cells
-	6: parseInt(env.H3_RESOLUTION_6 || '8'), // ~500m cells
-	8: parseInt(env.H3_RESOLUTION_8 || '9'), // ~150m cells
-	10: parseInt(env.H3_RESOLUTION_10 || '10'), // ~75m cells
-	11: parseInt(env.H3_RESOLUTION_11 || '11'), // ~35m cells
-	13: parseInt(env.H3_RESOLUTION_13 || '13') // ~10m cells
+	0: parseInt(env.H3_RESOLUTION_0 || '6'),
+	6: parseInt(env.H3_RESOLUTION_6 || '8'),
+	8: parseInt(env.H3_RESOLUTION_8 || '9'),
+	10: parseInt(env.H3_RESOLUTION_10 || '10'),
+	11: parseInt(env.H3_RESOLUTION_11 || '11'),
+	13: parseInt(env.H3_RESOLUTION_13 || '13')
 } as const;
 
 // OIDC configuration

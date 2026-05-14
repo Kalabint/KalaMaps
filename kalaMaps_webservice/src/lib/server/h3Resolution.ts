@@ -21,11 +21,11 @@ export interface ResolutionBreakpoint {
 }
 
 export const RESOLUTION_BREAKPOINTS: ResolutionBreakpoint[] = [
-	{ maxZoom: 5,  resolution: 4,  snapZ: -1 }, // z 0–4:  res 4, few tiles — no snap needed
-	{ maxZoom: 8,  resolution: 6,  snapZ: 5  }, // z 5–7:  res 6, snap to z=5
-	{ maxZoom: 11, resolution: 8,  snapZ: 8  }, // z 8–10: res 8, snap to z=8
-	{ maxZoom: 14, resolution: 10, snapZ: 11 }, // z 11–13: res 10, snap to z=11
-	{ maxZoom: 99, resolution: 12, snapZ: 14 }, // z 14+:  res 12, snap to z=14
+	{ maxZoom: 5,  resolution: 4,  snapZ: -1 },
+	{ maxZoom: 8,  resolution: 6,  snapZ: 5  },
+	{ maxZoom: 11, resolution: 8,  snapZ: 8  },
+	{ maxZoom: 14, resolution: 10, snapZ: 11 },
+	{ maxZoom: 99, resolution: 12, snapZ: 14 },
 ];
 
 export function zoomToResolution(z: number): number {

@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
+	import MapShell from '$lib/components/map/MapShell.svelte';
+	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
-	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	interface PageData {
 		user: any;
@@ -24,15 +26,31 @@
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
 	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
-	const defaultView = {
+	const initialViewState = {
 		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
 		latitude:  data.mapDefaults?.latitude  ?? SAFE_DEFAULT.latitude,
 		zoom:      data.mapDefaults?.zoom      ?? SAFE_DEFAULT.zoom,
 	};
 
-	let mapContainer: HTMLDivElement;
-	let map: maplibregl.Map | null = null;
 	let marker: maplibregl.Marker | null = null;
+
+	function setupMap(m: maplibregl.Map) {
+		m.on('click', (e) => {
+			origin = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+			if (marker) {
+				marker.setLngLat([origin.lon, origin.lat]);
+			} else {
+				marker = new maplibregl.Marker({ color: '#ff4444' })
+					.setLngLat([origin.lon, origin.lat])
+					.addTo(m);
+			}
+		});
+	}
+
+	onDestroy(() => {
+		if (debounceTimer) clearTimeout(debounceTimer);
+		marker?.remove();
+	});
 
 	// ── Fetch ─────────────────────────────────────────────────────────────────────
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -67,7 +85,6 @@
 		}
 	}
 
-	// Refetch whenever maxMinutes changes and we have an origin
 	$: if (browser && origin) { maxMinutes; scheduleRefetch(); }
 
 	// ── DeckGL layer config ───────────────────────────────────────────────────────
@@ -90,71 +107,30 @@
 				updateTriggers: { getFillColor: [maxMinutes] },
 			}]
 		: [];
-
-	// ── Lifecycle ─────────────────────────────────────────────────────────────────
-	onMount(() => {
-		if (!mapContainer) return;
-
-		map = new maplibregl.Map({
-			container:          mapContainer,
-			style:              'https://tiles.openfreemap.org/styles/liberty',
-			center:             [defaultView.longitude, defaultView.latitude],
-			zoom:               defaultView.zoom,
-			attributionControl: false,
-		});
-
-		map.addControl(new maplibregl.NavigationControl(),            'top-right');
-		map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
-		map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
-
-		map.on('load', () => map?.resize());
-
-		map.on('click', (e) => {
-			origin = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-
-			// Move or create marker
-			if (marker) {
-				marker.setLngLat([origin.lon, origin.lat]);
-			} else {
-				marker = new maplibregl.Marker({ color: '#ff4444' })
-					.setLngLat([origin.lon, origin.lat])
-					.addTo(map!);
-			}
-		});
-	});
-
-	onDestroy(() => {
-		if (debounceTimer) clearTimeout(debounceTimer);
-		marker?.remove();
-		map?.remove();
-		map = null;
-	});
 </script>
 
-<div class="page-container">
-	<div class="map-container" bind:this={mapContainer}>
+<MapShell {initialViewState} onmapready={setupMap}>
+	{#snippet overlay(map)}
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} />
 		{/if}
-	</div>
+	{/snippet}
 
-	<div class="sidebar ui-container">
-		<div class="sidebar-header">
-			<TopBar
-				leftIcon="directions_car"
-				rightIcon="tune"
-				on:toggleDevices={() => { panelOpen = !panelOpen; }}
-			/>
-		</div>
+	{#snippet children()}
+		<SidebarLayout {panelOpen} scrollablePanel>
+			{#snippet header()}
+				<TopBar
+					leftIcon="directions_car"
+					rightIcon="tune"
+					on:toggleDevices={() => { panelOpen = !panelOpen; }}
+				/>
+			{/snippet}
 
-		{#if panelOpen}
-			<div class="panel-container">
-				<!-- Instruction -->
+			{#snippet panel()}
 				{#if !origin}
 					<p class="hint">Click anywhere on the map to calculate reachable area.</p>
 				{/if}
 
-				<!-- Minutes slider -->
 				<div class="control-section">
 					<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
 					<input
@@ -170,7 +146,6 @@
 					</div>
 				</div>
 
-				<!-- Status -->
 				<div class="control-section">
 					{#if loading}
 						<div class="status-row">
@@ -187,7 +162,6 @@
 					{/if}
 				</div>
 
-				<!-- Legend -->
 				{#if cells.length > 0}
 					<div class="control-section">
 						<div class="section-label">Travel time</div>
@@ -199,66 +173,19 @@
 					</div>
 				{/if}
 
-				<!-- Note -->
 				<p class="note">
 					H3 res-10 flood fill (~114 m cells). Only expands into cells with
 					historical GPS data — no data = wall.
 				</p>
-			</div>
-		{/if}
-
-	</div>
-</div>
+			{/snippet}
+			{#snippet bottom()}
+				<BottomMenu routing={false} />
+			{/snippet}
+		</SidebarLayout>
+	{/snippet}
+</MapShell>
 
 <style>
-	:global(body) { margin: 0; padding: 0; }
-
-	.page-container { position: absolute; inset: 0; overflow: hidden; }
-	.map-container  { position: absolute; inset: 0; }
-
-	/* ── Sidebar ── */
-	.ui-container {
-		z-index: 1000;
-		position: absolute;
-		top: 0; left: 0; right: 0; bottom: 0;
-		display: flex;
-		flex-direction: column;
-		pointer-events: none;
-		color: #eee;
-	}
-	.ui-container > :global(*) { pointer-events: auto; }
-
-	@media (min-width: 1024px) {
-		.ui-container {
-			width: 360px;
-			left: 40px;
-			top: 30px;
-			bottom: 30px;
-			right: auto;
-			height: calc(100vh - 60px);
-			border-radius: 12px;
-			overflow: hidden;
-			pointer-events: auto;
-		}
-	}
-
-	.sidebar-header {
-		border-bottom: 1px solid #374151;
-		background-color: #2a2a2a;
-		flex-shrink: 0;
-	}
-	.sidebar-header :global(.top-bar) {
-		background-color: #2a2a2a;
-		max-width: 100%;
-	}
-
-	.panel-container {
-		background-color: #1e1e1e;
-		flex: 1;
-		overflow-y: auto;
-		padding: 12px 16px;
-	}
-
 	/* ── Controls ── */
 	.control-section { margin-bottom: 14px; }
 

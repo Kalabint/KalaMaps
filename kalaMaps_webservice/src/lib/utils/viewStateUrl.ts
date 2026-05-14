@@ -13,7 +13,7 @@ const CONFIG = {
 		pitch: 1,
 		bearing: 1
 	},
-	// Debounce delay in milliseconds (updated to 5s max as requested)
+	// Debounce delay in milliseconds
 	debounceDelay: 5000
 };
 
@@ -21,25 +21,25 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastViewState: ViewState | null = null;
 
 export function cancelPendingUrlUpdate(): void {
-    if (debounceTimer) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
-    }
+	if (debounceTimer) {
+		clearTimeout(debounceTimer);
+		debounceTimer = null;
+	}
 }
 
 /** Write the current view state to the URL immediately, bypassing the debounce. */
 export function flushViewStateToUrl(viewState: ViewState): void {
-    if (!browser) return;
-    cancelPendingUrlUpdate();
-    const params = new URLSearchParams();
-    CONFIG.urlParams.forEach((param) => {
-        const value = viewState[param];
-        if (typeof value === 'number') {
-            params.set(param, value.toString());
-        }
-    });
-    window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
-    lastViewState = { ...viewState };
+	if (!browser) return;
+	cancelPendingUrlUpdate();
+	const params = new URLSearchParams();
+	CONFIG.urlParams.forEach((param) => {
+		const value = viewState[param];
+		if (typeof value === 'number') {
+			params.set(param, value.toString());
+		}
+	});
+	window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+	lastViewState = { ...viewState };
 }
 
 function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean {
@@ -52,18 +52,17 @@ function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean
 export function updateURL(viewState: ViewState): void {
 	if (!browser) return;
 
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-        // Only update if there's significant change
-        if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {
-            const params = new URLSearchParams();
-            
-            CONFIG.urlParams.forEach(param => {
-                const value = viewState[param];
-                if (typeof value === 'number') {
-                    params.set(param, value.toString());
-                }
-            });
+	if (debounceTimer) clearTimeout(debounceTimer);
+	debounceTimer = setTimeout(() => {
+		if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {
+			const params = new URLSearchParams();
+
+			CONFIG.urlParams.forEach((param) => {
+				const value = viewState[param];
+				if (typeof value === 'number') {
+					params.set(param, value.toString());
+				}
+			});
 
 			window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
 
@@ -89,8 +88,6 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 			}
 		});
 
-		// If URL has longitude=0 AND latitude=0, the position was never set to a real
-		// location — discard it so the server-side Traccar defaults take effect.
 		if (urlState.longitude === 0 && urlState.latitude === 0) {
 			delete urlState.longitude;
 			delete urlState.latitude;
@@ -102,4 +99,38 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 		console.warn('Error parsing URL parameters:', error);
 		return defaultState;
 	}
+}
+
+// ── Page loader utility ──────────────────────────────────────────────────────
+
+export interface ViewStateParams {
+	initialViewState: { longitude: number; latitude: number; zoom: number; pitch: number; bearing: number };
+	timeRange: { start: string | null; end: string | null };
+	deviceIds: string[];
+	view: string;
+	lon: number;
+	lat: number;
+	zoom: number;
+	pitch: number;
+	bearing: number;
+}
+
+export function parseViewStateParams(url: URL): ViewStateParams {
+	const lon     = parseFloat(url.searchParams.get('lon')     ?? '0');
+	const lat     = parseFloat(url.searchParams.get('lat')     ?? '0');
+	const zoom    = parseFloat(url.searchParams.get('zoom')    ?? '10');
+	const pitch   = parseFloat(url.searchParams.get('pitch')   ?? '0');
+	const bearing = parseFloat(url.searchParams.get('bearing') ?? '0');
+	const t_start    = url.searchParams.get('t_start');
+	const t_end      = url.searchParams.get('t_end');
+	const device_ids = url.searchParams.get('device_ids')?.split(',') ?? [];
+	const view       = url.searchParams.get('view') ?? 'default';
+
+	return {
+		initialViewState: { longitude: lon, latitude: lat, zoom, pitch, bearing },
+		timeRange: { start: t_start, end: t_end },
+		deviceIds: device_ids,
+		view,
+		lon, lat, zoom, pitch, bearing,
+	};
 }
