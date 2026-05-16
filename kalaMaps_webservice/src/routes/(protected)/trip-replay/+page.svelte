@@ -228,7 +228,8 @@
 			if (followMode && !userInteracting && interpPos) {
 				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
 				if (snapZoom !== undefined) followDidSnap = true;
-				flyToPos(interpPos, snapZoom);
+				const look = lookaheadAvg(interpPos, positions, currentIndex);
+				flyToPos({ ...interpPos, course: look.course, speed: look.speed }, snapZoom);
 			}
 		}
 		lastTickAt = now;
@@ -257,12 +258,31 @@
 	let followDidSnap = false;
 	let viewportManager: ViewportManager | null = null;
 
+	const LOOKAHEAD_SIM_MS = 4000;
+	function lookaheadAvg(from: Position, allPos: Position[], fromIdx: number): Position {
+		const endTs = from.ts + LOOKAHEAD_SIM_MS;
+		let hi = fromIdx;
+		while (hi < allPos.length - 1 && allPos[hi + 1].ts <= endTs) hi++;
+		const pts = allPos.slice(fromIdx, hi + 1);
+		const src = pts.length ? pts : [from];
+		const speed = src.reduce((s, p) => s + p.speed, 0) / src.length;
+		const sinC  = src.reduce((s, p) => s + Math.sin(p.course * Math.PI / 180), 0);
+		const cosC  = src.reduce((s, p) => s + Math.cos(p.course * Math.PI / 180), 0);
+		const course = (Math.atan2(sinC, cosC) * 180 / Math.PI + 360) % 360;
+		return { ...from, speed, course };
+	}
+
 	function enableFollow() {
 		followMode = true;
 		followDidSnap = false;
 		userInteracting = false;
 		const pos = interpPos ?? positions[currentIndex];
 		if (pos && map) flyToPos(pos);
+	}
+
+	function disableFollow() {
+		followMode = false;
+		viewportManager?.endReplayMode();
 	}
 
 	function flyToPos(pos: Position, zoom?: number) {
@@ -394,8 +414,8 @@
 		function onUserInteractionEnd() {
 			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
 		}
-		const startEvents = ['dragstart', 'zoomstart', 'pitchstart', 'rotatestart'] as const;
-		const endEvents   = ['dragend',   'zoomend',   'pitchend',   'rotateend'  ] as const;
+		const startEvents = ['dragstart', 'pitchstart', 'rotatestart'] as const;
+		const endEvents   = ['dragend',   'pitchend',   'rotateend'  ] as const;
 		startEvents.forEach(evt => m.on(evt, onUserInteraction));
 		endEvents.forEach(evt => m.on(evt, onUserInteractionEnd));
 

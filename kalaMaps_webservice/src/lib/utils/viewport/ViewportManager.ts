@@ -35,7 +35,7 @@ export class ViewportManager {
     private currentMoveendHandler: (() => void) | null = null;
     private pendingUrlSync: Partial<ViewState> | null = null;
     private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
-    private isReplayMove = false;
+    private lastInteractionEndMs = 0;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -100,46 +100,26 @@ export class ViewportManager {
         this.state = ViewportState.IDLE;
     }
 
-    /**
-     * Move the map during trip replay. Bypasses the priority/transition system
-     * (replay fires every RAF frame; flyTo's 800ms transitions would queue up).
-     * Respects USER_INTERACTION state so user drag/zoom isn't fought.
-     */
     public replayGoTo(
         pos: { latitude: number; longitude: number; course: number; speed: number },
         zoom?: number
     ): void {
         if (this.state === ViewportState.USER_INTERACTION) return;
+        if (Date.now() - this.lastInteractionEndMs < 2000) return;
 
         const MIN_SPEED_KMH = 5;
-        const currentState = get(viewStateStore) as ViewState;
-        const bearing = pos.speed >= MIN_SPEED_KMH ? pos.course : (currentState.bearing ?? 0);
-        const pitch = currentState.pitch > 0 ? currentState.pitch : 45;
+        const pitch = this.map.getPitch();
+        const shouldRotate = pitch > TILT_ROTATION_THRESHOLD && pos.speed >= MIN_SPEED_KMH;
+        const bearing = shouldRotate ? pos.course : this.map.getBearing();
 
-        const newViewState: ViewState = {
-            ...currentState,
-            longitude: pos.longitude,
-            latitude: pos.latitude,
-            bearing,
-            pitch,
-            ...(zoom !== undefined ? { zoom } : {})
-        };
+        this.goTo(
+            { longitude: pos.longitude, latitude: pos.latitude, bearing, ...(zoom !== undefined ? { zoom } : {}) },
+            ViewportPriority.DEVICE_FOLLOW
+        );
+    }
 
-        this.isUpdatingFromManager = true;
-        viewStateStore.set(newViewState);
-        this.isUpdatingFromManager = false;
-
-        this.isReplayMove = true;
-        this.map.easeTo({
-            center: [pos.longitude, pos.latitude],
-            bearing,
-            pitch,
-            ...(zoom !== undefined ? { zoom } : {}),
-            duration: 80
-        });
-        this.map.once('moveend', () => { this.isReplayMove = false; });
-
-        if (browser) updateURL(newViewState);
+    public endReplayMode(): void {
+        this.cancelCurrentTransition();
     }
 
     public updateWithLatestDevicePosition(): void {
@@ -194,7 +174,7 @@ export class ViewportManager {
     public goTo(viewState: Partial<ViewState>, priority: ViewportPriority, options: AnimationOptions = {}): void {
         console.log(`[ViewportManager] goTo called with priority ${ViewportPriority[priority]}`);
         
-        if (this.currentPriority !== null && priority <= this.currentPriority) {
+        if (this.currentPriority !== null && priority < this.currentPriority) {
             if (priority === ViewportPriority.URL_SYNC && this.state === ViewportState.USER_INTERACTION) {
                 this.pendingUrlSync = viewState;
                 return;
@@ -202,17 +182,32 @@ export class ViewportManager {
             console.log(`[ViewportManager] Ignoring lower priority request: ${ViewportPriority[priority]}`);
             return;
         }
-        
-        this.cancelCurrentTransition();
+
+        if (priority === ViewportPriority.DEVICE_FOLLOW && this.currentPriority === ViewportPriority.DEVICE_FOLLOW) {
+            // Mid-flight redirect: detach handlers without stopping the animation.
+            // MapLibre starts the new easeTo from the current in-flight camera position.
+            if (this.transitionTimeout) { clearTimeout(this.transitionTimeout); this.transitionTimeout = null; }
+            if (this.currentMoveendHandler) {
+                this.map.off('moveend', this.currentMoveendHandler);
+                this.currentMoveendHandler = null;
+            }
+            this.isTransitioning = false;
+            this.currentPriority = null;
+        } else {
+            this.cancelCurrentTransition();
+        }
         
         this.currentPriority = priority;
         this.isTransitioning = true;
         this.state = ViewportState.TRANSITIONING;
         
         const isFollowStateChange = viewState.followStateChanged === true;
-        const duration = isFollowStateChange 
-            ? TRANSITION_DURATION.IMMEDIATE 
-            : options.duration || TRANSITION_DURATION.NORMAL;
+        let duration: number;
+        if (priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange) {
+            duration = 80;
+        } else {
+            duration = isFollowStateChange ? TRANSITION_DURATION.IMMEDIATE : (options.duration || TRANSITION_DURATION.NORMAL);
+        }
         
         const currentViewState = get(viewStateStore) as ViewState;
         const newViewState: ViewState = { ...currentViewState, ...viewState };
@@ -223,13 +218,13 @@ export class ViewportManager {
             easing: options.easing || easeCubicInOut
         };
         
-        if (newViewState.zoom !== undefined) flyToOptions.zoom = newViewState.zoom;
-        if (newViewState.bearing !== undefined) flyToOptions.bearing = newViewState.bearing;
-        if (newViewState.pitch !== undefined) flyToOptions.pitch = newViewState.pitch;
-        
+        if ('zoom'    in viewState) flyToOptions.zoom    = newViewState.zoom;
+        if ('bearing' in viewState) flyToOptions.bearing = newViewState.bearing;
+        if ('pitch'   in viewState) flyToOptions.pitch   = newViewState.pitch;
+
         this.isUpdatingFromManager = true;
         viewStateStore.set(newViewState);
-        
+
         const onTransitionFinish = () => {
             this.isTransitioning = false;
             this.currentPriority = null;
@@ -260,7 +255,11 @@ export class ViewportManager {
         
         this.map.on('moveend', this.currentMoveendHandler);
         
-        this.map.flyTo(flyToOptions);
+        if (priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange) {
+            this.map.easeTo(flyToOptions);
+        } else {
+            this.map.flyTo(flyToOptions);
+        }
         
         this.transitionTimeout = setTimeout(() => {
             if (this.isTransitioning && this.currentPriority === priority) {
@@ -329,20 +328,17 @@ export class ViewportManager {
     public userInteractionEnded(): void {
         console.log('[ViewportManager] Event: userDidEndInteraction');
         
-        // Always enter IDLE immediately after interaction ends
+        this.lastInteractionEndMs = Date.now();
         this.state = ViewportState.IDLE;
 
-        // Schedule follow resume after 2 s if a device is selected
-        if (this.currentFollowedDeviceId !== null) {
-            this.resumeFollowTimeout = setTimeout(() => {
-                // Ensure no new interaction started meanwhile
-                if (this.state === ViewportState.IDLE && this.currentFollowedDeviceId !== null) {
-                    this.state = ViewportState.FOLLOWING;
-                    this.updateWithLatestDevicePosition();
-                }
-                this.resumeFollowTimeout = null;
-            }, 2000);
-        }
+        if (this.resumeFollowTimeout) { clearTimeout(this.resumeFollowTimeout); this.resumeFollowTimeout = null; }
+        this.resumeFollowTimeout = setTimeout(() => {
+            if (this.state === ViewportState.IDLE && this.currentFollowedDeviceId !== null) {
+                this.state = ViewportState.FOLLOWING;
+                this.updateWithLatestDevicePosition();
+            }
+            this.resumeFollowTimeout = null;
+        }, 2000);
         this.currentPriority = null;
         
         const center = this.map.getCenter();
@@ -389,10 +385,7 @@ export class ViewportManager {
 
     private setupMapListeners(): void {
         this.map.on('movestart', () => {
-            if (this.isTransitioning || this.isReplayMove) {
-                return;
-            }
-
+            if (this.isTransitioning) return;
             this.userInteractionStarted();
         });
         
