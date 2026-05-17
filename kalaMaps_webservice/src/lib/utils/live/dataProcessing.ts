@@ -1,17 +1,18 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
 import { writable, derived, get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data } from '$lib/stores/shared';
-import { updateViewStateWithLatestDevicePosition } from '$lib/utils/live/deviceFollower';
 
 // --- Configuration for Trail ---
 const MAX_TRAIL_AGE_MS = 1 * 60 * 60 * 1000; // 1 hour in milliseconds
 // --- End Configuration ---
 
-// Entrypoint for the data processing script
+// Entrypoint for the data processing script.
+// Camera follow for the live page is driven by a buffered playback tick in
+// /map/+page.svelte (time-delayed interpolation of recent fixes). The VM is
+// no longer fed directly from this path.
 export function processData() {
 	extractLatLonPerDevice();
 	updateScatterplotData();
-	updateViewStateWithLatestDevicePosition();
 }
 
 function updateScatterplotData() {

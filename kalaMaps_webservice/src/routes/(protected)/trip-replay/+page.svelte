@@ -228,8 +228,8 @@
 			if (followMode && !userInteracting && interpPos) {
 				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
 				if (snapZoom !== undefined) followDidSnap = true;
-				const look = lookaheadAvg(interpPos, positions, currentIndex);
-				flyToPos({ ...interpPos, course: look.course, speed: look.speed }, snapZoom);
+				const camPos = interpolateAtTs(playheadTs - CAM_LAG_PATH_MS) ?? interpPos;
+				flyToPos(camPos, snapZoom);
 			}
 		}
 		lastTickAt = now;
@@ -258,18 +258,21 @@
 	let followDidSnap = false;
 	let viewportManager: ViewportManager | null = null;
 
-	const LOOKAHEAD_SIM_MS = 4000;
-	function lookaheadAvg(from: Position, allPos: Position[], fromIdx: number): Position {
-		const endTs = from.ts + LOOKAHEAD_SIM_MS;
-		let hi = fromIdx;
-		while (hi < allPos.length - 1 && allPos[hi + 1].ts <= endTs) hi++;
-		const pts = allPos.slice(fromIdx, hi + 1);
-		const src = pts.length ? pts : [from];
-		const speed = src.reduce((s, p) => s + p.speed, 0) / src.length;
-		const sinC  = src.reduce((s, p) => s + Math.sin(p.course * Math.PI / 180), 0);
-		const cosC  = src.reduce((s, p) => s + Math.cos(p.course * Math.PI / 180), 0);
-		const course = (Math.atan2(sinC, cosC) * 180 / Math.PI + 360) % 360;
-		return { ...from, speed, course };
+	// Camera lags the playhead by this much of PATH TIME (so at speedMult=10 the camera
+	// is 80ms wall-clock behind; at 1× it is 800ms). Causes the camera to follow the
+	// actual path with a slight delay — turns lag, bearing changes lag, no whip-around.
+	const CAM_LAG_PATH_MS = 800;
+
+	function interpolateAtTs(ts: number): Position | null {
+		if (!positions.length) return null;
+		if (ts <= positions[0].ts) return positions[0];
+		if (ts >= positions[positions.length - 1].ts) return positions[positions.length - 1];
+		let lo = 0, hi = positions.length - 1;
+		while (lo + 1 < hi) {
+			const mid = (lo + hi) >> 1;
+			if (positions[mid].ts <= ts) lo = mid; else hi = mid;
+		}
+		return interpolate(lo, ts);
 	}
 
 	function enableFollow() {

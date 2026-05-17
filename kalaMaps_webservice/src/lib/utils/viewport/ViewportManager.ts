@@ -14,6 +14,10 @@ const TRANSITION_DURATION = {
 };
 const POSITION_TOLERANCE = 0.000001;
 const TILT_ROTATION_THRESHOLD = 15;
+// Smoothing is the caller's job (time-delayed buffered playback in both /map and
+// /trip-replay). VM just animates whatever target it's told to. Short fixed
+// duration absorbs sub-frame jitter without adding visible lag.
+const FOLLOW_DURATION_MS = 60;
 
 enum ViewportState {
     IDLE,
@@ -36,6 +40,8 @@ export class ViewportManager {
     private pendingUrlSync: Partial<ViewState> | null = null;
     private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
     private lastInteractionEndMs = 0;
+    private lastFedDeviceLat: number | null = null;
+    private lastFedDeviceLng: number | null = null;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -58,7 +64,6 @@ export class ViewportManager {
         this.unsubscribers.push(
             viewStateStore.subscribe((viewState: ViewState) => {
                 if (!this.isUpdatingFromManager && this.hasSignificantDrift(viewState)) {
-                    console.log('[ViewportManager] Detected external store edit, syncing via goTo');
                     this.goTo(viewState, ViewportPriority.URL_SYNC);
                 }
             })
@@ -68,16 +73,14 @@ export class ViewportManager {
     }
     
     public followDevice(deviceId: number): void {
-        console.log(`[ViewportManager] Command: followDevice(${deviceId})`);
+        console.log(`[ViewportManager] starting follow on device ${deviceId}`);
 
         // If there's a new follow device incoming, cancel the current one.
         this.cancelCurrentTransition();
-        
-        if (this.currentFollowedDeviceId === deviceId) {
-            console.log(`[ViewportManager] Already following device ${deviceId}`);
-            return;
-        }
-        
+        this.resetFollowSmoothing();
+
+        if (this.currentFollowedDeviceId === deviceId) return;
+
         this.currentFollowedDeviceId = deviceId;
         this.state = ViewportState.FOLLOWING;
         
@@ -96,8 +99,15 @@ export class ViewportManager {
     }
     
     public stopFollowing(): void {
+        console.log('[ViewportManager] ending follow');
         this.currentFollowedDeviceId = null;
         this.state = ViewportState.IDLE;
+        this.resetFollowSmoothing();
+    }
+
+    private resetFollowSmoothing(): void {
+        this.lastFedDeviceLat = null;
+        this.lastFedDeviceLng = null;
     }
 
     public replayGoTo(
@@ -120,6 +130,7 @@ export class ViewportManager {
 
     public endReplayMode(): void {
         this.cancelCurrentTransition();
+        this.resetFollowSmoothing();
     }
 
     public updateWithLatestDevicePosition(): void {
@@ -145,15 +156,19 @@ export class ViewportManager {
             return;
         }
         
-        const currentViewState = get(viewStateStore) as ViewState;
-        
+        // Dedupe: this function fires on every WS message (any device). Skip if the
+        // followed device's raw position hasn't changed since last time we fed the VM.
+        // Comparing against viewstate is unreliable because EMA smoothing leaves a gap.
         if (
-            Math.abs(currentViewState.longitude - latestPosition.longitude) < POSITION_TOLERANCE &&
-            Math.abs(currentViewState.latitude - latestPosition.latitude) < POSITION_TOLERANCE
+            this.lastFedDeviceLat === latestPosition.latitude &&
+            this.lastFedDeviceLng === latestPosition.longitude
         ) {
             return;
         }
-        
+        this.lastFedDeviceLat = latestPosition.latitude;
+        this.lastFedDeviceLng = latestPosition.longitude;
+
+        const currentViewState = get(viewStateStore) as ViewState;
         const minSpeedInKnots = 4 * 0.539957;
         const shouldRotate = currentViewState.pitch > TILT_ROTATION_THRESHOLD &&
                             latestPosition.speed > minSpeedInKnots &&
@@ -172,14 +187,11 @@ export class ViewportManager {
     }
     
     public goTo(viewState: Partial<ViewState>, priority: ViewportPriority, options: AnimationOptions = {}): void {
-        console.log(`[ViewportManager] goTo called with priority ${ViewportPriority[priority]}`);
-        
         if (this.currentPriority !== null && priority < this.currentPriority) {
             if (priority === ViewportPriority.URL_SYNC && this.state === ViewportState.USER_INTERACTION) {
                 this.pendingUrlSync = viewState;
                 return;
             }
-            console.log(`[ViewportManager] Ignoring lower priority request: ${ViewportPriority[priority]}`);
             return;
         }
 
@@ -202,22 +214,21 @@ export class ViewportManager {
         this.state = ViewportState.TRANSITIONING;
         
         const isFollowStateChange = viewState.followStateChanged === true;
-        let duration: number;
-        if (priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange) {
-            duration = 80;
-        } else {
-            duration = isFollowStateChange ? TRANSITION_DURATION.IMMEDIATE : (options.duration || TRANSITION_DURATION.NORMAL);
-        }
-        
+        const isFollow = priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange;
+
         const currentViewState = get(viewStateStore) as ViewState;
         const newViewState: ViewState = { ...currentViewState, ...viewState };
-        
+
+        const duration = isFollow
+            ? FOLLOW_DURATION_MS
+            : (isFollowStateChange ? TRANSITION_DURATION.IMMEDIATE : (options.duration || TRANSITION_DURATION.NORMAL));
+
         const flyToOptions: any = {
             center: [newViewState.longitude, newViewState.latitude],
             duration,
             easing: options.easing || easeCubicInOut
         };
-        
+
         if ('zoom'    in viewState) flyToOptions.zoom    = newViewState.zoom;
         if ('bearing' in viewState) flyToOptions.bearing = newViewState.bearing;
         if ('pitch'   in viewState) flyToOptions.pitch   = newViewState.pitch;
@@ -241,8 +252,6 @@ export class ViewportManager {
                 this.pendingUrlSync = null;
                 this.goTo(pending, ViewportPriority.URL_SYNC);
             }
-            
-            console.log('[ViewportManager] Transition completed');
         };
         
         this.currentMoveendHandler = () => {
@@ -263,7 +272,6 @@ export class ViewportManager {
         
         this.transitionTimeout = setTimeout(() => {
             if (this.isTransitioning && this.currentPriority === priority) {
-                console.log('[ViewportManager] Transition timeout backup triggered');
                 if (this.currentMoveendHandler) {
                     this.map.off('moveend', this.currentMoveendHandler);
                     this.currentMoveendHandler = null;
@@ -293,41 +301,38 @@ export class ViewportManager {
             this.map.stop();
             this.isTransitioning = false;
             this.currentPriority = null;
-            console.log('[ViewportManager] Transition cancelled and state reset');
         }
     }
     
     public userInteractionStarted(): void {
-        console.log('[ViewportManager] Event: userDidStartInteraction');
+        console.log('[ViewportManager] user interaction started');
         // Cancel any scheduled resume as user continued interacting
         if (this.resumeFollowTimeout) {
             clearTimeout(this.resumeFollowTimeout);
             this.resumeFollowTimeout = null;
         }
-        
+
         if (this.isTransitioning && this.currentPriority !== ViewportPriority.USER_INTERACTION) {
-            console.log('[ViewportManager] Ignoring interaction during transition');
             return;
         }
-        
+
         if (this.currentPriority !== null && this.currentPriority < ViewportPriority.USER_INTERACTION) {
             this.cancelCurrentTransition();
         }
-        
+
         if (this.state === ViewportState.FOLLOWING) {
-            console.log('[ViewportManager] User interaction while following device - pausing follow');
-            // Keep the currentFollowedDeviceId so we can resume later, but mark state as user interaction
+            // Keep currentFollowedDeviceId so we can resume later; mark as user-interaction.
             this.state = ViewportState.USER_INTERACTION;
         }
         
         // State may have been set above when pausing follow; ensure it is USER_INTERACTION
         this.state = ViewportState.USER_INTERACTION;
         this.currentPriority = ViewportPriority.USER_INTERACTION;
+        this.resetFollowSmoothing();
     }
     
     public userInteractionEnded(): void {
-        console.log('[ViewportManager] Event: userDidEndInteraction');
-        
+        console.log('[ViewportManager] user interaction ended');
         this.lastInteractionEndMs = Date.now();
         this.state = ViewportState.IDLE;
 
@@ -384,26 +389,30 @@ export class ViewportManager {
     }
 
     private setupMapListeners(): void {
-        this.map.on('movestart', () => {
+        // React only to ACTUAL user gestures. Critical: pitchstart/rotatestart/zoomstart
+        // ALSO fire when our own easeTo changes those properties programmatically. Filter
+        // by `e.originalEvent` — set for user input (mouse/touch/wheel), undefined for
+        // programmatic. dragstart is gesture-only and always safe.
+        const onStart = (e: any) => {
+            if (e && e.type !== 'dragstart' && !e.originalEvent) return; // programmatic
             if (this.isTransitioning) return;
             this.userInteractionStarted();
-        });
-        
-        this.map.on('dragend', () => {
+        };
+        const onEnd = (e: any) => {
+            if (e && e.type !== 'dragend' && !e.originalEvent) return;   // programmatic
             if (this.isTransitioning) return;
-            
             this.userInteractionEnded();
-        });
-        
-        this.map.on('moveend', () => {
-            if (this.isTransitioning) {
-                return;
-            }
-            
-            if (this.state === ViewportState.USER_INTERACTION) {
-                this.userInteractionEnded();
-            }
-        });
+        };
+
+        this.map.on('dragstart',   onStart);
+        this.map.on('pitchstart',  onStart);
+        this.map.on('rotatestart', onStart);
+        this.map.on('zoomstart',   onStart);
+
+        this.map.on('dragend',   onEnd);
+        this.map.on('pitchend',  onEnd);
+        this.map.on('rotateend', onEnd);
+        this.map.on('zoomend',   onEnd);
     }
     
     public isFollowing(): boolean {
@@ -415,8 +424,7 @@ export class ViewportManager {
     }
 
     public destroy(): void {
-        console.log('[ViewportManager] Destroyed');
-        
+        console.log('[ViewportManager] destroyed');
         if (this.transitionTimeout) {
             clearTimeout(this.transitionTimeout);
             this.transitionTimeout = null;

@@ -307,6 +307,28 @@
 		}
 	}
 
+	// ─────────────────────────────────────────────────────────────────────────
+	// Live follow camera — time-delayed buffered playback.
+	// Same model as trip-replay: maintain a ring of recent fixes for the followed
+	// device, RAF tick that interpolates at (latestFixTs - lag), feed VM via
+	// replayGoTo. Lag auto-tunes from observed update interval.
+	// State must be declared above the followDevice subscribe below — that callback
+	// fires synchronously on init and would TDZ on these otherwise.
+	// ─────────────────────────────────────────────────────────────────────────
+	type FollowFix = { ts: number; lat: number; lng: number; course: number; speed: number };
+	const FOLLOW_BUF_MAX_AGE_MS = 30_000;
+	const FOLLOW_LAG_MIN_MS     = 250;
+	const FOLLOW_LAG_MAX_MS     = 7500;
+	const KNOTS_TO_KMH          = 1.852;
+
+	let followBuffer: FollowFix[] = [];
+	let followRaf: number | null = null;
+
+	function resetFollowBuffer() {
+		followBuffer = [];
+		smoothedLagMs = FOLLOW_LAG_MIN_MS;
+	}
+
 	// *** Subscribe to followDevice store ***
 	let currentFollowedDeviceId: number | null = null;
 	followDevice.subscribe((value: number | null) => {
@@ -314,7 +336,116 @@
 			clearFuturePath();
 		}
 		currentFollowedDeviceId = value;
+		resetFollowBuffer();
+		if (browser) {
+			if (value !== null) {
+				// Seed the buffer immediately so the first tick frame has something to interpolate.
+				const _seed = get(LiveData)?.positions?.[value];
+				if (_seed) pushFollowFix(_seed);
+				startFollowTick();
+			} else {
+				stopFollowTick();
+			}
+		}
 	});
+
+	function pushFollowFix(p: any): void {
+		if (!p || typeof p.latitude !== 'number' || typeof p.longitude !== 'number') return;
+		// Stamp with wall-clock arrival time so playbackTime = Date.now() - lag lines up.
+		const ts = Date.now();
+		const last = followBuffer[followBuffer.length - 1];
+		if (last && last.lat === p.latitude && last.lng === p.longitude) return;
+		followBuffer.push({
+			ts,
+			lat: p.latitude,
+			lng: p.longitude,
+			course: typeof p.course === 'number' ? p.course : (last?.course ?? 0),
+			speed:  typeof p.speed  === 'number' ? p.speed  : 0  // knots
+		});
+		const cutoff = ts - FOLLOW_BUF_MAX_AGE_MS;
+		while (followBuffer.length > 1 && followBuffer[0].ts < cutoff) followBuffer.shift();
+	}
+
+	// Smoothed lag — abrupt changes (when dt jitter shifts) would jolt the camera.
+	let smoothedLagMs = FOLLOW_LAG_MIN_MS;
+	function followLagMs(): number {
+		if (followBuffer.length < 3) return FOLLOW_LAG_MIN_MS;
+		const deltas: number[] = [];
+		const from = Math.max(1, followBuffer.length - 5);
+		for (let i = followBuffer.length - 1; i >= from; i--) {
+			deltas.push(followBuffer[i].ts - followBuffer[i - 1].ts);
+		}
+		deltas.sort((a, b) => a - b);
+		const median = deltas[Math.floor(deltas.length / 2)];
+		// 1.75× safety: with typical ±25% jitter, playback head stays comfortably
+		// between the two most recent fixes — never catches up to leading edge, never
+		// clamps, never stutters when a new fix arrives.
+		const desired = Math.max(FOLLOW_LAG_MIN_MS, Math.min(FOLLOW_LAG_MAX_MS, median * 1.75));
+		// EMA-smooth so transient rate changes don't snap the lag (and hence the camera).
+		smoothedLagMs = smoothedLagMs * 0.9 + desired * 0.1;
+		return smoothedLagMs;
+	}
+
+	function interpolateBufferAt(ts: number): FollowFix | null {
+		const n = followBuffer.length;
+		if (n === 0) return null;
+		if (n === 1 || ts <= followBuffer[0].ts) return followBuffer[0];
+		if (ts >= followBuffer[n - 1].ts) return followBuffer[n - 1];
+		let lo = 0, hi = n - 1;
+		while (lo + 1 < hi) {
+			const mid = (lo + hi) >> 1;
+			if (followBuffer[mid].ts <= ts) lo = mid; else hi = mid;
+		}
+		const a = followBuffer[lo];
+		const b = followBuffer[lo + 1];
+		const t = (ts - a.ts) / (b.ts - a.ts);
+		return {
+			ts,
+			lat:    a.lat    + (b.lat    - a.lat   ) * t,
+			lng:    a.lng    + (b.lng    - a.lng   ) * t,
+			course: a.course,
+			speed:  a.speed  + (b.speed  - a.speed ) * t
+		};
+	}
+
+	function followTick() {
+		followRaf = null;
+		const fid = currentFollowedDeviceId;
+		if (fid === null || !viewportManager || followBuffer.length === 0) {
+			if (fid !== null) followRaf = requestAnimationFrame(followTick);
+			return;
+		}
+		// Wall-clock playback head — advances every RAF frame even between WS messages,
+		// so the interpolated target moves continuously and the camera glides instead of snapping.
+		const lagMs = followLagMs();
+		const latestTs = followBuffer[followBuffer.length - 1].ts;
+		const playbackTime = Math.min(Date.now() - lagMs, latestTs); // clamp: never extrapolate
+		const camPos = interpolateBufferAt(playbackTime);
+		if (camPos) {
+			viewportManager.replayGoTo({
+				latitude:  camPos.lat,
+				longitude: camPos.lng,
+				course:    camPos.course,
+				speed:     camPos.speed * KNOTS_TO_KMH
+			});
+		}
+		followRaf = requestAnimationFrame(followTick);
+	}
+
+	function startFollowTick() {
+		if (followRaf !== null) return;
+		followRaf = requestAnimationFrame(followTick);
+	}
+	function stopFollowTick() {
+		if (followRaf !== null) { cancelAnimationFrame(followRaf); followRaf = null; }
+	}
+
+	// Push the followed device's latest fix into the buffer whenever LiveData or the
+	// followed device changes. Uses $followDevice (store) so Svelte's reactivity tracks it.
+	$: if (browser && $LiveData && $followDevice !== null) {
+		const _p = $LiveData.positions?.[$followDevice];
+		if (_p) pushFollowFix(_p);
+	}
 
 	// ViewportManager handles all map synchronization
 	// No more complex reactive statements needed!
