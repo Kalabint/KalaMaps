@@ -42,6 +42,7 @@ export class ViewportManager {
     private lastInteractionEndMs = 0;
     private lastFedDeviceLat: number | null = null;
     private lastFedDeviceLng: number | null = null;
+    private lastFollowUrlUpdateMs = 0;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -126,6 +127,49 @@ export class ViewportManager {
             { longitude: pos.longitude, latitude: pos.latitude, bearing, ...(zoom !== undefined ? { zoom } : {}) },
             ViewportPriority.DEVICE_FOLLOW
         );
+    }
+
+    /**
+     * Set the camera directly to a target — used by the live follow tracker which
+     * provides already-smoothed (α-β filtered + spring-damped) positions every
+     * RAF frame. No internal animation; the caller's smoothing IS the animation.
+     * Respects USER_INTERACTION state and the 2s post-interaction cooldown.
+     */
+    public setFollowTarget(
+        lat: number,
+        lng: number,
+        bearing: number | null = null,
+        zoom?: number
+    ): void {
+        if (this.state === ViewportState.USER_INTERACTION) return;
+        if (Date.now() - this.lastInteractionEndMs < 2000) return;
+
+        const pitch = this.map.getPitch();
+        const applyBearing = bearing !== null && pitch > TILT_ROTATION_THRESHOLD ? bearing : undefined;
+
+        const jumpOpts: any = { center: [lng, lat] };
+        if (applyBearing !== undefined) jumpOpts.bearing = applyBearing;
+        if (zoom !== undefined) jumpOpts.zoom = zoom;
+        this.map.jumpTo(jumpOpts);
+
+        const current = get(viewStateStore) as ViewState;
+        const next: ViewState = {
+            ...current,
+            latitude: lat,
+            longitude: lng,
+            ...(applyBearing !== undefined ? { bearing: applyBearing } : {}),
+            ...(zoom !== undefined ? { zoom } : {})
+        };
+        this.isUpdatingFromManager = true;
+        viewStateStore.set(next);
+        // Throttle URL writes: at 60Hz the browser may silently drop history.replaceState
+        // calls (or rate-limit them). 4Hz is plenty for the URL to reflect motion.
+        const nowMs = Date.now();
+        if (browser && nowMs - this.lastFollowUrlUpdateMs > 250) {
+            this.lastFollowUrlUpdateMs = nowMs;
+            updateURL(next);
+        }
+        setTimeout(() => { this.isUpdatingFromManager = false; }, 50);
     }
 
     public endReplayMode(): void {
