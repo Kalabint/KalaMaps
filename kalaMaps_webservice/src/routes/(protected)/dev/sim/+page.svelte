@@ -52,6 +52,7 @@
 	}
 	const handleStop  = () => postSim({ action: 'stop' });
 	const handleScrub = (deltaMs: number) => postSim({ action: 'scrub', deltaMs });
+	const handleRate  = (rowsPerSec: number) => postSim({ action: 'rate', rowsPerSec });
 
 	onDestroy(() => {
 		if (pollTimer) clearInterval(pollTimer);
@@ -71,6 +72,7 @@
 		onstart={handleStart}
 		onstop={handleStop}
 		onscrub={handleScrub}
+		onrate={handleRate}
 	/>
 </div>
 

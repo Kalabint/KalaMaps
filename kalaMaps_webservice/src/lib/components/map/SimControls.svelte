@@ -10,7 +10,8 @@
 		status = null,
 		onstart,
 		onstop,
-		onscrub
+		onscrub,
+		onrate
 	}: {
 		devices: Device[];
 		simTables: string[];
@@ -18,229 +19,217 @@
 		onstart: (opts: { startServertime: Date; table: string; mode: SimMode; rowsPerSec: number; loop: boolean }) => void;
 		onstop: () => void;
 		onscrub: (deltaMs: number) => void;
+		onrate: (rowsPerSec: number) => void;
 	} = $props();
 
 	// ── Config ─────────────────────────────────────────────────────────────
 	const TODAY = new Date();
-	let startVal = $state<Date>(new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate(), 0, 0, 0));
+	let startVal    = $state<Date>(new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate(), 0, 0, 0));
 	let selectedTable = $state<string>('tc_positions');
-	let mode = $state<SimMode>('time');
-	let rowsPerSec = $state<number>(5);
-	let loop = $state<boolean>(true);
+	let mode        = $state<SimMode>('time');
+	let rowsPerSec  = $state<number>(5);
+	let loop        = $state<boolean>(true);
 
-	// Preset windows: { label, iso (UTC), table }
 	const PRESETS = [
-		{ label: 'Midday',     iso: '2026-01-01T12:00:00Z' },
-		{ label: 'Morning',     iso: '2026-01-01T06:00:00Z' }
+		{ label: 'Midday', iso: '2026-01-01T12:00:00Z' },
+		{ label: 'Morning', iso: '2026-01-01T06:00:00Z' }
 	] as const;
 
-	function applyPreset(iso: string) {
-		startVal = new Date(iso);
-	}
+	function applyPreset(iso: string) { startVal = new Date(iso); }
 
-	// Table display labels
 	function tableLabel(t: string): string {
 		if (t === 'tc_positions') return 'Raw (tc_positions)';
 		const m = t.match(/kalaMaps_(\d+[a-z])_(\d+[a-z])/);
 		return m ? `${m[1]} / ${m[2]}` : t;
 	}
 
-	function timeColNote(t: string): string {
-		return t === 'tc_positions' ? 'servertime' : 'fixtime';
-	}
-
-	// ── Scrub helpers ──────────────────────────────────────────────────────
-	const SCRUB_STEPS: { label: string; ms: number }[] = [
-		{ label: '−1 y',  ms: -365 * 86_400_000 },
-		{ label: '−1 mo', ms:  -30 * 86_400_000 },
-		{ label: '−1 w',  ms:   -7 * 86_400_000 },
-		{ label: '−1 d',  ms:       -86_400_000  },
-		{ label: '−1 h',  ms:        -3_600_000  },
-		{ label: '−10 m', ms:          -600_000  },
-		{ label: '−1 m',  ms:           -60_000  },
-		{ label: '+1 m',  ms:            60_000  },
-		{ label: '+10 m', ms:           600_000  },
-		{ label: '+1 h',  ms:         3_600_000  },
-		{ label: '+1 d',  ms:        86_400_000  },
-		{ label: '+1 w',  ms:    7 * 86_400_000  },
-		{ label: '+1 mo', ms:   30 * 86_400_000  },
-		{ label: '+1 y',  ms:  365 * 86_400_000  }
-	];
+	// ── Scrub units (split-container style) ────────────────────────────────
+	const SCRUB_UNITS = [
+		{ label: 'Minute', ms:              60_000 },
+		{ label: 'Hour',   ms:           3_600_000 },
+		{ label: 'Day',    ms:          86_400_000 },
+		{ label: 'Week',   ms:      7 * 86_400_000 },
+		{ label: 'Month',  ms:     30 * 86_400_000 },
+		{ label: 'Year',   ms:    365 * 86_400_000 },
+	] as const;
 
 	function formatSimTime(iso: string | null): string {
 		if (!iso) return '—';
-		const d = new Date(iso);
-		return d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
+		return new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
 	}
 
 	const running = $derived(status?.running ?? false);
 </script>
 
-<div class="sim-controls">
-	<div class="sim-header">
-		<span class="sim-title">DEV SIM</span>
+<div class="side-panel sim-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm">
+	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
+		Live Sim
 		<span class="device-badge">{devices.length} devices</span>
+	</h3>
+
+	<!-- Status (always visible) -->
+	<div class="px-4 py-2 flex items-center gap-2 border-b border-neutral-600">
+		<span class="status-dot" class:running></span>
+		<span class="text-sm {running ? 'text-white' : 'text-neutral-400'}">
+			{running ? 'Running' : 'Stopped'}
+		</span>
+		{#if running}
+			<span class="text-sm text-white ml-auto tabular-nums">
+				{formatSimTime(status?.currentServertime ?? null)}
+			</span>
+		{/if}
 	</div>
 
-	<!-- Config (hidden while running) -->
-	{#if !running}
-		<div class="config-section">
-			<label class="field-label">Presets</label>
-			<div class="preset-row">
-				{#each PRESETS as p}
-					<button class="preset-btn" onclick={() => applyPreset(p.iso)}>{p.label}</button>
-				{/each}
-			</div>
+	<!-- Config (always visible) -->
+	<div class="panel-section border-t border-neutral-600 px-4 py-2">
+		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
+		<div class="panel-controls flex flex-wrap gap-2">
+			{#each PRESETS as p}
+				<button class="btn-panel flex-1" onclick={() => applyPreset(p.iso)}>{p.label}</button>
+			{/each}
+		</div>
+	</div>
 
-			<label class="field-label">Start time (UTC)</label>
+	<div class="panel-section border-t border-neutral-600 px-4 py-2">
+		<label class="flex items-center justify-between gap-2 text-sm mb-3">
+			Start:
 			<DateInput
 				bind:value={startVal}
 				format="yyyy-MM-dd HH:mm"
 				min={new Date(2010, 0, 1)}
 				max={new Date()}
 				timePrecision="minute"
+				dynamicPositioning={true}
 			/>
+		</label>
 
-			<label class="field-label" style="margin-top: 10px;">Source table</label>
-			<select class="sim-select" bind:value={selectedTable}>
-				{#each simTables as t}
-					<option value={t}>{tableLabel(t)}</option>
-				{/each}
-			</select>
+		<label class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Table</label>
+		<select class="sim-select w-full mb-3" bind:value={selectedTable}>
+			{#each simTables as t}
+				<option value={t}>{tableLabel(t)}</option>
+			{/each}
+		</select>
 
-			<div class="mode-row">
-				<label class="field-label">Mode</label>
-				<div class="mode-toggle">
-					<button
-						class="mode-btn"
-						class:active={mode === 'time'}
-						onclick={() => (mode = 'time')}
-					>Time-based</button>
-					<button
-						class="mode-btn"
-						class:active={mode === 'row'}
-						onclick={() => (mode = 'row')}
-					>Row-based</button>
-				</div>
-			</div>
-
-			{#if mode === 'row'}
-				<div class="rate-row">
-					<label class="field-label">
-						Rate: <strong>{rowsPerSec.toFixed(1)}</strong> rows/s
-					</label>
-					<input
-						type="range" min="0.5" max="50" step="0.5"
-						bind:value={rowsPerSec}
-						class="rate-slider"
-					/>
-				</div>
-			{/if}
-
-			<label class="loop-row">
-				<input type="checkbox" bind:checked={loop} class="loop-check" />
-				<span>Loop (restart when data ends)</span>
-			</label>
-
-			<button
-				class="start-btn"
-				onclick={() => onstart({ startServertime: startVal, table: selectedTable, mode, rowsPerSec, loop })}
-			>
-				▶ Start Simulation
-			</button>
+		<label class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Mode</label>
+		<div class="flex gap-1 mb-2">
+			<button class="btn-panel flex-1 {mode === 'time' ? 'bg-white/20' : ''}" onclick={() => (mode = 'time')}>Time</button>
+			<button class="btn-panel flex-1 {mode === 'row'  ? 'bg-white/20' : ''}" onclick={() => (mode = 'row')}>Row</button>
 		</div>
-	{/if}
 
-	<!-- Status (always shown) -->
-	<div class="status-row" class:running>
-		{#if running}
-			<span class="status-dot running"></span>
-			<span class="status-text">
-				RUNNING · {formatSimTime(status?.currentServertime ?? null)}
-			</span>
-		{:else}
-			<span class="status-dot stopped"></span>
-			<span class="status-text">STOPPED</span>
+		{#if mode === 'row'}
+			<div class="mb-2">
+				<span class="text-xs text-neutral-400">
+					Rate: <strong class="text-white">{rowsPerSec.toFixed(1)}</strong> rows/s
+					{#if running}<span class="text-green-400"> · live</span>{/if}
+				</span>
+				<input type="range" min="0.5" max="50" step="0.5" bind:value={rowsPerSec}
+					oninput={() => { if (running) onrate(rowsPerSec); }}
+					class="w-full mt-1" style="accent-color:#5090ff" />
+			</div>
 		{/if}
+
+		<label class="flex items-center gap-2 text-sm text-neutral-400 cursor-pointer mb-3">
+			<input type="checkbox" bind:checked={loop} style="accent-color:#5090ff" />
+			Loop (restart when data ends)
+		</label>
+
+		<button
+			class="btn-panel w-full {running
+				? 'border-blue-500/50 text-blue-300 hover:bg-blue-900/30'
+				: 'border-green-600/50 text-green-400 hover:bg-green-900/30'}"
+			onclick={() => onstart({ startServertime: startVal, table: selectedTable, mode, rowsPerSec, loop })}
+		>
+			{running ? '↻ Restart with these settings' : '▶ Start'}
+		</button>
 	</div>
 
+	<!-- Scrub (only while running) -->
 	{#if running}
-		<div class="running-meta">
-			<span>{status?.table ?? ''} · {timeColNote(status?.table ?? '')}</span>
-			{#if status?.mode === 'row'}
-				<span> · {status.rowsPerSec} rows/s</span>
-			{/if}
-			{#if status?.loop}
-				<span> · ∞ loop</span>
-			{/if}
-		</div>
-
-		<!-- Scrub controls -->
-		<div class="scrub-section">
-			<div class="jump-buttons">
-				{#each SCRUB_STEPS as step}
-					<button class="jump-btn" onclick={() => onscrub(step.ms)}>{step.label}</button>
+		<div class="panel-section border-t border-neutral-600 px-4 py-2">
+			<h4 class="text-sm font-semibold text-center text-white mb-3">Scrub</h4>
+			<div class="grid grid-cols-3 gap-2 w-full">
+				{#each SCRUB_UNITS as u}
+					<div class="split-container relative group w-full">
+						<button
+							class="split-button left"
+							onclick={() => onscrub(-u.ms)}
+							aria-label="Back {u.label}"
+						>←</button>
+						<button
+							class="split-button right"
+							onclick={() => onscrub(u.ms)}
+							aria-label="Forward {u.label}"
+						>→</button>
+						<span class="split-text">{u.label}</span>
+					</div>
 				{/each}
 			</div>
-
+			<div class="text-xs text-gray-400 text-center mt-2">
+				Tap ← / → to scrub time
 			</div>
+		</div>
 
-		<button class="stop-btn" onclick={onstop}>■ Stop</button>
+		<div class="px-4 py-2">
+			<button
+				class="btn-panel w-full border-red-600/50 text-red-400 hover:bg-red-900/30"
+				onclick={onstop}
+			>■ Stop</button>
+		</div>
 	{/if}
 </div>
 
 <style>
-	.sim-controls {
-		background: rgba(20, 20, 30, 0.92);
-		border: 1px solid rgba(255,255,255,0.12);
-		border-radius: 8px;
-		padding: 14px 16px;
-		color: #e0e0e0;
-		font-size: 13px;
-		min-width: 280px;
-		max-width: 340px;
-		backdrop-filter: blur(6px);
-	}
-
-	.sim-header {
+	.side-panel {
+		position: absolute;
+		border-radius: 4px;
+		padding: 0;
+		box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+		z-index: 10;
 		display: flex;
-		align-items: center;
-		gap: 10px;
-		margin-bottom: 12px;
+		flex-direction: column;
+		font-size: 14px;
+		max-height: calc(100vh - 40px);
+		overflow-y: auto;
 	}
 
-	.sim-title {
-		font-size: 11px;
-		font-weight: 700;
-		letter-spacing: 0.12em;
-		color: #aaa;
-		text-transform: uppercase;
+	.sim-panel {
+		top: 10px;
+		right: 0;
+		width: 300px;
+		background: #2a2a2a;
 	}
 
 	.device-badge {
+		display: inline-block;
 		font-size: 11px;
+		font-weight: 400;
 		background: rgba(255,255,255,0.1);
 		border-radius: 10px;
-		padding: 2px 8px;
+		padding: 1px 7px;
+		margin-left: 8px;
+		vertical-align: middle;
 		color: #ccc;
 	}
 
-	.config-section {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		margin-bottom: 12px;
+	/* Status dot */
+	.status-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex-shrink: 0;
+		background: #555;
+	}
+	.status-dot.running {
+		background: #40d080;
+		box-shadow: 0 0 6px #40d080;
+		animation: pulse 2s infinite;
+	}
+	@keyframes pulse {
+		0%, 100% { opacity: 1; }
+		50%       { opacity: 0.4; }
 	}
 
-	.field-label {
-		font-size: 11px;
-		color: #999;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		margin-top: 8px;
-		margin-bottom: 2px;
-	}
-
+	/* Table select */
 	.sim-select {
 		background: rgba(255,255,255,0.07);
 		border: 1px solid rgba(255,255,255,0.15);
@@ -248,195 +237,83 @@
 		color: #e0e0e0;
 		padding: 5px 8px;
 		font-size: 12px;
-		width: 100%;
 	}
 
-	.preset-row {
+	/* Section */
+	.panel-section {
+		padding-top: 8px;
+		margin-bottom: 4px;
+	}
+
+	/* Shared panel controls */
+	.panel-controls {
 		display: flex;
-		gap: 4px;
 		flex-wrap: wrap;
+		gap: 5px;
+		margin-bottom: 4px;
 	}
 
-	.preset-btn {
-		flex: 1;
-		min-width: 0;
-		padding: 4px 6px;
-		background: rgba(255,255,255,0.06);
-		border: 1px solid rgba(255,255,255,0.12);
-		border-radius: 4px;
-		color: #aaa;
-		font-size: 11px;
-		cursor: pointer;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		transition: background 0.1s;
+	/* Button matching DatePanel */
+	.btn-panel {
+		@apply px-2 py-1 text-xs font-medium text-white bg-transparent border border-neutral-500 hover:bg-neutral-700 rounded disabled:opacity-50;
 	}
 
-	.preset-btn:hover {
-		background: rgba(255,255,255,0.13);
-		color: #ddd;
-	}
-
-	.loop-row {
+	/* Split-container (mirror of DatePanel) */
+	.split-container {
+		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		font-size: 11px;
-		color: #999;
-		margin-top: 6px;
-		cursor: pointer;
-		user-select: none;
-	}
-
-	.loop-check {
-		accent-color: #5090ff;
-		width: 13px;
-		height: 13px;
-		cursor: pointer;
-	}
-
-	.mode-row, .rate-row {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.mode-toggle {
-		display: flex;
-		gap: 6px;
-	}
-
-	.mode-btn {
-		flex: 1;
-		padding: 5px 0;
-		background: rgba(255,255,255,0.06);
-		border: 1px solid rgba(255,255,255,0.12);
-		border-radius: 4px;
-		color: #bbb;
-		cursor: pointer;
-		font-size: 12px;
-		transition: background 0.15s;
-	}
-
-	.mode-btn.active {
-		background: rgba(80, 160, 255, 0.25);
-		border-color: rgba(80, 160, 255, 0.5);
-		color: #8cc8ff;
-	}
-
-	.rate-slider {
+		justify-content: center;
 		width: 100%;
-		accent-color: #5090ff;
-	}
-
-	.start-btn {
-		margin-top: 12px;
-		width: 100%;
-		padding: 8px 0;
-		background: rgba(40, 180, 100, 0.25);
-		border: 1px solid rgba(40, 180, 100, 0.5);
-		border-radius: 5px;
-		color: #6ee09a;
-		font-size: 13px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: background 0.15s;
-	}
-
-	.start-btn:hover {
-		background: rgba(40, 180, 100, 0.38);
-	}
-
-	.stop-btn {
-		margin-top: 10px;
-		width: 100%;
-		padding: 7px 0;
-		background: rgba(220, 60, 60, 0.2);
-		border: 1px solid rgba(220, 60, 60, 0.4);
-		border-radius: 5px;
-		color: #f08080;
-		font-size: 12px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: background 0.15s;
-	}
-
-	.stop-btn:hover {
-		background: rgba(220, 60, 60, 0.35);
-	}
-
-	.status-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 6px 8px;
-		border-radius: 4px;
-		background: rgba(255,255,255,0.04);
-		margin-bottom: 2px;
-	}
-
-	.status-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		flex-shrink: 0;
-	}
-
-	.status-dot.running {
-		background: #40d080;
-		box-shadow: 0 0 6px #40d080;
-		animation: pulse 2s infinite;
-	}
-
-	.status-dot.stopped {
-		background: #666;
-	}
-
-	@keyframes pulse {
-		0%, 100% { opacity: 1; }
-		50% { opacity: 0.4; }
-	}
-
-	.status-text {
-		font-size: 12px;
-		font-variant-numeric: tabular-nums;
-		flex: 1;
-	}
-
-	.running-meta {
-		font-size: 11px;
-		color: #888;
-		padding: 2px 8px 8px;
-	}
-
-	.scrub-section {
-		margin-top: 8px;
-	}
-
-	.jump-buttons {
-		display: grid;
-		grid-template-columns: repeat(7, 1fr);
-		gap: 3px;
-		margin-bottom: 8px;
-	}
-
-	.jump-btn {
-		padding: 4px 0;
-		background: rgba(255,255,255,0.07);
-		border: 1px solid rgba(255,255,255,0.12);
-		border-radius: 4px;
-		color: #ccc;
-		font-size: 10px;
-		cursor: pointer;
-		transition: background 0.1s;
-		white-space: nowrap;
+		min-height: 44px;
+		background: rgba(255,255,255,0.08);
+		border: 1px solid rgba(255,255,255,0.2);
+		border-radius: 6px;
 		overflow: hidden;
-		text-overflow: ellipsis;
+		transition: all 0.2s ease;
+		padding: 0 2px;
+	}
+	.split-container:hover {
+		background: rgba(255,255,255,0.15);
+		transform: translateY(-1px);
+		box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+	}
+	.split-container:active { transform: translateY(0); }
+
+	.split-button {
+		background: none;
+		border: none;
+		padding: 0;
+		margin: 0;
+		font: inherit;
+		color: rgba(255,255,255,0.7);
+		cursor: pointer;
+		position: absolute;
+		top: 0; left: 0;
+		width: 100%; height: 100%;
+		font-weight: 500;
+		font-size: 0.9rem;
+		transition: all 0.2s ease;
+	}
+	.split-button.left  { clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); }
+	.split-button.right { clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); }
+	.split-button.left:hover  { background: linear-gradient(90deg, rgba(59,130,246,0.2) 0%, transparent 50%); }
+	.split-button.right:hover { background: linear-gradient(90deg, transparent 50%, rgba(59,130,246,0.2) 100%); }
+	.split-button:focus { outline: none; }
+
+	.split-text {
+		position: relative;
+		z-index: 1;
+		pointer-events: none;
+		padding: 0 12px;
+		font-size: 0.85rem;
+		font-weight: 500;
 	}
 
-	.jump-btn:hover {
-		background: rgba(255,255,255,0.14);
+	/* DateInput dark styling */
+	:global(.date-time-field) {
+		background-color: #1f2937;
+		color: #f9fafb;
+		border-color: #374151;
 	}
-
 </style>

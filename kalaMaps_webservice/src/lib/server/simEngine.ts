@@ -167,6 +167,16 @@ class SimulationEngine {
 		}
 	}
 
+	// Live rate change (row mode) — keeps the current cursor, just reschedules.
+	setRate(rowsPerSec: number): void {
+		this._rowsPerSec = Math.max(0.5, Math.min(rowsPerSec, 100));
+		if (!this._running || this._mode !== 'row') return;
+		for (const t of this._pendingTimers) clearTimeout(t);
+		this._pendingTimers = [];
+		if (this._nextBatchTimer) { clearTimeout(this._nextBatchTimer); this._nextBatchTimer = null; }
+		this._scheduleRowBatch();
+	}
+
 	getStatus(): SimStatus {
 		let currentServertime: string | null = null;
 		if (this._running && this._startServertime) {

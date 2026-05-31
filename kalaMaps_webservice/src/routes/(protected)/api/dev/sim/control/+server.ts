@@ -59,6 +59,12 @@ export async function POST(event: RequestEvent) {
 			return json(simEngine.getStatus());
 		}
 
+		case 'rate': {
+			const n = typeof body.rowsPerSec === 'number' ? body.rowsPerSec : 5;
+			simEngine.setRate(n);
+			return json(simEngine.getStatus());
+		}
+
 		default:
 			throw error(400, `Unknown action: ${body.action}`);
 	}
