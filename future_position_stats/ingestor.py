@@ -192,6 +192,24 @@ def advance_cursor(conn, pos: int):
         )
     conn.commit()
 
+def wait_for_source_table(conn, table: str = 'tc_positions'):
+    """
+    Block until the source table exists. On a fresh stack Traccar creates
+    tc_positions asynchronously (liquibase migration) after its own boot, so
+    the ingestor can start before the table is there. Polls until present.
+    """
+    while not _stop:
+        with conn.cursor() as cur:
+            cur.execute('SELECT to_regclass(%s)', (f'public.{table}',))
+            present = cur.fetchone()[0] is not None
+        conn.commit()
+        if present:
+            return True
+        log.info(f'Source table public.{table} not present yet — waiting {SLEEP_S}s '
+                 '(Traccar schema migration)')
+        time.sleep(SLEEP_S)
+    return False
+
 # ── Batch processing ──────────────────────────────────────────────────────────
 
 def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
@@ -283,74 +301,96 @@ def main():
     last_pos_id = get_cursor_pos(conn)
     log.info(f'Resuming from pos_id={last_pos_id}')
 
+    if not wait_for_source_table(conn):
+        conn.close()
+        return
+
     bin_cache: dict = {}
     chunks_done = 0
     rows_done   = 0
 
     while not _stop:
-        t0 = time.perf_counter()
+        try:
+            t0 = time.perf_counter()
 
-        # ① Fetch chunk
-        with conn.cursor() as cur:
-            cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
-            rows = cur.fetchall()
-            cols = [d[0] for d in cur.description]
+            # ① Fetch chunk
+            with conn.cursor() as cur:
+                cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
+                rows = cur.fetchall()
+                cols = [d[0] for d in cur.description]
 
-        if not rows:
-            log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
-            time.sleep(SLEEP_S)
-            continue
+            if not rows:
+                log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
+                time.sleep(SLEEP_S)
+                continue
 
-        df_raw = pd.DataFrame(rows, columns=cols)
-        max_pos_id = int(df_raw['id'].max())
+            df_raw = pd.DataFrame(rows, columns=cols)
+            max_pos_id = int(df_raw['id'].max())
 
-        # ② Vectorized processing
-        agg = process_chunk(df_raw, bin_cache)
+            # ② Vectorized processing
+            agg = process_chunk(df_raw, bin_cache)
 
-        if agg.empty:
+            if agg.empty:
+                advance_cursor(conn, max_pos_id)
+                last_pos_id = max_pos_id
+                continue
+
+            # ③ Bulk upsert
+            records = [
+                (
+                    int(row.h3_index),
+                    int(row.time_bin),
+                    int(row.direction_bin),
+                    int(row.device_id),
+                    row.lowest_fixtime,
+                    row.highest_fixtime,
+                    int(row.highest_pos_id),
+                    int(row.n),
+                    float(row.sum_speed),
+                    float(row.m2),
+                    float(row.sum_cos),
+                    float(row.sum_sin),
+                    row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
+                )
+                for row in agg.itertuples(index=False)
+            ]
+
+            with conn.cursor() as cur:
+                psycopg2.extras.execute_values(
+                    cur, UPSERT_SQL, records,
+                    template=UPSERT_TEMPLATE, page_size=1000,
+                )
+            conn.commit()
+
+            # ④ Advance cursor
             advance_cursor(conn, max_pos_id)
             last_pos_id = max_pos_id
+
+            elapsed = time.perf_counter() - t0
+            chunks_done += 1
+            rows_done   += len(df_raw)
+            log.info(
+                f'chunk={chunks_done:4d} | raw={len(df_raw):6d} '
+                f'agg={len(agg):5d} | pos_id={last_pos_id} '
+                f'| {elapsed*1000:.0f}ms | cache={len(bin_cache)} cells'
+            )
+
+        except psycopg2.Error as e:
+            # One DB hiccup (or a not-yet-ready table after restart) must not kill the
+            # ingestor — recover and keep streaming. Reconnect if the connection dropped.
+            log.error(f'DB error: {e!r} — recovering in {SLEEP_S}s')
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if conn.closed:
+                try:
+                    conn = psycopg2.connect(**DB_CONFIG)
+                    log.info('Reconnected to database')
+                except Exception as ce:
+                    log.error(f'Reconnect failed: {ce!r}')
+            time.sleep(SLEEP_S)
             continue
-
-        # ③ Bulk upsert
-        records = [
-            (
-                int(row.h3_index),
-                int(row.time_bin),
-                int(row.direction_bin),
-                int(row.device_id),
-                row.lowest_fixtime,
-                row.highest_fixtime,
-                int(row.highest_pos_id),
-                int(row.n),
-                float(row.sum_speed),
-                float(row.m2),
-                float(row.sum_cos),
-                float(row.sum_sin),
-                row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
-            )
-            for row in agg.itertuples(index=False)
-        ]
-
-        with conn.cursor() as cur:
-            psycopg2.extras.execute_values(
-                cur, UPSERT_SQL, records,
-                template=UPSERT_TEMPLATE, page_size=1000,
-            )
-        conn.commit()
-
-        # ④ Advance cursor
-        advance_cursor(conn, max_pos_id)
-        last_pos_id = max_pos_id
-
-        elapsed = time.perf_counter() - t0
-        chunks_done += 1
-        rows_done   += len(df_raw)
-        log.info(
-            f'chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-            f'agg={len(agg):5d} | pos_id={last_pos_id} '
-            f'| {elapsed*1000:.0f}ms | cache={len(bin_cache)} cells'
-        )
 
     log.info(f'Stopped cleanly at pos_id={last_pos_id} '
              f'(total rows={rows_done}, chunks={chunks_done})')
