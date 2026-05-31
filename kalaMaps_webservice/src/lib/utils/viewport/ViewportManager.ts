@@ -43,6 +43,7 @@ export class ViewportManager {
     private lastFedDeviceLat: number | null = null;
     private lastFedDeviceLng: number | null = null;
     private lastFollowUrlUpdateMs = 0;
+    private farJumpUntilMs = 0;
     
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
@@ -139,25 +140,52 @@ export class ViewportManager {
         lat: number,
         lng: number,
         bearing: number | null = null,
-        zoom?: number
+        zoom?: number,
+        animateMs: number = 0
     ): void {
+        // Refuse NaN/Infinity outright — MapLibre crashes "failed to invert matrix"
+        // when fed bad numbers. Better to skip the frame than to break the canvas.
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+        if (bearing !== null && !Number.isFinite(bearing)) bearing = null;
+        if (zoom !== undefined && !Number.isFinite(zoom)) zoom = undefined;
+
         if (this.state === ViewportState.USER_INTERACTION) return;
         if (Date.now() - this.lastInteractionEndMs < 2000) return;
+        // Skip mid-flight per-frame updates while an animated jump is still playing —
+        // otherwise jumpTo every 16ms would override the in-progress easeTo.
+        if (Date.now() < this.farJumpUntilMs) return;
 
-        const pitch = this.map.getPitch();
-        const applyBearing = bearing !== null && pitch > TILT_ROTATION_THRESHOLD ? bearing : undefined;
+        // Auto-detect far jump from current map position. Triggers smooth easeTo for
+        // follow-on-click, device switching, GPS teleport, etc. — without needing the
+        // caller to know about distance. Cheap: just an equirectangular hypot.
+        if (animateMs === 0) {
+            const cam = this.map.getCenter();
+            const dLat = (lat - cam.lat) * 111_320;
+            const dLng = (lng - cam.lng) * 111_320 * Math.cos(cam.lat * Math.PI / 180);
+            if (Math.sqrt(dLat * dLat + dLng * dLng) > 200) {
+                animateMs = 800;
+            }
+        }
 
-        const jumpOpts: any = { center: [lng, lat] };
-        if (applyBearing !== undefined) jumpOpts.bearing = applyBearing;
-        if (zoom !== undefined) jumpOpts.zoom = zoom;
-        this.map.jumpTo(jumpOpts);
+        const opts: any = { center: [lng, lat] };
+        if (bearing !== null) opts.bearing = bearing;
+        if (zoom !== undefined) opts.zoom = zoom;
+
+        if (animateMs > 0) {
+            // Smooth animated transition for far jumps (e.g. switching devices, teleport).
+            opts.duration = animateMs;
+            this.map.easeTo(opts);
+            this.farJumpUntilMs = Date.now() + animateMs;
+        } else {
+            this.map.jumpTo(opts);
+        }
 
         const current = get(viewStateStore) as ViewState;
         const next: ViewState = {
             ...current,
             latitude: lat,
             longitude: lng,
-            ...(applyBearing !== undefined ? { bearing: applyBearing } : {}),
+            ...(bearing !== null ? { bearing } : {}),
             ...(zoom !== undefined ? { zoom } : {})
         };
         this.isUpdatingFromManager = true;

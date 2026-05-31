@@ -30,12 +30,27 @@ const COURSE_EMA_ALPHA = 0.35;              // EMA on incoming GPS course before
 const MIN_DT_SEC = 0.001;
 const MAX_DT_SEC = 0.1;
 
+/** Equirectangular approximation — fine for sub-1km comparisons. */
+function distanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const mPerDegLat = 111_320;
+    const mPerDegLng = 111_320 * Math.cos(lat1 * Math.PI / 180);
+    const dx = (lng2 - lng1) * mPerDegLng;
+    const dy = (lat2 - lat1) * mPerDegLat;
+    return Math.sqrt(dx * dx + dy * dy);
+}
+
 export interface TrackerOutput {
     lat: number;
     lng: number;
     bearing: number | null;
     speedKmh: number;
+    snap: boolean;  // true when a far jump was just absorbed → caller should animate
 }
+
+// If a measurement lands more than this far from the tracker's current camera
+// position, the tracker snaps its internal state and signals the caller to use
+// an animated transition (easeTo) instead of a per-frame jumpTo.
+const SNAP_THRESHOLD_M = 200;
 
 interface FilterState {
     lat: number;
@@ -72,6 +87,7 @@ export class CameraTracker {
         bearingInitialized: false,
         lastTickMs: 0
     };
+    private pendingSnap = false;
 
     /** Reset all state. Call when follow starts/stops. */
     reset(): void {
@@ -83,6 +99,7 @@ export class CameraTracker {
         this.spring.bearingVelDegPerSec = 0;
         this.spring.bearingInitialized = false;
         this.spring.lastTickMs = 0;
+        this.pendingSnap = false;
     }
 
     /**
@@ -111,6 +128,24 @@ export class CameraTracker {
             this.spring.velLatDegPerSec = 0;
             this.spring.velLngDegPerSec = 0;
             this.spring.lastTickMs = nowMs;
+            this.maybeUpdateCourse(courseDeg, speed);
+            return;
+        }
+
+        // Far-jump snap: if this measurement is way beyond the spring's current pose
+        // (new follow target, big teleport, GPS jump), don't drag the spring across —
+        // snap state to the new position and flag the caller to use an animated
+        // transition. The spring's slow approach would look broken for >200m jumps.
+        const distM = distanceMeters(this.spring.lat, this.spring.lng, lat, lng);
+        if (distM > SNAP_THRESHOLD_M) {
+            this.filter.lat = lat;
+            this.filter.lng = lng;
+            this.spring.lat = lat;
+            this.spring.lng = lng;
+            this.spring.velLatDegPerSec = 0;
+            this.spring.velLngDegPerSec = 0;
+            this.filter.lastMeasMs = nowMs;
+            this.pendingSnap = true;
             this.maybeUpdateCourse(courseDeg, speed);
             return;
         }
@@ -169,22 +204,39 @@ export class CameraTracker {
             this.spring.bearingVelDegPerSec *= Math.exp(-dtSec * BEARING_D);
         }
 
+        const snap = this.pendingSnap;
+        this.pendingSnap = false;
+
         return {
             lat: this.spring.lat,
             lng: this.spring.lng,
             bearing: bearingOut,
-            speedKmh: this.filter.lastSpeedKmh
+            speedKmh: this.filter.lastSpeedKmh,
+            snap
         };
     }
 
     private maybeUpdateCourse(courseDeg: number | undefined, speedKmh: number): void {
-        if (typeof courseDeg !== 'number') return;
-        if (speedKmh < BEARING_MIN_SPEED_KMH) return; // course is noise at low speed
+        if (speedKmh < BEARING_MIN_SPEED_KMH) return; // course meaningless at low speed
+        let course = courseDeg;
+        // Fallback: some protocols (e.g. osmand) report course=0 unconditionally even when
+        // the device is clearly moving. Detect that and derive heading from the filter's
+        // tracked position velocity instead. atan2(east, north) gives clockwise-from-north.
+        if (typeof course !== 'number' || course === 0) {
+            const vLat = this.filter.velLatDegPerSec;
+            const vLng = this.filter.velLngDegPerSec;
+            if (vLat === 0 && vLng === 0) return; // nothing to derive from yet
+            const mPerDegLat = 111_320;
+            const mPerDegLng = 111_320 * Math.cos(this.filter.lat * Math.PI / 180);
+            const velE = vLng * mPerDegLng;
+            const velN = vLat * mPerDegLat;
+            course = (Math.atan2(velE, velN) * 180 / Math.PI + 360) % 360;
+        }
         if (this.filter.smoothedCourseDeg === null) {
-            this.filter.smoothedCourseDeg = courseDeg;
+            this.filter.smoothedCourseDeg = course;
             return;
         }
-        const delta = ((courseDeg - this.filter.smoothedCourseDeg + 540) % 360) - 180;
+        const delta = ((course - this.filter.smoothedCourseDeg + 540) % 360) - 180;
         this.filter.smoothedCourseDeg = (this.filter.smoothedCourseDeg + COURSE_EMA_ALPHA * delta + 360) % 360;
     }
 }

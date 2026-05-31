@@ -323,9 +323,12 @@
 	// Traccar reports speed in knots — converts to km/h for the tracker.
 	const KNOTS_TO_KMH = 1.852;
 	function feedTrackerFromPosition(p: any): void {
-		if (!p || typeof p.latitude !== 'number' || typeof p.longitude !== 'number') return;
-		const courseDeg = typeof p.course === 'number' ? p.course : undefined;
-		const speedKmh  = typeof p.speed  === 'number' ? p.speed * KNOTS_TO_KMH : 0;
+		// typeof NaN === 'number' — must check isFinite explicitly, or NaN cascades
+		// through EMA/spring math and ends up as NaN center in map.jumpTo → matrix error.
+		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
+		if (p.latitude === 0 && p.longitude === 0) return; // Traccar default for "no fix"
+		const courseDeg = Number.isFinite(p.course) ? p.course : undefined;
+		const speedKmh  = Number.isFinite(p.speed)  ? p.speed * KNOTS_TO_KMH : 0;
 		cameraTracker.measure(p.latitude, p.longitude, courseDeg, speedKmh);
 	}
 
@@ -353,7 +356,8 @@
 		if (currentFollowedDeviceId === null || !viewportManager) return;
 		const out = cameraTracker.tick();
 		if (out) {
-			viewportManager.setFollowTarget(out.lat, out.lng, out.bearing);
+			// snap → animated easeTo over 800ms; otherwise per-frame jumpTo.
+			viewportManager.setFollowTarget(out.lat, out.lng, out.bearing, undefined, out.snap ? 800 : 0);
 		}
 		followRaf = requestAnimationFrame(followTick);
 	}
