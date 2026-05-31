@@ -1,8 +1,12 @@
 -- Setup pg_cron jobs for automated GPS data thinning
 -- These jobs run periodically to process new GPS data into thinned tables
 
--- Grant pg_cron permissions
-GRANT USAGE ON SCHEMA cron TO postgres;
+-- Grant pg_cron permissions (postgres role may not exist in all deployments)
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    GRANT USAGE ON SCHEMA cron TO postgres;
+  END IF;
+END $$;
 
 -- Remove any existing jobs with the same names (for idempotency)
 DELETE FROM cron.job WHERE jobname IN (
@@ -26,7 +30,7 @@ DELETE FROM cron.job WHERE jobname IN (
 SELECT cron.schedule(
     'kalamaps_8192m_2048min_pruner',
     '17 */2 * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_8192m_2048min', 8192, 2048)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_8192m_2048min', 8192, 2048)$$
 );
 
 -- Zoom 5: 1024m distance, 512 minute time threshold
@@ -34,7 +38,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_1024m_512min_pruner',
     '43 */1 * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_1024m_512min', 1024, 512)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_1024m_512min', 1024, 512)$$
 );
 
 -- Zoom 8: 512m distance, 256 minute time threshold
@@ -42,7 +46,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_512m_256min_pruner',
     '*/30 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_512m_256min', 512, 256)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_512m_256min', 512, 256)$$
 );
 
 -- Zoom 10: 256m distance, 128 minute time threshold
@@ -50,7 +54,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_256m_128min_pruner',
     '*/15 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_256m_128min', 256, 128)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_256m_128min', 256, 128)$$
 );
 
 -- Zoom 12: 128m distance, 64 minute time threshold
@@ -58,7 +62,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_128m_64min_pruner',
     '*/8 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_128m_64min', 128, 64)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_128m_64min', 128, 64)$$
 );
 
 -- Zoom 13: 64m distance, 64 minute time threshold
@@ -66,7 +70,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_64m_64min_pruner',
     '*/7 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_64m_64min', 64, 64)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_64m_64min', 64, 64)$$
 );
 
 -- Zoom 14: 32m distance, 64 minute time threshold
@@ -74,7 +78,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_32m_64min_pruner',
     '*/6 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_32m_64min', 32, 64)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_32m_64min', 32, 64)$$
 );
 
 -- Zoom 15: 16m distance, 64 minute time threshold
@@ -82,7 +86,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_16m_64min_pruner',
     '*/5 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_16m_64min', 16, 64)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_16m_64min', 16, 64)$$
 );
 
 -- Zoom 16: 8m distance, 64 minute time threshold
@@ -90,7 +94,7 @@ SELECT cron.schedule(
 SELECT cron.schedule(
     'kalamaps_8m_64min_pruner',
     '*/4 * * * *',
-    $$CALL spatial_data_pruner_kalamaps('kalaMaps_8m_64min', 8, 64)$$
+    $$CALL spatial_data_pruner_setup('kalaMaps_8m_64min', 8, 64)$$
 );
 
 -- Display scheduled jobs
