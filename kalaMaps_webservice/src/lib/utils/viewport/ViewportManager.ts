@@ -76,11 +76,10 @@ export class ViewportManager {
         this.unsubscribers.push(
             followDevice.subscribe((deviceId: number | null) => {
                 if (deviceId !== this.currentFollowedDeviceId) {
-                    if (deviceId === null) {
-                        this.stopFollowing();
-                    } else {
-                        this.followDevice(deviceId);
-                    }
+                    // Tear down the previous follow before starting a new one, so a direct
+                    // switch A→B behaves like A→null→B (no stale follow state from A).
+                    this.stopFollowing();
+                    if (deviceId !== null) this.followDevice(deviceId);
                     this.currentFollowedDeviceId = deviceId;
                 }
             })
@@ -100,7 +99,12 @@ export class ViewportManager {
     public followDevice(deviceId: number): void {
         console.log(`[ViewportManager] starting follow on device ${deviceId}`);
 
-        // If there's a new follow device incoming, cancel the current one.
+        // Stop any in-flight animation from the previous follow, then arm following.
+        // We do NOT move the camera here: the per-frame follow() loop is the single
+        // camera authority and does the smooth jump-to on its next frame, once this
+        // call stack has unwound and map.stop() has settled. Issuing a flyTo here —
+        // synchronously, right after stopping the previous animation in the same stack
+        // — corrupted MapLibre's render-task queue and hung the main thread.
         this.cancelCurrentTransition();
         this.resetFollowSmoothing();
 
@@ -108,23 +112,11 @@ export class ViewportManager {
 
         this.currentFollowedDeviceId = deviceId;
         this.state = ViewportState.FOLLOWING;
-        
-        const $LiveData = get(LiveData);
-        const lastPosition = $LiveData?.positions?.[deviceId];
-        
-        if (lastPosition && 
-            typeof lastPosition.latitude === 'number' &&
-            typeof lastPosition.longitude === 'number') {
-            this.goTo({
-                longitude: lastPosition.longitude,
-                latitude: lastPosition.latitude,
-                followStateChanged: true
-            }, ViewportPriority.DEVICE_FOLLOW);
-        }
     }
-    
+
     public stopFollowing(): void {
         console.log('[ViewportManager] ending follow');
+        this.cancelCurrentTransition();
         this.currentFollowedDeviceId = null;
         this.state = ViewportState.IDLE;
         this.resetFollowSmoothing();
@@ -239,7 +231,15 @@ export class ViewportManager {
             // device (followStateChanged → flyTo), and hold the per-frame tight follow
             // off until it lands so it isn't cut short.
             this.recenterUntilMs = now + TRANSITION_DURATION.IMMEDIATE + 200;
-            this.goTo({ ...viewState, followStateChanged: true }, ViewportPriority.DEVICE_FOLLOW);
+            // Anchor the flyTo to the committed zoom, not the live camera zoom. flyTo
+            // arcs out and back; if a switch interrupts it mid-arc, a target-less flyTo
+            // would lock onto the transient zoomed-out value. The store zoom is only
+            // written by deliberate changes (initial/user), never the arc, so it stays
+            // the stable zoom to return to across rapid device switches.
+            const stableZoom = (zoom !== undefined && Number.isFinite(zoom))
+                ? zoom
+                : (get(viewStateStore) as ViewState).zoom;
+            this.goTo({ ...viewState, zoom: stableZoom, followStateChanged: true }, ViewportPriority.DEVICE_FOLLOW);
             return;
         }
 

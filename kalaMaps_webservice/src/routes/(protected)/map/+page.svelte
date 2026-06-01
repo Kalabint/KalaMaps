@@ -344,19 +344,15 @@
 	// *** Subscribe to followDevice store ***
 	let currentFollowedDeviceId: number | null = null;
 	followDevice.subscribe((value: number | null) => {
-		if (value === null && currentFollowedDeviceId !== null) {
-			clearFuturePath();
-		}
-		currentFollowedDeviceId = value;
+		// Tear down any previous follow first so a direct switch A→B behaves like
+		// A→null→B (mirror the unfollow path) — avoids a crash from stale follow state.
+		clearFuturePath();
+		stopFollowTick();
 		followEngine.reset();
-		if (browser) {
-			if (value !== null) {
-				// Seed the buffer immediately so the first sample has a point to return.
-				pushFix(get(LiveData)?.positions?.[value]);
-				startFollowTick();
-			} else {
-				stopFollowTick();
-			}
+		currentFollowedDeviceId = value;
+		if (browser && value !== null) {
+			pushFix(get(LiveData)?.positions?.[value]);
+			startFollowTick();
 		}
 	});
 
