@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { WebSocket } from 'ws';
 import type { WebSocketServer } from 'ws';
+import { env } from '$env/dynamic/private';
 
 export const SIM_TABLES = [
 	'tc_positions',
@@ -17,6 +18,10 @@ export const SIM_TABLES = [
 
 export type SimTable = (typeof SIM_TABLES)[number];
 export type SimMode = 'time' | 'row';
+
+export function isDevSimEnabled(): boolean {
+	return env.NODE_ENV === 'development';
+}
 
 // Time-mode chunk: 30 minutes of fixtime data per query
 const TIME_CHUNK_MS = 30 * 60 * 1000;
