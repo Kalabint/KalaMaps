@@ -545,16 +545,14 @@ export class ViewportManager {
 
     public destroy(): void {
         console.log('[ViewportManager] destroyed');
-        if (this.transitionTimeout) {
-            clearTimeout(this.transitionTimeout);
-            this.transitionTimeout = null;
-        }
-        
-        if (this.currentMoveendHandler) {
-            this.map.off('moveend', this.currentMoveendHandler);
-            this.currentMoveendHandler = null;
-        }
-        
+        // Stop any in-flight camera animation before the map is torn down. MapShell
+        // runs this cleanup and THEN calls map.remove(); a still-running easeTo/flyTo
+        // would otherwise tick onto a removed map and crash. This only bit when
+        // following (trip-replay → /map mid-chase), since that is the one teardown
+        // path with a live animation. cancelCurrentTransition() also clears the
+        // transition timeout and moveend handler.
+        this.cancelCurrentTransition();
+
         this.unsubscribers.forEach(unsubscribe => unsubscribe());
         this.unsubscribers = [];
     }

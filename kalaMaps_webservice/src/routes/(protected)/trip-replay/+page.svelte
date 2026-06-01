@@ -1,6 +1,7 @@
 <!-- Trip Replay page -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -426,6 +427,16 @@
 			map = null;
 		};
 	}
+
+	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
+	// following, the chase-cam animates the camera every frame, so without this the map
+	// is mid-animation/mid-render when removed — which (in the shared SPA JS context)
+	// corrupts MapLibre's render/placement state and hangs the next map page. Stopping
+	// play + follow here leaves the map idle at teardown, like the not-following case.
+	beforeNavigate(() => {
+		stopPlay();
+		disableFollow();
+	});
 
 	onDestroy(() => {
 		stopPlay();
