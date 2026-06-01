@@ -160,10 +160,13 @@
 		if (!map || positions.length < 2) return;
 		const lngs = positions.map(p => p.lng);
 		const lats = positions.map(p => p.lat);
-		map.fitBounds(
-			[[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
-			{ padding: 60, duration: 800 }
-		);
+		// Fit through the VM (the single camera authority) so the store/URL stay in
+		// sync — a direct map.fitBounds left viewStateStore stale and follow snapped
+		// back to the page's initial zoom.
+		viewportManager?.fitBounds([
+			[Math.min(...lngs), Math.min(...lats)],
+			[Math.max(...lngs), Math.max(...lats)]
+		]);
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────

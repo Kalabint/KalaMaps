@@ -252,6 +252,23 @@ export class ViewportManager {
         this.resetFollowSmoothing();
     }
 
+    /**
+     * Fit the camera to a lng/lat bounding box, through the single `goTo` mover (so
+     * the store/URL stay correct — unlike a direct `map.fitBounds`, which moves the
+     * map behind the VM's back and leaves `viewStateStore.zoom` stale, making follow
+     * snap back to the page's initial zoom).
+     */
+    public fitBounds(bounds: [[number, number], [number, number]], padding = 60): void {
+        const cam = this.map.cameraForBounds(bounds, { padding });
+        if (!cam || !cam.center) return;
+        const center = cam.center as any;
+        const lng = typeof center.lng === 'number' ? center.lng : center[0];
+        const lat = typeof center.lat === 'number' ? center.lat : center[1];
+        if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(cam.zoom)) return;
+        this.cancelCurrentTransition();
+        this.goTo({ longitude: lng, latitude: lat, zoom: cam.zoom }, ViewportPriority.URL_SYNC);
+    }
+
     public updateWithLatestDevicePosition(): void {
         if (this.state !== ViewportState.FOLLOWING || this.currentFollowedDeviceId === null) {
             return;
