@@ -9,6 +9,7 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -214,7 +215,12 @@
 			while (
 				currentIndex < positions.length - 1 &&
 				positions[currentIndex + 1].ts <= playheadTs
-			) { currentIndex++; }
+			) {
+				currentIndex++;
+				// Each crossed point is a genuine fix — lets the VM measure the input
+				// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
+				if (followMode) viewportManager?.noteInputFix();
+			}
 
 			interpPos = interpolate(currentIndex, playheadTs);
 
@@ -225,11 +231,13 @@
 				loadInner(playheadTs);
 			}
 
-			if (followMode && !userInteracting && interpPos) {
+			if (followMode && interpPos) {
 				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
 				if (snapZoom !== undefined) followDidSnap = true;
-				const camPos = interpolateAtTs(playheadTs - CAM_LAG_PATH_MS) ?? interpPos;
-				flyToPos(camPos, snapZoom);
+				// Shared interpolator gives an angle-smoothed (non-stepping) heading,
+				// same as live /map. Sample lagged so the camera trails the path.
+				const cam = interpolateFix(positions, playheadTs - CAM_LAG_PATH_MS);
+				if (cam) viewportManager?.follow(cam, snapZoom);
 			}
 		}
 		lastTickAt = now;
@@ -253,8 +261,10 @@
 	function togglePlay() { playing ? stopPlay() : startPlay(); }
 
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
+	// Interaction detection is NOT tracked here — ViewportManager is the single
+	// camera authority and already yields while the user is interacting. The page
+	// just feeds it a target every frame; VPM decides whether to honor it.
 	let followMode = false;
-	let userInteracting = false;
 	let followDidSnap = false;
 	let viewportManager: ViewportManager | null = null;
 
@@ -263,36 +273,21 @@
 	// actual path with a slight delay — turns lag, bearing changes lag, no whip-around.
 	const CAM_LAG_PATH_MS = 800;
 
-	function interpolateAtTs(ts: number): Position | null {
-		if (!positions.length) return null;
-		if (ts <= positions[0].ts) return positions[0];
-		if (ts >= positions[positions.length - 1].ts) return positions[positions.length - 1];
-		let lo = 0, hi = positions.length - 1;
-		while (lo + 1 < hi) {
-			const mid = (lo + hi) >> 1;
-			if (positions[mid].ts <= ts) lo = mid; else hi = mid;
-		}
-		return interpolate(lo, ts);
-	}
-
 	function enableFollow() {
 		followMode = true;
 		followDidSnap = false;
-		userInteracting = false;
 		const pos = interpPos ?? positions[currentIndex];
-		if (pos && map) flyToPos(pos);
+		if (pos && map) {
+			const cam = interpolateFix(positions, pos.ts) ?? {
+				latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed
+			};
+			viewportManager?.follow(cam);
+		}
 	}
 
 	function disableFollow() {
 		followMode = false;
-		viewportManager?.endReplayMode();
-	}
-
-	function flyToPos(pos: Position, zoom?: number) {
-		viewportManager?.replayGoTo(
-			{ latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed },
-			zoom
-		);
+		viewportManager?.endFollow();
 	}
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
@@ -407,20 +402,6 @@
 		setViewportManager(viewportManager);
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
-
-		let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-		function onUserInteraction() {
-			userInteracting = true;
-			followDidSnap = false;
-			if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
-		}
-		function onUserInteractionEnd() {
-			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
-		}
-		const startEvents = ['dragstart', 'pitchstart', 'rotatestart'] as const;
-		const endEvents   = ['dragend',   'pitchend',   'rotateend'  ] as const;
-		startEvents.forEach(evt => m.on(evt, onUserInteraction));
-		endEvents.forEach(evt => m.on(evt, onUserInteractionEnd));
 
 		m.on('zoom', () => {
 			if (!map || coarsePositions.length === 0) return;

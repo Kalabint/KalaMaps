@@ -35,7 +35,7 @@
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
-	import { CameraTracker } from '$lib/utils/follow/cameraTracker';
+	import { FollowEngine } from '$lib/utils/follow/followEngine';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 
 	// *** Live Data Imports ***
@@ -317,19 +317,28 @@
 	// State must be declared above followDevice.subscribe — that callback fires
 	// synchronously on init and would TDZ otherwise.
 	// ─────────────────────────────────────────────────────────────────────────
-	const cameraTracker = new CameraTracker();
+	const followEngine = new FollowEngine();
 	let followRaf: number | null = null;
 
-	// Traccar reports speed in knots — converts to km/h for the tracker.
+	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
 	const KNOTS_TO_KMH = 1.852;
-	function feedTrackerFromPosition(p: any): void {
-		// typeof NaN === 'number' — must check isFinite explicitly, or NaN cascades
-		// through EMA/spring math and ends up as NaN center in map.jumpTo → matrix error.
+	function pushFix(p: any): void {
+		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
+		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").
 		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
 		if (p.latitude === 0 && p.longitude === 0) return; // Traccar default for "no fix"
-		const courseDeg = Number.isFinite(p.course) ? p.course : undefined;
-		const speedKmh  = Number.isFinite(p.speed)  ? p.speed * KNOTS_TO_KMH : 0;
-		cameraTracker.measure(p.latitude, p.longitude, courseDeg, speedKmh);
+		// Tell the VM a genuine new fix arrived so it can measure the live input rate.
+		const last = followEngine.latest;
+		if (!last || last.lat !== p.latitude || last.lng !== p.longitude) {
+			viewportManager?.noteInputFix();
+		}
+		followEngine.push({
+			ts: Date.now(),
+			lat: p.latitude,
+			lng: p.longitude,
+			course: Number.isFinite(p.course) ? p.course : undefined,
+			speed: Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
+		});
 	}
 
 	// *** Subscribe to followDevice store ***
@@ -339,11 +348,11 @@
 			clearFuturePath();
 		}
 		currentFollowedDeviceId = value;
-		cameraTracker.reset();
+		followEngine.reset();
 		if (browser) {
 			if (value !== null) {
-				// Seed the filter immediately so the first tick has something to extrapolate.
-				feedTrackerFromPosition(get(LiveData)?.positions?.[value]);
+				// Seed the buffer immediately so the first sample has a point to return.
+				pushFix(get(LiveData)?.positions?.[value]);
 				startFollowTick();
 			} else {
 				stopFollowTick();
@@ -354,11 +363,10 @@
 	function followTick() {
 		followRaf = null;
 		if (currentFollowedDeviceId === null || !viewportManager) return;
-		const out = cameraTracker.tick();
-		if (out) {
-			// snap → animated easeTo over 800ms; otherwise per-frame jumpTo.
-			viewportManager.setFollowTarget(out.lat, out.lng, out.bearing, undefined, out.snap ? 800 : 0);
-		}
+		// Sample the buffer at (now - adaptive lag): the camera trails the latest fix,
+		// turning fixes of any rate into smooth, interpolated motion.
+		const target = followEngine.sampleAt(Date.now() - followEngine.lagMs);
+		if (target) viewportManager.follow(target);
 		followRaf = requestAnimationFrame(followTick);
 	}
 
@@ -370,9 +378,9 @@
 		if (followRaf !== null) { cancelAnimationFrame(followRaf); followRaf = null; }
 	}
 
-	// Feed each new fix for the followed device into the α-β filter.
+	// Feed each new fix for the followed device into the buffer.
 	$: if (browser && $LiveData && $followDevice !== null) {
-		feedTrackerFromPosition($LiveData.positions?.[$followDevice]);
+		pushFix($LiveData.positions?.[$followDevice]);
 	}
 
 	// ViewportManager handles all map synchronization

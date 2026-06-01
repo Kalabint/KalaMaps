@@ -18,6 +18,25 @@ const TILT_ROTATION_THRESHOLD = 15;
 // /trip-replay). VM just animates whatever target it's told to. Short fixed
 // duration absorbs sub-frame jitter without adding visible lag.
 const FOLLOW_DURATION_MS = 60;
+// Heading is smoothed with a critically-damped spring (no overshoot), restored
+// from the original follow camera and stiffened a touch. ω = √K = 3 rad/s →
+// ~0.33 s time constant. This is the per-frame equivalent of the old 800 ms cubic
+// ease-per-fix: a strong low-pass that absorbs GPS-course noise and the per-fix
+// angular-velocity kinks. Raise K to chase the heading harder, lower to soften.
+const BEARING_SPRING_K = 9;
+const BEARING_SPRING_D = 2 * Math.sqrt(BEARING_SPRING_K); // critical damping
+// The heading spring's speed-up is driven by the INPUT RATE — how many genuine
+// fixes arrive per wall-second, measured inside the VM (noteInputFix). The pages
+// just signal "a fix happened"; the VM infers the Hz. Live is a few Hz and jittery,
+// replay is a steady stream, so we measure with a sliding window (averages out the
+// live variance). timeScale = inputHz / BASELINE, clamped to [1, MAX]: at/below
+// baseline (live, 1× replay) no speed-up; fast replay chases harder but is capped
+// so it stays smooth instead of twitchy.
+const INPUT_RATE_WINDOW_MS = 4000;   // sliding window for measuring input Hz — wide
+                                     // (3–5 s) so the rate (and thus the spring speed)
+                                     // doesn't wobble with live's few-Hz jitter
+const INPUT_RATE_BASELINE_HZ = 5;    // at/below this, heading runs at 1× (no speed-up)
+const HEADING_RATE_MAX = 6;          // cap on heading spring speed-up — lower = smoother
 
 enum ViewportState {
     IDLE,
@@ -42,9 +61,13 @@ export class ViewportManager {
     private lastInteractionEndMs = 0;
     private lastFedDeviceLat: number | null = null;
     private lastFedDeviceLng: number | null = null;
-    private lastFollowUrlUpdateMs = 0;
-    private farJumpUntilMs = 0;
-    
+    private followBearingDeg: number | null = null;  // spring-smoothed heading
+    private followBearingVelDeg = 0;                  // bearing spring velocity (deg/s)
+    private lastFollowMs = 0;
+    private fixWallTimes: number[] = [];              // wall times of recent fixes (input-rate window)
+    private inputRateHz = 0;                          // measured input rate (fixes/sec)
+    private recenterUntilMs = 0;                      // a "jump to" transition is playing until this wall time
+
     constructor(map: Map, initialViewState: ViewState) {
         this.map = map;
         
@@ -110,97 +133,121 @@ export class ViewportManager {
     private resetFollowSmoothing(): void {
         this.lastFedDeviceLat = null;
         this.lastFedDeviceLng = null;
-    }
-
-    public replayGoTo(
-        pos: { latitude: number; longitude: number; course: number; speed: number },
-        zoom?: number
-    ): void {
-        if (this.state === ViewportState.USER_INTERACTION) return;
-        if (Date.now() - this.lastInteractionEndMs < 2000) return;
-
-        const MIN_SPEED_KMH = 5;
-        const pitch = this.map.getPitch();
-        const shouldRotate = pitch > TILT_ROTATION_THRESHOLD && pos.speed >= MIN_SPEED_KMH;
-        const bearing = shouldRotate ? pos.course : this.map.getBearing();
-
-        this.goTo(
-            { longitude: pos.longitude, latitude: pos.latitude, bearing, ...(zoom !== undefined ? { zoom } : {}) },
-            ViewportPriority.DEVICE_FOLLOW
-        );
+        this.followBearingDeg = null;
+        this.followBearingVelDeg = 0;
+        this.lastFollowMs = 0;
+        this.fixWallTimes = [];
+        this.inputRateHz = 0;
+        this.recenterUntilMs = 0;
     }
 
     /**
-     * Set the camera directly to a target — used by the live follow tracker which
-     * provides already-smoothed (α-β filtered + spring-damped) positions every
-     * RAF frame. No internal animation; the caller's smoothing IS the animation.
-     * Respects USER_INTERACTION state and the 2s post-interaction cooldown.
+     * Signal that a genuine new fix arrived (live: per WS fix for the followed
+     * device; replay: per path point the playhead crosses). The VM infers the input
+     * rate from the cadence of these calls — a sliding window over wall time, which
+     * averages out live's few-Hz jitter while tracking replay's steady stream. Pages
+     * pass no rate/speed value; only the event.
      */
-    public setFollowTarget(
-        lat: number,
-        lng: number,
-        bearing: number | null = null,
-        zoom?: number,
-        animateMs: number = 0
-    ): void {
-        // Refuse NaN/Infinity outright — MapLibre crashes "failed to invert matrix"
-        // when fed bad numbers. Better to skip the frame than to break the canvas.
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-        if (bearing !== null && !Number.isFinite(bearing)) bearing = null;
-        if (zoom !== undefined && !Number.isFinite(zoom)) zoom = undefined;
-
-        if (this.state === ViewportState.USER_INTERACTION) return;
-        if (Date.now() - this.lastInteractionEndMs < 2000) return;
-        // Skip mid-flight per-frame updates while an animated jump is still playing —
-        // otherwise jumpTo every 16ms would override the in-progress easeTo.
-        if (Date.now() < this.farJumpUntilMs) return;
-
-        // Auto-detect far jump from current map position. Triggers smooth easeTo for
-        // follow-on-click, device switching, GPS teleport, etc. — without needing the
-        // caller to know about distance. Cheap: just an equirectangular hypot.
-        if (animateMs === 0) {
-            const cam = this.map.getCenter();
-            const dLat = (lat - cam.lat) * 111_320;
-            const dLng = (lng - cam.lng) * 111_320 * Math.cos(cam.lat * Math.PI / 180);
-            if (Math.sqrt(dLat * dLat + dLng * dLng) > 200) {
-                animateMs = 800;
-            }
-        }
-
-        const opts: any = { center: [lng, lat] };
-        if (bearing !== null) opts.bearing = bearing;
-        if (zoom !== undefined) opts.zoom = zoom;
-
-        if (animateMs > 0) {
-            // Smooth animated transition for far jumps (e.g. switching devices, teleport).
-            opts.duration = animateMs;
-            this.map.easeTo(opts);
-            this.farJumpUntilMs = Date.now() + animateMs;
-        } else {
-            this.map.jumpTo(opts);
-        }
-
-        const current = get(viewStateStore) as ViewState;
-        const next: ViewState = {
-            ...current,
-            latitude: lat,
-            longitude: lng,
-            ...(bearing !== null ? { bearing } : {}),
-            ...(zoom !== undefined ? { zoom } : {})
-        };
-        this.isUpdatingFromManager = true;
-        viewStateStore.set(next);
-        // Throttle URL writes: at 60Hz the browser may silently drop history.replaceState
-        // calls (or rate-limit them). 4Hz is plenty for the URL to reflect motion.
-        const nowMs = Date.now();
-        if (browser && nowMs - this.lastFollowUrlUpdateMs > 250) {
-            this.lastFollowUrlUpdateMs = nowMs;
-            updateURL(next);
-        }
-        setTimeout(() => { this.isUpdatingFromManager = false; }, 50);
+    public noteInputFix(): void {
+        const now = Date.now();
+        this.fixWallTimes.push(now);
+        const cutoff = now - INPUT_RATE_WINDOW_MS;
+        while (this.fixWallTimes.length && this.fixWallTimes[0] < cutoff) this.fixWallTimes.shift();
+        this.inputRateHz = this.fixWallTimes.length * (1000 / INPUT_RATE_WINDOW_MS);
     }
 
-    public endReplayMode(): void {
+    /**
+     * The single per-frame follow entry point, shared by /map (live) and
+     * /trip-replay. The caller smooths via FollowEngine and hands us an already
+     * time-buffered target every RAF frame; we just animate to it through the one
+     * `goTo()` mover (60 ms easeTo, same-priority mid-flight redirect — no map.stop).
+     *
+     * Rotation is a camera concern, so it lives here: only rotate toward heading
+     * when the map is pitched into 3D and the target is actually moving; otherwise
+     * keep the current bearing.
+     */
+    public follow(
+        target: { latitude: number; longitude: number; course?: number; speed?: number },
+        zoom?: number
+    ): void {
+        if (!Number.isFinite(target.latitude) || !Number.isFinite(target.longitude)) return;
+        if (this.state === ViewportState.USER_INTERACTION) return;
+        if (Date.now() - this.lastInteractionEndMs < 2000) return;
+
+        const now = Date.now();
+        // A "jump to" recenter transition is in flight → let it play out; don't
+        // override it with the per-frame tight follow (overriding it is what made the
+        // recenter/resume snap before).
+        if (now < this.recenterUntilMs) { this.lastFollowMs = now; return; }
+
+        // First follow call after a gap = newly followed (state was reset, so
+        // lastFollowMs is 0) or resuming after a break (the 2 s interaction cooldown
+        // leaves a >0.5 s hole in follow calls). Either event → one smooth "jump to".
+        const rawDt = this.lastFollowMs ? (now - this.lastFollowMs) / 1000 : 0;
+        const resuming = this.lastFollowMs === 0 || rawDt > 0.5;
+
+        const MIN_SPEED_KMH = 5;
+        const pitch = this.map.getPitch();
+        const shouldRotate =
+            pitch > TILT_ROTATION_THRESHOLD &&
+            (target.speed ?? 0) >= MIN_SPEED_KMH &&
+            typeof target.course === 'number' &&
+            Number.isFinite(target.course);
+
+        // Critically-damped spring drives the camera bearing toward the target heading
+        // — smooth ease-in-out, no overshoot. Seed from the current camera bearing on a
+        // resume so it eases in from where the camera is. The spring runs faster when
+        // fixes arrive faster (inputRateHz, measured in the VM) so the heading keeps up
+        // at high replay speed, capped so it isn't twitchy. Substepped for stability.
+        let bearing: number | undefined;
+        if (shouldRotate) {
+            if (this.followBearingDeg === null || resuming) {
+                this.followBearingDeg = this.map.getBearing();
+                this.followBearingVelDeg = 0;
+            } else {
+                const timeScale = Math.max(1, Math.min(this.inputRateHz / INPUT_RATE_BASELINE_HZ, HEADING_RATE_MAX));
+                let remaining = Math.min(rawDt, 0.1) * timeScale;
+                const STEP = 0.02;
+                let guard = 128;
+                while (remaining > 1e-4 && guard-- > 0) {
+                    const dt = Math.min(remaining, STEP);
+                    const err = ((target.course! - this.followBearingDeg + 540) % 360) - 180;
+                    const accel = BEARING_SPRING_K * err - BEARING_SPRING_D * this.followBearingVelDeg;
+                    this.followBearingVelDeg += accel * dt;
+                    this.followBearingDeg = (this.followBearingDeg + this.followBearingVelDeg * dt + 360) % 360;
+                    remaining -= dt;
+                }
+            }
+            bearing = this.followBearingDeg;
+        } else {
+            // Not rotating → forget the spring state so it re-seeds next time.
+            this.followBearingDeg = null;
+            this.followBearingVelDeg = 0;
+        }
+
+        const viewState: Partial<ViewState> = {
+            longitude: target.longitude,
+            latitude: target.latitude,
+            ...(bearing !== undefined ? { bearing } : {}),
+            ...(zoom !== undefined && Number.isFinite(zoom) ? { zoom } : {})
+        };
+
+        this.lastFollowMs = now;
+
+        if (resuming) {
+            // Newly followed or resuming after a break → one smooth eased "jump to" the
+            // device (followStateChanged → flyTo), and hold the per-frame tight follow
+            // off until it lands so it isn't cut short.
+            this.recenterUntilMs = now + TRANSITION_DURATION.IMMEDIATE + 200;
+            this.goTo({ ...viewState, followStateChanged: true }, ViewportPriority.DEVICE_FOLLOW);
+            return;
+        }
+
+        this.goTo(viewState, ViewportPriority.DEVICE_FOLLOW);
+    }
+
+    /** Release the follow transition state (call when follow stops). */
+    public endFollow(): void {
         this.cancelCurrentTransition();
         this.resetFollowSmoothing();
     }
@@ -410,9 +457,10 @@ export class ViewportManager {
 
         if (this.resumeFollowTimeout) { clearTimeout(this.resumeFollowTimeout); this.resumeFollowTimeout = null; }
         this.resumeFollowTimeout = setTimeout(() => {
+            // Just flip back to FOLLOWING. The per-frame follow() loop detects the gap
+            // and does the smooth "jump to" recenter itself — no raw-latest jump here.
             if (this.state === ViewportState.IDLE && this.currentFollowedDeviceId !== null) {
                 this.state = ViewportState.FOLLOWING;
-                this.updateWithLatestDevicePosition();
             }
             this.resumeFollowTimeout = null;
         }, 2000);
