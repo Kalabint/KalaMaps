@@ -35,6 +35,7 @@
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { FollowEngine } from '$lib/utils/follow/followEngine';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 
 	// *** Live Data Imports ***
@@ -307,14 +308,76 @@
 		}
 	}
 
+	// ─────────────────────────────────────────────────────────────────────────
+	// Live follow camera — α-β filter (GPS smoothing) + spring-damper (camera).
+	// The filter produces a continuous estimate of vehicle position+velocity from
+	// the discrete WS stream; the spring pulls the camera toward that estimate
+	// every RAF frame. Same code path for 0.2 Hz / 1 Hz / 10 Hz / burst — the
+	// filter math absorbs all of it.
+	// State must be declared above followDevice.subscribe — that callback fires
+	// synchronously on init and would TDZ otherwise.
+	// ─────────────────────────────────────────────────────────────────────────
+	const followEngine = new FollowEngine();
+	let followRaf: number | null = null;
+
+	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
+	const KNOTS_TO_KMH = 1.852;
+	function pushFix(p: any): void {
+		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
+		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").
+		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
+		if (p.latitude === 0 && p.longitude === 0) return; // Traccar default for "no fix"
+		// Tell the VM a genuine new fix arrived so it can measure the live input rate.
+		const last = followEngine.latest;
+		if (!last || last.lat !== p.latitude || last.lng !== p.longitude) {
+			viewportManager?.noteInputFix();
+		}
+		followEngine.push({
+			ts: Date.now(),
+			lat: p.latitude,
+			lng: p.longitude,
+			course: Number.isFinite(p.course) ? p.course : undefined,
+			speed: Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
+		});
+	}
+
 	// *** Subscribe to followDevice store ***
 	let currentFollowedDeviceId: number | null = null;
 	followDevice.subscribe((value: number | null) => {
-		if (value === null && currentFollowedDeviceId !== null) {
-			clearFuturePath();
-		}
+		// Tear down any previous follow first so a direct switch A→B behaves like
+		// A→null→B (mirror the unfollow path) — avoids a crash from stale follow state.
+		clearFuturePath();
+		stopFollowTick();
+		followEngine.reset();
 		currentFollowedDeviceId = value;
+		if (browser && value !== null) {
+			pushFix(get(LiveData)?.positions?.[value]);
+			startFollowTick();
+		}
 	});
+
+	function followTick() {
+		followRaf = null;
+		if (currentFollowedDeviceId === null || !viewportManager) return;
+		// Sample the buffer at (now - adaptive lag): the camera trails the latest fix,
+		// turning fixes of any rate into smooth, interpolated motion.
+		const target = followEngine.sampleAt(Date.now() - followEngine.lagMs);
+		if (target) viewportManager.follow(target);
+		followRaf = requestAnimationFrame(followTick);
+	}
+
+	function startFollowTick() {
+		if (followRaf !== null) return;
+		followRaf = requestAnimationFrame(followTick);
+	}
+	function stopFollowTick() {
+		if (followRaf !== null) { cancelAnimationFrame(followRaf); followRaf = null; }
+	}
+
+	// Feed each new fix for the followed device into the buffer.
+	$: if (browser && $LiveData && $followDevice !== null) {
+		pushFix($LiveData.positions?.[$followDevice]);
+	}
 
 	// ViewportManager handles all map synchronization
 	// No more complex reactive statements needed!

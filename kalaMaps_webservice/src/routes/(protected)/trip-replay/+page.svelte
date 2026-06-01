@@ -1,6 +1,7 @@
 <!-- Trip Replay page -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -9,6 +10,7 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -158,10 +160,13 @@
 		if (!map || positions.length < 2) return;
 		const lngs = positions.map(p => p.lng);
 		const lats = positions.map(p => p.lat);
-		map.fitBounds(
-			[[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
-			{ padding: 60, duration: 800 }
-		);
+		// Fit through the VM (the single camera authority) so the store/URL stay in
+		// sync — a direct map.fitBounds left viewStateStore stale and follow snapped
+		// back to the page's initial zoom.
+		viewportManager?.fitBounds([
+			[Math.min(...lngs), Math.min(...lats)],
+			[Math.max(...lngs), Math.max(...lats)]
+		]);
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────
@@ -214,7 +219,12 @@
 			while (
 				currentIndex < positions.length - 1 &&
 				positions[currentIndex + 1].ts <= playheadTs
-			) { currentIndex++; }
+			) {
+				currentIndex++;
+				// Each crossed point is a genuine fix — lets the VM measure the input
+				// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
+				if (followMode) viewportManager?.noteInputFix();
+			}
 
 			interpPos = interpolate(currentIndex, playheadTs);
 
@@ -225,10 +235,13 @@
 				loadInner(playheadTs);
 			}
 
-			if (followMode && !userInteracting && interpPos) {
+			if (followMode && interpPos) {
 				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
 				if (snapZoom !== undefined) followDidSnap = true;
-				flyToPos(interpPos, snapZoom);
+				// Shared interpolator gives an angle-smoothed (non-stepping) heading,
+				// same as live /map. Sample lagged so the camera trails the path.
+				const cam = interpolateFix(positions, playheadTs - CAM_LAG_PATH_MS);
+				if (cam) viewportManager?.follow(cam, snapZoom);
 			}
 		}
 		lastTickAt = now;
@@ -252,24 +265,33 @@
 	function togglePlay() { playing ? stopPlay() : startPlay(); }
 
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
+	// Interaction detection is NOT tracked here — ViewportManager is the single
+	// camera authority and already yields while the user is interacting. The page
+	// just feeds it a target every frame; VPM decides whether to honor it.
 	let followMode = false;
-	let userInteracting = false;
 	let followDidSnap = false;
 	let viewportManager: ViewportManager | null = null;
+
+	// Camera lags the playhead by this much of PATH TIME (so at speedMult=10 the camera
+	// is 80ms wall-clock behind; at 1× it is 800ms). Causes the camera to follow the
+	// actual path with a slight delay — turns lag, bearing changes lag, no whip-around.
+	const CAM_LAG_PATH_MS = 800;
 
 	function enableFollow() {
 		followMode = true;
 		followDidSnap = false;
-		userInteracting = false;
 		const pos = interpPos ?? positions[currentIndex];
-		if (pos && map) flyToPos(pos);
+		if (pos && map) {
+			const cam = interpolateFix(positions, pos.ts) ?? {
+				latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed
+			};
+			viewportManager?.follow(cam);
+		}
 	}
 
-	function flyToPos(pos: Position, zoom?: number) {
-		viewportManager?.replayGoTo(
-			{ latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed },
-			zoom
-		);
+	function disableFollow() {
+		followMode = false;
+		viewportManager?.endFollow();
 	}
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
@@ -385,20 +407,6 @@
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
-		let resumeTimer: ReturnType<typeof setTimeout> | null = null;
-		function onUserInteraction() {
-			userInteracting = true;
-			followDidSnap = false;
-			if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
-		}
-		function onUserInteractionEnd() {
-			resumeTimer = setTimeout(() => { userInteracting = false; resumeTimer = null; }, 500);
-		}
-		const startEvents = ['dragstart', 'zoomstart', 'pitchstart', 'rotatestart'] as const;
-		const endEvents   = ['dragend',   'zoomend',   'pitchend',   'rotateend'  ] as const;
-		startEvents.forEach(evt => m.on(evt, onUserInteraction));
-		endEvents.forEach(evt => m.on(evt, onUserInteractionEnd));
-
 		m.on('zoom', () => {
 			if (!map || coarsePositions.length === 0) return;
 			const z = Math.round(map.getZoom());
@@ -422,6 +430,16 @@
 			map = null;
 		};
 	}
+
+	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
+	// following, the chase-cam animates the camera every frame, so without this the map
+	// is mid-animation/mid-render when removed — which (in the shared SPA JS context)
+	// corrupts MapLibre's render/placement state and hangs the next map page. Stopping
+	// play + follow here leaves the map idle at teardown, like the not-following case.
+	beforeNavigate(() => {
+		stopPlay();
+		disableFollow();
+	});
 
 	onDestroy(() => {
 		stopPlay();
