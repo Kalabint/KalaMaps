@@ -27,9 +27,9 @@ services:
       - kalamaps_network
     healthcheck:
       test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8082/api/health" ]
-      interval: 2m
-      timeout: 5s
-      start_period: 1h
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
       retries: 3
     depends_on:
       kalamaps_postgis:
