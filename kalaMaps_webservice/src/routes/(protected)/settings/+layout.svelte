@@ -15,7 +15,7 @@
 	<aside class="settings-sidebar">
 		<h2>Settings</h2>
 		<nav>
-			{#each settingsNavItems as { href, label, icon }}
+			{#each settingsNavItems as { href, label, icon } (href)}
 				<a {href} class:active={isActive(href)}>
 					<span class="icon">{icon}</span>
 					<span class="label">{label}</span>

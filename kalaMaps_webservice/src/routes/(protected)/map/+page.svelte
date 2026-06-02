@@ -485,14 +485,12 @@
 		<RouteEtaOverlay />
 	{/snippet}
 
-	{#snippet children()}
-		<Sidebar
-			devices={data.authorizedDevices ?? []}
-			selectedDeviceIDs={$selectedDeviceIDs}
-			bind:t_start
-			bind:t_end
-		/>
-	{/snippet}
+	<Sidebar
+		devices={data.authorizedDevices ?? []}
+		selectedDeviceIDs={$selectedDeviceIDs}
+		bind:t_start
+		bind:t_end
+	/>
 </MapShell>
 
 <style>

@@ -86,6 +86,8 @@
 	}
 
 	$: if (browser && origin) {
+		// Touch reactive dep so Svelte re-runs this block when it changes.
+		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 		maxMinutes;
 		scheduleRefetch();
 	}
@@ -122,68 +124,66 @@
 		{/if}
 	{/snippet}
 
-	{#snippet children()}
-		<SidebarLayout {panelOpen} scrollablePanel>
-			{#snippet header()}
-				<TopBar
-					leftIcon="directions_car"
-					rightIcon="tune"
-					on:toggleDevices={() => {
-						panelOpen = !panelOpen;
-					}}
-				/>
-			{/snippet}
+	<SidebarLayout {panelOpen} scrollablePanel>
+		{#snippet header()}
+			<TopBar
+				leftIcon="directions_car"
+				rightIcon="tune"
+				on:toggleDevices={() => {
+					panelOpen = !panelOpen;
+				}}
+			/>
+		{/snippet}
 
-			{#snippet panel()}
-				{#if !origin}
-					<p class="hint">Click anywhere on the map to calculate reachable area.</p>
-				{/if}
+		{#snippet panel()}
+			{#if !origin}
+				<p class="hint">Click anywhere on the map to calculate reachable area.</p>
+			{/if}
 
-				<div class="control-section">
-					<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
-					<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
-					<div class="slider-ticks">
-						<span>5</span><span>30</span><span>60</span>
+			<div class="control-section">
+				<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
+				<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
+				<div class="slider-ticks">
+					<span>5</span><span>30</span><span>60</span>
+				</div>
+			</div>
+
+			<div class="control-section">
+				{#if loading}
+					<div class="status-row">
+						<span class="spinner"></span>
+						<span class="status-text">Computing…</span>
 					</div>
-				</div>
-
-				<div class="control-section">
-					{#if loading}
-						<div class="status-row">
-							<span class="spinner"></span>
-							<span class="status-text">Computing…</span>
-						</div>
-					{:else if fetchError}
-						<div class="status-error">{fetchError}</div>
-					{:else if resultStats}
-						<div class="status-ok">
-							<span>{resultStats.cell_count} cells</span>
-							<span class="muted">{resultStats.elapsed_ms} ms</span>
-						</div>
-					{/if}
-				</div>
-
-				{#if cells.length > 0}
-					<div class="control-section">
-						<div class="section-label">Travel time</div>
-						<div class="legend-bar"></div>
-						<div class="legend-labels">
-							<span>0 min</span>
-							<span>{maxMinutes} min</span>
-						</div>
+				{:else if fetchError}
+					<div class="status-error">{fetchError}</div>
+				{:else if resultStats}
+					<div class="status-ok">
+						<span>{resultStats.cell_count} cells</span>
+						<span class="muted">{resultStats.elapsed_ms} ms</span>
 					</div>
 				{/if}
+			</div>
 
-				<p class="note">
-					H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
-					data = wall.
-				</p>
-			{/snippet}
-			{#snippet bottom()}
-				<BottomMenu routing={false} />
-			{/snippet}
-		</SidebarLayout>
-	{/snippet}
+			{#if cells.length > 0}
+				<div class="control-section">
+					<div class="section-label">Travel time</div>
+					<div class="legend-bar"></div>
+					<div class="legend-labels">
+						<span>0 min</span>
+						<span>{maxMinutes} min</span>
+					</div>
+				</div>
+			{/if}
+
+			<p class="note">
+				H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
+				data = wall.
+			</p>
+		{/snippet}
+		{#snippet bottom()}
+			<BottomMenu routing={false} />
+		{/snippet}
+	</SidebarLayout>
 </MapShell>
 
 <style>

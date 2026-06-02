@@ -62,7 +62,7 @@
 
 <div class="bottom-menu" class:mobile={isMobileView && !anchored} class:anchored>
 	<div class="menu-items">
-		{#each menuItems as item}
+		{#each menuItems as item (item.id)}
 			<button
 				class="menu-item"
 				class:active={(item.path && currentPath.startsWith(item.path)) ||

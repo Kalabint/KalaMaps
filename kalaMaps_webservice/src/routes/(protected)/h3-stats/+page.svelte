@@ -99,7 +99,8 @@
 	let playInterval: ReturnType<typeof setInterval> | null = null;
 
 	function togglePlay() {
-		playing ? stopPlay() : startPlay();
+		if (playing) stopPlay();
+		else startPlay();
 	}
 
 	function startPlay() {
@@ -187,10 +188,9 @@
 
 	// Redraw whenever bins, day selection, or hour changes
 	$: if (browser && progressCanvas) {
-		$collapseMode;
-		selectedDay;
-		hourBin;
-		loadedBins;
+		// Touch reactive deps so Svelte re-runs this block when any of them change.
+		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
+		($collapseMode, selectedDay, hourBin, loadedBins);
 		redrawProgress();
 	}
 
@@ -471,7 +471,7 @@
 		if (props) logger.debug('H3 heatmap cell clicked', props);
 	}
 
-	$: legendMin = '0';
+	const legendMin = '0';
 	$: legendMax =
 		$colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
 </script>
@@ -488,197 +488,194 @@
 		{/if}
 	{/snippet}
 
-	{#snippet children()}
-		<SidebarLayout {panelOpen} scrollablePanel>
-			{#snippet header()}
-				<TopBar
-					leftIcon="bar_chart"
-					rightIcon="tune"
-					on:toggleDevices={toggleStats}
-					on:toggleDates={toggleThresholds}
-				/>
-				{#if prefetchingCount > 0}
-					<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
-				{/if}
-			{/snippet}
+	<SidebarLayout {panelOpen} scrollablePanel>
+		{#snippet header()}
+			<TopBar
+				leftIcon="bar_chart"
+				rightIcon="tune"
+				on:toggleDevices={toggleStats}
+				on:toggleDates={toggleThresholds}
+			/>
+			{#if prefetchingCount > 0}
+				<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
+			{/if}
+		{/snippet}
 
-			{#snippet panel()}
-				{#if thresholdsOpen}
-					<div class="placeholder-pane">
-						<span class="material-icons" style="font-size:40px;color:#444">tune</span>
-						<p>Threshold settings coming soon</p>
+		{#snippet panel()}
+			{#if thresholdsOpen}
+				<div class="placeholder-pane">
+					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
+					<p>Threshold settings coming soon</p>
+				</div>
+			{:else}
+				<label class="control-row">
+					<input type="checkbox" bind:checked={$showHeatmap} />
+					<span>Show layer</span>
+				</label>
+
+				{#if $showHeatmap}
+					<!-- Collapse mode -->
+					<div class="control-section">
+						<div class="btn-group">
+							<button
+								class="btn"
+								class:active={$collapseMode === 'none'}
+								on:click={() => collapseMode.set('none')}
+								title="Hour of day per day of week">Week</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'day'}
+								on:click={() => collapseMode.set('day')}
+								title="Average across all days per hour">24h avg</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'all'}
+								on:click={() => collapseMode.set('all')}
+								title="All time — total aggregate">All</button
+							>
+						</div>
 					</div>
-				{:else}
-					<label class="control-row">
-						<input type="checkbox" bind:checked={$showHeatmap} />
-						<span>Show layer</span>
-					</label>
 
-					{#if $showHeatmap}
-						<!-- Collapse mode -->
+					<!-- Time controls (hidden in 'all' mode) -->
+					{#if $collapseMode !== 'all'}
 						<div class="control-section">
-							<div class="btn-group">
+							<!-- Row: label + play button -->
+							<div class="time-row">
+								<span class="section-label">
+									{#if $collapseMode === 'none'}
+										<span class="value-label">{DAYS[selectedDay]}</span>
+										<span style="color:#aaa"> · </span>
+										<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
+									{:else}
+										<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span>
+										<span style="color:#777; font-size:0.85em"> avg</span>
+									{/if}
+								</span>
 								<button
-									class="btn"
-									class:active={$collapseMode === 'none'}
-									on:click={() => collapseMode.set('none')}
-									title="Hour of day per day of week">Week</button
+									class="play-btn"
+									class:playing
+									on:click={togglePlay}
+									title={playing ? 'Pause' : 'Play'}
 								>
-								<button
-									class="btn"
-									class:active={$collapseMode === 'day'}
-									on:click={() => collapseMode.set('day')}
-									title="Average across all days per hour">24h avg</button
-								>
-								<button
-									class="btn"
-									class:active={$collapseMode === 'all'}
-									on:click={() => collapseMode.set('all')}
-									title="All time — total aggregate">All</button
-								>
+									{#if playing}⏸{:else}▶{/if}
+								</button>
 							</div>
-						</div>
 
-						<!-- Time controls (hidden in 'all' mode) -->
-						{#if $collapseMode !== 'all'}
-							<div class="control-section">
-								<!-- Row: label + play button -->
-								<div class="time-row">
-									<span class="section-label">
-										{#if $collapseMode === 'none'}
-											<span class="value-label">{DAYS[selectedDay]}</span>
-											<span style="color:#aaa"> · </span>
-											<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
-										{:else}
-											<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span
-											>
-											<span style="color:#777; font-size:0.85em"> avg</span>
-										{/if}
-									</span>
-									<button
-										class="play-btn"
-										class:playing
-										on:click={togglePlay}
-										title={playing ? 'Pause' : 'Play'}
-									>
-										{#if playing}⏸{:else}▶{/if}
-									</button>
-								</div>
-
-								<!-- Week mode: day slider -->
-								{#if $collapseMode === 'none'}
-									<div class="slider-wrap" style="margin-bottom:4px">
-										<canvas
-											width={208}
-											height={14}
-											class="track-canvas day-track-canvas"
-											style="opacity:0"
-										></canvas>
-										<input
-											type="range"
-											min="0"
-											max="6"
-											bind:value={selectedDay}
-											class="track-input"
-										/>
-									</div>
-									<div class="day-tick-row">
-										{#each DAYS as _d, i}
-											<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
-										{/each}
-									</div>
-								{/if}
-
-								<!-- Hour slider with cache progress canvas underneath -->
-								<div class="slider-wrap">
-									<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
+							<!-- Week mode: day slider -->
+							{#if $collapseMode === 'none'}
+								<div class="slider-wrap" style="margin-bottom:4px">
+									<canvas
+										width={208}
+										height={14}
+										class="track-canvas day-track-canvas"
+										style="opacity:0"
 									></canvas>
-									{#if $collapseMode === 'none'}
-										<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
-									{:else}
-										<input
-											type="range"
-											min="0"
-											max="23"
-											bind:value={$selectedTimeBin}
-											class="track-input"
-										/>
-									{/if}
+									<input
+										type="range"
+										min="0"
+										max="6"
+										bind:value={selectedDay}
+										class="track-input"
+									/>
 								</div>
-								<div class="cache-label">
-									{#if $collapseMode === 'none'}
-										{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
-									{:else}
-										{loadedCount} / 24 bins cached
-									{/if}
+								<div class="day-tick-row">
+									{#each DAYS as _d, i (i)}
+										<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
+									{/each}
 								</div>
+							{/if}
+
+							<!-- Hour slider with cache progress canvas underneath -->
+							<div class="slider-wrap">
+								<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
+								></canvas>
+								{#if $collapseMode === 'none'}
+									<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
+								{:else}
+									<input
+										type="range"
+										min="0"
+										max="23"
+										bind:value={$selectedTimeBin}
+										class="track-input"
+									/>
+								{/if}
 							</div>
-						{/if}
-
-						<!-- Color mode -->
-						<div class="control-section">
-							<div class="section-label">Color</div>
-							<div class="btn-group">
-								<button
-									class="btn"
-									class:active={$colorMode === 'speed'}
-									on:click={() => colorMode.set('speed')}>Speed P50</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'spread'}
-									on:click={() => colorMode.set('spread')}
-									title="P90−P50: speed inconsistency">Spread</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'density'}
-									on:click={() => colorMode.set('density')}>Density</button
-								>
-							</div>
-						</div>
-
-						<!-- Extrusion -->
-						<label class="control-row">
-							<input type="checkbox" bind:checked={$extruded} />
-							<span>3D extrusion</span>
-						</label>
-
-						<!-- Direction joystick -->
-						<div class="control-section">
-							<div class="section-label">Direction</div>
-							<div class="joystick-wrap">
-								<H3DirectionJoystick
-									value={$selectedDirectionBin}
-									on:change={(e) => selectedDirectionBin.set(e.detail.bin)}
-								/>
-							</div>
-						</div>
-
-						<!-- Legend -->
-						<div class="control-section">
-							<div class="legend">
-								<div
-									class="legend-bar"
-									style="background: linear-gradient(to right,
-		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-								></div>
-								<div class="legend-labels">
-									<span>{legendMin}</span>
-									<span>{legendMax}</span>
-								</div>
+							<div class="cache-label">
+								{#if $collapseMode === 'none'}
+									{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
+								{:else}
+									{loadedCount} / 24 bins cached
+								{/if}
 							</div>
 						</div>
 					{/if}
-				{/if}
-			{/snippet}
 
-			{#snippet bottom()}
-				<BottomMenu routing={false} />
-			{/snippet}
-		</SidebarLayout>
-	{/snippet}
+					<!-- Color mode -->
+					<div class="control-section">
+						<div class="section-label">Color</div>
+						<div class="btn-group">
+							<button
+								class="btn"
+								class:active={$colorMode === 'speed'}
+								on:click={() => colorMode.set('speed')}>Speed P50</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'spread'}
+								on:click={() => colorMode.set('spread')}
+								title="P90−P50: speed inconsistency">Spread</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'density'}
+								on:click={() => colorMode.set('density')}>Density</button
+							>
+						</div>
+					</div>
+
+					<!-- Extrusion -->
+					<label class="control-row">
+						<input type="checkbox" bind:checked={$extruded} />
+						<span>3D extrusion</span>
+					</label>
+
+					<!-- Direction joystick -->
+					<div class="control-section">
+						<div class="section-label">Direction</div>
+						<div class="joystick-wrap">
+							<H3DirectionJoystick
+								value={$selectedDirectionBin}
+								on:change={(e) => selectedDirectionBin.set(e.detail.bin)}
+							/>
+						</div>
+					</div>
+
+					<!-- Legend -->
+					<div class="control-section">
+						<div class="legend">
+							<div
+								class="legend-bar"
+								style="background: linear-gradient(to right,
+		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+							></div>
+							<div class="legend-labels">
+								<span>{legendMin}</span>
+								<span>{legendMax}</span>
+							</div>
+						</div>
+					</div>
+				{/if}
+			{/if}
+		{/snippet}
+
+		{#snippet bottom()}
+			<BottomMenu routing={false} />
+		{/snippet}
+	</SidebarLayout>
 </MapShell>
 
 <style>

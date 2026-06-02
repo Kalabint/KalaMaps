@@ -6,7 +6,6 @@
 	import type { SimStatus } from '$lib/server/simEngine';
 
 	interface PageData {
-		user: any;
 		devices: { id: number; name: string }[];
 		simTables: string[];
 		initialStatus: SimStatus;

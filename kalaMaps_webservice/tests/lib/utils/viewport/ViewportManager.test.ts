@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
+import type { Map } from '$lib/types/mapbox';
 
 vi.mock('$lib/stores/shared', () => ({
 	LiveData: { subscribe: vi.fn() },
@@ -29,7 +30,7 @@ vi.mock('svelte/store', () => ({
 }));
 
 class MockMap {
-	private listeners: { [event: string]: Function[] } = {};
+	private listeners: { [event: string]: (() => void)[] } = {};
 	flyTo = vi.fn();
 	stop = vi.fn();
 	getCenter = vi.fn(() => ({ lng: 0, lat: 0 }));
@@ -37,12 +38,12 @@ class MockMap {
 	getPitch = vi.fn(() => 0);
 	getBearing = vi.fn(() => 0);
 
-	on(event: string, handler: Function) {
+	on(event: string, handler: () => void) {
 		if (!this.listeners[event]) this.listeners[event] = [];
 		this.listeners[event].push(handler);
 	}
 
-	off(event: string, handler: Function) {
+	off(event: string, handler: () => void) {
 		if (this.listeners[event]) {
 			this.listeners[event] = this.listeners[event].filter((h) => h !== handler);
 		}
@@ -62,7 +63,7 @@ describe('ViewportManager Priority System', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockMap = new MockMap();
-		viewportManager = new ViewportManager(mockMap as any, {
+		viewportManager = new ViewportManager(mockMap as unknown as Map, {
 			longitude: 0,
 			latitude: 0,
 			zoom: 10,

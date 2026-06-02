@@ -95,9 +95,9 @@ function processParsedData(data: TraccarWSData): void {
 			const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
 			const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
-			let updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
-			let updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
-			let updatedEvents: TraccarEvent[] = [...currentEvents];
+			const updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
+			const updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
+			const updatedEvents: TraccarEvent[] = [...currentEvents];
 
 			if (data.devices) {
 				data.devices.forEach((device) => {
@@ -159,9 +159,9 @@ function attemptReconnect(): void {
 		return;
 	}
 
-	let reconnectInterval = calculateReconnectInterval(elapsed);
+	const reconnectInterval = calculateReconnectInterval(elapsed);
 	setTimeout(() => {
-		let connectionLost = get(websocket_connection_lost); // Check current store value
+		const connectionLost = get(websocket_connection_lost); // Check current store value
 		if (!connectionLost) {
 			console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
 			openTRCWebSocket();

@@ -307,7 +307,8 @@
 	}
 
 	function togglePlay() {
-		playing ? stopPlay() : startPlay();
+		if (playing) stopPlay();
+		else startPlay();
 	}
 
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
@@ -567,172 +568,164 @@
 		{/if}
 	{/snippet}
 
-	{#snippet children()}
-		<SidebarLayout {panelOpen}>
-			{#snippet header()}
-				<div class="replay-header">
-					<button
-						class="panel-btn"
-						class:active={panelOpen}
-						on:click={() => (panelOpen = !panelOpen)}
-						title="Trip controls"
-					>
-						<span class="material-icons">play_circle</span>
-					</button>
-					<span class="sidebar-title">Trip Replay</span>
-					<button
-						class="panel-btn"
-						class:active={fupostaOpen}
-						on:click={() => (fupostaOpen = !fupostaOpen)}
-						title="Speed statistics"
-					>
-						<span class="material-icons">query_stats</span>
-					</button>
+	<SidebarLayout {panelOpen}>
+		{#snippet header()}
+			<div class="replay-header">
+				<button
+					class="panel-btn"
+					class:active={panelOpen}
+					on:click={() => (panelOpen = !panelOpen)}
+					title="Trip controls"
+				>
+					<span class="material-icons">play_circle</span>
+				</button>
+				<span class="sidebar-title">Trip Replay</span>
+				<button
+					class="panel-btn"
+					class:active={fupostaOpen}
+					on:click={() => (fupostaOpen = !fupostaOpen)}
+					title="Speed statistics"
+				>
+					<span class="material-icons">query_stats</span>
+				</button>
+			</div>
+		{/snippet}
+
+		{#snippet panel()}
+			<div class="panel-scroll">
+				<div class="control-section">
+					<label class="section-label" for="device-select">Device</label>
+					<select id="device-select" class="select" bind:value={selectedDeviceId}>
+						{#each data.devices as d (d.id)}
+							<option value={d.id}>{d.name}</option>
+						{/each}
+					</select>
 				</div>
-			{/snippet}
 
-			{#snippet panel()}
-				<div class="panel-scroll">
-					<div class="control-section">
-						<label class="section-label" for="device-select">Device</label>
-						<select id="device-select" class="select" bind:value={selectedDeviceId}>
-							{#each data.devices as d}
-								<option value={d.id}>{d.name}</option>
-							{/each}
-						</select>
+				<div class="date-panel-wrap">
+					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
+				</div>
+
+				<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
+					{#if loading}Loading…{:else}Load Trip{/if}
+				</button>
+
+				{#if loadError}
+					<div class="error">{loadError}</div>
+				{/if}
+
+				{#if positions.length > 0}
+					<div class="stats-row">
+						<span class="stat"
+							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+						>
+						<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
+						<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
+							>{/if}
 					</div>
 
-					<div class="date-panel-wrap">
-						<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
-					</div>
+					<div class="divider"></div>
 
-					<button
-						class="load-btn"
-						on:click={() => loadAll()}
-						disabled={loading || !selectedDeviceId}
-					>
-						{#if loading}Loading…{:else}Load Trip{/if}
-					</button>
-
-					{#if loadError}
-						<div class="error">{loadError}</div>
+					{#if currentPos}
+						<div class="pos-info">
+							<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+							<div class="pos-speed">
+								{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
+							</div>
+						</div>
 					{/if}
 
-					{#if positions.length > 0}
-						<div class="stats-row">
-							<span class="stat"
-								><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+					<div class="control-section">
+						<input
+							type="range"
+							min="0"
+							max="1"
+							step="0.0001"
+							value={tEnd > tStart
+								? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
+								: 0}
+							class="slider"
+							on:input={(e) => {
+								stopPlay();
+								const t0 = tStart.getTime();
+								const t1 = tEnd.getTime();
+								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+								if (scrubDebounce) clearTimeout(scrubDebounce);
+								scrubDebounce = setTimeout(() => {
+									snapToTimestamp(playheadTs);
+									if (playheadTs < innerFromTs || playheadTs > innerToTs) {
+										loadInner(playheadTs);
+									}
+								}, 200);
+							}}
+						/>
+					</div>
+
+					<div class="playback-row">
+						<button class="play-btn" class:playing on:click={togglePlay}>
+							<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+						</button>
+
+						<button
+							class="play-btn"
+							on:click={() => {
+								stopPlay();
+								playheadTs = positions[0]?.ts ?? 0;
+								snapToTimestamp(playheadTs);
+							}}
+							title="Rewind"
+						>
+							<span class="material-icons">skip_previous</span>
+						</button>
+
+						<button
+							class="play-btn"
+							class:active={followMode}
+							on:click={() => (followMode ? (followMode = false) : enableFollow())}
+							title="{followMode ? 'Disable' : 'Enable'} follow"
+						>
+							<span class="material-icons">navigation</span>
+						</button>
+
+						<div class="speed-group">
+							<span class="speed-label"
+								>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
 							>
-							<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span
-							>
-							<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-							{#if detail}<span class="stat detail-chip"
-									><span class="stat-val">{detail}</span></span
-								>{/if}
-						</div>
-
-						<div class="divider"></div>
-
-						{#if currentPos}
-							<div class="pos-info">
-								<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-								<div class="pos-speed">
-									{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
-								</div>
-							</div>
-						{/if}
-
-						<div class="control-section">
 							<input
 								type="range"
-								min="0"
-								max="1"
-								step="0.0001"
-								value={tEnd > tStart
-									? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
-									: 0}
-								class="slider"
-								on:input={(e) => {
-									stopPlay();
-									const t0 = tStart.getTime();
-									const t1 = tEnd.getTime();
-									playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-									if (scrubDebounce) clearTimeout(scrubDebounce);
-									scrubDebounce = setTimeout(() => {
-										snapToTimestamp(playheadTs);
-										if (playheadTs < innerFromTs || playheadTs > innerToTs) {
-											loadInner(playheadTs);
-										}
-									}, 200);
-								}}
+								min="0.5"
+								max="60"
+								step="0.5"
+								bind:value={speedMult}
+								class="speed-slider"
 							/>
 						</div>
+					</div>
 
-						<div class="playback-row">
-							<button class="play-btn" class:playing on:click={togglePlay}>
-								<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-							</button>
+					<div class="progress-text">
+						{currentIndex + 1} / {positions.length}
+					</div>
 
-							<button
-								class="play-btn"
-								on:click={() => {
-									stopPlay();
-									playheadTs = positions[0]?.ts ?? 0;
-									snapToTimestamp(playheadTs);
-								}}
-								title="Rewind"
-							>
-								<span class="material-icons">skip_previous</span>
-							</button>
-
-							<button
-								class="play-btn"
-								class:active={followMode}
-								on:click={() => (followMode ? (followMode = false) : enableFollow())}
-								title="{followMode ? 'Disable' : 'Enable'} follow"
-							>
-								<span class="material-icons">navigation</span>
-							</button>
-
-							<div class="speed-group">
-								<span class="speed-label"
-									>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
-								>
-								<input
-									type="range"
-									min="0.5"
-									max="60"
-									step="0.5"
-									bind:value={speedMult}
-									class="speed-slider"
-								/>
-							</div>
-						</div>
-
-						<div class="progress-text">
-							{currentIndex + 1} / {positions.length}
-						</div>
-
-						<div class="control-section">
-							<div
-								class="legend-bar"
-								style="background: linear-gradient(to right,
+					<div class="control-section">
+						<div
+							class="legend-bar"
+							style="background: linear-gradient(to right,
 								rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
 								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-							></div>
-							<div class="legend-labels">
-								<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
-							</div>
+						></div>
+						<div class="legend-labels">
+							<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
 						</div>
-					{/if}
-				</div>
-			{/snippet}
+					</div>
+				{/if}
+			</div>
+		{/snippet}
 
-			{#snippet bottom()}
-				<BottomMenu anchored routing={false} />
-			{/snippet}
-		</SidebarLayout>
-	{/snippet}
+		{#snippet bottom()}
+			<BottomMenu anchored routing={false} />
+		{/snippet}
+	</SidebarLayout>
 </MapShell>
 
 <style>

@@ -97,7 +97,7 @@
 	<div class="panel-section border-t border-neutral-600 px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
-			{#each PRESETS as p}
+			{#each PRESETS as p (p.iso)}
 				<button class="btn-panel flex-1" onclick={() => applyPreset(p.iso)}>{p.label}</button>
 			{/each}
 		</div>
@@ -118,7 +118,7 @@
 
 		<label class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Table</label>
 		<select class="sim-select w-full mb-3" bind:value={selectedTable}>
-			{#each simTables as t}
+			{#each simTables as t (t)}
 				<option value={t}>{tableLabel(t)}</option>
 			{/each}
 		</select>
@@ -177,7 +177,7 @@
 		<div class="panel-section border-t border-neutral-600 px-4 py-2">
 			<h4 class="text-sm font-semibold text-center text-white mb-3">Scrub</h4>
 			<div class="grid grid-cols-3 gap-2 w-full">
-				{#each SCRUB_UNITS as u}
+				{#each SCRUB_UNITS as u (u.label)}
 					<div class="split-container relative group w-full">
 						<button
 							class="split-button left"

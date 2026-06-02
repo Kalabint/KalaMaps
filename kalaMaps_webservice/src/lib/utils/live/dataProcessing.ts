@@ -64,7 +64,7 @@ function extractLatLonPerDevice() {
 	const currentLiveData = get(LiveData);
 	const currentDeviceData = get(deviceData);
 
-	let processedData = Object.create(null);
+	const processedData = Object.create(null);
 
 	Object.values(currentLiveData.positions || {}).forEach((position) => {
 		// Ensure position object and coordinates are valid before proceeding
@@ -80,7 +80,7 @@ function extractLatLonPerDevice() {
 		const deviceId = position.deviceId;
 		const deviceIdStr = String(deviceId);
 
-		let deviceEntry = {
+		const deviceEntry = {
 			coordinates: [position.longitude, position.latitude],
 			icon: 'marker',
 			size: 20,

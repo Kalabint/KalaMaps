@@ -75,8 +75,8 @@ interface DeviceState {
 // ── Module state ──────────────────────────────────────────────────────────────
 
 let layerConfig: LayerEntry[] = [];
-let devices = new Map<number, DeviceState>();
-let registry = new Map<string, true>();
+const devices = new Map<number, DeviceState>();
+const registry = new Map<string, true>();
 let generation = 0;
 let currentZoom = 14;
 let abortCtrl = new AbortController();

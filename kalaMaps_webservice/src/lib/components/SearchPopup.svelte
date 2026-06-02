@@ -31,7 +31,7 @@
 	<div class="search-popup">
 		<div class="search-results">
 			<div class="search-header">Search Results ({devices.length})</div>
-			{#each devices as device}
+			{#each devices as device (getDeviceId(device))}
 				{@const deviceId = getDeviceId(device)}
 				<div
 					class="search-result-item"

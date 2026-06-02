@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { DateInput } from 'date-picker-svelte';
-	// @ts-ignore - Silencing error as @types/date-fns was not installed
 	import {
 		subDays,
 		subHours,
@@ -249,7 +248,7 @@
 		<h4 class="text-sm font-semibold text-center text-white mb-3">Shift</h4>
 		<!-- Target selection -->
 		<div class="flex justify-center gap-2 mb-2">
-			{#each ['start', 'range', 'end'] as t}
+			{#each ['start', 'range', 'end'] as t (t)}
 				<button
 					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
 					on:click={() => (target = t as any)}
@@ -261,7 +260,7 @@
 		<!-- Split unit buttons with visual cues -->
 		<div class="flex flex-col items-center gap-4 mb-3 mt-2 w-full">
 			<div class="grid grid-cols-3 gap-2 w-full">
-				{#each ['Minute', 'Hour', 'Day', 'Week', 'Month', 'Year'] as label}
+				{#each ['Minute', 'Hour', 'Day', 'Week', 'Month', 'Year'] as label (label)}
 					<div class="flex flex-col items-center w-full">
 						<div class="split-container relative group w-full">
 							<button

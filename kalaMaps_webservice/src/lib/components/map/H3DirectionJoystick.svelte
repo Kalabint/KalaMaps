@@ -57,7 +57,7 @@
 	style="display:block; cursor:pointer;"
 	aria-label="Direction filter"
 >
-	{#each SECTORS as s}
+	{#each SECTORS as s (s.angle)}
 		{@const bin = angleToBin(s.angle)}
 		{@const active = bin === value}
 		{@const [lx, ly] = labelPos(s.angle)}

@@ -203,7 +203,7 @@
 			{#if settingsOpen}
 				<!-- Transport profile selector -->
 				<div class="profile-row">
-					{#each PROFILES as p}
+					{#each PROFILES as p (p.id)}
 						<button
 							class="profile-btn"
 							class:active={$routeProfile === p.id}
@@ -236,7 +236,7 @@
 			<div class="divider"></div>
 
 			<!-- Per-route rows -->
-			{#each $routeLayerData as _layer, i}
+			{#each $routeLayerData as _layer, i (i)}
 				{@const info = $routeInfo[i]}
 				<div class="route-row">
 					<span class="color-dot" style="background:{ROUTE_COLORS[i] ?? '#888'}"></span>
