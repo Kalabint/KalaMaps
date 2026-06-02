@@ -12,7 +12,6 @@
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { logger } from '$lib/logger';
 	import { turboColor } from '$lib/utils/colormap';
 	import { PrefetchManager, buildTileUrls, viewportCenterTiles, viewportAllTiles } from '$lib/utils/h3Prefetch';
 	import type { ResolutionBreakpoint } from '$lib/utils/h3Prefetch';
@@ -393,10 +392,7 @@
 		prefetcher?.cancel();
 	});
 
-	function handleFeatureClick(event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>) {
-		const props = event.detail.feature?.properties ?? event.detail.feature;
-		if (props) logger.debug('H3 heatmap cell clicked', props);
-	}
+	function handleFeatureClick(_event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>) {}
 
 	$: legendMin = '0';
 	$: legendMax = $colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
