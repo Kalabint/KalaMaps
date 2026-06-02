@@ -9,6 +9,7 @@
 	// Extensions that might be used in configs
 	import { MapboxOverlay } from '@deck.gl/mapbox';
 	import type { Layer } from '@deck.gl/core';
+	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
@@ -96,9 +97,10 @@
 					...config,
 					...commonProps,
 					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: any) => d.position),
-					getRadius: commonProps.getRadius ?? ((d: any) => d.size ?? 5),
-					getFillColor: commonProps.getFillColor ?? ((d: any) => d.color ?? [255, 0, 0, 255]),
+					getPosition: commonProps.getPosition ?? ((d: ScatterEntry) => d.position),
+					getRadius: commonProps.getRadius ?? ((d: ScatterEntry) => d.size ?? 5),
+					getFillColor:
+						commonProps.getFillColor ?? ((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
 					radiusMinPixels: commonProps.radiusMinPixels ?? 2,
 					radiusMaxPixels: commonProps.radiusMaxPixels ?? 5
 				});
@@ -115,10 +117,10 @@
 						marker: { x: 0, y: 0, width: 128, height: 128, mask: true }
 					},
 					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: any) => d.coordinates),
-					getIcon: commonProps.getIcon ?? ((d: any) => d.icon ?? 'marker'),
-					getSize: commonProps.getSize ?? ((d: any) => d.size ?? 20),
-					getColor: commonProps.getColor ?? ((d: any) => d.color ?? [0, 0, 0, 255]),
+					getPosition: commonProps.getPosition ?? ((d: IconEntry) => d.coordinates),
+					getIcon: commonProps.getIcon ?? ((d: IconEntry) => d.icon ?? 'marker'),
+					getSize: commonProps.getSize ?? ((d: IconEntry) => d.size ?? 20),
+					getColor: commonProps.getColor ?? ((d: IconEntry) => d.color ?? [0, 0, 0, 255]),
 					sizeScale: commonProps.sizeScale ?? 1 // Ensure sizeScale is defined
 				});
 
@@ -150,7 +152,7 @@
 							...props,
 							id: `${props.id}-hex`,
 							data: props.data,
-							getHexagon: (d: any) => d.h3_index,
+							getHexagon: (d: { h3_index: string }) => d.h3_index,
 							getFillColor: hexFillColor,
 							getElevation: hexElevation,
 							extruded: hexExtruded,

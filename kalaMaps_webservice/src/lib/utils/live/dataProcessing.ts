@@ -1,6 +1,6 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
 import { get } from 'svelte/store';
-import { scatterplot_data, iconLayer_data } from '$lib/stores/shared';
+import { scatterplot_data, iconLayer_data, type IconEntry } from '$lib/stores/shared';
 
 // --- Configuration for Trail ---
 const MAX_TRAIL_AGE_MS = 1 * 60 * 60 * 1000; // 1 hour in milliseconds
@@ -64,7 +64,7 @@ function extractLatLonPerDevice() {
 	const currentLiveData = get(LiveData);
 	const currentDeviceData = get(deviceData);
 
-	const processedData = Object.create(null);
+	const processedData: Record<string, IconEntry> = Object.create(null);
 
 	Object.values(currentLiveData.positions || {}).forEach((position) => {
 		// Ensure position object and coordinates are valid before proceeding
@@ -80,7 +80,7 @@ function extractLatLonPerDevice() {
 		const deviceId = position.deviceId;
 		const deviceIdStr = String(deviceId);
 
-		const deviceEntry = {
+		const deviceEntry: IconEntry = {
 			coordinates: [position.longitude, position.latitude],
 			icon: 'marker',
 			size: 20,

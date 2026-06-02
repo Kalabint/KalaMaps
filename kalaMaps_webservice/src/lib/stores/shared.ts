@@ -46,13 +46,27 @@ export const followDevice = writable<number | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
-// Data formatted for ScatterplotLayer
-// TODO: type alongside dataProcessing.ts producer + deck.gl consumer in a dedicated layer-data batch
-export const scatterplot_data = writable<any[]>([]);
+// Data formatted for ScatterplotLayer (produced by live/dataProcessing.ts)
+export interface ScatterEntry {
+	position: number[];
+	size: number;
+	color: number[];
+	timestamp: string | undefined;
+}
+export const scatterplot_data = writable<ScatterEntry[]>([]);
 
-// Data formatted for IconLayer
-// TODO: type alongside dataProcessing.ts producer + deck.gl consumer in a dedicated layer-data batch
-export const iconLayer_data = writable<any[]>([]);
+// Data formatted for IconLayer (produced by live/dataProcessing.ts)
+export interface IconEntry {
+	coordinates: number[];
+	icon: string;
+	size: number;
+	color: number[];
+	deviceId: number;
+	category: string;
+	name: string | undefined;
+	timestamp: string | undefined;
+}
+export const iconLayer_data = writable<IconEntry[]>([]);
 
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
 export const routeLayerData = writable<Record<string, unknown>[]>([]);

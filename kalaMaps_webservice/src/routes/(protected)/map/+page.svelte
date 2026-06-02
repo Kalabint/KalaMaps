@@ -36,7 +36,9 @@
 		deviceData,
 		followDevice,
 		type TraccarPosition,
-		type TraccarDevice
+		type TraccarDevice,
+		type ScatterEntry,
+		type IconEntry
 	} from '$lib/stores/shared';
 	import type { SessionUser } from '$lib/types';
 
@@ -242,9 +244,9 @@
 			pickable: false,
 			props: {
 				data: $scatterplot_data, // Use reactive store data
-				getPosition: (d: any) => d.position,
-				getRadius: (d: any) => d.size ?? 1,
-				getFillColor: (d: any) => d.color ?? [255, 0, 0, 255],
+				getPosition: (d: ScatterEntry) => d.position,
+				getRadius: (d: ScatterEntry) => d.size ?? 1,
+				getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
 				radiusMinPixels: 2
 				// radiusMaxPixels: 3, // Remove max radius constraint to match old behavior
 			}
@@ -262,10 +264,10 @@
 				iconMapping: {
 					marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
 				},
-				getPosition: (d: any) => d.coordinates,
-				getIcon: (d: any) => d.icon ?? 'marker',
-				getSize: (d: any) => d.size ?? 20, // Still uses data.size or defaults
-				getColor: (d: any) => d.color ?? [0, 128, 0, 255],
+				getPosition: (d: IconEntry) => d.coordinates,
+				getIcon: (d: IconEntry) => d.icon ?? 'marker',
+				getSize: (d: IconEntry) => d.size ?? 20, // Still uses data.size or defaults
+				getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
 				sizeUnits: 'meters',
 				sizeScale: 15,
 				sizeMinPixels: 30,
@@ -281,7 +283,7 @@
 				id: `future-path-${i}`,
 				type: 'PathLayer',
 				data: [{ path: seg.path }],
-				getPath: (d: any) => d.path,
+				getPath: (d: { path: number[][] }) => d.path,
 				getColor: _speedColor(seg.speed_kmh),
 				widthMinPixels: 3,
 				widthMaxPixels: 6,
