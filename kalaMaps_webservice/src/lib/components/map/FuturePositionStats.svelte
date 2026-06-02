@@ -55,6 +55,7 @@
 				(course !== null && course !== undefined ? `&course=${course}` : '');
 			const response = await fetch(url);
 			if (response.ok) {
+				// eslint-disable-next-line svelte/infinite-reactive-loop -- async update; apiData is not a dependency of any $: block
 				apiData = await response.json();
 				// Normalise fuposta v4 response → flat stats object
 				const stats = apiData?.stats ?? apiData?.current ?? null;
@@ -79,6 +80,7 @@
 		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
 			return;
 		currentSpeed = speed * 1.852;
+		// eslint-disable-next-line svelte/infinite-reactive-loop -- updates apiData/currentSpeed, neither a dependency of the calling $: block
 		fetchApiData(lat, lon, course);
 	}
 
@@ -259,6 +261,7 @@
 	$: if (!replayPos) {
 		if ($followDevice) {
 			isVisible = true;
+			// eslint-disable-next-line svelte/infinite-reactive-loop -- updates non-dependency vars; block depends only on replayPos/$followDevice
 			updateApiData();
 		} else {
 			cleanupBoxplot();

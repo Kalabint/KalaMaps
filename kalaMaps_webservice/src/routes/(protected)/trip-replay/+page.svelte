@@ -58,6 +58,7 @@
 			if (!fupostaInterval) {
 				fupostaInterval = setInterval(() => {
 					if (currentPos)
+						// eslint-disable-next-line svelte/infinite-reactive-loop -- async timer update; fupostaPos is read only as a child prop, not a $: dependency
 						fupostaPos = {
 							lat: currentPos.lat,
 							lon: currentPos.lng,
