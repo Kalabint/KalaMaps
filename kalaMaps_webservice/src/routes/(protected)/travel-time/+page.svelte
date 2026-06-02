@@ -8,9 +8,15 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
+	import type { SessionUser } from '$lib/types';
+
+	interface ReachabilityCell {
+		h3_index: string;
+		minutes: number;
+	}
 
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
 	export let data: PageData;
@@ -18,7 +24,7 @@
 	// ── State ────────────────────────────────────────────────────────────────────
 	let origin: { lat: number; lon: number } | null = null;
 	let maxMinutes = 20;
-	let cells: Array<{ h3_index: string; minutes: number }> = [];
+	let cells: ReachabilityCell[] = [];
 	let loading = false;
 	let fetchError: string | null = null;
 	let resultStats: { cell_count: number; elapsed_ms: number } | null = null;
@@ -76,8 +82,8 @@
 			const payload = await res.json();
 			cells = payload.cells ?? [];
 			resultStats = { cell_count: payload.cell_count, elapsed_ms: payload.elapsed_ms };
-		} catch (e: any) {
-			fetchError = e.message;
+		} catch (e) {
+			fetchError = e instanceof Error ? e.message : String(e);
 			cells = [];
 			resultStats = null;
 		} finally {
@@ -102,8 +108,8 @@
 						visible: true,
 						props: {
 							data: cells,
-							getHexagon: (d: any) => d.h3_index,
-							getFillColor: (d: any) => turboColor(d.minutes / maxMinutes),
+							getHexagon: (d: ReachabilityCell) => d.h3_index,
+							getFillColor: (d: ReachabilityCell) => turboColor(d.minutes / maxMinutes),
 							extruded: false,
 							coverage: 0.85,
 							opacity: 0.75,

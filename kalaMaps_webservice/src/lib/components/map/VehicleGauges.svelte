@@ -1,6 +1,13 @@
 <script context="module" lang="ts">
-	// Declare JustGage as a global variable
-	declare const JustGage: any;
+	interface JustGageInstance {
+		destroy(): void;
+		refresh(value: number): void;
+	}
+	interface JustGageConstructor {
+		new (config: Record<string, unknown>): JustGageInstance;
+	}
+	// JustGage is loaded as a global script (third-party gauge library)
+	declare const JustGage: JustGageConstructor;
 </script>
 
 <script lang="ts">
@@ -19,8 +26,8 @@
 	// --- Component state -------------------------------------------------------
 	let rpmShouldDisplay = false;
 
-	let speedGauge: any = null;
-	let rpmGauge: any = null;
+	let speedGauge: JustGageInstance | null = null;
+	let rpmGauge: JustGageInstance | null = null;
 	let canShowRpm = false;
 	let speedGaugeElement: HTMLDivElement | null = null;
 	let rpmGaugeElement: HTMLDivElement | null = null;
@@ -35,11 +42,15 @@
 		console.log('VehicleGauges onMount');
 		console.log(
 			'Raphael present?',
-			typeof window !== 'undefined' && (window as any).Raphael ? 'yes' : 'no'
+			typeof window !== 'undefined' && (window as Window & { Raphael?: unknown }).Raphael
+				? 'yes'
+				: 'no'
 		);
 		console.log(
 			'JustGage present?',
-			typeof window !== 'undefined' && (window as any).JustGage ? 'yes' : 'no'
+			typeof window !== 'undefined' && (window as Window & { JustGage?: unknown }).JustGage
+				? 'yes'
+				: 'no'
 		);
 		updateDisplayConditions();
 		window.addEventListener('resize', updateDisplayConditions);
@@ -256,18 +267,19 @@
 		} else if (followDeviceValue && liveDataValue) {
 			// Live tracking mode: read from stores
 			const latestPosition = Object.values(liveDataValue.positions || {}).find(
-				(pos: any) => pos.deviceId === followDeviceValue
+				(pos) => pos.deviceId === followDeviceValue
 			);
 
 			if (latestPosition) {
 				const speedKmH = Math.round((latestPosition.speed || 0) * 1.852);
 				renderSpeedGauge(speedKmH);
 
-				const ignition = latestPosition.attributes?.ignition ?? false;
-				const rpmVal = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
-				canShowRpm = rpmShouldDisplay && ignition && rpmVal != null;
+				const ignition = Boolean(latestPosition.attributes?.ignition);
+				const rpmRaw = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
+				const rpmVal = typeof rpmRaw === 'number' ? rpmRaw : null;
+				canShowRpm = rpmShouldDisplay && ignition && rpmVal !== null;
 
-				if (canShowRpm) {
+				if (canShowRpm && rpmVal !== null) {
 					renderRpmGauge(rpmVal);
 				}
 			}

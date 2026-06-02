@@ -21,6 +21,7 @@
 		viewportAllTiles
 	} from '$lib/utils/h3Prefetch';
 	import type { ResolutionBreakpoint } from '$lib/utils/h3Prefetch';
+	import type { SessionUser } from '$lib/types';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
@@ -34,8 +35,14 @@
 		collapseMode
 	} from '$lib/stores/h3HeatmapStore';
 
+	interface H3CellProps {
+		n?: number;
+		p50?: number;
+		p90?: number;
+	}
+
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		resolutionBreakpoints?: ResolutionBreakpoint[];
 		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
@@ -270,7 +277,10 @@
 					);
 				}
 			};
-			if ('requestIdleCallback' in window) (window as any).requestIdleCallback(idleFn);
+			if ('requestIdleCallback' in window)
+				(window as Window & { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(
+					idleFn
+				);
 			else idleFn();
 		});
 	}
@@ -382,7 +392,7 @@
 					props: {
 						data: h3CellsTileUrl,
 						resolutionBreakpoints,
-						getFillColor: (d: any) => {
+						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {
 								t = Math.min((d.n ?? 0) / 5000, 1);
@@ -394,7 +404,7 @@
 							return turboColor(t);
 						},
 						extruded: $extruded,
-						getElevation: (d: any) => d.n ?? 0,
+						getElevation: (d: H3CellProps) => d.n ?? 0,
 						elevationScale: $extruded ? 1 : 0,
 						opacity: 0.7,
 						pickable: true,
@@ -465,7 +475,11 @@
 	});
 
 	function handleFeatureClick(
-		event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>
+		event: CustomEvent<{
+			feature: { properties?: Record<string, unknown> } | null;
+			coordinate: [number, number];
+			layer: unknown;
+		}>
 	) {
 		const props = event.detail.feature?.properties ?? event.detail.feature;
 		if (props) logger.debug('H3 heatmap cell clicked', props);

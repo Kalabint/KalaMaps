@@ -17,6 +17,7 @@
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import type { SessionUser } from '$lib/types';
 
 	interface Position {
 		ts: number;
@@ -26,15 +27,22 @@
 		course: number;
 		alt: number;
 	}
+	interface PathSegment {
+		idx: number;
+		path: number[][];
+		speed: number;
+		isPast: boolean;
+	}
 	interface LayerConfig {
 		minZoom: number;
 		maxZoom: number;
 		layerName: string;
 	}
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		devices: { id: number; name: string }[];
 		layerConfig: LayerConfig[];
+		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
 	export let data: PageData;
 
@@ -140,9 +148,9 @@
 			playheadTs = positions[0]?.ts ?? 0;
 			interpPos = positions[0] ?? null;
 			fitMap();
-		} catch (e: any) {
-			if (e.name === 'AbortError') return;
-			loadError = e.message;
+		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
+			loadError = e instanceof Error ? e.message : String(e);
 		} finally {
 			loading = false;
 		}
@@ -173,8 +181,8 @@
 			maxSpeed = Math.max(1, ...coarsePositions.map((p) => p.speed), ...fine.map((p) => p.speed));
 			positions = mergePositions(coarsePositions, fine, innerFromTs, innerToTs);
 			snapToTimestamp(playheadTs);
-		} catch (e: any) {
-			if (e.name === 'AbortError') return;
+		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
 		} finally {
 			innerLoading = false;
 		}
@@ -399,8 +407,8 @@
 						visible: true,
 						props: {
 							data: pathSegments,
-							getPath: (d: any) => d.path,
-							getColor: (d: any) => {
+							getPath: (d: PathSegment) => d.path,
+							getColor: (d: PathSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
 								return d.isPast ? [r, g, b, 180] : [r, g, b, 50];
 							},
@@ -418,8 +426,8 @@
 						visible: true,
 						props: {
 							data: pathSegments.slice(trailStart, currentIndex),
-							getPath: (d: any) => d.path,
-							getColor: (d: any) => {
+							getPath: (d: PathSegment) => d.path,
+							getColor: (d: PathSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
 								return [r, g, b, 255];
 							},
@@ -439,7 +447,7 @@
 									visible: true,
 									props: {
 										data: [currentPos],
-										getPosition: (d: any) => [d.lng, d.lat],
+										getPosition: (d: Position) => [d.lng, d.lat],
 										getRadius: 8,
 										getFillColor: [255, 255, 255, 255],
 										getLineColor: [80, 80, 80, 200],
@@ -456,10 +464,11 @@
 				];
 
 	// ── Map setup ─────────────────────────────────────────────────────────────
+	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
 	const defaultView = {
-		longitude: data.user.longitude || 0,
-		latitude: data.user.latitude || 0,
-		zoom: data.user.zoom || 3,
+		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
+		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,
+		zoom: data.mapDefaults?.zoom ?? SAFE_DEFAULT.zoom,
 		pitch: 0,
 		bearing: 0
 	};
