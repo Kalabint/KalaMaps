@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { DateInput } from 'date-picker-svelte';
-	// @ts-ignore - Silencing error as @types/date-fns was not installed
 	import {
 		subDays,
 		subHours,
@@ -24,6 +23,8 @@
 	let {
 		t_start = $bindable(),
 		t_end = $bindable(),
+		// Public API: Sidebar binds onclose; DatePanel has no close control wired yet.
+		// eslint-disable-next-line @typescript-eslint/no-unused-vars
 		onclose = () => {}
 	}: { t_start: Date; t_end: Date; onclose?: () => void } = $props();
 
@@ -31,22 +32,24 @@
 	// $bindable() props. This avoids Svelte 5 runes/legacy interop issues where
 	// bind:value on a $bindable() prop may not propagate correctly to the parent.
 	let startVal = $state(t_start);
-	let endVal   = $state(t_end);
+	let endVal = $state(t_end);
 
 	// Push local changes → parent when DateInput edits the value directly.
 	// Preset functions bypass this by also writing to t_start/t_end directly
 	// ($bindable() direct assignment is synchronous; $effect is not).
-	$effect(() => { t_start = startVal; });
-	$effect(() => { t_end   = endVal;   });
+	$effect(() => {
+		t_start = startVal;
+	});
+	$effect(() => {
+		t_end = endVal;
+	});
 
 	/** Synchronously update both local DateInput state and parent $bindable() props. */
 	function setDates(newStart: Date, newEnd: Date) {
-		startVal = newStart; t_start = newStart;
-		endVal   = newEnd;   t_end   = newEnd;
-	}
-
-	function closePanel() {
-		onclose();
+		startVal = newStart;
+		t_start = newStart;
+		endVal = newEnd;
+		t_end = newEnd;
 	}
 
 	// --- Presets ---
@@ -170,20 +173,20 @@
 	let target: 'range' | 'start' | 'end' = $state('range');
 	let direction: -1 | 1 = $state(1);
 	let amount: number = $state(1); // 1-48
-	let unit: 'hour' | 'day' | 'week' | 'month' | 'year' = $state('hour');
+	let unit: AdjustUnit = $state('hour');
 
 	function applyShift() {
 		const signedAmount = amount * direction;
 		if (target === 'range') {
 			shiftRange(signedAmount, unit);
 		} else if (target === 'start') {
-			adjustStartTime(signedAmount, unit as any);
+			adjustStartTime(signedAmount, unit);
 		} else {
-			adjustEndTime(signedAmount, unit as any);
+			adjustEndTime(signedAmount, unit);
 		}
 		// Sync to parent immediately (don't rely solely on $effect timing)
 		t_start = startVal;
-		t_end   = endVal;
+		t_end = endVal;
 	}
 </script>
 
@@ -245,10 +248,10 @@
 		<h4 class="text-sm font-semibold text-center text-white mb-3">Shift</h4>
 		<!-- Target selection -->
 		<div class="flex justify-center gap-2 mb-2">
-			{#each ['start', 'range', 'end'] as t}
+			{#each ['start', 'range', 'end'] as t (t)}
 				<button
 					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
-					on:click={() => (target = t as any)}
+					on:click={() => (target = t as 'start' | 'range' | 'end')}
 				>
 					{t.charAt(0).toUpperCase() + t.slice(1)}
 				</button>
@@ -257,13 +260,13 @@
 		<!-- Split unit buttons with visual cues -->
 		<div class="flex flex-col items-center gap-4 mb-3 mt-2 w-full">
 			<div class="grid grid-cols-3 gap-2 w-full">
-				{#each ['Minute', 'Hour', 'Day', 'Week', 'Month', 'Year'] as label}
+				{#each ['Minute', 'Hour', 'Day', 'Week', 'Month', 'Year'] as label (label)}
 					<div class="flex flex-col items-center w-full">
 						<div class="split-container relative group w-full">
 							<button
 								class="split-button left"
 								on:click={() => {
-									unit = label.toLowerCase() as any;
+									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = -1;
 									applyShift();
@@ -275,7 +278,7 @@
 							<button
 								class="split-button right"
 								on:click={() => {
-									unit = label.toLowerCase() as any;
+									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = 1;
 									applyShift();

@@ -10,7 +10,7 @@ import {
 	followDevice
 } from '$lib/stores/shared';
 
-export function handleMapClick(info, event) {
+export function handleMapClick(info, _event) {
 	const { coordinate } = info;
 
 	// Endpoint editing takes priority over normal routing mode
@@ -60,7 +60,7 @@ export function handleMapClick(info, event) {
  */
 export async function queryOSRMAndDisplayRoute(start, end) {
 	const profile = get(routeProfile);
-	const alts    = get(routeAlternatives) ? 2 : 0;
+	const alts = get(routeAlternatives) ? 2 : 0;
 	routeEndpoints.set({ start, end });
 
 	const osrmUrl =
@@ -69,40 +69,43 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 
 	try {
 		const response = await fetch(osrmUrl);
-		const data     = await response.json();
-		const zOffset  = 1;
+		const data = await response.json();
+		const zOffset = 1;
 
 		const routeLayers = data.routes.map((route, index) => {
 			const adjustedCoords = route.geometry.coordinates.map((c) => [...c, zOffset]);
 			return {
-				id:            `route-layer-${index}`,
-				data:          [{ path: adjustedCoords }],
-				getPath:       (d) => d.path,
+				id: `route-layer-${index}`,
+				data: [{ path: adjustedCoords }],
+				getPath: (d) => d.path,
 				widthMaxPixels: 10,
-				widthScale:    5,
+				widthScale: 5,
 				widthMinPixels: 5,
 				getColor:
-					index === 0 ? [255, 50, 50]  :
-					index === 1 ? [100, 50, 255] :
-					index === 2 ? [50, 255, 50]  :
-					              [255, 255, 100],
-				pickable:     true,
-				capRounded:   true,
+					index === 0
+						? [255, 50, 50]
+						: index === 1
+							? [100, 50, 255]
+							: index === 2
+								? [50, 255, 50]
+								: [255, 255, 100],
+				pickable: true,
+				capRounded: true,
 				jointRounded: true
 			};
 		});
 
 		// Populate routeInfo with OSRM data immediately (ETA filled in async below)
 		const initialInfo = data.routes.map((route) => ({
-			duration:      route.duration,
-			distance:      route.distance,
-			coords:        route.geometry.coordinates.map((c) => [...c, zOffset]),
-			eta_s:         null,
-			eta_min_s:     null,
-			eta_max_s:     null,
+			duration: route.duration,
+			distance: route.distance,
+			coords: route.geometry.coordinates.map((c) => [...c, zOffset]),
+			eta_s: null,
+			eta_min_s: null,
+			eta_max_s: null,
 			p50_speed_kmh: null,
-			confidence:    null,
-			eta_profile:   null
+			confidence: null,
+			eta_profile: null
 		}));
 
 		routeLayerData.set(routeLayers);
@@ -139,9 +142,9 @@ export function rerouteWithCurrentSettings() {
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
 	try {
 		const res = await fetch('/api/route-eta', {
-			method:  'POST',
+			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body:    JSON.stringify({ coords, osrm_duration_s, osrm_distance_m })
+			body: JSON.stringify({ coords, osrm_duration_s, osrm_distance_m })
 		});
 		if (!res.ok) {
 			routeInfo.update((info) => {
@@ -160,12 +163,12 @@ async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
 			const updated = [...info];
 			updated[0] = {
 				...updated[0],
-				eta_s:         eta.eta_s,
-				eta_min_s:     eta.eta_min_s,
-				eta_max_s:     eta.eta_max_s,
+				eta_s: eta.eta_s,
+				eta_min_s: eta.eta_min_s,
+				eta_max_s: eta.eta_max_s,
 				p50_speed_kmh: eta.p50_speed_kmh,
-				confidence:    eta.confidence,
-				eta_profile:   eta.eta_profile ?? null
+				confidence: eta.confidence,
+				eta_profile: eta.eta_profile ?? null
 			};
 			return updated;
 		});

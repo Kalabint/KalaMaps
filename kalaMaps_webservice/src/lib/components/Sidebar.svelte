@@ -16,7 +16,13 @@
 		t_start = $bindable(),
 		t_end = $bindable()
 	}: {
-		devices?: any[];
+		devices?: {
+			deviceId?: number;
+			id?: number;
+			name?: string;
+			uniqueId?: string;
+			disabled?: boolean;
+		}[];
 		t_start: Date;
 		t_end: Date;
 	} = $props();
@@ -33,7 +39,7 @@
 	);
 
 	function handleSetAll() {
-		selectedDeviceIDsStore.set(devices.map((d: any) => d.deviceId ?? d.id));
+		selectedDeviceIDsStore.set(devices.map((d) => (d.deviceId ?? d.id) as number));
 	}
 
 	function handleSetNone() {

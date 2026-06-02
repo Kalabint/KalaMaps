@@ -1,20 +1,23 @@
 <script lang="ts">
-	import { onMount, onDestroy, createEventDispatcher, type SvelteComponent } from 'svelte';
+	import { onMount, onDestroy, createEventDispatcher } from 'svelte';
 	import type maplibregl from 'maplibre-gl';
-	import { Deck, type PickingInfo, type LayerProps } from '@deck.gl/core';
+	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
-	import { MVTLayer, TileLayer, type TileLayerProps, H3HexagonLayer } from '@deck.gl/geo-layers';
+	import { MVTLayer, TileLayer, H3HexagonLayer } from '@deck.gl/geo-layers';
 	// Import specific layer types we need
 	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
 	import { MapboxOverlay } from '@deck.gl/mapbox';
-	import { DataFilterExtension } from '@deck.gl/extensions';
 	import type { Layer } from '@deck.gl/core';
+	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
 	export let map: maplibregl.Map | null = null;
-	// Layer configurations passed from the parent (REQUIRED)
+	// Layer configurations passed from the parent (REQUIRED).
+	// Heterogeneous deck.gl config bags whose `props` are spread straight into
+	// layer constructors; precise typing fights the dynamic factory below.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	export let layerConfigs: any[] = [];
 
 	// --- Internal State ---
@@ -41,6 +44,8 @@
 
 	// --- Layer Factory Function ---
 	// Creates a Deck.GL layer instance based on a config object
+	// config is one heterogeneous layer bag; see the layerConfigs note above.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	function createLayer(config: any): Layer | null {
 		if (!config || !config.id || !config.type) {
 			console.warn('DeckGLOverlay: Invalid layer config provided', config);
@@ -93,18 +98,21 @@
 				return new H3HexagonLayer({ ...commonProps, ...config });
 
 			case 'ScatterplotLayer':
-				return new ScatterplotLayer({ ...config,
+				return new ScatterplotLayer({
+					...config,
 					...commonProps,
 					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: any) => d.position),
-					getRadius: commonProps.getRadius ?? ((d: any) => d.size ?? 5),
-					getFillColor: commonProps.getFillColor ?? ((d: any) => d.color ?? [255, 0, 0, 255]),
+					getPosition: commonProps.getPosition ?? ((d: ScatterEntry) => d.position),
+					getRadius: commonProps.getRadius ?? ((d: ScatterEntry) => d.size ?? 5),
+					getFillColor:
+						commonProps.getFillColor ?? ((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
 					radiusMinPixels: commonProps.radiusMinPixels ?? 2,
 					radiusMaxPixels: commonProps.radiusMaxPixels ?? 5
 				});
 
 			case 'IconLayer':
-				return new IconLayer({ ...config,
+				return new IconLayer({
+					...config,
 					...commonProps,
 					iconAtlas:
 						commonProps.iconAtlas ??
@@ -114,10 +122,10 @@
 						marker: { x: 0, y: 0, width: 128, height: 128, mask: true }
 					},
 					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: any) => d.coordinates),
-					getIcon: commonProps.getIcon ?? ((d: any) => d.icon ?? 'marker'),
-					getSize: commonProps.getSize ?? ((d: any) => d.size ?? 20),
-					getColor: commonProps.getColor ?? ((d: any) => d.color ?? [0, 0, 0, 255]),
+					getPosition: commonProps.getPosition ?? ((d: IconEntry) => d.coordinates),
+					getIcon: commonProps.getIcon ?? ((d: IconEntry) => d.icon ?? 'marker'),
+					getSize: commonProps.getSize ?? ((d: IconEntry) => d.size ?? 20),
+					getColor: commonProps.getColor ?? ((d: IconEntry) => d.color ?? [0, 0, 0, 255]),
 					sizeScale: commonProps.sizeScale ?? 1 // Ensure sizeScale is defined
 				});
 
@@ -143,13 +151,15 @@
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
 					onClick: commonProps.onClick,
+					// props are deck.gl TileLayer sub-layer props, spread into the H3 layer.
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
 					renderSubLayers: (props: any) => {
 						if (!props.data) return null;
 						return new H3HexagonLayer({
 							...props,
 							id: `${props.id}-hex`,
 							data: props.data,
-							getHexagon: (d: any) => d.h3_index,
+							getHexagon: (d: { h3_index: string }) => d.h3_index,
 							getFillColor: hexFillColor,
 							getElevation: hexElevation,
 							extruded: hexExtruded,
@@ -164,6 +174,8 @@
 							updateTriggers: config.updateTriggers ?? {}
 						});
 					}
+					// deck.gl TileLayer config typing doesn't cover this shape; cast through.
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
 				} as any);
 			}
 

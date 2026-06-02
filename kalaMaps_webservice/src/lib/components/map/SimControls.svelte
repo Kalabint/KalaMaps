@@ -2,7 +2,10 @@
 	import { DateInput } from 'date-picker-svelte';
 	import type { SimStatus, SimMode } from '$lib/server/simEngine';
 
-	interface Device { id: number; name: string; }
+	interface Device {
+		id: number;
+		name: string;
+	}
 
 	let {
 		devices = [],
@@ -16,7 +19,13 @@
 		devices: Device[];
 		simTables: string[];
 		status: SimStatus | null;
-		onstart: (opts: { startServertime: Date; table: string; mode: SimMode; rowsPerSec: number; loop: boolean }) => void;
+		onstart: (opts: {
+			startServertime: Date;
+			table: string;
+			mode: SimMode;
+			rowsPerSec: number;
+			loop: boolean;
+		}) => void;
 		onstop: () => void;
 		onscrub: (deltaMs: number) => void;
 		onrate: (rowsPerSec: number) => void;
@@ -24,18 +33,22 @@
 
 	// ── Config ─────────────────────────────────────────────────────────────
 	const TODAY = new Date();
-	let startVal    = $state<Date>(new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate(), 0, 0, 0));
+	let startVal = $state<Date>(
+		new Date(TODAY.getFullYear(), TODAY.getMonth(), TODAY.getDate(), 0, 0, 0)
+	);
 	let selectedTable = $state<string>('tc_positions');
-	let mode        = $state<SimMode>('time');
-	let rowsPerSec  = $state<number>(5);
-	let loop        = $state<boolean>(true);
+	let mode = $state<SimMode>('time');
+	let rowsPerSec = $state<number>(5);
+	let loop = $state<boolean>(true);
 
 	const PRESETS = [
 		{ label: 'Midday', iso: '2026-01-01T12:00:00Z' },
 		{ label: 'Morning', iso: '2026-01-01T06:00:00Z' }
 	] as const;
 
-	function applyPreset(iso: string) { startVal = new Date(iso); }
+	function applyPreset(iso: string) {
+		startVal = new Date(iso);
+	}
 
 	function tableLabel(t: string): string {
 		if (t === 'tc_positions') return 'Raw (tc_positions)';
@@ -45,12 +58,12 @@
 
 	// ── Scrub units (split-container style) ────────────────────────────────
 	const SCRUB_UNITS = [
-		{ label: 'Minute', ms:              60_000 },
-		{ label: 'Hour',   ms:           3_600_000 },
-		{ label: 'Day',    ms:          86_400_000 },
-		{ label: 'Week',   ms:      7 * 86_400_000 },
-		{ label: 'Month',  ms:     30 * 86_400_000 },
-		{ label: 'Year',   ms:    365 * 86_400_000 },
+		{ label: 'Minute', ms: 60_000 },
+		{ label: 'Hour', ms: 3_600_000 },
+		{ label: 'Day', ms: 86_400_000 },
+		{ label: 'Week', ms: 7 * 86_400_000 },
+		{ label: 'Month', ms: 30 * 86_400_000 },
+		{ label: 'Year', ms: 365 * 86_400_000 }
 	] as const;
 
 	function formatSimTime(iso: string | null): string {
@@ -84,7 +97,7 @@
 	<div class="panel-section border-t border-neutral-600 px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
-			{#each PRESETS as p}
+			{#each PRESETS as p (p.iso)}
 				<button class="btn-panel flex-1" onclick={() => applyPreset(p.iso)}>{p.label}</button>
 			{/each}
 		</div>
@@ -105,15 +118,21 @@
 
 		<label class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Table</label>
 		<select class="sim-select w-full mb-3" bind:value={selectedTable}>
-			{#each simTables as t}
+			{#each simTables as t (t)}
 				<option value={t}>{tableLabel(t)}</option>
 			{/each}
 		</select>
 
 		<label class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Mode</label>
 		<div class="flex gap-1 mb-2">
-			<button class="btn-panel flex-1 {mode === 'time' ? 'bg-white/20' : ''}" onclick={() => (mode = 'time')}>Time</button>
-			<button class="btn-panel flex-1 {mode === 'row'  ? 'bg-white/20' : ''}" onclick={() => (mode = 'row')}>Row</button>
+			<button
+				class="btn-panel flex-1 {mode === 'time' ? 'bg-white/20' : ''}"
+				onclick={() => (mode = 'time')}>Time</button
+			>
+			<button
+				class="btn-panel flex-1 {mode === 'row' ? 'bg-white/20' : ''}"
+				onclick={() => (mode = 'row')}>Row</button
+			>
 		</div>
 
 		{#if mode === 'row'}
@@ -122,9 +141,18 @@
 					Rate: <strong class="text-white">{rowsPerSec.toFixed(1)}</strong> rows/s
 					{#if running}<span class="text-green-400"> · live</span>{/if}
 				</span>
-				<input type="range" min="0.5" max="50" step="0.5" bind:value={rowsPerSec}
-					oninput={() => { if (running) onrate(rowsPerSec); }}
-					class="w-full mt-1" style="accent-color:#5090ff" />
+				<input
+					type="range"
+					min="0.5"
+					max="50"
+					step="0.5"
+					bind:value={rowsPerSec}
+					oninput={() => {
+						if (running) onrate(rowsPerSec);
+					}}
+					class="w-full mt-1"
+					style="accent-color:#5090ff"
+				/>
 			</div>
 		{/if}
 
@@ -137,7 +165,8 @@
 			class="btn-panel w-full {running
 				? 'border-blue-500/50 text-blue-300 hover:bg-blue-900/30'
 				: 'border-green-600/50 text-green-400 hover:bg-green-900/30'}"
-			onclick={() => onstart({ startServertime: startVal, table: selectedTable, mode, rowsPerSec, loop })}
+			onclick={() =>
+				onstart({ startServertime: startVal, table: selectedTable, mode, rowsPerSec, loop })}
 		>
 			{running ? '↻ Restart with these settings' : '▶ Start'}
 		</button>
@@ -148,32 +177,30 @@
 		<div class="panel-section border-t border-neutral-600 px-4 py-2">
 			<h4 class="text-sm font-semibold text-center text-white mb-3">Scrub</h4>
 			<div class="grid grid-cols-3 gap-2 w-full">
-				{#each SCRUB_UNITS as u}
+				{#each SCRUB_UNITS as u (u.label)}
 					<div class="split-container relative group w-full">
 						<button
 							class="split-button left"
 							onclick={() => onscrub(-u.ms)}
-							aria-label="Back {u.label}"
-						>←</button>
+							aria-label="Back {u.label}">←</button
+						>
 						<button
 							class="split-button right"
 							onclick={() => onscrub(u.ms)}
-							aria-label="Forward {u.label}"
-						>→</button>
+							aria-label="Forward {u.label}">→</button
+						>
 						<span class="split-text">{u.label}</span>
 					</div>
 				{/each}
 			</div>
-			<div class="text-xs text-gray-400 text-center mt-2">
-				Tap ← / → to scrub time
-			</div>
+			<div class="text-xs text-gray-400 text-center mt-2">Tap ← / → to scrub time</div>
 		</div>
 
 		<div class="px-4 py-2">
 			<button
 				class="btn-panel w-full border-red-600/50 text-red-400 hover:bg-red-900/30"
-				onclick={onstop}
-			>■ Stop</button>
+				onclick={onstop}>■ Stop</button
+			>
 		</div>
 	{/if}
 </div>
@@ -183,7 +210,7 @@
 		position: absolute;
 		border-radius: 4px;
 		padding: 0;
-		box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+		box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
 		z-index: 10;
 		display: flex;
 		flex-direction: column;
@@ -203,7 +230,7 @@
 		display: inline-block;
 		font-size: 11px;
 		font-weight: 400;
-		background: rgba(255,255,255,0.1);
+		background: rgba(255, 255, 255, 0.1);
 		border-radius: 10px;
 		padding: 1px 7px;
 		margin-left: 8px;
@@ -225,14 +252,19 @@
 		animation: pulse 2s infinite;
 	}
 	@keyframes pulse {
-		0%, 100% { opacity: 1; }
-		50%       { opacity: 0.4; }
+		0%,
+		100% {
+			opacity: 1;
+		}
+		50% {
+			opacity: 0.4;
+		}
 	}
 
 	/* Table select */
 	.sim-select {
-		background: rgba(255,255,255,0.07);
-		border: 1px solid rgba(255,255,255,0.15);
+		background: rgba(255, 255, 255, 0.07);
+		border: 1px solid rgba(255, 255, 255, 0.15);
 		border-radius: 4px;
 		color: #e0e0e0;
 		padding: 5px 8px;
@@ -266,19 +298,21 @@
 		justify-content: center;
 		width: 100%;
 		min-height: 44px;
-		background: rgba(255,255,255,0.08);
-		border: 1px solid rgba(255,255,255,0.2);
+		background: rgba(255, 255, 255, 0.08);
+		border: 1px solid rgba(255, 255, 255, 0.2);
 		border-radius: 6px;
 		overflow: hidden;
 		transition: all 0.2s ease;
 		padding: 0 2px;
 	}
 	.split-container:hover {
-		background: rgba(255,255,255,0.15);
+		background: rgba(255, 255, 255, 0.15);
 		transform: translateY(-1px);
-		box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 	}
-	.split-container:active { transform: translateY(0); }
+	.split-container:active {
+		transform: translateY(0);
+	}
 
 	.split-button {
 		background: none;
@@ -286,20 +320,32 @@
 		padding: 0;
 		margin: 0;
 		font: inherit;
-		color: rgba(255,255,255,0.7);
+		color: rgba(255, 255, 255, 0.7);
 		cursor: pointer;
 		position: absolute;
-		top: 0; left: 0;
-		width: 100%; height: 100%;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
 		font-weight: 500;
 		font-size: 0.9rem;
 		transition: all 0.2s ease;
 	}
-	.split-button.left  { clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); }
-	.split-button.right { clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); }
-	.split-button.left:hover  { background: linear-gradient(90deg, rgba(59,130,246,0.2) 0%, transparent 50%); }
-	.split-button.right:hover { background: linear-gradient(90deg, transparent 50%, rgba(59,130,246,0.2) 100%); }
-	.split-button:focus { outline: none; }
+	.split-button.left {
+		clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%);
+	}
+	.split-button.right {
+		clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%);
+	}
+	.split-button.left:hover {
+		background: linear-gradient(90deg, rgba(59, 130, 246, 0.2) 0%, transparent 50%);
+	}
+	.split-button.right:hover {
+		background: linear-gradient(90deg, transparent 50%, rgba(59, 130, 246, 0.2) 100%);
+	}
+	.split-button:focus {
+		outline: none;
+	}
 
 	.split-text {
 		position: relative;

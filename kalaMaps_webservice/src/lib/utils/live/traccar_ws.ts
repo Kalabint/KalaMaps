@@ -1,27 +1,8 @@
 // Imports
 import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
+import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
 import { get } from 'svelte/store'; // Added get for potential use
 
-// Define interfaces for Traccar data (Ensure these match your actual data)
-interface TraccarDevice {
-	id: number;
-	positionId?: number;
-	[key: string]: any;
-}
-interface TraccarPosition {
-	id: number;
-	deviceId: number;
-	longitude: number;
-	latitude: number;
-	fixTime?: string;
-	speed?: number;
-	course?: number;
-	[key: string]: any;
-}
-interface TraccarEvent {
-	id: number;
-	[key: string]: any;
-}
 interface TraccarWSData {
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
@@ -30,7 +11,6 @@ interface TraccarWSData {
 
 // Variables
 let socket: WebSocket | null = null;
-let reconnectAttempts: number = 0;
 let firstAttemptTime: Date | null = null;
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
@@ -57,7 +37,6 @@ export function openTRCWebSocket(): void {
 
 function onWebSocketOpen(): void {
 	console.log('WebSocket connection opened');
-	reconnectAttempts = 0;
 	websocket_connection_lost.set(false);
 }
 
@@ -97,9 +76,9 @@ function processParsedData(data: TraccarWSData): void {
 			const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
 			const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
-			let updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
-			let updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
-			let updatedEvents: TraccarEvent[] = [...currentEvents];
+			const updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
+			const updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
+			const updatedEvents: TraccarEvent[] = [...currentEvents];
 
 			if (data.devices) {
 				data.devices.forEach((device) => {
@@ -161,9 +140,9 @@ function attemptReconnect(): void {
 		return;
 	}
 
-	let reconnectInterval = calculateReconnectInterval(elapsed);
+	const reconnectInterval = calculateReconnectInterval(elapsed);
 	setTimeout(() => {
-		let connectionLost = get(websocket_connection_lost); // Check current store value
+		const connectionLost = get(websocket_connection_lost); // Check current store value
 		if (!connectionLost) {
 			console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
 			openTRCWebSocket();

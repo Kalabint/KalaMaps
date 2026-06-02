@@ -24,7 +24,7 @@ export const POST = async (event: RequestEvent) => {
 		throw error(400, 'Request body must be JSON');
 	}
 
-	const coords = (body as any)?.coords;
+	const coords = (body as { coords?: unknown })?.coords;
 	if (!Array.isArray(coords) || coords.length < 2) {
 		throw error(400, 'coords must be an array of at least 2 [lon, lat] pairs');
 	}
@@ -33,9 +33,9 @@ export const POST = async (event: RequestEvent) => {
 
 	try {
 		const res = await fetch(FUPOSTA_URL, {
-			method:  'POST',
+			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body:    JSON.stringify({ coords }),
+			body: JSON.stringify({ coords })
 		});
 
 		const data = await res.json();
@@ -47,8 +47,10 @@ export const POST = async (event: RequestEvent) => {
 
 		logger.debug(`API /route-eta [${reqId}]: ok — eta=${data.eta_s}s conf=${data.confidence}`);
 		return json(data);
-	} catch (e: any) {
-		logger.error(`API /route-eta [${reqId}]: fuposta unreachable`, { error: e.message });
+	} catch (e) {
+		logger.error(`API /route-eta [${reqId}]: fuposta unreachable`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
 		throw error(502, 'Bad Gateway: statistics service unavailable');
 	}
 };

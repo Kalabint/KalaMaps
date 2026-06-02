@@ -62,12 +62,11 @@
 
 <div class="bottom-menu" class:mobile={isMobileView && !anchored} class:anchored>
 	<div class="menu-items">
-		{#each menuItems as item}
+		{#each menuItems as item (item.id)}
 			<button
 				class="menu-item"
-				class:active={
-					(item.path && currentPath.startsWith(item.path)) || (item.id === 'route' && routing)
-				}
+				class:active={(item.path && currentPath.startsWith(item.path)) ||
+					(item.id === 'route' && routing)}
 				on:click={() => handleAction(item)}
 				aria-label={item.label}
 			>
@@ -87,11 +86,7 @@
 			>
 				<span>Account Settings</span>
 			</button>
-			<button
-				type="button"
-				class="account-menu-item logout"
-				on:click|preventDefault={handleLogout}
-			>
+			<button type="button" class="account-menu-item logout" on:click|preventDefault={handleLogout}>
 				<span>Logout</span>
 			</button>
 		</div>

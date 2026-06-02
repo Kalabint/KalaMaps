@@ -1,95 +1,100 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
+import type { Map } from '$lib/types/mapbox';
 
 vi.mock('$lib/stores/shared', () => ({
-    LiveData: { subscribe: vi.fn() },
-    followDevice: { subscribe: vi.fn() },
-    deviceData: { subscribe: vi.fn() }
+	LiveData: { subscribe: vi.fn() },
+	followDevice: { subscribe: vi.fn() },
+	deviceData: { subscribe: vi.fn() }
 }));
 
 vi.mock('$lib/stores/viewState', () => ({
-    viewStateStore: { 
-        subscribe: vi.fn(),
-        set: vi.fn(),
-        update: vi.fn()
-    }
+	viewStateStore: {
+		subscribe: vi.fn(),
+		set: vi.fn(),
+		update: vi.fn()
+	}
 }));
 
 vi.mock('$lib/utils/viewStateUrl', () => ({
-    updateURL: vi.fn()
+	updateURL: vi.fn()
 }));
 
 vi.mock('$app/environment', () => ({
-    browser: true
+	browser: true
 }));
 
 vi.mock('svelte/store', () => ({
-    get: vi.fn(() => ({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 }))
+	get: vi.fn(() => ({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 }))
 }));
 
 class MockMap {
-    private listeners: { [event: string]: Function[] } = {};
-    flyTo = vi.fn();
-    stop = vi.fn();
-    getCenter = vi.fn(() => ({ lng: 0, lat: 0 }));
-    getZoom = vi.fn(() => 10);
-    getPitch = vi.fn(() => 0);
-    getBearing = vi.fn(() => 0);
-    
-    on(event: string, handler: Function) {
-        if (!this.listeners[event]) this.listeners[event] = [];
-        this.listeners[event].push(handler);
-    }
-    
-    off(event: string, handler: Function) {
-        if (this.listeners[event]) {
-            this.listeners[event] = this.listeners[event].filter(h => h !== handler);
-        }
-    }
-    
-    emit(event: string) {
-        if (this.listeners[event]) {
-            this.listeners[event].forEach(handler => handler());
-        }
-    }
+	private listeners: { [event: string]: (() => void)[] } = {};
+	flyTo = vi.fn();
+	stop = vi.fn();
+	getCenter = vi.fn(() => ({ lng: 0, lat: 0 }));
+	getZoom = vi.fn(() => 10);
+	getPitch = vi.fn(() => 0);
+	getBearing = vi.fn(() => 0);
+
+	on(event: string, handler: () => void) {
+		if (!this.listeners[event]) this.listeners[event] = [];
+		this.listeners[event].push(handler);
+	}
+
+	off(event: string, handler: () => void) {
+		if (this.listeners[event]) {
+			this.listeners[event] = this.listeners[event].filter((h) => h !== handler);
+		}
+	}
+
+	emit(event: string) {
+		if (this.listeners[event]) {
+			this.listeners[event].forEach((handler) => handler());
+		}
+	}
 }
 
 describe('ViewportManager Priority System', () => {
-    let mockMap: MockMap;
-    let viewportManager: ViewportManager;
-    
-    beforeEach(() => {
-        vi.clearAllMocks();
-        mockMap = new MockMap();
-        viewportManager = new ViewportManager(mockMap as any, {
-            longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0
-        });
-    });
-    
-    it('should allow higher priority to interrupt lower priority', () => {
-        viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-        expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
-        
-        viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
-        expect(mockMap.stop).toHaveBeenCalled();
-        expect(mockMap.flyTo).toHaveBeenCalledTimes(2);
-    });
-    
-    it('should enqueue URL sync during user interaction', () => {
-        viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.USER_INTERACTION);
-        
-        viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
-        expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
-        
-        mockMap.emit('moveend');
-    });
-    
-    it('should ignore lower priority requests', () => {
-        viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-        expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
-        
-        viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
-        expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
-    });
+	let mockMap: MockMap;
+	let viewportManager: ViewportManager;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockMap = new MockMap();
+		viewportManager = new ViewportManager(mockMap as unknown as Map, {
+			longitude: 0,
+			latitude: 0,
+			zoom: 10,
+			pitch: 0,
+			bearing: 0
+		});
+	});
+
+	it('should allow higher priority to interrupt lower priority', () => {
+		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+
+		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
+		expect(mockMap.stop).toHaveBeenCalled();
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(2);
+	});
+
+	it('should enqueue URL sync during user interaction', () => {
+		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.USER_INTERACTION);
+
+		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+
+		mockMap.emit('moveend');
+	});
+
+	it('should ignore lower priority requests', () => {
+		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+
+		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+	});
 });

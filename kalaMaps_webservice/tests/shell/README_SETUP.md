@@ -14,6 +14,7 @@ cd kalaMaps_webservice/tests/shell
 ```
 
 **What it does:**
+
 - Verifies PostgreSQL container is running
 - Checks database connectivity
 - Verifies required extensions (postgis, pg_cron)
@@ -31,6 +32,7 @@ After setup, verify that data exists and MVT tiles are working:
 ```
 
 **What it does:**
+
 - Checks all 9 thinned tables for data
 - Calculates correct tile coordinates based on data extent
 - Verifies data exists in tile bounds
@@ -40,17 +42,17 @@ After setup, verify that data exists and MVT tiles are working:
 
 The system automatically processes GPS data at different intervals based on zoom level detail:
 
-| Zoom | Table | Distance | Time | Schedule |
-|------|-------|----------|------|----------|
-| 0 | `kalaMaps_8192m_2048min` | 8192m | 2048min | Every 2 hours (at :17) |
-| 5 | `kalaMaps_1024m_512min` | 1024m | 512min | Every hour (at :43) |
-| 8 | `kalaMaps_512m_256min` | 512m | 256min | Every 30 minutes |
-| 10 | `kalaMaps_256m_128min` | 256m | 128min | Every 15 minutes |
-| 12 | `kalaMaps_128m_64min` | 128m | 64min | Every 8 minutes |
-| 13 | `kalaMaps_64m_64min` | 64m | 64min | Every 7 minutes |
-| 14 | `kalaMaps_32m_64min` | 32m | 64min | Every 6 minutes |
-| 15 | `kalaMaps_16m_64min` | 16m | 64min | Every 5 minutes |
-| 16 | `kalaMaps_8m_64min` | 8m | 64min | Every 4 minutes |
+| Zoom | Table                    | Distance | Time    | Schedule               |
+| ---- | ------------------------ | -------- | ------- | ---------------------- |
+| 0    | `kalaMaps_8192m_2048min` | 8192m    | 2048min | Every 2 hours (at :17) |
+| 5    | `kalaMaps_1024m_512min`  | 1024m    | 512min  | Every hour (at :43)    |
+| 8    | `kalaMaps_512m_256min`   | 512m     | 256min  | Every 30 minutes       |
+| 10   | `kalaMaps_256m_128min`   | 256m     | 128min  | Every 15 minutes       |
+| 12   | `kalaMaps_128m_64min`    | 128m     | 64min   | Every 8 minutes        |
+| 13   | `kalaMaps_64m_64min`     | 64m      | 64min   | Every 7 minutes        |
+| 14   | `kalaMaps_32m_64min`     | 32m      | 64min   | Every 6 minutes        |
+| 15   | `kalaMaps_16m_64min`     | 16m      | 64min   | Every 5 minutes        |
+| 16   | `kalaMaps_8m_64min`      | 8m       | 64min   | Every 4 minutes        |
 
 ## Manual Operations
 
@@ -74,8 +76,8 @@ CALL spatial_data_pruner_setup('kalaMaps_256m_128min', 256, 128);
 View scheduled jobs:
 
 ```sql
-SELECT jobid, jobname, schedule, command, active 
-FROM cron.job 
+SELECT jobid, jobname, schedule, command, active
+FROM cron.job
 WHERE jobname LIKE 'kalamaps_%_pruner'
 ORDER BY jobname;
 ```
@@ -83,7 +85,7 @@ ORDER BY jobname;
 View execution history:
 
 ```sql
-SELECT 
+SELECT
     jobid,
     runid,
     job_pid,
@@ -94,9 +96,9 @@ SELECT
     return_message,
     start_time,
     end_time
-FROM cron.job_run_details 
+FROM cron.job_run_details
 WHERE jobid IN (SELECT jobid FROM cron.job WHERE jobname LIKE 'kalamaps_%_pruner')
-ORDER BY start_time DESC 
+ORDER BY start_time DESC
 LIMIT 20;
 ```
 
@@ -135,7 +137,7 @@ If you get "procedure does not exist" errors:
 Check if cron jobs are running:
 
 ```sql
-SELECT * FROM cron.job_run_details 
+SELECT * FROM cron.job_run_details
 WHERE jobid IN (SELECT jobid FROM cron.job WHERE jobname LIKE 'kalamaps_%_pruner')
 ORDER BY start_time DESC LIMIT 5;
 ```
@@ -150,12 +152,12 @@ cd postgis
 ### Check Table Sizes
 
 ```sql
-SELECT 
+SELECT
     table_name,
     pg_size_pretty(pg_total_relation_size(quote_ident(table_name))) as size,
     (SELECT COUNT(*) FROM "kalaMaps_8192m_2048min") as row_count
-FROM information_schema.tables 
-WHERE table_schema = 'public' 
+FROM information_schema.tables
+WHERE table_schema = 'public'
 AND table_name LIKE 'kalaMaps_%'
 ORDER BY table_name;
 ```
@@ -165,7 +167,7 @@ ORDER BY table_name;
 Check if source data exists:
 
 ```sql
-SELECT 
+SELECT
     COUNT(*) as total_positions,
     COUNT(DISTINCT deviceid) as device_count,
     MIN(fixtime) as earliest,

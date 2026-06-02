@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 
@@ -10,21 +9,6 @@
 	onMount(() => {
 		openTRCWebSocket();
 	});
-
-	async function handleLogout() {
-		try {
-			const response = await fetch('/auth/logout', {
-				method: 'POST',
-				credentials: 'include'
-			});
-
-			if (response.ok) {
-				await goto('/login');
-			}
-		} catch (error) {
-			console.error('Logout failed:', error);
-		}
-	}
 </script>
 
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>

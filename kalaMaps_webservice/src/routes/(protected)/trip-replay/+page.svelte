@@ -17,13 +17,33 @@
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import type { SessionUser } from '$lib/types';
 
 	interface Position {
-		ts: number; lat: number; lng: number;
-		speed: number; course: number; alt: number;
+		ts: number;
+		lat: number;
+		lng: number;
+		speed: number;
+		course: number;
+		alt: number;
 	}
-	interface LayerConfig { minZoom: number; maxZoom: number; layerName: string; }
-	interface PageData { user: any; devices: { id: number; name: string }[]; layerConfig: LayerConfig[]; }
+	interface PathSegment {
+		idx: number;
+		path: number[][];
+		speed: number;
+		isPast: boolean;
+	}
+	interface LayerConfig {
+		minZoom: number;
+		maxZoom: number;
+		layerName: string;
+	}
+	interface PageData {
+		user: SessionUser;
+		devices: { id: number; name: string }[];
+		layerConfig: LayerConfig[];
+		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+	}
 	export let data: PageData;
 
 	// ── Panel state ───────────────────────────────────────────────────────────
@@ -37,11 +57,21 @@
 		if (fupostaOpen && positions.length > 0) {
 			if (!fupostaInterval) {
 				fupostaInterval = setInterval(() => {
-					if (currentPos) fupostaPos = { lat: currentPos.lat, lon: currentPos.lng, course: currentPos.course, speed: currentPos.speed };
+					if (currentPos)
+						// eslint-disable-next-line svelte/infinite-reactive-loop -- async timer update; fupostaPos is read only as a child prop, not a $: dependency
+						fupostaPos = {
+							lat: currentPos.lat,
+							lon: currentPos.lng,
+							course: currentPos.course,
+							speed: currentPos.speed
+						};
 				}, 3000);
 			}
 		} else {
-			if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
+			if (fupostaInterval) {
+				clearInterval(fupostaInterval);
+				fupostaInterval = null;
+			}
 			if (!fupostaOpen) fupostaPos = null;
 		}
 	}
@@ -51,7 +81,7 @@
 
 	const _today = new Date();
 	let tStart: Date = new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
-	let tEnd: Date   = new Date();
+	let tEnd: Date = new Date();
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
@@ -66,23 +96,28 @@
 		return idx === -1 ? data.layerConfig.length : idx;
 	}
 
-	const COARSE_ZOOM     = 4;
+	const COARSE_ZOOM = 4;
 	const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
 	const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
 
 	let coarsePositions: Position[] = [];
 	let innerFromTs = 0;
-	let innerToTs   = 0;
+	let innerToTs = 0;
 	let innerLoading = false;
 
-	function mergePositions(coarse: Position[], fine: Position[], fromTs: number, toTs: number): Position[] {
-		const outside = coarse.filter(p => p.ts < fromTs || p.ts > toTs);
+	function mergePositions(
+		coarse: Position[],
+		fine: Position[],
+		fromTs: number,
+		toTs: number
+	): Position[] {
+		const outside = coarse.filter((p) => p.ts < fromTs || p.ts > toTs);
 		return [...outside, ...fine].sort((a, b) => a.ts - b.ts);
 	}
 
 	// ── Fetch ─────────────────────────────────────────────────────────────────
 	let overviewController: AbortController | null = null;
-	let innerController:    AbortController | null = null;
+	let innerController: AbortController | null = null;
 	let zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 	let map: maplibregl.Map | null = null;
@@ -91,28 +126,32 @@
 		if (!selectedDeviceId) return;
 		if (overviewController) overviewController.abort();
 		overviewController = new AbortController();
-		loading = true; loadError = '';
+		loading = true;
+		loadError = '';
 		try {
 			const res = await fetch(
 				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
 				{ credentials: 'include', signal: overviewController.signal }
 			);
-			if (!res.ok) { loadError = await res.text(); return; }
+			if (!res.ok) {
+				loadError = await res.text();
+				return;
+			}
 			const body = await res.json();
 
 			coarsePositions = body.positions;
-			positions        = coarsePositions;
-			maxSpeed         = Math.max(1, ...positions.map((p: Position) => p.speed));
-			detail           = body.metadata.detail;
-			loadedBracket    = zoomBracket(COARSE_ZOOM);
+			positions = coarsePositions;
+			maxSpeed = Math.max(1, ...positions.map((p: Position) => p.speed));
+			detail = body.metadata.detail;
+			loadedBracket = zoomBracket(COARSE_ZOOM);
 
 			currentIndex = 0;
-			playheadTs   = positions[0]?.ts ?? 0;
-			interpPos    = positions[0] ?? null;
+			playheadTs = positions[0]?.ts ?? 0;
+			interpPos = positions[0] ?? null;
 			fitMap();
-		} catch (e: any) {
-			if (e.name === 'AbortError') return;
-			loadError = e.message;
+		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
+			loadError = e instanceof Error ? e.message : String(e);
 		} finally {
 			loading = false;
 		}
@@ -124,11 +163,11 @@
 		innerController = new AbortController();
 		innerLoading = true;
 
-		const z    = zoom ?? Math.round(map?.getZoom() ?? 14);
+		const z = zoom ?? Math.round(map?.getZoom() ?? 14);
 		const from = new Date(Math.max(tStart.getTime(), cursorTs - INNER_WINDOW_MS));
-		const to   = new Date(Math.min(tEnd.getTime(),   cursorTs + INNER_WINDOW_MS));
+		const to = new Date(Math.min(tEnd.getTime(), cursorTs + INNER_WINDOW_MS));
 		innerFromTs = from.getTime();
-		innerToTs   = to.getTime();
+		innerToTs = to.getTime();
 
 		try {
 			const res = await fetch(
@@ -139,27 +178,29 @@
 			const body = await res.json();
 			const fine: Position[] = body.positions;
 
-			detail    = body.metadata.detail;
-			maxSpeed  = Math.max(1, ...coarsePositions.map(p => p.speed), ...fine.map(p => p.speed));
+			detail = body.metadata.detail;
+			maxSpeed = Math.max(1, ...coarsePositions.map((p) => p.speed), ...fine.map((p) => p.speed));
 			positions = mergePositions(coarsePositions, fine, innerFromTs, innerToTs);
 			snapToTimestamp(playheadTs);
-		} catch (e: any) {
-			if (e.name === 'AbortError') return;
+		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
 		} finally {
 			innerLoading = false;
 		}
 	}
 
 	async function loadAll() {
-		innerFromTs = 0; innerToTs = 0; coarsePositions = [];
+		innerFromTs = 0;
+		innerToTs = 0;
+		coarsePositions = [];
 		await loadOverview();
 		if (positions.length > 0) loadInner(playheadTs || tStart.getTime());
 	}
 
 	function fitMap() {
 		if (!map || positions.length < 2) return;
-		const lngs = positions.map(p => p.lng);
-		const lats = positions.map(p => p.lat);
+		const lngs = positions.map((p) => p.lng);
+		const lats = positions.map((p) => p.lat);
 		// Fit through the VM (the single camera authority) so the store/URL stay in
 		// sync — a direct map.fitBounds left viewStateStore stale and follow snapped
 		// back to the page's initial zoom.
@@ -180,11 +221,17 @@
 
 	function snapToTimestamp(ts: number) {
 		if (!positions.length) return;
-		let lo = 0, hi = positions.length - 1, result = 0;
+		let lo = 0,
+			hi = positions.length - 1,
+			result = 0;
 		while (lo <= hi) {
 			const mid = (lo + hi) >> 1;
-			if (positions[mid].ts <= ts) { result = mid; lo = mid + 1; }
-			else { hi = mid - 1; }
+			if (positions[mid].ts <= ts) {
+				result = mid;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
 		}
 		if (result + 1 < positions.length) {
 			const distCurr = Math.abs(positions[result].ts - ts);
@@ -216,10 +263,7 @@
 		if (lastTickAt !== null) {
 			playheadTs += (now - lastTickAt) * speedMult;
 
-			while (
-				currentIndex < positions.length - 1 &&
-				positions[currentIndex + 1].ts <= playheadTs
-			) {
+			while (currentIndex < positions.length - 1 && positions[currentIndex + 1].ts <= playheadTs) {
 				currentIndex++;
 				// Each crossed point is a genuine fix — lets the VM measure the input
 				// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
@@ -228,10 +272,16 @@
 
 			interpPos = interpolate(currentIndex, playheadTs);
 
-			if (currentIndex >= positions.length - 1) { stopPlay(); return; }
+			if (currentIndex >= positions.length - 1) {
+				stopPlay();
+				return;
+			}
 
-			if (!innerLoading && innerToTs < tEnd.getTime() &&
-				playheadTs > innerToTs - INNER_ADVANCE_MS) {
+			if (
+				!innerLoading &&
+				innerToTs < tEnd.getTime() &&
+				playheadTs > innerToTs - INNER_ADVANCE_MS
+			) {
 				loadInner(playheadTs);
 			}
 
@@ -258,11 +308,17 @@
 
 	function stopPlay() {
 		playing = false;
-		if (rafHandle) { cancelAnimationFrame(rafHandle); rafHandle = null; }
+		if (rafHandle) {
+			cancelAnimationFrame(rafHandle);
+			rafHandle = null;
+		}
 		lastTickAt = null;
 	}
 
-	function togglePlay() { playing ? stopPlay() : startPlay(); }
+	function togglePlay() {
+		if (playing) stopPlay();
+		else startPlay();
+	}
 
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	// Interaction detection is NOT tracked here — ViewportManager is the single
@@ -283,7 +339,10 @@
 		const pos = interpPos ?? positions[currentIndex];
 		if (pos && map) {
 			const cam = interpolateFix(positions, pos.ts) ?? {
-				latitude: pos.lat, longitude: pos.lng, course: pos.course, speed: pos.speed
+				latitude: pos.lat,
+				longitude: pos.lng,
+				course: pos.course,
+				speed: pos.speed
 			};
 			viewportManager?.follow(cam);
 		}
@@ -302,11 +361,17 @@
 		if (positions.length < 2) return 0;
 		let d = 0;
 		for (let i = 1; i < positions.length; i++) {
-			const R = 6371, a = positions[i], b = positions[i - 1];
-			const dLat = (a.lat - b.lat) * Math.PI / 180;
-			const dLng = (a.lng - b.lng) * Math.PI / 180;
-			const s = Math.sin(dLat/2)**2 + Math.cos(b.lat*Math.PI/180)*Math.cos(a.lat*Math.PI/180)*Math.sin(dLng/2)**2;
-			d += R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1-s));
+			const R = 6371,
+				a = positions[i],
+				b = positions[i - 1];
+			const dLat = ((a.lat - b.lat) * Math.PI) / 180;
+			const dLng = ((a.lng - b.lng) * Math.PI) / 180;
+			const s =
+				Math.sin(dLat / 2) ** 2 +
+				Math.cos((b.lat * Math.PI) / 180) *
+					Math.cos((a.lat * Math.PI) / 180) *
+					Math.sin(dLng / 2) ** 2;
+			d += R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
 		}
 		return d;
 	})();
@@ -322,7 +387,10 @@
 		if (positions.length < 2) return [];
 		return positions.slice(0, -1).map((p, i) => ({
 			idx: i,
-			path: [[p.lng, p.lat], [positions[i + 1].lng, positions[i + 1].lat]],
+			path: [
+				[p.lng, p.lat],
+				[positions[i + 1].lng, positions[i + 1].lat]
+			],
 			speed: p.speed,
 			isPast: i < currentIndex
 		}));
@@ -330,71 +398,80 @@
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
-	$: deckLayerConfigs = positions.length < 2 ? [] : [
-		{
-			id: 'full-route',
-			type: 'PathLayer',
-			visible: true,
-			props: {
-				data: pathSegments,
-				getPath: (d: any) => d.path,
-				getColor: (d: any) => {
-					const [r, g, b] = turboColor(d.speed / maxSpeed);
-					return d.isPast ? [r, g, b, 180] : [r, g, b, 50];
-				},
-				getWidth: 3,
-				widthMinPixels: 2,
-				widthMaxPixels: 24,
-				capRounded: true,
-				jointRounded: true
-			},
-			updateTriggers: { getColor: [currentIndex, maxSpeed] }
-		},
-		{
-			id: 'trail',
-			type: 'PathLayer',
-			visible: true,
-			props: {
-				data: pathSegments.slice(trailStart, currentIndex),
-				getPath: (d: any) => d.path,
-				getColor: (d: any) => {
-					const [r, g, b] = turboColor(d.speed / maxSpeed);
-					return [r, g, b, 255];
-				},
-				getWidth: 5,
-				widthMinPixels: 3,
-				widthMaxPixels: 36,
-				capRounded: true,
-				jointRounded: true
-			},
-			updateTriggers: { getColor: [currentIndex, maxSpeed], data: [currentIndex] }
-		},
-		...(currentPos ? [{
-			id: 'current-pos',
-			type: 'ScatterplotLayer',
-			visible: true,
-			props: {
-				data: [currentPos],
-				getPosition: (d: any) => [d.lng, d.lat],
-				getRadius: 8,
-				getFillColor: [255, 255, 255, 255],
-				getLineColor: [80, 80, 80, 200],
-				stroked: true,
-				lineWidthMinPixels: 2,
-				radiusMinPixels: 6,
-				radiusMaxPixels: 14,
-				pickable: false
-			},
-			updateTriggers: { getPosition: [currentIndex, interpPos?.lat, interpPos?.lng] }
-		}] : [])
-	];
+	$: deckLayerConfigs =
+		positions.length < 2
+			? []
+			: [
+					{
+						id: 'full-route',
+						type: 'PathLayer',
+						visible: true,
+						props: {
+							data: pathSegments,
+							getPath: (d: PathSegment) => d.path,
+							getColor: (d: PathSegment) => {
+								const [r, g, b] = turboColor(d.speed / maxSpeed);
+								return d.isPast ? [r, g, b, 180] : [r, g, b, 50];
+							},
+							getWidth: 3,
+							widthMinPixels: 2,
+							widthMaxPixels: 24,
+							capRounded: true,
+							jointRounded: true
+						},
+						updateTriggers: { getColor: [currentIndex, maxSpeed] }
+					},
+					{
+						id: 'trail',
+						type: 'PathLayer',
+						visible: true,
+						props: {
+							data: pathSegments.slice(trailStart, currentIndex),
+							getPath: (d: PathSegment) => d.path,
+							getColor: (d: PathSegment) => {
+								const [r, g, b] = turboColor(d.speed / maxSpeed);
+								return [r, g, b, 255];
+							},
+							getWidth: 5,
+							widthMinPixels: 3,
+							widthMaxPixels: 36,
+							capRounded: true,
+							jointRounded: true
+						},
+						updateTriggers: { getColor: [currentIndex, maxSpeed], data: [currentIndex] }
+					},
+					...(currentPos
+						? [
+								{
+									id: 'current-pos',
+									type: 'ScatterplotLayer',
+									visible: true,
+									props: {
+										data: [currentPos],
+										getPosition: (d: Position) => [d.lng, d.lat],
+										getRadius: 8,
+										getFillColor: [255, 255, 255, 255],
+										getLineColor: [80, 80, 80, 200],
+										stroked: true,
+										lineWidthMinPixels: 2,
+										radiusMinPixels: 6,
+										radiusMaxPixels: 14,
+										pickable: false
+									},
+									updateTriggers: { getPosition: [currentIndex, interpPos?.lat, interpPos?.lng] }
+								}
+							]
+						: [])
+				];
 
 	// ── Map setup ─────────────────────────────────────────────────────────────
+	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
 	const defaultView = {
-		longitude: data.user.longitude || 0,
-		latitude: data.user.latitude || 0,
-		zoom: data.user.zoom || 3,
-		pitch: 0, bearing: 0
+		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
+		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,
+		zoom: data.mapDefaults?.zoom ?? SAFE_DEFAULT.zoom,
+		pitch: 0,
+		bearing: 0
 	};
 
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
@@ -411,7 +488,10 @@
 			if (!map || coarsePositions.length === 0) return;
 			const z = Math.round(map.getZoom());
 			if (zoomBracket(z) === loadedBracket) {
-				if (zoomDebounce) { clearTimeout(zoomDebounce); zoomDebounce = null; }
+				if (zoomDebounce) {
+					clearTimeout(zoomDebounce);
+					zoomDebounce = null;
+				}
 				return;
 			}
 			if (zoomDebounce) return;
@@ -447,7 +527,10 @@
 		if (innerController) innerController.abort();
 		if (zoomDebounce) clearTimeout(zoomDebounce);
 		if (scrubDebounce) clearTimeout(scrubDebounce);
-		if (fupostaInterval) { clearInterval(fupostaInterval); fupostaInterval = null; }
+		if (fupostaInterval) {
+			clearInterval(fupostaInterval);
+			fupostaInterval = null;
+		}
 	});
 
 	function onPathClick(e: CustomEvent) {
@@ -473,7 +556,11 @@
 	}
 
 	function fmtTime(ts: number) {
-		return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+		return new Date(ts).toLocaleTimeString([], {
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit'
+		});
 	}
 	function fmtDate(ts: number) {
 		return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
@@ -491,132 +578,164 @@
 		{/if}
 	{/snippet}
 
-	{#snippet children()}
-		<SidebarLayout {panelOpen}>
-			{#snippet header()}
-				<div class="replay-header">
-					<button class="panel-btn" class:active={panelOpen} on:click={() => panelOpen = !panelOpen} title="Trip controls">
-						<span class="material-icons">play_circle</span>
-					</button>
-					<span class="sidebar-title">Trip Replay</span>
-					<button class="panel-btn" class:active={fupostaOpen} on:click={() => fupostaOpen = !fupostaOpen} title="Speed statistics">
-						<span class="material-icons">query_stats</span>
-					</button>
+	<SidebarLayout {panelOpen}>
+		{#snippet header()}
+			<div class="replay-header">
+				<button
+					class="panel-btn"
+					class:active={panelOpen}
+					on:click={() => (panelOpen = !panelOpen)}
+					title="Trip controls"
+				>
+					<span class="material-icons">play_circle</span>
+				</button>
+				<span class="sidebar-title">Trip Replay</span>
+				<button
+					class="panel-btn"
+					class:active={fupostaOpen}
+					on:click={() => (fupostaOpen = !fupostaOpen)}
+					title="Speed statistics"
+				>
+					<span class="material-icons">query_stats</span>
+				</button>
+			</div>
+		{/snippet}
+
+		{#snippet panel()}
+			<div class="panel-scroll">
+				<div class="control-section">
+					<label class="section-label" for="device-select">Device</label>
+					<select id="device-select" class="select" bind:value={selectedDeviceId}>
+						{#each data.devices as d (d.id)}
+							<option value={d.id}>{d.name}</option>
+						{/each}
+					</select>
 				</div>
-			{/snippet}
 
-			{#snippet panel()}
-				<div class="panel-scroll">
-					<div class="control-section">
-						<label class="section-label" for="device-select">Device</label>
-						<select id="device-select" class="select" bind:value={selectedDeviceId}>
-							{#each data.devices as d}
-								<option value={d.id}>{d.name}</option>
-							{/each}
-						</select>
+				<div class="date-panel-wrap">
+					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
+				</div>
+
+				<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
+					{#if loading}Loading…{:else}Load Trip{/if}
+				</button>
+
+				{#if loadError}
+					<div class="error">{loadError}</div>
+				{/if}
+
+				{#if positions.length > 0}
+					<div class="stats-row">
+						<span class="stat"
+							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+						>
+						<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
+						<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
+							>{/if}
 					</div>
 
-					<div class="date-panel-wrap">
-						<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
-					</div>
+					<div class="divider"></div>
 
-					<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
-						{#if loading}Loading…{:else}Load Trip{/if}
-					</button>
-
-					{#if loadError}
-						<div class="error">{loadError}</div>
+					{#if currentPos}
+						<div class="pos-info">
+							<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+							<div class="pos-speed">
+								{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
+							</div>
+						</div>
 					{/if}
 
-					{#if positions.length > 0}
-						<div class="stats-row">
-							<span class="stat"><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span>
-							<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
-							<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-							{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span>{/if}
-						</div>
+					<div class="control-section">
+						<input
+							type="range"
+							min="0"
+							max="1"
+							step="0.0001"
+							value={tEnd > tStart
+								? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
+								: 0}
+							class="slider"
+							on:input={(e) => {
+								stopPlay();
+								const t0 = tStart.getTime();
+								const t1 = tEnd.getTime();
+								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+								if (scrubDebounce) clearTimeout(scrubDebounce);
+								scrubDebounce = setTimeout(() => {
+									snapToTimestamp(playheadTs);
+									if (playheadTs < innerFromTs || playheadTs > innerToTs) {
+										loadInner(playheadTs);
+									}
+								}, 200);
+							}}
+						/>
+					</div>
 
-						<div class="divider"></div>
+					<div class="playback-row">
+						<button class="play-btn" class:playing on:click={togglePlay}>
+							<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+						</button>
 
-						{#if currentPos}
-							<div class="pos-info">
-								<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-								<div class="pos-speed">{currentPos.speed.toFixed(0)} <span class="unit">km/h</span></div>
-							</div>
-						{/if}
+						<button
+							class="play-btn"
+							on:click={() => {
+								stopPlay();
+								playheadTs = positions[0]?.ts ?? 0;
+								snapToTimestamp(playheadTs);
+							}}
+							title="Rewind"
+						>
+							<span class="material-icons">skip_previous</span>
+						</button>
 
-						<div class="control-section">
+						<button
+							class="play-btn"
+							class:active={followMode}
+							on:click={() => (followMode ? (followMode = false) : enableFollow())}
+							title="{followMode ? 'Disable' : 'Enable'} follow"
+						>
+							<span class="material-icons">navigation</span>
+						</button>
+
+						<div class="speed-group">
+							<span class="speed-label"
+								>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
+							>
 							<input
-								type="range" min="0" max="1" step="0.0001"
-								value={tEnd > tStart
-									? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
-									: 0}
-								class="slider"
-								on:input={(e) => {
-									stopPlay();
-									const t0 = tStart.getTime();
-									const t1 = tEnd.getTime();
-									playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-									if (scrubDebounce) clearTimeout(scrubDebounce);
-									scrubDebounce = setTimeout(() => {
-										snapToTimestamp(playheadTs);
-										if (playheadTs < innerFromTs || playheadTs > innerToTs) {
-											loadInner(playheadTs);
-										}
-									}, 200);
-								}}
+								type="range"
+								min="0.5"
+								max="60"
+								step="0.5"
+								bind:value={speedMult}
+								class="speed-slider"
 							/>
 						</div>
+					</div>
 
-						<div class="playback-row">
-							<button class="play-btn" class:playing on:click={togglePlay}>
-								<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-							</button>
+					<div class="progress-text">
+						{currentIndex + 1} / {positions.length}
+					</div>
 
-							<button class="play-btn" on:click={() => { stopPlay(); playheadTs = positions[0]?.ts ?? 0; snapToTimestamp(playheadTs); }} title="Rewind">
-								<span class="material-icons">skip_previous</span>
-							</button>
-
-							<button
-								class="play-btn" class:active={followMode}
-								on:click={() => followMode ? (followMode = false) : enableFollow()}
-								title="{followMode ? 'Disable' : 'Enable'} follow"
-							>
-								<span class="material-icons">navigation</span>
-							</button>
-
-							<div class="speed-group">
-								<span class="speed-label">{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span>
-								<input
-									type="range" min="0.5" max="60" step="0.5"
-									bind:value={speedMult}
-									class="speed-slider"
-								/>
-							</div>
-						</div>
-
-						<div class="progress-text">
-							{currentIndex + 1} / {positions.length}
-						</div>
-
-						<div class="control-section">
-							<div class="legend-bar" style="background: linear-gradient(to right,
+					<div class="control-section">
+						<div
+							class="legend-bar"
+							style="background: linear-gradient(to right,
 								rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))">
-							</div>
-							<div class="legend-labels">
-								<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
-							</div>
+								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+						></div>
+						<div class="legend-labels">
+							<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
 						</div>
-					{/if}
-				</div>
-			{/snippet}
+					</div>
+				{/if}
+			</div>
+		{/snippet}
 
-			{#snippet bottom()}
-				<BottomMenu anchored routing={false} />
-			{/snippet}
-		</SidebarLayout>
-	{/snippet}
+		{#snippet bottom()}
+			<BottomMenu anchored routing={false} />
+		{/snippet}
+	</SidebarLayout>
 </MapShell>
 
 <style>
@@ -629,36 +748,74 @@
 		gap: 8px;
 		color: #eee;
 	}
-	.sidebar-title { font-weight: 700; font-size: 1em; flex: 1; text-align: center; }
+	.sidebar-title {
+		font-weight: 700;
+		font-size: 1em;
+		flex: 1;
+		text-align: center;
+	}
 
 	.panel-btn {
-		background: none; border: none; color: #9e9e9e; padding: 8px;
-		display: flex; align-items: center; justify-content: center;
-		cursor: pointer; border-radius: 4px; flex-shrink: 0;
+		background: none;
+		border: none;
+		color: #9e9e9e;
+		padding: 8px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		border-radius: 4px;
+		flex-shrink: 0;
 		transition: color 0.15s;
 	}
-	.panel-btn:hover { color: #eee; }
-	.panel-btn.active { color: #fff; }
-	.panel-btn .material-icons { font-size: 24px; }
+	.panel-btn:hover {
+		color: #eee;
+	}
+	.panel-btn.active {
+		color: #fff;
+	}
+	.panel-btn .material-icons {
+		font-size: 24px;
+	}
 
 	/* ── Panel scroll wrapper ── */
 	.panel-scroll {
-		flex: 1; min-height: 0; overflow-y: auto;
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
 		padding: 14px 16px;
 		overscroll-behavior: contain;
 	}
 
-	.control-section { margin-bottom: 10px; }
-	.section-label { display: block; font-size: 0.8em; color: #aaa; margin-bottom: 4px; }
+	.control-section {
+		margin-bottom: 10px;
+	}
+	.section-label {
+		display: block;
+		font-size: 0.8em;
+		color: #aaa;
+		margin-bottom: 4px;
+	}
 
 	.select {
-		width: 100%; background: #2a2a2a; color: #eee;
-		border: 1px solid #444; border-radius: 4px;
-		padding: 6px 8px; font-size: 12px; box-sizing: border-box;
+		width: 100%;
+		background: #2a2a2a;
+		color: #eee;
+		border: 1px solid #444;
+		border-radius: 4px;
+		padding: 6px 8px;
+		font-size: 12px;
+		box-sizing: border-box;
 	}
-	.select:focus { outline: none; border-color: #666; }
+	.select:focus {
+		outline: none;
+		border-color: #666;
+	}
 
-	.date-panel-wrap { position: relative; margin-bottom: 10px; }
+	.date-panel-wrap {
+		position: relative;
+		margin-bottom: 10px;
+	}
 	.date-panel-wrap :global(.date-panel) {
 		position: static !important;
 		width: 100% !important;
@@ -667,60 +824,160 @@
 	}
 
 	.load-btn {
-		width: 100%; padding: 8px; background: #4a90e2; color: #fff;
-		border: none; border-radius: 4px; cursor: pointer;
-		font-size: 13px; font-weight: 600; margin-bottom: 8px;
+		width: 100%;
+		padding: 8px;
+		background: #4a90e2;
+		color: #fff;
+		border: none;
+		border-radius: 4px;
+		cursor: pointer;
+		font-size: 13px;
+		font-weight: 600;
+		margin-bottom: 8px;
 		transition: background 0.15s;
 	}
-	.load-btn:hover:not(:disabled) { background: #5a9fe8; }
-	.load-btn:disabled { background: #333; color: #666; cursor: default; }
-
-	.error { color: #ff6b6b; font-size: 11px; margin-bottom: 8px; }
-
-	.stats-row {
-		display: flex; gap: 8px; margin-bottom: 10px;
-		font-size: 11px; color: #aaa; flex-wrap: wrap;
+	.load-btn:hover:not(:disabled) {
+		background: #5a9fe8;
 	}
-	.stat { flex: 1; background: #2a2a2a; border-radius: 4px; padding: 6px; text-align: center; min-width: 48px; }
-	.stat-val { display: block; font-size: 14px; font-weight: 700; color: #eee; }
-	.detail-chip .stat-val { font-size: 11px; color: #4a90e2; }
+	.load-btn:disabled {
+		background: #333;
+		color: #666;
+		cursor: default;
+	}
 
-	.divider { height: 1px; background: #333; margin: 10px 0; }
-
-	.pos-info {
-		display: flex; justify-content: space-between; align-items: baseline;
+	.error {
+		color: #ff6b6b;
+		font-size: 11px;
 		margin-bottom: 8px;
 	}
-	.pos-time { font-size: 11px; color: #aaa; }
-	.pos-speed { font-size: 20px; font-weight: 700; color: #eee; }
-	.unit { font-size: 11px; font-weight: 400; color: #888; }
 
-	.slider { width: 100%; accent-color: #4a90e2; }
+	.stats-row {
+		display: flex;
+		gap: 8px;
+		margin-bottom: 10px;
+		font-size: 11px;
+		color: #aaa;
+		flex-wrap: wrap;
+	}
+	.stat {
+		flex: 1;
+		background: #2a2a2a;
+		border-radius: 4px;
+		padding: 6px;
+		text-align: center;
+		min-width: 48px;
+	}
+	.stat-val {
+		display: block;
+		font-size: 14px;
+		font-weight: 700;
+		color: #eee;
+	}
+	.detail-chip .stat-val {
+		font-size: 11px;
+		color: #4a90e2;
+	}
+
+	.divider {
+		height: 1px;
+		background: #333;
+		margin: 10px 0;
+	}
+
+	.pos-info {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		margin-bottom: 8px;
+	}
+	.pos-time {
+		font-size: 11px;
+		color: #aaa;
+	}
+	.pos-speed {
+		font-size: 20px;
+		font-weight: 700;
+		color: #eee;
+	}
+	.unit {
+		font-size: 11px;
+		font-weight: 400;
+		color: #888;
+	}
+
+	.slider {
+		width: 100%;
+		accent-color: #4a90e2;
+	}
 
 	.playback-row {
-		display: flex; align-items: center; gap: 6px; margin-bottom: 8px;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-bottom: 8px;
 	}
 	.play-btn {
-		background: #2a2a2a; border: 1px solid #444; border-radius: 4px;
-		color: #eee; cursor: pointer; padding: 4px 8px;
-		display: flex; align-items: center;
+		background: #2a2a2a;
+		border: 1px solid #444;
+		border-radius: 4px;
+		color: #eee;
+		cursor: pointer;
+		padding: 4px 8px;
+		display: flex;
+		align-items: center;
 		transition: background 0.15s;
 	}
-	.play-btn .material-icons { font-size: 20px; }
-	.play-btn:hover { background: #333; }
-	.play-btn.playing, .play-btn.active { background: #4a90e2; border-color: #4a90e2; }
-
-	.speed-group { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-	.speed-label { font-size: 11px; color: #eee; min-width: 32px; text-align: right; }
-	.speed-slider { width: 90px; accent-color: #4a90e2; cursor: pointer; }
-
-	.progress-text { font-size: 10px; color: #555; text-align: right; margin-bottom: 8px; }
-
-	.legend-bar { height: 8px; border-radius: 3px; width: 100%; }
-	.legend-labels {
-		display: flex; justify-content: space-between;
-		font-size: 10px; color: #888; margin-top: 2px;
+	.play-btn .material-icons {
+		font-size: 20px;
+	}
+	.play-btn:hover {
+		background: #333;
+	}
+	.play-btn.playing,
+	.play-btn.active {
+		background: #4a90e2;
+		border-color: #4a90e2;
 	}
 
-	:global(.maplibregl-canvas) { outline: none; }
+	.speed-group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-left: auto;
+	}
+	.speed-label {
+		font-size: 11px;
+		color: #eee;
+		min-width: 32px;
+		text-align: right;
+	}
+	.speed-slider {
+		width: 90px;
+		accent-color: #4a90e2;
+		cursor: pointer;
+	}
+
+	.progress-text {
+		font-size: 10px;
+		color: #555;
+		text-align: right;
+		margin-bottom: 8px;
+	}
+
+	.legend-bar {
+		height: 8px;
+		border-radius: 3px;
+		width: 100%;
+	}
+	.legend-labels {
+		display: flex;
+		justify-content: space-between;
+		font-size: 10px;
+		color: #888;
+		margin-top: 2px;
+	}
+
+	:global(.maplibregl-canvas) {
+		outline: none;
+	}
 </style>

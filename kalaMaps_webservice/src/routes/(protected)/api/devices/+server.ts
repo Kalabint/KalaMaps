@@ -16,9 +16,9 @@ export async function GET(event: RequestEvent) {
 		traccarResponse = await svelteFetch(targetUrl, {
 			headers: { Authorization: `Bearer ${traccarToken}`, Accept: 'application/json' }
 		});
-	} catch (fetchError: any) {
+	} catch (fetchError) {
 		logger.error(`API /api/devices [${reqId}]: fetch failed`, {
-			message: fetchError.message,
+			message: fetchError instanceof Error ? fetchError.message : String(fetchError),
 			url: targetUrl
 		});
 		throw error(502, 'Bad Gateway: Could not connect to Traccar API');

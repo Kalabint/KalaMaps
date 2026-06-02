@@ -6,8 +6,8 @@ export const GET = async (event: RequestEvent) => {
 	const { url } = event;
 	const reqId = genReqId();
 
-	const lat    = url.searchParams.get('lat');
-	const lon    = url.searchParams.get('lon');
+	const lat = url.searchParams.get('lat');
+	const lon = url.searchParams.get('lon');
 	const course = url.searchParams.get('course');
 	const detail = url.searchParams.get('detail');
 
@@ -24,7 +24,7 @@ export const GET = async (event: RequestEvent) => {
 	logger.debug(`API /fuposta [${reqId}]`, { url: target.toString() });
 
 	try {
-		const res  = await fetch(target.toString());
+		const res = await fetch(target.toString());
 		const data = await res.json();
 
 		if (!res.ok) {
@@ -33,8 +33,10 @@ export const GET = async (event: RequestEvent) => {
 		}
 
 		return json(data);
-	} catch (e: any) {
-		logger.error(`API /fuposta [${reqId}]: fetch failed`, { error: e.message });
+	} catch (e) {
+		logger.error(`API /fuposta [${reqId}]: fetch failed`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
 		throw error(502, 'Bad Gateway: Could not connect to statistics service');
 	}
 };

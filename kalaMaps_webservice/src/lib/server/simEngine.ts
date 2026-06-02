@@ -49,9 +49,9 @@ export interface SimStartOpts {
 }
 
 interface SimRow {
-	id?: number;                // only present for tc_positions
+	id?: number; // only present for tc_positions
 	deviceid: number;
-	timing_ts: number;          // epoch ms used for delay calc (servertime or fixtime)
+	timing_ts: number; // epoch ms used for delay calc (servertime or fixtime)
 	fixtime_iso: string;
 	latitude: number;
 	longitude: number;
@@ -73,12 +73,12 @@ class SimulationEngine {
 
 	// Time mode: wall-clock tracking
 	private _wallClockStart = 0;
-	private _simOffsetMs = 0;   // extra offset from scrub operations
+	private _simOffsetMs = 0; // extra offset from scrub operations
 
 	// Row mode cursors
-	private _lastRowId = 0;              // tc_positions: PK cursor
-	private _loopStartRowId = 0;         // PK at loop start (for reset)
-	private _lastRowFixtime: Date | null = null;  // pruned tables: fixtime cursor
+	private _lastRowId = 0; // tc_positions: PK cursor
+	private _loopStartRowId = 0; // PK at loop start (for reset)
+	private _lastRowFixtime: Date | null = null; // pruned tables: fixtime cursor
 
 	// Last position timestamp fired (for status display in row mode)
 	private _lastFiredFixtimeIso: string | null = null;
@@ -87,7 +87,10 @@ class SimulationEngine {
 	private _nextBatchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	private get wss(): WebSocketServer | null {
-		return (globalThis as any).__kalaMapsSimWss ?? null;
+		return (
+			(globalThis as typeof globalThis & { __kalaMapsSimWss?: WebSocketServer }).__kalaMapsSimWss ??
+			null
+		);
 	}
 
 	private getPool(): pg.Pool {
@@ -142,7 +145,10 @@ class SimulationEngine {
 		this._running = false;
 		for (const t of this._pendingTimers) clearTimeout(t);
 		this._pendingTimers = [];
-		if (this._nextBatchTimer) { clearTimeout(this._nextBatchTimer); this._nextBatchTimer = null; }
+		if (this._nextBatchTimer) {
+			clearTimeout(this._nextBatchTimer);
+			this._nextBatchTimer = null;
+		}
 	}
 
 	async scrub(deltaMs: number): Promise<void> {
@@ -152,8 +158,8 @@ class SimulationEngine {
 		this._running = true;
 
 		if (this._mode === 'row') {
-			const currentMs = this._startServertime.getTime() + this._simOffsetMs
-				+ (Date.now() - this._wallClockStart);
+			const currentMs =
+				this._startServertime.getTime() + this._simOffsetMs + (Date.now() - this._wallClockStart);
 			const newMs = currentMs + deltaMs;
 			this._simOffsetMs = newMs - this._startServertime.getTime();
 			this._wallClockStart = Date.now();
@@ -165,7 +171,7 @@ class SimulationEngine {
 			}
 			this._scheduleRowBatch();
 		} else {
-			this._simOffsetMs += (Date.now() - this._wallClockStart) + deltaMs;
+			this._simOffsetMs += Date.now() - this._wallClockStart + deltaMs;
 			this._wallClockStart = Date.now();
 			const newFrom = new Date(this._startServertime.getTime() + this._simOffsetMs);
 			await this._loadTimeChunk(newFrom);
@@ -178,7 +184,10 @@ class SimulationEngine {
 		if (!this._running || this._mode !== 'row') return;
 		for (const t of this._pendingTimers) clearTimeout(t);
 		this._pendingTimers = [];
-		if (this._nextBatchTimer) { clearTimeout(this._nextBatchTimer); this._nextBatchTimer = null; }
+		if (this._nextBatchTimer) {
+			clearTimeout(this._nextBatchTimer);
+			this._nextBatchTimer = null;
+		}
 		this._scheduleRowBatch();
 	}
 
@@ -189,8 +198,8 @@ class SimulationEngine {
 				// In row mode show the fixtime of the last fired position
 				currentServertime = this._lastFiredFixtimeIso;
 			} else {
-				const ms = this._startServertime.getTime() + this._simOffsetMs
-					+ (Date.now() - this._wallClockStart);
+				const ms =
+					this._startServertime.getTime() + this._simOffsetMs + (Date.now() - this._wallClockStart);
 				currentServertime = new Date(ms).toISOString();
 			}
 		}
@@ -215,8 +224,11 @@ class SimulationEngine {
 		let rows: SimRow[];
 		try {
 			rows = await this._queryTimeChunk(from, to);
-		} catch (err: any) {
-			console.error('[SimEngine] DB query error:', err.message);
+		} catch (err) {
+			console.error(
+				'[SimEngine] DB query error:',
+				err instanceof Error ? err.message : String(err)
+			);
 			return;
 		}
 		if (!this._running) return;
@@ -235,7 +247,7 @@ class SimulationEngine {
 		const chunkFromMs = from.getTime();
 
 		for (const row of rows) {
-			const targetDelay = (row.timing_ts - chunkFromMs) - (Date.now() - wallAtChunkStart);
+			const targetDelay = row.timing_ts - chunkFromMs - (Date.now() - wallAtChunkStart);
 			const delay = Math.max(0, targetDelay);
 			const t = setTimeout(() => {
 				if (this._running) this._broadcast(row);
@@ -245,7 +257,7 @@ class SimulationEngine {
 
 		// Pre-fetch next chunk before this one ends
 		const lastTs = rows[rows.length - 1].timing_ts;
-		const prefetchDelay = Math.max(0, (lastTs - chunkFromMs) - TIME_CHUNK_PREFETCH_MS);
+		const prefetchDelay = Math.max(0, lastTs - chunkFromMs - TIME_CHUNK_PREFETCH_MS);
 		this._nextBatchTimer = setTimeout(() => {
 			if (this._running) this._loadTimeChunk(to);
 		}, prefetchDelay);
@@ -293,7 +305,11 @@ class SimulationEngine {
 
 		const client = await this.getPool().connect();
 		try {
-			const result = await client.query(sql, [this._deviceIds, from.toISOString(), to.toISOString()]);
+			const result = await client.query(sql, [
+				this._deviceIds,
+				from.toISOString(),
+				to.toISOString()
+			]);
 			return result.rows as SimRow[];
 		} finally {
 			client.release();
@@ -329,38 +345,40 @@ class SimulationEngine {
 		const batchSize = Math.ceil(this._rowsPerSec * 5);
 		const intervalMs = 1000 / this._rowsPerSec;
 
-		this._loadRowBatch(batchSize).then((rows) => {
-			if (!this._running) return;
-			if (rows.length === 0) {
-				if (this._loop && this._startServertime) {
-					// Reset cursors back to sim start and restart
-					if (this._table === 'tc_positions') {
-						this._lastRowId = this._loopStartRowId;
+		this._loadRowBatch(batchSize)
+			.then((rows) => {
+				if (!this._running) return;
+				if (rows.length === 0) {
+					if (this._loop && this._startServertime) {
+						// Reset cursors back to sim start and restart
+						if (this._table === 'tc_positions') {
+							this._lastRowId = this._loopStartRowId;
+						} else {
+							this._lastRowFixtime = this._startServertime;
+						}
+						this._scheduleRowBatch();
 					} else {
-						this._lastRowFixtime = this._startServertime;
+						this._running = false;
 					}
-					this._scheduleRowBatch();
-				} else {
-					this._running = false;
+					return;
 				}
-				return;
-			}
 
-			rows.forEach((row, i) => {
-				const t = setTimeout(() => {
-					if (this._running) this._broadcast(row);
-				}, i * intervalMs);
-				this._pendingTimers.push(t);
+				rows.forEach((row, i) => {
+					const t = setTimeout(() => {
+						if (this._running) this._broadcast(row);
+					}, i * intervalMs);
+					this._pendingTimers.push(t);
+				});
+
+				// Schedule next batch to start just as this one ends
+				const batchDurationMs = rows.length * intervalMs;
+				this._nextBatchTimer = setTimeout(() => {
+					if (this._running) this._scheduleRowBatch();
+				}, batchDurationMs - 50); // small overlap to avoid gap
+			})
+			.catch((err) => {
+				console.error('[SimEngine] Row batch error:', err.message);
 			});
-
-			// Schedule next batch to start just as this one ends
-			const batchDurationMs = rows.length * intervalMs;
-			this._nextBatchTimer = setTimeout(() => {
-				if (this._running) this._scheduleRowBatch();
-			}, batchDurationMs - 50); // small overlap to avoid gap
-		}).catch((err) => {
-			console.error('[SimEngine] Row batch error:', err.message);
-		});
 	}
 
 	private async _loadRowBatch(limit: number): Promise<SimRow[]> {
@@ -371,7 +389,8 @@ class SimulationEngine {
 			let result;
 			if (isRaw) {
 				// PK scan on tc_positions — fastest possible (PK index, no time involved)
-				result = await client.query(`
+				result = await client.query(
+					`
 					SELECT
 						id,
 						deviceid,
@@ -387,7 +406,9 @@ class SimulationEngine {
 					  AND NOT (longitude = 0 AND latitude = 0)
 					ORDER BY id
 					LIMIT $3
-				`, [this._lastRowId, this._deviceIds, limit]);
+				`,
+					[this._lastRowId, this._deviceIds, limit]
+				);
 
 				const rows = result.rows as SimRow[];
 				if (rows.length > 0) this._lastRowId = rows[rows.length - 1].id!;
@@ -395,7 +416,8 @@ class SimulationEngine {
 			} else {
 				// Pruned tables: page by fixtime cursor (fixtime index used)
 				const cursor = this._lastRowFixtime ?? new Date(0);
-				result = await client.query(`
+				result = await client.query(
+					`
 					SELECT
 						deviceid,
 						EXTRACT(EPOCH FROM fixtime)::float8 * 1000  AS timing_ts,
@@ -411,7 +433,9 @@ class SimulationEngine {
 					  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 					ORDER BY fixtime
 					LIMIT $3
-				`, [cursor.toISOString(), this._deviceIds, limit]);
+				`,
+					[cursor.toISOString(), this._deviceIds, limit]
+				);
 
 				const rows = result.rows as SimRow[];
 				if (rows.length > 0) {
@@ -434,17 +458,19 @@ class SimulationEngine {
 		if (!wss) return;
 
 		const msg = JSON.stringify({
-			positions: [{
-				id: row.id ?? 0,
-				deviceId: row.deviceid,
-				latitude: row.latitude,
-				longitude: row.longitude,
-				fixTime: row.fixtime_iso,
-				speed: row.speed,
-				course: row.course,
-				altitude: row.altitude,
-				attributes: {}
-			}]
+			positions: [
+				{
+					id: row.id ?? 0,
+					deviceId: row.deviceid,
+					latitude: row.latitude,
+					longitude: row.longitude,
+					fixTime: row.fixtime_iso,
+					speed: row.speed,
+					course: row.course,
+					altitude: row.altitude,
+					attributes: {}
+				}
+			]
 		});
 
 		for (const client of wss.clients) {

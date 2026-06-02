@@ -5,7 +5,7 @@
 	// OIDC configuration is required - no defaults provided
 	// Missing OIDC config should cause a configuration error
 	export let data: PageData;
-	
+
 	// Note: Logged-in user redirect is handled server-side in +page.server.ts
 	// because traccar_token is an httpOnly cookie and cannot be read by JavaScript
 
@@ -26,9 +26,11 @@
 		// Get redirect parameter from URL if present
 		const urlParams = new URLSearchParams(window.location.search);
 		const redirectPath = urlParams.get('redirect');
-		
+
 		// Pass redirect to OIDC endpoint
-		const oidcUrl = redirectPath ? `/auth/oidc?redirect=${encodeURIComponent(redirectPath)}` : '/auth/oidc';
+		const oidcUrl = redirectPath
+			? `/auth/oidc?redirect=${encodeURIComponent(redirectPath)}`
+			: '/auth/oidc';
 		window.location.href = oidcUrl;
 	}
 </script>
@@ -47,23 +49,45 @@
 
 		{#if errorMessage}
 			<div class="error-banner">
-				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<circle cx="12" cy="12" r="10"/>
-					<line x1="12" y1="8" x2="12" y2="12"/>
-					<line x1="12" y1="16" x2="12.01" y2="16"/>
+				<svg
+					xmlns="http://www.w3.org/2000/svg"
+					width="20"
+					height="20"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<circle cx="12" cy="12" r="10" />
+					<line x1="12" y1="8" x2="12" y2="12" />
+					<line x1="12" y1="16" x2="12.01" y2="16" />
 				</svg>
 				<span>{errorMessage}</span>
 			</div>
 		{/if}
 
 		{#if !data?.oidcEnabled || !data?.oidcAuthUrl || !data?.oidcClientId}
-			<p class="error-message">OIDC authentication is not properly configured. Please check your environment variables.</p>
+			<p class="error-message">
+				OIDC authentication is not properly configured. Please check your environment variables.
+			</p>
 		{:else}
 			<button class="oidc-button" on:click={handleOidcLogin} type="button">
-				<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-					<polyline points="10 17 15 12 10 7"/>
-					<line x1="15" y1="12" x2="3" y2="12"/>
+				<svg
+					xmlns="http://www.w3.org/2000/svg"
+					width="20"
+					height="20"
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				>
+					<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+					<polyline points="10 17 15 12 10 7" />
+					<line x1="15" y1="12" x2="3" y2="12" />
 				</svg>
 				Sign in with Traccar
 			</button>
@@ -99,38 +123,38 @@
 		overflow: hidden;
 	}
 
-  .login-container {
-    background: white;
-    border-radius: 12px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
-    padding: 2.5rem;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 100%;
-    max-width: 400px;
-    margin: 0 auto;
-  }
+	.login-container {
+		background: white;
+		border-radius: 12px;
+		box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
+		padding: 2.5rem;
+		text-align: center;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
+		max-width: 400px;
+		margin: 0 auto;
+	}
 
-  .logo {
-    margin-bottom: 0.75rem;
-    width: 96px;
-    height: 96px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    border-radius: 50%;
-    background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
-    box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-    overflow: hidden;
-  }
+	.logo {
+		margin-bottom: 0.75rem;
+		width: 96px;
+		height: 96px;
+		display: flex;
+		justify-content: center;
+		align-items: center;
+		border-radius: 50%;
+		background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+		overflow: hidden;
+	}
 
-  .logo img {
-    width: 72px;
-    height: 72px;
-    object-fit: contain;
-  }
+	.logo img {
+		width: 72px;
+		height: 72px;
+		object-fit: contain;
+	}
 
 	h1 {
 		color: #333;
@@ -148,7 +172,7 @@
 	.oidc-button {
 		width: 100%;
 		padding: 0.75rem;
-		background: #4CAF50;
+		background: #4caf50;
 		color: white;
 		border: none;
 		border-radius: 6px;

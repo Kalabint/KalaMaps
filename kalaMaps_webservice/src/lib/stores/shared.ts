@@ -1,16 +1,42 @@
 import { writable } from 'svelte/store';
 
+// --- Traccar WebSocket data shapes ---
+// Known fields are typed; open-ended Traccar attributes live under `attributes`.
+
+export interface TraccarDevice {
+	id: number;
+	positionId?: number;
+	name?: string;
+	attributes?: Record<string, unknown>;
+}
+
+export interface TraccarPosition {
+	id: number;
+	deviceId: number;
+	longitude: number;
+	latitude: number;
+	fixTime?: string;
+	speed?: number;
+	course?: number;
+	attributes?: Record<string, unknown>;
+}
+
+export interface TraccarEvent {
+	id: number;
+	attributes?: Record<string, unknown>;
+}
+
 // --- Live Data Stores ---
 
 // Holds raw data from WebSocket
 export const LiveData = writable<{
-	devices: { [key: number]: any };
-	positions: { [key: number]: any };
-	events: any[];
+	devices: Record<number, TraccarDevice>;
+	positions: Record<number, TraccarPosition>;
+	events: TraccarEvent[];
 }>({ devices: {}, positions: {}, events: [] });
 
 // Holds supplementary device data (e.g., from initial API load)
-export const deviceData = writable<{ [key: number]: any }>({});
+export const deviceData = writable<Record<number, TraccarDevice>>({});
 
 // Flag for WebSocket connection status
 export const websocket_connection_lost = writable<boolean>(false);
@@ -20,33 +46,53 @@ export const followDevice = writable<number | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
-// Data formatted for ScatterplotLayer (example)
-export const scatterplot_data = writable<any[]>([]);
+// Data formatted for ScatterplotLayer (produced by live/dataProcessing.ts)
+export interface ScatterEntry {
+	position: number[];
+	size: number;
+	color: number[];
+	timestamp: string | undefined;
+}
+export const scatterplot_data = writable<ScatterEntry[]>([]);
 
-// Data formatted for IconLayer (example)
-export const iconLayer_data = writable<any[]>([]);
+// Data formatted for IconLayer (produced by live/dataProcessing.ts)
+export interface IconEntry {
+	coordinates: number[];
+	icon: string;
+	size: number;
+	color: number[];
+	deviceId: number;
+	category: string;
+	name: string | undefined;
+	timestamp: string | undefined;
+}
+export const iconLayer_data = writable<IconEntry[]>([]);
 
-// Data formatted for the route PathLayer
-export const routeLayerData = writable<any[]>([]);
+// Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
+export const routeLayerData = writable<Record<string, unknown>[]>([]);
 
-// Points for the OSRM route query
-export const routePoints = writable<any[]>([]);
+// Points for the OSRM route query ([lon, lat] pairs, set on map click)
+export const routePoints = writable<[number, number][]>([]);
 
 // Per-route ETA info (index matches routeLayerData)
-export const routeInfo = writable<{
-	duration: number;           // OSRM duration in seconds
-	distance: number;           // OSRM distance in metres
-	coords: number[][];         // full route geometry [lon, lat, z]
-	eta_s: number | null | undefined;
-	eta_min_s: number | null;
-	eta_max_s: number | null;
-	p50_speed_kmh: number | null;
-	confidence: number | null;
-	eta_profile: number[] | null; // seconds remaining at each coord index (from fuposta)
-}[]>([]);
+export const routeInfo = writable<
+	{
+		duration: number; // OSRM duration in seconds
+		distance: number; // OSRM distance in metres
+		coords: number[][]; // full route geometry [lon, lat, z]
+		eta_s: number | null | undefined;
+		eta_min_s: number | null;
+		eta_max_s: number | null;
+		p50_speed_kmh: number | null;
+		confidence: number | null;
+		eta_profile: number[] | null; // seconds remaining at each coord index (from fuposta)
+	}[]
+>([]);
 
 // Last used start/end for re-routing on profile/alternatives change
-export const routeEndpoints = writable<{ start: [number, number]; end: [number, number] } | null>(null);
+export const routeEndpoints = writable<{ start: [number, number]; end: [number, number] } | null>(
+	null
+);
 
 // Wall-clock timestamp (Date.now()) when the current route was activated
 export const routeActivatedAt = writable<number | null>(null);

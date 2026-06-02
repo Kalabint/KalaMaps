@@ -1,4 +1,4 @@
-import { error } from '@sveltejs/kit';
+import { error, isHttpError } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
@@ -44,7 +44,6 @@ function getSourceTable(zoom: number, densityFactor: number | null = null): Sour
 		tolerance: finalTolerance // Use the adjusted tolerance
 	};
 }
-
 
 export async function GET(event: RequestEvent) {
 	try {
@@ -162,34 +161,42 @@ export async function GET(event: RequestEvent) {
 					'X-KalaMaps-Source': sourceTable
 				}
 			});
-		} catch (queryErr: any) {
+		} catch (queryErr) {
 			await client.query('ROLLBACK').catch(() => {});
+			const pgErr = queryErr as {
+				message?: string;
+				code?: string;
+				position?: string;
+				hint?: string;
+				detail?: string;
+				where?: string;
+			};
 			const errorDetails = {
-				message: queryErr.message,
-				code: queryErr.code,
-				position: queryErr.position,
-				hint: queryErr.hint,
-				detail: queryErr.detail,
-				where: queryErr.where
+				message: pgErr.message,
+				code: pgErr.code,
+				position: pgErr.position,
+				hint: pgErr.hint,
+				detail: pgErr.detail,
+				where: pgErr.where
 			};
 			logger.error('Database Query Error:', { ...errorDetails, query: query.substring(0, 500) }); // Log query snippet
 			throw error(500, JSON.stringify({ message: 'Database error processing tile request' })); // Avoid leaking details
 		} finally {
 			client.release();
 		}
-	} catch (err: any) {
+	} catch (err) {
 		// Handle errors thrown by error() helper or other unexpected errors
-		if (err.status) {
-			// If it's a SvelteKit HttpError
+		if (isHttpError(err)) {
 			logger.error(`MVT Generation Error (${err.status}):`, { body: err.body });
 			throw err; // Re-throw SvelteKit errors
 		} else {
+			const message = err instanceof Error ? err.message : String(err);
 			logger.error('Unknown MVT Generation Error:', {
 				error: err,
-				message: err.message || 'Unknown error',
-				stack: err.stack || 'No stack trace'
+				message: message || 'Unknown error',
+				stack: err instanceof Error ? err.stack : 'No stack trace'
 			});
-			throw error(500, `Failed to generate map tile: ${err.message || 'Unknown internal error'}`);
+			throw error(500, `Failed to generate map tile: ${message || 'Unknown internal error'}`);
 		}
 	}
 }

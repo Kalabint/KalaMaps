@@ -4,7 +4,7 @@
 
 	const dispatch = createEventDispatcher();
 
-	export let leftIcon  = 'map';
+	export let leftIcon = 'map';
 	export let rightIcon = 'schedule';
 
 	let isMobileView = false;
@@ -28,7 +28,12 @@
 	</button>
 
 	<div class="search-container">
-		<input class="search-input" type="text" placeholder="Search Devices" bind:value={$searchQuery} />
+		<input
+			class="search-input"
+			type="text"
+			placeholder="Search Devices"
+			bind:value={$searchQuery}
+		/>
 	</div>
 
 	<button

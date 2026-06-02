@@ -3,10 +3,10 @@
 	import { onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 
-	import { writable, get } from 'svelte/store';
+	import { get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { updateURL, getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
+	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -18,18 +18,8 @@
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 	import { routeLayerData, futurePathData } from '$lib/stores/shared';
-	import { PathLayer } from '@deck.gl/layers';
 
-	import {
-		subDays, // Re-add subDays specifically for initial state
-		formatISO, // Keep formatISO if used elsewhere (e.g., MVT URL)
-		isValid, // Keep isValid if used elsewhere
-		subYears,
-		format,
-		parseISO
-	} from 'date-fns';
-
-	import { easeCubicInOut } from 'd3-ease';
+	import { formatISO, isValid, subYears } from 'date-fns';
 
 	import { DataFilterExtension } from '@deck.gl/extensions';
 
@@ -44,8 +34,13 @@
 		scatterplot_data,
 		iconLayer_data,
 		deviceData,
-		followDevice
+		followDevice,
+		type TraccarPosition,
+		type TraccarDevice,
+		type ScatterEntry,
+		type IconEntry
 	} from '$lib/stores/shared';
+	import type { SessionUser } from '$lib/types';
 
 	// selectedDeviceIDs store (with helper methods) lives in devices store
 	import { selectedDeviceIDs } from '$lib/stores/devices';
@@ -58,15 +53,9 @@
 		disabled: boolean;
 	}
 
-	// Assume this type matches the structure of objects in the deviceData store
-	interface DeviceStoreEntry {
-		id: number;
-		deviceId: number; // Keep for compatibility if needed
-		name?: string;
-		disabled: boolean;
-		// Add other potential properties from the store if needed
-		// position?: [number, number] | null;
-		// status?: string;
+	// Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors.
+	interface MvtFeature {
+		properties?: { deviceid?: number; speed?: number };
 	}
 
 	interface MapDefaults {
@@ -76,7 +65,7 @@
 	}
 
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
 		mapDefaults?: MapDefaults;
 	}
@@ -135,18 +124,25 @@
 	// the URL carries no explicit position params — avoids snapping back to defaults.
 	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;
-	const hasStoredView = storedView != null &&
+	const hasStoredView =
+		storedView != null &&
 		storedView.zoom > 1 &&
 		(storedView.longitude !== 0 || storedView.latitude !== 0);
 	const defaultView = hasStoredView
-		? { longitude: storedView.longitude, latitude: storedView.latitude, zoom: storedView.zoom, pitch: storedView.pitch ?? 0, bearing: storedView.bearing ?? 0 }
+		? {
+				longitude: storedView.longitude,
+				latitude: storedView.latitude,
+				zoom: storedView.zoom,
+				pitch: storedView.pitch ?? 0,
+				bearing: storedView.bearing ?? 0
+			}
 		: {
-			longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
-			latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
-			zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
-			pitch: 0,
-			bearing: 0
-		};
+				longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
+				latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
+				zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
+				pitch: 0,
+				bearing: 0
+			};
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
@@ -201,7 +197,7 @@
 				binary: true,
 				pointType: 'circle',
 				filled: true,
-				getFillColor: (feature: any) => {
+				getFillColor: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
 						const speed = feature?.properties?.speed;
@@ -210,7 +206,7 @@
 					}
 					return [0, 0, 0, 0];
 				},
-				getLineColor: (feature: any) => {
+				getLineColor: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
 						const speed = feature?.properties?.speed;
@@ -218,12 +214,15 @@
 					}
 					return [0, 0, 0, 0];
 				},
-				getLineWidth: (feature: any) => {
+				getLineWidth: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 3 : 0;
 				},
 				lineWidthMinPixels: 1,
-				getFilterValue: (d: any) => ($selectedDeviceIDs.includes(d.properties.deviceid) ? 1 : 0),
+				getFilterValue: (d: MvtFeature) => {
+					const deviceId = d.properties?.deviceid;
+					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 1 : 0;
+				},
 				filterRange: [1, 1],
 				onViewportLoad: rampUpDensity,
 				pointRadiusMinPixels: 2
@@ -245,9 +244,9 @@
 			pickable: false,
 			props: {
 				data: $scatterplot_data, // Use reactive store data
-				getPosition: (d: any) => d.position,
-				getRadius: (d: any) => d.size ?? 1,
-				getFillColor: (d: any) => d.color ?? [255, 0, 0, 255],
+				getPosition: (d: ScatterEntry) => d.position,
+				getRadius: (d: ScatterEntry) => d.size ?? 1,
+				getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
 				radiusMinPixels: 2
 				// radiusMaxPixels: 3, // Remove max radius constraint to match old behavior
 			}
@@ -265,10 +264,10 @@
 				iconMapping: {
 					marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
 				},
-				getPosition: (d: any) => d.coordinates,
-				getIcon: (d: any) => d.icon ?? 'marker',
-				getSize: (d: any) => d.size ?? 20, // Still uses data.size or defaults
-				getColor: (d: any) => d.color ?? [0, 128, 0, 255],
+				getPosition: (d: IconEntry) => d.coordinates,
+				getIcon: (d: IconEntry) => d.icon ?? 'marker',
+				getSize: (d: IconEntry) => d.size ?? 20, // Still uses data.size or defaults
+				getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
 				sizeUnits: 'meters',
 				sizeScale: 15,
 				sizeMinPixels: 30,
@@ -276,22 +275,23 @@
 				// billboard: true, // Remove billboard when using sizeUnits: 'meters'
 			}
 		}
-	].filter((config) => config !== null)
+	]
+		.filter((config) => config !== null)
 		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })))
 		.concat(
 			$futurePathData.map((seg, i) => ({
-				id:            `future-path-${i}`,
-				type:          'PathLayer',
-				data:          [{ path: seg.path }],
-				getPath:       (d: any) => d.path,
-				getColor:      _speedColor(seg.speed_kmh),
+				id: `future-path-${i}`,
+				type: 'PathLayer',
+				data: [{ path: seg.path }],
+				getPath: (d: { path: number[][] }) => d.path,
+				getColor: _speedColor(seg.speed_kmh),
 				widthMinPixels: 3,
 				widthMaxPixels: 6,
-				widthScale:    3,
-				opacity:       0.6,
-				capRounded:    true,
-				jointRounded:  true,
-				depthTest:     false
+				widthScale: 3,
+				opacity: 0.6,
+				capRounded: true,
+				jointRounded: true,
+				depthTest: false
 			}))
 		);
 
@@ -303,7 +303,11 @@
 		if (_followedId !== null) {
 			const _pos = $LiveData.positions?.[_followedId];
 			if (_pos?.longitude != null && _pos?.latitude != null) {
-				updateFuturePath({ longitude: _pos.longitude, latitude: _pos.latitude, course: _pos.course });
+				updateFuturePath({
+					longitude: _pos.longitude,
+					latitude: _pos.latitude,
+					course: _pos.course
+				});
 			}
 		}
 	}
@@ -322,7 +326,7 @@
 
 	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
 	const KNOTS_TO_KMH = 1.852;
-	function pushFix(p: any): void {
+	function pushFix(p: TraccarPosition | undefined): void {
 		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
 		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").
 		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
@@ -336,8 +340,8 @@
 			ts: Date.now(),
 			lat: p.latitude,
 			lng: p.longitude,
-			course: Number.isFinite(p.course) ? p.course : undefined,
-			speed: Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
+			course: typeof p.course === 'number' && Number.isFinite(p.course) ? p.course : undefined,
+			speed: typeof p.speed === 'number' && Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
 		});
 	}
 
@@ -371,7 +375,10 @@
 		followRaf = requestAnimationFrame(followTick);
 	}
 	function stopFollowTick() {
-		if (followRaf !== null) { cancelAnimationFrame(followRaf); followRaf = null; }
+		if (followRaf !== null) {
+			cancelAnimationFrame(followRaf);
+			followRaf = null;
+		}
 	}
 
 	// Feed each new fix for the followed device into the buffer.
@@ -394,13 +401,11 @@
 	onMount(() => {
 		const authorizedDevs = data.authorizedDevices ?? [];
 		if (authorizedDevs.length > 0) {
-			const initialDeviceStoreData: { [key: number]: any } = {};
+			const initialDeviceStoreData: Record<number, TraccarDevice> = {};
 			authorizedDevs.forEach((device) => {
 				initialDeviceStoreData[device.id] = {
 					id: device.id,
-					deviceId: device.id,
-					name: device.name,
-					disabled: device.disabled
+					name: device.name
 				};
 			});
 			deviceData.set(initialDeviceStoreData);
@@ -418,8 +423,7 @@
 
 		const adjustForMobile = () => {
 			const vh = window.visualViewport?.height ?? window.innerHeight;
-			container.style.height = window.matchMedia('(max-width: 767px)').matches
-				? `${vh}px` : '100%';
+			container.style.height = window.matchMedia('(max-width: 767px)').matches ? `${vh}px` : '100%';
 		};
 		const onViewportChange = () => {
 			if (!map) return;
@@ -429,7 +433,9 @@
 		let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
 		const onDelayedResize = () => {
 			if (resizeTimeout) clearTimeout(resizeTimeout);
-			resizeTimeout = setTimeout(() => { if (map) map.resize(); }, 300);
+			resizeTimeout = setTimeout(() => {
+				if (map) map.resize();
+			}, 300);
 		};
 
 		m.on('load', () => {
@@ -466,7 +472,6 @@
 		flushViewStateToUrl(get(viewStateStore));
 	});
 
-
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
@@ -491,14 +496,12 @@
 		<RouteEtaOverlay />
 	{/snippet}
 
-	{#snippet children()}
-		<Sidebar
-			devices={data.authorizedDevices ?? []}
-			selectedDeviceIDs={$selectedDeviceIDs}
-			bind:t_start
-			bind:t_end
-		/>
-	{/snippet}
+	<Sidebar
+		devices={data.authorizedDevices ?? []}
+		selectedDeviceIDs={$selectedDeviceIDs}
+		bind:t_start
+		bind:t_end
+	/>
 </MapShell>
 
 <style>
@@ -530,7 +533,6 @@
 		font-size: 1.2em;
 		color: #333;
 	}
-
 
 	:global(.maplibregl-canvas) {
 		outline: none;

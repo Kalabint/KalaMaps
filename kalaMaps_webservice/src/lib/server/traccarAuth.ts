@@ -78,18 +78,16 @@ export async function authenticateAndAuthorize(
 				return { authorized: false, reason: 'Invalid response format from authorization server' };
 			}
 
-			const fetchedDeviceIds = devicesData
-				.map((d) => d.id)
-				.filter((id) => typeof id === 'number');
+			const fetchedDeviceIds = devicesData.map((d) => d.id).filter((id) => typeof id === 'number');
 			trulyAuthorizedIdsSet = new Set(fetchedDeviceIds);
 			logger.debug(`Auth [${reqId}]: Fetched authorized device IDs from Traccar`, {
 				count: trulyAuthorizedIdsSet.size
 			});
 
 			sessionCache.setDeviceIds(cacheKey, fetchedDeviceIds);
-		} catch (fetchError: any) {
+		} catch (fetchError) {
 			logger.error(`Auth [${reqId}]: Error fetching authorized devices from Traccar`, {
-				message: fetchError.message
+				message: fetchError instanceof Error ? fetchError.message : String(fetchError)
 			});
 			return {
 				authorized: false,

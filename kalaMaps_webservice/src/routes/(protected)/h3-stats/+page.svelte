@@ -13,9 +13,14 @@
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
-	import { PrefetchManager, buildTileUrls, viewportCenterTiles, viewportAllTiles } from '$lib/utils/h3Prefetch';
+	import {
+		PrefetchManager,
+		buildTileUrls,
+		viewportCenterTiles,
+		viewportAllTiles
+	} from '$lib/utils/h3Prefetch';
 	import type { ResolutionBreakpoint } from '$lib/utils/h3Prefetch';
-	import { tileXY } from '$lib/utils/tileUtils';
+	import type { SessionUser } from '$lib/types';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
@@ -29,8 +34,14 @@
 		collapseMode
 	} from '$lib/stores/h3HeatmapStore';
 
+	interface H3CellProps {
+		n?: number;
+		p50?: number;
+		p90?: number;
+	}
+
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		resolutionBreakpoints?: ResolutionBreakpoint[];
 		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
@@ -39,12 +50,12 @@
 	const resolutionBreakpoints: ResolutionBreakpoint[] = data.resolutionBreakpoints ?? [];
 
 	// ── Time label ───────────────────────────────────────────────────────────
-	const DAYS     = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 	const DAY_KEYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
 	// ── Week mode state (collapse=none) ──────────────────────────────────────
 	let selectedDay = 0; // 0=Mon … 6=Sun
-	let hourBin     = 0; // 0–23
+	let hourBin = 0; // 0–23
 
 	/**
 	 * Week-mode bin order: all 7 days at the selected hour first, then spread
@@ -56,10 +67,13 @@
 		const order: number[] = [];
 		for (let dh = 0; dh < 24; dh++) {
 			for (const offset of dh === 0 ? [0] : [dh, -dh]) {
-				const hh = ((h + offset) % 24 + 24) % 24;
+				const hh = (((h + offset) % 24) + 24) % 24;
 				for (let d = 0; d < 7; d++) {
 					const bin = d * 24 + hh;
-					if (!seen.has(bin)) { seen.add(bin); order.push(bin); }
+					if (!seen.has(bin)) {
+						seen.add(bin);
+						order.push(bin);
+					}
 				}
 			}
 		}
@@ -69,22 +83,30 @@
 	// Drive selectedTimeBin from day+hour when in week mode
 	$: if ($collapseMode === 'none') selectedTimeBin.set(selectedDay * 24 + hourBin);
 	// Clamp when switching from week→day mode
-	$: if ($collapseMode === 'day' && $selectedTimeBin > 23) selectedTimeBin.set($selectedTimeBin % 24);
+	$: if ($collapseMode === 'day' && $selectedTimeBin > 23)
+		selectedTimeBin.set($selectedTimeBin % 24);
 
 	// ── Panel / pane state ───────────────────────────────────────────────────
-	let statsOpen      = true;
+	let statsOpen = true;
 	let thresholdsOpen = false;
 	$: panelOpen = statsOpen || thresholdsOpen;
 
-	function toggleStats()      { statsOpen = !statsOpen; if (statsOpen) thresholdsOpen = false; }
-	function toggleThresholds() { thresholdsOpen = !thresholdsOpen; if (thresholdsOpen) statsOpen = false; }
+	function toggleStats() {
+		statsOpen = !statsOpen;
+		if (statsOpen) thresholdsOpen = false;
+	}
+	function toggleThresholds() {
+		thresholdsOpen = !thresholdsOpen;
+		if (thresholdsOpen) statsOpen = false;
+	}
 
 	// ── Play ─────────────────────────────────────────────────────────────────
 	let playing = false;
 	let playInterval: ReturnType<typeof setInterval> | null = null;
 
 	function togglePlay() {
-		playing ? stopPlay() : startPlay();
+		if (playing) stopPlay();
+		else startPlay();
 	}
 
 	function startPlay() {
@@ -107,7 +129,10 @@
 
 	function stopPlay() {
 		playing = false;
-		if (playInterval) { clearInterval(playInterval); playInterval = null; }
+		if (playInterval) {
+			clearInterval(playInterval);
+			playInterval = null;
+		}
 	}
 
 	// ── Cache progress tracking ───────────────────────────────────────────────
@@ -137,7 +162,8 @@
 		if (!progressCanvas) return;
 		const ctx = progressCanvas.getContext('2d');
 		if (!ctx) return;
-		const w = progressCanvas.width, h = progressCanvas.height;
+		const w = progressCanvas.width,
+			h = progressCanvas.height;
 		ctx.fillStyle = '#2e2e2e';
 		ctx.fillRect(0, 0, w, h);
 
@@ -149,7 +175,7 @@
 				if (cached) loadedCount++;
 				const x1 = Math.floor((d / 7) * w);
 				const x2 = Math.floor(((d + 1) / 7) * w) - 1;
-				ctx.fillStyle = d === selectedDay ? '#5a9ef0' : (cached ? '#3a6ea8' : '#2e2e2e');
+				ctx.fillStyle = d === selectedDay ? '#5a9ef0' : cached ? '#3a6ea8' : '#2e2e2e';
 				if (cached || d === selectedDay) ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h);
 			}
 		} else {
@@ -167,14 +193,23 @@
 	}
 
 	// Redraw whenever bins, day selection, or hour changes
-	$: if (browser && progressCanvas) { $collapseMode; selectedDay; hourBin; loadedBins; redrawProgress(); }
+	$: if (browser && progressCanvas) {
+		// Touch reactive deps so Svelte re-runs this block when any of them change.
+		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
+		($collapseMode, selectedDay, hourBin, loadedBins);
+		redrawProgress();
+	}
 
 	// ── Prefetch system ───────────────────────────────────────────────────────
 	let prefetchingCount = 0;
 	const prefetcher = browser
 		? new PrefetchManager(
-				(n) => { prefetchingCount = n; },
-				(bin) => { onBinLoaded(bin); }
+				(n) => {
+					prefetchingCount = n;
+				},
+				(bin) => {
+					onBinLoaded(bin);
+				}
 			)
 		: null;
 
@@ -200,7 +235,16 @@
 		const z = Math.round(map.getZoom());
 		const tiles = viewportCenterTiles(map, z);
 		const order = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-		prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, dir, order, resolutionBreakpoints);
+		prefetcher.startWarm(
+			$selectedTimeBin,
+			maxBin,
+			tiles,
+			z,
+			collapse,
+			dir,
+			order,
+			resolutionBreakpoints
+		);
 	}
 
 	$: if (browser) maybeRestartWarm($collapseMode, $selectedDirectionBin);
@@ -215,16 +259,27 @@
 			const wrap = (b: number) => ((b % (maxBin + 1)) + maxBin + 1) % (maxBin + 1);
 			for (const d of [-4, -3, -2, -1, 1, 2, 3, 4]) {
 				const b = wrap(bin + d);
-				prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints), signal, b);
+				prefetcher.fetch(
+					buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints),
+					signal,
+					b
+				);
 			}
 			const idleFn = () => {
 				if (signal.aborted) return;
 				for (const d of [-8, -7, -6, -5, 5, 6, 7, 8]) {
 					const b = wrap(bin + d);
-					prefetcher.fetch(buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints), signal, b);
+					prefetcher.fetch(
+						buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints),
+						signal,
+						b
+					);
 				}
 			};
-			if ('requestIdleCallback' in window) (window as any).requestIdleCallback(idleFn);
+			if ('requestIdleCallback' in window)
+				(window as Window & { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(
+					idleFn
+				);
 			else idleFn();
 		});
 	}
@@ -252,7 +307,14 @@
 		// Immediately fetch current bin for all visible tiles
 		const allTiles = viewportAllTiles(map, z);
 		prefetcher.fetch(
-			buildTileUrls([$selectedTimeBin], allTiles, z, $collapseMode, $selectedDirectionBin, resolutionBreakpoints),
+			buildTileUrls(
+				[$selectedTimeBin],
+				allTiles,
+				z,
+				$collapseMode,
+				$selectedDirectionBin,
+				resolutionBreakpoints
+			),
 			new AbortController().signal
 		);
 
@@ -260,21 +322,33 @@
 		if (viewportWarmTimer) clearTimeout(viewportWarmTimer);
 		viewportWarmTimer = setTimeout(() => {
 			viewportWarmTimer = null;
-			if (!map || !prefetcher || $collapseMode === 'all') return;
-			const collapse = $collapseMode as 'none' | 'day';
+			// Re-read the live store: it may have changed during the 400ms timer.
+			const collapseNow = get(collapseMode);
+			if (!map || !prefetcher || collapseNow === 'all') return;
+			const collapse = collapseNow;
 			const maxBin = collapse === 'day' ? 23 : 167;
 			const newZ = Math.round(map.getZoom());
 			const centerTiles = viewportCenterTiles(map, newZ);
 			prefetcher.cancel();
 			resetLoadedBins(maxBin + 1);
 			const order2 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-			prefetcher.startWarm($selectedTimeBin, maxBin, centerTiles, newZ, collapse, $selectedDirectionBin, order2, resolutionBreakpoints);
-			warmCollapseMode = $collapseMode;
+			prefetcher.startWarm(
+				$selectedTimeBin,
+				maxBin,
+				centerTiles,
+				newZ,
+				collapse,
+				$selectedDirectionBin,
+				order2,
+				resolutionBreakpoints
+			);
+			warmCollapseMode = collapseNow;
 			warmDirectionBin = $selectedDirectionBin;
 		}, 400);
 	}
 
-	$: if (browser && $collapseMode !== 'all') prefetchTimeBins($selectedTimeBin, $collapseMode as 'none' | 'day');
+	$: if (browser && $collapseMode !== 'all')
+		prefetchTimeBins($selectedTimeBin, $collapseMode as 'none' | 'day');
 	$: if (browser) prefetchDirs($selectedDirectionBin);
 
 	// ── Map setup ────────────────────────────────────────────────────────────
@@ -282,12 +356,12 @@
 	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
 	const storedView = browser ? get(viewStateStore) : null;
 	const SAFE_DEFAULT_LONGITUDE = 8.54;
-	const SAFE_DEFAULT_LATITUDE  = 47.378;
-	const SAFE_DEFAULT_ZOOM      = 6;
+	const SAFE_DEFAULT_LATITUDE = 47.378;
+	const SAFE_DEFAULT_ZOOM = 6;
 	const defaultView = {
 		longitude: storedView?.longitude || data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
-		latitude:  storedView?.latitude  || data.mapDefaults?.latitude  || SAFE_DEFAULT_LATITUDE,
-		zoom:      storedView?.zoom      || data.mapDefaults?.zoom      || SAFE_DEFAULT_ZOOM,
+		latitude: storedView?.latitude || data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
+		zoom: storedView?.zoom || data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
 		pitch: 0,
 		bearing: 0
 	};
@@ -319,7 +393,7 @@
 					props: {
 						data: h3CellsTileUrl,
 						resolutionBreakpoints,
-						getFillColor: (d: any) => {
+						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {
 								t = Math.min((d.n ?? 0) / 5000, 1);
@@ -331,7 +405,7 @@
 							return turboColor(t);
 						},
 						extruded: $extruded,
-						getElevation: (d: any) => d.n ?? 0,
+						getElevation: (d: H3CellProps) => d.n ?? 0,
 						elevationScale: $extruded ? 1 : 0,
 						opacity: 0.7,
 						pickable: true,
@@ -362,7 +436,16 @@
 				const tiles = viewportCenterTiles(m, z);
 				resetLoadedBins(maxBin + 1);
 				const order3 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-				prefetcher.startWarm($selectedTimeBin, maxBin, tiles, z, collapse, $selectedDirectionBin, order3, resolutionBreakpoints);
+				prefetcher.startWarm(
+					$selectedTimeBin,
+					maxBin,
+					tiles,
+					z,
+					collapse,
+					$selectedDirectionBin,
+					order3,
+					resolutionBreakpoints
+				);
 				warmCollapseMode = $collapseMode;
 				warmDirectionBin = $selectedDirectionBin;
 			}
@@ -392,10 +475,17 @@
 		prefetcher?.cancel();
 	});
 
-	function handleFeatureClick(_event: CustomEvent<{ feature: any; coordinate: [number, number]; layer: any }>) {}
+	function handleFeatureClick(
+		_event: CustomEvent<{
+			feature: { properties?: Record<string, unknown> } | null;
+			coordinate: [number, number];
+			layer: unknown;
+		}>
+	) {}
 
-	$: legendMin = '0';
-	$: legendMax = $colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
+	const legendMin = '0';
+	$: legendMax =
+		$colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
 </script>
 
 <MapShell {initialViewState} onmapready={setupMap}>
@@ -410,7 +500,6 @@
 		{/if}
 	{/snippet}
 
-	{#snippet children()}
 	<SidebarLayout {panelOpen} scrollablePanel>
 		{#snippet header()}
 			<TopBar
@@ -440,9 +529,24 @@
 					<!-- Collapse mode -->
 					<div class="control-section">
 						<div class="btn-group">
-							<button class="btn" class:active={$collapseMode === 'none'} on:click={() => collapseMode.set('none')} title="Hour of day per day of week">Week</button>
-							<button class="btn" class:active={$collapseMode === 'day'}  on:click={() => collapseMode.set('day')}  title="Average across all days per hour">24h avg</button>
-							<button class="btn" class:active={$collapseMode === 'all'}  on:click={() => collapseMode.set('all')}  title="All time — total aggregate">All</button>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'none'}
+								on:click={() => collapseMode.set('none')}
+								title="Hour of day per day of week">Week</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'day'}
+								on:click={() => collapseMode.set('day')}
+								title="Average across all days per hour">24h avg</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'all'}
+								on:click={() => collapseMode.set('all')}
+								title="All time — total aggregate">All</button
+							>
 						</div>
 					</div>
 
@@ -455,14 +559,18 @@
 									{#if $collapseMode === 'none'}
 										<span class="value-label">{DAYS[selectedDay]}</span>
 										<span style="color:#aaa"> · </span>
-										<span class="value-label">{String(hourBin).padStart(2,'0')}:00</span>
+										<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
 									{:else}
-										<span class="value-label">{String($selectedTimeBin).padStart(2,'0')}:00</span>
+										<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span>
 										<span style="color:#777; font-size:0.85em"> avg</span>
 									{/if}
 								</span>
-								<button class="play-btn" class:playing on:click={togglePlay}
-									title={playing ? 'Pause' : 'Play'}>
+								<button
+									class="play-btn"
+									class:playing
+									on:click={togglePlay}
+									title={playing ? 'Pause' : 'Play'}
+								>
 									{#if playing}⏸{:else}▶{/if}
 								</button>
 							</div>
@@ -470,13 +578,22 @@
 							<!-- Week mode: day slider -->
 							{#if $collapseMode === 'none'}
 								<div class="slider-wrap" style="margin-bottom:4px">
-									<canvas width={208} height={14} class="track-canvas day-track-canvas"
-										style="opacity:0"></canvas>
-									<input type="range" min="0" max="6" bind:value={selectedDay}
-										class="track-input" />
+									<canvas
+										width={208}
+										height={14}
+										class="track-canvas day-track-canvas"
+										style="opacity:0"
+									></canvas>
+									<input
+										type="range"
+										min="0"
+										max="6"
+										bind:value={selectedDay}
+										class="track-input"
+									/>
 								</div>
 								<div class="day-tick-row">
-									{#each DAYS as d, i}
+									{#each DAYS as _d, i (i)}
 										<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
 									{/each}
 								</div>
@@ -484,16 +601,23 @@
 
 							<!-- Hour slider with cache progress canvas underneath -->
 							<div class="slider-wrap">
-								<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"></canvas>
+								<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
+								></canvas>
 								{#if $collapseMode === 'none'}
 									<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
 								{:else}
-									<input type="range" min="0" max="23" bind:value={$selectedTimeBin} class="track-input" />
+									<input
+										type="range"
+										min="0"
+										max="23"
+										bind:value={$selectedTimeBin}
+										class="track-input"
+									/>
 								{/if}
 							</div>
 							<div class="cache-label">
 								{#if $collapseMode === 'none'}
-									{loadedCount} / 7 days cached at {String(hourBin).padStart(2,'0')}:00
+									{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
 								{:else}
 									{loadedCount} / 24 bins cached
 								{/if}
@@ -505,9 +629,22 @@
 					<div class="control-section">
 						<div class="section-label">Color</div>
 						<div class="btn-group">
-							<button class="btn" class:active={$colorMode === 'speed'}   on:click={() => colorMode.set('speed')}>Speed P50</button>
-							<button class="btn" class:active={$colorMode === 'spread'}  on:click={() => colorMode.set('spread')} title="P90−P50: speed inconsistency">Spread</button>
-							<button class="btn" class:active={$colorMode === 'density'} on:click={() => colorMode.set('density')}>Density</button>
+							<button
+								class="btn"
+								class:active={$colorMode === 'speed'}
+								on:click={() => colorMode.set('speed')}>Speed P50</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'spread'}
+								on:click={() => colorMode.set('spread')}
+								title="P90−P50: speed inconsistency">Spread</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'density'}
+								on:click={() => colorMode.set('density')}>Density</button
+							>
 						</div>
 					</div>
 
@@ -551,7 +688,6 @@
 			<BottomMenu routing={false} />
 		{/snippet}
 	</SidebarLayout>
-	{/snippet}
 </MapShell>
 
 <style>
@@ -568,8 +704,13 @@
 		animation: pulse 1s ease-in-out infinite;
 	}
 	@keyframes pulse {
-		0%, 100% { opacity: 1; }
-		50%       { opacity: 0.25; }
+		0%,
+		100% {
+			opacity: 1;
+		}
+		50% {
+			opacity: 0.25;
+		}
 	}
 
 	.placeholder-pane {
@@ -593,12 +734,24 @@
 		margin-bottom: 8px;
 		cursor: pointer;
 	}
-	.control-row input[type='checkbox'] { accent-color: #4a90e2; }
+	.control-row input[type='checkbox'] {
+		accent-color: #4a90e2;
+	}
 
-	.control-section { margin-bottom: 10px; }
+	.control-section {
+		margin-bottom: 10px;
+	}
 
-	.section-label { font-size: 0.85em; color: #aaa; margin-bottom: 4px; display: block; }
-	.value-label   { color: #eee; font-weight: 600; }
+	.section-label {
+		font-size: 0.85em;
+		color: #aaa;
+		margin-bottom: 4px;
+		display: block;
+	}
+	.value-label {
+		color: #eee;
+		font-weight: 600;
+	}
 
 	.time-row {
 		display: flex;
@@ -606,7 +759,9 @@
 		justify-content: space-between;
 		margin-bottom: 5px;
 	}
-	.time-row .section-label { margin-bottom: 0; }
+	.time-row .section-label {
+		margin-bottom: 0;
+	}
 
 	/* Play button */
 	.play-btn {
@@ -621,8 +776,14 @@
 		transition: background 0.15s;
 		flex-shrink: 0;
 	}
-	.play-btn:hover { background: #444; }
-	.play-btn.playing { background: #4a90e2; color: #fff; border-color: #4a90e2; }
+	.play-btn:hover {
+		background: #444;
+	}
+	.play-btn.playing {
+		background: #4a90e2;
+		color: #fff;
+		border-color: #4a90e2;
+	}
 
 	/* Combined slider + cache progress bar */
 	.slider-wrap {
@@ -705,9 +866,14 @@
 		text-align: center;
 		transition: color 0.15s;
 	}
-	.day-tick.active { color: #4a90e2; }
+	.day-tick.active {
+		color: #4a90e2;
+	}
 
-	.btn-group { display: flex; gap: 4px; }
+	.btn-group {
+		display: flex;
+		gap: 4px;
+	}
 	.btn {
 		flex: 1;
 		padding: 4px 0;
@@ -719,13 +885,28 @@
 		font-size: 12px;
 		transition: background 0.15s;
 	}
-	.btn.active { background: #4a90e2; color: #fff; border-color: #4a90e2; }
-	.btn:hover:not(.active) { background: #333; }
+	.btn.active {
+		background: #4a90e2;
+		color: #fff;
+		border-color: #4a90e2;
+	}
+	.btn:hover:not(.active) {
+		background: #333;
+	}
 
-	.joystick-wrap { display: flex; justify-content: center; }
+	.joystick-wrap {
+		display: flex;
+		justify-content: center;
+	}
 
-	.legend     { margin-top: 4px; }
-	.legend-bar { height: 10px; border-radius: 3px; width: 100%; }
+	.legend {
+		margin-top: 4px;
+	}
+	.legend-bar {
+		height: 10px;
+		border-radius: 3px;
+		width: 100%;
+	}
 	.legend-labels {
 		display: flex;
 		justify-content: space-between;
@@ -734,5 +915,7 @@
 		margin-top: 2px;
 	}
 
-	:global(.maplibregl-canvas) { outline: none; }
+	:global(.maplibregl-canvas) {
+		outline: none;
+	}
 </style>
