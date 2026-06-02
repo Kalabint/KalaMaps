@@ -34,8 +34,11 @@
 		scatterplot_data,
 		iconLayer_data,
 		deviceData,
-		followDevice
+		followDevice,
+		type TraccarPosition,
+		type TraccarDevice
 	} from '$lib/stores/shared';
+	import type { SessionUser } from '$lib/types';
 
 	// selectedDeviceIDs store (with helper methods) lives in devices store
 	import { selectedDeviceIDs } from '$lib/stores/devices';
@@ -48,6 +51,11 @@
 		disabled: boolean;
 	}
 
+	// Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors.
+	interface MvtFeature {
+		properties?: { deviceid?: number; speed?: number };
+	}
+
 	interface MapDefaults {
 		latitude: number | null;
 		longitude: number | null;
@@ -55,7 +63,7 @@
 	}
 
 	interface PageData {
-		user: any;
+		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
 		mapDefaults?: MapDefaults;
 	}
@@ -187,7 +195,7 @@
 				binary: true,
 				pointType: 'circle',
 				filled: true,
-				getFillColor: (feature: any) => {
+				getFillColor: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
 						const speed = feature?.properties?.speed;
@@ -196,7 +204,7 @@
 					}
 					return [0, 0, 0, 0];
 				},
-				getLineColor: (feature: any) => {
+				getLineColor: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
 						const speed = feature?.properties?.speed;
@@ -204,12 +212,15 @@
 					}
 					return [0, 0, 0, 0];
 				},
-				getLineWidth: (feature: any) => {
+				getLineWidth: (feature: MvtFeature) => {
 					const deviceId = feature?.properties?.deviceid;
 					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 3 : 0;
 				},
 				lineWidthMinPixels: 1,
-				getFilterValue: (d: any) => ($selectedDeviceIDs.includes(d.properties.deviceid) ? 1 : 0),
+				getFilterValue: (d: MvtFeature) => {
+					const deviceId = d.properties?.deviceid;
+					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 1 : 0;
+				},
 				filterRange: [1, 1],
 				onViewportLoad: rampUpDensity,
 				pointRadiusMinPixels: 2
@@ -313,7 +324,7 @@
 
 	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
 	const KNOTS_TO_KMH = 1.852;
-	function pushFix(p: any): void {
+	function pushFix(p: TraccarPosition | undefined): void {
 		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
 		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").
 		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
@@ -327,8 +338,8 @@
 			ts: Date.now(),
 			lat: p.latitude,
 			lng: p.longitude,
-			course: Number.isFinite(p.course) ? p.course : undefined,
-			speed: Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
+			course: typeof p.course === 'number' && Number.isFinite(p.course) ? p.course : undefined,
+			speed: typeof p.speed === 'number' && Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
 		});
 	}
 
@@ -388,13 +399,11 @@
 	onMount(() => {
 		const authorizedDevs = data.authorizedDevices ?? [];
 		if (authorizedDevs.length > 0) {
-			const initialDeviceStoreData: { [key: number]: any } = {};
+			const initialDeviceStoreData: Record<number, TraccarDevice> = {};
 			authorizedDevs.forEach((device) => {
 				initialDeviceStoreData[device.id] = {
 					id: device.id,
-					deviceId: device.id,
-					name: device.name,
-					disabled: device.disabled
+					name: device.name
 				};
 			});
 			deviceData.set(initialDeviceStoreData);
