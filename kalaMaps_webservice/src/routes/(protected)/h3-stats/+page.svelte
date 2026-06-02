@@ -12,7 +12,6 @@
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { logger } from '$lib/logger';
 	import { turboColor } from '$lib/utils/colormap';
 	import {
 		PrefetchManager,
@@ -477,15 +476,12 @@
 	});
 
 	function handleFeatureClick(
-		event: CustomEvent<{
+		_event: CustomEvent<{
 			feature: { properties?: Record<string, unknown> } | null;
 			coordinate: [number, number];
 			layer: unknown;
 		}>
-	) {
-		const props = event.detail.feature?.properties ?? event.detail.feature;
-		if (props) logger.debug('H3 heatmap cell clicked', props);
-	}
+	) {}
 
 	const legendMin = '0';
 	$: legendMax =
