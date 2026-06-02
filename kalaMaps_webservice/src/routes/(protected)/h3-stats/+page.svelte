@@ -323,8 +323,10 @@
 		if (viewportWarmTimer) clearTimeout(viewportWarmTimer);
 		viewportWarmTimer = setTimeout(() => {
 			viewportWarmTimer = null;
-			if (!map || !prefetcher || $collapseMode === 'all') return;
-			const collapse = $collapseMode as 'none' | 'day';
+			// Re-read the live store: it may have changed during the 400ms timer.
+			const collapseNow = get(collapseMode);
+			if (!map || !prefetcher || collapseNow === 'all') return;
+			const collapse = collapseNow;
 			const maxBin = collapse === 'day' ? 23 : 167;
 			const newZ = Math.round(map.getZoom());
 			const centerTiles = viewportCenterTiles(map, newZ);
@@ -341,7 +343,7 @@
 				order2,
 				resolutionBreakpoints
 			);
-			warmCollapseMode = $collapseMode;
+			warmCollapseMode = collapseNow;
 			warmDirectionBin = $selectedDirectionBin;
 		}, 400);
 	}
