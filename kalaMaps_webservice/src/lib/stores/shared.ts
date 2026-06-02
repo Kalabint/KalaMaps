@@ -1,16 +1,42 @@
 import { writable } from 'svelte/store';
 
+// --- Traccar WebSocket data shapes ---
+// Known fields are typed; open-ended Traccar attributes live under `attributes`.
+
+export interface TraccarDevice {
+	id: number;
+	positionId?: number;
+	name?: string;
+	attributes?: Record<string, unknown>;
+}
+
+export interface TraccarPosition {
+	id: number;
+	deviceId: number;
+	longitude: number;
+	latitude: number;
+	fixTime?: string;
+	speed?: number;
+	course?: number;
+	attributes?: Record<string, unknown>;
+}
+
+export interface TraccarEvent {
+	id: number;
+	attributes?: Record<string, unknown>;
+}
+
 // --- Live Data Stores ---
 
 // Holds raw data from WebSocket
 export const LiveData = writable<{
-	devices: { [key: number]: any };
-	positions: { [key: number]: any };
-	events: any[];
+	devices: Record<number, TraccarDevice>;
+	positions: Record<number, TraccarPosition>;
+	events: TraccarEvent[];
 }>({ devices: {}, positions: {}, events: [] });
 
 // Holds supplementary device data (e.g., from initial API load)
-export const deviceData = writable<{ [key: number]: any }>({});
+export const deviceData = writable<Record<number, TraccarDevice>>({});
 
 // Flag for WebSocket connection status
 export const websocket_connection_lost = writable<boolean>(false);
@@ -20,17 +46,19 @@ export const followDevice = writable<number | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
-// Data formatted for ScatterplotLayer (example)
+// Data formatted for ScatterplotLayer
+// TODO: type alongside dataProcessing.ts producer + deck.gl consumer in a dedicated layer-data batch
 export const scatterplot_data = writable<any[]>([]);
 
-// Data formatted for IconLayer (example)
+// Data formatted for IconLayer
+// TODO: type alongside dataProcessing.ts producer + deck.gl consumer in a dedicated layer-data batch
 export const iconLayer_data = writable<any[]>([]);
 
-// Data formatted for the route PathLayer
-export const routeLayerData = writable<any[]>([]);
+// Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
+export const routeLayerData = writable<Record<string, unknown>[]>([]);
 
-// Points for the OSRM route query
-export const routePoints = writable<any[]>([]);
+// Points for the OSRM route query ([lon, lat] pairs, set on map click)
+export const routePoints = writable<[number, number][]>([]);
 
 // Per-route ETA info (index matches routeLayerData)
 export const routeInfo = writable<

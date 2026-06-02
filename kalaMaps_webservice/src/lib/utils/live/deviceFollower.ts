@@ -1,9 +1,10 @@
 import { get } from 'svelte/store';
 import { followDevice, deviceData } from '$lib/stores/shared';
+import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 
-let viewportManager: any = null;
+let viewportManager: ViewportManager | null = null;
 
-export function setViewportManager(manager: any): void {
+export function setViewportManager(manager: ViewportManager): void {
 	viewportManager = manager;
 }
 
@@ -48,7 +49,11 @@ export async function requestWakeLock(): Promise<void> {
 	// Only browsers that implement the API will have navigator.wakeLock
 	if ('wakeLock' in navigator) {
 		try {
-			wakeLock = await (navigator as any).wakeLock.request('screen');
+			wakeLock = await (
+				navigator as Navigator & {
+					wakeLock: { request(type: 'screen'): Promise<WakeLockSentinel> };
+				}
+			).wakeLock.request('screen');
 			wakeLock.addEventListener('release', () => {
 				// Wake Lock released
 				wakeLock = null;

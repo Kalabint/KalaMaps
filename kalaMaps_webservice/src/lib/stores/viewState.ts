@@ -8,11 +8,10 @@ export interface ViewState {
 	bearing: number;
 	transitionDuration?: number;
 	transitionEasing?: (t: number) => number;
-	transitionInterpolator?: any;
 	transitionInterruption?: string;
 	followStateChanged?: boolean;
 	// Allow for future parameters
-	[key: string]: number | boolean | undefined | ((t: number) => number) | any;
+	[key: string]: number | boolean | string | undefined | ((t: number) => number);
 }
 
 // Initialize with default values

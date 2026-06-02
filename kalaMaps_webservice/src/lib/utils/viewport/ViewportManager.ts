@@ -1,4 +1,4 @@
-import type { Map, AnimationOptions } from '$lib/types/mapbox';
+import type { Map, AnimationOptions, CameraOptions, MapLibreEvent } from '$lib/types/mapbox';
 import { ViewportPriority } from '$lib/types/mapbox';
 import { easeCubicInOut } from 'd3-ease';
 import { get } from 'svelte/store';
@@ -272,7 +272,7 @@ export class ViewportManager {
 	public fitBounds(bounds: [[number, number], [number, number]], padding = 60): void {
 		const cam = this.map.cameraForBounds(bounds, { padding });
 		if (!cam || !cam.center) return;
-		const center = cam.center as any;
+		const center = cam.center as { lng: number; lat: number } & Record<number, number>;
 		const lng = typeof center.lng === 'number' ? center.lng : center[0];
 		const lat = typeof center.lat === 'number' ? center.lat : center[1];
 		if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(cam.zoom)) return;
@@ -323,6 +323,7 @@ export class ViewportManager {
 		const minSpeedInKnots = 4 * 0.539957;
 		const shouldRotate =
 			currentViewState.pitch > TILT_ROTATION_THRESHOLD &&
+			latestPosition.speed !== undefined &&
 			latestPosition.speed > minSpeedInKnots &&
 			latestPosition.course !== undefined;
 
@@ -387,7 +388,7 @@ export class ViewportManager {
 				? TRANSITION_DURATION.IMMEDIATE
 				: options.duration || TRANSITION_DURATION.NORMAL;
 
-		const flyToOptions: any = {
+		const flyToOptions: CameraOptions & AnimationOptions = {
 			center: [newViewState.longitude, newViewState.latitude],
 			duration,
 			easing: options.easing || easeCubicInOut
@@ -561,12 +562,12 @@ export class ViewportManager {
 		// ALSO fire when our own easeTo changes those properties programmatically. Filter
 		// by `e.originalEvent` — set for user input (mouse/touch/wheel), undefined for
 		// programmatic. dragstart is gesture-only and always safe.
-		const onStart = (e: any) => {
+		const onStart = (e: MapLibreEvent) => {
 			if (e && e.type !== 'dragstart' && !e.originalEvent) return; // programmatic
 			if (this.isTransitioning) return;
 			this.userInteractionStarted();
 		};
-		const onEnd = (e: any) => {
+		const onEnd = (e: MapLibreEvent) => {
 			if (e && e.type !== 'dragend' && !e.originalEvent) return; // programmatic
 			if (this.isTransitioning) return;
 			this.userInteractionEnded();

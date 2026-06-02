@@ -1,27 +1,8 @@
 // Imports
 import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
+import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
 import { get } from 'svelte/store'; // Added get for potential use
 
-// Define interfaces for Traccar data (Ensure these match your actual data)
-interface TraccarDevice {
-	id: number;
-	positionId?: number;
-	[key: string]: any;
-}
-interface TraccarPosition {
-	id: number;
-	deviceId: number;
-	longitude: number;
-	latitude: number;
-	fixTime?: string;
-	speed?: number;
-	course?: number;
-	[key: string]: any;
-}
-interface TraccarEvent {
-	id: number;
-	[key: string]: any;
-}
 interface TraccarWSData {
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
