@@ -44,8 +44,10 @@ export const GET = async (event: RequestEvent) => {
 
 		logger.debug(`API /predict-path [${reqId}]: ok — ${data.segments?.length ?? 0} segments`);
 		return json(data);
-	} catch (e: any) {
-		logger.error(`API /predict-path [${reqId}]: fuposta unreachable`, { error: e.message });
+	} catch (e) {
+		logger.error(`API /predict-path [${reqId}]: fuposta unreachable`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
 		throw error(502, 'Bad Gateway: statistics service unavailable');
 	}
 };

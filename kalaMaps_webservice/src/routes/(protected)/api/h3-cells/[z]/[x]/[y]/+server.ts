@@ -200,8 +200,9 @@ export async function GET(event: RequestEvent) {
 			status: 200,
 			headers: { 'Content-Type': 'application/json', 'Cache-Control': cacheControl }
 		});
-	} catch (err: any) {
-		logger.error('H3 cells tile error', { error: err.message, hint: err.hint, z, x, y });
+	} catch (err) {
+		const pgErr = err as { message?: string; hint?: string };
+		logger.error('H3 cells tile error', { error: pgErr.message, hint: pgErr.hint, z, x, y });
 		throw error(500, 'Failed to generate H3 cells');
 	} finally {
 		client.release();

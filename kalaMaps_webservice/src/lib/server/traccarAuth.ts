@@ -85,9 +85,9 @@ export async function authenticateAndAuthorize(
 			});
 
 			sessionCache.setDeviceIds(cacheKey, fetchedDeviceIds);
-		} catch (fetchError: any) {
+		} catch (fetchError) {
 			logger.error(`Auth [${reqId}]: Error fetching authorized devices from Traccar`, {
-				message: fetchError.message
+				message: fetchError instanceof Error ? fetchError.message : String(fetchError)
 			});
 			return {
 				authorized: false,

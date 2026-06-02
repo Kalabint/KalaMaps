@@ -1,4 +1,4 @@
-import { redirect, error } from '@sveltejs/kit';
+import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 
@@ -117,8 +117,8 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		}
 
 		throw redirect(303, destination);
-	} catch (err: any) {
-		if (err?.status >= 300 && err?.status < 400 && err?.location) {
+	} catch (err) {
+		if (isRedirect(err)) {
 			throw err;
 		}
 

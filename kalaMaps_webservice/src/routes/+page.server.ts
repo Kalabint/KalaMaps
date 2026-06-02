@@ -1,5 +1,5 @@
 import type { PageServerLoad } from './$types';
-import { redirect } from '@sveltejs/kit';
+import { redirect, isRedirect } from '@sveltejs/kit';
 import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { env } from '$env/dynamic/public';
 
@@ -41,8 +41,8 @@ export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
 			} else {
 				cookies.delete('traccar_token', { path: '/' });
 			}
-		} catch (err: any) {
-			if (err?.status >= 300 && err?.status < 400) throw err;
+		} catch (err) {
+			if (isRedirect(err)) throw err;
 			cookies.delete('traccar_token', { path: '/' });
 		}
 	}

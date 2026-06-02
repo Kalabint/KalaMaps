@@ -39,8 +39,10 @@ export async function fetchUserMapDefaults(
 				userId
 			});
 		}
-	} catch (err: any) {
-		logger.warn('Error fetching Traccar user for map defaults', { message: err.message });
+	} catch (err) {
+		logger.warn('Error fetching Traccar user for map defaults', {
+			message: err instanceof Error ? err.message : String(err)
+		});
 	}
 	return { latitude: null, longitude: null, zoom: null };
 }
@@ -95,10 +97,10 @@ export async function fetchAuthorizedDevices(
 		});
 
 		return devicesData as FrontendDevice[];
-	} catch (err: any) {
+	} catch (err) {
 		logger.error(`LAYOUT LOAD [${reqId}]: Error calling internal /api/devices`, {
-			message: err.message,
-			stack: err.stack
+			message: err instanceof Error ? err.message : String(err),
+			stack: err instanceof Error ? err.stack : undefined
 		});
 		return [];
 	}

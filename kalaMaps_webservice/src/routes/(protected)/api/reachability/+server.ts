@@ -39,8 +39,10 @@ export const GET = async (event: RequestEvent) => {
 		}
 
 		return json(data);
-	} catch (e: any) {
-		logger.error(`API /reachability PROXY [${reqId}]: fetch failed`, { error: e.message });
+	} catch (e) {
+		logger.error(`API /reachability PROXY [${reqId}]: fetch failed`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
 		throw error(502, 'Bad Gateway: could not reach statistics service');
 	}
 };

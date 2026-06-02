@@ -33,8 +33,10 @@ export const GET = async (event: RequestEvent) => {
 		}
 
 		return json(data);
-	} catch (e: any) {
-		logger.error(`API /fuposta [${reqId}]: fetch failed`, { error: e.message });
+	} catch (e) {
+		logger.error(`API /fuposta [${reqId}]: fetch failed`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
 		throw error(502, 'Bad Gateway: Could not connect to statistics service');
 	}
 };

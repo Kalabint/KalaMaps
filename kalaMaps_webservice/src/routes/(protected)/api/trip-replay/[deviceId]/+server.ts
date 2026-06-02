@@ -75,8 +75,11 @@ export async function GET(event: RequestEvent) {
 				headers: { 'Cache-Control': 'private, max-age=60' }
 			}
 		);
-	} catch (err: any) {
-		logger.error('Trip replay query error', { error: err.message, table: tableName });
+	} catch (err) {
+		logger.error('Trip replay query error', {
+			error: err instanceof Error ? err.message : String(err),
+			table: tableName
+		});
 		throw error(500, 'Failed to load trip data');
 	} finally {
 		client.release();
