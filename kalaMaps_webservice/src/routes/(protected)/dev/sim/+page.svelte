@@ -21,7 +21,9 @@
 		try {
 			const r = await fetch('/api/dev/sim/control', { credentials: 'include' });
 			if (r.ok) status = await r.json();
-		} catch { /* network hiccup */ }
+		} catch {
+			/* network hiccup */
+		}
 	}
 
 	if (browser) {
@@ -40,7 +42,13 @@
 		if (r.ok) status = await r.json();
 	}
 
-	function handleStart(opts: { startServertime: Date; table: string; mode: 'time' | 'row'; rowsPerSec: number; loop: boolean }) {
+	function handleStart(opts: {
+		startServertime: Date;
+		table: string;
+		mode: 'time' | 'row';
+		rowsPerSec: number;
+		loop: boolean;
+	}) {
 		postSim({
 			action: 'start',
 			startServertime: opts.startServertime.toISOString(),
@@ -50,9 +58,9 @@
 			loop: opts.loop
 		});
 	}
-	const handleStop  = () => postSim({ action: 'stop' });
+	const handleStop = () => postSim({ action: 'stop' });
 	const handleScrub = (deltaMs: number) => postSim({ action: 'scrub', deltaMs });
-	const handleRate  = (rowsPerSec: number) => postSim({ action: 'rate', rowsPerSec });
+	const handleRate = (rowsPerSec: number) => postSim({ action: 'rate', rowsPerSec });
 
 	onDestroy(() => {
 		if (pollTimer) clearInterval(pollTimer);

@@ -24,6 +24,8 @@
 	let {
 		t_start = $bindable(),
 		t_end = $bindable(),
+		// Public API: Sidebar binds onclose; DatePanel has no close control wired yet.
+		// eslint-disable-next-line @typescript-eslint/no-unused-vars
 		onclose = () => {}
 	}: { t_start: Date; t_end: Date; onclose?: () => void } = $props();
 
@@ -31,22 +33,24 @@
 	// $bindable() props. This avoids Svelte 5 runes/legacy interop issues where
 	// bind:value on a $bindable() prop may not propagate correctly to the parent.
 	let startVal = $state(t_start);
-	let endVal   = $state(t_end);
+	let endVal = $state(t_end);
 
 	// Push local changes → parent when DateInput edits the value directly.
 	// Preset functions bypass this by also writing to t_start/t_end directly
 	// ($bindable() direct assignment is synchronous; $effect is not).
-	$effect(() => { t_start = startVal; });
-	$effect(() => { t_end   = endVal;   });
+	$effect(() => {
+		t_start = startVal;
+	});
+	$effect(() => {
+		t_end = endVal;
+	});
 
 	/** Synchronously update both local DateInput state and parent $bindable() props. */
 	function setDates(newStart: Date, newEnd: Date) {
-		startVal = newStart; t_start = newStart;
-		endVal   = newEnd;   t_end   = newEnd;
-	}
-
-	function closePanel() {
-		onclose();
+		startVal = newStart;
+		t_start = newStart;
+		endVal = newEnd;
+		t_end = newEnd;
 	}
 
 	// --- Presets ---
@@ -183,7 +187,7 @@
 		}
 		// Sync to parent immediately (don't rely solely on $effect timing)
 		t_start = startVal;
-		t_end   = endVal;
+		t_end = endVal;
 	}
 </script>
 

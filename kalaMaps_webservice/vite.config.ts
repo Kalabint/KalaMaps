@@ -8,25 +8,25 @@ const BACKEND_PORT = 3005;
 
 // Create server config
 const serverConfig: {
-  host: string;
-  port: number;
-  https?: { key: Buffer; cert: Buffer };
+	host: string;
+	port: number;
+	https?: { key: Buffer; cert: Buffer };
 } = {
-  host: '0.0.0.0',
-  port: 5173
+	host: '0.0.0.0',
+	port: 5173
 };
 
 // Only enable HTTPS in development if certs exist
 if (process.env.NODE_ENV === 'development') {
-  try {
-    serverConfig.https = {
-      key: fs.readFileSync('./localhost-key.pem'),
-      cert: fs.readFileSync('./localhost.pem')
-    };
-    console.log('Using HTTPS with local certificates');
-  } catch (e) {
-    console.log('Running without HTTPS in development');
-  }
+	try {
+		serverConfig.https = {
+			key: fs.readFileSync('./localhost-key.pem'),
+			cert: fs.readFileSync('./localhost.pem')
+		};
+		console.log('Using HTTPS with local certificates');
+	} catch {
+		console.log('Running without HTTPS in development');
+	}
 }
 
 export default defineConfig({

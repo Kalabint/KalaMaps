@@ -7,8 +7,8 @@
  */
 import { futurePathData } from '$lib/stores/shared';
 
-const MIN_MOVE_M = 50;   // minimum movement before re-fetching
-const EARTH_R    = 6_371_000;
+const MIN_MOVE_M = 50; // minimum movement before re-fetching
+const EARTH_R = 6_371_000;
 
 let _lastLon = null;
 let _lastLat = null;
@@ -28,8 +28,8 @@ export async function updateFuturePath(position) {
 
 	if (_inflight) return;
 	_inflight = true;
-	_lastLon  = longitude;
-	_lastLat  = latitude;
+	_lastLon = longitude;
+	_lastLat = latitude;
 
 	try {
 		const url = new URL('/api/predict-path', window.location.origin);
@@ -37,7 +37,7 @@ export async function updateFuturePath(position) {
 		url.searchParams.set('lon', longitude.toString());
 		if (course != null) url.searchParams.set('course', course.toString());
 
-		const res  = await fetch(url.toString());
+		const res = await fetch(url.toString());
 		if (!res.ok) return;
 
 		const data = await res.json();
@@ -49,15 +49,20 @@ export async function updateFuturePath(position) {
 		}
 
 		// Convert segments to PathLayer format: pairs of consecutive [lon, lat] points
-		const pathSegments = segs.map((seg, i) => {
-			const next = segs[i + 1];
-			return {
-				path:      next
-					? [[seg.lon, seg.lat], [next.lon, next.lat]]
-					: [[seg.lon, seg.lat]],
-				speed_kmh: seg.speed_kmh
-			};
-		}).filter((s) => s.path.length === 2);
+		const pathSegments = segs
+			.map((seg, i) => {
+				const next = segs[i + 1];
+				return {
+					path: next
+						? [
+								[seg.lon, seg.lat],
+								[next.lon, next.lat]
+							]
+						: [[seg.lon, seg.lat]],
+					speed_kmh: seg.speed_kmh
+				};
+			})
+			.filter((s) => s.path.length === 2);
 
 		futurePathData.set(pathSegments);
 	} catch {

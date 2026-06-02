@@ -47,7 +47,6 @@ if (useHttps) {
 	}
 }
 
-
 let traccarWsUrl = '';
 try {
 	if (!TRACCAR_URL.startsWith('http')) {
@@ -94,7 +93,7 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	if (pathname === '/ws/traccar') {
 		const clientIp = req.socket.remoteAddress;
 		console.log(`WSS: WebSocket upgrade request from ${clientIp}`);
-		
+
 		// --- Authentication via Cookie ---
 		const cookieHeader = req.headers.cookie;
 		if (!cookieHeader) {
@@ -119,13 +118,17 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 
 		if (!traccarToken) {
 			const availableCookies = Object.keys(cookies).join(', ') || 'none';
-			console.log(`WSS: Auth failed - traccar_token cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`);
+			console.log(
+				`WSS: Auth failed - traccar_token cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`
+			);
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
 		}
 
-		console.log(`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`);
+		console.log(
+			`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`
+		);
 
 		// --- Upgrade the connection using 'ws' library ---
 		wss.handleUpgrade(req, socket, head, (clientWs) => {

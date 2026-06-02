@@ -3,10 +3,10 @@
 	import { onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 
-	import { writable, get } from 'svelte/store';
+	import { get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { updateURL, getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
+	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
 	import getSpeedColor from '$lib/utils/colors';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -18,18 +18,8 @@
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 	import { routeLayerData, futurePathData } from '$lib/stores/shared';
-	import { PathLayer } from '@deck.gl/layers';
 
-	import {
-		subDays, // Re-add subDays specifically for initial state
-		formatISO, // Keep formatISO if used elsewhere (e.g., MVT URL)
-		isValid, // Keep isValid if used elsewhere
-		subYears,
-		format,
-		parseISO
-	} from 'date-fns';
-
-	import { easeCubicInOut } from 'd3-ease';
+	import { formatISO, isValid, subYears } from 'date-fns';
 
 	import { DataFilterExtension } from '@deck.gl/extensions';
 
@@ -56,17 +46,6 @@
 		id: number;
 		name: string;
 		disabled: boolean;
-	}
-
-	// Assume this type matches the structure of objects in the deviceData store
-	interface DeviceStoreEntry {
-		id: number;
-		deviceId: number; // Keep for compatibility if needed
-		name?: string;
-		disabled: boolean;
-		// Add other potential properties from the store if needed
-		// position?: [number, number] | null;
-		// status?: string;
 	}
 
 	interface MapDefaults {
@@ -135,18 +114,25 @@
 	// the URL carries no explicit position params — avoids snapping back to defaults.
 	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;
-	const hasStoredView = storedView != null &&
+	const hasStoredView =
+		storedView != null &&
 		storedView.zoom > 1 &&
 		(storedView.longitude !== 0 || storedView.latitude !== 0);
 	const defaultView = hasStoredView
-		? { longitude: storedView.longitude, latitude: storedView.latitude, zoom: storedView.zoom, pitch: storedView.pitch ?? 0, bearing: storedView.bearing ?? 0 }
+		? {
+				longitude: storedView.longitude,
+				latitude: storedView.latitude,
+				zoom: storedView.zoom,
+				pitch: storedView.pitch ?? 0,
+				bearing: storedView.bearing ?? 0
+			}
 		: {
-			longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
-			latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
-			zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
-			pitch: 0,
-			bearing: 0
-		};
+				longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
+				latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
+				zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
+				pitch: 0,
+				bearing: 0
+			};
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
@@ -276,22 +262,23 @@
 				// billboard: true, // Remove billboard when using sizeUnits: 'meters'
 			}
 		}
-	].filter((config) => config !== null)
+	]
+		.filter((config) => config !== null)
 		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })))
 		.concat(
 			$futurePathData.map((seg, i) => ({
-				id:            `future-path-${i}`,
-				type:          'PathLayer',
-				data:          [{ path: seg.path }],
-				getPath:       (d: any) => d.path,
-				getColor:      _speedColor(seg.speed_kmh),
+				id: `future-path-${i}`,
+				type: 'PathLayer',
+				data: [{ path: seg.path }],
+				getPath: (d: any) => d.path,
+				getColor: _speedColor(seg.speed_kmh),
 				widthMinPixels: 3,
 				widthMaxPixels: 6,
-				widthScale:    3,
-				opacity:       0.6,
-				capRounded:    true,
-				jointRounded:  true,
-				depthTest:     false
+				widthScale: 3,
+				opacity: 0.6,
+				capRounded: true,
+				jointRounded: true,
+				depthTest: false
 			}))
 		);
 
@@ -303,7 +290,11 @@
 		if (_followedId !== null) {
 			const _pos = $LiveData.positions?.[_followedId];
 			if (_pos?.longitude != null && _pos?.latitude != null) {
-				updateFuturePath({ longitude: _pos.longitude, latitude: _pos.latitude, course: _pos.course });
+				updateFuturePath({
+					longitude: _pos.longitude,
+					latitude: _pos.latitude,
+					course: _pos.course
+				});
 			}
 		}
 	}
@@ -371,7 +362,10 @@
 		followRaf = requestAnimationFrame(followTick);
 	}
 	function stopFollowTick() {
-		if (followRaf !== null) { cancelAnimationFrame(followRaf); followRaf = null; }
+		if (followRaf !== null) {
+			cancelAnimationFrame(followRaf);
+			followRaf = null;
+		}
 	}
 
 	// Feed each new fix for the followed device into the buffer.
@@ -418,8 +412,7 @@
 
 		const adjustForMobile = () => {
 			const vh = window.visualViewport?.height ?? window.innerHeight;
-			container.style.height = window.matchMedia('(max-width: 767px)').matches
-				? `${vh}px` : '100%';
+			container.style.height = window.matchMedia('(max-width: 767px)').matches ? `${vh}px` : '100%';
 		};
 		const onViewportChange = () => {
 			if (!map) return;
@@ -429,7 +422,9 @@
 		let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
 		const onDelayedResize = () => {
 			if (resizeTimeout) clearTimeout(resizeTimeout);
-			resizeTimeout = setTimeout(() => { if (map) map.resize(); }, 300);
+			resizeTimeout = setTimeout(() => {
+				if (map) map.resize();
+			}, 300);
 		};
 
 		m.on('load', () => {
@@ -465,7 +460,6 @@
 		followDevice.set(null);
 		flushViewStateToUrl(get(viewStateStore));
 	});
-
 
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
@@ -530,7 +524,6 @@
 		font-size: 1.2em;
 		color: #333;
 	}
-
 
 	:global(.maplibregl-canvas) {
 		outline: none;

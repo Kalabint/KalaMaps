@@ -30,7 +30,6 @@ interface TraccarWSData {
 
 // Variables
 let socket: WebSocket | null = null;
-let reconnectAttempts: number = 0;
 let firstAttemptTime: Date | null = null;
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
@@ -57,7 +56,6 @@ export function openTRCWebSocket(): void {
 
 function onWebSocketOpen(): void {
 	console.log('WebSocket connection opened');
-	reconnectAttempts = 0;
 	websocket_connection_lost.set(false);
 }
 

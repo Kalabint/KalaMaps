@@ -1,21 +1,16 @@
 <script lang="ts">
-	import { routeLayerData, routeInfo, routeActivatedAt, routeEndpoints, followDevice, LiveData } from '$lib/stores/shared';
+	import { routeLayerData, routeInfo, routeActivatedAt, routeEndpoints } from '$lib/stores/shared';
 	import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 	import { fmtDuration, fmtDistance, fmtBounds } from '$lib/utils/route_eta.js';
 	import { rerouteWithCurrentSettings } from '$lib/utils/osrm_router.js';
 
 	const PROFILES: { id: 'car' | 'bike' | 'foot'; label: string; icon: string }[] = [
-		{ id: 'car',  label: 'Car',  icon: 'directions_car'  },
-		{ id: 'bike', label: 'Bike', icon: 'pedal_bike'      },
-		{ id: 'foot', label: 'Walk', icon: 'directions_walk' },
+		{ id: 'car', label: 'Car', icon: 'directions_car' },
+		{ id: 'bike', label: 'Bike', icon: 'pedal_bike' },
+		{ id: 'foot', label: 'Walk', icon: 'directions_walk' }
 	];
 
-	const ROUTE_COLORS = [
-		'rgb(255,50,50)',
-		'rgb(100,50,255)',
-		'rgb(50,255,50)',
-		'rgb(255,255,100)'
-	];
+	const ROUTE_COLORS = ['rgb(255,50,50)', 'rgb(100,50,255)', 'rgb(50,255,50)', 'rgb(255,255,100)'];
 
 	// ── Drag state ────────────────────────────────────────────────────────────
 	let x = 80;
@@ -61,7 +56,7 @@
 	}
 
 	function toggleAlternatives() {
-		routeAlternatives.update(v => !v);
+		routeAlternatives.update((v) => !v);
 		rerouteWithCurrentSettings();
 	}
 
@@ -77,20 +72,20 @@
 	// ── ETA display ───────────────────────────────────────────────────────────
 	function confClass(c: number | null): string {
 		if (c == null) return '';
-		if (c >= 0.8)  return 'high';
-		if (c >= 0.5)  return 'med';
+		if (c >= 0.8) return 'high';
+		if (c >= 0.5) return 'med';
 		return 'low';
 	}
 
 	function confLabel(c: number | null): string {
 		if (c == null) return '';
-		if (c >= 0.8)  return 'High';
-		if (c >= 0.5)  return 'Med';
+		if (c >= 0.8) return 'High';
+		if (c >= 0.5) return 'Med';
 		return 'Low';
 	}
 
 	// ── Active profile meta ───────────────────────────────────────────────────
-	$: activeProfile = PROFILES.find(p => p.id === $routeProfile) ?? PROFILES[0];
+	$: activeProfile = PROFILES.find((p) => p.id === $routeProfile) ?? PROFILES[0];
 
 	// ── Panel visibility (minimize vs clear) ─────────────────────────────────
 	let panelMinimized = false;
@@ -108,203 +103,219 @@
 		panelMinimized = false;
 	}
 
-	$: visible     = $routeLayerData.length > 0;
-	$: hasEps      = $routeEndpoints !== null;
-	$: editingHint = $editingEndpoint === 'start' ? 'Click map for new start'
-	               : $editingEndpoint === 'end'   ? 'Click map for new end'
-	               : null;
+	$: visible = $routeLayerData.length > 0;
+	$: hasEps = $routeEndpoints !== null;
+	$: editingHint =
+		$editingEndpoint === 'start'
+			? 'Click map for new start'
+			: $editingEndpoint === 'end'
+				? 'Click map for new end'
+				: null;
 </script>
 
 {#if visible}
-
-<!-- ── Minimized restore chip ──────────────────────────────────────────── -->
-{#if panelMinimized}
-<div
-	class="route-chip"
-	style="left:{x}px; top:{y}px"
-	on:click={() => panelMinimized = false}
-	role="button"
-	tabindex="0"
-	aria-label="Restore route panel"
->
-	<span class="material-icons chip-icon">{activeProfile.icon}</span>
-	<span class="chip-time">{fmtDuration($routeInfo[0]?.duration ?? null)}</span>
-	<button
-		class="chip-clear-btn"
-		on:click|stopPropagation={clearRoutes}
-		aria-label="Clear route"
-		title="Clear route"
-	>
-		<span class="material-icons">close</span>
-	</button>
-</div>
-
-<!-- ── Full panel ──────────────────────────────────────────────────────── -->
-{:else}
-<div
-	class="route-panel"
-	class:dragging
-	style="left:{x}px; top:{y}px"
-	bind:this={panelEl}
-	on:pointerdown={onPointerDown}
-	on:pointermove={onPointerMove}
-	on:pointerup={onPointerUp}
-	role="complementary"
-	aria-label="Route info"
->
-	<!-- Header / drag handle -->
-	<div class="panel-header">
-		<span class="drag-hint material-icons">drag_indicator</span>
-		<span class="header-label">Route</span>
-
-		<!-- Compact profile + alt indicator when collapsed -->
-		{#if !settingsOpen}
-			<button
-				class="compact-profile-btn"
-				on:click={() => settingsOpen = true}
-				title="Edit route settings"
-				aria-label="Expand route settings"
-			>
-				<span class="material-icons">{activeProfile.icon}</span>
-				{#if $routeAlternatives}
-					<span class="alt-pip" title="Alternatives on"></span>
-				{/if}
-			</button>
-		{/if}
-
-		<button
-			class="chevron-btn"
-			on:click={() => settingsOpen = !settingsOpen}
-			aria-label={settingsOpen ? 'Collapse settings' : 'Expand settings'}
-			title={settingsOpen ? 'Collapse' : 'Settings'}
+	<!-- ── Minimized restore chip ──────────────────────────────────────────── -->
+	{#if panelMinimized}
+		<div
+			class="route-chip"
+			style="left:{x}px; top:{y}px"
+			on:click={() => (panelMinimized = false)}
+			role="button"
+			tabindex="0"
+			aria-label="Restore route panel"
 		>
-			<span class="material-icons">{settingsOpen ? 'expand_less' : 'tune'}</span>
-		</button>
-
-		<!-- Minimize (hide panel, keep route) -->
-		<button class="minimize-btn" on:click={() => panelMinimized = true} aria-label="Minimize panel" title="Minimize">
-			<span class="material-icons">minimize</span>
-		</button>
-
-		<!-- Clear route -->
-		<button class="close-btn" on:click={clearRoutes} aria-label="Clear route" title="Clear route">
-			<span class="material-icons">delete_outline</span>
-		</button>
-	</div>
-
-	<!-- Collapsible settings ─────────────────────────────────────────────── -->
-	{#if settingsOpen}
-		<!-- Transport profile selector -->
-		<div class="profile-row">
-			{#each PROFILES as p}
-				<button
-					class="profile-btn"
-					class:active={$routeProfile === p.id}
-					on:click={() => selectProfile(p.id)}
-					disabled={!hasEps}
-					title={p.label}
-				>
-					<span class="material-icons">{p.icon}</span>
-					<span class="profile-label">{p.label}</span>
-				</button>
-			{/each}
-		</div>
-
-		<!-- Alternatives toggle -->
-		<div class="alts-row">
-			<span class="row-label">Alternatives</span>
+			<span class="material-icons chip-icon">{activeProfile.icon}</span>
+			<span class="chip-time">{fmtDuration($routeInfo[0]?.duration ?? null)}</span>
 			<button
-				class="toggle-btn"
-				class:on={$routeAlternatives}
-				on:click={toggleAlternatives}
-				disabled={!hasEps}
-				aria-pressed={$routeAlternatives}
-				aria-label="Show alternative routes"
+				class="chip-clear-btn"
+				on:click|stopPropagation={clearRoutes}
+				aria-label="Clear route"
+				title="Clear route"
 			>
-				<span class="toggle-thumb"></span>
+				<span class="material-icons">close</span>
 			</button>
 		</div>
-	{/if}
 
-	<div class="divider"></div>
+		<!-- ── Full panel ──────────────────────────────────────────────────────── -->
+	{:else}
+		<div
+			class="route-panel"
+			class:dragging
+			style="left:{x}px; top:{y}px"
+			bind:this={panelEl}
+			on:pointerdown={onPointerDown}
+			on:pointermove={onPointerMove}
+			on:pointerup={onPointerUp}
+			role="complementary"
+			aria-label="Route info"
+		>
+			<!-- Header / drag handle -->
+			<div class="panel-header">
+				<span class="drag-hint material-icons">drag_indicator</span>
+				<span class="header-label">Route</span>
 
-	<!-- Per-route rows -->
-	{#each $routeLayerData as _layer, i}
-		{@const info = $routeInfo[i]}
-		<div class="route-row">
-			<span class="color-dot" style="background:{ROUTE_COLORS[i] ?? '#888'}"></span>
-			<div class="route-times">
-				<span class="osrm-time">{fmtDuration(info?.duration ?? null)}</span>
-				<span class="distance">{fmtDistance(info?.distance ?? null)}</span>
+				<!-- Compact profile + alt indicator when collapsed -->
+				{#if !settingsOpen}
+					<button
+						class="compact-profile-btn"
+						on:click={() => (settingsOpen = true)}
+						title="Edit route settings"
+						aria-label="Expand route settings"
+					>
+						<span class="material-icons">{activeProfile.icon}</span>
+						{#if $routeAlternatives}
+							<span class="alt-pip" title="Alternatives on"></span>
+						{/if}
+					</button>
+				{/if}
+
+				<button
+					class="chevron-btn"
+					on:click={() => (settingsOpen = !settingsOpen)}
+					aria-label={settingsOpen ? 'Collapse settings' : 'Expand settings'}
+					title={settingsOpen ? 'Collapse' : 'Settings'}
+				>
+					<span class="material-icons">{settingsOpen ? 'expand_less' : 'tune'}</span>
+				</button>
+
+				<!-- Minimize (hide panel, keep route) -->
+				<button
+					class="minimize-btn"
+					on:click={() => (panelMinimized = true)}
+					aria-label="Minimize panel"
+					title="Minimize"
+				>
+					<span class="material-icons">minimize</span>
+				</button>
+
+				<!-- Clear route -->
+				<button
+					class="close-btn"
+					on:click={clearRoutes}
+					aria-label="Clear route"
+					title="Clear route"
+				>
+					<span class="material-icons">delete_outline</span>
+				</button>
 			</div>
 
-			{#if i === 0}
-				<div class="eta-col">
-					{#if info?.eta_s === null}
-						<span class="eta-fetching">fetching…</span>
-					{:else if info?.eta_s === undefined}
-						<span class="eta-unavail">unavail.</span>
-					{:else if info?.eta_s != null}
-						<span class="eta-label">hist.</span>
-						<span class="eta-value">{fmtDuration(info.eta_s)}</span>
-						{@const bounds = fmtBounds(info.eta_s, info.eta_min_s, info.eta_max_s)}
-						{#if bounds}
-							<span class="eta-bounds">{bounds}</span>
-						{/if}
-						{#if info.confidence != null}
-							<span class="conf-badge {confClass(info.confidence)}">{confLabel(info.confidence)}</span>
-						{/if}
+			<!-- Collapsible settings ─────────────────────────────────────────────── -->
+			{#if settingsOpen}
+				<!-- Transport profile selector -->
+				<div class="profile-row">
+					{#each PROFILES as p}
+						<button
+							class="profile-btn"
+							class:active={$routeProfile === p.id}
+							on:click={() => selectProfile(p.id)}
+							disabled={!hasEps}
+							title={p.label}
+						>
+							<span class="material-icons">{p.icon}</span>
+							<span class="profile-label">{p.label}</span>
+						</button>
+					{/each}
+				</div>
+
+				<!-- Alternatives toggle -->
+				<div class="alts-row">
+					<span class="row-label">Alternatives</span>
+					<button
+						class="toggle-btn"
+						class:on={$routeAlternatives}
+						on:click={toggleAlternatives}
+						disabled={!hasEps}
+						aria-pressed={$routeAlternatives}
+						aria-label="Show alternative routes"
+					>
+						<span class="toggle-thumb"></span>
+					</button>
+				</div>
+			{/if}
+
+			<div class="divider"></div>
+
+			<!-- Per-route rows -->
+			{#each $routeLayerData as _layer, i}
+				{@const info = $routeInfo[i]}
+				<div class="route-row">
+					<span class="color-dot" style="background:{ROUTE_COLORS[i] ?? '#888'}"></span>
+					<div class="route-times">
+						<span class="osrm-time">{fmtDuration(info?.duration ?? null)}</span>
+						<span class="distance">{fmtDistance(info?.distance ?? null)}</span>
+					</div>
+
+					{#if i === 0}
+						<div class="eta-col">
+							{#if info?.eta_s === null}
+								<span class="eta-fetching">fetching…</span>
+							{:else if info?.eta_s === undefined}
+								<span class="eta-unavail">unavail.</span>
+							{:else if info?.eta_s != null}
+								<span class="eta-label">hist.</span>
+								<span class="eta-value">{fmtDuration(info.eta_s)}</span>
+								{@const bounds = fmtBounds(info.eta_s, info.eta_min_s, info.eta_max_s)}
+								{#if bounds}
+									<span class="eta-bounds">{bounds}</span>
+								{/if}
+								{#if info.confidence != null}
+									<span class="conf-badge {confClass(info.confidence)}"
+										>{confLabel(info.confidence)}</span
+									>
+								{/if}
+							{/if}
+						</div>
 					{/if}
+				</div>
+			{/each}
+
+			<!-- Endpoint section -->
+			{#if $routeEndpoints}
+				<div class="divider thin"></div>
+				<div class="endpoints">
+					<div class="ep-row" class:editing={$editingEndpoint === 'start'}>
+						<span class="ep-dot ep-start material-icons">radio_button_checked</span>
+						<span class="ep-coord">{fmtCoord($routeEndpoints.start)}</span>
+						<button
+							class="ep-edit-btn"
+							class:active={$editingEndpoint === 'start'}
+							on:click={() => startEditEndpoint('start')}
+							title="Change start point"
+							aria-label="Edit start point"
+						>
+							<span class="material-icons"
+								>{$editingEndpoint === 'start' ? 'close' : 'edit_location'}</span
+							>
+						</button>
+					</div>
+					<div class="ep-connector"></div>
+					<div class="ep-row" class:editing={$editingEndpoint === 'end'}>
+						<span class="ep-dot ep-end material-icons">place</span>
+						<span class="ep-coord">{fmtCoord($routeEndpoints.end)}</span>
+						<button
+							class="ep-edit-btn"
+							class:active={$editingEndpoint === 'end'}
+							on:click={() => startEditEndpoint('end')}
+							title="Change end point"
+							aria-label="Edit end point"
+						>
+							<span class="material-icons"
+								>{$editingEndpoint === 'end' ? 'close' : 'edit_location'}</span
+							>
+						</button>
+					</div>
+				</div>
+			{/if}
+
+			<!-- Map-click hint when editing an endpoint -->
+			{#if editingHint}
+				<div class="editing-hint">
+					<span class="material-icons hint-icon">touch_app</span>
+					{editingHint}
 				</div>
 			{/if}
 		</div>
-	{/each}
-
-	<!-- Endpoint section -->
-	{#if $routeEndpoints}
-		<div class="divider thin"></div>
-		<div class="endpoints">
-			<div class="ep-row" class:editing={$editingEndpoint === 'start'}>
-				<span class="ep-dot ep-start material-icons">radio_button_checked</span>
-				<span class="ep-coord">{fmtCoord($routeEndpoints.start)}</span>
-				<button
-					class="ep-edit-btn"
-					class:active={$editingEndpoint === 'start'}
-					on:click={() => startEditEndpoint('start')}
-					title="Change start point"
-					aria-label="Edit start point"
-				>
-					<span class="material-icons">{$editingEndpoint === 'start' ? 'close' : 'edit_location'}</span>
-				</button>
-			</div>
-			<div class="ep-connector"></div>
-			<div class="ep-row" class:editing={$editingEndpoint === 'end'}>
-				<span class="ep-dot ep-end material-icons">place</span>
-				<span class="ep-coord">{fmtCoord($routeEndpoints.end)}</span>
-				<button
-					class="ep-edit-btn"
-					class:active={$editingEndpoint === 'end'}
-					on:click={() => startEditEndpoint('end')}
-					title="Change end point"
-					aria-label="Edit end point"
-				>
-					<span class="material-icons">{$editingEndpoint === 'end' ? 'close' : 'edit_location'}</span>
-				</button>
-			</div>
-		</div>
 	{/if}
-
-	<!-- Map-click hint when editing an endpoint -->
-	{#if editingHint}
-		<div class="editing-hint">
-			<span class="material-icons hint-icon">touch_app</span>
-			{editingHint}
-		</div>
-	{/if}
-
-</div>
-{/if}
-
 {/if}
 
 <style>
@@ -339,7 +350,9 @@
 		margin-bottom: 10px;
 		cursor: grab;
 	}
-	.route-panel.dragging .panel-header { cursor: grabbing; }
+	.route-panel.dragging .panel-header {
+		cursor: grabbing;
+	}
 
 	.drag-hint {
 		font-size: 16px;
@@ -370,7 +383,9 @@
 		line-height: 1;
 		flex-shrink: 0;
 	}
-	.compact-profile-btn .material-icons { font-size: 16px; }
+	.compact-profile-btn .material-icons {
+		font-size: 16px;
+	}
 
 	/* Small dot indicating alternatives are on */
 	.alt-pip {
@@ -381,7 +396,7 @@
 		height: 7px;
 		border-radius: 50%;
 		background: #6faff5;
-		border: 1px solid rgba(20,20,20,0.88);
+		border: 1px solid rgba(20, 20, 20, 0.88);
 	}
 
 	.chevron-btn {
@@ -395,8 +410,12 @@
 		flex-shrink: 0;
 		transition: color 0.15s;
 	}
-	.chevron-btn:hover { color: #aaa; }
-	.chevron-btn .material-icons { font-size: 18px; }
+	.chevron-btn:hover {
+		color: #aaa;
+	}
+	.chevron-btn .material-icons {
+		font-size: 18px;
+	}
 
 	.minimize-btn {
 		background: none;
@@ -411,8 +430,12 @@
 		/* align the minimize bar icon visually */
 		padding-bottom: 4px;
 	}
-	.minimize-btn:hover { color: #aaa; }
-	.minimize-btn .material-icons { font-size: 18px; }
+	.minimize-btn:hover {
+		color: #aaa;
+	}
+	.minimize-btn .material-icons {
+		font-size: 18px;
+	}
 
 	.close-btn {
 		background: none;
@@ -425,8 +448,12 @@
 		line-height: 1;
 		transition: color 0.15s;
 	}
-	.close-btn:hover { color: #f47474; }
-	.close-btn .material-icons { font-size: 16px; }
+	.close-btn:hover {
+		color: #f47474;
+	}
+	.close-btn .material-icons {
+		font-size: 16px;
+	}
 
 	/* ── Minimized restore chip ─────────────────────────────────────────────── */
 	.route-chip {
@@ -445,9 +472,14 @@
 		box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
 		transition: background 0.15s;
 	}
-	.route-chip:hover { background: rgba(35, 35, 35, 0.95); }
+	.route-chip:hover {
+		background: rgba(35, 35, 35, 0.95);
+	}
 
-	.chip-icon { font-size: 16px; color: #6faff5; }
+	.chip-icon {
+		font-size: 16px;
+		color: #6faff5;
+	}
 
 	.chip-time {
 		font-size: 13px;
@@ -465,10 +497,17 @@
 		display: flex;
 		align-items: center;
 		border-radius: 50%;
-		transition: color 0.15s, background 0.15s;
+		transition:
+			color 0.15s,
+			background 0.15s;
 	}
-	.chip-clear-btn:hover { color: #f47474; background: rgba(255,255,255,0.06); }
-	.chip-clear-btn .material-icons { font-size: 14px; }
+	.chip-clear-btn:hover {
+		color: #f47474;
+		background: rgba(255, 255, 255, 0.06);
+	}
+	.chip-clear-btn .material-icons {
+		font-size: 14px;
+	}
 
 	/* ── Profile selector ───────────────────────────────────────────────────── */
 	.profile-row {
@@ -492,10 +531,17 @@
 		font-family: inherit;
 		font-size: 10px;
 		font-weight: 500;
-		transition: background 0.15s, color 0.15s, border-color 0.15s;
+		transition:
+			background 0.15s,
+			color 0.15s,
+			border-color 0.15s;
 	}
-	.profile-btn .material-icons { font-size: 18px; }
-	.profile-label { font-size: 10px; }
+	.profile-btn .material-icons {
+		font-size: 18px;
+	}
+	.profile-label {
+		font-size: 10px;
+	}
 
 	.profile-btn:hover:not(:disabled) {
 		background: rgba(255, 255, 255, 0.12);
@@ -506,7 +552,10 @@
 		border-color: rgba(26, 115, 232, 0.6);
 		color: #6faff5;
 	}
-	.profile-btn:disabled { opacity: 0.35; cursor: default; }
+	.profile-btn:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
 
 	/* ── Alternatives toggle ────────────────────────────────────────────────── */
 	.alts-row {
@@ -515,7 +564,10 @@
 		justify-content: space-between;
 	}
 
-	.row-label { font-size: 12px; color: #999; }
+	.row-label {
+		font-size: 12px;
+		color: #999;
+	}
 
 	.toggle-btn {
 		position: relative;
@@ -529,8 +581,13 @@
 		transition: background 0.2s;
 		flex-shrink: 0;
 	}
-	.toggle-btn.on { background: rgba(26, 115, 232, 0.7); }
-	.toggle-btn:disabled { opacity: 0.35; cursor: default; }
+	.toggle-btn.on {
+		background: rgba(26, 115, 232, 0.7);
+	}
+	.toggle-btn:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
 
 	.toggle-thumb {
 		position: absolute;
@@ -540,10 +597,12 @@
 		height: 16px;
 		border-radius: 50%;
 		background: #fff;
-		box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 		transition: transform 0.2s;
 	}
-	.toggle-btn.on .toggle-thumb { transform: translateX(16px); }
+	.toggle-btn.on .toggle-thumb {
+		transform: translateX(16px);
+	}
 
 	/* ── Divider ────────────────────────────────────────────────────────────── */
 	.divider {
@@ -551,7 +610,9 @@
 		background: rgba(255, 255, 255, 0.1);
 		margin: 10px 0;
 	}
-	.divider.thin { margin: 8px 0; }
+	.divider.thin {
+		margin: 8px 0;
+	}
 
 	/* ── Route rows ─────────────────────────────────────────────────────────── */
 	.route-row {
@@ -576,8 +637,15 @@
 		flex: 1;
 	}
 
-	.osrm-time { font-weight: 600; font-size: 14px; color: #eee; }
-	.distance  { font-size: 11px; color: #777; }
+	.osrm-time {
+		font-weight: 600;
+		font-size: 14px;
+		color: #eee;
+	}
+	.distance {
+		font-size: 11px;
+		color: #777;
+	}
 
 	/* ── ETA column ─────────────────────────────────────────────────────────── */
 	.eta-col {
@@ -588,10 +656,27 @@
 		min-width: 66px;
 	}
 
-	.eta-fetching { font-size: 11px; color: #555; font-style: italic; }
-	.eta-unavail  { font-size: 11px; color: #555; font-style: italic; }
-	.eta-label    { font-size: 10px; color: #666; text-transform: uppercase; letter-spacing: 0.04em; }
-	.eta-value    { font-size: 13px; font-weight: 600; color: #ccc; }
+	.eta-fetching {
+		font-size: 11px;
+		color: #555;
+		font-style: italic;
+	}
+	.eta-unavail {
+		font-size: 11px;
+		color: #555;
+		font-style: italic;
+	}
+	.eta-label {
+		font-size: 10px;
+		color: #666;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.eta-value {
+		font-size: 13px;
+		font-weight: 600;
+		color: #ccc;
+	}
 
 	.eta-bounds {
 		font-size: 10px;
@@ -606,9 +691,18 @@
 		padding: 1px 4px;
 		border-radius: 3px;
 	}
-	.conf-badge.high { background: rgba(30, 142, 62, 0.3);  color: #5cd87a; }
-	.conf-badge.med  { background: rgba(180, 100, 0, 0.3);  color: #e8a838; }
-	.conf-badge.low  { background: rgba(197, 34, 31, 0.3);  color: #f47474; }
+	.conf-badge.high {
+		background: rgba(30, 142, 62, 0.3);
+		color: #5cd87a;
+	}
+	.conf-badge.med {
+		background: rgba(180, 100, 0, 0.3);
+		color: #e8a838;
+	}
+	.conf-badge.low {
+		background: rgba(197, 34, 31, 0.3);
+		color: #f47474;
+	}
 
 	/* ── Endpoint section ───────────────────────────────────────────────────── */
 	.endpoints {
@@ -637,8 +731,12 @@
 		width: 16px;
 		text-align: center;
 	}
-	.ep-start { color: #4caf50; }
-	.ep-end   { color: #f47474; }
+	.ep-start {
+		color: #4caf50;
+	}
+	.ep-end {
+		color: #f47474;
+	}
 
 	.ep-connector {
 		width: 1px;
@@ -673,9 +771,15 @@
 		margin: -14px -14px -14px 0;
 		transition: color 0.15s;
 	}
-	.ep-edit-btn .material-icons { font-size: 16px; }
-	.ep-edit-btn:hover { color: #aaa; }
-	.ep-edit-btn.active { color: #6faff5; }
+	.ep-edit-btn .material-icons {
+		font-size: 16px;
+	}
+	.ep-edit-btn:hover {
+		color: #aaa;
+	}
+	.ep-edit-btn.active {
+		color: #6faff5;
+	}
 
 	/* ── Map-click hint ─────────────────────────────────────────────────────── */
 	.editing-hint {
@@ -692,10 +796,17 @@
 		animation: pulse-border 1.5s ease-in-out infinite;
 	}
 
-	.hint-icon { font-size: 14px; }
+	.hint-icon {
+		font-size: 14px;
+	}
 
 	@keyframes pulse-border {
-		0%, 100% { border-color: rgba(26, 115, 232, 0.3); }
-		50%       { border-color: rgba(26, 115, 232, 0.7); }
+		0%,
+		100% {
+			border-color: rgba(26, 115, 232, 0.3);
+		}
+		50% {
+			border-color: rgba(26, 115, 232, 0.7);
+		}
 	}
 </style>

@@ -33,20 +33,24 @@ export const routeLayerData = writable<any[]>([]);
 export const routePoints = writable<any[]>([]);
 
 // Per-route ETA info (index matches routeLayerData)
-export const routeInfo = writable<{
-	duration: number;           // OSRM duration in seconds
-	distance: number;           // OSRM distance in metres
-	coords: number[][];         // full route geometry [lon, lat, z]
-	eta_s: number | null | undefined;
-	eta_min_s: number | null;
-	eta_max_s: number | null;
-	p50_speed_kmh: number | null;
-	confidence: number | null;
-	eta_profile: number[] | null; // seconds remaining at each coord index (from fuposta)
-}[]>([]);
+export const routeInfo = writable<
+	{
+		duration: number; // OSRM duration in seconds
+		distance: number; // OSRM distance in metres
+		coords: number[][]; // full route geometry [lon, lat, z]
+		eta_s: number | null | undefined;
+		eta_min_s: number | null;
+		eta_max_s: number | null;
+		p50_speed_kmh: number | null;
+		confidence: number | null;
+		eta_profile: number[] | null; // seconds remaining at each coord index (from fuposta)
+	}[]
+>([]);
 
 // Last used start/end for re-routing on profile/alternatives change
-export const routeEndpoints = writable<{ start: [number, number]; end: [number, number] } | null>(null);
+export const routeEndpoints = writable<{ start: [number, number]; end: [number, number] } | null>(
+	null
+);
 
 // Wall-clock timestamp (Date.now()) when the current route was activated
 export const routeActivatedAt = writable<number | null>(null);

@@ -11,7 +11,7 @@ function currentHourOfWeek(): number {
  * Approximates the H3-aligned bins as evenly spaced at 30° intervals.
  */
 export function angleToBin(angle: number): number {
-	return Math.round(((angle % 360) + 360) % 360 / 30) % 12;
+	return Math.round((((angle % 360) + 360) % 360) / 30) % 12;
 }
 
 /** 0–167: day_of_week * 24 + hour (Mon=0). Controls which time slice is displayed. */

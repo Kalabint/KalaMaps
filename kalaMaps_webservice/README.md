@@ -11,6 +11,7 @@ npm install
 # launch the dev server (auto-opens browser)
 npm run dev -- --open
 ```
+
 The application runs at `http://localhost:5173` (or `https://localhost:5173` when started with `--https`) and reloads on code changes.
 
 ## Building & Preview
@@ -24,7 +25,6 @@ npm run preview
 ```
 
 > Deploying outside the provided docker-compose stack? Ensure you build with the Node adapter (`@sveltejs/adapter-node`, already in `devDependencies`).
-
 
 ## Features
 
@@ -52,12 +52,14 @@ npm run preview
 ## Installation
 
 1. Clone the repository:
+
    ```bash
    git clone <repository-url>
    cd kalaMaps_webservice
    ```
 
 2. Install dependencies:
+
    ```bash
    npm install
    ```
@@ -71,6 +73,7 @@ npm run preview
 ## Testing
 
 Run unit tests:
+
 ```bash
 npm test
 
@@ -93,10 +96,12 @@ npm run format
 The repository root contains a full `docker-compose.yml` that spins up **all** required services (Traccar server, PostGIS, GeoServer, web-service, etc.).
 
 ### Quick start
+
 ```bash
 # from repo root
 docker compose up -d
 ```
+
 The web UI will be available behind Traefik at the hostnames configured in the compose labels.
 
 If you only need the web service without the supporting stack you can still run it standalone (`npm run build && npm run start`), but the recommended approach for production is the compose stack.
@@ -106,6 +111,7 @@ If you only need the web service without the supporting stack you can still run 
 ## Roadmap & Progress
 
 ### Completed ✅
+
 - Authentication flow and session management
 - Login and dashboard pages
 - Basic OpenStreetMap view with device markers
@@ -115,6 +121,7 @@ If you only need the web service without the supporting stack you can still run 
 - Historical tracks integration with map
 
 ### In Progress 🚧
+
 - Device info tooltips and map style switching
 - Vector Tile `h3_stats` layer (working, needs to be optimized)
 - Performance optimisations (PostGIS tuning, server caching)
@@ -122,6 +129,7 @@ If you only need the web service without the supporting stack you can still run 
 - Infrastructure cleanup (removed MobilityDB, Trackintel, Nginx; open: GeoServer, integrate Fuposta)
 
 ### Planned ⏳
+
 - Advanced features (route planning, reports, analytics)
 - Comprehensive test coverage & user documentation
 

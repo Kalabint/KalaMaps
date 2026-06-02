@@ -15,24 +15,29 @@
 // Consumers (live /map, /trip-replay) own their clock and feed it the sample time.
 
 export interface FollowFix {
-	ts: number;        // epoch ms (live) or path-time ms (replay) — caller's clock
+	ts: number; // epoch ms (live) or path-time ms (replay) — caller's clock
 	lat: number;
 	lng: number;
-	course?: number;   // GPS heading 0–360; 0/undefined → derived from motion
-	speed?: number;    // km/h
+	course?: number; // GPS heading 0–360; 0/undefined → derived from motion
+	speed?: number; // km/h
 }
 
 export interface FollowSample {
 	latitude: number;
 	longitude: number;
-	course?: number;   // resolved heading (interpolated or derived); undefined if unknown
-	speed: number;     // km/h
+	course?: number; // resolved heading (interpolated or derived); undefined if unknown
+	speed: number; // km/h
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Clockwise-from-north bearing between two lat/lng points. */
-function bearingBetween(lat1: number, lng1: number, lat2: number, lng2: number): number | undefined {
+function bearingBetween(
+	lat1: number,
+	lng1: number,
+	lat2: number,
+	lng2: number
+): number | undefined {
 	const mPerDegLng = Math.cos((lat1 * Math.PI) / 180);
 	const e = (lng2 - lng1) * mPerDegLng;
 	const n = lat2 - lat1;
@@ -76,21 +81,36 @@ export function interpolateFix(samples: FollowFix[], ts: number): FollowSample |
 		return { latitude: s.lat, longitude: s.lng, course: s.course, speed: s.speed ?? 0 };
 	}
 	if (ts <= samples[0].ts) {
-		const a = samples[0], b = samples[1];
-		return { latitude: a.lat, longitude: a.lng, course: resolveCourse(a, b, 0), speed: a.speed ?? 0 };
+		const a = samples[0],
+			b = samples[1];
+		return {
+			latitude: a.lat,
+			longitude: a.lng,
+			course: resolveCourse(a, b, 0),
+			speed: a.speed ?? 0
+		};
 	}
 	if (ts >= samples[n - 1].ts) {
-		const a = samples[n - 2], b = samples[n - 1];
-		return { latitude: b.lat, longitude: b.lng, course: resolveCourse(a, b, 1), speed: b.speed ?? 0 };
+		const a = samples[n - 2],
+			b = samples[n - 1];
+		return {
+			latitude: b.lat,
+			longitude: b.lng,
+			course: resolveCourse(a, b, 1),
+			speed: b.speed ?? 0
+		};
 	}
 
 	// Binary search: largest lo with samples[lo].ts <= ts.
-	let lo = 0, hi = n - 1;
+	let lo = 0,
+		hi = n - 1;
 	while (lo + 1 < hi) {
 		const mid = (lo + hi) >> 1;
-		if (samples[mid].ts <= ts) lo = mid; else hi = mid;
+		if (samples[mid].ts <= ts) lo = mid;
+		else hi = mid;
 	}
-	const a = samples[lo], b = samples[lo + 1];
+	const a = samples[lo],
+		b = samples[lo + 1];
 	const span = b.ts - a.ts;
 	const t = span > 0 ? (ts - a.ts) / span : 0;
 	return {
@@ -106,7 +126,7 @@ export class FollowEngine {
 	private static readonly LAG_MIN_MS = 250;
 	private static readonly LAG_MAX_MS = 7500;
 	private static readonly LAG_K = 1.75;
-	private static readonly DT_EMA_ALPHA = 0.1;   // smooth abrupt rate shifts
+	private static readonly DT_EMA_ALPHA = 0.1; // smooth abrupt rate shifts
 	private static readonly MAX_BUFFER_MS = 30_000;
 
 	private buf: FollowFix[] = [];
@@ -116,7 +136,7 @@ export class FollowEngine {
 	push(fix: FollowFix): void {
 		const last = this.buf[this.buf.length - 1];
 		if (last) {
-			if (fix.ts <= last.ts) return;                      // out of order / dup time
+			if (fix.ts <= last.ts) return; // out of order / dup time
 			if (fix.lat === last.lat && fix.lng === last.lng) return; // not moved → don't pollute dt/buffer
 			const dt = fix.ts - last.ts;
 			this.dtEmaMs = this.dtEmaMs
@@ -130,7 +150,11 @@ export class FollowEngine {
 
 	/** Recommended trailing lag for the live clock (ms). Replay uses its own path-time lag. */
 	get lagMs(): number {
-		return clamp(this.dtEmaMs * FollowEngine.LAG_K, FollowEngine.LAG_MIN_MS, FollowEngine.LAG_MAX_MS);
+		return clamp(
+			this.dtEmaMs * FollowEngine.LAG_K,
+			FollowEngine.LAG_MIN_MS,
+			FollowEngine.LAG_MAX_MS
+		);
 	}
 
 	/** Camera target at sample time `ts` (caller's clock). Null if no data. */

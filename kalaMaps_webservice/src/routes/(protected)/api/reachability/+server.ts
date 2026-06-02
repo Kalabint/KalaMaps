@@ -11,8 +11,8 @@ export const GET = async (event: RequestEvent) => {
 	const { url } = event;
 	const reqId = genReqId();
 
-	const lat     = url.searchParams.get('lat');
-	const lon     = url.searchParams.get('lon');
+	const lat = url.searchParams.get('lat');
+	const lon = url.searchParams.get('lon');
 	const minutes = url.searchParams.get('minutes');
 
 	if (!lat || !lon) {
@@ -27,11 +27,14 @@ export const GET = async (event: RequestEvent) => {
 	logger.debug(`API /reachability PROXY [${reqId}]`, { url: upstream.toString() });
 
 	try {
-		const res  = await fetch(upstream.toString());
+		const res = await fetch(upstream.toString());
 		const data = await res.json();
 
 		if (!res.ok) {
-			logger.error(`API /reachability PROXY [${reqId}]: upstream error`, { status: res.status, data });
+			logger.error(`API /reachability PROXY [${reqId}]: upstream error`, {
+				status: res.status,
+				data
+			});
 			return json(data, { status: res.status });
 		}
 

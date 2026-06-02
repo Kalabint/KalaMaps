@@ -12,9 +12,9 @@
 		(d.deviceId ?? d.id) as number;
 
 	function selectDevice(deviceId: number) {
-		selectedDeviceIDs.update(ids => {
+		selectedDeviceIDs.update((ids) => {
 			if (ids.includes(deviceId)) {
-				return ids.filter(id => id !== deviceId);
+				return ids.filter((id) => id !== deviceId);
 			} else {
 				return [...ids, deviceId];
 			}
@@ -33,15 +33,20 @@
 			<div class="search-header">Search Results ({devices.length})</div>
 			{#each devices as device}
 				{@const deviceId = getDeviceId(device)}
-				<div class="search-result-item" 
-					 class:selected={$selectedDeviceIDs.includes(deviceId)}
-					 on:click={() => followDeviceHandler(deviceId)}
-					 on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? followDeviceHandler(deviceId) : null)}>
+				<div
+					class="search-result-item"
+					class:selected={$selectedDeviceIDs.includes(deviceId)}
+					on:click={() => followDeviceHandler(deviceId)}
+					on:keydown={(e) =>
+						e.key === 'Enter' || e.key === ' ' ? followDeviceHandler(deviceId) : null}
+				>
 					<div class="device-info">
-						<input type="checkbox" 
-							   checked={$selectedDeviceIDs.includes(deviceId)}
-							   on:change={() => selectDevice(deviceId)}
-							   on:click|stopPropagation />
+						<input
+							type="checkbox"
+							checked={$selectedDeviceIDs.includes(deviceId)}
+							on:change={() => selectDevice(deviceId)}
+							on:click|stopPropagation
+						/>
 						<span class="device-name">{device.name ?? `Device ${deviceId}`}</span>
 					</div>
 					<div class="device-meta">{device.uniqueId ?? `ID: ${deviceId}`}</div>

@@ -201,7 +201,9 @@ export function buildTileUrls(
 	}
 
 	return bins.flatMap((b) =>
-		parentTiles.map(([sz, sx, sy]) => `/api/h3-cells/${sz}/${sx}/${sy}?time_bin=${b}${colStr}${dirStr}`)
+		parentTiles.map(
+			([sz, sx, sy]) => `/api/h3-cells/${sz}/${sx}/${sy}?time_bin=${b}${colStr}${dirStr}`
+		)
 	);
 }
 
@@ -209,8 +211,7 @@ export function buildTileUrls(
 export function viewportCenterTiles(map: maplibregl.Map, z: number): [number, number][] {
 	const [cx, cy] = tileXY(map.getCenter().lng, map.getCenter().lat, z);
 	const tiles: [number, number][] = [];
-	for (let dx = -1; dx <= 1; dx++)
-		for (let dy = -1; dy <= 1; dy++) tiles.push([cx + dx, cy + dy]);
+	for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) tiles.push([cx + dx, cy + dy]);
 	return tiles;
 }
 
@@ -220,7 +221,6 @@ export function viewportAllTiles(map: maplibregl.Map, z: number): [number, numbe
 	const [x0, y0] = tileXY(bounds.getWest(), bounds.getNorth(), z);
 	const [x1, y1] = tileXY(bounds.getEast(), bounds.getSouth(), z);
 	const tiles: [number, number][] = [];
-	for (let tx = x0; tx <= x1; tx++)
-		for (let ty = y0; ty <= y1; ty++) tiles.push([tx, ty]);
+	for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) tiles.push([tx, ty]);
 	return tiles;
 }

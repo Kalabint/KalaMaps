@@ -82,9 +82,13 @@ class SessionCache {
 			return { data: null, needsUserRefresh: true, needsDeviceRefresh: true };
 		}
 
-		const needsUserRefresh = forceRefresh || now - cached.lastRefreshed > this.USER_DATA_REFRESH_INTERVAL_MS;
+		const needsUserRefresh =
+			forceRefresh || now - cached.lastRefreshed > this.USER_DATA_REFRESH_INTERVAL_MS;
 		const timeSinceDevices = cached.devicesTimestamp ? now - cached.devicesTimestamp : Infinity;
-		const needsDeviceRefresh = forceRefresh || !cached.devicesTimestamp || timeSinceDevices > this.DEVICE_LIST_REFRESH_INTERVAL_MS;
+		const needsDeviceRefresh =
+			forceRefresh ||
+			!cached.devicesTimestamp ||
+			timeSinceDevices > this.DEVICE_LIST_REFRESH_INTERVAL_MS;
 
 		logger.debug('CACHE GET: hit', { sessionId, needsUserRefresh, needsDeviceRefresh });
 

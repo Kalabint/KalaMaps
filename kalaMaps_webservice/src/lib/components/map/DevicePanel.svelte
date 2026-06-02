@@ -22,8 +22,6 @@
 		toggleDevice: { deviceId: number; checked: boolean };
 	}>();
 
-
-
 	const toggleCheckbox = (deviceId: number, checked: boolean) => {
 		dispatch('toggleDevice', { deviceId, checked });
 	};

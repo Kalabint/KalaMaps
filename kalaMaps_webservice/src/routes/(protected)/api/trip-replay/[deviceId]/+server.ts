@@ -19,14 +19,15 @@ function detailLabel(tableName: string): string {
 }
 
 export async function GET(event: RequestEvent) {
-	const { params, url, locals } = event;
+	const { params, url } = event;
 
 	const deviceId = parseInt(params.deviceId!);
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
 
 	const authResult = await authenticateAndAuthorize(event, event.fetch);
 	if (!authResult.authorized) throw error(401, authResult.reason || 'Unauthorized');
-	if (!authResult.allowedDeviceIds?.includes(deviceId)) throw error(403, 'Not authorised for this device');
+	if (!authResult.allowedDeviceIds?.includes(deviceId))
+		throw error(403, 'Not authorised for this device');
 
 	const fromParam = url.searchParams.get('from');
 	const toParam = url.searchParams.get('to');
@@ -58,17 +59,22 @@ export async function GET(event: RequestEvent) {
 	const client = await pool.connect();
 	try {
 		const result = await client.query(sql, [deviceId, from.toISOString(), to.toISOString()]);
-		logger.debug(`Trip replay: ${result.rows.length} pts for device ${deviceId} from ${tableName} (zoom ${zoom})`);
-		return json({
-			metadata: {
-				layer: tableName,
-				detail: detailLabel(tableName),
-				pointCount: result.rows.length
+		logger.debug(
+			`Trip replay: ${result.rows.length} pts for device ${deviceId} from ${tableName} (zoom ${zoom})`
+		);
+		return json(
+			{
+				metadata: {
+					layer: tableName,
+					detail: detailLabel(tableName),
+					pointCount: result.rows.length
+				},
+				positions: result.rows
 			},
-			positions: result.rows
-		}, {
-			headers: { 'Cache-Control': 'private, max-age=60' }
-		});
+			{
+				headers: { 'Cache-Control': 'private, max-age=60' }
+			}
+		);
 	} catch (err: any) {
 		logger.error('Trip replay query error', { error: err.message, table: tableName });
 		throw error(500, 'Failed to load trip data');

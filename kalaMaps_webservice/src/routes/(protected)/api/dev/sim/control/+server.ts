@@ -28,11 +28,12 @@ export async function POST(event: RequestEvent) {
 			const parsedStart = new Date(startServertime);
 			if (isNaN(parsedStart.getTime())) throw error(400, 'Invalid startServertime');
 
-			const resolvedTable: SimTable = SIM_TABLES.includes(table) ? (table as SimTable) : 'tc_positions';
+			const resolvedTable: SimTable = SIM_TABLES.includes(table)
+				? (table as SimTable)
+				: 'tc_positions';
 			const resolvedMode: SimMode = mode === 'row' ? 'row' : 'time';
-			const resolvedRowsPerSec = typeof rowsPerSec === 'number' && rowsPerSec > 0
-				? Math.min(rowsPerSec, 100)
-				: 5;
+			const resolvedRowsPerSec =
+				typeof rowsPerSec === 'number' && rowsPerSec > 0 ? Math.min(rowsPerSec, 100) : 5;
 			const resolvedLoop = body.loop === true;
 
 			const deviceIds = authResult.allowedDeviceIds ?? [];

@@ -1,22 +1,22 @@
 <script lang="ts">
-  import { afterNavigate, beforeNavigate } from '$app/navigation';
-  import { cancelPendingUrlUpdate } from '$lib/utils/viewStateUrl';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { cancelPendingUrlUpdate } from '$lib/utils/viewStateUrl';
 
-  /**
-   * Optional callback fired after every navigation.
-   * Usage example:
-   *   <RouteCleanup onNavigate={(url) => console.log(url.pathname)} />
-   */
-  export let onNavigate: (url: URL) => void = () => {};
+	/**
+	 * Optional callback fired after every navigation.
+	 * Usage example:
+	 *   <RouteCleanup onNavigate={(url) => console.log(url.pathname)} />
+	 */
+	export let onNavigate: (url: URL) => void = () => {};
 
-  beforeNavigate(() => {
-    cancelPendingUrlUpdate();
-  });
+	beforeNavigate(() => {
+		cancelPendingUrlUpdate();
+	});
 
-  afterNavigate(({ to }) => {
-    // Run caller-provided hook
-    onNavigate(to.url);
-  });
+	afterNavigate(({ to }) => {
+		// Run caller-provided hook
+		onNavigate(to.url);
+	});
 </script>
 
 <!-- This component has no visible markup -->

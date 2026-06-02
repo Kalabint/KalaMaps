@@ -28,8 +28,8 @@
 	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
 	const initialViewState = {
 		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
-		latitude:  data.mapDefaults?.latitude  ?? SAFE_DEFAULT.latitude,
-		zoom:      data.mapDefaults?.zoom      ?? SAFE_DEFAULT.zoom,
+		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,
+		zoom: data.mapDefaults?.zoom ?? SAFE_DEFAULT.zoom
 	};
 
 	let marker: maplibregl.Marker | null = null;
@@ -74,39 +74,45 @@
 				throw new Error(err.error ?? `HTTP ${res.status}`);
 			}
 			const payload = await res.json();
-			cells       = payload.cells ?? [];
+			cells = payload.cells ?? [];
 			resultStats = { cell_count: payload.cell_count, elapsed_ms: payload.elapsed_ms };
 		} catch (e: any) {
 			fetchError = e.message;
-			cells      = [];
+			cells = [];
 			resultStats = null;
 		} finally {
 			loading = false;
 		}
 	}
 
-	$: if (browser && origin) { maxMinutes; scheduleRefetch(); }
+	$: if (browser && origin) {
+		maxMinutes;
+		scheduleRefetch();
+	}
 
 	// ── DeckGL layer config ───────────────────────────────────────────────────────
-	$: deckLayerConfigs = cells.length > 0
-		? [{
-				id:      'reachability',
-				type:    'H3HexagonLayer',
-				visible: true,
-				props: {
-					data:           cells,
-					getHexagon:     (d: any) => d.h3_index,
-					getFillColor:   (d: any) => turboColor(d.minutes / maxMinutes),
-					extruded:       false,
-					coverage:       0.85,
-					opacity:        0.75,
-					pickable:       true,
-					autoHighlight:  true,
-					highlightColor: [255, 255, 255, 80],
-				},
-				updateTriggers: { getFillColor: [maxMinutes] },
-			}]
-		: [];
+	$: deckLayerConfigs =
+		cells.length > 0
+			? [
+					{
+						id: 'reachability',
+						type: 'H3HexagonLayer',
+						visible: true,
+						props: {
+							data: cells,
+							getHexagon: (d: any) => d.h3_index,
+							getFillColor: (d: any) => turboColor(d.minutes / maxMinutes),
+							extruded: false,
+							coverage: 0.85,
+							opacity: 0.75,
+							pickable: true,
+							autoHighlight: true,
+							highlightColor: [255, 255, 255, 80]
+						},
+						updateTriggers: { getFillColor: [maxMinutes] }
+					}
+				]
+			: [];
 </script>
 
 <MapShell {initialViewState} onmapready={setupMap}>
@@ -122,7 +128,9 @@
 				<TopBar
 					leftIcon="directions_car"
 					rightIcon="tune"
-					on:toggleDevices={() => { panelOpen = !panelOpen; }}
+					on:toggleDevices={() => {
+						panelOpen = !panelOpen;
+					}}
 				/>
 			{/snippet}
 
@@ -133,14 +141,7 @@
 
 				<div class="control-section">
 					<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
-					<input
-						type="range"
-						min="5"
-						max="60"
-						step="5"
-						bind:value={maxMinutes}
-						class="slider"
-					/>
+					<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
 					<div class="slider-ticks">
 						<span>5</span><span>30</span><span>60</span>
 					</div>
@@ -174,8 +175,8 @@
 				{/if}
 
 				<p class="note">
-					H3 res-10 flood fill (~114 m cells). Only expands into cells with
-					historical GPS data — no data = wall.
+					H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
+					data = wall.
 				</p>
 			{/snippet}
 			{#snippet bottom()}
@@ -187,7 +188,9 @@
 
 <style>
 	/* ── Controls ── */
-	.control-section { margin-bottom: 14px; }
+	.control-section {
+		margin-bottom: 14px;
+	}
 
 	.section-label {
 		font-size: 0.85em;
@@ -195,7 +198,9 @@
 		margin-bottom: 6px;
 		display: block;
 	}
-	.section-label strong { color: #eee; }
+	.section-label strong {
+		color: #eee;
+	}
 
 	.slider {
 		width: 100%;
@@ -228,13 +233,18 @@
 	}
 	.spinner {
 		display: inline-block;
-		width: 12px; height: 12px;
+		width: 12px;
+		height: 12px;
 		border: 2px solid #555;
 		border-top-color: #4a90e2;
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
-	@keyframes spin { to { transform: rotate(360deg); } }
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
 
 	.status-ok {
 		display: flex;
@@ -242,7 +252,9 @@
 		font-size: 12px;
 		color: #ccc;
 	}
-	.muted { color: #666; }
+	.muted {
+		color: #666;
+	}
 
 	.status-error {
 		font-size: 12px;
@@ -253,9 +265,15 @@
 	.legend-bar {
 		height: 10px;
 		border-radius: 3px;
-		background: linear-gradient(to right,
-			rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-			rgb(248,197,38), rgb(237,60,15), rgb(122,4,3));
+		background: linear-gradient(
+			to right,
+			rgb(48, 18, 59),
+			rgb(49, 151, 223),
+			rgb(89, 231, 121),
+			rgb(248, 197, 38),
+			rgb(237, 60, 15),
+			rgb(122, 4, 3)
+		);
 	}
 	.legend-labels {
 		display: flex;

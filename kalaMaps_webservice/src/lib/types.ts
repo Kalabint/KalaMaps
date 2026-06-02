@@ -9,7 +9,7 @@ export interface AuthResponse {
 	success: boolean;
 	message: string;
 	user?: User;
-	data?: any;
+	data?: unknown;
 	cookies?: string;
 	redirect?: string;
 }

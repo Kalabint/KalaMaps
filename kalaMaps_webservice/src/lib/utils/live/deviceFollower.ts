@@ -1,5 +1,5 @@
 import { get } from 'svelte/store';
-import { LiveData, followDevice, deviceData } from '$lib/stores/shared';
+import { followDevice, deviceData } from '$lib/stores/shared';
 
 let viewportManager: any = null;
 
@@ -55,17 +55,19 @@ export async function requestWakeLock(): Promise<void> {
 			});
 			document.addEventListener('visibilitychange', handleVisibilityChange);
 			// Wake Lock acquired
-		} catch (err) {
+		} catch {
 			// Failed to acquire Wake Lock
 		}
 	} else {
-			// Wake Lock API not supported
+		// Wake Lock API not supported
 	}
 }
 
 export function releaseWakeLock(): void {
 	if (wakeLock) {
-		wakeLock.release().catch(() => {/* ignore */});
+		wakeLock.release().catch(() => {
+			/* ignore */
+		});
 		wakeLock = null;
 		document.removeEventListener('visibilitychange', handleVisibilityChange);
 		// Wake Lock manually released

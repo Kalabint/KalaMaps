@@ -1,286 +1,308 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
-    import { browser } from '$app/environment';
-    import { followDevice, LiveData } from '$lib/stores/shared';
-    import { get } from 'svelte/store';
-    import { scaleLinear } from 'd3-scale';
-    import { select } from 'd3-selection';
-    import { axisBottom } from 'd3-axis';
-    import 'd3-transition';
-    import { futurePositionStatsConfig } from '$lib/publicConfig';
-    import { isMobile } from '$lib/stores/ui';
+	import { onMount } from 'svelte';
+	import { browser } from '$app/environment';
+	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { get } from 'svelte/store';
+	import { scaleLinear } from 'd3-scale';
+	import { select } from 'd3-selection';
+	import { axisBottom } from 'd3-axis';
+	import 'd3-transition';
+	import { futurePositionStatsConfig } from '$lib/publicConfig';
+	import { isMobile } from '$lib/stores/ui';
 
-    // Optional replay override — when set, drives the component from trip replay
-    // instead of live tracking stores. Updated externally at a throttled rate.
-    export let replayPos: { lat: number; lon: number; course: number; speed: number } | null = null;
+	// Optional replay override — when set, drives the component from trip replay
+	// instead of live tracking stores. Updated externally at a throttled rate.
+	export let replayPos: { lat: number; lon: number; course: number; speed: number } | null = null;
 
-    let isTransparent = false;
-    let isVisible = true;
+	let isTransparent = false;
+	let isVisible = true;
 
-    function toggleTransparency() {
-        isTransparent = !isTransparent;
-    }
+	function toggleTransparency() {
+		isTransparent = !isTransparent;
+	}
 
-    function hideComponent() {
-        isVisible = false;
-    }
+	function hideComponent() {
+		isVisible = false;
+	}
 
-    let apiData: any = null;
-    let isFetching: boolean = false;
-    let currentSpeed = 0;
-    let lastPlotUpdate = 0;
+	let apiData: any = null;
+	let isFetching: boolean = false;
+	let currentSpeed = 0;
+	let lastPlotUpdate = 0;
 
-    async function fetchApiData(lat: number, lon: number, course: number) {
-        if (isFetching) return;
-        isFetching = true;
-        try {
-            const url = `/api/fuposta?lat=${lat}&lon=${lon}` + (course !== null && course !== undefined ? `&course=${course}` : '');
-            const response = await fetch(url);
-            if (response.ok) {
-                apiData = await response.json();
-                // Normalise fuposta v4 response → flat stats object
-                const stats = apiData.stats ?? apiData.current ?? null;
-                if (stats) renderBoxplot(stats, currentSpeed);
-            }
-        } catch (_) {
-            // ignore network errors silently
-        } finally {
-            isFetching = false;
-            setTimeout(updateApiData, futurePositionStatsConfig.plotUpdateThrottleMs);
-        }
-    }
+	async function fetchApiData(lat: number, lon: number, course: number) {
+		if (isFetching) return;
+		isFetching = true;
+		try {
+			const url =
+				`/api/fuposta?lat=${lat}&lon=${lon}` +
+				(course !== null && course !== undefined ? `&course=${course}` : '');
+			const response = await fetch(url);
+			if (response.ok) {
+				apiData = await response.json();
+				// Normalise fuposta v4 response → flat stats object
+				const stats = apiData.stats ?? apiData.current ?? null;
+				if (stats) renderBoxplot(stats, currentSpeed);
+			}
+		} catch (_) {
+			// ignore network errors silently
+		} finally {
+			isFetching = false;
+			setTimeout(updateApiData, futurePositionStatsConfig.plotUpdateThrottleMs);
+		}
+	}
 
-    function updateApiData() {
-        const liveData = get(LiveData);
-        const followDeviceId = get(followDevice);
-        const latestPosition = Object.values(liveData.positions || {}).find(pos => pos.deviceId === followDeviceId);
-        if (!latestPosition) return;
-        const { latitude: lat, longitude: lon, course, speed } = latestPosition || {};
-        if (lat === undefined || lon === undefined || course === undefined || speed === undefined) return;
-        currentSpeed = speed * 1.852;
-        fetchApiData(lat, lon, course);
-    }
+	function updateApiData() {
+		const liveData = get(LiveData);
+		const followDeviceId = get(followDevice);
+		const latestPosition = Object.values(liveData.positions || {}).find(
+			(pos) => pos.deviceId === followDeviceId
+		);
+		if (!latestPosition) return;
+		const { latitude: lat, longitude: lon, course, speed } = latestPosition || {};
+		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
+			return;
+		currentSpeed = speed * 1.852;
+		fetchApiData(lat, lon, course);
+	}
 
-    function updatePlotWithLiveData() {
-        const now = Date.now();
-        if (now - lastPlotUpdate < futurePositionStatsConfig.plotUpdateThrottleMs) return;
-        lastPlotUpdate = now;
-        const liveData = get(LiveData);
-        const followDeviceId = get(followDevice);
-        const latestPosition = Object.values(liveData.positions || {}).find(pos => pos.deviceId === followDeviceId);
-        if (!latestPosition) return;
-        const { speed } = latestPosition || {};
-        if (speed === undefined) return;
-        currentSpeed = speed * 1.852;
-        const stats = apiData?.stats ?? apiData?.current ?? null;
-        if (stats) renderBoxplot(stats, currentSpeed);
-    }
+	function updatePlotWithLiveData() {
+		const now = Date.now();
+		if (now - lastPlotUpdate < futurePositionStatsConfig.plotUpdateThrottleMs) return;
+		lastPlotUpdate = now;
+		const liveData = get(LiveData);
+		const followDeviceId = get(followDevice);
+		const latestPosition = Object.values(liveData.positions || {}).find(
+			(pos) => pos.deviceId === followDeviceId
+		);
+		if (!latestPosition) return;
+		const { speed } = latestPosition || {};
+		if (speed === undefined) return;
+		currentSpeed = speed * 1.852;
+		const stats = apiData?.stats ?? apiData?.current ?? null;
+		if (stats) renderBoxplot(stats, currentSpeed);
+	}
 
-    function cleanupBoxplot() {
-        if (!browser) return;
-        const el = document.getElementById('boxplot');
-        if (el) el.innerHTML = '';
-    }
+	function cleanupBoxplot() {
+		if (!browser) return;
+		const el = document.getElementById('boxplot');
+		if (el) el.innerHTML = '';
+	}
 
-    function renderBoxplot(data: any, speed: number) {
-        if (!data) return;
-        const width = 300;
-        const height = 90;
-        const margin = { top: 5, right: 5, bottom: 5, left: 5 };
+	function renderBoxplot(data: any, speed: number) {
+		if (!data) return;
+		const width = 300;
+		const height = 90;
+		const margin = { top: 5, right: 5, bottom: 5, left: 5 };
 
-        const minSpeed = Math.min(data.p05 ?? 0, speed);
-        const maxSpeed = Math.max(data.p95 ?? 0, speed);
+		const minSpeed = Math.min(data.p05 ?? 0, speed);
+		const maxSpeed = Math.max(data.p95 ?? 0, speed);
 
-        const x = scaleLinear()
-            .domain([minSpeed, maxSpeed])
-            .range([margin.left, width - margin.right]);
+		const x = scaleLinear()
+			.domain([minSpeed, maxSpeed])
+			.range([margin.left, width - margin.right]);
 
-        const y = scaleLinear()
-            .domain([0, 1])
-            .range([height - margin.bottom, margin.top]);
+		const y = scaleLinear()
+			.domain([0, 1])
+			.range([height - margin.bottom, margin.top]);
 
-        const svg = select('#boxplot')
-            .attr('viewBox', `0 0 ${width} ${height}`)
-            .style('max-width', '100%')
-            .style('height', 'auto')
-            .style('overflow', 'visible');
+		const svg = select('#boxplot')
+			.attr('viewBox', `0 0 ${width} ${height}`)
+			.style('max-width', '100%')
+			.style('height', 'auto')
+			.style('overflow', 'visible');
 
-        svg.selectAll('*').remove();
+		svg.selectAll('*').remove();
 
-        const xAxis = svg.append('g')
-            .attr('transform', `translate(0,${height - margin.bottom})`)
-            .call(axisBottom(x).ticks(5));
+		const xAxis = svg
+			.append('g')
+			.attr('transform', `translate(0,${height - margin.bottom})`)
+			.call(axisBottom(x).ticks(5));
 
-        xAxis.selectAll('path').style('stroke', 'black');
-        xAxis.selectAll('line').style('stroke', 'black');
-        xAxis.selectAll('text').style('fill', 'black');
+		xAxis.selectAll('path').style('stroke', 'black');
+		xAxis.selectAll('line').style('stroke', 'black');
+		xAxis.selectAll('text').style('fill', 'black');
 
-        const boxHeight = 30;
-        const centerY = y(0.5);
+		const boxHeight = 30;
+		const centerY = y(0.5);
 
-        svg.append('rect')
-            .attr('x', x(data.p25))
-            .attr('y', centerY - boxHeight / 2)
-            .attr('width', Math.max(0, x(data.p75) - x(data.p25)))
-            .attr('height', boxHeight)
-            .attr('fill', 'lightgray')
-            .attr('stroke', 'black');
+		svg
+			.append('rect')
+			.attr('x', x(data.p25))
+			.attr('y', centerY - boxHeight / 2)
+			.attr('width', Math.max(0, x(data.p75) - x(data.p25)))
+			.attr('height', boxHeight)
+			.attr('fill', 'lightgray')
+			.attr('stroke', 'black');
 
-        svg.append('line')
-            .attr('x1', x(data.p50))
-            .attr('x2', x(data.p50))
-            .attr('y1', centerY - boxHeight / 2)
-            .attr('y2', centerY + boxHeight / 2)
-            .attr('stroke', 'black')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(data.p50))
+			.attr('x2', x(data.p50))
+			.attr('y1', centerY - boxHeight / 2)
+			.attr('y2', centerY + boxHeight / 2)
+			.attr('stroke', 'black')
+			.attr('stroke-width', 2);
 
-        svg.append('line')
-            .attr('x1', x(data.p05))
-            .attr('x2', x(data.p25))
-            .attr('y1', centerY)
-            .attr('y2', centerY)
-            .attr('stroke', 'black')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(data.p05))
+			.attr('x2', x(data.p25))
+			.attr('y1', centerY)
+			.attr('y2', centerY)
+			.attr('stroke', 'black')
+			.attr('stroke-width', 2);
 
-        svg.append('line')
-            .attr('x1', x(data.p75))
-            .attr('x2', x(data.p95))
-            .attr('y1', centerY)
-            .attr('y2', centerY)
-            .attr('stroke', 'black')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(data.p75))
+			.attr('x2', x(data.p95))
+			.attr('y1', centerY)
+			.attr('y2', centerY)
+			.attr('stroke', 'black')
+			.attr('stroke-width', 2);
 
-        svg.append('line')
-            .attr('x1', x(data.p05))
-            .attr('x2', x(data.p05))
-            .attr('y1', centerY - boxHeight / 4)
-            .attr('y2', centerY + boxHeight / 4)
-            .attr('stroke', 'black')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(data.p05))
+			.attr('x2', x(data.p05))
+			.attr('y1', centerY - boxHeight / 4)
+			.attr('y2', centerY + boxHeight / 4)
+			.attr('stroke', 'black')
+			.attr('stroke-width', 2);
 
-        svg.append('line')
-            .attr('x1', x(data.p95))
-            .attr('x2', x(data.p95))
-            .attr('y1', centerY - boxHeight / 4)
-            .attr('y2', centerY + boxHeight / 4)
-            .attr('stroke', 'black')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(data.p95))
+			.attr('x2', x(data.p95))
+			.attr('y1', centerY - boxHeight / 4)
+			.attr('y2', centerY + boxHeight / 4)
+			.attr('stroke', 'black')
+			.attr('stroke-width', 2);
 
-        svg.append('line')
-            .attr('x1', x(speed))
-            .attr('x2', x(speed))
-            .attr('y1', centerY - boxHeight)
-            .attr('y2', centerY + boxHeight)
-            .attr('stroke', 'red')
-            .attr('stroke-width', 2);
+		svg
+			.append('line')
+			.attr('x1', x(speed))
+			.attr('x2', x(speed))
+			.attr('y1', centerY - boxHeight)
+			.attr('y2', centerY + boxHeight)
+			.attr('stroke', 'red')
+			.attr('stroke-width', 2);
 
-        svg.append('text')
-            .attr('x', width - margin.right)
-            .attr('y', margin.top)
-            .attr('text-anchor', 'end')
-            .style('font-size', '12px')
-            .style('fill', 'black')
-            .text(data.n > 200000 ? 'Points: too many' : `Points: ${data.n}`);
+		svg
+			.append('text')
+			.attr('x', width - margin.right)
+			.attr('y', margin.top)
+			.attr('text-anchor', 'end')
+			.style('font-size', '12px')
+			.style('fill', 'black')
+			.text(data.n > 200000 ? 'Points: too many' : `Points: ${data.n}`);
 
-        const cv = (data.mean_speed && data.stddev != null)
-            ? data.stddev / data.mean_speed
-            : null;
-        if (cv !== null) {
-            svg.append('text')
-                .attr('x', width - margin.right)
-                .attr('y', margin.top + 15)
-                .attr('text-anchor', 'end')
-                .style('font-size', '12px')
-                .style('fill', 'black')
-                .text(`CV: ${cv.toFixed(3)}`);
-        }
+		const cv = data.mean_speed && data.stddev != null ? data.stddev / data.mean_speed : null;
+		if (cv !== null) {
+			svg
+				.append('text')
+				.attr('x', width - margin.right)
+				.attr('y', margin.top + 15)
+				.attr('text-anchor', 'end')
+				.style('font-size', '12px')
+				.style('fill', 'black')
+				.text(`CV: ${cv.toFixed(3)}`);
+		}
 
-        const resolution = apiData?.resolution_used ?? data?.resolution ?? null;
-        if (resolution) {
-            const isGrid = resolution.startsWith('grid_disk/');
-            svg.append('text')
-                .attr('x', width - margin.right)
-                .attr('y', margin.top + 30)
-                .attr('text-anchor', 'end')
-                .style('font-size', '11px')
-                .style('fill', isGrid ? '#e67e22' : '#888')
-                .text(resolution);
-        }
-    }
+		const resolution = apiData?.resolution_used ?? data?.resolution ?? null;
+		if (resolution) {
+			const isGrid = resolution.startsWith('grid_disk/');
+			svg
+				.append('text')
+				.attr('x', width - margin.right)
+				.attr('y', margin.top + 30)
+				.attr('text-anchor', 'end')
+				.style('font-size', '11px')
+				.style('fill', isGrid ? '#e67e22' : '#888')
+				.text(resolution);
+		}
+	}
 
-    onMount(() => {
-        updateApiData();
-        const unsubscribe = LiveData.subscribe(() => {
-            updatePlotWithLiveData();
-        });
-        return () => unsubscribe();
-    });
+	onMount(() => {
+		updateApiData();
+		const unsubscribe = LiveData.subscribe(() => {
+			updatePlotWithLiveData();
+		});
+		return () => unsubscribe();
+	});
 
-    // Replay mode: fetch when position prop changes (caller throttles the rate)
-    $: if (replayPos) {
-        isVisible = true;
-        currentSpeed = replayPos.speed;
-        fetchApiData(replayPos.lat, replayPos.lon, replayPos.course);
-    }
+	// Replay mode: fetch when position prop changes (caller throttles the rate)
+	$: if (replayPos) {
+		isVisible = true;
+		currentSpeed = replayPos.speed;
+		fetchApiData(replayPos.lat, replayPos.lon, replayPos.course);
+	}
 
-    // Live mode
-    $: if (!replayPos) {
-        if ($followDevice) {
-            isVisible = true;
-            updateApiData();
-        } else {
-            cleanupBoxplot();
-            apiData = null;
-            currentSpeed = 0;
-        }
-    }
+	// Live mode
+	$: if (!replayPos) {
+		if ($followDevice) {
+			isVisible = true;
+			updateApiData();
+		} else {
+			cleanupBoxplot();
+			apiData = null;
+			currentSpeed = 0;
+		}
+	}
 </script>
 
 {#if (replayPos || $followDevice) && apiData && isVisible}
-    <div class="api-data" class:transparent={isTransparent} class:mobile={$isMobile} on:click={toggleTransparency} on:dblclick|stopPropagation={hideComponent}>
-        <svg id="boxplot"></svg>
-    </div>
+	<div
+		class="api-data"
+		class:transparent={isTransparent}
+		class:mobile={$isMobile}
+		on:click={toggleTransparency}
+		on:dblclick|stopPropagation={hideComponent}
+	>
+		<svg id="boxplot"></svg>
+	</div>
 {/if}
 
 <style>
-    .api-data {
-        position: absolute;
-        top: 30px;
-        right: 60px;
-        background: #fff;
-        border-radius: 8px;
-        box-shadow: 0 2px 10px rgba(0,0,0,0.2);
-        padding: 5px;
-        min-width: 300px;
-        min-height: 110px;
-        max-width: 300px;
-        max-height: 200px;
-        overflow-y: auto;
-        z-index: 100;
-    }
+	.api-data {
+		position: absolute;
+		top: 30px;
+		right: 60px;
+		background: #fff;
+		border-radius: 8px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		padding: 5px;
+		min-width: 300px;
+		min-height: 110px;
+		max-width: 300px;
+		max-height: 200px;
+		overflow-y: auto;
+		z-index: 100;
+	}
 
-    .api-data h3 {
-        margin-bottom: 10px;
-    }
+	.api-data h3 {
+		margin-bottom: 10px;
+	}
 
-    .api-data pre {
-        background: #f8f8f8;
-        padding: 10px;
-        border-radius: 4px;
-        overflow-x: auto;
-    }
+	.api-data pre {
+		background: #f8f8f8;
+		padding: 10px;
+		border-radius: 4px;
+		overflow-x: auto;
+	}
 
-    svg {
-        display: block;
-        margin: 5px auto;
-    }
+	svg {
+		display: block;
+		margin: 5px auto;
+	}
 
-    .mobile {
-        top: 80px;
-    }
+	.mobile {
+		top: 80px;
+	}
 
-    .transparent {
-        background: rgba(255, 255, 255, 0.5);
-        box-shadow: none;
-    }
+	.transparent {
+		background: rgba(255, 255, 255, 0.5);
+		box-shadow: none;
+	}
 </style>

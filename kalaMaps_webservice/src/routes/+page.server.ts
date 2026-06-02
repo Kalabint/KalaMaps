@@ -32,7 +32,7 @@ export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
 		try {
 			const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
 			const response = await fetch(userInfoUrl, {
-				headers: { 'Authorization': `Bearer ${traccarToken}` }
+				headers: { Authorization: `Bearer ${traccarToken}` }
 			});
 
 			if (response.ok) {

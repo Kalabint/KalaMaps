@@ -16,25 +16,25 @@ export const GET = async (event: RequestEvent) => {
 	const { url } = event;
 	const reqId = genReqId();
 
-	const lat    = url.searchParams.get('lat');
-	const lon    = url.searchParams.get('lon');
+	const lat = url.searchParams.get('lat');
+	const lon = url.searchParams.get('lon');
 	const course = url.searchParams.get('course');
-	const steps  = url.searchParams.get('steps');
+	const steps = url.searchParams.get('steps');
 
 	if (!lat || !lon) {
 		throw error(400, 'lat and lon are required');
 	}
 
 	const target = new URL(FUPOSTA_URL);
-	target.searchParams.set('lat',    lat);
-	target.searchParams.set('lon',    lon);
+	target.searchParams.set('lat', lat);
+	target.searchParams.set('lon', lon);
 	if (course) target.searchParams.set('course', course);
-	if (steps)  target.searchParams.set('steps',  steps);
+	if (steps) target.searchParams.set('steps', steps);
 
 	logger.debug(`API /predict-path [${reqId}]: ${lat},${lon} course=${course ?? 'none'}`);
 
 	try {
-		const res  = await fetch(target.toString());
+		const res = await fetch(target.toString());
 		const data = await res.json();
 
 		if (!res.ok) {

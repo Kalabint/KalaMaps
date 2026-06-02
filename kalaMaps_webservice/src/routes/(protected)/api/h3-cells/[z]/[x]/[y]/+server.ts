@@ -63,11 +63,10 @@ export async function GET(event: RequestEvent) {
 	// --- Build SQL ---
 	// The viewport CTE is shared. Only the agg source + WHERE clause differs per path.
 	// direction_bin is validated above, so direct interpolation is safe.
-	const dirFilter =
-		directionBin !== null ? `AND s.direction_bin = ${directionBin}::smallint` : '';
+	const dirFilter = directionBin !== null ? `AND s.direction_bin = ${directionBin}::smallint` : '';
 
 	let aggCte: string;
-	let queryParams: (number)[];
+	let queryParams: number[];
 
 	if (collapse === 'all' && directionBin === null) {
 		// Path 1: mat view, no time/dir filter

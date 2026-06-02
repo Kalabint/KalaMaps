@@ -25,7 +25,7 @@ export function remainingDistance(coords, deviceLonLat) {
 		const d = _haversine(deviceLonLat[0], deviceLonLat[1], coords[i][0], coords[i][1]);
 		if (d < closestDist) {
 			closestDist = d;
-			closestIdx  = i;
+			closestIdx = i;
 		}
 	}
 
@@ -87,12 +87,16 @@ export function fmtDistance(m) {
 export function nearestCoordEta(coords, etaProfile, deviceLonLat) {
 	if (!coords || !etaProfile || coords.length !== etaProfile.length) return null;
 
-	let bestIdx = 0, bestDist = Infinity;
+	let bestIdx = 0,
+		bestDist = Infinity;
 	for (let i = 0; i < coords.length; i++) {
 		const dx = coords[i][0] - deviceLonLat[0];
 		const dy = coords[i][1] - deviceLonLat[1];
-		const d  = dx * dx + dy * dy;   // squared, fine for argmin
-		if (d < bestDist) { bestDist = d; bestIdx = i; }
+		const d = dx * dx + dy * dy; // squared, fine for argmin
+		if (d < bestDist) {
+			bestDist = d;
+			bestIdx = i;
+		}
 	}
 	return etaProfile[bestIdx] ?? null;
 }
@@ -108,7 +112,7 @@ export function nearestCoordEta(coords, etaProfile, deviceLonLat) {
  */
 export function fmtBounds(eta_s, eta_min_s, eta_max_s) {
 	if (eta_min_s == null || eta_max_s == null || eta_s == null) return null;
-	const plus  = Math.round((eta_max_s - eta_s) / 60);
+	const plus = Math.round((eta_max_s - eta_s) / 60);
 	const minus = Math.round((eta_s - eta_min_s) / 60);
 	if (plus === 0 && minus === 0) return null;
 	return `+${plus} / -${minus} min`;

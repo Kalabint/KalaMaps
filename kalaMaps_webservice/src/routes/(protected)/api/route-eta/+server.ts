@@ -33,9 +33,9 @@ export const POST = async (event: RequestEvent) => {
 
 	try {
 		const res = await fetch(FUPOSTA_URL, {
-			method:  'POST',
+			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body:    JSON.stringify({ coords }),
+			body: JSON.stringify({ coords })
 		});
 
 		const data = await res.json();

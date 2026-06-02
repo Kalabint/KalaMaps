@@ -1,14 +1,13 @@
 <script lang="ts">
-	import { onMount, onDestroy, createEventDispatcher, type SvelteComponent } from 'svelte';
+	import { onMount, onDestroy, createEventDispatcher } from 'svelte';
 	import type maplibregl from 'maplibre-gl';
-	import { Deck, type PickingInfo, type LayerProps } from '@deck.gl/core';
+	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
-	import { MVTLayer, TileLayer, type TileLayerProps, H3HexagonLayer } from '@deck.gl/geo-layers';
+	import { MVTLayer, TileLayer, H3HexagonLayer } from '@deck.gl/geo-layers';
 	// Import specific layer types we need
 	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
 	import { MapboxOverlay } from '@deck.gl/mapbox';
-	import { DataFilterExtension } from '@deck.gl/extensions';
 	import type { Layer } from '@deck.gl/core';
 
 	// --- Props ---
@@ -93,7 +92,8 @@
 				return new H3HexagonLayer({ ...commonProps, ...config });
 
 			case 'ScatterplotLayer':
-				return new ScatterplotLayer({ ...config,
+				return new ScatterplotLayer({
+					...config,
 					...commonProps,
 					// Default accessors if not provided in config.props
 					getPosition: commonProps.getPosition ?? ((d: any) => d.position),
@@ -104,7 +104,8 @@
 				});
 
 			case 'IconLayer':
-				return new IconLayer({ ...config,
+				return new IconLayer({
+					...config,
 					...commonProps,
 					iconAtlas:
 						commonProps.iconAtlas ??

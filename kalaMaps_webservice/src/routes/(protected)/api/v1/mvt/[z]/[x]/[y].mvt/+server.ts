@@ -45,7 +45,6 @@ function getSourceTable(zoom: number, densityFactor: number | null = null): Sour
 	};
 }
 
-
 export async function GET(event: RequestEvent) {
 	try {
 		const { params, url, fetch: svelteFetch } = event; // Destructure fetch here

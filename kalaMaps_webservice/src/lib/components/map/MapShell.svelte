@@ -17,7 +17,7 @@
 		initialViewState,
 		onmapready,
 		overlay,
-		children,
+		children
 	}: {
 		initialViewState: ViewInit;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -59,7 +59,17 @@
 </div>
 
 <style>
-	:global(body) { margin: 0; padding: 0; }
-	.page-container { position: fixed; inset: 0; overflow: hidden; }
-	.map-container  { position: absolute; inset: 0; }
+	:global(body) {
+		margin: 0;
+		padding: 0;
+	}
+	.page-container {
+		position: fixed;
+		inset: 0;
+		overflow: hidden;
+	}
+	.map-container {
+		position: absolute;
+		inset: 0;
+	}
 </style>

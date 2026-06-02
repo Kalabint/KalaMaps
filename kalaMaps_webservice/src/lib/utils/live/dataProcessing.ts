@@ -1,5 +1,5 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
-import { writable, derived, get } from 'svelte/store';
+import { get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data } from '$lib/stores/shared';
 
 // --- Configuration for Trail ---

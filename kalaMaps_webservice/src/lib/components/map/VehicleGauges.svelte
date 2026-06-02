@@ -7,7 +7,6 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
-	import { get } from 'svelte/store';
 
 	// Optional prop: when set, drives the gauge directly (replay mode).
 	// When null/undefined the component falls back to the live-tracking stores.
@@ -22,7 +21,6 @@
 
 	let speedGauge: any = null;
 	let rpmGauge: any = null;
-	let initAttempted = false; // This will be removed, but needed for targetting
 	let canShowRpm = false;
 	let speedGaugeElement: HTMLDivElement | null = null;
 	let rpmGaugeElement: HTMLDivElement | null = null;
