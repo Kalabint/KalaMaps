@@ -25,7 +25,23 @@
 		isVisible = false;
 	}
 
-	let apiData: any = null;
+	interface BoxplotStats {
+		p05: number;
+		p25: number;
+		p50: number;
+		p75: number;
+		p95: number;
+		n: number;
+		mean_speed?: number;
+		stddev?: number;
+		resolution?: string;
+	}
+
+	let apiData: {
+		stats?: BoxplotStats;
+		current?: BoxplotStats;
+		resolution_used?: string;
+	} | null = null;
 	let isFetching: boolean = false;
 	let currentSpeed = 0;
 	let lastPlotUpdate = 0;
@@ -41,7 +57,7 @@
 			if (response.ok) {
 				apiData = await response.json();
 				// Normalise fuposta v4 response → flat stats object
-				const stats = apiData.stats ?? apiData.current ?? null;
+				const stats = apiData?.stats ?? apiData?.current ?? null;
 				if (stats) renderBoxplot(stats, currentSpeed);
 			}
 		} catch (_) {
@@ -89,7 +105,7 @@
 		if (el) el.innerHTML = '';
 	}
 
-	function renderBoxplot(data: any, speed: number) {
+	function renderBoxplot(data: BoxplotStats, speed: number) {
 		if (!data) return;
 		const width = 300;
 		const height = 90;

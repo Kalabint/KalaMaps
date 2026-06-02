@@ -173,16 +173,16 @@
 	let target: 'range' | 'start' | 'end' = $state('range');
 	let direction: -1 | 1 = $state(1);
 	let amount: number = $state(1); // 1-48
-	let unit: 'hour' | 'day' | 'week' | 'month' | 'year' = $state('hour');
+	let unit: AdjustUnit = $state('hour');
 
 	function applyShift() {
 		const signedAmount = amount * direction;
 		if (target === 'range') {
 			shiftRange(signedAmount, unit);
 		} else if (target === 'start') {
-			adjustStartTime(signedAmount, unit as any);
+			adjustStartTime(signedAmount, unit);
 		} else {
-			adjustEndTime(signedAmount, unit as any);
+			adjustEndTime(signedAmount, unit);
 		}
 		// Sync to parent immediately (don't rely solely on $effect timing)
 		t_start = startVal;
@@ -251,7 +251,7 @@
 			{#each ['start', 'range', 'end'] as t (t)}
 				<button
 					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
-					on:click={() => (target = t as any)}
+					on:click={() => (target = t as 'start' | 'range' | 'end')}
 				>
 					{t.charAt(0).toUpperCase() + t.slice(1)}
 				</button>
@@ -266,7 +266,7 @@
 							<button
 								class="split-button left"
 								on:click={() => {
-									unit = label.toLowerCase() as any;
+									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = -1;
 									applyShift();
@@ -278,7 +278,7 @@
 							<button
 								class="split-button right"
 								on:click={() => {
-									unit = label.toLowerCase() as any;
+									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = 1;
 									applyShift();

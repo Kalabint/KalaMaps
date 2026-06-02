@@ -3,7 +3,12 @@
 	import { selectedDeviceIDs } from '$lib/stores/devices';
 	import { followDevice } from '$lib/stores/shared';
 
-	export let devices: any[] = [];
+	export let devices: Array<{
+		id?: number;
+		deviceId?: number;
+		name?: string;
+		uniqueId?: string;
+	}> = [];
 	export let visible: boolean = false;
 
 	const dispatch = createEventDispatcher();
