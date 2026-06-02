@@ -29,8 +29,27 @@ export default ts.config(
 			'@typescript-eslint/no-unused-vars': [
 				'error',
 				{ argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }
+			],
+			// Camera control is centralized in ViewportManager (the single VPM
+			// authority). Feature code receives the raw map as `map`/`m` from
+			// MapShell's onmapready/overlay — calling flyTo/easeTo/jumpTo/fitBounds/
+			// stop on it bypasses that authority and fights user-driven camera moves.
+			// Route through the ViewportManager handle instead.
+			'no-restricted-syntax': [
+				'error',
+				{
+					selector:
+						'CallExpression[callee.object.name=/^(map|m)$/][callee.property.name=/^(flyTo|easeTo|jumpTo|fitBounds|stop)$/]',
+					message:
+						'Raw map camera control is centralized in ViewportManager — call the ViewportManager handle, not map.flyTo/easeTo/jumpTo/fitBounds/stop.'
+				}
 			]
 		}
+	},
+	{
+		// ViewportManager is the sole authority permitted to drive the raw map camera.
+		files: ['src/lib/utils/viewport/ViewportManager.ts'],
+		rules: { 'no-restricted-syntax': 'off' }
 	},
 	{
 		files: ['**/*.cjs'],
