@@ -87,7 +87,10 @@ class SimulationEngine {
 	private _nextBatchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	private get wss(): WebSocketServer | null {
-		return (globalThis as any).__kalaMapsSimWss ?? null;
+		return (
+			(globalThis as typeof globalThis & { __kalaMapsSimWss?: WebSocketServer }).__kalaMapsSimWss ??
+			null
+		);
 	}
 
 	private getPool(): pg.Pool {
@@ -221,8 +224,11 @@ class SimulationEngine {
 		let rows: SimRow[];
 		try {
 			rows = await this._queryTimeChunk(from, to);
-		} catch (err: any) {
-			console.error('[SimEngine] DB query error:', err.message);
+		} catch (err) {
+			console.error(
+				'[SimEngine] DB query error:',
+				err instanceof Error ? err.message : String(err)
+			);
 			return;
 		}
 		if (!this._running) return;

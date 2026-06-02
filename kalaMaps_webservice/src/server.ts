@@ -53,9 +53,9 @@ try {
 		throw new Error(`Invalid TRACCAR_URL format: ${TRACCAR_URL}`);
 	}
 	traccarWsUrl = TRACCAR_URL.replace(/^http/, 'ws') + '/api/socket';
-} catch (e: any) {
+} catch (e) {
 	console.error(
-		`FATAL: Could not determine Traccar WebSocket URL from TRACCAR_URL='${TRACCAR_URL}'. Error: ${e.message}`
+		`FATAL: Could not determine Traccar WebSocket URL from TRACCAR_URL='${TRACCAR_URL}'. Error: ${e instanceof Error ? e.message : String(e)}`
 	);
 	process.exit(1);
 }
@@ -79,7 +79,7 @@ const wss = new WebSocketServer({ noServer: true });
 // Expose wss to SimulationEngine (src/lib/server/simEngine.ts) via globalThis.
 // The engine is a singleton loaded by SvelteKit routes in the same process;
 // it reads this reference whenever it needs to broadcast positions.
-(globalThis as any).__kalaMapsSimWss = wss;
+(globalThis as typeof globalThis & { __kalaMapsSimWss?: WebSocketServer }).__kalaMapsSimWss = wss;
 
 // --- Handle WebSocket Upgrades ---
 server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
@@ -139,8 +139,11 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 				const traccarWsUrlWithToken = `${traccarWsUrl}?token=${encodeURIComponent(traccarToken)}`;
 				console.log(`WSS: Initiating backend connection to ${traccarWsUrl} (client: ${clientIp})`);
 				backendWs = new WebSocket(traccarWsUrlWithToken);
-			} catch (err: any) {
-				console.error(`WSS: Backend connection failed (client: ${clientIp}):`, err.message);
+			} catch (err) {
+				console.error(
+					`WSS: Backend connection failed (client: ${clientIp}):`,
+					err instanceof Error ? err.message : String(err)
+				);
 				clientWs.close(1011, 'Backend connection failed');
 				return;
 			}

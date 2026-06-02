@@ -1,8 +1,9 @@
 import type { Handle } from '@sveltejs/kit';
-import { redirect } from '@sveltejs/kit';
+import { redirect, isRedirect } from '@sveltejs/kit';
 import { getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { logger } from '$lib/logger';
 import { sessionCache } from '$lib/server/sessionCache';
+import type { SessionUser } from '$lib/types';
 
 /**
  * Consolidated OIDC-only authentication middleware
@@ -76,7 +77,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 			throw redirect(303, redirectUrl);
 		}
 
-		const userData = await response.json();
+		const userData: SessionUser = await response.json();
 
 		sessionCache.set(traccarToken, { user: userData });
 
@@ -89,11 +90,13 @@ export const handle: Handle = async ({ event, resolve }) => {
 			name: userData.name,
 			path: url.pathname
 		});
-	} catch (err: any) {
-		if (err?.status >= 300 && err?.status < 400) {
+	} catch (err) {
+		if (isRedirect(err)) {
 			throw err; // Re-throw redirects
 		}
-		logger.error('Auth middleware error', { error: err.message });
+		logger.error('Auth middleware error', {
+			error: err instanceof Error ? err.message : String(err)
+		});
 		cookies.delete('traccar_token', { path: '/' });
 		sessionCache.delete(traccarToken);
 		// Preserve full path and URL parameters when redirecting to login

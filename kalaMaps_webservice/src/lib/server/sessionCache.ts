@@ -1,7 +1,8 @@
 import { logger } from '$lib/logger';
+import type { SessionUser } from '$lib/types';
 
 interface CachedSession {
-	user: any;
+	user: SessionUser | null;
 	timestamp: number;
 	lastRefreshed: number;
 	authorizedDeviceIds?: number[];
@@ -29,7 +30,10 @@ class SessionCache {
 		return SessionCache.instance;
 	}
 
-	public set(sessionId: string, sessionData: { user: any; authorizedDeviceIds?: number[] }): void {
+	public set(
+		sessionId: string,
+		sessionData: { user: SessionUser | null; authorizedDeviceIds?: number[] }
+	): void {
 		const now = Date.now();
 		const hasDevices = sessionData.authorizedDeviceIds !== undefined;
 		this.sessionStore.set(sessionId, {
@@ -66,7 +70,7 @@ class SessionCache {
 		sessionId: string,
 		forceRefresh = false
 	): {
-		data: { user: any; authorizedDeviceIds?: number[] } | null;
+		data: { user: SessionUser | null; authorizedDeviceIds?: number[] } | null;
 		needsUserRefresh: boolean;
 		needsDeviceRefresh: boolean;
 	} {

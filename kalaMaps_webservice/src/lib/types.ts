@@ -5,6 +5,16 @@ export interface User {
 	role: string;
 }
 
+/**
+ * Authenticated user identity, sourced from the Traccar OIDC userinfo endpoint.
+ * The endpoint returns exactly these three claims (sub = Traccar user id as string).
+ */
+export interface SessionUser {
+	sub: string;
+	name: string;
+	email: string;
+}
+
 export interface AuthResponse {
 	success: boolean;
 	message: string;
