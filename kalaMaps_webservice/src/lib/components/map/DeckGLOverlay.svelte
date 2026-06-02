@@ -14,7 +14,10 @@
 	// --- Props ---
 	// Map instance (REQUIRED)
 	export let map: maplibregl.Map | null = null;
-	// Layer configurations passed from the parent (REQUIRED)
+	// Layer configurations passed from the parent (REQUIRED).
+	// Heterogeneous deck.gl config bags whose `props` are spread straight into
+	// layer constructors; precise typing fights the dynamic factory below.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	export let layerConfigs: any[] = [];
 
 	// --- Internal State ---
@@ -41,6 +44,8 @@
 
 	// --- Layer Factory Function ---
 	// Creates a Deck.GL layer instance based on a config object
+	// config is one heterogeneous layer bag; see the layerConfigs note above.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	function createLayer(config: any): Layer | null {
 		if (!config || !config.id || !config.type) {
 			console.warn('DeckGLOverlay: Invalid layer config provided', config);
@@ -146,6 +151,8 @@
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
 					onClick: commonProps.onClick,
+					// props are deck.gl TileLayer sub-layer props, spread into the H3 layer.
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
 					renderSubLayers: (props: any) => {
 						if (!props.data) return null;
 						return new H3HexagonLayer({
@@ -167,6 +174,8 @@
 							updateTriggers: config.updateTriggers ?? {}
 						});
 					}
+					// deck.gl TileLayer config typing doesn't cover this shape; cast through.
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
 				} as any);
 			}
 
