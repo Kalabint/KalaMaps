@@ -1,3 +1,8 @@
+---
+title: About
+nav_order: 2
+---
+
 # About KalaMaps
 
 ## Architecture
@@ -43,10 +48,11 @@ GPS Devices → Traccar → PostgreSQL/PostGIS → SvelteKit Web Service → Bro
 ### future_position_stats (Python service)
 - **Technology**: Python + Flask + psycopg2
 - **Purpose**: Computes H3 hexagonal statistics from `tc_positions`; runs the reachability flood fill API
-- **API endpoints** (proxied through SvelteKit at `/api/fuposta/`):
-  - `GET /reachability` — H3 flood fill travel time isochrones
-  - `GET /route-eta` — estimated travel time along a route
-  - `GET /predict-path` — next position prediction
+- **API endpoints** (each a top-level SvelteKit proxy route):
+  - `GET /api/reachability` — H3 flood fill travel time isochrones
+  - `GET /api/fuposta` — future-position query (proxies to Python `/api/query`)
+  - `POST /api/route-eta` — estimated travel time along a route
+  - `GET /api/predict-path` — next position prediction
 
 ## Authentication
 
@@ -68,12 +74,14 @@ GPS Device → Traccar (device protocol) → tc_positions → WebSocket → Brow
 
 ### Historical / tile path
 ```
-tc_positions → pruned tables (pg_cron) → MVT tile endpoint → DeckGL MVTLayer
+tc_positions → pruned tables (pg_cron) ─┬─ MVT tile endpoint → DeckGL MVTLayer
+                                        └─ trip-replay endpoint → replay scrubber
 ```
+The pruned `kalaMaps_*m_*min` tables have two consumers: the MVT endpoint and trip-replay. A change to the pruning algorithm changes the point density and per-point cadence seen by both.
 
 ### H3 statistics path
 ```
-tc_positions → H3 trigger → kalaMaps_h3_Stats → mat view refresh (pg_cron) → H3 API → DeckGL H3HexagonLayer
+tc_positions → H3 ingestor (ingestor.py, polls by id) → kalaMaps_h3_Stats → mat view refresh (pg_cron) → H3 API → DeckGL H3HexagonLayer
 ```
 
 ## Security

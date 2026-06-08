@@ -1,3 +1,8 @@
+---
+title: Troubleshooting
+nav_order: 7
+---
+
 # Troubleshooting
 
 ## "Invalid state - possible CSRF attack" on login

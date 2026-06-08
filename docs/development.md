@@ -1,3 +1,8 @@
+---
+title: Development
+nav_order: 5
+---
+
 # Development Guide
 
 ## Prerequisites

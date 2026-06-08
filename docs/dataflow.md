@@ -1,3 +1,8 @@
+---
+title: Data Flow
+nav_order: 4
+---
+
 # Data Flow
 
 ## Tile Endpoints
@@ -88,9 +93,9 @@ Device IDs are not passed by the client — the endpoint uses the server-side au
 
 ## Reachability / Travel Time
 
-**Path:** `GET /api/fuposta/reachability`
+**Path:** `GET /api/reachability`
 
-Proxied to the `future_position_stats` Python service. Runs an H3 flood fill from a starting coordinate, expanding into neighbouring cells using historical speed data.
+Proxied to the `future_position_stats` Python service (`/api/reachability`). Runs an H3 flood fill from a starting coordinate, expanding into neighbouring cells using historical speed data.
 
 **Parameters:** `lat`, `lon`, `minutes`
 
@@ -100,6 +105,23 @@ Proxied to the `future_position_stats` Python service. Runs an H3 flood fill fro
 - Speed per cell from `kalamaps_h3_stats_all_r10`
 - Directional speed refinement from `kalamaps_h3_stats_by_dir_r10` (primary + secondary bearing bin interpolation)
 - Jensen's inequality correction: `effective_speed = speed / (1 + cv²)` to account for speed variance
+- Sparse-cell fallback: an r10 cell with too few observations borrows its r8 parent's mean speed (`kalamaps_h3_stats_all_r8`)
+
+---
+
+## Trip Replay
+
+**Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=`
+
+**Auth:** Full session + device authorization (403 if the device is not in the caller's authorized list).
+
+Returns ordered positions for one device over a time window, used by the replay scrubber. Reads the **same pruned `kalaMaps_*m_*min` tables** as the MVT endpoint, selected by zoom — but capped at the finest pruned tier (`kalaMaps_8m_64min`); it never serves raw `tc_positions`.
+
+**Response:** JSON `{ metadata: { layer, detail, pointCount }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`. Speed is converted to km/h (`speed * 1.852`).
+
+This is the second consumer of the pruner output (alongside MVT). A change to the pruning algorithm changes the point density and per-point cadence seen here.
+
+**Caching:** `Cache-Control: private, max-age=60`
 
 ---
 
@@ -129,4 +151,4 @@ Proxied to the `future_position_stats` Python service. Runs an H3 flood fill fro
 | `kalamaps_h3_stats_by_dir` | Per H3 cell + 30° direction bin, all time (materialized view) |
 | `kalamaps_h3_stats_24h_by_dir` | Per H3 cell + direction bin + hour-of-day (materialized view) |
 
-H3 index entries are created by a PostGIS trigger on `tc_positions` insert. Statistics are computed by the `future_position_stats` Python service.
+The `kalaMaps_h3_Stats` base table is populated by the `future_position_stats` ingestor (`ingestor.py`), which polls `tc_positions` in `id` order — there is no database trigger. The materialized views are refreshed by pg_cron.

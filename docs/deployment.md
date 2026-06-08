@@ -1,3 +1,8 @@
+---
+title: Deployment
+nav_order: 6
+---
+
 # Deployment Guide
 
 ## Production Stack
