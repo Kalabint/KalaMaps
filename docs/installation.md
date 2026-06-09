@@ -46,9 +46,9 @@ OIDC_CLIENT_ID=kalamaps
 OIDC_CLIENT_SECRET=your_oidc_secret
 OIDC_REDIRECT_URI=http://<your-host-ip>:27155/auth/callback
 
-# Database (internal Docker network)
+# Database (internal Docker network — host-published on 5445)
 POSTGRES_HOST=kalamaps_postgis
-POSTGRES_PORT=5445
+POSTGRES_PORT=5432
 POSTGRES_DB=traccar_db
 POSTGRES_USER=kalamaps_user
 POSTGRES_PASSWORD=your_secure_password
@@ -99,7 +99,7 @@ docker compose down && rm -rf postgis/data && docker compose up -d
 After first start, run the pruner to populate the zoom-level tables from existing Traccar data:
 
 ```bash
-docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -f /docker-entrypoint-initdb.d/refresh_all_tables.sql
+docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
 ```
 
 This may take several minutes depending on data volume.

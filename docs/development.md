@@ -72,32 +72,44 @@ src/
 │       ├── +layout.server.ts   # Session validation
 │       ├── map/                # Main map page
 │       ├── h3-stats/           # H3 statistics dashboard
-│       ├── travel-time/        # Reachability isochrones
-│       ├── trip-replay/        # Historical trip playback
+│       ├── travel-time/        # Reachability isochrones (page)
+│       ├── trip-replay/        # Historical trip playback (page)
+│       ├── settings/           # Settings / admin page (planned: OIDC, H3, cron, user mgmt)
+│       ├── dev/                # Dev tools (active only when dev flag is set)
 │       └── api/
-│           ├── v1/mvt/         # Vector tile endpoint
-│           ├── devices/        # Device list
-│           ├── h3-cells/       # H3 stats tiles
-│           ├── fuposta/        # Proxy to Python service
-│           └── reachability/   # Reachability endpoint
+│           ├── v1/mvt/                # Vector tile endpoint
+│           ├── devices/               # Device list
+│           ├── h3-cells/              # H3 stats tiles
+│           ├── h3-resolution-config/  # H3 resolution config
+│           ├── fuposta/               # Proxy to Python service (query)
+│           ├── reachability/          # Reachability proxy
+│           ├── predict-path/          # Path prediction proxy
+│           ├── route-eta/             # Route ETA proxy
+│           ├── trip-replay/           # Trip replay data endpoint
+│           └── dev/                   # Dev endpoint (dev flag only)
 ├── lib/
 │   ├── components/
-│   │   ├── map/
-│   │   │   ├── MapShell.svelte     # Map lifecycle wrapper
-│   │   │   └── DeckGLOverlay.svelte
+│   │   ├── map/                # MapShell, DeckGLOverlay, panels, joysticks, gauges
 │   │   ├── SidebarLayout.svelte
+│   │   ├── Sidebar.svelte
 │   │   ├── TopBar.svelte
 │   │   └── BottomMenu.svelte
 │   ├── server/
 │   │   ├── db.ts               # Shared pg connection pool
 │   │   ├── traccarAuth.ts      # authenticateAndAuthorize()
 │   │   ├── sessionCache.ts     # Session cache
+│   │   ├── h3Resolution.ts     # Zoom → H3 resolution
+│   │   ├── simEngine.ts        # Live-sim engine
 │   │   └── queries/mvt.ts      # MVT SQL builder
+│   ├── stores/                 # Svelte stores (devices, viewState, ui, search)
 │   ├── utils/
-│   │   ├── viewport/
-│   │   │   └── ViewportManager.ts  # Map movement state machine
+│   │   ├── viewport/ViewportManager.ts  # Map movement state machine
+│   │   ├── follow/             # Follow-camera engine
+│   │   ├── live/               # Live WebSocket processing
 │   │   ├── mapInit.ts
 │   │   └── viewStateUrl.ts
+│   ├── workers/                # tripReplayWorker.ts
+│   ├── types/                  # Shared TypeScript types
 │   └── config.ts               # Layer config, zoom breakpoints
 ```
 
@@ -118,7 +130,7 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 ## Database Access
 
 ```bash
-docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db
+docker exec -it kalaMaps_postgis psql -U kalamaps_user -d traccar_db
 ```
 
 Reset database (destroys all data):

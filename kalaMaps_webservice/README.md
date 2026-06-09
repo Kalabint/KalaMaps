@@ -93,7 +93,7 @@ npm run format
 
 ## Deployment
 
-The repository root contains a full `docker-compose.yml` that spins up **all** required services (Traccar server, PostGIS, GeoServer, web-service, etc.).
+The repository root contains a full `docker-compose.yml` that spins up **all** required services (Traccar server, PostGIS, the `future_position_stats` Python service, and the web service).
 
 ### Quick start
 
@@ -102,7 +102,7 @@ The repository root contains a full `docker-compose.yml` that spins up **all** r
 docker compose up -d
 ```
 
-The web UI will be available behind Traefik at the hostnames configured in the compose labels.
+The web UI will be available on host port `27155`. For HTTPS, front it with your own reverse proxy (Traefik, nginx, Caddy) — see the Deployment guide.
 
 If you only need the web service without the supporting stack you can still run it standalone (`npm run build && npm run start`), but the recommended approach for production is the compose stack.
 
@@ -114,28 +114,35 @@ If you only need the web service without the supporting stack you can still run 
 
 - Authentication flow and session management
 - Login and dashboard pages
-- Basic OpenStreetMap view with device markers
+- Interactive WebGL map (MapLibre GL + DeckGL) with device markers
 - Real-time device updates via WebSocket
 - Initial Vector Tile endpoint (base_features layer, dynamic density)
 - Error handling and logging for the MVT service
 - Historical tracks integration with map
+- H3 statistics via a dedicated `/api/h3-cells` endpoint (the in-MVT `h3_stats` layer was dropped)
+- Infrastructure cleanup — removed GeoServer, MobilityDB, Trackintel, Nginx; integrated the `future_position_stats` (Fuposta) service
+- Device list sidebar with filtering
+- Route planning
 
 ### In Progress 🚧
 
 - Device info tooltips and map style switching
-- Vector Tile `h3_stats` layer (working, needs to be optimized)
 - Performance optimisations (PostGIS tuning, server caching)
-- UI enhancements (device list sidebar, filtering, grouping)
-- Infrastructure cleanup (removed MobilityDB, Trackintel, Nginx; open: GeoServer, integrate Fuposta)
+- UI enhancements (device grouping)
+- Analytics
+- Code cleanup / refactor (ongoing — see the Code Cleanup Plan below)
 
 ### Planned ⏳
 
-- Advanced features (route planning, reports, analytics)
+- Reports
+- Settings / admin page — OIDC, H3, cron-job overview, user management
 - Comprehensive test coverage & user documentation
 
 ---
 
 ## Code Cleanup Plan (Factorio Cityblock Standard)
+
+Ongoing refactor — progress is tracked in the commit history, not here. Target end-state:
 
 1. **Authentication Module** – consolidate logic, define interfaces, slim hooks.
 2. **MVT Service** – move DB/query logic to `src/lib/mvt`, formalise request/response types, add caching.
@@ -157,7 +164,6 @@ If you only need the web service without the supporting stack you can still run 
 │   └── server.ts      # Custom Node server entry
 ├── static/            # Public static assets
 ├── tests/             # Unit & integration tests
-├── db/                # SQL migration & seed files
 ├── build/             # Production build output
 ├── .env.example       # Sample environment variables
 └── package.json       # Scripts & dependencies

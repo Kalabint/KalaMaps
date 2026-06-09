@@ -61,8 +61,7 @@ The system automatically processes GPS data at different intervals based on zoom
 To immediately process all tables:
 
 ```bash
-cd postgis
-./refresh_all_tables.sh
+docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
 ```
 
 Or trigger a specific table:
@@ -145,8 +144,7 @@ ORDER BY start_time DESC LIMIT 5;
 Manually trigger refresh:
 
 ```bash
-cd postgis
-./refresh_all_tables.sh
+docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
 ```
 
 ### Check Table Sizes
