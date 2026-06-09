@@ -116,7 +116,7 @@ src/
 ## Key Conventions
 
 ### Authentication
-All protected routes rely on the `(protected)/+layout.server.ts` session check. Server routes under `(protected)/api/` call `authenticateAndAuthorize()` from `$lib/server/traccarAuth.ts` for per-request device authorization.
+All protected routes rely on the `(protected)/+layout.server.ts` session check. Server routes under `(protected)/api/` call `authenticateAndAuthorize()` from `$lib/server/traccarAuth.ts` for per-request device authorisation.
 
 ### Database
 Use the shared pool from `$lib/server/db.ts`. Never create a new `pg.Pool` in a route handler.

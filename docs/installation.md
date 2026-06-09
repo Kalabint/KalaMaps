@@ -7,9 +7,8 @@ nav_order: 3
 
 ## Prerequisites
 
-- Docker and Docker Compose (no sudo required — add your user to the `docker` group)
-- A domain name or local hostname for the web interface
-- An existing Traccar installation **or** use the bundled Traccar container
+- An existing Traccar installation (KalaMaps talks to it over its HTTP API)
+- **Resources:** Light. A typical setup — 4 devices pinging every 5 minutes for a couple of years, about a million positions — runs comfortably on **~2 GB of RAM and 2 cores**, with under a gigabyte of database. A heavier personal install (several devices, frequent pings, years of history — into the low millions of points) still sits around **~8 GB of RAM** and a few gigabytes of disk. Raw positions cost about 0.5 GB per million (measured), and the H3 statistics grow with how much ground you cover, not how often you ping. The CPU mostly idles, with short spikes when the cron jobs run — and it scales well past personal use: tested to 100 million datapoints without issues.
 
 ## 1. Clone the repository
 
@@ -88,18 +87,16 @@ PostGIS initialises automatically on first start from scripts in `postgis/build/
 - H3 statistics tables and materialized views
 - pg_cron jobs for ongoing refresh
 
-To reset the database (⚠️ destroys all data):
-
-```bash
-docker compose down && rm -rf postgis/data && docker compose up -d
-```
-
 ## Populating historical data
 
-After first start, run the pruner to populate the zoom-level tables from existing Traccar data:
+This happens automatically: the pg_cron jobs create and backfill the zoom-level tables on their first run (full history, then incremental updates), and the `future_position_stats` ingestor fills the H3 statistics continuously.
+
+To populate immediately instead of waiting for the first scheduled run, trigger all tiers at once:
 
 ```bash
 docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
 ```
 
-This may take several minutes depending on data volume.
+It runs all nine zoom levels in sequence and echoes progress per table.
+
+> **Planned:** trigger this from the Settings page (see the [Roadmap](roadmap.md)).
