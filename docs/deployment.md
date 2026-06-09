@@ -29,27 +29,11 @@ For HTTP-only deployments (internal/dev), keep `NODE_ENV=development`.
 
 ## HTTPS / Reverse Proxy
 
-KalaMaps does not include a reverse proxy. Use your own (Traefik, nginx, Caddy) for HTTPS termination. Point it to port `27155` on the host.
-
-Example Traefik labels (add to the `kalamaps_webservice` service in `docker-compose.yml`):
-
-```yaml
-labels:
-  - "traefik.enable=true"
-  - "traefik.http.routers.kalamaps.rule=Host(`maps.example.com`)"
-  - "traefik.http.routers.kalamaps.tls=true"
-  - "traefik.http.services.kalamaps.loadbalancer.server.port=3000"
-```
+KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) in front for HTTPS termination, pointing it at host port `27155` (container port `3000`).
 
 ## Backups
 
-A backup script is included:
-
-```bash
-bash backup_script.sh
-```
-
-This dumps the PostgreSQL database. The `backup_handler.sh` can be scheduled via cron for automated backups.
+`backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump Traccar's core data, excluding the re-derivable `kalaMaps*` tables. See [Backups](backups.md) for parameters and restore steps.
 
 ## Updating
 
@@ -58,13 +42,20 @@ git pull
 docker compose up -d --build kalamaps_webservice
 ```
 
-If PostGIS init scripts changed, a full reset may be needed:
+The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory, so a changed script isn't picked up automatically. You usually do **not** need a full reset — the scripts are `IF NOT EXISTS`-guarded, so re-apply the changed one against the running DB:
+
+```bash
+docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db \
+  -f /docker-entrypoint-initdb.d/<changed-script>.sql
+```
+
+For a change to an *existing* object's definition, drop that object first, then re-run. A full wipe is the last resort — it destroys all data, including Traccar's `tc_positions`:
 
 ```bash
 docker compose down && rm -rf postgis/data && docker compose up -d
 ```
 
-> ⚠️ This destroys all GPS data. Only do this when you intend to re-ingest from Traccar.
+Before a wipe, take a backup (see [Backups](backups.md)) — it preserves Traccar's data while skipping the re-derivable `kalaMaps*` tables.
 
 ## Service Health
 

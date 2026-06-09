@@ -37,7 +37,7 @@ OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
 
 2. **Time window** — the default time window is 14 days. If all data is older, adjust `t_start` in the URL or extend the default in `config.ts`.
 
-3. **Device authorization** — verify the logged-in user owns the device in Traccar.
+3. **Device authorisation** — verify the logged-in user owns the device in Traccar.
 
 ## PostGIS init errors / missing tables
 

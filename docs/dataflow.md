@@ -21,7 +21,7 @@ tc_positions  ── raw GPS, written by Traccar; KalaMaps reads it as its singl
                                             └──► resolution rollups _r10 · _r8 ──► fuposta: /api/reachability · route-eta · predict-path
 ```
 
-The two branches are independent: a change to the pruner affects only the track tiles (MVT + trip-replay), **not** the H3 statistics, which are aggregated from raw `tc_positions` by the ingestor. (Auth is deliberately out of scope here — see [About](about.md) for the OIDC flow.)
+The two branches are independent: a change to the pruner affects only the track tiles (MVT + trip-replay), **not** the H3 statistics, which are aggregated from raw `tc_positions` by the ingestor. (Auth is deliberately out of scope here — see [Authentication](index.md#authentication) for the OIDC flow.)
 
 ## Tile Endpoints
 
@@ -40,7 +40,7 @@ Both share the same PostgreSQL connection pool (`src/lib/server/db.ts`). GeoServ
 
 **Path:** `GET /api/v1/mvt/{z}/{x}/{y}.mvt`
 
-**Auth:** Full session + device authorization via `authenticateAndAuthorize()` (`src/lib/server/traccarAuth.ts`). Returns 204 if the user has no authorized devices.
+**Auth:** Full session + device authorisation via `authenticateAndAuthorize()` (`src/lib/server/traccarAuth.ts`). Returns 204 if the user has no authorised devices.
 
 **Query parameters:**
 
@@ -50,7 +50,7 @@ Both share the same PostgreSQL connection pool (`src/lib/server/db.ts`). GeoServ
 | `t_end` | now | End of time window (ISO 8601) |
 | `density_factor` | 1.0 | Multiplies snap-to-grid tolerance; increase to thin dense tiles |
 
-**Device selection:** the client appends `device_ids` (the selected devices) to the tile URL, but the endpoint currently **ignores it** — the query filters by the server-side authorized list (`allowedDeviceIds`), so a tile carries all of the caller's authorized devices. The actual selection is applied client-side: the DeckGL layer only draws features whose `deviceid` is selected. (The `device_ids` param still varies the tile URL, so it doubles as a per-selection cache key.)
+**Device selection:** the client appends `device_ids` (the selected devices) to the tile URL, but the endpoint currently **ignores it** — the query filters by the server-side authorised list (`allowedDeviceIds`), so a tile carries all of the caller's authorised devices. The actual selection is applied client-side: the DeckGL layer only draws features whose `deviceid` is selected.
 
 **Layer structure:** a single internal layer `base_features` (always included):
 
@@ -94,7 +94,7 @@ Both share the same PostgreSQL connection pool (`src/lib/server/db.ts`). GeoServ
 
 **Path:** `GET /api/h3-cells/{z}/{x}/{y}`
 
-**Auth:** Layout-level session check. No per-device authorization — H3 stats are aggregate.
+**Auth:** Layout-level session check. No per-device authorisation — H3 stats are aggregate.
 
 **Query parameters:**
 
@@ -147,7 +147,7 @@ Proxied to the `future_position_stats` Python service (`/api/reachability`). Run
 
 **Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=`
 
-**Auth:** Full session + device authorization (403 if the device is not in the caller's authorized list).
+**Auth:** Full session + device authorisation (403 if the device is not in the caller's authorised list).
 
 Returns ordered positions for one device over a time window, used by the replay scrubber. Reads the **same pruned `kalaMaps_*m_*min` tables** as the MVT endpoint, selected by zoom — but capped at the finest pruned tier (`kalaMaps_8m_64min`); it never serves raw `tc_positions`.
 
