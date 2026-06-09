@@ -60,7 +60,7 @@ source makes KalaMaps a proper addon rather than a schema-level parasite.
 | `fuposta.py` | Done — reads `kalaMaps_h3_Stats` only, zero `tc_positions` dependency |
 | H3 materialised views | Done — pg_cron refresh, no `tc_positions` |
 
-### Trivial Repoints (< 1 day)
+### Repoints
 
 | Component | Change |
 |---|---|
@@ -76,7 +76,7 @@ source makes KalaMaps a proper addon rather than a schema-level parasite.
 | BG worker | Traccar WebSocket listener + REST API poller → `km_tc_pos` inserts |
 | Rolling purge job | pg_cron: delete from `km_tc_pos` where all pruners have consumed the record |
 
-The BG worker is the only substantial new piece. It can be built as an extension of the
+The BG worker is the only new component. It can be built as an extension of the
 existing `ingestor.py` pattern (cursor/watermark, chunked, graceful shutdown already
 implemented there).
 
@@ -133,9 +133,8 @@ devices ≈ 50M rows in `km_tc_pos`. Manageable but not free.
 
 **Backfill is per-device**
 The Traccar REST API requires `deviceId + from + to` per request. The current ingestor's
-elegant single `ORDER BY id ASC` scan across the whole fleet becomes N per-device requests.
-Structurally more complex, though not slow — the API can return 200k+ positions per request,
-making a 3-year fleet backfill a matter of a few thousand requests.
+elegant single `ORDER BY id ASC` scan across the whole fleet becomes N per-device requests —
+structurally more complex. The API returns up to 200k+ positions per request.
 
 **Spatial pruner performance (independent of decoupling)**
 `spatial_data_pruner_kalamaps` is a row-by-row PL/pgSQL cursor loop with per-record
@@ -180,14 +179,13 @@ extended or records are lost from the queue before being consumed.
 
 ## Summary
 
-KalaMaps is architecturally ~80% decoupled already. The remaining work is:
+KalaMaps is architecturally most of the way decoupled already. The remaining work is:
 
-1. `km_tc_pos` table schema (small)
-2. BG worker: Traccar API → `km_tc_pos` (medium, existing pattern to follow)
-3. Three `tc_positions` → `km_tc_pos` repoints (trivial)
-4. Rolling purge job (small)
-5. Spatial pruner performance review (medium, independent concern)
+1. `km_tc_pos` table schema
+2. BG worker: Traccar API → `km_tc_pos` (follows the existing ingestor pattern)
+3. Three `tc_positions` → `km_tc_pos` repoints
+4. Rolling purge job
+5. Spatial pruner performance review (independent concern)
 
 The API throughput concern that typically blocks this kind of decoupling does not apply here
-— the Traccar API can serve 200k+ positions per request, making even multi-year fleet
-backfills a matter of minutes.
+— the Traccar API can serve 200k+ positions per request.

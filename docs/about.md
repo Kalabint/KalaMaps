@@ -8,12 +8,12 @@ nav_order: 2
 ## Architecture
 
 ```
-GPS Devices → Traccar → PostgreSQL/PostGIS → SvelteKit Web Service → Browser
-                  ↓                                    ↑
-              OIDC Auth ──────────────────────── Session Cookie
-                  ↓
-            WebSocket API → Real-time position updates
+GPS devices ──► Traccar ──► PostgreSQL/PostGIS ──► KalaMaps Web Service ──► Browser
+                   │                                       ▲
+                   └─ WebSocket (live positions) ──────────┘   (relayed to the browser)
 ```
+
+Historical data is read from PostgreSQL; live positions are relayed from Traccar's WebSocket by the web service. Authentication is a separate concern — Traccar acts as the OIDC provider (see [Authentication](#authentication)).
 
 ## Components
 
@@ -67,22 +67,7 @@ Traccar acts as the OIDC identity provider. The login flow:
 
 ## Data Pipeline
 
-### Real-time path
-```
-GPS Device → Traccar (device protocol) → tc_positions → WebSocket → Browser
-```
-
-### Historical / tile path
-```
-tc_positions → pruned tables (pg_cron) ─┬─ MVT tile endpoint → DeckGL MVTLayer
-                                        └─ trip-replay endpoint → replay scrubber
-```
-The pruned `kalaMaps_*m_*min` tables have two consumers: the MVT endpoint and trip-replay. A change to the pruning algorithm changes the point density and per-point cadence seen by both.
-
-### H3 statistics path
-```
-tc_positions → H3 ingestor (ingestor.py, polls by id) → kalaMaps_h3_Stats → mat view refresh (pg_cron) → H3 API → DeckGL H3HexagonLayer
-```
+Two independent pipelines run off `tc_positions`: the spatial pruner feeds the track tiles (MVT + trip-replay), and the H3 ingestor aggregates cell statistics (h3-cells + reachability). See [Data Flow](dataflow.md) for the detailed diagram and source tables.
 
 ## Security
 

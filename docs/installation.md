@@ -102,4 +102,4 @@ After first start, run the pruner to populate the zoom-level tables from existin
 docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
 ```
 
-This may take several minutes depending on data volume.
+It processes all nine zoom levels in sequence and echoes progress per table.

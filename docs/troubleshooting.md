@@ -64,7 +64,7 @@ The `future_position_stats` service may not have processed data yet. Check its l
 docker compose logs future_position_stats
 ```
 
-H3 stats are built from `tc_positions` — if the table is empty or the service hasn't run, stats will be empty. The service runs continuously but initial population takes time proportional to data volume.
+H3 stats are built from `tc_positions` — if the table is empty or the service hasn't run, stats will be empty. The service runs continuously; on first run it processes the full position backlog before stats appear — check its logs for progress.
 
 ## Webservice won't start after config change
 
