@@ -1,3 +1,8 @@
+---
+title: Traccar API Decoupling
+nav_order: 8
+---
+
 # KalaMaps — Traccar API Decoupling
 
 ## What

@@ -1,3 +1,8 @@
+---
+title: Data Flow
+nav_order: 4
+---
+
 # Data Flow
 
 ## Tile Endpoints
@@ -9,13 +14,15 @@ KalaMaps serves spatial data through two independent endpoints, both auth-gated 
 | MVT | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks — rendered by DeckGL MVTLayer |
 | H3 Cells | `/api/h3-cells/[z]/[x]/[y]` | JSON | H3 speed/density statistics — rendered by DeckGL H3HexagonLayer |
 
+Both share the same PostgreSQL connection pool (`src/lib/server/db.ts`). GeoServer, MobilityDB, Trackintel, and Nginx have all been removed.
+
 ---
 
 ## MVT Endpoint
 
 **Path:** `GET /api/v1/mvt/{z}/{x}/{y}.mvt`
 
-**Auth:** Full session + device authorization. Returns 204 if the user has no authorized devices.
+**Auth:** Full session + device authorization via `authenticateAndAuthorize()` (`src/lib/server/traccarAuth.ts`). Returns 204 if the user has no authorized devices.
 
 **Query parameters:**
 
@@ -27,7 +34,17 @@ KalaMaps serves spatial data through two independent endpoints, both auth-gated 
 
 Device IDs are not passed by the client — the endpoint uses the server-side authorized device list only.
 
-**Zoom → source table mapping:**
+**Layer structure:** a single internal layer `base_features` (always included):
+
+| Field | Type | Source column |
+|-------|------|---------------|
+| geometry | POINT (4326) | `geom` |
+| `deviceid` | integer | `deviceid` |
+| `timestamp` | integer (epoch) | `fixtime` |
+| `speed` | float | `speed` |
+| `direction` | float | `course` |
+
+**Zoom → source table mapping** (defined in `src/lib/config.ts`):
 
 | Zoom | Table |
 |------|-------|
@@ -42,14 +59,14 @@ Device IDs are not passed by the client — the endpoint uses the server-side au
 | 19–21 | `kalaMaps_8m_64min` |
 | 21+ | `tc_positions` (raw) |
 
-**Thinning pipeline:**
+**Thinning pipeline** (in `src/lib/server/queries/mvt.ts`):
 
 1. Spatial filter: `ST_Intersects(geom, tile_bbox)`
 2. Time filter: `fixtime BETWEEN t_start AND t_end`
 3. Device filter: `deviceid = ANY(allowedDeviceIds)`
-4. Snap to grid: `ST_SnapToGrid` with tolerance derived from table name × `density_factor`
-5. Deduplicate snapped positions per device
-6. `ST_AsMVT` → protobuf response
+4. Snap to grid: `ST_SnapToGrid(geom_3857, snapTolerance)` — tolerance derived from the table name (e.g. `32m` → 32) × `density_factor`
+5. Deduplicate snapped positions per device (`ROW_NUMBER() OVER (PARTITION BY deviceid, snapped_geom)`)
+6. `ST_AsMVT` with configurable `extent`/`buffer` (`src/lib/config.ts` → `mvtConfig`) → protobuf response
 
 **Caching:** `Cache-Control: public, max-age=3600`
 
@@ -70,7 +87,7 @@ Device IDs are not passed by the client — the endpoint uses the server-side au
 | `time_bin` | current hour-of-week | 0–167 (hour-of-week) or 0–23 when `collapse=day` |
 | `direction_bin` | null | Filter to a 30° direction slice (0–11) |
 
-**Response:** JSON array of `{h3_index, n, mean_speed, p10, p50, p90}`.
+**Response:** JSON array of `{h3_index, n, mean_speed, p10, p50, p90}`. No geometry — DeckGL's H3HexagonLayer derives cell boundaries client-side from the `h3_index`.
 
 **Data source selection:**
 
@@ -82,15 +99,19 @@ Device IDs are not passed by the client — the endpoint uses the server-side au
 | `day` | set | `kalamaps_h3_stats_24h_by_dir` |
 | `none` | any | `kalaMaps_h3_Stats` (base table) |
 
+**Cell resolution rollup:** cells with `n < 30` fall back to `resolution − 2` via `h3_cell_to_parent()`, so sparse cells don't appear at full resolution.
+
+**Viewport computation:** `h3_polygon_to_cells()` converts the tile bbox to the H3 cell list at the requested resolution; only those cells are queried.
+
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise.
 
 ---
 
 ## Reachability / Travel Time
 
-**Path:** `GET /api/fuposta/reachability`
+**Path:** `GET /api/reachability`
 
-Proxied to the `future_position_stats` Python service. Runs an H3 flood fill from a starting coordinate, expanding into neighbouring cells using historical speed data.
+Proxied to the `future_position_stats` Python service (`/api/reachability`). Runs an H3 flood fill from a starting coordinate, expanding into neighbouring cells using historical speed data.
 
 **Parameters:** `lat`, `lon`, `minutes`
 
@@ -100,12 +121,31 @@ Proxied to the `future_position_stats` Python service. Runs an H3 flood fill fro
 - Speed per cell from `kalamaps_h3_stats_all_r10`
 - Directional speed refinement from `kalamaps_h3_stats_by_dir_r10` (primary + secondary bearing bin interpolation)
 - Jensen's inequality correction: `effective_speed = speed / (1 + cv²)` to account for speed variance
+- Sparse-cell fallback: an r10 cell with too few observations borrows its r8 parent's mean speed (`kalamaps_h3_stats_all_r8`)
+
+---
+
+## Trip Replay
+
+**Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=`
+
+**Auth:** Full session + device authorization (403 if the device is not in the caller's authorized list).
+
+Returns ordered positions for one device over a time window, used by the replay scrubber. Reads the **same pruned `kalaMaps_*m_*min` tables** as the MVT endpoint, selected by zoom — but capped at the finest pruned tier (`kalaMaps_8m_64min`); it never serves raw `tc_positions`.
+
+**Response:** JSON `{ metadata: { layer, detail, pointCount }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`. Speed is converted to km/h (`speed * 1.852`).
+
+This is the second consumer of the pruner output (alongside MVT). A change to the pruning algorithm changes the point density and per-point cadence seen here.
+
+**Caching:** `Cache-Control: private, max-age=60`
 
 ---
 
 ## Database Tables
 
 ### Pruned position tables (maintained by pg_cron)
+
+Built by `spatial_data_pruner_setup()`. Full algorithm: [`postgis/ReadMe.md`](https://github.com/Kalabint/KalaMaps/blob/main/postgis/ReadMe.md).
 
 | Table | Distance | Time | Refresh |
 |-------|----------|------|---------|
@@ -129,4 +169,14 @@ Proxied to the `future_position_stats` Python service. Runs an H3 flood fill fro
 | `kalamaps_h3_stats_by_dir` | Per H3 cell + 30° direction bin, all time (materialized view) |
 | `kalamaps_h3_stats_24h_by_dir` | Per H3 cell + direction bin + hour-of-day (materialized view) |
 
-H3 index entries are created by a PostGIS trigger on `tc_positions` insert. Statistics are computed by the `future_position_stats` Python service.
+The `kalaMaps_h3_Stats` base table is populated by the `future_position_stats` ingestor (`ingestor.py`), which polls `tc_positions` in `id` order — there is no database trigger. The materialized views are refreshed by pg_cron.
+
+---
+
+## What Is Not Implemented
+
+| Item | Status |
+|------|--------|
+| `h3_stats` as an internal MVT layer | Dropped — replaced by the separate H3 cells endpoint |
+| `attributes` MVT layer | Not needed |
+| Server-side tile cache (Redis) | Not implemented — HTTP `Cache-Control` headers only |

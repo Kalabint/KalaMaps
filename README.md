@@ -10,7 +10,7 @@ An advanced Traccar add-on that visualizes all GPS datapoints simultaneously. Bu
 - H3 hexagonal statistics and heatmaps
 
 ## Quick Start
-See [Doc_KalaMaps](./Doc_KalaMaps/) for comprehensive documentation, installation guides, and architecture details.
+See the [documentation site](https://kalabint.github.io/KalaMaps/) — source in [`docs/`](./docs/) — for installation guides, data flow, and architecture details.
 
 ## Technology Stack
 - **Frontend**: SvelteKit 5, TypeScript, DeckGL, MapLibre GL

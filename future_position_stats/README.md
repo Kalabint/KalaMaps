@@ -1,0 +1,23 @@
+# future_position_stats (Fuposta)
+
+Python service with two roles:
+
+- **H3 stats ingestor** (`ingestor.py`) — streams `tc_positions` in `id` order and accumulates per-cell speed/direction statistics into the `kalaMaps_h3_Stats` table (no DB trigger; cursor-based).
+- **Flask API** (`fuposta.py`, gunicorn on `:5000`) — the analytics endpoints the web service proxies to:
+  - `GET /api/reachability` — H3 flood-fill travel-time isochrones
+  - `GET /api/query` — future-position query
+  - `POST /api/route-eta` — route travel-time estimate
+  - `GET /api/predict-path` — next-position prediction
+
+## Running
+
+Normally started as the `future_position_stats` Docker Compose service — `start.sh` launches the ingestor in the background and gunicorn for the API. Standalone:
+
+```bash
+pip install -r requirements.txt
+./start.sh   # ingestor + gunicorn on :5000
+```
+
+## Docs
+
+Architecture, data flow, and the reachability algorithm live in the central docs — see [`docs/dataflow.md`](../docs/dataflow.md) (H3 statistics path + "Reachability / Travel Time"). This README intentionally stays thin; don't duplicate the data-flow docs here.

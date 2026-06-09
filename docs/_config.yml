@@ -1,0 +1,13 @@
+title: KalaMaps
+description: GPS tracking visualization platform built as a Traccar add-on (DeckGL + MapLibre GL)
+remote_theme: just-the-docs/just-the-docs@v0.12.0
+
+plugins:
+  - jekyll-remote-theme
+
+search_enabled: true
+heading_anchors: true
+
+aux_links:
+  KalaMaps on GitHub: https://github.com/Kalabint/KalaMaps
+aux_links_new_tab: true

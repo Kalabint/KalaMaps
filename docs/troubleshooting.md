@@ -1,3 +1,8 @@
+---
+title: Troubleshooting
+nav_order: 7
+---
+
 # Troubleshooting
 
 ## "Invalid state - possible CSRF attack" on login
@@ -27,7 +32,7 @@ OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
 
 1. **Pruned tables are empty** — run the initial data population:
    ```bash
-   docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -f /docker-entrypoint-initdb.d/refresh_all_tables.sql
+   docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
    ```
 
 2. **Time window** — the default time window is 14 days. If all data is older, adjust `t_start` in the URL or extend the default in `config.ts`.

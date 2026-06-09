@@ -1,3 +1,8 @@
+---
+title: Home
+nav_order: 1
+---
+
 # KalaMaps
 
 KalaMaps is a GPS tracking visualization platform built as a Traccar add-on. It renders all historical GPS datapoints simultaneously using high-performance WebGL (DeckGL + MapLibre GL).

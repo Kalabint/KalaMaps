@@ -5,7 +5,7 @@ import { logger, genReqId } from '$lib/logger';
 /**
  * GET /api/reachability?lat=&lon=&minutes=
  * Proxy to the fuposta Python service /api/reachability endpoint.
- * Returns H3 res-8 cells reachable within the given travel-time budget.
+ * Returns H3 res-10 cells reachable within the given travel-time budget.
  */
 export const GET = async (event: RequestEvent) => {
 	const { url } = event;
