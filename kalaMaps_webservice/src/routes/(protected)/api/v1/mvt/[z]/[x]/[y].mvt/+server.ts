@@ -3,7 +3,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 import { pool } from '$lib/server/db';
-import { authenticateAndAuthorize } from '$lib/server/traccarAuth';
+import { authorizeDevices } from '$lib/server/deviceAuth';
 import { buildMvtQuery } from '$lib/server/queries/mvt';
 
 // Get the appropriate source table and tolerance for a zoom level
@@ -47,10 +47,10 @@ function getSourceTable(zoom: number, densityFactor: number | null = null): Sour
 
 export async function GET(event: RequestEvent) {
 	try {
-		const { params, url, fetch: svelteFetch } = event; // Destructure fetch here
+		const { params, url } = event;
 
 		// --- 1. Authentication & Authorization ---
-		const authResult = await authenticateAndAuthorize(event, svelteFetch); // Pass fetch here
+		const authResult = await authorizeDevices(event);
 		if (!authResult.authorized) {
 			throw error(401, authResult.reason || 'Unauthorized');
 		}

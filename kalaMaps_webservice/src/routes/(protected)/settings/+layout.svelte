@@ -3,7 +3,8 @@
 
 	const settingsNavItems = [
 		{ href: '/settings/map', label: 'Map Settings', icon: '🗺️' },
-		{ href: '/settings/appearance', label: 'Appearance', icon: '🎨' }
+		{ href: '/settings/appearance', label: 'Appearance', icon: '🎨' },
+		...(page.data.user?.isAdmin ? [{ href: '/settings/users', label: 'Users', icon: '' }] : [])
 	];
 
 	function isActive(href: string): boolean {

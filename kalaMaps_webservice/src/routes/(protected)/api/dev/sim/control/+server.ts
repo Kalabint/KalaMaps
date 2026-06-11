@@ -2,18 +2,18 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { simEngine, SIM_TABLES, isDevSimEnabled } from '$lib/server/simEngine';
 import type { SimTable, SimMode } from '$lib/server/simEngine';
-import { authenticateAndAuthorize } from '$lib/server/traccarAuth';
+import { authorizeDevices } from '$lib/server/deviceAuth';
 
 export async function GET(event: RequestEvent) {
 	if (!isDevSimEnabled()) throw error(403, 'dev mode required');
-	const authResult = await authenticateAndAuthorize(event, event.fetch);
+	const authResult = await authorizeDevices(event);
 	if (!authResult.authorized) throw error(401, authResult.reason ?? 'Unauthorized');
 	return json(simEngine.getStatus());
 }
 
 export async function POST(event: RequestEvent) {
 	if (!isDevSimEnabled()) throw error(403, 'dev mode required');
-	const authResult = await authenticateAndAuthorize(event, event.fetch);
+	const authResult = await authorizeDevices(event);
 	if (!authResult.authorized) throw error(401, authResult.reason ?? 'Unauthorized');
 
 	const body = await event.request.json().catch(() => null);

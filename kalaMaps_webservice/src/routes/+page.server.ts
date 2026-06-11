@@ -1,7 +1,33 @@
-import type { PageServerLoad } from './$types';
-import { redirect, isRedirect } from '@sveltejs/kit';
-import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
+import type { Actions, PageServerLoad } from './$types';
+import { fail, redirect } from '@sveltejs/kit';
+import { oidcConfig, getOidcDiscovery } from '$lib/config';
 import { env } from '$env/dynamic/public';
+import { logger } from '$lib/logger';
+import {
+	SESSION_COOKIE,
+	createSession,
+	validateSession,
+	sessionCookieOptions
+} from '$lib/server/auth/session';
+import { createUser, getUserForLogin, userCount } from '$lib/server/auth/users';
+import { hashPassword, verifyPassword } from '$lib/server/auth/password';
+import { audit } from '$lib/server/auth/audit';
+import { env as privateEnv } from '$env/dynamic/private';
+
+function registrationEnabled(): boolean {
+	return privateEnv.KM_REGISTRATION === 'true';
+}
+
+/** Shared validation for the setup and register forms. */
+function validateNewAccount(form: FormData): { username: string; password: string } | string {
+	const username = String(form.get('username') ?? '').trim();
+	const password = String(form.get('password') ?? '');
+	const confirm = String(form.get('confirm') ?? '');
+	if (!username) return 'Username is required';
+	if (password.length < 8) return 'Password must be at least 8 characters';
+	if (password !== confirm) return 'Passwords do not match';
+	return { username, password };
+}
 
 /**
  * Validates that a redirect path is safe (relative path within the application).
@@ -15,43 +41,143 @@ function isValidRedirectPath(path: string | null): boolean {
 	return true;
 }
 
-export const load: PageServerLoad = async ({ cookies, url, fetch }) => {
-	const traccarToken = cookies.get('traccar_token');
+export const load: PageServerLoad = async ({ cookies, url }) => {
+	const sessionToken = cookies.get(SESSION_COOKIE);
 	const redirectPath = url.searchParams.get('redirect');
 
-	// Discover OIDC endpoints — cached after first call
-	let discovery: Awaited<ReturnType<typeof getOidcDiscovery>> | null = null;
-	try {
-		discovery = await getOidcDiscovery();
-	} catch {
-		// Discovery failed — show config error on login page
+	// Already logged in — skip the login page
+	if (sessionToken) {
+		let user = null;
+		try {
+			user = await validateSession(sessionToken);
+		} catch (err) {
+			logger.error('Login page session check failed', {
+				error: err instanceof Error ? err.message : String(err)
+			});
+		}
+		if (user) {
+			throw redirect(303, isValidRedirectPath(redirectPath) ? redirectPath! : '/map');
+		}
+		cookies.delete(SESSION_COOKIE, { path: '/' });
 	}
 
-	// If user has a token, verify it's valid before redirecting
-	if (traccarToken && discovery) {
+	// OIDC discovery is optional — local login must work with Traccar absent
+	let discovery: Awaited<ReturnType<typeof getOidcDiscovery>> | null = null;
+	if (oidcConfig.enabled) {
 		try {
-			const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
-			const response = await fetch(userInfoUrl, {
-				headers: { Authorization: `Bearer ${traccarToken}` }
-			});
-
-			if (response.ok) {
-				const destination = isValidRedirectPath(redirectPath) ? redirectPath! : '/map';
-				throw redirect(303, destination);
-			} else {
-				cookies.delete('traccar_token', { path: '/' });
-			}
-		} catch (err) {
-			if (isRedirect(err)) throw err;
-			cookies.delete('traccar_token', { path: '/' });
+			discovery = await getOidcDiscovery();
+		} catch {
+			// Discovery failed — OIDC button is hidden, local login still works
 		}
 	}
 
+	// First-run: no accounts yet — the page offers admin-account creation instead of login
+	let needsSetup = false;
+	try {
+		needsSetup = (await userCount()) === 0;
+	} catch (err) {
+		logger.error('Login page user count failed', {
+			error: err instanceof Error ? err.message : String(err)
+		});
+	}
+
 	return {
-		oidcEnabled: oidcConfig.enabled,
+		needsSetup,
+		registrationEnabled: !needsSetup && registrationEnabled(),
+		oidcEnabled: oidcConfig.enabled && discovery !== null,
 		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
 		oidcClientId: oidcConfig.clientId,
 		oidcRedirectUri: oidcConfig.redirectUri,
 		version: env.PUBLIC_KALAMAPS_VERSION || 'v3.1'
 	};
+};
+
+export const actions: Actions = {
+	login: async ({ request, cookies }) => {
+		const form = await request.formData();
+		const username = String(form.get('username') ?? '').trim();
+		const password = String(form.get('password') ?? '');
+		const redirectPath = String(form.get('redirect') ?? '');
+
+		if (!username || !password) {
+			return fail(400, { loginError: 'Username and password are required' });
+		}
+
+		const user = await getUserForLogin(username);
+		if (
+			!user ||
+			user.disabled ||
+			user.expired ||
+			!user.passwordHash ||
+			!(await verifyPassword(password, user.passwordHash))
+		) {
+			logger.warn('Local login failed', { username });
+			return fail(400, { loginError: 'Invalid username or password' });
+		}
+
+		const token = await createSession(user.id);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		logger.info('Local login', { userId: user.id, username });
+		await audit({ id: user.id, username }, 'login');
+
+		throw redirect(303, isValidRedirectPath(redirectPath) ? redirectPath : '/map');
+	},
+
+	// First-run only: create the initial admin account while km_users is empty.
+	setup: async ({ request, cookies }) => {
+		const fields = validateNewAccount(await request.formData());
+		if (typeof fields === 'string') return fail(400, { setupError: fields });
+
+		// Re-check inside the action — the page-load check is not a guard
+		if ((await userCount()) > 0) {
+			return fail(403, { setupError: 'Setup is already completed' });
+		}
+
+		const id = await createUser({
+			username: fields.username,
+			name: fields.username,
+			email: '',
+			passwordHash: await hashPassword(fields.password),
+			isAdmin: true
+		});
+		const token = await createSession(id);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		logger.info('First-run setup: admin account created', { id, username: fields.username });
+		await audit({ id, username: fields.username }, 'setup', `user:${id}`);
+
+		throw redirect(303, '/map');
+	},
+
+	// Self-registration of a non-admin account, gated by KM_REGISTRATION (like
+	// Traccar's server registration flag).
+	register: async ({ request, cookies }) => {
+		if (!registrationEnabled()) {
+			return fail(403, { registerError: 'Registration is disabled' });
+		}
+
+		const fields = validateNewAccount(await request.formData());
+		if (typeof fields === 'string') return fail(400, { registerError: fields });
+
+		let id: number;
+		try {
+			id = await createUser({
+				username: fields.username,
+				name: fields.username,
+				email: '',
+				passwordHash: await hashPassword(fields.password),
+				isAdmin: false
+			});
+		} catch (err) {
+			if (err instanceof Error && err.message.includes('km_users_username_key')) {
+				return fail(400, { registerError: `Username "${fields.username}" is already taken` });
+			}
+			throw err;
+		}
+		const token = await createSession(id);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		logger.info('Self-registration', { id, username: fields.username });
+		await audit({ id, username: fields.username }, 'register', `user:${id}`);
+
+		throw redirect(303, '/map');
+	}
 };

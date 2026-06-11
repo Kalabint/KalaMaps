@@ -3,7 +3,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
 import { pool } from '$lib/server/db';
-import { authenticateAndAuthorize } from '$lib/server/traccarAuth';
+import { authorizeDevices } from '$lib/server/deviceAuth';
 
 function tableForZoom(zoom: number): string {
 	for (const layer of kalaMapsLayerConfig) {
@@ -24,7 +24,7 @@ export async function GET(event: RequestEvent) {
 	const deviceId = parseInt(params.deviceId!);
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
 
-	const authResult = await authenticateAndAuthorize(event, event.fetch);
+	const authResult = await authorizeDevices(event);
 	if (!authResult.authorized) throw error(401, authResult.reason || 'Unauthorized');
 	if (!authResult.allowedDeviceIds?.includes(deviceId))
 		throw error(403, 'Not authorised for this device');

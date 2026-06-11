@@ -1,15 +1,18 @@
 <script lang="ts">
-	import type { PageData } from './$types';
+	import type { ActionData, PageData } from './$types';
+	import { enhance } from '$app/forms';
+	import { page } from '$app/stores';
 	import { onMount } from 'svelte';
 
-	// OIDC configuration is required - no defaults provided
-	// Missing OIDC config should cause a configuration error
 	export let data: PageData;
+	export let form: ActionData;
 
 	// Note: Logged-in user redirect is handled server-side in +page.server.ts
-	// because traccar_token is an httpOnly cookie and cannot be read by JavaScript
+	// because session cookies are httpOnly and cannot be read by JavaScript
 
 	let errorMessage = '';
+	let loggingIn = false;
+	let registering = false;
 
 	onMount(() => {
 		// Check for error message in URL parameter
@@ -68,11 +71,136 @@
 			</div>
 		{/if}
 
-		{#if !data?.oidcEnabled || !data?.oidcAuthUrl || !data?.oidcClientId}
-			<p class="error-message">
-				OIDC authentication is not properly configured. Please check your environment variables.
-			</p>
+		{#if data.needsSetup}
+			<p class="setup-note">No accounts exist yet — create the admin account to get started.</p>
+			<form
+				class="login-form"
+				method="POST"
+				action="?/setup"
+				use:enhance={() => {
+					loggingIn = true;
+					return async ({ update }) => {
+						loggingIn = false;
+						await update();
+					};
+				}}
+			>
+				<input
+					name="username"
+					type="text"
+					placeholder="Username"
+					autocomplete="username"
+					required
+				/>
+				<input
+					name="password"
+					type="password"
+					placeholder="Password (min 8 chars)"
+					autocomplete="new-password"
+					required
+				/>
+				<input
+					name="confirm"
+					type="password"
+					placeholder="Confirm password"
+					autocomplete="new-password"
+					required
+				/>
+				{#if form?.setupError}
+					<p class="error-message">{form.setupError}</p>
+				{/if}
+				<button class="login-button" type="submit" disabled={loggingIn}>
+					{loggingIn ? 'Creating…' : 'Create admin account'}
+				</button>
+			</form>
+		{:else if registering}
+			<form
+				class="login-form"
+				method="POST"
+				action="?/register"
+				use:enhance={() => {
+					loggingIn = true;
+					return async ({ update }) => {
+						loggingIn = false;
+						await update();
+					};
+				}}
+			>
+				<input
+					name="username"
+					type="text"
+					placeholder="Username"
+					autocomplete="username"
+					required
+				/>
+				<input
+					name="password"
+					type="password"
+					placeholder="Password (min 8 chars)"
+					autocomplete="new-password"
+					required
+				/>
+				<input
+					name="confirm"
+					type="password"
+					placeholder="Confirm password"
+					autocomplete="new-password"
+					required
+				/>
+				{#if form?.registerError}
+					<p class="error-message">{form.registerError}</p>
+				{/if}
+				<button class="login-button" type="submit" disabled={loggingIn}>
+					{loggingIn ? 'Creating…' : 'Create account'}
+				</button>
+				<button class="text-button" type="button" on:click={() => (registering = false)}>
+					Back to sign in
+				</button>
+			</form>
 		{:else}
+			<form
+				class="login-form"
+				method="POST"
+				action="?/login"
+				use:enhance={() => {
+					loggingIn = true;
+					return async ({ update }) => {
+						loggingIn = false;
+						await update();
+					};
+				}}
+			>
+				<input type="hidden" name="redirect" value={$page.url.searchParams.get('redirect') ?? ''} />
+				<input
+					name="username"
+					type="text"
+					placeholder="Username"
+					autocomplete="username"
+					required
+				/>
+				<input
+					name="password"
+					type="password"
+					placeholder="Password"
+					autocomplete="current-password"
+					required
+				/>
+				{#if form?.loginError}
+					<p class="error-message">{form.loginError}</p>
+				{/if}
+				<button class="login-button" type="submit" disabled={loggingIn}>
+					{loggingIn ? 'Signing in…' : 'Sign in'}
+				</button>
+				{#if data.registrationEnabled}
+					<button class="text-button" type="button" on:click={() => (registering = true)}>
+						Create an account
+					</button>
+				{/if}
+			</form>
+		{/if}
+
+		{#if !data.needsSetup && data?.oidcEnabled && data?.oidcAuthUrl && data?.oidcClientId}
+			<div class="divider"><span>or</span></div>
 			<button class="oidc-button" on:click={handleOidcLogin} type="button">
 				<svg
 					xmlns="http://www.w3.org/2000/svg"
@@ -167,6 +295,79 @@
 		color: #666;
 		font-size: 0.875rem;
 		margin: 0 0 1.5rem;
+	}
+
+	.login-form {
+		width: 100%;
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+
+	.login-form input {
+		width: 100%;
+		padding: 0.75rem;
+		border: 1px solid #ddd;
+		border-radius: 6px;
+		font-size: 0.9375rem;
+		box-sizing: border-box;
+	}
+
+	.login-button {
+		width: 100%;
+		padding: 0.75rem;
+		background: #2196f3;
+		color: white;
+		border: none;
+		border-radius: 6px;
+		font-size: 0.9375rem;
+		cursor: pointer;
+		transition: background 0.2s;
+	}
+
+	.login-button:hover {
+		background: #1e88e5;
+	}
+
+	.login-button:disabled {
+		background: #90caf9;
+		cursor: default;
+	}
+
+	.text-button {
+		background: none;
+		border: none;
+		color: #2196f3;
+		font-size: 0.8125rem;
+		cursor: pointer;
+		padding: 0;
+	}
+
+	.text-button:hover {
+		text-decoration: underline;
+	}
+
+	.setup-note {
+		font-size: 0.875rem;
+		color: #666;
+		margin: 0 0 1rem;
+	}
+
+	.divider {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		color: #999;
+		font-size: 0.8125rem;
+		margin: 1rem 0;
+	}
+
+	.divider::before,
+	.divider::after {
+		content: '';
+		flex: 1;
+		border-top: 1px solid #e0e0e0;
 	}
 
 	.oidc-button {

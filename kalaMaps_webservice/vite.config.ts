@@ -2,6 +2,7 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 import fs from 'fs';
+import path from 'path';
 
 // Define the target backend port (adjust if your 'npm start' runs on a different port)
 const BACKEND_PORT = 3005;
@@ -62,8 +63,10 @@ export default defineConfig({
 			exclude: ['src/app.html']
 		},
 		alias: {
-			$lib: './src/lib',
-			$app: './node_modules/@sveltejs/kit/src/runtime/app'
+			$lib: path.resolve(__dirname, './src/lib'),
+			$app: path.resolve(__dirname, './node_modules/@sveltejs/kit/src/runtime/app'),
+			'$env/dynamic/private': path.resolve(__dirname, './tests/stubs/env-dynamic.ts'),
+			'$env/dynamic/public': path.resolve(__dirname, './tests/stubs/env-dynamic.ts')
 		},
 		deps: {
 			inline: [/^svelte/]

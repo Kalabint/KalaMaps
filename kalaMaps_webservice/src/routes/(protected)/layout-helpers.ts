@@ -9,8 +9,9 @@ export interface MapDefaults {
 
 /**
  * Fetches user map preferences (latitude, longitude, zoom) from the Traccar REST API.
- * The OIDC userinfo endpoint only returns sub/name/email — map prefs live in /api/users/{id}.
- * user.sub is the numeric Traccar user ID (see OidcResource.java).
+ * Only applies to OIDC-provisioned accounts: user.oidcSub is the numeric Traccar
+ * user ID (see OidcResource.java) and the traccar_token data-plane cookie holds
+ * the Bearer credential.
  */
 export async function fetchUserMapDefaults(
 	fetch: typeof globalThis.fetch,

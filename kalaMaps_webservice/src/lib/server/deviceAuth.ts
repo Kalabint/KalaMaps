@@ -1,0 +1,55 @@
+import type { RequestEvent } from '@sveltejs/kit';
+import { logger, genReqId } from '$lib/logger';
+import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/auth/users';
+
+export interface AuthResult {
+	authorized: boolean;
+	reason?: string;
+	allowedDeviceIds?: number[];
+}
+
+/**
+ * Returns the device IDs the session user may see, from km_device_access
+ * (admins see every device in km_devices_meta).
+ *
+ * If no `device_ids` query param is present, all authorized IDs are returned.
+ * If `device_ids` is present, the result is intersected with the authorized set.
+ */
+export async function authorizeDevices(event: RequestEvent): Promise<AuthResult> {
+	const reqId = genReqId();
+	const user = event.locals.user;
+
+	if (!user) {
+		logger.warn(`Auth [${reqId}]: No session user`);
+		return { authorized: false, reason: 'Not authenticated' };
+	}
+
+	const authorizedIds = user.isAdmin ? await getAllDeviceIds() : await getUserDeviceIds(user.id);
+	const authorizedSet = new Set(authorizedIds);
+
+	const requestedDeviceIdsStr = event.url.searchParams.get('device_ids');
+	if (!requestedDeviceIdsStr) {
+		logger.debug(`Auth [${reqId}]: No device_ids param, returning all authorized`, {
+			userId: user.id,
+			count: authorizedSet.size
+		});
+		return { authorized: true, allowedDeviceIds: authorizedIds };
+	}
+
+	const requestedDeviceIds = requestedDeviceIdsStr
+		.split(',')
+		.map((id) => parseInt(id.trim()))
+		.filter((id) => !isNaN(id));
+
+	if (requestedDeviceIds.length === 0) {
+		logger.warn(`Auth [${reqId}]: Invalid device_ids format or empty list`, {
+			input: requestedDeviceIdsStr
+		});
+		return { authorized: false, reason: 'Invalid or empty device_ids format' };
+	}
+
+	const allowedDeviceIds = requestedDeviceIds.filter((id) => authorizedSet.has(id));
+	logger.debug(`Auth [${reqId}]: Filtered allowed device IDs`, { count: allowedDeviceIds.length });
+
+	return { authorized: true, allowedDeviceIds };
+}

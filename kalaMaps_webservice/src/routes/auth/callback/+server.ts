@@ -1,6 +1,10 @@
 import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
+import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
+import { logger } from '$lib/logger';
+import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/auth/session';
+import { upsertOidcUser, importDevicesForUser } from '$lib/server/auth/users';
+import { audit } from '$lib/server/auth/audit';
 
 /**
  * Validates that a redirect path is safe (relative path within the application).
@@ -98,7 +102,68 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			);
 		}
 
-		// Store the OIDC access token - it will be used as Bearer token for Traccar API calls
+		// Fetch the user profile from the OIDC userinfo endpoint
+		const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
+		const userInfoResponse = await fetch(userInfoUrl, {
+			headers: { Authorization: `Bearer ${accessToken}` }
+		});
+		if (!userInfoResponse.ok) {
+			throw redirect(
+				303,
+				'/?error=' + encodeURIComponent('Could not fetch your user profile. Please try again.')
+			);
+		}
+		const profile: { sub: string; name?: string; email?: string } = await userInfoResponse.json();
+
+		// Provision (or refresh) the local account in km_users
+		const user = await upsertOidcUser({
+			issuer: oidcConfig.issuerUrl,
+			sub: profile.sub,
+			name: profile.name ?? '',
+			email: profile.email ?? ''
+		});
+
+		if (user.disabled) {
+			throw redirect(303, '/?error=' + encodeURIComponent('This account is disabled.'));
+		}
+
+		// Import the user's Traccar devices into km_devices_meta / km_device_access.
+		// Best-effort: a failure here must not block the login.
+		try {
+			const devicesResponse = await fetch(`${traccarConfig.apiUrl}/devices`, {
+				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+			});
+			if (devicesResponse.ok) {
+				const devices: { id: number; name?: string; disabled?: boolean }[] =
+					await devicesResponse.json();
+				if (Array.isArray(devices)) {
+					await importDevicesForUser(
+						user.id,
+						devices
+							.filter((d) => d && typeof d.id === 'number')
+							.map((d) => ({
+								id: d.id,
+								name: d.name ?? `Device ${d.id}`,
+								disabled: d.disabled ?? false
+							}))
+					);
+				}
+			} else {
+				logger.warn('OIDC login: device import failed', { status: devicesResponse.status });
+			}
+		} catch (importErr) {
+			logger.warn('OIDC login: device import error', {
+				message: importErr instanceof Error ? importErr.message : String(importErr)
+			});
+		}
+
+		// KalaMaps session is the identity; the Traccar token is kept as a
+		// data-plane credential only (WebSocket relay, Traccar map defaults).
+		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
+			provider: 'oidc'
+		});
+		const sessionToken = await createSession(user.id);
+		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions);
 		cookies.set('traccar_token', accessToken, {
 			path: '/',
 			httpOnly: true,

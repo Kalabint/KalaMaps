@@ -6,13 +6,17 @@ export interface User {
 }
 
 /**
- * Authenticated user identity, sourced from the Traccar OIDC userinfo endpoint.
- * The endpoint returns exactly these three claims (sub = Traccar user id as string).
+ * Authenticated user identity from km_users (kalamaps_db).
+ * oidcSub is the Traccar user id as string for OIDC-provisioned accounts,
+ * null for local accounts.
  */
 export interface SessionUser {
-	sub: string;
+	id: number;
+	username: string;
 	name: string;
 	email: string;
+	isAdmin: boolean;
+	oidcSub: string | null;
 }
 
 export interface AuthResponse {
