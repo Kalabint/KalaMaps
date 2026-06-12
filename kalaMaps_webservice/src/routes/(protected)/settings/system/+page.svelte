@@ -1,7 +1,51 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 
 	export let data;
+
+	interface Worker {
+		name: string;
+		alive: boolean;
+		ageS: number;
+		version: string;
+		detail: Record<string, unknown>;
+	}
+	interface Table {
+		name: string;
+		rows: number | null;
+		latestFixtime: string | null;
+	}
+
+	// Live telemetry is NOT server-rendered — it is polled from the same JSON
+	// API the load used to call. `loaded` distinguishes "still fetching" (stub)
+	// from "fetched, genuinely empty" (the no-workers notice). The first poll
+	// fires immediately on mount, so the stub shows for one fetch, not POLL_MS.
+	let workers: Worker[] = [];
+	let tables: Table[] = [];
+	let loaded = false;
+	const POLL_MS = 5000;
+
+	async function refresh() {
+		if (typeof document !== 'undefined' && document.hidden) return;
+		try {
+			const [w, t] = await Promise.all([
+				fetch('/api/status/workers').then((r) => r.json()),
+				fetch('/api/status/tables').then((r) => r.json())
+			]);
+			workers = w.workers;
+			tables = t.tables;
+			loaded = true;
+		} catch {
+			// transient fetch failure — keep the last good values, try again next tick
+		}
+	}
+
+	onMount(() => {
+		refresh();
+		const id = setInterval(refresh, POLL_MS);
+		return () => clearInterval(id);
+	});
 
 	let errorMsg = '';
 	let busy = false;
@@ -45,8 +89,8 @@
 		return Date.now() - new Date(iso).getTime() < 15 * 60 * 1000 ? 'ok' : 'stale';
 	}
 
-	$: aliveCount = data.workers.filter((w: { alive: boolean }) => w.alive).length;
-	$: deadCount = data.workers.length - aliveCount;
+	$: aliveCount = workers.filter((w: { alive: boolean }) => w.alive).length;
+	$: deadCount = workers.length - aliveCount;
 </script>
 
 <svelte:head>
@@ -133,7 +177,9 @@
 			</div>
 			<span class="rhs">{aliveCount} alive · {deadCount} dead</span>
 		</div>
-		{#if data.workers.length === 0}
+		{#if !loaded}
+			<div class="stub">Loading…</div>
+		{:else if workers.length === 0}
 			<div class="notice">
 				<span class="material-icons">power_off</span>
 				<span
@@ -143,7 +189,7 @@
 			</div>
 		{:else}
 			<div class="workers">
-				{#each data.workers as w (w.name)}
+				{#each workers as w (w.name)}
 					<div class="wcard" class:dead={!w.alive}>
 						<div class="wcard-top">
 							<span class="sdot" class:alive={w.alive} class:dead={!w.alive}></span>
@@ -187,7 +233,10 @@
 				>
 			</thead>
 			<tbody>
-				{#each data.tables as t (t.name)}
+				{#if !loaded}
+					<tr><td colspan="4" class="stub">Loading…</td></tr>
+				{/if}
+				{#each tables as t (t.name)}
 					<tr>
 						<td class="mono">{t.name}</td>
 						<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
@@ -284,3 +333,11 @@
 		</span>
 	</div>
 </div>
+
+<style>
+	.stub {
+		padding: 16px 4px;
+		color: var(--km-text-dim);
+		font-size: 13px;
+	}
+</style>
