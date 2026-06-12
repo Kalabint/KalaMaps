@@ -72,7 +72,7 @@
 	<div class="defcard">
 		<div class="defcard-top">
 			<h4>Default policy</h4>
-			<span class="src">flags on km_devices_meta · a device row only differs by opt-in</span>
+			<span class="src">flags on km_devices · a device row only differs by opt-in</span>
 		</div>
 		<div class="defgrid">
 			<div class="defgate">

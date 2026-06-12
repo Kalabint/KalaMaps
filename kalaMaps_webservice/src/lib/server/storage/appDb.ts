@@ -56,7 +56,10 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 
-CREATE TABLE IF NOT EXISTS km_devices_meta (
+-- migration: the table shipped briefly as km_devices_meta
+ALTER TABLE IF EXISTS km_devices_meta RENAME TO km_devices;
+
+CREATE TABLE IF NOT EXISTS km_devices (
 	device_id bigint PRIMARY KEY,
 	name text NOT NULL,
 	disabled boolean NOT NULL DEFAULT false,
@@ -66,14 +69,14 @@ CREATE TABLE IF NOT EXISTS km_devices_meta (
 
 CREATE TABLE IF NOT EXISTS km_device_access (
 	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
-	device_id bigint NOT NULL REFERENCES km_devices_meta(device_id) ON DELETE CASCADE,
+	device_id bigint NOT NULL REFERENCES km_devices(device_id) ON DELETE CASCADE,
 	PRIMARY KEY (user_id, device_id)
 );
 
 -- Per-device processing consent (see settings contract): h3 ingestion and
 -- mobility analytics are opt-in per device; the pruner is always on.
-ALTER TABLE km_devices_meta ADD COLUMN IF NOT EXISTS proc_h3 boolean NOT NULL DEFAULT false;
-ALTER TABLE km_devices_meta ADD COLUMN IF NOT EXISTS proc_mobista boolean NOT NULL DEFAULT false;
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_h3 boolean NOT NULL DEFAULT false;
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_mobista boolean NOT NULL DEFAULT false;
 
 -- Runtime-tunable settings (overrides only; defaults live in consumer code)
 CREATE TABLE IF NOT EXISTS km_settings (

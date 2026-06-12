@@ -4,7 +4,7 @@ import { listDevices, listUserDevices } from '$lib/server/devices';
 
 /**
  * Devices the session user may see, from km_device_access in kalamaps_db
- * (admins see every device in km_devices_meta). Populated by OIDC login
+ * (admins see every device in km_devices). Populated by OIDC login
  * imports and manageable per-user in /settings/users.
  */
 export async function GET(event: RequestEvent) {

@@ -51,3 +51,9 @@ export async function deleteSetting(key: string): Promise<void> {
 }
 
 export { SETTINGS_REGISTRY };
+
+/** The stored override only — undefined when the key is unset. */
+export async function getSettingOverride(key: string): Promise<unknown | undefined> {
+	const r = await appQuery('SELECT value FROM km_settings WHERE key = $1', [key]);
+	return r.rowCount === 0 ? undefined : r.rows[0].value;
+}

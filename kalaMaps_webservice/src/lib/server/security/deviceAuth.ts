@@ -11,7 +11,7 @@ export interface AuthResult {
 
 /**
  * Returns the device IDs the session user may see, from km_device_access
- * (admins see every device in km_devices_meta).
+ * (admins see every device in km_devices).
  *
  * If no `device_ids` query param is present, all authorized IDs are returned.
  * If `device_ids` is present, the result is intersected with the authorized set.
@@ -61,7 +61,7 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
  */
 export async function requireDeviceAccess(locals: App.Locals, deviceId: number): Promise<void> {
 	const user = locals.user!;
-	const exists = await appQuery('SELECT 1 FROM km_devices_meta WHERE device_id = $1', [deviceId]);
+	const exists = await appQuery('SELECT 1 FROM km_devices WHERE device_id = $1', [deviceId]);
 	if (exists.rowCount === 0) throw error(404, 'Unknown device');
 	if (user.isAdmin) return;
 	const access = await appQuery(

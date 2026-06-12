@@ -25,7 +25,7 @@ function rowToDevice(row: DeviceRow): KmDevice {
 
 export async function listDevices(): Promise<KmDevice[]> {
 	const r = await appQuery<DeviceRow>(
-		'SELECT device_id, name, disabled FROM km_devices_meta ORDER BY device_id'
+		'SELECT device_id, name, disabled FROM km_devices ORDER BY device_id'
 	);
 	return r.rows.map(rowToDevice);
 }
@@ -33,7 +33,7 @@ export async function listDevices(): Promise<KmDevice[]> {
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await appQuery<DeviceRow>(
 		`SELECT m.device_id, m.name, m.disabled
-		 FROM km_devices_meta m
+		 FROM km_devices m
 		 JOIN km_device_access a ON a.device_id = m.device_id
 		 WHERE a.user_id = $1
 		 ORDER BY m.device_id`,
@@ -51,7 +51,7 @@ export async function getUserDeviceIds(userId: number): Promise<number[]> {
 }
 
 export async function getAllDeviceIds(): Promise<number[]> {
-	const r = await appQuery<{ device_id: string }>('SELECT device_id FROM km_devices_meta');
+	const r = await appQuery<{ device_id: string }>('SELECT device_id FROM km_devices');
 	return r.rows.map((row) => parseInt(row.device_id));
 }
 
@@ -71,7 +71,7 @@ export async function setUserDevices(userId: number, deviceIds: number[]): Promi
 export async function importDevicesForUser(userId: number, devices: KmDevice[]): Promise<void> {
 	if (devices.length === 0) return;
 	await appQuery(
-		`INSERT INTO km_devices_meta (device_id, name, disabled)
+		`INSERT INTO km_devices (device_id, name, disabled)
 		 SELECT unnest($1::bigint[]), unnest($2::text[]), unnest($3::boolean[])
 		 ON CONFLICT (device_id)
 		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
@@ -90,11 +90,11 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 		userId === null
 			? await appQuery<DeviceRow>(
 					`SELECT device_id, name, disabled, proc_h3, proc_mobista
-					 FROM km_devices_meta ORDER BY device_id`
+					 FROM km_devices ORDER BY device_id`
 				)
 			: await appQuery<DeviceRow>(
 					`SELECT m.device_id, m.name, m.disabled, m.proc_h3, m.proc_mobista
-					 FROM km_devices_meta m
+					 FROM km_devices m
 					 JOIN km_device_access a ON a.device_id = m.device_id
 					 WHERE a.user_id = $1 ORDER BY m.device_id`,
 					[userId]
@@ -110,7 +110,7 @@ export async function getProcessingFlags(
 	deviceId: number
 ): Promise<{ h3: boolean; mobista: boolean } | null> {
 	const r = await appQuery<DeviceRow>(
-		'SELECT device_id, name, disabled, proc_h3, proc_mobista FROM km_devices_meta WHERE device_id = $1',
+		'SELECT device_id, name, disabled, proc_h3, proc_mobista FROM km_devices WHERE device_id = $1',
 		[deviceId]
 	);
 	if (r.rowCount === 0) return null;
@@ -123,8 +123,5 @@ export async function setProcessingFlag(
 	enabled: boolean
 ): Promise<void> {
 	const col = gate === 'h3' ? 'proc_h3' : 'proc_mobista';
-	await appQuery(`UPDATE km_devices_meta SET ${col} = $2 WHERE device_id = $1`, [
-		deviceId,
-		enabled
-	]);
+	await appQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
 }

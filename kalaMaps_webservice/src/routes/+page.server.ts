@@ -13,9 +13,13 @@ import {
 import { createUser, getUserForLogin, userCount } from '$lib/server/users';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
+import { getSettingOverride } from '$lib/server/settings';
 import { env as privateEnv } from '$env/dynamic/private';
 
-function registrationEnabled(): boolean {
+async function registrationEnabled(): Promise<boolean> {
+	// km_settings override wins; KM_REGISTRATION stays as fallback until removed
+	const override = await getSettingOverride('webservice.registration_enabled');
+	if (override !== undefined) return override === true;
 	return privateEnv.KM_REGISTRATION === 'true';
 }
 
@@ -72,7 +76,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 
 	return {
 		needsSetup,
-		registrationEnabled: !needsSetup && registrationEnabled(),
+		registrationEnabled: !needsSetup && (await registrationEnabled()),
 		oidcEnabled: oidcConfig.enabled && discovery !== null,
 		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
 		oidcClientId: oidcConfig.clientId,
@@ -140,7 +144,7 @@ export const actions: Actions = {
 	// Self-registration of a non-admin account, gated by KM_REGISTRATION (like
 	// Traccar's server registration flag).
 	register: async ({ request, cookies }) => {
-		if (!registrationEnabled()) {
+		if (!(await registrationEnabled())) {
 			return fail(403, { registerError: 'Registration is disabled' });
 		}
 

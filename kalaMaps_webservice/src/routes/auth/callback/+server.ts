@@ -123,7 +123,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			throw redirect(303, '/?error=' + encodeURIComponent('This account is disabled.'));
 		}
 
-		// Import the user's Traccar devices into km_devices_meta / km_device_access.
+		// Import the user's Traccar devices into km_devices / km_device_access.
 		// Best-effort: a failure here must not block the login.
 		try {
 			const devicesResponse = await fetch(`${traccarConfig.apiUrl}/devices`, {

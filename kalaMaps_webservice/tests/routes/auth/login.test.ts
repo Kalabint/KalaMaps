@@ -161,8 +161,10 @@ describe('local login action', () => {
 		expect(appQueryMock).toHaveBeenCalledTimes(1);
 	});
 
-	it('register refuses when KM_REGISTRATION is not enabled', async () => {
+	it('register refuses when neither the setting override nor KM_REGISTRATION enables it', async () => {
 		delete process.env.KM_REGISTRATION;
+		// 1st query: km_settings override lookup (none stored)
+		appQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 		const { event } = makeEvent({
 			username: 'newbie',
 			password: 'longenough',
@@ -172,12 +174,36 @@ describe('local login action', () => {
 			status: number;
 		};
 		expect(result.status).toBe(403);
-		expect(appQueryMock).not.toHaveBeenCalled();
+		expect(appQueryMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('register is enabled by the km_settings override even without the env var', async () => {
+		delete process.env.KM_REGISTRATION;
+		appQueryMock
+			.mockResolvedValueOnce({ rowCount: 1, rows: [{ value: true }] } as never)
+			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '9' }] } as never)
+			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
+
+		const { event, setCookies } = makeEvent({
+			username: 'overridden',
+			password: 'longenough',
+			confirm: 'longenough'
+		});
+		let redirected: Redirect | null = null;
+		try {
+			await (actions.register as unknown as LoginAction)(event);
+		} catch (err) {
+			redirected = err as Redirect;
+		}
+		expect(redirected?.location).toBe('/map');
+		expect(setCookies['km_session']).toBeTruthy();
 	});
 
 	it('register creates a non-admin account when KM_REGISTRATION=true', async () => {
 		process.env.KM_REGISTRATION = 'true';
+		// 1st: no override -> env fallback; 2nd: user insert; 3rd: session insert
 		appQueryMock
+			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '9' }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
 
@@ -197,7 +223,7 @@ describe('local login action', () => {
 		expect(redirected?.location).toBe('/map');
 		expect(setCookies['km_session']).toBeTruthy();
 		// the user insert sets is_admin=false
-		expect(appQueryMock.mock.calls[0][1]).toContain(false);
+		expect(appQueryMock.mock.calls[1][1]).toContain(false);
 	});
 
 	it('rejects an absolute URL as redirect target', async () => {
