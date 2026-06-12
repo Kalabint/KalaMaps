@@ -82,9 +82,9 @@
 			<button
 				type="button"
 				class="account-menu-item"
-				on:click|preventDefault={() => goto('/settings/user/')}
+				on:click|preventDefault={() => goto('/settings')}
 			>
-				<span>Account Settings</span>
+				<span>Settings</span>
 			</button>
 			<button type="button" class="account-menu-item logout" on:click|preventDefault={handleLogout}>
 				<span>Logout</span>
