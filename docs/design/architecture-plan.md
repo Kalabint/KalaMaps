@@ -17,7 +17,7 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
    Postgres, the textbook microservice wins (scale-out, team/polyglot
    independence) don't apply. Split only when dependency tree, cadence, or
    criticality genuinely differ. Concern-only splits = a distributed monolith
-   (all the cost, little benefit). Target the *fewest* services that respect real
+   (all the cost, little benefit). Target the _fewest_ services that respect real
    boundaries (~3 workers).
 2. **One KalaMaps DB, mixed contents (like `traccar_db`).** All KM-owned data —
    user management, pruner archive, analytics, h3 stats — lives in `kalamaps_db`.
@@ -52,13 +52,14 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
    not microservices — uniform format keeps merge (the analytics worker later) and
    split both ten-line compose changes.
 
-## Services (target: 3 workers around the shared Postgres)
+## Services (webservice + 3 workers around the shared Postgres)
 
-| Service | Profile | Why its own boundary |
-|---|---|---|
-| `webservice` (SvelteKit, existing) | UI + MVT tiles | user-facing front |
-| **`kalamaps_pruner` (NEW)** | light deps, **continuous**, all-device, **map-critical** | clears the split bar on every axis: tiny image (psycopg2/shapely/h3) vs heavy analytics; continuous vs on-demand; daily-use map vs experiment. Blast-radius isolation = an analytics experiment can't break the map. |
-| analytics worker (existing) | heavy deps (trackintel/scipy/matplotlib), on-demand, per-device, experimental | own runtime profile |
+| Service                            | Profile                                                                       | Why its own boundary                                                                                                                                                                                                 |
+| ---------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webservice` (SvelteKit, existing) | UI + MVT tiles + settings/control plane                                       | user-facing front; the only door to worker data APIs                                                                                                                                                                 |
+| **`kalamaps_pruner` (NEW)**        | light deps, **continuous**, all-device, **map-critical**                      | clears the split bar on every axis: tiny image (psycopg2/shapely/h3) vs heavy analytics; continuous vs on-demand; daily-use map vs experiment. Blast-radius isolation = an analytics experiment can't break the map. |
+| `fuposta` (existing)               | continuous h3 ingestor + read-only prediction/viz API (:5000)                 | existing boundary; correctly fronted by webservice proxies                                                                                                                                                           |
+| analytics worker (existing)   | heavy deps (trackintel/scipy/matplotlib), on-demand, per-device, experimental | own runtime profile                                                                                                                                                                                                  |
 
 Note: **`fuposta` and the analytics worker are the same profile** (both heavy, on-demand,
 regenerable analytics). Splitting them was one past the line; candidate to merge
@@ -66,11 +67,11 @@ into a single analytics worker later — not forced now.
 
 ## Databases
 
-| DB | Owner | Nature | Notes |
-|---|---|---|---|
-| `traccar_db` | Traccar | source | stock schema; `tc_positions` is the source of truth. KM tables move OUT. |
-| **`kalamaps_db` (NEW)** | KalaMaps | **mixed (precious + regenerable)** | all KM-owned data: user mgmt (built — `km_users`/`km_sessions`/`km_device_access`/`km_audit`), pruner archive, analytics, h3 stats. Never dropped whole; regenerable tables (h3 stats) refreshed by `TRUNCATE` + recompute. Env override `KM_DB`. |
-| `trackintel_research_db` | analytics | sandbox | **RETIRES** into `kalamaps_db` (the name was the analytics worker's "what can I do" sandbox DB, never a keeper). |
+| DB                       | Owner    | Nature                             | Notes                                                                                                                                                                                                                                             |
+| ------------------------ | -------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `traccar_db`             | Traccar  | source                             | stock schema; `tc_positions` is the source of truth. KM tables move OUT.                                                                                                                                                                          |
+| **`kalamaps_db` (NEW)**  | KalaMaps | **mixed (precious + regenerable)** | all KM-owned data: user mgmt (built — `km_users`/`km_sessions`/`km_device_access`/`km_audit`), pruner archive, analytics, h3 stats. Never dropped whole; regenerable tables (h3 stats) refreshed by `TRUNCATE` + recompute. Env override `KM_DB`. |
+| `trackintel_research_db` | analytics | sandbox                            | **RETIRES** into `kalamaps_db` (the name was the analytics worker's "what can I do" sandbox DB, never a keeper).                                                                                                                                               |
 
 ### `kalamaps_db` tables
 
@@ -130,6 +131,15 @@ it. Not required for v1.
   now−300 s; tail waits for next run → **O(new) per run** and **batch ≡
   incremental** (kills the legacy O(history) cost and path-dependence).
 
+## Open questions (answer before the pruner service ships)
+
+- **Retention/buffer in `km_positions`**: a ~1-year buffer is under
+  consideration — but the exact mechanics are undecided for (a) how ALL
+  history, older than any buffer, reliably reaches the pruned LODs, and
+  (b) what happens when a device is dropped and later re-enabled
+  (purge → re-opt-in → rebuild path). These flows must be boringly stable
+  before retention is enforced anywhere.
+
 ## Rollout (non-destructive)
 
 1. Create `kalamaps_db` + schema. **DB likely already exists** — the webservice
@@ -161,7 +171,11 @@ it. Not required for v1.
   with the analytics branch is the only coordination point.
 - Built: schema draft (`points_schema.sql`,
   relocates to the pruner service dir).
-- Next concrete piece: scaffold `kalamaps_pruner/` (Dockerfile, compose service,
-  `start.sh` bootstrap of `kalamaps_db`, cron loop, core ported from
-  the pruner prototype + `lod_chain.py`); despike lands as the
-  pre-pass.
+- Next steps (in order): **1)** implement the `kalamaps_pruner`
+  service on the new algorithm (core from the pruner prototype +
+  `lod_chain.py`; despike is the still-unbuilt pre-pass and the spec's
+  acceptance gate), **2)** fuposta alignment (control-plane DB face:
+  heartbeat, job claim, settings snapshot; refresh_views/reingest jobs),
+  **3)** analytics alignment (same, + unpublish :5001 behind a webservice
+  proxy), **4)** a new **stats page for data exploration** in the
+  webservice.

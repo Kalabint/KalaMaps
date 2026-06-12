@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS km_settings (
   start (`SELECT key, value FROM km_settings WHERE key LIKE 'pruner.%'`) and
   never re-read mid-run. Required to keep batch ≡ incremental.
 - Unknown keys are ignored by workers (forward compatibility).
+- **Semantics-changing keys leave derived data mixed-era.** A key that
+  changes what gets ingested/computed (e.g. `fuposta.min_speed_kmh`) applies
+  only forward under the snapshot rule — existing stats keep the old
+  semantics until the corresponding rebuild job runs (`fuposta.reingest`).
+  The UI must say so on such keys; uniform stats require the rebuild.
 
 Initial keys:
 

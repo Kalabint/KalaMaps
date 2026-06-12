@@ -28,6 +28,8 @@ nav_order: 9
 
 ### In Progress
 
+- New pruner service on the redesigned algorithm (see Design → Architecture Plan)
+- Stats page for data exploration
 - Mobile styling for the settings area; users page restyle to the design system
 - Worker adoption of the control-plane DB face (heartbeats, job claim, settings snapshot)
 - Mobility data API behind the webservice proxy (unpublish :5001, inject device scope)
