@@ -33,5 +33,5 @@ nav_order: 9
 
 - Reports
 - Settings / admin page — OIDC, H3, cron-job overview, pruner/refresh trigger, user management
-- Traccar API decoupling — replace the direct `tc_positions` dependency with API-based ingestion (see [Traccar API Decoupling](traccar-api-decoupling.md))
+- Traccar API decoupling — replace the direct `tc_positions` dependency with API-based ingestion (see [Traccar API Decoupling](design/traccar-api-decoupling.md))
 - Comprehensive test coverage & user documentation
