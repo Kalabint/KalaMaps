@@ -36,6 +36,9 @@
 				{#if page.data.user?.isAdmin}
 					<a class="nav-item" href="/settings/users" class:active={isActive('/settings/users')}>
 						<span class="material-icons">group</span><span class="label">Users</span>
+						{#if data.sidebar.disabledUsers > 0}<span class="badge dead"
+								>{data.sidebar.disabledUsers}</span
+							>{/if}
 					</a>
 				{/if}
 			</div>

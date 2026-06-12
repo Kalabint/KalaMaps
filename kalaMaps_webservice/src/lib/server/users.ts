@@ -134,22 +134,35 @@ export async function deleteUser(id: number): Promise<void> {
  * The first user ever created becomes admin so a fresh OIDC-only install
  * is not locked out of user management.
  */
-export async function upsertOidcUser(profile: {
-	issuer: string;
-	sub: string;
-	name: string;
-	email: string;
-}): Promise<{ id: number; disabled: boolean }> {
+export async function upsertOidcUser(
+	profile: {
+		issuer: string;
+		sub: string;
+		name: string;
+		email: string;
+	},
+	autoEnable: boolean
+): Promise<{ id: number; disabled: boolean; created: boolean }> {
 	const count = await kmQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
 	const firstUser = count.rows[0].n === 0;
-	const r = await kmQuery<UserRow>(
-		`INSERT INTO km_users (username, name, email, is_admin, oidc_issuer, oidc_sub)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+	// Approval mode: new accounts arrive disabled unless auto-enable is on.
+	// The conflict path never touches disabled - admin decisions stick.
+	const r = await kmQuery<UserRow & { created: boolean }>(
+		`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (oidc_issuer, oidc_sub)
 		 DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email
-		 RETURNING *`,
-		[`traccar-${profile.sub}`, profile.name, profile.email, firstUser, profile.issuer, profile.sub]
+		 RETURNING *, (xmax = 0) AS created`,
+		[
+			`traccar-${profile.sub}`,
+			profile.name,
+			profile.email,
+			firstUser,
+			!(firstUser || autoEnable),
+			profile.issuer,
+			profile.sub
+		]
 	);
 	const row = r.rows[0];
-	return { id: parseInt(row.id), disabled: row.disabled };
+	return { id: parseInt(row.id), disabled: row.disabled, created: row.created };
 }

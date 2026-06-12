@@ -65,12 +65,15 @@ CREATE TABLE IF NOT EXISTS km_settings (
 
 Initial keys:
 
-| key                               | type   | default | consumer                 | semantics                                                               |
-| --------------------------------- | ------ | ------- | ------------------------ | ----------------------------------------------------------------------- |
-| `webservice.registration_enabled` | bool   | false   | webservice               | graduates `KM_REGISTRATION`; env var remains as fallback until removed  |
-| `pruner.enabled`                  | bool   | true    | pruner                   | worker idles (heartbeats only) when false                               |
-| `fuposta.min_speed_kmh`           | number | 2.0     | h3 ingestor              | applies to rows ingested AFTER the change; no retro-effect              |
-| `fuposta.opt_in_allowed`          | bool   | true    | webservice + h3 ingestor | admin gate: may users opt devices into h3 ingestion at all (data-heavy) |
+| key                               | type   | default | consumer                 | semantics                                                                                          |
+| --------------------------------- | ------ | ------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `webservice.registration_enabled` | bool   | false   | webservice               | graduates `KM_REGISTRATION`; env var remains as fallback until removed                             |
+| `webservice.oidc_auto_enable`     | bool   | false   | webservice               | approval mode: when false, new OIDC accounts arrive disabled and need admin enablement under Users |
+| `pruner.enabled`                  | bool   | true    | pruner                   | worker idles (heartbeats only) when false                                                          |
+| `fuposta.min_speed_kmh`           | number | 2.0     | h3 ingestor              | applies to rows ingested AFTER the change; no retro-effect                                         |
+| `fuposta.opt_in_allowed`          | bool   | true    | webservice + h3 ingestor | admin gate: may users opt devices into h3 ingestion at all (data-heavy)                            |
+| `analytics.geocoding_enabled`       | bool   | true    | analytics                  | skip geocoder pass when false                                                                      |
+| `analytics.opt_in_allowed`          | bool   | true    | webservice + analytics     | admin gate: may users opt devices into analytics                                                   |
 
 ### km_tiers — structured pruner config (own table per plan)
 

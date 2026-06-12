@@ -311,6 +311,9 @@
 		border-radius: 6px;
 		font-size: 0.9375rem;
 		box-sizing: border-box;
+		/* the app shell is dark (body color #eee) - the white card must not inherit it */
+		color: #333;
+		background: #fff;
 	}
 
 	.login-button {

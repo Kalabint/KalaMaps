@@ -24,6 +24,14 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
+		key: 'webservice.oidc_auto_enable',
+		type: 'boolean',
+		default: false,
+		description:
+			'Auto-enable new OIDC accounts. When false (approval mode), first-time OIDC users are created disabled and an admin must enable them under Users.',
+		consumer: 'webservice'
+	},
+	{
 		key: 'pruner.enabled',
 		type: 'boolean',
 		default: true,

@@ -11,6 +11,7 @@ import {
 	traccarTokenCookieOptions
 } from '$lib/server/security/session';
 import { upsertOidcUser } from '$lib/server/users';
+import { getEffectiveSetting } from '$lib/server/settings';
 import { importDevicesForUser } from '$lib/server/devices';
 import { audit } from '$lib/server/security/audit';
 
@@ -112,15 +113,34 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		const profile: { sub: string; name?: string; email?: string } = await userInfoResponse.json();
 
 		// Provision (or refresh) the local account in km_users
-		const user = await upsertOidcUser({
-			issuer: oidcConfig.issuerUrl,
-			sub: profile.sub,
-			name: profile.name ?? '',
-			email: profile.email ?? ''
-		});
+		const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
+		const user = await upsertOidcUser(
+			{
+				issuer: oidcConfig.issuerUrl,
+				sub: profile.sub,
+				name: profile.name ?? '',
+				email: profile.email ?? ''
+			},
+			autoEnable
+		);
+
+		if (user.created) {
+			await audit(
+				{ id: user.id, username: `traccar-${profile.sub}` },
+				'oidc-provision',
+				`user:${user.id}`,
+				{
+					pending: user.disabled
+				}
+			);
+		}
 
 		if (user.disabled) {
-			throw redirect(303, '/?error=' + encodeURIComponent('This account is disabled.'));
+			throw redirect(
+				303,
+				'/?error=' +
+					encodeURIComponent('This account is disabled or awaiting administrator approval.')
+			);
 		}
 
 		// Import the user's Traccar devices into km_devices / km_device_access.
