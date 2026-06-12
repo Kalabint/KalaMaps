@@ -5,7 +5,7 @@ nav_order: 1
 
 # KalaMaps
 
-KalaMaps is a Traccar add-on for seeing your data in another light. It makes it possible to visualise all datapoints through time in one view, with a few inferred stats to dissect the data.
+KalaMaps is a Traccar add-on that renders the full position history — every stored GPS point at once — as a zoom-adaptive point map, with H3 cell statistics and trip replay on top.
 
 ## Motivation
 

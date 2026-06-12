@@ -22,7 +22,7 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
 2. **One KalaMaps DB, mixed contents (like `traccar_db`).** All KM-owned data —
    user management, pruner archive, analytics, h3 stats — lives in `kalamaps_db`.
    The database is **never dropped as a whole**, and nothing in it is `DROP`ed:
-   the pruned tables are the archival record once `km_tc_pos` is a rolling window
+   `km_pruned` is the archival record once `km_positions` is a rolling window
    (`tc_positions` no longer holds full history → not regenerable); only
    individually regenerable tables (h3 stats) get refreshed in place via
    **`TRUNCATE` + recompute** (keeps the table, indexes, grants, FKs).
@@ -52,18 +52,21 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
    not microservices — uniform format keeps merge (the analytics worker later) and
    split both ten-line compose changes.
 
-## Services (webservice + 3 workers around the shared Postgres)
+## Services (webservice + 4 workers around the shared Postgres)
 
 | Service                            | Profile                                                                       | Why its own boundary                                                                                                                                                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `webservice` (SvelteKit, existing) | UI + MVT tiles + settings/control plane                                       | user-facing front; the only door to worker data APIs                                                                                                                                                                 |
+| **`kalamaps_loader` (NEW)**        | light deps, **continuous**, all-device, **map-critical**                      | the only Traccar client: pulls positions via the REST API into `km_positions`; every consumer comes off `traccar_db` (principle 5 made total)                                                                        |
 | **`kalamaps_pruner` (NEW)**        | light deps, **continuous**, all-device, **map-critical**                      | clears the split bar on every axis: tiny image (psycopg2/shapely/h3) vs heavy analytics; continuous vs on-demand; daily-use map vs experiment. Blast-radius isolation = an analytics experiment can't break the map. |
 | `fuposta` (existing)               | continuous h3 ingestor + read-only prediction/viz API (:5000)                 | existing boundary; correctly fronted by webservice proxies                                                                                                                                                           |
 | analytics worker (existing)   | heavy deps (trackintel/scipy/matplotlib), on-demand, per-device, experimental | own runtime profile                                                                                                                                                                                                  |
 
 Note: **`fuposta` and the analytics worker are the same profile** (both heavy, on-demand,
 regenerable analytics). Splitting them was one past the line; candidate to merge
-into a single analytics worker later — not forced now.
+into a single analytics worker later — not forced now. The same goes for
+**`loader` + `pruner`** (both light, continuous, map-critical): the uniform
+worker format (principle 6) keeps one-container packaging a ten-line change.
 
 ## Databases
 
@@ -79,12 +82,16 @@ into a single analytics worker later — not forced now.
   (sha256 token hashes, sliding expiry), `km_device_access` (per-user device
   grants), `km_audit` (append-only auth/admin log). KalaMaps-owned identity;
   Traccar is an optional login provider, not required.
-- **pruner leg**: `km_positions` (id, deviceid, fixtime, geom, speed, **lod_level**,
-  kind) — regenerable from `tc_positions` only while it keeps full history;
-  **archival/precious once `km_tc_pos` rolls** — plus `km_pruner_state`
-  (per-device cursor + jsonb machine state). `km_spikes` (despike audit — flag,
-  don't delete) defers with the despike pass. DDL + semantics: see the
-  [pruner contract](pruner-contract.html).
+- **loader leg**: `km_positions` (raw position copy, pulled from
+  the Traccar REST API by `kalamaps_loader` — regenerable while Traccar holds
+  the history; the rolling-buffer candidate) + `km_loader_state` (per-device
+  fetch cursor).
+- **pruner leg**: `km_pruned` (id, deviceid, fixtime, geom, speed,
+  **d_level/t_level** — the two LOD axes — plus kind) — **the archive**: once
+  `km_positions` rolls it is the only full record — plus `km_pruner_state`
+  (per-device cursor + jsonb machine state). `km_spikes` (despike audit —
+  flag, don't delete) defers with the despike pass. DDL + semantics: see the
+  [service contracts](contracts.html).
 - **analytics leg**: `staypoints` / `triplegs` / `locations` / `trips` / features
   — **keep native trackintel names** (library IO depends on them);
   `km_` prefix only for KM-specific tables.
@@ -101,16 +108,19 @@ into a single analytics worker later — not forced now.
 ## Data flow
 
 ```
-                         ┌─▶ kalamaps_pruner (cron, continuous, all devices)
-traccar_db.tc_positions ─┤        └─▶ kalamaps_db.km_positions ─┬─▶ MVT map (lod_level >= zoom→level)
-   (or Traccar REST API) │                                   └─▶ analytics (reads km_positions)
-                         └─▶ analytics worker (on-demand) ─────▶ kalamaps_db.staypoints/triplegs/...
+Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling buffer)
+                                          ├─▶ kalamaps_pruner ─▶ km_pruned ─▶ MVT map (d/t_level ≤ zoom→level)
+                                          ├─▶ h3 ingestor (fuposta) ─▶ km_h3_stats
+                                          └─▶ analytics worker (on-demand) ─▶ staypoints/triplegs/…
 ```
 
-Ingestion note: **pull-from-Traccar-API vs read-`tc_positions`-directly is
-orthogonal** to the service boundary. The API-pull (decouple from Traccar's
-internal schema, matching principle 5) is the direction; either service can do
-it. Not required for v1.
+Ingestion decision (supersedes "API-pull is orthogonal, not
+required for v1" and the standalone decoupling evaluation): **one loader is
+the only Traccar client**, pulling via the REST API — no KM service touches
+`traccar_db` anymore (principle 5 made total). Consumers request ranges via
+`loader.fetch` jobs and ingest from `km_positions` on the job's `done` ("data
+available, go ahead"). Rationale and protocol: the
+[service contracts](contracts.html).
 
 ## The pruner algorithm (validated)
 
@@ -125,8 +135,8 @@ it. Not required for v1.
   frozen-ref exit (300 s window), sustained-speed confirm, confident-calm reset,
   unconditional keepalive bead. Retroactive onset flush → M1 = 0.
 - **Chained nested LOD levels**: each tier decimates the tier below →
-  subset property (coarse ⊆ fine) → zoom fades points, never swaps. One table +
-  `lod_level`, not 9 tables.
+  subset property (coarse ⊆ fine) → zoom fades points, never swaps. One table
+  (`km_pruned`) + the two `d_level`/`t_level` axes, not 9 tables.
 - **Seeded dither**: pick seeded from the anchor point id → breaks the
   point-render aliasing fixed-distance causes, stays deterministic + path-
   independent.
@@ -141,7 +151,9 @@ it. Not required for v1.
   history, older than any buffer, reliably reaches the pruned LODs, and
   (b) what happens when a device is dropped and later re-enabled
   (purge → re-opt-in → rebuild path). These flows must be boringly stable
-  before retention is enforced anywhere.
+  before retention is enforced anywhere. Designed paths so far:
+  `loader.fetch` (history into the buffer) + `pruner.rebuild` (deterministic
+  reprocess) — see the [service contracts](contracts.html).
 
 ## Rollout (non-destructive)
 
@@ -150,19 +162,19 @@ it. Not required for v1.
    idempotent `CREATE TABLE IF NOT EXISTS`). The pruner service follows the same
    idempotent pattern and coexists; it owns only its
    own tables, never drops the DB.
-2. `kalamaps_pruner` service builds `km_positions` **alongside** the 9 legacy LOD
-   tables (both live).
+2. `kalamaps_loader` lands `km_positions`; `kalamaps_pruner` builds `km_pruned`
+   **alongside** the 9 legacy LOD tables (both live).
 3. Validate: visual compare at overview zoom (the real acceptance test for the
    points-only goal) + assert batch ≡ incremental.
-4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`lod_level` on
-   `km_positions`, behind a flag; flip.
+4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`d/t_level` on
+   `km_pruned`, behind a flag; flip.
 5. Analytics `RES_DSN`/`SOURCE_TABLE` → `kalamaps_db`; migrate sandbox tables
    (drop experimental ones, don't lift-and-shift); retire
    the earlier research database.
 6. Retire the 9 LOD tables + their pg_cron jobs
    (`postgis/.../30-setup-cron-jobs.sql`); move `kalaMaps_h3_Stats` →
    `km_h3_stats`.
-7. Later / deferred: Traccar API ingestion; merge of fuposta and the analytics worker. (User
+7. Later / deferred: merge of fuposta and the analytics worker. (User
    management is already built into `kalamaps_db` — commit `b0efb25`, on branch
    `feat/user-management` — not deferred.)
 
@@ -172,15 +184,15 @@ it. Not required for v1.
   unpushed): `kalamaps_db` + user-mgmt tables already bootstrap via the
   webservice. The pruner leg lands its tables in the same DB — merge/rebase order
   with the analytics branch is the only coordination point.
-- Built: service contract ([pruner-contract.md](pruner-contract.html) —
-  DB/API faces, lod_level direction pinned, LISTEN/NOTIFY design); supersedes
-  the `points_schema.sql` draft (table was misnamed,
-  misplaced in `traccar_db`, and lod-numbered backwards).
-- Next steps (in order): **1)** implement the `kalamaps_pruner`
-  service on the new algorithm (core from the pruner prototype +
-  `lod_chain.py`, per the contract; despike deferred — see the algorithm
-  section), **2)** fuposta alignment (control-plane DB face:
-  heartbeat, job claim, settings snapshot; refresh_views/reingest jobs),
-  **3)** analytics alignment (same, + unpublish :5001 behind a webservice
-  proxy), **4)** a new **stats page for data exploration** in the
-  webservice.
+- Built: the [service contracts](contracts.html) (control + data plane in one
+  doc — ownership map, DDL, loader demand protocol, d/t_level semantics,
+  LISTEN/NOTIFY design); supersedes the `points_schema.sql` draft under
+  an earlier prototype and the standalone decoupling evaluation.
+- Next steps (in order): **1)** implement the `kalamaps_loader` +
+  `kalamaps_pruner` services (algorithm core from the pruner prototype
+  - `lod_chain.py`, per the contracts; despike deferred — see the
+    algorithm section), **2)** fuposta alignment (control-plane DB face:
+    heartbeat, job claim, settings snapshot; refresh_views/reingest jobs),
+    **3)** analytics alignment (same, + unpublish :5001 behind a webservice
+    proxy), **4)** a new **stats page for data exploration** in the
+    webservice.

@@ -15,8 +15,9 @@ multi-user isolation is enforced. Built on
 KalaMaps authenticated exclusively through Traccar: every request
 re-validated a Traccar bearer token against the OIDC userinfo endpoint, and
 device authorisation called Traccar's `/api/devices` per request. That made
-Traccar a hard runtime dependency for identity — against the direction set in
-[Traccar API Decoupling](traccar-api-decoupling.html).
+Traccar a hard runtime dependency for identity — against the decoupling
+direction now codified in the [architecture plan](architecture-plan.html)
+(principle 5: only the loader talks to Traccar).
 
 Decision: **full independence from Traccar, optional OIDC
 login**. KalaMaps owns identity; Traccar is one login provider among
@@ -100,7 +101,7 @@ uses Node scrypt), password-reset-by-email, the manager tier
 - A user approved in approval mode must log in again — no notification.
 - A side-branch data API is still host-published without the scope proxy — the
   one open violation of "webservice is the only door" (see the
-  [settings contract](settings-api-contract.html), fix assigned to the
+  [service contracts](contracts.html), fix assigned to the
   mobista compose).
 - Read-side scoping for the h3 heatmap is a product decision, not built.
 - Deploying this branch invalidates all pre-existing sessions (the Traccar

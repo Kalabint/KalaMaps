@@ -28,7 +28,9 @@ nav_order: 9
 
 ### In Progress
 
-- New pruner service on the redesigned algorithm (see Design → Architecture Plan)
+- Data-plane services — `kalamaps_loader` (REST-API ingestion, the only
+  Traccar client) + `kalamaps_pruner` on the redesigned algorithm
+  (see Design → Service Contracts)
 - Stats page for data exploration
 - Mobile styling for the settings area; users page restyle to the design system
 - Worker adoption of the control-plane DB face (heartbeats, job claim, settings snapshot)
@@ -37,11 +39,8 @@ nav_order: 9
 - Performance optimisations (PostGIS tuning, server caching)
 - UI enhancements (device grouping)
 - Analytics
-- Data pipeline rework — pruning / despike redesign (under evaluation)
 
 ### Planned
 
 - Reports
-- Settings / admin page — OIDC, H3, cron-job overview, pruner/refresh trigger, user management
-- Traccar API decoupling — replace the direct `tc_positions` dependency with API-based ingestion (see [Traccar API Decoupling](design/traccar-api-decoupling.md))
 - Comprehensive test coverage & user documentation

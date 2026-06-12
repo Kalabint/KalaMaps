@@ -1,17 +1,19 @@
 ---
-title: Settings & Control-Plane API Contract
+title: Service Contracts
 parent: Design
 nav_order: 2
 ---
 
-# KalaMaps settings & control-plane API contract
+# KalaMaps service contracts
 
-Companion to `architecture-plan.md` (principles 2/3/6 and the
-three-class config rule). Scope: the `/settings` admin area and the worker
-control plane. User CRUD (`/settings/users`) is already built and stays on its
-form actions — out of scope here.
+Companion to `architecture-plan.md` (principles 2/3/5/6). One document, both
+planes: the **control plane** (settings, jobs, schedules, liveness — and the
+`/settings` admin area consuming them) and the **data plane** (loader →
+`km_positions` → consumers). Merged from the former settings and
+data-plane contracts; user CRUD (`/settings/users`) is already built and stays
+on its form actions — out of scope here.
 
-The contract has two faces:
+Every contract has two faces:
 
 - **HTTP face** — webservice endpoints consumed by the settings UI.
 - **DB face** — tables in `kalamaps_db` consumed by workers. For
@@ -41,7 +43,60 @@ in `.env` — listing them here read-only is allowed, editing is not.
 
 ---
 
-## DB face (worker contract)
+## Data plane — pipeline shape
+
+**One loader is the only Traccar client.** It copies
+positions from the Traccar REST API into `km_positions`; consumers — the
+pruner, the h3 ingestor, the analytics worker — never touch `traccar_db` at all. They tell
+the loader what they need, the loader fetches it, signals "data available",
+and each consumer ingests from `km_positions` into its own table. All table
+names lowercase.
+
+```
+Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling buffer)
+                                          ├─▶ kalamaps_pruner ─▶ km_pruned ─▶ MVT map
+                                          ├─▶ h3 ingestor (fuposta) ─▶ km_h3_stats
+                                          └─▶ analytics worker (on-demand) ─▶ staypoints/triplegs/…
+```
+
+Why API-pull instead of reading `tc_positions` (absorbed from the retired
+decoupling evaluation): the REST API is Traccar's intended addon surface —
+schema independence, no Traccar DB credentials in KM services, portability to
+any Traccar instance, and `geom` computed at ingest instead of relying on
+Traccar's insert trigger. Costs accepted: positions exist twice (bounded by
+the rolling buffer), and backfill is per-device (`deviceId + from + to` per
+request; the API serves 200k+ positions per request, so throughput is not the
+constraint). One sizing rule survives unchanged: **the buffer must cover the
+slowest consumer** — a lagging consumer means extending retention, never
+losing unconsumed rows.
+
+Scope note (2026-06-12): the **despike pre-pass is deferred** — the
+robust pruner's persistence test + capped exit reserve already reject
+quick-return spikes (the common case); only a self-consistent fast excursion
+slips through, accepted until field evidence says otherwise. `km_spikes`
+defers with it.
+
+## DB contract — what goes where
+
+Everything lives in `kalamaps_db`; `traccar_db` has **no KM readers, writers,
+or triggers** (plan principle 5, now total). One DSN per worker.
+
+| Table             | Owner (sole writer) | Readers                  | Role                                                                 |
+| ----------------- | ------------------- | ------------------------ | -------------------------------------------------------------------- |
+| `km_positions`    | **loader**          | pruner, fuposta, analytics | raw position copy from the Traccar API; the rolling-buffer candidate |
+| `km_loader_state` | **loader**          | —                        | per-device fetch cursor                                              |
+| `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated)               |
+| `km_pruner_state` | **pruner**          | —                        | per-device cursor + machine state                                    |
+| `km_tiers`        | webservice (UI)     | pruner (snapshot/run)    | the LOD pyramid — (D, T, min_zoom) per level, serves BOTH point axes |
+| `km_settings`     | webservice (UI)     | all workers (snapshot)   | namespaced runtime overrides                                         |
+| `km_jobs`         | shared per protocol | all workers              | demand path + backfill/rebuild/manual runs                           |
+| `km_schedules`    | webservice (UI)     | workers (their kinds)    | recurring jobs                                                       |
+| `km_workers`      | each worker its row | webservice               | liveness heartbeats                                                  |
+
+Regenerable vs precious shifts with the loader: `km_positions` is
+**regenerable** (refetchable from Traccar while Traccar holds the history);
+`km_pruned` is the **archive** — once `km_positions` rolls, it is the only
+full record (plan principle 2).
 
 ### km_settings — scalar runtime settings
 
@@ -54,8 +109,8 @@ CREATE TABLE IF NOT EXISTS km_settings (
 );
 ```
 
-- Namespaces: `webservice.*`, `pruner.*`, `fuposta.*`. New services add a
-  namespace; no schema change.
+- Namespaces: `webservice.*`, `loader.*`, `pruner.*`, `fuposta.*`,
+  `analytics.*`. New services add a namespace; no schema change.
 - **Defaults live in consumer code.** A missing key means "use your default";
   `DELETE` of a key = revert to default. The DB stores only overrides.
 - **Snapshot rule (determinism):** workers read their namespace ONCE at run
@@ -65,8 +120,9 @@ CREATE TABLE IF NOT EXISTS km_settings (
 - **Semantics-changing keys leave derived data mixed-era.** A key that
   changes what gets ingested/computed (e.g. `fuposta.min_speed_kmh`) applies
   only forward under the snapshot rule — existing stats keep the old
-  semantics until the corresponding rebuild job runs (`fuposta.reingest`).
-  The UI must say so on such keys; uniform stats require the rebuild.
+  semantics until the corresponding rebuild job runs (`fuposta.reingest`,
+  `pruner.rebuild` after a tier change). The UI must say so on such keys;
+  uniform stats require the rebuild.
 
 Initial keys:
 
@@ -74,8 +130,10 @@ Initial keys:
 | --------------------------------- | ------ | ------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
 | `webservice.registration_enabled` | bool   | false   | webservice               | graduates `KM_REGISTRATION`; env var remains as fallback until removed                             |
 | `webservice.oidc_auto_enable`     | bool   | false   | webservice               | approval mode: when false, new OIDC accounts arrive disabled and need admin enablement under Users |
+| `loader.enabled`                  | bool   | true    | loader                   | worker idles (heartbeats only) when false                                                          |
+| `loader.tick_seconds`             | number | 60      | loader                   | fetch cadence; effective next tick                                                                 |
 | `pruner.enabled`                  | bool   | true    | pruner                   | worker idles (heartbeats only) when false                                                          |
-| `pruner.tick_seconds`             | number | 60      | pruner                   | loop cadence; see the [pruner contract](pruner-contract.html)                                      |
+| `pruner.tick_seconds`             | number | 60      | pruner                   | loop cadence; effective next tick                                                                  |
 | `fuposta.min_speed_kmh`           | number | 2.0     | h3 ingestor              | applies to rows ingested AFTER the change; no retro-effect                                         |
 | `fuposta.opt_in_allowed`          | bool   | true    | webservice + h3 ingestor | admin gate: may users opt devices into h3 ingestion at all (data-heavy)                            |
 | `analytics.geocoding_enabled`       | bool   | true    | analytics                  | skip geocoder pass when false                                                                      |
@@ -94,10 +152,11 @@ CREATE TABLE IF NOT EXISTS km_tiers (
 ```
 
 Structured multi-row config stays relational instead of a jsonb blob in
-km_settings: the pruner joins/iterates it, the MVT endpoint maps zoom→lod from
-it (replaces the static `kalamapsLayerConfig` rebuild-to-change array).
-Snapshot rule applies. Seeded by the pruner bootstrap with the current 9-tier
-pyramid.
+km_settings: the pruner joins/iterates it, the MVT endpoint maps zoom→level
+from it (replaces the static `kalamapsLayerConfig` rebuild-to-change array).
+The same 9 rows serve both point axes (`d_level`/`t_level` below). Snapshot
+rule applies. Seeded with the current 9-tier pyramid (webservice today; the
+pruner takes the seed over when it ships).
 
 ### km_jobs — control plane / queue
 
@@ -137,26 +196,23 @@ Worker protocol (every loop tick):
    surfaced by the UI as orphaned — re-queue is a human decision, no
    auto-retry in v1.
 
-**Wake-up (LISTEN/NOTIFY):** channel `km_jobs_events` in `kalamaps_db`;
-triggers owned by the webservice bootstrap fire `pg_notify` on job INSERT
-(`{"id","kind"}`) and on the transition to `cancel_requested`
-(`+ "cancel": true`). Workers hold one dedicated LISTEN connection to claim
-new jobs and see cancels immediately. Notify is a **latency accelerator,
-never the source of truth** — delivery is on-commit, fire-and-forget, lost
-while disconnected, per-database — so the poll-on-tick path above remains
-the correctness guarantee. No data-plane triggers (rationale in the
-[pruner contract](pruner-contract.html)).
+Workers may enqueue jobs themselves (`requested_by = NULL`) — that is the
+demand path between services.
 
 Initial kinds:
 
-| kind                    | params                                                                                                                                              | executor |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `pruner.run`            | `{}` (incremental from cursor)                                                                                                                      | pruner   |
-| `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}`                                                                                                        | pruner   |
-| `pruner.rebuild`        | `{"device_ids"?: [..]}` — delete + reprocess from id 0; the device re-enable path and the mixed-era rebuild after a tier change                     | pruner   |
-| `fuposta.refresh_views` | `{"views"?: [..]}` (default: all 10 h3 mat views, worker runs them in dependency order — replaces the 10 staggered pg_cron rows)                    | fuposta  |
-| `fuposta.reingest`      | `{}` — TRUNCATE `kalamaps_h3_stats` + reset ingestor cursor → full rebuild (the contract's one TRUNCATE+recompute op); manual-only, never scheduled | fuposta  |
-| `fuposta.purge_device`  | `{"device_id": n}` — delete the device's h3 rows; enqueued by the webservice on opt-out                                                             | fuposta  |
+| kind                    | params                                                                                                                                         | executor |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `loader.fetch`          | `{"device_ids"?: [..], "from"?: ts, "to"?: ts}` — page the range from the Traccar API into `km_positions`; `done` = "data available, go ahead" | loader   |
+| `pruner.run`            | `{}` (incremental from cursor)                                                                                                                 | pruner   |
+| `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}` — enqueues `loader.fetch` first if `km_positions` lacks the range, proceeds on its `done`         | pruner   |
+| `pruner.rebuild`        | `{"device_ids"?: [..]}` — delete + reprocess from id 0; the device re-enable path and the mixed-era rebuild after a tier change                | pruner   |
+| `analytics.analyze`       | `{"device_id": n, "rerun": "auto"\|"all", "rerun_from"?: "passN"}`      | analytics  |
+| `analytics.analyze_all`   | `{"rerun": "auto"}` — fleet-wide; cheap because pass_status resume only runs missing passes                                                    | analytics  |
+| `fuposta.refresh_views` | `{"views"?: [..]}` (default: all 10 h3 mat views, worker runs them in dependency order — replaces the 10 staggered pg_cron rows)               | fuposta  |
+| `fuposta.reingest`      | `{}` — TRUNCATE `km_h3_stats` + reset ingestor cursor → full rebuild (the contract's one TRUNCATE+recompute op); manual-only, never scheduled  | fuposta  |
+| `fuposta.purge_device`  | `{"device_id": n}` — delete the device's h3 rows; enqueued by the webservice on opt-out                                                        | fuposta  |
+| `analytics.purge_device`  | `{"device_id": n}` — delete the device's staypoints/triplegs/derived rows + pass_status; enqueued by the webservice on opt-out                 | analytics  |
 
 NOTE dual trigger path: the analytics worker's own `/api/mobility/recalc/{device_id}`
 (202, subprocess, X-Allowed-Devices-scoped) stays as the USER-facing
@@ -193,6 +249,8 @@ CREATE TABLE IF NOT EXISTS km_schedules (
 - pg_cron remains only for the legacy 9 LOD pruner jobs + h3 refresh until
   rollout step 6 retires them; the System cron panel is read-only
   observability of that legacy set.
+- The loader and pruner ship without seeded schedules — their loops are
+  continuous; backfill/rebuild stay manual.
 
 ### Per-device processing consent (user-level axis)
 
@@ -200,8 +258,8 @@ The three per-device data-processing legs and their defaults:
 
 | Leg                   | Table it fills        | Default | User-toggleable                                              |
 | --------------------- | --------------------- | ------- | ------------------------------------------------------------ |
-| pruner                | `km_positions`        | **on**  | no — it IS the map (open point: opt-OUT semantics undecided) |
-| h3 ingestor (fuposta) | `kalamaps_h3_stats`   | **off** | opt-in, if `fuposta.opt_in_allowed`                          |
+| pruner                | `km_pruned`           | **on**  | no — it IS the map (open point: opt-OUT semantics undecided) |
+| h3 ingestor (fuposta) | `km_h3_stats`         | **off** | opt-in, if `fuposta.opt_in_allowed`                          |
 | analytics               | staypoints/triplegs/… | **off** | opt-in, if `analytics.opt_in_allowed`                          |
 
 Flags live on `km_devices`:
@@ -222,7 +280,9 @@ processed(device, svc) =
 ```
 
 The ingestor and analytics worker restrict their device scope to opted-in devices; the
-pruner processes all devices.
+pruner processes all devices (its universe = every deviceid in
+`km_positions`; `km_devices` is identity/consent metadata and does not gate
+it in v1).
 
 **Opt-out = purge.** Flipping a device's flag to off makes the webservice
 enqueue the service's `purge_device` job (`requested_by` = the user). Derived
@@ -247,7 +307,7 @@ act). Toggles are audited (`device-processing-update`).
 
 ```sql
 CREATE TABLE IF NOT EXISTS km_workers (
-    name        text PRIMARY KEY,           -- 'pruner', 'fuposta-ingestor'
+    name        text PRIMARY KEY,           -- 'loader', 'pruner', 'fuposta-ingestor', 'analytics'
     last_seen   timestamptz NOT NULL,
     version     text NOT NULL DEFAULT '',
     detail      jsonb NOT NULL DEFAULT '{}' -- {"cursor": 123456, "current_job": 7}
@@ -257,6 +317,175 @@ CREATE TABLE IF NOT EXISTS km_workers (
 Workers upsert every loop tick. UI marks a worker dead when
 `now() - last_seen > 3 × its tick interval`. This is the contract-level fix
 for the `start.sh &` silent-ingestor-death class of failure.
+
+---
+
+## Loader contract
+
+Source: Traccar REST API (`/api/devices`, `/api/positions?deviceId=&from=&to=`).
+Env (class 1): API URL + a Traccar service token with admin scope (it must see
+all devices). Conversions happen **once, at the door**: speed knots → km/h,
+`geom` from lat/lon; consumers never convert.
+
+Steady-state loop (`loader.tick_seconds`, default 60):
+
+1. Heartbeat `km_workers['loader']`.
+2. Snapshot `loader.%` settings; `loader.enabled = false` → heartbeat only.
+3. Per device: fetch positions since the `km_loader_state` cursor (paged by
+   time window — the positions endpoint has no native paging), upsert into
+   `km_positions` `ON CONFLICT (deviceid, id) DO NOTHING`, advance the cursor
+   in the same transaction.
+4. After each committed batch:
+   `pg_notify('km_data_available', '{"deviceid": n, "max_id": N}')` — one
+   notify per batch, not per row.
+
+Demand path — "tell the loader what you need": a consumer or admin enqueues
+`loader.fetch`; the loader claims it, pages the range in (same idempotent
+upsert — refetching overlapping ranges is harmless), and sets `done`. That
+`done` — seen via poll or the `km_jobs_events` notify — IS the "data
+available, go ahead" signal; the requester then ingests from its own cursor.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS postgis;  -- loader bootstrap; kalamaps_db needs geometry
+
+CREATE TABLE IF NOT EXISTS km_positions (
+    id        bigint,                  -- Traccar position id (carried through the pipeline)
+    deviceid  integer NOT NULL,
+    fixtime   timestamptz NOT NULL,    -- see open point: API delivers UTC instants
+    geom      geometry(Point, 4326) NOT NULL,
+    speed     double precision,        -- km/h, converted at the door
+    course    double precision,        -- h3 direction bins need it
+    PRIMARY KEY (deviceid, id)
+);
+CREATE INDEX IF NOT EXISTS km_positions_fix_idx ON km_positions (deviceid, fixtime);
+
+CREATE TABLE IF NOT EXISTS km_loader_state (
+    deviceid         integer PRIMARY KEY,
+    last_fixtime     timestamptz NOT NULL,
+    last_id          bigint NOT NULL DEFAULT 0,
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
+```
+
+The column set is the consumers' union and must be **frozen against actual
+fuposta/analytics reads before the build** (open point — e.g. accuracy/valid if
+analytics filters on them).
+
+## Pruner contract (first consumer)
+
+Reads `km_positions` (cursor in `km_pruner_state`), writes `km_pruned`. Wakes
+on `km_data_available` (accelerator), polls on tick (correctness).
+
+```sql
+CREATE TABLE IF NOT EXISTS km_pruned (
+    id        bigint,                  -- km_positions id (position-preserving)
+    deviceid  integer NOT NULL,
+    fixtime   timestamptz NOT NULL,
+    geom      geometry(Point, 4326) NOT NULL,
+    speed     double precision,        -- km/h, copied
+    d_level   smallint NOT NULL,       -- coarsest DISTANCE tier survived (0..8, 0 = coarsest)
+    t_level   smallint,                -- coarsest TIME cadence satisfied (NULL = none)
+    kind      smallint NOT NULL DEFAULT 0,  -- 0 = movement, 1 = dwell keepalive bead
+    PRIMARY KEY (deviceid, id)
+);
+CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (deviceid, d_level, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (deviceid, t_level, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS km_pruner_state (
+    deviceid           integer PRIMARY KEY,
+    last_processed_id  bigint NOT NULL DEFAULT 0,   -- km_positions high-water mark
+    state              jsonb  NOT NULL DEFAULT '{}',-- two-state machine across runs
+    updated_at         timestamptz NOT NULL DEFAULT now()
+);
+```
+
+### d_level / t_level semantics (binding)
+
+**The whole 9-table LOD pyramid folds into this one table.** Each legacy
+`kalaMaps_<D>m_<T>min` table was a (distance, time) pair; the two columns keep
+those axes separate per point instead of overloading one `lod_level`:
+
+- `d_level` — the coarsest tier whose chained **distance** decimation the
+  point survives (subset chain: each tier decimates the next finer one,
+  so a point at level k exists at every finer level).
+- `t_level` — the coarsest tier whose **time** cadence (`time_min`) the point
+  satisfies as a dwell keepalive, same chained construction on the time axis;
+  `NULL` when it serves no cadence (no sentinel values).
+
+Numbering matches the built `km_tiers` seed: **0 = coarsest**
+(8192 m / 2048 min), **8 = finest** (8 m / 64 min); both columns index the
+same 9 `km_tiers` rows. Tier membership is a range check, so the MVT query is:
+
+```sql
+-- level(zoom) = max lod_level whose min_zoom <= zoom   (from km_tiers)
+WHERE deviceid = ANY(:scope)
+  AND (d_level <= :level OR t_level <= :level)
+  AND geom && :bbox
+```
+
+Zoom in → `:level` rises → points fade IN, never swap. The earlier
+single-column `lod_level` draft (`points_schema.sql`) is superseded; the
+T-axis chain remains the one piece without an experiment behind it.
+
+### Run loop (behavioral contract)
+
+Every tick (`pruner.tick_seconds`, default 60):
+
+1. **Heartbeat** `km_workers['pruner']` (`detail`: cursor summary, last tick
+   stats, current job id).
+2. **Snapshot** `pruner.%` settings + `km_tiers` once — never re-read mid-run
+   (snapshot rule; keeps batch ≡ incremental). `pruner.enabled = false` →
+   heartbeat only.
+3. **Claim** a `pruner.*` job if queued, else run the **incremental slice**:
+   per device, read `km_positions` `id > last_processed_id` in fixtime order,
+   classify only fixes older than `now() − 300 s` (decision horizon — the
+   undecided tail waits for the next tick), run the two-state machine + both
+   LOD chains, write.
+4. **Write atomically per device-chunk**: kept points upserted
+   (`ON CONFLICT (deviceid, id) DO UPDATE SET d_level = EXCLUDED.d_level,
+t_level = EXCLUDED.t_level, kind = EXCLUDED.kind`) + `km_pruner_state`
+   advanced in one transaction. Crash ⇒ at-least-once redo from the cursor;
+   determinism (seeded dither, state-carried machine) makes the redo
+   byte-identical, the upsert makes it harmless.
+
+Late arrivals (a backlog landing with fixtimes older than the device's last
+classified fix): **skipped and counted** in `state.late_skipped` — the machine
+never runs time backwards. A `pruner.rebuild` folds them in deterministically.
+v1 rule; revisit if the counter shows real volume.
+
+Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
+`settle_sec`, frozen-ref/sustained-speed/confident-calm flags) are **code, not
+settings** — corpus-validated; changing them silently would
+desynchronize archive eras. The runtime-tunable surface is `km_tiers` plus the
+`loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
+mixed-era rule and needs `pruner.rebuild` for uniform output.
+
+Neither loader nor pruner has an HTTP API: the loader's product is
+`km_positions`, the pruner's is `km_pruned`, both read directly. Continuous
+ticks do NOT create `km_jobs` rows (a row per tick is noise); tick stats land
+in the heartbeat `detail`. Data freshness = loader tick + decision horizon
+(300 s) + pruner tick — a faster tick cannot beat the horizon, which is why
+there is no "realtime" knob.
+
+## Wake-up: LISTEN/NOTIFY
+
+Postgres notifies, and both planes use it, differently. Semantics that shape
+the design: `NOTIFY` delivers on commit, fire-and-forget — a disconnected
+listener misses it forever (no replay, ~8 kB payload cap), and a channel is
+scoped to ONE database. So notify is a **latency accelerator, never the
+source of truth**: every worker stays poll-correct (a worker that never hears
+a notify still does everything, up to one tick later).
+
+- **Control plane** — `km_jobs_events`: triggers owned by the webservice
+  bootstrap fire on job INSERT (`{"id","kind"}`) and on the transition to
+  `cancel_requested` (`+ "cancel": true`). Workers hold one dedicated LISTEN
+  connection (not from the pool) to claim instantly and see cancels mid-job.
+- **Data plane** — `km_data_available`: emitted by the **loader process** once
+  per committed batch (`{"deviceid", "max_id"}`). No per-row trigger anywhere,
+  and nothing in `traccar_db` (a `tc_positions` trigger was rejected: KM
+  schema in Traccar's DB, channels can't cross databases, and the 300 s
+  horizon makes sub-minute latency pointless).
 
 ---
 
@@ -289,7 +518,7 @@ interface SettingSchema {
   min?: number;
   max?: number;
   description: string;
-  consumer: string; // 'pruner' | 'fuposta' | 'webservice'
+  consumer: string; // 'loader' | 'pruner' | 'fuposta' | 'analytics' | 'webservice'
 }
 ```
 
@@ -362,10 +591,26 @@ audited).
 
 | Method/Path               | Resp                                                                                                                                              |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status/health`  | `{ status: "ok"\|"degraded", db, workers: {alive, dead}, jobs: {running, queued, failedRecent} }` — one aggregated system-health read             |
 | `GET /api/status/workers` | `{ workers: [{name, lastSeen, alive, version, detail}] }` from km_workers                                                                         |
-| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — pruned/km_positions tables + h3 stats freshness (replaces manual psql health checks)                |
+| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_positions`/`km_pruned` + legacy pruned tables + h3 stats freshness                              |
 | `GET /api/status/cron`    | `{ jobs: [{jobname, schedule, active, lastStatus, lastDuration}] }` from `cron.job`/`cron.job_run_details`; RETIRES with pg_cron (rollout step 6) |
 | `GET /api/config`         | `{ env: [{key, value, redacted}] }` — env-class display; `*SECRET*`/`*PASSWORD*` keys masked. Read-only by contract (class 1).                    |
+
+### Webservice changes when the data plane ships (second)
+
+- **MVT repoint** (rollout step 4): zoom→table (`kalamapsLayerConfig`) becomes
+  zoom→level from `km_tiers`, query as in the pruner contract on `km_pruned`,
+  behind a flag until visual compare passes; legacy 9 tables keep serving
+  meanwhile.
+- **Registry/kinds**: add `loader.enabled`, `loader.tick_seconds`,
+  `pruner.tick_seconds` to `SETTINGS_REGISTRY`; `loader.fetch`,
+  `pruner.rebuild` to `KNOWN_KINDS`; add `loader` to the Services sidebar
+  list. The pages render the rest with zero UI changes.
+- **Status**: `GET /api/status/tables` adds `km_positions` + `km_pruned`;
+  worker dots for `'loader'`/`'pruner'` light up from `km_workers`.
+- **Bootstrap handover**: webservice stops seeding `km_tiers` once the pruner
+  owns the seed (one-line removal, after first deploy).
 
 ### Settings page composition
 
@@ -380,14 +625,28 @@ env display).
 
 0. **Pruner opt-out semantics** (the one consent question still open): pruner
    is default-on and not user-toggleable — but IS there an admin-level
-   per-device opt-out, and if so does it purge `km_positions` (deleting
-   archive — a much heavier act than purging regenerable h3/analytics rows)?
+   per-device opt-out, and if so does it purge `km_pruned` (deleting archive —
+   a much heavier act than purging regenerable h3/analytics rows)?
    Recommendation: no pruner opt-out in v1; revisit with a concrete case.
-
-1. `fuposta.refresh_views` executor: assigned to the fuposta worker (owns h3).
+1. **fixtime convention**: the Traccar API delivers unambiguous UTC instants,
+   so the data-plane DDL says `timestamptz` — but `tc_positions` stores naive
+   local CET and current display/filter code assumes no conversion.
+   Recommended: keep `timestamptz` (no DST guessing in the loader) and drop
+   the no-conversion assumption when the MVT repoints. Needs an explicit yes —
+   it touches display code later.
+2. **`km_positions` column set**: freeze against actual fuposta/analytics reads
+   (accuracy? valid? attributes?) before the loader ships — adding columns
+   later means refetching history.
+3. **Retention** (`km_positions` rolling buffer, ~1 year idea): mechanics stay
+   undecided per the plan's open-questions block; nothing enforces retention
+   until the full-history and re-enable flows are boringly stable, and the
+   buffer must always cover the slowest consumer.
+4. **Loader's Traccar account**: needs an admin-scope service token in env —
+   bootstrap documentation item.
+5. `fuposta.refresh_views` executor: assigned to the fuposta worker (owns h3).
    Alternative: webservice runs the REFRESH itself — rejected for now to keep
    "webservice never does long-running DB work" clean.
-2. Job retention: km_jobs grows append-only; v1 ships without pruning, revisit
+6. Job retention: km_jobs grows append-only; v1 ships without pruning, revisit
    with a `done/failed older than N days` cleanup job once volumes are known.
-3. `webservice.registration_enabled` double-source (env fallback + setting) is
+7. `webservice.registration_enabled` double-source (env fallback + setting) is
    transitional; drop the env var when the settings UI ships.
