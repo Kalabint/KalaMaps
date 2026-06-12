@@ -1,7 +1,11 @@
 import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
+import {
+	SESSION_COOKIE,
+	TRACCAR_TOKEN_COOKIE,
+	validateSession
+} from '$lib/server/security/session';
 
 /**
  * KalaMaps-owned session middleware.
@@ -52,7 +56,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	event.locals.user = user;
-	event.locals.traccarToken = cookies.get('traccar_token');
+	event.locals.traccarToken = cookies.get(TRACCAR_TOKEN_COOKIE);
 
 	logger.debug('User authenticated', {
 		userId: user.id,

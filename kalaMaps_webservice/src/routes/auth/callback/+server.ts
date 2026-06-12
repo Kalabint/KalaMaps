@@ -1,22 +1,18 @@
+import { isValidRedirectPath } from '$lib/server/security/guard';
 import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/security/session';
-import { upsertOidcUser, importDevicesForUser } from '$lib/server/users';
+import {
+	SESSION_COOKIE,
+	TRACCAR_TOKEN_COOKIE,
+	createSession,
+	sessionCookieOptions,
+	traccarTokenCookieOptions
+} from '$lib/server/security/session';
+import { upsertOidcUser } from '$lib/server/users';
+import { importDevicesForUser } from '$lib/server/devices';
 import { audit } from '$lib/server/security/audit';
-
-/**
- * Validates that a redirect path is safe (relative path within the application).
- * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
- */
-function isValidRedirectPath(path: string | null): boolean {
-	if (!path) return false;
-	if (!path.startsWith('/')) return false;
-	if (path.startsWith('//')) return false;
-	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
-	return true;
-}
 
 export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	if (!oidcConfig.enabled) {
@@ -164,13 +160,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		});
 		const sessionToken = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions);
-		cookies.set('traccar_token', accessToken, {
-			path: '/',
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: 'lax',
-			maxAge: 60 * 60 * 24 * 7
-		});
+		cookies.set(TRACCAR_TOKEN_COOKIE, accessToken, traccarTokenCookieOptions);
 
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect') ?? null;

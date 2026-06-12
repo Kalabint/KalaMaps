@@ -1,19 +1,8 @@
+import { isValidRedirectPath } from '$lib/server/security/guard';
 import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { oidcConfig, getOidcDiscovery } from '$lib/config';
 import { randomUUID } from 'crypto';
-
-/**
- * Validates that a redirect path is safe (relative path within the application).
- * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
- */
-function isValidRedirectPath(path: string | null): boolean {
-	if (!path) return false;
-	if (!path.startsWith('/')) return false;
-	if (path.startsWith('//')) return false;
-	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
-	return true;
-}
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	if (!oidcConfig.enabled) {

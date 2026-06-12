@@ -1,6 +1,6 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
-import { listDevices, listUserDevices } from '$lib/server/users';
+import { listDevices, listUserDevices } from '$lib/server/devices';
 
 /**
  * Devices the session user may see, from km_device_access in kalamaps_db

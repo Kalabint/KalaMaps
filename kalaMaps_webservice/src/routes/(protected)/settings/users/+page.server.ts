@@ -1,14 +1,8 @@
 import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import {
-	createUser,
-	deleteUser,
-	listDevices,
-	listUsers,
-	setUserDevices,
-	updateUser
-} from '$lib/server/users';
+import { createUser, deleteUser, listUsers, updateUser } from '$lib/server/users';
+import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/guard';

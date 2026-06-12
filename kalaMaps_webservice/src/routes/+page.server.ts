@@ -1,3 +1,4 @@
+import { isValidRedirectPath } from '$lib/server/security/guard';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
 import { oidcConfig, getOidcDiscovery } from '$lib/config';
@@ -27,18 +28,6 @@ function validateNewAccount(form: FormData): { username: string; password: strin
 	if (password.length < 8) return 'Password must be at least 8 characters';
 	if (password !== confirm) return 'Passwords do not match';
 	return { username, password };
-}
-
-/**
- * Validates that a redirect path is safe (relative path within the application).
- * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
- */
-function isValidRedirectPath(path: string | null): boolean {
-	if (!path) return false;
-	if (!path.startsWith('/')) return false;
-	if (path.startsWith('//')) return false;
-	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
-	return true;
 }
 
 export const load: PageServerLoad = async ({ cookies, url }) => {

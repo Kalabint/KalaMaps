@@ -1,6 +1,7 @@
-import type { RequestEvent } from '@sveltejs/kit';
+import { error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
-import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/users';
+import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/devices';
+import { appQuery } from '$lib/server/storage/appDb';
 
 export interface AuthResult {
 	authorized: boolean;
@@ -52,4 +53,20 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 	logger.debug(`Auth [${reqId}]: Filtered allowed device IDs`, { count: allowedDeviceIds.length });
 
 	return { authorized: true, allowedDeviceIds };
+}
+
+/**
+ * Per-device access check: admins pass; others need a km_device_access grant.
+ * Throws 404 for unknown devices, 403 without a grant.
+ */
+export async function requireDeviceAccess(locals: App.Locals, deviceId: number): Promise<void> {
+	const user = locals.user!;
+	const exists = await appQuery('SELECT 1 FROM km_devices_meta WHERE device_id = $1', [deviceId]);
+	if (exists.rowCount === 0) throw error(404, 'Unknown device');
+	if (user.isAdmin) return;
+	const access = await appQuery(
+		'SELECT 1 FROM km_device_access WHERE user_id = $1 AND device_id = $2',
+		[user.id, deviceId]
+	);
+	if (access.rowCount === 0) throw error(403, 'No access to this device');
 }
