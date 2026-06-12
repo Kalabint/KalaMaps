@@ -76,6 +76,15 @@
 <SidebarLayout {panelOpen}>
 	{#snippet header()}
 		<TopBar
+			routing={$routingMode}
+			on:toggleRouting={() => {
+				const entering = !get(routingMode);
+				routingMode.update((mode: boolean) => !mode);
+				if (entering) {
+					devicePanelOpen = false;
+					datePanelOpen = false;
+				}
+			}}
 			on:toggleDevices={() => {
 				devicePanelOpen = !devicePanelOpen;
 				if (devicePanelOpen) datePanelOpen = false;
@@ -114,15 +123,6 @@
 
 	{#snippet bottom()}
 		<BottomMenu
-			routing={$routingMode}
-			on:toggleRouting={() => {
-				const entering = !get(routingMode);
-				routingMode.update((mode: boolean) => !mode);
-				if (entering) {
-					devicePanelOpen = false;
-					datePanelOpen = false;
-				}
-			}}
 			on:toggleDates={() => {
 				datePanelOpen = !datePanelOpen;
 				if (datePanelOpen) devicePanelOpen = false;

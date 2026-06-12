@@ -1,6 +1,5 @@
 <script lang="ts">
 	import './settings.css';
-	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { page } from '$app/state';
 
 	export let data;
@@ -81,5 +80,5 @@
 			<slot />
 		</main>
 	</div>
-	<BottomMenu anchored routing={false} />
+	<!-- Bottom menu deferred to the mobile-styling pass; settings stays full-height on desktop (kit frames). Re-add <BottomMenu anchored /> here. -->
 </div>

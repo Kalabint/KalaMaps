@@ -733,7 +733,7 @@
 		{/snippet}
 
 		{#snippet bottom()}
-			<BottomMenu anchored routing={false} />
+			<BottomMenu anchored />
 		{/snippet}
 	</SidebarLayout>
 </MapShell>

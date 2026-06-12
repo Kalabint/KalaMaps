@@ -4,7 +4,6 @@
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
 
-	export let routing = false;
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
 	const dispatch = createEventDispatcher();
@@ -35,7 +34,6 @@
 	// Menu items with Material Icons class names
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
-		{ id: 'route', label: 'Route', icon: 'directions', action: 'toggleRouting' },
 		{ id: 'replay', label: 'Replay', icon: 'play_circle', path: '/trip-replay' },
 		{ id: 'reports', label: 'Reports', icon: 'bar_chart', path: '/h3-stats' },
 		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
@@ -65,8 +63,7 @@
 		{#each menuItems as item (item.id)}
 			<button
 				class="menu-item"
-				class:active={(item.path && currentPath.startsWith(item.path)) ||
-					(item.id === 'route' && routing)}
+				class:active={item.path && currentPath.startsWith(item.path)}
 				on:click={() => handleAction(item)}
 				aria-label={item.label}
 			>

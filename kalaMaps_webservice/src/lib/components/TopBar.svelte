@@ -6,6 +6,8 @@
 
 	export let leftIcon = 'map';
 	export let rightIcon = 'schedule';
+	/** null hides the button; boolean renders it with active state (map only) */
+	export let routing: boolean | null = null;
 
 	let isMobileView = false;
 
@@ -35,6 +37,17 @@
 			bind:value={$searchQuery}
 		/>
 	</div>
+
+	{#if routing !== null}
+		<button
+			class="icon-button"
+			class:active={routing}
+			aria-label="Toggle routing"
+			on:click={() => dispatch('toggleRouting')}
+		>
+			<span class="material-icons">directions</span>
+		</button>
+	{/if}
 
 	<button
 		class="icon-button right"
@@ -105,5 +118,8 @@
 
 	.top-bar.mobile .search-input {
 		height: 36px;
+	}
+	.icon-button.active {
+		color: #3b82f6;
 	}
 </style>
