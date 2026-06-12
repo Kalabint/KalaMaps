@@ -75,6 +75,7 @@ Initial keys:
 | `webservice.registration_enabled` | bool   | false   | webservice               | graduates `KM_REGISTRATION`; env var remains as fallback until removed                             |
 | `webservice.oidc_auto_enable`     | bool   | false   | webservice               | approval mode: when false, new OIDC accounts arrive disabled and need admin enablement under Users |
 | `pruner.enabled`                  | bool   | true    | pruner                   | worker idles (heartbeats only) when false                                                          |
+| `pruner.tick_seconds`             | number | 60      | pruner                   | loop cadence; see the [pruner contract](pruner-contract.html)                                      |
 | `fuposta.min_speed_kmh`           | number | 2.0     | h3 ingestor              | applies to rows ingested AFTER the change; no retro-effect                                         |
 | `fuposta.opt_in_allowed`          | bool   | true    | webservice + h3 ingestor | admin gate: may users opt devices into h3 ingestion at all (data-heavy)                            |
 | `analytics.geocoding_enabled`       | bool   | true    | analytics                  | skip geocoder pass when false                                                                      |
@@ -136,12 +137,23 @@ Worker protocol (every loop tick):
    surfaced by the UI as orphaned — re-queue is a human decision, no
    auto-retry in v1.
 
+**Wake-up (LISTEN/NOTIFY):** channel `km_jobs_events` in `kalamaps_db`;
+triggers owned by the webservice bootstrap fire `pg_notify` on job INSERT
+(`{"id","kind"}`) and on the transition to `cancel_requested`
+(`+ "cancel": true`). Workers hold one dedicated LISTEN connection to claim
+new jobs and see cancels immediately. Notify is a **latency accelerator,
+never the source of truth** — delivery is on-commit, fire-and-forget, lost
+while disconnected, per-database — so the poll-on-tick path above remains
+the correctness guarantee. No data-plane triggers (rationale in the
+[pruner contract](pruner-contract.html)).
+
 Initial kinds:
 
 | kind                    | params                                                                                                                                              | executor |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `pruner.run`            | `{}` (incremental from cursor)                                                                                                                      | pruner   |
 | `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}`                                                                                                        | pruner   |
+| `pruner.rebuild`        | `{"device_ids"?: [..]}` — delete + reprocess from id 0; the device re-enable path and the mixed-era rebuild after a tier change                     | pruner   |
 | `fuposta.refresh_views` | `{"views"?: [..]}` (default: all 10 h3 mat views, worker runs them in dependency order — replaces the 10 staggered pg_cron rows)                    | fuposta  |
 | `fuposta.reingest`      | `{}` — TRUNCATE `kalamaps_h3_stats` + reset ingestor cursor → full rebuild (the contract's one TRUNCATE+recompute op); manual-only, never scheduled | fuposta  |
 | `fuposta.purge_device`  | `{"device_id": n}` — delete the device's h3 rows; enqueued by the webservice on opt-out                                                             | fuposta  |

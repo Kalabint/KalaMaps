@@ -82,8 +82,9 @@ into a single analytics worker later — not forced now.
 - **pruner leg**: `km_positions` (id, deviceid, fixtime, geom, speed, **lod_level**,
   kind) — regenerable from `tc_positions` only while it keeps full history;
   **archival/precious once `km_tc_pos` rolls** — plus `km_pruner_state`
-  (per-device cursor + jsonb machine state), `km_spikes` (despike audit — flag,
-  don't delete; reason + excursion id).
+  (per-device cursor + jsonb machine state). `km_spikes` (despike audit — flag,
+  don't delete) defers with the despike pass. DDL + semantics: see the
+  [pruner contract](pruner-contract.html).
 - **analytics leg**: `staypoints` / `triplegs` / `locations` / `trips` / features
   — **keep native trackintel names** (library IO depends on them);
   `km_` prefix only for KM-specific tables.
@@ -113,11 +114,13 @@ it. Not required for v1.
 
 ## The pruner algorithm (validated)
 
-- **Despike pre-pass** (the one unbuilt piece): two-family — kinematic
-  (out-and-back + Doppler disagreement) + spatial (robust stationary bracket).
-  **No speed ceiling** (planes are legit). Acceptance: S1 trail dies, **S6**
-  self-consistent fooled spike dies, a flight window lives. Flags, never deletes
-  (→ `km_spikes`).
+- **Despike pre-pass** — **deferred 2026-06-12**: the robust
+  pruner's persistence test + capped exit reserve already reject quick-return
+  spikes (the common case); only a self-consistent fast excursion slips
+  through, accepted until field evidence says otherwise. The despike design
+  (two-family: kinematic out-and-back + Doppler disagreement, spatial robust
+  stationary bracket, **no speed ceiling** — planes are legit) and `km_spikes`
+  stay on the shelf for when it's picked back up.
 - **Two-state machine**: MOVING → seeded-dither decimation; STOPPED →
   frozen-ref exit (300 s window), sustained-speed confirm, confident-calm reset,
   unconditional keepalive bead. Retroactive onset flush → M1 = 0.
@@ -169,12 +172,14 @@ it. Not required for v1.
   unpushed): `kalamaps_db` + user-mgmt tables already bootstrap via the
   webservice. The pruner leg lands its tables in the same DB — merge/rebase order
   with the analytics branch is the only coordination point.
-- Built: schema draft (`points_schema.sql`,
-  relocates to the pruner service dir).
+- Built: service contract ([pruner-contract.md](pruner-contract.html) —
+  DB/API faces, lod_level direction pinned, LISTEN/NOTIFY design); supersedes
+  the `points_schema.sql` draft (table was misnamed,
+  misplaced in `traccar_db`, and lod-numbered backwards).
 - Next steps (in order): **1)** implement the `kalamaps_pruner`
   service on the new algorithm (core from the pruner prototype +
-  `lod_chain.py`; despike is the still-unbuilt pre-pass and the spec's
-  acceptance gate), **2)** fuposta alignment (control-plane DB face:
+  `lod_chain.py`, per the contract; despike deferred — see the algorithm
+  section), **2)** fuposta alignment (control-plane DB face:
   heartbeat, job claim, settings snapshot; refresh_views/reingest jobs),
   **3)** analytics alignment (same, + unpublish :5001 behind a webservice
   proxy), **4)** a new **stats page for data exploration** in the
