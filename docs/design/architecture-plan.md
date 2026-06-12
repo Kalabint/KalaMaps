@@ -86,9 +86,12 @@ worker format (principle 6) keeps one-container packaging a ten-line change.
   the Traccar REST API by `kalamaps_loader` — regenerable while Traccar holds
   the history; the rolling-buffer candidate) + `km_loader_state` (per-device
   fetch cursor).
-- **pruner leg**: `km_pruned` (id, deviceid, fixtime, geom, speed,
-  **d_level/t_level** — the two LOD axes — plus kind) — **the archive**: once
-  `km_positions` rolls it is the only full record — plus `km_pruner_state`
+- **pruner leg**: `km_pruned` — a **1:1 verbatim copy** of the kept source
+  rows (id, deviceid, fixtime, geom, speed, course, altitude, accuracy,
+  attributes) plus the **d_level/t_level** LOD axes (no kind column; the
+  pruner decides which rows survive, it never transforms them) — **the
+  archive**: once `km_positions` rolls it is the only full record — plus
+  `km_pruner_state`
   (per-device cursor + jsonb machine state). `km_spikes` (despike audit —
   flag, don't delete) defers with the despike pass. DDL + semantics: see the
   [service contracts](contracts.html).
@@ -167,7 +170,8 @@ available, go ahead"). Rationale and protocol: the
 3. Validate: visual compare at overview zoom (the real acceptance test for the
    points-only goal) + assert batch ≡ incremental.
 4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`d/t_level` on
-   `km_pruned`, behind a flag; flip.
+   `km_pruned`. **DONE** — `km_pruned` is the default source
+   (`KM_MVT_SOURCE=legacy` reverts); level + snap tolerance from `km_tiers`.
 5. Analytics `RES_DSN`/`SOURCE_TABLE` → `kalamaps_db`; migrate sandbox tables
    (drop experimental ones, don't lift-and-shift); retire
    the earlier research database.

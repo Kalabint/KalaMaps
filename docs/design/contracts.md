@@ -373,19 +373,35 @@ analytics filters on them).
 
 ## Pruner contract (first consumer)
 
-Reads `km_positions` (cursor in `km_pruner_state`), writes `km_pruned`. Wakes
-on `km_data_available` (accelerator), polls on tick (correctness).
+Reads the source positions (cursor in `km_pruner_state`) and writes
+`km_pruned`. Wakes on `km_data_available` (accelerator), polls on tick
+(correctness). **Built v1:** the source is `tc_positions`
+directly (env `KM_PRUNER_SOURCE`, the loader being unbuilt); it swaps to
+`km_positions` when the loader lands. It also exposes a read-only Flask
+`/status` + `/health` (docker-network-only) alongside the `km_workers`
+heartbeat.
+
+**`km_pruned` is a 1:1 VERBATIM copy of the kept source rows** — the pruner
+only DECIDES which rows survive at which level, it never transforms a value.
+The column set + types mirror the source (knots speed with **no** unit
+conversion, source `fixtime` type, and **no** movement/kind flag — Traccar's
+motion state is already in `attributes`), plus the two LOD tags. The algorithm
+uses km/h internally for its speed gate only; the stored value is the raw
+source value.
 
 ```sql
 CREATE TABLE IF NOT EXISTS km_pruned (
-    id        bigint,                  -- km_positions id (position-preserving)
-    deviceid  integer NOT NULL,
-    fixtime   timestamptz NOT NULL,
-    geom      geometry(Point, 4326) NOT NULL,
-    speed     double precision,        -- km/h, copied
-    d_level   smallint NOT NULL,       -- coarsest DISTANCE tier survived (0..8, 0 = coarsest)
-    t_level   smallint,                -- coarsest TIME cadence satisfied (NULL = none)
-    kind      smallint NOT NULL DEFAULT 0,  -- 0 = movement, 1 = dwell keepalive bead
+    id          bigint,
+    deviceid    integer NOT NULL,
+    fixtime     timestamp without time zone NOT NULL,  -- source type, no tz conversion
+    geom        geometry NOT NULL,                     -- verbatim
+    speed       double precision,                      -- knots, verbatim
+    course      double precision,                      -- verbatim
+    altitude    double precision,                      -- verbatim
+    accuracy    double precision,                      -- verbatim
+    attributes  text,                                  -- verbatim (incl. motion flag)
+    d_level     smallint NOT NULL,   -- coarsest DISTANCE tier survived (0 = coarsest .. 8 = finest)
+    t_level     smallint,            -- coarsest TIME cadence a dwell bead satisfies (NULL otherwise)
     PRIMARY KEY (deviceid, id)
 );
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (deviceid, d_level, fixtime);
@@ -394,7 +410,7 @@ CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (
     deviceid           integer PRIMARY KEY,
-    last_processed_id  bigint NOT NULL DEFAULT 0,   -- km_positions high-water mark
+    last_processed_id  bigint NOT NULL DEFAULT 0,   -- source high-water mark
     state              jsonb  NOT NULL DEFAULT '{}',-- two-state machine across runs
     updated_at         timestamptz NOT NULL DEFAULT now()
 );
@@ -442,12 +458,14 @@ Every tick (`pruner.tick_seconds`, default 60):
    classify only fixes older than `now() − 300 s` (decision horizon — the
    undecided tail waits for the next tick), run the two-state machine + both
    LOD chains, write.
-4. **Write atomically per device-chunk**: kept points upserted
-   (`ON CONFLICT (deviceid, id) DO UPDATE SET d_level = EXCLUDED.d_level,
-t_level = EXCLUDED.t_level, kind = EXCLUDED.kind`) + `km_pruner_state`
-   advanced in one transaction. Crash ⇒ at-least-once redo from the cursor;
-   determinism (seeded dither, state-carried machine) makes the redo
-   byte-identical, the upsert makes it harmless.
+4. **Write per device-band (built v1)**: reprocess a band with backward
+   `LOOKBACK` context and forward context up to now, but **commit only points
+   older than the 300 s horizon**; the committed band is **delete-and-replaced**
+   (DELETE the band, INSERT the kept source rows **verbatim** + d/t_level) in
+   one transaction, so a re-run never orphans rows. This is stable and
+   deterministic-given-the-window, but **not yet strictly O(new) /
+   batch ≡ incremental** for the LOD chain — the persisted-machine-state
+   refinement is the documented next increment.
 
 Late arrivals (a backlog landing with fixtimes older than the device's last
 classified fix): **skipped and counted** in `state.late_skipped` — the machine
@@ -589,20 +607,21 @@ audited).
 
 ### Status (read-only)
 
-| Method/Path               | Resp                                                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/status/health`  | `{ status: "ok"\|"degraded", db, workers: {alive, dead}, jobs: {running, queued, failedRecent} }` — one aggregated system-health read             |
-| `GET /api/status/workers` | `{ workers: [{name, lastSeen, alive, version, detail}] }` from km_workers                                                                         |
-| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_positions`/`km_pruned` + legacy pruned tables + h3 stats freshness                              |
-| `GET /api/status/cron`    | `{ jobs: [{jobname, schedule, active, lastStatus, lastDuration}] }` from `cron.job`/`cron.job_run_details`; RETIRES with pg_cron (rollout step 6) |
-| `GET /api/config`         | `{ env: [{key, value, redacted}] }` — env-class display; `*SECRET*`/`*PASSWORD*` keys masked. Read-only by contract (class 1).                    |
+| Method/Path               | Resp                                                                                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/status/health`  | `{ status: "ok"\|"degraded", db, workers: {alive, dead}, jobs: {running, queued, failedRecent} }` — one aggregated system-health read                   |
+| `GET /api/status/workers` | `{ workers: [{name, lastSeen, alive, version, detail}] }` from km_workers                                                                               |
+| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_pruned` + `tc_positions` + h3 stats freshness (the 9 legacy LOD tables are dropped from the overview) |
+| `GET /api/status/cron`    | `{ jobs: [{jobname, schedule, active, lastStatus, lastDuration}] }` from `cron.job`/`cron.job_run_details`; RETIRES with pg_cron (rollout step 6)       |
+| `GET /api/config`         | `{ env: [{key, value, redacted}] }` — env-class display; `*SECRET*`/`*PASSWORD*` keys masked. Read-only by contract (class 1).                          |
 
 ### Webservice changes when the data plane ships (second)
 
-- **MVT repoint** (rollout step 4): zoom→table (`kalamapsLayerConfig`) becomes
-  zoom→level from `km_tiers`, query as in the pruner contract on `km_pruned`,
-  behind a flag until visual compare passes; legacy 9 tables keep serving
-  meanwhile.
+- **MVT repoint** (rollout step 4 — DONE, default on): the tile
+  source is `km_pruned`, with the zoom→level AND the snap tolerance both from
+  `km_tiers` (not the static `kalamapsLayerConfig`); snap-to-grid thinning is
+  retained; speed/course are served verbatim. `KM_MVT_SOURCE=legacy` reverts
+  to the 9 LOD tables. The pruned path uses a 30 s tile timeout (`kmQueryLong`).
 - **Registry/kinds**: add `loader.enabled`, `loader.tick_seconds`,
   `pruner.tick_seconds` to `SETTINGS_REGISTRY`; `loader.fetch`,
   `pruner.rebuild` to `KNOWN_KINDS`; add `loader` to the Services sidebar
@@ -615,9 +634,10 @@ audited).
 ### Settings page composition
 
 `/settings` sections map 1:1 onto the contract: Map/Appearance (client-side,
-existing) · Users (built) · **Services** (km_settings + km_tiers editors) ·
-**Jobs** (list + trigger + progress) · **System** (workers / tables / cron /
-env display).
+existing) · Users (built) · **Services** (km_settings + km_tiers editors, plus
+a live worker/output Status section) · **Jobs** (list + trigger + progress) ·
+**System** (workers / tables / env display — the legacy pg_cron panel was
+removed).
 
 ---
 
@@ -628,12 +648,17 @@ env display).
    per-device opt-out, and if so does it purge `km_pruned` (deleting archive —
    a much heavier act than purging regenerable h3/analytics rows)?
    Recommendation: no pruner opt-out in v1; revisit with a concrete case.
-1. **fixtime convention**: the Traccar API delivers unambiguous UTC instants,
-   so the data-plane DDL says `timestamptz` — but `tc_positions` stores naive
-   local CET and current display/filter code assumes no conversion.
-   Recommended: keep `timestamptz` (no DST guessing in the loader) and drop
-   the no-conversion assumption when the MVT repoints. Needs an explicit yes —
-   it touches display code later.
+1. **Source-units vs the loader's "convert at the door" (tension surfaced by
+   the built pruner)**: `km_pruned` is a 1:1 verbatim copy — speed stays
+   **knots**, fixtime keeps the source's naive `timestamp` — because the map's
+   colour scale is calibrated for the raw legacy values and the design rule is
+   "a pruner, not a data processor". But the loader DDL below still says it
+   converts knots→km/h and stores `timestamptz`. Those conflict: if the loader
+   converts, `km_pruned` (its consumer) would inherit km/h and the map colours
+   break again. Decide before the loader ships: **either the loader keeps
+   source units too (preserves the verbatim chain), or the map's colour scale
+   moves to real units**. Until then the pruner reads `tc_positions` directly,
+   so the question is dormant.
 2. **`km_positions` column set**: freeze against actual fuposta/analytics reads
    (accuracy? valid? attributes?) before the loader ships — adding columns
    later means refetching history.
