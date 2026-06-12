@@ -1,10 +1,17 @@
 import { error, isHttpError } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
+import { env } from '$env/dynamic/private';
 import { kalaMapsLayerConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { pool } from '$lib/server/storage/traccarDb';
+import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
-import { buildMvtQuery } from '$lib/server/storage/queries/mvt';
+import { buildMvtQuery, buildPrunedMvtQuery } from '$lib/server/storage/queries/mvt';
+
+// Rollout step 4: the map's tile source is the pruner
+// output km_pruned (zoom->level from km_tiers) by DEFAULT. KM_MVT_SOURCE=legacy
+// is the escape hatch back to the 9 legacy LOD tables.
+const USE_PRUNED = (env.KM_MVT_SOURCE ?? 'km_pruned') !== 'legacy';
 
 // Get the appropriate source table and tolerance for a zoom level
 interface SourceInfo {
@@ -81,14 +88,18 @@ export async function GET(event: RequestEvent) {
 			throw error(400, 'Invalid tile coordinates or density factor');
 		}
 
-		// Get source table AND tolerance based on zoom, potentially overridden by densityFactor
-		const { layerName: sourceTable, tolerance: snapTolerance } = getSourceTable(z, densityFactor);
+		// Legacy path derives the per-zoom table + snap tolerance from the static
+		// config; the pruned path reads km_pruned and derives BOTH level and snap
+		// tolerance from km_tiers in SQL (so snapTolerance is unused there).
+		const { layerName: sourceTable, tolerance: snapTolerance } = USE_PRUNED
+			? { layerName: 'km_pruned', tolerance: 0 }
+			: getSourceTable(z, densityFactor);
 		logger.info('Selected source info:', {
 			zoom: z,
 			table: sourceTable,
 			tolerance: snapTolerance,
 			requestedFactor: densityFactor
-		}); // Update log
+		});
 
 		// --- 3. Extract Time Range Parameters ---
 		const now = new Date();
@@ -109,81 +120,94 @@ export async function GET(event: RequestEvent) {
 		}
 
 		// --- 4. Generate MVT ---
-		const query = buildMvtQuery(sourceTable);
-
-		const client = await pool.connect();
-		try {
-			// MVT generation over dense tiles (e.g. urban corridors) can exceed the
-			// pool-level statement_timeout of 5 s.  Use SET LOCAL inside a transaction
-			// so the 30 s limit applies only to this query and auto-reverts on commit.
-			await client.query('BEGIN');
-			await client.query("SET LOCAL statement_timeout = '30s'");
-			const result = await client.query(query, [
+		let result: import('pg').QueryResult;
+		if (USE_PRUNED) {
+			// km_pruned + km_tiers live in kalamaps_db. Use the 30 s timeout like
+			// the legacy path — a dense or cold tile can exceed the 5 s pool default.
+			result = await kmQueryLong(buildPrunedMvtQuery(), [
 				z,
 				x,
 				y,
-				authResult.allowedDeviceIds, // Use the verified list
+				authResult.allowedDeviceIds,
 				t_start.toISOString(),
 				t_end.toISOString(),
-				snapTolerance
+				densityFactor
 			]);
-			await client.query('COMMIT');
-
-			if (result.rows.length === 0) {
-				logger.warn('MVT query returned no rows, expected one row with counts/mvt.');
-				return new Response(null, { status: 204 });
+		} else {
+			const query = buildMvtQuery(sourceTable);
+			const client = await pool.connect();
+			try {
+				// MVT generation over dense tiles (e.g. urban corridors) can exceed the
+				// pool-level statement_timeout of 5 s.  Use SET LOCAL inside a transaction
+				// so the 30 s limit applies only to this query and auto-reverts on commit.
+				await client.query('BEGIN');
+				await client.query("SET LOCAL statement_timeout = '30s'");
+				result = await client.query(query, [
+					z,
+					x,
+					y,
+					authResult.allowedDeviceIds, // Use the verified list
+					t_start.toISOString(),
+					t_end.toISOString(),
+					snapTolerance
+				]);
+				await client.query('COMMIT');
+			} catch (queryErr) {
+				await client.query('ROLLBACK').catch(() => {});
+				const pgErr = queryErr as {
+					message?: string;
+					code?: string;
+					position?: string;
+					hint?: string;
+					detail?: string;
+					where?: string;
+				};
+				logger.error('Database Query Error:', {
+					message: pgErr.message,
+					code: pgErr.code,
+					position: pgErr.position,
+					hint: pgErr.hint,
+					detail: pgErr.detail,
+					where: pgErr.where,
+					query: query.substring(0, 500)
+				});
+				throw error(500, JSON.stringify({ message: 'Database error processing tile request' }));
+			} finally {
+				client.release();
 			}
-
-			const row = result.rows[0];
-			const mvtData = row.mvt;
-			const countBefore = row.count_before_thinning || 0;
-			const countAfter = row.count_after_thinning || 0;
-			const thinnedCount = countBefore - countAfter;
-
-			logger.info('Thinning results:', {
-				tile: { z, x, y },
-				countBefore,
-				countAfter,
-				thinnedCount
-			});
-
-			if (!mvtData) {
-				logger.debug('No MVT data found for tile (after potential thinning)');
-				return new Response(null, { status: 204 });
-			}
-
-			logger.debug('Successfully generated MVT tile');
-			return new Response(mvtData, {
-				status: 200,
-				headers: {
-					'Content-Type': 'application/x-protobuf',
-					'Cache-Control': 'public, max-age=3600', // Adjust cache policy as needed
-					'X-KalaMaps-Source': sourceTable
-				}
-			});
-		} catch (queryErr) {
-			await client.query('ROLLBACK').catch(() => {});
-			const pgErr = queryErr as {
-				message?: string;
-				code?: string;
-				position?: string;
-				hint?: string;
-				detail?: string;
-				where?: string;
-			};
-			const errorDetails = {
-				message: pgErr.message,
-				code: pgErr.code,
-				position: pgErr.position,
-				hint: pgErr.hint,
-				detail: pgErr.detail,
-				where: pgErr.where
-			};
-			logger.error('Database Query Error:', { ...errorDetails, query: query.substring(0, 500) }); // Log query snippet
-			throw error(500, JSON.stringify({ message: 'Database error processing tile request' })); // Avoid leaking details
-		} finally {
-			client.release();
 		}
+
+		if (result.rows.length === 0) {
+			logger.warn('MVT query returned no rows, expected one row with counts/mvt.');
+			return new Response(null, { status: 204 });
+		}
+
+		const row = result.rows[0];
+		const mvtData = row.mvt;
+		const countBefore = row.count_before_thinning || 0;
+		const countAfter = row.count_after_thinning || 0;
+
+		logger.info('Thinning results:', {
+			tile: { z, x, y },
+			countBefore,
+			countAfter,
+			thinnedCount: countBefore - countAfter,
+			source: sourceTable
+		});
+
+		if (!mvtData) {
+			logger.debug('No MVT data found for tile (after potential thinning)');
+			return new Response(null, { status: 204 });
+		}
+
+		return new Response(mvtData, {
+			status: 200,
+			headers: {
+				'Content-Type': 'application/x-protobuf',
+				'Cache-Control': 'public, max-age=3600',
+				'X-KalaMaps-Source': sourceTable
+			}
+		});
 	} catch (err) {
 		// Handle errors thrown by error() helper or other unexpected errors
 		if (isHttpError(err)) {

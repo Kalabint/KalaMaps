@@ -240,3 +240,29 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	const pool = await getAppPool();
 	return pool.query<R>(text, params);
 }
+
+/**
+ * Like kmQuery but raises the statement timeout to 30 s for this one query
+ * (SET LOCAL inside a transaction, auto-reverts on commit). For heavy reads
+ * that can exceed the 5 s pool default — e.g. MVT generation over a dense or
+ * cold tile. Mirrors the legacy MVT path on the traccar pool.
+ */
+export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRow>(
+	text: string,
+	params?: unknown[]
+): Promise<pg.QueryResult<R>> {
+	const pool = await getAppPool();
+	const client = await pool.connect();
+	try {
+		await client.query('BEGIN');
+		await client.query("SET LOCAL statement_timeout = '30s'");
+		const r = await client.query<R>(text, params);
+		await client.query('COMMIT');
+		return r;
+	} catch (e) {
+		await client.query('ROLLBACK').catch(() => {});
+		throw e;
+	} finally {
+		client.release();
+	}
+}
