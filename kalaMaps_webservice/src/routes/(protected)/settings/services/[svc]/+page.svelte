@@ -1,7 +1,24 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 
 	export let data;
+
+	// Live status: re-pull the load (worker heartbeat + output freshness) while
+	// the page is open. Cheap, and it keeps the alive/dead dot honest.
+	onMount(() => {
+		const t = setInterval(() => invalidateAll(), 5000);
+		return () => clearInterval(t);
+	});
+
+	function ago(iso: string | null): string {
+		if (!iso) return '—';
+		const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+		if (s < 60) return `${s}s ago`;
+		if (s < 3600) return `${Math.round(s / 60)}m ago`;
+		if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+		return `${Math.round(s / 86400)}d ago`;
+	}
 
 	let errorMsg = '';
 	let busy = false;
@@ -214,6 +231,75 @@
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
 		</div>
 	{/if}
+
+	<!-- Status -->
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Status</h4>
+				<span class="src">km_workers · live</span>
+			</div>
+			{#if data.worker}
+				<span class="rhs">{data.worker.alive ? 'alive' : 'dead'}</span>
+			{/if}
+		</div>
+		{#if !data.worker}
+			<div class="notice">
+				<span class="material-icons">power_off</span>
+				<span>No heartbeat yet — the {data.svc} worker has not reported to km_workers.</span>
+			</div>
+		{:else}
+			<div class="workers">
+				<div class="wcard" class:dead={!data.worker.alive}>
+					<div class="wcard-top">
+						<span class="sdot" class:alive={data.worker.alive} class:dead={!data.worker.alive}
+						></span>
+						<span class="wname">{data.worker.name}</span>
+						<span class="ver">{data.worker.version}</span>
+					</div>
+					<div class="wmeta">
+						<div class="wmeta-row">
+							<span class="k">Status</span>
+							<span class="v" class:alive={data.worker.alive} class:dead={!data.worker.alive}
+								>{data.worker.alive ? 'alive' : 'dead'}</span
+							>
+						</div>
+						<div class="wmeta-row">
+							<span class="k">Last seen</span><span class="v">{data.worker.ageS}s ago</span>
+						</div>
+						{#each Object.entries(data.worker.detail) as [k, v] (k)}
+							<div class="wmeta-row"><span class="k">{k}</span><span class="v">{v}</span></div>
+						{/each}
+					</div>
+				</div>
+				{#if data.outputTable}
+					<div class="wcard">
+						<div class="wcard-top">
+							<span class="material-icons" style="font-size:15px;color:var(--km-text-muted)"
+								>dns</span
+							>
+							<span class="wname">{data.outputTable.name}</span>
+						</div>
+						<div class="wmeta">
+							<div class="wmeta-row">
+								<span class="k">Rows (est.)</span>
+								<span class="v"
+									>{data.outputTable.rows === null
+										? '—'
+										: data.outputTable.rows.toLocaleString('en-CH')}</span
+								>
+							</div>
+							<div class="wmeta-row">
+								<span class="k">Latest</span><span class="v"
+									>{ago(data.outputTable.latestFixtime)}</span
+								>
+							</div>
+						</div>
+					</div>
+				{/if}
+			</div>
+		{/if}
+	</div>
 
 	<!-- Settings -->
 	<div class="blk">

@@ -91,32 +91,6 @@
 
 	$: aliveCount = workers.filter((w: { alive: boolean }) => w.alive).length;
 	$: deadCount = workers.length - aliveCount;
-
-	// Group the legacy pg_cron rows by what they maintain: the 9 *_pruner LOD
-	// jobs vs the refresh_* h3-stats jobs. Unknown names fall through to Other.
-	const CRON_ORDER = ['pruner', 'stats', 'other'];
-	const CRON_LABEL: Record<string, string> = { pruner: 'Pruner', stats: 'Stats', other: 'Other' };
-	function cronCategory(jobname: string): string {
-		if (jobname.endsWith('_pruner')) return 'pruner';
-		if (jobname.startsWith('refresh')) return 'stats';
-		return 'other';
-	}
-	$: cronGrouped = (() => {
-		const m = new Map<string, typeof data.cron>();
-		for (const c of data.cron) {
-			const cat = cronCategory(c.jobname);
-			const list = m.get(cat);
-			if (list) list.push(c);
-			else m.set(cat, [c]);
-		}
-		const known = CRON_ORDER.filter((c) => m.has(c));
-		const extra = [...m.keys()].filter((c) => !CRON_ORDER.includes(c)).sort();
-		return [...known, ...extra].map((cat) => ({
-			cat,
-			label: CRON_LABEL[cat] ?? cat,
-			rows: m.get(cat) ?? []
-		}));
-	})();
 </script>
 
 <svelte:head>
@@ -282,78 +256,23 @@
 		</table>
 	</div>
 
-	<div class="twocol">
-		<!-- Cron (legacy pg_cron, read-only) -->
-		<div class="blk">
-			<div class="blk-head"><div class="lhs"><h4>Cron</h4></div></div>
-			<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
-				cron.job · legacy pg_cron set · retires with rollout step 6
-			</div>
-			<table class="dtable">
-				<thead>
-					<tr
-						><th>Job</th><th>Schedule</th><th style="width:64px">Active</th><th style="width:104px"
-							>Last run</th
-						></tr
-					>
-				</thead>
-				<tbody>
-					{#if data.cron.length === 0}
-						<tr><td colspan="4" style="color:var(--km-text-dim)">no pg_cron jobs visible</td></tr>
-					{/if}
-					{#each cronGrouped as g (g.cat)}
-						<tr class="cron-cat">
-							<td colspan="4">{g.label} <span class="cron-cat-count">{g.rows.length}</span></td>
-						</tr>
-						{#each g.rows as c (c.jobname)}
-							<tr>
-								<td class="mono" style="font-size:12px">{c.jobname}</td>
-								<td class="mono" style="font-size:11.5px">{c.schedule}</td>
-								<td>
-									<span class="activepill" class:on={c.active} class:off={!c.active}>
-										<span class="dot"></span>{c.active ? 'on' : 'off'}
-									</span>
-								</td>
-								<td>
-									{#if c.lastStatus}
-										<span
-											class="freshpill"
-											class:ok={c.lastStatus === 'succeeded'}
-											class:stale={c.lastStatus !== 'succeeded'}
-										>
-											{c.lastStatus === 'succeeded' ? 'ok' : c.lastStatus}{c.lastDurationS !== null
-												? ` · ${c.lastDurationS}s`
-												: ''}
-										</span>
-									{:else}
-										<span style="color:var(--km-text-dim)">—</span>
-									{/if}
-								</td>
-							</tr>
-						{/each}
-					{/each}
-				</tbody>
-			</table>
+	<!-- Env (read-only, redacted) -->
+	<div class="blk">
+		<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
+		<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
+			status/config · class 1 · read-only
 		</div>
-
-		<!-- Env (read-only, redacted) -->
-		<div class="blk">
-			<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
-			<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
-				status/config · class 1 · read-only
-			</div>
-			<table class="dtable">
-				<thead><tr><th>Key</th><th>Value</th></tr></thead>
-				<tbody>
-					{#each data.env as e (e.key)}
-						<tr>
-							<td class="mono" style="font-size:12px">{e.key}</td>
-							<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
+		<table class="dtable">
+			<thead><tr><th>Key</th><th>Value</th></tr></thead>
+			<tbody>
+				{#each data.env as e (e.key)}
+					<tr>
+						<td class="mono" style="font-size:12px">{e.key}</td>
+						<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
 	</div>
 
 	<div class="notice">
@@ -371,21 +290,5 @@
 		padding: 16px 4px;
 		color: var(--km-text-dim);
 		font-size: 13px;
-	}
-	.cron-cat td {
-		padding-top: 14px;
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--km-text-muted);
-		border-bottom: 1px solid var(--km-border);
-	}
-	.cron-cat:first-child td {
-		padding-top: 4px;
-	}
-	.cron-cat-count {
-		font-weight: 400;
-		color: var(--km-text-dim);
 	}
 </style>

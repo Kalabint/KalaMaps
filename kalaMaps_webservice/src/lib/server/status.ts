@@ -84,20 +84,10 @@ export interface TableStatus {
 	latestFixtime: string | null;
 }
 
-// Pruned LOD tables + source + h3 stats — these live in the earlier database (main pool)
-const HEALTH_TABLES = [
-	'kalaMaps_8192m_2048min',
-	'kalaMaps_1024m_512min',
-	'kalaMaps_512m_256min',
-	'kalaMaps_256m_128min',
-	'kalaMaps_128m_64min',
-	'kalaMaps_64m_64min',
-	'kalaMaps_32m_64min',
-	'kalaMaps_16m_64min',
-	'kalaMaps_8m_64min',
-	'tc_positions',
-	'kalamaps_h3_stats'
-];
+// earlier-database (main pool) tables worth surfacing: the raw source and the h3
+// output. The 9 legacy kalaMaps_<D>m_<T>min LOD tables are superseded by
+// km_pruned (kalamaps_db) and intentionally omitted.
+const HEALTH_TABLES = ['tc_positions', 'kalamaps_h3_stats'];
 
 async function oneTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -127,8 +117,39 @@ async function oneTableStatus(name: string): Promise<TableStatus> {
 	}
 }
 
+// Tables that live in kalamaps_db (the pruner output joins the overview here).
+const KM_HEALTH_TABLES = ['km_pruned'];
+
+async function oneKmTableStatus(name: string): Promise<TableStatus> {
+	try {
+		const est = await kmQuery<{ rows: string }>(
+			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
+			[name]
+		);
+		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
+		let latest: string | null = null;
+		try {
+			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(fixtime) AS m FROM ${name}`);
+			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
+		} catch {
+			latest = null;
+		}
+		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
+	} catch (err) {
+		logger.warn('kmTableStatus failed', {
+			name,
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return { name, rows: null, latestFixtime: null };
+	}
+}
+
 export async function tableStatus(): Promise<TableStatus[]> {
-	return Promise.all(HEALTH_TABLES.map(oneTableStatus));
+	const [km, legacy] = await Promise.all([
+		Promise.all(KM_HEALTH_TABLES.map(oneKmTableStatus)),
+		Promise.all(HEALTH_TABLES.map(oneTableStatus))
+	]);
+	return [...km, ...legacy];
 }
 
 export interface CronStatus {
