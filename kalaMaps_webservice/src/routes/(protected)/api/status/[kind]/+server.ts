@@ -1,10 +1,12 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { workerStatus, tableStatus, cronStatus, envStatus } from '$lib/server/status';
+import { workerStatus, tableStatus, cronStatus, envStatus, healthStatus } from '$lib/server/status';
 
 export async function GET(event: RequestEvent) {
 	requireAdmin(event.locals);
 	switch (event.params.kind) {
+		case 'health':
+			return json(await healthStatus());
 		case 'workers':
 			return json({ workers: await workerStatus() });
 		case 'tables':

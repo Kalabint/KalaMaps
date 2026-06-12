@@ -29,6 +29,55 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 	}));
 }
 
+export interface HealthStatus {
+	status: 'ok' | 'degraded';
+	db: { kalamapsDb: boolean; traccarDb: boolean };
+	workers: { alive: number; dead: number };
+	jobs: { running: number; queued: number; failedRecent: number };
+}
+
+// One aggregated system-health read; degraded = a DB unreachable or a dead
+// worker. Job counts are informational (a failed job may already be handled).
+export async function healthStatus(): Promise<HealthStatus> {
+	const kalamapsDb = await kmQuery('SELECT 1').then(
+		() => true,
+		() => false
+	);
+	const traccarDb = await pool.query('SELECT 1').then(
+		() => true,
+		() => false
+	);
+
+	let alive = 0;
+	let dead = 0;
+	let jobs = { running: 0, queued: 0, failedRecent: 0 };
+	if (kalamapsDb) {
+		for (const w of await workerStatus()) {
+			if (w.alive) alive++;
+			else dead++;
+		}
+		const r = await kmQuery(
+			`SELECT count(*) FILTER (WHERE status = 'running') AS running,
+			        count(*) FILTER (WHERE status = 'queued') AS queued,
+			        count(*) FILTER (WHERE status = 'failed'
+			                         AND finished_at > now() - interval '24 hours') AS failed_recent
+			 FROM km_jobs`
+		);
+		jobs = {
+			running: parseInt(r.rows[0].running),
+			queued: parseInt(r.rows[0].queued),
+			failedRecent: parseInt(r.rows[0].failed_recent)
+		};
+	}
+
+	return {
+		status: kalamapsDb && traccarDb && dead === 0 ? 'ok' : 'degraded',
+		db: { kalamapsDb, traccarDb },
+		workers: { alive, dead },
+		jobs
+	};
+}
+
 export interface TableStatus {
 	name: string;
 	rows: number | null;
@@ -50,39 +99,36 @@ const HEALTH_TABLES = [
 	'kalamaps_h3_stats'
 ];
 
-export async function tableStatus(): Promise<TableStatus[]> {
-	const out: TableStatus[] = [];
-	for (const name of HEALTH_TABLES) {
-		try {
-			const est = await pool.query(
-				`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
-				[name]
-			);
-			if (est.rowCount === 0) {
-				out.push({ name, rows: null, latestFixtime: null });
-				continue;
+async function oneTableStatus(name: string): Promise<TableStatus> {
+	try {
+		const est = await pool.query(
+			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
+			[name]
+		);
+		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
+		let latest: string | null = null;
+		if (name !== 'kalamaps_h3_stats') {
+			try {
+				// every health table carries a fixtime btree — this is an index-only
+				// hop; degrade to no freshness (not no row count) if it can't run
+				const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY fixtime DESC LIMIT 1`);
+				latest = fx.rowCount && fx.rows[0].fixtime ? fx.rows[0].fixtime.toISOString() : null;
+			} catch {
+				latest = null;
 			}
-			let latest: string | null = null;
-			if (name !== 'kalamaps_h3_stats') {
-				try {
-					// newest row via the id index where one exists; degrade to no
-					// freshness (not no row count) when the probe can't run fast
-					const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY id DESC LIMIT 1`);
-					latest = fx.rowCount ? fx.rows[0].fixtime.toISOString() : null;
-				} catch {
-					latest = null;
-				}
-			}
-			out.push({ name, rows: parseInt(est.rows[0].rows), latestFixtime: latest });
-		} catch (err) {
-			logger.warn('tableStatus failed', {
-				name,
-				message: err instanceof Error ? err.message : String(err)
-			});
-			out.push({ name, rows: null, latestFixtime: null });
 		}
+		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
+	} catch (err) {
+		logger.warn('tableStatus failed', {
+			name,
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return { name, rows: null, latestFixtime: null };
 	}
-	return out;
+}
+
+export async function tableStatus(): Promise<TableStatus[]> {
+	return Promise.all(HEALTH_TABLES.map(oneTableStatus));
 }
 
 export interface CronStatus {
