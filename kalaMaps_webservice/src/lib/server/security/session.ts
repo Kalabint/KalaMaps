@@ -78,12 +78,7 @@ export async function destroySession(token: string): Promise<void> {
 	await appQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
 }
 
-/**
- * Data-plane credential for OIDC sessions (Traccar WS relay, map defaults).
- * Grants no identity. The raw-node WS relay (src/server.ts) reads the same
- * cookie name by literal — it builds outside the SvelteKit alias graph.
- */
-export const TRACCAR_TOKEN_COOKIE = 'traccar_token';
+export { TRACCAR_TOKEN_COOKIE } from '$lib/shared/cookies';
 export const traccarTokenCookieOptions = {
 	path: '/',
 	httpOnly: true,

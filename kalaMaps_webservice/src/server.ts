@@ -8,6 +8,7 @@ import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
+import { TRACCAR_TOKEN_COOKIE } from './lib/shared/cookies.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -114,12 +115,12 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 		);
 
 		// Use OIDC Bearer token instead of session cookie
-		const traccarToken = cookies['traccar_token'];
+		const traccarToken = cookies[TRACCAR_TOKEN_COOKIE];
 
 		if (!traccarToken) {
 			const availableCookies = Object.keys(cookies).join(', ') || 'none';
 			console.log(
-				`WSS: Auth failed - traccar_token cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`
+				`WSS: Auth failed - ${TRACCAR_TOKEN_COOKIE} cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`
 			);
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
