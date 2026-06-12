@@ -1,5 +1,5 @@
 import type { Actions, PageServerLoad } from './$types';
-import { error, fail } from '@sveltejs/kit';
+import { fail } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import {
 	createUser,
@@ -8,15 +8,10 @@ import {
 	listUsers,
 	setUserDevices,
 	updateUser
-} from '$lib/server/auth/users';
-import { hashPassword } from '$lib/server/auth/password';
-import { audit } from '$lib/server/auth/audit';
-
-function requireAdmin(locals: App.Locals) {
-	const user = locals.user;
-	if (!user?.isAdmin) throw error(403, 'Admin only');
-	return user;
-}
+} from '$lib/server/users';
+import { hashPassword } from '$lib/server/security/password';
+import { audit } from '$lib/server/security/audit';
+import { requireAdmin } from '$lib/server/security/guard';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);

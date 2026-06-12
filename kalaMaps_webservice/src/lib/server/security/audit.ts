@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/appDb';
+import { appQuery } from '$lib/server/storage/appDb';
 import { logger } from '$lib/logger';
 
 /**

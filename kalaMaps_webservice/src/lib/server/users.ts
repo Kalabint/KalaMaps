@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/appDb';
+import { appQuery } from '$lib/server/storage/appDb';
 import type { SessionUser } from '$lib/types';
 
 export interface KmUserRecord extends SessionUser {

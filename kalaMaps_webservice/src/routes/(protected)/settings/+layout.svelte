@@ -1,88 +1,78 @@
 <script lang="ts">
+	import './settings.css';
 	import { page } from '$app/state';
 
-	const settingsNavItems = [
-		{ href: '/settings/map', label: 'Map Settings', icon: '🗺️' },
-		{ href: '/settings/appearance', label: 'Appearance', icon: '🎨' },
-		...(page.data.user?.isAdmin ? [{ href: '/settings/users', label: 'Users', icon: '' }] : [])
-	];
+	export let data;
+
+	const SERVICES = ['pruner', 'fuposta', 'mobista'] as const;
 
 	function isActive(href: string): boolean {
-		return page.url.pathname === href;
+		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');
+	}
+
+	function workerDot(svc: string): 'alive' | 'dead' | 'unknown' {
+		// fuposta heartbeats as 'fuposta-ingestor' per contract
+		const w = data.sidebar.workers.find(
+			(w: { name: string }) => w.name === svc || w.name.startsWith(svc + '-')
+		);
+		return w ? (w.alive ? 'alive' : 'dead') : 'unknown';
 	}
 </script>
 
 <div class="settings-layout">
-	<aside class="settings-sidebar">
-		<h2>Settings</h2>
-		<nav>
-			{#each settingsNavItems as { href, label, icon } (href)}
-				<a {href} class:active={isActive(href)}>
-					<span class="icon">{icon}</span>
-					<span class="label">{label}</span>
+	<aside class="settings-sb">
+		<div class="sb-head">
+			<a class="ibtn" href="/map" title="Back to map"
+				><span class="material-icons">arrow_back</span></a
+			>
+			<span class="title">Settings</span>
+		</div>
+		<div class="sb-list">
+			<div class="sb-group">
+				<!-- Preferences (client map prefs) joins here once that page exists -->
+				<a class="nav-item" href="/settings/devices" class:active={isActive('/settings/devices')}>
+					<span class="material-icons">dns</span><span class="label">Devices</span>
 				</a>
-			{/each}
-		</nav>
+				{#if page.data.user?.isAdmin}
+					<a class="nav-item" href="/settings/users" class:active={isActive('/settings/users')}>
+						<span class="material-icons">group</span><span class="label">Users</span>
+					</a>
+				{/if}
+			</div>
+			{#if page.data.user?.isAdmin}
+				<div class="sb-group">
+					<div class="sb-grouplabel"><span class="material-icons">lock</span>Control Plane</div>
+					<a class="nav-item" href="/settings/jobs" class:active={isActive('/settings/jobs')}>
+						<span class="material-icons">playlist_play</span><span class="label">Jobs</span>
+						{#if data.sidebar.runningJobs > 0}<span class="badge run"
+								>{data.sidebar.runningJobs}</span
+							>{/if}
+					</a>
+					<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
+						<span class="material-icons">dvr</span><span class="label">System</span>
+						{#if data.sidebar.deadWorkers > 0}<span class="badge dead"
+								>{data.sidebar.deadWorkers}</span
+							>{/if}
+					</a>
+				</div>
+				<div class="sb-group">
+					<div class="sb-grouplabel"><span class="material-icons">storage</span>Services</div>
+					{#each SERVICES as svc (svc)}
+						<a
+							class="nav-item"
+							href="/settings/services/{svc}"
+							class:active={isActive(`/settings/services/${svc}`)}
+						>
+							<span class="navdot"><span class="sdot {workerDot(svc)}"></span></span>
+							<span class="label">{svc.charAt(0).toUpperCase() + svc.slice(1)}</span>
+						</a>
+					{/each}
+				</div>
+			{/if}
+		</div>
 	</aside>
 
-	<div class="settings-content">
+	<main class="settings-main">
 		<slot />
-	</div>
+	</main>
 </div>
-
-<style>
-	.settings-layout {
-		display: flex;
-		height: 100%;
-		background-color: #f5f5f5;
-	}
-
-	.settings-sidebar {
-		width: 250px;
-		background-color: white;
-		border-right: 1px solid #e0e0e0;
-		padding: 1.5rem 1rem;
-	}
-
-	.settings-sidebar h2 {
-		font-size: 1.25rem;
-		font-weight: 600;
-		margin: 0 0 1.5rem 0;
-		padding: 0 0.5rem;
-		color: #1a1a1a;
-	}
-
-	.settings-sidebar nav {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-	}
-
-	.settings-sidebar a {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.75rem;
-		color: #666;
-		text-decoration: none;
-		border-radius: 0.375rem;
-		transition: all 0.2s;
-	}
-
-	.settings-sidebar a:hover {
-		background-color: #f5f5f5;
-		color: #1a1a1a;
-	}
-
-	.settings-sidebar a.active {
-		background-color: #f0f0f0;
-		color: #1a1a1a;
-		font-weight: 500;
-	}
-
-	.settings-content {
-		flex: 1;
-		padding: 2rem;
-		overflow-y: auto;
-	}
-</style>

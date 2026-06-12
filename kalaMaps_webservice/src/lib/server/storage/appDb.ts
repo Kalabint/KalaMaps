@@ -2,7 +2,7 @@ import pg from 'pg';
 import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { hashPassword } from '$lib/server/auth/password';
+import { hashPassword } from '$lib/server/security/password';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -69,7 +69,94 @@ CREATE TABLE IF NOT EXISTS km_device_access (
 	device_id bigint NOT NULL REFERENCES km_devices_meta(device_id) ON DELETE CASCADE,
 	PRIMARY KEY (user_id, device_id)
 );
+
+-- Per-device processing consent (see settings contract): h3 ingestion and
+-- mobility analytics are opt-in per device; the pruner is always on.
+ALTER TABLE km_devices_meta ADD COLUMN IF NOT EXISTS proc_h3 boolean NOT NULL DEFAULT false;
+ALTER TABLE km_devices_meta ADD COLUMN IF NOT EXISTS proc_mobista boolean NOT NULL DEFAULT false;
+
+-- Runtime-tunable settings (overrides only; defaults live in consumer code)
+CREATE TABLE IF NOT EXISTS km_settings (
+	key text PRIMARY KEY,
+	value jsonb NOT NULL,
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	updated_by bigint REFERENCES km_users(id) ON DELETE SET NULL
+);
+
+-- LOD pyramid (zoom -> lod_level + pruner D/T per tier)
+CREATE TABLE IF NOT EXISTS km_tiers (
+	lod_level int PRIMARY KEY,
+	distance_m numeric NOT NULL,
+	time_min numeric NOT NULL,
+	min_zoom int NOT NULL,
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Control plane: job queue (workers claim with FOR UPDATE SKIP LOCKED)
+CREATE TABLE IF NOT EXISTS km_jobs (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	kind text NOT NULL,
+	params jsonb NOT NULL DEFAULT '{}',
+	status text NOT NULL DEFAULT 'queued',
+	requested_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	worker text,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	started_at timestamptz,
+	finished_at timestamptz,
+	progress jsonb NOT NULL DEFAULT '{}',
+	result jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS km_jobs_status_idx ON km_jobs (status, kind);
+
+-- Recurring jobs: workers self-enqueue their kinds when due
+CREATE TABLE IF NOT EXISTS km_schedules (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	kind text NOT NULL,
+	params jsonb NOT NULL DEFAULT '{}',
+	cron text NOT NULL,
+	enabled boolean NOT NULL DEFAULT true,
+	last_enqueued timestamptz,
+	updated_by bigint REFERENCES km_users(id) ON DELETE SET NULL
+);
+
+-- Worker liveness heartbeats
+CREATE TABLE IF NOT EXISTS km_workers (
+	name text PRIMARY KEY,
+	last_seen timestamptz NOT NULL,
+	version text NOT NULL DEFAULT '',
+	detail jsonb NOT NULL DEFAULT '{}'
+);
 `;
+
+// Current 9-tier pyramid (mirrors kalaMapsLayerConfig); the pruner will own
+// this seed once it exists — until then the webservice seeds it so the
+// settings UI has rows to edit. lod_level 0 = coarsest.
+const TIER_SEED: [number, number, number, number][] = [
+	// [lod_level, distance_m, time_min, min_zoom]
+	[0, 8192, 2048, 0],
+	[1, 1024, 512, 5],
+	[2, 512, 256, 9],
+	[3, 256, 128, 10],
+	[4, 128, 64, 11],
+	[5, 64, 64, 12],
+	[6, 32, 64, 14],
+	[7, 16, 64, 18],
+	[8, 8, 64, 19]
+];
+
+async function seedTiers(pool: pg.Pool): Promise<void> {
+	const r = await pool.query('SELECT count(*)::int AS n FROM km_tiers');
+	if (r.rows[0].n > 0) return;
+	for (const [lod, d, t, z] of TIER_SEED) {
+		await pool.query(
+			'INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
+			[lod, d, t, z]
+		);
+	}
+	logger.info('appDb: seeded km_tiers with the 9-tier pyramid');
+}
+
+export { TIER_SEED };
 
 function quoteIdent(name: string): string {
 	return '"' + name.replace(/"/g, '""') + '"';
@@ -125,6 +212,7 @@ async function bootstrap(): Promise<pg.Pool> {
 	});
 	await pool.query(SCHEMA_SQL);
 	await seedAdmin(pool);
+	await seedTiers(pool);
 	logger.info(`appDb: ready (${APP_DB_NAME})`);
 	return pool;
 }

@@ -2,8 +2,8 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { kalaMapsLayerConfig } from '$lib/config';
 import { logger } from '$lib/logger';
-import { pool } from '$lib/server/db';
-import { authorizeDevices } from '$lib/server/deviceAuth';
+import { pool } from '$lib/server/storage/db';
+import { authorizeDevices } from '$lib/server/security/deviceAuth';
 
 function tableForZoom(zoom: number): string {
 	for (const layer of kalaMapsLayerConfig) {

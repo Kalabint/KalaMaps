@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
-import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/auth/users';
+import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/users';
 
 export interface AuthResult {
 	authorized: boolean;

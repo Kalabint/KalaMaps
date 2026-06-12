@@ -2,7 +2,7 @@ import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { zoomToResolution } from '$lib/server/h3Resolution';
-import { pool } from '$lib/server/db';
+import { pool } from '$lib/server/storage/db';
 
 function currentHourOfWeek(): number {
 	const d = new Date();

@@ -3,13 +3,13 @@ import type { Redirect } from '@sveltejs/kit';
 
 // The login action talks to kalamaps_db through appQuery — mock the DB edge only,
 // so the action, user lookup, password verify, and session create code all run for real.
-vi.mock('../../../src/lib/server/appDb', () => ({
+vi.mock('../../../src/lib/server/storage/appDb', () => ({
 	appQuery: vi.fn()
 }));
 
-import { appQuery } from '../../../src/lib/server/appDb';
+import { appQuery } from '../../../src/lib/server/storage/appDb';
 import { actions } from '../../../src/routes/+page.server';
-import { hashPassword } from '../../../src/lib/server/auth/password';
+import { hashPassword } from '../../../src/lib/server/security/password';
 
 const appQueryMock = vi.mocked(appQuery);
 

@@ -2,9 +2,9 @@ import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/auth/session';
-import { upsertOidcUser, importDevicesForUser } from '$lib/server/auth/users';
-import { audit } from '$lib/server/auth/audit';
+import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/security/session';
+import { upsertOidcUser, importDevicesForUser } from '$lib/server/users';
+import { audit } from '$lib/server/security/audit';
 
 /**
  * Validates that a redirect path is safe (relative path within the application).

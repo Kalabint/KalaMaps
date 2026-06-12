@@ -8,10 +8,10 @@ import {
 	createSession,
 	validateSession,
 	sessionCookieOptions
-} from '$lib/server/auth/session';
-import { createUser, getUserForLogin, userCount } from '$lib/server/auth/users';
-import { hashPassword, verifyPassword } from '$lib/server/auth/password';
-import { audit } from '$lib/server/auth/audit';
+} from '$lib/server/security/session';
+import { createUser, getUserForLogin, userCount } from '$lib/server/users';
+import { hashPassword, verifyPassword } from '$lib/server/security/password';
+import { audit } from '$lib/server/security/audit';
 import { env as privateEnv } from '$env/dynamic/private';
 
 function registrationEnabled(): boolean {

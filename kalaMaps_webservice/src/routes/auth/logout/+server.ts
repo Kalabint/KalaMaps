@@ -1,7 +1,7 @@
 import { redirect, type RequestHandler, type Cookies } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, destroySession, validateSession } from '$lib/server/auth/session';
-import { audit } from '$lib/server/auth/audit';
+import { SESSION_COOKIE, destroySession, validateSession } from '$lib/server/security/session';
+import { audit } from '$lib/server/security/audit';
 
 /**
  * Logout endpoint: destroys the KalaMaps session and clears both the session

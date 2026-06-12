@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { appQuery } from '$lib/server/appDb';
+import { appQuery } from '$lib/server/storage/appDb';
 import type { SessionUser } from '$lib/types';
 
 export const SESSION_COOKIE = 'km_session';

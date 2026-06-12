@@ -1,0 +1,159 @@
+import { appQuery } from '$lib/server/storage/appDb';
+import { pool } from '$lib/server/storage/db';
+import { env } from '$env/dynamic/private';
+import { logger } from '$lib/logger';
+
+export interface WorkerStatus {
+	name: string;
+	lastSeen: string;
+	ageS: number;
+	alive: boolean;
+	version: string;
+	detail: Record<string, unknown>;
+}
+
+export async function workerStatus(): Promise<WorkerStatus[]> {
+	const r = await appQuery(
+		`SELECT name, last_seen, version, detail,
+		        EXTRACT(EPOCH FROM (now() - last_seen)) AS age_s,
+		        COALESCE((detail->>'tick_s')::float, 60) AS tick_s
+		 FROM km_workers ORDER BY name`
+	);
+	return r.rows.map((row) => ({
+		name: row.name,
+		lastSeen: row.last_seen.toISOString(),
+		ageS: Math.round(parseFloat(row.age_s)),
+		alive: parseFloat(row.age_s) < 3 * parseFloat(row.tick_s),
+		version: row.version,
+		detail: row.detail
+	}));
+}
+
+export interface TableStatus {
+	name: string;
+	rows: number | null;
+	latestFixtime: string | null;
+}
+
+// Pruned LOD tables + source + h3 stats — these live in the earlier database (main pool)
+const HEALTH_TABLES = [
+	'kalaMaps_8192m_2048min',
+	'kalaMaps_1024m_512min',
+	'kalaMaps_512m_256min',
+	'kalaMaps_256m_128min',
+	'kalaMaps_128m_64min',
+	'kalaMaps_64m_64min',
+	'kalaMaps_32m_64min',
+	'kalaMaps_16m_64min',
+	'kalaMaps_8m_64min',
+	'tc_positions',
+	'kalamaps_h3_stats'
+];
+
+export async function tableStatus(): Promise<TableStatus[]> {
+	const out: TableStatus[] = [];
+	for (const name of HEALTH_TABLES) {
+		try {
+			const est = await pool.query(
+				`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
+				[name]
+			);
+			if (est.rowCount === 0) {
+				out.push({ name, rows: null, latestFixtime: null });
+				continue;
+			}
+			let latest: string | null = null;
+			if (name !== 'kalamaps_h3_stats') {
+				try {
+					// newest row via the id index where one exists; degrade to no
+					// freshness (not no row count) when the probe can't run fast
+					const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY id DESC LIMIT 1`);
+					latest = fx.rowCount ? fx.rows[0].fixtime.toISOString() : null;
+				} catch {
+					latest = null;
+				}
+			}
+			out.push({ name, rows: parseInt(est.rows[0].rows), latestFixtime: latest });
+		} catch (err) {
+			logger.warn('tableStatus failed', {
+				name,
+				message: err instanceof Error ? err.message : String(err)
+			});
+			out.push({ name, rows: null, latestFixtime: null });
+		}
+	}
+	return out;
+}
+
+export interface CronStatus {
+	jobname: string;
+	schedule: string;
+	active: boolean;
+	lastStatus: string | null;
+	lastStart: string | null;
+	lastDurationS: number | null;
+}
+
+export async function cronStatus(): Promise<CronStatus[]> {
+	try {
+		const r = await pool.query(
+			`SELECT j.jobname, j.schedule, j.active,
+			        d.status AS last_status, d.start_time,
+			        EXTRACT(EPOCH FROM (d.end_time - d.start_time)) AS dur_s
+			 FROM cron.job j
+			 LEFT JOIN LATERAL (
+			   SELECT * FROM cron.job_run_details WHERE jobid = j.jobid
+			   ORDER BY start_time DESC LIMIT 1
+			 ) d ON true
+			 ORDER BY j.jobname`
+		);
+		return r.rows.map((row) => ({
+			jobname: row.jobname,
+			schedule: row.schedule,
+			active: row.active,
+			lastStatus: row.last_status,
+			lastStart: row.start_time ? row.start_time.toISOString() : null,
+			lastDurationS: row.dur_s === null ? null : Math.round(parseFloat(row.dur_s))
+		}));
+	} catch (err) {
+		logger.warn('cronStatus failed', {
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return [];
+	}
+}
+
+// Env-class display: curated keys, secrets masked server-side
+const ENV_KEYS = [
+	'NODE_ENV',
+	'PORT',
+	'HOST',
+	'POSTGRES_HOST',
+	'POSTGRES_PORT',
+	'POSTGRES_DB',
+	'KM_DB',
+	'POSTGRES_USER',
+	'POSTGRES_PASSWORD',
+	'POSTGRES_MAX_CONNECTIONS',
+	'TRACCAR_URL',
+	'OIDC_ENABLED',
+	'OIDC_CLIENT_ID',
+	'OIDC_CLIENT_SECRET',
+	'OIDC_ISSUER_URL',
+	'KM_REGISTRATION',
+	'KM_ADMIN_USERNAME',
+	'KM_ADMIN_PASSWORD'
+];
+const REDACT = /SECRET|PASSWORD|TOKEN|KEY/i;
+
+export function envStatus(): { key: string; value: string; redacted: boolean }[] {
+	return ENV_KEYS.map((key) => {
+		const raw = env[key] ?? process.env[key];
+		const redacted = REDACT.test(key);
+		return {
+			key,
+			value: raw === undefined ? '—' : redacted ? '••••••••' : raw,
+			redacted
+		};
+	});
+}

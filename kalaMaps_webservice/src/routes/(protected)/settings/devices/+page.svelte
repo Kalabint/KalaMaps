@@ -1,0 +1,248 @@
+<script lang="ts">
+	import { invalidateAll } from '$app/navigation';
+
+	export let data;
+
+	let errorMsg = '';
+	let busy = false;
+
+	async function api(method: string, path: string, body?: unknown) {
+		busy = true;
+		errorMsg = '';
+		const res = await fetch(path, {
+			method,
+			headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+			body: body !== undefined ? JSON.stringify(body) : undefined
+		});
+		busy = false;
+		if (!res.ok) {
+			const e = await res.json().catch(() => null);
+			errorMsg = e?.message ?? e?.error ?? `${res.status}`;
+		}
+		await invalidateAll();
+	}
+
+	async function toggleGate(deviceId: number, gate: 'h3' | 'mobista', current: boolean) {
+		if (
+			current &&
+			!confirm(
+				`Opting out purges this device's ${gate === 'h3' ? 'h3' : 'mobista'} data (a ${gate === 'h3' ? 'fuposta' : 'mobista'}.purge_device job is enqueued). Continue?`
+			)
+		) {
+			return;
+		}
+		await api('PUT', `/api/devices/${deviceId}/processing`, { [gate]: !current });
+	}
+
+	// Admin-only: the global opt-in gate lives in the column header (one
+	// km_settings key per service, not per-device)
+	async function toggleGlobalGate(gate: 'h3' | 'mobista') {
+		const key = gate === 'h3' ? 'fuposta.opt_in_allowed' : 'mobista.opt_in_allowed';
+		await api('PUT', `/api/settings/${encodeURIComponent(key)}`, {
+			value: !data.optInAllowed[gate]
+		});
+	}
+</script>
+
+<svelte:head>
+	<title>KalaMaps - Devices</title>
+</svelte:head>
+
+<div class="settings-content">
+	<div class="ch">
+		<h3>Devices</h3>
+		{#if data.isAdmin}
+			<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
+		{/if}
+	</div>
+	<p class="ch-sub">
+		Identity (name, ID) is owned by Traccar and shown read-only. What KalaMaps owns is data policy —
+		which pipelines each device flows into. Admin decides if a gate is even allowed (the data-heavy
+		ingestor especially); users opt their own devices in among what's allowed. Switching a gate off
+		purges that device's data for it. Workers honour the policy at run start (snapshot rule).
+	</p>
+
+	{#if errorMsg}
+		<div class="notice warn">
+			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
+		</div>
+	{/if}
+
+	<!-- Default policy -->
+	<div class="defcard">
+		<div class="defcard-top">
+			<h4>Default policy</h4>
+			<span class="src">flags on km_devices_meta · a device row only differs by opt-in</span>
+		</div>
+		<div class="defgrid">
+			<div class="defgate">
+				<div class="defgate-name">Pruner<span class="tbl">km_positions · pruned LOD</span></div>
+				<div class="defgate-rows">
+					<div class="defgate-row">Default <span class="mini-badge on">On</span></div>
+					<div class="defgate-row">
+						Availability <span class="mini-badge on">Base — always</span>
+					</div>
+				</div>
+			</div>
+			<div class="defgate">
+				<div class="defgate-name">
+					Ingestor → h3<span class="tbl">fuposta · kalamaps_h3_stats</span>
+				</div>
+				<div class="defgate-rows">
+					<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
+					<div class="defgate-row">
+						Availability
+						<span
+							class="mini-badge"
+							class:opt={data.optInAllowed.h3}
+							class:off={!data.optInAllowed.h3}
+						>
+							{data.optInAllowed.h3 ? 'Allowed' : 'Forbidden by admin'}
+						</span>
+					</div>
+				</div>
+			</div>
+			<div class="defgate">
+				<div class="defgate-name">Mobista<span class="tbl">mobility analysis</span></div>
+				<div class="defgate-rows">
+					<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
+					<div class="defgate-row">
+						Availability
+						<span
+							class="mini-badge"
+							class:opt={data.optInAllowed.mobista}
+							class:off={!data.optInAllowed.mobista}
+						>
+							{data.optInAllowed.mobista ? 'Allowed' : 'Forbidden by admin'}
+						</span>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<!-- Roster + policy matrix -->
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Devices</h4>
+				<span class="src">synced from Traccar on OIDC login · policy editable here</span>
+			</div>
+			<span class="rhs"><span>{data.devices.length} devices</span></span>
+		</div>
+		<table class="dtable">
+			<thead>
+				<tr>
+					<th>Device</th>
+					<th class="gate-th"
+						><span class="gname">Pruner</span><span class="gdef">km_positions · default on</span
+						></th
+					>
+					<th class="gate-th">
+						<span class="gname">Ingestor → h3</span><span class="gdef">fuposta · opt-in</span>
+						{#if data.isAdmin}
+							<button
+								class="lockbtn"
+								class:open={data.optInAllowed.h3}
+								class:closed={!data.optInAllowed.h3}
+								title={data.optInAllowed.h3
+									? 'Allowed — click to forbid opt-in'
+									: 'Forbidden — click to allow opt-in'}
+								on:click={() => toggleGlobalGate('h3')}
+							>
+								<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
+							</button>
+						{/if}
+					</th>
+					<th class="gate-th">
+						<span class="gname">Mobista</span><span class="gdef">mobility · opt-in</span>
+						{#if data.isAdmin}
+							<button
+								class="lockbtn"
+								class:open={data.optInAllowed.mobista}
+								class:closed={!data.optInAllowed.mobista}
+								title={data.optInAllowed.mobista
+									? 'Allowed — click to forbid opt-in'
+									: 'Forbidden — click to allow opt-in'}
+								on:click={() => toggleGlobalGate('mobista')}
+							>
+								<span class="material-icons"
+									>{data.optInAllowed.mobista ? 'lock_open' : 'lock'}</span
+								>
+							</button>
+						{/if}
+					</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each data.devices as d (d.id)}
+					<tr>
+						<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
+						<td class="pol-cell">
+							<label class="toggle sm dis" title="Base gate — always on">
+								<input type="checkbox" checked disabled />
+								<span class="track"></span><span class="thumb"></span>
+							</label>
+						</td>
+						<td class="pol-cell">
+							<label class="toggle sm" class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}>
+								<input
+									type="checkbox"
+									checked={d.h3}
+									disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
+									on:change={() => toggleGate(d.id, 'h3', d.h3)}
+								/>
+								<span class="track"></span><span class="thumb"></span>
+							</label>
+						</td>
+						<td class="pol-cell">
+							<label
+								class="toggle sm"
+								class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
+							>
+								<input
+									type="checkbox"
+									checked={d.mobista}
+									disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
+									on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
+								/>
+								<span class="track"></span><span class="thumb"></span>
+							</label>
+						</td>
+					</tr>
+				{:else}
+					<tr
+						><td colspan="4" style="color:var(--km-text-dim)"
+							>No devices yet — they are imported on OIDC login.</td
+						></tr
+					>
+				{/each}
+			</tbody>
+		</table>
+		<div class="legend">
+			<span class="legend-item"
+				><span class="material-icons" style="color:#4cc46a">toggle_on</span>Opted in</span
+			>
+			<span class="legend-item"
+				><span class="material-icons">toggle_off</span>Allowed · not opted in</span
+			>
+			<span class="legend-item"
+				><span class="material-icons lk-red">lock</span>Opt-in forbidden by admin</span
+			>
+			{#if data.isAdmin}
+				<span class="legend-item"
+					><span class="material-icons">lock_open</span>Allow / forbid (header lock, global per
+					service)</span
+				>
+			{/if}
+		</div>
+		<div class="notice warn">
+			<span class="material-icons">delete_sweep</span>
+			<span>
+				Toggling a gate <b>off purges</b> that device's data for that pipeline — a
+				<code>purge_device</code> job is enqueued. Re-opting-in rebuilds from raw. The admin forbidding
+				opt-in stops new opt-ins but does not auto-purge existing data.
+			</span>
+		</div>
+	</div>
+</div>
