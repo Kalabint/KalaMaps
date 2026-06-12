@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""
+kalamaps_pruner — continuous pruner service.
+
+Blueprint: future_position_stats/ingestor.py (cursor resume, chunked, sleep-on-
+empty, SIGTERM-graceful, DB-error recovery). Algorithm: pruner_core (the
+robust two-state machine + nested LOD dither chain).
+
+Reads raw positions from a SOURCE table (tc_positions today; km_positions once
+the loader lands — env-swappable) and writes the pruned visual archive km_pruned
+(d_level / t_level) into kalamaps_db. Resumable per device via km_pruner_state.
+
+Determinism model (v1): each run reprocesses a band with backward LOOKBACK
+context and forward context up to now, but COMMITS only points older than the
+300 s decision horizon (the tail recomputes next run with full forward context),
+delete-and-replacing the committed band so there are never orphan rows. Strict
+batch==incremental + O(new) via persisted machine/anchor state is the documented
+next increment.
+
+Control plane (kalamaps_db): heartbeat km_workers, claim km_jobs
+(pruner.run / pruner.backfill / pruner.rebuild), snapshot km_settings(pruner.*)
++ km_tiers once per run.
+
+Env:
+    POSTGRES_HOST / PORT / USER / PASSWORD
+    KM_DB                  output db (default kalamaps_db)
+    KM_PRUNER_SOURCE_DB    source db (default traccar_db)
+    KM_PRUNER_SOURCE_TABLE source table (default public.tc_positions)
+    KM_PRUNER_SOURCE_KNOTS '1' = source speed is knots, convert ×1.852 (default 1)
+    KM_PRUNER_LOOKBACK_S   backward context window (default 21600 = 6 h)
+    KM_PRUNER_INITIAL_S    first-touch incremental window (default 86400 = 1 d)
+    KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
+    PRUNER_TICK_S          fallback loop tick when km_settings absent (default 60)
+"""
+import json
+import os
+import signal
+import time
+import logging
+
+import psycopg2
+import psycopg2.extras
+
+from pruner_core import Point, RobustConfig, prune, assign_levels
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("pruner")
+
+WORKER_NAME = "pruner"
+VERSION = "0.1.0"
+
+PGHOST = os.environ.get("POSTGRES_HOST", "kalaMaps_postgis")
+PGPORT = int(os.environ.get("POSTGRES_PORT", "5432"))
+PGUSER = os.environ.get("POSTGRES_USER", "kalamaps_user")
+PGPASS = os.environ.get("POSTGRES_PASSWORD", "change_me_db_password")
+
+KM_DB = os.environ.get("KM_DB", "kalamaps_db")
+SRC_DB = os.environ.get("KM_PRUNER_SOURCE_DB", "traccar_db")
+SRC_TABLE = os.environ.get("KM_PRUNER_SOURCE_TABLE", "public.tc_positions")
+SRC_KNOTS = os.environ.get("KM_PRUNER_SOURCE_KNOTS", "1") == "1"
+
+HORIZON_S = 300.0
+LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
+INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
+BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
+DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
+
+SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
+SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
+
+TIER_SEED = [
+    (0, 8192, 2048, 0), (1, 1024, 512, 5), (2, 512, 256, 9), (3, 256, 128, 10),
+    (4, 128, 64, 11), (5, 64, 64, 12), (6, 32, 64, 14), (7, 16, 64, 18), (8, 8, 64, 19),
+]
+
+_stop = False
+
+
+def _handle_signal(sig, _frame):
+    global _stop
+    log.info(f"Signal {sig} received — stopping after current unit of work")
+    _stop = True
+
+
+signal.signal(signal.SIGINT, _handle_signal)
+signal.signal(signal.SIGTERM, _handle_signal)
+
+
+def connect(dbname):
+    return psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=dbname)
+
+
+# ── bootstrap ────────────────────────────────────────────────────────────────
+
+def bootstrap(km):
+    with open(SCHEMA_FILE) as f:
+        km.cursor().execute(f.read())
+    km.commit()
+    with km.cursor() as cur:
+        cur.execute("SELECT count(*) FROM km_tiers")
+        if cur.fetchone()[0] == 0:
+            psycopg2.extras.execute_values(
+                cur,
+                "INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES %s",
+                TIER_SEED,
+            )
+            log.info("Seeded km_tiers (9-tier pyramid)")
+    km.commit()
+    log.info("Bootstrap complete")
+
+
+def load_tiers(km):
+    with km.cursor() as cur:
+        cur.execute("SELECT lod_level, distance_m, time_min FROM km_tiers ORDER BY lod_level")
+        return [
+            {"lod_level": r[0], "distance_m": float(r[1]), "time_min": float(r[2])}
+            for r in cur.fetchall()
+        ]
+
+
+def snapshot_settings(km):
+    with km.cursor() as cur:
+        cur.execute("SELECT key, value FROM km_settings WHERE key LIKE 'pruner.%%'")
+        s = {k: v for k, v in cur.fetchall()}
+    km.commit()
+    return {
+        "enabled": s.get("pruner.enabled", True),
+        "tick_s": float(s.get("pruner.tick_seconds", DEFAULT_TICK_S)),
+    }
+
+
+def heartbeat(km, detail):
+    with km.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_workers (name, last_seen, version, detail)
+               VALUES (%s, now(), %s, %s)
+               ON CONFLICT (name) DO UPDATE
+               SET last_seen = now(), version = EXCLUDED.version, detail = EXCLUDED.detail""",
+            (WORKER_NAME, VERSION, json.dumps(detail)),
+        )
+    km.commit()
+
+
+# ── device processing ────────────────────────────────────────────────────────
+
+def device_ids(src):
+    with src.cursor() as cur:
+        cur.execute("SELECT id FROM tc_devices ORDER BY id")
+        return [r[0] for r in cur.fetchall()]
+
+
+def load_state(km, device):
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT last_processed_id, state FROM km_pruner_state WHERE deviceid = %s", (device,)
+        )
+        row = cur.fetchone()
+    km.commit()
+    if not row:
+        return 0, {}
+    return row[0], (row[1] or {})
+
+
+# Verbatim source columns we copy 1:1 into km_pruned (geom as hex EWKB so the
+# geometry round-trips byte-exact across the DB boundary). longitude/latitude/
+# speed feed the algorithm only; they are not stored separately.
+_FETCH_COLS = (
+    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, longitude, latitude, "
+    "fixtime, speed, course, altitude, accuracy, attributes, "
+    "encode(ST_AsEWKB(geom), 'hex') AS geom_hex"
+)
+
+
+def _fetch_rows(src, device, start_epoch, end_epoch):
+    """Full source rows (verbatim) for the window, ordered for the machine."""
+    where = ["deviceid = %s", "fixtime < to_timestamp(%s)"]
+    params = [device, end_epoch]
+    if start_epoch is not None:
+        where.append("fixtime >= to_timestamp(%s)")
+        params.append(start_epoch)
+    sql = f"SELECT {_FETCH_COLS} FROM {SRC_TABLE} WHERE " + " AND ".join(where) + " ORDER BY fixtime, id"
+    with src.cursor() as cur:
+        cur.execute(sql, params)
+        return cur.fetchall()
+
+
+def _point(r):
+    # algorithm needs km/h; speed is the only converted value, and only here
+    return Point(r[0], float(r[1]), float(r[2]), float(r[3]), (r[5] or 0.0) * SPEED_FACTOR)
+
+
+def prune_band(src, km, device, commit_start, commit_end, tiers):
+    """Reprocess [commit_start-LOOKBACK, commit_end+HORIZON) for context, commit
+    only kept points in [commit_start, commit_end) (delete-and-replace the band).
+    commit_start may be None (from the beginning). Returns (kept_committed, max_id)."""
+    fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
+    src_rows = _fetch_rows(src, device, fetch_start, commit_end + HORIZON_S)
+    if len(src_rows) < 2:
+        return 0, None
+
+    pts = [_point(r) for r in src_rows]
+    raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
+    kept = prune(pts, RobustConfig())
+    levels = assign_levels(kept, tiers)
+
+    lo = commit_start if commit_start is not None else float("-inf")
+    commit = [k for k in kept if lo <= k.p.t < commit_end]
+
+    # 1:1 copy: every value comes straight from the source row; the pruner only
+    # appends the two LOD tags. r = (id, epoch, lon, lat, fixtime, speed,
+    # course, altitude, accuracy, attributes, geom_hex).
+    rows = []
+    for k in commit:
+        r = raw[k.p.id]
+        d, t = levels[k.p.id]
+        rows.append((r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t))
+
+    with km.cursor() as cur:
+        if commit_start is None:
+            cur.execute(
+                "DELETE FROM km_pruned WHERE deviceid = %s AND fixtime < to_timestamp(%s)",
+                (device, commit_end),
+            )
+        else:
+            cur.execute(
+                "DELETE FROM km_pruned WHERE deviceid = %s "
+                "AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)",
+                (device, commit_start, commit_end),
+            )
+        if rows:
+            psycopg2.extras.execute_values(
+                cur,
+                "INSERT INTO km_pruned (id, deviceid, fixtime, geom, speed, course, "
+                "altitude, accuracy, attributes, d_level, t_level) VALUES %s",
+                rows,
+                template="(%s, %s, %s, %s::geometry, %s, %s, %s, %s, %s, %s, %s)",
+                page_size=1000,
+            )
+    max_id = max((k.p.id for k in commit), default=None)
+    return len(commit), max_id
+
+
+def save_state(km, device, max_id, last_fixtime, extra):
+    state = {"last_fixtime": last_fixtime, **extra}
+    with km.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_pruner_state (deviceid, last_processed_id, state, updated_at)
+               VALUES (%s, %s, %s, now())
+               ON CONFLICT (deviceid) DO UPDATE
+               SET last_processed_id = GREATEST(km_pruner_state.last_processed_id, EXCLUDED.last_processed_id),
+                   state = EXCLUDED.state, updated_at = now()""",
+            (device, max_id or 0, json.dumps(state)),
+        )
+    km.commit()
+
+
+def process_device_incremental(src, km, device, tiers, now_ts):
+    horizon = now_ts - HORIZON_S
+    _, state = load_state(km, device)
+    last_fixtime = state.get("last_fixtime")
+    commit_start = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
+    if commit_start >= horizon:
+        return 0
+    n, max_id = prune_band(src, km, device, commit_start, horizon, tiers)
+    km.commit()
+    save_state(km, device, max_id, horizon, {"last_run": now_ts, "last_kept": n})
+    return n
+
+
+# ── jobs ─────────────────────────────────────────────────────────────────────
+
+def claim_job(km):
+    with km.cursor() as cur:
+        cur.execute(
+            """UPDATE km_jobs SET status='running', worker=%s, started_at=now()
+               WHERE id = (SELECT id FROM km_jobs
+                           WHERE kind = ANY(%s) AND status='queued'
+                           ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+               RETURNING id, kind, params""",
+            (f"{WORKER_NAME}@{os.uname().nodename}",
+             ["pruner.run", "pruner.backfill", "pruner.rebuild"]),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return row  # (id, kind, params) or None
+
+
+def job_cancelled(km, job_id):
+    with km.cursor() as cur:
+        cur.execute("SELECT status FROM km_jobs WHERE id = %s", (job_id,))
+        row = cur.fetchone()
+    km.commit()
+    return row and row[0] == "cancel_requested"
+
+
+def finish_job(km, job_id, status, result):
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
+            (status, json.dumps(result), job_id),
+        )
+    km.commit()
+
+
+def job_progress(km, job_id, progress):
+    with km.cursor() as cur:
+        cur.execute("UPDATE km_jobs SET progress=%s WHERE id=%s", (json.dumps(progress), job_id))
+    km.commit()
+
+
+def run_backfill(src, km, job_id, params, tiers, now_ts):
+    horizon = now_ts - HORIZON_S
+    devices = params.get("device_ids") or device_ids(src)
+    from_ts = params.get("from_fixtime")  # epoch or None = from earliest
+    chunk = BACKFILL_DAYS * 86400
+    total_kept = 0
+    for di, device in enumerate(devices):
+        if _stop or job_cancelled(km, job_id):
+            return "cancelled", {"kept": total_kept, "stopped_at_device": device}
+        c0 = from_ts if from_ts is not None else None
+        # first chunk from beginning collapses to a single open-start band, then step forward
+        start = c0
+        while True:
+            if _stop or job_cancelled(km, job_id):
+                return "cancelled", {"kept": total_kept}
+            c_end = horizon if start is None else min(start + chunk, horizon)
+            n, max_id = prune_band(src, km, device, start, c_end, tiers)
+            km.commit()
+            save_state(km, device, max_id, c_end, {"last_run": now_ts, "backfill": True})
+            total_kept += n
+            job_progress(km, job_id, {"device": device, "di": di + 1,
+                                      "of": len(devices), "kept": total_kept})
+            if c_end >= horizon:
+                break
+            start = c_end
+    return "done", {"kept": total_kept, "devices": len(devices)}
+
+
+def run_rebuild(src, km, job_id, params, tiers, now_ts):
+    devices = params.get("device_ids") or device_ids(src)
+    for device in devices:
+        with km.cursor() as cur:
+            cur.execute("DELETE FROM km_pruned WHERE deviceid = %s", (device,))
+            cur.execute("DELETE FROM km_pruner_state WHERE deviceid = %s", (device,))
+        km.commit()
+    return run_backfill(src, km, job_id, {**params, "from_fixtime": None}, tiers, now_ts)
+
+
+def run_incremental_slice(src, km, tiers, now_ts):
+    total = 0
+    for device in device_ids(src):
+        if _stop:
+            break
+        try:
+            total += process_device_incremental(src, km, device, tiers, now_ts)
+        except psycopg2.Error:
+            km.rollback()
+            raise
+    return total
+
+
+# ── main loop ────────────────────────────────────────────────────────────────
+
+def main():
+    log.info(f"Pruner starting | source={SRC_DB}.{SRC_TABLE} knots={SRC_KNOTS} "
+             f"lookback={LOOKBACK_S:.0f}s")
+    km = connect(KM_DB)
+    src = connect(SRC_DB)
+    bootstrap(km)
+
+    while not _stop:
+        try:
+            now_ts = time.time()
+            settings = snapshot_settings(km)
+            tiers = load_tiers(km)
+
+            job = claim_job(km)
+            current_job = job[0] if job else None
+            heartbeat(km, {"tick_s": settings["tick_s"], "enabled": settings["enabled"],
+                           "current_job": current_job})
+
+            if job:
+                job_id, kind, params = job
+                log.info(f"Claimed job #{job_id} {kind} {params}")
+                try:
+                    if kind == "pruner.backfill":
+                        status, result = run_backfill(src, km, job_id, params, tiers, now_ts)
+                    elif kind == "pruner.rebuild":
+                        status, result = run_rebuild(src, km, job_id, params, tiers, now_ts)
+                    else:  # pruner.run
+                        kept = run_incremental_slice(src, km, tiers, now_ts)
+                        status, result = "done", {"kept": kept}
+                    finish_job(km, job_id, status, result)
+                    log.info(f"Job #{job_id} {status}: {result}")
+                except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
+                    km.rollback()
+                    finish_job(km, job_id, "failed", {"error": repr(e)})
+                    log.error(f"Job #{job_id} failed: {e!r}")
+                continue  # claim next job / tick immediately
+
+            if not settings["enabled"]:
+                time.sleep(settings["tick_s"])
+                continue
+
+            t0 = time.perf_counter()
+            kept = run_incremental_slice(src, km, tiers, now_ts)
+            log.info(f"tick: kept {kept} pts in {(time.perf_counter()-t0)*1000:.0f}ms")
+            time.sleep(settings["tick_s"])
+
+        except psycopg2.Error as e:
+            log.error(f"DB error: {e!r} — recovering")
+            for c, name in ((km, KM_DB), (src, SRC_DB)):
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
+            if km.closed:
+                km = connect(KM_DB)
+            if src.closed:
+                src = connect(SRC_DB)
+            time.sleep(DEFAULT_TICK_S)
+
+    log.info("Stopped cleanly")
+    km.close()
+    src.close()
+
+
+if __name__ == "__main__":
+    main()

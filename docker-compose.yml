@@ -92,6 +92,21 @@ services:
       traccar_server:
         condition: service_healthy
 
+  kalamaps_pruner:
+    container_name: kalamaps_pruner
+    build: ./pruner
+    # status API on :5002 is docker-network-only (the webservice is the only door)
+    env_file:
+      - .env
+    networks:
+      - kalamaps_network
+    restart: unless-stopped
+    depends_on:
+      kalamaps_postgis:
+        condition: service_healthy
+      traccar_server:
+        condition: service_healthy
+
 networks:
   kalamaps_network:
     driver: bridge
