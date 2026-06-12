@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
 /**
@@ -13,7 +13,7 @@ export async function audit(
 	detail: Record<string, unknown> = {}
 ): Promise<void> {
 	try {
-		await appQuery(
+		await kmQuery(
 			`INSERT INTO km_audit (actor_id, actor_username, action, target, detail)
 			 VALUES ($1, $2, $3, $4, $5)`,
 			[actor.id, actor.username, action, target, JSON.stringify(detail)]

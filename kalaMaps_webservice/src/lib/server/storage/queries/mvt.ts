@@ -1,4 +1,4 @@
-import { mvtConfig } from '$lib/config';
+import { mvtConfig } from '$lib/server/config';
 
 /**
  * Builds the MVT tile query for the given source table.

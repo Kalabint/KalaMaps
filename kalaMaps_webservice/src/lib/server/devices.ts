@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 export interface KmDevice {
 	id: number;
@@ -24,14 +24,14 @@ function rowToDevice(row: DeviceRow): KmDevice {
 }
 
 export async function listDevices(): Promise<KmDevice[]> {
-	const r = await appQuery<DeviceRow>(
+	const r = await kmQuery<DeviceRow>(
 		'SELECT device_id, name, disabled FROM km_devices ORDER BY device_id'
 	);
 	return r.rows.map(rowToDevice);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
-	const r = await appQuery<DeviceRow>(
+	const r = await kmQuery<DeviceRow>(
 		`SELECT m.device_id, m.name, m.disabled
 		 FROM km_devices m
 		 JOIN km_device_access a ON a.device_id = m.device_id
@@ -43,7 +43,7 @@ export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 }
 
 export async function getUserDeviceIds(userId: number): Promise<number[]> {
-	const r = await appQuery<{ device_id: string }>(
+	const r = await kmQuery<{ device_id: string }>(
 		'SELECT device_id FROM km_device_access WHERE user_id = $1',
 		[userId]
 	);
@@ -51,15 +51,15 @@ export async function getUserDeviceIds(userId: number): Promise<number[]> {
 }
 
 export async function getAllDeviceIds(): Promise<number[]> {
-	const r = await appQuery<{ device_id: string }>('SELECT device_id FROM km_devices');
+	const r = await kmQuery<{ device_id: string }>('SELECT device_id FROM km_devices');
 	return r.rows.map((row) => parseInt(row.device_id));
 }
 
 /** Replaces a user's device grants with the given set (admin UI). */
 export async function setUserDevices(userId: number, deviceIds: number[]): Promise<void> {
-	await appQuery('DELETE FROM km_device_access WHERE user_id = $1', [userId]);
+	await kmQuery('DELETE FROM km_device_access WHERE user_id = $1', [userId]);
 	if (deviceIds.length > 0) {
-		await appQuery(
+		await kmQuery(
 			`INSERT INTO km_device_access (user_id, device_id)
 			 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`,
 			[userId, deviceIds]
@@ -70,14 +70,14 @@ export async function setUserDevices(userId: number, deviceIds: number[]): Promi
 /** Upserts device metadata and grants the user access (OIDC login import). */
 export async function importDevicesForUser(userId: number, devices: KmDevice[]): Promise<void> {
 	if (devices.length === 0) return;
-	await appQuery(
+	await kmQuery(
 		`INSERT INTO km_devices (device_id, name, disabled)
 		 SELECT unnest($1::bigint[]), unnest($2::text[]), unnest($3::boolean[])
 		 ON CONFLICT (device_id)
 		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
 		[devices.map((d) => d.id), devices.map((d) => d.name), devices.map((d) => d.disabled)]
 	);
-	await appQuery(
+	await kmQuery(
 		`INSERT INTO km_device_access (user_id, device_id)
 		 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`,
 		[userId, devices.map((d) => d.id)]
@@ -88,11 +88,11 @@ export async function importDevicesForUser(userId: number, devices: KmDevice[]):
 export async function listDevicePolicies(userId: number | null): Promise<KmDevicePolicy[]> {
 	const r =
 		userId === null
-			? await appQuery<DeviceRow>(
+			? await kmQuery<DeviceRow>(
 					`SELECT device_id, name, disabled, proc_h3, proc_mobista
 					 FROM km_devices ORDER BY device_id`
 				)
-			: await appQuery<DeviceRow>(
+			: await kmQuery<DeviceRow>(
 					`SELECT m.device_id, m.name, m.disabled, m.proc_h3, m.proc_mobista
 					 FROM km_devices m
 					 JOIN km_device_access a ON a.device_id = m.device_id
@@ -109,7 +109,7 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 export async function getProcessingFlags(
 	deviceId: number
 ): Promise<{ h3: boolean; mobista: boolean } | null> {
-	const r = await appQuery<DeviceRow>(
+	const r = await kmQuery<DeviceRow>(
 		'SELECT device_id, name, disabled, proc_h3, proc_mobista FROM km_devices WHERE device_id = $1',
 		[deviceId]
 	);
@@ -123,5 +123,5 @@ export async function setProcessingFlag(
 	enabled: boolean
 ): Promise<void> {
 	const col = gate === 'h3' ? 'proc_h3' : 'proc_mobista';
-	await appQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
+	await kmQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
 }

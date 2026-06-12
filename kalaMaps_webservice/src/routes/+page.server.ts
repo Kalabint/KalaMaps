@@ -1,7 +1,7 @@
-import { isValidRedirectPath } from '$lib/server/security/guard';
+import { isValidRedirectPath } from '$lib/server/security/redirect';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
-import { oidcConfig, getOidcDiscovery } from '$lib/config';
+import { oidcConfig, getOidcDiscovery } from '$lib/server/config';
 import { env } from '$env/dynamic/public';
 import { logger } from '$lib/logger';
 import {

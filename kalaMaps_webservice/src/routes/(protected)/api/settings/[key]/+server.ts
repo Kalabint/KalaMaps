@@ -1,7 +1,7 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 import { setSetting, deleteSetting } from '$lib/server/settings';
-import { getSettingSchema } from '$lib/server/settingsRegistry';
+import { getSettingSchema } from '$lib/server/config/keys';
 import { audit } from '$lib/server/security/audit';
 
 export async function PUT(event: RequestEvent) {

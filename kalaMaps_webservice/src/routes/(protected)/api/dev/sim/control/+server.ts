@@ -2,7 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { simEngine, SIM_TABLES, isDevSimEnabled } from '$lib/server/simEngine';
 import type { SimTable, SimMode } from '$lib/server/simEngine';
-import { authorizeDevices } from '$lib/server/security/deviceAuth';
+import { authorizeDevices } from '$lib/server/security/permissions';
 
 export async function GET(event: RequestEvent) {
 	if (!isDevSimEnabled()) throw error(403, 'dev mode required');

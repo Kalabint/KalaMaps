@@ -5,7 +5,7 @@ import { createUser, deleteUser, listUsers, updateUser } from '$lib/server/users
 import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);

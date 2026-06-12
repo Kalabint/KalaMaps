@@ -1,5 +1,5 @@
 import { logger } from '$lib/logger';
-import { traccarConfig } from '$lib/config';
+import { traccarConfig } from '$lib/server/config';
 
 export interface MapDefaults {
 	latitude: number | null;

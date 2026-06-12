@@ -1,6 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { workerStatus } from '$lib/server/status';
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
 export const load = async (event: RequestEvent) => {
@@ -10,7 +10,7 @@ export const load = async (event: RequestEvent) => {
 	}
 	try {
 		const workers = await workerStatus();
-		const running = await appQuery<{ n: number }>(
+		const running = await kmQuery<{ n: number }>(
 			`SELECT count(*)::int AS n FROM km_jobs WHERE status IN ('queued','running')`
 		);
 		return {

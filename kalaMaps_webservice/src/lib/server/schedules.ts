@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { KNOWN_KINDS } from './jobs';
 
 export interface Schedule {
@@ -41,7 +41,7 @@ function rowToSchedule(row: {
 }
 
 export async function listSchedules(): Promise<Schedule[]> {
-	const r = await appQuery('SELECT * FROM km_schedules ORDER BY id');
+	const r = await kmQuery('SELECT * FROM km_schedules ORDER BY id');
 	return r.rows.map(rowToSchedule);
 }
 
@@ -58,7 +58,7 @@ export async function createSchedule(
 ): Promise<{ schedule?: Schedule; invalid?: string }> {
 	const invalid = validateScheduleFields(fields.kind, fields.cron);
 	if (invalid) return { invalid };
-	const r = await appQuery(
+	const r = await kmQuery(
 		`INSERT INTO km_schedules (kind, params, cron, enabled, updated_by)
 		 VALUES ($1, $2, $3, $4, $5) RETURNING *`,
 		[fields.kind, JSON.stringify(fields.params), fields.cron, fields.enabled, userId]
@@ -73,7 +73,7 @@ export async function updateSchedule(
 ): Promise<{ schedule?: Schedule; invalid?: string }> {
 	const invalid = validateScheduleFields(fields.kind, fields.cron);
 	if (invalid) return { invalid };
-	const r = await appQuery(
+	const r = await kmQuery(
 		`UPDATE km_schedules SET kind=$2, params=$3, cron=$4, enabled=$5, updated_by=$6
 		 WHERE id=$1 RETURNING *`,
 		[id, fields.kind, JSON.stringify(fields.params), fields.cron, fields.enabled, userId]
@@ -83,5 +83,5 @@ export async function updateSchedule(
 }
 
 export async function deleteSchedule(id: number): Promise<void> {
-	await appQuery('DELETE FROM km_schedules WHERE id = $1', [id]);
+	await kmQuery('DELETE FROM km_schedules WHERE id = $1', [id]);
 }

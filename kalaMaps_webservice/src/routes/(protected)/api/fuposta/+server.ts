@@ -1,4 +1,4 @@
-import { fupostaConfig } from '$lib/config';
+import { fupostaConfig } from '$lib/server/config';
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 

@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import type { SessionUser } from '$lib/types';
 
 export interface KmUserRecord extends SessionUser {
@@ -47,7 +47,7 @@ function rowToRecord(row: UserRow): KmUserRecord {
 }
 
 export async function listUsers(): Promise<KmUserRecord[]> {
-	const r = await appQuery<UserRow>(
+	const r = await kmQuery<UserRow>(
 		`SELECT u.*, COALESCE(array_agg(a.device_id) FILTER (WHERE a.device_id IS NOT NULL), '{}') AS device_ids
 		 FROM km_users u
 		 LEFT JOIN km_device_access a ON a.user_id = u.id
@@ -59,7 +59,7 @@ export async function listUsers(): Promise<KmUserRecord[]> {
 }
 
 export async function userCount(): Promise<number> {
-	const r = await appQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
+	const r = await kmQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
 	return r.rows[0].n;
 }
 
@@ -70,7 +70,7 @@ export async function getUserForLogin(username: string): Promise<{
 	expired: boolean;
 } | null> {
 	// Service accounts are non-interactive — invisible to login
-	const r = await appQuery<UserRow>('SELECT * FROM km_users WHERE username = $1 AND NOT service', [
+	const r = await kmQuery<UserRow>('SELECT * FROM km_users WHERE username = $1 AND NOT service', [
 		username
 	]);
 	if (r.rowCount === 0) return null;
@@ -90,7 +90,7 @@ export async function createUser(fields: {
 	passwordHash: string;
 	isAdmin: boolean;
 }): Promise<number> {
-	const r = await appQuery<{ id: string }>(
+	const r = await kmQuery<{ id: string }>(
 		`INSERT INTO km_users (username, name, email, password_hash, is_admin)
 		 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 		[fields.username, fields.name, fields.email, fields.passwordHash, fields.isAdmin]
@@ -109,7 +109,7 @@ export async function updateUser(
 		passwordHash?: string;
 	}
 ): Promise<void> {
-	await appQuery(
+	await kmQuery(
 		`UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
 		 password_hash = COALESCE($7, password_hash)
 		 WHERE id = $1`,
@@ -126,7 +126,7 @@ export async function updateUser(
 }
 
 export async function deleteUser(id: number): Promise<void> {
-	await appQuery('DELETE FROM km_users WHERE id = $1', [id]);
+	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
 }
 
 /**
@@ -140,9 +140,9 @@ export async function upsertOidcUser(profile: {
 	name: string;
 	email: string;
 }): Promise<{ id: number; disabled: boolean }> {
-	const count = await appQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
+	const count = await kmQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
 	const firstUser = count.rows[0].n === 0;
-	const r = await appQuery<UserRow>(
+	const r = await kmQuery<UserRow>(
 		`INSERT INTO km_users (username, name, email, is_admin, oidc_issuer, oidc_sub)
 		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT (oidc_issuer, oidc_sub)

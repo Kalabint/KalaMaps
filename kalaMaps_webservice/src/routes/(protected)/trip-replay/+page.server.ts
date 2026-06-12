@@ -1,5 +1,5 @@
 import type { PageServerLoad } from './$types';
-import { kalaMapsLayerConfig } from '$lib/config';
+import { kalaMapsLayerConfig } from '$lib/server/config';
 
 export const load: PageServerLoad = async ({ parent }) => {
 	const { user, authorizedDevices, mapDefaults } = await parent();

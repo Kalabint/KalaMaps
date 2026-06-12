@@ -1,17 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Redirect } from '@sveltejs/kit';
 
-// The login action talks to kalamaps_db through appQuery — mock the DB edge only,
+// The login action talks to kalamaps_db through kmQuery — mock the DB edge only,
 // so the action, user lookup, password verify, and session create code all run for real.
-vi.mock('../../../src/lib/server/storage/appDb', () => ({
-	appQuery: vi.fn()
+vi.mock('../../../src/lib/server/storage/kalamapsDb', () => ({
+	kmQuery: vi.fn()
 }));
 
-import { appQuery } from '../../../src/lib/server/storage/appDb';
+import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import { actions } from '../../../src/routes/+page.server';
 import { hashPassword } from '../../../src/lib/server/security/password';
 
-const appQueryMock = vi.mocked(appQuery);
+const kmQueryMock = vi.mocked(kmQuery);
 
 function makeEvent(fields: Record<string, string>) {
 	const request = new Request('http://localhost/?/login', {
@@ -35,7 +35,7 @@ const login = actions.login as unknown as LoginAction;
 
 describe('local login action', () => {
 	beforeEach(() => {
-		appQueryMock.mockReset();
+		kmQueryMock.mockReset();
 	});
 
 	it('fails with 400 when fields are missing', async () => {
@@ -43,11 +43,11 @@ describe('local login action', () => {
 		const result = (await login(event)) as { status: number; data: { loginError: string } };
 		expect(result.status).toBe(400);
 		expect(result.data.loginError).toBe('Username and password are required');
-		expect(appQueryMock).not.toHaveBeenCalled();
+		expect(kmQueryMock).not.toHaveBeenCalled();
 	});
 
 	it('fails with 400 on unknown user', async () => {
-		appQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 		const { event } = makeEvent({ username: 'ghost', password: 'whatever1' });
 		const result = (await login(event)) as { status: number; data: { loginError: string } };
 		expect(result.status).toBe(400);
@@ -56,7 +56,7 @@ describe('local login action', () => {
 
 	it('fails with 400 on wrong password', async () => {
 		const passwordHash = await hashPassword('right-password');
-		appQueryMock.mockResolvedValueOnce({
+		kmQueryMock.mockResolvedValueOnce({
 			rowCount: 1,
 			rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
 		} as never);
@@ -68,7 +68,7 @@ describe('local login action', () => {
 
 	it('fails with 400 for an expired account even with the right password', async () => {
 		const passwordHash = await hashPassword('right-password');
-		appQueryMock.mockResolvedValueOnce({
+		kmQueryMock.mockResolvedValueOnce({
 			rowCount: 1,
 			rows: [
 				{
@@ -86,7 +86,7 @@ describe('local login action', () => {
 
 	it('fails with 400 for a disabled account even with the right password', async () => {
 		const passwordHash = await hashPassword('right-password');
-		appQueryMock.mockResolvedValueOnce({
+		kmQueryMock.mockResolvedValueOnce({
 			rowCount: 1,
 			rows: [{ id: '7', password_hash: passwordHash, disabled: true }]
 		} as never);
@@ -98,7 +98,7 @@ describe('local login action', () => {
 	it('sets the session cookie and redirects to /map on success', async () => {
 		const passwordHash = await hashPassword('right-password');
 		// 1st query: user lookup; 2nd query: session insert
-		appQueryMock
+		kmQueryMock
 			.mockResolvedValueOnce({
 				rowCount: 1,
 				rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
@@ -117,14 +117,14 @@ describe('local login action', () => {
 		expect(redirected?.location).toBe('/map');
 		expect(setCookies['km_session']).toBeTruthy();
 		// session insert received the sha256 of the cookie token, never the token itself
-		const insertArgs = appQueryMock.mock.calls[1][1] as string[];
+		const insertArgs = kmQueryMock.mock.calls[1][1] as string[];
 		expect(insertArgs[0]).not.toBe(setCookies['km_session']);
 		expect(insertArgs[0]).toMatch(/^[0-9a-f]{64}$/);
 	});
 
 	it('first-run setup creates an admin and signs in while km_users is empty', async () => {
 		// 1st: count, 2nd: insert user RETURNING id, 3rd: session insert
-		appQueryMock
+		kmQueryMock
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 0 }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '1' }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
@@ -144,11 +144,11 @@ describe('local login action', () => {
 		expect(redirected?.location).toBe('/map');
 		expect(setCookies['km_session']).toBeTruthy();
 		// the user insert sets is_admin=true
-		expect(appQueryMock.mock.calls[1][1]).toContain(true);
+		expect(kmQueryMock.mock.calls[1][1]).toContain(true);
 	});
 
 	it('first-run setup refuses once a user exists', async () => {
-		appQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 2 }] } as never);
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 2 }] } as never);
 		const { event } = makeEvent({
 			username: 'sneaky',
 			password: 'longenough',
@@ -158,13 +158,13 @@ describe('local login action', () => {
 			status: number;
 		};
 		expect(result.status).toBe(403);
-		expect(appQueryMock).toHaveBeenCalledTimes(1);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('register refuses when neither the setting override nor KM_REGISTRATION enables it', async () => {
 		delete process.env.KM_REGISTRATION;
 		// 1st query: km_settings override lookup (none stored)
-		appQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 		const { event } = makeEvent({
 			username: 'newbie',
 			password: 'longenough',
@@ -174,12 +174,12 @@ describe('local login action', () => {
 			status: number;
 		};
 		expect(result.status).toBe(403);
-		expect(appQueryMock).toHaveBeenCalledTimes(1);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('register is enabled by the km_settings override even without the env var', async () => {
 		delete process.env.KM_REGISTRATION;
-		appQueryMock
+		kmQueryMock
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ value: true }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '9' }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
@@ -202,7 +202,7 @@ describe('local login action', () => {
 	it('register creates a non-admin account when KM_REGISTRATION=true', async () => {
 		process.env.KM_REGISTRATION = 'true';
 		// 1st: no override -> env fallback; 2nd: user insert; 3rd: session insert
-		appQueryMock
+		kmQueryMock
 			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '9' }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
@@ -223,12 +223,12 @@ describe('local login action', () => {
 		expect(redirected?.location).toBe('/map');
 		expect(setCookies['km_session']).toBeTruthy();
 		// the user insert sets is_admin=false
-		expect(appQueryMock.mock.calls[1][1]).toContain(false);
+		expect(kmQueryMock.mock.calls[1][1]).toContain(false);
 	});
 
 	it('rejects an absolute URL as redirect target', async () => {
 		const passwordHash = await hashPassword('right-password');
-		appQueryMock
+		kmQueryMock
 			.mockResolvedValueOnce({
 				rowCount: 1,
 				rows: [{ id: '7', password_hash: passwordHash, disabled: false }]

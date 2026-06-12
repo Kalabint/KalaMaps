@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 import { listSettings, SETTINGS_REGISTRY } from '$lib/server/settings';
 import { listTiers, defaultTiers } from '$lib/server/tiers';
 import { listJobs, KNOWN_KINDS } from '$lib/server/jobs';

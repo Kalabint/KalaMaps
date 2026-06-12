@@ -1,5 +1,5 @@
-import { appQuery } from '$lib/server/storage/appDb';
-import { TIER_SEED } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { TIER_SEED } from '$lib/server/storage/kalamapsDb';
 
 export interface Tier {
 	lodLevel: number;
@@ -9,7 +9,7 @@ export interface Tier {
 }
 
 export async function listTiers(): Promise<Tier[]> {
-	const r = await appQuery(
+	const r = await kmQuery(
 		'SELECT lod_level, distance_m, time_min, min_zoom FROM km_tiers ORDER BY lod_level'
 	);
 	return r.rows.map((row) => ({
@@ -58,9 +58,9 @@ export function validateTiers(tiers: Tier[]): string | null {
 
 /** Replace-all write (keeps the pyramid consistent — no per-row PATCH). */
 export async function replaceTiers(tiers: Tier[]): Promise<void> {
-	await appQuery('DELETE FROM km_tiers');
+	await kmQuery('DELETE FROM km_tiers');
 	for (const t of tiers) {
-		await appQuery(
+		await kmQuery(
 			'INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
 			[t.lodLevel, t.distanceM, t.timeMin, t.minZoom]
 		);

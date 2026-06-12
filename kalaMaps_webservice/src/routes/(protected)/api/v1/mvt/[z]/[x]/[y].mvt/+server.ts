@@ -1,9 +1,9 @@
 import { error, isHttpError } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import { kalaMapsLayerConfig } from '$lib/config';
+import { kalaMapsLayerConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
-import { pool } from '$lib/server/storage/db';
-import { authorizeDevices } from '$lib/server/security/deviceAuth';
+import { pool } from '$lib/server/storage/traccarDb';
+import { authorizeDevices } from '$lib/server/security/permissions';
 import { buildMvtQuery } from '$lib/server/storage/queries/mvt';
 
 // Get the appropriate source table and tolerance for a zoom level

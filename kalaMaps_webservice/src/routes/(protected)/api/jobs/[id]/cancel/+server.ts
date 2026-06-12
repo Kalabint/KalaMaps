@@ -1,5 +1,5 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 import { cancelJob } from '$lib/server/jobs';
 import { audit } from '$lib/server/security/audit';
 

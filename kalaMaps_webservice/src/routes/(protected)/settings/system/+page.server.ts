@@ -1,5 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 import { listSettings, SETTINGS_REGISTRY } from '$lib/server/settings';
 import { workerStatus, tableStatus, cronStatus, envStatus } from '$lib/server/status';
 

@@ -1,5 +1,5 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { requireAdmin } from '$lib/server/security/guard';
+import { requireAdmin } from '$lib/server/security/permissions';
 import { workerStatus, tableStatus, cronStatus, envStatus } from '$lib/server/status';
 
 export async function GET(event: RequestEvent) {

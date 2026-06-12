@@ -1,5 +1,5 @@
-import { appQuery } from '$lib/server/storage/appDb';
-import { pool } from '$lib/server/storage/db';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { pool } from '$lib/server/storage/traccarDb';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 
@@ -13,7 +13,7 @@ export interface WorkerStatus {
 }
 
 export async function workerStatus(): Promise<WorkerStatus[]> {
-	const r = await appQuery(
+	const r = await kmQuery(
 		`SELECT name, last_seen, version, detail,
 		        EXTRACT(EPOCH FROM (now() - last_seen)) AS age_s,
 		        COALESCE((detail->>'tick_s')::float, 60) AS tick_s

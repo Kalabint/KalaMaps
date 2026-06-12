@@ -1,5 +1,5 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { requireDeviceAccess } from '$lib/server/security/deviceAuth';
+import { requireDeviceAccess } from '$lib/server/security/permissions';
 import { getProcessingFlags, setProcessingFlag } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { createJob } from '$lib/server/jobs';

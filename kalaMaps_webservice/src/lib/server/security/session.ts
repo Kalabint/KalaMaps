@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import type { SessionUser } from '$lib/types';
 
 export const SESSION_COOKIE = 'km_session';
@@ -20,7 +20,7 @@ function hashToken(token: string): string {
 export async function createSession(userId: number): Promise<string> {
 	const token = randomBytes(32).toString('base64url');
 	const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-	await appQuery('INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [
+	await kmQuery('INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [
 		hashToken(token),
 		userId,
 		expiresAt
@@ -45,7 +45,7 @@ interface SessionRow {
  */
 export async function validateSession(token: string): Promise<SessionUser | null> {
 	const tokenHash = hashToken(token);
-	const r = await appQuery<SessionRow>(
+	const r = await kmQuery<SessionRow>(
 		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, s.expires_at
 		 FROM km_sessions s
 		 JOIN km_users u ON u.id = s.user_id
@@ -58,7 +58,7 @@ export async function validateSession(token: string): Promise<SessionUser | null
 
 	const remaining = new Date(row.expires_at).getTime() - Date.now();
 	if (remaining < SESSION_TTL_MS / 2) {
-		await appQuery('UPDATE km_sessions SET expires_at = $2 WHERE token_hash = $1', [
+		await kmQuery('UPDATE km_sessions SET expires_at = $2 WHERE token_hash = $1', [
 			tokenHash,
 			new Date(Date.now() + SESSION_TTL_MS)
 		]);
@@ -75,7 +75,7 @@ export async function validateSession(token: string): Promise<SessionUser | null
 }
 
 export async function destroySession(token: string): Promise<void> {
-	await appQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
+	await kmQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
 }
 
 export { TRACCAR_TOKEN_COOKIE } from '$lib/shared/cookies';

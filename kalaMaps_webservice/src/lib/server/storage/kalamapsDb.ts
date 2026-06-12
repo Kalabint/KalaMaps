@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { env } from '$env/dynamic/private';
-import { dbConfig } from '$lib/config';
+import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
 
@@ -156,7 +156,7 @@ async function seedTiers(pool: pg.Pool): Promise<void> {
 			[lod, d, t, z]
 		);
 	}
-	logger.info('appDb: seeded km_tiers with the 9-tier pyramid');
+	logger.info('kalamapsDb: seeded km_tiers with the 9-tier pyramid');
 }
 
 export { TIER_SEED };
@@ -177,7 +177,7 @@ async function ensureDatabaseExists(): Promise<void> {
 	try {
 		const r = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [APP_DB_NAME]);
 		if (r.rowCount === 0) {
-			logger.info(`appDb: creating database ${APP_DB_NAME}`);
+			logger.info(`kalamapsDb: creating database ${APP_DB_NAME}`);
 			await admin.query(`CREATE DATABASE ${quoteIdent(APP_DB_NAME)}`);
 		}
 	} finally {
@@ -198,7 +198,7 @@ async function seedAdmin(pool: pg.Pool): Promise<void> {
 		`INSERT INTO km_users (username, name, password_hash, is_admin) VALUES ($1, $1, $2, true)`,
 		[username, passwordHash]
 	);
-	logger.info(`appDb: seeded initial admin user "${username}"`);
+	logger.info(`kalamapsDb: seeded initial admin user "${username}"`);
 }
 
 async function bootstrap(): Promise<pg.Pool> {
@@ -216,7 +216,7 @@ async function bootstrap(): Promise<pg.Pool> {
 	await pool.query(SCHEMA_SQL);
 	await seedAdmin(pool);
 	await seedTiers(pool);
-	logger.info(`appDb: ready (${APP_DB_NAME})`);
+	logger.info(`kalamapsDb: ready (${APP_DB_NAME})`);
 	return pool;
 }
 
@@ -233,7 +233,7 @@ function getAppPool(): Promise<pg.Pool> {
 	return bootstrapPromise;
 }
 
-export async function appQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
+export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	text: string,
 	params?: unknown[]
 ): Promise<pg.QueryResult<R>> {

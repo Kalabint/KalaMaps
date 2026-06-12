@@ -1,7 +1,7 @@
-import { isValidRedirectPath } from '$lib/server/security/guard';
+import { isValidRedirectPath } from '$lib/server/security/redirect';
 import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, getOidcDiscovery } from '$lib/config';
+import { oidcConfig, getOidcDiscovery } from '$lib/server/config';
 import { randomUUID } from 'crypto';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {

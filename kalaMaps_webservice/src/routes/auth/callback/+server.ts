@@ -1,7 +1,7 @@
-import { isValidRedirectPath } from '$lib/server/security/guard';
+import { isValidRedirectPath } from '$lib/server/security/redirect';
 import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
+import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import {
 	SESSION_COOKIE,

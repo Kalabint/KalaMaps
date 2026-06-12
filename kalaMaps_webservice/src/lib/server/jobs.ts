@@ -1,4 +1,4 @@
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 /** Known job kinds and which params they accept (loose validation). */
 export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
@@ -73,7 +73,7 @@ export async function listJobs(filter: {
 		where.push(`status = $${params.length}`);
 	}
 	params.push(Math.min(filter.limit ?? 50, 200));
-	const r = await appQuery<JobRow>(
+	const r = await kmQuery<JobRow>(
 		`SELECT * FROM km_jobs ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
 		 ORDER BY id DESC LIMIT $${params.length}`,
 		params
@@ -82,7 +82,7 @@ export async function listJobs(filter: {
 }
 
 export async function getJob(id: number): Promise<Job | null> {
-	const r = await appQuery<JobRow>('SELECT * FROM km_jobs WHERE id = $1', [id]);
+	const r = await kmQuery<JobRow>('SELECT * FROM km_jobs WHERE id = $1', [id]);
 	return r.rowCount === 0 ? null : rowToJob(r.rows[0]);
 }
 
@@ -96,7 +96,7 @@ export async function createJob(
 	userId: number
 ): Promise<{ job?: Job; conflict?: string; invalid?: string }> {
 	if (!KNOWN_KINDS[kind]) return { invalid: `Unknown job kind: ${kind}` };
-	const dup = await appQuery<JobRow>(
+	const dup = await kmQuery<JobRow>(
 		`SELECT * FROM km_jobs WHERE kind = $1 AND params = $2::jsonb
 		 AND status IN ('queued', 'running') LIMIT 1`,
 		[kind, JSON.stringify(params)]
@@ -104,7 +104,7 @@ export async function createJob(
 	if ((dup.rowCount ?? 0) > 0) {
 		return { conflict: `Job #${dup.rows[0].id} (${kind}) is already ${dup.rows[0].status}` };
 	}
-	const r = await appQuery<JobRow>(
+	const r = await kmQuery<JobRow>(
 		`INSERT INTO km_jobs (kind, params, requested_by) VALUES ($1, $2, $3) RETURNING *`,
 		[kind, JSON.stringify(params), userId]
 	);
@@ -116,7 +116,7 @@ export async function createJob(
  * running jobs get cancel_requested for the worker to honor between chunks.
  */
 export async function cancelJob(id: number): Promise<string | null> {
-	const r = await appQuery<{ status: string }>(
+	const r = await kmQuery<{ status: string }>(
 		`UPDATE km_jobs SET
 		   status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE 'cancel_requested' END,
 		   finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END

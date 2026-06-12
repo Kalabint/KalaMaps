@@ -1,7 +1,8 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
+import type { SessionUser } from '$lib/types';
 import { logger, genReqId } from '$lib/logger';
 import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/devices';
-import { appQuery } from '$lib/server/storage/appDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 export interface AuthResult {
 	authorized: boolean;
@@ -61,12 +62,18 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
  */
 export async function requireDeviceAccess(locals: App.Locals, deviceId: number): Promise<void> {
 	const user = locals.user!;
-	const exists = await appQuery('SELECT 1 FROM km_devices WHERE device_id = $1', [deviceId]);
+	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE device_id = $1', [deviceId]);
 	if (exists.rowCount === 0) throw error(404, 'Unknown device');
 	if (user.isAdmin) return;
-	const access = await appQuery(
+	const access = await kmQuery(
 		'SELECT 1 FROM km_device_access WHERE user_id = $1 AND device_id = $2',
 		[user.id, deviceId]
 	);
 	if (access.rowCount === 0) throw error(403, 'No access to this device');
+}
+
+export function requireAdmin(locals: App.Locals): SessionUser {
+	const user = locals.user;
+	if (!user?.isAdmin) throw error(403, 'Admin only');
+	return user;
 }
