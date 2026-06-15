@@ -70,11 +70,22 @@ constraint). One sizing rule survives unchanged: **the buffer must cover the
 slowest consumer** — a lagging consumer means extending retention, never
 losing unconsumed rows.
 
-Scope note (2026-06-12): the **despike pre-pass is deferred** — the
-robust pruner's persistence test + capped exit reserve already reject
-quick-return spikes (the common case); only a self-consistent fast excursion
-slips through, accepted until field evidence says otherwise. `km_spikes`
-defers with it.
+Scope note (2026-06-13): the **despike pre-pass is BUILT** — the
+chains rendered across open country on the km_pruned map). Validated
+in `loader/despike.py`. The invariants are pinned by `loader/tests/test_despike.py`:
+S1 >150 m 263→0, S6 fooled spike 0 kept, S3 circuit / S2 side lobe / S5 trip
+untouched. The tests are the
+record.
+
+**Despike location: LOADER, not pruner (revised).** Despike runs
+once at ingest in the loader and materialises an `is_spike` flag on
+`km_positions`, so all three consumers (pruner, h3, trip analytics) read clean data
+without each re-implementing spike rejection. The vendored copy is
+`loader/despike.py` (was `pruner/despike.py`) — kept in sync with
+materialised-by-absence scheme is superseded: spikes are flagged in place
+(`is_spike = true`), and the pruner simply does not copy flagged rows into
+`km_pruned`. `km_spikes` stays unbuilt; reject counts go to the loader log.
+See the loader contract below.
 
 ## DB contract — what goes where
 
@@ -83,9 +94,9 @@ or triggers** (plan principle 5, now total). One DSN per worker.
 
 | Table             | Owner (sole writer) | Readers                  | Role                                                                 |
 | ----------------- | ------------------- | ------------------------ | -------------------------------------------------------------------- |
-| `km_positions`    | **loader**          | pruner, fuposta, analytics | raw position copy from the Traccar API; the rolling-buffer candidate |
-| `km_loader_state` | **loader**          | —                        | per-device fetch cursor                                              |
-| `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated)               |
+| `km_positions`    | **loader**          | pruner, fuposta          | raw position copy from the Traccar API + `is_spike` despike flag; the 1-year rolling buffer (analytics does NOT read it — see km_pruned) |
+| `km_loader_state` | **loader**          | consumers (read cursors) | per-device fetch cursor: live edge + `despiked_id` + `history_from`  |
+| `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated); **analytics source, all levels** |
 | `km_pruner_state` | **pruner**          | —                        | per-device cursor + machine state                                    |
 | `km_tiers`        | webservice (UI)     | pruner (snapshot/run)    | the LOD pyramid — (D, T, min_zoom) per level, serves BOTH point axes |
 | `km_settings`     | webservice (UI)     | all workers (snapshot)   | namespaced runtime overrides                                         |
@@ -206,7 +217,7 @@ Initial kinds:
 | `loader.fetch`          | `{"device_ids"?: [..], "from"?: ts, "to"?: ts}` — page the range from the Traccar API into `km_positions`; `done` = "data available, go ahead" | loader   |
 | `pruner.run`            | `{}` (incremental from cursor)                                                                                                                 | pruner   |
 | `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}` — enqueues `loader.fetch` first if `km_positions` lacks the range, proceeds on its `done`         | pruner   |
-| `pruner.rebuild`        | `{"device_ids"?: [..]}` — delete + reprocess from id 0; the device re-enable path and the mixed-era rebuild after a tier change                | pruner   |
+| `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}` — wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
 | `analytics.analyze`       | `{"device_id": n, "rerun": "auto"\|"all", "rerun_from"?: "passN"}`      | analytics  |
 | `analytics.analyze_all`   | `{"rerun": "auto"}` — fleet-wide; cheap because pass_status resume only runs missing passes                                                    | analytics  |
 | `fuposta.refresh_views` | `{"views"?: [..]}` (default: all 10 h3 mat views, worker runs them in dependency order — replaces the 10 staggered pg_cron rows)               | fuposta  |
@@ -333,43 +344,81 @@ Steady-state loop (`loader.tick_seconds`, default 60):
 2. Snapshot `loader.%` settings; `loader.enabled = false` → heartbeat only.
 3. Per device: fetch positions since the `km_loader_state` cursor (paged by
    time window — the positions endpoint has no native paging), upsert into
-   `km_positions` `ON CONFLICT (deviceid, id) DO NOTHING`, advance the cursor
-   in the same transaction.
-4. After each committed batch:
+   `km_positions` `ON CONFLICT (deviceid, id) DO NOTHING` with `is_spike = NULL`,
+   advance `last_fixtime`/`last_id` in the same transaction.
+4. **Despike pass**: classify rows newer than `despiked_id` but older than
+   `now() − 300 s` (the P2 dwell-excursion bracket needs lookahead), set
+   `is_spike = true|false`, advance `despiked_id` — never past an open
+   excursion. See the despike pass below.
+5. After each committed batch:
    `pg_notify('km_data_available', '{"deviceid": n, "max_id": N}')` — one
    notify per batch, not per row.
 
 Demand path — "tell the loader what you need": a consumer or admin enqueues
 `loader.fetch`; the loader claims it, pages the range in (same idempotent
-upsert — refetching overlapping ranges is harmless), and sets `done`. That
-`done` — seen via poll or the `km_jobs_events` notify — IS the "data
-available, go ahead" signal; the requester then ingests from its own cursor.
+upsert — refetching overlapping ranges is harmless), despikes it, and sets
+`done`. That `done` — seen via poll or the `km_jobs_events` notify — IS the
+"data available, go ahead" signal; the requester then ingests
+`WHERE is_spike = false AND id <= despiked_id` from its own cursor.
+
+Bootstrap depth: the default `loader.seed` loads the **last 1 year** per
+device; full history only on `{"full_history": true}`. Retention: after
+bootstrap + pruner/h3 catch-up, the loader drops `km_positions` rows older than
+one year (the rolling buffer). End-to-end lifecycle: `pipeline-lifecycle.md`.
+
+### Despike pass (in the loader)
+
+Three passes, cheap → expensive: **P0** one-sided accuracy ceiling (a fix
+CLAIMING >100 m is unusable — needs the `accuracy` column), **P1**
+implied-vs-device speed disagreement (min over both edges), **P2**
+dwell-excursion bracket (frozen robust centre; excursion resolved on
+return / `real_move_sec` / end of data; verdicts drift/ramp/edge/snap).
+**No speed ceiling** — planes are legit. Flagged fixes stay in `km_positions`
+as `is_spike = true` (classification evidence + audit), never deleted.
+
+**`despiked_id` never advances past an OPEN excursion** (its verdict needs the
+next fix), bounded by `DEFER_MAX_S` (24 h) with a strict progress guarantee.
+This defer gates `despiked_id`, **not** `last_fixtime` — so consumers reading
+`is_spike = false AND id <= despiked_id` get clean data without the raw live
+edge stalling. `DespikeConfig` constants are **code, not settings** (same era
+rule as the pruner machine). Vendored `loader/despike.py`, kept in sync with
+the despike prototype.
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis;  -- loader bootstrap; kalamaps_db needs geometry
 
 CREATE TABLE IF NOT EXISTS km_positions (
-    id        bigint,                  -- Traccar position id (carried through the pipeline)
-    deviceid  integer NOT NULL,
-    fixtime   timestamptz NOT NULL,    -- see open point: API delivers UTC instants
-    geom      geometry(Point, 4326) NOT NULL,
-    speed     double precision,        -- km/h, converted at the door
-    course    double precision,        -- h3 direction bins need it
+    id         bigint,                 -- Traccar position id (carried through the pipeline)
+    deviceid   integer NOT NULL,
+    fixtime    timestamptz NOT NULL,   -- see open point 1: units/tz tension with verbatim km_pruned
+    geom       geometry(Point, 4326) NOT NULL,
+    speed      double precision,       -- see open point 1 (knots vs km/h)
+    course     double precision,       -- h3 direction bins need it
+    accuracy   double precision,       -- despike P0 needs it; analytics may filter on it
+    attributes text,                   -- motion/activity/charge — analytics attribute passes
+    is_spike   boolean,                -- despike verdict: NULL = pending; false = clean; true = spike
     PRIMARY KEY (deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_positions_fix_idx ON km_positions (deviceid, fixtime);
+CREATE INDEX IF NOT EXISTS km_positions_fix_idx   ON km_positions (deviceid, fixtime);
+CREATE INDEX IF NOT EXISTS km_positions_clean_idx ON km_positions (deviceid, id)
+    WHERE is_spike = false;
 
 CREATE TABLE IF NOT EXISTS km_loader_state (
     deviceid         integer PRIMARY KEY,
-    last_fixtime     timestamptz NOT NULL,
+    last_fixtime     timestamptz NOT NULL,        -- raw live edge (latest upserted row)
     last_id          bigint NOT NULL DEFAULT 0,
+    despiked_id      bigint NOT NULL DEFAULT 0,   -- highest id where is_spike is resolved
+    history_from     timestamptz,                 -- bootstrap backward edge; NULL = not yet seeded
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
 ```
 
-The column set is the consumers' union and must be **frozen against actual
-fuposta/analytics reads before the build** (open point — e.g. accuracy/valid if
-analytics filters on them).
+The column set is the consumers' union — **frozen** to include
+`accuracy` (despike P0) and `attributes` (analytics motion/activity/charge),
+since adding columns after bootstrap means refetching history. `is_spike`
+materialises the despike verdict; `km_pruned` is a 1:1 copy of the
+`is_spike = false` rows, so the attributes flow through to analytics. Open
+point 1 (knots vs km/h, naive vs tz fixtime) still governs `speed`/`fixtime`.
 
 ## Pruner contract (first consumer)
 
@@ -388,6 +437,28 @@ conversion, source `fixtime` type, and **no** movement/kind flag — Traccar's
 motion state is already in `attributes`), plus the two LOD tags. The algorithm
 uses km/h internally for its speed gate only; the stored value is the raw
 source value.
+
+### Despike — now upstream in the loader (revised)
+
+Despike **moved from the pruner to the loader** (see the loader contract). The
+pruner no longer runs a despike pre-pass; it reads already-clean rows
+(`WHERE is_spike = false AND id <= km_loader_state.despiked_id`) and runs only
+**two-state machine → LOD chains** per band. The despike algorithm itself is
+unchanged (P0 accuracy ceiling, P1 speed disagreement, P2 dwell-excursion
+bracket, no speed ceiling); only its home changed, so h3 and trip analytics get clean
+input too instead of the map being the only beneficiary.
+
+**Build-state caveat:** the v1 pruner (reading `tc_positions`
+directly) vendored `pruner/despike.py` and ran the pre-pass itself, because the
+loader did not exist. When the loader lands, despike relocates to
+`loader/despike.py` and the pruner's copy is removed (not forked). Until then
+the built pruner keeps running its own pre-pass — this section describes the
+target, not the current v1 binary.
+
+The open-excursion cursor rule (`commits never advance past an OPEN
+excursion`, bounded by `DEFER_MAX_S` 24 h) now applies to the loader's
+`despiked_id`, not the pruner cursor. The pruner still defers its own 300 s for
+machine-state confidence — independent of despike.
 
 ```sql
 CREATE TABLE IF NOT EXISTS km_pruned (
@@ -454,18 +525,21 @@ Every tick (`pruner.tick_seconds`, default 60):
    (snapshot rule; keeps batch ≡ incremental). `pruner.enabled = false` →
    heartbeat only.
 3. **Claim** a `pruner.*` job if queued, else run the **incremental slice**:
-   per device, read `km_positions` `id > last_processed_id` in fixtime order,
-   classify only fixes older than `now() − 300 s` (decision horizon — the
-   undecided tail waits for the next tick), run the two-state machine + both
-   LOD chains, write.
+   per device, read clean `km_positions` (`is_spike = false AND id <=
+   despiked_id`) with `id > last_processed_id` in fixtime order, classify only
+   fixes older than `now() − 300 s` (decision horizon — the undecided tail
+   waits for the next tick), run two-state machine → both LOD chains, write.
+   (Despike is upstream in the loader now; the built v1 still runs its own
+   pre-pass until the loader lands — see the despike note above.)
 4. **Write per device-band (built v1)**: reprocess a band with backward
    `LOOKBACK` context and forward context up to now, but **commit only points
-   older than the 300 s horizon**; the committed band is **delete-and-replaced**
-   (DELETE the band, INSERT the kept source rows **verbatim** + d/t_level) in
-   one transaction, so a re-run never orphans rows. This is stable and
-   deterministic-given-the-window, but **not yet strictly O(new) /
-   batch ≡ incremental** for the LOD chain — the persisted-machine-state
-   refinement is the documented next increment.
+   older than the 300 s horizon** (the loader has already resolved spikes up to
+   `despiked_id`), the committed band **delete-and-replaced** (DELETE the band,
+   INSERT the kept source rows **verbatim** + d/t_level) in one transaction, so
+   a re-run never orphans rows. This is stable and deterministic-given-the-
+   window, but **not yet strictly O(new) / batch ≡ incremental** for the LOD
+   chain — the persisted-machine-state refinement is the documented next
+   increment.
 
 Late arrivals (a backlog landing with fixtimes older than the device's last
 classified fix): **skipped and counted** in `state.late_skipped` — the machine
@@ -473,9 +547,9 @@ never runs time backwards. A `pruner.rebuild` folds them in deterministically.
 v1 rule; revisit if the counter shows real volume.
 
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
-`settle_sec`, frozen-ref/sustained-speed/confident-calm flags) are **code, not
-settings** — corpus-validated; changing them silently would
-desynchronize archive eras. The runtime-tunable surface is `km_tiers` plus the
+`settle_sec`, frozen-ref/sustained-speed/confident-calm flags — and the loader's
+`DespikeConfig` thresholds) are **code, not settings** — corpus-validated
+changing them silently would desynchronize archive eras. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
 mixed-era rule and needs `pruner.rebuild` for uniform output.
 

@@ -29,6 +29,7 @@ class Point(NamedTuple):
     lon: float
     lat: float
     speed: float  # km/h (converted from DB knots ×1.852 at the loader/source)
+    acc: float = 0.0  # reported accuracy metres (0 = absent) — despike's P0
 
 
 _R = 6371008.8  # matches PostGIS ST_DistanceSphere

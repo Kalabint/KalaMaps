@@ -68,23 +68,40 @@
 	}
 	let backfillFrom = '';
 	let backfillDevices = '';
+	let rebuildFrom = '';
+	let rebuildDevices = '';
 	let refreshViews = '';
 	let analyzeRerun: 'auto' | 'all' = 'auto';
 
+	// The worker does epoch arithmetic on from_fixtime — accept an ISO date or
+	// raw epoch seconds here and always send a number.
+	function parseFixtime(s: string): number | undefined {
+		const t = s.trim();
+		if (!t) return undefined;
+		const n = Number(t);
+		if (!isNaN(n) && n > 1e9) return n;
+		const ms = Date.parse(t);
+		return isNaN(ms) ? undefined : ms / 1000;
+	}
+	function parseDeviceIds(s: string): number[] {
+		return s
+			.replace(/[[\]]/g, '')
+			.split(',')
+			.map((x) => parseInt(x.trim()))
+			.filter((n) => !isNaN(n));
+	}
+	function rangeParams(from: string, devices: string): Record<string, unknown> {
+		const p: Record<string, unknown> = {};
+		const ts = parseFixtime(from);
+		if (ts !== undefined) p.from_fixtime = ts;
+		const ids = parseDeviceIds(devices);
+		if (ids.length) p.device_ids = ids;
+		return p;
+	}
+
 	function jobParams(kind: string): Record<string, unknown> {
-		if (kind === 'pruner.backfill') {
-			const p: Record<string, unknown> = {};
-			if (backfillFrom.trim()) p.from_fixtime = backfillFrom.trim();
-			if (backfillDevices.trim()) {
-				const ids = backfillDevices
-					.replace(/[[\]]/g, '')
-					.split(',')
-					.map((s) => parseInt(s.trim()))
-					.filter((n) => !isNaN(n));
-				if (ids.length) p.device_ids = ids;
-			}
-			return p;
-		}
+		if (kind === 'pruner.backfill') return rangeParams(backfillFrom, backfillDevices);
+		if (kind === 'pruner.rebuild') return rangeParams(rebuildFrom, rebuildDevices);
 		if (kind === 'fuposta.refresh_views') {
 			const views = refreshViews
 				.split(',')
@@ -101,6 +118,18 @@
 			if (
 				!confirm(
 					'Reingest TRUNCATEs kalamaps_h3_stats and rebuilds from scratch. This runs long. Continue?'
+				)
+			)
+				return;
+		}
+		if (kind === 'pruner.rebuild') {
+			const scope = parseDeviceIds(rebuildDevices).length
+				? 'the selected devices'
+				: 'ALL devices';
+			if (
+				!confirm(
+					`Rebuild WIPES km_pruned for ${scope} and re-prunes from ` +
+						`${rebuildFrom.trim() || 'the beginning of history'}. This runs long. Continue?`
 				)
 			)
 				return;
@@ -187,7 +216,7 @@
 
 	const SVC_SUB: Record<string, string> = {
 		pruner:
-			'Tune the pruner and trigger admin-level rebuilds. The incremental prune runs continuously; per-device rebuilds are initiated from stats views (they enqueue the same jobs). Snapshot rule: settings and tiers apply at the next run start, never mid-run.',
+			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
 			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). One runtime knob; the heavy lifting is the refresh and reingest jobs.',
 		mobista:
@@ -198,7 +227,9 @@
 		'pruner.run':
 			'Continuous — the worker drains new positions from the stored cursor every tick while enabled. Reads pruner.* + km_tiers at each run start.',
 		'pruner.backfill':
-			'Operational rebuild of a historical range or device set (admin/bulk). A per-device rebuild shortcut in stats views enqueues the same job — one history.',
+			'Re-prune a historical range or device set in place (band delete-and-replace, no wipe). A per-device rebuild shortcut in stats views enqueues the same job — one history.',
+		'pruner.rebuild':
+			'Destructive. Wipes km_pruned + cursor for the device set (ALL when empty), then re-prunes from from_fixtime (or full history). The result contains exactly the rebuilt window. Required after a tier change (mixed-era rule).',
 		'fuposta.refresh_views':
 			'Refresh all 10 h3 materialized views in dependency order, inside the worker — replaces the 10 staggered pg_cron entries.',
 		'fuposta.reingest':
@@ -407,6 +438,19 @@
 								placeholder="device_ids — e.g. 12, 47"
 							/>
 						</div>
+					{:else if k.kind === 'pruner.rebuild'}
+						<div class="act-params">
+							<input
+								class="paramctl"
+								bind:value={rebuildFrom}
+								placeholder="from_fixtime — empty = full history"
+							/>
+							<input
+								class="paramctl"
+								bind:value={rebuildDevices}
+								placeholder="device_ids — empty = ALL devices"
+							/>
+						</div>
 					{:else if k.kind === 'fuposta.refresh_views'}
 						<div class="act-params">
 							<input
@@ -443,13 +487,15 @@
 						>
 							Queued / running
 						</button>
-					{:else if k.kind === 'fuposta.reingest'}
+					{:else if k.kind === 'fuposta.reingest' || k.kind === 'pruner.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
 							on:click={() => queueJob(k.kind)}
 						>
-							<span class="material-icons">warning</span>Reingest…
+							<span class="material-icons">warning</span>{k.kind === 'pruner.rebuild'
+								? 'Rebuild…'
+								: 'Reingest…'}
 						</button>
 					{:else}
 						<button class="btn btn-run" disabled={busy} on:click={() => queueJob(k.kind)}>

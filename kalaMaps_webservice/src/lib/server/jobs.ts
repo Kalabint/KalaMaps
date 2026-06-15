@@ -4,6 +4,8 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
 	'pruner.run': { service: 'pruner', schedulable: false },
 	'pruner.backfill': { service: 'pruner', schedulable: false },
+	// wipes km_pruned (selected devices or all) and re-prunes — manual only
+	'pruner.rebuild': { service: 'pruner', schedulable: false },
 	'mobista.analyze': { service: 'mobista', schedulable: false },
 	'mobista.analyze_all': { service: 'mobista', schedulable: true },
 	'mobista.purge_device': { service: 'mobista', schedulable: false },

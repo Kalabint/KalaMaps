@@ -127,13 +127,13 @@ available, go ahead"). Rationale and protocol: the
 
 ## The pruner algorithm (validated)
 
-- **Despike pre-pass** — **deferred 2026-06-12**: the robust
-  pruner's persistence test + capped exit reserve already reject quick-return
-  spikes (the common case); only a self-consistent fast excursion slips
-  through, accepted until field evidence says otherwise. The despike design
-  (two-family: kinematic out-and-back + Doppler disagreement, spatial robust
-  stationary bracket, **no speed ceiling** — planes are legit) and `km_spikes`
-  stay on the shelf for when it's picked back up.
+- **Despike** — built, then **relocated to the loader
+  (was a pruner pre-pass). It runs once at ingest and flags
+  `is_spike` on `km_positions`, so pruner, h3, and trip analytics all read clean data;
+  the pruner no longer despikes (it reads `is_spike = false`). Algorithm
+  unchanged (P0 accuracy ceiling, P1 speed disagreement, P2 dwell-excursion
+  bracket, **no speed ceiling** — planes are legit). `km_spikes` stays unbuilt
+  (flag-in-place, not a separate audit table). See the loader contract.
 - **Two-state machine**: MOVING → seeded-dither decimation; STOPPED →
   frozen-ref exit (300 s window), sustained-speed confirm, confident-calm reset,
   unconditional keepalive bead. Retroactive onset flush → M1 = 0.
