@@ -241,6 +241,52 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	return pool.query<R>(text, params);
 }
 
+interface KmTier {
+	lod_level: number;
+	min_zoom: number;
+	distance_m: number;
+}
+
+// km_tiers is small and changes only on an admin tier edit (which already
+// mandates a pruner rebuild). Cache it for the process lifetime so the hot MVT
+// path resolves zoom->level without a per-tile read; restart picks up edits.
+let tierCache: KmTier[] | null = null;
+
+export async function getTiers(): Promise<KmTier[]> {
+	if (!tierCache) {
+		const r = await kmQuery<KmTier>(
+			'SELECT lod_level, min_zoom, distance_m FROM km_tiers ORDER BY lod_level'
+		);
+		tierCache = r.rows;
+	}
+	return tierCache;
+}
+
+/**
+ * Resolve the pruned-MVT tier for a zoom: the finest LOD whose min_zoom <= zoom
+ * (matching the old `ORDER BY lod_level DESC LIMIT 1` CTE), plus the snap grid
+ * size for that level. The level is inlined as a literal by buildPrunedMvtQuery
+ * so the per-level partial GiST indexes can be matched.
+ */
+export async function resolvePrunedTier(
+	z: number,
+	densityFactor: number | null
+): Promise<{ level: number; tolerance: number }> {
+	const tiers = await getTiers();
+	let match: KmTier | undefined;
+	for (const t of tiers) {
+		if (t.min_zoom <= z && (!match || t.lod_level > match.lod_level)) {
+			match = t;
+		}
+	}
+	if (!match) {
+		// No tier qualifies (zoom below the coarsest min_zoom) — use the coarsest.
+		match = tiers[0];
+	}
+	const factor = densityFactor && densityFactor > 0 ? densityFactor : 1;
+	return { level: match.lod_level, tolerance: Math.max(1, match.distance_m * factor) };
+}
+
 /**
  * Like kmQuery but raises the statement timeout to 30 s for this one query
  * (SET LOCAL inside a transaction, auto-reverts on commit). For heavy reads
@@ -256,6 +302,11 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	try {
 		await client.query('BEGIN');
 		await client.query("SET LOCAL statement_timeout = '30s'");
+		// Dense mid-zoom MVT tiles run a snap-to-grid dedup sort that overflows the
+		// stock 4 MB work_mem and spills to disk. Lift it for this query only (auto-
+		// reverts on commit) — per-query, not global, since work_mem is allocated
+		// per-sort-node-per-connection and a server-wide bump multiplies under load.
+		await client.query("SET LOCAL work_mem = '32MB'");
 		const r = await client.query<R>(text, params);
 		await client.query('COMMIT');
 		return r;

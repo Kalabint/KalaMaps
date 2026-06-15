@@ -78,36 +78,38 @@ export function buildMvtQuery(sourceTable: string): string {
 }
 
 /**
- * MVT tile query against the pruner output `km_pruned` (kalamaps_db). The zoom
- * picks the LOD level AND the snap tolerance straight from the km_tiers config
- * (level = finest lod whose min_zoom <= zoom; tolerance = that level's
- * distance_m), and a row shows when either of its axes (d_level / t_level)
- * qualifies. Snap-to-grid thinning is retained — same render-density dedup as
- * the legacy path. Runs on the kalamaps_db pool (km_pruned + km_tiers both
- * live there).
+ * MVT tile query against the pruner output `km_pruned` (kalamaps_db). The LOD
+ * level is inlined as an integer LITERAL (resolved in JS from km_tiers, see
+ * resolvePrunedTier) so the planner can match the per-level partial GiST
+ * indexes `km_pruned_geom_lodN (geom) WHERE d_level <= N` — the single-table
+ * analogue of the legacy "one physical table per LOD". A row shows when its
+ * distance axis qualifies (`d_level <= level`); the t_level keepalive beads are
+ * a rounding-error fraction and are not OR-ed in, since that defeats partial
+ * index matching. Snap-to-grid thinning is retained — same render-density dedup
+ * as the legacy path.
+ *
+ * @param level finest LOD whose min_zoom <= zoom (0 = coarsest .. 8 = finest)
  *
  * Parameters (in order):
  *   $1 z, $2 x, $3 y   integer
  *   $4 deviceIds       integer[]
  *   $5 t_start, $6 t_end  timestamptz
- *   $7 densityFactor   float (tolerance multiplier; <=0 = ×1)
+ *   $7 tolerance       float (snap grid size, pre-computed = distance_m × factor)
  *
  * Returns one row: { mvt, count_before_thinning, count_after_thinning }.
  */
-export function buildPrunedMvtQuery(): string {
+export function buildPrunedMvtQuery(level: number): string {
+	// level originates from a DB smallint via resolvePrunedTier; assert it is a
+	// plain integer before inlining (it is not bindable — a partial index only
+	// matches a literal — so it must be safe to interpolate).
+	if (!Number.isInteger(level)) {
+		throw new Error(`buildPrunedMvtQuery: level must be an integer, got ${level}`);
+	}
 	return `
         WITH bounds AS (
             SELECT
                 ST_TileEnvelope($1::integer, $2::integer, $3::integer) AS bbox_3857,
                 ST_Transform(ST_TileEnvelope($1::integer, $2::integer, $3::integer), 4326) AS bbox_4326
-        ),
-        lvl AS (
-            SELECT lod_level AS level,
-                   GREATEST(1, distance_m * CASE WHEN $7::float > 0 THEN $7::float ELSE 1 END) AS tolerance
-            FROM km_tiers
-            WHERE min_zoom <= $1::integer
-            ORDER BY lod_level DESC
-            LIMIT 1
         ),
         transformed AS (
             SELECT
@@ -117,14 +119,14 @@ export function buildPrunedMvtQuery(): string {
                 p.speed::float,
                 p.course::float AS direction,
                 ST_Transform(p.geom, 3857) AS geom_3857
-            FROM km_pruned p, bounds, lvl
+            FROM km_pruned p, bounds
             WHERE p.deviceid = ANY($4)
               AND p.fixtime BETWEEN $5 AND $6
-              AND (p.d_level <= lvl.level OR p.t_level <= lvl.level)
+              AND p.d_level <= ${level}
               AND ST_Intersects(p.geom, bounds.bbox_4326)
         ),
         snapped AS (
-            SELECT *, ST_SnapToGrid(geom_3857, (SELECT tolerance FROM lvl)) AS snapped_geom
+            SELECT *, ST_SnapToGrid(geom_3857, $7::float) AS snapped_geom
             FROM transformed
         ),
         ranked AS (

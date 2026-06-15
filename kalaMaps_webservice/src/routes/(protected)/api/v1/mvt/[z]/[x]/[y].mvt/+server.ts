@@ -4,7 +4,7 @@ import { env } from '$env/dynamic/private';
 import { kalaMapsLayerConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { pool } from '$lib/server/storage/traccarDb';
-import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
+import { kmQueryLong, resolvePrunedTier } from '$lib/server/storage/kalamapsDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
 import { buildMvtQuery, buildPrunedMvtQuery } from '$lib/server/storage/queries/mvt';
 
@@ -122,16 +122,19 @@ export async function GET(event: RequestEvent) {
 		// --- 4. Generate MVT ---
 		let result: import('pg').QueryResult;
 		if (USE_PRUNED) {
-			// km_pruned + km_tiers live in kalamaps_db. Use the 30 s timeout like
-			// the legacy path — a dense or cold tile can exceed the 5 s pool default.
-			result = await kmQueryLong(buildPrunedMvtQuery(), [
+			// km_pruned lives in kalamaps_db. The LOD level is resolved here (cached
+			// km_tiers) and inlined as a literal so the per-level partial GiST indexes
+			// can be matched; tolerance is the pre-computed snap grid size. Use the
+			// 30 s timeout — a dense or cold tile can exceed the 5 s pool default.
+			const { level, tolerance } = await resolvePrunedTier(z, densityFactor);
+			result = await kmQueryLong(buildPrunedMvtQuery(level), [
 				z,
 				x,
 				y,
 				authResult.allowedDeviceIds,
 				t_start.toISOString(),
 				t_end.toISOString(),
-				densityFactor
+				tolerance
 			]);
 		} else {
 			const query = buildMvtQuery(sourceTable);

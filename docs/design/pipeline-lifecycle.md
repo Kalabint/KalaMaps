@@ -79,7 +79,7 @@ is regenerable, segmentation output persists. Only the raw buffer rolls.
 
 **Decision: segmentation's input is `km_pruned`, reading ALL rows for the device
 regardless of `d_level`/`t_level`.** It does not use the map's zoom selector
-(`d_level <= L OR t_level <= L`); it reads the entire retained point set for the
+(`d_level <= L`); it reads the entire retained point set for the
 device — every row the pruner kept.
 
 Rationale and why this is safe:

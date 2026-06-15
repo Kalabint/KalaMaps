@@ -478,6 +478,19 @@ CREATE TABLE IF NOT EXISTS km_pruned (
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (deviceid, d_level, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (deviceid, t_level, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
+-- Per-LOD partial GiST indexes: the single-table analogue of the 9 physical LOD
+-- tables. Each holds only the rows at/coarser than its level, so a low-zoom tile
+-- (whose envelope makes the plain geom index non-selective) scans a small slice.
+-- The MVT query inlines `d_level <= N` as a LITERAL so these can be matched
+-- (see below). lod8 = whole table, served by km_pruned_geom_idx.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod0 ON km_pruned USING GIST (geom) WHERE d_level <= 0;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod1 ON km_pruned USING GIST (geom) WHERE d_level <= 1;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod2 ON km_pruned USING GIST (geom) WHERE d_level <= 2;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod3 ON km_pruned USING GIST (geom) WHERE d_level <= 3;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod4 ON km_pruned USING GIST (geom) WHERE d_level <= 4;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod5 ON km_pruned USING GIST (geom) WHERE d_level <= 5;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod6 ON km_pruned USING GIST (geom) WHERE d_level <= 6;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod7 ON km_pruned USING GIST (geom) WHERE d_level <= 7;
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (
     deviceid           integer PRIMARY KEY,
@@ -505,13 +518,32 @@ Numbering matches the built `km_tiers` seed: **0 = coarsest**
 same 9 `km_tiers` rows. Tier membership is a range check, so the MVT query is:
 
 ```sql
--- level(zoom) = max lod_level whose min_zoom <= zoom   (from km_tiers)
+-- level(zoom) = max lod_level whose min_zoom <= zoom, resolved in JS (cached
+-- km_tiers) and INLINED as an integer literal — a partial index only matches a
+-- literal, not a bind param.
 WHERE deviceid = ANY(:scope)
-  AND (d_level <= :level OR t_level <= :level)
+  AND d_level <= <level>          -- literal; matches km_pruned_geom_lodN
   AND geom && :bbox
 ```
 
-Zoom in → `:level` rises → points fade IN, never swap. The earlier
+Zoom in → `level` rises → points fade IN, never swap. **The `t_level` axis is
+NOT OR-ed into the map query.** Tested against the legacy 9-table path, the
+keepalive beads are a rounding-error fraction (~0.02% of rows) and at their
+zoom levels are already covered by nearby movement points; OR-ing a second
+column in defeats partial-index matching and forced a full-table scan (z7 over
+full history: ~7 s → ~0.55 s once dropped). `t_level` / `km_pruned_t_idx`
+remain for any future time-cadence-only consumer, but the map does not use
+them.
+
+The MVT read runs through `kmQueryLong`, which raises `work_mem` to 32 MB for
+the query (`SET LOCAL`, auto-reverts on commit). Dense mid-zoom tiles run a
+snap-to-grid dedup sort that overflows the stock 4 MB and spills to disk; the
+bump is per-query, **not** server-wide, because `work_mem` is allocated
+per-sort-node-per-connection and a global lift multiplies under concurrent tile
+load. (It removes the spill, not the per-row geometry cost — dense tiles stay
+geometry-bound.)
+
+The earlier
 single-column `lod_level` draft (`points_schema.sql`) is superseded; the
 T-axis chain remains the one piece without an experiment behind it.
 

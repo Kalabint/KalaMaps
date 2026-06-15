@@ -29,6 +29,22 @@ CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (deviceid, d_level, f
 CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (deviceid, t_level, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 
+-- Per-LOD partial GiST indexes — the single-table analogue of the 9 legacy
+-- physical LOD tables. Each holds only the rows at or coarser than its level,
+-- so a low-zoom MVT tile (whose envelope covers a huge area, making the plain
+-- geom index non-selective) scans a small slice instead of the full
+-- table. The pruned MVT query (buildPrunedMvtQuery) inlines `d_level <= N` as a
+-- LITERAL precisely so the planner can match these. lod8 is the whole table, so
+-- km_pruned_geom_idx already serves the finest level.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod0 ON km_pruned USING GIST (geom) WHERE d_level <= 0;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod1 ON km_pruned USING GIST (geom) WHERE d_level <= 1;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod2 ON km_pruned USING GIST (geom) WHERE d_level <= 2;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod3 ON km_pruned USING GIST (geom) WHERE d_level <= 3;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod4 ON km_pruned USING GIST (geom) WHERE d_level <= 4;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod5 ON km_pruned USING GIST (geom) WHERE d_level <= 5;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod6 ON km_pruned USING GIST (geom) WHERE d_level <= 6;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_lod7 ON km_pruned USING GIST (geom) WHERE d_level <= 7;
+
 -- Per-device resume cursor + carried state.
 CREATE TABLE IF NOT EXISTS km_pruner_state (
     deviceid           integer PRIMARY KEY,
