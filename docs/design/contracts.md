@@ -543,6 +543,20 @@ per-sort-node-per-connection and a global lift multiplies under concurrent tile
 load. (It removes the spill, not the per-row geometry cost — dense tiles stay
 geometry-bound.)
 
+The `kalamaps_db` pool is sized `max: 30`. This single shared pool is the
+**multi-client concurrency cap** for the whole webservice — excess tile
+requests queue rather than overwhelming Postgres, so it is also the multi-user
+backstop. Sized for the load (~5 browsers each painting a ~15-tile
+viewport ≈ 75 simultaneous requests): 30 slots ≈ 6 per browser, vs the old
+`max: 5` that starved a single viewport (one slot per browser → a 5 s
+staircase; with the bump, 75 requests finish in ~1.8 s). The cap is bounded by
+the cluster's connection budget (`max_connections=100`, ~3 reserved), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
+holds ~20), NOT by RAM (30 × 32 MB work_mem ≈ 1 GB) and NOT directly
+by the CPU core count — geometry-bound heavy tiles are CPU-bound past ~12 concurrent,
+so the extra slots exist to keep light/empty tiles from queuing behind the
+heavy ones, not to speed the heavy ones. Going higher only oversubscribes the
+cores and erodes the budget other clients need.
+
 The earlier
 single-column `lod_level` draft (`points_schema.sql`) is superseded; the
 T-axis chain remains the one piece without an experiment behind it.

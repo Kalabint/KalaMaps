@@ -209,7 +209,16 @@ async function bootstrap(): Promise<pg.Pool> {
 		user: dbConfig.user,
 		password: dbConfig.password,
 		database: APP_DB_NAME,
-		max: 5,
+		// Shared concurrency cap for ALL clients of this webservice against
+		// kalamaps_db — the per-pool max IS the multi-client backstop (excess tile
+		// requests queue, never overwhelm Postgres). Sized for ~5 browsers each
+		// painting a viewport (~15 tiles): 30 slots ≈ 6 per browser vs 1 at the old
+		// max=5. Bounded by the shared cluster budget (max_connections=100, ~3
+		// reserved, Traccar JDBC holds ~20), not RAM (30 × 32 MB work_mem ≈ 1 GB of
+		// total memory) and not directly cores — geometry-bound heavy tiles are
+		// CPU-bound past ~12 anyway; the headroom keeps light/empty tiles from
+		// queuing behind them.
+		max: 30,
 		idleTimeoutMillis: dbConfig.idleTimeoutMillis,
 		statement_timeout: dbConfig.statement_timeout
 	});
