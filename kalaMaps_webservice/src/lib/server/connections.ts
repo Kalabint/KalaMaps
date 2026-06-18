@@ -1,4 +1,5 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { oidcConfig, bustOidcCache } from '$lib/server/config';
 
 /**
  * km_connections — external systems KalaMaps talks to: a Traccar data source
@@ -21,6 +22,7 @@ export interface ConnectionView {
 	oidcIssuer: string | null;
 	oidcClientId: string | null;
 	hasOidcSecret: boolean;
+	oidcRedirectUri: string | null;
 	oidcEnabled: boolean;
 	enabled: boolean;
 	createdAt: string;
@@ -35,6 +37,7 @@ interface ConnectionRow {
 	oidc_issuer: string | null;
 	oidc_client_id: string | null;
 	oidc_client_secret: string | null;
+	oidc_redirect_uri: string | null;
 	oidc_enabled: boolean;
 	enabled: boolean;
 	created_at: Date;
@@ -50,6 +53,7 @@ function toView(r: ConnectionRow): ConnectionView {
 		oidcIssuer: r.oidc_issuer,
 		oidcClientId: r.oidc_client_id,
 		hasOidcSecret: r.oidc_client_secret !== null && r.oidc_client_secret !== '',
+		oidcRedirectUri: r.oidc_redirect_uri,
 		oidcEnabled: r.oidc_enabled,
 		enabled: r.enabled,
 		createdAt: r.created_at.toISOString()
@@ -82,6 +86,7 @@ export interface ConnectionInput {
 	oidcIssuer?: string | null;
 	oidcClientId?: string | null;
 	oidcClientSecret?: string | null;
+	oidcRedirectUri?: string | null;
 	oidcEnabled?: boolean;
 	enabled?: boolean;
 }
@@ -90,8 +95,8 @@ export async function upsertConnection(input: ConnectionInput): Promise<void> {
 	await kmQuery(
 		`INSERT INTO km_connections
 		   (server_id, name, api_url, internal_base, service_token,
-		    oidc_issuer, oidc_client_id, oidc_client_secret, oidc_enabled, enabled)
-		 VALUES ($1, COALESCE($2,''), $3, $4, $5, $6, $7, $8, COALESCE($9,false), COALESCE($10,false))
+		    oidc_issuer, oidc_client_id, oidc_client_secret, oidc_redirect_uri, oidc_enabled, enabled)
+		 VALUES ($1, COALESCE($2,''), $3, $4, $5, $6, $7, $8, $9, COALESCE($10,false), COALESCE($11,false))
 		 ON CONFLICT (server_id) DO UPDATE SET
 		   name          = COALESCE($2, km_connections.name),
 		   api_url       = $3,
@@ -101,8 +106,9 @@ export async function upsertConnection(input: ConnectionInput): Promise<void> {
 		   oidc_issuer    = $6,
 		   oidc_client_id = $7,
 		   oidc_client_secret = COALESCE(NULLIF($8, ''), km_connections.oidc_client_secret),
-		   oidc_enabled = COALESCE($9, km_connections.oidc_enabled),
-		   enabled      = COALESCE($10, km_connections.enabled)`,
+		   oidc_redirect_uri = $9,
+		   oidc_enabled = COALESCE($10, km_connections.oidc_enabled),
+		   enabled      = COALESCE($11, km_connections.enabled)`,
 		[
 			input.serverId,
 			input.name ?? null,
@@ -112,10 +118,14 @@ export async function upsertConnection(input: ConnectionInput): Promise<void> {
 			input.oidcIssuer ?? null,
 			input.oidcClientId ?? null,
 			input.oidcClientSecret ?? null,
+			input.oidcRedirectUri ?? null,
 			input.oidcEnabled ?? null,
 			input.enabled ?? null
 		]
 	);
+	// DB-stored OIDC config is cached in-process (discovery doc); invalidate so a
+	// connection edit takes effect without a restart.
+	bustOidcCache();
 }
 
 export async function deleteConnection(serverId: string): Promise<void> {
@@ -130,6 +140,7 @@ export interface OidcProvider {
 	issuer: string;
 	clientId: string;
 	clientSecret: string;
+	redirectUri: string;
 	internalBase: string | null;
 }
 
@@ -146,6 +157,44 @@ export async function getOidcProvider(): Promise<OidcProvider | null> {
 		issuer: row.oidc_issuer!,
 		clientId: row.oidc_client_id!,
 		clientSecret: row.oidc_client_secret ?? '',
+		redirectUri: row.oidc_redirect_uri ?? '',
 		internalBase: row.internal_base
+	};
+}
+
+/**
+ * Effective OIDC config for the login/callback paths: the DB-configured provider
+ * if one is enabled, else the legacy `.env` values (transitional — env keeps the
+ * currently-working OIDC alive until an admin configures a connection in the
+ * server-manager UI, after which the DB row wins).
+ */
+export interface EffectiveOidc {
+	enabled: boolean;
+	clientId: string;
+	clientSecret: string;
+	issuer: string;
+	internalBase: string;
+	redirectUri: string;
+}
+
+export async function resolveOidcConfig(): Promise<EffectiveOidc> {
+	const db = await getOidcProvider();
+	if (db) {
+		return {
+			enabled: true,
+			clientId: db.clientId,
+			clientSecret: db.clientSecret,
+			issuer: db.issuer,
+			internalBase: db.internalBase || db.issuer,
+			redirectUri: db.redirectUri
+		};
+	}
+	return {
+		enabled: oidcConfig.enabled,
+		clientId: oidcConfig.clientId,
+		clientSecret: oidcConfig.clientSecret,
+		issuer: oidcConfig.issuerUrl,
+		internalBase: oidcConfig.internalBase,
+		redirectUri: oidcConfig.redirectUri
 	};
 }

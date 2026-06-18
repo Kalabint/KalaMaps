@@ -75,26 +75,45 @@ interface OidcDiscovery {
 	jwks_uri: string;
 }
 
-let _oidcDiscovery: OidcDiscovery | null = null;
+// Discovery docs cached per internal base (DB config can have several providers
+// over time). bustOidcCache() clears it when a connection is edited.
+const _oidcDiscovery = new Map<string, OidcDiscovery>();
 
-/** Fetch and cache the OIDC discovery document from the internal Traccar URL. */
-export async function getOidcDiscovery(): Promise<OidcDiscovery> {
-	if (_oidcDiscovery) return _oidcDiscovery;
-	const base = oidcConfig.internalBase;
-	const resp = await fetch(`${base}/.well-known/openid-configuration`);
+/** Fetch and cache the OIDC discovery document from the given internal base. */
+export async function getOidcDiscovery(internalBase: string): Promise<OidcDiscovery> {
+	const cached = _oidcDiscovery.get(internalBase);
+	if (cached) return cached;
+	const resp = await fetch(`${internalBase}/.well-known/openid-configuration`);
 	if (!resp.ok) {
 		throw new Error(`OIDC discovery failed: ${resp.status} ${resp.statusText}`);
 	}
-	_oidcDiscovery = (await resp.json()) as OidcDiscovery;
-	return _oidcDiscovery;
+	const doc = (await resp.json()) as OidcDiscovery;
+	_oidcDiscovery.set(internalBase, doc);
+	return doc;
+}
+
+/** Invalidate the cached discovery docs (called when OIDC config is written). */
+export function bustOidcCache(): void {
+	_oidcDiscovery.clear();
 }
 
 /**
- * Rewrite a discovered endpoint URL to use the internal base URL.
- * Discovery returns external URLs (browser-facing host); server-side calls must
- * use the internal container address.
+ * Rewrite a discovered endpoint URL to use the internal base host.
+ * Discovery returns external (browser-facing) URLs; server-side calls must use
+ * the internal container address. Anchored on the URL ORIGIN — only an endpoint
+ * whose origin matches the issuer's is rewritten, so an issuer string appearing
+ * in a path/query is never touched (an unanchored string-replace could).
  */
-export function toInternalUrl(externalUrl: string): string {
-	if (!oidcConfig.internalBase || !oidcConfig.issuerUrl) return externalUrl;
-	return externalUrl.replace(oidcConfig.issuerUrl, oidcConfig.internalBase);
+export function toInternalUrl(externalUrl: string, issuer: string, internalBase: string): string {
+	if (!issuer || !internalBase) return externalUrl;
+	try {
+		const u = new URL(externalUrl);
+		if (u.origin !== new URL(issuer).origin) return externalUrl;
+		const int = new URL(internalBase);
+		u.protocol = int.protocol;
+		u.host = int.host;
+		return u.toString();
+	} catch {
+		return externalUrl;
+	}
 }

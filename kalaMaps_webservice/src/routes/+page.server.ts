@@ -1,7 +1,8 @@
 import { isValidRedirectPath } from '$lib/server/security/redirect';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
-import { oidcConfig, getOidcDiscovery } from '$lib/server/config';
+import { getOidcDiscovery } from '$lib/server/config';
+import { resolveOidcConfig } from '$lib/server/connections';
 import { env } from '$env/dynamic/public';
 import { logger } from '$lib/logger';
 import {
@@ -55,10 +56,11 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	}
 
 	// OIDC discovery is optional — local login must work with Traccar absent
+	const oidc = await resolveOidcConfig();
 	let discovery: Awaited<ReturnType<typeof getOidcDiscovery>> | null = null;
-	if (oidcConfig.enabled) {
+	if (oidc.enabled) {
 		try {
-			discovery = await getOidcDiscovery();
+			discovery = await getOidcDiscovery(oidc.internalBase);
 		} catch {
 			// Discovery failed — OIDC button is hidden, local login still works
 		}
@@ -77,10 +79,10 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	return {
 		needsSetup,
 		registrationEnabled: !needsSetup && (await registrationEnabled()),
-		oidcEnabled: oidcConfig.enabled && discovery !== null,
+		oidcEnabled: oidc.enabled && discovery !== null,
 		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
-		oidcClientId: oidcConfig.clientId,
-		oidcRedirectUri: oidcConfig.redirectUri,
+		oidcClientId: oidc.clientId,
+		oidcRedirectUri: oidc.redirectUri,
 		version: env.PUBLIC_KALAMAPS_VERSION || 'v3.1'
 	};
 };

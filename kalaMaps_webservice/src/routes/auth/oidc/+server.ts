@@ -1,20 +1,22 @@
 import { isValidRedirectPath } from '$lib/server/security/redirect';
 import { redirect, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, getOidcDiscovery } from '$lib/server/config';
+import { getOidcDiscovery } from '$lib/server/config';
+import { resolveOidcConfig } from '$lib/server/connections';
 import { randomUUID } from 'crypto';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
-	if (!oidcConfig.enabled) {
+	const oidc = await resolveOidcConfig();
+	if (!oidc.enabled) {
 		throw error(404, 'OIDC is not enabled');
 	}
 
 	const state = randomUUID();
-	const discovery = await getOidcDiscovery();
+	const discovery = await getOidcDiscovery(oidc.internalBase);
 	const authUrl = new URL(discovery.authorization_endpoint);
 
-	authUrl.searchParams.set('client_id', oidcConfig.clientId);
-	authUrl.searchParams.set('redirect_uri', oidcConfig.redirectUri);
+	authUrl.searchParams.set('client_id', oidc.clientId);
+	authUrl.searchParams.set('redirect_uri', oidc.redirectUri);
 	authUrl.searchParams.set('response_type', 'code');
 	authUrl.searchParams.set('scope', 'openid profile email');
 	authUrl.searchParams.set('state', state);

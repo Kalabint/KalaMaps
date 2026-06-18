@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	oidc_issuer text,
 	oidc_client_id text,
 	oidc_client_secret text,
+	oidc_redirect_uri text,
 	oidc_enabled boolean NOT NULL DEFAULT false,
 	-- gates the loader fetch for the data-source role
 	enabled boolean NOT NULL DEFAULT false,

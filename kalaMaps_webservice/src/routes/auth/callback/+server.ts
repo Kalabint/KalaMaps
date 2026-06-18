@@ -1,7 +1,8 @@
 import { isValidRedirectPath } from '$lib/server/security/redirect';
 import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
+import { traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
+import { resolveOidcConfig } from '$lib/server/connections';
 import { logger } from '$lib/logger';
 import {
 	SESSION_COOKIE,
@@ -16,7 +17,8 @@ import { importDevicesForUser } from '$lib/server/devices';
 import { audit } from '$lib/server/security/audit';
 
 export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
-	if (!oidcConfig.enabled) {
+	const oidc = await resolveOidcConfig();
+	if (!oidc.enabled) {
 		throw error(404, 'OIDC is not enabled');
 	}
 
@@ -47,12 +49,10 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	cookies.delete('oidc_state', { path: '/' });
 
 	try {
-		const credentials = Buffer.from(`${oidcConfig.clientId}:${oidcConfig.clientSecret}`).toString(
-			'base64'
-		);
+		const credentials = Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString('base64');
 
-		const discovery = await getOidcDiscovery();
-		const tokenEndpoint = toInternalUrl(discovery.token_endpoint);
+		const discovery = await getOidcDiscovery(oidc.internalBase);
+		const tokenEndpoint = toInternalUrl(discovery.token_endpoint, oidc.issuer, oidc.internalBase);
 
 		// Exchange authorization code for access token
 		const tokenResponse = await fetch(tokenEndpoint, {
@@ -64,8 +64,8 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			body: new URLSearchParams({
 				grant_type: 'authorization_code',
 				code: code,
-				redirect_uri: oidcConfig.redirectUri,
-				client_id: oidcConfig.clientId
+				redirect_uri: oidc.redirectUri,
+				client_id: oidc.clientId
 			}).toString()
 		});
 
@@ -100,7 +100,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		}
 
 		// Fetch the user profile from the OIDC userinfo endpoint
-		const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
+		const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint, oidc.issuer, oidc.internalBase);
 		const userInfoResponse = await fetch(userInfoUrl, {
 			headers: { Authorization: `Bearer ${accessToken}` }
 		});
@@ -116,7 +116,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
 		const user = await upsertOidcUser(
 			{
-				issuer: oidcConfig.issuerUrl,
+				issuer: oidc.issuer,
 				sub: profile.sub,
 				name: profile.name ?? '',
 				email: profile.email ?? ''
