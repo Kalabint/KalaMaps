@@ -4,7 +4,7 @@
 
 	export let data;
 
-	const SERVICES = ['pruner', 'fuposta', 'mobista'] as const;
+	const SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
 
 	function isActive(href: string): boolean {
 		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');

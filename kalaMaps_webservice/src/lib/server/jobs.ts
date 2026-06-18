@@ -2,6 +2,9 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 /** Known job kinds and which params they accept (loose validation). */
 export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
+	// demand path: page a device/time range into km_positions, despike it, and
+	// signal done = "data available, go ahead" to the requesting consumer
+	'loader.fetch': { service: 'loader', schedulable: false },
 	'pruner.run': { service: 'pruner', schedulable: false },
 	'pruner.backfill': { service: 'pruner', schedulable: false },
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only

@@ -11,7 +11,7 @@ export interface SettingSchema {
 	min?: number;
 	max?: number;
 	description: string;
-	consumer: 'pruner' | 'fuposta' | 'mobista' | 'webservice';
+	consumer: 'loader' | 'pruner' | 'fuposta' | 'mobista' | 'webservice';
 }
 
 export const SETTINGS_REGISTRY: SettingSchema[] = [
@@ -30,6 +30,22 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		description:
 			'Auto-enable new OIDC accounts. When false (approval mode), first-time OIDC users are created disabled and an admin must enable them under Users.',
 		consumer: 'webservice'
+	},
+	{
+		key: 'loader.enabled',
+		type: 'boolean',
+		default: false,
+		description:
+			'The Traccar client fetches into km_positions when true. Default false: needs an admin-scope Traccar service token (LOADER_TRACCAR_TOKEN) provisioned first, else it idles (heartbeats only).',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.retention_enabled',
+		type: 'boolean',
+		default: false,
+		description:
+			'Drop km_positions rows older than the 1-year rolling buffer each tick. Default false until the full-history/re-enable flows are stable and the buffer is proven to cover the slowest consumer (contract open point 3).',
+		consumer: 'loader'
 	},
 	{
 		key: 'pruner.enabled',

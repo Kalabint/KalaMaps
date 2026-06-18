@@ -14,3 +14,5 @@ says what comes next; these say how and why.
 - [Service Contracts](contracts.html) — DB DDL, HTTP API, LISTEN/NOTIFY, job kinds, per-device consent
 - [Pipeline Coordination](pipeline-coordination.html) — task model hierarchy, seeding (two-edge cursor), despike-in-loader, consumer watermarks
 - [Pipeline Lifecycle](pipeline-lifecycle.html) — bootstrap → rolling buffer, processing hierarchy, reprocessing friction (authoritative end-to-end model)
+- [Auth / Loader-Credential / Multi-Server](auth-loader-multiserver.html) — local-floor identity, OIDC + per-server creds in DB, the loader's read-only service token, `km_positions` composite multi-server keying
+- [Loader & Control Plane (current)](loader-control-plane.html) — the redefined loader I/O, three-plane split + authz invariant, lean control-plane tables (jobs-as-log, no `km_loader_state`/`km_workers`/NOTIFY), in-process `/health` liveness

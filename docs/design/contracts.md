@@ -333,6 +333,13 @@ for the `start.sh &` silent-ingestor-death class of failure.
 
 ## Loader contract
 
+> **Superseded (2026-06-19).** This section predates the loader redesign.
+> The current model — `km_connections` config, derived cursor (no
+> `km_loader_state`), poll-only (no `km_data_available`), in-process `/health`
+> (no `km_workers`), server-manager device sync, and the ingestion-vs-read scope
+> invariant — is in [Loader & Control Plane](loader-control-plane.html). Kept
+> here for the decision history.
+
 Source: Traccar REST API (`/api/devices`, `/api/positions?deviceId=&from=&to=`).
 Env (class 1): API URL + a Traccar service token with admin scope (it must see
 all devices). Conversions happen **once, at the door**: speed knots → km/h,
