@@ -28,15 +28,17 @@ Companion docs: [identity & access](identity-and-access.html),
 >   connection in the UI, no `.env`), **not** multi-server. The built loader
 >   currently reads its Traccar creds from `.env`; under C6 it reads them from
 >   `km_connections` — a real rework, still to do.
-> - **§4 multi-server *keying* is DEFERRED (confirmed hypothetical).** One Traccar,
->   no second on the roadmap. Do **not** read K1–K3 (composite
->   `(server_id, device_id, id)`) as a backlog. The built loader stays
->   single-Traccar with the `(deviceid, id)` key; because there is no data yet,
->   adding `server_id` later is a no-data migration, so deferring costs nothing.
->   If a second Traccar ever becomes real, the genuinely-open calls are:
->   `server_id` type (use a text slug), device-grant provisioning under a
->   decoupled IdP, and the live-layer auth model for local users — none of which
->   §6 currently lists.
+> - **§4 multi-server *keying* is now COMMITTED (reversed).** One
+>   Traccar today, but `server_id` is added to all four position/identity tables
+>   now — `km_positions`/`km_pruned` (greenfield) and `km_devices`/
+>   `km_device_access` (built, bundled with their rework). Done **fully**: real
+>   composite PKs, `deviceid` unified to `bigint`, and every `PARTITION BY
+>   deviceid`/`WHERE deviceid`/upsert key rewritten in the same pass — a
+>   `server_id` column outside the key is the worst outcome. `server_id` = a text
+>   slug from `km_connections`. Rationale is *not* "multi-server is real" — it is
+>   "the auth tables are being reworked anyway, so it is not a standalone
+>   migration." Details + the full build disposition:
+>   [loader & control plane](loader-control-plane.html).
 
 ## 1. Authentication & identity
 
