@@ -1,0 +1,151 @@
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+
+/**
+ * km_connections — external systems KalaMaps talks to: a Traccar data source
+ * and/or an OIDC IdP, roles by nullable column. The server-manager UI owns CRUD
+ * here; the loader reads data-source rows in Python (not via this module), and
+ * the auth layer reads the enabled IdP row server-side for token exchange.
+ *
+ * Secrets (`service_token`, `oidc_client_secret`) are WRITE-ONLY: the list/read
+ * surface never returns them, only `has*` presence flags. `getOidcProvider` is
+ * the one server-only path that returns `oidc_client_secret`, for the callback.
+ */
+
+/** Public shape — secrets redacted to presence flags. Safe for the admin UI. */
+export interface ConnectionView {
+	serverId: string;
+	name: string;
+	apiUrl: string | null;
+	internalBase: string | null;
+	hasServiceToken: boolean;
+	oidcIssuer: string | null;
+	oidcClientId: string | null;
+	hasOidcSecret: boolean;
+	oidcEnabled: boolean;
+	enabled: boolean;
+	createdAt: string;
+}
+
+interface ConnectionRow {
+	server_id: string;
+	name: string;
+	api_url: string | null;
+	internal_base: string | null;
+	service_token: string | null;
+	oidc_issuer: string | null;
+	oidc_client_id: string | null;
+	oidc_client_secret: string | null;
+	oidc_enabled: boolean;
+	enabled: boolean;
+	created_at: Date;
+}
+
+function toView(r: ConnectionRow): ConnectionView {
+	return {
+		serverId: r.server_id,
+		name: r.name,
+		apiUrl: r.api_url,
+		internalBase: r.internal_base,
+		hasServiceToken: r.service_token !== null && r.service_token !== '',
+		oidcIssuer: r.oidc_issuer,
+		oidcClientId: r.oidc_client_id,
+		hasOidcSecret: r.oidc_client_secret !== null && r.oidc_client_secret !== '',
+		oidcEnabled: r.oidc_enabled,
+		enabled: r.enabled,
+		createdAt: r.created_at.toISOString()
+	};
+}
+
+export async function listConnections(): Promise<ConnectionView[]> {
+	const r = await kmQuery<ConnectionRow>('SELECT * FROM km_connections ORDER BY server_id');
+	return r.rows.map(toView);
+}
+
+export async function getConnection(serverId: string): Promise<ConnectionView | null> {
+	const r = await kmQuery<ConnectionRow>('SELECT * FROM km_connections WHERE server_id = $1', [
+		serverId
+	]);
+	return r.rowCount === 0 ? null : toView(r.rows[0]);
+}
+
+/**
+ * Upsert a connection. Secret fields are only written when a non-empty value is
+ * supplied — passing `undefined`/`null`/'' leaves the stored secret untouched,
+ * so the UI can save edits without re-sending (or wiping) a secret it never sees.
+ */
+export interface ConnectionInput {
+	serverId: string;
+	name?: string;
+	apiUrl?: string | null;
+	internalBase?: string | null;
+	serviceToken?: string | null;
+	oidcIssuer?: string | null;
+	oidcClientId?: string | null;
+	oidcClientSecret?: string | null;
+	oidcEnabled?: boolean;
+	enabled?: boolean;
+}
+
+export async function upsertConnection(input: ConnectionInput): Promise<void> {
+	await kmQuery(
+		`INSERT INTO km_connections
+		   (server_id, name, api_url, internal_base, service_token,
+		    oidc_issuer, oidc_client_id, oidc_client_secret, oidc_enabled, enabled)
+		 VALUES ($1, COALESCE($2,''), $3, $4, $5, $6, $7, $8, COALESCE($9,false), COALESCE($10,false))
+		 ON CONFLICT (server_id) DO UPDATE SET
+		   name          = COALESCE($2, km_connections.name),
+		   api_url       = $3,
+		   internal_base = $4,
+		   -- secret: keep existing when the incoming value is NULL/empty
+		   service_token = COALESCE(NULLIF($5, ''), km_connections.service_token),
+		   oidc_issuer    = $6,
+		   oidc_client_id = $7,
+		   oidc_client_secret = COALESCE(NULLIF($8, ''), km_connections.oidc_client_secret),
+		   oidc_enabled = COALESCE($9, km_connections.oidc_enabled),
+		   enabled      = COALESCE($10, km_connections.enabled)`,
+		[
+			input.serverId,
+			input.name ?? null,
+			input.apiUrl ?? null,
+			input.internalBase ?? null,
+			input.serviceToken ?? null,
+			input.oidcIssuer ?? null,
+			input.oidcClientId ?? null,
+			input.oidcClientSecret ?? null,
+			input.oidcEnabled ?? null,
+			input.enabled ?? null
+		]
+	);
+}
+
+export async function deleteConnection(serverId: string): Promise<void> {
+	await kmQuery('DELETE FROM km_connections WHERE server_id = $1', [serverId]);
+}
+
+/** Server-only: the enabled IdP row WITH its client secret, for OIDC token
+ * exchange. Returns null when no IdP is configured/enabled. Single provider in
+ * practice (lowest server_id wins if several are enabled). */
+export interface OidcProvider {
+	serverId: string;
+	issuer: string;
+	clientId: string;
+	clientSecret: string;
+	internalBase: string | null;
+}
+
+export async function getOidcProvider(): Promise<OidcProvider | null> {
+	const r = await kmQuery<ConnectionRow>(
+		`SELECT * FROM km_connections
+		 WHERE oidc_enabled = true AND oidc_issuer IS NOT NULL AND oidc_client_id IS NOT NULL
+		 ORDER BY server_id LIMIT 1`
+	);
+	if (r.rowCount === 0) return null;
+	const row = r.rows[0];
+	return {
+		serverId: row.server_id,
+		issuer: row.oidc_issuer!,
+		clientId: row.oidc_client_id!,
+		clientSecret: row.oidc_client_secret ?? '',
+		internalBase: row.internal_base
+	};
+}

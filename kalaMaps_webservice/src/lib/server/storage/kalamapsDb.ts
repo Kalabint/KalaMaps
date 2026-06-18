@@ -86,6 +86,31 @@ CREATE TABLE IF NOT EXISTS km_settings (
 	updated_by bigint REFERENCES km_users(id) ON DELETE SET NULL
 );
 
+-- External systems KalaMaps connects to: a Traccar data source and/or an OIDC
+-- IdP, roles by NULLable column (Traccar fills both halves; an Authentik-style
+-- IdP only the OIDC half). The server-manager UI owns it; the loader reads
+-- data-source rows for creds, the auth layer reads IdP rows for OIDC config.
+-- server_id is a stable text slug and IS the multi-server key carried into
+-- km_positions / km_devices / km_device_access / km_pruned. Secrets are
+-- plaintext for now (AES-256-GCM is the planned upgrade); never returned by the
+-- read API (write-only).
+CREATE TABLE IF NOT EXISTS km_connections (
+	server_id text PRIMARY KEY,
+	name text NOT NULL DEFAULT '',
+	-- data-source role (Traccar REST) — NULL if the row is not a data source
+	api_url text,
+	internal_base text,
+	service_token text,
+	-- IdP role (OIDC) — NULL if the row is not an IdP
+	oidc_issuer text,
+	oidc_client_id text,
+	oidc_client_secret text,
+	oidc_enabled boolean NOT NULL DEFAULT false,
+	-- gates the loader fetch for the data-source role
+	enabled boolean NOT NULL DEFAULT false,
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- LOD pyramid (zoom -> lod_level + pruner D/T per tier)
 CREATE TABLE IF NOT EXISTS km_tiers (
 	lod_level int PRIMARY KEY,
