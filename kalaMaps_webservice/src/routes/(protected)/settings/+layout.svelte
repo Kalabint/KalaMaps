@@ -46,6 +46,13 @@
 				{#if page.data.user?.isAdmin}
 					<div class="sb-group">
 						<div class="sb-grouplabel"><span class="material-icons">lock</span>Control Plane</div>
+						<a
+							class="nav-item"
+							href="/settings/connections"
+							class:active={isActive('/settings/connections')}
+						>
+							<span class="material-icons">hub</span><span class="label">Connections</span>
+						</a>
 						<a class="nav-item" href="/settings/jobs" class:active={isActive('/settings/jobs')}>
 							<span class="material-icons">playlist_play</span><span class="label">Jobs</span>
 							{#if data.sidebar.runningJobs > 0}<span class="badge run"

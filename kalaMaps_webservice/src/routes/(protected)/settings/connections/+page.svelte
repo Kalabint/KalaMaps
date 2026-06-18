@@ -1,0 +1,329 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import type { PageData, ActionData } from './$types';
+
+	export let data: PageData;
+	export let form: ActionData;
+
+	type ConnView = PageData['connections'][number];
+
+	type Draft = {
+		serverId: string;
+		name: string;
+		apiUrl: string;
+		internalBase: string;
+		oidcIssuer: string;
+		oidcClientId: string;
+		oidcRedirectUri: string;
+		oidcEnabled: boolean;
+		enabled: boolean;
+	};
+
+	const empty = (): Draft => ({
+		serverId: '',
+		name: '',
+		apiUrl: '',
+		internalBase: '',
+		oidcIssuer: '',
+		oidcClientId: '',
+		oidcRedirectUri: '',
+		oidcEnabled: false,
+		enabled: false
+	});
+
+	let draft: Draft = empty();
+	let editing = false;
+
+	function edit(c: ConnView) {
+		draft = {
+			serverId: c.serverId,
+			name: c.name,
+			apiUrl: c.apiUrl ?? '',
+			internalBase: c.internalBase ?? '',
+			oidcIssuer: c.oidcIssuer ?? '',
+			oidcClientId: c.oidcClientId ?? '',
+			oidcRedirectUri: c.oidcRedirectUri ?? '',
+			oidcEnabled: c.oidcEnabled,
+			enabled: c.enabled
+		};
+		editing = true;
+	}
+	function reset() {
+		draft = empty();
+		editing = false;
+	}
+</script>
+
+<div class="page">
+	<header>
+		<h1>Connections</h1>
+		<p class="sub">
+			External systems KalaMaps talks to — a Traccar data source and/or an OIDC identity provider.
+			One row can be both. The loader reads the data-source token; the login page reads the OIDC
+			config. Secrets are write-only: leave a secret field blank to keep the stored value.
+		</p>
+	</header>
+
+	{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
+	{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
+	{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
+	{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
+
+	<section class="list">
+		{#if data.connections.length === 0}
+			<p class="empty">No connections yet. Add a Traccar server below to enable the loader and OIDC login.</p>
+		{/if}
+		{#each data.connections as c (c.serverId)}
+			<div class="row">
+				<div class="ident">
+					<span class="slug">{c.serverId}</span>
+					{#if c.name}<span class="name">{c.name}</span>{/if}
+				</div>
+				<div class="roles">
+					{#if c.apiUrl}
+						<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
+					{/if}
+					{#if c.oidcIssuer}
+						<span class="tag" class:on={c.oidcEnabled}>oidc{c.oidcEnabled ? '' : ' (off)'}</span>
+					{/if}
+					{#if c.hasServiceToken}<span class="tag key">token</span>{/if}
+					{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
+				</div>
+				<div class="acts">
+					<button type="button" on:click={() => edit(c)}>Edit</button>
+					<form
+						method="POST"
+						action="?/delete"
+						use:enhance={() => async ({ update }) => { await update(); reset(); }}
+					>
+						<input type="hidden" name="serverId" value={c.serverId} />
+						<button type="submit" class="danger">Delete</button>
+					</form>
+				</div>
+			</div>
+		{/each}
+	</section>
+
+	<section class="editor">
+		<h2>{editing ? `Edit “${draft.serverId}”` : 'Add connection'}</h2>
+		<form
+			method="POST"
+			action="?/save"
+			use:enhance={() => async ({ result, update }) => {
+				await update({ reset: false });
+				if (result.type === 'success') reset();
+			}}
+		>
+			<label>
+				<span>Server id (slug)</span>
+				<input
+					name="serverId"
+					bind:value={draft.serverId}
+					readonly={editing}
+					placeholder="e.g. traccar"
+					autocomplete="off"
+				/>
+			</label>
+			<label>
+				<span>Name</span>
+				<input name="name" bind:value={draft.name} placeholder="Display name" autocomplete="off" />
+			</label>
+
+			<fieldset>
+				<legend>Data source (Traccar REST)</legend>
+				<label>
+					<span>API URL</span>
+					<input name="apiUrl" bind:value={draft.apiUrl} placeholder="http://traccar_server:8082/api" autocomplete="off" />
+				</label>
+				<label>
+					<span>Internal base</span>
+					<input name="internalBase" bind:value={draft.internalBase} placeholder="container-to-container host (optional)" autocomplete="off" />
+				</label>
+				<label>
+					<span>Service token</span>
+					<input name="serviceToken" type="password" placeholder={editing ? '•••• (blank keeps current)' : 'read-only service-user token'} autocomplete="new-password" />
+				</label>
+				<label class="check">
+					<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
+					<span>Enabled — the loader fetches positions from this server</span>
+				</label>
+			</fieldset>
+
+			<fieldset>
+				<legend>Identity provider (OIDC)</legend>
+				<label>
+					<span>Issuer</span>
+					<input name="oidcIssuer" bind:value={draft.oidcIssuer} placeholder="https://traccar.example" autocomplete="off" />
+				</label>
+				<label>
+					<span>Client id</span>
+					<input name="oidcClientId" bind:value={draft.oidcClientId} autocomplete="off" />
+				</label>
+				<label>
+					<span>Client secret</span>
+					<input name="oidcClientSecret" type="password" placeholder={editing ? '•••• (blank keeps current)' : ''} autocomplete="new-password" />
+				</label>
+				<label>
+					<span>Redirect URI</span>
+					<input name="oidcRedirectUri" bind:value={draft.oidcRedirectUri} placeholder="https://host/auth/callback" autocomplete="off" />
+				</label>
+				<label class="check">
+					<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
+					<span>Enabled — show the OIDC login button</span>
+				</label>
+			</fieldset>
+
+			<div class="formacts">
+				<button type="submit" class="primary">{editing ? 'Save changes' : 'Add connection'}</button>
+				{#if editing}<button type="button" on:click={reset}>Cancel</button>{/if}
+			</div>
+		</form>
+	</section>
+</div>
+
+<style>
+	.page {
+		max-width: 760px;
+		padding: 1.5rem;
+	}
+	h1 {
+		margin: 0 0 0.25rem;
+	}
+	.sub {
+		margin: 0 0 1rem;
+		opacity: 0.75;
+		font-size: 0.9rem;
+		line-height: 1.4;
+	}
+	.msg {
+		padding: 0.5rem 0.75rem;
+		border-radius: 6px;
+		margin: 0.5rem 0;
+		font-size: 0.9rem;
+	}
+	.msg.err {
+		background: rgba(220, 60, 60, 0.15);
+		color: #e88;
+	}
+	.msg.ok {
+		background: rgba(60, 180, 90, 0.15);
+		color: #8d8;
+	}
+	.empty {
+		opacity: 0.6;
+		font-style: italic;
+	}
+	.row {
+		display: flex;
+		align-items: center;
+		gap: 1rem;
+		padding: 0.6rem 0;
+		border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+	}
+	.ident {
+		display: flex;
+		flex-direction: column;
+		min-width: 9rem;
+	}
+	.slug {
+		font-family: monospace;
+		font-weight: 600;
+	}
+	.name {
+		font-size: 0.8rem;
+		opacity: 0.7;
+	}
+	.roles {
+		display: flex;
+		gap: 0.4rem;
+		flex: 1;
+		flex-wrap: wrap;
+	}
+	.tag {
+		font-size: 0.72rem;
+		padding: 0.1rem 0.45rem;
+		border-radius: 999px;
+		background: rgba(128, 128, 128, 0.2);
+		opacity: 0.7;
+	}
+	.tag.on {
+		background: rgba(60, 160, 90, 0.25);
+		opacity: 1;
+	}
+	.tag.key {
+		background: rgba(120, 120, 200, 0.25);
+		opacity: 0.9;
+	}
+	.acts {
+		display: flex;
+		gap: 0.4rem;
+	}
+	.acts form {
+		display: inline;
+	}
+	button {
+		cursor: pointer;
+		padding: 0.35rem 0.7rem;
+		border-radius: 6px;
+		border: 1px solid rgba(128, 128, 128, 0.4);
+		background: transparent;
+		color: inherit;
+		font-size: 0.85rem;
+	}
+	button.primary {
+		background: rgba(70, 120, 220, 0.9);
+		border-color: transparent;
+		color: #fff;
+	}
+	button.danger {
+		border-color: rgba(220, 80, 80, 0.5);
+		color: #e88;
+	}
+	.editor {
+		margin-top: 1.5rem;
+	}
+	fieldset {
+		border: 1px solid rgba(128, 128, 128, 0.25);
+		border-radius: 8px;
+		margin: 0.75rem 0;
+		padding: 0.5rem 1rem 1rem;
+	}
+	legend {
+		padding: 0 0.4rem;
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		opacity: 0.7;
+	}
+	label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		margin: 0.6rem 0;
+		font-size: 0.85rem;
+	}
+	label > span {
+		opacity: 0.8;
+	}
+	label.check {
+		flex-direction: row;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	input:not([type='checkbox']) {
+		padding: 0.4rem 0.55rem;
+		border-radius: 6px;
+		border: 1px solid rgba(128, 128, 128, 0.4);
+		background: rgba(128, 128, 128, 0.08);
+		color: inherit;
+		font: inherit;
+	}
+	input[readonly] {
+		opacity: 0.6;
+	}
+	.formacts {
+		display: flex;
+		gap: 0.6rem;
+		margin-top: 0.5rem;
+	}
+</style>
