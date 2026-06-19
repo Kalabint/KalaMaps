@@ -5,8 +5,11 @@ kalamaps_loader — the Traccar client.
 Reads its data sources from km_connections (api_url + service_token per enabled
 row), the device list from km_devices (server-manager synced), and pages
 /api/positions per device into km_positions (the raw 1-year buffer), despiking in
-place. The cursor is DERIVED from km_positions (no km_loader_state); consumers
-poll on their own tick (no NOTIFY). Liveness is the km_workers heartbeat
+place. The cursor lives in km_loader_state (fixtime master, id tiebreak; the
+forward edge re-fetches a trailing overlap each tick so late, out-of-fixtime-order
+arrivals land in place). coverage_window (km_devices) bounds the first touch.
+Fetch+upsert is chunked per window (bounded memory). Consumers poll their own
+tick (no NOTIFY). Liveness is the km_workers heartbeat
 (out-of-process, what the System page reads) plus an in-process /health readiness
 probe (in-memory last_tick); the loop is the single process (PID 1), so a crash
 exits the container and Docker restarts it.
@@ -74,6 +77,14 @@ SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
 DESPIKE_LOOKBACK_S = float(os.environ.get("LOADER_DESPIKE_LOOKBACK_S", 3600))
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
+# trailing re-fetch window: fixtime is master (Traccar orders by fixtime), so a
+# late arrival lands behind the live edge; re-fetching this overlap each tick
+# catches it (observed worst reorder ~2h). Idempotent upsert dedups.
+REORDER_OVERLAP_S = float(os.environ.get("LOADER_REORDER_OVERLAP_S", 7200))
+# cap a single tick's forward fetch span: a dead / long-offline device whose live
+# edge is far in the past must not re-page years of empty windows every tick. A
+# gap larger than this is a backfill demand, not the forward path's job.
+FORWARD_MAX_DAYS = float(os.environ.get("LOADER_FORWARD_MAX_DAYS", 2))
 HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
 HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
@@ -163,17 +174,8 @@ def traccar_get(conn, path, params=None):
     return r.json()
 
 
-def traccar_positions(conn, device, frm_aware, to_aware):
-    """Page /api/positions over [frm, to) in FETCH_WINDOW slices (the endpoint
-    returns the whole range at once). Yields raw position dicts."""
-    lo = frm_aware
-    while lo < to_aware:
-        hi = min(lo + FETCH_WINDOW, to_aware)
-        for p in traccar_get(conn, "/positions", {
-            "deviceId": device, "from": lo.isoformat(), "to": hi.isoformat(),
-        }):
-            yield p
-        lo = hi
+# (range paging lives in fetch_range below — it upserts each window before
+# fetching the next, so memory is bounded regardless of range size.)
 
 
 # ── control plane ──────────────────────────────────────────────────────────────
@@ -264,13 +266,9 @@ def _row(server_id, device, p):
     )
 
 
-def upsert_positions(km, conn, device, frm_aware, to_aware):
-    """Page the range and upsert. Returns inserted_count."""
-    rows = []
-    for p in traccar_positions(conn, device, frm_aware, to_aware):
-        r = _row(conn["server_id"], device, p)
-        if r is not None:
-            rows.append(r)
+def _upsert_batch(km, server_id, device, raw_positions):
+    """Upsert one window of raw Traccar dicts. Returns rows fetched (post-filter)."""
+    rows = [r for r in (_row(server_id, device, p) for p in raw_positions) if r is not None]
     if not rows:
         return 0
     with km.cursor() as cur:
@@ -284,23 +282,88 @@ def upsert_positions(km, conn, device, frm_aware, to_aware):
             template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
             page_size=1000,
         )
-        affected = cur.rowcount
     km.commit()
-    return affected
+    return len(rows)
 
 
-# ── cursor (derived from km_positions; no state table) ─────────────────────────
+def fetch_range(km, conn, device, frm_aware, to_aware):
+    """Page /api/positions over [frm, to) in FETCH_WINDOW slices, upserting each
+    window before fetching the next — bounded memory regardless of range size.
+    Returns rows fetched (pre-dedup; the trailing overlap re-fetches a little)."""
+    total = 0
+    lo = frm_aware
+    while lo < to_aware:
+        if _stop:
+            break
+        hi = min(lo + FETCH_WINDOW, to_aware)
+        batch = traccar_get(conn, "/positions", {
+            "deviceId": device, "from": lo.isoformat(), "to": hi.isoformat()})
+        total += _upsert_batch(km, conn["server_id"], device, batch)
+        _tick()
+        lo = hi
+    return total
 
-def resume_fixtime(km, server_id, device):
-    """The live edge: max(fixtime) for the device, or None if never loaded.
-    Unfiltered — the despike frontier is separate (see despike_device)."""
+
+# ── cursor (km_loader_state; fixtime is master, id is the tiebreak) ────────────
+
+def coverage_window(km, server_id, device):
+    """The device's coverage as a timedelta, or None = full history (now-all)."""
     with km.cursor() as cur:
-        cur.execute(
-            "SELECT max(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s",
-            (server_id, device))
+        cur.execute("SELECT coverage_window FROM km_devices "
+                    "WHERE server_id=%s AND device_id=%s", (server_id, device))
         row = cur.fetchone()
     km.commit()
-    return row[0] if row else None
+    return row[0] if row and row[0] is not None else None
+
+
+def load_state(km, server_id, device):
+    """The device's loader cursor, or None if never loaded."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT history_from, last_fixtime, last_id, despiked_fixtime, despiked_id "
+            "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        row = cur.fetchone()
+    km.commit()
+    if not row:
+        return None
+    return {"history_from": row[0], "last_fixtime": row[1], "last_id": row[2],
+            "despiked_fixtime": row[3], "despiked_id": row[4]}
+
+
+def update_live_edge(km, server_id, device, history_from_naive=None):
+    """Persist the forward edge (max of the never-reaped live data) and, when given,
+    push the backward edge (history_from) further back. fixtime master, id tiebreak."""
+    with km.cursor() as cur:
+        cur.execute("SELECT min(fixtime), max(fixtime) FROM km_positions "
+                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        lo, hi = cur.fetchone()
+        last_id = 0
+        if hi is not None:
+            cur.execute("SELECT max(id) FROM km_positions "
+                        "WHERE server_id=%s AND deviceid=%s AND fixtime=%s",
+                        (server_id, device, hi))
+            last_id = cur.fetchone()[0] or 0
+        # history_from = furthest back reached: the caller's fetch start AND any
+        # already-present data older than it (pre-reap, min in the buffer is the
+        # true backward extent; once reaping lands it becomes caller-driven only).
+        hist = history_from_naive
+        if lo is not None:
+            hist = lo if hist is None else min(hist, lo)
+        cur.execute(
+            """INSERT INTO km_loader_state
+                 (server_id, deviceid, history_from, last_fixtime, last_id, updated_at)
+               VALUES (%s,%s,%s,%s,%s, now())
+               ON CONFLICT (server_id, deviceid) DO UPDATE SET
+                 history_from = LEAST(COALESCE(km_loader_state.history_from, 'infinity'::timestamp),
+                                      COALESCE(EXCLUDED.history_from, km_loader_state.history_from)),
+                 last_fixtime = GREATEST(COALESCE(km_loader_state.last_fixtime, '-infinity'::timestamp),
+                                         COALESCE(EXCLUDED.last_fixtime, km_loader_state.last_fixtime)),
+                 last_id = CASE WHEN EXCLUDED.last_fixtime IS NOT NULL
+                                 AND EXCLUDED.last_fixtime >= COALESCE(km_loader_state.last_fixtime,'-infinity'::timestamp)
+                                THEN EXCLUDED.last_id ELSE km_loader_state.last_id END,
+                 updated_at = now()""",
+            (server_id, device, hist, hi, last_id))
+    km.commit()
 
 
 def is_seeded(km, server_id, device):
@@ -391,6 +454,27 @@ def despike_device(km, server_id, device, now_ts):
                         "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
                         (server_id, device, spike_ids))
     km.commit()
+    # advance the despike edge in km_loader_state (fixtime master, id tiebreak):
+    # consumers read clean rows at or below it.
+    with km.cursor() as cur:
+        cur.execute("SELECT max(fixtime) FROM km_positions "
+                    "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+                    (server_id, device))
+        dfix = cur.fetchone()[0]
+        if dfix is not None:
+            cur.execute("SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+                        "AND is_spike IS NOT NULL AND fixtime=%s", (server_id, device, dfix))
+            did = cur.fetchone()[0] or 0
+            cur.execute(
+                """INSERT INTO km_loader_state (server_id, deviceid, despiked_fixtime, despiked_id, updated_at)
+                   VALUES (%s,%s,%s,%s, now())
+                   ON CONFLICT (server_id, deviceid) DO UPDATE SET
+                     despiked_fixtime = GREATEST(COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp), EXCLUDED.despiked_fixtime),
+                     despiked_id = CASE WHEN EXCLUDED.despiked_fixtime >= COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp)
+                                        THEN EXCLUDED.despiked_id ELSE km_loader_state.despiked_id END,
+                     updated_at = now()""",
+                (server_id, device, dfix, did))
+    km.commit()
     if spike_ids:
         log.info(f"{server_id}/{device}: despike flagged {len(spike_ids)} spikes "
                  f"{dict(res.reject_counts())}, cleared {len(clean_ids)}")
@@ -400,22 +484,40 @@ def despike_device(km, server_id, device, now_ts):
 # ── per-device tick ────────────────────────────────────────────────────────────
 
 def process_device(km, conn, device, now_ts):
+    """Forward reconciliation: keep the live edge fresh, re-fetching a trailing
+    overlap so late (out-of-fixtime-order) arrivals land in place. coverage_window
+    bounds how far back the first touch reaches; the deep backward backfill toward
+    the coverage start is a separate step. Cursor lives in km_loader_state."""
     server_id = conn["server_id"]
     now_aware = datetime.now(timezone.utc)
-    resume = resume_fixtime(km, server_id, device)
-    if resume is not None:
-        frm = resume.replace(tzinfo=timezone.utc)  # stored naive UTC → aware
-    else:
-        if is_seeded(km, server_id, device):
-            return 0  # seeded but empty — do not re-seed every tick
-        frm = now_aware - timedelta(days=SEED_DAYS)
-        log.info(f"{server_id}/{device}: seeding last {SEED_DAYS:.0f}d")
+    st = load_state(km, server_id, device)
+    cov = coverage_window(km, server_id, device)              # timedelta, or None = now-all
+    cov_start = None if cov is None else now_aware - cov
 
-    inserted = upsert_positions(km, conn, device, frm, now_aware)
-    if resume is None:
+    if st and st["last_fixtime"] is not None:
+        # live edge minus the reorder overlap, floored so a stale edge doesn't
+        # re-page years, and clamped to the coverage start
+        frm = st["last_fixtime"].replace(tzinfo=timezone.utc) - timedelta(seconds=REORDER_OVERLAP_S)
+        floor = now_aware - timedelta(days=FORWARD_MAX_DAYS)
+        if frm < floor:
+            frm = floor  # gap older than this is a backfill demand, not the live path
+        if cov_start is not None and frm < cov_start:
+            frm = cov_start
+    elif is_seeded(km, server_id, device):
+        return 0  # seeded-but-empty: nothing recent; deep backfill owns old data
+    else:
+        # first touch: from the coverage start, or a bounded recent window when
+        # coverage is unbounded (now-all) — the deep backfill walks the rest.
+        frm = cov_start if cov_start is not None else now_aware - timedelta(days=SEED_DAYS)
+        log.info(f"{server_id}/{device}: first fetch from {frm.date()}")
+
+    fetched = fetch_range(km, conn, device, frm, now_aware)
+    if st is None:
         mark_seeded(km, server_id, device)
+    # forward edge tracks the live max; anchor history_from at this fetch's start
+    update_live_edge(km, server_id, device, history_from_naive=_to_naive(frm))
     despike_device(km, server_id, device, now_ts)
-    return inserted
+    return fetched
 
 
 def run_tick(km, now_ts):
@@ -506,7 +608,8 @@ def run_fetch(km, job_id, params, now_ts):
             if _stop or job_cancelled(km, job_id):
                 return "cancelled", {"inserted": total}
             _tick()
-            inserted = upsert_positions(km, conn, device, frm_aware, to_aware)
+            inserted = fetch_range(km, conn, device, frm_aware, to_aware)
+            update_live_edge(km, conn["server_id"], device, history_from_naive=_to_naive(frm_aware))
             despike_device(km, conn["server_id"], device, now_ts)
             total += inserted
     return "done", {"inserted": total}
