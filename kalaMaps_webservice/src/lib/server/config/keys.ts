@@ -32,14 +32,9 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
-		key: 'loader.enabled',
-		type: 'boolean',
-		default: false,
-		description:
-			'The Traccar client fetches into km_positions when true. Default false: needs an admin-scope Traccar service token (LOADER_TRACCAR_TOKEN) provisioned first, else it idles (heartbeats only).',
-		consumer: 'loader'
-	},
-	{
+		// No loader.enabled: the loader's gate is whether an enabled km_connections
+		// data-source row (api_url + service_token) exists — configured in the
+		// server-manager UI, not a settings toggle.
 		key: 'loader.retention_enabled',
 		type: 'boolean',
 		default: false,

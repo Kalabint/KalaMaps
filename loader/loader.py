@@ -1,62 +1,49 @@
 #!/usr/bin/env python3
 """
-kalamaps_loader — the ONLY Traccar client.
+kalamaps_loader — the Traccar client.
 
-Blueprint: pruner.py (control plane — heartbeat km_workers, claim km_jobs,
-snapshot km_settings, SIGTERM-graceful, DB-error recovery) and the despike
-pre-pass it vendored. Where the pruner READS a Postgres source table and writes
-the decimated km_pruned, the loader READS the Traccar REST API and writes the
-raw copy km_positions (the 1-year rolling buffer), then despikes it in place.
+Reads its data sources from km_connections (api_url + service_token per enabled
+row), the device list from km_devices (server-manager synced), and pages
+/api/positions per device into km_positions (the raw 1-year buffer), despiking in
+place. The cursor is DERIVED from km_positions (no km_loader_state); consumers
+poll on their own tick (no NOTIFY). Liveness is the km_workers heartbeat
+(out-of-process, what the System page reads) plus an in-process /health readiness
+probe (in-memory last_tick); the loop is the single process (PID 1), so a crash
+exits the container and Docker restarts it.
 
-Pipeline position (docs/design/contracts.md, Loader contract):
+    km_connections (creds) + km_devices (which) ─▶ loader ─▶ km_positions
 
-    Traccar REST API ─▶ kalamaps_loader ─▶ km_positions ─▶ {pruner, fuposta}
+Steady state (loader.tick_seconds): per enabled connection, per device → fetch
+since max(fixtime), upsert km_positions ON CONFLICT DO NOTHING, despike the
+is_spike IS NULL queue older than the 300 s horizon. Demand path: a loader.fetch
+job pages a range in; its done is the consumer's "go ahead".
 
-Steady-state loop (loader.tick_seconds, default 60):
-  1. Heartbeat km_workers['loader'].
-  2. Snapshot loader.% settings; loader.enabled=false → heartbeat only.
-  3. Per device: fetch positions since the km_loader_state cursor (paged by
-     time window — /api/positions has no native paging), upsert into
-     km_positions ON CONFLICT (deviceid,id) DO NOTHING with is_spike=NULL,
-     advance last_fixtime/last_id.
-  4. Despike pass: classify rows newer than despiked_id but older than the
-     300 s horizon (P2 needs lookahead), set is_spike, advance despiked_id —
-     never past an OPEN excursion (unresolved_t0), bounded by DEFER_MAX_S.
-  5. pg_notify('km_data_available', '{"deviceid":n,"max_id":N}') per batch.
+VERBATIM chain: speed in KNOTS, fixtime as naive UTC (the DB is naive UTC under a
+UTC session — verified; we pin SET TIME ZONE 'UTC' at connect so EXTRACT(EPOCH)
+is unambiguous). geom from lon/lat is the only thing computed at the door. The
+despike uses km/h internally; the stored value stays knots.
 
-Demand path — "tell the loader what you need": a consumer/admin enqueues
-loader.fetch {device_ids?, from?, to?, full_history?}; the loader claims it,
-pages the range in (same idempotent upsert), despikes, and sets done. That done
-IS the "data available, go ahead" signal.
-
-VERBATIM chain (open point 1, decided): speed stored in KNOTS,
-fixtime as the source's naive wall-clock — NO conversion at the door — so
-km_pruned (a 1:1 copy of the clean rows) keeps the legacy units the map colour
-scale is calibrated for. The despike algorithm uses km/h internally; the stored
-value is the raw knots. fixtime tz: REST fixTime is tz-aware (UTC); we strip the
-offset and store the naive UTC wall-clock. VERIFIED against recorded
-Traccar :27889 — tc_positions stores naive *UTC* (session TimeZone=Etc/UTC), so
-both ends are UTC and the only tz step is dropping/re-adding the offset at the
-naive↔aware boundary (no zone conversion). The pruner's epoch math relies on the
-same naive-UTC-under-UTC-session convention.
+server_id (the km_connections slug) is in every km_positions key — composite
+(server_id, deviceid, id), deviceid bigint. Single server today.
 
 Env:
-    POSTGRES_HOST / PORT / USER / PASSWORD
-    KM_DB                     output db (default kalamaps_db)
-    LOADER_TRACCAR_API_URL    Traccar REST base (default http://traccar_server:8082/api)
-    LOADER_TRACCAR_TOKEN      admin-scope service token; empty → loader idles
-    LOADER_TICK_S             fallback loop tick when km_settings absent (default 60)
+    POSTGRES_HOST / PORT / USER / PASSWORD ; KM_DB (default kalamaps_db)
+    LOADER_TICK_S             fallback tick when km_settings absent (default 60)
     LOADER_SEED_DAYS          first-touch bootstrap depth per device (default 365)
     LOADER_FETCH_WINDOW_DAYS  /api/positions paging window (default 7)
     LOADER_DESPIKE_LOOKBACK_S despike backward context window (default 3600)
     LOADER_RETENTION_DAYS     rolling-buffer depth (default 365)
+    LOADER_API_PORT           in-process /health port (default 5003)
+    LOADER_HEALTH_STALE_S     /health 503 when the loop hasn't ticked in this long
 """
 import json
 import os
 import signal
+import threading
 import time
 import logging
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import psycopg2
 import psycopg2.extras
@@ -72,16 +59,13 @@ logging.basicConfig(
 log = logging.getLogger("loader")
 
 WORKER_NAME = "loader"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 PGHOST = os.environ.get("POSTGRES_HOST", "kalaMaps_postgis")
 PGPORT = int(os.environ.get("POSTGRES_PORT", "5432"))
 PGUSER = os.environ.get("POSTGRES_USER", "kalamaps_user")
 PGPASS = os.environ.get("POSTGRES_PASSWORD", "change_me_db_password")
 KM_DB = os.environ.get("KM_DB", "kalamaps_db")
-
-TRACCAR_API = os.environ.get("LOADER_TRACCAR_API_URL", "http://traccar_server:8082/api").rstrip("/")
-TRACCAR_TOKEN = os.environ.get("LOADER_TRACCAR_TOKEN", "").strip()
 
 HORIZON_S = 300.0
 DEFER_MAX_S = 86400.0
@@ -90,14 +74,16 @@ SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
 DESPIKE_LOOKBACK_S = float(os.environ.get("LOADER_DESPIKE_LOOKBACK_S", 3600))
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
+HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
+HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
-# speed: stored verbatim in knots; the despike machine needs km/h — convert in
-# memory only (the stored value never changes). 1 knot = 1.852 km/h.
+# speed: stored verbatim in knots; the despike machine needs km/h (in memory only)
 KNOTS_TO_KMH = 1.852
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 
 _stop = False
+_last_tick = time.time()  # in-memory liveness; updated each loop + per device
 
 
 def _handle_signal(sig, _frame):
@@ -110,16 +96,51 @@ signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
 
 
+# ── in-process /health (readiness; the loop is PID 1 so a crash exits) ──────────
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        if self.path.rstrip("/") not in ("", "/health"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        age = time.time() - _last_tick
+        ok = age < HEALTH_STALE_S
+        self.send_response(200 if ok else 503)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"status": "ok" if ok else "stale",
+                                     "loop_age_s": round(age, 1)}).encode())
+
+    def log_message(self, *_a):  # silence per-request logging
+        pass
+
+
+def start_health_server():
+    srv = HTTPServer(("0.0.0.0", HEALTH_PORT), _HealthHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log.info(f"/health on :{HEALTH_PORT} (stale > {HEALTH_STALE_S:.0f}s)")
+
+
+def _tick():
+    global _last_tick
+    _last_tick = time.time()
+    return _last_tick
+
+
+# ── DB ───────────────────────────────────────────────────────────────────────
+
 def connect():
-    return psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
+    c = psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
+    # naive-UTC convention: pin the session tz so EXTRACT(EPOCH FROM fixtime) and
+    # to_timestamp() agree with the stored naive-UTC values and with time.time().
+    with c.cursor() as cur:
+        cur.execute("SET TIME ZONE 'UTC'")
+    c.commit()
+    return c
 
 
-# ── time helpers ───────────────────────────────────────────────────────────────
-# REST fixTime is tz-aware ISO (UTC); km_positions stores a NAIVE column. Both
-# ends are UTC (tc_positions is naive UTC under a UTC session),
-# so the only tz step is crossing the naive↔aware boundary: strip
-# the offset going in, re-add UTC for the /api/positions from/to params. No zone
-# conversion. If Traccar's storage tz ever changes, it changes HERE (one place).
+# ── time helpers (naive↔aware boundary; both ends UTC) ─────────────────────────
 
 def _parse_fixtime(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -129,43 +150,33 @@ def _to_naive(dt_aware):
     return dt_aware.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _to_query_iso(naive_utc):
-    return naive_utc.replace(tzinfo=timezone.utc).isoformat()
+# ── Traccar REST (per connection) ──────────────────────────────────────────────
 
-
-# ── Traccar REST ───────────────────────────────────────────────────────────────
-
-def _traccar(path, params=None):
+def traccar_get(conn, path, params=None):
     r = requests.get(
-        f"{TRACCAR_API}{path}",
+        f"{conn['api_url'].rstrip('/')}{path}",
         params=params,
-        headers={"Authorization": f"Bearer {TRACCAR_TOKEN}", "Accept": "application/json"},
+        headers={"Authorization": f"Bearer {conn['token']}", "Accept": "application/json"},
         timeout=60,
     )
     r.raise_for_status()
     return r.json()
 
 
-def traccar_devices():
-    return [d["id"] for d in _traccar("/devices")]
-
-
-def traccar_positions(device, frm_aware, to_aware):
+def traccar_positions(conn, device, frm_aware, to_aware):
     """Page /api/positions over [frm, to) in FETCH_WINDOW slices (the endpoint
-    returns the whole range at once, so a year would be one huge response).
-    Yields raw position dicts, oldest-first within each window."""
+    returns the whole range at once). Yields raw position dicts."""
     lo = frm_aware
     while lo < to_aware:
         hi = min(lo + FETCH_WINDOW, to_aware)
-        batch = _traccar("/positions", {
+        for p in traccar_get(conn, "/positions", {
             "deviceId": device, "from": lo.isoformat(), "to": hi.isoformat(),
-        })
-        for p in batch:
+        }):
             yield p
         lo = hi
 
 
-# ── bootstrap / control plane (mirrors pruner.py) ──────────────────────────────
+# ── control plane ──────────────────────────────────────────────────────────────
 
 def bootstrap(km):
     with open(SCHEMA_FILE) as f:
@@ -174,19 +185,54 @@ def bootstrap(km):
     log.info("Bootstrap complete")
 
 
+def reclaim_orphans(km):
+    """A loader.fetch left 'running' by a crashed loader is requeued on startup
+    (claim only picks 'queued', so it would otherwise leak forever)."""
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_jobs SET status='queued', worker=NULL, started_at=NULL "
+            "WHERE kind='loader.fetch' AND status='running'"
+        )
+        n = cur.rowcount
+    km.commit()
+    if n:
+        log.info(f"reclaimed {n} orphaned running job(s)")
+
+
 def snapshot_settings(km):
     with km.cursor() as cur:
         cur.execute("SELECT key, value FROM km_settings WHERE key LIKE 'loader.%%'")
         s = {k: v for k, v in cur.fetchall()}
     km.commit()
+    # No loader.enabled: the gate is whether an enabled km_connections data-source
+    # row exists. tick + retention remain runtime knobs.
     return {
-        # disabled by default: the loader needs an admin-scope Traccar token that
-        # does not exist until provisioned (contract open point 4). It idles
-        # (heartbeats only) until an operator sets the token AND flips this on.
-        "enabled": s.get("loader.enabled", False),
         "tick_s": float(s.get("loader.tick_seconds", DEFAULT_TICK_S)),
         "retention_enabled": s.get("loader.retention_enabled", False),
     }
+
+
+def data_sources(km):
+    """Enabled km_connections rows that are data sources (have an API URL + token).
+    Each yields its server_id (the multi-server key), api_url and token."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT server_id, api_url, service_token FROM km_connections "
+            "WHERE enabled AND api_url IS NOT NULL AND service_token IS NOT NULL "
+            "ORDER BY server_id"
+        )
+        rows = cur.fetchall()
+    km.commit()
+    return [{"server_id": r[0], "api_url": r[1], "token": r[2]} for r in rows]
+
+
+def server_devices(km, server_id):
+    with km.cursor() as cur:
+        cur.execute("SELECT device_id FROM km_devices WHERE server_id = %s ORDER BY device_id",
+                    (server_id,))
+        rows = cur.fetchall()
+    km.commit()
+    return [r[0] for r in rows]
 
 
 def heartbeat(km, detail):
@@ -201,147 +247,119 @@ def heartbeat(km, detail):
     km.commit()
 
 
-# ── per-device state ───────────────────────────────────────────────────────────
-
-def load_state(km, device):
-    with km.cursor() as cur:
-        cur.execute(
-            """SELECT last_fixtime, last_id, despiked_id, history_from
-               FROM km_loader_state WHERE deviceid = %s""",
-            (device,),
-        )
-        row = cur.fetchone()
-    km.commit()
-    if not row:
-        return None
-    return {"last_fixtime": row[0], "last_id": row[1],
-            "despiked_id": row[2], "history_from": row[3]}
-
-
-def save_edge(km, device, max_id, max_fixtime, history_from=None):
-    # GREATEST-merge so out-of-order / overlapping fetches never regress the live
-    # edge. history_from is set once at seed (COALESCE keeps the earliest).
-    with km.cursor() as cur:
-        cur.execute(
-            """INSERT INTO km_loader_state (deviceid, last_fixtime, last_id, history_from, updated_at)
-               VALUES (%s, %s, %s, %s, now())
-               ON CONFLICT (deviceid) DO UPDATE
-               SET last_fixtime = GREATEST(km_loader_state.last_fixtime, EXCLUDED.last_fixtime),
-                   last_id      = GREATEST(km_loader_state.last_id, EXCLUDED.last_id),
-                   history_from = LEAST(
-                       COALESCE(km_loader_state.history_from, EXCLUDED.history_from),
-                       COALESCE(EXCLUDED.history_from, km_loader_state.history_from)),
-                   updated_at = now()""",
-            (device, max_fixtime, max_id or 0, history_from),
-        )
-    km.commit()
-
-
-def save_despiked(km, device, despiked_id):
-    with km.cursor() as cur:
-        cur.execute(
-            """INSERT INTO km_loader_state (deviceid, despiked_id, updated_at)
-               VALUES (%s, %s, now())
-               ON CONFLICT (deviceid) DO UPDATE
-               SET despiked_id = GREATEST(km_loader_state.despiked_id, EXCLUDED.despiked_id),
-                   updated_at = now()""",
-            (device, despiked_id),
-        )
-    km.commit()
-
-
 # ── fetch + upsert ─────────────────────────────────────────────────────────────
 
-def _row(device, p):
-    """One Traccar position dict → an INSERT tuple. Verbatim values; geom built
-    from lon/lat at the door; fixtime to naive source-local; attributes as JSON
-    text. Returns None for a position missing the load-bearing fields."""
+def _row(server_id, device, p):
+    """One Traccar position dict → an INSERT tuple, or None if it lacks the
+    load-bearing fields. Verbatim values; geom from lon/lat; fixtime naive UTC."""
     if p.get("latitude") is None or p.get("longitude") is None or not p.get("fixTime"):
         return None
     fix = _to_naive(_parse_fixtime(p["fixTime"]))
     attrs = p.get("attributes")
     return (
-        p["id"], device, fix,
+        server_id, p["id"], device, fix,
         p["longitude"], p["latitude"],   # → ST_MakePoint(lon, lat)
         p.get("speed"), p.get("course"), p.get("altitude"), p.get("accuracy"),
         json.dumps(attrs) if attrs is not None else None,
     )
 
 
-def upsert_positions(km, device, frm_aware, to_aware):
-    """Page the range and upsert. Returns (inserted_count, max_id, max_fixtime)."""
+def upsert_positions(km, conn, device, frm_aware, to_aware):
+    """Page the range and upsert. Returns inserted_count."""
     rows = []
-    for p in traccar_positions(device, frm_aware, to_aware):
-        r = _row(device, p)
+    for p in traccar_positions(conn, device, frm_aware, to_aware):
+        r = _row(conn["server_id"], device, p)
         if r is not None:
             rows.append(r)
     if not rows:
-        return 0, None, None
+        return 0
     with km.cursor() as cur:
         psycopg2.extras.execute_values(
             cur,
             """INSERT INTO km_positions
-                 (id, deviceid, fixtime, geom, speed, course, altitude, accuracy, attributes)
+                 (server_id, id, deviceid, fixtime, geom, speed, course, altitude, accuracy, attributes)
                VALUES %s
-               ON CONFLICT (deviceid, id) DO NOTHING""",
+               ON CONFLICT (server_id, deviceid, id) DO NOTHING""",
             rows,
-            template="(%s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
+            template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
             page_size=1000,
         )
         affected = cur.rowcount
     km.commit()
-    max_id = max(r[0] for r in rows)
-    max_fix = max(r[2] for r in rows)
-    return affected, max_id, max_fix
+    return affected
 
 
-def notify_available(km, device, max_id):
+# ── cursor (derived from km_positions; no state table) ─────────────────────────
+
+def resume_fixtime(km, server_id, device):
+    """The live edge: max(fixtime) for the device, or None if never loaded.
+    Unfiltered — the despike frontier is separate (see despike_device)."""
     with km.cursor() as cur:
-        cur.execute("SELECT pg_notify('km_data_available', %s)",
-                    (json.dumps({"deviceid": device, "max_id": max_id}),))
+        cur.execute(
+            "SELECT max(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s",
+            (server_id, device))
+        row = cur.fetchone()
+    km.commit()
+    return row[0] if row else None
+
+
+def is_seeded(km, server_id, device):
+    with km.cursor() as cur:
+        cur.execute("SELECT seeded_at IS NOT NULL FROM km_devices WHERE server_id=%s AND device_id=%s",
+                    (server_id, device))
+        row = cur.fetchone()
+    km.commit()
+    return bool(row and row[0])
+
+
+def mark_seeded(km, server_id, device):
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_devices SET seeded_at = now() "
+            "WHERE server_id=%s AND device_id=%s AND seeded_at IS NULL",
+            (server_id, device))
     km.commit()
 
 
-# ── despike pass (verdict applied in place) ────────────────────────────────────
+# ── despike pass (verdict applied in place; frontier derived) ──────────────────
 
-def despike_device(km, device, now_ts):
-    """Classify rows newer than despiked_id, set is_spike, advance the cursor.
-    Unlike the pruner (which DROPS rejects), here flagged rows STAY with
-    is_spike=true (audit/evidence) and clean rows get is_spike=false. The cursor
-    never advances past an OPEN excursion (unresolved_t0) so a maybe-spike is
-    never published — bounded by DEFER_MAX_S so a dead device can't stall it."""
+def despike_device(km, server_id, device, now_ts):
+    """Classify pending rows (is_spike IS NULL) older than the 300 s horizon and
+    set is_spike. The frontier is DERIVED: max(id) where is_spike is resolved.
+    Flagged rows STAY (is_spike=true, audit) — consumers read is_spike=false.
+    Never resolves past an OPEN excursion (its verdict needs the next fix),
+    bounded by DEFER_MAX_S so a dead device can't stall it."""
     horizon = now_ts - HORIZON_S
-    st = load_state(km, device)
-    despiked_id = st["despiked_id"] if st else 0
-
-    # context: start a lookback before the last resolved fix so the dwell window
-    # has history; if nothing resolved yet, from the device's earliest row.
     with km.cursor() as cur:
         cur.execute(
-            """SELECT EXTRACT(EPOCH FROM fixtime) FROM km_positions
-               WHERE deviceid = %s AND id = %s""",
-            (device, despiked_id),
-        )
+            "SELECT max(id) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+            (server_id, device))
+        frontier = cur.fetchone()[0] or 0
+        # dwell context: start a lookback before the frontier fix (or the earliest
+        # row when nothing is resolved yet).
+        cur.execute(
+            "SELECT EXTRACT(EPOCH FROM fixtime) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s AND id=%s",
+            (server_id, device, frontier))
         a = cur.fetchone()
         anchor = float(a[0]) if a and a[0] is not None else None
         if anchor is None:
             cur.execute(
-                "SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM km_positions WHERE deviceid = %s",
-                (device,),
-            )
+                "SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM km_positions "
+                "WHERE server_id=%s AND deviceid=%s",
+                (server_id, device))
             m = cur.fetchone()
             anchor = float(m[0]) if m and m[0] is not None else None
         if anchor is None:
             km.commit()
             return 0, 0
         cur.execute(
-            """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom),
-                      speed, accuracy
+            """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy
                FROM km_positions
-               WHERE deviceid = %s AND fixtime >= to_timestamp(%s)
+               WHERE server_id=%s AND deviceid=%s AND fixtime >= to_timestamp(%s)
                ORDER BY fixtime, id""",
-            (device, anchor - DESPIKE_LOOKBACK_S),
-        )
+            (server_id, device, anchor - DESPIKE_LOOKBACK_S))
         src = cur.fetchall()
     km.commit()
     if len(src) < 2:
@@ -352,15 +370,12 @@ def despike_device(km, device, now_ts):
     res = despike(pts)
     reject_ids = {p.id for p, _ in res.rejects}
 
-    # cutoff: resolve only rows older than the horizon AND before any open
-    # excursion. Past DEFER_MAX_S an excursion stuck open (dead device / long
-    # gap) is force-resolved at the horizon so the cursor keeps progressing.
     cutoff = horizon
     open_t0 = res.unresolved_t0
     if open_t0 is not None and (horizon - open_t0) <= DEFER_MAX_S:
         cutoff = min(horizon, open_t0)
 
-    resolved = [(p.id, p.id in reject_ids) for p in pts if p.id > despiked_id and p.t < cutoff]
+    resolved = [(p.id, p.id in reject_ids) for p in pts if p.id > frontier and p.t < cutoff]
     if not resolved:
         return 0, 0
 
@@ -368,65 +383,67 @@ def despike_device(km, device, now_ts):
     spike_ids = [pid for pid, spike in resolved if spike]
     with km.cursor() as cur:
         if clean_ids:
-            cur.execute("UPDATE km_positions SET is_spike = false WHERE deviceid = %s AND id = ANY(%s)",
-                        (device, clean_ids))
+            cur.execute("UPDATE km_positions SET is_spike=false "
+                        "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
+                        (server_id, device, clean_ids))
         if spike_ids:
-            cur.execute("UPDATE km_positions SET is_spike = true WHERE deviceid = %s AND id = ANY(%s)",
-                        (device, spike_ids))
+            cur.execute("UPDATE km_positions SET is_spike=true "
+                        "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
+                        (server_id, device, spike_ids))
     km.commit()
-
-    new_despiked = max(pid for pid, _ in resolved)
-    save_despiked(km, device, new_despiked)
     if spike_ids:
-        log.info(f"dev {device}: despike flagged {len(spike_ids)} spikes "
+        log.info(f"{server_id}/{device}: despike flagged {len(spike_ids)} spikes "
                  f"{dict(res.reject_counts())}, cleared {len(clean_ids)}")
     return len(clean_ids), len(spike_ids)
 
 
 # ── per-device tick ────────────────────────────────────────────────────────────
 
-def process_device(km, device, now_ts):
-    """Seed-or-resume fetch, upsert, despike, notify. Returns inserted count."""
+def process_device(km, conn, device, now_ts):
+    server_id = conn["server_id"]
     now_aware = datetime.now(timezone.utc)
-    st = load_state(km, device)
-    history_from = None
-    if st is None or st["last_fixtime"] is None:
-        frm = now_aware - timedelta(days=SEED_DAYS)
-        history_from = _to_naive(frm)
-        log.info(f"dev {device}: seeding last {SEED_DAYS:.0f}d")
+    resume = resume_fixtime(km, server_id, device)
+    if resume is not None:
+        frm = resume.replace(tzinfo=timezone.utc)  # stored naive UTC → aware
     else:
-        # resume from the live edge; overlap is harmless (DO NOTHING). The
-        # stored cursor is naive UTC → tag it UTC for the REST query.
-        frm = st["last_fixtime"].replace(tzinfo=timezone.utc)
+        if is_seeded(km, server_id, device):
+            return 0  # seeded but empty — do not re-seed every tick
+        frm = now_aware - timedelta(days=SEED_DAYS)
+        log.info(f"{server_id}/{device}: seeding last {SEED_DAYS:.0f}d")
 
-    inserted, max_id, max_fix = upsert_positions(km, device, frm, now_aware)
-    if max_id is not None:
-        save_edge(km, device, max_id, max_fix, history_from)
-    elif history_from is not None:
-        # seeded a device with no positions in the window — record history_from
-        # so we do not re-seed every tick.
-        save_edge(km, device, 0, history_from, history_from)
-
-    cleared, _spikes = despike_device(km, device, now_ts)
-    if max_id is not None:
-        notify_available(km, device, max_id)
+    inserted = upsert_positions(km, conn, device, frm, now_aware)
+    if resume is None:
+        mark_seeded(km, server_id, device)
+    despike_device(km, server_id, device, now_ts)
     return inserted
 
 
-def run_tick(km, now_ts, job_id=None):
+def run_tick(km, now_ts):
+    """Per enabled connection, per device — isolated so one unreachable Traccar
+    or bad device does not abort the whole sweep."""
     total = 0
-    for device in traccar_devices():
-        if _stop or (job_id is not None and job_cancelled(km, job_id)):
-            break
-        total += process_device(km, device, now_ts)
+    for conn in data_sources(km):
+        for device in server_devices(km, conn["server_id"]):
+            if _stop:
+                return total
+            _tick()  # keep liveness fresh during a long sweep
+            try:
+                total += process_device(km, conn, device, now_ts)
+            except requests.RequestException as e:
+                log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping device")
+            except psycopg2.Error as e:
+                km.rollback()
+                log.error(f"{conn['server_id']}/{device}: DB error {e!r}")
+                raise  # let the main loop recover the connection
+            except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
+                km.rollback()
+                log.error(f"{conn['server_id']}/{device}: {e!r}")
     return total
 
 
 def retention(km):
-    """Drop km_positions rows older than the rolling buffer. OFF by default
-    (loader.retention_enabled) per contract open point 3 — retention only runs
-    once the full-history / re-enable flows are stable and the buffer is proven
-    to cover the slowest consumer."""
+    """Drop km_positions older than the buffer. OFF by default until consumer
+    low-water marks gate it (contract: never drop a row a slow consumer hasn't read)."""
     cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
     with km.cursor() as cur:
         cur.execute("DELETE FROM km_positions WHERE fixtime < %s", (cutoff,))
@@ -463,17 +480,15 @@ def job_cancelled(km, job_id):
 
 def finish_job(km, job_id, status, result):
     with km.cursor() as cur:
-        cur.execute(
-            "UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
-            (status, json.dumps(result), job_id),
-        )
+        cur.execute("UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
+                    (status, json.dumps(result), job_id))
     km.commit()
 
 
 def run_fetch(km, job_id, params, now_ts):
-    """loader.fetch {device_ids?, from?, to?, full_history?}: page the range in,
-    despike it, notify. The done IS the consumer's 'go ahead' signal."""
-    devices = params.get("device_ids") or traccar_devices()
+    """loader.fetch {device_ids?, from?, to?, full_history?}: page the range into
+    km_positions across all enabled connections, despike, finish. done = go-ahead."""
+    want = set(params.get("device_ids") or [])
     to_aware = (_parse_fixtime(params["to"]).astimezone(timezone.utc)
                 if params.get("to") else datetime.now(timezone.utc))
     if params.get("from"):
@@ -484,35 +499,37 @@ def run_fetch(km, job_id, params, now_ts):
         frm_aware = to_aware - timedelta(days=SEED_DAYS)
 
     total = 0
-    for device in devices:
-        if _stop or job_cancelled(km, job_id):
-            return "cancelled", {"inserted": total}
-        inserted, max_id, max_fix = upsert_positions(km, device, frm_aware, to_aware)
-        if max_id is not None:
-            save_edge(km, device, max_id, max_fix, _to_naive(frm_aware))
-            despike_device(km, device, now_ts)
-            notify_available(km, device, max_id)
+    for conn in data_sources(km):
+        for device in server_devices(km, conn["server_id"]):
+            if want and device not in want:
+                continue
+            if _stop or job_cancelled(km, job_id):
+                return "cancelled", {"inserted": total}
+            _tick()
+            inserted = upsert_positions(km, conn, device, frm_aware, to_aware)
+            despike_device(km, conn["server_id"], device, now_ts)
             total += inserted
-    return "done", {"inserted": total, "devices": len(devices)}
+    return "done", {"inserted": total}
 
 
-# ── main loop (mirrors pruner.py) ──────────────────────────────────────────────
+# ── main loop ──────────────────────────────────────────────────────────────────
 
 def main():
-    log.info(f"Loader starting | traccar={TRACCAR_API} "
-             f"token={'set' if TRACCAR_TOKEN else 'MISSING'}")
+    log.info("Loader starting")
+    start_health_server()
     km = connect()
     bootstrap(km)
+    reclaim_orphans(km)
 
     while not _stop:
         try:
-            now_ts = time.time()
+            now_ts = _tick()
             settings = snapshot_settings(km)
 
             job = claim_job(km)
-            current_job = job[0] if job else None
-            heartbeat(km, {"tick_s": settings["tick_s"], "enabled": settings["enabled"],
-                           "token": bool(TRACCAR_TOKEN), "current_job": current_job})
+            srcs = data_sources(km)
+            heartbeat(km, {"tick_s": settings["tick_s"], "sources": len(srcs),
+                           "current_job": job[0] if job else None})
 
             if job:
                 job_id, _kind, params = job
@@ -527,8 +544,8 @@ def main():
                     log.error(f"Job #{job_id} failed: {e!r}")
                 continue
 
-            if not settings["enabled"] or not TRACCAR_TOKEN:
-                time.sleep(settings["tick_s"])
+            if not srcs:
+                time.sleep(settings["tick_s"])  # idle: no enabled data source
                 continue
 
             t0 = time.perf_counter()
@@ -546,9 +563,6 @@ def main():
                 pass
             if km.closed:
                 km = connect()
-            time.sleep(DEFAULT_TICK_S)
-        except requests.RequestException as e:
-            log.error(f"Traccar API error: {e!r} — backing off")
             time.sleep(DEFAULT_TICK_S)
 
     log.info("Stopped cleanly")

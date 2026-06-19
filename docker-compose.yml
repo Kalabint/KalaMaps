@@ -110,14 +110,23 @@ services:
   kalamaps_loader:
     container_name: kalamaps_loader
     build: ./loader
-    # The ONLY Traccar client. status API on :5003 is docker-network-only.
-    # Idles (heartbeats only) until LOADER_TRACCAR_TOKEN is set in .env AND the
-    # loader.enabled setting is flipped on.
+    # The Traccar client. Reads data sources from km_connections; idles until an
+    # enabled connection row has an api_url + service_token. In-process /health on
+    # :5003 (docker-network-only); the loop is PID 1, so a crash exits the
+    # container and Docker restarts it.
     env_file:
       - .env
     networks:
       - kalamaps_network
     restart: unless-stopped
+    healthcheck:
+      # /health 503s when the loop hasn't ticked recently; restart-on-unhealthy
+      # needs an autoheal sidecar (restart:unless-stopped only acts on exit).
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5003/health', timeout=5)\""]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     depends_on:
       kalamaps_postgis:
         condition: service_healthy

@@ -1,48 +1,42 @@
--- kalamaps_loader owned tables (kalamaps_db). Mirrors docs/design/contracts.md
--- (Loader contract). Idempotent: bootstrapped on every start. The loader owns
--- ONLY these two tables; km_pruned / km_pruner_state / km_tiers belong to the
--- pruner, and km_settings / km_jobs / km_workers to the webservice.
+-- kalamaps_loader owned table (kalamaps_db). Mirrors docs/design/loader-control-plane.md.
+-- Idempotent: bootstrapped on every start. The loader owns ONLY km_positions;
+-- km_connections / km_devices / km_settings / km_jobs / km_workers belong to the
+-- webservice, km_pruned / km_pruner_state to the pruner.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
 
--- The raw position copy from the Traccar REST API — the 1-year rolling buffer
--- and the single Traccar client's only output. VERBATIM chain (open point 1,
--- decided): values are stored exactly as Traccar reports them —
--- speed in KNOTS, fixtime as the source's naive local wall-clock (no tz
--- conversion) — so km_pruned (a 1:1 copy of the is_spike=false rows) inherits
--- the legacy units the map colour scale is calibrated for, and the pruner
--- swaps its source to here with KM_PRUNER_SOURCE_KNOTS=1 unchanged. `altitude`
--- is carried (not in the contract DDL) because km_pruned stores it — dropping
--- it here would lose altitude across the source-swap.
+-- The raw position copy from Traccar — the 1-year rolling buffer. VERBATIM:
+-- speed in KNOTS, fixtime naive UTC, no conversion (geom from lon/lat is the only
+-- thing computed at the door), so km_pruned (a 1:1 copy of is_spike=false rows)
+-- keeps the legacy units. Keyed (server_id, deviceid, id): server_id is the
+-- km_connections slug (multi-server key); id+deviceid are Traccar's per-instance
+-- values, unique only within a server.
 --   is_spike: despike verdict — NULL = pending, false = clean, true = spike.
 --   Flagged rows STAY (classification evidence + audit), never deleted.
 CREATE TABLE IF NOT EXISTS km_positions (
-    id         bigint,                                -- Traccar position id (carried through the pipeline)
-    deviceid   integer NOT NULL,
-    fixtime    timestamp without time zone NOT NULL,  -- verbatim naive UTC, matches tc_positions (verified 2026-06-18)
+    server_id  text NOT NULL DEFAULT 'traccar',
+    id         bigint NOT NULL,                       -- Traccar position id (per-server)
+    deviceid   bigint NOT NULL,                       -- Traccar device id (per-server)
+    fixtime    timestamp without time zone NOT NULL,  -- verbatim naive UTC
     geom       geometry(Point, 4326) NOT NULL,        -- built from lon/lat at the door
     speed      double precision,                      -- knots, verbatim
-    course     double precision,                      -- verbatim (h3 direction bins need it)
+    course     double precision,                      -- verbatim
     altitude   double precision,                      -- verbatim (verbatim chain → km_pruned)
-    accuracy   double precision,                      -- verbatim (despike P0 needs it; mobista may filter)
-    attributes text,                                  -- verbatim JSON (motion/activity/charge)
-    is_spike   boolean,                               -- despike verdict: NULL=pending, false=clean, true=spike
-    PRIMARY KEY (deviceid, id)
+    accuracy   double precision,                      -- verbatim (despike P0; mobista may filter)
+    attributes text,                                  -- verbatim JSON
+    is_spike   boolean,                               -- NULL = pending, false = clean, true = spike
+    PRIMARY KEY (server_id, deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_positions_fix_idx   ON km_positions (deviceid, fixtime);
-CREATE INDEX IF NOT EXISTS km_positions_clean_idx ON km_positions (deviceid, id)
-    WHERE is_spike = false;
 
--- Per-device fetch + despike cursor.
---   last_fixtime / last_id : raw live edge (latest upserted row)
---   despiked_id            : highest id where is_spike is resolved (never past an
---                            OPEN excursion — its verdict needs the next fix)
---   history_from           : bootstrap backward edge; NULL = not yet seeded
-CREATE TABLE IF NOT EXISTS km_loader_state (
-    deviceid         integer PRIMARY KEY,
-    last_fixtime     timestamp without time zone,
-    last_id          bigint NOT NULL DEFAULT 0,
-    despiked_id      bigint NOT NULL DEFAULT 0,
-    history_from     timestamp without time zone,
-    updated_at       timestamptz NOT NULL DEFAULT now()
-);
+-- resume cursor max(fixtime) + despike fixtime-window scan
+CREATE INDEX IF NOT EXISTS km_positions_fix_idx
+    ON km_positions (server_id, deviceid, fixtime);
+-- despike work-queue: keep the scan to PENDING rows, not the whole table
+CREATE INDEX IF NOT EXISTS km_positions_pending_idx
+    ON km_positions (server_id, deviceid, id) WHERE is_spike IS NULL;
+-- despike frontier max(id) WHERE is_spike IS NOT NULL
+CREATE INDEX IF NOT EXISTS km_positions_resolved_idx
+    ON km_positions (server_id, deviceid, id) WHERE is_spike IS NOT NULL;
+-- consumer clean-row reads
+CREATE INDEX IF NOT EXISTS km_positions_clean_idx
+    ON km_positions (server_id, deviceid, id) WHERE is_spike = false;
