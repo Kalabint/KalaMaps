@@ -125,6 +125,12 @@ export async function updateUser(
 	);
 }
 
+/** Focused flag update for the inline table toggle — leaves all other fields intact
+ * (the full updateUser would blank anything not in a partial submission). */
+export async function setUserDisabled(id: number, disabled: boolean): Promise<void> {
+	await kmQuery('UPDATE km_users SET disabled = $2 WHERE id = $1', [id, disabled]);
+}
+
 export async function deleteUser(id: number): Promise<void> {
 	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
 }

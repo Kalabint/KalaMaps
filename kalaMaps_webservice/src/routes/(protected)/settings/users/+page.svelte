@@ -79,7 +79,20 @@
 						<td>{user.email}</td>
 						<td>{providerLabel(user)}</td>
 						<td>{user.isAdmin ? 'yes' : ''}</td>
-						<td>{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}</td>
+						<td>
+							<form method="POST" action="?/setDisabled" use:enhance>
+								<input type="hidden" name="id" value={user.id} />
+								<label class="checkbox-label" title="Tick to disable this account">
+									<input
+										type="checkbox"
+										name="disabled"
+										checked={user.disabled}
+										on:change={(e) => e.currentTarget.form?.requestSubmit()}
+									/>
+									{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}
+								</label>
+							</form>
+						</td>
 						<td>{user.isAdmin ? 'all' : user.deviceIds.length}</td>
 						<td>
 							<button type="button" class="link-button" on:click={() => toggle(user.id)}>
@@ -194,6 +207,7 @@
 		margin-bottom: 2rem;
 		padding: 1rem;
 		background: white;
+		color: #1f2937;
 		border: 1px solid #e0e0e0;
 		border-radius: 0.375rem;
 	}
@@ -206,12 +220,13 @@
 	}
 
 	.field-row input[type='text'],
-	.field-row input[type='email'],
 	.field-row input[type='password'] {
 		padding: 0.5rem;
 		border: 1px solid #ddd;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
+		color: #1f2937;
+		background: #fff;
 	}
 
 	.checkbox-label {
@@ -259,6 +274,7 @@
 		width: 100%;
 		border-collapse: collapse;
 		background: white;
+		color: #1f2937;
 		border: 1px solid #e0e0e0;
 		border-radius: 0.375rem;
 	}
@@ -304,6 +320,8 @@
 		border: 1px solid #ddd;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
+		color: #1f2937;
+		background: #fff;
 	}
 
 	.flags {

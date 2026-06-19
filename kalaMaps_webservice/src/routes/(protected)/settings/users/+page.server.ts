@@ -1,7 +1,7 @@
 import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { createUser, deleteUser, listUsers, updateUser } from '$lib/server/users';
+import { createUser, deleteUser, listUsers, updateUser, setUserDisabled } from '$lib/server/users';
 import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
@@ -97,6 +97,22 @@ export const actions: Actions = {
 			passwordChanged: Boolean(password),
 			deviceIds
 		});
+		return { updated: id };
+	},
+
+	// Inline enable/disable from the Accounts table (admin-guarded; can't disable self).
+	setDisabled: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const id = parseInt(String(form.get('id')));
+		if (isNaN(id)) return fail(400, { updateError: 'Invalid user id' });
+		const disabled = form.get('disabled') === 'on';
+		if (id === admin.id && disabled) {
+			return fail(400, { updateError: 'You cannot disable your own account' });
+		}
+		await setUserDisabled(id, disabled);
+		logger.info('User disabled flag set', { id, disabled, by: admin.id });
+		await audit(admin, 'user-set-disabled', `user:${id}`, { disabled });
 		return { updated: id };
 	},
 
