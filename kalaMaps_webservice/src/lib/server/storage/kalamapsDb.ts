@@ -86,10 +86,25 @@ CREATE TABLE IF NOT EXISTS km_device_access (
 	FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE
 );
 
--- Per-device processing consent (see settings contract): h3 ingestion and
--- mobility analytics are opt-in per device; the pruner is always on.
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_h3 boolean NOT NULL DEFAULT false;
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_mobista boolean NOT NULL DEFAULT false;
+-- Per-device processing enable flags: h3 ingestion and mobility analytics are
+-- opt-in per device; the pruner is always on. (Renamed proc_* -> *_enabled.)
+DO $$ BEGIN
+	IF EXISTS (SELECT 1 FROM information_schema.columns
+	           WHERE table_name = 'km_devices' AND column_name = 'proc_h3') THEN
+		ALTER TABLE km_devices RENAME COLUMN proc_h3 TO h3_enabled;
+	END IF;
+	IF EXISTS (SELECT 1 FROM information_schema.columns
+	           WHERE table_name = 'km_devices' AND column_name = 'proc_mobista') THEN
+		ALTER TABLE km_devices RENAME COLUMN proc_mobista TO mobista_enabled;
+	END IF;
+END $$;
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS h3_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS mobista_enabled boolean NOT NULL DEFAULT false;
+
+-- Per-device coverage window (now-anchored, applies to all enabled services):
+-- NULL = full history (now-all); a value = rolling [now - coverage_window, now].
+-- the disabled flag is off. Per-service config is enable-only, not a window.
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS coverage_window interval;
 
 -- Migrate a pre-existing km_devices/km_device_access (single-col PKs, no
 -- server_id/kind, built before this rework) to the composite shape above.

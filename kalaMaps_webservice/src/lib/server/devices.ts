@@ -15,8 +15,8 @@ interface DeviceRow {
 	device_id: string;
 	name: string;
 	disabled: boolean;
-	proc_h3?: boolean;
-	proc_mobista?: boolean;
+	h3_enabled?: boolean;
+	mobista_enabled?: boolean;
 }
 
 function rowToDevice(row: DeviceRow): KmDevice {
@@ -166,11 +166,11 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT device_id, name, disabled, proc_h3, proc_mobista
+					`SELECT device_id, name, disabled, h3_enabled, mobista_enabled
 					 FROM km_devices ORDER BY device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.device_id, m.name, m.disabled, m.proc_h3, m.proc_mobista
+					`SELECT m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled
 					 FROM km_devices m
 					 JOIN km_device_access a
 					   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -185,8 +185,8 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 				);
 	return r.rows.map((row) => ({
 		...rowToDevice(row),
-		h3: row.proc_h3!,
-		mobista: row.proc_mobista!
+		h3: row.h3_enabled!,
+		mobista: row.mobista_enabled!
 	}));
 }
 
@@ -194,11 +194,11 @@ export async function getProcessingFlags(
 	deviceId: number
 ): Promise<{ h3: boolean; mobista: boolean } | null> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT device_id, name, disabled, proc_h3, proc_mobista FROM km_devices WHERE device_id = $1',
+		'SELECT device_id, name, disabled, h3_enabled, mobista_enabled FROM km_devices WHERE device_id = $1',
 		[deviceId]
 	);
 	if (r.rowCount === 0) return null;
-	return { h3: r.rows[0].proc_h3!, mobista: r.rows[0].proc_mobista! };
+	return { h3: r.rows[0].h3_enabled!, mobista: r.rows[0].mobista_enabled! };
 }
 
 export async function setProcessingFlag(
@@ -206,6 +206,6 @@ export async function setProcessingFlag(
 	gate: 'h3' | 'mobista',
 	enabled: boolean
 ): Promise<void> {
-	const col = gate === 'h3' ? 'proc_h3' : 'proc_mobista';
+	const col = gate === 'h3' ? 'h3_enabled' : 'mobista_enabled';
 	await kmQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
 }
