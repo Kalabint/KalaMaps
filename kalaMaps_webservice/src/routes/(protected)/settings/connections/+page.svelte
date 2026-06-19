@@ -66,8 +66,12 @@
 
 	{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
 	{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
+	{#if form?.refreshError}<p class="msg err">{form.refreshError}</p>{/if}
 	{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
 	{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
+	{#if form?.synced !== undefined}
+		<p class="msg ok">Synced {form.synced} device(s) from “{form.serverId}”.</p>
+	{/if}
 
 	<section class="list">
 		{#if data.connections.length === 0}
@@ -91,6 +95,12 @@
 				</div>
 				<div class="acts">
 					<button type="button" on:click={() => edit(c)}>Edit</button>
+					{#if c.apiUrl}
+						<form method="POST" action="?/refresh" use:enhance>
+							<input type="hidden" name="serverId" value={c.serverId} />
+							<button type="submit" title="Pull the device list from this Traccar">Refresh devices</button>
+						</form>
+					{/if}
 					<form
 						method="POST"
 						action="?/delete"

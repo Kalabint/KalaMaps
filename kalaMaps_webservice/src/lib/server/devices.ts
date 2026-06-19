@@ -128,6 +128,39 @@ export async function importDevicesForUser(userId: number, devices: KmDevice[]):
 	);
 }
 
+/**
+ * Sync one connection's device registry: pull /api/devices with the service
+ * token and upsert km_devices keyed (server_id, device_id). Config-plane,
+ * admin-initiated. Only the Traccar-sourced fields (name, disabled) are written;
+ * KalaMaps-owned consent flags + seeded_at are left untouched. Returns the count.
+ */
+export async function syncServerDevices(
+	serverId: string,
+	apiUrl: string,
+	serviceToken: string
+): Promise<number> {
+	const resp = await fetch(`${apiUrl.replace(/\/$/, '')}/devices`, {
+		headers: { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' }
+	});
+	if (!resp.ok) throw new Error(`Traccar /devices failed: ${resp.status} ${resp.statusText}`);
+	const body = (await resp.json()) as { id: number; name?: string; disabled?: boolean }[];
+	const devices = Array.isArray(body) ? body.filter((d) => d && typeof d.id === 'number') : [];
+	if (devices.length === 0) return 0;
+	await kmQuery(
+		`INSERT INTO km_devices (server_id, device_id, name, disabled)
+		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::boolean[])
+		 ON CONFLICT (server_id, device_id)
+		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
+		[
+			serverId,
+			devices.map((d) => d.id),
+			devices.map((d) => d.name ?? `Device ${d.id}`),
+			devices.map((d) => d.disabled ?? false)
+		]
+	);
+	return devices.length;
+}
+
 /** Devices with their processing-consent flags; userId null = all devices. */
 export async function listDevicePolicies(userId: number | null): Promise<KmDevicePolicy[]> {
 	const r =

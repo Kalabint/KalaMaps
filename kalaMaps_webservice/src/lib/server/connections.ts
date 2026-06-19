@@ -132,6 +132,30 @@ export async function deleteConnection(serverId: string): Promise<void> {
 	await kmQuery('DELETE FROM km_connections WHERE server_id = $1', [serverId]);
 }
 
+/** Server-only: a connection's data-source credentials (token NOT redacted), for
+ * the device-registry sync. Null when the row has no API URL or token. */
+export interface DataSource {
+	serverId: string;
+	apiUrl: string;
+	serviceToken: string;
+	enabled: boolean;
+}
+
+export async function getDataSource(serverId: string): Promise<DataSource | null> {
+	const r = await kmQuery<ConnectionRow>('SELECT * FROM km_connections WHERE server_id = $1', [
+		serverId
+	]);
+	if (r.rowCount === 0) return null;
+	const row = r.rows[0];
+	if (!row.api_url || !row.service_token) return null;
+	return {
+		serverId: row.server_id,
+		apiUrl: row.api_url,
+		serviceToken: row.service_token,
+		enabled: row.enabled
+	};
+}
+
 /** Server-only: the enabled IdP row WITH its client secret, for OIDC token
  * exchange. Returns null when no IdP is configured/enabled. Single provider in
  * practice (lowest server_id wins if several are enabled). */

@@ -1,6 +1,12 @@
 import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
-import { listConnections, upsertConnection, deleteConnection } from '$lib/server/connections';
+import {
+	listConnections,
+	upsertConnection,
+	deleteConnection,
+	getDataSource
+} from '$lib/server/connections';
+import { syncServerDevices } from '$lib/server/devices';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
 
@@ -53,5 +59,27 @@ export const actions: Actions = {
 		await deleteConnection(serverId);
 		await audit(admin, 'connection-delete', `connection:${serverId}`);
 		return { deleted: serverId };
+	},
+
+	// Pull the device registry for a data-source connection from its Traccar.
+	refresh: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const serverId = String(form.get('serverId') ?? '').trim();
+		if (!serverId) return fail(400, { refreshError: 'Missing server id' });
+		const ds = await getDataSource(serverId);
+		if (!ds)
+			return fail(400, {
+				refreshError: 'This connection needs an API URL and a service token before it can sync.'
+			});
+		try {
+			const count = await syncServerDevices(ds.serverId, ds.apiUrl, ds.serviceToken);
+			await audit(admin, 'connection-sync-devices', `connection:${serverId}`, { count });
+			return { synced: count, serverId };
+		} catch (err) {
+			return fail(502, {
+				refreshError: err instanceof Error ? err.message : 'Device sync failed'
+			});
+		}
 	}
 };
