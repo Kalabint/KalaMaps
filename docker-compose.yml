@@ -98,11 +98,6 @@ services:
     # status API on :5002 is docker-network-only (the webservice is the only door)
     env_file:
       - .env
-    environment:
-      # read the loader's km_positions (clean rows only) instead of raw tc_positions
-      - KM_PRUNER_SOURCE_DB=kalamaps_db
-      - KM_PRUNER_SOURCE_TABLE=km_positions
-      - KM_PRUNER_SOURCE_CLEAN=1
     networks:
       - kalamaps_network
     restart: unless-stopped
