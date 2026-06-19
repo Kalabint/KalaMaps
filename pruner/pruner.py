@@ -42,7 +42,6 @@ import multiprocessing as mp
 import psycopg2
 import psycopg2.extras
 
-from despike import despike
 from pruner_core import Point, RobustConfig, prune, assign_levels
 
 logging.basicConfig(
@@ -69,9 +68,6 @@ SRC_KNOTS = os.environ.get("KM_PRUNER_SOURCE_KNOTS", "1") == "1"
 SRC_CLEAN = os.environ.get("KM_PRUNER_SOURCE_CLEAN", "0") == "1"
 
 HORIZON_S = 300.0
-DEFER_MAX_S = 86400.0  # cap on the open-excursion commit deferral: past this the
-                       # tail commits conservatively (dead device / week-long gap
-                       # must not stall the cursor or busy-loop the tick)
 LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
@@ -209,43 +205,25 @@ def _point(r):
                  (r[5] or 0.0) * SPEED_FACTOR, float(r[8] or 0.0))
 
 
-def prune_band(src, km, device, commit_start, commit_end, tiers, defer=True):
+def prune_band(src, km, device, commit_start, commit_end, tiers):
     """Reprocess [commit_start-LOOKBACK, commit_end+HORIZON) for context, commit
-    only kept points in [commit_start, effective_end) (delete-and-replace the
-    band). commit_start may be None (from the beginning).
-
-    Returns (kept_committed, max_id, effective_end). With defer=True, effective_end
-    < commit_end when the despike left an excursion OPEN at the end of the fetched
-    data: its verdict needs the next fix (event-driven look-ahead), so the tail
-    defers to the next run rather than committing a maybe-spike. That deferral is
-    for the INCREMENTAL live edge (resume-forward). Historical backfill chunks pass
-    defer=False — they have full forward context (data continues past commit_end,
-    fetched to +HORIZON) and may be processed newest-first, where there is no
-    forward chunk to resume into; they commit the whole [commit_start, commit_end)."""
+    the kept points in [commit_start, commit_end) (delete-and-replace the band).
+    commit_start may be None (from the beginning). The source is already despiked
+    upstream (km_positions.is_spike=false from the loader), so the pruner runs only
+    the robust two-state machine + LOD assignment — no despike here. The live-edge
+    300 s machine horizon still applies, via commit_end (process_device_incremental).
+    Returns (kept_committed, max_id, commit_end)."""
     fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
     src_rows = _fetch_rows(src, device, fetch_start, commit_end + HORIZON_S)
     if len(src_rows) < 2:
         return 0, None, commit_end
 
-    pts = [_point(r) for r in src_rows]
     raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
-    dres = despike(pts)
-    if dres.rejects:
-        log.info(f"dev {device}: despike dropped {len(dres.rejects)} "
-                 f"{dict(dres.reject_counts())}")
-
-    eff_end = commit_end
-    t0_open = dres.unresolved_t0
-    if defer and t0_open is not None and t0_open < commit_end:
-        lo_bound = commit_start if commit_start is not None else float("-inf")
-        if commit_end - t0_open <= DEFER_MAX_S and t0_open > lo_bound:
-            eff_end = t0_open
-
-    kept = prune(dres.kept, RobustConfig())
+    kept = prune([_point(r) for r in src_rows], RobustConfig())
     levels = assign_levels(kept, tiers)
 
     lo = commit_start if commit_start is not None else float("-inf")
-    commit = [k for k in kept if lo <= k.p.t < eff_end]
+    commit = [k for k in kept if lo <= k.p.t < commit_end]
 
     # 1:1 copy: every value comes straight from the source row; the pruner only
     # appends the two LOD tags. r = (id, epoch, lon, lat, fixtime, speed,
@@ -260,13 +238,13 @@ def prune_band(src, km, device, commit_start, commit_end, tiers, defer=True):
         if commit_start is None:
             cur.execute(
                 "DELETE FROM km_pruned WHERE deviceid = %s AND fixtime < to_timestamp(%s)",
-                (device, eff_end),
+                (device, commit_end),
             )
         else:
             cur.execute(
                 "DELETE FROM km_pruned WHERE deviceid = %s "
                 "AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)",
-                (device, commit_start, eff_end),
+                (device, commit_start, commit_end),
             )
         if rows:
             psycopg2.extras.execute_values(
@@ -278,7 +256,7 @@ def prune_band(src, km, device, commit_start, commit_end, tiers, defer=True):
                 page_size=1000,
             )
     max_id = max((k.p.id for k in commit), default=None)
-    return len(commit), max_id, eff_end
+    return len(commit), max_id, commit_end
 
 
 def save_state(km, device, max_id, last_fixtime, extra):
@@ -312,9 +290,9 @@ def process_device_incremental(src, km, device, tiers, now_ts):
     commit_start = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
     if commit_start >= horizon:
         return 0
-    n, max_id, eff_end = prune_band(src, km, device, commit_start, horizon, tiers)
+    n, max_id, band_end = prune_band(src, km, device, commit_start, horizon, tiers)
     km.commit()
-    save_state(km, device, max_id, eff_end, {"last_run": now_ts, "last_kept": n})
+    save_state(km, device, max_id, band_end, {"last_run": now_ts, "last_kept": n})
     return n
 
 
@@ -376,9 +354,8 @@ def earliest_fixtime(src, devices):
 def _device_backfill(args):
     """Pool worker: one device, NEWEST-first chunks, own DB connections (never
     share the parent's across a fork). Newest-first so the recent data a user
-    watches fills first; each chunk commits in full (defer=False) since there is
-    no forward chunk to resume a deferral into when walking backward. Refreshes
-    the shared worker heartbeat + checks cancel every chunk."""
+    watches fills first. Refreshes the shared worker heartbeat + checks cancel
+    every chunk."""
     device, from_ts, horizon, chunk, tiers, job_id, now_ts = args
     km = connect(KM_DB)
     src = connect(SRC_DB)
@@ -393,7 +370,7 @@ def _device_backfill(args):
             if not row or row[0] == "cancel_requested":
                 break
             lo = max(hi - chunk, from_ts)
-            n, max_id, _eff = prune_band(src, km, device, lo, hi, tiers, defer=False)
+            n, max_id, _end = prune_band(src, km, device, lo, hi, tiers)
             km.commit()
             # GREATEST-merged cursor → the newest chunk (first) sets resume=horizon
             save_state(km, device, max_id, hi, {"last_run": now_ts, "backfill": True})
