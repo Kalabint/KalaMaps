@@ -45,6 +45,7 @@ import signal
 import threading
 import time
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -76,6 +77,12 @@ DEFAULT_TICK_S = float(os.environ.get("LOADER_TICK_S", 60))
 SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
 DESPIKE_LOOKBACK_S = float(os.environ.get("LOADER_DESPIKE_LOOKBACK_S", 3600))
+# despike processes in bounded row windows so a full-history cold pass (a large device =
+# many rows) never materialises the whole table in RAM. Each window re-feeds the
+# DESPIKE_LOOKBACK_S warm-up before the frontier so the dwell machine reconstructs
+# its state, then commits only id > frontier — verdict-equivalent to one full pass
+# (open excursions defer via unresolved_t0; warm-up ≥ the machine's window_sec).
+DESPIKE_WINDOW_ROWS = int(os.environ.get("LOADER_DESPIKE_WINDOW_ROWS", 100000))
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
 # trailing re-fetch window: fixtime is master (Traccar orders by fixtime), so a
 # late arrival lands behind the live edge; re-fetching this overlap each tick
@@ -384,15 +391,17 @@ def mark_seeded(km, server_id, device):
     km.commit()
 
 
-# ── despike pass (verdict applied in place; frontier derived) ──────────────────
+# ── despike pass (verdict applied in place; frontier derived; windowed) ─────────
 
-def despike_device(km, server_id, device, now_ts):
-    """Classify pending rows (is_spike IS NULL) older than the 300 s horizon and
-    set is_spike. The frontier is DERIVED: max(id) where is_spike is resolved.
-    Flagged rows STAY (is_spike=true, audit) — consumers read is_spike=false.
-    Never resolves past an OPEN excursion (its verdict needs the next fix),
-    bounded by DEFER_MAX_S so a dead device can't stall it."""
-    horizon = now_ts - HORIZON_S
+def _despike_window(km, server_id, device, horizon):
+    """Despike ONE bounded row window at the current frontier. Returns
+    (n_clean, n_spike, reason_counts, advanced); advanced=False (no interior
+    resolved) tells the caller to stop — the live edge, or out of data. The
+    frontier is DERIVED: max(id) where is_spike is resolved. A DESPIKE_LOOKBACK_S
+    warm-up before the frontier is re-fed (re-classified but NOT re-committed) so
+    the dwell machine reconstructs its state; only id > frontier is committed, so
+    the verdict equals a single full-history pass. Never resolves past an OPEN
+    excursion (its verdict needs the next fix), bounded by DEFER_MAX_S."""
     with km.cursor() as cur:
         cur.execute(
             "SELECT max(id) FROM km_positions "
@@ -416,34 +425,42 @@ def despike_device(km, server_id, device, now_ts):
             anchor = float(m[0]) if m and m[0] is not None else None
         if anchor is None:
             km.commit()
-            return 0, 0
+            return 0, 0, Counter(), False
         cur.execute(
             """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy
                FROM km_positions
                WHERE server_id=%s AND deviceid=%s AND fixtime >= to_timestamp(%s)
-               ORDER BY fixtime, id""",
-            (server_id, device, anchor - DESPIKE_LOOKBACK_S))
+               ORDER BY fixtime, id
+               LIMIT %s""",
+            (server_id, device, anchor - DESPIKE_LOOKBACK_S, DESPIKE_WINDOW_ROWS))
         src = cur.fetchall()
     km.commit()
     if len(src) < 2:
-        return 0, 0
+        return 0, 0, Counter(), False
 
     pts = [DPoint(r[0], float(r[1]), float(r[2]), float(r[3]),
                   (r[4] or 0.0) * KNOTS_TO_KMH, float(r[5] or 0.0)) for r in src]
     res = despike(pts)
-    reject_ids = {p.id for p, _ in res.rejects}
+    reason_by_id = {p.id: reason for p, reason in res.rejects}
 
     cutoff = horizon
     open_t0 = res.unresolved_t0
-    if open_t0 is not None and (horizon - open_t0) <= DEFER_MAX_S:
+    # A full window means the row LIMIT truncated it — more data follows, so the
+    # end despike saw is ARTIFICIAL. An open excursion there MUST defer to the next
+    # window (which carries its resolving context) regardless of age; committing it
+    # now would keep a spike that the single pass would have closed and rejected.
+    # Only at the genuine end of available data (a short window = the live edge)
+    # does DEFER_MAX_S apply, so a dead device cannot stall the edge forever.
+    truncated = len(src) >= DESPIKE_WINDOW_ROWS
+    if open_t0 is not None and (truncated or (horizon - open_t0) <= DEFER_MAX_S):
         cutoff = min(horizon, open_t0)
 
-    resolved = [(p.id, p.id in reject_ids) for p in pts if p.id > frontier and p.t < cutoff]
+    resolved = [p.id for p in pts if p.id > frontier and p.t < cutoff]
     if not resolved:
-        return 0, 0
+        return 0, 0, Counter(), False
 
-    clean_ids = [pid for pid, spike in resolved if not spike]
-    spike_ids = [pid for pid, spike in resolved if spike]
+    clean_ids = [pid for pid in resolved if pid not in reason_by_id]
+    spike_ids = [pid for pid in resolved if pid in reason_by_id]
     with km.cursor() as cur:
         if clean_ids:
             cur.execute("UPDATE km_positions SET is_spike=false "
@@ -475,10 +492,31 @@ def despike_device(km, server_id, device, now_ts):
                      updated_at = now()""",
                 (server_id, device, dfix, did))
     km.commit()
-    if spike_ids:
-        log.info(f"{server_id}/{device}: despike flagged {len(spike_ids)} spikes "
-                 f"{dict(res.reject_counts())}, cleared {len(clean_ids)}")
-    return len(clean_ids), len(spike_ids)
+    return len(clean_ids), len(spike_ids), Counter(reason_by_id[pid] for pid in spike_ids), True
+
+
+def despike_device(km, server_id, device, now_ts):
+    """Classify pending rows (is_spike IS NULL) older than the 300 s horizon and
+    set is_spike, in bounded row windows (see _despike_window) so a cold full-history
+    pass stays within DESPIKE_WINDOW_ROWS in RAM. Loops until a window resolves
+    nothing — the live edge, or out of data (the frontier strictly advances each
+    committed window, so this terminates). Flagged rows STAY (is_spike=true, audit);
+    consumers read is_spike=false at or below the despiked edge."""
+    horizon = now_ts - HORIZON_S
+    total_clean = total_spike = 0
+    counts = Counter()
+    while not _stop:
+        c, s, wc, advanced = _despike_window(km, server_id, device, horizon)
+        total_clean += c
+        total_spike += s
+        counts += wc
+        _tick()  # a long cold pass must keep liveness fresh between windows
+        if not advanced:
+            break
+    if total_spike:
+        log.info(f"{server_id}/{device}: despike flagged {total_spike} spikes "
+                 f"{dict(counts)}, cleared {total_clean}")
+    return total_clean, total_spike
 
 
 # ── per-device tick ────────────────────────────────────────────────────────────
