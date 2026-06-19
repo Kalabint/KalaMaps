@@ -743,15 +743,30 @@ def run_tick(km, now_ts):
 
 
 def retention(km):
-    """Drop km_positions older than the buffer. OFF by default until consumer
-    low-water marks gate it (contract: never drop a row a slow consumer hasn't read)."""
+    """Consumption-gated reap (chunk 3). Drop a km_positions row only when BOTH:
+      (1) it was ingested longer ago than the retention margin (ingested_at, the
+          wall-clock of insertion — NOT fixtime; a re-materialised old range has a
+          fresh ingested_at and so survives, closing the reap-vs-rebuild race), AND
+      (2) it is below every ENABLED km_positions-consumer's low-water cursor.
+    The only km_positions consumer is the pruner (h3/fuposta still reads tc_positions;
+    mobista reads km_pruned), so the gate is km_pruner_state.backfill_at — the pruner's
+    'everything clean below this is pruned (and archived in km_pruned)' mark. A device
+    with no pruner cursor yet (NULL / no row) is never reaped. OFF until
+    loader.retention_enabled. When h3 later moves to km_positions, AND-in its cursor."""
     cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
     with km.cursor() as cur:
-        cur.execute("DELETE FROM km_positions WHERE fixtime < %s", (cutoff,))
+        cur.execute(
+            """DELETE FROM km_positions p
+               USING km_pruner_state ps
+               WHERE ps.server_id = p.server_id AND ps.deviceid = p.deviceid
+                 AND ps.backfill_at IS NOT NULL
+                 AND p.fixtime < ps.backfill_at
+                 AND p.ingested_at < %s""",
+            (cutoff,))
         n = cur.rowcount
     km.commit()
     if n:
-        log.info(f"retention: dropped {n} rows older than {RETENTION_DAYS:.0f}d")
+        log.info(f"retention: reaped {n} rows (ingested >{RETENTION_DAYS:.0f}d ago, below the pruner cursor)")
 
 
 # ── jobs (loader.fetch demand path) ────────────────────────────────────────────
