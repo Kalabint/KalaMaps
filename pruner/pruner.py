@@ -64,6 +64,9 @@ KM_DB = os.environ.get("KM_DB", "kalamaps_db")
 SRC_DB = os.environ.get("KM_PRUNER_SOURCE_DB", "traccar_db")
 SRC_TABLE = os.environ.get("KM_PRUNER_SOURCE_TABLE", "public.tc_positions")
 SRC_KNOTS = os.environ.get("KM_PRUNER_SOURCE_KNOTS", "1") == "1"
+# Reading the loader's km_positions (vs raw tc_positions): take only the clean
+# rows (despike already ran upstream — is_spike=false). Off = no such column.
+SRC_CLEAN = os.environ.get("KM_PRUNER_SOURCE_CLEAN", "0") == "1"
 
 HORIZON_S = 300.0
 DEFER_MAX_S = 86400.0  # cap on the open-excursion commit deferral: past this the
@@ -156,8 +159,10 @@ def heartbeat(km, detail):
 # ── device processing ────────────────────────────────────────────────────────
 
 def device_ids(src):
+    # Distinct device ids present in the source — works for both tc_positions
+    # and km_positions (no dependency on a tc_devices table in the source DB).
     with src.cursor() as cur:
-        cur.execute("SELECT id FROM tc_devices ORDER BY id")
+        cur.execute(f"SELECT DISTINCT deviceid FROM {SRC_TABLE} ORDER BY deviceid")
         return [r[0] for r in cur.fetchall()]
 
 
@@ -177,7 +182,7 @@ def load_state(km, device):
 # geometry round-trips byte-exact across the DB boundary). longitude/latitude/
 # speed feed the algorithm only; they are not stored separately.
 _FETCH_COLS = (
-    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, longitude, latitude, "
+    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, ST_X(geom) AS longitude, ST_Y(geom) AS latitude, "
     "fixtime, speed, course, altitude, accuracy, attributes, "
     "encode(ST_AsEWKB(geom), 'hex') AS geom_hex"
 )
@@ -190,6 +195,8 @@ def _fetch_rows(src, device, start_epoch, end_epoch):
     if start_epoch is not None:
         where.append("fixtime >= to_timestamp(%s)")
         params.append(start_epoch)
+    if SRC_CLEAN:
+        where.append("is_spike = false")  # km_positions: skip spikes + pending
     sql = f"SELECT {_FETCH_COLS} FROM {SRC_TABLE} WHERE " + " AND ".join(where) + " ORDER BY fixtime, id"
     with src.cursor() as cur:
         cur.execute(sql, params)
