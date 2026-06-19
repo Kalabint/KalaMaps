@@ -8,8 +8,12 @@ row), the device list from km_devices (server-manager synced), and pages
 place. The cursor lives in km_loader_state (fixtime master, id tiebreak; the
 forward edge re-fetches a trailing overlap each tick so late, out-of-fixtime-order
 arrivals land in place). coverage_window (km_devices) bounds the first touch.
-Fetch+upsert is chunked per window (bounded memory). Consumers poll their own
-tick (no NOTIFY). Liveness is the km_workers heartbeat
+Fetch+upsert is chunked per window (bounded memory); despike runs in bounded row
+windows too, so a cold full-history pass never holds the whole table in RAM. For
+now-all coverage the tick also runs a deep BACKFILL — loading the rest of history
+back→front (oldest→newest, via the km_loader_state.backfill_at cursor anchored at a
+reports/summary earliest probe) so the forward-temporal consumers can stream it.
+Consumers poll their own tick (no NOTIFY). Liveness is the km_workers heartbeat
 (out-of-process, what the System page reads) plus an in-process /health readiness
 probe (in-memory last_tick); the loop is the single process (PID 1), so a crash
 exits the container and Docker restarts it.
@@ -17,9 +21,10 @@ exits the container and Docker restarts it.
     km_connections (creds) + km_devices (which) ─▶ loader ─▶ km_positions
 
 Steady state (loader.tick_seconds): per enabled connection, per device → fetch
-since max(fixtime), upsert km_positions ON CONFLICT DO NOTHING, despike the
-is_spike IS NULL queue older than the 300 s horizon. Demand path: a loader.fetch
-job pages a range in; its done is the consumer's "go ahead".
+from the live-edge cursor (km_loader_state, minus a reorder overlap), upsert
+km_positions ON CONFLICT DO NOTHING, despike the is_spike IS NULL queue older than
+the 300 s horizon, then (now-all) advance one back→front backfill chunk. Demand
+path: a loader.fetch job pages a range in; its done is the consumer's "go ahead".
 
 VERBATIM chain: speed in KNOTS, fixtime as naive UTC (the DB is naive UTC under a
 UTC session — verified; we pin SET TIME ZONE 'UTC' at connect so EXTRACT(EPOCH)
@@ -35,6 +40,7 @@ Env:
     LOADER_SEED_DAYS          first-touch bootstrap depth per device (default 365)
     LOADER_FETCH_WINDOW_DAYS  /api/positions paging window (default 7)
     LOADER_DESPIKE_LOOKBACK_S despike backward context window (default 3600)
+    LOADER_DESPIKE_WINDOW_ROWS despike row-window cap, bounds cold-pass memory (default 100000)
     LOADER_RETENTION_DAYS     rolling-buffer depth (default 365)
     LOADER_API_PORT           in-process /health port (default 5003)
     LOADER_HEALTH_STALE_S     /health 503 when the loop hasn't ticked in this long
@@ -53,7 +59,7 @@ import psycopg2
 import psycopg2.extras
 import requests
 
-from despike import despike, DPoint
+from despike import despike, DPoint, DespikeConfig
 
 logging.basicConfig(
     level=logging.INFO,
@@ -83,6 +89,12 @@ DESPIKE_LOOKBACK_S = float(os.environ.get("LOADER_DESPIKE_LOOKBACK_S", 3600))
 # its state, then commits only id > frontier — verdict-equivalent to one full pass
 # (open excursions defer via unresolved_t0; warm-up ≥ the machine's window_sec).
 DESPIKE_WINDOW_ROWS = int(os.environ.get("LOADER_DESPIKE_WINDOW_ROWS", 100000))
+# backfill chunk despike lead-out: the dwell machine needs up to real_move_sec of
+# lookahead to hatch a move (or see a return), so a chunk reads this far past its
+# upper bound for context. Intermediate chunks defer their open tail to the next
+# chunk; the FINAL chunk needs the full window or an excursion straddling the
+# recent-block boundary (started <real_move_sec before it) can't resolve.
+BACKFILL_LEADOUT_S = DespikeConfig().real_move_sec
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
 # trailing re-fetch window: fixtime is master (Traccar orders by fixtime), so a
 # late arrival lands behind the live edge; re-fetching this overlap each tick
@@ -273,22 +285,28 @@ def _row(server_id, device, p):
     )
 
 
+def _upsert_rows(cur, rows):
+    """execute_values upsert on an OPEN cursor — the caller owns the transaction
+    (so an upsert can share one commit with a cursor advance: see _backfill_chunk)."""
+    psycopg2.extras.execute_values(
+        cur,
+        """INSERT INTO km_positions
+             (server_id, id, deviceid, fixtime, geom, speed, course, altitude, accuracy, attributes)
+           VALUES %s
+           ON CONFLICT (server_id, deviceid, id) DO NOTHING""",
+        rows,
+        template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
+        page_size=1000,
+    )
+
+
 def _upsert_batch(km, server_id, device, raw_positions):
     """Upsert one window of raw Traccar dicts. Returns rows fetched (post-filter)."""
     rows = [r for r in (_row(server_id, device, p) for p in raw_positions) if r is not None]
     if not rows:
         return 0
     with km.cursor() as cur:
-        psycopg2.extras.execute_values(
-            cur,
-            """INSERT INTO km_positions
-                 (server_id, id, deviceid, fixtime, geom, speed, course, altitude, accuracy, attributes)
-               VALUES %s
-               ON CONFLICT (server_id, deviceid, id) DO NOTHING""",
-            rows,
-            template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
-            page_size=1000,
-        )
+        _upsert_rows(cur, rows)
     km.commit()
     return len(rows)
 
@@ -327,14 +345,16 @@ def load_state(km, server_id, device):
     """The device's loader cursor, or None if never loaded."""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT history_from, last_fixtime, last_id, despiked_fixtime, despiked_id "
+            "SELECT history_from, last_fixtime, last_id, despiked_fixtime, despiked_id, "
+            "       earliest_fixtime, backfill_at "
             "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
         row = cur.fetchone()
     km.commit()
     if not row:
         return None
     return {"history_from": row[0], "last_fixtime": row[1], "last_id": row[2],
-            "despiked_fixtime": row[3], "despiked_id": row[4]}
+            "despiked_fixtime": row[3], "despiked_id": row[4],
+            "earliest_fixtime": row[5], "backfill_at": row[6]}
 
 
 def update_live_edge(km, server_id, device, history_from_naive=None):
@@ -361,10 +381,13 @@ def update_live_edge(km, server_id, device, history_from_naive=None):
                  (server_id, deviceid, history_from, last_fixtime, last_id, updated_at)
                VALUES (%s,%s,%s,%s,%s, now())
                ON CONFLICT (server_id, deviceid) DO UPDATE SET
-                 history_from = LEAST(COALESCE(km_loader_state.history_from, 'infinity'::timestamp),
-                                      COALESCE(EXCLUDED.history_from, km_loader_state.history_from)),
-                 last_fixtime = GREATEST(COALESCE(km_loader_state.last_fixtime, '-infinity'::timestamp),
-                                         COALESCE(EXCLUDED.last_fixtime, km_loader_state.last_fixtime)),
+                 -- bare LEAST/GREATEST IGNORE NULLs (result is NULL only if all are),
+                 -- so an empty fetch (EXCLUDED edge NULL) keeps the existing value and
+                 -- never leaks an ±infinity sentinel into the stored cursor — a device
+                 -- gone silent must not poison last_fixtime (OverflowError on the next
+                 -- `last_fixtime - overlap`).
+                 history_from = LEAST(km_loader_state.history_from, EXCLUDED.history_from),
+                 last_fixtime = GREATEST(km_loader_state.last_fixtime, EXCLUDED.last_fixtime),
                  last_id = CASE WHEN EXCLUDED.last_fixtime IS NOT NULL
                                  AND EXCLUDED.last_fixtime >= COALESCE(km_loader_state.last_fixtime,'-infinity'::timestamp)
                                 THEN EXCLUDED.last_id ELSE km_loader_state.last_id END,
@@ -519,13 +542,145 @@ def despike_device(km, server_id, device, now_ts):
     return total_clean, total_spike
 
 
+# ── deep backward backfill (now-all coverage; back→front, crash-safe) ───────────
+
+def probe_earliest(conn, device):
+    """The device's earliest fixtime in Traccar via reports/summary (aggregate;
+    never materialises raw positions — unlike /positions, which streams the whole
+    range and OOMs). Returns a naive-UTC datetime, or None if the device has no
+    data. One call per device; the result is cached in km_loader_state."""
+    rows = traccar_get(conn, "/reports/summary", {
+        "deviceId": device,
+        "from": "2000-01-01T00:00:00.000Z",
+        "to": datetime.now(timezone.utc).isoformat(),
+        "daily": "false",
+    })
+    if not rows or not rows[0].get("startTime"):
+        return None
+    return _to_naive(_parse_fixtime(rows[0]["startTime"]))
+
+
+def set_backfill_start(km, server_id, device, earliest_naive):
+    """Cache the probe and arm the backfill front at the earliest fixtime."""
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_loader_state SET earliest_fixtime=%s, backfill_at=%s, updated_at=now() "
+            "WHERE server_id=%s AND deviceid=%s",
+            (earliest_naive, earliest_naive, server_id, device))
+    km.commit()
+
+
+def finish_backfill(km, server_id, device):
+    """The backfill front reached the recent block: collapse the two segments into
+    one contiguous interval (history_from = earliest_fixtime) and retire the front
+    (backfill_at = NULL). Completeness is then just backfill_at IS NULL."""
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_loader_state SET history_from=earliest_fixtime, backfill_at=NULL, updated_at=now() "
+            "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+    km.commit()
+    log.info(f"{server_id}/{device}: backfill complete — coverage contiguous to earliest")
+
+
+def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
+    """Load + despike + advance ONE backfill chunk [lo, hi) atomically. The HTTP
+    fetch is outside the transaction; the upsert, the in-place despike of the chunk
+    and the backfill_at advance share ONE commit — so a crash anywhere rolls the
+    whole chunk back and the next tick re-fetches it (idempotent ON CONFLICT). The
+    despike sees a DESPIKE_LOOKBACK_S warm-up (the prior chunk's committed tail) and
+    a BACKFILL_LEADOUT_S lead-out (empty mid-history → the open-excursion tail stays
+    NULL and the next chunk resolves it; the recent block for the final chunk), so its
+    verdict matches a single pass. Only still-pending rows in [lo, hi) below the cutoff are
+    committed. backfill_at advances by the requested width — an empty gap still
+    advances (no stall)."""
+    server_id = conn["server_id"]
+    lo_aware = lo_naive.replace(tzinfo=timezone.utc)
+    hi_aware = hi_naive.replace(tzinfo=timezone.utc)
+    lo_t, hi_t = lo_aware.timestamp(), hi_aware.timestamp()
+    batch = traccar_get(conn, "/positions", {
+        "deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()})
+    rows = [r for r in (_row(server_id, device, p) for p in batch) if r is not None]
+
+    with km.cursor() as cur:
+        if rows:
+            _upsert_rows(cur, rows)
+        # despike window: warm-up [lo-lookback, lo) + chunk [lo, hi) + lead-out [hi, hi+horizon)
+        cur.execute(
+            """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy, is_spike
+               FROM km_positions
+               WHERE server_id=%s AND deviceid=%s
+                 AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)
+               ORDER BY fixtime, id""",
+            (server_id, device, lo_t - DESPIKE_LOOKBACK_S, hi_t + BACKFILL_LEADOUT_S))
+        src = cur.fetchall()
+        advance_to = hi_naive
+        if len(src) >= 2:
+            pts = [DPoint(r[0], float(r[1]), float(r[2]), float(r[3]),
+                          (r[4] or 0.0) * KNOTS_TO_KMH, float(r[5] or 0.0)) for r in src]
+            pending = {r[0] for r in src if r[6] is None}   # is_spike IS NULL = not yet resolved
+            res = despike(pts)
+            reason_by_id = {p.id: reason for p, reason in res.rejects}
+            cutoff = hi_t
+            open_t0 = res.unresolved_t0
+            # Advance ONLY over resolved data. An open excursion at the window end
+            # defers to the next chunk, which re-loads from the excursion START and
+            # resolves it with the continuation — so backfill_at moves to that start,
+            # never skipping it. (A trailing data gap can put the start far below hi;
+            # advancing to hi would strand those rows as NULL forever — the bug this
+            # guards.) If the start is at/before this chunk's lo, re-loading cannot
+            # help — a gap wider than the window — so commit despike's conservative
+            # end-of-data keep and advance to hi to guarantee forward progress.
+            if open_t0 is not None and open_t0 > lo_t:
+                cutoff = open_t0
+                advance_to = datetime.fromtimestamp(open_t0, timezone.utc).replace(tzinfo=None)
+            commit = [p.id for p in pts if p.id in pending and p.t < cutoff]
+            clean_ids = [pid for pid in commit if pid not in reason_by_id]
+            spike_ids = [pid for pid in commit if pid in reason_by_id]
+            if clean_ids:
+                cur.execute("UPDATE km_positions SET is_spike=false WHERE server_id=%s AND deviceid=%s "
+                            "AND id = ANY(%s) AND is_spike IS NULL", (server_id, device, clean_ids))
+            if spike_ids:
+                cur.execute("UPDATE km_positions SET is_spike=true WHERE server_id=%s AND deviceid=%s "
+                            "AND id = ANY(%s) AND is_spike IS NULL", (server_id, device, spike_ids))
+        cur.execute("UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
+                    "WHERE server_id=%s AND deviceid=%s", (advance_to, server_id, device))
+    km.commit()
+    return len(rows)
+
+
+def backfill_step(km, conn, device):
+    """One tick of the deep backfill for a now-all device: probe-and-arm on first
+    touch, advance one chunk back→front, or merge+finish when the front reaches the
+    recent block. No-op until the forward path has established the recent block
+    (history_from), and once backfill_at is NULL (complete). Works purely in old data,
+    so there is no live-edge horizon — the chunk bound is the despike cutoff."""
+    server_id = conn["server_id"]
+    st = load_state(km, server_id, device)
+    if st is None or st["history_from"] is None:
+        return 0                                    # recent block not established yet
+    if st["earliest_fixtime"] is None:              # first touch: probe + arm
+        earliest = probe_earliest(conn, device)
+        if earliest is None:
+            return 0
+        set_backfill_start(km, server_id, device, earliest)
+        st["backfill_at"] = earliest
+    if st["backfill_at"] is None:
+        return 0                                    # already complete
+    if st["backfill_at"] >= st["history_from"]:     # fronts met → collapse to one interval
+        finish_backfill(km, server_id, device)
+        return 0
+    lo = st["backfill_at"]
+    hi = min(lo + FETCH_WINDOW, st["history_from"])
+    return _backfill_chunk(km, conn, device, lo, hi)
+
+
 # ── per-device tick ────────────────────────────────────────────────────────────
 
 def process_device(km, conn, device, now_ts):
-    """Forward reconciliation: keep the live edge fresh, re-fetching a trailing
-    overlap so late (out-of-fixtime-order) arrivals land in place. coverage_window
-    bounds how far back the first touch reaches; the deep backward backfill toward
-    the coverage start is a separate step. Cursor lives in km_loader_state."""
+    """Forward reconciliation — keep the live edge fresh, re-fetching a trailing
+    overlap so late (out-of-fixtime-order) arrivals land in place — plus, for now-all
+    coverage, one deep-backfill chunk per tick (back→front). The two run as separate
+    fronts and meet in the middle. Cursor lives in km_loader_state."""
     server_id = conn["server_id"]
     now_aware = datetime.now(timezone.utc)
     st = load_state(km, server_id, device)
@@ -542,19 +697,25 @@ def process_device(km, conn, device, now_ts):
         if cov_start is not None and frm < cov_start:
             frm = cov_start
     elif is_seeded(km, server_id, device):
-        return 0  # seeded-but-empty: nothing recent; deep backfill owns old data
+        frm = None  # seeded-but-empty: nothing recent to fetch; backfill owns old data
     else:
         # first touch: from the coverage start, or a bounded recent window when
         # coverage is unbounded (now-all) — the deep backfill walks the rest.
         frm = cov_start if cov_start is not None else now_aware - timedelta(days=SEED_DAYS)
         log.info(f"{server_id}/{device}: first fetch from {frm.date()}")
 
-    fetched = fetch_range(km, conn, device, frm, now_aware)
-    if st is None:
-        mark_seeded(km, server_id, device)
-    # forward edge tracks the live max; anchor history_from at this fetch's start
-    update_live_edge(km, server_id, device, history_from_naive=_to_naive(frm))
-    despike_device(km, server_id, device, now_ts)
+    fetched = 0
+    if frm is not None:
+        fetched = fetch_range(km, conn, device, frm, now_aware)
+        if st is None:
+            mark_seeded(km, server_id, device)
+        # forward edge tracks the live max; anchor history_from at this fetch's start
+        update_live_edge(km, server_id, device, history_from_naive=_to_naive(frm))
+        despike_device(km, server_id, device, now_ts)
+
+    # deep backward backfill: now-all only, one chunk per tick, back→front
+    if cov is None:
+        backfill_step(km, conn, device)
     return fetched
 
 

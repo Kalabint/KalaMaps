@@ -61,6 +61,16 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
     last_id          bigint NOT NULL DEFAULT 0,
     despiked_fixtime timestamp without time zone,
     despiked_id      bigint NOT NULL DEFAULT 0,
+    -- deep backward backfill (now-all coverage), loaded back→front (oldest→newest)
+    -- so the forward-temporal consumers (despike/pruner) can stream it:
+    --   earliest_fixtime — cached reports/summary probe = the back/start anchor
+    --   backfill_at      — forward backfill front; advances earliest→history_from,
+    --                      NULL once it merges into the recent block (= complete)
+    earliest_fixtime timestamp without time zone,
+    backfill_at      timestamp without time zone,
     updated_at       timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)
 );
+-- backfill columns for state rows created before they existed
+ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS earliest_fixtime timestamp without time zone;
+ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS backfill_at      timestamp without time zone;
