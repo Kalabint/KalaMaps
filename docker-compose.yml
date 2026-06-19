@@ -1,40 +1,7 @@
+# App tier. Traccar lives in the km backend stack;
+# the webservice and loader reach it as `traccar_server` over the shared
+# `kalamaps_backend` network. This stack's postgis holds the app's kalamaps_db.
 services:
-  traccar_server:
-    build:
-      context: ./traccar_server
-      dockerfile: Dockerfile.build
-      additional_contexts:
-        traccar: ./traccar
-    container_name: kalamaps_traccar_server
-    env_file:
-      - .env
-    environment:
-      - CONFIG_USE_ENVIRONMENT_VARIABLES=true
-      - DATABASE_DRIVER=org.postgresql.Driver
-      - DATABASE_URL=jdbc:postgresql://kalamaps_postgis:5432/traccar_db
-      - DATABASE_USER=${POSTGRES_USER}
-      - DATABASE_PASSWORD=${POSTGRES_PASSWORD}
-    volumes:
-      - ./traccar_server/logs:/opt/traccar/logs
-      - ./traccar_server/config/traccar_config.xml:/opt/traccar/conf/traccar.xml:ro
-      - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
-      - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
-      - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
-    ports:
-      - "27889:8082"
-      - "5056:5055"
-    networks:
-      - kalamaps_network
-    healthcheck:
-      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8082/api/health" ]
-      interval: 30s
-      timeout: 10s
-      start_period: 30s
-      retries: 3
-    depends_on:
-      kalamaps_postgis:
-        condition: service_healthy
-
   kalamaps_postgis:
     container_name: kalamaps_postgis
     build: ./postgis/build
@@ -51,7 +18,8 @@ services:
     networks:
       - kalamaps_network
     ports:
-      - "5445:5432"
+      # 5446 on the host so it can run alongside the backend stack's postgis (5445 = traccar_db).
+      - "5446:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB} --timeout=5 --quiet || exit 1"]
       interval: 30s
@@ -67,6 +35,8 @@ services:
       - "27155:3000"
     networks:
       - kalamaps_network
+      # reach the backend Traccar (OIDC token/userinfo + REST) as `traccar_server`
+      - kalamaps_backend
     env_file:
       - .env
     environment:
@@ -76,10 +46,9 @@ services:
     restart: unless-stopped
     depends_on:
       - kalamaps_postgis
-      - traccar_server
 
-  future_position_stats:
-    container_name: future_position_stats
+  kalamaps_fuposta:
+    container_name: kalamaps_fuposta
     build: ./future_position_stats
     env_file:
       - .env
@@ -88,8 +57,6 @@ services:
     restart: unless-stopped
     depends_on:
       kalamaps_postgis:
-        condition: service_healthy
-      traccar_server:
         condition: service_healthy
 
   kalamaps_pruner:
@@ -104,8 +71,6 @@ services:
     depends_on:
       kalamaps_postgis:
         condition: service_healthy
-      traccar_server:
-        condition: service_healthy
 
   kalamaps_loader:
     container_name: kalamaps_loader
@@ -118,6 +83,8 @@ services:
       - .env
     networks:
       - kalamaps_network
+      # the loader is the Traccar REST client — reach the backend as `traccar_server`
+      - kalamaps_backend
     restart: unless-stopped
     healthcheck:
       # /health 503s when the loop hasn't ticked recently; restart-on-unhealthy
@@ -130,9 +97,12 @@ services:
     depends_on:
       kalamaps_postgis:
         condition: service_healthy
-      traccar_server:
-        condition: service_healthy
 
 networks:
   kalamaps_network:
     driver: bridge
+  # Shared, externally-managed network to the backend stack's Traccar.
+  # Owned by neither compose project (create once: docker network create
+  # kalamaps_backend), so a `compose down` in either stack can't strand the other.
+  kalamaps_backend:
+    external: true

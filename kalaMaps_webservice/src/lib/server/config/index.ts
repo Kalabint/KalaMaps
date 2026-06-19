@@ -19,9 +19,9 @@ export const traccarConfig = {
 	apiUrl: env.TRACCAR_URL + '/api'
 } as const;
 
-// Fuposta (future_position_stats) service configuration
+// Fuposta (future-position-stats) service configuration
 export const fupostaConfig = {
-	baseUrl: env.FUPOSTA_BASE_URL ?? 'http://future_position_stats:5000'
+	baseUrl: env.FUPOSTA_BASE_URL ?? 'http://kalamaps_fuposta:5000'
 } as const;
 
 // MVT configuration
