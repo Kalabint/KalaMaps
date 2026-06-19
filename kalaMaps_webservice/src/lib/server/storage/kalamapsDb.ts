@@ -106,6 +106,10 @@ ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS mobista_enabled boolean NOT NULL
 -- the disabled flag is off. Per-service config is enable-only, not a window.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS coverage_window interval;
 
+-- Latest data point the loader has seen for this device (registry freshness:
+-- a long-stale value marks a dead/offline device). Loader-written, monotonic.
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS last_fixtime timestamptz;
+
 -- Migrate a pre-existing km_devices/km_device_access (single-col PKs, no
 -- server_id/kind, built before this rework) to the composite shape above.
 -- Idempotent: columns via ADD IF NOT EXISTS; the PK/FK swap is guarded so it

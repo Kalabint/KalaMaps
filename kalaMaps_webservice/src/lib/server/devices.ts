@@ -143,19 +143,30 @@ export async function syncServerDevices(
 		headers: { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' }
 	});
 	if (!resp.ok) throw new Error(`Traccar /devices failed: ${resp.status} ${resp.statusText}`);
-	const body = (await resp.json()) as { id: number; name?: string; disabled?: boolean }[];
+	const body = (await resp.json()) as {
+		id: number;
+		name?: string;
+		disabled?: boolean;
+		lastUpdate?: string | null;
+	}[];
 	const devices = Array.isArray(body) ? body.filter((d) => d && typeof d.id === 'number') : [];
 	if (devices.length === 0) return 0;
+	// Traccar's per-device lastUpdate = the device's latest position time → registry
+	// freshness (km_devices.last_fixtime). Captured here on refresh (login/scheduled)
+	// so a never-loaded device still shows activity; COALESCE keeps a prior
+	// value when Traccar reports none.
 	await kmQuery(
-		`INSERT INTO km_devices (server_id, device_id, name, disabled)
-		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::boolean[])
+		`INSERT INTO km_devices (server_id, device_id, name, disabled, last_fixtime)
+		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::boolean[]), unnest($5::timestamptz[])
 		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
+		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled,
+		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
 		[
 			serverId,
 			devices.map((d) => d.id),
 			devices.map((d) => d.name ?? `Device ${d.id}`),
-			devices.map((d) => d.disabled ?? false)
+			devices.map((d) => d.disabled ?? false),
+			devices.map((d) => d.lastUpdate ?? null)
 		]
 	);
 	return devices.length;
