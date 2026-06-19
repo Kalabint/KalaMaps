@@ -59,24 +59,66 @@ CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 -- migration: the table shipped briefly as km_devices_meta
 ALTER TABLE IF EXISTS km_devices_meta RENAME TO km_devices;
 
+-- Device registry, keyed (server_id, device_id). server_id is the km_connections
+-- slug — the multi-server key ('traccar' is the single server today). seeded_at
+-- marks a device the loader has tried to seed (so a no-position device is not
+-- re-seeded every tick).
 CREATE TABLE IF NOT EXISTS km_devices (
-	device_id bigint PRIMARY KEY,
+	server_id text NOT NULL DEFAULT 'traccar',
+	device_id bigint NOT NULL,
 	name text NOT NULL,
 	disabled boolean NOT NULL DEFAULT false,
 	source text NOT NULL DEFAULT 'traccar',
-	created_at timestamptz NOT NULL DEFAULT now()
+	seeded_at timestamptz,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (server_id, device_id)
 );
 
+-- Per-user device authz. kind = allow | block; effective access = allow MINUS
+-- block (deny-overrides). Traccar grants land as allow rows (synced per login /
+-- on schedule); blocks are KalaMaps-owned and never clobbered by a sync.
 CREATE TABLE IF NOT EXISTS km_device_access (
+	server_id text NOT NULL DEFAULT 'traccar',
 	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
-	device_id bigint NOT NULL REFERENCES km_devices(device_id) ON DELETE CASCADE,
-	PRIMARY KEY (user_id, device_id)
+	device_id bigint NOT NULL,
+	kind text NOT NULL DEFAULT 'allow' CHECK (kind IN ('allow', 'block')),
+	PRIMARY KEY (server_id, user_id, device_id, kind),
+	FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE
 );
 
 -- Per-device processing consent (see settings contract): h3 ingestion and
 -- mobility analytics are opt-in per device; the pruner is always on.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_h3 boolean NOT NULL DEFAULT false;
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS proc_mobista boolean NOT NULL DEFAULT false;
+
+-- Migrate a pre-existing km_devices/km_device_access (single-col PKs, no
+-- server_id/kind, built before this rework) to the composite shape above.
+-- Idempotent: columns via ADD IF NOT EXISTS; the PK/FK swap is guarded so it
+-- runs exactly once (when server_id is not yet part of km_devices' PK). Existing
+-- grant rows backfill as server_id='traccar', kind='allow'.
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS seeded_at timestamptz;
+ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
+ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'allow';
+DO $$
+BEGIN
+	IF NOT EXISTS (
+		SELECT 1 FROM information_schema.key_column_usage
+		WHERE table_name = 'km_devices' AND constraint_name = 'km_devices_pkey'
+		  AND column_name = 'server_id'
+	) THEN
+		ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_device_id_fkey;
+		ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_pkey;
+		ALTER TABLE km_devices DROP CONSTRAINT IF EXISTS km_devices_pkey;
+		ALTER TABLE km_devices ADD CONSTRAINT km_devices_pkey PRIMARY KEY (server_id, device_id);
+		ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_pkey
+			PRIMARY KEY (server_id, user_id, device_id, kind);
+		ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_device_id_fkey
+			FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE;
+	END IF;
+END $$;
+ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_kind_check;
+ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_kind_check CHECK (kind IN ('allow', 'block'));
 
 -- Runtime-tunable settings (overrides only; defaults live in consumer code)
 CREATE TABLE IF NOT EXISTS km_settings (

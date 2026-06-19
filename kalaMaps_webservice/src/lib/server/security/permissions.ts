@@ -65,8 +65,14 @@ export async function requireDeviceAccess(locals: App.Locals, deviceId: number):
 	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE device_id = $1', [deviceId]);
 	if (exists.rowCount === 0) throw error(404, 'Unknown device');
 	if (user.isAdmin) return;
+	// Effective access = an allow grant AND no block (deny-overrides). Same rule
+	// as getUserDeviceIds, for the single-device path.
 	const access = await kmQuery(
-		'SELECT 1 FROM km_device_access WHERE user_id = $1 AND device_id = $2',
+		`SELECT 1 FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'allow'
+		 AND NOT EXISTS (
+		   SELECT 1 FROM km_device_access b
+		   WHERE b.user_id = $1 AND b.device_id = $2 AND b.kind = 'block'
+		 )`,
 		[user.id, deviceId]
 	);
 	if (access.rowCount === 0) throw error(403, 'No access to this device');

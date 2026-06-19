@@ -34,17 +34,30 @@ export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
 		`SELECT m.device_id, m.name, m.disabled
 		 FROM km_devices m
-		 JOIN km_device_access a ON a.device_id = m.device_id
-		 WHERE a.user_id = $1
+		 JOIN km_device_access a
+		   ON a.server_id = m.server_id AND a.device_id = m.device_id
+		   AND a.user_id = $1 AND a.kind = 'allow'
+		 WHERE NOT EXISTS (
+		   SELECT 1 FROM km_device_access b
+		   WHERE b.server_id = m.server_id AND b.device_id = m.device_id
+		     AND b.user_id = $1 AND b.kind = 'block'
+		 )
 		 ORDER BY m.device_id`,
 		[userId]
 	);
 	return r.rows.map(rowToDevice);
 }
 
+/**
+ * Effective device ids for a user = allow MINUS block (deny-overrides). The one
+ * place position-read authz resolves a user's grant set (via authorizeDevices).
+ * Single-server today: keyed on device_id; a second server adds server_id here.
+ */
 export async function getUserDeviceIds(userId: number): Promise<number[]> {
 	const r = await kmQuery<{ device_id: string }>(
-		'SELECT device_id FROM km_device_access WHERE user_id = $1',
+		`SELECT device_id FROM km_device_access WHERE user_id = $1 AND kind = 'allow'
+		 EXCEPT
+		 SELECT device_id FROM km_device_access WHERE user_id = $1 AND kind = 'block'`,
 		[userId]
 	);
 	return r.rows.map((row) => parseInt(row.device_id));
@@ -55,31 +68,62 @@ export async function getAllDeviceIds(): Promise<number[]> {
 	return r.rows.map((row) => parseInt(row.device_id));
 }
 
-/** Replaces a user's device grants with the given set (admin UI). */
+/**
+ * Replaces a user's ALLOW set with the given devices (admin UI). Scoped to
+ * kind='allow' so KalaMaps-owned blocks are preserved; server_id is taken from
+ * each device's km_devices row.
+ */
 export async function setUserDevices(userId: number, deviceIds: number[]): Promise<void> {
-	await kmQuery('DELETE FROM km_device_access WHERE user_id = $1', [userId]);
+	await kmQuery(`DELETE FROM km_device_access WHERE user_id = $1 AND kind = 'allow'`, [userId]);
 	if (deviceIds.length > 0) {
 		await kmQuery(
-			`INSERT INTO km_device_access (user_id, device_id)
-			 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`,
+			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
+			 SELECT d.server_id, $1, d.device_id, 'allow'
+			 FROM km_devices d WHERE d.device_id = ANY($2::bigint[])
+			 ON CONFLICT DO NOTHING`,
 			[userId, deviceIds]
 		);
 	}
 }
 
-/** Upserts device metadata and grants the user access (OIDC login import). */
+/** Set or clear a per-user block on a device (deny-override; non-admin only). */
+export async function setUserDeviceBlock(
+	userId: number,
+	deviceId: number,
+	blocked: boolean
+): Promise<void> {
+	if (blocked) {
+		await kmQuery(
+			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
+			 SELECT d.server_id, $1, d.device_id, 'block'
+			 FROM km_devices d WHERE d.device_id = $2 ON CONFLICT DO NOTHING`,
+			[userId, deviceId]
+		);
+	} else {
+		await kmQuery(
+			`DELETE FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'block'`,
+			[userId, deviceId]
+		);
+	}
+}
+
+/**
+ * Upserts device metadata and grants the user access (OIDC login import,
+ * transitional — relocates to the server-manager sync). server_id='traccar'
+ * (the OIDC user's single Traccar); grants land as allow rows.
+ */
 export async function importDevicesForUser(userId: number, devices: KmDevice[]): Promise<void> {
 	if (devices.length === 0) return;
 	await kmQuery(
-		`INSERT INTO km_devices (device_id, name, disabled)
-		 SELECT unnest($1::bigint[]), unnest($2::text[]), unnest($3::boolean[])
-		 ON CONFLICT (device_id)
+		`INSERT INTO km_devices (server_id, device_id, name, disabled)
+		 SELECT 'traccar', unnest($1::bigint[]), unnest($2::text[]), unnest($3::boolean[])
+		 ON CONFLICT (server_id, device_id)
 		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
 		[devices.map((d) => d.id), devices.map((d) => d.name), devices.map((d) => d.disabled)]
 	);
 	await kmQuery(
-		`INSERT INTO km_device_access (user_id, device_id)
-		 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`,
+		`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
+		 SELECT 'traccar', $1, unnest($2::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
 		[userId, devices.map((d) => d.id)]
 	);
 }
@@ -95,8 +139,15 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 			: await kmQuery<DeviceRow>(
 					`SELECT m.device_id, m.name, m.disabled, m.proc_h3, m.proc_mobista
 					 FROM km_devices m
-					 JOIN km_device_access a ON a.device_id = m.device_id
-					 WHERE a.user_id = $1 ORDER BY m.device_id`,
+					 JOIN km_device_access a
+					   ON a.server_id = m.server_id AND a.device_id = m.device_id
+					   AND a.user_id = $1 AND a.kind = 'allow'
+					 WHERE NOT EXISTS (
+					   SELECT 1 FROM km_device_access b
+					   WHERE b.server_id = m.server_id AND b.device_id = m.device_id
+					     AND b.user_id = $1 AND b.kind = 'block'
+					 )
+					 ORDER BY m.device_id`,
 					[userId]
 				);
 	return r.rows.map((row) => ({
