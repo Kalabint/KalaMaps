@@ -1,7 +1,7 @@
 -- kalamaps_loader owned table (kalamaps_db). Mirrors docs/design/loader-control-plane.md.
--- Idempotent: bootstrapped on every start. The loader owns ONLY km_positions;
--- km_connections / km_devices / km_settings / km_jobs / km_workers belong to the
--- webservice, km_pruned / km_pruner_state to the pruner.
+-- Idempotent: bootstrapped on every start. The loader owns km_positions and
+-- km_loader_state; km_connections / km_devices / km_settings / km_jobs /
+-- km_workers belong to the webservice, km_pruned / km_pruner_state to the pruner.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
 
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS km_positions (
     accuracy   double precision,                      -- verbatim (despike P0; mobista may filter)
     attributes text,                                  -- verbatim JSON
     is_spike   boolean,                               -- NULL = pending, false = clean, true = spike
+    ingested_at timestamp with time zone NOT NULL DEFAULT now(), -- retention clock (reap by ingestion-age, not fixtime)
     PRIMARY KEY (server_id, deviceid, id)
 );
 
@@ -40,3 +41,26 @@ CREATE INDEX IF NOT EXISTS km_positions_resolved_idx
 -- consumer clean-row reads
 CREATE INDEX IF NOT EXISTS km_positions_clean_idx
     ON km_positions (server_id, deviceid, id) WHERE is_spike = false;
+
+-- retention clock for buffers created before this column existed
+ALTER TABLE km_positions
+    ADD COLUMN IF NOT EXISTS ingested_at timestamp with time zone NOT NULL DEFAULT now();
+
+-- Per-device loader cursor — fixtime is master, id is the tiebreak (verified: the
+-- Traccar API orders by fixtime; ~0.6% of rows are out of fixtime-order by id).
+-- Replaces deriving the cursor from max(fixtime): once old rows are reaped only
+-- history_from can't be re-derived. Three edges (docs/design/pipeline-coordination.md):
+--   history_from                    — backward coverage edge (NULL = no historical fetch yet)
+--   (last_fixtime, last_id)         — forward live edge
+--   (despiked_fixtime, despiked_id) — despike-resolved edge (consumers read at or below it)
+CREATE TABLE IF NOT EXISTS km_loader_state (
+    server_id        text NOT NULL DEFAULT 'traccar',
+    deviceid         bigint NOT NULL,
+    history_from     timestamp without time zone,
+    last_fixtime     timestamp without time zone,
+    last_id          bigint NOT NULL DEFAULT 0,
+    despiked_fixtime timestamp without time zone,
+    despiked_id      bigint NOT NULL DEFAULT 0,
+    updated_at       timestamp with time zone NOT NULL DEFAULT now(),
+    PRIMARY KEY (server_id, deviceid)
+);
