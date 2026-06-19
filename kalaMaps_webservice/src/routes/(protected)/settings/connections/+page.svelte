@@ -1,6 +1,16 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { onMount } from 'svelte';
 	import type { PageData, ActionData } from './$types';
+
+	/** A pre-generated, opaque server hash (12 lowercase hex chars). It's an
+	 * editable default — the admin can keep it or type their own — there to set the
+	 * expectation that this is an internal id, not something they need to invent. */
+	function genServerHash(): string {
+		const b = new Uint8Array(6);
+		crypto.getRandomValues(b);
+		return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+	}
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -50,8 +60,15 @@
 	}
 	function reset() {
 		draft = empty();
+		draft.serverId = genServerHash();
 		editing = false;
 	}
+
+	// Seed the "Add connection" form with a generated hash after mount (client-only,
+	// so SSR and hydration agree on an empty initial value).
+	onMount(() => {
+		if (!editing && !draft.serverId) draft.serverId = genServerHash();
+	});
 </script>
 
 <div class="page">
@@ -125,14 +142,16 @@
 			}}
 		>
 			<label>
-				<span>Server id (slug)</span>
+				<span>Server hash</span>
 				<input
 					name="serverId"
 					bind:value={draft.serverId}
 					readonly={editing}
-					placeholder="e.g. traccar"
 					autocomplete="off"
 				/>
+				{#if !editing}
+					<small class="hint">Generated automatically — the internal id for this connection. Edit only if you have a reason to.</small>
+				{/if}
 			</label>
 			<label>
 				<span>Name</span>
@@ -314,6 +333,11 @@
 	}
 	label > span {
 		opacity: 0.8;
+	}
+	.hint {
+		opacity: 0.55;
+		font-size: 0.75rem;
+		line-height: 1.3;
 	}
 	label.check {
 		flex-direction: row;

@@ -25,10 +25,10 @@ export const actions: Actions = {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 		const serverId = String(form.get('serverId') ?? '').trim();
-		if (!serverId) return fail(400, { saveError: 'Server id (slug) is required' });
+		if (!serverId) return fail(400, { saveError: 'Server hash is required' });
 		if (!SLUG.test(serverId))
 			return fail(400, {
-				saveError: 'Server id must be a lowercase slug: a-z, 0-9, - or _ (start alphanumeric)'
+				saveError: 'Server hash must be lowercase: a-z, 0-9, - or _ (start alphanumeric)'
 			});
 
 		await upsertConnection({
