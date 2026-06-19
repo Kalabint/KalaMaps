@@ -39,6 +39,7 @@ import signal
 import time
 import logging
 import multiprocessing as mp
+from datetime import timezone
 
 import psycopg2
 import psycopg2.extras
@@ -98,7 +99,13 @@ signal.signal(signal.SIGTERM, _handle_signal)
 
 
 def connect():
-    return psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
+    c = psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
+    # naive-UTC convention (matches the loader): pin the session tz so
+    # EXTRACT(EPOCH FROM fixtime)/to_timestamp() agree with the stored naive-UTC values.
+    with c.cursor() as cur:
+        cur.execute("SET TIME ZONE 'UTC'")
+    c.commit()
+    return c
 
 
 # ── bootstrap ────────────────────────────────────────────────────────────────
@@ -436,6 +443,81 @@ def run_rebuild(km, job_id, params, tiers, now_ts):
     return run_backfill(km, job_id, params, tiers, now_ts)
 
 
+# ── historical backfill (back→front, trailing the loader's delivery watermark) ──
+
+def load_backfill_at(km, server_id, device):
+    """The pruner's historical front as an epoch, or None (not started)."""
+    with km.cursor() as cur:
+        cur.execute("SELECT EXTRACT(EPOCH FROM backfill_at) FROM km_pruner_state "
+                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        r = cur.fetchone()
+    km.commit()
+    return float(r[0]) if r and r[0] is not None else None
+
+
+def save_backfill_at(km, server_id, device, epoch):
+    with km.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_pruner_state (server_id, deviceid, backfill_at, updated_at)
+               VALUES (%s, %s, to_timestamp(%s), now())
+               ON CONFLICT (server_id, deviceid) DO UPDATE
+               SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
+            (server_id, device, epoch))
+    km.commit()
+
+
+def loader_delivery(km, server_id, device):
+    """The loader's published delivery watermark for this device (the contract the
+    pruner consumes), as epochs: (earliest, available_hi). earliest = where clean
+    history starts; available_hi = the fixtime up to which historical clean data is
+    delivered (the loader's backfill front), or None = fully delivered. Falls back
+    to the clean data itself when there is no loader-backfill state (now-window or
+    externally loaded devices)."""
+    with km.cursor() as cur:
+        cur.execute("SELECT EXTRACT(EPOCH FROM earliest_fixtime), EXTRACT(EPOCH FROM backfill_at) "
+                    "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        row = cur.fetchone()
+    km.commit()
+    if row and row[0] is not None:
+        return float(row[0]), (float(row[1]) if row[1] is not None else None)
+    with km.cursor() as cur:
+        cur.execute(f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
+                    "WHERE server_id=%s AND deviceid=%s AND is_spike=false", (server_id, device))
+        m = cur.fetchone()[0]
+    km.commit()
+    return (float(m) if m is not None else None), None
+
+
+def prune_backfill_step(km, server_id, device, tiers, now_ts):
+    """One historical chunk per tick, back→front, trailing the loader's delivery
+    watermark. Prunes [backfill_at, hi) forward (full context — the loader is ahead,
+    so commit_end+HORIZON is loaded), advances the cursor. Done when the front meets
+    the incremental region; waits when the loader hasn't delivered past it yet."""
+    horizon = now_ts - HORIZON_S
+    _, state = load_state(km, server_id, device)
+    last_fixtime = state.get("last_fixtime")
+    recent_lo = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
+
+    earliest, avail_hi = loader_delivery(km, server_id, device)
+    if earliest is None:
+        return 0
+    pb = load_backfill_at(km, server_id, device)
+    if pb is None:
+        pb = earliest
+    if pb >= recent_lo:
+        return 0  # historical region met the incremental region → complete
+
+    avail = recent_lo if avail_hi is None else min(recent_lo, avail_hi)
+    hi = min(pb + BACKFILL_DAYS * 86400, avail)
+    if hi <= pb:
+        return 0  # loader hasn't delivered past our front yet — wait
+
+    n, _max_id, _end = prune_band(km, server_id, device, pb, hi, tiers)
+    km.commit()
+    save_backfill_at(km, server_id, device, hi)
+    return n
+
+
 def run_incremental_slice(km, tiers, now_ts, job_id=None):
     total = 0
     for server_id, device in device_units(km):
@@ -443,6 +525,7 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
             break
         try:
             total += process_device_incremental(km, server_id, device, tiers, now_ts)
+            total += prune_backfill_step(km, server_id, device, tiers, now_ts)
         except psycopg2.Error:
             km.rollback()
             raise
