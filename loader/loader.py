@@ -61,7 +61,7 @@ log = logging.getLogger("loader")
 WORKER_NAME = "loader"
 VERSION = "0.2.0"
 
-PGHOST = os.environ.get("POSTGRES_HOST", "kalaMaps_postgis")
+PGHOST = os.environ.get("POSTGRES_HOST", "kalamaps_postgis")
 PGPORT = int(os.environ.get("POSTGRES_PORT", "5432"))
 PGUSER = os.environ.get("POSTGRES_USER", "kalamaps_user")
 PGPASS = os.environ.get("POSTGRES_PASSWORD", "change_me_db_password")

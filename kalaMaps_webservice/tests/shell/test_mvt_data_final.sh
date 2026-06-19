@@ -38,7 +38,7 @@ TABLES=(
 
 TOTAL_ROWS=0
 for table in "${TABLES[@]}"; do
-    COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
+    COUNT=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
     TOTAL_ROWS=$((TOTAL_ROWS + COUNT))
     printf "  %-30s %8s rows\n" "$table:" "$COUNT"
 done
@@ -52,7 +52,7 @@ if [ "$TOTAL_ROWS" -eq 0 ]; then
 fi
 
 # Get device IDs
-DEVICE_IDS=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' - | sed 's/,$//')
+DEVICE_IDS=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' - | sed 's/,$//')
 echo "Device IDs: $DEVICE_IDS"
 echo ""
 
@@ -61,7 +61,7 @@ echo "=== Step 2: Calculate Tile Coordinates ==="
 echo ""
 
 # Get center point from kalaMaps_256m_128min (zoom 10 table)
-CENTER_DATA=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+CENTER_DATA=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
 SELECT 
     ST_X(ST_Centroid(ST_Collect(geom))) as lon,
     ST_Y(ST_Centroid(ST_Collect(geom))) as lat
@@ -98,7 +98,7 @@ echo ""
 echo "=== Step 3: Verify Data in Tile Bounds ==="
 echo ""
 
-DATA_IN_TILE=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+DATA_IN_TILE=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
 SELECT COUNT(*) 
 FROM \"kalaMaps_256m_128min\"
 WHERE ST_Intersects(

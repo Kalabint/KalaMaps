@@ -89,7 +89,7 @@ run_script "$SCRIPT_DIR/setup_test_users.sh" "Test Users & Devices Setup" || {
 echo ""
 echo "Step 2.5/4: Refreshing MVT Tables"
 print_info "Running spatial pruner to populate thinned tables..."
-DB_CONTAINER="kalaMaps_postgis"
+DB_CONTAINER="kalamaps_postgis"
 DB_USER="kalamaps_user"
 DB_NAME="traccar_db"
 PROJECT_ROOT="$SCRIPT_DIR/../../.."
@@ -144,13 +144,13 @@ else
     print_warning "KalaMaps webservice may still be starting..."
 fi
 
-if docker ps | grep -q "kalaMaps_traccar_server"; then
+if docker ps | grep -q "kalamaps_traccar_server"; then
     print_success "Traccar server is running"
 else
     print_error "Traccar server is not running"
 fi
 
-if docker ps --format "{{.Names}} {{.Status}}" | grep -q "kalaMaps_postgis.*healthy"; then
+if docker ps --format "{{.Names}} {{.Status}}" | grep -q "kalamaps_postgis.*healthy"; then
     print_success "PostgreSQL database is healthy"
 else
     print_error "PostgreSQL database is not healthy"

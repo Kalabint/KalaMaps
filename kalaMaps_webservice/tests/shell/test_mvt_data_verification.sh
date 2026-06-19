@@ -60,7 +60,7 @@ TABLES=(
 
 echo "Checking table row counts..."
 for table in "${TABLES[@]}"; do
-    COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
+    COUNT=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
     if [ "$COUNT" -gt 0 ]; then
         echo "  [OK] ${table}: ${COUNT} rows"
     else
@@ -71,13 +71,13 @@ echo ""
 
 # Get device IDs from database
 echo "Getting device IDs from tc_positions..."
-DEVICE_IDS=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' -)
+DEVICE_IDS=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' -)
 echo "  Device IDs found: ${DEVICE_IDS}"
 echo ""
 
 # Get bounding box for devices
 echo "Getting spatial extent of data..."
-BBOX=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+BBOX=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
 SELECT 
     ST_XMin(extent) || ',' || ST_YMin(extent) || ',' || ST_XMax(extent) || ',' || ST_YMax(extent)
 FROM (
@@ -199,7 +199,7 @@ for table in "${TABLES[@]}"; do
     echo "Testing ${table}..."
     
     # Get a sample point from the table
-    SAMPLE=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+    SAMPLE=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
     SELECT 
         deviceid,
         ST_X(geom) as lon,

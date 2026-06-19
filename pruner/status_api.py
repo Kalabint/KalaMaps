@@ -15,7 +15,7 @@ from flask import Flask, jsonify
 app = Flask(__name__)
 
 DB = dict(
-    host=os.environ.get("POSTGRES_HOST", "kalaMaps_postgis"),
+    host=os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
     port=int(os.environ.get("POSTGRES_PORT", "5432")),
     user=os.environ.get("POSTGRES_USER", "kalamaps_user"),
     password=os.environ.get("POSTGRES_PASSWORD", "change_me_db_password"),

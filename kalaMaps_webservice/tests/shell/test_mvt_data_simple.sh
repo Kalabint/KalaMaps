@@ -59,7 +59,7 @@ TABLES=(
 echo "Checking table row counts..."
 TOTAL_ROWS=0
 for table in "${TABLES[@]}"; do
-    COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
+    COUNT=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM \"${table}\";" 2>/dev/null | tr -d ' ')
     TOTAL_ROWS=$((TOTAL_ROWS + COUNT))
     if [ "$COUNT" -gt 0 ]; then
         echo "  [OK] ${table}: ${COUNT} rows"
@@ -72,7 +72,7 @@ echo ""
 
 # Get device IDs from database
 echo "Getting device IDs from tc_positions..."
-DEVICE_IDS=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' - | sed 's/,$//')
+DEVICE_IDS=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT DISTINCT deviceid FROM tc_positions ORDER BY deviceid;" 2>/dev/null | tr -d ' ' | paste -sd ',' - | sed 's/,$//')
 echo "  Device IDs found: ${DEVICE_IDS}"
 echo ""
 
@@ -174,7 +174,7 @@ echo ""
 
 # Get min and max fixtime from database
 echo "Getting time range from database..."
-TIME_RANGE=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+TIME_RANGE=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
 SELECT 
     MIN(fixtime)::text || '|' || MAX(fixtime)::text
 FROM tc_positions;" 2>/dev/null | tr -d ' ')
@@ -212,7 +212,7 @@ echo "=== Step 5: Verify Data Exists in Tile Bounds ==="
 echo ""
 
 echo "Checking if data exists in zoom 10 tile 512/330..."
-DATA_IN_TILE=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+DATA_IN_TILE=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
 SELECT COUNT(*) 
 FROM kalaMaps_256m_128min
 WHERE ST_Intersects(
@@ -228,7 +228,7 @@ else
     echo "  [WARN] No data in this specific tile - trying different coordinates..."
     
     # Try to find a tile with data
-    TILE_WITH_DATA=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
+    TILE_WITH_DATA=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "
     SELECT 
         10 || '/' || 
         floor((ST_X(geom) + 180) / 360 * power(2, 10))::int || '/' ||

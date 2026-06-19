@@ -60,23 +60,23 @@ fi
 echo "   [OK] Test user ready (ID: $HAMMER_USER_ID)"
 
 # Create test devices if they don't exist
-DEVICE_COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
+DEVICE_COUNT=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
 
 if [ "$DEVICE_COUNT" = "0" ] || [ -z "$DEVICE_COUNT" ]; then
     echo "   Creating 5 test devices..."
     
     # Create 5 devices
     for i in {1..5}; do
-        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_devices (id, name, uniqueid, disabled) VALUES ($i, 'Test Device $i', 'device_$i', false) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, uniqueid = EXCLUDED.uniqueid;" > /dev/null 2>&1
+        docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_devices (id, name, uniqueid, disabled) VALUES ($i, 'Test Device $i', 'device_$i', false) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, uniqueid = EXCLUDED.uniqueid;" > /dev/null 2>&1
     done
     
     # Assign devices to hammer user (id=2)
     for i in {1..5}; do
-        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_user_device (userid, deviceid) VALUES (2, $i) ON CONFLICT DO NOTHING;" > /dev/null 2>&1
+        docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_user_device (userid, deviceid) VALUES (2, $i) ON CONFLICT DO NOTHING;" > /dev/null 2>&1
     done
     
     # Update sequence
-    docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
+    docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
     
     echo "   [OK] Test devices created and assigned to hammer user"
 else

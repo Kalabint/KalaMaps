@@ -67,7 +67,7 @@ if [ -n "$USER_ID" ]; then
         fi
     done
     
-    DB_CONTAINER="kalaMaps_postgis"
+    DB_CONTAINER="kalamaps_postgis"
     DB_USER="kalamaps_user"
     DB_NAME="traccar_db"
     
@@ -75,7 +75,7 @@ if [ -n "$USER_ID" ]; then
     echo ""
     echo "Importing position data (20k per device for 4 devices, 5th empty, 6th hovering)..."
     
-    DB_CONTAINER="kalaMaps_postgis"
+    DB_CONTAINER="kalamaps_postgis"
     DB_USER="kalamaps_user"
     DB_NAME="traccar_db"
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

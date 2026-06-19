@@ -9,7 +9,7 @@ DB = dict(
     dbname=os.environ.get("POSTGRES_DB", "traccar_db"),
     user=os.environ.get("POSTGRES_USER", "kalamaps_user"),
     password=os.environ["POSTGRES_PASSWORD"],
-    host=os.environ.get("POSTGRES_HOST", "kalaMaps_postgis"),
+    host=os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
     port=int(os.environ.get("POSTGRES_PORT", "5432")),
 )
 

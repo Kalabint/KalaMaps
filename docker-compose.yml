@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile.build
       additional_contexts:
         traccar: ./traccar
-    container_name: kalaMaps_traccar_server
+    container_name: kalamaps_traccar_server
     env_file:
       - .env
     environment:
@@ -36,7 +36,7 @@ services:
         condition: service_healthy
 
   kalamaps_postgis:
-    container_name: kalaMaps_postgis
+    container_name: kalamaps_postgis
     build: ./postgis/build
     env_file:
       - .env

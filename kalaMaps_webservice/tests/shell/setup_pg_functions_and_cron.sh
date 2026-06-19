@@ -12,7 +12,7 @@ echo "========================================="
 echo ""
 
 # Configuration
-DB_CONTAINER="kalaMaps_postgis"
+DB_CONTAINER="kalamaps_postgis"
 DB_USER="kalamaps_user"
 DB_NAME="traccar_db"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
