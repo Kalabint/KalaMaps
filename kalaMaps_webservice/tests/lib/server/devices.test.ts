@@ -1,0 +1,167 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// devices.ts reaches kalamaps_db only through kmQuery. The allow/block math runs
+// in Postgres (EXCEPT / NOT EXISTS), so a kmQuery mock cannot exercise the set
+// arithmetic — instead we mock the DB edge and assert the WIRING: the SQL SHAPE
+// and params each function issues. A regression that drops the block-scoping
+// (e.g. an unscoped DELETE, or a missing EXCEPT) changes that shape and fails here.
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQuery: vi.fn()
+}));
+
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import {
+	getUserDeviceIds,
+	setUserDevices,
+	setUserDeviceBlock,
+	importDevicesForUser
+} from '../../../src/lib/server/devices';
+
+const kmQueryMock = vi.mocked(kmQuery);
+
+// Collapse runs of whitespace so SQL assertions are insensitive to the source's
+// line-wrapping / indentation (the queries are multi-line template strings).
+function flat(sql: string): string {
+	return sql.replace(/\s+/g, ' ').trim();
+}
+function sqlOf(callIndex: number): string {
+	return flat(kmQueryMock.mock.calls[callIndex][0] as string);
+}
+function paramsOf(callIndex: number): unknown {
+	return kmQueryMock.mock.calls[callIndex][1];
+}
+
+beforeEach(() => {
+	kmQueryMock.mockReset();
+});
+
+describe('getUserDeviceIds (allow MINUS block)', () => {
+	it('maps device_id string rows to numbers', async () => {
+		kmQueryMock.mockResolvedValueOnce({
+			rowCount: 2,
+			rows: [{ device_id: '10' }, { device_id: '3' }]
+		} as never);
+
+		const ids = await getUserDeviceIds(42);
+		expect(ids).toEqual([10, 3]);
+		expect(ids.every((n) => typeof n === 'number')).toBe(true);
+	});
+
+	it('issues a single allow-EXCEPT-block query keyed on the user id', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
+
+		await getUserDeviceIds(42);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+
+		const sql = sqlOf(0);
+		// Both halves of the deny-overrides math must be present, joined by EXCEPT,
+		// so it is allow-minus-block that runs — not a bare allow lookup.
+		expect(sql).toContain("kind = 'allow'");
+		expect(sql).toContain("kind = 'block'");
+		expect(sql).toContain('EXCEPT');
+		// allow comes before block, on either side of the EXCEPT.
+		const allowAt = sql.indexOf("kind = 'allow'");
+		const exceptAt = sql.indexOf('EXCEPT');
+		const blockAt = sql.indexOf("kind = 'block'");
+		expect(allowAt).toBeLessThan(exceptAt);
+		expect(exceptAt).toBeLessThan(blockAt);
+
+		expect(paramsOf(0)).toEqual([42]);
+	});
+});
+
+describe('setUserDevices (replace the ALLOW set, preserve blocks)', () => {
+	it('first issues a DELETE scoped to kind=allow (never wipes blocks)', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await setUserDevices(7, [1, 2]);
+
+		const deleteSql = sqlOf(0);
+		expect(deleteSql).toContain('DELETE FROM km_device_access');
+		// The scope guard: an unscoped DELETE would also remove this user's blocks,
+		// silently widening their access. That regression must fail this assertion.
+		expect(deleteSql).toContain("kind = 'allow'");
+		expect(deleteSql).not.toContain("kind = 'block'");
+		expect(paramsOf(0)).toEqual([7]);
+	});
+
+	it('then INSERTs allow rows for a non-empty id list', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await setUserDevices(7, [1, 2]);
+		expect(kmQueryMock).toHaveBeenCalledTimes(2);
+
+		const insertSql = sqlOf(1);
+		expect(insertSql).toContain('INSERT INTO km_device_access');
+		expect(insertSql).toContain("'allow'");
+		expect(paramsOf(1)).toEqual([7, [1, 2]]);
+	});
+
+	it('issues only the DELETE when the id list is empty', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await setUserDevices(7, []);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+		expect(sqlOf(0)).toContain('DELETE FROM km_device_access');
+	});
+});
+
+describe('setUserDeviceBlock (per-user deny override)', () => {
+	it('blocked=true INSERTs a block row', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await setUserDeviceBlock(7, 99, true);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+
+		const sql = sqlOf(0);
+		expect(sql).toContain('INSERT INTO km_device_access');
+		expect(sql).toContain("'block'");
+		expect(paramsOf(0)).toEqual([7, 99]);
+	});
+
+	it('blocked=false DELETEs the block row, scoped to kind=block', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await setUserDeviceBlock(7, 99, false);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+
+		const sql = sqlOf(0);
+		expect(sql).toContain('DELETE FROM km_device_access');
+		expect(sql).toContain("kind = 'block'");
+		// Clearing a block must not touch the allow grant.
+		expect(sql).not.toContain("kind = 'allow'");
+		expect(paramsOf(0)).toEqual([7, 99]);
+	});
+});
+
+describe('importDevicesForUser (OIDC login import)', () => {
+	it('upserts km_devices on (server_id, device_id) and grants allow access', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+
+		await importDevicesForUser(5, [
+			{ id: 1, name: 'Phone', disabled: false },
+			{ id: 2, name: 'Van', disabled: true }
+		]);
+		expect(kmQueryMock).toHaveBeenCalledTimes(2);
+
+		const upsertSql = sqlOf(0);
+		expect(upsertSql).toContain('INSERT INTO km_devices');
+		expect(upsertSql).toContain('ON CONFLICT (server_id, device_id)');
+		// arrays unzipped: [ids], [names], [disabled]
+		expect(paramsOf(0)).toEqual([
+			[1, 2],
+			['Phone', 'Van'],
+			[false, true]
+		]);
+
+		const grantSql = sqlOf(1);
+		expect(grantSql).toContain('INSERT INTO km_device_access');
+		expect(grantSql).toContain("'allow'");
+		expect(paramsOf(1)).toEqual([5, [1, 2]]);
+	});
+
+	it('is a no-op for an empty device list', async () => {
+		await importDevicesForUser(5, []);
+		expect(kmQueryMock).not.toHaveBeenCalled();
+	});
+});
