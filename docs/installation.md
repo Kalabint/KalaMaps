@@ -26,7 +26,7 @@ Two `.env` files are required:
 ### Root `.env` (Docker Compose variables)
 
 ```env
-POSTGRES_DB=traccar_db
+POSTGRES_DB=kalamaps_db
 POSTGRES_USER=kalamaps_user
 POSTGRES_PASSWORD=your_secure_password
 ```
@@ -48,7 +48,7 @@ OIDC_REDIRECT_URI=http://<your-host-ip>:27155/auth/callback
 # Database (internal Docker network — host-published on 5445)
 POSTGRES_HOST=kalamaps_postgis
 POSTGRES_PORT=5432
-POSTGRES_DB=traccar_db
+POSTGRES_DB=kalamaps_db
 POSTGRES_USER=kalamaps_user
 POSTGRES_PASSWORD=your_secure_password
 

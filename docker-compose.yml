@@ -1,4 +1,4 @@
-# App tier. Traccar lives in the km backend stack;
+# App tier. Traccar lives in the separate backend stack;
 # the webservice and loader reach it as `traccar_server` over the shared
 # `kalamaps_backend` network. This stack's postgis holds the app's kalamaps_db.
 services:
@@ -10,7 +10,7 @@ services:
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
       - ./backup:/backup
@@ -21,7 +21,7 @@ services:
       # 5446 on the host so it can run alongside the backend stack's postgis (5445 = traccar_db).
       - "5446:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB} --timeout=5 --quiet || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -54,7 +54,7 @@ services:
       - .env
     environment:
       # consolidated onto kalamaps_db: reads despiked km_positions, writes km_h3_stats
-      # (overrides .env's legacy POSTGRES_DB=traccar_db for this service only)
+      # (pins the app DB explicitly; redundant now that POSTGRES_DB defaults to kalamaps_db)
       - KM_DB=kalamaps_db
     networks:
       - kalamaps_network

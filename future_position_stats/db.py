@@ -5,7 +5,7 @@ import psycopg2
 import psycopg2.pool
 
 DB_CONFIG = {
-    'dbname':   os.environ.get('POSTGRES_DB',       'traccar_db'),
+    'dbname':   os.environ.get('POSTGRES_DB',       'kalamaps_db'),
     'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
     'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
     'host':     os.environ.get('POSTGRES_HOST',     'kalamaps_postgis'),

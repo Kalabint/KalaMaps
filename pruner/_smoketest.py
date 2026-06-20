@@ -6,7 +6,7 @@ import psycopg2
 from pruner_core import Point, RobustConfig, prune, assign_levels
 
 DB = dict(
-    dbname=os.environ.get("POSTGRES_DB", "traccar_db"),
+    dbname=os.environ.get("POSTGRES_DB", "kalamaps_db"),
     user=os.environ.get("POSTGRES_USER", "kalamaps_user"),
     password=os.environ["POSTGRES_PASSWORD"],
     host=os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
