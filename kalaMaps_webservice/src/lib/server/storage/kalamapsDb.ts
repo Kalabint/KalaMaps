@@ -258,12 +258,13 @@ function quoteIdent(name: string): string {
 }
 
 async function ensureDatabaseExists(): Promise<void> {
+	// Connect to the always-present `postgres` maintenance DB to create kalamaps_db.
 	const admin = new pg.Client({
 		host: dbConfig.host,
 		port: dbConfig.port,
 		user: dbConfig.user,
 		password: dbConfig.password,
-		database: dbConfig.database
+		database: 'postgres'
 	});
 	await admin.connect();
 	try {

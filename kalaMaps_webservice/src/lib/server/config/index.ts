@@ -4,7 +4,8 @@ import { env } from '$env/dynamic/private';
 export const dbConfig = {
 	host: env.POSTGRES_HOST,
 	port: parseInt(env.POSTGRES_PORT || '5445'),
-	database: env.POSTGRES_DB,
+	// no `database` here — the app connects to kalamaps_db (KM_DB) and bootstraps it
+	// via the default `postgres` maintenance DB.
 	user: env.POSTGRES_USER,
 	password: env.POSTGRES_PASSWORD,
 	max: parseInt(env.POSTGRES_MAX_CONNECTIONS || '20'),

@@ -1,5 +1,4 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { pool } from '$lib/server/storage/traccarDb';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 
@@ -31,19 +30,15 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 
 export interface HealthStatus {
 	status: 'ok' | 'degraded';
-	db: { kalamapsDb: boolean; traccarDb: boolean };
+	db: { kalamapsDb: boolean };
 	workers: { alive: number; dead: number };
 	jobs: { running: number; queued: number; failedRecent: number };
 }
 
-// One aggregated system-health read; degraded = a DB unreachable or a dead
+// One aggregated system-health read; degraded = the DB unreachable or a dead
 // worker. Job counts are informational (a failed job may already be handled).
 export async function healthStatus(): Promise<HealthStatus> {
 	const kalamapsDb = await kmQuery('SELECT 1').then(
-		() => true,
-		() => false
-	);
-	const traccarDb = await pool.query('SELECT 1').then(
 		() => true,
 		() => false
 	);
@@ -71,8 +66,8 @@ export async function healthStatus(): Promise<HealthStatus> {
 	}
 
 	return {
-		status: kalamapsDb && traccarDb && dead === 0 ? 'ok' : 'degraded',
-		db: { kalamapsDb, traccarDb },
+		status: kalamapsDb && dead === 0 ? 'ok' : 'degraded',
+		db: { kalamapsDb },
 		workers: { alive, dead },
 		jobs
 	};
