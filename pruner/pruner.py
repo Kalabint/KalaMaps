@@ -39,7 +39,6 @@ import signal
 import time
 import logging
 import multiprocessing as mp
-from datetime import timezone
 
 import psycopg2
 import psycopg2.extras
@@ -294,12 +293,19 @@ def save_state(km, server_id, device, max_id, last_fixtime, extra):
 
 def process_device_incremental(km, server_id, device, tiers, now_ts):
     horizon = now_ts - HORIZON_S
+    # Never advance past the loader's clean (despiked) watermark. The source is
+    # is_spike=false, so for a device the catch-up loader hasn't despiked up to the live
+    # edge yet, pruning to `horizon` would commit nothing but still march last_fixtime to
+    # the live edge over undelivered data — poisoning recent_lo so the backfill front
+    # then reads "complete" with the history unpruned (the 4% bug).
+    despiked = loader_despiked(km, server_id, device)
+    ceiling = horizon if despiked is None else min(horizon, despiked)
     _, state = load_state(km, server_id, device)
     last_fixtime = state.get("last_fixtime")
     commit_start = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
-    if commit_start >= horizon:
+    if commit_start >= ceiling:
         return 0
-    n, max_id, band_end = prune_band(km, server_id, device, commit_start, horizon, tiers)
+    n, max_id, band_end = prune_band(km, server_id, device, commit_start, ceiling, tiers)
     km.commit()
     save_state(km, server_id, device, max_id, band_end, {"last_run": now_ts, "last_kept": n})
     return n
@@ -466,6 +472,21 @@ def save_backfill_at(km, server_id, device, epoch):
     km.commit()
 
 
+def loader_despiked(km, server_id, device):
+    """The loader's despiked (clean) watermark for this device, as an epoch — the
+    fixtime up to which is_spike is RESOLVED. The pruner must never advance past it:
+    the source filter is is_spike=false, so capping on the loader's raw backfill_at
+    (which leads despiked by the despike defer, and during catch-up by months) lets the
+    front march over not-yet-clean rows, find nothing, advance anyway, and outrun the
+    loader. None if no loader state (then no cap)."""
+    with km.cursor() as cur:
+        cur.execute("SELECT EXTRACT(EPOCH FROM despiked_fixtime) FROM km_loader_state "
+                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        r = cur.fetchone()
+    km.commit()
+    return float(r[0]) if r and r[0] is not None else None
+
+
 def loader_delivery(km, server_id, device):
     """The loader's published delivery watermark for this device (the contract the
     pruner consumes), as epochs: (earliest, available_hi). earliest = where clean
@@ -501,28 +522,31 @@ def loader_delivery(km, server_id, device):
 
 
 def prune_backfill_step(km, server_id, device, tiers, now_ts):
-    """One historical chunk per tick, back→front, trailing the loader's delivery
-    watermark. Prunes [backfill_at, hi) forward (full context — the loader is ahead,
-    so commit_end+HORIZON is loaded), advances the cursor. Done when the front meets
-    the incremental region; waits when the loader hasn't delivered past it yet."""
+    """One historical chunk per tick, forward, trailing the loader's CLEAN (despiked)
+    watermark. Prunes [backfill_at, hi) forward, advances the cursor. Done when the
+    front meets the incremental region; waits when the loader hasn't despiked past it
+    yet. The cap is despiked_fixtime, NOT the loader's raw backfill_at — the source is
+    is_spike=false, so capping on raw delivery let the front march over not-yet-clean
+    rows and outrun the oldest-first loader (the 4% bug)."""
     horizon = now_ts - HORIZON_S
     _, state = load_state(km, server_id, device)
     last_fixtime = state.get("last_fixtime")
     recent_lo = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
 
-    earliest, avail_hi = loader_delivery(km, server_id, device)
+    earliest, _ = loader_delivery(km, server_id, device)
     if earliest is None:
         return 0
+    despiked = loader_despiked(km, server_id, device)
     pb = load_backfill_at(km, server_id, device)
     if pb is None:
         pb = earliest
     if pb >= recent_lo:
         return 0  # historical region met the incremental region → complete
 
-    avail = recent_lo if avail_hi is None else min(recent_lo, avail_hi)
+    avail = recent_lo if despiked is None else min(recent_lo, despiked)
     hi = min(pb + BACKFILL_DAYS * 86400, avail)
     if hi <= pb:
-        return 0  # loader hasn't delivered past our front yet — wait
+        return 0  # loader hasn't despiked past our front yet — wait
 
     n, _max_id, _end = prune_band(km, server_id, device, pb, hi, tiers)
     km.commit()
