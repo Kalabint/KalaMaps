@@ -58,16 +58,45 @@
 		await invalidateAll();
 	}
 
-	async function toggleGate(deviceId: number, gate: 'h3' | 'mobista', current: boolean) {
-		if (
-			current &&
-			!confirm(
-				`Opting out purges this device's ${gate === 'h3' ? 'h3' : 'mobista'} data (a ${gate === 'h3' ? 'fuposta' : 'mobista'}.purge_device job is enqueued). Continue?`
-			)
-		) {
+	// Opt-out purges the device's derived data, so it gets a 5s regret countdown with
+	// Undo (the regret window lives here, not server-side); opt-in commits immediately.
+	let pendingOptOut: Record<string, { secs: number; timer: ReturnType<typeof setInterval> }> = {};
+	const gateKey = (deviceId: number, gate: string) => `${deviceId}:${gate}`;
+
+	async function commitGate(deviceId: number, gate: 'h3' | 'mobista', next: boolean) {
+		await api('PUT', `/api/devices/${deviceId}/processing`, { [gate]: next });
+	}
+
+	function toggleGate(deviceId: number, gate: 'h3' | 'mobista', current: boolean) {
+		if (!current) {
+			commitGate(deviceId, gate, true); // opt-in: no regret needed
 			return;
 		}
-		await api('PUT', `/api/devices/${deviceId}/processing`, { [gate]: !current });
+		const key = gateKey(deviceId, gate);
+		if (pendingOptOut[key]) return; // already counting down
+		const entry = { secs: 5, timer: 0 as unknown as ReturnType<typeof setInterval> };
+		entry.timer = setInterval(() => {
+			entry.secs -= 1;
+			if (entry.secs <= 0) {
+				clearInterval(entry.timer);
+				delete pendingOptOut[key];
+				pendingOptOut = pendingOptOut;
+				commitGate(deviceId, gate, false);
+			} else {
+				pendingOptOut = pendingOptOut;
+			}
+		}, 1000);
+		pendingOptOut[key] = entry;
+		pendingOptOut = pendingOptOut;
+	}
+
+	function cancelOptOut(deviceId: number, gate: 'h3' | 'mobista') {
+		const e = pendingOptOut[gateKey(deviceId, gate)];
+		if (e) {
+			clearInterval(e.timer);
+			delete pendingOptOut[gateKey(deviceId, gate)];
+			pendingOptOut = pendingOptOut;
+		}
 	}
 
 	// Admin-only: the global opt-in gate lives in the column header (one
@@ -181,7 +210,8 @@
 						><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
 					>
 					<th class="gate-th"
-						><span class="gname">Backfill</span><span class="gdef">loaded · pruned (back→front)</span
+						><span class="gname">Backfill</span><span class="gdef"
+							>loaded · pruned (back→front)</span
 						></th
 					>
 					<th class="gate-th"
@@ -254,7 +284,7 @@
 								>
 							</div>
 						</td>
-						<td class="bf-cell"><BackfillBar {...(progress[d.id] ?? { hasData: false })} /></td>
+						<td class="bf-cell"><BackfillBar {...progress[d.id] ?? { hasData: false }} /></td>
 						<td class="pol-cell">
 							<label class="toggle sm dis" title="Base gate — always on">
 								<input type="checkbox" checked disabled />
@@ -262,29 +292,44 @@
 							</label>
 						</td>
 						<td class="pol-cell">
-							<label class="toggle sm" class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}>
-								<input
-									type="checkbox"
-									checked={d.h3}
-									disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
-									on:change={() => toggleGate(d.id, 'h3', d.h3)}
-								/>
-								<span class="track"></span><span class="thumb"></span>
-							</label>
+							{#if pendingOptOut[gateKey(d.id, 'h3')]}
+								<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'h3')}>
+									Off in {pendingOptOut[gateKey(d.id, 'h3')].secs}s · Undo
+								</button>
+							{:else}
+								<label
+									class="toggle sm"
+									class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
+								>
+									<input
+										type="checkbox"
+										checked={d.h3}
+										disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
+										on:change={() => toggleGate(d.id, 'h3', d.h3)}
+									/>
+									<span class="track"></span><span class="thumb"></span>
+								</label>
+							{/if}
 						</td>
 						<td class="pol-cell">
-							<label
-								class="toggle sm"
-								class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
-							>
-								<input
-									type="checkbox"
-									checked={d.mobista}
-									disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
-									on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
-								/>
-								<span class="track"></span><span class="thumb"></span>
-							</label>
+							{#if pendingOptOut[gateKey(d.id, 'mobista')]}
+								<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'mobista')}>
+									Off in {pendingOptOut[gateKey(d.id, 'mobista')].secs}s · Undo
+								</button>
+							{:else}
+								<label
+									class="toggle sm"
+									class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
+								>
+									<input
+										type="checkbox"
+										checked={d.mobista}
+										disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
+										on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
+									/>
+									<span class="track"></span><span class="thumb"></span>
+								</label>
+							{/if}
 						</td>
 					</tr>
 				{:else}

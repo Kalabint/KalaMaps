@@ -42,8 +42,11 @@ export async function PUT(event: RequestEvent) {
 
 	const before = (await getProcessingFlags(id))!;
 	const allowed = await optInAllowed();
-	const gates: { name: 'h3' | 'mobista'; purgeKind: string }[] = [
-		{ name: 'h3', purgeKind: 'fuposta.purge_device' },
+	// purgeKind null = the service reconciles opt-out itself (no job). The h3 ingestor
+	// purges any device that leaves the h3_enabled set on its next devscan; the other service is
+	// not a reconciling ingestor, so it still needs an explicit purge job.
+	const gates: { name: 'h3' | 'mobista'; purgeKind: string | null }[] = [
+		{ name: 'h3', purgeKind: null },
 		{ name: 'mobista', purgeKind: 'mobista.purge_device' }
 	];
 
@@ -58,7 +61,7 @@ export async function PUT(event: RequestEvent) {
 		await setProcessingFlag(id, gate.name, next);
 
 		// Opt-out = purge: derived data is deleted, not just no longer extended
-		if (!next) {
+		if (!next && gate.purgeKind) {
 			const purge = await createJob(gate.purgeKind, { device_id: id }, user.id);
 			if (purge.conflict) {
 				logger.info('Purge already pending', { deviceId: id, kind: gate.purgeKind });
