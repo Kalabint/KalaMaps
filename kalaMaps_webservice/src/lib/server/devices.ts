@@ -1,4 +1,5 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { getEffectiveSetting } from '$lib/server/settings';
 
 export interface KmDevice {
 	id: number;
@@ -239,11 +240,7 @@ export async function setProcessingFlag(
 // Set the device's coverage demand. 'all' = full history (coverage_window NULL);
 // 'window' = rolling last N days; 'disabled' = off. The loader/pruner reconcile
 // to this on their next tick — this is the declarative demand, no job needed.
-export async function setCoverage(
-	deviceId: number,
-	mode: CoverageMode,
-	windowDays?: number
-): Promise<void> {
+export async function setCoverage(deviceId: number, mode: CoverageMode): Promise<void> {
 	if (mode === 'disabled') {
 		await kmQuery('UPDATE km_devices SET disabled = true WHERE device_id = $1', [deviceId]);
 	} else if (mode === 'all') {
@@ -252,7 +249,9 @@ export async function setCoverage(
 			[deviceId]
 		);
 	} else {
-		const days = windowDays && windowDays > 0 ? Math.floor(windowDays) : 30;
+		// window = a fixed rolling length, configurable via loader.coverage_window_days
+		// (no per-device picker). Baked into coverage_window at set-time.
+		const days = Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
 		await kmQuery(
 			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $2)
 			 WHERE device_id = $1`,

@@ -4,11 +4,12 @@ import { setCoverage, type CoverageMode } from '$lib/server/devices';
 import { audit } from '$lib/server/security/audit';
 
 /**
- * PUT /api/devices/[id]/coverage  { mode: 'all'|'window'|'disabled', windowDays?: number }
+ * PUT /api/devices/[id]/coverage  { mode: 'all'|'window'|'disabled' }
  *
  * Sets the device's coverage demand (km_devices.coverage_window / disabled). Admin
- * only — 'all' triggers a full-history backfill. The loader/pruner reconcile to it
- * on their next tick (declarative demand, no job). Replaces poking km_devices by hand.
+ * only — 'all' triggers a full-history backfill; 'window' uses the fixed rolling
+ * length (loader.coverage_window_days). The loader/pruner reconcile to it on their
+ * next tick (declarative demand, no job). Replaces poking km_devices by hand.
  */
 export async function PUT(event: RequestEvent) {
 	requireAdmin(event.locals);
@@ -20,17 +21,7 @@ export async function PUT(event: RequestEvent) {
 	if (!['all', 'window', 'disabled'].includes(mode))
 		throw error(400, "mode must be 'all' | 'window' | 'disabled'");
 
-	let windowDays: number | undefined;
-	if (mode === 'window') {
-		windowDays = Number(body?.windowDays);
-		if (!Number.isFinite(windowDays) || windowDays <= 0)
-			throw error(400, 'windowDays must be a positive number for window mode');
-	}
-
-	await setCoverage(id, mode, windowDays);
-	await audit(event.locals.user!, 'device-coverage-update', `device:${id}`, {
-		mode,
-		windowDays: windowDays ?? null
-	});
-	return json({ ok: true, coverage: mode, coverageDays: windowDays ?? null });
+	await setCoverage(id, mode);
+	await audit(event.locals.user!, 'device-coverage-update', `device:${id}`, { mode });
+	return json({ ok: true, coverage: mode });
 }

@@ -79,14 +79,11 @@
 		});
 	}
 
-	// Coverage = the device's demand: all history / rolling window / off. PUT to the
-	// API (sets coverage_window) — never poke km_devices directly.
-	async function setCoverage(id: number, mode: string, days: number | null) {
-		await api(
-			'PUT',
-			`/api/devices/${id}/coverage`,
-			mode === 'window' ? { mode, windowDays: days ?? 30 } : { mode }
-		);
+	// Coverage = the device's demand: all history / rolling 6-month window / off. PUT
+	// to the API (sets coverage_window) — never poke km_devices directly. Window is a
+	// fixed 6 months, set server-side; no per-device length.
+	async function setCoverage(id: number, mode: string) {
+		await api('PUT', `/api/devices/${id}/coverage`, { mode });
 	}
 </script>
 
@@ -232,26 +229,30 @@
 					<tr>
 						<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
 						<td class="cov-cell">
-							<select
-								class="cov-sel"
-								value={d.coverage}
-								disabled={busy || !data.isAdmin}
-								on:change={(e) => setCoverage(d.id, e.currentTarget.value, d.coverageDays)}
-							>
-								<option value="all">All history</option>
-								<option value="window">Window</option>
-								<option value="disabled">Off</option>
-							</select>
-							{#if d.coverage === 'window'}
-								<input
-									class="cov-days"
-									type="number"
-									min="1"
-									value={d.coverageDays ?? 30}
+							<div class="seg" role="group" aria-label="Coverage">
+								<button
+									type="button"
+									class="seg-btn"
+									class:active={d.coverage === 'all'}
 									disabled={busy || !data.isAdmin}
-									on:change={(e) => setCoverage(d.id, 'window', parseInt(e.currentTarget.value))}
-								/><span class="cov-unit">d</span>
-							{/if}
+									title="Load full history"
+									on:click={() => setCoverage(d.id, 'all')}>All</button
+								><button
+									type="button"
+									class="seg-btn"
+									class:active={d.coverage === 'window'}
+									disabled={busy || !data.isAdmin}
+									title="Load the fixed rolling window (loader.coverage_window_days)"
+									on:click={() => setCoverage(d.id, 'window')}>Window</button
+								><button
+									type="button"
+									class="seg-btn off"
+									class:active={d.coverage === 'disabled'}
+									disabled={busy || !data.isAdmin}
+									title="Stop loading this device"
+									on:click={() => setCoverage(d.id, 'disabled')}>Off</button
+								>
+							</div>
 						</td>
 						<td class="bf-cell"><BackfillBar {...(progress[d.id] ?? { hasData: false })} /></td>
 						<td class="pol-cell">
@@ -322,3 +323,48 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
+	   no native <select> popup (which rendered white-on-white). */
+	.seg {
+		display: inline-flex;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+		overflow: hidden;
+		vertical-align: middle;
+	}
+	.seg-btn {
+		appearance: none;
+		border: 0;
+		border-left: 1px solid var(--km-border);
+		background: var(--km-surface-raised);
+		color: var(--km-text-dim);
+		padding: 0.25rem 0.6rem;
+		font-size: 0.8rem;
+		line-height: 1.2;
+		cursor: pointer;
+		transition:
+			background 0.12s,
+			color 0.12s;
+	}
+	.seg-btn:first-child {
+		border-left: 0;
+	}
+	.seg-btn:hover:not(:disabled):not(.active) {
+		background: var(--km-surface);
+		color: var(--km-text);
+	}
+	.seg-btn.active {
+		background: var(--km-cta);
+		color: #fff;
+	}
+	.seg-btn.off.active {
+		background: var(--km-border-strong);
+		color: var(--km-text);
+	}
+	.seg-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+</style>

@@ -43,6 +43,16 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'loader'
 	},
 	{
+		key: 'loader.coverage_window_days',
+		type: 'number',
+		default: 180,
+		min: 1,
+		max: 3650,
+		description:
+			'Rolling Window coverage length, in days. A now-window device loads [now - window, now]; the loader owns this boundary and reaps older rows (consumption-gated) — km_positions consumers do not filter by it (pipeline-coordination.md). Applied when a device is next set to Window.',
+		consumer: 'loader'
+	},
+	{
 		key: 'pruner.enabled',
 		type: 'boolean',
 		default: true,
