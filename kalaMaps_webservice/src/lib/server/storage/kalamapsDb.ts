@@ -60,16 +60,13 @@ CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 ALTER TABLE IF EXISTS km_devices_meta RENAME TO km_devices;
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
--- slug — the multi-server key ('traccar' is the single server today). seeded_at
--- marks a device the loader has tried to seed (so a no-position device is not
--- re-seeded every tick).
+-- slug — the multi-server key ('traccar' is the single server today).
 CREATE TABLE IF NOT EXISTS km_devices (
 	server_id text NOT NULL DEFAULT 'traccar',
 	device_id bigint NOT NULL,
 	name text NOT NULL,
 	disabled boolean NOT NULL DEFAULT false,
 	source text NOT NULL DEFAULT 'traccar',
-	seeded_at timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (server_id, device_id)
 );
@@ -121,7 +118,8 @@ ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS priority boolean NOT NULL DEFAUL
 -- runs exactly once (when server_id is not yet part of km_devices' PK). Existing
 -- grant rows backfill as server_id='traccar', kind='allow'.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS seeded_at timestamptz;
+-- seeded_at retired: the catch-up loader cursors off swept_floor, not a seed flag.
+ALTER TABLE km_devices DROP COLUMN IF EXISTS seeded_at;
 ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
 ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'allow';
 DO $$

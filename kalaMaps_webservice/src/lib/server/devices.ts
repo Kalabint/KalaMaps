@@ -140,7 +140,7 @@ export async function importDevicesForUser(userId: number, devices: KmDevice[]):
  * Sync one connection's device registry: pull /api/devices with the service
  * token and upsert km_devices keyed (server_id, device_id). Config-plane,
  * admin-initiated. Only the Traccar-sourced fields (name, disabled) are written;
- * KalaMaps-owned consent flags + seeded_at are left untouched. Returns the count.
+ * KalaMaps-owned consent flags are left untouched. Returns the count.
  */
 export async function syncServerDevices(
 	serverId: string,
