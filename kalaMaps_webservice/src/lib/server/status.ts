@@ -152,6 +152,91 @@ export async function tableStatus(): Promise<TableStatus[]> {
 	return [...km, ...legacy];
 }
 
+export interface DeviceProgress {
+	deviceId: number;
+	name: string;
+	disabled: boolean;
+	coverage: 'now-all' | 'now-window';
+	hasData: boolean;
+	earliest: string | null;
+	loadedTo: string | null;
+	prunedTo: string | null;
+	loadedFrac: number;
+	prunedFrac: number;
+	loaderDone: boolean;
+	prunerDone: boolean;
+}
+
+export interface BackfillProgress {
+	devices: DeviceProgress[];
+	aggregate: { devices: number; loadedFrac: number; prunedFrac: number; loaderDone: number; prunerDone: number };
+}
+
+// Per-device back→front backfill progress: the loader's delivery front
+// (km_loader_state.backfill_at, or now once merged) and the pruner's historical
+// front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
+// This is what the tick-driven pipeline is *doing* — the progress bar.
+export async function backfillProgress(): Promise<BackfillProgress> {
+	const r = await kmQuery(
+		`SELECT d.device_id, d.name, d.disabled, d.coverage_window,
+		        EXTRACT(EPOCH FROM ls.earliest_fixtime) AS earliest,
+		        EXTRACT(EPOCH FROM ls.backfill_at)       AS loader_backfill,
+		        EXTRACT(EPOCH FROM ps.backfill_at)       AS pruner_backfill,
+		        EXTRACT(EPOCH FROM now())                AS now_epoch
+		 FROM km_devices d
+		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
+		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
+		 ORDER BY d.device_id`
+	);
+	const clamp = (x: number) => Math.max(0, Math.min(1, x));
+	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
+
+	const devices: DeviceProgress[] = r.rows.map((row) => {
+		const now = parseFloat(row.now_epoch);
+		const earliest = row.earliest != null ? parseFloat(row.earliest) : null;
+		const hasData = earliest != null;
+		const span = hasData ? Math.max(now - earliest!, 1) : 0;
+		// loader: backfill_at while backfilling; null + earliest set = merged (delivered to now)
+		const loaderDone = hasData && row.loader_backfill == null;
+		const loaderFront = !hasData
+			? null
+			: loaderDone
+				? now
+				: parseFloat(row.loader_backfill);
+		// pruner historical front: backfill_at (null = not started → earliest)
+		const prunerFront = row.pruner_backfill != null ? parseFloat(row.pruner_backfill) : earliest;
+		const loadedFrac = hasData ? clamp((loaderFront! - earliest!) / span) : 0;
+		const prunedFrac = hasData && prunerFront != null ? clamp((prunerFront - earliest!) / span) : 0;
+		return {
+			deviceId: Number(row.device_id),
+			name: row.name ?? String(row.device_id),
+			disabled: !!row.disabled,
+			coverage: row.coverage_window == null ? 'now-all' : 'now-window',
+			hasData,
+			earliest: iso(earliest),
+			loadedTo: iso(loaderFront),
+			prunedTo: iso(prunerFront),
+			loadedFrac,
+			prunedFrac,
+			loaderDone,
+			prunerDone: hasData && loaderDone && prunedFrac >= 0.999
+		};
+	});
+
+	const withData = devices.filter((d) => d.hasData);
+	const n = withData.length || 1;
+	return {
+		devices,
+		aggregate: {
+			devices: withData.length,
+			loadedFrac: withData.reduce((s, d) => s + d.loadedFrac, 0) / n,
+			prunedFrac: withData.reduce((s, d) => s + d.prunedFrac, 0) / n,
+			loaderDone: withData.filter((d) => d.loaderDone).length,
+			prunerDone: withData.filter((d) => d.prunerDone).length
+		}
+	};
+}
+
 export interface CronStatus {
 	jobname: string;
 	schedule: string;

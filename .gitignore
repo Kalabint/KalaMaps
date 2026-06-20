@@ -13,6 +13,7 @@ traccar_server/build/*
 *.log
 dist/
 coverage/
+!**/src/routes/**/coverage/
 .DS_Store
 postgis/upgrade/*
 postgis/trc_logs/*

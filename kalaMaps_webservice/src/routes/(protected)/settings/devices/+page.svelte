@@ -1,10 +1,46 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
+	import BackfillBar from '$lib/components/BackfillBar.svelte';
 
 	export let data;
 
 	let errorMsg = '';
 	let busy = false;
+
+	// Live backfill progress, polled (not server-rendered) from the same JSON API
+	// the System page uses — so the page paints instantly and the bars fill in.
+	interface DeviceProgress {
+		deviceId: number;
+		hasData: boolean;
+		earliest: string | null;
+		loadedTo: string | null;
+		prunedTo: string | null;
+		loadedFrac: number;
+		prunedFrac: number;
+		loaderDone: boolean;
+		prunerDone: boolean;
+	}
+	let progress: Record<number, DeviceProgress> = {};
+	const POLL_MS = 5000;
+
+	async function refreshProgress() {
+		if (typeof document !== 'undefined' && document.hidden) return;
+		try {
+			const r = await fetch('/api/status/progress').then((res) => res.json());
+			const next: Record<number, DeviceProgress> = {};
+			for (const d of r.devices as DeviceProgress[]) next[d.deviceId] = d;
+			progress = next;
+		} catch {
+			// transient — keep last good values
+		}
+	}
+
+	onMount(() => {
+		refreshProgress();
+		const id = setInterval(refreshProgress, POLL_MS);
+		return () => clearInterval(id);
+	});
 
 	async function api(method: string, path: string, body?: unknown) {
 		busy = true;
@@ -41,6 +77,16 @@
 		await api('PUT', `/api/settings/${encodeURIComponent(key)}`, {
 			value: !data.optInAllowed[gate]
 		});
+	}
+
+	// Coverage = the device's demand: all history / rolling window / off. PUT to the
+	// API (sets coverage_window) — never poke km_devices directly.
+	async function setCoverage(id: number, mode: string, days: number | null) {
+		await api(
+			'PUT',
+			`/api/devices/${id}/coverage`,
+			mode === 'window' ? { mode, windowDays: days ?? 30 } : { mode }
+		);
 	}
 </script>
 
@@ -135,6 +181,13 @@
 				<tr>
 					<th>Device</th>
 					<th class="gate-th"
+						><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
+					>
+					<th class="gate-th"
+						><span class="gname">Backfill</span><span class="gdef">loaded · pruned (back→front)</span
+						></th
+					>
+					<th class="gate-th"
 						><span class="gname">Pruner</span><span class="gdef">km_positions · default on</span
 						></th
 					>
@@ -178,6 +231,29 @@
 				{#each data.devices as d (d.id)}
 					<tr>
 						<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
+						<td class="cov-cell">
+							<select
+								class="cov-sel"
+								value={d.coverage}
+								disabled={busy || !data.isAdmin}
+								on:change={(e) => setCoverage(d.id, e.currentTarget.value, d.coverageDays)}
+							>
+								<option value="all">All history</option>
+								<option value="window">Window</option>
+								<option value="disabled">Off</option>
+							</select>
+							{#if d.coverage === 'window'}
+								<input
+									class="cov-days"
+									type="number"
+									min="1"
+									value={d.coverageDays ?? 30}
+									disabled={busy || !data.isAdmin}
+									on:change={(e) => setCoverage(d.id, 'window', parseInt(e.currentTarget.value))}
+								/><span class="cov-unit">d</span>
+							{/if}
+						</td>
+						<td class="bf-cell"><BackfillBar {...(progress[d.id] ?? { hasData: false })} /></td>
 						<td class="pol-cell">
 							<label class="toggle sm dis" title="Base gate — always on">
 								<input type="checkbox" checked disabled />
@@ -212,7 +288,7 @@
 					</tr>
 				{:else}
 					<tr
-						><td colspan="4" style="color:var(--km-text-dim)"
+						><td colspan="6" style="color:var(--km-text-dim)"
 							>No devices yet — they are imported on OIDC login.</td
 						></tr
 					>

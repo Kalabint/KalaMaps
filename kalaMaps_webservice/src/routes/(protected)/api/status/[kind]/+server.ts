@@ -1,6 +1,13 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { workerStatus, tableStatus, cronStatus, envStatus, healthStatus } from '$lib/server/status';
+import {
+	workerStatus,
+	tableStatus,
+	cronStatus,
+	envStatus,
+	healthStatus,
+	backfillProgress
+} from '$lib/server/status';
 
 export async function GET(event: RequestEvent) {
 	requireAdmin(event.locals);
@@ -15,6 +22,8 @@ export async function GET(event: RequestEvent) {
 			return json({ jobs: await cronStatus() });
 		case 'config':
 			return json({ env: envStatus() });
+		case 'progress':
+			return json(await backfillProgress());
 		default:
 			throw error(404, 'Unknown status kind');
 	}

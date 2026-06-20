@@ -6,9 +6,15 @@ export interface KmDevice {
 	disabled: boolean;
 }
 
+// Coverage is the device's demand: now-all (full
+// history), now-window (rolling [now-window, now]), or disabled (off).
+export type CoverageMode = 'all' | 'window' | 'disabled';
+
 export interface KmDevicePolicy extends KmDevice {
 	h3: boolean;
 	mobista: boolean;
+	coverage: CoverageMode;
+	coverageDays: number | null; // window length when coverage === 'window'
 }
 
 interface DeviceRow {
@@ -17,6 +23,7 @@ interface DeviceRow {
 	disabled: boolean;
 	h3_enabled?: boolean;
 	mobista_enabled?: boolean;
+	coverage_days?: number | null;
 }
 
 function rowToDevice(row: DeviceRow): KmDevice {
@@ -177,11 +184,13 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT device_id, name, disabled, h3_enabled, mobista_enabled
+					`SELECT device_id, name, disabled, h3_enabled, mobista_enabled,
+					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices ORDER BY device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled
+					`SELECT m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled,
+					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices m
 					 JOIN km_device_access a
 					   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -197,7 +206,9 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	return r.rows.map((row) => ({
 		...rowToDevice(row),
 		h3: row.h3_enabled!,
-		mobista: row.mobista_enabled!
+		mobista: row.mobista_enabled!,
+		coverage: row.disabled ? 'disabled' : row.coverage_days == null ? 'all' : 'window',
+		coverageDays: row.coverage_days ?? null
 	}));
 }
 
@@ -219,4 +230,29 @@ export async function setProcessingFlag(
 ): Promise<void> {
 	const col = gate === 'h3' ? 'h3_enabled' : 'mobista_enabled';
 	await kmQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
+}
+
+// Set the device's coverage demand. 'all' = full history (coverage_window NULL);
+// 'window' = rolling last N days; 'disabled' = off. The loader/pruner reconcile
+// to this on their next tick — this is the declarative demand, no job needed.
+export async function setCoverage(
+	deviceId: number,
+	mode: CoverageMode,
+	windowDays?: number
+): Promise<void> {
+	if (mode === 'disabled') {
+		await kmQuery('UPDATE km_devices SET disabled = true WHERE device_id = $1', [deviceId]);
+	} else if (mode === 'all') {
+		await kmQuery(
+			'UPDATE km_devices SET disabled = false, coverage_window = NULL WHERE device_id = $1',
+			[deviceId]
+		);
+	} else {
+		const days = windowDays && windowDays > 0 ? Math.floor(windowDays) : 30;
+		await kmQuery(
+			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $2)
+			 WHERE device_id = $1`,
+			[deviceId, days]
+		);
+	}
 }
