@@ -283,14 +283,19 @@ def heartbeat(km, detail):
 
 def _row(server_id, device, p):
     """One Traccar position dict → an INSERT tuple, or None if it lacks the
-    load-bearing fields. Verbatim values; geom from lon/lat; fixtime naive UTC."""
-    if p.get("latitude") is None or p.get("longitude") is None or not p.get("fixTime"):
+    load-bearing fields or is a null-island (0,0) no-fix sentinel. Verbatim
+    values; geom from lon/lat; fixtime naive UTC."""
+    lat, lon = p.get("latitude"), p.get("longitude")
+    if lat is None or lon is None or not p.get("fixTime"):
         return None
+    if lat == 0 and lon == 0:
+        return None   # (0,0) is the GPS no-fix sentinel, never a real position;
+                      # drop at ingest so it never reaches km_positions / h3 / despike
     fix = _to_naive(_parse_fixtime(p["fixTime"]))
     attrs = p.get("attributes")
     return (
         server_id, p["id"], device, fix,
-        p["longitude"], p["latitude"],   # → ST_MakePoint(lon, lat)
+        lon, lat,   # → ST_MakePoint(lon, lat)
         p.get("speed"), p.get("course"), p.get("altitude"), p.get("accuracy"),
         json.dumps(attrs) if attrs is not None else None,
     )
