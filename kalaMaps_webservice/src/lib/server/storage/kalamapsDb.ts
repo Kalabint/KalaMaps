@@ -106,9 +106,14 @@ ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS mobista_enabled boolean NOT NULL
 -- the disabled flag is off. Per-service config is enable-only, not a window.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS coverage_window interval;
 
--- Latest data point the loader has seen for this device (registry freshness:
--- a long-stale value marks a dead/offline device). Loader-written, monotonic.
+-- Latest data point known for this device, from Traccar lastUpdate (the loader's
+-- catch-up target). Kept fresh by the periodic device-freshness poller, NOT the
+-- loader. A stale value just means no new work is seen until the next poll.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS last_fixtime timestamptz;
+
+-- High-priority flag: the loader catches devices up oldest-first (by loaded
+-- frontier); a priority device jumps that queue and loads first.
+ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS priority boolean NOT NULL DEFAULT false;
 
 -- Migrate a pre-existing km_devices/km_device_access (single-col PKs, no
 -- server_id/kind, built before this rework) to the composite shape above.

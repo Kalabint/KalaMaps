@@ -6,6 +6,11 @@ import {
 	TRACCAR_TOKEN_COOKIE,
 	validateSession
 } from '$lib/server/security/session';
+import { startDevicePoller } from '$lib/server/devicePoller';
+
+// Background device-freshness poller (keeps km_devices.last_fixtime = the loader's
+// catch-up target current). Module load = server startup; no-op after the first call.
+startDevicePoller();
 
 /**
  * KalaMaps-owned session middleware.
