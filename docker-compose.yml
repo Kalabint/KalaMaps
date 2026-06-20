@@ -52,6 +52,10 @@ services:
     build: ./future_position_stats
     env_file:
       - .env
+    environment:
+      # consolidated onto kalamaps_db: reads despiked km_positions, writes km_h3_stats
+      # (overrides .env's legacy POSTGRES_DB=traccar_db for this service only)
+      - KM_DB=kalamaps_db
     networks:
       - kalamaps_network
     restart: unless-stopped

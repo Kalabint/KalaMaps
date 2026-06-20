@@ -2,7 +2,7 @@ import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { zoomToResolution } from '$lib/server/h3Resolution';
-import { pool } from '$lib/server/storage/traccarDb';
+import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 
 function currentHourOfWeek(): number {
 	const d = new Date();
@@ -74,7 +74,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM kalamaps_h3_stats_all s
+      FROM km_h3_stats_all s
       WHERE s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
@@ -85,7 +85,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM kalamaps_h3_stats_by_dir s
+      FROM km_h3_stats_by_dir s
       WHERE s.direction_bin = ${directionBin}::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
@@ -97,7 +97,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM kalamaps_h3_stats_24h s
+      FROM km_h3_stats_24h s
       WHERE s.hour_of_day = $5::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
@@ -109,7 +109,7 @@ export async function GET(event: RequestEvent) {
     agg AS (
       SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM kalamaps_h3_stats_24h_by_dir s
+      FROM km_h3_stats_24h_by_dir s
       WHERE s.hour_of_day = $5::smallint
         AND s.direction_bin = ${directionBin}::smallint
         AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
@@ -126,7 +126,7 @@ export async function GET(event: RequestEvent) {
       SELECT h3_cell_to_parent(s.h3_index::h3index, $4::int) AS cell,
              SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
              tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats" s
+      FROM km_h3_stats s
       WHERE s.time_bin = $5::smallint
         ${dirFilter}
         AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
@@ -138,7 +138,7 @@ export async function GET(event: RequestEvent) {
       SELECT h3_cell_to_parent(s.h3_index::h3index, ${fallbackRes}::int) AS cell,
              SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
              tdigest(s.t_digest_state) AS td
-      FROM "kalaMaps_h3_Stats" s
+      FROM km_h3_stats s
       WHERE s.time_bin = $5::smallint
         ${dirFilter}
         AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
@@ -189,13 +189,12 @@ export async function GET(event: RequestEvent) {
 
 	const cacheControl = collapse === 'all' ? 'public, max-age=3600' : 'public, max-age=300';
 
-	const client = await pool.connect();
 	try {
 		logger.debug(
 			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse}${directionBin !== null ? ` dir=${directionBin}` : ''}`
 		);
-		await client.query("SET LOCAL statement_timeout = '30s'");
-		const result = await client.query(sql, queryParams);
+		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
+		const result = await kmQueryLong(sql, queryParams);
 		return new Response(JSON.stringify(result.rows), {
 			status: 200,
 			headers: { 'Content-Type': 'application/json', 'Cache-Control': cacheControl }
@@ -204,7 +203,5 @@ export async function GET(event: RequestEvent) {
 		const pgErr = err as { message?: string; hint?: string };
 		logger.error('H3 cells tile error', { error: pgErr.message, hint: pgErr.hint, z, x, y });
 		throw error(500, 'Failed to generate H3 cells');
-	} finally {
-		client.release();
 	}
 }

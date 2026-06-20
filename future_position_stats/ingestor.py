@@ -44,7 +44,7 @@ log = logging.getLogger('ingestor')
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 DB_CONFIG = {
-    'dbname':   os.environ.get('POSTGRES_DB',       'traccar_db'),
+    'dbname':   os.environ.get('KM_DB', os.environ.get('POSTGRES_DB', 'kalamaps_db')),
     'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
     'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
     'host':     os.environ.get('POSTGRES_HOST',     'kalamaps_postgis'),
@@ -55,7 +55,11 @@ CHUNK_SIZE    = int(os.environ.get('INGESTOR_CHUNK_SIZE', 50_000))
 H3_RES        = int(os.environ.get('INGESTOR_H3_RES',    12))
 MIN_SPEED_KMH = float(os.environ.get('INGESTOR_MIN_KMH', 2.0))
 SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
+REFRESH_S     = float(os.environ.get('INGESTOR_REFRESH_S', 600))  # mat-view refresh cadence
 WORKER_NAME   = 'h3_ingestor'
+
+# Rollups the map tiles + h3-stats page read; refreshed here (replaces pg_cron).
+MATVIEWS = ['km_h3_stats_all', 'km_h3_stats_by_dir', 'km_h3_stats_24h', 'km_h3_stats_24h_by_dir']
 
 MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
 
@@ -129,28 +133,28 @@ def assign_direction_bins(
 # ── Database helpers ──────────────────────────────────────────────────────────
 
 UPSERT_SQL = """
-INSERT INTO public."kalaMaps_h3_Stats" (
+INSERT INTO km_h3_stats (
     h3_index, time_bin, direction_bin, device_id,
     lowest_fixtime, highest_fixtime, highest_pos_id,
     n, sum_speed, m2, sum_cos, sum_sin, t_digest_state
 ) VALUES %s
 ON CONFLICT (h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
-    n         = "kalaMaps_h3_Stats".n + EXCLUDED.n,
-    sum_speed = "kalaMaps_h3_Stats".sum_speed + EXCLUDED.sum_speed,
-    m2        = "kalaMaps_h3_Stats".m2 + EXCLUDED.m2
+    n         = km_h3_stats.n + EXCLUDED.n,
+    sum_speed = km_h3_stats.sum_speed + EXCLUDED.sum_speed,
+    m2        = km_h3_stats.m2 + EXCLUDED.m2
               + POWER(
                     EXCLUDED.sum_speed / NULLIF(EXCLUDED.n, 0)
-                  - "kalaMaps_h3_Stats".sum_speed / NULLIF("kalaMaps_h3_Stats".n, 0),
+                  - km_h3_stats.sum_speed / NULLIF(km_h3_stats.n, 0),
                   2)
-              * ("kalaMaps_h3_Stats".n::FLOAT8 * EXCLUDED.n)
-              / NULLIF("kalaMaps_h3_Stats".n + EXCLUDED.n, 0),
-    sum_cos         = "kalaMaps_h3_Stats".sum_cos + EXCLUDED.sum_cos,
-    sum_sin         = "kalaMaps_h3_Stats".sum_sin + EXCLUDED.sum_sin,
-    lowest_fixtime  = LEAST("kalaMaps_h3_Stats".lowest_fixtime,  EXCLUDED.lowest_fixtime),
-    highest_fixtime = GREATEST("kalaMaps_h3_Stats".highest_fixtime, EXCLUDED.highest_fixtime),
-    highest_pos_id  = GREATEST("kalaMaps_h3_Stats".highest_pos_id, EXCLUDED.highest_pos_id),
+              * (km_h3_stats.n::FLOAT8 * EXCLUDED.n)
+              / NULLIF(km_h3_stats.n + EXCLUDED.n, 0),
+    sum_cos         = km_h3_stats.sum_cos + EXCLUDED.sum_cos,
+    sum_sin         = km_h3_stats.sum_sin + EXCLUDED.sum_sin,
+    lowest_fixtime  = LEAST(km_h3_stats.lowest_fixtime,  EXCLUDED.lowest_fixtime),
+    highest_fixtime = GREATEST(km_h3_stats.highest_fixtime, EXCLUDED.highest_fixtime),
+    highest_pos_id  = GREATEST(km_h3_stats.highest_pos_id, EXCLUDED.highest_pos_id),
     t_digest_state  = (SELECT tdigest(t) FROM (
-                           VALUES ("kalaMaps_h3_Stats".t_digest_state),
+                           VALUES (km_h3_stats.t_digest_state),
                                   (EXCLUDED.t_digest_state)
                        ) v(t))
 """
@@ -172,12 +176,12 @@ def apply_schema(conn):
 def get_cursor_pos(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("""
-            INSERT INTO public.system_cursors (worker_name, last_pos_id)
+            INSERT INTO system_cursors (worker_name, last_pos_id)
             VALUES (%s, 0)
             ON CONFLICT (worker_name) DO NOTHING
         """, (WORKER_NAME,))
         cur.execute(
-            'SELECT last_pos_id FROM public.system_cursors WHERE worker_name = %s',
+            'SELECT last_pos_id FROM system_cursors WHERE worker_name = %s',
             (WORKER_NAME,)
         )
         pos = cur.fetchone()[0]
@@ -187,26 +191,33 @@ def get_cursor_pos(conn) -> int:
 def advance_cursor(conn, pos: int):
     with conn.cursor() as cur:
         cur.execute(
-            'UPDATE public.system_cursors SET last_pos_id = %s WHERE worker_name = %s',
+            'UPDATE system_cursors SET last_pos_id = %s WHERE worker_name = %s',
             (pos, WORKER_NAME)
         )
     conn.commit()
 
-def wait_for_source_table(conn, table: str = 'tc_positions'):
-    """
-    Block until the source table exists. On a fresh stack Traccar creates
-    tc_positions asynchronously (liquibase migration) after its own boot, so
-    the ingestor can start before the table is there. Polls until present.
-    """
+def refresh_views(conn):
+    """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
+    Replaces the legacy pg_cron jobs; the ingestor owns its output mat-views."""
+    for v in MATVIEWS:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'REFRESH MATERIALIZED VIEW CONCURRENTLY {v}')
+            conn.commit()
+        except psycopg2.Error as e:
+            conn.rollback()
+            log.warning(f'refresh {v} failed: {e!r}')
+
+def wait_for_source_table(conn, table: str = 'km_positions'):
+    """Block until the source table exists (the loader bootstraps km_positions)."""
     while not _stop:
         with conn.cursor() as cur:
-            cur.execute('SELECT to_regclass(%s)', (f'public.{table}',))
+            cur.execute('SELECT to_regclass(%s)', (table,))
             present = cur.fetchone()[0] is not None
         conn.commit()
         if present:
             return True
-        log.info(f'Source table public.{table} not present yet — waiting {SLEEP_S}s '
-                 '(Traccar schema migration)')
+        log.info(f'Source table {table} not present yet — waiting {SLEEP_S}s')
         time.sleep(SLEEP_S)
     return False
 
@@ -217,9 +228,11 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     Vectorized pipeline: raw tc_positions chunk → aggregated stat rows.
     Returns DataFrame with columns matching UPSERT_SQL parameter order.
     """
-    # ① Filter: Traccar motion flag + speed threshold (both vectorized)
+    # ① Filter: Traccar motion flag + speed threshold (both vectorized).
+    # Whitespace-tolerant: km_positions.attributes is re-serialized by the loader's
+    # json.dumps as "motion": true (spaced), unlike Traccar's compact "motion":true.
     moving = (
-        df['attributes'].str.contains('"motion":true', na=False)
+        df['attributes'].str.contains(r'"motion":\s*true', na=False, regex=True)
         & (df['speed'] > MIN_SPEED_KNOTS)
     )
     df = df[moving]
@@ -284,9 +297,11 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 FETCH_SQL = """
-SELECT id, deviceid, fixtime, latitude, longitude, speed, course, attributes
-FROM public.tc_positions
-WHERE id > %s
+SELECT id, deviceid, fixtime,
+       ST_Y(geom) AS latitude, ST_X(geom) AS longitude,
+       speed, course, attributes
+FROM km_positions
+WHERE id > %s AND is_spike = false
 ORDER BY id ASC
 LIMIT %s
 """
@@ -308,6 +323,7 @@ def main():
     bin_cache: dict = {}
     chunks_done = 0
     rows_done   = 0
+    last_refresh = 0.0
 
     while not _stop:
         try:
@@ -320,6 +336,10 @@ def main():
                 cols = [d[0] for d in cur.description]
 
             if not rows:
+                # caught up — a good time to refresh the read-side rollups
+                if time.time() - last_refresh > REFRESH_S:
+                    refresh_views(conn)
+                    last_refresh = time.time()
                 log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
                 time.sleep(SLEEP_S)
                 continue
@@ -365,6 +385,11 @@ def main():
             # ④ Advance cursor
             advance_cursor(conn, max_pos_id)
             last_pos_id = max_pos_id
+
+            # periodic rollup refresh during long backfills (not only when caught up)
+            if time.time() - last_refresh > REFRESH_S:
+                refresh_views(conn)
+                last_refresh = time.time()
 
             elapsed = time.perf_counter() - t0
             chunks_done += 1
