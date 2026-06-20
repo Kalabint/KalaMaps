@@ -98,6 +98,21 @@ class DespikeConfig:
     kin_device_max_kmh: float = 5.0
     kin_ratio: float = 10.0
     window_sec: float = 900.0       # trailing window for the robust dwell reference
+    max_window_points: int = 1000   # ...also hard-cap the window by COUNT. The window
+                                    # is bounded by fixtime (900 s), but a malfunctioning
+                                    # device re-transmits the same buffered fixes
+                                    # thousands of times (same fixtime, distinct id): a
+                                    # device has a 37,259-row window over just 179 distinct
+                                    # fixtimes (re-sent over 5 days of servertime). They
+                                    # all fall in one fixtime-window, so anchor()'s
+                                    # per-point medians go O(N*W) and wedge the loader at
+                                    # 101% CPU. 1000 exceeds the corpus max 900 s window
+                                    # (683, so the cap never triggers there -> verdicts
+                                    # unchanged); on clean data 1000 fixes still span
+                                    # >=300 s (the anchor_span gate) up to 3.3 Hz, past
+                                    # real density (p99 = 1 Hz). A duplicate storm is
+                                    # stationary, so capping keeps the dwell and drops
+                                    # no spike.
     anchor_span_sec: float = 300.0  # window must cover this long to count as a dwell
     anchor_scatter_m: float = 100.0  # ...and have robust scatter below this
     scatter_floor_m: float = 16.0
@@ -201,6 +216,8 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
 
     def trim(t):
         while len(win) > 1 and t - win[0].t > cfg.window_sec:
+            win.popleft()
+        while len(win) > cfg.max_window_points:
             win.popleft()
 
     def anchor():
