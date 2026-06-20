@@ -70,7 +70,6 @@
 	let backfillDevices = '';
 	let rebuildFrom = '';
 	let rebuildDevices = '';
-	let refreshViews = '';
 	let analyzeRerun: 'auto' | 'all' = 'auto';
 
 	// The worker does epoch arithmetic on from_fixtime — accept an ISO date or
@@ -102,30 +101,13 @@
 	function jobParams(kind: string): Record<string, unknown> {
 		if (kind === 'pruner.backfill') return rangeParams(backfillFrom, backfillDevices);
 		if (kind === 'pruner.rebuild') return rangeParams(rebuildFrom, rebuildDevices);
-		if (kind === 'fuposta.refresh_views') {
-			const views = refreshViews
-				.split(',')
-				.map((s) => s.trim())
-				.filter(Boolean);
-			return views.length ? { views } : {};
-		}
 		if (kind === 'mobista.analyze_all') return { rerun: analyzeRerun };
 		return {};
 	}
 
 	async function queueJob(kind: string) {
-		if (kind === 'fuposta.reingest') {
-			if (
-				!confirm(
-					'Reingest TRUNCATEs km_h3_stats and rebuilds from scratch. This runs long. Continue?'
-				)
-			)
-				return;
-		}
 		if (kind === 'pruner.rebuild') {
-			const scope = parseDeviceIds(rebuildDevices).length
-				? 'the selected devices'
-				: 'ALL devices';
+			const scope = parseDeviceIds(rebuildDevices).length ? 'the selected devices' : 'ALL devices';
 			if (
 				!confirm(
 					`Rebuild WIPES km_pruned for ${scope} and re-prunes from ` +
@@ -218,7 +200,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). One runtime knob; the heavy lifting is the refresh and reingest jobs.',
+			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). It self-manages — matview refresh on its own timer, opt-out purges on its devscan — so it exposes settings only, no manual jobs or schedules.',
 		mobista:
 			'The mobista sidecar (:5001) runs a 14-pass analysis. Per-device recalc is triggered from stats views; Services owns the fleet-wide run and its schedule.'
 	};
@@ -230,10 +212,6 @@
 			'Re-prune a historical range or device set in place (band delete-and-replace, no wipe). A per-device rebuild shortcut in stats views enqueues the same job — one history.',
 		'pruner.rebuild':
 			'Destructive. Wipes km_pruned + cursor for the device set (ALL when empty), then re-prunes from from_fixtime (or full history). The result contains exactly the rebuilt window. Required after a tier change (mixed-era rule).',
-		'fuposta.refresh_views':
-			'Refresh all 10 h3 materialized views in dependency order, inside the worker — replaces the 10 staggered pg_cron entries.',
-		'fuposta.reingest':
-			'Destructive. TRUNCATE km_h3_stats + reset cursor → full rebuild from scratch. Runs long; manual only, never schedulable.',
 		'mobista.analyze_all':
 			'Fleet-wide analysis. auto resumes only missing passes (cheap, via pass_status); all invalidates and rebuilds every device.'
 	};
@@ -451,14 +429,6 @@
 								placeholder="device_ids — empty = ALL devices"
 							/>
 						</div>
-					{:else if k.kind === 'fuposta.refresh_views'}
-						<div class="act-params">
-							<input
-								class="paramctl"
-								bind:value={refreshViews}
-								placeholder="views — empty = all 10 in dependency order"
-							/>
-						</div>
 					{:else if k.kind === 'mobista.analyze_all'}
 						<div class="act-params">
 							<span style="font-size:11.5px;color:var(--km-text-dim)">rerun</span>
@@ -487,15 +457,13 @@
 						>
 							Queued / running
 						</button>
-					{:else if k.kind === 'fuposta.reingest' || k.kind === 'pruner.rebuild'}
+					{:else if k.kind === 'pruner.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
 							on:click={() => queueJob(k.kind)}
 						>
-							<span class="material-icons">warning</span>{k.kind === 'pruner.rebuild'
-								? 'Rebuild…'
-								: 'Reingest…'}
+							<span class="material-icons">warning</span>Rebuild…
 						</button>
 					{:else}
 						<button class="btn btn-run" disabled={busy} on:click={() => queueJob(k.kind)}>
@@ -503,6 +471,14 @@
 						</button>
 					{/if}
 				</div>
+			</div>
+		{:else}
+			<div class="notice">
+				<span class="material-icons">autorenew</span>
+				<span>
+					No manual job triggers — fuposta refreshes its materialized views on the ingestor's own
+					timer and purges opted-out devices on its devscan.
+				</span>
 			</div>
 		{/each}
 		{#if data.svc === 'mobista'}
@@ -533,6 +509,24 @@
 					<code>km_tiers</code> at each run start. It is not a cron job, so it has no
 					<code>km_schedules</code> row — that table is only for the periodic batch services. Pause
 					it with the <code>pruner.enabled</code> toggle above.
+				</span>
+			</div>
+		</div>
+	{:else if data.svc === 'fuposta'}
+		<div class="blk">
+			<div class="blk-head">
+				<div class="lhs">
+					<h4>Automation</h4>
+					<span class="src">self-managed — no km_schedules rows</span>
+				</div>
+			</div>
+			<div class="notice">
+				<span class="material-icons">autorenew</span>
+				<span>
+					fuposta runs itself — it refreshes its materialized views on the ingestor's own internal
+					timer (not a <code>km_schedules</code> row) and reconciles device opt-outs on its devscan,
+					so there is nothing to schedule here. To reprocess a device, opt it out and back in — the ingestor
+					rebuilds its h3 from raw on the next devscan.
 				</span>
 			</div>
 		</div>
@@ -640,15 +634,6 @@
 				>
 					<span class="material-icons">add</span>Add schedule
 				</button>
-			{/if}
-			{#if data.svc === 'fuposta'}
-				<div class="notice">
-					<span class="material-icons">block</span>
-					<span
-						><code>fuposta.reingest</code> is intentionally absent here — the one truncate-and-recompute
-						op is never scheduled.</span
-					>
-				</div>
 			{/if}
 		</div>
 	{/if}

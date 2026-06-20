@@ -11,11 +11,9 @@ export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean
 	'pruner.rebuild': { service: 'pruner', schedulable: false },
 	'mobista.analyze': { service: 'mobista', schedulable: false },
 	'mobista.analyze_all': { service: 'mobista', schedulable: true },
-	'mobista.purge_device': { service: 'mobista', schedulable: false },
-	'fuposta.refresh_views': { service: 'fuposta', schedulable: true },
-	// the one TRUNCATE+recompute op — manual only, never schedulable
-	'fuposta.reingest': { service: 'fuposta', schedulable: false },
-	'fuposta.purge_device': { service: 'fuposta', schedulable: false }
+	'mobista.purge_device': { service: 'mobista', schedulable: false }
+	// fuposta is autonomous (no km_jobs claimer): matview refresh runs on the
+	// ingestor's own timer, opt-out purges via its devscan reconcile. It owns no kinds.
 };
 
 export interface Job {
