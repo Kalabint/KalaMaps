@@ -206,14 +206,32 @@ def advance_cursor(conn, device_id: int, pos: int):
     conn.commit()
 
 def get_device_ids(conn) -> list:
-    """Devices to ingest, from the registry (km_devices). A device with no new
-    clean rows just yields an empty fetch; one absent from km_devices is skipped
-    until its next refresh."""
+    """The DESIRED h3 set: enabled, non-disabled devices (h3_enabled is declarative
+    demand). A device with no new clean rows just yields an empty fetch. Opting a
+    device out (h3_enabled=false) drops it from this set; reconcile_dropped() then
+    purges its cells + cursor — the set of devices with h3 stats == this set."""
     with conn.cursor() as cur:
-        cur.execute('SELECT device_id FROM km_devices ORDER BY device_id')
+        cur.execute('SELECT device_id FROM km_devices WHERE h3_enabled AND NOT disabled ORDER BY device_id')
         ids = [int(r[0]) for r in cur.fetchall()]
     conn.commit()
     return ids
+
+
+def reconcile_dropped(conn, cursors: dict, desired: set):
+    """Purge devices that left the desired h3 set (opted out / disabled / removed):
+    delete their km_h3_stats cells + system_cursors row. The next matview refresh
+    drops them from the heatmap. Returns the stale ids purged (caller prunes its
+    in-memory cursors). No grace here — the regret window is the UI opt-out
+    countdown; a committed opt-out purges, and re-enabling rebuilds from scratch."""
+    stale = set(cursors) - desired
+    for dev in stale:
+        with conn.cursor() as cur:
+            cur.execute('DELETE FROM km_h3_stats WHERE device_id = %s', (dev,))
+            cur.execute('DELETE FROM system_cursors WHERE worker_name = %s AND device_id = %s',
+                        (WORKER_NAME, dev))
+        conn.commit()
+        log.info(f'dev={dev} purged from h3 (left the enabled set)')
+    return stale
 
 def refresh_views(conn):
     """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
@@ -372,9 +390,11 @@ def main():
     while not _stop:
         try:
             # Refresh the device list periodically so newly enabled devices get
-            # picked up (and dropped ones stop being polled).
+            # picked up, and opted-out ones are purged (cells + cursor).
             if time.time() - last_devscan > DEVSCAN_S:
                 devices = get_device_ids(conn)
+                for dev in reconcile_dropped(conn, cursors, set(devices)):
+                    cursors.pop(dev, None)
                 last_devscan = time.time()
 
             # One chunk per device, round-robin — a single big backfilling device
