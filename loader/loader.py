@@ -82,6 +82,12 @@ DEFER_MAX_S = 86400.0
 DEFAULT_TICK_S = float(os.environ.get("LOADER_TICK_S", 60))
 SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
+# Backfill drains chunks back-to-back (a bulk sweep), not one per 60 s tick — the
+# chunk work is ~150 ms so one-per-tick left the loader 99% idle. Each device drains
+# up to BACKFILL_DRAIN_S per tick; while any device is still catching up the loop
+# re-ticks after BACKFILL_BUSY_SLEEP_S instead of the full steady-state tick.
+BACKFILL_DRAIN_S = float(os.environ.get("LOADER_BACKFILL_DRAIN_S", 20))
+BACKFILL_BUSY_SLEEP_S = float(os.environ.get("LOADER_BACKFILL_BUSY_SLEEP_S", 1))
 DESPIKE_LOOKBACK_S = float(os.environ.get("LOADER_DESPIKE_LOOKBACK_S", 3600))
 # despike processes in bounded row windows so a full-history cold pass (a large device =
 # many rows) never materialises the whole table in RAM. Each window re-feeds the
@@ -664,103 +670,199 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     return len(rows)
 
 
-def backfill_step(km, conn, device):
-    """One tick of the deep backfill for a now-all device: probe-and-arm on first
-    touch, advance one chunk back→front, or merge+finish when the front reaches the
-    recent block. No-op until the forward path has established the recent block
-    (history_from), and once backfill_at is NULL (complete). Works purely in old data,
-    so there is no live-edge horizon — the chunk bound is the despike cutoff."""
+# ── per-device catch-up ──────────────────────────────────────────────────────────
+#
+# One mode: catch up. A device's coverage is [floor, target]:
+#   floor  = now−window (now-window) or the cached earliest probe (now-all).
+#   target = km_devices.last_fixtime — the device's last KNOWN point, kept fresh by
+#            the webservice device-freshness poller (NOT the loader). An offline device
+#            has a stable old target, so its sweep stops there (no grinding to now).
+# The cursor (km_loader_state.backfill_at) advances floor→target one chunk at a time
+# via _backfill_chunk (inline despike, advances past empty gaps). behind = cursor <
+# target. Live positions come from the Traccar WS relay, not here — so the ~10-min
+# pipeline lag is invisible to the live map.
+
+def catch_up_target(km, server_id, device):
+    """(target, priority): the device's last known point (km_devices.last_fixtime →
+    naive UTC) and its high-priority flag. (None, prio) when last_fixtime is unknown."""
+    with km.cursor() as cur:
+        cur.execute("SELECT last_fixtime, priority FROM km_devices "
+                    "WHERE server_id=%s AND device_id=%s", (server_id, device))
+        row = cur.fetchone()
+    km.commit()
+    prio = bool(row[1]) if row else False
+    if not row or row[0] is None:
+        return None, prio
+    return _to_naive(row[0]), prio
+
+
+def coverage_floor(km, conn, device, now_aware):
+    """Lower bound of coverage (where catch-up starts): now−window for now-window, the
+    cached earliest probe for now-all. None if a now-all device has no data in Traccar."""
     server_id = conn["server_id"]
+    cov = coverage_window(km, server_id, device)
+    if cov is not None:
+        return _to_naive(now_aware - cov)
     st = load_state(km, server_id, device)
-    if st is None or st["history_from"] is None:
-        return 0                                    # recent block not established yet
-    if st["earliest_fixtime"] is None:              # first touch: probe + arm
-        earliest = probe_earliest(conn, device)
-        if earliest is None:
-            return 0
-        set_backfill_start(km, server_id, device, earliest)
-        st["backfill_at"] = earliest
-    if st["backfill_at"] is None:
-        return 0                                    # already complete
-    if st["backfill_at"] >= st["history_from"]:     # fronts met → collapse to one interval
-        finish_backfill(km, server_id, device)
-        return 0
-    lo = st["backfill_at"]
-    hi = min(lo + FETCH_WINDOW, st["history_from"])
-    return _backfill_chunk(km, conn, device, lo, hi)
+    if st and st["earliest_fixtime"] is not None:
+        return st["earliest_fixtime"]
+    earliest = probe_earliest(conn, device)            # one Traccar call, then cached
+    if earliest is not None:
+        set_backfill_start(km, server_id, device, earliest)   # caches earliest_fixtime + arms cursor
+    return earliest
 
 
-# ── per-device tick ────────────────────────────────────────────────────────────
+def _device_min_loaded(km, server_id, device):
+    """Earliest fixtime loaded for the device, or None if nothing loaded."""
+    with km.cursor() as cur:
+        cur.execute("SELECT min(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s",
+                    (server_id, device))
+        m = cur.fetchone()[0]
+    km.commit()
+    return m
 
-def process_device(km, conn, device, now_ts):
-    """Forward reconciliation — keep the live edge fresh, re-fetching a trailing
-    overlap so late (out-of-fixtime-order) arrivals land in place — plus, for now-all
-    coverage, one deep-backfill chunk per tick (back→front). The two run as separate
-    fronts and meet in the middle. Cursor lives in km_loader_state."""
+
+def _resolve_cursor(km, server_id, device, floor):
+    """The contiguous catch-up cursor (km_loader_state.backfill_at), computed + persisted:
+      - unarmed (NULL backfill_at): start at the despiked frontier — a device already
+        loaded under the old model is caught up there, so no needless re-sweep — else the
+        floor (a fresh device).
+      - rolled window (cursor < floor): clamp up; never load below the floor.
+      - grown window (floor < earliest loaded fixtime): reset to the floor and re-sweep the
+        newly-included lower range (idempotent re-fetch of the overlap above min_loaded).
+    The cursor is backfill_at ALONE (not max'd with the despiked top): the despiked
+    frontier would mask the lower gap and grow would never load it."""
+    st = load_state(km, server_id, device)
+    cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else None
+    if cursor is None:
+        cursor = st["despiked_fixtime"] if (st and st["despiked_fixtime"] is not None) else floor
+    if cursor < floor:
+        cursor = floor                                 # window rolled forward
+    min_loaded = _device_min_loaded(km, server_id, device)
+    if min_loaded is not None and floor < min_loaded:
+        cursor = floor                                 # window grew below loaded data
+    with km.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, updated_at)
+               VALUES (%s,%s,%s, now())
+               ON CONFLICT (server_id, deviceid)
+               DO UPDATE SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
+            (server_id, device, cursor))
+    km.commit()
+    return cursor
+
+
+def catch_up_status(km, conn, device, now_aware):
+    """(cursor, target, priority) for the scheduler. (None, None, prio) = nothing to do
+    (target unknown — poller hasn't run; or a now-all device with no data)."""
     server_id = conn["server_id"]
-    now_aware = datetime.now(timezone.utc)
-    st = load_state(km, server_id, device)
-    cov = coverage_window(km, server_id, device)              # timedelta, or None = now-all
-    cov_start = None if cov is None else now_aware - cov
+    target, prio = catch_up_target(km, server_id, device)
+    if target is None:
+        return None, None, prio
+    floor = coverage_floor(km, conn, device, now_aware)
+    if floor is None:
+        return None, None, prio
+    cursor = _resolve_cursor(km, server_id, device, floor)
+    return cursor, target, prio
 
-    if st and st["last_fixtime"] is not None:
-        # live edge minus the reorder overlap, floored so a stale edge doesn't
-        # re-page years, and clamped to the coverage start
-        frm = st["last_fixtime"].replace(tzinfo=timezone.utc) - timedelta(seconds=REORDER_OVERLAP_S)
-        floor = now_aware - timedelta(days=FORWARD_MAX_DAYS)
-        if frm < floor:
-            frm = floor  # gap older than this is a backfill demand, not the live path
-        if cov_start is not None and frm < cov_start:
-            frm = cov_start
-    elif st is not None and is_seeded(km, server_id, device):
-        frm = None  # seeded-but-empty: nothing recent to fetch; backfill owns old data
-    else:
-        # st is None falls through here even when seeded_at is set: seeded_at and
-        # km_loader_state can desync (a partial wipe clears loader_state + km_positions
-        # but not km_devices.seeded_at), which would otherwise strand the device — no
-        # state for backfill to arm from, and the seeded shortcut never recreates it.
-        # first touch: from the coverage start, or a bounded recent window when
-        # coverage is unbounded (now-all) — the deep backfill walks the rest.
-        frm = cov_start if cov_start is not None else now_aware - timedelta(days=SEED_DAYS)
-        log.info(f"{server_id}/{device}: first fetch from {frm.date()}")
 
-    fetched = 0
-    if frm is not None:
-        fetched = fetch_range(km, conn, device, frm, now_aware)
-        if st is None:
-            mark_seeded(km, server_id, device)
-        # forward edge tracks the live max; anchor history_from at this fetch's start
-        update_live_edge(km, server_id, device, history_from_naive=_to_naive(frm))
-        despike_device(km, server_id, device, now_ts)
+def update_despiked_frontier(km, server_id, device):
+    """Publish the resolved frontier: km_loader_state.despiked_fixtime/_id = the device's
+    max (is_spike IS NOT NULL) fixtime. The catch-up chunk despikes inline, so consumers
+    (pruner: is_spike=false AND id <= despiked_id) only see the rows once this advances."""
+    with km.cursor() as cur:
+        cur.execute("SELECT max(fixtime) FROM km_positions "
+                    "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+                    (server_id, device))
+        dfix = cur.fetchone()[0]
+        if dfix is None:
+            km.commit()
+            return
+        cur.execute("SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+                    "AND is_spike IS NOT NULL AND fixtime=%s", (server_id, device, dfix))
+        did = cur.fetchone()[0] or 0
+        cur.execute(
+            """INSERT INTO km_loader_state (server_id, deviceid, despiked_fixtime, despiked_id, updated_at)
+               VALUES (%s,%s,%s,%s, now())
+               ON CONFLICT (server_id, deviceid) DO UPDATE SET
+                 despiked_fixtime = GREATEST(COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp), EXCLUDED.despiked_fixtime),
+                 despiked_id = CASE WHEN EXCLUDED.despiked_fixtime >= COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp)
+                                    THEN EXCLUDED.despiked_id ELSE km_loader_state.despiked_id END,
+                 updated_at = now()""",
+            (server_id, device, dfix, did))
+    km.commit()
 
-    # deep backward backfill: now-all only, one chunk per tick, back→front
-    if cov is None:
-        backfill_step(km, conn, device)
-    return fetched
+
+def catch_up_chunk(km, conn, device, now_ts, cursor, target):
+    """Load + inline-despike ONE chunk [cursor, min(cursor+window, target)] and advance
+    the cursor (reuses _backfill_chunk: crash-safe per chunk, despike warm-up/lead-out,
+    advances past empty gaps), then publish the despiked frontier. Returns rows loaded."""
+    server_id = conn["server_id"]
+    hi = min(cursor + FETCH_WINDOW, target)
+    n = _backfill_chunk(km, conn, device, cursor, hi)
+    update_live_edge(km, server_id, device)            # keep last_fixtime fresh for status
+    update_despiked_frontier(km, server_id, device)    # publish the resolved frontier for consumers
+    return n
 
 
 def run_tick(km, now_ts):
-    """Per enabled connection, per device — isolated so one unreachable Traccar
-    or bad device does not abort the whole sweep."""
-    total = 0
+    """Catch-up scheduler. Each tick: read every device's (cursor, target) — the cheap
+    'what needs loading' check — then advance the BEHIND devices oldest-first (smallest
+    cursor), priority devices ahead of the rest, one chunk per pick, re-sorting as
+    cursors move, until BACKFILL_DRAIN_S is spent. So the fleet rises together and no
+    device hogs. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks
+    promptly instead of sleeping the full steady-state tick."""
+    now_aware = datetime.now(timezone.utc)
+    work = []   # [prio_rank, cursor, conn, device, target]
     for conn in data_sources(km):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
-                return total
-            _tick()           # in-memory /health liveness
-            bump_heartbeat(km)  # km_workers heartbeat (System page) — per device, not per tick
+                return 0, False
+            bump_heartbeat(km)
             try:
-                total += process_device(km, conn, device, now_ts)
+                cursor, target, prio = catch_up_status(km, conn, device, now_aware)
             except requests.RequestException as e:
-                log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping device")
+                log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
+                continue
             except psycopg2.Error as e:
                 km.rollback()
                 log.error(f"{conn['server_id']}/{device}: DB error {e!r}")
-                raise  # let the main loop recover the connection
-            except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
-                km.rollback()
-                log.error(f"{conn['server_id']}/{device}: {e!r}")
-    return total
+                raise
+            if cursor is not None and cursor < target:
+                work.append([0 if prio else 1, cursor, conn, device, target])
+
+    if not work:
+        return 0, False
+
+    total = 0
+    deadline = time.monotonic() + BACKFILL_DRAIN_S
+    while work and not _stop and time.monotonic() < deadline:
+        work.sort(key=lambda w: (w[0], w[1]))   # priority first, then oldest cursor
+        item = work[0]
+        _prio, cursor, conn, device, target = item
+        _tick()
+        try:
+            total += catch_up_chunk(km, conn, device, now_ts, cursor, target)
+        except requests.RequestException as e:
+            log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
+            work.pop(0)
+            continue
+        except psycopg2.Error as e:
+            km.rollback()
+            log.error(f"{conn['server_id']}/{device}: DB error {e!r}")
+            raise
+        except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
+            km.rollback()
+            log.error(f"{conn['server_id']}/{device}: {e!r}")
+            work.pop(0)
+            continue
+        st = load_state(km, conn["server_id"], device)
+        new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
+        if new_cursor >= target or new_cursor <= cursor:   # caught up, or no progress (gap guard)
+            work.pop(0)
+        else:
+            item[1] = new_cursor
+    return total, bool(work)
 
 
 def retention(km):
@@ -887,11 +989,12 @@ def main():
                 continue
 
             t0 = time.perf_counter()
-            inserted = run_tick(km, now_ts)
+            inserted, busy = run_tick(km, now_ts)
             if settings["retention_enabled"]:
                 retention(km)
-            log.info(f"tick: +{inserted} positions in {(time.perf_counter()-t0)*1000:.0f}ms")
-            time.sleep(settings["tick_s"])
+            log.info(f"tick: +{inserted} positions in {(time.perf_counter()-t0)*1000:.0f}ms"
+                     + (" (catching up)" if busy else ""))
+            time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
 
         except psycopg2.Error as e:
             log.error(f"DB error: {e!r} — recovering")
