@@ -106,10 +106,6 @@ RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
 # late arrival lands behind the live edge; re-fetching this overlap each tick
 # catches it (observed worst reorder ~2h). Idempotent upsert dedups.
 REORDER_OVERLAP_S = float(os.environ.get("LOADER_REORDER_OVERLAP_S", 7200))
-# cap a single tick's forward fetch span: a dead / long-offline device whose live
-# edge is far in the past must not re-page years of empty windows every tick. A
-# gap larger than this is a backfill demand, not the forward path's job.
-FORWARD_MAX_DAYS = float(os.environ.get("LOADER_FORWARD_MAX_DAYS", 2))
 HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
 HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
@@ -418,24 +414,6 @@ def update_live_edge(km, server_id, device, history_from_naive=None):
     km.commit()
 
 
-def is_seeded(km, server_id, device):
-    with km.cursor() as cur:
-        cur.execute("SELECT seeded_at IS NOT NULL FROM km_devices WHERE server_id=%s AND device_id=%s",
-                    (server_id, device))
-        row = cur.fetchone()
-    km.commit()
-    return bool(row and row[0])
-
-
-def mark_seeded(km, server_id, device):
-    with km.cursor() as cur:
-        cur.execute(
-            "UPDATE km_devices SET seeded_at = now() "
-            "WHERE server_id=%s AND device_id=%s AND seeded_at IS NULL",
-            (server_id, device))
-    km.commit()
-
-
 # ── despike pass (verdict applied in place; frontier derived; windowed) ─────────
 
 def _despike_window(km, server_id, device, horizon):
@@ -590,18 +568,6 @@ def set_backfill_start(km, server_id, device, earliest_naive):
             "WHERE server_id=%s AND deviceid=%s",
             (earliest_naive, earliest_naive, server_id, device))
     km.commit()
-
-
-def finish_backfill(km, server_id, device):
-    """The backfill front reached the recent block: collapse the two segments into
-    one contiguous interval (history_from = earliest_fixtime) and retire the front
-    (backfill_at = NULL). Completeness is then just backfill_at IS NULL."""
-    with km.cursor() as cur:
-        cur.execute(
-            "UPDATE km_loader_state SET history_from=earliest_fixtime, backfill_at=NULL, updated_at=now() "
-            "WHERE server_id=%s AND deviceid=%s", (server_id, device))
-    km.commit()
-    log.info(f"{server_id}/{device}: backfill complete — coverage contiguous to earliest")
 
 
 def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
