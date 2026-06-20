@@ -10,7 +10,7 @@ SELECT cell_r10,
        sum_speed / NULLIF(n::float8, 0)                        AS spd,
        m2 / NULLIF((n - 1)::float8, 0)
          / NULLIF((sum_speed / NULLIF(n::float8, 0))^2, 0)     AS cv2
-FROM   kalamaps_h3_stats_all_r10
+FROM   km_h3_stats_all_r10
 WHERE  cell_r10 = ANY(%s)
   AND  n >= %s
   AND  sum_speed / NULLIF(n::float8, 0) <= %s
@@ -19,7 +19,7 @@ WHERE  cell_r10 = ANY(%s)
 _SQL_FILL_R8 = """
 SELECT cell_r8,
        sum_speed / NULLIF(n::float8, 0) AS spd
-FROM   kalamaps_h3_stats_all_r8
+FROM   km_h3_stats_all_r8
 WHERE  cell_r8 = ANY(%s)
   AND  n >= %s
   AND  sum_speed / NULLIF(n::float8, 0) <= %s
@@ -27,7 +27,7 @@ WHERE  cell_r8 = ANY(%s)
 
 _SQL_FILL_DIR_R10 = """
 SELECT direction_bin, cell_r10, n, sum_speed
-FROM   kalamaps_h3_stats_by_dir_r10
+FROM   km_h3_stats_by_dir_r10
 WHERE  cell_r10 = ANY(%s)
   AND  n >= %s
   AND  sum_speed / NULLIF(n::float8, 0) <= %s
@@ -35,7 +35,7 @@ WHERE  cell_r10 = ANY(%s)
 
 _SQL_TOUCHED_R10 = """
 SELECT cell_r10
-FROM   kalamaps_h3_stats_all_r10
+FROM   km_h3_stats_all_r10
 WHERE  cell_r10 = ANY(%s)
   AND  n >= 1
 """

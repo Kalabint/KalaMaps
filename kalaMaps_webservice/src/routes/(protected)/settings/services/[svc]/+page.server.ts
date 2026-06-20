@@ -13,7 +13,7 @@ const SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'];
 const OUTPUT_TABLE: Record<string, string> = {
 	loader: 'km_positions',
 	pruner: 'km_pruned',
-	fuposta: 'kalamaps_h3_stats'
+	fuposta: 'km_h3_stats'
 };
 
 export const load = async (event: RequestEvent) => {

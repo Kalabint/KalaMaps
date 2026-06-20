@@ -19,7 +19,7 @@ WITH
            SUM(s.n)::bigint AS n,
            SUM(s.sum_speed) AS ss
     FROM   route_cells rc
-    JOIN   kalamaps_h3_stats_24h_by_dir s
+    JOIN   km_h3_stats_24h_by_dir s
                ON  s.h3_index       = rc.cell
                AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
                AND s.hour_of_day    = (SELECT h FROM hour_now)
@@ -31,7 +31,7 @@ WITH
            SUM(s.n)::bigint AS n,
            SUM(s.sum_speed) AS ss
     FROM   route_cells rc
-    JOIN   kalamaps_h3_stats_by_dir s
+    JOIN   km_h3_stats_by_dir s
                ON  s.h3_index       = rc.cell
                AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
     GROUP  BY rc.cell
@@ -43,7 +43,7 @@ WITH
            s.sum_speed AS ss,
            s.m2        AS m2
     FROM   route_cells rc
-    JOIN   kalamaps_h3_stats_all s ON s.h3_index = rc.cell
+    JOIN   km_h3_stats_all s ON s.h3_index = rc.cell
     WHERE  s.n >= {n_floor}
   )
 SELECT

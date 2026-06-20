@@ -132,7 +132,7 @@
 			</div>
 			<div class="defgate">
 				<div class="defgate-name">
-					Ingestor → h3<span class="tbl">fuposta · kalamaps_h3_stats</span>
+					Ingestor → h3<span class="tbl">fuposta · km_h3_stats</span>
 				</div>
 				<div class="defgate-rows">
 					<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>

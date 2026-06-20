@@ -2,8 +2,8 @@
 """
 H3 Stats Ingestor
 =================
-Streams tc_positions chronologically (ORDER BY id ASC) and accumulates
-Welford statistics into "kalaMaps_h3_Stats".
+Streams despiked km_positions chronologically (ORDER BY id ASC) and accumulates
+Welford statistics into km_h3_stats (kalamaps_db).
 
 Design constraints:
   1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
@@ -58,8 +58,13 @@ SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
 REFRESH_S     = float(os.environ.get('INGESTOR_REFRESH_S', 600))  # mat-view refresh cadence
 WORKER_NAME   = 'h3_ingestor'
 
-# Rollups the map tiles + h3-stats page read; refreshed here (replaces pg_cron).
-MATVIEWS = ['km_h3_stats_all', 'km_h3_stats_by_dir', 'km_h3_stats_24h', 'km_h3_stats_24h_by_dir']
+# Rollups the map tiles + the fuposta query API read; refreshed here (replaces
+# pg_cron). Order matters: km_h3_stats_all_r10 reads from km_h3_stats_all, so the
+# base rollups come first.
+MATVIEWS = [
+    'km_h3_stats_all', 'km_h3_stats_by_dir', 'km_h3_stats_24h', 'km_h3_stats_24h_by_dir',
+    'km_h3_stats_all_r8', 'km_h3_stats_all_r10', 'km_h3_stats_by_dir_r10',
+]
 
 MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
 

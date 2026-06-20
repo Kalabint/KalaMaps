@@ -36,7 +36,7 @@ _PCTS = (
     " FROM (VALUES (td)) v(t)) AS percentiles"
 )
 
-_TBL = 'public."kalaMaps_h3_Stats"'
+_TBL = 'km_h3_stats'
 
 SQL_MODE_A = f"""
 WITH tiers AS (

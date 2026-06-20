@@ -84,10 +84,10 @@ export interface TableStatus {
 	latestFixtime: string | null;
 }
 
-// earlier-database (main pool) tables worth surfacing: the raw source and the h3
-// output. The 9 legacy kalaMaps_<D>m_<T>min LOD tables are superseded by
-// km_pruned (kalamaps_db) and intentionally omitted.
-const HEALTH_TABLES = ['tc_positions', 'kalamaps_h3_stats'];
+// earlier-database (main pool) tables worth surfacing: just the raw source now. The h3
+// stats moved to kalamaps_db (km_h3_stats, in KM_HEALTH_TABLES below); the 9 legacy
+// kalaMaps_<D>m_<T>min LOD tables are superseded by km_pruned.
+const HEALTH_TABLES = ['tc_positions'];
 
 async function oneTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -97,15 +97,13 @@ async function oneTableStatus(name: string): Promise<TableStatus> {
 		);
 		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
 		let latest: string | null = null;
-		if (name !== 'kalamaps_h3_stats') {
-			try {
-				// every health table carries a fixtime btree — this is an index-only
-				// hop; degrade to no freshness (not no row count) if it can't run
-				const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY fixtime DESC LIMIT 1`);
-				latest = fx.rowCount && fx.rows[0].fixtime ? fx.rows[0].fixtime.toISOString() : null;
-			} catch {
-				latest = null;
-			}
+		try {
+			// the traccar-pool health tables carry a fixtime btree — index-only hop;
+			// degrade to no freshness (not no row count) if it can't run
+			const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY fixtime DESC LIMIT 1`);
+			latest = fx.rowCount && fx.rows[0].fixtime ? fx.rows[0].fixtime.toISOString() : null;
+		} catch {
+			latest = null;
 		}
 		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
 	} catch (err) {
@@ -118,7 +116,7 @@ async function oneTableStatus(name: string): Promise<TableStatus> {
 }
 
 // Tables that live in kalamaps_db (the pruner output joins the overview here).
-const KM_HEALTH_TABLES = ['km_pruned'];
+const KM_HEALTH_TABLES = ['km_pruned', 'km_h3_stats'];
 
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -129,7 +127,9 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
 		let latest: string | null = null;
 		try {
-			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(fixtime) AS m FROM ${name}`);
+			// km_h3_stats keeps highest_fixtime (per-cell), not a row fixtime
+			const col = name === 'km_h3_stats' ? 'highest_fixtime' : 'fixtime';
+			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(${col}) AS m FROM ${name}`);
 			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
 		} catch {
 			latest = null;

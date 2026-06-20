@@ -117,7 +117,7 @@
 		if (kind === 'fuposta.reingest') {
 			if (
 				!confirm(
-					'Reingest TRUNCATEs kalamaps_h3_stats and rebuilds from scratch. This runs long. Continue?'
+					'Reingest TRUNCATEs km_h3_stats and rebuilds from scratch. This runs long. Continue?'
 				)
 			)
 				return;
@@ -233,7 +233,7 @@
 		'fuposta.refresh_views':
 			'Refresh all 10 h3 materialized views in dependency order, inside the worker — replaces the 10 staggered pg_cron entries.',
 		'fuposta.reingest':
-			'Destructive. TRUNCATE kalamaps_h3_stats + reset cursor → full rebuild from scratch. Runs long; manual only, never schedulable.',
+			'Destructive. TRUNCATE km_h3_stats + reset cursor → full rebuild from scratch. Runs long; manual only, never schedulable.',
 		'mobista.analyze_all':
 			'Fleet-wide analysis. auto resumes only missing passes (cheap, via pass_status); all invalidates and rebuilds every device.'
 	};
