@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS km_pruned (
 );
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_level, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (server_id, deviceid, t_level, fixtime);
+-- coverage gap-scan: lead(fixtime) over the per-device pruned timeline without a sort
+-- (km_pruned_d/t_idx lead with the LOD level, so a pure fixtime order falls back to an
+-- external sort — see the data-driven completeness detector in pruner.py).
+CREATE INDEX IF NOT EXISTS km_pruned_fix_idx  ON km_pruned (server_id, deviceid, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 
 -- Per-LOD partial GiST indexes — the single-table analogue of the 9 legacy
