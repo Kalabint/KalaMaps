@@ -223,9 +223,9 @@ CREATE TABLE IF NOT EXISTS km_workers (
 );
 `;
 
-// Current 9-tier pyramid (mirrors kalaMapsLayerConfig); the pruner will own
-// this seed once it exists — until then the webservice seeds it so the
-// settings UI has rows to edit. lod_level 0 = coarsest.
+// Current 9-tier pyramid (the zoom->LOD source map; resolvePrunedTier reads it);
+// the pruner will own this seed once it exists — until then the webservice seeds
+// it so the settings UI has rows to edit. lod_level 0 = coarsest.
 const TIER_SEED: [number, number, number, number][] = [
 	// [lod_level, distance_m, time_min, min_zoom]
 	[0, 8192, 2048, 0],

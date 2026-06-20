@@ -1,22 +1,8 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
-import { kalaMapsLayerConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
-import { pool } from '$lib/server/storage/traccarDb';
+import { kmQueryLong, resolvePrunedTier } from '$lib/server/storage/kalamapsDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
-
-function tableForZoom(zoom: number): string {
-	for (const layer of kalaMapsLayerConfig) {
-		if (zoom >= layer.minZoom && zoom < layer.maxZoom && layer.layerName !== 'tc_positions')
-			return layer.layerName;
-	}
-	// Cap at finest pruned table — never serve raw tc_positions in trip replay
-	return 'kalaMaps_8m_64min';
-}
-
-function detailLabel(tableName: string): string {
-	return tableName.match(/_(\d+m)_/)?.[1] ?? 'raw';
-}
 
 export async function GET(event: RequestEvent) {
 	const { params, url } = event;
@@ -38,8 +24,15 @@ export async function GET(event: RequestEvent) {
 	if (isNaN(from.getTime()) || isNaN(to.getTime())) throw error(400, 'Invalid date range');
 
 	const zoom = parseInt(url.searchParams.get('zoom') ?? '14');
-	const tableName = tableForZoom(isNaN(zoom) ? 14 : zoom);
+	// Resolve the LOD level from km_tiers — the same zoom->level the map MVT uses.
+	const { level, tolerance } = await resolvePrunedTier(isNaN(zoom) ? 14 : zoom, null);
+	if (!Number.isInteger(level)) throw error(500, 'tier resolution failed');
+	const detail = `${Math.round(tolerance)}m`;
 
+	// km_pruned (kalamaps_db): a row shows at this zoom when its distance axis
+	// qualifies (d_level <= level) — same predicate as the map MVT. level is a
+	// validated integer, inlined to match the per-level partial indexes; the
+	// (deviceid, d_level, fixtime) btree serves the device+range scan.
 	const sql = `
 		SELECT
 			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
@@ -48,25 +41,25 @@ export async function GET(event: RequestEvent) {
 			COALESCE(speed, 0)::float * 1.852             AS speed,
 			COALESCE(course, 0)::float                    AS course,
 			COALESCE(altitude, 0)::float                  AS alt
-		FROM "${tableName}"
+		FROM km_pruned
 		WHERE deviceid = $1
 		  AND fixtime >= $2::timestamptz
 		  AND fixtime <= $3::timestamptz
+		  AND d_level <= ${level}
 		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		ORDER BY fixtime
 	`;
 
-	const client = await pool.connect();
 	try {
-		const result = await client.query(sql, [deviceId, from.toISOString(), to.toISOString()]);
+		const result = await kmQueryLong(sql, [deviceId, from.toISOString(), to.toISOString()]);
 		logger.debug(
-			`Trip replay: ${result.rows.length} pts for device ${deviceId} from ${tableName} (zoom ${zoom})`
+			`Trip replay: ${result.rows.length} pts for device ${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
 		);
 		return json(
 			{
 				metadata: {
-					layer: tableName,
-					detail: detailLabel(tableName),
+					layer: `km_pruned (lod<=${level})`,
+					detail,
 					pointCount: result.rows.length
 				},
 				positions: result.rows
@@ -78,10 +71,8 @@ export async function GET(event: RequestEvent) {
 	} catch (err) {
 		logger.error('Trip replay query error', {
 			error: err instanceof Error ? err.message : String(err),
-			table: tableName
+			level
 		});
 		throw error(500, 'Failed to load trip data');
-	} finally {
-		client.release();
 	}
 }

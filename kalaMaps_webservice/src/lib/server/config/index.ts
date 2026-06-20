@@ -31,19 +31,8 @@ export const mvtConfig = {
 	clip: env.MVT_CLIP === 'false' ? false : true
 } as const;
 
-// Layer configuration with explicit zoom ranges
-export const kalaMapsLayerConfig = [
-	{ minZoom: 0, maxZoom: 5, layerName: 'kalaMaps_8192m_2048min' },
-	{ minZoom: 5, maxZoom: 9, layerName: 'kalaMaps_1024m_512min' },
-	{ minZoom: 9, maxZoom: 10, layerName: 'kalaMaps_512m_256min' },
-	{ minZoom: 10, maxZoom: 11, layerName: 'kalaMaps_256m_128min' },
-	{ minZoom: 11, maxZoom: 12, layerName: 'kalaMaps_128m_64min' },
-	{ minZoom: 12, maxZoom: 14, layerName: 'kalaMaps_64m_64min' },
-	{ minZoom: 14, maxZoom: 18, layerName: 'kalaMaps_32m_64min' },
-	{ minZoom: 18, maxZoom: 19, layerName: 'kalaMaps_16m_64min' },
-	{ minZoom: 19, maxZoom: 21, layerName: 'kalaMaps_8m_64min' },
-	{ minZoom: 21, maxZoom: 24, layerName: 'tc_positions' }
-] as const;
+// (legacy kalaMapsLayerConfig removed — the map MVT + trip-replay read km_pruned
+// with the zoom->LOD mapping in km_tiers; see resolvePrunedTier.)
 
 // H3 resolution mapping
 export const h3ResolutionMap = {
