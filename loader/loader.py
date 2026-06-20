@@ -116,6 +116,9 @@ SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness; updated each loop + per device
+_rr_last = None           # round-robin pointer: (server_id, device) of the last chunk
+                          # serviced; next pick is the device after it. In-memory only —
+                          # a restart just begins the cycle afresh, which is harmless.
 
 
 def _handle_signal(sig, _frame):
@@ -781,11 +784,13 @@ def catch_up_chunk(km, conn, device, now_ts, cursor, target):
 
 def run_tick(km, now_ts):
     """Catch-up scheduler. Each tick: read every device's (cursor, target) — the cheap
-    'what needs loading' check — then advance the BEHIND devices oldest-first (smallest
-    cursor), priority devices ahead of the rest, one chunk per pick, re-sorting as
-    cursors move, until BACKFILL_DRAIN_S is spent. So the fleet rises together and no
-    device hogs. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks
-    promptly instead of sleeping the full steady-state tick."""
+    'what needs loading' check — then advance the BEHIND devices round-robin, one chunk
+    each. Priority devices go first and may hog; the rest cycle by a single in-memory
+    pointer (_rr_last) — the device after the last one serviced, wrapping around — so a
+    deep backfill yields its turn and only resumes after the others have had theirs. The
+    pointer carries across ticks, so this holds even when one big chunk outlasts a whole
+    tick. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks promptly
+    instead of sleeping the full steady-state tick."""
     now_aware = datetime.now(timezone.utc)
     work = []   # [prio_rank, cursor, conn, device, target]
     for conn in data_sources(km):
@@ -808,18 +813,25 @@ def run_tick(km, now_ts):
     if not work:
         return 0, False
 
+    global _rr_last
     total = 0
     deadline = time.monotonic() + BACKFILL_DRAIN_S
+    # Stable order so "the device after the last one serviced" is well-defined: priority
+    # tier first, then by (server_id, device). A cursor advance never changes this key,
+    # so one sort holds for the whole drain.
+    work.sort(key=lambda w: (w[0], w[2]["server_id"], w[3]))
     while work and not _stop and time.monotonic() < deadline:
-        work.sort(key=lambda w: (w[0], w[1]))   # priority first, then oldest cursor
-        item = work[0]
+        pool = [w for w in work if w[0] == 0] or work   # a priority device preempts (may hog)
+        item = (next((w for w in pool if (w[2]["server_id"], w[3]) > _rr_last), pool[0])
+                if _rr_last is not None else pool[0])
         _prio, cursor, conn, device, target = item
+        _rr_last = (conn["server_id"], device)
         _tick()
         try:
             total += catch_up_chunk(km, conn, device, now_ts, cursor, target)
         except requests.RequestException as e:
             log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
-            work.pop(0)
+            work.remove(item)
             continue
         except psycopg2.Error as e:
             km.rollback()
@@ -828,12 +840,12 @@ def run_tick(km, now_ts):
         except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
             km.rollback()
             log.error(f"{conn['server_id']}/{device}: {e!r}")
-            work.pop(0)
+            work.remove(item)
             continue
         st = load_state(km, conn["server_id"], device)
         new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
         if new_cursor >= target or new_cursor <= cursor:   # caught up, or no progress (gap guard)
-            work.pop(0)
+            work.remove(item)
         else:
             item[1] = new_cursor
     return total, bool(work)
