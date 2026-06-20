@@ -53,12 +53,6 @@
 						>
 							<span class="material-icons">hub</span><span class="label">Connections</span>
 						</a>
-						<a class="nav-item" href="/settings/jobs" class:active={isActive('/settings/jobs')}>
-							<span class="material-icons">playlist_play</span><span class="label">Jobs</span>
-							{#if data.sidebar.runningJobs > 0}<span class="badge run"
-									>{data.sidebar.runningJobs}</span
-								>{/if}
-						</a>
 						<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
 							<span class="material-icons">dvr</span><span class="label">System</span>
 							{#if data.sidebar.deadWorkers > 0}<span class="badge dead"

@@ -477,7 +477,7 @@
 					{#if running}
 						<span class="run-now">
 							<span class="dot"></span>{running.status === 'running' ? 'Running' : 'Queued'}
-							<a href="/settings/jobs">#{running.id}</a>
+							#{running.id}
 							{#if running.progress?.pct !== undefined}· {running.progress.pct}%{/if}
 						</span>
 						<button
