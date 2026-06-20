@@ -122,9 +122,9 @@ the plan to drop it was reversed — see liveness).
   the rescan; the open-excursion tail stays NULL and re-resolves next tick.
 - **Why no `km_loader_state`:** `despiked_id` was always derivable as the
   high-water mark above, so the state table was redundant, not load-bearing.
-  `history_from` / "seeded but empty" is the one thing not in `km_positions` —
-  carried as a `km_devices.seeded_at` marker so a no-data device is not re-seeded
-  every tick.
+  the now-all coverage start (`earliest_fixtime`) / "seeded but empty" is the one
+  thing not derivable from `km_positions` — carried as a `km_devices.seeded_at`
+  marker so a no-data device is not re-seeded every tick.
 
 ### Data fidelity (verbatim chain)
 
@@ -206,6 +206,20 @@ Retention deletes `km_positions` older than the buffer, but **never past the
 slowest consumer's low-water mark** (a column on `km_pruner_state`; h3 and other consumers
 add their own when they land). Replaces the unmeasured "1 yr > lag" assumption
 the first draft relied on. Off by default until the consumer cursors are wired.
+
+**Coverage shrink (all→window, window→smaller, off) — raw only, warn + grace
+** Shrinking coverage moves the coverage start up; the loader reaps
+`km_positions` below the new coverage start — but **only the raw buffer**. `km_pruned` (archive, never
+trimmed), `km_h3_stats`, and side-branch output are left intact: they are compact
+derived layers that carry full history cheaply, so there is no reason to drop them
+when the raw buffer shrinks. The UI **warns** on the shrink and the reap is
+deferred a **configurable grace** (a few minutes) as an undo window — on top of the
+consumer-cursor gate, so it is doubly safe. If the operator also wants the
+aggregates trimmed to the window, that is an explicit reingest (h3) or reprune,
+**never automatic**. `off` is the same: the device leaves the loader
+loop, its raw buffer reaps after the grace, the archive + aggregates persist, and
+re-enabling re-fetches raw from Traccar. The pruner never auto-deletes `km_pruned`;
+dropping the archive is an explicit reprune.
 
 ## Worker liveness — `km_workers` heartbeat
 

@@ -38,15 +38,18 @@ per-device and demand-steered.
 
 ### Phase 1 — bootstrap (batch)
 
-**Default bootstrap depth is one year, not full history.** The loader walks
-`history_from` back one year from the live edge; full history is loaded **only
-on explicit request** (e.g. a `loader.seed` job with `{"full_history": true}`).
-The default makes bootstrap = the rolling-buffer window, so Phase 1 and Phase 2
-hold the same footprint and the common case never pays the full peak.
+**Bootstrap depth = the coverage range.** Supersedes the old "default
+one year" rule: depth is the device's coverage `[coverage start, now]`, loaded as a
+single forward sweep (`pipeline-coordination.md`) — now-all → coverage start =
+earliest fixtime (full history), now-window → coverage start = `now − retention` (the
+window length is the retention period). now-window is the footprint-bounded common
+case; now-all is the explicit
+"build the deep archive". now-window devices hold the same footprint in Phase 1 and
+Phase 2.
 
-1. **Loader** loads a device's last year (or full history on request) from
-   Traccar into `km_positions`, despike-enabled at ingest, via the two-edge
-   seeding cursor (`pipeline-coordination.md`).
+1. **Loader** loads the device's coverage range `[coverage start, now]` from Traccar
+   into `km_positions`, despike-enabled at ingest, via a single forward sweep
+   (`pipeline-coordination.md`).
 2. **Pruner and h3** process the loaded range into `km_pruned` and `km_h3_stats`.
 3. **The side branch waits** until pruner+h3 have fully consumed the device — it does
    not run on a partial archive (hierarchy above). Once the device's km_pruned
@@ -133,7 +136,7 @@ The "all or nothing per device" unit of work removes, by design:
 - per-consumer watermark reconciliation for the drop decision — the loader drops
   by age (one year), not by `min(consumer cursors)`.
 
-The cursor mechanics that remain valid: the two-edge seeding cursor
-(`history_from`/`last_fixtime`) for Phase 1, per-consumer leading cursors for
-incremental catch-up, and the despike `is_spike`/`despiked_id` edge. See
+The cursor mechanics that remain valid: the single-sweep cursor (coverage start →
+`last_fixtime`) for Phase 1, per-consumer leading cursors for incremental
+catch-up, and the despike `is_spike`/`despiked_id` edge. See
 `pipeline-coordination.md` for those, now read under this lifecycle.

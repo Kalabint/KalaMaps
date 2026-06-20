@@ -95,7 +95,7 @@ or triggers** (plan principle 5, now total). One DSN per worker.
 | Table             | Owner (sole writer) | Readers                  | Role                                                                 |
 | ----------------- | ------------------- | ------------------------ | -------------------------------------------------------------------- |
 | `km_positions`    | **loader**          | pruner, fuposta          | raw position copy from the Traccar API + `is_spike` despike flag; the 1-year rolling buffer (analytics does NOT read it — see km_pruned) |
-| `km_loader_state` | **loader**          | consumers (read cursors) | per-device fetch cursor: live edge + `despiked_id` + `history_from`  |
+| `km_loader_state` | **loader**          | consumers (read cursors) | per-device single-sweep cursor: sweep position + `despiked_id` + now-all anchor `earliest_fixtime`  |
 | `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated); **analytics source, all levels** |
 | `km_pruner_state` | **pruner**          | —                        | per-device cursor + machine state                                    |
 | `km_tiers`        | webservice (UI)     | pruner (snapshot/run)    | the LOD pyramid — (D, T, min_zoom) per level, serves BOTH point axes |
@@ -368,10 +368,12 @@ upsert — refetching overlapping ranges is harmless), despikes it, and sets
 "data available, go ahead" signal; the requester then ingests
 `WHERE is_spike = false AND id <= despiked_id` from its own cursor.
 
-Bootstrap depth: the default `loader.seed` loads the **last 1 year** per
-device; full history only on `{"full_history": true}`. Retention: after
-bootstrap + pruner/h3 catch-up, the loader drops `km_positions` rows older than
-one year (the rolling buffer). End-to-end lifecycle: `pipeline-lifecycle.md`.
+Bootstrap depth = coverage `[coverage start, now]`, a single forward sweep
+(supersedes "default 1 year"): now-all → coverage start = earliest
+fixtime (full history), now-window → coverage start = `now − retention` (window
+length = retention period). Retention: the loader reaps `km_positions` below the
+coverage start (consumption-gated).
+End-to-end lifecycle: `pipeline-lifecycle.md`.
 
 ### Despike pass (in the loader)
 
@@ -412,10 +414,10 @@ CREATE INDEX IF NOT EXISTS km_positions_clean_idx ON km_positions (deviceid, id)
 
 CREATE TABLE IF NOT EXISTS km_loader_state (
     deviceid         integer PRIMARY KEY,
-    last_fixtime     timestamptz NOT NULL,        -- raw live edge (latest upserted row)
+    last_fixtime     timestamptz NOT NULL,        -- sweep position / live edge (latest upserted row)
     last_id          bigint NOT NULL DEFAULT 0,
     despiked_id      bigint NOT NULL DEFAULT 0,   -- highest id where is_spike is resolved
-    history_from     timestamptz,                 -- bootstrap backward edge; NULL = not yet seeded
+    earliest_fixtime timestamptz,                 -- now-all coverage start; NULL = not yet probed
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
 ```
@@ -775,6 +777,9 @@ removed).
    per-device opt-out, and if so does it purge `km_pruned` (deleting archive —
    a much heavier act than purging regenerable h3/analytics rows)?
    Recommendation: no pruner opt-out in v1; revisit with a concrete case.
+   Reinforced by the coverage-shrink decision (`loader-control-plane.md`
+   retention): `km_pruned` is never auto-purged — dropping the archive is always
+   an explicit reprune, never a side effect of opt-out or coverage change.
 1. **Source-units vs the loader's "convert at the door" (tension surfaced by
    the built pruner)**: `km_pruned` is a 1:1 verbatim copy — speed stays
    **knots**, fixtime keeps the source's naive `timestamp` — because the map's
