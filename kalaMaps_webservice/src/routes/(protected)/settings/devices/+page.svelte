@@ -20,6 +20,8 @@
 		prunedFrac: number;
 		loaderDone: boolean;
 		prunerDone: boolean;
+		h3: 'off' | 'behind' | 'fresh';
+		mobista: 'off' | 'behind' | 'fresh';
 	}
 	let progress: Record<number, DeviceProgress> = {};
 	const POLL_MS = 5000;
@@ -210,9 +212,7 @@
 						><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
 					>
 					<th class="gate-th"
-						><span class="gname">Backfill</span><span class="gdef"
-							>loaded · pruned (back→front)</span
-						></th
+						><span class="gname">Backfill</span><span class="gdef">loaded / pruned</span></th
 					>
 					<th class="gate-th"
 						><span class="gname">Pruner</span><span class="gdef">km_positions · default on</span
@@ -299,7 +299,10 @@
 							{:else}
 								<label
 									class="toggle sm"
+									class:behind={(progress[d.id]?.h3 ?? 'off') === 'behind'}
+									class:fresh={(progress[d.id]?.h3 ?? 'off') === 'fresh'}
 									class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
+									title="h3 ingest: {progress[d.id]?.h3 ?? 'off'}"
 								>
 									<input
 										type="checkbox"
@@ -319,7 +322,10 @@
 							{:else}
 								<label
 									class="toggle sm"
+									class:behind={(progress[d.id]?.mobista ?? 'off') === 'behind'}
+									class:fresh={(progress[d.id]?.mobista ?? 'off') === 'fresh'}
 									class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
+									title="mobista: {progress[d.id]?.mobista ?? 'off'}"
 								>
 									<input
 										type="checkbox"
@@ -343,7 +349,10 @@
 		</table>
 		<div class="legend">
 			<span class="legend-item"
-				><span class="material-icons" style="color:#4cc46a">toggle_on</span>Opted in</span
+				><span class="material-icons" style="color:#3fb56a">toggle_on</span>Opted in · fresh</span
+			>
+			<span class="legend-item"
+				><span class="material-icons" style="color:#e0922f">toggle_on</span>Opted in · catching up</span
 			>
 			<span class="legend-item"
 				><span class="material-icons">toggle_off</span>Allowed · not opted in</span
@@ -411,5 +420,18 @@
 	.seg-btn:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
+	}
+	/* The opt-in toggle doubles as the aggregate-freshness indicator (h3) —
+	   the old standalone dot folded in. A checked (opted-in) toggle is coloured by
+	   freshness: orange = catching up, green = within a day of the device's last point.
+	   Off (not opted in) keeps the default grey toggle. A lagging aggregate isn't a
+	   defect — just a freshness glance. */
+	.toggle.behind input:checked + .track {
+		background: #e0922f;
+		border-color: #e0922f;
+	}
+	.toggle.fresh input:checked + .track {
+		background: #3fb56a;
+		border-color: #3fb56a;
 	}
 </style>

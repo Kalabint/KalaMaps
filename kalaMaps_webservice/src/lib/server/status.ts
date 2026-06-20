@@ -126,6 +126,10 @@ export interface DeviceProgress {
 	prunedFrac: number;
 	loaderDone: boolean;
 	prunerDone: boolean;
+	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
+	// 'off' = not opted in, 'behind' = >1 day behind the device's last point, 'fresh' = within a day.
+	h3: 'off' | 'behind' | 'fresh';
+	mobista: 'off' | 'behind' | 'fresh';
 }
 
 export interface BackfillProgress {
@@ -156,6 +160,7 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
 	const r = await kmQuery(
 		`SELECT d.device_id, d.name, d.disabled, d.coverage_window,
+		        d.h3_enabled, d.mobista_enabled,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
@@ -164,7 +169,10 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 		          SELECT max(p.fixtime) FROM km_pruned p
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
-		        ))                                              AS pruner_front
+		        ))                                              AS pruner_front,
+		        EXTRACT(EPOCH FROM (
+		          SELECT max(h.highest_fixtime) FROM km_h3_stats h WHERE h.device_id = d.device_id
+		        ))                                              AS h3_front
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 ORDER BY d.device_id`
@@ -186,6 +194,15 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
 		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
 		const loaderDone = hasData && loaderFront! >= target!;
+		// Aggregate-pipeline health: fresh = the pipeline's latest output is within a day
+		// of the device's last point (not wall-clock now, so a fully-ingested offline
+		// device reads fresh, not perma-behind). The mobility-analysis sidecar has no output table yet.
+		const FRESH_S = 86400;
+		const aggStatus = (enabled: boolean, frontEpoch: number | null): 'off' | 'behind' | 'fresh' => {
+			if (!enabled) return 'off';
+			if (target != null && frontEpoch != null && target - frontEpoch <= FRESH_S) return 'fresh';
+			return 'behind';
+		};
 		return {
 			deviceId: Number(row.device_id),
 			name: row.name ?? String(row.device_id),
@@ -198,7 +215,9 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 			loadedFrac,
 			prunedFrac,
 			loaderDone,
-			prunerDone: hasData && prunedFrac >= 0.999
+			prunerDone: hasData && prunedFrac >= 0.999,
+			h3: aggStatus(!!row.h3_enabled, num(row.h3_front)),
+			mobista: aggStatus(!!row.mobista_enabled, null)
 		};
 	});
 
