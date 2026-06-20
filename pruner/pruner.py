@@ -470,16 +470,28 @@ def loader_delivery(km, server_id, device):
     """The loader's published delivery watermark for this device (the contract the
     pruner consumes), as epochs: (earliest, available_hi). earliest = where clean
     history starts; available_hi = the fixtime up to which historical clean data is
-    delivered (the loader's backfill front), or None = fully delivered. Falls back
-    to the clean data itself when there is no loader-backfill state (now-window or
-    externally loaded devices)."""
+    DELIVERED:
+      - loader backfilling (backfill_at set) → backfill_at, delivered [earliest, backfill_at)
+      - loader not started (backfill_at NULL, history_from still recent > earliest) →
+        earliest, i.e. NO historical data delivered yet — the pruner must WAIT, not
+        march its cursor through the unloaded gap (the 93%-bar bug)
+      - loader merged/done (history_from collapsed to earliest) → None = fully delivered
+    Falls back to the clean data itself when there is no loader-backfill state."""
     with km.cursor() as cur:
-        cur.execute("SELECT EXTRACT(EPOCH FROM earliest_fixtime), EXTRACT(EPOCH FROM backfill_at) "
+        cur.execute("SELECT EXTRACT(EPOCH FROM earliest_fixtime), EXTRACT(EPOCH FROM backfill_at), "
+                    "EXTRACT(EPOCH FROM history_from) "
                     "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
         row = cur.fetchone()
     km.commit()
     if row and row[0] is not None:
-        return float(row[0]), (float(row[1]) if row[1] is not None else None)
+        earliest = float(row[0])
+        backfill_at = float(row[1]) if row[1] is not None else None
+        history_from = float(row[2]) if row[2] is not None else None
+        if backfill_at is not None:
+            return earliest, backfill_at            # actively backfilling
+        if history_from is not None and history_from > earliest:
+            return earliest, earliest               # not started: nothing historical delivered
+        return earliest, None                        # merged/done: fully delivered
     with km.cursor() as cur:
         cur.execute(f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
                     "WHERE server_id=%s AND deviceid=%s AND is_spike=false", (server_id, device))

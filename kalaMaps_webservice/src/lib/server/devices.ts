@@ -162,17 +162,21 @@ export async function syncServerDevices(
 	// freshness (km_devices.last_fixtime). Captured here on refresh (login/scheduled)
 	// so a never-loaded device still shows activity; COALESCE keeps a prior
 	// value when Traccar reports none.
+	// A NEW device is inserted DISABLED (coverage off): we don't know the wanted
+	// date range at sync time, so nothing is exported until the operator sets coverage
+	// (PUT /api/devices/[id]/coverage). On CONFLICT we DO NOT touch `disabled` — that
+	// is the operator's coverage decision and a re-sync must never clobber it. Only
+	// name + last_fixtime refresh from Traccar.
 	await kmQuery(
 		`INSERT INTO km_devices (server_id, device_id, name, disabled, last_fixtime)
-		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::boolean[]), unnest($5::timestamptz[])
+		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), true, unnest($4::timestamptz[])
 		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled,
+		 DO UPDATE SET name = EXCLUDED.name,
 		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
 		[
 			serverId,
 			devices.map((d) => d.id),
 			devices.map((d) => d.name ?? `Device ${d.id}`),
-			devices.map((d) => d.disabled ?? false),
 			devices.map((d) => d.lastUpdate ?? null)
 		]
 	);

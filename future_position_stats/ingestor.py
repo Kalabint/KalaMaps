@@ -334,11 +334,15 @@ def main():
         try:
             t0 = time.perf_counter()
 
-            # ① Fetch chunk
+            # ① Fetch chunk. Commit the read immediately — otherwise psycopg2 leaves
+            # the SELECT's transaction open (idle-in-transaction) across the sleep,
+            # holding an ACCESS SHARE lock on km_positions that blocks the loader's
+            # bootstrap ALTER TABLE (ACCESS EXCLUSIVE) → whole-pipeline deadlock.
             with conn.cursor() as cur:
                 cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
                 rows = cur.fetchall()
                 cols = [d[0] for d in cur.description]
+            conn.commit()
 
             if not rows:
                 # caught up — a good time to refresh the read-side rollups

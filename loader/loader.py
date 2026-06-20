@@ -248,12 +248,23 @@ def data_sources(km):
 
 
 def server_devices(km, server_id):
+    """ENABLED devices only. A disabled device (coverage off) is not loaded — newly
+    synced devices default to disabled, so an export only starts once the operator
+    sets coverage (we don't know the wanted date range at sync time)."""
     with km.cursor() as cur:
-        cur.execute("SELECT device_id FROM km_devices WHERE server_id = %s ORDER BY device_id",
-                    (server_id,))
+        cur.execute("SELECT device_id FROM km_devices WHERE server_id = %s AND NOT disabled "
+                    "ORDER BY device_id", (server_id,))
         rows = cur.fetchall()
     km.commit()
     return [r[0] for r in rows]
+
+
+def bump_heartbeat(km):
+    """Refresh km_workers.last_seen mid-sweep — a long backfill tick must not look
+    'dead' on the System page (the heartbeat is otherwise per-tick, not per-device)."""
+    with km.cursor() as cur:
+        cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
+    km.commit()
 
 
 def heartbeat(km, detail):
@@ -727,7 +738,8 @@ def run_tick(km, now_ts):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
                 return total
-            _tick()  # keep liveness fresh during a long sweep
+            _tick()           # in-memory /health liveness
+            bump_heartbeat(km)  # km_workers heartbeat (System page) — per device, not per tick
             try:
                 total += process_device(km, conn, device, now_ts)
             except requests.RequestException as e:
