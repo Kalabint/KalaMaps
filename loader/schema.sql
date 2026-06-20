@@ -41,6 +41,11 @@ CREATE INDEX IF NOT EXISTS km_positions_resolved_idx
 -- consumer clean-row reads
 CREATE INDEX IF NOT EXISTS km_positions_clean_idx
     ON km_positions (server_id, deviceid, id) WHERE is_spike = false;
+-- h3 ingestor: per-device ascending clean-row scan. Leads with deviceid (not
+-- server_id) because km_h3_stats aggregates by device across servers, so the
+-- ingestor's cursor walks WHERE deviceid=? AND id>? without a server_id bound.
+CREATE INDEX IF NOT EXISTS km_positions_h3_clean_idx
+    ON km_positions (deviceid, id) WHERE is_spike = false;
 
 -- retention clock for buffers created before this column existed
 ALTER TABLE km_positions

@@ -2,14 +2,18 @@
 """
 H3 Stats Ingestor
 =================
-Streams despiked km_positions chronologically (ORDER BY id ASC) and accumulates
+Streams despiked km_positions (per device, ORDER BY id ASC) and accumulates
 Welford statistics into km_h3_stats (kalamaps_db).
 
 Design constraints:
   1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
-  2. Resumable   — system_cursors high-water mark + idempotency guard
+  2. Resumable   — per-device system_cursors high-water mark + idempotency guard
   3. Streamable  — configurable CHUNK_SIZE, clean SIGINT/SIGTERM shutdown
-  4. Global      — ORDER BY id = chronological fleet-wide slices, not region-by-region
+  4. Per-device  — one cursor per device, round-robin. Traccar ids are a fleet-wide
+                   serial, so a single global cursor (live device at high ids) would
+                   strand another device's freshly-backfilled low ids → heatmap hole.
+                   Each device loads its history then keeps up = one ascending id
+                   stream, so per-device needs no dual front.
 
 Run:
     python3 ingestor.py
@@ -56,6 +60,7 @@ H3_RES        = int(os.environ.get('INGESTOR_H3_RES',    12))
 MIN_SPEED_KMH = float(os.environ.get('INGESTOR_MIN_KMH', 2.0))
 SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
 REFRESH_S     = float(os.environ.get('INGESTOR_REFRESH_S', 600))  # mat-view refresh cadence
+DEVSCAN_S     = float(os.environ.get('INGESTOR_DEVSCAN_S', 30))    # device-list refresh cadence
 WORKER_NAME   = 'h3_ingestor'
 
 # Rollups the map tiles + the fuposta query API read; refreshed here (replaces
@@ -178,28 +183,37 @@ def apply_schema(conn):
     conn.commit()
     log.info('Schema applied')
 
-def get_cursor_pos(conn) -> int:
+def get_cursors(conn) -> dict:
+    """All per-device high-water marks for this worker: {device_id -> last_pos_id}.
+    Missing devices default to 0 (process from the start) at read time."""
     with conn.cursor() as cur:
-        cur.execute("""
-            INSERT INTO system_cursors (worker_name, last_pos_id)
-            VALUES (%s, 0)
-            ON CONFLICT (worker_name) DO NOTHING
-        """, (WORKER_NAME,))
         cur.execute(
-            'SELECT last_pos_id FROM system_cursors WHERE worker_name = %s',
+            'SELECT device_id, last_pos_id FROM system_cursors WHERE worker_name = %s',
             (WORKER_NAME,)
         )
-        pos = cur.fetchone()[0]
+        out = {int(d): int(p) for d, p in cur.fetchall()}
     conn.commit()
-    return pos
+    return out
 
-def advance_cursor(conn, pos: int):
+def advance_cursor(conn, device_id: int, pos: int):
     with conn.cursor() as cur:
-        cur.execute(
-            'UPDATE system_cursors SET last_pos_id = %s WHERE worker_name = %s',
-            (pos, WORKER_NAME)
-        )
+        cur.execute("""
+            INSERT INTO system_cursors (worker_name, device_id, last_pos_id)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (worker_name, device_id)
+            DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id
+        """, (WORKER_NAME, device_id, pos))
     conn.commit()
+
+def get_device_ids(conn) -> list:
+    """Devices to ingest, from the registry (km_devices). A device with no new
+    clean rows just yields an empty fetch; one absent from km_devices is skipped
+    until its next refresh."""
+    with conn.cursor() as cur:
+        cur.execute('SELECT device_id FROM km_devices ORDER BY device_id')
+        ids = [int(r[0]) for r in cur.fetchall()]
+    conn.commit()
+    return ids
 
 def refresh_views(conn):
     """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
@@ -306,10 +320,33 @@ SELECT id, deviceid, fixtime,
        ST_Y(geom) AS latitude, ST_X(geom) AS longitude,
        speed, course, attributes
 FROM km_positions
-WHERE id > %s AND is_spike = false
+WHERE deviceid = %s AND id > %s AND is_spike = false
 ORDER BY id ASC
 LIMIT %s
 """
+
+def _ingest_chunk(conn, df_raw: pd.DataFrame, bin_cache: dict) -> int:
+    """Process + upsert one fetched chunk. Returns the count of aggregated stat
+    rows written (0 if the chunk filters to nothing — caller still advances)."""
+    agg = process_chunk(df_raw, bin_cache)
+    if agg.empty:
+        return 0
+    records = [
+        (
+            int(row.h3_index), int(row.time_bin), int(row.direction_bin),
+            int(row.device_id), row.lowest_fixtime, row.highest_fixtime,
+            int(row.highest_pos_id), int(row.n), float(row.sum_speed),
+            float(row.m2), float(row.sum_cos), float(row.sum_sin),
+            row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
+        )
+        for row in agg.itertuples(index=False)
+    ]
+    with conn.cursor() as cur:
+        psycopg2.extras.execute_values(
+            cur, UPSERT_SQL, records, template=UPSERT_TEMPLATE, page_size=1000,
+        )
+    conn.commit()
+    return len(agg)
 
 def main():
     log.info(f'Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} '
@@ -318,8 +355,8 @@ def main():
     conn = psycopg2.connect(**DB_CONFIG)
     apply_schema(conn)
 
-    last_pos_id = get_cursor_pos(conn)
-    log.info(f'Resuming from pos_id={last_pos_id}')
+    cursors = get_cursors(conn)   # {device_id -> last_pos_id}
+    log.info(f'Resuming {len(cursors)} per-device cursor(s)')
 
     if not wait_for_source_table(conn):
         conn.close()
@@ -329,85 +366,62 @@ def main():
     chunks_done = 0
     rows_done   = 0
     last_refresh = 0.0
+    last_devscan = 0.0
+    devices: list = []
 
     while not _stop:
         try:
-            t0 = time.perf_counter()
+            # Refresh the device list periodically so newly enabled devices get
+            # picked up (and dropped ones stop being polled).
+            if time.time() - last_devscan > DEVSCAN_S:
+                devices = get_device_ids(conn)
+                last_devscan = time.time()
 
-            # ① Fetch chunk. Commit the read immediately — otherwise psycopg2 leaves
-            # the SELECT's transaction open (idle-in-transaction) across the sleep,
-            # holding an ACCESS SHARE lock on km_positions that blocks the loader's
-            # bootstrap ALTER TABLE (ACCESS EXCLUSIVE) → whole-pipeline deadlock.
-            with conn.cursor() as cur:
-                cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
-                rows = cur.fetchall()
-                cols = [d[0] for d in cur.description]
-            conn.commit()
+            # One chunk per device, round-robin — a single big backfilling device
+            # can't starve the others' live edge.
+            did_work = False
+            for device_id in devices:
+                if _stop:
+                    break
+                last_pos_id = cursors.get(device_id, 0)
 
-            if not rows:
-                # caught up — a good time to refresh the read-side rollups
-                if time.time() - last_refresh > REFRESH_S:
-                    refresh_views(conn)
-                    last_refresh = time.time()
-                log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
-                time.sleep(SLEEP_S)
-                continue
+                # Fetch a chunk and commit the read immediately — otherwise psycopg2
+                # leaves the SELECT's transaction open (idle-in-transaction) across the
+                # sleep, holding ACCESS SHARE on km_positions and blocking the loader's
+                # bootstrap ALTER TABLE (ACCESS EXCLUSIVE) → whole-pipeline deadlock.
+                with conn.cursor() as cur:
+                    cur.execute(FETCH_SQL, (device_id, last_pos_id, CHUNK_SIZE))
+                    rows = cur.fetchall()
+                    cols = [d[0] for d in cur.description]
+                conn.commit()
+                if not rows:
+                    continue
 
-            df_raw = pd.DataFrame(rows, columns=cols)
-            max_pos_id = int(df_raw['id'].max())
+                did_work = True
+                t0 = time.perf_counter()
+                df_raw = pd.DataFrame(rows, columns=cols)
+                max_pos_id = int(df_raw['id'].max())
 
-            # ② Vectorized processing
-            agg = process_chunk(df_raw, bin_cache)
+                n_agg = _ingest_chunk(conn, df_raw, bin_cache)
+                advance_cursor(conn, device_id, max_pos_id)
+                cursors[device_id] = max_pos_id
 
-            if agg.empty:
-                advance_cursor(conn, max_pos_id)
-                last_pos_id = max_pos_id
-                continue
-
-            # ③ Bulk upsert
-            records = [
-                (
-                    int(row.h3_index),
-                    int(row.time_bin),
-                    int(row.direction_bin),
-                    int(row.device_id),
-                    row.lowest_fixtime,
-                    row.highest_fixtime,
-                    int(row.highest_pos_id),
-                    int(row.n),
-                    float(row.sum_speed),
-                    float(row.m2),
-                    float(row.sum_cos),
-                    float(row.sum_sin),
-                    row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
+                chunks_done += 1
+                rows_done   += len(df_raw)
+                log.info(
+                    f'dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} '
+                    f'agg={n_agg:5d} | pos_id={max_pos_id} '
+                    f'| {(time.perf_counter()-t0)*1000:.0f}ms | cache={len(bin_cache)} cells'
                 )
-                for row in agg.itertuples(index=False)
-            ]
 
-            with conn.cursor() as cur:
-                psycopg2.extras.execute_values(
-                    cur, UPSERT_SQL, records,
-                    template=UPSERT_TEMPLATE, page_size=1000,
-                )
-            conn.commit()
-
-            # ④ Advance cursor
-            advance_cursor(conn, max_pos_id)
-            last_pos_id = max_pos_id
-
-            # periodic rollup refresh during long backfills (not only when caught up)
+            # Refresh the read-side rollups on cadence (during long backfills and idle).
             if time.time() - last_refresh > REFRESH_S:
                 refresh_views(conn)
                 last_refresh = time.time()
 
-            elapsed = time.perf_counter() - t0
-            chunks_done += 1
-            rows_done   += len(df_raw)
-            log.info(
-                f'chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-                f'agg={len(agg):5d} | pos_id={last_pos_id} '
-                f'| {elapsed*1000:.0f}ms | cache={len(bin_cache)} cells'
-            )
+            if not did_work:
+                log.debug(f'All devices caught up — sleeping {SLEEP_S}s')
+                time.sleep(SLEEP_S)
 
         except psycopg2.Error as e:
             # One DB hiccup (or a not-yet-ready table after restart) must not kill the
@@ -426,8 +440,7 @@ def main():
             time.sleep(SLEEP_S)
             continue
 
-    log.info(f'Stopped cleanly at pos_id={last_pos_id} '
-             f'(total rows={rows_done}, chunks={chunks_done})')
+    log.info(f'Stopped cleanly (total rows={rows_done}, chunks={chunks_done})')
     conn.close()
 
 if __name__ == '__main__':

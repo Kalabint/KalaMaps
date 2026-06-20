@@ -27,10 +27,37 @@ CREATE TABLE IF NOT EXISTS km_h3_stats (
     PRIMARY KEY (h3_index, time_bin, direction_bin, device_id)
 );
 
+-- Per-device high-water cursor. PER DEVICE (not a single global mark): Traccar ids
+-- are a fleet-wide serial, so a device keeping up at high ids would otherwise strand
+-- another device's freshly-backfilled low ids below one global cursor (the heatmap
+-- hole). Each device backfills its history then keeps up — one contiguous ascending
+-- id stream per device — so a per-device cursor needs no dual front.
 CREATE TABLE IF NOT EXISTS system_cursors (
-    worker_name     VARCHAR(50) PRIMARY KEY,
-    last_pos_id     BIGINT      NOT NULL DEFAULT 0
+    worker_name     VARCHAR(50) NOT NULL,
+    device_id       BIGINT      NOT NULL DEFAULT 0,
+    last_pos_id     BIGINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (worker_name, device_id)
 );
+
+-- One-time migration of an existing global cursor (PK worker_name only) to the
+-- per-device shape. The global->per-device switch plus the ADDITIVE km_h3_stats
+-- upsert make the prior accumulation impossible to reconcile, so rebuild from
+-- scratch — the stats are fully derived from km_positions, and this also clears
+-- any pre-existing backfill hole. Fires once (guarded on the column's absence).
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'system_cursors' AND column_name = 'device_id'
+    ) THEN
+        ALTER TABLE system_cursors ADD COLUMN device_id BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE system_cursors DROP CONSTRAINT system_cursors_pkey;
+        ALTER TABLE system_cursors ADD PRIMARY KEY (worker_name, device_id);
+        DELETE FROM system_cursors;   -- drop the stale global mark; rebuild per device
+        TRUNCATE km_h3_stats;
+        RAISE NOTICE 'system_cursors migrated to per-device; km_h3_stats truncated for rebuild';
+    END IF;
+END $$;
 
 -- Functional indexes — one per display resolution × (no-dir | by-dir); the
 -- none-collapse tile path applies h3_cell_to_parent(h3_index, res) per row.
