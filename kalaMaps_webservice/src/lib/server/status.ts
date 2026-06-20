@@ -177,12 +177,17 @@ export interface BackfillProgress {
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
 export async function backfillProgress(): Promise<BackfillProgress> {
+	// Catch-up model: a device's coverage is [floor, target].
+	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
+	//   target = km_devices.last_fixtime (the device's last known point)
+	//   loader frontier = the contiguous catch-up cursor (backfill_at); pruner front = its backfill_at
 	const r = await kmQuery(
 		`SELECT d.device_id, d.name, d.disabled, d.coverage_window,
-		        EXTRACT(EPOCH FROM ls.earliest_fixtime) AS earliest,
-		        EXTRACT(EPOCH FROM ls.backfill_at)       AS loader_backfill,
-		        EXTRACT(EPOCH FROM ps.backfill_at)       AS pruner_backfill,
-		        EXTRACT(EPOCH FROM now())                AS now_epoch
+		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
+		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
+		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
+		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
+		        EXTRACT(EPOCH FROM ps.backfill_at)              AS pruner_front
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
@@ -190,36 +195,34 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 	);
 	const clamp = (x: number) => Math.max(0, Math.min(1, x));
 	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
+	const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
 
 	const devices: DeviceProgress[] = r.rows.map((row) => {
-		const now = parseFloat(row.now_epoch);
-		const earliest = row.earliest != null ? parseFloat(row.earliest) : null;
-		const hasData = earliest != null;
-		const span = hasData ? Math.max(now - earliest!, 1) : 0;
-		// loader: backfill_at while backfilling; null + earliest set = merged (delivered to now)
-		const loaderDone = hasData && row.loader_backfill == null;
-		const loaderFront = !hasData
-			? null
-			: loaderDone
-				? now
-				: parseFloat(row.loader_backfill);
-		// pruner historical front: backfill_at (null = not started → earliest)
-		const prunerFront = row.pruner_backfill != null ? parseFloat(row.pruner_backfill) : earliest;
-		const loadedFrac = hasData ? clamp((loaderFront! - earliest!) / span) : 0;
-		const prunedFrac = hasData && prunerFront != null ? clamp((prunerFront - earliest!) / span) : 0;
+		const target = num(row.target);
+		const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
+		const hasData = floor != null && target != null && target > floor;
+		const span = hasData ? Math.max(target! - floor!, 1) : 0;
+		// loader frontier, never below the floor; null state = nothing loaded yet = floor
+		const lf = num(row.loader_front);
+		const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
+		const pf = num(row.pruner_front);
+		const prunerFront = hasData ? Math.max(pf != null ? pf : floor!, floor!) : null;
+		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
+		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
+		const loaderDone = hasData && loaderFront! >= target!;
 		return {
 			deviceId: Number(row.device_id),
 			name: row.name ?? String(row.device_id),
 			disabled: !!row.disabled,
 			coverage: row.coverage_window == null ? 'now-all' : 'now-window',
 			hasData,
-			earliest: iso(earliest),
+			earliest: iso(floor),
 			loadedTo: iso(loaderFront),
 			prunedTo: iso(prunerFront),
 			loadedFrac,
 			prunedFrac,
 			loaderDone,
-			prunerDone: hasData && loaderDone && prunedFrac >= 0.999
+			prunerDone: hasData && prunedFrac >= 0.999
 		};
 	});
 
