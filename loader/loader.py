@@ -368,7 +368,7 @@ def load_state(km, server_id, device):
     with km.cursor() as cur:
         cur.execute(
             "SELECT history_from, last_fixtime, last_id, despiked_fixtime, despiked_id, "
-            "       earliest_fixtime, backfill_at "
+            "       earliest_fixtime, backfill_at, swept_floor "
             "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
         row = cur.fetchone()
     km.commit()
@@ -376,7 +376,7 @@ def load_state(km, server_id, device):
         return None
     return {"history_from": row[0], "last_fixtime": row[1], "last_id": row[2],
             "despiked_fixtime": row[3], "despiked_id": row[4],
-            "earliest_fixtime": row[5], "backfill_at": row[6]}
+            "earliest_fixtime": row[5], "backfill_at": row[6], "swept_floor": row[7]}
 
 
 def update_live_edge(km, server_id, device, history_from_naive=None):
@@ -712,42 +712,50 @@ def coverage_floor(km, conn, device, now_aware):
     return earliest
 
 
-def _device_min_loaded(km, server_id, device):
-    """Earliest fixtime loaded for the device, or None if nothing loaded."""
-    with km.cursor() as cur:
-        cur.execute("SELECT min(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s",
-                    (server_id, device))
-        m = cur.fetchone()[0]
-    km.commit()
-    return m
-
-
 def _resolve_cursor(km, server_id, device, floor):
-    """The contiguous catch-up cursor (km_loader_state.backfill_at), computed + persisted:
+    """The contiguous catch-up cursor (km_loader_state.backfill_at), computed + persisted,
+    plus its swept_floor (the bottom of the current contiguous block).
       - unarmed (NULL backfill_at): start at the despiked frontier — a device already
         loaded under the old model is caught up there, so no needless re-sweep — else the
         floor (a fresh device).
-      - rolled window (cursor < floor): clamp up; never load below the floor.
-      - grown window (floor < earliest loaded fixtime): reset to the floor and re-sweep the
-        newly-included lower range (idempotent re-fetch of the overlap above min_loaded).
-    The cursor is backfill_at ALONE (not max'd with the despiked top): the despiked
-    frontier would mask the lower gap and grow would never load it."""
+      - rolled/shrunk window (cursor < floor): the window moved up past the cursor — clamp
+        the cursor up to the floor.
+      - genuine grow (floor < swept_floor): the coverage floor dropped below the current
+        block — reset to the floor and re-sweep the newly-included lower range.
+    A RESET to the floor (clamp or grow) starts a NEW contiguous block, so swept_floor is
+    re-anchored to the floor too. This is the hole guard: a clamp-jump (e.g. all→window
+    moves the floor up past a mid-sweep cursor) skips the un-fetched [cursor, floor] range;
+    keying grow off swept_floor (re-anchored on every reset) — NOT history_from (the
+    furthest-back EVER delivered, which a clamp can't lower) — lets a later grow see that
+    hole and re-sweep it. Grow is also NOT keyed off min(fixtime): a windowed floor landing
+    in an empty gap below the earliest fix would re-trigger every tick and the bar would
+    stall. The cursor is backfill_at ALONE (not max'd with the despiked top, which would
+    mask the lower gap on a real grow)."""
     st = load_state(km, server_id, device)
     cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else None
     if cursor is None:
         cursor = st["despiked_fixtime"] if (st and st["despiked_fixtime"] is not None) else floor
+    swept = st["swept_floor"] if (st and st["swept_floor"] is not None) else None
+    reset = False
     if cursor < floor:
-        cursor = floor                                 # window rolled forward
-    min_loaded = _device_min_loaded(km, server_id, device)
-    if min_loaded is not None and floor < min_loaded:
-        cursor = floor                                 # window grew below loaded data
+        cursor, reset = floor, True                    # window rolled/shrank past the cursor
+    if swept is None or floor < swept:
+        cursor, reset = floor, True                    # never swept, or floor dropped below the block
     with km.cursor() as cur:
-        cur.execute(
-            """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, updated_at)
-               VALUES (%s,%s,%s, now())
-               ON CONFLICT (server_id, deviceid)
-               DO UPDATE SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
-            (server_id, device, cursor))
+        if reset:
+            cur.execute(
+                """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, swept_floor, updated_at)
+                   VALUES (%s,%s,%s,%s, now())
+                   ON CONFLICT (server_id, deviceid)
+                   DO UPDATE SET backfill_at = EXCLUDED.backfill_at,
+                                 swept_floor = EXCLUDED.swept_floor, updated_at = now()""",
+                (server_id, device, cursor, cursor))
+        else:
+            # non-reset only ever hits an existing row (reset=False ⇒ swept_floor set ⇒ row exists)
+            cur.execute(
+                "UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
+                "WHERE server_id=%s AND deviceid=%s",
+                (cursor, server_id, device))
     km.commit()
     return cursor
 

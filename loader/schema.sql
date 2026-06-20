@@ -79,3 +79,11 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
 -- backfill columns for state rows created before they existed
 ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS earliest_fixtime timestamp without time zone;
 ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS backfill_at      timestamp without time zone;
+-- swept_floor — bottom of the CURRENT contiguous catch-up block (where backfill_at was
+-- last reset to). Distinct from history_from (furthest-back EVER delivered, the pruner's
+-- edge): the two diverge exactly when the cursor was clamp-jumped over un-fetched data
+-- (e.g. all→window→all), leaving a hole. The grow check keys off swept_floor so a later
+-- grow re-sweeps that hole; history_from can't see it. Seed = history_from for existing
+-- rows (a contiguous device has swept_floor == history_from anyway).
+ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS swept_floor timestamp without time zone;
+UPDATE km_loader_state SET swept_floor = history_from WHERE swept_floor IS NULL;
