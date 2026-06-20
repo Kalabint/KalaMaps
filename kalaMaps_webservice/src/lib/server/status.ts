@@ -84,39 +84,9 @@ export interface TableStatus {
 	latestFixtime: string | null;
 }
 
-// earlier-database (main pool) tables worth surfacing: just the raw source now. The h3
-// stats moved to kalamaps_db (km_h3_stats, in KM_HEALTH_TABLES below); the 9 legacy
-// kalaMaps_<D>m_<T>min LOD tables are superseded by km_pruned.
-const HEALTH_TABLES = ['tc_positions'];
-
-async function oneTableStatus(name: string): Promise<TableStatus> {
-	try {
-		const est = await pool.query(
-			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
-			[name]
-		);
-		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
-		let latest: string | null = null;
-		try {
-			// the traccar-pool health tables carry a fixtime btree — index-only hop;
-			// degrade to no freshness (not no row count) if it can't run
-			const fx = await pool.query(`SELECT fixtime FROM "${name}" ORDER BY fixtime DESC LIMIT 1`);
-			latest = fx.rowCount && fx.rows[0].fixtime ? fx.rows[0].fixtime.toISOString() : null;
-		} catch {
-			latest = null;
-		}
-		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
-	} catch (err) {
-		logger.warn('tableStatus failed', {
-			name,
-			message: err instanceof Error ? err.message : String(err)
-		});
-		return { name, rows: null, latestFixtime: null };
-	}
-}
-
-// Tables that live in kalamaps_db (the pruner output joins the overview here).
-const KM_HEALTH_TABLES = ['km_pruned', 'km_h3_stats'];
+// Tables that live in kalamaps_db — the pipeline: loader buffer -> pruner
+// archive -> h3 stats. (The legacy tables of the earlier database are retired.)
+const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_stats'];
 
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -145,11 +115,7 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 }
 
 export async function tableStatus(): Promise<TableStatus[]> {
-	const [km, legacy] = await Promise.all([
-		Promise.all(KM_HEALTH_TABLES.map(oneKmTableStatus)),
-		Promise.all(HEALTH_TABLES.map(oneTableStatus))
-	]);
-	return [...km, ...legacy];
+	return Promise.all(KM_HEALTH_TABLES.map(oneKmTableStatus));
 }
 
 export interface DeviceProgress {
@@ -169,7 +135,13 @@ export interface DeviceProgress {
 
 export interface BackfillProgress {
 	devices: DeviceProgress[];
-	aggregate: { devices: number; loadedFrac: number; prunedFrac: number; loaderDone: number; prunerDone: number };
+	aggregate: {
+		devices: number;
+		loadedFrac: number;
+		prunedFrac: number;
+		loaderDone: number;
+		prunerDone: number;
+	};
 }
 
 // Per-device back→front backfill progress: the loader's delivery front
@@ -238,44 +210,6 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 			prunerDone: withData.filter((d) => d.prunerDone).length
 		}
 	};
-}
-
-export interface CronStatus {
-	jobname: string;
-	schedule: string;
-	active: boolean;
-	lastStatus: string | null;
-	lastStart: string | null;
-	lastDurationS: number | null;
-}
-
-export async function cronStatus(): Promise<CronStatus[]> {
-	try {
-		const r = await pool.query(
-			`SELECT j.jobname, j.schedule, j.active,
-			        d.status AS last_status, d.start_time,
-			        EXTRACT(EPOCH FROM (d.end_time - d.start_time)) AS dur_s
-			 FROM cron.job j
-			 LEFT JOIN LATERAL (
-			   SELECT * FROM cron.job_run_details WHERE jobid = j.jobid
-			   ORDER BY start_time DESC LIMIT 1
-			 ) d ON true
-			 ORDER BY j.jobname`
-		);
-		return r.rows.map((row) => ({
-			jobname: row.jobname,
-			schedule: row.schedule,
-			active: row.active,
-			lastStatus: row.last_status,
-			lastStart: row.start_time ? row.start_time.toISOString() : null,
-			lastDurationS: row.dur_s === null ? null : Math.round(parseFloat(row.dur_s))
-		}));
-	} catch (err) {
-		logger.warn('cronStatus failed', {
-			message: err instanceof Error ? err.message : String(err)
-		});
-		return [];
-	}
 }
 
 // Env-class display: curated keys, secrets masked server-side

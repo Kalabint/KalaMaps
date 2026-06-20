@@ -3,7 +3,6 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import {
 	workerStatus,
 	tableStatus,
-	cronStatus,
 	envStatus,
 	healthStatus,
 	backfillProgress
@@ -18,8 +17,6 @@ export async function GET(event: RequestEvent) {
 			return json({ workers: await workerStatus() });
 		case 'tables':
 			return json({ tables: await tableStatus() });
-		case 'cron':
-			return json({ jobs: await cronStatus() });
 		case 'config':
 			return json({ env: envStatus() });
 		case 'progress':
