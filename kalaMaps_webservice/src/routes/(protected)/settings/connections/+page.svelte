@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { onMount } from 'svelte';
 	import type { PageData, ActionData } from './$types';
 
 	/** A pre-generated, opaque server hash (12 lowercase hex chars). It's an
@@ -43,6 +42,9 @@
 
 	let draft: Draft = empty();
 	let editing = false;
+	// The add/edit form is hidden until the user opens it (Add server / Edit) — the
+	// page is normally just the connection list.
+	let showForm = false;
 
 	function edit(c: ConnView) {
 		draft = {
@@ -57,18 +59,20 @@
 			enabled: c.enabled
 		};
 		editing = true;
+		showForm = true;
+	}
+	function addNew() {
+		draft = empty();
+		draft.serverId = genServerHash();
+		editing = false;
+		showForm = true;
 	}
 	function reset() {
 		draft = empty();
 		draft.serverId = genServerHash();
 		editing = false;
+		showForm = false;
 	}
-
-	// Seed the "Add connection" form with a generated hash after mount (client-only,
-	// so SSR and hydration agree on an empty initial value).
-	onMount(() => {
-		if (!editing && !draft.serverId) draft.serverId = genServerHash();
-	});
 </script>
 
 <div class="page">
@@ -92,7 +96,9 @@
 
 	<section class="list">
 		{#if data.connections.length === 0}
-			<p class="empty">No connections yet. Add a Traccar server below to enable the loader and OIDC login.</p>
+			<p class="empty">
+				No connections yet. Add a Traccar server below to enable the loader and OIDC login.
+			</p>
 		{/if}
 		{#each data.connections as c (c.serverId)}
 			<div class="row">
@@ -115,13 +121,19 @@
 					{#if c.apiUrl}
 						<form method="POST" action="?/refresh" use:enhance>
 							<input type="hidden" name="serverId" value={c.serverId} />
-							<button type="submit" title="Pull the device list from this Traccar">Refresh devices</button>
+							<button type="submit" title="Pull the device list from this Traccar"
+								>Refresh devices</button
+							>
 						</form>
 					{/if}
 					<form
 						method="POST"
 						action="?/delete"
-						use:enhance={() => async ({ update }) => { await update(); reset(); }}
+						use:enhance={() =>
+							async ({ update }) => {
+								await update();
+								reset();
+							}}
 					>
 						<input type="hidden" name="serverId" value={c.serverId} />
 						<button type="submit" class="danger">Delete</button>
@@ -131,83 +143,128 @@
 		{/each}
 	</section>
 
-	<section class="editor">
-		<h2>{editing ? `Edit “${draft.serverId}”` : 'Add connection'}</h2>
-		<form
-			method="POST"
-			action="?/save"
-			use:enhance={() => async ({ result, update }) => {
-				await update({ reset: false });
-				if (result.type === 'success') reset();
-			}}
-		>
-			<label>
-				<span>Server hash</span>
-				<input
-					name="serverId"
-					bind:value={draft.serverId}
-					readonly={editing}
-					autocomplete="off"
-				/>
-				{#if !editing}
-					<small class="hint">Generated automatically — the internal id for this connection. Edit only if you have a reason to.</small>
-				{/if}
-			</label>
-			<label>
-				<span>Name</span>
-				<input name="name" bind:value={draft.name} placeholder="Display name" autocomplete="off" />
-			</label>
+	{#if !showForm}
+		<button type="button" class="add-server" on:click={addNew}>+ Add server</button>
+	{:else}
+		<section class="editor">
+			<h2>{editing ? `Edit “${draft.serverId}”` : 'Add connection'}</h2>
+			<form
+				method="POST"
+				action="?/save"
+				use:enhance={() =>
+					async ({ result, update }) => {
+						await update({ reset: false });
+						if (result.type === 'success') reset();
+					}}
+			>
+				<label>
+					<span>Server hash</span>
+					<input
+						name="serverId"
+						bind:value={draft.serverId}
+						readonly={editing}
+						autocomplete="off"
+					/>
+					{#if !editing}
+						<small class="hint"
+							>Generated automatically — the internal id for this connection. Edit only if you have
+							a reason to.</small
+						>
+					{/if}
+				</label>
+				<label>
+					<span>Name</span>
+					<input
+						name="name"
+						bind:value={draft.name}
+						placeholder="Display name"
+						autocomplete="off"
+					/>
+				</label>
 
-			<fieldset>
-				<legend>Data source (Traccar REST)</legend>
-				<label>
-					<span>API URL</span>
-					<input name="apiUrl" bind:value={draft.apiUrl} placeholder="http://traccar_server:8082/api" autocomplete="off" />
-				</label>
-				<label>
-					<span>Internal base</span>
-					<input name="internalBase" bind:value={draft.internalBase} placeholder="container-to-container host (optional)" autocomplete="off" />
-				</label>
-				<label>
-					<span>Service token</span>
-					<input name="serviceToken" type="password" placeholder={editing ? '•••• (blank keeps current)' : 'read-only service-user token'} autocomplete="new-password" />
-				</label>
-				<label class="check">
-					<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
-					<span>Enabled — the loader fetches positions from this server</span>
-				</label>
-			</fieldset>
+				<fieldset>
+					<legend>Data source (Traccar REST)</legend>
+					<label>
+						<span>API URL</span>
+						<input
+							name="apiUrl"
+							bind:value={draft.apiUrl}
+							placeholder="http://traccar_server:8082/api"
+							autocomplete="off"
+						/>
+					</label>
+					<label>
+						<span>Internal base</span>
+						<input
+							name="internalBase"
+							bind:value={draft.internalBase}
+							placeholder="container-to-container host (optional)"
+							autocomplete="off"
+						/>
+					</label>
+					<label>
+						<span>Service token</span>
+						<input
+							name="serviceToken"
+							type="password"
+							placeholder={editing ? '•••• (blank keeps current)' : 'read-only service-user token'}
+							autocomplete="new-password"
+						/>
+					</label>
+					<label class="check">
+						<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
+						<span>Enabled — the loader fetches positions from this server</span>
+					</label>
+				</fieldset>
 
-			<fieldset>
-				<legend>Identity provider (OIDC)</legend>
-				<label>
-					<span>Issuer</span>
-					<input name="oidcIssuer" bind:value={draft.oidcIssuer} placeholder="https://traccar.example" autocomplete="off" />
-				</label>
-				<label>
-					<span>Client id</span>
-					<input name="oidcClientId" bind:value={draft.oidcClientId} autocomplete="off" />
-				</label>
-				<label>
-					<span>Client secret</span>
-					<input name="oidcClientSecret" type="password" placeholder={editing ? '•••• (blank keeps current)' : ''} autocomplete="new-password" />
-				</label>
-				<label>
-					<span>Redirect URI</span>
-					<input name="oidcRedirectUri" bind:value={draft.oidcRedirectUri} placeholder="https://host/auth/callback" autocomplete="off" />
-				</label>
-				<label class="check">
-					<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
-					<span>Enabled — show the OIDC login button</span>
-				</label>
-			</fieldset>
+				<fieldset>
+					<legend>Identity provider (OIDC)</legend>
+					<label>
+						<span>Issuer</span>
+						<input
+							name="oidcIssuer"
+							bind:value={draft.oidcIssuer}
+							placeholder="https://traccar.example"
+							autocomplete="off"
+						/>
+					</label>
+					<label>
+						<span>Client id</span>
+						<input name="oidcClientId" bind:value={draft.oidcClientId} autocomplete="off" />
+					</label>
+					<label>
+						<span>Client secret</span>
+						<input
+							name="oidcClientSecret"
+							type="password"
+							placeholder={editing ? '•••• (blank keeps current)' : ''}
+							autocomplete="new-password"
+						/>
+					</label>
+					<label>
+						<span>Redirect URI</span>
+						<input
+							name="oidcRedirectUri"
+							bind:value={draft.oidcRedirectUri}
+							placeholder="https://host/auth/callback"
+							autocomplete="off"
+						/>
+					</label>
+					<label class="check">
+						<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
+						<span>Enabled — show the OIDC login button</span>
+					</label>
+				</fieldset>
 
-			<div class="formacts">
-				<button type="submit" class="primary">{editing ? 'Save changes' : 'Add connection'}</button>
-				{#if editing}<button type="button" on:click={reset}>Cancel</button>{/if}
-			</div>
-		</form>
-	</section>
+				<div class="formacts">
+					<button type="submit" class="primary"
+						>{editing ? 'Save changes' : 'Add connection'}</button
+					>
+					<button type="button" on:click={reset}>Cancel</button>
+				</div>
+			</form>
+		</section>
+	{/if}
 </div>
 
 <style>
@@ -303,6 +360,18 @@
 		background: rgba(70, 120, 220, 0.9);
 		border-color: transparent;
 		color: #fff;
+	}
+	button.add-server {
+		display: block;
+		width: 100%;
+		margin-top: 0.75rem;
+		padding: 0.55rem;
+		border-style: dashed;
+		color: var(--km-text-dim, #99a);
+	}
+	button.add-server:hover {
+		border-color: rgba(70, 120, 220, 0.7);
+		color: inherit;
 	}
 	button.danger {
 		border-color: rgba(220, 80, 80, 0.5);
