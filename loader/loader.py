@@ -39,6 +39,7 @@ Env:
     LOADER_TICK_S             fallback tick when km_settings absent (default 60)
     LOADER_SEED_DAYS          first-touch bootstrap depth per device (default 365)
     LOADER_FETCH_WINDOW_DAYS  /api/positions paging window (default 7)
+    LOADER_PROCESS_BLOCK_DAYS despike+commit step within a fetched window (default 1)
     LOADER_DESPIKE_LOOKBACK_S despike backward context window (default 3600)
     LOADER_DESPIKE_WINDOW_ROWS despike row-window cap, bounds cold-pass memory (default 100000)
     LOADER_RETENTION_DAYS     rolling-buffer depth (default 365)
@@ -82,6 +83,12 @@ DEFER_MAX_S = 86400.0
 DEFAULT_TICK_S = float(os.environ.get("LOADER_TICK_S", 60))
 SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
+# Despike+commit granularity WITHIN a fetched window. The fetch is sized by memory (one
+# /positions call ~ FETCH_WINDOW), but a 7-day despike+commit is too coarse — it stalls
+# the heartbeat and holds a round-robin turn. Process the fetched window in these smaller
+# steps, one commit each, so the request count stays /FETCH_WINDOW while each unit of work
+# stays bounded. Should be <= FETCH_WINDOW.
+PROCESS_BLOCK = timedelta(days=float(os.environ.get("LOADER_PROCESS_BLOCK_DAYS", 1)))
 # Backfill drains chunks back-to-back (a bulk sweep), not one per 60 s tick — the
 # chunk work is ~150 ms so one-per-tick left the loader 99% idle. Each device drains
 # up to BACKFILL_DRAIN_S per tick; while any device is still catching up the loop
@@ -574,28 +581,50 @@ def set_backfill_start(km, server_id, device, earliest_naive):
 
 
 def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
-    """Load + despike + advance ONE backfill chunk [lo, hi) atomically. The HTTP
-    fetch is outside the transaction; the upsert, the in-place despike of the chunk
-    and the backfill_at advance share ONE commit — so a crash anywhere rolls the
-    whole chunk back and the next tick re-fetches it (idempotent ON CONFLICT). The
-    despike sees a DESPIKE_LOOKBACK_S warm-up (the prior chunk's committed tail) and
-    a BACKFILL_LEADOUT_S lead-out (empty mid-history → the open-excursion tail stays
-    NULL and the next chunk resolves it; the recent block for the final chunk), so its
-    verdict matches a single pass. Only still-pending rows in [lo, hi) below the cutoff are
-    committed. backfill_at advances by the requested width — an empty gap still
-    advances (no stall)."""
+    """Fetch ONE [lo, hi) window (default 7 d) in a single /positions call, then despike +
+    advance the cursor in PROCESS_BLOCK (default 1 d) steps, each its own commit.
+    Decoupling fetch from process keeps the request count low (one HTTP per fetch window,
+    not per block) while bounding each despike/commit, so a dense window can't stall the
+    heartbeat or hold a round-robin turn open with one giant transaction. Crash-safe: the
+    raw upsert is idempotent (ON CONFLICT) and backfill_at advances per committed block,
+    so a crash re-fetches the window and resumes from the last committed block. Returns
+    rows fetched."""
     server_id = conn["server_id"]
     lo_aware = lo_naive.replace(tzinfo=timezone.utc)
     hi_aware = hi_naive.replace(tzinfo=timezone.utc)
-    lo_t, hi_t = lo_aware.timestamp(), hi_aware.timestamp()
     batch = traccar_get(conn, "/positions", {
         "deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()})
     rows = [r for r in (_row(server_id, device, p) for p in batch) if r is not None]
-
-    with km.cursor() as cur:
-        if rows:
+    if rows:
+        with km.cursor() as cur:
             _upsert_rows(cur, rows)
-        # despike window: warm-up [lo-lookback, lo) + chunk [lo, hi) + lead-out [hi, hi+horizon)
+        km.commit()   # raw committed once; despike then resolves it block by block
+
+    block_lo = lo_naive
+    while block_lo < hi_naive and not _stop:
+        block_hi = min(block_lo + PROCESS_BLOCK, hi_naive)
+        advanced = _despike_block(km, server_id, device, block_lo, block_hi)
+        _tick()
+        bump_heartbeat(km)   # per-block commit boundary → keep the System dot alive through a long window
+        if advanced <= block_lo:   # forward-progress guard (advance is always > block_lo)
+            break
+        block_lo = advanced
+    return len(rows)
+
+
+def _despike_block(km, server_id, device, lo_naive, hi_naive):
+    """Despike + advance backfill_at for ONE [lo, hi) block in a single commit; returns the
+    naive-UTC time backfill_at was advanced to (= hi, or an open excursion's start). The
+    despike reads a DESPIKE_LOOKBACK_S warm-up (the prior committed tail reconstructs the
+    dwell machine) and a BACKFILL_LEADOUT_S lead-out (the next block's raw — already
+    upserted — or, for the fetch window's final block, empty so an open excursion defers to
+    the next chunk) around [lo, hi) from km_positions, so the windowed verdict equals a
+    single pass. Only still-pending rows in [lo, hi) below the cutoff are committed."""
+    lo_t = lo_naive.replace(tzinfo=timezone.utc).timestamp()
+    hi_t = hi_naive.replace(tzinfo=timezone.utc).timestamp()
+    advance_to = hi_naive
+    with km.cursor() as cur:
+        # despike window: warm-up [lo-lookback, lo) + block [lo, hi) + lead-out [hi, hi+horizon)
         cur.execute(
             """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy, is_spike
                FROM km_positions
@@ -604,7 +633,6 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
                ORDER BY fixtime, id""",
             (server_id, device, lo_t - DESPIKE_LOOKBACK_S, hi_t + BACKFILL_LEADOUT_S))
         src = cur.fetchall()
-        advance_to = hi_naive
         if len(src) >= 2:
             pts = [DPoint(r[0], float(r[1]), float(r[2]), float(r[3]),
                           (r[4] or 0.0) * KNOTS_TO_KMH, float(r[5] or 0.0)) for r in src]
@@ -613,14 +641,13 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
             reason_by_id = {p.id: reason for p, reason in res.rejects}
             cutoff = hi_t
             open_t0 = res.unresolved_t0
-            # Advance ONLY over resolved data. An open excursion at the window end
-            # defers to the next chunk, which re-loads from the excursion START and
-            # resolves it with the continuation — so backfill_at moves to that start,
-            # never skipping it. (A trailing data gap can put the start far below hi;
-            # advancing to hi would strand those rows as NULL forever — the bug this
-            # guards.) If the start is at/before this chunk's lo, re-loading cannot
-            # help — a gap wider than the window — so commit despike's conservative
-            # end-of-data keep and advance to hi to guarantee forward progress.
+            # Advance ONLY over resolved data. An open excursion at the block end defers to
+            # the next block/chunk, which re-loads from the excursion START and resolves it
+            # with the continuation — so backfill_at moves to that start, never skipping it.
+            # (A trailing data gap can put the start far below hi; advancing to hi would
+            # strand those rows as NULL forever.) If the start is at/before this block's lo,
+            # re-loading cannot help — a gap wider than the block — so commit despike's
+            # conservative end-of-data keep and advance to hi to guarantee forward progress.
             if open_t0 is not None and open_t0 > lo_t:
                 cutoff = open_t0
                 advance_to = datetime.fromtimestamp(open_t0, timezone.utc).replace(tzinfo=None)
@@ -636,7 +663,7 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
         cur.execute("UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
                     "WHERE server_id=%s AND deviceid=%s", (advance_to, server_id, device))
     km.commit()
-    return len(rows)
+    return advance_to
 
 
 # ── per-device catch-up ──────────────────────────────────────────────────────────
@@ -772,8 +799,9 @@ def update_despiked_frontier(km, server_id, device):
 
 def catch_up_chunk(km, conn, device, now_ts, cursor, target):
     """Load + inline-despike ONE chunk [cursor, min(cursor+window, target)] and advance
-    the cursor (reuses _backfill_chunk: crash-safe per chunk, despike warm-up/lead-out,
-    advances past empty gaps), then publish the despiked frontier. Returns rows loaded."""
+    the cursor (reuses _backfill_chunk: one fetch, per-block despike/commit — crash-safe
+    per block, despike warm-up/lead-out, advances past empty gaps), then publish the
+    despiked frontier. Returns rows loaded."""
     server_id = conn["server_id"]
     hi = min(cursor + FETCH_WINDOW, target)
     n = _backfill_chunk(km, conn, device, cursor, hi)
