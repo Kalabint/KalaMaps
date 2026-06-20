@@ -712,9 +712,13 @@ def process_device(km, conn, device, now_ts):
             frm = floor  # gap older than this is a backfill demand, not the live path
         if cov_start is not None and frm < cov_start:
             frm = cov_start
-    elif is_seeded(km, server_id, device):
+    elif st is not None and is_seeded(km, server_id, device):
         frm = None  # seeded-but-empty: nothing recent to fetch; backfill owns old data
     else:
+        # st is None falls through here even when seeded_at is set: seeded_at and
+        # km_loader_state can desync (a partial wipe clears loader_state + km_positions
+        # but not km_devices.seeded_at), which would otherwise strand the device — no
+        # state for backfill to arm from, and the seeded shortcut never recreates it.
         # first touch: from the coverage start, or a bounded recent window when
         # coverage is unbounded (now-all) — the deep backfill walks the rest.
         frm = cov_start if cov_start is not None else now_aware - timedelta(days=SEED_DAYS)
