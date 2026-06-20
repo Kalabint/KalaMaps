@@ -147,17 +147,26 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 	// Catch-up model: a device's coverage is [floor, target].
 	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
 	//   target = km_devices.last_fixtime (the device's last known point)
-	//   loader frontier = the contiguous catch-up cursor (backfill_at); pruner front = its backfill_at
+	//   loader_front = the contiguous catch-up cursor (km_loader_state.backfill_at)
+	//   pruner_front = how far pruning has reached WITHIN the loaded-backfill region:
+	//     max(km_pruned.fixtime) at or below loader_front. NOT km_pruner_state.backfill_at —
+	//     that's the pruner's live/forward edge, which for an online device sits at the
+	//     recent block (the pruner pruned the live edge, not the history the loader is
+	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
+	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
 	const r = await kmQuery(
 		`SELECT d.device_id, d.name, d.disabled, d.coverage_window,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
-		        EXTRACT(EPOCH FROM ps.backfill_at)              AS pruner_front
+		        EXTRACT(EPOCH FROM (
+		          SELECT max(p.fixtime) FROM km_pruned p
+		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
+		            AND p.fixtime <= ls.backfill_at
+		        ))                                              AS pruner_front
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
-		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
 		 ORDER BY d.device_id`
 	);
 	const clamp = (x: number) => Math.max(0, Math.min(1, x));
