@@ -51,39 +51,30 @@ CREATE INDEX IF NOT EXISTS km_positions_h3_clean_idx
 ALTER TABLE km_positions
     ADD COLUMN IF NOT EXISTS ingested_at timestamp with time zone NOT NULL DEFAULT now();
 
--- Per-device loader cursor — fixtime is master, id is the tiebreak (verified: the
--- Traccar API orders by fixtime; ~0.6% of rows are out of fixtime-order by id).
--- Replaces deriving the cursor from max(fixtime): once old rows are reaped only
--- history_from can't be re-derived. Three edges (docs/design/pipeline-coordination.md):
---   history_from                    — backward coverage edge (NULL = no historical fetch yet)
---   (last_fixtime, last_id)         — forward live edge
+-- Per-device loader cursor (naive UTC). Stored only where the value can't be derived from
+-- km_positions; the backward edge is DERIVED from MIN(fixtime) (loader.py _resolve_cursor /
+-- trim_windows), so the old swept_floor / history_from / last_(fixtime|id) stored cursors are
+-- gone (the derive-rework).
+--   earliest_fixtime               — cached reports/summary earliest (real_low; not derivable)
+--   backfill_at                    — forward sweep front; advances effective_floor→target and
+--                                    steps past empty gaps (a MAX edge can't)
 --   (despiked_fixtime, despiked_id) — despike-resolved edge (consumers read at or below it)
 CREATE TABLE IF NOT EXISTS km_loader_state (
     server_id        text NOT NULL DEFAULT 'traccar',
     deviceid         bigint NOT NULL,
-    history_from     timestamp without time zone,
-    last_fixtime     timestamp without time zone,
-    last_id          bigint NOT NULL DEFAULT 0,
     despiked_fixtime timestamp without time zone,
     despiked_id      bigint NOT NULL DEFAULT 0,
-    -- deep backward backfill (now-all coverage), loaded back→front (oldest→newest)
-    -- so the forward-temporal consumers (despike/pruner) can stream it:
-    --   earliest_fixtime — cached reports/summary probe = the back/start anchor
-    --   backfill_at      — forward backfill front; advances earliest→history_from,
-    --                      NULL once it merges into the recent block (= complete)
     earliest_fixtime timestamp without time zone,
     backfill_at      timestamp without time zone,
     updated_at       timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)
 );
--- backfill columns for state rows created before they existed
+-- columns for state rows created before they existed
 ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS earliest_fixtime timestamp without time zone;
 ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS backfill_at      timestamp without time zone;
--- swept_floor — bottom of the CURRENT contiguous catch-up block (where backfill_at was
--- last reset to). Distinct from history_from (furthest-back EVER delivered, the pruner's
--- edge): the two diverge exactly when the cursor was clamp-jumped over un-fetched data
--- (e.g. all→window→all), leaving a hole. The grow check keys off swept_floor so a later
--- grow re-sweeps that hole; history_from can't see it. Seed = history_from for existing
--- rows (a contiguous device has swept_floor == history_from anyway).
-ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS swept_floor timestamp without time zone;
-UPDATE km_loader_state SET swept_floor = history_from WHERE swept_floor IS NULL;
+-- retire the stored-cursor columns the derive-rework removed (the backward edge is now
+-- MIN(fixtime); the forward live edge / despike edge cover what last_* / history_from did)
+ALTER TABLE km_loader_state DROP COLUMN IF EXISTS swept_floor;
+ALTER TABLE km_loader_state DROP COLUMN IF EXISTS history_from;
+ALTER TABLE km_loader_state DROP COLUMN IF EXISTS last_fixtime;
+ALTER TABLE km_loader_state DROP COLUMN IF EXISTS last_id;

@@ -376,16 +376,14 @@ def load_state(km, server_id, device):
     """The device's loader cursor, or None if never loaded."""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT history_from, last_fixtime, last_id, despiked_fixtime, despiked_id, "
-            "       earliest_fixtime, backfill_at, swept_floor "
+            "SELECT backfill_at, despiked_fixtime, despiked_id, earliest_fixtime "
             "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
         row = cur.fetchone()
     km.commit()
     if not row:
         return None
-    return {"history_from": row[0], "last_fixtime": row[1], "last_id": row[2],
-            "despiked_fixtime": row[3], "despiked_id": row[4],
-            "earliest_fixtime": row[5], "backfill_at": row[6], "swept_floor": row[7]}
+    return {"backfill_at": row[0], "despiked_fixtime": row[1],
+            "despiked_id": row[2], "earliest_fixtime": row[3]}
 
 
 # ── despike pass (verdict applied in place; frontier derived; windowed) ─────────

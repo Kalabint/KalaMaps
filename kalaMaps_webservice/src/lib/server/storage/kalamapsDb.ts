@@ -118,7 +118,7 @@ ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS priority boolean NOT NULL DEFAUL
 -- runs exactly once (when server_id is not yet part of km_devices' PK). Existing
 -- grant rows backfill as server_id='traccar', kind='allow'.
 ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
--- seeded_at retired: the catch-up loader cursors off swept_floor, not a seed flag.
+-- seeded_at retired: the catch-up loader derives the backward edge from MIN(fixtime), not a seed flag.
 ALTER TABLE km_devices DROP COLUMN IF EXISTS seeded_at;
 ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
 ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'allow';
