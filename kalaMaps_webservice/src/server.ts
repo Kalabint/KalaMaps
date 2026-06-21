@@ -8,7 +8,7 @@ import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
-import { TRACCAR_TOKEN_COOKIE } from './lib/shared/cookies.js';
+import { SESSION_COOKIE, TRACCAR_TOKEN_COOKIE } from './lib/shared/cookies.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -114,25 +114,37 @@ server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
 			{} as Record<string, string>
 		);
 
-		// Use OIDC Bearer token instead of session cookie
 		const traccarToken = cookies[TRACCAR_TOKEN_COOKIE];
+		const sessionToken = cookies[SESSION_COOKIE];
 
-		if (!traccarToken) {
+		// Require *a* session. A local (non-Traccar) login carries only km_session and has
+		// no Traccar feed — reject only when NEITHER cookie is present.
+		if (!traccarToken && !sessionToken) {
 			const availableCookies = Object.keys(cookies).join(', ') || 'none';
 			console.log(
-				`WSS: Auth failed - ${TRACCAR_TOKEN_COOKIE} cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`
+				`WSS: Auth failed - no session cookie (client: ${clientIp}, available cookies: ${availableCookies})`
 			);
 			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
 			socket.destroy();
 			return;
 		}
 
-		console.log(
-			`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`
-		);
-
 		// --- Upgrade the connection using 'ws' library ---
 		wss.handleUpgrade(req, socket, head, (clientWs) => {
+			// Local session, no Traccar token: ANSWER the upgrade and keep the socket open,
+			// idle. Local has no Traccar feed, so there is no upstream to relay; the socket
+			// is held open (not 401'd) so future local-use features can use it.
+			if (!traccarToken) {
+				console.log(`WSS: local session — socket open, no Traccar relay (client: ${clientIp})`);
+				clientWs.on('error', (err) =>
+					console.error(`WSS: local client WS error (${clientIp}):`, err.message)
+				);
+				return;
+			}
+
+			console.log(
+				`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`
+			);
 			let backendWs: WebSocket | null = null;
 			try {
 				// Traccar WebSocket supports token authentication via query parameter

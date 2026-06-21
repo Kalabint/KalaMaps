@@ -2,7 +2,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import type { SessionUser } from '$lib/types';
 
-export const SESSION_COOKIE = 'km_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const sessionCookieOptions = {
@@ -78,7 +77,7 @@ export async function destroySession(token: string): Promise<void> {
 	await kmQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
 }
 
-export { TRACCAR_TOKEN_COOKIE } from '$lib/shared/cookies';
+export { SESSION_COOKIE, TRACCAR_TOKEN_COOKIE } from '$lib/shared/cookies';
 export const traccarTokenCookieOptions = {
 	path: '/',
 	httpOnly: true,
