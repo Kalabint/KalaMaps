@@ -109,6 +109,9 @@ DESPIKE_WINDOW_ROWS = int(os.environ.get("LOADER_DESPIKE_WINDOW_ROWS", 100000))
 # recent-block boundary (started <real_move_sec before it) can't resolve.
 BACKFILL_LEADOUT_S = DespikeConfig().real_move_sec
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
+# Prune-band width for the reap reconstruction gate — MUST match the pruner's band
+# (KM_PRUNER_BACKFILL_DAYS) so a band the pruner fills as one unit is judged as one unit.
+PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
 # trailing re-fetch window: fixtime is master (Traccar orders by fixtime), so a
 # late arrival lands behind the live edge; re-fetching this overlap each tick
 # catches it (observed worst reorder ~2h). Idempotent upsert dedups.
@@ -879,31 +882,92 @@ def run_tick(km, now_ts):
     return total, bool(work)
 
 
-def retention(km):
-    """Consumption-gated reap (chunk 3). Drop a km_positions row only when BOTH:
-      (1) it was ingested longer ago than the retention margin (ingested_at, the
-          wall-clock of insertion — NOT fixtime; a re-materialised old range has a
-          fresh ingested_at and so survives, closing the reap-vs-rebuild race), AND
-      (2) it is below every ENABLED km_positions-consumer's low-water cursor.
-    The only km_positions consumer is the pruner (h3/fuposta still reads tc_positions;
-    mobista reads km_pruned), so the gate is km_pruner_state.backfill_at — the pruner's
-    'everything clean below this is pruned (and archived in km_pruned)' mark. A device
-    with no pruner cursor yet (NULL / no row) is never reaped. OFF until
-    loader.retention_enabled. When h3 later moves to km_positions, AND-in its cursor."""
-    cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
+def reap_below(km, server_id, device, cutoff_naive):
+    """Drop km_positions with fixtime < cutoff for a device — but ONLY in prune-bands that
+    km_pruned already reconstructs (sum(skipped_points+1) >= 0.9 * clean count below the
+    cutoff), so a clean row in a not-yet-pruned hole is never dropped (that would defeat the
+    pruner's gap-fill and leave a permanent archive hole). The gate replaces the old
+    km_pruner_state.backfill_at cursor, which prune_gaps stopped maintaining — it now reads
+    the archive (km_pruned) directly, the same 'derive, don't store' move the pruner made.
+    Both CTEs are filtered < cutoff so the boundary band can only UNDER-count its
+    reconstruction → conservative (never over-drops). Holes self-heal: the pruner fills the
+    band, a later reap drops it. Returns rows reaped."""
+    band = PRUNE_BAND_DAYS * 86400
+    # Lazy: skip the reconstruction scan until a full band has aged below the cutoff (raw may
+    # trail the window by up to one band — harmless, and keeps this off the per-tick hot path).
+    with km.cursor() as cur:
+        cur.execute("SELECT 1 FROM km_positions WHERE server_id=%s AND deviceid=%s "
+                    "AND fixtime < %s LIMIT 1",
+                    (server_id, device, cutoff_naive - timedelta(seconds=band)))
+        gate = cur.fetchone()
+    km.commit()
+    if gate is None:
+        return 0
     with km.cursor() as cur:
         cur.execute(
-            """DELETE FROM km_positions p
-               USING km_pruner_state ps
-               WHERE ps.server_id = p.server_id AND ps.deviceid = p.deviceid
-                 AND ps.backfill_at IS NOT NULL
-                 AND p.fixtime < ps.backfill_at
-                 AND p.ingested_at < %s""",
-            (cutoff,))
+            """WITH clean AS (
+                 SELECT floor(EXTRACT(EPOCH FROM fixtime)/%s) AS b, count(*) AS c
+                 FROM km_positions
+                 WHERE server_id=%s AND deviceid=%s AND is_spike=false AND fixtime < %s
+                 GROUP BY 1),
+               pruned AS (
+                 SELECT floor(EXTRACT(EPOCH FROM fixtime)/%s) AS b,
+                        sum(coalesce(skipped_points,0)) + count(*) AS recon
+                 FROM km_pruned
+                 WHERE server_id=%s AND deviceid=%s AND fixtime < %s
+                 GROUP BY 1),
+               ok AS (
+                 SELECT clean.b FROM clean JOIN pruned USING (b)
+                 WHERE pruned.recon >= clean.c * 0.9)
+               DELETE FROM km_positions p
+               WHERE p.server_id=%s AND p.deviceid=%s AND p.is_spike IS NOT NULL
+                 AND p.fixtime < %s
+                 AND floor(EXTRACT(EPOCH FROM p.fixtime)/%s) IN (SELECT b FROM ok)""",
+            (band, server_id, device, cutoff_naive,
+             band, server_id, device, cutoff_naive,
+             server_id, device, cutoff_naive, band))
         n = cur.rowcount
     km.commit()
-    if n:
-        log.info(f"retention: reaped {n} rows (ingested >{RETENTION_DAYS:.0f}d ago, below the pruner cursor)")
+    return n
+
+
+def trim_windows(km):
+    """Drop-on-shrink (always on): for each enabled now-window device, reap raw below the
+    rolling window start (now - coverage_window). This keeps km_positions a contiguous
+    [window_start, latest] block — the keystone that lets the cursor stay derived (no
+    swept_floor / clamp-jump). now-all devices (coverage_window NULL) keep full raw history;
+    only the opt-in retention() caps their buffer. Safe by construction (reap_below drops
+    only archived bands), so the warn-on-shrink is a UI nicety, not a correctness gate."""
+    now_naive = _to_naive(datetime.now(timezone.utc))
+    total = 0
+    for conn in data_sources(km):
+        for device in server_devices(km, conn["server_id"]):
+            if _stop:
+                return total
+            cov = coverage_window(km, conn["server_id"], device)
+            if cov is None:
+                continue
+            total += reap_below(km, conn["server_id"], device, now_naive - cov)
+    if total:
+        log.info(f"trim_windows: reaped {total} rows below rolling window starts")
+    return total
+
+
+def retention(km):
+    """Opt-in buffer cap (loader.retention_enabled): reap raw older than RETENTION_DAYS for
+    every enabled device, gated on the pruner having archived it (reap_below). For now-window
+    devices this is subsumed by trim_windows (the window start is newer than the retention
+    cutoff); it bounds the now-all devices' raw buffer. OFF by default — the converged model
+    expresses buffer depth as the coverage window, so this is just the now-all safety cap."""
+    cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
+    total = 0
+    for conn in data_sources(km):
+        for device in server_devices(km, conn["server_id"]):
+            if _stop:
+                break
+            total += reap_below(km, conn["server_id"], device, cutoff)
+    if total:
+        log.info(f"retention: reaped {total} rows (fixtime >{RETENTION_DAYS:.0f}d old, archived in km_pruned)")
 
 
 # ── jobs (loader.fetch demand path) ────────────────────────────────────────────
@@ -1004,8 +1068,9 @@ def main():
 
             t0 = time.perf_counter()
             inserted, busy = run_tick(km, now_ts)
+            trim_windows(km)                       # drop-on-shrink: rolling now-window trim (always on)
             if settings["retention_enabled"]:
-                retention(km)
+                retention(km)                      # now-all raw-buffer cap (opt-in)
             log.info(f"tick: +{inserted} positions in {(time.perf_counter()-t0)*1000:.0f}ms"
                      + (" (catching up)" if busy else ""))
             time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
