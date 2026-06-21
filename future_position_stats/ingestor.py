@@ -430,7 +430,7 @@ def main():
                 rows_done   += len(df_raw)
                 log.info(
                     f'dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-                    f'agg={n_agg:5d} | pos_id={max_pos_id} '
+                    f'h3cells={n_agg:5d} | pos_id={max_pos_id} '
                     f'| {(time.perf_counter()-t0)*1000:.0f}ms | cache={len(bin_cache)} cells'
                 )
 
