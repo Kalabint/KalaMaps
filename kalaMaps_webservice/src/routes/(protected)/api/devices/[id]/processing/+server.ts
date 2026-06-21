@@ -5,6 +5,7 @@ import { getEffectiveSetting } from '$lib/server/settings';
 import { createJob } from '$lib/server/jobs';
 import { audit } from '$lib/server/security/audit';
 import { logger } from '$lib/logger';
+import { MOBISTA_ENABLED } from '$lib/server/config';
 
 /**
  * Per-device processing consent. Turning ON requires the service's
@@ -15,7 +16,8 @@ import { logger } from '$lib/logger';
 async function optInAllowed(): Promise<{ h3: boolean; mobista: boolean }> {
 	return {
 		h3: (await getEffectiveSetting('fuposta.opt_in_allowed')) === true,
-		mobista: (await getEffectiveSetting('mobista.opt_in_allowed')) === true
+		// this service is gated off — never advertise opt-in
+		mobista: MOBISTA_ENABLED && (await getEffectiveSetting('mobista.opt_in_allowed')) === true
 	};
 }
 
@@ -47,7 +49,8 @@ export async function PUT(event: RequestEvent) {
 	// not a reconciling ingestor, so it still needs an explicit purge job.
 	const gates: { name: 'h3' | 'mobista'; purgeKind: string | null }[] = [
 		{ name: 'h3', purgeKind: null },
-		{ name: 'mobista', purgeKind: 'mobista.purge_device' }
+		// the gate only exists when the sidecar is enabled (MOBISTA_ENABLED)
+		...(MOBISTA_ENABLED ? [{ name: 'mobista' as const, purgeKind: 'mobista.purge_device' }] : [])
 	];
 
 	for (const gate of gates) {

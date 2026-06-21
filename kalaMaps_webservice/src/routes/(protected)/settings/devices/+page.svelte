@@ -176,22 +176,24 @@
 					</div>
 				</div>
 			</div>
-			<div class="defgate">
-				<div class="defgate-name">Mobista<span class="tbl">mobility analysis</span></div>
-				<div class="defgate-rows">
-					<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
-					<div class="defgate-row">
-						Availability
-						<span
-							class="mini-badge"
-							class:opt={data.optInAllowed.mobista}
-							class:off={!data.optInAllowed.mobista}
-						>
-							{data.optInAllowed.mobista ? 'Allowed' : 'Forbidden by admin'}
-						</span>
+			{#if data.mobistaEnabled}
+				<div class="defgate">
+					<div class="defgate-name">Mobista<span class="tbl">mobility analysis</span></div>
+					<div class="defgate-rows">
+						<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
+						<div class="defgate-row">
+							Availability
+							<span
+								class="mini-badge"
+								class:opt={data.optInAllowed.mobista}
+								class:off={!data.optInAllowed.mobista}
+							>
+								{data.optInAllowed.mobista ? 'Allowed' : 'Forbidden by admin'}
+							</span>
+						</div>
 					</div>
 				</div>
-			</div>
+			{/if}
 		</div>
 	</div>
 
@@ -234,24 +236,26 @@
 							</button>
 						{/if}
 					</th>
-					<th class="gate-th">
-						<span class="gname">Mobista</span><span class="gdef">mobility · opt-in</span>
-						{#if data.isAdmin}
-							<button
-								class="lockbtn"
-								class:open={data.optInAllowed.mobista}
-								class:closed={!data.optInAllowed.mobista}
-								title={data.optInAllowed.mobista
-									? 'Allowed — click to forbid opt-in'
-									: 'Forbidden — click to allow opt-in'}
-								on:click={() => toggleGlobalGate('mobista')}
-							>
-								<span class="material-icons"
-									>{data.optInAllowed.mobista ? 'lock_open' : 'lock'}</span
+					{#if data.mobistaEnabled}
+						<th class="gate-th">
+							<span class="gname">Mobista</span><span class="gdef">mobility · opt-in</span>
+							{#if data.isAdmin}
+								<button
+									class="lockbtn"
+									class:open={data.optInAllowed.mobista}
+									class:closed={!data.optInAllowed.mobista}
+									title={data.optInAllowed.mobista
+										? 'Allowed — click to forbid opt-in'
+										: 'Forbidden — click to allow opt-in'}
+									on:click={() => toggleGlobalGate('mobista')}
 								>
-							</button>
-						{/if}
-					</th>
+									<span class="material-icons"
+										>{data.optInAllowed.mobista ? 'lock_open' : 'lock'}</span
+									>
+								</button>
+							{/if}
+						</th>
+					{/if}
 				</tr>
 			</thead>
 			<tbody>
@@ -314,33 +318,35 @@
 								</label>
 							{/if}
 						</td>
-						<td class="pol-cell">
-							{#if pendingOptOut[gateKey(d.id, 'mobista')]}
-								<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'mobista')}>
-									Off in {pendingOptOut[gateKey(d.id, 'mobista')].secs}s · Undo
-								</button>
-							{:else}
-								<label
-									class="toggle sm"
-									class:behind={(progress[d.id]?.mobista ?? 'off') === 'behind'}
-									class:fresh={(progress[d.id]?.mobista ?? 'off') === 'fresh'}
-									class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
-									title="mobista: {progress[d.id]?.mobista ?? 'off'}"
-								>
-									<input
-										type="checkbox"
-										checked={d.mobista}
-										disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
-										on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
-									/>
-									<span class="track"></span><span class="thumb"></span>
-								</label>
-							{/if}
-						</td>
+						{#if data.mobistaEnabled}
+							<td class="pol-cell">
+								{#if pendingOptOut[gateKey(d.id, 'mobista')]}
+									<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'mobista')}>
+										Off in {pendingOptOut[gateKey(d.id, 'mobista')].secs}s · Undo
+									</button>
+								{:else}
+									<label
+										class="toggle sm"
+										class:behind={(progress[d.id]?.mobista ?? 'off') === 'behind'}
+										class:fresh={(progress[d.id]?.mobista ?? 'off') === 'fresh'}
+										class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
+										title="mobista: {progress[d.id]?.mobista ?? 'off'}"
+									>
+										<input
+											type="checkbox"
+											checked={d.mobista}
+											disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
+											on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
+										/>
+										<span class="track"></span><span class="thumb"></span>
+									</label>
+								{/if}
+							</td>
+						{/if}
 					</tr>
 				{:else}
 					<tr
-						><td colspan="6" style="color:var(--km-text-dim)"
+						><td colspan={data.mobistaEnabled ? 6 : 5} style="color:var(--km-text-dim)"
 							>No devices yet — they are imported on OIDC login.</td
 						></tr
 					>

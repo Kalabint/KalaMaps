@@ -6,8 +6,10 @@ import { listTiers, defaultTiers } from '$lib/server/tiers';
 import { listJobs, KNOWN_KINDS } from '$lib/server/jobs';
 import { listSchedules } from '$lib/server/schedules';
 import { workerStatus, tableStatus } from '$lib/server/status';
+import { MOBISTA_ENABLED } from '$lib/server/config';
 
-const SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'];
+// the optional sidecar is gated out — its service page 404s while off
+const SERVICES = ['loader', 'pruner', 'fuposta', ...(MOBISTA_ENABLED ? ['mobista'] : [])];
 
 // The output table each service maintains — shown as the service's freshness.
 const OUTPUT_TABLE: Record<string, string> = {

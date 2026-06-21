@@ -194,6 +194,9 @@
 .sdot.alive {
 	background: #4cc46a;
 }
+.sdot.behind {
+	background: #e0922f;
+}
 .sdot.dead {
 	background: var(--km-danger);
 }
@@ -1148,6 +1151,9 @@
 }
 .wmeta-row .v.alive {
 	color: #7ed492;
+}
+.wmeta-row .v.behind {
+	color: #e3b341;
 }
 .wmeta-row .v.dead {
 	color: var(--km-danger);

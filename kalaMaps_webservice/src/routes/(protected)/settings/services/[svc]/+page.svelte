@@ -20,6 +20,20 @@
 		return `${Math.round(s / 86400)}d ago`;
 	}
 
+	// Derived workers (fuposta, inferred from h3 freshness) carry a 3-state health;
+	// heartbeat workers only have the binary alive/dead.
+	interface WorkerLike {
+		alive: boolean;
+		health?: 'fresh' | 'behind' | 'stale';
+	}
+	function workerDotClass(w: WorkerLike): 'alive' | 'behind' | 'dead' {
+		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
+		return w.alive ? 'alive' : 'dead';
+	}
+	function workerLabel(w: WorkerLike): string {
+		return w.health ?? (w.alive ? 'alive' : 'dead');
+	}
+
 	let errorMsg = '';
 	let busy = false;
 
@@ -249,7 +263,7 @@
 				<span class="src">km_workers · live</span>
 			</div>
 			{#if data.worker}
-				<span class="rhs">{data.worker.alive ? 'alive' : 'dead'}</span>
+				<span class="rhs">{workerLabel(data.worker)}</span>
 			{/if}
 		</div>
 		{#if !data.worker}
@@ -258,10 +272,15 @@
 				<span>No heartbeat yet — the {data.svc} worker has not reported to km_workers.</span>
 			</div>
 		{:else}
+			{@const dot = workerDotClass(data.worker)}
 			<div class="workers">
-				<div class="wcard" class:dead={!data.worker.alive}>
+				<div class="wcard" class:dead={dot === 'dead'}>
 					<div class="wcard-top">
-						<span class="sdot" class:alive={data.worker.alive} class:dead={!data.worker.alive}
+						<span
+							class="sdot"
+							class:alive={dot === 'alive'}
+							class:behind={dot === 'behind'}
+							class:dead={dot === 'dead'}
 						></span>
 						<span class="wname">{data.worker.name}</span>
 						<span class="ver">{data.worker.version}</span>
@@ -269,8 +288,11 @@
 					<div class="wmeta">
 						<div class="wmeta-row">
 							<span class="k">Status</span>
-							<span class="v" class:alive={data.worker.alive} class:dead={!data.worker.alive}
-								>{data.worker.alive ? 'alive' : 'dead'}</span
+							<span
+								class="v"
+								class:alive={dot === 'alive'}
+								class:behind={dot === 'behind'}
+								class:dead={dot === 'dead'}>{workerLabel(data.worker)}</span
 							>
 						</div>
 						<div class="wmeta-row">

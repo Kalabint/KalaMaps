@@ -1,4 +1,5 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { MOBISTA_ENABLED } from '$lib/server/config';
 
 /** Known job kinds and which params they accept (loose validation). */
 export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
@@ -9,9 +10,14 @@ export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean
 	'pruner.backfill': { service: 'pruner', schedulable: false },
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only
 	'pruner.rebuild': { service: 'pruner', schedulable: false },
-	'mobista.analyze': { service: 'mobista', schedulable: false },
-	'mobista.analyze_all': { service: 'mobista', schedulable: true },
-	'mobista.purge_device': { service: 'mobista', schedulable: false }
+	// the mobility-analysis sidecar is gated by MOBISTA_ENABLED — its kinds only exist when the sidecar ships
+	...(MOBISTA_ENABLED
+		? {
+				'mobista.analyze': { service: 'mobista', schedulable: false },
+				'mobista.analyze_all': { service: 'mobista', schedulable: true },
+				'mobista.purge_device': { service: 'mobista', schedulable: false }
+			}
+		: {})
 	// fuposta is autonomous (no km_jobs claimer): matview refresh runs on the
 	// ingestor's own timer, opt-out purges via its devscan reconcile. It owns no kinds.
 };

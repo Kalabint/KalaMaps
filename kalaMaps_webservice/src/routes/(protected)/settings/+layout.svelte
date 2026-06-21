@@ -4,18 +4,25 @@
 
 	export let data;
 
-	const SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
+	// The optional sidecar is gated by MOBISTA_ENABLED (server-side); the flag rides in on the
+	// sidebar load so the list hides its entry while the sidecar is undeployed.
+	const ALL_SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
+	$: services = ALL_SERVICES.filter((s) => s !== 'mobista' || data.sidebar.mobistaEnabled);
 
 	function isActive(href: string): boolean {
 		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');
 	}
 
-	function workerDot(svc: string): 'alive' | 'dead' | 'unknown' {
+	function workerDot(svc: string): 'alive' | 'behind' | 'dead' | 'unknown' {
 		// fuposta heartbeats as 'fuposta-ingestor' per contract
 		const w = data.sidebar.workers.find(
 			(w: { name: string }) => w.name === svc || w.name.startsWith(svc + '-')
 		);
-		return w ? (w.alive ? 'alive' : 'dead') : 'unknown';
+		if (!w) return 'unknown';
+		// a derived worker (fuposta from h3 freshness) carries a 3-state health;
+		// otherwise fall back to the binary heartbeat alive/dead
+		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
+		return w.alive ? 'alive' : 'dead';
 	}
 </script>
 
@@ -62,7 +69,7 @@
 					</div>
 					<div class="sb-group">
 						<div class="sb-grouplabel"><span class="material-icons">storage</span>Services</div>
-						{#each SERVICES as svc (svc)}
+						{#each services as svc (svc)}
 							<a
 								class="nav-item"
 								href="/settings/services/{svc}"

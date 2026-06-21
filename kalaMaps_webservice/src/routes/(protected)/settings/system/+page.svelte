@@ -10,6 +10,19 @@
 		ageS: number;
 		version: string;
 		detail: Record<string, unknown>;
+		// derived workers (fuposta) carry a 3-state freshness; heartbeat workers don't
+		health?: 'fresh' | 'behind' | 'stale';
+	}
+
+	// Dot class: derived workers colour by health (fresh→alive/behind→behind/stale→dead),
+	// heartbeat workers by the binary alive/dead.
+	function dotClass(w: Worker): 'alive' | 'behind' | 'dead' {
+		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
+		return w.alive ? 'alive' : 'dead';
+	}
+	function statusLabel(w: Worker): string {
+		if (w.health) return w.health;
+		return w.alive ? 'alive' : 'dead';
 	}
 	interface Table {
 		name: string;
@@ -190,17 +203,26 @@
 		{:else}
 			<div class="workers">
 				{#each workers as w (w.name)}
-					<div class="wcard" class:dead={!w.alive}>
+					{@const dot = dotClass(w)}
+					<div class="wcard" class:dead={dot === 'dead'}>
 						<div class="wcard-top">
-							<span class="sdot" class:alive={w.alive} class:dead={!w.alive}></span>
+							<span
+								class="sdot"
+								class:alive={dot === 'alive'}
+								class:behind={dot === 'behind'}
+								class:dead={dot === 'dead'}
+							></span>
 							<span class="wname">{w.name}</span>
 							<span class="ver">{w.version}</span>
 						</div>
 						<div class="wmeta">
 							<div class="wmeta-row">
 								<span class="k">Status</span>
-								<span class="v" class:alive={w.alive} class:dead={!w.alive}
-									>{w.alive ? 'alive' : 'dead'}</span
+								<span
+									class="v"
+									class:alive={dot === 'alive'}
+									class:behind={dot === 'behind'}
+									class:dead={dot === 'dead'}>{statusLabel(w)}</span
 								>
 							</div>
 							<div class="wmeta-row">
