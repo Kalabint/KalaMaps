@@ -71,6 +71,11 @@ HORIZON_S = 300.0
 LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
+# prune_gaps drains many gap-bands per O(clean) scan (a big device's cold catch-up was one
+# band per scan per tick — a slow crawl). GAP_DRAIN_S bounds per-device prune
+# time per tick; GAP_SCAN_LIMIT caps the scan's band list.
+GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
+GAP_SCAN_LIMIT = int(os.environ.get("KM_PRUNER_GAP_SCAN_LIMIT", 2000))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
 # devices are independent → backfill/rebuild fan out one process per device.
 # Default leaves 2 cores for Postgres + the rest of the stack.
@@ -236,14 +241,33 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
     lo = commit_start if commit_start is not None else float("-inf")
     commit = [k for k in kept if lo <= k.p.t < commit_end]
 
-    # 1:1 copy: every value comes straight from the source row; the pruner only
-    # appends server_id + the two LOD tags. r = (id, epoch, lon, lat, fixtime,
+    # Per-band skipped_points: partition the band's OWN source rows among the committed beads
+    # so Sum(skipped_points+1) == the band's clean-row count EXACTLY. prune()'s `represented`
+    # is counted over the whole input window (lookback+band+horizon) and leaks decimated
+    # points across band boundaries — a band's trailing run is credited to the next keep,
+    # which can sit in the horizon — so a sparse band under-counts and prune_gaps re-flags it
+    # forever (a runaway re-prune loop). Recomputing from the band's rows is exact regardless of
+    # context; trailing band rows with no in-band keep after them fold into the last bead.
+    bead_ids = {k.p.id for k in commit}
+    rep, run, last_id = {}, 0, None
+    for r in src_rows:
+        if not (lo <= r[1] < commit_end):
+            continue
+        if r[0] in bead_ids:
+            rep[r[0]], run, last_id = run, 0, r[0]
+        else:
+            run += 1
+    if run and last_id is not None:
+        rep[last_id] += run
+
+    # 1:1 copy: every value comes straight from the source row; the pruner only appends
+    # server_id + the two LOD tags + skipped_points. r = (id, epoch, lon, lat, fixtime,
     # speed, course, altitude, accuracy, attributes, geom_hex).
     rows = []
     for k in commit:
         r = raw[k.p.id]
         d, t = levels[k.p.id]
-        rows.append((server_id, r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t, k.represented))
+        rows.append((server_id, r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t, rep.get(k.p.id, 0)))
 
     with km.cursor() as cur:
         if commit_start is None:
@@ -469,17 +493,16 @@ def loader_despiked(km, server_id, device):
 
 
 def prune_gaps(km, server_id, device, tiers, now_ts):
-    """Re-prune the oldest prune-band below the despiked frontier where km_pruned
-    under-reconstructs clean km_positions. Each kept bead carries skipped_points (the
-    fixes it represents), so a fully-pruned band reconstructs sum(skipped+1) ~= its clean
-    count, a thinned dwell reconstructs exactly (no thrash), and a hole reconstructs to
-    ~0. THIS is the windowed->full / device-30 fix: a re-fetched-but-unpruned band has
-    clean rows and ~0 reconstruction, so it is detected and re-pruned, oldest-first, one
-    band per call, until covered. Replaces prune_backfill_step, which marched its cursor
-    up and declared 'done' over a re-filled range (the 4% bug). The 0.9
-    tolerance absorbs the per-band trailing-skipped (fixes after the last bead, unattributed
-    until batch==incremental). Change-gated on despiked_id so a settled device skips the
-    O(clean) scan; while a gap remains it scans each call until filled."""
+    """Re-prune the prune-bands below the despiked frontier where km_pruned under-reconstructs
+    clean km_positions. Each kept bead carries skipped_points (the EXACT fixes it represents,
+    computed per band in prune_band), so a fully-pruned band reconstructs sum(skipped+1) ==
+    its clean count, a thinned dwell reconstructs exactly (no thrash), and a hole reconstructs
+    to ~0. THIS is the windowed->full / device-30 fix: a re-fetched-but-unpruned band has clean
+    rows and ~0 reconstruction, so it is detected and re-pruned, oldest-first, until covered.
+    Replaces prune_backfill_step, which marched its cursor up and declared 'done' over a
+    re-filled range (the 4% bug). Change-gated on despiked_id so a settled device
+    skips the O(clean) scan. ONE scan drains ALL detected bands up to GAP_DRAIN_S (a cold
+    catch-up was one band per O(clean) scan per tick — the slow crawl)."""
     despiked = loader_despiked(km, server_id, device)
     if despiked is None:
         return 0
@@ -505,23 +528,32 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
                  SELECT floor(EXTRACT(EPOCH FROM fixtime) / %s) AS b,
                         sum(coalesce(skipped_points,0)) + count(*) AS recon
                  FROM km_pruned WHERE server_id=%s AND deviceid=%s GROUP BY 1)
-               SELECT min(clean.b) * %s
+               SELECT clean.b * %s
                FROM clean LEFT JOIN pruned USING (b)
-               WHERE coalesce(pruned.recon, 0) < clean.c * 0.9""",
-            (band, server_id, device, despiked, band, server_id, device, band))
-        r = cur.fetchone()
+               WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
+               ORDER BY clean.b LIMIT %s""",
+            (band, server_id, device, despiked, band, server_id, device, band, GAP_SCAN_LIMIT))
+        gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
-    if not r or r[0] is None:
+    if not gaps:
         _gap_seen[(server_id, device)] = (did, True)    # hole-free: gate further scans
         return 0
-    _gap_seen[(server_id, device)] = (did, False)       # gap remains: keep scanning next call
-    lo = float(r[0])
-    hi = min(lo + band, despiked)
-    if hi <= lo:
-        return 0
-    n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
-    km.commit()
-    return n
+    _gap_seen[(server_id, device)] = (did, False)       # gaps remain: re-scan next tick
+    deadline = time.monotonic() + GAP_DRAIN_S
+    total = 0
+    for lo in gaps:
+        if _stop or time.monotonic() > deadline:
+            break
+        hi = min(lo + band, despiked)
+        if hi <= lo:
+            continue
+        n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
+        km.commit()
+        total += n
+        with km.cursor() as cur:    # keep the heartbeat fresh through a long catch-up drain
+            cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
+        km.commit()
+    return total
 
 
 def run_incremental_slice(km, tiers, now_ts, job_id=None):
