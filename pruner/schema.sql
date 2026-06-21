@@ -78,10 +78,10 @@ CREATE TABLE IF NOT EXISTS km_pruner_state (
     deviceid           bigint NOT NULL,
     last_processed_id  bigint NOT NULL DEFAULT 0,
     state              jsonb  NOT NULL DEFAULT '{}'::jsonb,  -- {last_fixtime, last_run, kept, ...}
-    -- historical backfill front (back→front, trailing the loader's delivery
-    -- watermark): everything clean in [earliest, backfill_at) is pruned. This IS
-    -- the pruner's published low-water cursor that gates the loader's reap (chunk 3).
-    -- NULL = not started / merged into the incremental region (historically complete).
+    -- legacy historical backfill front. NO LONGER MAINTAINED: prune_gaps (the windowed->full
+    -- detector) replaced the back→front chain that wrote this, and the loader's reap gates on
+    -- km_pruned reconstruction directly (loader.py reap_below), not this cursor. Kept for
+    -- compatibility; treat as historical, not a live watermark.
     backfill_at        timestamp without time zone,
     updated_at         timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)

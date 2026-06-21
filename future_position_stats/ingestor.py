@@ -262,7 +262,7 @@ def wait_for_source_table(conn, table: str = 'km_positions'):
 
 def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     """
-    Vectorized pipeline: raw tc_positions chunk → aggregated stat rows.
+    Vectorized pipeline: raw km_positions chunk → aggregated stat rows.
     Returns DataFrame with columns matching UPSERT_SQL parameter order.
     """
     # ① Filter: Traccar motion flag + speed threshold (both vectorized).
