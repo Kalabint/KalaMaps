@@ -64,6 +64,9 @@ DEVSCAN_S     = float(os.environ.get('INGESTOR_DEVSCAN_S', 30))    # device-list
 WORKER_NAME   = 'h3_ingestor'
 SERVER_ID     = os.environ.get('SERVER_ID', 'traccar')  # km_positions PK leading column
 MAX_BIGINT    = 9223372036854775807                     # open upper bound for the fetch
+KM_WORKER_NAME    = 'fuposta-ingestor'  # heartbeat row in km_workers (System tab liveness)
+KM_WORKER_VERSION = '0.1.0'
+HEARTBEAT_TICK_S  = 60                   # System tab: alive = age < 3*tick_s
 
 # Rollups the map tiles + the fuposta query API read; refreshed here (replaces
 # pg_cron). Order matters: km_h3_stats_all_r10 reads from km_h3_stats_all, so the
@@ -206,6 +209,25 @@ def advance_cursor(conn, device_id: int, pos: int):
             DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id
         """, (WORKER_NAME, device_id, pos))
     conn.commit()
+
+def heartbeat(conn, enabled_count: int):
+    """Liveness beacon to km_workers — the System tab derives `alive` from
+    now()-last_seen vs 3*tick_s, so this must tick whether or not there is work.
+    LIVENESS only; h3 data-freshness ('behind') is a separate axis the webservice
+    derives from km_h3_stats. Best-effort: a not-yet-bootstrapped km_workers (the
+    loader owns the table) must not kill the ingestor."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO km_workers (name, last_seen, version, detail)
+                   VALUES (%s, now(), %s, %s)
+                   ON CONFLICT (name) DO UPDATE
+                     SET last_seen = now(), version = EXCLUDED.version, detail = EXCLUDED.detail""",
+                (KM_WORKER_NAME, KM_WORKER_VERSION,
+                 psycopg2.extras.Json({'tick_s': HEARTBEAT_TICK_S, 'h3_enabled_devices': enabled_count})))
+        conn.commit()
+    except psycopg2.Error:
+        conn.rollback()
 
 def get_device_ids(conn) -> list:
     """The DESIRED h3 set: enabled, non-disabled devices (h3_enabled is declarative
@@ -409,6 +431,8 @@ def main():
                 for dev in reconcile_dropped(conn, cursors, set(devices)):
                     cursors.pop(dev, None)
                 last_devscan = time.time()
+
+            heartbeat(conn, len(devices))
 
             # One chunk per device, round-robin — a single big backfilling device
             # can't starve the others' live edge.

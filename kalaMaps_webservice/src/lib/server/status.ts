@@ -10,10 +10,10 @@ export interface WorkerStatus {
 	alive: boolean;
 	version: string;
 	detail: Record<string, unknown>;
-	// Set only on DERIVED workers (those with no km_workers heartbeat, e.g. the
-	// fuposta ingestor, whose liveness is inferred from its output freshness).
-	// 'fresh' → green, 'behind' → orange, 'stale' → red/grey. `alive` mirrors
-	// 'fresh' so binary heartbeat consumers stay sensible.
+	// Data-freshness axis, SEPARATE from liveness (alive/lastSeen). Set on the fuposta
+	// ingestor — overlaid on its km_workers heartbeat, or synthesised if it is down — to
+	// show how far its h3 output trails the live edge: 'fresh' → green, 'behind' → orange,
+	// 'stale' → grey. Other workers leave it undefined (heartbeat liveness is enough).
 	health?: 'fresh' | 'behind' | 'stale';
 }
 
@@ -33,28 +33,42 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 		detail: row.detail
 	}));
 
-	// The fuposta (h3) ingestor never writes km_workers — it is autonomous. Derive
-	// its liveness from km_h3_stats freshness vs the enabled devices' last fixtime
-	// (the same signal the per-device h3 toggle colour uses) so the System dot is
-	// not perpetually grey. Only synthesise when no real fuposta heartbeat exists.
-	if (!workers.some((w) => w.name === 'fuposta' || w.name.startsWith('fuposta-'))) {
-		workers.push(await deriveFupostaWorker());
+	// The fuposta (h3) ingestor heartbeats km_workers for LIVENESS (last_seen / alive).
+	// Its output can legitimately trail the live edge during a backfill, so overlay that
+	// data-lag as a SEPARATE `health` axis (green/orange/grey) — "behind" must never read
+	// as "last seen". If no heartbeat exists (ingestor down) synthesise a row whose
+	// liveness is unknown (alive=false) but still surface the data-lag.
+	const lag = await fupostaDataLag();
+	const fup = workers.find((w) => w.name === 'fuposta' || w.name.startsWith('fuposta-'));
+	if (fup) {
+		fup.health = lag.health;
+		fup.detail = { ...fup.detail, ...lag.detail };
+	} else {
+		workers.push({
+			name: 'fuposta-ingestor',
+			lastSeen: new Date(0).toISOString(),
+			ageS: 0,
+			alive: false,
+			version: 'derived',
+			detail: lag.detail,
+			health: lag.health
+		});
 		workers.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
 	return workers;
 }
 
-// fuposta liveness from h3 output freshness: compare max(highest_fixtime) across
-// km_h3_stats against the h3-enabled devices' newest last_fixtime (their truth).
-// fresh = within a day of that target; behind = lagging; stale = no enabled
-// devices or no h3 output at all. Mirrors backfillProgress' FRESH_S window.
-async function deriveFupostaWorker(): Promise<WorkerStatus> {
+// fuposta DATA-LAG (not liveness): compare max(highest_fixtime) across km_h3_stats
+// against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
+// day of that target; behind = lagging; stale = no enabled devices or no h3 output.
+// Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
+// the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
+async function fupostaDataLag(): Promise<{
+	health: 'fresh' | 'behind' | 'stale';
+	detail: Record<string, unknown>;
+}> {
 	const FRESH_S = 86400;
-	let health: 'fresh' | 'behind' | 'stale' = 'stale';
-	let detail: Record<string, unknown> = { source: 'derived · km_h3_stats freshness' };
-	let lastSeen = new Date(0).toISOString();
-	let ageS = 0;
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
 			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_stats)) AS h3_front,
@@ -65,6 +79,7 @@ async function deriveFupostaWorker(): Promise<WorkerStatus> {
 		const h3Front = r.rows[0]?.h3_front != null ? parseFloat(r.rows[0].h3_front) : null;
 		const target = r.rows[0]?.target != null ? parseFloat(r.rows[0].target) : null;
 		const enabled = parseInt(r.rows[0]?.n ?? '0');
+		let health: 'fresh' | 'behind' | 'stale';
 		if (enabled === 0 || h3Front == null) {
 			health = 'stale';
 		} else if (target != null && target - h3Front <= FRESH_S) {
@@ -72,29 +87,20 @@ async function deriveFupostaWorker(): Promise<WorkerStatus> {
 		} else {
 			health = 'behind';
 		}
-		if (h3Front != null) {
-			lastSeen = new Date(h3Front * 1000).toISOString();
-			ageS = Math.max(0, Math.round(Date.now() / 1000 - h3Front));
-		}
-		detail = {
-			source: 'derived · km_h3_stats freshness',
-			h3_enabled_devices: enabled,
-			latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
+		return {
+			health,
+			detail: {
+				source: 'derived · km_h3_stats freshness',
+				h3_enabled_devices: enabled,
+				latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
+			}
 		};
 	} catch (err) {
-		logger.warn('deriveFupostaWorker failed', {
+		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
+		return { health: 'stale', detail: { source: 'derived · km_h3_stats freshness' } };
 	}
-	return {
-		name: 'fuposta-ingestor',
-		lastSeen,
-		ageS,
-		alive: health === 'fresh',
-		version: 'derived',
-		detail,
-		health
-	};
 }
 
 export interface HealthStatus {
