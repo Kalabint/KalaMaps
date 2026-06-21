@@ -47,10 +47,10 @@ in `.env` — listing them here read-only is allowed, editing is not.
 
 **One loader is the only Traccar client.** It copies
 positions from the Traccar REST API into `km_positions`; consumers — the
-pruner, the h3 ingestor, the analytics worker — never touch `traccar_db` at all. They tell
-the loader what they need, the loader fetches it, signals "data available",
-and each consumer ingests from `km_positions` into its own table. All table
-names lowercase.
+pruner, the h3 ingestor, the analytics worker — never touch `traccar_db` at all. Coordination
+is poll-only over durable state (no `km_data_available` NOTIFY): the loader fills
+`km_positions`, and each consumer ingests from it into its own table on its own
+tick (one tick of latency, never a missed event). All table names lowercase.
 
 ```
 Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling buffer)
@@ -95,7 +95,7 @@ or triggers** (plan principle 5, now total). One DSN per worker.
 | Table             | Owner (sole writer) | Readers                  | Role                                                                 |
 | ----------------- | ------------------- | ------------------------ | -------------------------------------------------------------------- |
 | `km_positions`    | **loader**          | pruner, fuposta          | raw position copy from the Traccar API + `is_spike` despike flag; the 1-year rolling buffer (analytics does NOT read it — see km_pruned) |
-| `km_loader_state` | **loader**          | consumers (read cursors) | per-device single-sweep cursor: sweep position + `despiked_id` + now-all anchor `earliest_fixtime`  |
+| `km_loader_state` | **loader**          | consumers (read cursors) | per-device loader cursor: `backfill_at` (forward sweep front), `despiked_fixtime`/`despiked_id` (despike-resolved edge), `earliest_fixtime` (`real_low` cache). The backward edge is **derived** from `MIN(km_positions.fixtime)` — the stored `swept_floor`/`history_from`/`last_*` cursors were removed (derive-rework, 2026-06-21). DDL in [Loader & Control Plane](loader-control-plane.html) / `loader/schema.sql` |
 | `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated); **analytics source, all levels** |
 | `km_pruner_state` | **pruner**          | —                        | per-device cursor + machine state                                    |
 | `km_tiers`        | webservice (UI)     | pruner (snapshot/run)    | the LOD pyramid — (D, T, min_zoom) per level, serves BOTH point axes |
@@ -257,9 +257,10 @@ CREATE TABLE IF NOT EXISTS km_schedules (
   stack).
 - UI: cron string stored; presets (hourly / nightly / weekly) are UI sugar
   that fill the string.
-- pg_cron remains only for the legacy 9 LOD pruner jobs + h3 refresh until
-  rollout step 6 retires them; the System cron panel is read-only
-  observability of that legacy set.
+- **No pg_cron in this stack.** The legacy 9-LOD plpgsql pruner and its pg_cron
+  jobs are gone (replaced by `km_pruned` + the `kalamaps_pruner` service); h3
+  mat-view refresh runs in the ingestor process (`fuposta.refresh_views`). All
+  recurring KM work is `km_schedules` (workers self-enqueue).
 - The loader and pruner ship without seeded schedules — their loops are
   continuous; backfill/rebuild stay manual.
 
@@ -431,13 +432,14 @@ point 1 (knots vs km/h, naive vs tz fixtime) still governs `speed`/`fixtime`.
 
 ## Pruner contract (first consumer)
 
-Reads the source positions (cursor in `km_pruner_state`) and writes
-`km_pruned`. Wakes on `km_data_available` (accelerator), polls on tick
-(correctness). **Built v1:** the source is `tc_positions`
-directly (env `KM_PRUNER_SOURCE`, the loader being unbuilt); it swaps to
-`km_positions` when the loader lands. It also exposes a read-only Flask
-`/status` + `/health` (docker-network-only) alongside the `km_workers`
-heartbeat.
+Reads clean source positions (cursor in `km_pruner_state`) and writes
+`km_pruned`. Polls on tick (no NOTIFY — `km_data_available` was retired; consumers
+poll). **Current (loader landed):** the source is the loader's `km_positions`
+(`is_spike = false`, env `KM_PRUNER_SOURCE_TABLE`, default `km_positions`) — the
+earlier `tc_positions` source was a placeholder for when the loader was unbuilt and
+is gone. `prune_gaps` re-prunes any band where `km_pruned` under-reconstructs the
+clean rows (the windowed→full detector). It also exposes a read-only Flask `/status`
++ `/health` (docker-network-only) alongside the `km_workers` heartbeat.
 
 **`km_pruned` is a 1:1 VERBATIM copy of the kept source rows** — the pruner
 only DECIDES which rows survive at which level, it never transforms a value.
@@ -457,17 +459,22 @@ unchanged (P0 accuracy ceiling, P1 speed disagreement, P2 dwell-excursion
 bracket, no speed ceiling); only its home changed, so h3 and trip analytics get clean
 input too instead of the map being the only beneficiary.
 
-**Build-state caveat:** the v1 pruner (reading `tc_positions`
-directly) vendored `pruner/despike.py` and ran the pre-pass itself, because the
-loader did not exist. When the loader lands, despike relocates to
-`loader/despike.py` and the pruner's copy is removed (not forked). Until then
-the built pruner keeps running its own pre-pass — this section describes the
-target, not the current v1 binary.
+**Current state:** despike lives in `loader/despike.py` and runs in the loader; the
+pruner reads already-clean rows (`is_spike = false`) and no longer vendors or runs a
+despike pre-pass. (Historical: the v1 pruner read `tc_positions` and ran
+the pre-pass itself because the loader did not yet exist.)
 
 The open-excursion cursor rule (`commits never advance past an OPEN
 excursion`, bounded by `DEFER_MAX_S` 24 h) now applies to the loader's
 `despiked_id`, not the pruner cursor. The pruner still defers its own 300 s for
 machine-state confidence — independent of despike.
+
+> **DDL drift — see `pruner/schema.sql` for the built shape.** The block below
+> predates multi-server keying and the `skipped_points` column. As built, `km_pruned`
+> is keyed `(server_id, deviceid, id)` with `deviceid bigint` and carries
+> `skipped_points integer` (input fixes each keep represents — feeds the density /
+> completeness reconstruction the loader's archive-gated reap reads). `km_pruner_state`
+> is likewise keyed `(server_id, deviceid)` and adds a `backfill_at` column.
 
 ```sql
 CREATE TABLE IF NOT EXISTS km_pruned (
@@ -584,8 +591,8 @@ Every tick (`pruner.tick_seconds`, default 60):
    despiked_id`) with `id > last_processed_id` in fixtime order, classify only
    fixes older than `now() − 300 s` (decision horizon — the undecided tail
    waits for the next tick), run two-state machine → both LOD chains, write.
-   (Despike is upstream in the loader now; the built v1 still runs its own
-   pre-pass until the loader lands — see the despike note above.)
+   (Despike is upstream in the loader; the pruner reads `is_spike = false` and
+   runs no despike pre-pass — see the despike note above.)
 4. **Write per device-band (built v1)**: reprocess a band with backward
    `LOOKBACK` context and forward context up to now, but **commit only points
    older than the 300 s horizon** (the loader has already resolved spikes up to
@@ -615,7 +622,15 @@ in the heartbeat `detail`. Data freshness = loader tick + decision horizon
 (300 s) + pruner tick — a faster tick cannot beat the horizon, which is why
 there is no "realtime" knob.
 
-## Wake-up: LISTEN/NOTIFY
+## Wake-up: poll-only (LISTEN/NOTIFY dropped)
+
+> **Superseded — not built (verified).** The LISTEN/NOTIFY accelerator
+> below was designed but never implemented. No `pg_notify`/`LISTEN` exists in the
+> loader, pruner, ingestor, or webservice; coordination is **poll-only** over durable
+> state (`km_devices` desired state + per-service cursors), one tick of latency. Both
+> the control-plane `km_jobs_events` and the data-plane `km_data_available` channels
+> were dropped. Kept below for the design reasoning (notify was only ever an
+> accelerator, never the source of truth — so dropping it costs at most one tick).
 
 Postgres notifies, and both planes use it, differently. Semantics that shape
 the design: `NOTIFY` delivers on commit, fire-and-forget — a disconnected
@@ -740,8 +755,7 @@ audited).
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/status/health`  | `{ status: "ok"\|"degraded", db, workers: {alive, dead}, jobs: {running, queued, failedRecent} }` — one aggregated system-health read                   |
 | `GET /api/status/workers` | `{ workers: [{name, lastSeen, alive, version, detail}] }` from km_workers                                                                               |
-| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_pruned` + `tc_positions` + h3 stats freshness (the 9 legacy LOD tables are dropped from the overview) |
-| `GET /api/status/cron`    | `{ jobs: [{jobname, schedule, active, lastStatus, lastDuration}] }` from `cron.job`/`cron.job_run_details`; RETIRES with pg_cron (rollout step 6)       |
+| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_positions` + `km_pruned` + `km_h3_stats` freshness (`status.ts:KM_HEALTH_TABLES`; the legacy `traccar_db` / 9-LOD tables are retired and not shown) |
 | `GET /api/config`         | `{ env: [{key, value, redacted}] }` — env-class display; `*SECRET*`/`*PASSWORD*` keys masked. Read-only by contract (class 1).                          |
 
 ### Webservice changes when the data plane ships (second)
@@ -780,24 +794,23 @@ removed).
    Reinforced by the coverage-shrink decision (`loader-control-plane.md`
    retention): `km_pruned` is never auto-purged — dropping the archive is always
    an explicit reprune, never a side effect of opt-out or coverage change.
-1. **Source-units vs the loader's "convert at the door" (tension surfaced by
-   the built pruner)**: `km_pruned` is a 1:1 verbatim copy — speed stays
-   **knots**, fixtime keeps the source's naive `timestamp` — because the map's
-   colour scale is calibrated for the raw legacy values and the design rule is
-   "a pruner, not a data processor". But the loader DDL below still says it
-   converts knots→km/h and stores `timestamptz`. Those conflict: if the loader
-   converts, `km_pruned` (its consumer) would inherit km/h and the map colours
-   break again. Decide before the loader ships: **either the loader keeps
-   source units too (preserves the verbatim chain), or the map's colour scale
-   moves to real units**. Until then the pruner reads `tc_positions` directly,
-   so the question is dormant.
-2. **`km_positions` column set**: freeze against actual fuposta/analytics reads
-   (accuracy? valid? attributes?) before the loader ships — adding columns
-   later means refetching history.
-3. **Retention** (`km_positions` rolling buffer, ~1 year idea): mechanics stay
-   undecided per the plan's open-questions block; nothing enforces retention
-   until the full-history and re-enable flows are boringly stable, and the
-   buffer must always cover the slowest consumer.
+1. **Source-units vs the loader's "convert at the door" — RESOLVED (verbatim
+   chain).** As built (`loader/schema.sql`, `pruner/schema.sql`): the loader keeps
+   source units — **speed in knots**, **fixtime naive UTC**, no conversion; `geom`
+   from lon/lat is the only thing computed at the door. `km_pruned` is a 1:1 copy of
+   the `is_spike = false` rows, so the verbatim chain `km_positions → km_pruned →
+   consumers` holds and the map colour scale stays calibrated. (The despike uses km/h
+   internally; the stored value stays knots.) The earlier loader-DDL draft below that
+   showed knots→km/h + `timestamptz` is superseded.
+2. **`km_positions` column set — FROZEN (built).** `loader/schema.sql` carries the
+   consumers' union: `geom`, `speed`, `course`, `altitude`, `accuracy` (despike P0),
+   `attributes` (analytics passes), `is_spike`, `ingested_at`.
+3. **Retention — RESOLVED.** `km_positions` is a coverage-windowed buffer; reap is
+   archive-gated, never wall-clock-only: `trim_windows` (always on) drops raw below the
+   rolling window start and `retention()` (opt-in `loader.retention_enabled`) caps the
+   now-all buffer, both via `reap_below`, which drops a band only once `km_pruned`
+   reconstructs it. **`km_pruned` is never auto-dropped** — the only thing that deletes
+   it is an explicit `pruner.rebuild`. End-to-end model: `pipeline-lifecycle.md`.
 4. **Loader's Traccar account**: needs an admin-scope service token in env —
    bootstrap documentation item.
 5. `fuposta.refresh_views` executor: assigned to the fuposta worker (owns h3).

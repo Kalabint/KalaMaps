@@ -66,12 +66,15 @@ full history is therefore "build the deep archive once"; the default skips it.
 ### Phase 2 — transition to rolling buffer
 
 Once a device's bootstrap range is loaded and pruner+h3 have caught up, the
-loader **drops `km_positions` rows older than one year** and switches to
-streaming the live tail. From here `km_positions` is a **1-year rolling
-buffer**: new positions arrive continuously, rows age out at one year. Under the
-default one-year bootstrap there is nothing older to drop on day one — the drop
-becomes active as the buffer fills; a full-history bootstrap drops its
-beyond-one-year tail immediately after pruner+h3 consume it.
+loader **reaps `km_positions` rows below the device's coverage window start**
+(now-window: `now − window`, via `trim_windows`; now-all: only the opt-in
+`retention()` cap applies) and switches to streaming the live tail. The reap is
+**archive-gated** — `reap_below` drops a band only once `km_pruned` reconstructs
+it — so a clean row in a not-yet-pruned hole is never lost. From here
+`km_positions` is a rolling buffer bounded by the coverage window; a now-all
+device keeps full raw history unless retention is enabled. (The earlier
+"1-year rolling buffer" wording predates the coverage-window model — the window
+length is now the knob; one year is just a common choice.)
 
 The archive survives the buffer roll: `km_pruned` is never trimmed, `km_h3_stats`
 is regenerable, segmentation output persists. Only the raw buffer rolls.
@@ -133,8 +136,11 @@ The "all or nothing per device" unit of work removes, by design:
   plus the rolling-buffer window;
 - partial-range demand coordination between consumers — the hierarchy
   (loader → pruner/h3 → segmentation) sequences them instead;
-- per-consumer watermark reconciliation for the drop decision — the loader drops
-  by age (one year), not by `min(consumer cursors)`.
+- per-consumer watermark reconciliation for the drop decision — the loader reaps
+  raw by coverage window / age, **archive-gated** (only bands `km_pruned` already
+  reconstructs; `loader.py:reap_below`), not by `min(consumer cursors)`.
+  **`km_pruned` is never auto-dropped** — only an explicit `pruner.rebuild` deletes
+  the archive.
 
 The cursor mechanics that remain valid: the single-sweep cursor (coverage start →
 `last_fixtime`) for Phase 1, per-consumer leading cursors for incremental

@@ -7,14 +7,16 @@ nav_order: 6
 # Loader & control plane — current design
 
 Working design as of 2026-06-19, **reconciled
-and **revised before the build**. **This supersedes
-the "Loader contract" section in [service contracts](contracts.html).**
+to the built loader** (the derive-rework). **This supersedes the
+"Loader contract" section in [service contracts](contracts.html).** Source of
+truth for anything below: `loader/loader.py` + `loader/schema.sql`.
 
-**Built code lags this doc.** `loader/` is the first cut (env token,
-`km_loader_state`, separate status API, NOTIFY); correct in it are the verbatim
-chain, naive-UTC handling, and the despike core. Later revisions also corrected
-choices made earlier — the cursor derivation, worker liveness,
-and authz enforcement below differ from the first write-up. See **Status**.
+**Reconciled with the built code.** The cursor section was updated to
+match the derive-rework: `km_loader_state` is **kept** (the earlier "drop it" call
+was overturned) but only stores what is not derivable — `backfill_at`, the despike
+edge, and the `real_low` cache — with the backward edge derived from
+`MIN(km_positions.fixtime)`. NOTIFY is removed (poll-only). The verbatim chain,
+naive-UTC handling, despike core, and `km_workers` heartbeat are as built.
 
 Companion: [auth / loader-credential / multi-server decisions](auth-loader-multiserver.html).
 
@@ -89,7 +91,7 @@ out of this phase.
 | `km_settings` (`loader.*`) | `tick_seconds`, `retention_enabled` | runtime knobs |
 | `km_devices` | the device list for an enabled connection | loader READS it; never calls `/api/devices` |
 | `km_jobs` (`loader.fetch`) | `{device_ids?, from?, to?, full_history?}`; `cancel_requested` = interrupt | discrete backfills |
-| `km_positions` (own output) | `max(fixtime)` + `max(id)` per device | the cursor — see below |
+| `km_loader_state` (own) + `km_positions` | `backfill_at` / `despiked_*` / `earliest_fixtime`; backward edge = `MIN(km_positions.fixtime)` | the cursor — see below |
 | Traccar REST | `/api/positions?deviceId=&from=&to=` | the *only* Traccar call the loader makes |
 | tick clock | steady cadence | — |
 
@@ -100,31 +102,40 @@ out of this phase.
 | `km_positions` | raw rows (upsert); `is_spike` set in place | the product *and* the cursor |
 | `km_workers` | per-tick liveness heartbeat (`name`, `last_seen`) | one cheap UPDATE/tick; the System-page liveness source |
 | `km_jobs` | status of its claimed `loader.fetch` jobs | demand-path visibility |
-| `km_positions` retention deletes | drop rows older than the buffer, **bounded by the slowest consumer cursor** | gated off by default; see retention |
+| `km_positions` retention deletes | drop raw below the coverage window, **only in prune-bands `km_pruned` already reconstructs** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
 | `/health` (in-process) | readiness from in-memory `last_tick` | a probe, not the liveness source |
 
-**Dropped vs the first-cut loader:** `km_loader_state` (cursor derived),
-`km_data_available` NOTIFY (consumers poll on tick). **`km_workers` is KEPT** (the
-the plan to drop it was reversed — see liveness).
+**Dropped vs the first-cut loader:** `km_data_available` NOTIFY (consumers poll on
+tick). **`km_workers` is KEPT** (the plan to drop it was reversed — see liveness).
+**`km_loader_state` is KEPT too** — the plan to drop it was overturned by the
+derive-rework (the backward edge derives from `MIN(km_positions.fixtime)`, but
+`backfill_at` + the despike edge + the `real_low` cache still live in the table; see
+the cursor section).
 
-### The cursor is derived from `km_positions` (corrected)
+### The cursor — `km_loader_state` kept, backward edge derived
 
-- **Resume fetch:** `from = max(fixtime) WHERE deviceid = X` — **unfiltered**
-  (an earlier draft filtered `is_spike IS NULL`, which jumps backward and
-  re-fetches a year once the head is clean). Seed = now − 1 yr if no rows.
-  **Keep a `last_id` high-water mark** to detect/repair gaps under out-of-order
-  arrival — `max(fixtime)` alone is harmless for duplicate overlap but silently
-  skips *holes*.
-- **Despike frontier = a derived id high-water mark:** `max(id) WHERE deviceid =
-  X AND is_spike IS NOT NULL`. The work-queue is rows `id > frontier` (i.e.
-  `is_spike IS NULL`) with `fixtime < now() − 300 s`, plus a lookback of resolved
-  rows for the dwell window. A monotonic id frontier (not the NULL *set*) bounds
-  the rescan; the open-excursion tail stays NULL and re-resolves next tick.
-- **Why no `km_loader_state`:** `despiked_id` was always derivable as the
-  high-water mark above, so the state table was redundant, not load-bearing.
-  the now-all coverage start (`earliest_fixtime`) / "seeded but empty" is the one
-  thing not derivable from `km_positions` — carried as a `km_devices.seeded_at`
-  marker so a no-data device is not re-seeded every tick.
+The "drop `km_loader_state` entirely" plan in an earlier draft was overturned by
+the **derive-rework** in `loader/loader.py` + `loader/schema.sql`: `km_loader_state`
+stays, but only carries what is NOT derivable from `km_positions`.
+
+- **Catch-up cursor:** ONE forward sweep front, `km_loader_state.backfill_at`,
+  advances `effective_floor → target` a chunk per tick — and **steps past empty
+  gaps** (a plain `max(fixtime)` edge can't). `effective_floor = max(window_start,
+  real_low)` (`window_start` = `now − window` for now-window, or `real_low` for
+  now-all; `real_low` = the cached `reports/summary` earliest). `target =
+  km_devices.last_fixtime` (the device's last known point, poller-refreshed).
+- **The BACKWARD edge is DERIVED** from `MIN(km_positions.fixtime)` (not stored): a
+  *grow* (`effective_floor < MIN`) resets the cursor to re-sweep the new lower range;
+  a *shrink* is `trim_windows` drop-on-shrink (raw below the window start, MIN rises).
+  Together these replace the removed stored `swept_floor` / `history_from` /
+  `last_fixtime` / `last_id` cursors.
+- **Despike edge — stored, not derived:** `km_loader_state.despiked_fixtime` /
+  `despiked_id` is the despike-resolved frontier (fixtime master, id tiebreak).
+  Consumers read at or below it (`is_spike = false AND id <= despiked_id`). The
+  work-queue is the `is_spike IS NULL` rows with `fixtime < now() − 300 s`; the
+  frontier never advances past an open excursion (re-resolves next tick).
+- **`earliest_fixtime`** caches the `reports/summary` `real_low` probe (the one value
+  not derivable from `km_positions`), so a now-all device is not re-probed every tick.
 
 ### Data fidelity (verbatim chain)
 
@@ -185,14 +196,15 @@ not even FK-join). Single Traccar today; `server_id` = a text slug from
 | `km_devices` | server-manager (sync) + user (consent) | device registry `(server_id, device_id)`; Traccar fields refreshed on sync, consent flags + `seeded_at` KalaMaps-owned and never clobbered |
 | `km_device_access` | sync (allow) / admin (block) | **one table, `kind = allow \| block`**, PK `(server_id, user_id, device_id, kind)`; effective = `allow − block` (both stored; a stale allow + live block is the intended deny-override) |
 | `km_users` / `km_sessions` / `km_audit` | webservice | identity |
-| `km_positions` | loader | raw positions + `is_spike`; also the loader's cursor |
-| `km_pruned` | pruner | pruned visual archive (precious) |
-| `km_pruner_state` | pruner | pruner cursor + machine state, **plus a consumer low-water mark** so loader retention is safe by construction |
+| `km_positions` | loader | raw positions + `is_spike`; the 1-year rolling raw buffer |
+| `km_loader_state` | loader | per-device cursor: `backfill_at` (forward sweep) + `despiked_fixtime`/`despiked_id` + `earliest_fixtime` (`real_low` cache); backward edge derived from `MIN(km_positions.fixtime)` |
+| `km_pruned` | pruner | pruned visual archive (**precious — never auto-dropped**; only `pruner.rebuild` deletes it) |
+| `km_pruner_state` | pruner | pruner cursor + machine state |
 | `km_tiers` | webservice UI | LOD pyramid |
 | `km_jobs` | shared | **a log**: append-only discrete runs with `server_id`, `device_id`, `service`, `from`, `to`, `status`, `result`, `params` jsonb |
 
-**Retired:** `km_loader_state`, `km_data_available` NOTIFY. **`km_workers`
-KEPT.**
+**Retired:** `km_data_available` NOTIFY. **`km_loader_state` and `km_workers`
+KEPT** (the plan to drop `km_loader_state` was overturned by the derive-rework).
 
 ### km_jobs vs km_devices — log vs standing state
 
@@ -200,12 +212,16 @@ KEPT.**
 `km_devices` (per-service consent). For the loader it is implicit: all devices of
 an enabled connection over the buffer window, no per-device flag.
 
-### Retention — safe by construction
+### Retention — archive-gated, safe by construction
 
-Retention deletes `km_positions` older than the buffer, but **never past the
-slowest consumer's low-water mark** (a column on `km_pruner_state`; h3 and other consumers
-add their own when they land). Replaces the unmeasured "1 yr > lag" assumption
-the first draft relied on. Off by default until the consumer cursors are wired.
+Retention deletes `km_positions` below the buffer, but **only in prune-bands
+`km_pruned` already reconstructs** — `loader.py:reap_below` drops a band only when
+`sum(skipped_points+1) ≥ 0.9 × clean count` for that band (it reads the archive
+directly; this replaced the planned `km_pruner_state.backfill_at` low-water cursor,
+which `prune_gaps` stopped maintaining). A clean row in a not-yet-pruned hole is never
+dropped — holes self-heal (the pruner fills the band, a later reap drops it).
+`trim_windows` (always on) reaps below the rolling window start; `retention()`
+(opt-in `loader.retention_enabled`) caps the now-all buffer.
 
 **Coverage shrink (all→window, window→smaller, off) — raw only, warn + grace
 ** Shrinking coverage moves the coverage start up; the loader reaps
@@ -214,7 +230,7 @@ trimmed), `km_h3_stats`, and side-branch output are left intact: they are compac
 derived layers that carry full history cheaply, so there is no reason to drop them
 when the raw buffer shrinks. The UI **warns** on the shrink and the reap is
 deferred a **configurable grace** (a few minutes) as an undo window — on top of the
-consumer-cursor gate, so it is doubly safe. If the operator also wants the
+archive-reconstruction gate, so it is doubly safe. If the operator also wants the
 aggregates trimmed to the window, that is an explicit reingest (h3) or reprune,
 **never automatic**. `off` is the same: the device leaves the loader
 loop, its raw buffer reaps after the grace, the archive + aggregates persist, and
@@ -264,7 +280,7 @@ container (only an exited one), and a GIL/lock-wedged process can't serve
 | State | Items |
 | --- | --- |
 | **Built & current** | loader verbatim/UTC/despike core; `km_positions` schema; settings registry; compose service |
-| **Built, to rework** | env token → `km_connections`; `km_loader_state` + NOTIFY removed; separate `status_api`+gunicorn → single-process + `km_workers` heartbeat + `/health`; `loader.enabled` → connection gate; `deviceid` → `bigint` + `server_id` |
-| **Decided, unbuilt** | `km_connections` + server-manager UI; OIDC-config-from-DB (cache-bust); `km_devices` sync + `seeded_at`; `km_device_access` one-table allow/block; `km_pruner_state` consumer low-water mark; authz chokepoint + guard test; `server_id` full composite across 4 tables; scheduled grant re-sync; the test suites above |
-| **Resolved** | authz: allow−block, deny-overrides, per-login **+ scheduled** sync, direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; cursor = unfiltered `max(fixtime)` + derived id-frontier + `last_id`; `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
+| **Built, to rework** | env token → `km_connections`; NOTIFY removed; `km_loader_state` **kept** but re-shaped by the derive-rework (`backfill_at` + despike edge + `real_low`; backward edge derived); separate `status_api`+gunicorn → single-process + `km_workers` heartbeat + `/health`; `loader.enabled` → connection gate; `deviceid` → `bigint` + `server_id` (done) |
+| **Decided, unbuilt** | `km_connections` + server-manager UI; OIDC-config-from-DB (cache-bust); `km_devices` sync + `seeded_at`; `km_device_access` one-table allow/block; authz chokepoint + guard test; `server_id` full composite across 4 tables; scheduled grant re-sync; the test suites above |
+| **Resolved** | authz: allow−block, deny-overrides, per-login **+ scheduled** sync, direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; keep `km_loader_state` (derive-rework: `backfill_at` forward cursor + stored despike edge + `real_low` cache, backward edge derived from `MIN(km_positions.fixtime)`); `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
 | **Deferred** | secret encryption (AES later); multi-IdP selection UI; per-device-parallel loader; RLS for read-plane authz; the aggregate privacy-unit decision |
