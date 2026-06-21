@@ -216,7 +216,7 @@ export interface BackfillProgress {
 // (km_loader_state.backfill_at, or now once merged) and the pruner's historical
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
-export async function backfillProgress(): Promise<BackfillProgress> {
+export async function backfillProgress(deviceIds: number[] | null = null): Promise<BackfillProgress> {
 	// Catch-up model: a device's coverage is [floor, target].
 	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
 	//   target = km_devices.last_fixtime (the device's last known point)
@@ -244,7 +244,9 @@ export async function backfillProgress(): Promise<BackfillProgress> {
 		        ))                                              AS h3_front
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
-		 ORDER BY d.device_id`
+		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
+		 ORDER BY d.device_id`,
+		[deviceIds]
 	);
 	const clamp = (x: number) => Math.max(0, Math.min(1, x));
 	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
