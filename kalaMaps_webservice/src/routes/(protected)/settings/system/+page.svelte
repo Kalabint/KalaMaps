@@ -113,12 +113,15 @@
 <div class="settings-content">
 	<div class="ch">
 		<h3>System</h3>
-		<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
+		{#if data.isAdmin}
+			<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
+		{/if}
+		<span class="build" title="The git commit this container was built from">{data.build}</span>
 	</div>
 	<p class="ch-sub">
-		The webservice's own runtime setting plus read-only observation of the workers. Replaces the
-		manual psql health checks — a worker is marked dead when now − last_seen exceeds 3× its tick
-		interval.
+		Read-only observation of the workers and tables — a worker is marked dead when now − last_seen
+		exceeds 3× its tick interval. Replaces the manual psql health checks.{#if data.isAdmin}
+			The editable webservice runtime setting is below.{/if}
 	</p>
 
 	{#if errorMsg}
@@ -127,59 +130,61 @@
 		</div>
 	{/if}
 
-	<!-- Webservice setting -->
-	<div class="blk">
-		<div class="blk-head">
-			<div class="lhs">
-				<h4>Webservice</h4>
-				<span class="src">km_settings · webservice.*</span>
-			</div>
-			<span class="rhs"><span>{data.schema.length} key · editable</span></span>
-		</div>
-		{#each data.schema as s (s.key)}
-			{@const o = overrideFor(s.key)}
-			<div class="set-row" class:overridden={!!o}>
-				<div class="set-info">
-					<div class="keyline">
-						<span class="kkey"
-							><span class="ns">webservice.</span>{s.key.slice('webservice.'.length)}</span
-						>
-						<span class="cbadge">{s.consumer}</span>
-					</div>
-					<div class="desc">{s.description}</div>
+	<!-- Webservice setting (admin-only editor) -->
+	{#if data.isAdmin}
+		<div class="blk">
+			<div class="blk-head">
+				<div class="lhs">
+					<h4>Webservice</h4>
+					<span class="src">km_settings · webservice.*</span>
 				</div>
-				<div class="set-ctl">
-					{#if s.type === 'boolean'}
-						<label class="toggle">
-							<input
-								type="checkbox"
-								checked={effective(s.key) === true}
-								disabled={busy}
-								on:change={(e) =>
-									api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
-										value: e.currentTarget.checked
-									})}
-							/>
-							<span class="track"></span><span class="thumb"></span>
-						</label>
-					{/if}
-					<span class="state">
-						{#if o}
-							<span class="override">Override</span> ·
-							<button
-								class="revert"
-								on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
+				<span class="rhs"><span>{data.schema.length} key · editable</span></span>
+			</div>
+			{#each data.schema as s (s.key)}
+				{@const o = overrideFor(s.key)}
+				<div class="set-row" class:overridden={!!o}>
+					<div class="set-info">
+						<div class="keyline">
+							<span class="kkey"
+								><span class="ns">webservice.</span>{s.key.slice('webservice.'.length)}</span
 							>
-								revert
-							</button>
-						{:else}
-							Using default · <span class="mono">{JSON.stringify(s.default)}</span>
+							<span class="cbadge">{s.consumer}</span>
+						</div>
+						<div class="desc">{s.description}</div>
+					</div>
+					<div class="set-ctl">
+						{#if s.type === 'boolean'}
+							<label class="toggle">
+								<input
+									type="checkbox"
+									checked={effective(s.key) === true}
+									disabled={busy}
+									on:change={(e) =>
+										api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
+											value: e.currentTarget.checked
+										})}
+								/>
+								<span class="track"></span><span class="thumb"></span>
+							</label>
 						{/if}
-					</span>
+						<span class="state">
+							{#if o}
+								<span class="override">Override</span> ·
+								<button
+									class="revert"
+									on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
+								>
+									revert
+								</button>
+							{:else}
+								Using default · <span class="mono">{JSON.stringify(s.default)}</span>
+							{/if}
+						</span>
+					</div>
 				</div>
-			</div>
-		{/each}
-	</div>
+			{/each}
+		</div>
+	{/if}
 
 	<!-- Workers -->
 	<div class="blk">
@@ -312,5 +317,14 @@
 		padding: 16px 4px;
 		color: var(--km-text-dim);
 		font-size: 13px;
+	}
+	.build {
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 11.5px;
+		color: var(--km-text-dim);
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border);
+		padding: 2px 8px;
+		border-radius: 10px;
 	}
 </style>

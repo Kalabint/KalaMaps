@@ -41,6 +41,14 @@
 					<a class="nav-item" href="/settings/devices" class:active={isActive('/settings/devices')}>
 						<span class="material-icons">dns</span><span class="label">Devices</span>
 					</a>
+					<!-- System is read-only-visible to everyone (status only; the settings editor
+					     inside it is admin-gated on the page). Connections/Users/Services stay admin. -->
+					<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
+						<span class="material-icons">dvr</span><span class="label">System</span>
+						{#if data.sidebar.deadWorkers > 0}<span class="badge dead"
+								>{data.sidebar.deadWorkers}</span
+							>{/if}
+					</a>
 					{#if page.data.user?.isAdmin}
 						<a class="nav-item" href="/settings/users" class:active={isActive('/settings/users')}>
 							<span class="material-icons">group</span><span class="label">Users</span>
@@ -59,12 +67,6 @@
 							class:active={isActive('/settings/connections')}
 						>
 							<span class="material-icons">hub</span><span class="label">Connections</span>
-						</a>
-						<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
-							<span class="material-icons">dvr</span><span class="label">System</span>
-							{#if data.sidebar.deadWorkers > 0}<span class="badge dead"
-									>{data.sidebar.deadWorkers}</span
-								>{/if}
 						</a>
 					</div>
 					<div class="sb-group">

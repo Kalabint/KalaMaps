@@ -189,26 +189,32 @@
 </div>
 
 <style>
+	/* Dark theme: the whole app shell is dark (body #eee on a dark page). This page
+	   uses the same --km-* tokens the rest of /settings does (defined in settings.css
+	   on .settings-layout). No separate light mode exists — these are the only styles. */
 	.users-page {
 		max-width: 960px;
+		color: var(--km-text);
 	}
 
 	h1 {
 		font-size: 1.5rem;
 		margin: 0 0 1.5rem;
+		color: var(--km-text-strong);
 	}
 
 	h2 {
 		font-size: 1.125rem;
 		margin: 0 0 0.75rem;
+		color: var(--km-text-strong);
 	}
 
 	.create-section {
 		margin-bottom: 2rem;
 		padding: 1rem;
-		background: white;
-		color: #1f2937;
-		border: 1px solid #e0e0e0;
+		background: var(--km-surface);
+		color: var(--km-text);
+		border: 1px solid var(--km-border);
 		border-radius: 0.375rem;
 	}
 
@@ -222,11 +228,22 @@
 	.field-row input[type='text'],
 	.field-row input[type='password'] {
 		padding: 0.5rem;
-		border: 1px solid #ddd;
+		border: 1px solid var(--km-border);
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
-		color: #1f2937;
-		background: #fff;
+		color: var(--km-text-strong);
+		background: var(--km-surface-sunk);
+	}
+
+	.field-row input::placeholder,
+	.edit-grid input::placeholder {
+		color: var(--km-text-dim);
+	}
+
+	.field-row input:focus,
+	.edit-grid input:focus {
+		border-color: var(--km-accent);
+		outline: none;
 	}
 
 	.checkbox-label {
@@ -239,29 +256,33 @@
 
 	button {
 		padding: 0.5rem 1rem;
-		background: #2196f3;
-		color: white;
-		border: none;
+		background: var(--km-accent);
+		color: #fff;
+		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
 		cursor: pointer;
 	}
 
 	button:hover {
-		background: #1e88e5;
+		background: #2f6dc4;
 	}
 
 	button.danger {
-		background: #e53935;
+		background: transparent;
+		color: #e08a8a;
+		border-color: rgba(255, 107, 107, 0.4);
 	}
 
 	button.danger:hover {
-		background: #d32f2f;
+		background: rgba(255, 107, 107, 0.12);
+		color: var(--km-danger);
 	}
 
 	.link-button {
 		background: none;
-		color: #2196f3;
+		color: var(--km-accent);
+		border: none;
 		padding: 0;
 	}
 
@@ -273,10 +294,11 @@
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		background: white;
-		color: #1f2937;
-		border: 1px solid #e0e0e0;
+		background: var(--km-surface);
+		color: var(--km-text);
+		border: 1px solid var(--km-border);
 		border-radius: 0.375rem;
+		overflow: hidden;
 	}
 
 	th,
@@ -284,20 +306,25 @@
 		text-align: left;
 		padding: 0.625rem 0.75rem;
 		font-size: 0.875rem;
-		border-bottom: 1px solid #eee;
+		border-bottom: 1px solid var(--km-divider-soft);
 	}
 
 	th {
-		color: #666;
+		color: var(--km-text-muted);
 		font-weight: 500;
+		background: var(--km-surface-sunk);
+	}
+
+	td {
+		color: var(--km-text-strong);
 	}
 
 	.disabled-row td {
-		color: #aaa;
+		color: var(--km-text-dim);
 	}
 
 	.edit-row td {
-		background: #fafafa;
+		background: var(--km-surface-sunk);
 	}
 
 	.edit-grid {
@@ -312,16 +339,18 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: #666;
+		color: var(--km-text-dim);
 	}
 
 	.edit-grid input {
 		padding: 0.5rem;
-		border: 1px solid #ddd;
+		border: 1px solid var(--km-border);
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
-		color: #1f2937;
-		background: #fff;
+		color: var(--km-text-strong);
+		background: var(--km-surface);
+		/* dark native pickers (the date field's calendar + its indicator icon) */
+		color-scheme: dark;
 	}
 
 	.flags {
@@ -331,7 +360,7 @@
 	}
 
 	.devices-fieldset {
-		border: 1px solid #e0e0e0;
+		border: 1px solid var(--km-border);
 		border-radius: 0.25rem;
 		padding: 0.75rem;
 		margin-bottom: 0.75rem;
@@ -339,7 +368,7 @@
 
 	.devices-fieldset legend {
 		font-size: 0.8125rem;
-		color: #666;
+		color: var(--km-text-dim);
 		padding: 0 0.375rem;
 	}
 
@@ -355,12 +384,12 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: #888;
+		color: var(--km-text-dim);
 		margin: 0;
 	}
 
 	.form-error {
-		color: #e53935;
+		color: var(--km-danger);
 		font-size: 0.875rem;
 		margin: 0.5rem 0 0;
 	}
