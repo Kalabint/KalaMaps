@@ -947,6 +947,37 @@ def retention(km):
         log.info(f"retention: reaped {total} rows (fixtime >{RETENTION_DAYS:.0f}d old, archived in km_pruned)")
 
 
+def reconcile_disabled(km):
+    """OFF = kill the raw buffer (km_positions) + its cursor (km_loader_state) for every
+    disabled device, so a disabled device leaves no raw data behind. KEEP km_pruned +
+    km_pruner_state — the precious archive persists; re-enabling re-fetches raw and prune_gaps
+    reconciles it. h3 is purged separately by the ingestor (its desired set is
+    `h3_enabled AND NOT disabled`). Bounded per tick so a huge device's purge spreads over
+    ticks instead of stalling one; the cursor is dropped only once the device's raw is fully
+    gone (a re-enable mid-purge would otherwise resume on a half-empty buffer). Returns True
+    while more raw remains to purge (busy)."""
+    cap = 500000
+    with km.cursor() as cur:
+        cur.execute(
+            """DELETE FROM km_positions WHERE ctid IN (
+                 SELECT p.ctid FROM km_positions p
+                 JOIN km_devices d ON d.server_id = p.server_id AND d.device_id = p.deviceid
+                 WHERE d.disabled
+                 LIMIT %s)""",
+            (cap,))
+        pos = cur.rowcount
+        cur.execute(
+            """DELETE FROM km_loader_state ls USING km_devices d
+               WHERE d.disabled AND d.server_id = ls.server_id AND d.device_id = ls.deviceid
+                 AND NOT EXISTS (SELECT 1 FROM km_positions p
+                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid)""")
+        st = cur.rowcount
+    km.commit()
+    if pos or st:
+        log.info(f"reconcile_disabled: purged {pos} km_positions + {st} km_loader_state rows (disabled devices)")
+    return pos >= cap
+
+
 # ── jobs (loader.fetch demand path) ────────────────────────────────────────────
 
 def claim_job(km):
@@ -1045,11 +1076,12 @@ def main():
             t0 = time.perf_counter()
             inserted, busy = run_tick(km, now_ts)
             trim_windows(km)                       # drop-on-shrink: rolling now-window trim (always on)
+            purging = reconcile_disabled(km)       # OFF = kill raw + cursor for disabled devices
             if settings["retention_enabled"]:
                 retention(km)                      # now-all raw-buffer cap (opt-in)
             log.info(f"tick: +{inserted} positions in {(time.perf_counter()-t0)*1000:.0f}ms"
                      + (" (catching up)" if busy else ""))
-            time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
+            time.sleep(BACKFILL_BUSY_SLEEP_S if (busy or purging) else settings["tick_s"])
 
         except psycopg2.Error as e:
             log.error(f"DB error: {e!r} — recovering")
