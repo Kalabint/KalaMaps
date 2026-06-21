@@ -116,11 +116,6 @@ export async function setUserDeviceBlock(
 }
 
 /**
- * Upserts device metadata and grants the user access (OIDC login import,
- * transitional — relocates to the server-manager sync). server_id='traccar'
- * (the OIDC user's single Traccar); grants land as allow rows.
- */
-/**
  * Canonical km_devices upsert from a Traccar device list — the ONLY writer of the
  * registry from Traccar. A NEW device enters DISABLED (coverage off) until an operator
  * sets coverage; on CONFLICT only name + last_fixtime refresh. km_devices.disabled is the
@@ -263,7 +258,8 @@ export async function setCoverage(deviceId: number, mode: CoverageMode): Promise
 	} else {
 		// window = a fixed rolling length, configurable via loader.coverage_window_days
 		// (no per-device picker). Baked into coverage_window at set-time.
-		const days = Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+		const days =
+			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
 		await kmQuery(
 			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $2)
 			 WHERE device_id = $1`,

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Lint gate: prettier --check + eslint over the webservice (lint.sh). Blocks the
+# commit on a style/lint failure. Run `cd kalaMaps_webservice && npm run format` to fix.
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/lint.sh"

@@ -216,7 +216,9 @@ export interface BackfillProgress {
 // (km_loader_state.backfill_at, or now once merged) and the pruner's historical
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
-export async function backfillProgress(deviceIds: number[] | null = null): Promise<BackfillProgress> {
+export async function backfillProgress(
+	deviceIds: number[] | null = null
+): Promise<BackfillProgress> {
 	// Catch-up model: a device's coverage is [floor, target].
 	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
 	//   target = km_devices.last_fixtime (the device's last known point)
