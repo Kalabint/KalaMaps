@@ -69,10 +69,12 @@ class RobustConfig:
     keepalive_sec: float = 3840.0  # ~64 min = the finest tier's T
 
 
-# kept point with its emission kind: (Point, kind) where kind 0=movement 1=bead
+# kept point: (Point, kind, represented) — kind 0=movement 1=bead; represented =
+# input fixes this keep stands for (decimated points since the previous keep)
 class Kept(NamedTuple):
     p: Point
     kind: int
+    represented: int = 0
 
 
 def prune(points, cfg: RobustConfig) -> list[Kept]:
@@ -169,7 +171,24 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
     last_idx = {}
     for i, k in enumerate(out):
         last_idx[k.p.id] = i
-    return [k for i, k in enumerate(out) if last_idx[k.p.id] == i]
+    kept = [k for i, k in enumerate(out) if last_idx[k.p.id] == i]
+
+    # represented count: input fixes each keep stands for — the run of decimated
+    # points since the previous keep. Sum(represented+1) over any range == that
+    # range's input-point count, so a consumer reconstructs source density and
+    # verifies completeness from km_pruned alone (the legacy plpgsql `skipped_points`,
+    # here deterministic — no random representative). NOTE: counted over prune()'s
+    # input window; exact per-commit-band counts ride on the batch==incremental rework.
+    kind_by_id = {k.p.id: k.kind for k in kept}
+    out2, skipped = [], 0
+    for p in points:
+        kind = kind_by_id.get(p.id)
+        if kind is None:
+            skipped += 1
+        else:
+            out2.append(Kept(p, kind, skipped))
+            skipped = 0
+    return out2
 
 
 def _dither_decimate(pts, D):

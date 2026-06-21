@@ -85,6 +85,10 @@ TIER_SEED = [
 ]
 
 _stop = False
+# prune_gaps change-gate: (server,device) -> (last despiked_id scanned, was-hole-free).
+# Skip the O(clean) gap scan when the loader hasn't despiked more AND the last scan was
+# clean. In-memory only — a restart just re-scans once, harmless.
+_gap_seen = {}
 
 
 def _handle_signal(sig, _frame):
@@ -239,7 +243,7 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
     for k in commit:
         r = raw[k.p.id]
         d, t = levels[k.p.id]
-        rows.append((server_id, r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t))
+        rows.append((server_id, r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t, k.represented))
 
     with km.cursor() as cur:
         if commit_start is None:
@@ -258,9 +262,9 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-                "altitude, accuracy, attributes, d_level, t_level) VALUES %s",
+                "altitude, accuracy, attributes, d_level, t_level, skipped_points) VALUES %s",
                 rows,
-                template="(%s, %s, %s, %s, %s::geometry, %s, %s, %s, %s, %s, %s, %s)",
+                template="(%s, %s, %s, %s, %s::geometry, %s, %s, %s, %s, %s, %s, %s, %s)",
                 page_size=1000,
             )
     max_id = max((k.p.id for k in commit), default=None)
@@ -449,29 +453,6 @@ def run_rebuild(km, job_id, params, tiers, now_ts):
     return run_backfill(km, job_id, params, tiers, now_ts)
 
 
-# ── historical backfill (back→front, trailing the loader's delivery watermark) ──
-
-def load_backfill_at(km, server_id, device):
-    """The pruner's historical front as an epoch, or None (not started)."""
-    with km.cursor() as cur:
-        cur.execute("SELECT EXTRACT(EPOCH FROM backfill_at) FROM km_pruner_state "
-                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
-        r = cur.fetchone()
-    km.commit()
-    return float(r[0]) if r and r[0] is not None else None
-
-
-def save_backfill_at(km, server_id, device, epoch):
-    with km.cursor() as cur:
-        cur.execute(
-            """INSERT INTO km_pruner_state (server_id, deviceid, backfill_at, updated_at)
-               VALUES (%s, %s, to_timestamp(%s), now())
-               ON CONFLICT (server_id, deviceid) DO UPDATE
-               SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
-            (server_id, device, epoch))
-    km.commit()
-
-
 def loader_despiked(km, server_id, device):
     """The loader's despiked (clean) watermark for this device, as an epoch — the
     fixtime up to which is_spike is RESOLVED. The pruner must never advance past it:
@@ -487,70 +468,59 @@ def loader_despiked(km, server_id, device):
     return float(r[0]) if r and r[0] is not None else None
 
 
-def loader_delivery(km, server_id, device):
-    """The loader's published delivery watermark for this device (the contract the
-    pruner consumes), as epochs: (earliest, available_hi). earliest = where clean
-    history starts; available_hi = the fixtime up to which historical clean data is
-    DELIVERED:
-      - loader backfilling (backfill_at set) → backfill_at, delivered [earliest, backfill_at)
-      - loader not started (backfill_at NULL, history_from still recent > earliest) →
-        earliest, i.e. NO historical data delivered yet — the pruner must WAIT, not
-        march its cursor through the unloaded gap (the 93%-bar bug)
-      - loader merged/done (history_from collapsed to earliest) → None = fully delivered
-    Falls back to the clean data itself when there is no loader-backfill state."""
+def prune_gaps(km, server_id, device, tiers, now_ts):
+    """Re-prune the oldest prune-band below the despiked frontier where km_pruned
+    under-reconstructs clean km_positions. Each kept bead carries skipped_points (the
+    fixes it represents), so a fully-pruned band reconstructs sum(skipped+1) ~= its clean
+    count, a thinned dwell reconstructs exactly (no thrash), and a hole reconstructs to
+    ~0. THIS is the windowed->full / device-30 fix: a re-fetched-but-unpruned band has
+    clean rows and ~0 reconstruction, so it is detected and re-pruned, oldest-first, one
+    band per call, until covered. Replaces prune_backfill_step, which marched its cursor
+    up and declared 'done' over a re-filled range (the 4% bug). The 0.9
+    tolerance absorbs the per-band trailing-skipped (fixes after the last bead, unattributed
+    until batch==incremental). Change-gated on despiked_id so a settled device skips the
+    O(clean) scan; while a gap remains it scans each call until filled."""
+    despiked = loader_despiked(km, server_id, device)
+    if despiked is None:
+        return 0
     with km.cursor() as cur:
-        cur.execute("SELECT EXTRACT(EPOCH FROM earliest_fixtime), EXTRACT(EPOCH FROM backfill_at), "
-                    "EXTRACT(EPOCH FROM history_from) "
-                    "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        cur.execute("SELECT despiked_id FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
+                    (server_id, device))
         row = cur.fetchone()
     km.commit()
-    if row and row[0] is not None:
-        earliest = float(row[0])
-        backfill_at = float(row[1]) if row[1] is not None else None
-        history_from = float(row[2]) if row[2] is not None else None
-        if backfill_at is not None:
-            return earliest, backfill_at            # actively backfilling
-        if history_from is not None and history_from > earliest:
-            return earliest, earliest               # not started: nothing historical delivered
-        return earliest, None                        # merged/done: fully delivered
+    did = row[0] if row and row[0] is not None else 0
+    seen = _gap_seen.get((server_id, device))
+    if seen is not None and seen[0] == did and seen[1]:
+        return 0  # nothing newly despiked and the last scan was hole-free
+
+    band = BACKFILL_DAYS * 86400
     with km.cursor() as cur:
-        cur.execute(f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
-                    "WHERE server_id=%s AND deviceid=%s AND is_spike=false", (server_id, device))
-        m = cur.fetchone()[0]
+        cur.execute(
+            """WITH clean AS (
+                 SELECT floor(EXTRACT(EPOCH FROM fixtime) / %s) AS b, count(*) AS c
+                 FROM km_positions
+                 WHERE server_id=%s AND deviceid=%s AND is_spike=false AND fixtime <= to_timestamp(%s)
+                 GROUP BY 1),
+               pruned AS (
+                 SELECT floor(EXTRACT(EPOCH FROM fixtime) / %s) AS b,
+                        sum(coalesce(skipped_points,0)) + count(*) AS recon
+                 FROM km_pruned WHERE server_id=%s AND deviceid=%s GROUP BY 1)
+               SELECT min(clean.b) * %s
+               FROM clean LEFT JOIN pruned USING (b)
+               WHERE coalesce(pruned.recon, 0) < clean.c * 0.9""",
+            (band, server_id, device, despiked, band, server_id, device, band))
+        r = cur.fetchone()
     km.commit()
-    return (float(m) if m is not None else None), None
-
-
-def prune_backfill_step(km, server_id, device, tiers, now_ts):
-    """One historical chunk per tick, forward, trailing the loader's CLEAN (despiked)
-    watermark. Prunes [backfill_at, hi) forward, advances the cursor. Done when the
-    front meets the incremental region; waits when the loader hasn't despiked past it
-    yet. The cap is despiked_fixtime, NOT the loader's raw backfill_at — the source is
-    is_spike=false, so capping on raw delivery let the front march over not-yet-clean
-    rows and outrun the oldest-first loader (the 4% bug)."""
-    horizon = now_ts - HORIZON_S
-    _, state = load_state(km, server_id, device)
-    last_fixtime = state.get("last_fixtime")
-    recent_lo = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
-
-    earliest, _ = loader_delivery(km, server_id, device)
-    if earliest is None:
+    if not r or r[0] is None:
+        _gap_seen[(server_id, device)] = (did, True)    # hole-free: gate further scans
         return 0
-    despiked = loader_despiked(km, server_id, device)
-    pb = load_backfill_at(km, server_id, device)
-    if pb is None:
-        pb = earliest
-    if pb >= recent_lo:
-        return 0  # historical region met the incremental region → complete
-
-    avail = recent_lo if despiked is None else min(recent_lo, despiked)
-    hi = min(pb + BACKFILL_DAYS * 86400, avail)
-    if hi <= pb:
-        return 0  # loader hasn't despiked past our front yet — wait
-
-    n, _max_id, _end = prune_band(km, server_id, device, pb, hi, tiers)
+    _gap_seen[(server_id, device)] = (did, False)       # gap remains: keep scanning next call
+    lo = float(r[0])
+    hi = min(lo + band, despiked)
+    if hi <= lo:
+        return 0
+    n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
     km.commit()
-    save_backfill_at(km, server_id, device, hi)
     return n
 
 
@@ -561,7 +531,7 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
             break
         try:
             total += process_device_incremental(km, server_id, device, tiers, now_ts)
-            total += prune_backfill_step(km, server_id, device, tiers, now_ts)
+            total += prune_gaps(km, server_id, device, tiers, now_ts)
         except psycopg2.Error:
             km.rollback()
             raise
