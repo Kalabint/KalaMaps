@@ -62,6 +62,8 @@ SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
 REFRESH_S     = float(os.environ.get('INGESTOR_REFRESH_S', 600))  # mat-view refresh cadence
 DEVSCAN_S     = float(os.environ.get('INGESTOR_DEVSCAN_S', 30))    # device-list refresh cadence
 WORKER_NAME   = 'h3_ingestor'
+SERVER_ID     = os.environ.get('SERVER_ID', 'traccar')  # km_positions PK leading column
+MAX_BIGINT    = 9223372036854775807                     # open upper bound for the fetch
 
 # Rollups the map tiles + the fuposta query API read; refreshed here (replaces
 # pg_cron). Order matters: km_h3_stats_all_r10 reads from km_h3_stats_all, so the
@@ -333,12 +335,23 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
+# The loader despikes km_positions lazily (is_spike stays NULL until resolved), and id order
+# is NOT fixtime order on a device whose history was backfilled after its live edge (its
+# oldest fixes get the highest ids). So this id-cursor must never step past a row that is
+# still un-despiked: once that row is later marked is_spike=false it would sit below the
+# cursor and be skipped forever (there is no gap-scan here, unlike the pruner). BARRIER_SQL
+# finds the lowest un-despiked id above the cursor; the fetch stays strictly below it.
+BARRIER_SQL = """
+SELECT min(id) FROM km_positions
+WHERE server_id = %s AND deviceid = %s AND is_spike IS NULL AND id > %s
+"""
+
 FETCH_SQL = """
 SELECT id, deviceid, fixtime,
        ST_Y(geom) AS latitude, ST_X(geom) AS longitude,
        speed, course, attributes
 FROM km_positions
-WHERE deviceid = %s AND id > %s AND is_spike = false
+WHERE deviceid = %s AND id > %s AND id < %s AND is_spike = false
 ORDER BY id ASC
 LIMIT %s
 """
@@ -405,32 +418,56 @@ def main():
                     break
                 last_pos_id = cursors.get(device_id, 0)
 
-                # Fetch a chunk and commit the read immediately — otherwise psycopg2
-                # leaves the SELECT's transaction open (idle-in-transaction) across the
-                # sleep, holding ACCESS SHARE on km_positions and blocking the loader's
-                # bootstrap ALTER TABLE (ACCESS EXCLUSIVE) → whole-pipeline deadlock.
+                # The despike barrier: lowest un-despiked id above the cursor (NULL if the
+                # device is fully despiked above it). We consume — and advance — strictly
+                # below it, so the cursor can never cross a row the loader hasn't finalized.
+                # Both reads commit immediately: an open SELECT across the sleep holds
+                # ACCESS SHARE on km_positions and blocks the loader's bootstrap ALTER TABLE
+                # (ACCESS EXCLUSIVE) → whole-pipeline deadlock.
                 with conn.cursor() as cur:
-                    cur.execute(FETCH_SQL, (device_id, last_pos_id, CHUNK_SIZE))
+                    cur.execute(BARRIER_SQL, (SERVER_ID, device_id, last_pos_id))
+                    barrier = cur.fetchone()[0]
+                conn.commit()
+                ceil = barrier if barrier is not None else MAX_BIGINT
+
+                with conn.cursor() as cur:
+                    cur.execute(FETCH_SQL, (device_id, last_pos_id, ceil, CHUNK_SIZE))
                     rows = cur.fetchall()
                     cols = [d[0] for d in cur.description]
                 conn.commit()
+
+                if rows:
+                    did_work = True
+                    t0 = time.perf_counter()
+                    df_raw = pd.DataFrame(rows, columns=cols)
+                    max_pos_id = int(df_raw['id'].max())
+                    n_agg = _ingest_chunk(conn, df_raw, bin_cache)
+                else:
+                    max_pos_id = last_pos_id
+                    n_agg = 0
+
+                # Advance: a short batch means we drained everything despiked below the
+                # barrier — park just under it (skips spike rows, waits for it to resolve).
+                # A full batch means more despiked rows remain below the barrier.
+                if barrier is not None and len(rows) < CHUNK_SIZE:
+                    new_pos_id = barrier - 1
+                elif rows:
+                    new_pos_id = max_pos_id
+                else:
+                    new_pos_id = last_pos_id
+
+                if new_pos_id != last_pos_id:
+                    advance_cursor(conn, device_id, new_pos_id)
+                    cursors[device_id] = new_pos_id
+
                 if not rows:
                     continue
-
-                did_work = True
-                t0 = time.perf_counter()
-                df_raw = pd.DataFrame(rows, columns=cols)
-                max_pos_id = int(df_raw['id'].max())
-
-                n_agg = _ingest_chunk(conn, df_raw, bin_cache)
-                advance_cursor(conn, device_id, max_pos_id)
-                cursors[device_id] = max_pos_id
 
                 chunks_done += 1
                 rows_done   += len(df_raw)
                 log.info(
                     f'dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-                    f'h3cells={n_agg:5d} | pos_id={max_pos_id} '
+                    f'h3cells={n_agg:5d} | pos_id={new_pos_id} '
                     f'| {(time.perf_counter()-t0)*1000:.0f}ms | cache={len(bin_cache)} cells'
                 )
 
