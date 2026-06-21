@@ -120,15 +120,45 @@ export async function setUserDeviceBlock(
  * transitional — relocates to the server-manager sync). server_id='traccar'
  * (the OIDC user's single Traccar); grants land as allow rows.
  */
-export async function importDevicesForUser(userId: number, devices: KmDevice[]): Promise<void> {
+/**
+ * Canonical km_devices upsert from a Traccar device list — the ONLY writer of the
+ * registry from Traccar. A NEW device enters DISABLED (coverage off) until an operator
+ * sets coverage; on CONFLICT only name + last_fixtime refresh. km_devices.disabled is the
+ * operator's coverage decision and is NEVER written from Traccar's device flag. Both the
+ * admin/scheduled sync and the per-user OIDC import funnel through here so the invariant
+ * lives in one place (the divergence between the two paths was the disabled-clobber bug).
+ */
+export async function upsertDevices(
+	serverId: string,
+	devices: { id: number; name?: string; lastUpdate?: string | null }[]
+): Promise<void> {
 	if (devices.length === 0) return;
 	await kmQuery(
-		`INSERT INTO km_devices (server_id, device_id, name, disabled)
-		 SELECT 'traccar', unnest($1::bigint[]), unnest($2::text[]), unnest($3::boolean[])
+		`INSERT INTO km_devices (server_id, device_id, name, disabled, last_fixtime)
+		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), true, unnest($4::timestamptz[])
 		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET name = EXCLUDED.name, disabled = EXCLUDED.disabled`,
-		[devices.map((d) => d.id), devices.map((d) => d.name), devices.map((d) => d.disabled)]
+		 DO UPDATE SET name = EXCLUDED.name,
+		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
+		[
+			serverId,
+			devices.map((d) => d.id),
+			devices.map((d) => d.name ?? `Device ${d.id}`),
+			devices.map((d) => d.lastUpdate ?? null)
+		]
 	);
+}
+
+/**
+ * OIDC-login device import: upsert the user's Traccar devices (canonical invariant via
+ * upsertDevices) AND record the user's access grants. The grant write is this function's
+ * distinct responsibility; the km_devices upsert is shared with the admin sync.
+ */
+export async function importDevicesForUser(
+	userId: number,
+	devices: { id: number; name?: string; lastUpdate?: string | null }[]
+): Promise<void> {
+	if (devices.length === 0) return;
+	await upsertDevices('traccar', devices);
 	await kmQuery(
 		`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 		 SELECT 'traccar', $1, unnest($2::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
@@ -159,28 +189,10 @@ export async function syncServerDevices(
 	}[];
 	const devices = Array.isArray(body) ? body.filter((d) => d && typeof d.id === 'number') : [];
 	if (devices.length === 0) return 0;
-	// Traccar's per-device lastUpdate = the device's latest position time → registry
-	// freshness (km_devices.last_fixtime). Captured here on refresh (login/scheduled)
-	// so a never-loaded device still shows activity; COALESCE keeps a prior
-	// value when Traccar reports none.
-	// A NEW device is inserted DISABLED (coverage off): we don't know the wanted
-	// date range at sync time, so nothing is exported until the operator sets coverage
-	// (PUT /api/devices/[id]/coverage). On CONFLICT we DO NOT touch `disabled` — that
-	// is the operator's coverage decision and a re-sync must never clobber it. Only
-	// name + last_fixtime refresh from Traccar.
-	await kmQuery(
-		`INSERT INTO km_devices (server_id, device_id, name, disabled, last_fixtime)
-		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), true, unnest($4::timestamptz[])
-		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET name = EXCLUDED.name,
-		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
-		[
-			serverId,
-			devices.map((d) => d.id),
-			devices.map((d) => d.name ?? `Device ${d.id}`),
-			devices.map((d) => d.lastUpdate ?? null)
-		]
-	);
+	// Admin/scheduled registry sync: name + last_fixtime (Traccar's lastUpdate) refresh;
+	// new devices enter disabled, existing devices' coverage decision untouched. The
+	// invariant + the SQL live in upsertDevices (shared with the OIDC-login import).
+	await upsertDevices(serverId, devices);
 	return devices.length;
 }
 

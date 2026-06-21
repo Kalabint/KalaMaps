@@ -150,7 +150,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
 			});
 			if (devicesResponse.ok) {
-				const devices: { id: number; name?: string; disabled?: boolean }[] =
+				const devices: { id: number; name?: string; lastUpdate?: string | null }[] =
 					await devicesResponse.json();
 				if (Array.isArray(devices)) {
 					await importDevicesForUser(
@@ -160,7 +160,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 							.map((d) => ({
 								id: d.id,
 								name: d.name ?? `Device ${d.id}`,
-								disabled: d.disabled ?? false
+								lastUpdate: d.lastUpdate ?? null
 							}))
 					);
 				}
