@@ -10,7 +10,23 @@
 		"sourceMap": true,
 		"strict": true,
 		"moduleResolution": "bundler"
-	}
+	},
+	// src/server.ts imports ../build/handler.js (the production HTTPS entry consuming the
+	// adapter-node output), which drags the whole build/ tree into the program — ~4k phantom
+	// "implicitly any" errors on the compiled chunks. `exclude` can't prune import-reachable
+	// files, so we exclude server.ts itself (it isn't type-checkable before a build exists).
+	// `exclude` OVERRIDES the extended config's exclude (TS does not merge), so its
+	// service-worker excludes are copied here too.
+	"exclude": [
+		"node_modules/**",
+		"src/server.ts",
+		"src/service-worker.js",
+		"src/service-worker/**/*.js",
+		"src/service-worker.ts",
+		"src/service-worker/**/*.ts",
+		"src/service-worker.d.ts",
+		"src/service-worker/**/*.d.ts"
+	]
 	// Path aliases are handled by https://svelte.dev/docs/kit/configuration#alias
 	// except $lib which is handled by https://svelte.dev/docs/kit/configuration#files
 	//
