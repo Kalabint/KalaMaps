@@ -1,15 +1,13 @@
-# App tier. Traccar lives in the separate backend stack;
-# the webservice and loader reach it as `traccar_server` over the shared
-# `kalamaps_backend` network. This stack's postgis holds the app's kalamaps_db.
 services:
   kalamaps_postgis:
     container_name: kalamaps_postgis
     build: ./postgis/build
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
       - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
@@ -18,10 +16,9 @@ services:
     networks:
       - kalamaps_network
     ports:
-      # 5446 on the host so it can run alongside the backend stack's postgis (5445 = traccar_db).
       - "5446:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER:-kalamaps_user} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -35,12 +32,18 @@ services:
       - "27155:3000"
     networks:
       - kalamaps_network
-      # reach the backend Traccar (OIDC token/userinfo + REST) as `traccar_server`
       - kalamaps_backend
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      - NODE_ENV=${NODE_ENV}
+      - NODE_ENV=${NODE_ENV:-development}
+      - POSTGRES_HOST=${POSTGRES_HOST:-kalamaps_postgis}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
+      - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
+      - TRACCAR_URL=${TRACCAR_URL:-http://traccar_server:8082}
     volumes:
       - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
@@ -51,10 +54,9 @@ services:
     container_name: kalamaps_fuposta
     build: ./future_position_stats
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      # consolidated onto kalamaps_db: reads despiked km_positions, writes km_h3_stats
-      # (pins the app DB explicitly; redundant now that POSTGRES_DB defaults to kalamaps_db)
       - KM_DB=kalamaps_db
     networks:
       - kalamaps_network
@@ -66,9 +68,9 @@ services:
   kalamaps_pruner:
     container_name: kalamaps_pruner
     build: ./pruner
-    # status API on :5002 is docker-network-only (the webservice is the only door)
     env_file:
-      - .env
+      - path: .env
+        required: false
     networks:
       - kalamaps_network
     restart: unless-stopped
@@ -79,20 +81,14 @@ services:
   kalamaps_loader:
     container_name: kalamaps_loader
     build: ./loader
-    # The Traccar client. Reads data sources from km_connections; idles until an
-    # enabled connection row has an api_url + service_token. In-process /health on
-    # :5003 (docker-network-only); the loop is PID 1, so a crash exits the
-    # container and Docker restarts it.
     env_file:
-      - .env
+      - path: .env
+        required: false
     networks:
       - kalamaps_network
-      # the loader is the Traccar REST client — reach the backend as `traccar_server`
       - kalamaps_backend
     restart: unless-stopped
     healthcheck:
-      # /health 503s when the loop hasn't ticked recently; restart-on-unhealthy
-      # needs an autoheal sidecar (restart:unless-stopped only acts on exit).
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5003/health', timeout=5)\""]
       interval: 60s
       timeout: 10s
@@ -105,8 +101,5 @@ services:
 networks:
   kalamaps_network:
     driver: bridge
-  # Shared, externally-managed network to the backend stack's Traccar.
-  # Owned by neither compose project (create once: docker network create
-  # kalamaps_backend), so a `compose down` in either stack can't strand the other.
   kalamaps_backend:
     external: true
