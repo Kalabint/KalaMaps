@@ -13,6 +13,7 @@ window boundaries), that the windowed resolved set is identical to the single
 pass — across several window sizes chosen to force >= 3 boundaries without
 starving on the warm-up.
 """
+
 import bisect
 import json
 import os
@@ -44,8 +45,10 @@ def _load(name):
     scenarios = json.load(open(FIXTURE, encoding="utf-8"))["scenarios"]
     if name not in scenarios:
         pytest.skip(f"scenario {name} not in corpus fixture")
-    return [DPoint(r["id"], _epoch(r["fixtime"]), r["lon"], r["lat"],
-                   r["speed_kmh"], r["acc"]) for r in scenarios[name]]
+    return [
+        DPoint(r["id"], _epoch(r["fixtime"]), r["lon"], r["lat"], r["speed_kmh"], r["acc"])
+        for r in scenarios[name]
+    ]
 
 
 def _windowed(pts, window_rows, lookback_s, horizon):
@@ -68,7 +71,7 @@ def _windowed(pts, window_rows, lookback_s, horizon):
             frontier = 0
             anchor = ordered[0].t
         start = bisect.bisect_left(times, anchor - lookback_s)
-        window = ordered[start:start + window_rows]
+        window = ordered[start : start + window_rows]
         if len(window) < 2:
             break
         res = despike(window)

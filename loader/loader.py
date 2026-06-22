@@ -46,12 +46,13 @@ Env:
     LOADER_API_PORT           in-process /health port (default 5003)
     LOADER_HEALTH_STALE_S     /health 503 when the loop hasn't ticked in this long
 """
+
 import json
+import logging
 import os
 import signal
 import threading
 import time
-import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -59,8 +60,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import psycopg2
 import psycopg2.extras
 import requests
-
-from despike import despike, DPoint, DespikeConfig
+from despike import DespikeConfig, DPoint, despike
 
 logging.basicConfig(
     level=logging.INFO,
@@ -126,9 +126,9 @@ SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness; updated each loop + per device
-_rr_last = None           # round-robin pointer: (server_id, device) of the last chunk
-                          # serviced; next pick is the device after it. In-memory only —
-                          # a restart just begins the cycle afresh, which is harmless.
+_rr_last = None  # round-robin pointer: (server_id, device) of the last chunk
+# serviced; next pick is the device after it. In-memory only —
+# a restart just begins the cycle afresh, which is harmless.
 
 
 def _handle_signal(sig, _frame):
@@ -143,6 +143,7 @@ signal.signal(signal.SIGTERM, _handle_signal)
 
 # ── in-process /health (readiness; the loop is PID 1 so a crash exits) ──────────
 
+
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path.rstrip("/") not in ("", "/health"):
@@ -154,8 +155,9 @@ class _HealthHandler(BaseHTTPRequestHandler):
         self.send_response(200 if ok else 503)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"status": "ok" if ok else "stale",
-                                     "loop_age_s": round(age, 1)}).encode())
+        self.wfile.write(
+            json.dumps({"status": "ok" if ok else "stale", "loop_age_s": round(age, 1)}).encode()
+        )
 
     def log_message(self, *_a):  # silence per-request logging
         pass
@@ -175,6 +177,7 @@ def _tick():
 
 # ── DB ───────────────────────────────────────────────────────────────────────
 
+
 def connect():
     c = psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
     # naive-UTC convention: pin the session tz so EXTRACT(EPOCH FROM fixtime) and
@@ -187,6 +190,7 @@ def connect():
 
 # ── time helpers (naive↔aware boundary; both ends UTC) ─────────────────────────
 
+
 def _parse_fixtime(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
@@ -196,6 +200,7 @@ def _to_naive(dt_aware):
 
 
 # ── Traccar REST (per connection) ──────────────────────────────────────────────
+
 
 def traccar_get(conn, path, params=None):
     r = requests.get(
@@ -213,6 +218,7 @@ def traccar_get(conn, path, params=None):
 
 
 # ── control plane ──────────────────────────────────────────────────────────────
+
 
 def bootstrap(km):
     with open(SCHEMA_FILE) as f:
@@ -267,8 +273,11 @@ def server_devices(km, server_id):
     synced devices default to disabled, so an export only starts once the operator
     sets coverage (we don't know the wanted date range at sync time)."""
     with km.cursor() as cur:
-        cur.execute("SELECT device_id FROM km_devices WHERE server_id = %s AND NOT disabled "
-                    "ORDER BY device_id", (server_id,))
+        cur.execute(
+            "SELECT device_id FROM km_devices WHERE server_id = %s AND NOT disabled "
+            "ORDER BY device_id",
+            (server_id,),
+        )
         rows = cur.fetchall()
     km.commit()
     return [r[0] for r in rows]
@@ -296,6 +305,7 @@ def heartbeat(km, detail):
 
 # ── fetch + upsert ─────────────────────────────────────────────────────────────
 
+
 def _row(server_id, device, p):
     """One Traccar position dict → an INSERT tuple, or None if it lacks the
     load-bearing fields or is a null-island (0,0) no-fix sentinel. Verbatim
@@ -304,14 +314,21 @@ def _row(server_id, device, p):
     if lat is None or lon is None or not p.get("fixTime"):
         return None
     if lat == 0 and lon == 0:
-        return None   # (0,0) is the GPS no-fix sentinel, never a real position;
-                      # drop at ingest so it never reaches km_positions / h3 / despike
+        return None  # (0,0) is the GPS no-fix sentinel, never a real position;
+        # drop at ingest so it never reaches km_positions / h3 / despike
     fix = _to_naive(_parse_fixtime(p["fixTime"]))
     attrs = p.get("attributes")
     return (
-        server_id, p["id"], device, fix,
-        lon, lat,   # → ST_MakePoint(lon, lat)
-        p.get("speed"), p.get("course"), p.get("altitude"), p.get("accuracy"),
+        server_id,
+        p["id"],
+        device,
+        fix,
+        lon,
+        lat,  # → ST_MakePoint(lon, lat)
+        p.get("speed"),
+        p.get("course"),
+        p.get("altitude"),
+        p.get("accuracy"),
         json.dumps(attrs) if attrs is not None else None,
     )
 
@@ -352,8 +369,9 @@ def fetch_range(km, conn, device, frm_aware, to_aware):
         if _stop:
             break
         hi = min(lo + FETCH_WINDOW, to_aware)
-        batch = traccar_get(conn, "/positions", {
-            "deviceId": device, "from": lo.isoformat(), "to": hi.isoformat()})
+        batch = traccar_get(
+            conn, "/positions", {"deviceId": device, "from": lo.isoformat(), "to": hi.isoformat()}
+        )
         total += _upsert_batch(km, conn["server_id"], device, batch)
         _tick()
         lo = hi
@@ -362,11 +380,14 @@ def fetch_range(km, conn, device, frm_aware, to_aware):
 
 # ── cursor (km_loader_state; fixtime is master, id is the tiebreak) ────────────
 
+
 def coverage_window(km, server_id, device):
     """The device's coverage as a timedelta, or None = full history (now-all)."""
     with km.cursor() as cur:
-        cur.execute("SELECT coverage_window FROM km_devices "
-                    "WHERE server_id=%s AND device_id=%s", (server_id, device))
+        cur.execute(
+            "SELECT coverage_window FROM km_devices WHERE server_id=%s AND device_id=%s",
+            (server_id, device),
+        )
         row = cur.fetchone()
     km.commit()
     return row[0] if row and row[0] is not None else None
@@ -377,16 +398,23 @@ def load_state(km, server_id, device):
     with km.cursor() as cur:
         cur.execute(
             "SELECT backfill_at, despiked_fixtime, despiked_id, earliest_fixtime "
-            "FROM km_loader_state WHERE server_id=%s AND deviceid=%s", (server_id, device))
+            "FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
         row = cur.fetchone()
     km.commit()
     if not row:
         return None
-    return {"backfill_at": row[0], "despiked_fixtime": row[1],
-            "despiked_id": row[2], "earliest_fixtime": row[3]}
+    return {
+        "backfill_at": row[0],
+        "despiked_fixtime": row[1],
+        "despiked_id": row[2],
+        "earliest_fixtime": row[3],
+    }
 
 
 # ── despike pass (verdict applied in place; frontier derived; windowed) ─────────
+
 
 def _despike_window(km, server_id, device, horizon):
     """Despike ONE bounded row window at the current frontier. Returns
@@ -401,21 +429,24 @@ def _despike_window(km, server_id, device, horizon):
         cur.execute(
             "SELECT max(id) FROM km_positions "
             "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
-            (server_id, device))
+            (server_id, device),
+        )
         frontier = cur.fetchone()[0] or 0
         # dwell context: start a lookback before the frontier fix (or the earliest
         # row when nothing is resolved yet).
         cur.execute(
             "SELECT EXTRACT(EPOCH FROM fixtime) FROM km_positions "
             "WHERE server_id=%s AND deviceid=%s AND id=%s",
-            (server_id, device, frontier))
+            (server_id, device, frontier),
+        )
         a = cur.fetchone()
         anchor = float(a[0]) if a and a[0] is not None else None
         if anchor is None:
             cur.execute(
                 "SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM km_positions "
                 "WHERE server_id=%s AND deviceid=%s",
-                (server_id, device))
+                (server_id, device),
+            )
             m = cur.fetchone()
             anchor = float(m[0]) if m and m[0] is not None else None
         if anchor is None:
@@ -427,14 +458,24 @@ def _despike_window(km, server_id, device, horizon):
                WHERE server_id=%s AND deviceid=%s AND fixtime >= to_timestamp(%s)
                ORDER BY fixtime, id
                LIMIT %s""",
-            (server_id, device, anchor - DESPIKE_LOOKBACK_S, DESPIKE_WINDOW_ROWS))
+            (server_id, device, anchor - DESPIKE_LOOKBACK_S, DESPIKE_WINDOW_ROWS),
+        )
         src = cur.fetchall()
     km.commit()
     if len(src) < 2:
         return 0, 0, Counter(), False
 
-    pts = [DPoint(r[0], float(r[1]), float(r[2]), float(r[3]),
-                  (r[4] or 0.0) * KNOTS_TO_KMH, float(r[5] or 0.0)) for r in src]
+    pts = [
+        DPoint(
+            r[0],
+            float(r[1]),
+            float(r[2]),
+            float(r[3]),
+            (r[4] or 0.0) * KNOTS_TO_KMH,
+            float(r[5] or 0.0),
+        )
+        for r in src
+    ]
     res = despike(pts)
     reason_by_id = {p.id: reason for p, reason in res.rejects}
 
@@ -458,24 +499,33 @@ def _despike_window(km, server_id, device, horizon):
     spike_ids = [pid for pid in resolved if pid in reason_by_id]
     with km.cursor() as cur:
         if clean_ids:
-            cur.execute("UPDATE km_positions SET is_spike=false "
-                        "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
-                        (server_id, device, clean_ids))
+            cur.execute(
+                "UPDATE km_positions SET is_spike=false "
+                "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
+                (server_id, device, clean_ids),
+            )
         if spike_ids:
-            cur.execute("UPDATE km_positions SET is_spike=true "
-                        "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
-                        (server_id, device, spike_ids))
+            cur.execute(
+                "UPDATE km_positions SET is_spike=true "
+                "WHERE server_id=%s AND deviceid=%s AND id = ANY(%s)",
+                (server_id, device, spike_ids),
+            )
     km.commit()
     # advance the despike edge in km_loader_state (fixtime master, id tiebreak):
     # consumers read clean rows at or below it.
     with km.cursor() as cur:
-        cur.execute("SELECT max(fixtime) FROM km_positions "
-                    "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
-                    (server_id, device))
+        cur.execute(
+            "SELECT max(fixtime) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+            (server_id, device),
+        )
         dfix = cur.fetchone()[0]
         if dfix is not None:
-            cur.execute("SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
-                        "AND is_spike IS NOT NULL AND fixtime=%s", (server_id, device, dfix))
+            cur.execute(
+                "SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+                "AND is_spike IS NOT NULL AND fixtime=%s",
+                (server_id, device, dfix),
+            )
             did = cur.fetchone()[0] or 0
             cur.execute(
                 """INSERT INTO km_loader_state (server_id, deviceid, despiked_fixtime, despiked_id, updated_at)
@@ -485,7 +535,8 @@ def _despike_window(km, server_id, device, horizon):
                      despiked_id = CASE WHEN EXCLUDED.despiked_fixtime >= COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp)
                                         THEN EXCLUDED.despiked_id ELSE km_loader_state.despiked_id END,
                      updated_at = now()""",
-                (server_id, device, dfix, did))
+                (server_id, device, dfix, did),
+            )
     km.commit()
     return len(clean_ids), len(spike_ids), Counter(reason_by_id[pid] for pid in spike_ids), True
 
@@ -509,24 +560,31 @@ def despike_device(km, server_id, device, now_ts):
         if not advanced:
             break
     if total_spike:
-        log.info(f"{server_id}/{device}: despike flagged {total_spike} spikes "
-                 f"{dict(counts)}, cleared {total_clean}")
+        log.info(
+            f"{server_id}/{device}: despike flagged {total_spike} spikes "
+            f"{dict(counts)}, cleared {total_clean}"
+        )
     return total_clean, total_spike
 
 
 # ── deep backward backfill (now-all coverage; back→front, crash-safe) ───────────
+
 
 def probe_earliest(conn, device):
     """The device's earliest fixtime in Traccar via reports/summary (aggregate;
     never materialises raw positions — unlike /positions, which streams the whole
     range and OOMs). Returns a naive-UTC datetime, or None if the device has no
     data. One call per device; the result is cached in km_loader_state."""
-    rows = traccar_get(conn, "/reports/summary", {
-        "deviceId": device,
-        "from": "2000-01-01T00:00:00.000Z",
-        "to": datetime.now(timezone.utc).isoformat(),
-        "daily": "false",
-    })
+    rows = traccar_get(
+        conn,
+        "/reports/summary",
+        {
+            "deviceId": device,
+            "from": "2000-01-01T00:00:00.000Z",
+            "to": datetime.now(timezone.utc).isoformat(),
+            "daily": "false",
+        },
+    )
     if not rows or not rows[0].get("startTime"):
         return None
     return _to_naive(_parse_fixtime(rows[0]["startTime"]))
@@ -543,7 +601,8 @@ def cache_earliest(km, server_id, device, earliest_naive):
                VALUES (%s,%s,%s, now())
                ON CONFLICT (server_id, deviceid) DO UPDATE
                SET earliest_fixtime = EXCLUDED.earliest_fixtime, updated_at = now()""",
-            (server_id, device, earliest_naive))
+            (server_id, device, earliest_naive),
+        )
     km.commit()
 
 
@@ -552,8 +611,11 @@ def position_extent(km, server_id, device):
     for an empty buffer. The derived bottom/top edge; replaces the stored swept_floor cursor
     (a stored cursor desyncs from manual deletes)."""
     with km.cursor() as cur:
-        cur.execute("SELECT min(fixtime), max(fixtime) FROM km_positions "
-                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        cur.execute(
+            "SELECT min(fixtime), max(fixtime) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
         lo, hi = cur.fetchone()
     km.commit()
     return lo, hi
@@ -586,21 +648,26 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     server_id = conn["server_id"]
     lo_aware = lo_naive.replace(tzinfo=timezone.utc)
     hi_aware = hi_naive.replace(tzinfo=timezone.utc)
-    batch = traccar_get(conn, "/positions", {
-        "deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()})
+    batch = traccar_get(
+        conn,
+        "/positions",
+        {"deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()},
+    )
     rows = [r for r in (_row(server_id, device, p) for p in batch) if r is not None]
     if rows:
         with km.cursor() as cur:
             _upsert_rows(cur, rows)
-        km.commit()   # raw committed once; despike then resolves it block by block
+        km.commit()  # raw committed once; despike then resolves it block by block
 
     block_lo = lo_naive
     while block_lo < hi_naive and not _stop:
         block_hi = min(block_lo + PROCESS_BLOCK, hi_naive)
         advanced = _despike_block(km, server_id, device, block_lo, block_hi)
         _tick()
-        bump_heartbeat(km)   # per-block commit boundary → keep the System dot alive through a long window
-        if advanced <= block_lo:   # forward-progress guard (advance is always > block_lo)
+        bump_heartbeat(
+            km
+        )  # per-block commit boundary → keep the System dot alive through a long window
+        if advanced <= block_lo:  # forward-progress guard (advance is always > block_lo)
             break
         block_lo = advanced
     return len(rows)
@@ -625,12 +692,22 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
                WHERE server_id=%s AND deviceid=%s
                  AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)
                ORDER BY fixtime, id""",
-            (server_id, device, lo_t - DESPIKE_LOOKBACK_S, hi_t + BACKFILL_LEADOUT_S))
+            (server_id, device, lo_t - DESPIKE_LOOKBACK_S, hi_t + BACKFILL_LEADOUT_S),
+        )
         src = cur.fetchall()
         if len(src) >= 2:
-            pts = [DPoint(r[0], float(r[1]), float(r[2]), float(r[3]),
-                          (r[4] or 0.0) * KNOTS_TO_KMH, float(r[5] or 0.0)) for r in src]
-            pending = {r[0] for r in src if r[6] is None}   # is_spike IS NULL = not yet resolved
+            pts = [
+                DPoint(
+                    r[0],
+                    float(r[1]),
+                    float(r[2]),
+                    float(r[3]),
+                    (r[4] or 0.0) * KNOTS_TO_KMH,
+                    float(r[5] or 0.0),
+                )
+                for r in src
+            ]
+            pending = {r[0] for r in src if r[6] is None}  # is_spike IS NULL = not yet resolved
             res = despike(pts)
             reason_by_id = {p.id: reason for p, reason in res.rejects}
             cutoff = hi_t
@@ -649,13 +726,22 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
             clean_ids = [pid for pid in commit if pid not in reason_by_id]
             spike_ids = [pid for pid in commit if pid in reason_by_id]
             if clean_ids:
-                cur.execute("UPDATE km_positions SET is_spike=false WHERE server_id=%s AND deviceid=%s "
-                            "AND id = ANY(%s) AND is_spike IS NULL", (server_id, device, clean_ids))
+                cur.execute(
+                    "UPDATE km_positions SET is_spike=false WHERE server_id=%s AND deviceid=%s "
+                    "AND id = ANY(%s) AND is_spike IS NULL",
+                    (server_id, device, clean_ids),
+                )
             if spike_ids:
-                cur.execute("UPDATE km_positions SET is_spike=true WHERE server_id=%s AND deviceid=%s "
-                            "AND id = ANY(%s) AND is_spike IS NULL", (server_id, device, spike_ids))
-        cur.execute("UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
-                    "WHERE server_id=%s AND deviceid=%s", (advance_to, server_id, device))
+                cur.execute(
+                    "UPDATE km_positions SET is_spike=true WHERE server_id=%s AND deviceid=%s "
+                    "AND id = ANY(%s) AND is_spike IS NULL",
+                    (server_id, device, spike_ids),
+                )
+        cur.execute(
+            "UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
+            "WHERE server_id=%s AND deviceid=%s",
+            (advance_to, server_id, device),
+        )
     km.commit()
     return advance_to
 
@@ -675,12 +761,15 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
 # loader's trim_windows drop-on-shrink — together they replace the old swept_floor/clamp
 # machinery. Live positions come from the Traccar WS relay, not here.
 
+
 def catch_up_target(km, server_id, device):
     """(target, priority): the device's last known point (km_devices.last_fixtime →
     naive UTC) and its high-priority flag. (None, prio) when last_fixtime is unknown."""
     with km.cursor() as cur:
-        cur.execute("SELECT last_fixtime, priority FROM km_devices "
-                    "WHERE server_id=%s AND device_id=%s", (server_id, device))
+        cur.execute(
+            "SELECT last_fixtime, priority FROM km_devices WHERE server_id=%s AND device_id=%s",
+            (server_id, device),
+        )
         row = cur.fetchone()
     km.commit()
     prio = bool(row[1]) if row else False
@@ -721,14 +810,15 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
         cursor = st["despiked_fixtime"] if (st and st["despiked_fixtime"] is not None) else floor
     plo, _ = position_extent(km, server_id, device)
     if plo is not None and floor < plo:
-        cursor = floor                                 # grow: re-include the range below MIN
+        cursor = floor  # grow: re-include the range below MIN
     with km.cursor() as cur:
         cur.execute(
             """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, updated_at)
                VALUES (%s,%s,%s, now())
                ON CONFLICT (server_id, deviceid)
                DO UPDATE SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
-            (server_id, device, cursor))
+            (server_id, device, cursor),
+        )
     km.commit()
     return cursor
 
@@ -756,15 +846,20 @@ def update_despiked_frontier(km, server_id, device):
     max (is_spike IS NOT NULL) fixtime. The catch-up chunk despikes inline, so consumers
     (pruner: is_spike=false AND id <= despiked_id) only see the rows once this advances."""
     with km.cursor() as cur:
-        cur.execute("SELECT max(fixtime) FROM km_positions "
-                    "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
-                    (server_id, device))
+        cur.execute(
+            "SELECT max(fixtime) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+            (server_id, device),
+        )
         dfix = cur.fetchone()[0]
         if dfix is None:
             km.commit()
             return
-        cur.execute("SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
-                    "AND is_spike IS NOT NULL AND fixtime=%s", (server_id, device, dfix))
+        cur.execute(
+            "SELECT max(id) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+            "AND is_spike IS NOT NULL AND fixtime=%s",
+            (server_id, device, dfix),
+        )
         did = cur.fetchone()[0] or 0
         cur.execute(
             """INSERT INTO km_loader_state (server_id, deviceid, despiked_fixtime, despiked_id, updated_at)
@@ -774,7 +869,8 @@ def update_despiked_frontier(km, server_id, device):
                  despiked_id = CASE WHEN EXCLUDED.despiked_fixtime >= COALESCE(km_loader_state.despiked_fixtime,'-infinity'::timestamp)
                                     THEN EXCLUDED.despiked_id ELSE km_loader_state.despiked_id END,
                  updated_at = now()""",
-            (server_id, device, dfix, did))
+            (server_id, device, dfix, did),
+        )
     km.commit()
 
 
@@ -786,7 +882,7 @@ def catch_up_chunk(km, conn, device, now_ts, cursor, target):
     server_id = conn["server_id"]
     hi = min(cursor + FETCH_WINDOW, target)
     n = _backfill_chunk(km, conn, device, cursor, hi)
-    update_despiked_frontier(km, server_id, device)    # publish the resolved frontier for consumers
+    update_despiked_frontier(km, server_id, device)  # publish the resolved frontier for consumers
     return n
 
 
@@ -800,7 +896,7 @@ def run_tick(km, now_ts):
     tick. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks promptly
     instead of sleeping the full steady-state tick."""
     now_aware = datetime.now(timezone.utc)
-    work = []   # [prio_rank, cursor, conn, device, target]
+    work = []  # [prio_rank, cursor, conn, device, target]
     for conn in data_sources(km):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
@@ -829,9 +925,12 @@ def run_tick(km, now_ts):
     # so one sort holds for the whole drain.
     work.sort(key=lambda w: (w[0], w[2]["server_id"], w[3]))
     while work and not _stop and time.monotonic() < deadline:
-        pool = [w for w in work if w[0] == 0] or work   # a priority device preempts (may hog)
-        item = (next((w for w in pool if (w[2]["server_id"], w[3]) > _rr_last), pool[0])
-                if _rr_last is not None else pool[0])
+        pool = [w for w in work if w[0] == 0] or work  # a priority device preempts (may hog)
+        item = (
+            next((w for w in pool if (w[2]["server_id"], w[3]) > _rr_last), pool[0])
+            if _rr_last is not None
+            else pool[0]
+        )
         _prio, cursor, conn, device, target = item
         _rr_last = (conn["server_id"], device)
         _tick()
@@ -852,7 +951,7 @@ def run_tick(km, now_ts):
             continue
         st = load_state(km, conn["server_id"], device)
         new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
-        if new_cursor >= target or new_cursor <= cursor:   # caught up, or no progress (gap guard)
+        if new_cursor >= target or new_cursor <= cursor:  # caught up, or no progress (gap guard)
             work.remove(item)
         else:
             item[1] = new_cursor
@@ -873,9 +972,11 @@ def reap_below(km, server_id, device, cutoff_naive):
     # Lazy: skip the reconstruction scan until a full band has aged below the cutoff (raw may
     # trail the window by up to one band — harmless, and keeps this off the per-tick hot path).
     with km.cursor() as cur:
-        cur.execute("SELECT 1 FROM km_positions WHERE server_id=%s AND deviceid=%s "
-                    "AND fixtime < %s LIMIT 1",
-                    (server_id, device, cutoff_naive - timedelta(seconds=band)))
+        cur.execute(
+            "SELECT 1 FROM km_positions WHERE server_id=%s AND deviceid=%s "
+            "AND fixtime < %s LIMIT 1",
+            (server_id, device, cutoff_naive - timedelta(seconds=band)),
+        )
         gate = cur.fetchone()
     km.commit()
     if gate is None:
@@ -900,9 +1001,21 @@ def reap_below(km, server_id, device, cutoff_naive):
                WHERE p.server_id=%s AND p.deviceid=%s AND p.is_spike IS NOT NULL
                  AND p.fixtime < %s
                  AND floor(EXTRACT(EPOCH FROM p.fixtime)/%s) IN (SELECT b FROM ok)""",
-            (band, server_id, device, cutoff_naive,
-             band, server_id, device, cutoff_naive,
-             server_id, device, cutoff_naive, band))
+            (
+                band,
+                server_id,
+                device,
+                cutoff_naive,
+                band,
+                server_id,
+                device,
+                cutoff_naive,
+                server_id,
+                device,
+                cutoff_naive,
+                band,
+            ),
+        )
         n = cur.rowcount
     km.commit()
     return n
@@ -944,7 +1057,9 @@ def retention(km):
                 break
             total += reap_below(km, conn["server_id"], device, cutoff)
     if total:
-        log.info(f"retention: reaped {total} rows (fixtime >{RETENTION_DAYS:.0f}d old, archived in km_pruned)")
+        log.info(
+            f"retention: reaped {total} rows (fixtime >{RETENTION_DAYS:.0f}d old, archived in km_pruned)"
+        )
 
 
 def reconcile_disabled(km):
@@ -964,21 +1079,26 @@ def reconcile_disabled(km):
                  JOIN km_devices d ON d.server_id = p.server_id AND d.device_id = p.deviceid
                  WHERE d.disabled
                  LIMIT %s)""",
-            (cap,))
+            (cap,),
+        )
         pos = cur.rowcount
         cur.execute(
             """DELETE FROM km_loader_state ls USING km_devices d
                WHERE d.disabled AND d.server_id = ls.server_id AND d.device_id = ls.deviceid
                  AND NOT EXISTS (SELECT 1 FROM km_positions p
-                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid)""")
+                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid)"""
+        )
         st = cur.rowcount
     km.commit()
     if pos or st:
-        log.info(f"reconcile_disabled: purged {pos} km_positions + {st} km_loader_state rows (disabled devices)")
+        log.info(
+            f"reconcile_disabled: purged {pos} km_positions + {st} km_loader_state rows (disabled devices)"
+        )
     return pos >= cap
 
 
 # ── jobs (loader.fetch demand path) ────────────────────────────────────────────
+
 
 def claim_job(km):
     with km.cursor() as cur:
@@ -1005,8 +1125,10 @@ def job_cancelled(km, job_id):
 
 def finish_job(km, job_id, status, result):
     with km.cursor() as cur:
-        cur.execute("UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
-                    (status, json.dumps(result), job_id))
+        cur.execute(
+            "UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
+            (status, json.dumps(result), job_id),
+        )
     km.commit()
 
 
@@ -1014,8 +1136,11 @@ def run_fetch(km, job_id, params, now_ts):
     """loader.fetch {device_ids?, from?, to?, full_history?}: page the range into
     km_positions across all enabled connections, despike, finish. done = go-ahead."""
     want = set(params.get("device_ids") or [])
-    to_aware = (_parse_fixtime(params["to"]).astimezone(timezone.utc)
-                if params.get("to") else datetime.now(timezone.utc))
+    to_aware = (
+        _parse_fixtime(params["to"]).astimezone(timezone.utc)
+        if params.get("to")
+        else datetime.now(timezone.utc)
+    )
     if params.get("from"):
         frm_aware = _parse_fixtime(params["from"]).astimezone(timezone.utc)
     elif params.get("full_history"):
@@ -1039,6 +1164,7 @@ def run_fetch(km, job_id, params, now_ts):
 
 # ── main loop ──────────────────────────────────────────────────────────────────
 
+
 def main():
     log.info("Loader starting")
     start_health_server()
@@ -1053,8 +1179,14 @@ def main():
 
             job = claim_job(km)
             srcs = data_sources(km)
-            heartbeat(km, {"tick_s": settings["tick_s"], "sources": len(srcs),
-                           "current_job": job[0] if job else None})
+            heartbeat(
+                km,
+                {
+                    "tick_s": settings["tick_s"],
+                    "sources": len(srcs),
+                    "current_job": job[0] if job else None,
+                },
+            )
 
             if job:
                 job_id, _kind, params = job
@@ -1075,12 +1207,14 @@ def main():
 
             t0 = time.perf_counter()
             inserted, busy = run_tick(km, now_ts)
-            trim_windows(km)                       # drop-on-shrink: rolling now-window trim (always on)
-            purging = reconcile_disabled(km)       # OFF = kill raw + cursor for disabled devices
+            trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
+            purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
             if settings["retention_enabled"]:
-                retention(km)                      # now-all raw-buffer cap (opt-in)
-            log.info(f"tick: +{inserted} positions in {(time.perf_counter()-t0)*1000:.0f}ms"
-                     + (" (catching up)" if busy else ""))
+                retention(km)  # now-all raw-buffer cap (opt-in)
+            log.info(
+                f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
+                + (" (catching up)" if busy else "")
+            )
             time.sleep(BACKFILL_BUSY_SLEEP_S if (busy or purging) else settings["tick_s"])
 
         except psycopg2.Error as e:

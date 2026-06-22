@@ -1,14 +1,13 @@
 import math
 
 import h3
-from flask import Blueprint, jsonify, request
-
 import h3_utils
 from db import get_conn
-from stats import H3_RES, N_FLOOR
+from flask import Blueprint, jsonify, request
 from speed_lookup import _gap_fill
+from stats import H3_RES, N_FLOOR
 
-bp_route_eta = Blueprint('bp_route_eta', __name__)
+bp_route_eta = Blueprint("bp_route_eta", __name__)
 
 SQL_ROUTE_ETA = """
 WITH
@@ -70,25 +69,25 @@ LEFT   JOIN t3 ON t3.cell = rc.cell
 """
 
 
-@bp_route_eta.route('/route-eta', methods=['POST'])
+@bp_route_eta.route("/route-eta", methods=["POST"])
 def route_eta():
-    body   = request.get_json(force=True, silent=True) or {}
-    coords = body.get('coords')
+    body = request.get_json(force=True, silent=True) or {}
+    coords = body.get("coords")
     if not coords or len(coords) < 2:
-        return jsonify({'error': 'coords must be a list of at least 2 [lon, lat] pairs'}), 400
+        return jsonify({"error": "coords must be a list of at least 2 [lon, lat] pairs"}), 400
 
     osrm_speed_kmh: float | None = None
     try:
-        d_s = float(body['osrm_duration_s'])
-        d_m = float(body['osrm_distance_m'])
+        d_s = float(body["osrm_duration_s"])
+        d_m = float(body["osrm_distance_m"])
         if d_s > 0:
             osrm_speed_kmh = (d_m / d_s) * 3.6
     except (KeyError, TypeError, ValueError):
         pass
 
-    segments     = []
-    seg_cell_full: list[int | None]   = []
-    seg_dist_full: list[float]        = []
+    segments = []
+    seg_cell_full: list[int | None] = []
+    seg_dist_full: list[float] = []
 
     for i in range(len(coords) - 1):
         lon1, lat1 = coords[i]
@@ -98,21 +97,21 @@ def route_eta():
         if d < 0.1:
             seg_cell_full.append(None)
             continue
-        b              = h3_utils.bearing(lat1, lon1, lat2, lon2)
-        cell_str       = h3.latlng_to_cell(lat1, lon1, H3_RES)
-        centers        = h3_utils.cell_bin_centers(cell_str)
+        b = h3_utils.bearing(lat1, lon1, lat2, lon2)
+        cell_str = h3.latlng_to_cell(lat1, lon1, H3_RES)
+        centers = h3_utils.cell_bin_centers(cell_str)
         dbin_a, dbin_b = h3_utils.bin_pair(b, centers)
-        cell_int       = int(cell_str, 16)
+        cell_int = int(cell_str, 16)
         seg_cell_full.append(cell_int)
         segments.append((cell_int, dbin_a, dbin_b, d))
 
     if not segments:
-        return jsonify({'error': 'Route too short'}), 400
+        return jsonify({"error": "Route too short"}), 400
 
-    ordered_cells: list[int]        = []
-    cell_dbin:     dict[int, tuple] = {}
-    cell_dist:     dict[int, float] = {}
-    seen:          set[int]         = set()
+    ordered_cells: list[int] = []
+    cell_dbin: dict[int, tuple] = {}
+    cell_dist: dict[int, float] = {}
+    seen: set[int] = set()
 
     for cell_int, dbin_a, dbin_b, dist_m in segments:
         if cell_int not in seen:
@@ -122,8 +121,8 @@ def route_eta():
         cell_dist[cell_int] = cell_dist.get(cell_int, 0.0) + dist_m
 
     total_cells = len(ordered_cells)
-    values_str  = ',\n    '.join(
-        f'({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)'
+    values_str = ",\n    ".join(
+        f"({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)"
         for c in ordered_cells
     )
 
@@ -140,11 +139,11 @@ def route_eta():
     for cell_int, dist_m, speed_kmh, tier, m2, n_all in db_rows:
         ss = speed_kmh * n_all if (speed_kmh is not None and n_all) else None
         db_results[cell_int] = {
-            'speed_kmh': speed_kmh,
-            'tier':      tier,
-            'm2':        m2,
-            'n':         n_all,
-            'ss':        ss,
+            "speed_kmh": speed_kmh,
+            "tier": tier,
+            "m2": m2,
+            "n": n_all,
+            "ss": ss,
         }
         if speed_kmh is not None:
             cells_matched += 1
@@ -155,13 +154,13 @@ def route_eta():
             result = [v if v is not None else fallback for v in result]
         return result
 
-    speeds = _fill([db_results.get(c, {}).get('speed_kmh') for c in ordered_cells], osrm_speed_kmh)
-    dists  = [cell_dist[c] for c in ordered_cells]
+    speeds = _fill([db_results.get(c, {}).get("speed_kmh") for c in ordered_cells], osrm_speed_kmh)
+    dists = [cell_dist[c] for c in ordered_cells]
 
     if all(s is None for s in speeds):
-        return jsonify({'error': 'No historical speed data for this route'}), 404
+        return jsonify({"error": "No historical speed data for this route"}), 404
 
-    eta_s       = 0.0
+    eta_s = 0.0
     w_speed_sum = 0.0
     w_speed_den = 0.0
 
@@ -171,46 +170,53 @@ def route_eta():
         s = speed or 0.0
         if s <= 0:
             continue
-        speed_ms     = s / 3.6
-        eta_s       += dist / speed_ms
+        speed_ms = s / 3.6
+        eta_s += dist / speed_ms
         w_speed_sum += s * dist
         w_speed_den += dist
 
-        cell_int  = ordered_cells[i]
-        cell_hex  = hex(cell_int)[2:]
+        cell_int = ordered_cells[i]
+        cell_hex = hex(cell_int)[2:]
         r8_parent = int(h3.cell_to_parent(cell_hex, 8), 16)
-        g = r8_groups.setdefault(r8_parent, {
-            'm2_sum': 0.0, 'ss2n_sum': 0.0,
-            'n': 0, 'ss': 0.0, 'dist': 0.0, 'valid': False,
-        })
-        g['dist'] += dist
+        g = r8_groups.setdefault(
+            r8_parent,
+            {
+                "m2_sum": 0.0,
+                "ss2n_sum": 0.0,
+                "n": 0,
+                "ss": 0.0,
+                "dist": 0.0,
+                "valid": False,
+            },
+        )
+        g["dist"] += dist
 
-        r  = db_results.get(cell_int, {})
-        m2 = r.get('m2')
-        n  = r.get('n') or 0
-        ss = r.get('ss')
+        r = db_results.get(cell_int, {})
+        m2 = r.get("m2")
+        n = r.get("n") or 0
+        ss = r.get("ss")
         if m2 is not None and n > 1 and ss is not None:
-            g['m2_sum']   += m2
-            g['ss2n_sum'] += ss * ss / n
-            g['n']        += n
-            g['ss']       += ss
-            g['valid']     = True
+            g["m2_sum"] += m2
+            g["ss2n_sum"] += ss * ss / n
+            g["n"] += n
+            g["ss"] += ss
+            g["valid"] = True
 
     route_var = 0.0
     for g in r8_groups.values():
-        if not g['valid'] or g['n'] <= 1 or g['dist'] <= 0:
+        if not g["valid"] or g["n"] <= 1 or g["dist"] <= 0:
             continue
-        m2_combined = g['m2_sum'] + g['ss2n_sum'] - g['ss'] ** 2 / g['n']
+        m2_combined = g["m2_sum"] + g["ss2n_sum"] - g["ss"] ** 2 / g["n"]
         if m2_combined <= 0:
             continue
-        var_ms2    = (m2_combined / (g['n'] - 1)) / (3.6 ** 2)
-        mean_ms    = (g['ss'] / g['n']) / 3.6
+        var_ms2 = (m2_combined / (g["n"] - 1)) / (3.6**2)
+        mean_ms = (g["ss"] / g["n"]) / 3.6
         if mean_ms <= 0:
             continue
-        route_var += (g['dist'] / mean_ms ** 2) ** 2 * var_ms2
+        route_var += (g["dist"] / mean_ms**2) ** 2 * var_ms2
 
     route_sigma = math.sqrt(route_var) if route_var > 0 else 0.0
-    p50_speed   = w_speed_sum / w_speed_den if w_speed_den else 0.0
+    p50_speed = w_speed_sum / w_speed_den if w_speed_den else 0.0
 
     eta_min_s = max(eta_s - 1.96 * route_sigma, eta_s * 0.5)
     eta_max_s = eta_s + 1.96 * route_sigma
@@ -231,13 +237,15 @@ def route_eta():
         else:
             eta_profile[i] = eta_profile[i + 1]
 
-    return jsonify({
-        'eta_s':         round(eta_s,     1),
-        'eta_min_s':     round(eta_min_s, 1),
-        'eta_max_s':     round(eta_max_s, 1),
-        'p50_speed_kmh': round(p50_speed, 1),
-        'cells_total':   total_cells,
-        'cells_matched': cells_matched,
-        'confidence':    round(cells_matched / total_cells, 3) if total_cells else 0,
-        'eta_profile':   [round(x, 1) for x in eta_profile],
-    })
+    return jsonify(
+        {
+            "eta_s": round(eta_s, 1),
+            "eta_min_s": round(eta_min_s, 1),
+            "eta_max_s": round(eta_max_s, 1),
+            "p50_speed_kmh": round(p50_speed, 1),
+            "cells_total": total_cells,
+            "cells_matched": cells_matched,
+            "confidence": round(cells_matched / total_cells, 3) if total_cells else 0,
+            "eta_profile": [round(x, 1) for x in eta_profile],
+        }
+    )

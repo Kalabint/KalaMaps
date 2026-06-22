@@ -1,9 +1,10 @@
 """Smoke test: run the pruner core on a real device window and check the
 output shape + LOD subset property. Not shipped — a dev harness."""
-import os
-import psycopg2
 
-from pruner_core import Point, RobustConfig, prune, assign_levels
+import os
+
+import psycopg2
+from pruner_core import Point, RobustConfig, assign_levels, prune
 
 DB = dict(
     dbname=os.environ.get("POSTGRES_DB", "kalamaps_db"),
@@ -33,7 +34,10 @@ cur.execute(
        WHERE deviceid = 1 AND fixtime >= '2026-06-07' AND fixtime < '2026-06-12'
        ORDER BY fixtime, id"""
 )
-pts = [Point(r[0], float(r[1]), float(r[2]), float(r[3]), (r[4] or 0.0) * 1.852) for r in cur.fetchall()]
+pts = [
+    Point(r[0], float(r[1]), float(r[2]), float(r[3]), (r[4] or 0.0) * 1.852)
+    for r in cur.fetchall()
+]
 conn.close()
 
 kept = prune(pts, RobustConfig())

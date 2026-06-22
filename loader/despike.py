@@ -62,6 +62,7 @@ drift -> drift; S2 streaks -> drift, side lobe -> no-rule keep; S3 circuit ->
 inside bar, untouched; S6 -> ramp (Doppler agrees, return after gap); planes
 -> real-move keep.
 """
+
 from __future__ import annotations
 
 import math
@@ -73,11 +74,11 @@ from typing import NamedTuple
 
 class DPoint(NamedTuple):
     id: int
-    t: float      # epoch seconds
+    t: float  # epoch seconds
     lon: float
     lat: float
     speed: float  # km/h
-    acc: float    # reported accuracy in metres, 0 = absent
+    acc: float  # reported accuracy in metres, 0 = absent
 
 
 _R = 6371008.8
@@ -97,47 +98,47 @@ class DespikeConfig:
     kin_implied_min_kmh: float = 50.0
     kin_device_max_kmh: float = 5.0
     kin_ratio: float = 10.0
-    window_sec: float = 900.0       # trailing window for the robust dwell reference
-    max_window_points: int = 1000   # ...also hard-cap the window by COUNT. The window
-                                    # is bounded by fixtime (900 s), but a malfunctioning
-                                    # device re-transmits the same buffered fixes
-                                    # thousands of times (same fixtime, distinct id): a
-                                    # device has a 37,259-row window over just 179 distinct
-                                    # fixtimes (re-sent over 5 days of servertime). They
-                                    # all fall in one fixtime-window, so anchor()'s
-                                    # per-point medians go O(N*W) and wedge the loader at
-                                    # 101% CPU. 1000 exceeds the corpus max 900 s window
-                                    # (683, so the cap never triggers there -> verdicts
-                                    # unchanged); on clean data 1000 fixes still span
-                                    # >=300 s (the anchor_span gate) up to 3.3 Hz, past
-                                    # real density (p99 = 1 Hz). A duplicate storm is
-                                    # stationary, so capping keeps the dwell and drops
-                                    # no spike.
+    window_sec: float = 900.0  # trailing window for the robust dwell reference
+    max_window_points: int = 1000  # ...also hard-cap the window by COUNT. The window
+    # is bounded by fixtime (900 s), but a malfunctioning
+    # device re-transmits the same buffered fixes
+    # thousands of times (same fixtime, distinct id): a
+    # device has a 37,259-row window over just 179 distinct
+    # fixtimes (re-sent over 5 days of servertime). They
+    # all fall in one fixtime-window, so anchor()'s
+    # per-point medians go O(N*W) and wedge the loader at
+    # 101% CPU. 1000 exceeds the corpus max 900 s window
+    # (683, so the cap never triggers there -> verdicts
+    # unchanged); on clean data 1000 fixes still span
+    # >=300 s (the anchor_span gate) up to 3.3 Hz, past
+    # real density (p99 = 1 Hz). A duplicate storm is
+    # stationary, so capping keeps the dwell and drops
+    # no spike.
     anchor_span_sec: float = 300.0  # window must cover this long to count as a dwell
     anchor_scatter_m: float = 100.0  # ...and have robust scatter below this
     scatter_floor_m: float = 16.0
-    bar_k: float = 4.0              # excursion bar = bar_k * max(scatter, floor)
+    bar_k: float = 4.0  # excursion bar = bar_k * max(scatter, floor)
     jitter_gate_kmh: float = 2.778  # returning excursion, median device speed below = drift
-    ramp_kmh: float = 150.0         # this fast within ramp_sec of leaving a dwell = fooled
+    ramp_kmh: float = 150.0  # this fast within ramp_sec of leaving a dwell = fooled
     ramp_sec: float = 30.0
-    edge_kmh: float = 150.0         # departure-edge implied speed above = teleport
-    real_move_sec: float = 900.0    # excursion observed this long = genuine departure
-                                    # (longest fooled excursion = 248 s; the cap
-                                    # must comfortably exceed it or storms escape as
-                                    # "moves" and the post-move re-anchor window is blind)
-    snap_path_frac: float = 1.3     # returning excursion with path < frac * disp has no
-                                    # return leg in the data — it teleported back (a real
-                                    # return DRIVES back: a return path = 1.75x disp).
-                                    # Applied only when disp > 2 * bar.
+    edge_kmh: float = 150.0  # departure-edge implied speed above = teleport
+    real_move_sec: float = 900.0  # excursion observed this long = genuine departure
+    # (longest fooled excursion = 248 s; the cap
+    # must comfortably exceed it or storms escape as
+    # "moves" and the post-move re-anchor window is blind)
+    snap_path_frac: float = 1.3  # returning excursion with path < frac * disp has no
+    # return leg in the data — it teleported back (a real
+    # return DRIVES back: a return path = 1.75x disp).
+    # Applied only when disp > 2 * bar.
 
 
 @dataclass
 class DespikeResult:
     kept: list
-    rejects: list   # (DPoint, reason) — reasons: acc kin drift ramp edge
+    rejects: list  # (DPoint, reason) — reasons: acc kin drift ramp edge
     unresolved: int
-    exc_log: list   # per resolved excursion: dict(verdict, n, t0, t1,
-                    #   max_disp_m, path_m, med_kmh) — verdict "keep"/reason
+    exc_log: list  # per resolved excursion: dict(verdict, n, t0, t1,
+    #   max_disp_m, path_m, med_kmh) — verdict "keep"/reason
 
     @property
     def n_in(self) -> int:
@@ -180,8 +181,8 @@ def _kinematic_flags(pts, cfg):
 def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
     cfg = cfg or DespikeConfig()
     rejects = []
-    flagged = {}             # id -> reason; flagged points are ALWAYS rejected,
-                             # but still serve as excursion EVIDENCE below
+    flagged = {}  # id -> reason; flagged points are ALWAYS rejected,
+    # but still serve as excursion EVIDENCE below
 
     # P0 — accuracy ceiling (one-sided)
     for p in points:
@@ -204,15 +205,15 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
     # classification must still see them or the thinned remainder slips through.
     kept: list = []
     win: deque = deque()
-    exc: list = []           # unflagged excursion members (keep candidates)
-    shadow: list = []        # flagged members — evidence only
-    pre_flagged: list = []   # flagged fixes since the last accepted point: if an
-                             # excursion opens, they are its earliest evidence
-                             # (S6's 0->192 ramp is entirely acc-flagged and
-                             # precedes the first unflagged far fix)
+    exc: list = []  # unflagged excursion members (keep candidates)
+    shadow: list = []  # flagged members — evidence only
+    pre_flagged: list = []  # flagged fixes since the last accepted point: if an
+    # excursion opens, they are its earliest evidence
+    # (S6's 0->192 ramp is entirely acc-flagged and
+    # precedes the first unflagged far fix)
     exc_log: list = []
-    frozen = None            # (clat, clon, bar) at candidacy open
-    prev_in = None           # last accepted point before the excursion opened
+    frozen = None  # (clat, clon, bar) at candidacy open
+    prev_in = None  # last accepted point before the excursion opened
 
     def trim(t):
         while len(win) > 1 and t - win[0].t > cfg.window_sec:
@@ -251,15 +252,18 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         # transit; long phone-off gaps self-protect: big dt -> low rate).
         # Only the EXCESS beyond the bar counts — a fix just past the bar a
         # second after the last in-bar fix is a lap, not a teleport (S3).
-        if max((_m(clat, clon, q.lat, q.lon) - bar) / max(q.t - t0, 1.0) * 3.6
-               for q in ev) > cfg.edge_kmh:
+        if (
+            max((_m(clat, clon, q.lat, q.lon) - bar) / max(q.t - t0, 1.0) * 3.6 for q in ev)
+            > cfg.edge_kmh
+        ):
             return "edge"
         # return-edge: drove out, TELEPORTED back (S1 fooled burst: 1.3 km out
         # at "110 km/h", then snap to the dwell — a real return drives back)
         if ret is not None:
             last = ev[-1]
-            if (_m(last.lat, last.lon, ret.lat, ret.lon)
-                    / max(ret.t - last.t, 1.0) * 3.6) > cfg.edge_kmh:
+            if (
+                _m(last.lat, last.lon, ret.lat, ret.lon) / max(ret.t - last.t, 1.0) * 3.6
+            ) > cfg.edge_kmh:
                 return "edge"
         # snapback: the return leg is MISSING from the path — out 1.3 km, path
         # ~= disp, yet here we are back at the dwell (gap-masked teleport-back;
@@ -267,8 +271,7 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         # with no driven return). A real out-and-back covers the leg twice.
         disp = max(_m(clat, clon, q.lat, q.lon) for q in ev)
         if disp > 2 * bar:
-            path = sum(_m(a.lat, a.lon, b.lat, b.lon)
-                       for a, b in zip(ev, ev[1:]))
+            path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(ev, ev[1:]))
             if path < cfg.snap_path_frac * disp:
                 return "snap"
         return None
@@ -277,12 +280,17 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         clat, clon, _bar = frozen
         ev = sorted(exc + shadow, key=lambda q: q.t)
         path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(ev, ev[1:]))
-        exc_log.append({
-            "verdict": verdict, "n": len(ev), "t0": ev[0].t, "t1": ev[-1].t,
-            "max_disp_m": max(_m(clat, clon, q.lat, q.lon) for q in ev),
-            "path_m": path,
-            "med_kmh": median(q.speed for q in ev),
-        })
+        exc_log.append(
+            {
+                "verdict": verdict,
+                "n": len(ev),
+                "t0": ev[0].t,
+                "t1": ev[-1].t,
+                "max_disp_m": max(_m(clat, clon, q.lat, q.lon) for q in ev),
+                "path_m": path,
+                "med_kmh": median(q.speed for q in ev),
+            }
+        )
 
     for p in points:
         flag = flagged.get(p.id)
@@ -302,7 +310,7 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
                     if reason:
                         rejects.extend((q, reason) for q in exc)
                     else:
-                        kept.extend(exc)   # legit out-and-back
+                        kept.extend(exc)  # legit out-and-back
                 exc, shadow = [], []
                 frozen = None
                 win.append(p)
@@ -340,8 +348,7 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         if a is not None and _m(p.lat, p.lon, a[0], a[1]) > a[2]:
             frozen = a
             exc = [p]
-            shadow = [q for q in pre_flagged
-                      if _m(q.lat, q.lon, a[0], a[1]) > a[2]]
+            shadow = [q for q in pre_flagged if _m(q.lat, q.lon, a[0], a[1]) > a[2]]
             pre_flagged = []
             continue
         win.append(p)
@@ -353,6 +360,6 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
     unresolved = len(exc)
     if exc or shadow:
         log_exc("unresolved")
-        kept.extend(exc)   # end of data: conservative keep
+        kept.extend(exc)  # end of data: conservative keep
 
     return DespikeResult(kept, rejects, unresolved, exc_log)

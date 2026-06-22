@@ -4,6 +4,7 @@ _row maps a Traccar position dict to an INSERT tuple, returning None to reject
 a row at ingest. Importing loader pulls psycopg2/requests (present in the loader
 container, not necessarily in a bare test venv), so the module import is guarded.
 """
+
 import os
 import sys
 

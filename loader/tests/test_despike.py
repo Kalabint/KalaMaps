@@ -13,6 +13,7 @@ Pinned facit:
 A second test guards against the copy silently diverging from a reference
 implementation, when one is given.
 """
+
 import ast
 import json
 import os
@@ -26,15 +27,16 @@ LOADER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LOADER_DIR not in sys.path:
     sys.path.insert(0, LOADER_DIR)
 
-from despike import DespikeConfig, DPoint, despike, _m  # noqa: E402
+from despike import DespikeConfig, DPoint, _m, despike  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "despike_corpus.json")
 
 # Stationary truth / bboxes / spike window.
 S1_TRUTH = (47.3769, 8.5417)
 S3_BBOX = (47.372, 47.382, 8.536, 8.546)  # lat0, lat1, lon0, lon1
-S6_SPIKE = (datetime(2025, 9, 24, 10, 35, 21, tzinfo=timezone.utc).timestamp(),
-            datetime(2025, 9, 24, 10, 39, 43, tzinfo=timezone.utc).timestamp())
+S6_SPIKE = (
+    datetime(2025, 9, 24, 10, 35, 21, tzinfo=timezone.utc).timestamp(),
+    datetime(2025, 9, 24, 10, 39, 43, tzinfo=timezone.utc).timestamp(),
 
 
 def _epoch(ts_str):
@@ -50,8 +52,7 @@ def _load_scenario(name):
     if name not in scenarios:
         pytest.skip(f"scenario {name} not in corpus fixture")
     return [
-        DPoint(r["id"], _epoch(r["fixtime"]), r["lon"], r["lat"],
-               r["speed_kmh"], r["acc"])
+        DPoint(r["id"], _epoch(r["fixtime"]), r["lon"], r["lat"], r["speed_kmh"], r["acc"])
         for r in scenarios[name]
     ]
 
@@ -125,7 +126,9 @@ def test_s3_circuit_untouched():
 # FRAMEWORK_DESPIKE=/path/to/despike.py. Absent -> the test skips below.
 FRAMEWORK_DESPIKE = os.environ.get(
     "FRAMEWORK_DESPIKE",
-    os.path.join(os.path.dirname(os.path.dirname(LOADER_DIR)), "KalaMaps", "framework", "despike.py"),
+    os.path.join(
+        os.path.dirname(os.path.dirname(LOADER_DIR)), "KalaMaps", "framework", "despike.py"
+    ),
 LOADER_DESPIKE = os.path.join(LOADER_DIR, "despike.py")
 
 # The loader header documents exactly two intentional deltas vs the reference
@@ -137,12 +140,14 @@ SANCTIONED_ADDITIONS = {"unresolved_t0"}
 def _strip_docstrings(tree):
     """Drop module/class/function docstrings so prose can't trip the diff."""
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
-                             ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             body = node.body
-            if (body and isinstance(body[0], ast.Expr)
-                    and isinstance(body[0].value, ast.Constant)
-                    and isinstance(body[0].value.value, str)):
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
                 node.body = body[1:]
     return tree
 
@@ -165,8 +170,12 @@ def _algorithmic_defs(path):
                 name=node.name,
                 bases=node.bases,
                 keywords=node.keywords,
-                body=[s for s in node.body
-                      if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))] or [ast.Pass()],
+                body=[
+                    s
+                    for s in node.body
+                    if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+                or [ast.Pass()],
                 decorator_list=node.decorator_list,
                 type_params=getattr(node, "type_params", []),
             out[node.name] = ast.dump(shell)
@@ -180,8 +189,7 @@ def test_vendored_copy_has_not_drifted():
     """Every reference algorithm node must appear verbatim in the loader copy;
     the loader may only add the sanctioned extras."""
     if not os.path.exists(REFERENCE_DESPIKE):
-        pytest.skip(f"corpus fixture missing ({FIXTURE})")
-            f"framework source absent ({FRAMEWORK_DESPIKE}); cannot check drift"
+        pytest.skip(f"framework source absent ({FRAMEWORK_DESPIKE}); cannot check drift")
 
     fw = _algorithmic_defs(REFERENCE_DESPIKE)
     ld = _algorithmic_defs(LOADER_DESPIKE)
@@ -197,8 +205,6 @@ def test_vendored_copy_has_not_drifted():
     #    itself differs because it gained the sanctioned method, so compare the
     #    set of names rather than the DespikeResult class dump.
     extra = set(ld) - set(fw)
-    sanctioned = SANCTIONED_ADDITIONS | {
-        f"DespikeResult.{n}" for n in SANCTIONED_ADDITIONS
-    }
+    sanctioned = SANCTIONED_ADDITIONS | {f"DespikeResult.{n}" for n in SANCTIONED_ADDITIONS}
     unexpected = extra - sanctioned
     assert not unexpected, f"loader despike grew unexpected nodes: {sorted(unexpected)}"

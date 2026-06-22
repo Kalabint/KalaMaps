@@ -26,11 +26,11 @@ Environment variables:
     INGESTOR_SLEEP_S      (default 5 — seconds to sleep when queue is empty)
 """
 
-import os
+import logging
 import math
+import os
 import signal
 import time
-import logging
 
 import h3
 import numpy as np
@@ -40,54 +40,61 @@ import psycopg2.extras
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s %(levelname)s %(message)s',
-    datefmt='%H:%M:%S',
+    format="%(asctime)s %(levelname)s %(message)s",
+    datefmt="%H:%M:%S",
 )
-log = logging.getLogger('ingestor')
+log = logging.getLogger("ingestor")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 DB_CONFIG = {
-    'dbname':   os.environ.get('KM_DB', os.environ.get('POSTGRES_DB', 'kalamaps_db')),
-    'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
-    'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
-    'host':     os.environ.get('POSTGRES_HOST',     'kalamaps_postgis'),
-    'port':     int(os.environ.get('POSTGRES_PORT', '5432')),
+    "dbname": os.environ.get("KM_DB", os.environ.get("POSTGRES_DB", "kalamaps_db")),
+    "user": os.environ.get("POSTGRES_USER", "kalamaps_user"),
+    "password": os.environ.get("POSTGRES_PASSWORD", "change_me_db_password"),
+    "host": os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
+    "port": int(os.environ.get("POSTGRES_PORT", "5432")),
 }
 
-CHUNK_SIZE    = int(os.environ.get('INGESTOR_CHUNK_SIZE', 50_000))
-H3_RES        = int(os.environ.get('INGESTOR_H3_RES',    12))
-MIN_SPEED_KMH = float(os.environ.get('INGESTOR_MIN_KMH', 2.0))
-SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
-REFRESH_S     = float(os.environ.get('INGESTOR_REFRESH_S', 600))  # mat-view refresh cadence
-DEVSCAN_S     = float(os.environ.get('INGESTOR_DEVSCAN_S', 30))    # device-list refresh cadence
-WORKER_NAME   = 'h3_ingestor'
-KM_WORKER_NAME    = 'fuposta-ingestor'  # heartbeat row in km_workers (System tab liveness)
-KM_WORKER_VERSION = '0.1.0'
-HEARTBEAT_TICK_S  = 60                   # System tab: alive = age < 3*tick_s
+CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
+H3_RES = int(os.environ.get("INGESTOR_H3_RES", 12))
+MIN_SPEED_KMH = float(os.environ.get("INGESTOR_MIN_KMH", 2.0))
+SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
+REFRESH_S = float(os.environ.get("INGESTOR_REFRESH_S", 600))  # mat-view refresh cadence
+DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))  # device-list refresh cadence
+WORKER_NAME = "h3_ingestor"
+KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
+KM_WORKER_VERSION = "0.1.0"
+HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
 # Rollups the map tiles + the fuposta query API read; refreshed here (replaces
 # pg_cron). Order matters: km_h3_stats_all_r10 reads from km_h3_stats_all, so the
 # base rollups come first.
 MATVIEWS = [
-    'km_h3_stats_all', 'km_h3_stats_by_dir', 'km_h3_stats_24h', 'km_h3_stats_24h_by_dir',
-    'km_h3_stats_all_r8', 'km_h3_stats_all_r10', 'km_h3_stats_by_dir_r10',
+    "km_h3_stats_all",
+    "km_h3_stats_by_dir",
+    "km_h3_stats_24h",
+    "km_h3_stats_24h_by_dir",
+    "km_h3_stats_all_r8",
+    "km_h3_stats_all_r10",
+    "km_h3_stats_by_dir_r10",
 ]
 
 MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
 
-SCHEMA_FILE = os.path.join(os.path.dirname(__file__), 'ingestor_schema.sql')
+SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "ingestor_schema.sql")
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 _stop = False
 
+
 def _handle_signal(sig, _frame):
     global _stop
-    log.info(f'Signal {sig} received — will stop after current chunk')
+    log.info(f"Signal {sig} received — will stop after current chunk")
     _stop = True
 
-signal.signal(signal.SIGINT,  _handle_signal)
+
+signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
 
 # ── H3 helpers ────────────────────────────────────────────────────────────────
@@ -96,6 +103,7 @@ signal.signal(signal.SIGTERM, _handle_signal)
 # For 50k rows with ~1k unique cells this is the practical ceiling without C extensions.
 _latlng_to_cell = np.vectorize(lambda lat, lon: h3.latlng_to_cell(lat, lon, H3_RES))
 
+
 def compass_bearing(lat1, lon1, lat2, lon2):
     lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
     dlon = lon2 - lon1
@@ -103,8 +111,10 @@ def compass_bearing(lat1, lon1, lat2, lon2):
     y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
     return (math.degrees(math.atan2(x, y)) + 360) % 360
 
+
 def circ_mid(a, b):
     return (a + ((b - a) % 360) / 2) % 360
+
 
 def get_12_bin_centers(cell: str) -> np.ndarray:
     """
@@ -121,7 +131,9 @@ def get_12_bin_centers(cell: str) -> np.ndarray:
     vertex_b = [circ_mid(edge_b[i], edge_b[(i + 1) % 6]) for i in range(6)]
     return np.array(sorted(edge_b + vertex_b), dtype=np.float64)
 
+
 # ── Direction bin assignment ───────────────────────────────────────────────────
+
 
 def assign_direction_bins(
     course_arr: np.ndarray,
@@ -137,11 +149,12 @@ def assign_direction_bins(
         if cell not in bin_cache:
             bin_cache[cell] = get_12_bin_centers(cell)
         mask = cell_str_arr == cell
-        c       = course_arr[mask, np.newaxis]          # (m, 1)
-        centers = bin_cache[cell][np.newaxis, :]         # (1, 12)
-        diffs   = np.abs(c - centers) % 360
+        c = course_arr[mask, np.newaxis]  # (m, 1)
+        centers = bin_cache[cell][np.newaxis, :]  # (1, 12)
+        diffs = np.abs(c - centers) % 360
         result[mask] = np.minimum(diffs, 360 - diffs).argmin(axis=1)
     return result
+
 
 # ── Database helpers ──────────────────────────────────────────────────────────
 
@@ -178,35 +191,42 @@ UPSERT_TEMPLATE = (
     " tdigest_add(NULL::tdigest, %s::float8[], 100))"
 )
 
+
 def apply_schema(conn):
     with open(SCHEMA_FILE) as f:
         sql = f.read()
     with conn.cursor() as cur:
         cur.execute(sql)
     conn.commit()
-    log.info('Schema applied')
+    log.info("Schema applied")
+
 
 def get_cursors(conn) -> dict:
     """All per-device high-water marks for this worker: {device_id -> last_pos_id}.
     Missing devices default to 0 (process from the start) at read time."""
     with conn.cursor() as cur:
         cur.execute(
-            'SELECT device_id, last_pos_id FROM system_cursors WHERE worker_name = %s',
-            (WORKER_NAME,)
+            "SELECT device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
+            (WORKER_NAME,),
         )
         out = {int(d): int(p) for d, p in cur.fetchall()}
     conn.commit()
     return out
 
+
 def advance_cursor(conn, device_id: int, pos: int):
     with conn.cursor() as cur:
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO system_cursors (worker_name, device_id, last_pos_id)
             VALUES (%s, %s, %s)
             ON CONFLICT (worker_name, device_id)
             DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id
-        """, (WORKER_NAME, device_id, pos))
+        """,
+            (WORKER_NAME, device_id, pos),
+        )
     conn.commit()
+
 
 def heartbeat(conn, enabled_count: int):
     """Liveness beacon to km_workers — the System tab derives `alive` from
@@ -221,11 +241,18 @@ def heartbeat(conn, enabled_count: int):
                    VALUES (%s, now(), %s, %s)
                    ON CONFLICT (name) DO UPDATE
                      SET last_seen = now(), version = EXCLUDED.version, detail = EXCLUDED.detail""",
-                (KM_WORKER_NAME, KM_WORKER_VERSION,
-                 psycopg2.extras.Json({'tick_s': HEARTBEAT_TICK_S, 'h3_enabled_devices': enabled_count})))
+                (
+                    KM_WORKER_NAME,
+                    KM_WORKER_VERSION,
+                    psycopg2.extras.Json(
+                        {"tick_s": HEARTBEAT_TICK_S, "h3_enabled_devices": enabled_count}
+                    ),
+                ),
+            )
         conn.commit()
     except psycopg2.Error:
         conn.rollback()
+
 
 def get_device_ids(conn) -> list:
     """The DESIRED h3 set: enabled, non-disabled devices (h3_enabled is declarative
@@ -233,7 +260,9 @@ def get_device_ids(conn) -> list:
     device out (h3_enabled=false) drops it from this set; reconcile_dropped() then
     purges its cells + cursor — the set of devices with h3 stats == this set."""
     with conn.cursor() as cur:
-        cur.execute('SELECT device_id FROM km_devices WHERE h3_enabled AND NOT disabled ORDER BY device_id')
+        cur.execute(
+            "SELECT device_id FROM km_devices WHERE h3_enabled AND NOT disabled ORDER BY device_id"
+        )
         ids = [int(r[0]) for r in cur.fetchall()]
     conn.commit()
     return ids
@@ -248,12 +277,15 @@ def reconcile_dropped(conn, cursors: dict, desired: set):
     stale = set(cursors) - desired
     for dev in stale:
         with conn.cursor() as cur:
-            cur.execute('DELETE FROM km_h3_stats WHERE device_id = %s', (dev,))
-            cur.execute('DELETE FROM system_cursors WHERE worker_name = %s AND device_id = %s',
-                        (WORKER_NAME, dev))
+            cur.execute("DELETE FROM km_h3_stats WHERE device_id = %s", (dev,))
+            cur.execute(
+                "DELETE FROM system_cursors WHERE worker_name = %s AND device_id = %s",
+                (WORKER_NAME, dev),
+            )
         conn.commit()
-        log.info(f'dev={dev} purged from h3 (left the enabled set)')
+        log.info(f"dev={dev} purged from h3 (left the enabled set)")
     return stale
+
 
 def refresh_views(conn):
     """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
@@ -261,24 +293,26 @@ def refresh_views(conn):
     for v in MATVIEWS:
         try:
             with conn.cursor() as cur:
-                cur.execute(f'REFRESH MATERIALIZED VIEW CONCURRENTLY {v}')
+                cur.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {v}")
             conn.commit()
         except psycopg2.Error as e:
             conn.rollback()
-            log.warning(f'refresh {v} failed: {e!r}')
+            log.warning(f"refresh {v} failed: {e!r}")
 
-def wait_for_source_table(conn, table: str = 'km_positions'):
+
+def wait_for_source_table(conn, table: str = "km_positions"):
     """Block until the source table exists (the loader bootstraps km_positions)."""
     while not _stop:
         with conn.cursor() as cur:
-            cur.execute('SELECT to_regclass(%s)', (table,))
+            cur.execute("SELECT to_regclass(%s)", (table,))
             present = cur.fetchone()[0] is not None
         conn.commit()
         if present:
             return True
-        log.info(f'Source table {table} not present yet — waiting {SLEEP_S}s')
+        log.info(f"Source table {table} not present yet — waiting {SLEEP_S}s")
         time.sleep(SLEEP_S)
     return False
+
 
 def ensure_ingest_column(conn):
     """h3_ingested marks km_positions rows already aggregated into km_h3_stats — ingestion
@@ -286,13 +320,19 @@ def ensure_ingest_column(conn):
     so add it here after the source table exists. Idempotent; the partial index keeps the
     'not yet ingested' fetch cheap as the done set grows."""
     with conn.cursor() as cur:
-        cur.execute("ALTER TABLE km_positions ADD COLUMN IF NOT EXISTS "
-                    "h3_ingested boolean NOT NULL DEFAULT false")
-        cur.execute("CREATE INDEX IF NOT EXISTS km_positions_h3_pending_idx "
-                    "ON km_positions (deviceid, id) WHERE is_spike = false AND h3_ingested = false")
+        cur.execute(
+            "ALTER TABLE km_positions ADD COLUMN IF NOT EXISTS "
+            "h3_ingested boolean NOT NULL DEFAULT false"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS km_positions_h3_pending_idx "
+            "ON km_positions (deviceid, id) WHERE is_spike = false AND h3_ingested = false"
+        )
     conn.commit()
 
+
 # ── Batch processing ──────────────────────────────────────────────────────────
+
 
 def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     """
@@ -302,30 +342,29 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     # ① Filter: Traccar motion flag + speed threshold (both vectorized).
     # Whitespace-tolerant: km_positions.attributes is re-serialized by the loader's
     # json.dumps as "motion": true (spaced), unlike Traccar's compact "motion":true.
-    moving = (
-        df['attributes'].str.contains(r'"motion":\s*true', na=False, regex=True)
-        & (df['speed'] > MIN_SPEED_KNOTS)
+    moving = df["attributes"].str.contains(r'"motion":\s*true', na=False, regex=True) & (
+        df["speed"] > MIN_SPEED_KNOTS
     )
     df = df[moving]
     if df.empty:
         return pd.DataFrame()
 
     # ② Speed: knots → km/h
-    speed_kmh = df['speed'].to_numpy() * 1.852
+    speed_kmh = df["speed"].to_numpy() * 1.852
 
     # ③ H3 cell strings at H3_RES, then convert to int64
-    lat_arr = df['latitude'].to_numpy()
-    lon_arr = df['longitude'].to_numpy()
-    cell_strs = _latlng_to_cell(lat_arr, lon_arr)         # object array of hex strings
-    h3_ints   = np.array([int(c, 16) for c in cell_strs], dtype=np.int64)
+    lat_arr = df["latitude"].to_numpy()
+    lon_arr = df["longitude"].to_numpy()
+    cell_strs = _latlng_to_cell(lat_arr, lon_arr)  # object array of hex strings
+    h3_ints = np.array([int(c, 16) for c in cell_strs], dtype=np.int64)
 
     # ④ time_bin: 0-167 = dow * 24 + hour
-    ft = pd.to_datetime(df['fixtime'])
+    ft = pd.to_datetime(df["fixtime"])
     time_bins = (ft.dt.dayofweek * 24 + ft.dt.hour).to_numpy(dtype=np.int16)
 
     # ⑤ direction_bin: H3-aligned 12-bin assignment
-    course_arr   = df['course'].to_numpy(dtype=np.float64)
-    dir_bins     = assign_direction_bins(course_arr, cell_strs, bin_cache)
+    course_arr = df["course"].to_numpy(dtype=np.float64)
+    dir_bins = assign_direction_bins(course_arr, cell_strs, bin_cache)
 
     # ⑥ Heading vectors
     course_rad = np.radians(course_arr)
@@ -333,37 +372,44 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     sin_h = np.sin(course_rad)
 
     # ⑦ Assemble working DataFrame for groupby
-    work = pd.DataFrame({
-        'h3_index':     h3_ints,
-        'time_bin':     time_bins,
-        'direction_bin': dir_bins,
-        'device_id':    df['deviceid'].to_numpy(),
-        'speed_kmh':    speed_kmh,
-        'cos_h':        cos_h,
-        'sin_h':        sin_h,
-        'fixtime':      df['fixtime'].to_numpy(),
-        'pos_id':       df['id'].to_numpy(),
-    })
+    work = pd.DataFrame(
+        {
+            "h3_index": h3_ints,
+            "time_bin": time_bins,
+            "direction_bin": dir_bins,
+            "device_id": df["deviceid"].to_numpy(),
+            "speed_kmh": speed_kmh,
+            "cos_h": cos_h,
+            "sin_h": sin_h,
+            "fixtime": df["fixtime"].to_numpy(),
+            "pos_id": df["id"].to_numpy(),
+        }
+    )
 
     # ⑧ Intra-batch aggregation — pre-aggregate before DB upsert
     def batch_m2(x):
         # var(ddof=0) * n = Σ(xi - mean)²  = correct batch M2
         return x.var(ddof=0) * len(x) if len(x) > 1 else 0.0
 
-    grp_keys = ['h3_index', 'time_bin', 'direction_bin', 'device_id']
-    agg = work.groupby(grp_keys, sort=False).agg(
-        n               = ('speed_kmh',  'count'),
-        sum_speed       = ('speed_kmh',  'sum'),
-        m2              = ('speed_kmh',  batch_m2),
-        sum_cos         = ('cos_h',      'sum'),
-        sum_sin         = ('sin_h',      'sum'),
-        lowest_fixtime  = ('fixtime',    'min'),
-        highest_fixtime = ('fixtime',    'max'),
-        highest_pos_id  = ('pos_id',     'max'),
-        speeds          = ('speed_kmh',  list),   # raw list for tdigest
-    ).reset_index()
+    grp_keys = ["h3_index", "time_bin", "direction_bin", "device_id"]
+    agg = (
+        work.groupby(grp_keys, sort=False)
+        .agg(
+            n=("speed_kmh", "count"),
+            sum_speed=("speed_kmh", "sum"),
+            m2=("speed_kmh", batch_m2),
+            sum_cos=("cos_h", "sum"),
+            sum_sin=("sin_h", "sum"),
+            lowest_fixtime=("fixtime", "min"),
+            highest_fixtime=("fixtime", "max"),
+            highest_pos_id=("pos_id", "max"),
+            speeds=("speed_kmh", list),  # raw list for tdigest
+        )
+        .reset_index()
+    )
 
     return agg
+
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
@@ -392,41 +438,61 @@ UPDATE km_positions SET h3_ingested = true
 WHERE deviceid = %s AND id >= %s AND id <= %s AND is_spike = false AND h3_ingested = false
 """
 
-def _ingest_chunk(conn, df_raw: pd.DataFrame, bin_cache: dict,
-                  device_id: int, lo_id: int, hi_id: int) -> int:
+
+def _ingest_chunk(
+    conn, df_raw: pd.DataFrame, bin_cache: dict, device_id: int, lo_id: int, hi_id: int
+) -> int:
     """Upsert one fetched chunk AND mark its rows h3_ingested in the SAME transaction, so a
     crash can't leave rows upserted-but-unmarked (→ double count on re-fetch). Marks even
     when the chunk filters to no cells, so filtered rows never re-fetch. Returns the count
     of aggregated stat rows written."""
     agg = process_chunk(df_raw, bin_cache)
-    records = [
-        (
-            int(row.h3_index), int(row.time_bin), int(row.direction_bin),
-            int(row.device_id), row.lowest_fixtime, row.highest_fixtime,
-            int(row.highest_pos_id), int(row.n), float(row.sum_speed),
-            float(row.m2), float(row.sum_cos), float(row.sum_sin),
-            row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
-        )
-        for row in agg.itertuples(index=False)
-    ] if not agg.empty else []
+    records = (
+        [
+            (
+                int(row.h3_index),
+                int(row.time_bin),
+                int(row.direction_bin),
+                int(row.device_id),
+                row.lowest_fixtime,
+                row.highest_fixtime,
+                int(row.highest_pos_id),
+                int(row.n),
+                float(row.sum_speed),
+                float(row.m2),
+                float(row.sum_cos),
+                float(row.sum_sin),
+                row.speeds,  # float list → tdigest_add(NULL, %s::float8[], 100)
+            )
+            for row in agg.itertuples(index=False)
+        ]
+        if not agg.empty
+        else []
+    )
     with conn.cursor() as cur:
         if records:
             psycopg2.extras.execute_values(
-                cur, UPSERT_SQL, records, template=UPSERT_TEMPLATE, page_size=1000,
+                cur,
+                UPSERT_SQL,
+                records,
+                template=UPSERT_TEMPLATE,
+                page_size=1000,
             )
         cur.execute(MARK_SQL, (device_id, lo_id, hi_id))
     conn.commit()
     return len(agg)
 
+
 def main():
-    log.info(f'Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} '
-             f'MIN_SPEED={MIN_SPEED_KMH:.1f} km/h')
+    log.info(
+        f"Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} MIN_SPEED={MIN_SPEED_KMH:.1f} km/h"
+    )
 
     conn = psycopg2.connect(**DB_CONFIG)
     apply_schema(conn)
 
-    cursors = get_cursors(conn)   # {device_id -> last_pos_id}
-    log.info(f'Resuming {len(cursors)} per-device cursor(s)')
+    cursors = get_cursors(conn)  # {device_id -> last_pos_id}
+    log.info(f"Resuming {len(cursors)} per-device cursor(s)")
 
     if not wait_for_source_table(conn):
         conn.close()
@@ -435,7 +501,7 @@ def main():
 
     bin_cache: dict = {}
     chunks_done = 0
-    rows_done   = 0
+    rows_done = 0
     last_refresh = 0.0
     last_devscan = 0.0
     devices: list = []
@@ -472,18 +538,18 @@ def main():
                 did_work = True
                 t0 = time.perf_counter()
                 df_raw = pd.DataFrame(rows, columns=cols)
-                lo_id = int(df_raw['id'].min())
-                hi_id = int(df_raw['id'].max())
+                lo_id = int(df_raw["id"].min())
+                hi_id = int(df_raw["id"].max())
                 n_agg = _ingest_chunk(conn, df_raw, bin_cache, device_id, lo_id, hi_id)
                 advance_cursor(conn, device_id, hi_id)  # presence marker for reconcile_dropped
                 cursors[device_id] = hi_id
 
                 chunks_done += 1
-                rows_done   += len(df_raw)
+                rows_done += len(df_raw)
                 log.info(
-                    f'dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-                    f'h3cells={n_agg:5d} | id={lo_id}..{hi_id} '
-                    f'| {(time.perf_counter()-t0)*1000:.0f}ms | cache={len(bin_cache)} cells'
+                    f"dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} "
+                    f"h3cells={n_agg:5d} | id={lo_id}..{hi_id} "
+                    f"| {(time.perf_counter() - t0) * 1000:.0f}ms | cache={len(bin_cache)} cells"
                 )
 
             # Refresh the read-side rollups on cadence (during long backfills and idle).
@@ -492,13 +558,13 @@ def main():
                 last_refresh = time.time()
 
             if not did_work:
-                log.debug(f'All devices caught up — sleeping {SLEEP_S}s')
+                log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
                 time.sleep(SLEEP_S)
 
         except psycopg2.Error as e:
             # One DB hiccup (or a not-yet-ready table after restart) must not kill the
             # ingestor — recover and keep streaming. Reconnect if the connection dropped.
-            log.error(f'DB error: {e!r} — recovering in {SLEEP_S}s')
+            log.error(f"DB error: {e!r} — recovering in {SLEEP_S}s")
             try:
                 conn.rollback()
             except Exception:
@@ -506,14 +572,15 @@ def main():
             if conn.closed:
                 try:
                     conn = psycopg2.connect(**DB_CONFIG)
-                    log.info('Reconnected to database')
+                    log.info("Reconnected to database")
                 except Exception as ce:
-                    log.error(f'Reconnect failed: {ce!r}')
+                    log.error(f"Reconnect failed: {ce!r}")
             time.sleep(SLEEP_S)
             continue
 
-    log.info(f'Stopped cleanly (total rows={rows_done}, chunks={chunks_done})')
+    log.info(f"Stopped cleanly (total rows={rows_done}, chunks={chunks_done})")
     conn.close()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

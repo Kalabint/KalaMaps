@@ -13,6 +13,7 @@ The TIME chain for t_level is the one piece without a reference
 experiment behind it — same chained construction,
 T instead of D.
 """
+
 from __future__ import annotations
 
 import math
@@ -118,7 +119,9 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                     if cfg.speed_gate_kmh <= 0.0:
                         moved = True
                     elif cfg.sustained_speed:
-                        moved = sorted(p.speed for p in pending)[len(pending) // 2] > cfg.speed_gate_kmh
+                        moved = (
+                            sorted(p.speed for p in pending)[len(pending) // 2] > cfg.speed_gate_kmh
+                        )
                     else:
                         moved = any(p.speed > cfg.speed_gate_kmh for p in pending)
                     if moved:

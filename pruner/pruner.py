@@ -33,17 +33,17 @@ Env:
     KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
     PRUNER_TICK_S          fallback loop tick when km_settings absent (default 60)
 """
+
 import json
+import logging
+import multiprocessing as mp
 import os
 import signal
 import time
-import logging
-import multiprocessing as mp
 
 import psycopg2
 import psycopg2.extras
-
-from pruner_core import Point, RobustConfig, prune, assign_levels
+from pruner_core import Point, RobustConfig, assign_levels, prune
 
 logging.basicConfig(
     level=logging.INFO,
@@ -85,8 +85,15 @@ SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
 
 TIER_SEED = [
-    (0, 8192, 2048, 0), (1, 1024, 512, 5), (2, 512, 256, 9), (3, 256, 128, 10),
-    (4, 128, 64, 11), (5, 64, 64, 12), (6, 32, 64, 14), (7, 16, 64, 18), (8, 8, 64, 19),
+    (0, 8192, 2048, 0),
+    (1, 1024, 512, 5),
+    (2, 512, 256, 9),
+    (3, 256, 128, 10),
+    (4, 128, 64, 11),
+    (5, 64, 64, 12),
+    (6, 32, 64, 14),
+    (7, 16, 64, 18),
+    (8, 8, 64, 19),
 ]
 
 _stop = False
@@ -117,6 +124,7 @@ def connect():
 
 
 # ── bootstrap ────────────────────────────────────────────────────────────────
+
 
 def bootstrap(km):
     with open(SCHEMA_FILE) as f:
@@ -169,12 +177,14 @@ def heartbeat(km, detail):
 
 # ── device processing ────────────────────────────────────────────────────────
 
+
 def device_units(km):
     # Distinct (server_id, deviceid) units present in the source — each is pruned
     # independently and keyed that way through km_pruned / km_pruner_state.
     with km.cursor() as cur:
-        cur.execute(f"SELECT DISTINCT server_id, deviceid FROM {SRC_TABLE} "
-                    "ORDER BY server_id, deviceid")
+        cur.execute(
+            f"SELECT DISTINCT server_id, deviceid FROM {SRC_TABLE} ORDER BY server_id, deviceid"
+        )
         return [(r[0], r[1]) for r in cur.fetchall()]
 
 
@@ -182,7 +192,8 @@ def load_state(km, server_id, device):
     with km.cursor() as cur:
         cur.execute(
             "SELECT last_processed_id, state FROM km_pruner_state "
-            "WHERE server_id = %s AND deviceid = %s", (server_id, device)
+            "WHERE server_id = %s AND deviceid = %s",
+            (server_id, device),
         )
         row = cur.fetchone()
     km.commit()
@@ -209,7 +220,11 @@ def _fetch_rows(km, server_id, device, start_epoch, end_epoch):
     if start_epoch is not None:
         where.append("fixtime >= to_timestamp(%s)")
         params.append(start_epoch)
-    sql = f"SELECT {_FETCH_COLS} FROM {SRC_TABLE} WHERE " + " AND ".join(where) + " ORDER BY fixtime, id"
+    sql = (
+        f"SELECT {_FETCH_COLS} FROM {SRC_TABLE} WHERE "
+        + " AND ".join(where)
+        + " ORDER BY fixtime, id"
+    )
     with km.cursor() as cur:
         cur.execute(sql, params)
         return cur.fetchall()
@@ -217,8 +232,14 @@ def _fetch_rows(km, server_id, device, start_epoch, end_epoch):
 
 def _point(r):
     # algorithm needs km/h; speed is the only converted value, and only here
-    return Point(r[0], float(r[1]), float(r[2]), float(r[3]),
-                 (r[5] or 0.0) * SPEED_FACTOR, float(r[8] or 0.0))
+    return Point(
+        r[0],
+        float(r[1]),
+        float(r[2]),
+        float(r[3]),
+        (r[5] or 0.0) * SPEED_FACTOR,
+        float(r[8] or 0.0),
+    )
 
 
 def prune_band(km, server_id, device, commit_start, commit_end, tiers):
@@ -267,7 +288,23 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
     for k in commit:
         r = raw[k.p.id]
         d, t = levels[k.p.id]
-        rows.append((server_id, r[0], device, r[4], r[10], r[5], r[6], r[7], r[8], r[9], d, t, rep.get(k.p.id, 0)))
+        rows.append(
+            (
+                server_id,
+                r[0],
+                device,
+                r[4],
+                r[10],
+                r[5],
+                r[6],
+                r[7],
+                r[8],
+                r[9],
+                d,
+                t,
+                rep.get(k.p.id, 0),
+            )
+        )
 
     with km.cursor() as cur:
         if commit_start is None:
@@ -341,6 +378,7 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
 
 # ── jobs ─────────────────────────────────────────────────────────────────────
 
+
 def claim_job(km):
     with km.cursor() as cur:
         cur.execute(
@@ -349,8 +387,10 @@ def claim_job(km):
                            WHERE kind = ANY(%s) AND status='queued'
                            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
                RETURNING id, kind, params""",
-            (f"{WORKER_NAME}@{os.uname().nodename}",
-             ["pruner.run", "pruner.backfill", "pruner.rebuild"]),
+            (
+                f"{WORKER_NAME}@{os.uname().nodename}",
+                ["pruner.run", "pruner.backfill", "pruner.rebuild"],
+            ),
         )
         row = cur.fetchone()
     km.commit()
@@ -386,7 +426,9 @@ def job_progress(km, job_id, progress):
 
 def earliest_fixtime(km):
     with km.cursor() as cur:
-        cur.execute(f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} WHERE is_spike = false")
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} WHERE is_spike = false"
+        )
         row = cur.fetchone()
     return float(row[0]) if row and row[0] is not None else None
 
@@ -414,7 +456,9 @@ def _device_backfill(args):
             # GREATEST-merged cursor → the newest chunk (first) sets resume=horizon
             save_state(km, server_id, device, max_id, hi, {"last_run": now_ts, "backfill": True})
             with km.cursor() as cur:
-                cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
+                cur.execute(
+                    "UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,)
+                )
             km.commit()
             kept += n
             hi = lo
@@ -442,8 +486,7 @@ def run_backfill(km, job_id, params, tiers, now_ts):
     chunk = BACKFILL_DAYS * 86400
     n_proc = max(1, min(PARALLELISM, len(units)))
     tasks = [(s, d, from_ts, horizon, chunk, tiers, job_id, now_ts) for (s, d) in units]
-    log.info(f"backfill: {len(units)} units over {n_proc} procs, "
-             f"newest-first from {from_ts:.0f}")
+    log.info(f"backfill: {len(units)} units over {n_proc} procs, newest-first from {from_ts:.0f}")
 
     total_kept = 0
     done = 0
@@ -453,8 +496,11 @@ def run_backfill(km, job_id, params, tiers, now_ts):
         for unit, kept in pool.imap_unordered(_device_backfill, tasks):
             total_kept += kept
             done += 1
-            job_progress(km, job_id, {"devices_done": done, "of": len(units),
-                                      "kept": total_kept, "last_device": unit})
+            job_progress(
+                km,
+                job_id,
+                {"devices_done": done, "of": len(units), "kept": total_kept, "last_device": unit},
+            )
             if _stop or job_cancelled(km, job_id):
                 pool.terminate()
                 return "cancelled", {"kept": total_kept, "devices_done": done}
@@ -469,10 +515,12 @@ def run_rebuild(km, job_id, params, tiers, now_ts):
     want = set(params.get("device_ids") or [])
     if want:
         units = [(s, d) for (s, d) in units if d in want]
-    for (s, d) in units:
+    for s, d in units:
         with km.cursor() as cur:
             cur.execute("DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s", (s, d))
-            cur.execute("DELETE FROM km_pruner_state WHERE server_id = %s AND deviceid = %s", (s, d))
+            cur.execute(
+                "DELETE FROM km_pruner_state WHERE server_id = %s AND deviceid = %s", (s, d)
+            )
         km.commit()
     return run_backfill(km, job_id, params, tiers, now_ts)
 
@@ -485,8 +533,11 @@ def loader_despiked(km, server_id, device):
     front march over not-yet-clean rows, find nothing, advance anyway, and outrun the
     loader. None if no loader state (then no cap)."""
     with km.cursor() as cur:
-        cur.execute("SELECT EXTRACT(EPOCH FROM despiked_fixtime) FROM km_loader_state "
-                    "WHERE server_id=%s AND deviceid=%s", (server_id, device))
+        cur.execute(
+            "SELECT EXTRACT(EPOCH FROM despiked_fixtime) FROM km_loader_state "
+            "WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
         r = cur.fetchone()
     km.commit()
     return float(r[0]) if r and r[0] is not None else None
@@ -507,8 +558,10 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
     if despiked is None:
         return 0
     with km.cursor() as cur:
-        cur.execute("SELECT despiked_id FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
-                    (server_id, device))
+        cur.execute(
+            "SELECT despiked_id FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
         row = cur.fetchone()
     km.commit()
     did = row[0] if row and row[0] is not None else 0
@@ -532,13 +585,14 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
                FROM clean LEFT JOIN pruned USING (b)
                WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
                ORDER BY clean.b LIMIT %s""",
-            (band, server_id, device, despiked, band, server_id, device, band, GAP_SCAN_LIMIT))
+            (band, server_id, device, despiked, band, server_id, device, band, GAP_SCAN_LIMIT),
+        )
         gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
     if not gaps:
-        _gap_seen[(server_id, device)] = (did, True)    # hole-free: gate further scans
+        _gap_seen[(server_id, device)] = (did, True)  # hole-free: gate further scans
         return 0
-    _gap_seen[(server_id, device)] = (did, False)       # gaps remain: re-scan next tick
+    _gap_seen[(server_id, device)] = (did, False)  # gaps remain: re-scan next tick
     deadline = time.monotonic() + GAP_DRAIN_S
     total = 0
     for lo in gaps:
@@ -550,7 +604,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
         n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
         km.commit()
         total += n
-        with km.cursor() as cur:    # keep the heartbeat fresh through a long catch-up drain
+        with km.cursor() as cur:  # keep the heartbeat fresh through a long catch-up drain
             cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
         km.commit()
     return total
@@ -572,9 +626,11 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
 
 # ── main loop ────────────────────────────────────────────────────────────────
 
+
 def main():
-    log.info(f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} "
-             f"lookback={LOOKBACK_S:.0f}s")
+    log.info(
+        f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} lookback={LOOKBACK_S:.0f}s"
+    )
     km = connect()
     bootstrap(km)
 
@@ -586,8 +642,14 @@ def main():
 
             job = claim_job(km)
             current_job = job[0] if job else None
-            heartbeat(km, {"tick_s": settings["tick_s"], "enabled": settings["enabled"],
-                           "current_job": current_job})
+            heartbeat(
+                km,
+                {
+                    "tick_s": settings["tick_s"],
+                    "enabled": settings["enabled"],
+                    "current_job": current_job,
+                },
+            )
 
             if job:
                 job_id, kind, params = job
@@ -614,7 +676,7 @@ def main():
 
             t0 = time.perf_counter()
             kept = run_incremental_slice(km, tiers, now_ts)
-            log.info(f"tick: kept {kept} pts in {(time.perf_counter()-t0)*1000:.0f}ms")
+            log.info(f"tick: kept {kept} pts in {(time.perf_counter() - t0) * 1000:.0f}ms")
             time.sleep(settings["tick_s"])
 
         except psycopg2.Error as e:

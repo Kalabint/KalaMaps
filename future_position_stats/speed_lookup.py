@@ -1,9 +1,9 @@
 import h3
 
-_FILL_MIN_OBS_R10     = 5
-_FILL_MIN_OBS_DIR_R10 = 3   # per direction bin — naturally sparser than all-dir
-_FILL_MIN_OBS_R8      = 50
-_FILL_MAX_SPEED       = 400.0
+_FILL_MIN_OBS_R10 = 5
+_FILL_MIN_OBS_DIR_R10 = 3  # per direction bin — naturally sparser than all-dir
+_FILL_MIN_OBS_R8 = 50
+_FILL_MAX_SPEED = 400.0
 
 _SQL_FILL_R10 = """
 SELECT cell_r10,
@@ -46,7 +46,9 @@ def _gap_fill(values: list) -> list:
     for i, v in enumerate(result):
         if v is None:
             prev = next((result[j] for j in range(i - 1, -1, -1) if result[j] is not None), None)
-            nxt  = next((result[j] for j in range(i + 1, len(result)) if result[j] is not None), None)
+            nxt = next(
+                (result[j] for j in range(i + 1, len(result)) if result[j] is not None), None
+            )
             if prev is not None and nxt is not None:
                 result[i] = (prev + nxt) / 2
             elif prev is not None:
@@ -93,7 +95,7 @@ def _speeds_for_cells(cells: list, conn) -> dict[str, tuple[float, float]]:
                 if row[1] is not None and row[0] in r8_to_r10:
                     spd = float(row[1])
                     for child in r8_to_r10[row[0]]:
-                        result[child] = (spd, 0.0)   # no per-cell variance at r8
+                        result[child] = (spd, 0.0)  # no per-cell variance at r8
 
     cur.close()
     return result
@@ -110,8 +112,9 @@ def _dir_speeds_for_cells(cells: list, conn) -> dict[str, dict[int, tuple[int, f
         return {}
     int_to_str = {int(c, 16): c for c in cells}
     cur = conn.cursor()
-    cur.execute(_SQL_FILL_DIR_R10,
-                (list(int_to_str.keys()), _FILL_MIN_OBS_DIR_R10, _FILL_MAX_SPEED))
+    cur.execute(
+        _SQL_FILL_DIR_R10, (list(int_to_str.keys()), _FILL_MIN_OBS_DIR_R10, _FILL_MAX_SPEED)
+    )
     result: dict[str, dict[int, tuple[int, float]]] = {}
     for dir_bin, cell_int, n, sum_speed in cur.fetchall():
         if n and cell_int in int_to_str:

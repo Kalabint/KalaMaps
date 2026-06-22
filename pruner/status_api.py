@@ -7,6 +7,7 @@ km_workers heartbeat the System page already reads.
   GET /health  -> {status, db}
   GET /status  -> worker liveness + per-device cursors + km_pruned row count
 """
+
 import os
 
 import psycopg2
