@@ -42,3 +42,6 @@ postgis/data17*
 # build caches / backups
 __pycache__/
 *.bak*
+
+# Python tooling venv (ruff etc.; see requirements-dev.txt)
+.venv/

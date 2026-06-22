@@ -1,0 +1,5 @@
+# Host dev tooling for the Python services (loader/, pruner/, future_position_stats/).
+# Install into the tooling venv used by the pre-commit gate (lint.sh):
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+# Pin the version so the hook's behaviour is reproducible (no silent drift on upgrade).
+ruff==0.15.18
