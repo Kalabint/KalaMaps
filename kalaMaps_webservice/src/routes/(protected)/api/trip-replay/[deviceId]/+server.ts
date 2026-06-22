@@ -33,6 +33,10 @@ export async function GET(event: RequestEvent) {
 	// qualifies (d_level <= level) — same predicate as the map MVT. level is a
 	// validated integer, inlined to match the per-level partial indexes; the
 	// (deviceid, d_level, fixtime) btree serves the device+range scan.
+	// PLUS the range's true first/last fix are always included regardless of LOD:
+	// at coarse levels (the overview load uses level 0) the real start/end fixes
+	// have a high d_level and get dropped, which would start the overview/playhead
+	// mid-trip and short the timeline. The two min/max subqueries hit the same index.
 	const sql = `
 		SELECT
 			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
@@ -45,8 +49,16 @@ export async function GET(event: RequestEvent) {
 		WHERE deviceid = $1
 		  AND fixtime >= $2::timestamptz
 		  AND fixtime <= $3::timestamptz
-		  AND d_level <= ${level}
 		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		  AND (
+		    d_level <= ${level}
+		    OR fixtime = (SELECT min(fixtime) FROM km_pruned
+		                  WHERE deviceid = $1 AND fixtime >= $2::timestamptz AND fixtime <= $3::timestamptz
+		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+		    OR fixtime = (SELECT max(fixtime) FROM km_pruned
+		                  WHERE deviceid = $1 AND fixtime >= $2::timestamptz AND fixtime <= $3::timestamptz
+		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+		  )
 		ORDER BY fixtime
 	`;
 
