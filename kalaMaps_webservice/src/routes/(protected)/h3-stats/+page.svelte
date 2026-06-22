@@ -354,8 +354,8 @@
 	// Use the shared viewStateStore (populated by the map page) as the default,
 	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
 	const storedView = browser ? get(viewStateStore) : null;
-	const SAFE_DEFAULT_LONGITUDE = 8.54;
-	const SAFE_DEFAULT_LATITUDE = 47.378;
+	const SAFE_DEFAULT_LONGITUDE = 8.539618213015817;
+	const SAFE_DEFAULT_LATITUDE = 47.37807458178747;
 	const SAFE_DEFAULT_ZOOM = 6;
 	const defaultView = {
 		longitude: storedView?.longitude || data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,

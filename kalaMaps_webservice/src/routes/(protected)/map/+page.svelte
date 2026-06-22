@@ -116,8 +116,8 @@
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
-	const SAFE_DEFAULT_LONGITUDE = 8.54;
-	const SAFE_DEFAULT_LATITUDE = 47.378;
+	const SAFE_DEFAULT_LONGITUDE = 8.539618213015817;
+	const SAFE_DEFAULT_LATITUDE = 47.37807458178747;
 	const SAFE_DEFAULT_ZOOM = 6;
 
 	// Prefer the shared store (populated by h3-stats or a previous map visit) when

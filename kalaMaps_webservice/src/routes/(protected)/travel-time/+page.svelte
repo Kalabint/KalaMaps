@@ -31,7 +31,7 @@
 	let panelOpen = true;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
-	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
+	const SAFE_DEFAULT = { longitude: 8.539618213015817, latitude: 47.37807458178747, zoom: 10 };
 	const initialViewState = {
 		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
 		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,

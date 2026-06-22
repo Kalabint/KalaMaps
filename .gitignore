@@ -38,3 +38,7 @@ postgres-data/*
 postgis/data17*
 
 # MkDocs build output and venv
+
+# build caches / backups
+__pycache__/
+*.bak*

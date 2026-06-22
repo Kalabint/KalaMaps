@@ -18,8 +18,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const TRACCAR_URL = process.env.TRACCAR_URL;
 
 // Define certificate paths (relative to project root)
-const certPath = './192.0.2.10+3.pem';
-const keyPath = './192.0.2.10+3-key.pem';
+const certPath = process.env.TLS_CERT_PATH || './cert.pem';
+const keyPath = process.env.TLS_KEY_PATH || './key.pem';
 
 // Flag to decide whether HTTPS should be used. Default: only if USE_HTTPS env var === 'true' AND cert files are present.
 const USE_HTTPS = process.env.USE_HTTPS === 'true';
