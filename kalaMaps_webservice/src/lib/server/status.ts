@@ -202,7 +202,7 @@ export interface DeviceProgress {
 	loaderDone: boolean;
 	prunerDone: boolean;
 	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
-	// 'off' = not opted in, 'behind' = >1 day behind the device's last point, 'fresh' = within a day.
+	// 'off' = not opted in; 'behind' = a real backlog of un-ingested clean rows; 'fresh' = caught up.
 	h3: 'off' | 'behind' | 'fresh';
 	mobista: 'off' | 'behind' | 'fresh';
 }
@@ -247,9 +247,9 @@ export async function backfillProgress(
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
-		        EXTRACT(EPOCH FROM (
-		          SELECT max(h.highest_fixtime) FROM km_h3_stats h WHERE h.device_id = d.device_id
-		        ))                                              AS h3_front
+		        (SELECT count(*) FROM km_positions p2
+		          WHERE p2.deviceid = d.device_id AND p2.is_spike = false
+		            AND p2.h3_ingested = false)                 AS h3_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
@@ -273,9 +273,22 @@ export async function backfillProgress(
 		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
 		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
 		const loaderDone = hasData && loaderFront! >= target!;
-		// Aggregate-pipeline health: fresh = the pipeline's latest output is within a day
-		// of the device's last point (not wall-clock now, so a fully-ingested offline
-		// device reads fresh, not perma-behind). The mobility-analysis sidecar has no output table yet.
+		// h3 freshness = is the ingestor caught up to the AVAILABLE clean data, measured by the
+		// MARKER (count of clean rows not yet h3_ingested), NOT a timestamp compare. The ingestor
+		// drops stationary / below-MIN_SPEED points (it marks them but emits no cell), so
+		// highest_fixtime tracks the last MOVING fix and can sit far behind a device's last
+		// (parked) fix — comparing h3_front to last_fixtime falsely read 'behind' for any device
+		// with a stationary tail (e.g. a long-parked device: last fix is a still point,
+		// fully ingested). A real backlog (catch-up / re-enable / stall) dwarfs the live trickle
+		// between ingest ticks, so a small tolerance keeps a busy live device from flickering.
+		const H3_FRESH_PENDING = 1000;
+		const h3Pending = num(row.h3_pending);
+		const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
+			? 'off'
+			: h3Pending == null || h3Pending <= H3_FRESH_PENDING
+				? 'fresh'
+				: 'behind';
+		// the mobility-analysis sidecar has no output table (gated off); aggStatus kept for when it lands.
 		const FRESH_S = 86400;
 		const aggStatus = (enabled: boolean, frontEpoch: number | null): 'off' | 'behind' | 'fresh' => {
 			if (!enabled) return 'off';
@@ -295,7 +308,7 @@ export async function backfillProgress(
 			prunedFrac,
 			loaderDone,
 			prunerDone: hasData && prunedFrac >= 0.999,
-			h3: aggStatus(!!row.h3_enabled, num(row.h3_front)),
+			h3: h3Status,
 			// the mobility-analysis sidecar has no output table and is gated off — always 'off'
 			mobista: MOBISTA_ENABLED ? aggStatus(!!row.mobista_enabled, null) : 'off'
 		};
