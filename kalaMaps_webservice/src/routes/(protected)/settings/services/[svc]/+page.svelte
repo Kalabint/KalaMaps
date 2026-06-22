@@ -4,11 +4,53 @@
 
 	export let data;
 
-	// Live status: re-pull the load (worker heartbeat + output freshness) while
-	// the page is open. Cheap, and it keeps the alive/dead dot honest.
+	// Live status (worker heartbeat + output-table freshness) is LAZY-loaded client-side
+	// from the lightweight /api/status feeds — NOT the page load, whose km_h3_stats /
+	// big-table scans would otherwise block the whole page. Poll while open; mirrors the
+	// System page. (invalidateAll() is still used after a settings edit — see api().)
+	interface WorkerCard {
+		name: string;
+		version: string;
+		ageS: number;
+		alive: boolean;
+		health?: 'fresh' | 'behind' | 'stale';
+		detail: Record<string, unknown>;
+	}
+	interface OutputTable {
+		name: string;
+		rows: number | null;
+		latestFixtime: string | null;
+	}
+	let worker: WorkerCard | null = null;
+	let outputTable: OutputTable | null = null;
+	let statusLoaded = false;
+
+	async function refreshStatus() {
+		try {
+			const [w, t] = await Promise.all([
+				fetch('/api/status/workers').then((r) => r.json()),
+				data.outputTableName
+					? fetch('/api/status/tables').then((r) => r.json())
+					: Promise.resolve({ tables: [] })
+			]);
+			worker =
+				(w.workers ?? []).find(
+					(x: WorkerCard) => x.name === data.svc || x.name.startsWith(data.svc + '-')
+				) ?? null;
+			outputTable = data.outputTableName
+				? ((t.tables ?? []).find((x: OutputTable) => x.name === data.outputTableName) ?? null)
+				: null;
+		} catch {
+			/* keep the last-known status on a transient fetch error */
+		} finally {
+			statusLoaded = true;
+		}
+	}
+
 	onMount(() => {
-		const t = setInterval(() => invalidateAll(), 5000);
-		return () => clearInterval(t);
+		refreshStatus();
+		const id = setInterval(refreshStatus, 5000);
+		return () => clearInterval(id);
 	});
 
 	function ago(iso: string | null): string {
@@ -262,17 +304,22 @@
 				<h4>Status</h4>
 				<span class="src">km_workers · live</span>
 			</div>
-			{#if data.worker}
-				<span class="rhs">{workerLabel(data.worker)}</span>
+			{#if worker}
+				<span class="rhs">{workerLabel(worker)}</span>
 			{/if}
 		</div>
-		{#if !data.worker}
+		{#if !statusLoaded}
+			<div class="notice">
+				<span class="material-icons">hourglass_empty</span>
+				<span>Loading status…</span>
+			</div>
+		{:else if !worker}
 			<div class="notice">
 				<span class="material-icons">power_off</span>
 				<span>No heartbeat yet — the {data.svc} worker has not reported to km_workers.</span>
 			</div>
 		{:else}
-			{@const dot = workerDotClass(data.worker)}
+			{@const dot = workerDotClass(worker)}
 			<div class="workers">
 				<div class="wcard" class:dead={dot === 'dead'}>
 					<div class="wcard-top">
@@ -282,8 +329,8 @@
 							class:behind={dot === 'behind'}
 							class:dead={dot === 'dead'}
 						></span>
-						<span class="wname">{data.worker.name}</span>
-						<span class="ver">{data.worker.version}</span>
+						<span class="wname">{worker.name}</span>
+						<span class="ver">{worker.version}</span>
 					</div>
 					<div class="wmeta">
 						<div class="wmeta-row">
@@ -292,38 +339,36 @@
 								class="v"
 								class:alive={dot === 'alive'}
 								class:behind={dot === 'behind'}
-								class:dead={dot === 'dead'}>{workerLabel(data.worker)}</span
+								class:dead={dot === 'dead'}>{workerLabel(worker)}</span
 							>
 						</div>
 						<div class="wmeta-row">
-							<span class="k">Last seen</span><span class="v">{data.worker.ageS}s ago</span>
+							<span class="k">Last seen</span><span class="v">{worker.ageS}s ago</span>
 						</div>
-						{#each Object.entries(data.worker.detail) as [k, v] (k)}
+						{#each Object.entries(worker.detail) as [k, v] (k)}
 							<div class="wmeta-row"><span class="k">{k}</span><span class="v">{v}</span></div>
 						{/each}
 					</div>
 				</div>
-				{#if data.outputTable}
+				{#if outputTable}
 					<div class="wcard">
 						<div class="wcard-top">
 							<span class="material-icons" style="font-size:15px;color:var(--km-text-muted)"
 								>dns</span
 							>
-							<span class="wname">{data.outputTable.name}</span>
+							<span class="wname">{outputTable.name}</span>
 						</div>
 						<div class="wmeta">
 							<div class="wmeta-row">
 								<span class="k">Rows (est.)</span>
 								<span class="v"
-									>{data.outputTable.rows === null
+									>{outputTable.rows === null
 										? '—'
-										: data.outputTable.rows.toLocaleString('en-CH')}</span
+										: outputTable.rows.toLocaleString('en-CH')}</span
 								>
 							</div>
 							<div class="wmeta-row">
-								<span class="k">Latest</span><span class="v"
-									>{ago(data.outputTable.latestFixtime)}</span
-								>
+								<span class="k">Latest</span><span class="v">{ago(outputTable.latestFixtime)}</span>
 							</div>
 						</div>
 					</div>
