@@ -5,15 +5,10 @@
 
 	export let data;
 
-	// The optional sidecar is gated by MOBISTA_ENABLED (server-side); the flag rides in on the
-	// sidebar load so the list hides its entry while the sidecar is undeployed.
-	const ALL_SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
-	$: services = ALL_SERVICES.filter((s) => s !== 'mobista' || data.sidebar.mobistaEnabled);
-
-	// Worker telemetry is fetched CLIENT-SIDE (not in the layout load) so it never blocks
-	// settings navigation — the nav dots + dead-worker badge fill in after the page is up,
-	// from the same /api/status/workers feed the System page polls. Admin-only (so are the
-	// dots/badge); the slow bit was the fuposta km_h3_stats data-lag scan in workerStatus().
+	// Which items appear is decided by the gater (server load, data.nav) — see
+	// $lib/settingsNav. This component only RENDERS that list and fills in live
+	// decorations: the per-service status dots and the dead-worker / disabled-user
+	// badges. Worker telemetry is fetched CLIENT-SIDE so it never blocks navigation.
 	interface SbWorker {
 		name: string;
 		alive: boolean;
@@ -31,7 +26,7 @@
 		}
 	}
 	onMount(() => {
-		if (!page.data.user?.isAdmin) return;
+		if (!data.isAdmin) return;
 		refreshWorkers();
 		const id = setInterval(refreshWorkers, 5000);
 		return () => clearInterval(id);
@@ -41,13 +36,20 @@
 		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');
 	}
 
-	function workerDot(svc: string): 'alive' | 'behind' | 'dead' | 'unknown' {
+	function workerDot(svc: string | undefined): 'alive' | 'behind' | 'dead' | 'unknown' {
+		if (!svc) return 'unknown';
 		// fuposta heartbeats as 'fuposta-ingestor'
 		const w = workers.find((x) => x.name === svc || x.name.startsWith(svc + '-'));
 		if (!w) return 'unknown';
 		// fuposta carries a 3-state data-lag health; others use the binary heartbeat alive/dead
 		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
 		return w.alive ? 'alive' : 'dead';
+	}
+
+	function badgeCount(badge: string | undefined): number {
+		if (badge === 'deadWorkers') return deadWorkers;
+		if (badge === 'disabledUsers') return data.sidebar.disabledUsers;
+		return 0;
 	}
 </script>
 
@@ -61,51 +63,28 @@
 				<span class="title">Settings</span>
 			</div>
 			<div class="sb-list">
-				<div class="sb-group">
-					<!-- Preferences (client map prefs) joins here once that page exists -->
-					<a class="nav-item" href="/settings/devices" class:active={isActive('/settings/devices')}>
-						<span class="material-icons">dns</span><span class="label">Devices</span>
-					</a>
-					<!-- System is read-only-visible to everyone (status only; the settings editor
-					     inside it is admin-gated on the page). Connections/Users/Services stay admin. -->
-					<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
-						<span class="material-icons">dvr</span><span class="label">System</span>
-						{#if deadWorkers > 0}<span class="badge dead">{deadWorkers}</span>{/if}
-					</a>
-					{#if page.data.user?.isAdmin}
-						<a class="nav-item" href="/settings/users" class:active={isActive('/settings/users')}>
-							<span class="material-icons">group</span><span class="label">Users</span>
-							{#if data.sidebar.disabledUsers > 0}<span class="badge dead"
-									>{data.sidebar.disabledUsers}</span
-								>{/if}
-						</a>
-					{/if}
-				</div>
-				{#if page.data.user?.isAdmin}
+				{#each data.nav as group (group.label ?? 'main')}
 					<div class="sb-group">
-						<div class="sb-grouplabel"><span class="material-icons">lock</span>Control Plane</div>
-						<a
-							class="nav-item"
-							href="/settings/connections"
-							class:active={isActive('/settings/connections')}
-						>
-							<span class="material-icons">hub</span><span class="label">Connections</span>
-						</a>
-					</div>
-					<div class="sb-group">
-						<div class="sb-grouplabel"><span class="material-icons">storage</span>Services</div>
-						{#each services as svc (svc)}
-							<a
-								class="nav-item"
-								href="/settings/services/{svc}"
-								class:active={isActive(`/settings/services/${svc}`)}
-							>
-								<span class="navdot"><span class="sdot {workerDot(svc)}"></span></span>
-								<span class="label">{svc.charAt(0).toUpperCase() + svc.slice(1)}</span>
+						{#if group.label}
+							<div class="sb-grouplabel">
+								{#if group.icon}<span class="material-icons">{group.icon}</span>{/if}{group.label}
+							</div>
+						{/if}
+						{#each group.items as item (item.href)}
+							<a class="nav-item" href={item.href} class:active={isActive(item.href)}>
+								{#if item.icon}
+									<span class="material-icons">{item.icon}</span>
+								{:else}
+									<span class="navdot"><span class="sdot {workerDot(item.worker)}"></span></span>
+								{/if}
+								<span class="label">{item.label}</span>
+								{#if item.badge && badgeCount(item.badge) > 0}
+									<span class="badge dead">{badgeCount(item.badge)}</span>
+								{/if}
 							</a>
 						{/each}
 					</div>
-				{/if}
+				{/each}
 			</div>
 		</aside>
 
