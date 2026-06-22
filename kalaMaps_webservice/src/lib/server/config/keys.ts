@@ -53,10 +53,40 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'loader'
 	},
 	{
+		key: 'loader.tick_seconds',
+		type: 'number',
+		default: 60,
+		min: 5,
+		max: 3600,
+		description:
+			'Loader steady-state poll cadence, in seconds. Read per-tick by the worker. Falls back to LOADER_TICK_S, then 60.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.retention_days',
+		type: 'number',
+		default: 365,
+		min: 1,
+		max: 3650,
+		description:
+			'Rolling-buffer depth for the now-all retention cap: when loader.retention_enabled is true, raw km_positions older than this (already archived in km_pruned) are reaped. Falls back to LOADER_RETENTION_DAYS, then 365.',
+		consumer: 'loader'
+	},
+	{
 		key: 'pruner.enabled',
 		type: 'boolean',
 		default: true,
 		description: 'Worker idles (heartbeats only) when false.',
+		consumer: 'pruner'
+	},
+	{
+		key: 'pruner.tick_seconds',
+		type: 'number',
+		default: 60,
+		min: 5,
+		max: 3600,
+		description:
+			'Pruner worker loop cadence, in seconds. Read per-tick by the worker. Falls back to PRUNER_TICK_S, then 60.',
 		consumer: 'pruner'
 	},
 	{
@@ -66,7 +96,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		min: 0,
 		max: 100,
 		description:
-			'Minimum speed for a row to enter h3 ingestion. Applies to rows ingested after the change; no retro-effect on existing cells.',
+			'Minimum speed (km/h) for a row to enter h3 ingestion. Pinned at fuposta startup — an edit takes effect only after a fuposta restart (applying it live would aggregate rows into the same cells under two different thresholds). No retro-effect on existing cells.',
 		consumer: 'fuposta'
 	},
 	{
@@ -74,6 +104,16 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		type: 'boolean',
 		default: true,
 		description: 'May users opt devices into h3 ingestion at all (data-heavy).',
+		consumer: 'fuposta'
+	},
+	{
+		key: 'fuposta.refresh_seconds',
+		type: 'number',
+		default: 43200,
+		min: 60,
+		max: 604800,
+		description:
+			'Cadence for refreshing the h3-stats materialized views, in seconds (default 12h). Each refresh is a full recompute, so lower values cost more I/O. Falls back to INGESTOR_REFRESH_S, then 43200.',
 		consumer: 'fuposta'
 	},
 	{

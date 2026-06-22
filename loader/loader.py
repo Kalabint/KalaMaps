@@ -251,6 +251,7 @@ def snapshot_settings(km):
     return {
         "tick_s": float(s.get("loader.tick_seconds", DEFAULT_TICK_S)),
         "retention_enabled": s.get("loader.retention_enabled", False),
+        "retention_days": float(s.get("loader.retention_days", RETENTION_DAYS)),
     }
 
 
@@ -1043,13 +1044,13 @@ def trim_windows(km):
     return total
 
 
-def retention(km):
-    """Opt-in buffer cap (loader.retention_enabled): reap raw older than RETENTION_DAYS for
+def retention(km, retention_days):
+    """Opt-in buffer cap (loader.retention_enabled): reap raw older than retention_days for
     every enabled device, gated on the pruner having archived it (reap_below). For now-window
     devices this is subsumed by trim_windows (the window start is newer than the retention
     cutoff); it bounds the now-all devices' raw buffer. OFF by default — the converged model
     expresses buffer depth as the coverage window, so this is just the now-all safety cap."""
-    cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS))
+    cutoff = _to_naive(datetime.now(timezone.utc) - timedelta(days=retention_days))
     total = 0
     for conn in data_sources(km):
         for device in server_devices(km, conn["server_id"]):
@@ -1058,7 +1059,7 @@ def retention(km):
             total += reap_below(km, conn["server_id"], device, cutoff)
     if total:
         log.info(
-            f"retention: reaped {total} rows (fixtime >{RETENTION_DAYS:.0f}d old, archived in km_pruned)"
+            f"retention: reaped {total} rows (fixtime >{retention_days:.0f}d old, archived in km_pruned)"
         )
 
 
@@ -1210,7 +1211,7 @@ def main():
             trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
             purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
             if settings["retention_enabled"]:
-                retention(km)  # now-all raw-buffer cap (opt-in)
+                retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
             log.info(
                 f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
                 + (" (catching up)" if busy else "")

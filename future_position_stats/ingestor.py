@@ -83,8 +83,6 @@ MATVIEWS = [
     "km_h3_stats_by_dir_r10",
 ]
 
-MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
-
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "ingestor_schema.sql")
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
@@ -345,7 +343,7 @@ def ensure_ingest_column(conn):
 # ── Batch processing ──────────────────────────────────────────────────────────
 
 
-def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
+def process_chunk(df: pd.DataFrame, bin_cache: dict, min_speed_knots: float) -> pd.DataFrame:
     """
     Vectorized pipeline: raw km_positions chunk → aggregated stat rows.
     Returns DataFrame with columns matching UPSERT_SQL parameter order.
@@ -354,7 +352,7 @@ def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
     # Whitespace-tolerant: km_positions.attributes is re-serialized by the loader's
     # json.dumps as "motion": true (spaced), unlike Traccar's compact "motion":true.
     moving = df["attributes"].str.contains(r'"motion":\s*true', na=False, regex=True) & (
-        df["speed"] > MIN_SPEED_KNOTS
+        df["speed"] > min_speed_knots
     )
     df = df[moving]
     if df.empty:
@@ -451,13 +449,19 @@ WHERE deviceid = %s AND id >= %s AND id <= %s AND is_spike = false AND h3_ingest
 
 
 def _ingest_chunk(
-    conn, df_raw: pd.DataFrame, bin_cache: dict, device_id: int, lo_id: int, hi_id: int
+    conn,
+    df_raw: pd.DataFrame,
+    bin_cache: dict,
+    device_id: int,
+    lo_id: int,
+    hi_id: int,
+    min_speed_knots: float,
 ) -> int:
     """Upsert one fetched chunk AND mark its rows h3_ingested in the SAME transaction, so a
     crash can't leave rows upserted-but-unmarked (→ double count on re-fetch). Marks even
     when the chunk filters to no cells, so filtered rows never re-fetch. Returns the count
     of aggregated stat rows written."""
-    agg = process_chunk(df_raw, bin_cache)
+    agg = process_chunk(df_raw, bin_cache, min_speed_knots)
     records = (
         [
             (
@@ -494,6 +498,37 @@ def _ingest_chunk(
     return len(agg)
 
 
+def snapshot_settings(conn):
+    """Read the fuposta.* LIVE runtime knobs from km_settings, falling back to the env defaults.
+    Re-read on the devscan cadence so an admin edit takes effect within DEVSCAN_S, no restart.
+    min_speed_kmh is deliberately NOT here — it is startup-pinned (see startup_min_speed_knots)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT key, value FROM km_settings WHERE key LIKE 'fuposta.%%'")
+        s = {k: v for k, v in cur.fetchall()}
+    conn.commit()
+    return {
+        "refresh_s": float(s.get("fuposta.refresh_seconds", REFRESH_S)),
+    }
+
+
+def startup_min_speed_knots(conn):
+    """Read the h3-ingestion speed floor ONCE, at process start. Unlike refresh_seconds this is
+    NOT re-read live: changing the floor mid-stream would aggregate rows into the same cells
+    under two different thresholds with no boundary. So it is pinned at startup — a UI edit
+    applies only after a fuposta restart. Falls back to INGESTOR_MIN_KMH (then 2.0) if
+    km_settings is not yet available at boot."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT value FROM km_settings WHERE key = 'fuposta.min_speed_kmh'")
+            row = cur.fetchone()
+        conn.commit()
+        kmh = float(row[0]) if row else MIN_SPEED_KMH
+    except psycopg2.Error:
+        conn.rollback()
+        kmh = MIN_SPEED_KMH
+    return kmh / 1.852
+
+
 def main():
     log.info(
         f"Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} MIN_SPEED={MIN_SPEED_KMH:.1f} km/h"
@@ -510,12 +545,19 @@ def main():
         return
     ensure_ingest_column(conn)
 
+    # Speed floor pinned at startup (NOT live) — a UI edit needs a fuposta restart.
+    min_speed_knots = startup_min_speed_knots(conn)
+    log.info(f"h3 ingestion speed floor: {min_speed_knots * 1.852:.1f} km/h (pinned at startup)")
+
     bin_cache: dict = {}
     chunks_done = 0
     rows_done = 0
     last_refresh = 0.0
     last_devscan = 0.0
     devices: list = []
+    # Seed from env default; the first devscan (fires on iteration 1) does the guarded
+    # km_settings read inside the loop, so a not-yet-bootstrapped table can't crash startup.
+    settings = {"refresh_s": REFRESH_S}
 
     while not _stop:
         try:
@@ -525,6 +567,7 @@ def main():
                 devices = get_device_ids(conn)
                 for dev in reconcile_dropped(conn, cursors, set(devices)):
                     cursors.pop(dev, None)
+                settings = snapshot_settings(conn)
                 last_devscan = time.time()
 
             heartbeat(conn, len(devices))
@@ -551,7 +594,9 @@ def main():
                 df_raw = pd.DataFrame(rows, columns=cols)
                 lo_id = int(df_raw["id"].min())
                 hi_id = int(df_raw["id"].max())
-                n_agg = _ingest_chunk(conn, df_raw, bin_cache, device_id, lo_id, hi_id)
+                n_agg = _ingest_chunk(
+                    conn, df_raw, bin_cache, device_id, lo_id, hi_id, min_speed_knots
+                )
                 advance_cursor(conn, device_id, hi_id)  # presence marker for reconcile_dropped
                 cursors[device_id] = hi_id
 
@@ -564,7 +609,7 @@ def main():
                 )
 
             # Refresh the read-side rollups on cadence (during long backfills and idle).
-            if time.time() - last_refresh > REFRESH_S:
+            if time.time() - last_refresh > settings["refresh_s"]:
                 refresh_views(conn)
                 last_refresh = time.time()
 
