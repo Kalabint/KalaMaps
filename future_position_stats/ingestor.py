@@ -59,7 +59,11 @@ CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
 H3_RES = int(os.environ.get("INGESTOR_H3_RES", 12))
 MIN_SPEED_KMH = float(os.environ.get("INGESTOR_MIN_KMH", 2.0))
 SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
-REFRESH_S = float(os.environ.get("INGESTOR_REFRESH_S", 600))  # mat-view refresh cadence
+# mat-view refresh cadence. The rollups are lifetime aggregates (even "24h" = hour-of-day pattern,
+# not a sliding window), so a tick's delta is negligible while each cycle full-rebuilds everything. Every
+# 12h (600s -> 3600s -> 43200s); override via INGESTOR_REFRESH_S. refresh_views lifts work_mem so the
+# rebuild sorts stay in RAM instead of spilling ~1GB to disk.
+REFRESH_S = float(os.environ.get("INGESTOR_REFRESH_S", 43200))
 DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))  # device-list refresh cadence
 WORKER_NAME = "h3_ingestor"
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
@@ -289,10 +293,17 @@ def reconcile_dropped(conn, cursors: dict, desired: set):
 
 def refresh_views(conn):
     """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
-    Replaces the legacy pg_cron jobs; the ingestor owns its output mat-views."""
+    Replaces the legacy pg_cron jobs; the ingestor owns its output mat-views.
+
+    Lift work_mem for the refresh transaction (SET LOCAL → reverts on commit) so
+    the big GROUP BY + tdigest sorts stay in RAM. The defining query spills ~320 MB
+    PER PARALLEL WORKER at the 4 MB default; 512 MB keeps it in memory (~1.5 GB peak
+    across workers, briefly, every 12 h). Per-view because SET LOCAL is txn-scoped
+    and each REFRESH commits its own transaction."""
     for v in MATVIEWS:
         try:
             with conn.cursor() as cur:
+                cur.execute("SET LOCAL work_mem = '512MB'")
                 cur.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {v}")
             conn.commit()
         except psycopg2.Error as e:
