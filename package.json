@@ -1,4 +1,7 @@
 {
+  "name": "kalamaps",
+  "license": "Apache-2.0",
+  "private": true,
   "devDependencies": {
     "@types/ws": "^8.18.1"
   }
