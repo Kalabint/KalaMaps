@@ -214,6 +214,12 @@
 	let currentIndex = 0;
 	let playing = false;
 	let speedMult = 1;
+	// Gap fast-forward: a segment longer than GAP_MIN_MS counts as a data gap (device not
+	// reporting). When skipGaps is on, it is crossed in at most GAP_MAX_WALL_MS of wall-clock
+	// regardless of speedMult — but never slower than the user's chosen speed.
+	let skipGaps = true;
+	const GAP_MIN_MS = 60 * 1000;
+	const GAP_MAX_WALL_MS = 15 * 1000;
 	let playheadTs = 0;
 	let lastTickAt: number | null = null;
 	let rafHandle: number | null = null;
@@ -261,7 +267,15 @@
 	function tick(now: number) {
 		if (!playing) return;
 		if (lastTickAt !== null) {
-			playheadTs += (now - lastTickAt) * speedMult;
+			let mult = speedMult;
+			if (skipGaps) {
+				const b = positions[currentIndex + 1];
+				const seg = b ? b.ts - positions[currentIndex].ts : 0;
+				// The multiplier that covers `seg` within the budget is seg / budget; take the
+				// larger so a gap caps at GAP_MAX_WALL_MS without ever slowing normal playback.
+				if (seg > GAP_MIN_MS) mult = Math.max(speedMult, seg / GAP_MAX_WALL_MS);
+			}
+			playheadTs += (now - lastTickAt) * mult;
 
 			while (currentIndex < positions.length - 1 && positions[currentIndex + 1].ts <= playheadTs) {
 				currentIndex++;
@@ -397,6 +411,12 @@
 	})();
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
+
+	// Progress bar spans the loaded data extent (first..last fix), not the requested query
+	// window — so the thumb sits on a real fix at both ends, with no dead zones when the
+	// window is wider than the data (e.g. the device was off for part of it).
+	$: barStartTs = positions.length ? positions[0].ts : tStart.getTime();
+	$: barEndTs = positions.length ? positions[positions.length - 1].ts : tEnd.getTime();
 
 	$: deckLayerConfigs =
 		positions.length < 2
@@ -652,14 +672,14 @@
 							min="0"
 							max="1"
 							step="0.0001"
-							value={tEnd > tStart
-								? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
+							value={barEndTs > barStartTs
+								? (playheadTs - barStartTs) / (barEndTs - barStartTs)
 								: 0}
 							class="slider"
 							on:input={(e) => {
 								stopPlay();
-								const t0 = tStart.getTime();
-								const t1 = tEnd.getTime();
+								const t0 = barStartTs;
+								const t1 = barEndTs;
 								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
 								if (scrubDebounce) clearTimeout(scrubDebounce);
 								scrubDebounce = setTimeout(() => {
@@ -712,6 +732,11 @@
 							/>
 						</div>
 					</div>
+
+					<label class="gap-toggle">
+						<input type="checkbox" bind:checked={skipGaps} />
+						<span>Skip data gaps (max 15s)</span>
+					</label>
 
 					<div class="progress-text">
 						{currentIndex + 1} / {positions.length}
@@ -962,6 +987,21 @@
 		color: #555;
 		text-align: right;
 		margin-bottom: 8px;
+	}
+
+	.gap-toggle {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 11px;
+		color: #555;
+		margin-bottom: 6px;
+		cursor: pointer;
+		user-select: none;
+	}
+
+	.gap-toggle input {
+		cursor: pointer;
 	}
 
 	.legend-bar {
