@@ -173,8 +173,11 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	oidc_enabled boolean NOT NULL DEFAULT false,
 	-- gates the loader fetch for the data-source role
 	enabled boolean NOT NULL DEFAULT false,
+	-- set by the loader when Traccar rejects the service token (401); NULL = ok
+	last_auth_error timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE km_connections ADD COLUMN IF NOT EXISTS last_auth_error timestamptz;
 
 -- LOD pyramid (zoom -> lod_level + pruner D/T per tier)
 CREATE TABLE IF NOT EXISTS km_tiers (

@@ -213,6 +213,42 @@ def traccar_get(conn, path, params=None):
     return r.json()
 
 
+# ── Per-connection auth state (token 401) ──────────────────────────────────────
+# Surfaced to the connections UI via km_connections.last_auth_error. Written on a
+# TRANSITION only (in-memory guard), so a dead token does not write every tick.
+_auth_failed: set = set()
+
+
+def is_401(e):
+    return (
+        isinstance(e, requests.HTTPError)
+        and e.response is not None
+        and e.response.status_code == 401
+    )
+
+
+def note_auth(km, server_id, ok):
+    """Stamp (ok=False) or clear (ok=True) a connection's token-rejected flag, on
+    transition only — the first 401 sets last_auth_error, the first success clears it."""
+    if ok and server_id in _auth_failed:
+        _auth_failed.discard(server_id)
+        with km.cursor() as cur:
+            cur.execute(
+                "UPDATE km_connections SET last_auth_error = NULL WHERE server_id = %s",
+                (server_id,),
+            )
+        km.commit()
+    elif not ok and server_id not in _auth_failed:
+        _auth_failed.add(server_id)
+        with km.cursor() as cur:
+            cur.execute(
+                "UPDATE km_connections SET last_auth_error = now() "
+                "WHERE server_id = %s AND last_auth_error IS NULL",
+                (server_id,),
+            )
+        km.commit()
+
+
 # (range paging lives in fetch_range below — it upserts each window before
 # fetching the next, so memory is bounded regardless of range size.)
 
@@ -905,7 +941,10 @@ def run_tick(km, now_ts):
             bump_heartbeat(km)
             try:
                 cursor, target, prio = catch_up_status(km, conn, device, now_aware)
+                note_auth(km, conn["server_id"], True)
             except requests.RequestException as e:
+                if is_401(e):
+                    note_auth(km, conn["server_id"], False)
                 log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
                 continue
             except psycopg2.Error as e:
@@ -938,6 +977,8 @@ def run_tick(km, now_ts):
         try:
             total += catch_up_chunk(km, conn, device, now_ts, cursor, target)
         except requests.RequestException as e:
+            if is_401(e):
+                note_auth(km, conn["server_id"], False)
             log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
             work.remove(item)
             continue

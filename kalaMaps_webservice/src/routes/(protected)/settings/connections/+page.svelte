@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { formatDistanceToNow } from 'date-fns';
 	import type { PageData, ActionData } from './$types';
 
 	/** A pre-generated, opaque server hash (12 lowercase hex chars). It's an
@@ -15,6 +16,34 @@
 	export let form: ActionData;
 
 	type ConnView = PageData['connections'][number];
+
+	function ago(iso: string): string {
+		// Relative to the VIEWER's clock (Date.now). Clamp anything within 30s — or ahead of
+		// the clock (a fresh fix when the viewing OS lags slightly) — to "just now", so it
+		// never reads as the future.
+		if (Date.now() - new Date(iso).getTime() < 30_000) return 'just now';
+		return formatDistanceToNow(new Date(iso), { addSuffix: true });
+	}
+
+	// Data-source health for the status dot. err (red, token 401) outranks everything —
+	// it is the actionable one. none = the row is OIDC-only, so no data-source dot applies.
+	type Status = { level: 'ok' | 'warn' | 'err' | 'off' | 'none'; label: string; detail?: string };
+	function statusOf(c: ConnView): Status {
+		if (!c.apiUrl) return { level: 'none', label: 'not a data source' };
+		if (c.lastAuthError)
+			return {
+				level: 'err',
+				label: 'token rejected (401)',
+				detail: `since ${ago(c.lastAuthError)}`
+			};
+		if (c.enabled && !c.hasServiceToken) return { level: 'warn', label: 'enabled but no token' };
+		if (!c.enabled) return { level: 'off', label: 'disabled' };
+		const reach = c.deviceCount
+			? `${c.deviceCount} device${c.deviceCount === 1 ? '' : 's'}`
+			: 'no devices yet';
+		const fresh = c.lastFixtime ? `last fix ${ago(c.lastFixtime)}` : 'no data yet';
+		return { level: 'ok', label: 'healthy', detail: `${reach} · ${fresh}` };
+	}
 
 	type Draft = {
 		serverId: string;
@@ -101,29 +130,40 @@
 			</p>
 		{/if}
 		{#each data.connections as c (c.serverId)}
-			<div class="row">
+			{@const st = statusOf(c)}
+			<div class="row" class:err={st.level === 'err'}>
+				<span class="dot {st.level}" title={st.label}></span>
 				<div class="ident">
 					<span class="slug">{c.serverId}</span>
 					{#if c.name}<span class="name">{c.name}</span>{/if}
 				</div>
-				<div class="roles">
-					{#if c.apiUrl}
-						<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
+				<div class="meta">
+					<div class="roles">
+						{#if c.apiUrl}
+							<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
+						{/if}
+						{#if c.oidcIssuer}
+							<span class="tag" class:on={c.oidcEnabled}>oidc{c.oidcEnabled ? '' : ' (off)'}</span>
+						{/if}
+						{#if c.hasServiceToken}<span class="tag key">token</span>{/if}
+						{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
+					</div>
+					<div class="status {st.level}">
+						{st.label}{#if st.detail}
+							· {st.detail}{/if}
+					</div>
+					{#if st.level === 'err'}
+						<div class="remedy">
+							Re-mint in Traccar → Preferences → Token, then paste it under Edit.
+						</div>
 					{/if}
-					{#if c.oidcIssuer}
-						<span class="tag" class:on={c.oidcEnabled}>oidc{c.oidcEnabled ? '' : ' (off)'}</span>
-					{/if}
-					{#if c.hasServiceToken}<span class="tag key">token</span>{/if}
-					{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
 				</div>
 				<div class="acts">
 					<button type="button" on:click={() => edit(c)}>Edit</button>
 					{#if c.apiUrl}
 						<form method="POST" action="?/refresh" use:enhance>
 							<input type="hidden" name="serverId" value={c.serverId} />
-							<button type="submit" title="Pull the device list from this Traccar"
-								>Refresh devices</button
-							>
+							<button type="submit" title="Pull the device list from this Traccar">Refresh</button>
 						</form>
 					{/if}
 					<form
@@ -302,9 +342,59 @@
 	.row {
 		display: flex;
 		align-items: center;
-		gap: 1rem;
-		padding: 0.6rem 0;
+		gap: 0.85rem;
+		padding: 0.6rem 0.5rem;
 		border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+	}
+	.row.err {
+		background: rgba(220, 80, 80, 0.06);
+	}
+	.dot {
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		flex: 0 0 auto;
+		background: #888;
+	}
+	.dot.ok {
+		background: #3fb56a;
+	}
+	.dot.warn {
+		background: #e0922f;
+	}
+	.dot.err {
+		background: #e05555;
+	}
+	.dot.off {
+		background: #888;
+		opacity: 0.5;
+	}
+	.dot.none {
+		background: transparent;
+		border: 1px solid rgba(128, 128, 128, 0.4);
+	}
+	.meta {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		min-width: 0;
+	}
+	.status {
+		font-size: 0.78rem;
+		opacity: 0.75;
+	}
+	.status.err {
+		color: #e88;
+		opacity: 1;
+	}
+	.status.warn {
+		color: #e0922f;
+		opacity: 1;
+	}
+	.remedy {
+		font-size: 0.74rem;
+		opacity: 0.7;
 	}
 	.ident {
 		display: flex;
@@ -322,7 +412,6 @@
 	.roles {
 		display: flex;
 		gap: 0.4rem;
-		flex: 1;
 		flex-wrap: wrap;
 	}
 	.tag {

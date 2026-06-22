@@ -25,6 +25,12 @@ export interface ConnectionView {
 	oidcRedirectUri: string | null;
 	oidcEnabled: boolean;
 	enabled: boolean;
+	/** ISO timestamp the loader last saw Traccar reject this token (401); null = ok. */
+	lastAuthError: string | null;
+	/** Devices known for this server (km_devices); 0 when not a data source / unsynced. */
+	deviceCount: number;
+	/** Newest fix across this server's devices (km_devices.last_fixtime); null if none. */
+	lastFixtime: string | null;
 	createdAt: string;
 }
 
@@ -40,10 +46,20 @@ interface ConnectionRow {
 	oidc_redirect_uri: string | null;
 	oidc_enabled: boolean;
 	enabled: boolean;
+	last_auth_error: Date | null;
 	created_at: Date;
 }
 
-function toView(r: ConnectionRow): ConnectionView {
+interface ConnectionListRow extends ConnectionRow {
+	device_count: string; // bigint count(*) -> string from node-postgres
+	last_fixtime: Date | null;
+}
+
+function toView(
+	r: ConnectionRow,
+	deviceCount = 0,
+	lastFixtime: Date | null = null
+): ConnectionView {
 	return {
 		serverId: r.server_id,
 		name: r.name,
@@ -56,13 +72,26 @@ function toView(r: ConnectionRow): ConnectionView {
 		oidcRedirectUri: r.oidc_redirect_uri,
 		oidcEnabled: r.oidc_enabled,
 		enabled: r.enabled,
+		lastAuthError: r.last_auth_error ? r.last_auth_error.toISOString() : null,
+		deviceCount,
+		lastFixtime: lastFixtime ? lastFixtime.toISOString() : null,
 		createdAt: r.created_at.toISOString()
 	};
 }
 
 export async function listConnections(): Promise<ConnectionView[]> {
-	const r = await kmQuery<ConnectionRow>('SELECT * FROM km_connections ORDER BY server_id');
-	return r.rows.map(toView);
+	// device_count + last_fixtime per server from km_devices (small, keyed on server_id)
+	// so the list can show each data source's reach + freshness cheaply.
+	const r = await kmQuery<ConnectionListRow>(
+		`SELECT c.*, COALESCE(d.cnt, 0) AS device_count, d.last_fixtime
+		   FROM km_connections c
+		   LEFT JOIN (
+		     SELECT server_id, count(*) AS cnt, max(last_fixtime) AS last_fixtime
+		       FROM km_devices GROUP BY server_id
+		   ) d ON d.server_id = c.server_id
+		  ORDER BY c.server_id`
+	);
+	return r.rows.map((row) => toView(row, Number(row.device_count), row.last_fixtime));
 }
 
 export async function getConnection(serverId: string): Promise<ConnectionView | null> {
