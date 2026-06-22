@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
+	import WorkerCard from '$lib/components/WorkerCard.svelte';
 
 	export let data;
 
@@ -14,16 +15,6 @@
 		health?: 'fresh' | 'behind' | 'stale';
 	}
 
-	// Dot class: derived workers colour by health (fresh→alive/behind→behind/stale→dead),
-	// heartbeat workers by the binary alive/dead.
-	function dotClass(w: Worker): 'alive' | 'behind' | 'dead' {
-		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
-		return w.alive ? 'alive' : 'dead';
-	}
-	function statusLabel(w: Worker): string {
-		if (w.health) return w.health;
-		return w.alive ? 'alive' : 'dead';
-	}
 	interface Table {
 		name: string;
 		rows: number | null;
@@ -208,36 +199,7 @@
 		{:else}
 			<div class="workers">
 				{#each workers as w (w.name)}
-					{@const dot = dotClass(w)}
-					<div class="wcard" class:dead={dot === 'dead'}>
-						<div class="wcard-top">
-							<span
-								class="sdot"
-								class:alive={dot === 'alive'}
-								class:behind={dot === 'behind'}
-								class:dead={dot === 'dead'}
-							></span>
-							<span class="wname">{w.name}</span>
-							<span class="ver">{w.version}</span>
-						</div>
-						<div class="wmeta">
-							<div class="wmeta-row">
-								<span class="k">Status</span>
-								<span
-									class="v"
-									class:alive={dot === 'alive'}
-									class:behind={dot === 'behind'}
-									class:dead={dot === 'dead'}>{statusLabel(w)}</span
-								>
-							</div>
-							<div class="wmeta-row">
-								<span class="k">Last seen</span><span class="v">{w.ageS}s ago</span>
-							</div>
-							{#each Object.entries(w.detail) as [k, v] (k)}
-								<div class="wmeta-row"><span class="k">{k}</span><span class="v">{v}</span></div>
-							{/each}
-						</div>
-					</div>
+					<WorkerCard worker={w} />
 				{/each}
 			</div>
 		{/if}

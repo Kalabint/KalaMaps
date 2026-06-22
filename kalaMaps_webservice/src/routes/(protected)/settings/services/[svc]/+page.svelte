@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import WorkerCard from '$lib/components/WorkerCard.svelte';
 
 	export let data;
 
@@ -8,7 +9,7 @@
 	// from the lightweight /api/status feeds — NOT the page load, whose km_h3_stats /
 	// big-table scans would otherwise block the whole page. Poll while open; mirrors the
 	// System page. (invalidateAll() is still used after a settings edit — see api().)
-	interface WorkerCard {
+	interface WorkerInfo {
 		name: string;
 		version: string;
 		ageS: number;
@@ -21,7 +22,7 @@
 		rows: number | null;
 		latestFixtime: string | null;
 	}
-	let worker: WorkerCard | null = null;
+	let worker: WorkerInfo | null = null;
 	let outputTable: OutputTable | null = null;
 	let statusLoaded = false;
 
@@ -35,7 +36,7 @@
 			]);
 			worker =
 				(w.workers ?? []).find(
-					(x: WorkerCard) => x.name === data.svc || x.name.startsWith(data.svc + '-')
+					(x: WorkerInfo) => x.name === data.svc || x.name.startsWith(data.svc + '-')
 				) ?? null;
 			outputTable = data.outputTableName
 				? ((t.tables ?? []).find((x: OutputTable) => x.name === data.outputTableName) ?? null)
@@ -60,20 +61,6 @@
 		if (s < 3600) return `${Math.round(s / 60)}m ago`;
 		if (s < 86400) return `${Math.round(s / 3600)}h ago`;
 		return `${Math.round(s / 86400)}d ago`;
-	}
-
-	// Derived workers (fuposta, inferred from h3 freshness) carry a 3-state health;
-	// heartbeat workers only have the binary alive/dead.
-	interface WorkerLike {
-		alive: boolean;
-		health?: 'fresh' | 'behind' | 'stale';
-	}
-	function workerDotClass(w: WorkerLike): 'alive' | 'behind' | 'dead' {
-		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
-		return w.alive ? 'alive' : 'dead';
-	}
-	function workerLabel(w: WorkerLike): string {
-		return w.health ?? (w.alive ? 'alive' : 'dead');
 	}
 
 	let errorMsg = '';
@@ -305,7 +292,7 @@
 				<span class="src">km_workers · live</span>
 			</div>
 			{#if worker}
-				<span class="rhs">{workerLabel(worker)}</span>
+				<span class="rhs">{worker.health ?? (worker.alive ? 'alive' : 'dead')}</span>
 			{/if}
 		</div>
 		{#if !statusLoaded}
@@ -319,37 +306,8 @@
 				<span>No heartbeat yet — the {data.svc} worker has not reported to km_workers.</span>
 			</div>
 		{:else}
-			{@const dot = workerDotClass(worker)}
 			<div class="workers">
-				<div class="wcard" class:dead={dot === 'dead'}>
-					<div class="wcard-top">
-						<span
-							class="sdot"
-							class:alive={dot === 'alive'}
-							class:behind={dot === 'behind'}
-							class:dead={dot === 'dead'}
-						></span>
-						<span class="wname">{worker.name}</span>
-						<span class="ver">{worker.version}</span>
-					</div>
-					<div class="wmeta">
-						<div class="wmeta-row">
-							<span class="k">Status</span>
-							<span
-								class="v"
-								class:alive={dot === 'alive'}
-								class:behind={dot === 'behind'}
-								class:dead={dot === 'dead'}>{workerLabel(worker)}</span
-							>
-						</div>
-						<div class="wmeta-row">
-							<span class="k">Last seen</span><span class="v">{worker.ageS}s ago</span>
-						</div>
-						{#each Object.entries(worker.detail) as [k, v] (k)}
-							<div class="wmeta-row"><span class="k">{k}</span><span class="v">{v}</span></div>
-						{/each}
-					</div>
-				</div>
+				<WorkerCard {worker} />
 				{#if outputTable}
 					<div class="wcard">
 						<div class="wcard-top">
