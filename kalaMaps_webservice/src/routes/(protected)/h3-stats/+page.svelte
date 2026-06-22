@@ -5,7 +5,6 @@
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
-	import H3DirectionJoystick from '$lib/components/map/H3DirectionJoystick.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { setViewportManager } from '$lib/utils/live/deviceFollower';
 	import MapShell from '$lib/components/map/MapShell.svelte';
@@ -653,17 +652,6 @@
 						<input type="checkbox" bind:checked={$extruded} />
 						<span>3D extrusion</span>
 					</label>
-
-					<!-- Direction joystick -->
-					<div class="control-section">
-						<div class="section-label">Direction</div>
-						<div class="joystick-wrap">
-							<H3DirectionJoystick
-								value={$selectedDirectionBin}
-								on:change={(e) => selectedDirectionBin.set(e.detail.bin)}
-							/>
-						</div>
-					</div>
 
 					<!-- Legend -->
 					<div class="control-section">
