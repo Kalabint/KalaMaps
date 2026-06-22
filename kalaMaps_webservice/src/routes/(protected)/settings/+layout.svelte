@@ -1,6 +1,7 @@
 <script lang="ts">
 	import './settings.css';
 	import { page } from '$app/state';
+	import { onMount } from 'svelte';
 
 	export let data;
 
@@ -9,18 +10,42 @@
 	const ALL_SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
 	$: services = ALL_SERVICES.filter((s) => s !== 'mobista' || data.sidebar.mobistaEnabled);
 
+	// Worker telemetry is fetched CLIENT-SIDE (not in the layout load) so it never blocks
+	// settings navigation — the nav dots + dead-worker badge fill in after the page is up,
+	// from the same /api/status/workers feed the System page polls. Admin-only (so are the
+	// dots/badge); the slow bit was the fuposta km_h3_stats data-lag scan in workerStatus().
+	interface SbWorker {
+		name: string;
+		alive: boolean;
+		health?: 'fresh' | 'behind' | 'stale';
+	}
+	let workers: SbWorker[] = [];
+	$: deadWorkers = workers.filter((w) => !w.alive).length;
+
+	async function refreshWorkers() {
+		try {
+			const r = await fetch('/api/status/workers').then((res) => res.json());
+			workers = r.workers ?? [];
+		} catch {
+			/* keep the last-known list on a transient error */
+		}
+	}
+	onMount(() => {
+		if (!page.data.user?.isAdmin) return;
+		refreshWorkers();
+		const id = setInterval(refreshWorkers, 5000);
+		return () => clearInterval(id);
+	});
+
 	function isActive(href: string): boolean {
 		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');
 	}
 
 	function workerDot(svc: string): 'alive' | 'behind' | 'dead' | 'unknown' {
-		// fuposta heartbeats as 'fuposta-ingestor' per contract
-		const w = data.sidebar.workers.find(
-			(w: { name: string }) => w.name === svc || w.name.startsWith(svc + '-')
-		);
+		// fuposta heartbeats as 'fuposta-ingestor'
+		const w = workers.find((x) => x.name === svc || x.name.startsWith(svc + '-'));
 		if (!w) return 'unknown';
-		// a derived worker (fuposta from h3 freshness) carries a 3-state health;
-		// otherwise fall back to the binary heartbeat alive/dead
+		// fuposta carries a 3-state data-lag health; others use the binary heartbeat alive/dead
 		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
 		return w.alive ? 'alive' : 'dead';
 	}
@@ -45,9 +70,7 @@
 					     inside it is admin-gated on the page). Connections/Users/Services stay admin. -->
 					<a class="nav-item" href="/settings/system" class:active={isActive('/settings/system')}>
 						<span class="material-icons">dvr</span><span class="label">System</span>
-						{#if data.sidebar.deadWorkers > 0}<span class="badge dead"
-								>{data.sidebar.deadWorkers}</span
-							>{/if}
+						{#if deadWorkers > 0}<span class="badge dead">{deadWorkers}</span>{/if}
 					</a>
 					{#if page.data.user?.isAdmin}
 						<a class="nav-item" href="/settings/users" class:active={isActive('/settings/users')}>
