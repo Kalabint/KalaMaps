@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
 
@@ -49,9 +49,18 @@
 	}
 
 	onMount(() => {
-		refreshStatus();
 		const id = setInterval(refreshStatus, 5000);
 		return () => clearInterval(id);
+	});
+
+	// The [svc] route reuses this component across navigation (onMount does not re-run when
+	// switching services), so reset + refetch the status on every navigation. afterNavigate
+	// fires on first mount and on each svc switch, so it covers the initial load too.
+	afterNavigate(() => {
+		worker = null;
+		outputTable = null;
+		statusLoaded = false;
+		refreshStatus();
 	});
 
 	function ago(iso: string | null): string {
