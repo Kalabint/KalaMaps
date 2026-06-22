@@ -1,6 +1,5 @@
 services:
   kalamaps_postgis:
-    container_name: kalamaps_postgis
     build: ./postgis/build
     env_file:
       - path: .env
@@ -26,7 +25,6 @@ services:
     restart: on-failure:3
 
   kalamaps_webservice:
-    container_name: kalamaps_webservice
     build: ./kalaMaps_webservice
     ports:
       - "27155:3000"
@@ -51,7 +49,6 @@ services:
       - kalamaps_postgis
 
   kalamaps_fuposta:
-    container_name: kalamaps_fuposta
     build: ./future_position_stats
     env_file:
       - path: .env
@@ -66,7 +63,6 @@ services:
         condition: service_healthy
 
   kalamaps_pruner:
-    container_name: kalamaps_pruner
     build: ./pruner
     env_file:
       - path: .env
@@ -79,7 +75,6 @@ services:
         condition: service_healthy
 
   kalamaps_loader:
-    container_name: kalamaps_loader
     build: ./loader
     env_file:
       - path: .env
