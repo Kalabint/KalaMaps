@@ -270,12 +270,13 @@ def advance_cursor(conn, server_id: str, device_id: int, pos: int):
     conn.commit()
 
 
-def heartbeat(conn, enabled_count: int):
+def heartbeat(conn, enabled_count: int, mode: str):
     """Liveness beacon to km_workers — the System tab derives `alive` from
     now()-last_seen vs 3*tick_s, so this must tick whether or not there is work.
     LIVENESS only; h3 data-freshness ('behind') is a separate axis the webservice
-    derives from km_h3_stats. Best-effort: a not-yet-bootstrapped km_workers (the
-    loader owns the table) must not kill the ingestor."""
+    derives from km_h3_agg. `h3_mode` reports the ingestor's ACTIVE mode — the UI can
+    compare it to the fuposta.h3_mode setting to show a pending switch/rebuild. Best-effort:
+    a not-yet-bootstrapped km_workers (the loader owns the table) must not kill the ingestor."""
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -287,7 +288,11 @@ def heartbeat(conn, enabled_count: int):
                     KM_WORKER_NAME,
                     KM_WORKER_VERSION,
                     psycopg2.extras.Json(
-                        {"tick_s": HEARTBEAT_TICK_S, "h3_enabled_devices": enabled_count}
+                        {
+                            "tick_s": HEARTBEAT_TICK_S,
+                            "h3_enabled_devices": enabled_count,
+                            "h3_mode": mode,
+                        }
                     ),
                 ),
             )
@@ -802,7 +807,7 @@ def main():
                     last_fixtime.clear()
                 last_devscan = time.time()
 
-            heartbeat(conn, len(devices))
+            heartbeat(conn, len(devices), current_mode)
 
             # One chunk per device, round-robin — a single big backfilling device
             # can't starve the others' live edge.

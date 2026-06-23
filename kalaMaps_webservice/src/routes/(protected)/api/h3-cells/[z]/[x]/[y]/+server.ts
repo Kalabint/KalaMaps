@@ -86,10 +86,32 @@ export async function GET(event: RequestEvent) {
 	const dirFilter = directionBin !== null ? `AND direction_bin = ${directionBin}::smallint` : '';
 	let aggCte: string;
 	let queryParams: number[];
+	// h3_polygon_to_cells throws on huge low-zoom polygons (a quarter-world at res2). The
+	// coarse all-rollups (res ≤ 6) are tiny tables, so for them we filter by cell-CENTRE within
+	// the tile bbox instead of enumerating viewport cells — equivalent (both are centre-based)
+	// and robust at world zoom. Paths that still enumerate viewport cells set usesViewport.
+	const ROLLUP_BBOX_MAX_RES = 6;
+	let usesViewport = true;
 
 	if (collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
-		// Direct rollup read: one index seek, one row per coarse cell.
-		aggCte = `
+		if (resolution <= ROLLUP_BBOX_MAX_RES) {
+			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
+			// h3_cell_to_lat_lng returns point(lng, lat).
+			aggCte = `
+    agg AS (
+      SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
+             sum_speed AS sum_speed, t_digest_state AS td
+      FROM (
+        SELECT cell, n, t, sum_speed, t_digest_state, h3_cell_to_lat_lng(cell::h3index) AS ll
+        FROM km_h3_agg_all WHERE resolution = ${resolution}::smallint
+      ) a, bbox b
+      WHERE (a.ll)[0] BETWEEN b.min_lon AND b.max_lon
+        AND (a.ll)[1] BETWEEN b.min_lat AND b.max_lat
+    )`;
+			usesViewport = false;
+		} else {
+			// Finer rollup (res 8/10): enumerate viewport cells + PK match (fast at higher zoom).
+			aggCte = `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
              sum_speed AS sum_speed, t_digest_state AS td
@@ -97,6 +119,7 @@ export async function GET(event: RequestEvent) {
       WHERE resolution = ${resolution}::smallint
         AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
     )`;
+		}
 		// resolution is interpolated above (not a bind param); only z/x/y are $1-$3.
 		queryParams = [z, x, y];
 	} else if (collapse === 'all' && directionBin !== null && BYDIR_ROLLUP_RES.has(resolution)) {
@@ -192,7 +215,9 @@ export async function GET(event: RequestEvent) {
              ST_XMax(bbox_4326) AS max_lon, ST_YMax(bbox_4326) AS max_lat
       FROM tile_env
     ),
-    viewport_cells AS (
+    ${
+			usesViewport
+				? `viewport_cells AS (
       SELECT vc
       FROM bbox b,
            h3_polygon_to_cells(
@@ -203,7 +228,9 @@ export async function GET(event: RequestEvent) {
              ARRAY[]::polygon[],
              ${resolution}::int
            ) AS vc
-    ),
+    ),`
+				: ''
+		}
     ${aggCte}
     SELECT
       cell::text                                                AS h3_index,
