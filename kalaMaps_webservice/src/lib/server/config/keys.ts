@@ -116,16 +116,6 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'fuposta'
 	},
 	{
-		key: 'fuposta.refresh_seconds',
-		type: 'number',
-		default: 43200,
-		min: 60,
-		max: 604800,
-		description:
-			'Cadence for refreshing the h3-stats materialized views, in seconds (default 12h). Each refresh is a full recompute, so lower values cost more I/O. Falls back to INGESTOR_REFRESH_S, then 43200.',
-		consumer: 'fuposta'
-	},
-	{
 		key: 'mobista.geocoding_enabled',
 		type: 'boolean',
 		default: true,
