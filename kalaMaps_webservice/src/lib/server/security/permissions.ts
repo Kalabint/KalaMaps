@@ -60,20 +60,27 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
  * Per-device access check: admins pass; others need a km_device_access grant.
  * Throws 404 for unknown devices, 403 without a grant.
  */
-export async function requireDeviceAccess(locals: App.Locals, deviceId: number): Promise<void> {
+export async function requireDeviceAccess(
+	locals: App.Locals,
+	serverId: string,
+	deviceId: number
+): Promise<void> {
 	const user = locals.user!;
-	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE device_id = $1', [deviceId]);
+	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2', [
+		serverId,
+		deviceId
+	]);
 	if (exists.rowCount === 0) throw error(404, 'Unknown device');
 	if (user.isAdmin) return;
 	// Effective access = an allow grant AND no block (deny-overrides). Same rule
 	// as getUserDeviceIds, for the single-device path.
 	const access = await kmQuery(
-		`SELECT 1 FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'allow'
+		`SELECT 1 FROM km_device_access WHERE user_id = $1 AND server_id = $2 AND device_id = $3 AND kind = 'allow'
 		 AND NOT EXISTS (
 		   SELECT 1 FROM km_device_access b
-		   WHERE b.user_id = $1 AND b.device_id = $2 AND b.kind = 'block'
+		   WHERE b.user_id = $1 AND b.server_id = $2 AND b.device_id = $3 AND b.kind = 'block'
 		 )`,
-		[user.id, deviceId]
+		[user.id, serverId, deviceId]
 	);
 	if (access.rowCount === 0) throw error(403, 'No access to this device');
 }

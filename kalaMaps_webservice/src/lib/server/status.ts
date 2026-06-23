@@ -189,6 +189,7 @@ export async function tableStatus(): Promise<TableStatus[]> {
 }
 
 export interface DeviceProgress {
+	serverId: string;
 	deviceId: number;
 	name: string;
 	disabled: boolean;
@@ -236,7 +237,7 @@ export async function backfillProgress(
 	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
 	const r = await kmQuery(
-		`SELECT d.device_id, d.name, d.disabled, d.coverage_window,
+		`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
 		        d.h3_enabled, d.mobista_enabled,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
@@ -248,12 +249,12 @@ export async function backfillProgress(
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
 		        (SELECT count(*) FROM km_positions p2
-		          WHERE p2.deviceid = d.device_id AND p2.is_spike = false
-		            AND p2.h3_ingested = false)                 AS h3_pending
+		          WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
+		            AND p2.is_spike = false AND p2.h3_ingested = false) AS h3_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
-		 ORDER BY d.device_id`,
+		 ORDER BY d.server_id, d.device_id`,
 		[deviceIds]
 	);
 	const clamp = (x: number) => Math.max(0, Math.min(1, x));
@@ -296,6 +297,7 @@ export async function backfillProgress(
 			return 'behind';
 		};
 		return {
+			serverId: String(row.server_id),
 			deviceId: Number(row.device_id),
 			name: row.name ?? String(row.device_id),
 			disabled: !!row.disabled,

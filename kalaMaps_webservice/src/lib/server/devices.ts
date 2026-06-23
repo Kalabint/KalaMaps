@@ -12,6 +12,8 @@ export interface KmDevice {
 export type CoverageMode = 'all' | 'window' | 'disabled';
 
 export interface KmDevicePolicy extends KmDevice {
+	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
+	serverId: string;
 	h3: boolean;
 	mobista: boolean;
 	coverage: CoverageMode;
@@ -19,6 +21,7 @@ export interface KmDevicePolicy extends KmDevice {
 }
 
 interface DeviceRow {
+	server_id?: string;
 	device_id: string;
 	name: string;
 	disabled: boolean;
@@ -196,12 +199,12 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT device_id, name, disabled, h3_enabled, mobista_enabled,
+					`SELECT server_id, device_id, name, disabled, h3_enabled, mobista_enabled,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
-					 FROM km_devices ORDER BY device_id`
+					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled,
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled,
 					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices m
 					 JOIN km_device_access a
@@ -212,11 +215,12 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 					   WHERE b.server_id = m.server_id AND b.device_id = m.device_id
 					     AND b.user_id = $1 AND b.kind = 'block'
 					 )
-					 ORDER BY m.device_id`,
+					 ORDER BY m.server_id, m.device_id`,
 					[userId]
 				);
 	return r.rows.map((row) => ({
 		...rowToDevice(row),
+		serverId: row.server_id!,
 		h3: row.h3_enabled!,
 		mobista: row.mobista_enabled!,
 		coverage: row.disabled ? 'disabled' : row.coverage_days == null ? 'all' : 'window',
@@ -225,35 +229,48 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 }
 
 export async function getProcessingFlags(
+	serverId: string,
 	deviceId: number
 ): Promise<{ h3: boolean; mobista: boolean } | null> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT device_id, name, disabled, h3_enabled, mobista_enabled FROM km_devices WHERE device_id = $1',
-		[deviceId]
+		'SELECT h3_enabled, mobista_enabled FROM km_devices WHERE server_id = $1 AND device_id = $2',
+		[serverId, deviceId]
 	);
 	if (r.rowCount === 0) return null;
 	return { h3: r.rows[0].h3_enabled!, mobista: r.rows[0].mobista_enabled! };
 }
 
 export async function setProcessingFlag(
+	serverId: string,
 	deviceId: number,
 	gate: 'h3' | 'mobista',
 	enabled: boolean
 ): Promise<void> {
 	const col = gate === 'h3' ? 'h3_enabled' : 'mobista_enabled';
-	await kmQuery(`UPDATE km_devices SET ${col} = $2 WHERE device_id = $1`, [deviceId, enabled]);
+	await kmQuery(`UPDATE km_devices SET ${col} = $3 WHERE server_id = $1 AND device_id = $2`, [
+		serverId,
+		deviceId,
+		enabled
+	]);
 }
 
 // Set the device's coverage demand. 'all' = full history (coverage_window NULL);
 // 'window' = rolling last N days; 'disabled' = off. The loader/pruner reconcile
 // to this on their next tick — this is the declarative demand, no job needed.
-export async function setCoverage(deviceId: number, mode: CoverageMode): Promise<void> {
+export async function setCoverage(
+	serverId: string,
+	deviceId: number,
+	mode: CoverageMode
+): Promise<void> {
 	if (mode === 'disabled') {
-		await kmQuery('UPDATE km_devices SET disabled = true WHERE device_id = $1', [deviceId]);
+		await kmQuery('UPDATE km_devices SET disabled = true WHERE server_id = $1 AND device_id = $2', [
+			serverId,
+			deviceId
+		]);
 	} else if (mode === 'all') {
 		await kmQuery(
-			'UPDATE km_devices SET disabled = false, coverage_window = NULL WHERE device_id = $1',
-			[deviceId]
+			'UPDATE km_devices SET disabled = false, coverage_window = NULL WHERE server_id = $1 AND device_id = $2',
+			[serverId, deviceId]
 		);
 	} else {
 		// window = a fixed rolling length, configurable via loader.coverage_window_days
@@ -261,9 +278,17 @@ export async function setCoverage(deviceId: number, mode: CoverageMode): Promise
 		const days =
 			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
 		await kmQuery(
-			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $2)
-			 WHERE device_id = $1`,
-			[deviceId, days]
+			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $3)
+			 WHERE server_id = $1 AND device_id = $2`,
+			[serverId, deviceId, days]
 		);
 	}
+}
+
+/** server_id -> connection display name, for labelling multi-server device sections. */
+export async function serverNames(): Promise<Record<string, string>> {
+	const r = await kmQuery<{ server_id: string; name: string }>(
+		'SELECT server_id, name FROM km_connections'
+	);
+	return Object.fromEntries(r.rows.map((x) => [x.server_id, x.name]));
 }

@@ -11,6 +11,7 @@
 	// Live backfill progress, polled (not server-rendered) from the same JSON API
 	// the System page uses — so the page paints instantly and the bars fill in.
 	interface DeviceProgress {
+		serverId: string;
 		deviceId: number;
 		hasData: boolean;
 		earliest: string | null;
@@ -23,20 +24,35 @@
 		h3: 'off' | 'behind' | 'fresh';
 		mobista: 'off' | 'behind' | 'fresh';
 	}
-	let progress: Record<number, DeviceProgress> = {};
+	// device_id is unique only WITHIN a server, so progress is keyed by "serverId:deviceId".
+	let progress: Record<string, DeviceProgress> = {};
 	const POLL_MS = 5000;
+	const pkey = (serverId: string, deviceId: number) => `${serverId}:${deviceId}`;
 
 	async function refreshProgress() {
 		if (typeof document !== 'undefined' && document.hidden) return;
 		try {
 			const r = await fetch('/api/status/progress').then((res) => res.json());
-			const next: Record<number, DeviceProgress> = {};
-			for (const d of r.devices as DeviceProgress[]) next[d.deviceId] = d;
+			const next: Record<string, DeviceProgress> = {};
+			for (const d of r.devices as DeviceProgress[]) next[pkey(d.serverId, d.deviceId)] = d;
 			progress = next;
 		} catch {
 			// transient — keep last good values
 		}
 	}
+
+	type Dev = (typeof data.devices)[number];
+	// Group devices by server so the table shows a section header per Traccar when there is
+	// more than one — and so the duplicate device_ids across servers never collapse together.
+	$: groups = (() => {
+		const m = new Map<string, Dev[]>();
+		for (const d of data.devices) {
+			if (!m.has(d.serverId)) m.set(d.serverId, []);
+			m.get(d.serverId)!.push(d);
+		}
+		return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+	})();
+	$: showSections = groups.length > 1;
 
 	onMount(() => {
 		refreshProgress();
@@ -63,18 +79,18 @@
 	// Opt-out purges the device's derived data, so it gets a 5s regret countdown with
 	// Undo (the regret window lives here, not server-side); opt-in commits immediately.
 	let pendingOptOut: Record<string, { secs: number; timer: ReturnType<typeof setInterval> }> = {};
-	const gateKey = (deviceId: number, gate: string) => `${deviceId}:${gate}`;
+	const gateKey = (d: Dev, gate: string) => `${d.serverId}:${d.id}:${gate}`;
 
-	async function commitGate(deviceId: number, gate: 'h3' | 'mobista', next: boolean) {
-		await api('PUT', `/api/devices/${deviceId}/processing`, { [gate]: next });
+	async function commitGate(d: Dev, gate: 'h3' | 'mobista', next: boolean) {
+		await api('PUT', `/api/devices/${d.id}/processing`, { [gate]: next, serverId: d.serverId });
 	}
 
-	function toggleGate(deviceId: number, gate: 'h3' | 'mobista', current: boolean) {
+	function toggleGate(d: Dev, gate: 'h3' | 'mobista', current: boolean) {
 		if (!current) {
-			commitGate(deviceId, gate, true); // opt-in: no regret needed
+			commitGate(d, gate, true); // opt-in: no regret needed
 			return;
 		}
-		const key = gateKey(deviceId, gate);
+		const key = gateKey(d, gate);
 		if (pendingOptOut[key]) return; // already counting down
 		const entry = { secs: 5, timer: 0 as unknown as ReturnType<typeof setInterval> };
 		entry.timer = setInterval(() => {
@@ -83,7 +99,7 @@
 				clearInterval(entry.timer);
 				delete pendingOptOut[key];
 				pendingOptOut = pendingOptOut;
-				commitGate(deviceId, gate, false);
+				commitGate(d, gate, false);
 			} else {
 				pendingOptOut = pendingOptOut;
 			}
@@ -92,11 +108,11 @@
 		pendingOptOut = pendingOptOut;
 	}
 
-	function cancelOptOut(deviceId: number, gate: 'h3' | 'mobista') {
-		const e = pendingOptOut[gateKey(deviceId, gate)];
+	function cancelOptOut(d: Dev, gate: 'h3' | 'mobista') {
+		const e = pendingOptOut[gateKey(d, gate)];
 		if (e) {
 			clearInterval(e.timer);
-			delete pendingOptOut[gateKey(deviceId, gate)];
+			delete pendingOptOut[gateKey(d, gate)];
 			pendingOptOut = pendingOptOut;
 		}
 	}
@@ -113,8 +129,8 @@
 	// Coverage = the device's demand: all history / rolling 6-month window / off. PUT
 	// to the API (sets coverage_window) — never poke km_devices directly. Window is a
 	// fixed 6 months, set server-side; no per-device length.
-	async function setCoverage(id: number, mode: string) {
-		await api('PUT', `/api/devices/${id}/coverage`, { mode });
+	async function setCoverage(d: Dev, mode: string) {
+		await api('PUT', `/api/devices/${d.id}/coverage`, { mode, serverId: d.serverId });
 	}
 </script>
 
@@ -142,61 +158,6 @@
 		</div>
 	{/if}
 
-	<!-- Default policy -->
-	<div class="defcard">
-		<div class="defcard-top">
-			<h4>Default policy</h4>
-			<span class="src">flags on km_devices · a device row only differs by opt-in</span>
-		</div>
-		<div class="defgrid">
-			<div class="defgate">
-				<div class="defgate-name">Pruner<span class="tbl">km_positions · pruned LOD</span></div>
-				<div class="defgate-rows">
-					<div class="defgate-row">Default <span class="mini-badge on">On</span></div>
-					<div class="defgate-row">
-						Availability <span class="mini-badge on">Base — always</span>
-					</div>
-				</div>
-			</div>
-			<div class="defgate">
-				<div class="defgate-name">
-					Ingestor → h3<span class="tbl">fuposta · km_h3_stats</span>
-				</div>
-				<div class="defgate-rows">
-					<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
-					<div class="defgate-row">
-						Availability
-						<span
-							class="mini-badge"
-							class:opt={data.optInAllowed.h3}
-							class:off={!data.optInAllowed.h3}
-						>
-							{data.optInAllowed.h3 ? 'Allowed' : 'Forbidden by admin'}
-						</span>
-					</div>
-				</div>
-			</div>
-			{#if data.mobistaEnabled}
-				<div class="defgate">
-					<div class="defgate-name">Mobista<span class="tbl">mobility analysis</span></div>
-					<div class="defgate-rows">
-						<div class="defgate-row">Default <span class="mini-badge off">Off — opt-in</span></div>
-						<div class="defgate-row">
-							Availability
-							<span
-								class="mini-badge"
-								class:opt={data.optInAllowed.mobista}
-								class:off={!data.optInAllowed.mobista}
-							>
-								{data.optInAllowed.mobista ? 'Allowed' : 'Forbidden by admin'}
-							</span>
-						</div>
-					</div>
-				</div>
-			{/if}
-		</div>
-	</div>
-
 	<!-- Roster + policy matrix -->
 	<div class="blk">
 		<div class="blk-head">
@@ -215,10 +176,6 @@
 					>
 					<th class="gate-th"
 						><span class="gname">Backfill</span><span class="gdef">loaded / pruned</span></th
-					>
-					<th class="gate-th"
-						><span class="gname">Pruner</span><span class="gdef">km_positions · default on</span
-						></th
 					>
 					<th class="gate-th">
 						<span class="gname">Ingestor → h3</span><span class="gdef">fuposta · opt-in</span>
@@ -259,98 +216,109 @@
 				</tr>
 			</thead>
 			<tbody>
-				{#each data.devices as d (d.id)}
-					<tr>
-						<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
-						<td class="cov-cell">
-							<div class="seg" role="group" aria-label="Coverage">
-								<button
-									type="button"
-									class="seg-btn"
-									class:active={d.coverage === 'all'}
-									disabled={busy || !data.isAdmin}
-									title="Load full history"
-									on:click={() => setCoverage(d.id, 'all')}>All</button
-								><button
-									type="button"
-									class="seg-btn"
-									class:active={d.coverage === 'window'}
-									disabled={busy || !data.isAdmin}
-									title="Load the fixed rolling window (loader.coverage_window_days)"
-									on:click={() => setCoverage(d.id, 'window')}>Window</button
-								><button
-									type="button"
-									class="seg-btn off"
-									class:active={d.coverage === 'disabled'}
-									disabled={busy || !data.isAdmin}
-									title="Stop loading this device"
-									on:click={() => setCoverage(d.id, 'disabled')}>Off</button
-								>
-							</div>
-						</td>
-						<td class="bf-cell"><BackfillBar {...progress[d.id] ?? { hasData: false }} /></td>
-						<td class="pol-cell">
-							<label class="toggle sm dis" title="Base gate — always on">
-								<input type="checkbox" checked disabled />
-								<span class="track"></span><span class="thumb"></span>
-							</label>
-						</td>
-						<td class="pol-cell">
-							{#if pendingOptOut[gateKey(d.id, 'h3')]}
-								<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'h3')}>
-									Off in {pendingOptOut[gateKey(d.id, 'h3')].secs}s · Undo
-								</button>
-							{:else}
-								<label
-									class="toggle sm"
-									class:behind={(progress[d.id]?.h3 ?? 'off') === 'behind'}
-									class:fresh={(progress[d.id]?.h3 ?? 'off') === 'fresh'}
-									class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
-									title="h3 ingest: {progress[d.id]?.h3 ?? 'off'}"
-								>
-									<input
-										type="checkbox"
-										checked={d.h3}
-										disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
-										on:change={() => toggleGate(d.id, 'h3', d.h3)}
-									/>
-									<span class="track"></span><span class="thumb"></span>
-								</label>
-							{/if}
-						</td>
-						{#if data.mobistaEnabled}
+				{#each groups as [serverId, devices] (serverId)}
+					{#if showSections}
+						<tr class="server-row">
+							<td colspan={data.mobistaEnabled ? 5 : 4}>
+								<span class="material-icons">hub</span>
+								{#if data.serverNames[serverId]}<span class="server-name"
+										>{data.serverNames[serverId]}</span
+									>{/if}
+								<code class="server-id">{serverId}</code>
+								<span class="server-count">{devices.length}</span>
+							</td>
+						</tr>
+					{/if}
+					{#each devices as d (d.serverId + ':' + d.id)}
+						{@const p = progress[d.serverId + ':' + d.id]}
+						<tr>
+							<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
+							<td class="cov-cell">
+								<div class="seg" role="group" aria-label="Coverage">
+									<button
+										type="button"
+										class="seg-btn"
+										class:active={d.coverage === 'all'}
+										disabled={busy || !data.isAdmin}
+										title="Load full history"
+										on:click={() => setCoverage(d, 'all')}>All</button
+									><button
+										type="button"
+										class="seg-btn"
+										class:active={d.coverage === 'window'}
+										disabled={busy || !data.isAdmin}
+										title="Load the fixed rolling window (loader.coverage_window_days)"
+										on:click={() => setCoverage(d, 'window')}>Window</button
+									><button
+										type="button"
+										class="seg-btn off"
+										class:active={d.coverage === 'disabled'}
+										disabled={busy || !data.isAdmin}
+										title="Stop loading this device"
+										on:click={() => setCoverage(d, 'disabled')}>Off</button
+									>
+								</div>
+							</td>
+							<td class="bf-cell"><BackfillBar {...p ?? { hasData: false }} /></td>
 							<td class="pol-cell">
-								{#if pendingOptOut[gateKey(d.id, 'mobista')]}
-									<button class="undo-optout" on:click={() => cancelOptOut(d.id, 'mobista')}>
-										Off in {pendingOptOut[gateKey(d.id, 'mobista')].secs}s · Undo
+								{#if pendingOptOut[gateKey(d, 'h3')]}
+									<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
+										Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
 									</button>
 								{:else}
 									<label
 										class="toggle sm"
-										class:behind={(progress[d.id]?.mobista ?? 'off') === 'behind'}
-										class:fresh={(progress[d.id]?.mobista ?? 'off') === 'fresh'}
-										class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
-										title="mobista: {progress[d.id]?.mobista ?? 'off'}"
+										class:behind={(p?.h3 ?? 'off') === 'behind'}
+										class:fresh={(p?.h3 ?? 'off') === 'fresh'}
+										class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
+										title="h3 ingest: {p?.h3 ?? 'off'}"
 									>
 										<input
 											type="checkbox"
-											checked={d.mobista}
-											disabled={busy || (!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
-											on:change={() => toggleGate(d.id, 'mobista', d.mobista)}
+											checked={d.h3}
+											disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
+											on:change={() => toggleGate(d, 'h3', d.h3)}
 										/>
 										<span class="track"></span><span class="thumb"></span>
 									</label>
 								{/if}
 							</td>
-						{/if}
-					</tr>
-				{:else}
+							{#if data.mobistaEnabled}
+								<td class="pol-cell">
+									{#if pendingOptOut[gateKey(d, 'mobista')]}
+										<button class="undo-optout" on:click={() => cancelOptOut(d, 'mobista')}>
+											Off in {pendingOptOut[gateKey(d, 'mobista')].secs}s · Undo
+										</button>
+									{:else}
+										<label
+											class="toggle sm"
+											class:behind={(p?.mobista ?? 'off') === 'behind'}
+											class:fresh={(p?.mobista ?? 'off') === 'fresh'}
+											class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
+											title="mobista: {p?.mobista ?? 'off'}"
+										>
+											<input
+												type="checkbox"
+												checked={d.mobista}
+												disabled={busy ||
+													(!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
+												on:change={() => toggleGate(d, 'mobista', d.mobista)}
+											/>
+											<span class="track"></span><span class="thumb"></span>
+										</label>
+									{/if}
+								</td>
+							{/if}
+						</tr>
+					{/each}
+				{/each}
+				{#if data.devices.length === 0}
 					<tr
-						><td colspan={data.mobistaEnabled ? 6 : 5} style="color:var(--km-text-dim)"
+						><td colspan={data.mobistaEnabled ? 5 : 4} style="color:var(--km-text-dim)"
 							>No devices yet — they are imported on OIDC login.</td
 						></tr
 					>
-				{/each}
+				{/if}
 			</tbody>
 		</table>
 		<div class="legend">
@@ -393,6 +361,36 @@
 		border-radius: 6px;
 		overflow: hidden;
 		vertical-align: middle;
+	}
+	.server-row td {
+		padding: 0.5rem 0.5rem 0.3rem;
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: var(--km-text-dim);
+		border-bottom: 1px solid var(--km-border);
+	}
+	.server-row .material-icons {
+		font-size: 0.95rem;
+		vertical-align: -2px;
+		margin-right: 0.3rem;
+		opacity: 0.7;
+	}
+	.server-row .server-name {
+		font-weight: 600;
+		margin-right: 0.4rem;
+	}
+	.server-row .server-id {
+		font-family: monospace;
+		font-weight: 400;
+		font-size: 0.72rem;
+		opacity: 0.6;
+	}
+	.server-row .server-count {
+		margin-left: 0.4rem;
+		padding: 0 0.4rem;
+		border-radius: 999px;
+		background: var(--km-surface-raised);
+		font-weight: 500;
 	}
 	.seg-btn {
 		appearance: none;

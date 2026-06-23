@@ -34,9 +34,9 @@ describe('requireDeviceAccess', () => {
 		// First kmQuery = the km_devices existence check.
 		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 
-		await expect(requireDeviceAccess(locals({ id: 1, isAdmin: false }), 999)).rejects.toMatchObject(
-			{ status: 404 }
-		);
+		await expect(
+			requireDeviceAccess(locals({ id: 1, isAdmin: false }), 'traccar', 999)
+		).rejects.toMatchObject({ status: 404 });
 		// It must not have reached the access check.
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 		expect(sqlOf(0)).toContain('FROM km_devices');
@@ -47,7 +47,7 @@ describe('requireDeviceAccess', () => {
 		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never);
 
 		await expect(
-			requireDeviceAccess(locals({ id: 1, isAdmin: true }), 10)
+			requireDeviceAccess(locals({ id: 1, isAdmin: true }), 'traccar', 10)
 		).resolves.toBeUndefined();
 
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
@@ -62,7 +62,7 @@ describe('requireDeviceAccess', () => {
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never); // has grant
 
 		await expect(
-			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 10)
+			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 'traccar', 10)
 		).resolves.toBeUndefined();
 
 		expect(kmQueryMock).toHaveBeenCalledTimes(2);
@@ -73,7 +73,7 @@ describe('requireDeviceAccess', () => {
 		expect(accessSql).toContain("kind = 'allow'");
 		expect(accessSql).toContain('NOT EXISTS');
 		expect(accessSql).toContain("kind = 'block'");
-		expect(kmQueryMock.mock.calls[1][1]).toEqual([7, 10]);
+		expect(kmQueryMock.mock.calls[1][1]).toEqual([7, 'traccar', 10]);
 	});
 
 	it('non-admin WITHOUT access: existence ok + access query empty -> throws 403', async () => {
@@ -82,7 +82,7 @@ describe('requireDeviceAccess', () => {
 			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never); // no grant (or blocked)
 
 		await expect(
-			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 10)
+			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 'traccar', 10)
 		).rejects.toMatchObject({ status: 403 });
 
 		expect(kmQueryMock).toHaveBeenCalledTimes(2);

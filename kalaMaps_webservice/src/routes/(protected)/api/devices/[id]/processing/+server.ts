@@ -27,22 +27,33 @@ function deviceId(event: RequestEvent): number {
 	return id;
 }
 
+// device_id is unique only within a server, so every action is scoped by serverId:
+// GET reads it from ?server=, PUT from the JSON body. Required either way.
+function serverParam(event: RequestEvent): string {
+	const s = event.url.searchParams.get('server');
+	if (!s) throw error(400, 'Missing ?server=');
+	return s;
+}
+
 export async function GET(event: RequestEvent) {
 	const id = deviceId(event);
-	await requireDeviceAccess(event.locals, id);
-	const flags = await getProcessingFlags(id);
+	const serverId = serverParam(event);
+	await requireDeviceAccess(event.locals, serverId, id);
+	const flags = await getProcessingFlags(serverId, id);
 	return json({ ...flags, optInAllowed: await optInAllowed() });
 }
 
 export async function PUT(event: RequestEvent) {
 	const user = event.locals.user!;
 	const id = deviceId(event);
-	await requireDeviceAccess(event.locals, id);
 	const body = await event.request.json().catch(() => null);
-	if (!body || (body.h3 === undefined && body.mobista === undefined))
+	const serverId = typeof body?.serverId === 'string' ? body.serverId : null;
+	if (!serverId) throw error(400, 'Body must include serverId');
+	await requireDeviceAccess(event.locals, serverId, id);
+	if (body.h3 === undefined && body.mobista === undefined)
 		throw error(400, 'Body must set h3 and/or mobista');
 
-	const before = (await getProcessingFlags(id))!;
+	const before = (await getProcessingFlags(serverId, id))!;
 	const allowed = await optInAllowed();
 	// purgeKind null = the service reconciles opt-out itself (no job). The h3 ingestor
 	// purges any device that leaves the h3_enabled set on its next devscan; the other service is
@@ -61,22 +72,26 @@ export async function PUT(event: RequestEvent) {
 			throw error(403, `Opt-in for ${gate.name} is not allowed by the admin`);
 		}
 
-		await setProcessingFlag(id, gate.name, next);
+		await setProcessingFlag(serverId, id, gate.name, next);
 
 		// Opt-out = purge: derived data is deleted, not just no longer extended
 		if (!next && gate.purgeKind) {
-			const purge = await createJob(gate.purgeKind, { device_id: id }, user.id);
+			const purge = await createJob(
+				gate.purgeKind,
+				{ server_id: serverId, device_id: id },
+				user.id
+			);
 			if (purge.conflict) {
-				logger.info('Purge already pending', { deviceId: id, kind: gate.purgeKind });
+				logger.info('Purge already pending', { serverId, deviceId: id, kind: gate.purgeKind });
 			}
 		}
 
-		await audit(user, 'device-processing-update', `device:${id}`, {
+		await audit(user, 'device-processing-update', `device:${serverId}:${id}`, {
 			gate: gate.name,
 			enabled: next
 		});
 	}
 
-	const flags = await getProcessingFlags(id);
+	const flags = await getProcessingFlags(serverId, id);
 	return json({ ...flags, optInAllowed: allowed });
 }

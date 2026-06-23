@@ -17,11 +17,13 @@ export async function PUT(event: RequestEvent) {
 	if (isNaN(id)) throw error(400, 'Invalid device id');
 
 	const body = await event.request.json().catch(() => null);
+	const serverId = typeof body?.serverId === 'string' ? body.serverId : null;
+	if (!serverId) throw error(400, 'Body must include serverId');
 	const mode = body?.mode as CoverageMode;
 	if (!['all', 'window', 'disabled'].includes(mode))
 		throw error(400, "mode must be 'all' | 'window' | 'disabled'");
 
-	await setCoverage(id, mode);
-	await audit(event.locals.user!, 'device-coverage-update', `device:${id}`, { mode });
+	await setCoverage(serverId, id, mode);
+	await audit(event.locals.user!, 'device-coverage-update', `device:${serverId}:${id}`, { mode });
 	return json({ ok: true, coverage: mode });
 }
