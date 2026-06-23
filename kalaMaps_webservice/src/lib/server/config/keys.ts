@@ -90,6 +90,15 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'pruner'
 	},
 	{
+		key: 'fuposta.h3_mode',
+		type: 'enum',
+		default: 'light',
+		enum: ['heavy', 'light'],
+		description:
+			'H3 stats fidelity. light = device-blind, hour-of-day grain (cheap, fast, live, default). heavy = per-device, full time-of-week grain (enables the 168 time-of-week scrubber, the dashboard week-hour tier, and per-device drill-down). Read live; switching triggers a background rebuild from km_positions (heavy→light is near-instant, light→heavy re-ingests). Falls back to INGESTOR_H3_MODE, then light.',
+		consumer: 'fuposta'
+	},
+	{
 		key: 'fuposta.min_speed_kmh',
 		type: 'number',
 		default: 2.0,
