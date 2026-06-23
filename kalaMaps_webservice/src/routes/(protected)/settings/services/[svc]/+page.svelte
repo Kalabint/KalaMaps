@@ -389,6 +389,18 @@
 								on:change={(e) => onNumberChange(s.key, e)}
 							/>
 						</div>
+					{:else if s.type === 'enum'}
+						<select
+							class="paramctl"
+							style="width:200px"
+							disabled={busy}
+							value={effective(s.key) ?? s.default}
+							on:change={(e) => saveSetting(s.key, e.currentTarget.value)}
+						>
+							{#each s.enum ?? [] as opt (opt)}
+								<option value={opt}>{opt}</option>
+							{/each}
+						</select>
 					{/if}
 					<span class="state">
 						{#if o}
