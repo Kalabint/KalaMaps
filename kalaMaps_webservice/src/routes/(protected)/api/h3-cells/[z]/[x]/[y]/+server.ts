@@ -230,6 +230,16 @@ export async function GET(event: RequestEvent) {
 		});
 	} catch (err) {
 		const pgErr = err as { message?: string; hint?: string };
+		// h3_polygon_to_cells throws a domain error on extreme viewports (e.g. a quarter-world
+		// polygon at world zoom). That's not a server fault — there are simply no tileable cells
+		// for that viewport, so return an empty tile rather than 500ing the map.
+		if (pgErr.hint?.includes('h3geo.org') || /h3/i.test(pgErr.message ?? '')) {
+			logger.debug('H3 cells: untileable viewport, returning empty', { z, x, y, res: resolution });
+			return new Response('[]', {
+				status: 200,
+				headers: { 'Content-Type': 'application/json', 'Cache-Control': cacheControl }
+			});
+		}
 		logger.error('H3 cells tile error', { error: pgErr.message, hint: pgErr.hint, z, x, y });
 		throw error(500, 'Failed to generate H3 cells');
 	}
