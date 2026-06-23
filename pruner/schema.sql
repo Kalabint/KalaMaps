@@ -48,8 +48,6 @@ CREATE TABLE IF NOT EXISTS km_pruned (
                                                          -- (legacy plpgsql `skipped_points`): density + completeness
     PRIMARY KEY (server_id, deviceid, id)
 );
--- backfill the column on km_pruned tables created before it existed
-ALTER TABLE km_pruned ADD COLUMN IF NOT EXISTS skipped_points integer;
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_level, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (server_id, deviceid, t_level, fixtime);
 -- coverage gap-scan: lead(fixtime) over the per-device pruned timeline without a sort
@@ -86,7 +84,6 @@ CREATE TABLE IF NOT EXISTS km_pruner_state (
     updated_at         timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)
 );
-ALTER TABLE km_pruner_state ADD COLUMN IF NOT EXISTS backfill_at timestamp without time zone;
 
 -- The LOD pyramid. Seeded here only if the webservice has not already — both
 -- bootstraps are idempotent and seed the identical 9-tier set.

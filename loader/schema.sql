@@ -38,18 +38,9 @@ CREATE INDEX IF NOT EXISTS km_positions_pending_idx
 -- despike frontier max(id) WHERE is_spike IS NOT NULL
 CREATE INDEX IF NOT EXISTS km_positions_resolved_idx
     ON km_positions (server_id, deviceid, id) WHERE is_spike IS NOT NULL;
--- consumer clean-row reads
+-- consumer clean-row reads (the h3 ingestor's server-scoped ascending scan rides this too)
 CREATE INDEX IF NOT EXISTS km_positions_clean_idx
     ON km_positions (server_id, deviceid, id) WHERE is_spike = false;
--- h3 ingestor: per-device ascending clean-row scan. Leads with deviceid (not
--- server_id) because km_h3_stats aggregates by device across servers, so the
--- ingestor's cursor walks WHERE deviceid=? AND id>? without a server_id bound.
-CREATE INDEX IF NOT EXISTS km_positions_h3_clean_idx
-    ON km_positions (deviceid, id) WHERE is_spike = false;
-
--- retention clock for buffers created before this column existed
-ALTER TABLE km_positions
-    ADD COLUMN IF NOT EXISTS ingested_at timestamp with time zone NOT NULL DEFAULT now();
 
 -- Per-device loader cursor (naive UTC). Stored only where the value can't be derived from
 -- km_positions; the backward edge is DERIVED from MIN(fixtime) (loader.py _resolve_cursor /
@@ -69,12 +60,3 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
     updated_at       timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)
 );
--- columns for state rows created before they existed
-ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS earliest_fixtime timestamp without time zone;
-ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS backfill_at      timestamp without time zone;
--- retire the stored-cursor columns the derive-rework removed (the backward edge is now
--- MIN(fixtime); the forward live edge / despike edge cover what last_* / history_from did)
-ALTER TABLE km_loader_state DROP COLUMN IF EXISTS swept_floor;
-ALTER TABLE km_loader_state DROP COLUMN IF EXISTS history_from;
-ALTER TABLE km_loader_state DROP COLUMN IF EXISTS last_fixtime;
-ALTER TABLE km_loader_state DROP COLUMN IF EXISTS last_id;
