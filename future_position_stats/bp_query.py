@@ -10,13 +10,14 @@ from stats import (
     _COLS_B,
     _COLS_C,
     H3_RES,
-    SQL_MODE_A,
-    SQL_MODE_B,
-    SQL_MODE_C,
     TIER_LABELS,
     _params_mode_a,
     _params_mode_bc,
     derive_stats,
+    get_mode,
+    sql_mode_a,
+    sql_mode_b,
+    sql_mode_c,
 )
 
 bp_query = Blueprint("bp_query", __name__)
@@ -42,6 +43,8 @@ def query():
 
     t_db = time.time()
     with get_conn() as conn:
+        mode = get_mode(conn)
+        sql_a, sql_b, sql_c = sql_mode_a(mode), sql_mode_b(mode), sql_mode_c(mode)
         cur = conn.cursor()
         try:
             if detail == "full":
@@ -52,7 +55,7 @@ def query():
                         range(12), key=lambda i: h3_utils.circ_diff(course, bin_bearings[i])
                     )
 
-                cur.execute(SQL_MODE_C, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+                cur.execute(sql_c, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
                 rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
                 db_ms = (time.time() - t_db) * 1000
 
@@ -108,7 +111,7 @@ def query():
                     nxt_a,
                     nxt_b,
                 )
-                cur.execute(SQL_MODE_A, params)
+                cur.execute(sql_a, params)
                 rows = {r[0]: dict(zip(_COLS_A, r)) for r in cur.fetchall()}
                 db_ms = (time.time() - t_db) * 1000
 
@@ -135,7 +138,7 @@ def query():
                     }
                 )
 
-            cur.execute(SQL_MODE_B, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+            cur.execute(sql_b, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
             row = cur.fetchone()
             db_ms = (time.time() - t_db) * 1000
 

@@ -2,21 +2,31 @@ import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { zoomToResolution } from '$lib/server/h3Resolution';
-import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmQueryLong } from '$lib/server/storage/kalamapsDb';
 
 function currentHourOfWeek(): number {
 	const d = new Date();
 	return ((d.getDay() + 6) % 7) * 24 + d.getHours();
 }
 
-/** Map display resolution to the pre-computed parent column name in mat views. */
-function cellCol(res: number): string {
-	if (res <= 4) return 'cell_r4';
-	if (res <= 6) return 'cell_r6';
-	if (res <= 8) return 'cell_r8';
-	if (res <= 10) return 'cell_r10';
-	return 'cell_r12';
+// Mode resolution: light is the default; heavy is opt-in via km_settings.
+// Cached briefly so a tile burst doesn't issue N settings reads.
+let cachedMode: 'heavy' | 'light' = 'light';
+let cachedAt = 0;
+const MODE_TTL_MS = 5_000;
+async function resolveMode(): Promise<'heavy' | 'light'> {
+	const now = Date.now();
+	if (now - cachedAt < MODE_TTL_MS) return cachedMode;
+	const r = await kmQuery("SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode'");
+	const v = r.rows[0]?.value;
+	cachedMode = v === 'heavy' ? 'heavy' : 'light';
+	cachedAt = now;
+	return cachedMode;
 }
+
+// Resolutions materialised in km_h3_agg_all (must match the ingestor's ALL_ROLLUP_RES).
+const ALL_ROLLUP_RES = new Set([2, 4, 6, 8, 10]);
+const BYDIR_ROLLUP_RES = new Set([10]);
 
 /**
  * GET /api/h3-cells/[z]/[x]/[y]
@@ -24,6 +34,13 @@ function cellCol(res: number): string {
  * Returns [{h3_index, n, mean_speed, p10, p50, p90}] JSON for the given tile.
  * DeckGL H3HexagonLayer computes hex geometry client-side — no PostGIS geometry work.
  *
+ * Reads the live, device/server-blind km_h3_agg (h3@res12, hour-of-day, dir) and its
+ * coarse rollups km_h3_agg_all / km_h3_agg_by_dir. The 12h matview-refresh model is gone:
+ * the ingestor UPSERTs all of these per tick, so new cells appear within one tick.
+ *
+ * Mean is sum_speed / t (time-weighted km/h). n stays the fix count and is the gate.
+ * In light mode the none-collapse (168 time-of-week) silently degrades to day(24); the
+ * exact week-hour view is a heavy-only feature.
  */
 export async function GET(event: RequestEvent) {
 	const { params, url } = event;
@@ -38,7 +55,7 @@ export async function GET(event: RequestEvent) {
 	const timeBin = timeBinParam !== null ? parseInt(timeBinParam) : currentHourOfWeek();
 
 	const collapseParam = url.searchParams.get('collapse');
-	const collapse: 'none' | 'day' | 'all' =
+	let collapse: 'none' | 'day' | 'all' =
 		collapseParam === 'day' ? 'day' : collapseParam === 'all' ? 'all' : 'none';
 
 	const directionBinParam = url.searchParams.get('direction_bin');
@@ -47,7 +64,7 @@ export async function GET(event: RequestEvent) {
 	const resolutionParam = url.searchParams.get('resolution');
 	const resolution =
 		resolutionParam !== null
-			? Math.max(4, Math.min(12, parseInt(resolutionParam)))
+			? Math.max(2, Math.min(12, parseInt(resolutionParam)))
 			: zoomToResolution(z);
 
 	if (collapse !== 'all') {
@@ -58,102 +75,114 @@ export async function GET(event: RequestEvent) {
 	if (directionBin !== null && (isNaN(directionBin) || directionBin < 0 || directionBin > 11))
 		throw error(400, 'Invalid direction_bin: must be 0-11');
 
-	const col = cellCol(resolution);
+	// Light-mode silent degrade: km_h3_stats is empty in light, so none-collapse falls back
+	// to day(24). timeBin 0-167 → hour 0-23.
+	const mode = await resolveMode();
+	const hour = timeBin % 24;
+	if (collapse === 'none' && mode === 'light') collapse = 'day';
 
-	// --- Build SQL ---
-	// The viewport CTE is shared. Only the agg source + WHERE clause differs per path.
-	// direction_bin is validated above, so direct interpolation is safe.
-	const dirFilter = directionBin !== null ? `AND s.direction_bin = ${directionBin}::smallint` : '';
-
+	// --- Build the agg CTE ---
+	// direction_bin / hour / resolution are validated above, so direct interpolation is safe.
+	const dirFilter = directionBin !== null ? `AND direction_bin = ${directionBin}::smallint` : '';
 	let aggCte: string;
 	let queryParams: number[];
 
-	if (collapse === 'all' && directionBin === null) {
-		// Path 1: mat view, no time/dir filter
+	if (collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
+		// Direct rollup read: one index seek, one row per coarse cell.
 		aggCte = `
     agg AS (
-      SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats_all s
-      WHERE s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-      GROUP BY 1
+      SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
+             sum_speed AS sum_speed, t_digest_state AS td
+      FROM km_h3_agg_all
+      WHERE resolution = ${resolution}::smallint
+        AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
     )`;
-		queryParams = [z, x, y, resolution];
-	} else if (collapse === 'all' && directionBin !== null) {
-		// Path 2: by_dir mat view, filter by direction
+		// resolution is interpolated above (not a bind param); only z/x/y are $1-$3.
+		queryParams = [z, x, y];
+	} else if (collapse === 'all' && directionBin !== null && BYDIR_ROLLUP_RES.has(resolution)) {
+		// Direct by-dir rollup read (resolution 10 only). t-digest not stored here; clients
+		// using p10/p50/p90 with a dir filter at r10 get null percentiles (acceptable: the dir
+		// view is a directional speed read, not a distribution view).
 		aggCte = `
     agg AS (
-      SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats_by_dir s
-      WHERE s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-      GROUP BY 1
+      SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
+             sum_speed AS sum_speed, NULL::tdigest AS td
+      FROM km_h3_agg_by_dir
+      WHERE resolution = 10::smallint AND direction_bin = ${directionBin}::smallint
+        AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
     )`;
-		queryParams = [z, x, y, resolution];
-	} else if (collapse === 'day' && directionBin === null) {
-		// Path 3: 24h mat view, filter by hour_of_day
+		queryParams = [z, x, y];
+	} else if (collapse === 'all') {
+		// res 12 or non-pre-rolled grain: aggregate km_h3_agg at query time.
+		const parent =
+			resolution === 12
+				? 's.h3_index'
+				: `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;
 		aggCte = `
     agg AS (
-      SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
+      SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats_24h s
-      WHERE s.hour_of_day = $5::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
+      FROM km_h3_agg s
+      WHERE ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
+        ${dirFilter}
       GROUP BY 1
     )`;
-		queryParams = [z, x, y, resolution, timeBin];
-	} else if (collapse === 'day' && directionBin !== null) {
-		// Path 4: 24h_by_dir mat view
+		queryParams = [z, x, y];
+	} else if (collapse === 'day') {
+		// hour-of-day filter on km_h3_agg; parent-cell rollup at query time.
+		// idx_km_h3_agg_hour_r8/_r10 cover res 8 and 10 directly; res 12 reads h3_index;
+		// res ≤ 6 falls back to a heap scan (acceptable for the small viewport at low zoom).
+		const parent =
+			resolution === 12
+				? 's.h3_index'
+				: `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;
 		aggCte = `
     agg AS (
-      SELECT s.${col}::h3index AS cell, SUM(s.n)::bigint AS n,
+      SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
              SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats_24h_by_dir s
-      WHERE s.hour_of_day = $5::smallint
-        AND s.direction_bin = ${directionBin}::smallint
-        AND s.${col} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
+      FROM km_h3_agg s
+      WHERE s.hour_of_day = $4::smallint
+        ${dirFilter}
+        AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     )`;
-		queryParams = [z, x, y, resolution, timeBin];
+		queryParams = [z, x, y, hour];
 	} else {
-		// Path 5+6: base table (none mode) — uses (time_bin, [direction_bin,] h3_index) index.
-		// Cells with n < MIN_POINTS fall back to the parent resolution (resolution - 2).
+		// collapse === 'none' && mode === 'heavy': read the fine head km_h3_stats with the
+		// 168 time_bin filter. n<MIN_POINTS cells fall back to parent resolution (res-2),
+		// the same density fallback the old endpoint used.
 		const fallbackRes = Math.max(resolution - 2, 4);
 		const minPoints = 30;
+		const parent = `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;
+		const fbParent = `h3_cell_to_parent(s.h3_index::h3index, ${fallbackRes}::int)::bigint`;
 		aggCte = `
     agg AS (
-      SELECT h3_cell_to_parent(s.h3_index::h3index, $4::int) AS cell,
-             SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
-             tdigest(s.t_digest_state) AS td
+      SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM km_h3_stats s
-      WHERE s.time_bin = $5::smallint
+      WHERE s.time_bin = $4::smallint
         ${dirFilter}
-        AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
-            ARRAY(SELECT vc FROM viewport_cells)
-        )
+        AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     ),
     fallback_agg AS (
-      SELECT h3_cell_to_parent(s.h3_index::h3index, ${fallbackRes}::int) AS cell,
-             SUM(s.n)::bigint AS n, SUM(s.sum_speed) AS sum_speed,
-             tdigest(s.t_digest_state) AS td
+      SELECT ${fbParent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
       FROM km_h3_stats s
-      WHERE s.time_bin = $5::smallint
+      WHERE s.time_bin = $4::smallint
         ${dirFilter}
-        AND h3_cell_to_parent(s.h3_index::h3index, $4::int) = ANY(
-            ARRAY(SELECT cell FROM agg WHERE n < ${minPoints})
-        )
+        AND ${parent} = ANY(ARRAY(SELECT cell::bigint FROM agg WHERE n < ${minPoints}))
       GROUP BY 1
     ),
     combined AS (
-      SELECT cell, n, sum_speed, td FROM agg WHERE n >= ${minPoints}
+      SELECT cell, n, t, sum_speed, td FROM agg WHERE n >= ${minPoints}
       UNION ALL
-      SELECT cell, n, sum_speed, td FROM fallback_agg
+      SELECT cell, n, t, sum_speed, td FROM fallback_agg
     )`;
-		queryParams = [z, x, y, resolution, timeBin];
+		queryParams = [z, x, y, timeBin];
 	}
 
+	const fromCte = collapse === 'none' ? 'combined' : 'agg';
 	const sql = `
     WITH tile_env AS (
       SELECT ST_Transform(ST_TileEnvelope($1::int, $2::int, $3::int), 4326) AS bbox_4326
@@ -172,18 +201,18 @@ export async function GET(event: RequestEvent) {
                b.max_lon, b.max_lat, b.min_lon, b.max_lat
              )::polygon,
              ARRAY[]::polygon[],
-             $4::int
+             ${resolution}::int
            ) AS vc
     ),
     ${aggCte}
     SELECT
-      cell::text                                              AS h3_index,
-      n::int                                                  AS n,
-      ROUND((sum_speed / NULLIF(n, 0))::numeric, 1)::float   AS mean_speed,
-      (SELECT tdigest_percentile(t, 0.1) FROM (VALUES (td)) v(t))::float AS p10,
-      (SELECT tdigest_percentile(t, 0.5) FROM (VALUES (td)) v(t))::float AS p50,
-      (SELECT tdigest_percentile(t, 0.9) FROM (VALUES (td)) v(t))::float AS p90
-    FROM ${collapse === 'none' ? 'combined' : 'agg'}
+      cell::text                                                AS h3_index,
+      n::int                                                    AS n,
+      ROUND((sum_speed / NULLIF(t, 0))::numeric, 1)::float      AS mean_speed,
+      (SELECT tdigest_percentile(t_d, 0.1) FROM (VALUES (td)) v(t_d))::float AS p10,
+      (SELECT tdigest_percentile(t_d, 0.5) FROM (VALUES (td)) v(t_d))::float AS p50,
+      (SELECT tdigest_percentile(t_d, 0.9) FROM (VALUES (td)) v(t_d))::float AS p90
+    FROM ${fromCte}
     WHERE n > 0
   `;
 
@@ -191,7 +220,7 @@ export async function GET(event: RequestEvent) {
 
 	try {
 		logger.debug(
-			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse}${directionBin !== null ? ` dir=${directionBin}` : ''}`
+			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}${directionBin !== null ? ` dir=${directionBin}` : ''}`
 		);
 		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
 		const result = await kmQueryLong(sql, queryParams);

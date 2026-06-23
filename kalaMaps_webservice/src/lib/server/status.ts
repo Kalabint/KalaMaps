@@ -59,9 +59,11 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 	return workers;
 }
 
-// fuposta DATA-LAG (not liveness): compare max(highest_fixtime) across km_h3_stats
+// fuposta DATA-LAG (not liveness): compare max(highest_fixtime) across km_h3_agg
 // against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
 // day of that target; behind = lagging; stale = no enabled devices or no h3 output.
+// Reads km_h3_agg (the always-present device/server-blind aggregate) rather than the
+// heavy-only km_h3_stats fine head — light-mode deployments would otherwise read 'stale'.
 // Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
 // the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
 async function fupostaDataLag(): Promise<{
@@ -71,7 +73,7 @@ async function fupostaDataLag(): Promise<{
 	const FRESH_S = 86400;
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
-			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_stats)) AS h3_front,
+			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_agg)) AS h3_front,
 			        EXTRACT(EPOCH FROM max(d.last_fixtime)) AS target,
 			        count(*) FILTER (WHERE d.h3_enabled) AS n
 			 FROM km_devices d WHERE d.h3_enabled`
@@ -90,7 +92,7 @@ async function fupostaDataLag(): Promise<{
 		return {
 			health,
 			detail: {
-				source: 'derived · km_h3_stats freshness',
+				source: 'derived · km_h3_agg freshness',
 				h3_enabled_devices: enabled,
 				latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
 			}
@@ -99,7 +101,7 @@ async function fupostaDataLag(): Promise<{
 		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { health: 'stale', detail: { source: 'derived · km_h3_stats freshness' } };
+		return { health: 'stale', detail: { source: 'derived · km_h3_agg freshness' } };
 	}
 }
 
@@ -155,8 +157,9 @@ export interface TableStatus {
 }
 
 // Tables that live in kalamaps_db — the pipeline: loader buffer -> pruner
-// archive -> h3 stats. (The legacy tables of the earlier database are retired.)
-const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_stats'];
+// archive -> h3 aggregate. km_h3_agg is the always-present consumer-facing table
+// (km_h3_stats is heavy-mode only and would read empty in light).
+const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
 
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -167,8 +170,8 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
 		let latest: string | null = null;
 		try {
-			// km_h3_stats keeps highest_fixtime (per-cell), not a row fixtime
-			const col = name === 'km_h3_stats' ? 'highest_fixtime' : 'fixtime';
+			// km_h3_agg keeps highest_fixtime (per-cell), not a row fixtime
+			const col = name === 'km_h3_agg' ? 'highest_fixtime' : 'fixtime';
 			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(${col}) AS m FROM ${name}`);
 			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
 		} catch {

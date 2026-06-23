@@ -30,7 +30,7 @@ def reachability():
     heap = [(0.0, start_cell)]
     visited = {}
     speed_cache = {}  # cell_str -> (speed_kmh, cv2) | None
-    dir_cache = {}  # cell_str -> {dir_bin: (n, sum_speed)}
+    dir_cache = {}  # cell_str -> {dir_bin: (n, sum_speed, t)}; mean km/h = ss/t
 
     with get_conn() as conn:
         while heap and len(visited) < MAX_FILL_CELLS:
@@ -78,9 +78,10 @@ def reachability():
                     if nb_dir:
                         bins = [nb_dir[b] for b in (dbin_a, dbin_b) if b in nb_dir]
                         if bins:
-                            total_n = sum(b[0] for b in bins)
+                            # Time-weighted mean across the two bearing bins: Σss / Σt.
                             total_ss = sum(b[1] for b in bins)
-                            base_spd = total_ss / total_n if total_n else alldir_spd
+                            total_t = sum(b[2] for b in bins)
+                            base_spd = total_ss / total_t if total_t else alldir_spd
                         else:
                             base_spd = alldir_spd
                     else:

@@ -8,11 +8,12 @@ from stats import (
     _COLS_A,
     H3_RES,
     MAX_STEPS,
-    SQL_MODE_A,
     TIER_LABELS,
     TIME_STEP_S,
     _params_mode_a,
     derive_stats,
+    get_mode,
+    sql_mode_a,
 )
 
 bp_predict_path = Blueprint("bp_predict_path", __name__)
@@ -34,6 +35,8 @@ def predict_path():
 
     segments = []
     with get_conn() as conn:
+        mode = get_mode(conn)
+        sql = sql_mode_a(mode)
         cur = conn.cursor()
         try:
             for _ in range(steps):
@@ -63,7 +66,7 @@ def predict_path():
                     nxt_a,
                     nxt_b,
                 )
-                cur.execute(SQL_MODE_A, params)
+                cur.execute(sql, params)
                 rows = {r[0]: dict(zip(_COLS_A, r)) for r in cur.fetchall()}
 
                 cur_row = rows.get("cur")
