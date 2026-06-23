@@ -313,25 +313,38 @@ def get_device_ids(conn) -> list:
     return ids
 
 
-def reconcile_dropped(conn, cursors: dict, desired: set):
+def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
     """Purge (server,device) pairs that left the desired h3 set (opted out / disabled /
-    removed): delete their km_h3_stats cells + system_cursors row. The next matview
-    refresh drops them from the heatmap. Returns the stale pairs purged (caller prunes
-    its in-memory cursors). No grace here — the regret window is the UI opt-out
-    countdown; a committed opt-out purges, and re-enabling rebuilds from scratch."""
+    removed). Behaviour depends on mode:
+    - heavy: delete the pair's km_h3_stats cells + system_cursors row. The pair's
+      contribution to km_h3_agg also goes (heavy derives agg per tick, and the next
+      derive will be device-blind anyway, but the historical heavy rows are gone). For a
+      clean purge from the agg too, schedule fuposta.rebuild.
+    - light: cells are device-blind in km_h3_agg, so we cannot surgically remove a
+      single device's contribution. Stop further ingest (clear cursor) and warn the
+      admin; a fuposta.rebuild clears the residual.
+    Returns the stale pairs purged (caller prunes its in-memory cursors)."""
     stale = set(cursors) - desired
     for server_id, dev in stale:
         with conn.cursor() as cur:
-            cur.execute(
-                "DELETE FROM km_h3_stats WHERE server_id = %s AND device_id = %s",
-                (server_id, dev),
-            )
+            if mode == "heavy":
+                cur.execute(
+                    "DELETE FROM km_h3_stats WHERE server_id = %s AND device_id = %s",
+                    (server_id, dev),
+                )
             cur.execute(
                 "DELETE FROM system_cursors WHERE worker_name = %s AND server_id = %s AND device_id = %s",
                 (WORKER_NAME, server_id, dev),
             )
         conn.commit()
-        log.info(f"server={server_id} dev={dev} purged from h3 (left the enabled set)")
+        if mode == "heavy":
+            log.info(f"server={server_id} dev={dev} purged from h3 (heavy: fine head deleted)")
+        else:
+            log.warning(
+                f"server={server_id} dev={dev} left the h3 set in light mode — ingest stopped "
+                "but the device's historical contribution remains in km_h3_agg "
+                "(device-blind, can't surgically remove). Run a fuposta.rebuild to clear it."
+            )
     return stale
 
 
@@ -678,6 +691,36 @@ def _ingest_chunk(
     return len(agg), new_last
 
 
+def do_mode_switch(conn, old_mode: str, new_mode: str):
+    """Apply an h3_mode flip from km_settings.
+    - heavy → light: drop the fine head + its cursors. km_h3_agg + rollups are already
+      current (heavy was deriving them per tick), so this is INSTANT and the heatmap is
+      unaffected. ~0 s.
+    - light → heavy: light never wrote km_h3_stats, so heavy needs the fine head built
+      from km_positions. Truncate everything and reset h3_ingested so the next ingest
+      tick rebuilds in heavy (writing fine + deriving agg + rollups). The heatmap empties
+      during the ~1 h rebuild — the build-then-swap shape that would keep it lit is a
+      future enhancement (docs/design/h3-light-heavy-mode.md). Cursors clear too.
+    """
+    log.warning(f"h3_mode switch: {old_mode} -> {new_mode}")
+    with conn.cursor() as cur:
+        if old_mode == "heavy" and new_mode == "light":
+            cur.execute("TRUNCATE km_h3_stats")
+            cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+            log.warning("heavy→light: dropped fine head; agg + rollups unaffected (instant)")
+        elif old_mode == "light" and new_mode == "heavy":
+            cur.execute("TRUNCATE km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir")
+            cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+            cur.execute(
+                "UPDATE km_positions SET h3_ingested = false "
+                "WHERE is_spike = false AND h3_ingested = true"
+            )
+            log.warning("light→heavy: truncated all h3 tables; full re-ingest will rebuild")
+        else:
+            log.warning(f"no-op switch (modes unchanged or unknown): {old_mode} -> {new_mode}")
+    conn.commit()
+
+
 def snapshot_settings(conn):
     """Read the fuposta.* LIVE runtime knobs from km_settings, falling back to env defaults.
     Re-read on the devscan cadence so an admin edit takes effect within DEVSCAN_S, no restart.
@@ -747,18 +790,16 @@ def main():
             # picked up, and opted-out ones are purged (cells + cursor).
             if time.time() - last_devscan > DEVSCAN_S:
                 devices = get_device_ids(conn)
-                for key in reconcile_dropped(conn, cursors, set(devices)):
+                for key in reconcile_dropped(conn, cursors, set(devices), current_mode):
                     cursors.pop(key, None)
                 settings = snapshot_settings(conn)
                 if settings["h3_mode"] != current_mode:
-                    # Mode flipped via the UI. The build-then-swap rebuild (drop fine head /
-                    # re-ingest) is not yet automated — for now log it; new chunks honour the
-                    # new mode and old data is reconciled by a manual rebuild. See design doc.
-                    log.warning(
-                        f"h3_mode {current_mode} -> {settings['h3_mode']} "
-                        "(switch rebuild not yet automated; new chunks use the new mode)"
-                    )
+                    do_mode_switch(conn, current_mode, settings["h3_mode"])
                     current_mode = settings["h3_mode"]
+                    # The switch reset cursors + h3_ingested (light→heavy) or truncated the
+                    # fine head (heavy→light), so drop our in-memory state to match.
+                    cursors.clear()
+                    last_fixtime.clear()
                 last_devscan = time.time()
 
             heartbeat(conn, len(devices))
