@@ -7,13 +7,14 @@ Welford statistics into km_h3_stats (kalamaps_db).
 
 Design constraints:
   1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
-  2. Resumable   — per-device system_cursors high-water mark + idempotency guard
+  2. Resumable   — per-(server,device) system_cursors high-water mark + idempotency guard
   3. Streamable  — configurable CHUNK_SIZE, clean SIGINT/SIGTERM shutdown
-  4. Per-device  — one cursor per device, round-robin. Traccar ids are a fleet-wide
-                   serial, so a single global cursor (live device at high ids) would
-                   strand another device's freshly-backfilled low ids → heatmap hole.
-                   Each device loads its history then keeps up = one ascending id
-                   stream, so per-device needs no dual front.
+  4. Per-(server,device) — one cursor per (server,device), round-robin. Traccar ids are a
+                   per-instance serial, so a single global cursor (live device at high ids)
+                   would strand another device's freshly-backfilled low ids → heatmap hole;
+                   and two servers' id spaces overlap, so the key carries server_id too.
+                   Each (server,device) loads its history then keeps up = one ascending id
+                   stream, so this needs no dual front.
 
 Run:
     python3 ingestor.py
@@ -59,29 +60,23 @@ CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
 H3_RES = int(os.environ.get("INGESTOR_H3_RES", 12))
 MIN_SPEED_KMH = float(os.environ.get("INGESTOR_MIN_KMH", 2.0))
 SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
-# mat-view refresh cadence. The rollups are lifetime aggregates (even "24h" = hour-of-day pattern,
-# not a sliding window), so a tick's delta is negligible while each cycle full-rebuilds everything. Every
-# 12h (600s -> 3600s -> 43200s); override via INGESTOR_REFRESH_S. refresh_views lifts work_mem so the
-# rebuild sorts stay in RAM instead of spilling ~1GB to disk.
-REFRESH_S = float(os.environ.get("INGESTOR_REFRESH_S", 43200))
-DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))  # device-list refresh cadence
+# Δt cap (s): a per-fix backward gap longer than this is clamped, so a stop or a gap
+# can't inflate one fix's dwell weight. 30s default; override INGESTOR_T_CAP_S.
+T_CAP_S = float(os.environ.get("INGESTOR_T_CAP_S", 30.0))
+# h3_mode startup fallback (km_settings fuposta.h3_mode is live and overrides this).
+H3_MODE_DEFAULT = os.environ.get("INGESTOR_H3_MODE", "light")
+DEVSCAN_S = float(
+    os.environ.get("INGESTOR_DEVSCAN_S", 30)
+)  # device-list + settings refresh cadence
 WORKER_NAME = "h3_ingestor"
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
-KM_WORKER_VERSION = "0.1.0"
+KM_WORKER_VERSION = "0.2.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
-# Rollups the map tiles + the fuposta query API read; refreshed here (replaces
-# pg_cron). Order matters: km_h3_stats_all_r10 reads from km_h3_stats_all, so the
-# base rollups come first.
-MATVIEWS = [
-    "km_h3_stats_all",
-    "km_h3_stats_by_dir",
-    "km_h3_stats_24h",
-    "km_h3_stats_24h_by_dir",
-    "km_h3_stats_all_r8",
-    "km_h3_stats_all_r10",
-    "km_h3_stats_by_dir_r10",
-]
+# Coarse-cell resolutions materialised in km_h3_agg_all (low-zoom viewport + speed-lookup
+# flood). r12 is km_h3_agg itself by h3_index. by_dir is r10 only (speed-lookup).
+ALL_ROLLUP_RES = [2, 4, 6, 8, 10]
+BYDIR_ROLLUP_RES = [10]
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "ingestor_schema.sql")
 
@@ -160,38 +155,83 @@ def assign_direction_bins(
 
 # ── Database helpers ──────────────────────────────────────────────────────────
 
-UPSERT_SQL = """
-INSERT INTO km_h3_stats (
-    h3_index, time_bin, direction_bin, device_id,
-    lowest_fixtime, highest_fixtime, highest_pos_id,
-    n, sum_speed, m2, sum_cos, sum_sin, t_digest_state
-) VALUES %s
-ON CONFLICT (h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
-    n         = km_h3_stats.n + EXCLUDED.n,
-    sum_speed = km_h3_stats.sum_speed + EXCLUDED.sum_speed,
-    m2        = km_h3_stats.m2 + EXCLUDED.m2
-              + POWER(
-                    EXCLUDED.sum_speed / NULLIF(EXCLUDED.n, 0)
-                  - km_h3_stats.sum_speed / NULLIF(km_h3_stats.n, 0),
-                  2)
-              * (km_h3_stats.n::FLOAT8 * EXCLUDED.n)
-              / NULLIF(km_h3_stats.n + EXCLUDED.n, 0),
-    sum_cos         = km_h3_stats.sum_cos + EXCLUDED.sum_cos,
-    sum_sin         = km_h3_stats.sum_sin + EXCLUDED.sum_sin,
-    lowest_fixtime  = LEAST(km_h3_stats.lowest_fixtime,  EXCLUDED.lowest_fixtime),
-    highest_fixtime = GREATEST(km_h3_stats.highest_fixtime, EXCLUDED.highest_fixtime),
-    highest_pos_id  = GREATEST(km_h3_stats.highest_pos_id, EXCLUDED.highest_pos_id),
-    t_digest_state  = (SELECT tdigest(t) FROM (
-                           VALUES (km_h3_stats.t_digest_state),
-                                  (EXCLUDED.t_digest_state)
-                       ) v(t))
-"""
 
-# Template for execute_values: build tdigest from speed array on INSERT side
-UPSERT_TEMPLATE = (
-    "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-    " tdigest_add(NULL::tdigest, %s::float8[], 100))"
-)
+# All h3 tables share the same n+t accumulator merge. n = fix count (additive); t = Σ Δt
+# dwell seconds (additive, the weight); sum_speed = Σ speed·Δt. m2 (Δt-weighted sum of squared
+# deviations) merges via the parallel-variance combine with t — NOT n — as the weight. The
+# weighted tdigest is built on INSERT from (speeds[], int weights[]) and merged on conflict.
+def _merge_set(tbl, *, m2=True, vectors=True, audit=False, tdigest=True):
+    parts = [
+        f"n = {tbl}.n + EXCLUDED.n",
+        f"t = {tbl}.t + EXCLUDED.t",
+        f"sum_speed = {tbl}.sum_speed + EXCLUDED.sum_speed",
+    ]
+    if m2:
+        # Parallel-variance cross-term, t-weighted. COALESCE→0: when either side's t=0
+        # (a first-fix with Δt=0), the cross-term is genuinely 0, but NULLIF(0,0) would
+        # propagate NULL through the means and null the whole m2. Guard it.
+        parts.append(
+            f"m2 = {tbl}.m2 + EXCLUDED.m2 + COALESCE(POWER("
+            f"EXCLUDED.sum_speed / NULLIF(EXCLUDED.t, 0) - {tbl}.sum_speed / NULLIF({tbl}.t, 0), 2)"
+            f" * ({tbl}.t * EXCLUDED.t) / NULLIF({tbl}.t + EXCLUDED.t, 0), 0)"
+        )
+    if vectors:
+        parts.append(f"sum_cos = {tbl}.sum_cos + EXCLUDED.sum_cos")
+        parts.append(f"sum_sin = {tbl}.sum_sin + EXCLUDED.sum_sin")
+        parts.append(f"lowest_fixtime  = LEAST({tbl}.lowest_fixtime,  EXCLUDED.lowest_fixtime)")
+        parts.append(f"highest_fixtime = GREATEST({tbl}.highest_fixtime, EXCLUDED.highest_fixtime)")
+    if audit:
+        parts.append(f"highest_pos_id = GREATEST({tbl}.highest_pos_id, EXCLUDED.highest_pos_id)")
+    if tdigest:
+        parts.append(
+            f"t_digest_state = (SELECT tdigest(t) FROM "
+            f"(VALUES ({tbl}.t_digest_state), (EXCLUDED.t_digest_state)) v(t))"
+        )
+    return ",\n    ".join(parts)
+
+
+# Weighted-tdigest INSERT expression: tdigest(speed, weight, compression) over unnested arrays.
+_TD_EXPR = "(SELECT tdigest(s, w, 100) FROM unnest(%s::float8[], %s::bigint[]) AS d(s, w))"
+
+# km_h3_stats (heavy fine head): per (server, device, h3, time_bin, dir)
+UPSERT_STATS = f"""
+INSERT INTO km_h3_stats (
+    server_id, h3_index, time_bin, direction_bin, device_id,
+    n, t, sum_speed, m2, sum_cos, sum_sin,
+    lowest_fixtime, highest_fixtime, highest_pos_id, t_digest_state
+) VALUES %s
+ON CONFLICT (server_id, h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
+    {_merge_set("km_h3_stats", audit=True)}
+"""
+UPSERT_STATS_TEMPLATE = "(" + ", ".join(["%s"] * 14) + ", " + _TD_EXPR + ")"
+
+# km_h3_agg (consumer-facing aggregate): per (h3, hour_of_day, dir), device/server-blind
+UPSERT_AGG = f"""
+INSERT INTO km_h3_agg (
+    h3_index, hour_of_day, direction_bin,
+    n, t, sum_speed, m2, sum_cos, sum_sin,
+    lowest_fixtime, highest_fixtime, t_digest_state
+) VALUES %s
+ON CONFLICT (h3_index, hour_of_day, direction_bin) DO UPDATE SET
+    {_merge_set("km_h3_agg")}
+"""
+UPSERT_AGG_TEMPLATE = "(" + ", ".join(["%s"] * 11) + ", " + _TD_EXPR + ")"
+
+# km_h3_agg_all (coarse all-collapse rollup): per (resolution, cell)
+UPSERT_ALL = f"""
+INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state) VALUES %s
+ON CONFLICT (resolution, cell) DO UPDATE SET
+    {_merge_set("km_h3_agg_all", vectors=False)}
+"""
+UPSERT_ALL_TEMPLATE = "(" + ", ".join(["%s"] * 6) + ", " + _TD_EXPR + ")"
+
+# km_h3_agg_by_dir (coarse by-direction rollup): per (resolution, dir, cell); no m2/tdigest
+UPSERT_BYDIR = f"""
+INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed) VALUES %s
+ON CONFLICT (resolution, direction_bin, cell) DO UPDATE SET
+    {_merge_set("km_h3_agg_by_dir", m2=False, vectors=False, tdigest=False)}
+"""
+UPSERT_BYDIR_TEMPLATE = "(" + ", ".join(["%s"] * 6) + ")"
 
 
 def apply_schema(conn):
@@ -204,28 +244,28 @@ def apply_schema(conn):
 
 
 def get_cursors(conn) -> dict:
-    """All per-device high-water marks for this worker: {device_id -> last_pos_id}.
-    Missing devices default to 0 (process from the start) at read time."""
+    """All per-(server,device) high-water marks for this worker:
+    {(server_id, device_id) -> last_pos_id}. Missing pairs default to 0 at read time."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
+            "SELECT server_id, device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
             (WORKER_NAME,),
         )
-        out = {int(d): int(p) for d, p in cur.fetchall()}
+        out = {(str(s), int(d)): int(p) for s, d, p in cur.fetchall()}
     conn.commit()
     return out
 
 
-def advance_cursor(conn, device_id: int, pos: int):
+def advance_cursor(conn, server_id: str, device_id: int, pos: int):
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO system_cursors (worker_name, device_id, last_pos_id)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (worker_name, device_id)
+            INSERT INTO system_cursors (worker_name, server_id, device_id, last_pos_id)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (worker_name, server_id, device_id)
             DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id
         """,
-            (WORKER_NAME, device_id, pos),
+            (WORKER_NAME, server_id, device_id, pos),
         )
     conn.commit()
 
@@ -258,55 +298,41 @@ def heartbeat(conn, enabled_count: int):
 
 def get_device_ids(conn) -> list:
     """The DESIRED h3 set: enabled, non-disabled devices (h3_enabled is declarative
-    demand). A device with no new clean rows just yields an empty fetch. Opting a
-    device out (h3_enabled=false) drops it from this set; reconcile_dropped() then
-    purges its cells + cursor — the set of devices with h3 stats == this set."""
+    demand), as (server_id, device_id) pairs — km_devices is composite-keyed, so the
+    same Traccar id on two servers is two independent devices. A pair with no new clean
+    rows just yields an empty fetch. Opting one out (h3_enabled=false) drops it from this
+    set; reconcile_dropped() then purges its cells + cursor — the set of (server,device)
+    with h3 stats == this set."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT device_id FROM km_devices WHERE h3_enabled AND NOT disabled ORDER BY device_id"
+            "SELECT server_id, device_id FROM km_devices "
+            "WHERE h3_enabled AND NOT disabled ORDER BY server_id, device_id"
         )
-        ids = [int(r[0]) for r in cur.fetchall()]
+        ids = [(str(s), int(d)) for s, d in cur.fetchall()]
     conn.commit()
     return ids
 
 
 def reconcile_dropped(conn, cursors: dict, desired: set):
-    """Purge devices that left the desired h3 set (opted out / disabled / removed):
-    delete their km_h3_stats cells + system_cursors row. The next matview refresh
-    drops them from the heatmap. Returns the stale ids purged (caller prunes its
-    in-memory cursors). No grace here — the regret window is the UI opt-out
+    """Purge (server,device) pairs that left the desired h3 set (opted out / disabled /
+    removed): delete their km_h3_stats cells + system_cursors row. The next matview
+    refresh drops them from the heatmap. Returns the stale pairs purged (caller prunes
+    its in-memory cursors). No grace here — the regret window is the UI opt-out
     countdown; a committed opt-out purges, and re-enabling rebuilds from scratch."""
     stale = set(cursors) - desired
-    for dev in stale:
+    for server_id, dev in stale:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM km_h3_stats WHERE device_id = %s", (dev,))
             cur.execute(
-                "DELETE FROM system_cursors WHERE worker_name = %s AND device_id = %s",
-                (WORKER_NAME, dev),
+                "DELETE FROM km_h3_stats WHERE server_id = %s AND device_id = %s",
+                (server_id, dev),
+            )
+            cur.execute(
+                "DELETE FROM system_cursors WHERE worker_name = %s AND server_id = %s AND device_id = %s",
+                (WORKER_NAME, server_id, dev),
             )
         conn.commit()
-        log.info(f"dev={dev} purged from h3 (left the enabled set)")
+        log.info(f"server={server_id} dev={dev} purged from h3 (left the enabled set)")
     return stale
-
-
-def refresh_views(conn):
-    """Refresh the read-side rollups (CONCURRENTLY — each has a unique index).
-    Replaces the legacy pg_cron jobs; the ingestor owns its output mat-views.
-
-    Lift work_mem for the refresh transaction (SET LOCAL → reverts on commit) so
-    the big GROUP BY + tdigest sorts stay in RAM. The defining query spills ~320 MB
-    PER PARALLEL WORKER at the 4 MB default; 512 MB keeps it in memory (~1.5 GB peak
-    across workers, briefly, every 12 h). Per-view because SET LOCAL is txn-scoped
-    and each REFRESH commits its own transaction."""
-    for v in MATVIEWS:
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SET LOCAL work_mem = '512MB'")
-                cur.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {v}")
-            conn.commit()
-        except psycopg2.Error as e:
-            conn.rollback()
-            log.warning(f"refresh {v} failed: {e!r}")
 
 
 def wait_for_source_table(conn, table: str = "km_positions"):
@@ -333,9 +359,10 @@ def ensure_ingest_column(conn):
             "ALTER TABLE km_positions ADD COLUMN IF NOT EXISTS "
             "h3_ingested boolean NOT NULL DEFAULT false"
         )
+        cur.execute("DROP INDEX IF EXISTS km_positions_h3_pending_idx")  # old (deviceid,id) shape
         cur.execute(
-            "CREATE INDEX IF NOT EXISTS km_positions_h3_pending_idx "
-            "ON km_positions (deviceid, id) WHERE is_spike = false AND h3_ingested = false"
+            "CREATE INDEX IF NOT EXISTS km_positions_h3_pending_sd_idx "
+            "ON km_positions (server_id, deviceid, id) WHERE is_spike = false AND h3_ingested = false"
         )
     conn.commit()
 
@@ -343,81 +370,95 @@ def ensure_ingest_column(conn):
 # ── Batch processing ──────────────────────────────────────────────────────────
 
 
-def process_chunk(df: pd.DataFrame, bin_cache: dict, min_speed_knots: float) -> pd.DataFrame:
-    """
-    Vectorized pipeline: raw km_positions chunk → aggregated stat rows.
-    Returns DataFrame with columns matching UPSERT_SQL parameter order.
-    """
-    # ① Filter: Traccar motion flag + speed threshold (both vectorized).
-    # Whitespace-tolerant: km_positions.attributes is re-serialized by the loader's
-    # json.dumps as "motion": true (spaced), unlike Traccar's compact "motion":true.
+def compute_dt_s(df: pd.DataFrame, prev_fixtime_ns):
+    """Backward Δt (seconds) per fix for a single (server,device) chunk: the gap to the
+    previous fix in fixtime order, clamped to [0, T_CAP_S] (a stop or gap can't inflate one
+    fix's weight). The chunk is single-(server,device) (fetch is per pair), and id order is
+    NOT fixtime order for backfill, so we sort by fixtime here. prev_fixtime_ns = the last
+    fixtime (ns) seen for this pair across chunks, or None. Returns (dt aligned to df's row
+    order, new last fixtime ns). Computed on the UNFILTERED chunk so non-motion clean fixes
+    bound Δt (avoids an overlong gap after a stop)."""
+    ft_ns = pd.to_datetime(df["fixtime"]).values.astype(np.int64)
+    order = np.argsort(ft_ns)
+    sns = ft_ns[order]
+    first_dt = (
+        float(np.clip((sns[0] - prev_fixtime_ns) / 1e9, 0.0, T_CAP_S))
+        if prev_fixtime_ns is not None
+        else 0.0
+    )
+    if len(sns) > 1:
+        sorted_dt = np.concatenate([[first_dt], np.clip(np.diff(sns) / 1e9, 0.0, T_CAP_S)])
+    else:
+        sorted_dt = np.array([first_dt])
+    dt = np.empty(len(df), dtype=np.float64)
+    dt[order] = sorted_dt
+    return dt, int(sns[-1])
+
+
+def process_chunk(df: pd.DataFrame, bin_cache: dict, min_speed_knots: float, prev_fixtime_ns):
+    """Raw km_positions chunk → fine-grain (h3@res12, time_bin, direction_bin) weighted
+    aggregate. Time-weighted: t = Σ Δt, sum_speed = Σ speed·Δt, sum_sq = Σ speed²·Δt (→ m2 at
+    any grain = sum_sq − sum_speed²/t), sum_cos/sin = Σ heading·Δt. n stays the fix COUNT.
+    speeds/weights are carried for the weighted tdigest. Returns (agg_df, new_last_fixtime_ns)."""
+    # ① Backward Δt on the UNFILTERED chunk (non-motion fixes bound the gap)
+    dt_raw, new_last = compute_dt_s(df, prev_fixtime_ns)
+
+    # ② Filter: Traccar motion flag + speed threshold; keep dt aligned
     moving = df["attributes"].str.contains(r'"motion":\s*true', na=False, regex=True) & (
         df["speed"] > min_speed_knots
     )
+    mask = moving.to_numpy()
     df = df[moving]
+    dt = dt_raw[mask]
     if df.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(), new_last
 
-    # ② Speed: knots → km/h
+    # ③ Speed knots → km/h; H3 cell; time_bin; direction_bin; heading vectors
     speed_kmh = df["speed"].to_numpy() * 1.852
-
-    # ③ H3 cell strings at H3_RES, then convert to int64
-    lat_arr = df["latitude"].to_numpy()
-    lon_arr = df["longitude"].to_numpy()
-    cell_strs = _latlng_to_cell(lat_arr, lon_arr)  # object array of hex strings
+    cell_strs = _latlng_to_cell(df["latitude"].to_numpy(), df["longitude"].to_numpy())
     h3_ints = np.array([int(c, 16) for c in cell_strs], dtype=np.int64)
-
-    # ④ time_bin: 0-167 = dow * 24 + hour
     ft = pd.to_datetime(df["fixtime"])
     time_bins = (ft.dt.dayofweek * 24 + ft.dt.hour).to_numpy(dtype=np.int16)
-
-    # ⑤ direction_bin: H3-aligned 12-bin assignment
     course_arr = df["course"].to_numpy(dtype=np.float64)
     dir_bins = assign_direction_bins(course_arr, cell_strs, bin_cache)
-
-    # ⑥ Heading vectors
     course_rad = np.radians(course_arr)
-    cos_h = np.cos(course_rad)
-    sin_h = np.sin(course_rad)
 
-    # ⑦ Assemble working DataFrame for groupby
+    # ④ Δt-weighted columns; integer tdigest weights (min 1 so no fix is dropped)
     work = pd.DataFrame(
         {
             "h3_index": h3_ints,
             "time_bin": time_bins,
             "direction_bin": dir_bins,
-            "device_id": df["deviceid"].to_numpy(),
+            "dt": dt,
+            "speed_dt": speed_kmh * dt,
+            "speed_sq_dt": speed_kmh**2 * dt,
+            "cos_dt": np.cos(course_rad) * dt,
+            "sin_dt": np.sin(course_rad) * dt,
             "speed_kmh": speed_kmh,
-            "cos_h": cos_h,
-            "sin_h": sin_h,
+            "weight": np.maximum(1, np.round(dt)).astype(np.int64),
             "fixtime": df["fixtime"].to_numpy(),
             "pos_id": df["id"].to_numpy(),
         }
     )
 
-    # ⑧ Intra-batch aggregation — pre-aggregate before DB upsert
-    def batch_m2(x):
-        # var(ddof=0) * n = Σ(xi - mean)²  = correct batch M2
-        return x.var(ddof=0) * len(x) if len(x) > 1 else 0.0
-
-    grp_keys = ["h3_index", "time_bin", "direction_bin", "device_id"]
     agg = (
-        work.groupby(grp_keys, sort=False)
+        work.groupby(["h3_index", "time_bin", "direction_bin"], sort=False)
         .agg(
             n=("speed_kmh", "count"),
-            sum_speed=("speed_kmh", "sum"),
-            m2=("speed_kmh", batch_m2),
-            sum_cos=("cos_h", "sum"),
-            sum_sin=("sin_h", "sum"),
+            t=("dt", "sum"),
+            sum_speed=("speed_dt", "sum"),
+            sum_sq=("speed_sq_dt", "sum"),
+            sum_cos=("cos_dt", "sum"),
+            sum_sin=("sin_dt", "sum"),
             lowest_fixtime=("fixtime", "min"),
             highest_fixtime=("fixtime", "max"),
             highest_pos_id=("pos_id", "max"),
-            speeds=("speed_kmh", list),  # raw list for tdigest
+            speeds=("speed_kmh", list),
+            weights=("weight", list),
         )
         .reset_index()
     )
-
-    return agg
+    return agg, new_last
 
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
@@ -433,7 +474,7 @@ SELECT id, deviceid, fixtime,
        ST_Y(geom) AS latitude, ST_X(geom) AS longitude,
        speed, course, attributes
 FROM km_positions
-WHERE deviceid = %s AND is_spike = false AND h3_ingested = false
+WHERE server_id = %s AND deviceid = %s AND is_spike = false AND h3_ingested = false
 ORDER BY id ASC
 LIMIT %s
 """
@@ -444,75 +485,215 @@ LIMIT %s
 # leave rows upserted-but-unmarked → double count on re-fetch.
 MARK_SQL = """
 UPDATE km_positions SET h3_ingested = true
-WHERE deviceid = %s AND id >= %s AND id <= %s AND is_spike = false AND h3_ingested = false
+WHERE server_id = %s AND deviceid = %s AND id >= %s AND id <= %s AND is_spike = false AND h3_ingested = false
 """
+
+
+# m2 (Δt-weighted sum of squared deviations) at any grain = sum_sq − sum_speed²/t, where
+# sum_sq = Σ speed²·Δt. So we carry sum_sq through the fine agg and derive m2 per target.
+def _m2(sum_sq, sum_speed, t):
+    t = float(t)
+    m = float(sum_sq) - (float(sum_speed) ** 2 / t if t > 0 else 0.0)
+    return m if m > 0.0 else 0.0  # variance ≥ 0; kill float-cancellation negatives
+
+
+def _concat(series):
+    out = []
+    for lst in series:
+        out.extend(lst)
+    return out
+
+
+def _parent_map(h3_ints, resolutions):
+    """{h3_int -> {res -> parent_cell_int}} for the unique res12 cells in the chunk."""
+    out = {}
+    for h in h3_ints:
+        s = format(int(h), "x")
+        out[int(h)] = {res: int(h3.cell_to_parent(s, res), 16) for res in resolutions}
+    return out
+
+
+def _records_stats(agg, server_id, device_id):
+    return [
+        (
+            server_id,
+            int(r.h3_index),
+            int(r.time_bin),
+            int(r.direction_bin),
+            int(device_id),
+            int(r.n),
+            float(r.t),
+            float(r.sum_speed),
+            _m2(r.sum_sq, r.sum_speed, r.t),
+            float(r.sum_cos),
+            float(r.sum_sin),
+            r.lowest_fixtime,
+            r.highest_fixtime,
+            int(r.highest_pos_id),
+            [float(x) for x in r.speeds],
+            [int(w) for w in r.weights],
+        )
+        for r in agg.itertuples(index=False)
+    ]
+
+
+def _records_agg(agg):
+    a = agg.copy()
+    a["hour_of_day"] = (a["time_bin"] % 24).astype(int)
+    g = (
+        a.groupby(["h3_index", "hour_of_day", "direction_bin"], sort=False)
+        .agg(
+            n=("n", "sum"),
+            t=("t", "sum"),
+            sum_speed=("sum_speed", "sum"),
+            sum_sq=("sum_sq", "sum"),
+            sum_cos=("sum_cos", "sum"),
+            sum_sin=("sum_sin", "sum"),
+            lowest_fixtime=("lowest_fixtime", "min"),
+            highest_fixtime=("highest_fixtime", "max"),
+            speeds=("speeds", _concat),
+            weights=("weights", _concat),
+        )
+        .reset_index()
+    )
+    return [
+        (
+            int(r.h3_index),
+            int(r.hour_of_day),
+            int(r.direction_bin),
+            int(r.n),
+            float(r.t),
+            float(r.sum_speed),
+            _m2(r.sum_sq, r.sum_speed, r.t),
+            float(r.sum_cos),
+            float(r.sum_sin),
+            r.lowest_fixtime,
+            r.highest_fixtime,
+            [float(x) for x in r.speeds],
+            [int(w) for w in r.weights],
+        )
+        for r in g.itertuples(index=False)
+    ]
+
+
+def _records_all(agg, pmap):
+    rows = []
+    for res in ALL_ROLLUP_RES:
+        a = agg.copy()
+        a["cell"] = a["h3_index"].map(lambda h, _r=res: pmap[int(h)][_r])
+        g = (
+            a.groupby("cell", sort=False)
+            .agg(
+                n=("n", "sum"),
+                t=("t", "sum"),
+                sum_speed=("sum_speed", "sum"),
+                sum_sq=("sum_sq", "sum"),
+                speeds=("speeds", _concat),
+                weights=("weights", _concat),
+            )
+            .reset_index()
+        )
+        rows.extend(
+            (
+                res,
+                int(r.cell),
+                int(r.n),
+                float(r.t),
+                float(r.sum_speed),
+                _m2(r.sum_sq, r.sum_speed, r.t),
+                [float(x) for x in r.speeds],
+                [int(w) for w in r.weights],
+            )
+            for r in g.itertuples(index=False)
+        )
+    return rows
+
+
+def _records_bydir(agg, pmap):
+    rows = []
+    for res in BYDIR_ROLLUP_RES:
+        a = agg.copy()
+        a["cell"] = a["h3_index"].map(lambda h, _r=res: pmap[int(h)][_r])
+        g = (
+            a.groupby(["cell", "direction_bin"], sort=False)
+            .agg(n=("n", "sum"), t=("t", "sum"), sum_speed=("sum_speed", "sum"))
+            .reset_index()
+        )
+        rows.extend(
+            (res, int(r.direction_bin), int(r.cell), int(r.n), float(r.t), float(r.sum_speed))
+            for r in g.itertuples(index=False)
+        )
+    return rows
 
 
 def _ingest_chunk(
     conn,
     df_raw: pd.DataFrame,
     bin_cache: dict,
+    server_id: str,
     device_id: int,
     lo_id: int,
     hi_id: int,
     min_speed_knots: float,
-) -> int:
-    """Upsert one fetched chunk AND mark its rows h3_ingested in the SAME transaction, so a
-    crash can't leave rows upserted-but-unmarked (→ double count on re-fetch). Marks even
-    when the chunk filters to no cells, so filtered rows never re-fetch. Returns the count
-    of aggregated stat rows written."""
-    agg = process_chunk(df_raw, bin_cache, min_speed_knots)
-    records = (
-        [
-            (
-                int(row.h3_index),
-                int(row.time_bin),
-                int(row.direction_bin),
-                int(row.device_id),
-                row.lowest_fixtime,
-                row.highest_fixtime,
-                int(row.highest_pos_id),
-                int(row.n),
-                float(row.sum_speed),
-                float(row.m2),
-                float(row.sum_cos),
-                float(row.sum_sin),
-                row.speeds,  # float list → tdigest_add(NULL, %s::float8[], 100)
-            )
-            for row in agg.itertuples(index=False)
-        ]
-        if not agg.empty
-        else []
-    )
+    mode: str,
+    prev_fixtime_ns,
+):
+    """Process one fetched chunk → UPSERT the consumer-facing agg + coarse rollups always, and
+    the fine km_h3_stats head in heavy mode, AND mark the rows h3_ingested — all in ONE
+    transaction so a crash can't leave rows upserted-but-unmarked (→ double count on re-fetch).
+    Marks even when the chunk filters to no cells. Returns (n_fine_cells, new_last_fixtime_ns)."""
+    agg, new_last = process_chunk(df_raw, bin_cache, min_speed_knots, prev_fixtime_ns)
+    ev = psycopg2.extras.execute_values
     with conn.cursor() as cur:
-        if records:
-            psycopg2.extras.execute_values(
+        if not agg.empty:
+            pmap = _parent_map(
+                agg["h3_index"].unique().tolist(),
+                sorted(set(ALL_ROLLUP_RES) | set(BYDIR_ROLLUP_RES)),
+            )
+            ev(cur, UPSERT_AGG, _records_agg(agg), template=UPSERT_AGG_TEMPLATE, page_size=1000)
+            ev(
                 cur,
-                UPSERT_SQL,
-                records,
-                template=UPSERT_TEMPLATE,
+                UPSERT_ALL,
+                _records_all(agg, pmap),
+                template=UPSERT_ALL_TEMPLATE,
                 page_size=1000,
             )
-        cur.execute(MARK_SQL, (device_id, lo_id, hi_id))
+            ev(
+                cur,
+                UPSERT_BYDIR,
+                _records_bydir(agg, pmap),
+                template=UPSERT_BYDIR_TEMPLATE,
+                page_size=1000,
+            )
+            if mode == "heavy":
+                ev(
+                    cur,
+                    UPSERT_STATS,
+                    _records_stats(agg, server_id, device_id),
+                    template=UPSERT_STATS_TEMPLATE,
+                    page_size=1000,
+                )
+        cur.execute(MARK_SQL, (server_id, device_id, lo_id, hi_id))
     conn.commit()
-    return len(agg)
+    return len(agg), new_last
 
 
 def snapshot_settings(conn):
-    """Read the fuposta.* LIVE runtime knobs from km_settings, falling back to the env defaults.
+    """Read the fuposta.* LIVE runtime knobs from km_settings, falling back to env defaults.
     Re-read on the devscan cadence so an admin edit takes effect within DEVSCAN_S, no restart.
     min_speed_kmh is deliberately NOT here — it is startup-pinned (see startup_min_speed_knots)."""
     with conn.cursor() as cur:
         cur.execute("SELECT key, value FROM km_settings WHERE key LIKE 'fuposta.%%'")
         s = {k: v for k, v in cur.fetchall()}
     conn.commit()
-    return {
-        "refresh_s": float(s.get("fuposta.refresh_seconds", REFRESH_S)),
-    }
+    mode = s.get("fuposta.h3_mode", H3_MODE_DEFAULT)
+    if mode not in ("heavy", "light"):
+        mode = "light"
+    return {"h3_mode": mode}
 
 
 def startup_min_speed_knots(conn):
-    """Read the h3-ingestion speed floor ONCE, at process start. Unlike refresh_seconds this is
+    """Read the h3-ingestion speed floor ONCE, at process start. Unlike h3_mode this is
     NOT re-read live: changing the floor mid-stream would aggregate rows into the same cells
     under two different thresholds with no boundary. So it is pinned at startup — a UI edit
     applies only after a fuposta restart. Falls back to INGESTOR_MIN_KMH (then 2.0) if
@@ -537,8 +718,8 @@ def main():
     conn = psycopg2.connect(**DB_CONFIG)
     apply_schema(conn)
 
-    cursors = get_cursors(conn)  # {device_id -> last_pos_id}
-    log.info(f"Resuming {len(cursors)} per-device cursor(s)")
+    cursors = get_cursors(conn)  # {(server_id, device_id) -> last_pos_id}
+    log.info(f"Resuming {len(cursors)} per-(server,device) cursor(s)")
 
     if not wait_for_source_table(conn):
         conn.close()
@@ -552,12 +733,13 @@ def main():
     bin_cache: dict = {}
     chunks_done = 0
     rows_done = 0
-    last_refresh = 0.0
     last_devscan = 0.0
     devices: list = []
+    last_fixtime: dict = {}  # {(server,device) -> last fixtime ns} for backward Δt across chunks
     # Seed from env default; the first devscan (fires on iteration 1) does the guarded
     # km_settings read inside the loop, so a not-yet-bootstrapped table can't crash startup.
-    settings = {"refresh_s": REFRESH_S}
+    settings = {"h3_mode": H3_MODE_DEFAULT}
+    current_mode = H3_MODE_DEFAULT
 
     while not _stop:
         try:
@@ -565,9 +747,18 @@ def main():
             # picked up, and opted-out ones are purged (cells + cursor).
             if time.time() - last_devscan > DEVSCAN_S:
                 devices = get_device_ids(conn)
-                for dev in reconcile_dropped(conn, cursors, set(devices)):
-                    cursors.pop(dev, None)
+                for key in reconcile_dropped(conn, cursors, set(devices)):
+                    cursors.pop(key, None)
                 settings = snapshot_settings(conn)
+                if settings["h3_mode"] != current_mode:
+                    # Mode flipped via the UI. The build-then-swap rebuild (drop fine head /
+                    # re-ingest) is not yet automated — for now log it; new chunks honour the
+                    # new mode and old data is reconciled by a manual rebuild. See design doc.
+                    log.warning(
+                        f"h3_mode {current_mode} -> {settings['h3_mode']} "
+                        "(switch rebuild not yet automated; new chunks use the new mode)"
+                    )
+                    current_mode = settings["h3_mode"]
                 last_devscan = time.time()
 
             heartbeat(conn, len(devices))
@@ -575,14 +766,14 @@ def main():
             # One chunk per device, round-robin — a single big backfilling device
             # can't starve the others' live edge.
             did_work = False
-            for device_id in devices:
+            for server_id, device_id in devices:
                 if _stop:
                     break
                 # Fetch a batch of not-yet-ingested clean rows (any order). Commit the read
                 # immediately — an open SELECT across the sleep holds ACCESS SHARE on
                 # km_positions and blocks the loader's bootstrap ALTER TABLE → deadlock.
                 with conn.cursor() as cur:
-                    cur.execute(FETCH_SQL, (device_id, CHUNK_SIZE))
+                    cur.execute(FETCH_SQL, (server_id, device_id, CHUNK_SIZE))
                     rows = cur.fetchall()
                     cols = [d[0] for d in cur.description]
                 conn.commit()
@@ -594,24 +785,31 @@ def main():
                 df_raw = pd.DataFrame(rows, columns=cols)
                 lo_id = int(df_raw["id"].min())
                 hi_id = int(df_raw["id"].max())
-                n_agg = _ingest_chunk(
-                    conn, df_raw, bin_cache, device_id, lo_id, hi_id, min_speed_knots
+                n_agg, new_last = _ingest_chunk(
+                    conn,
+                    df_raw,
+                    bin_cache,
+                    server_id,
+                    device_id,
+                    lo_id,
+                    hi_id,
+                    min_speed_knots,
+                    settings["h3_mode"],
+                    last_fixtime.get((server_id, device_id)),
                 )
-                advance_cursor(conn, device_id, hi_id)  # presence marker for reconcile_dropped
-                cursors[device_id] = hi_id
+                last_fixtime[(server_id, device_id)] = new_last
+                # presence marker for reconcile_dropped (id spaces overlap across servers,
+                # so the cursor is keyed by (server,device), not device alone)
+                advance_cursor(conn, server_id, device_id, hi_id)
+                cursors[(server_id, device_id)] = hi_id
 
                 chunks_done += 1
                 rows_done += len(df_raw)
                 log.info(
-                    f"dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} "
+                    f"server={server_id} dev={device_id} chunk={chunks_done:4d} | raw={len(df_raw):6d} "
                     f"h3cells={n_agg:5d} | id={lo_id}..{hi_id} "
                     f"| {(time.perf_counter() - t0) * 1000:.0f}ms | cache={len(bin_cache)} cells"
                 )
-
-            # Refresh the read-side rollups on cadence (during long backfills and idle).
-            if time.time() - last_refresh > settings["refresh_s"]:
-                refresh_views(conn)
-                last_refresh = time.time()
 
             if not did_work:
                 log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
