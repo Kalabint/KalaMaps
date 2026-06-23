@@ -251,9 +251,15 @@ export async function backfillProgress(
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
-		        (SELECT count(*) FROM km_positions p2
-		          WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
-		            AND p2.is_spike = false AND p2.h3_ingested = false) AS h3_pending
+		        -- Capped at 1001 (H3_FRESH_PENDING+1): h3Status only needs ≤1000 vs >1000, and a
+		        -- full count over a large backlog (cold start / re-enable / mode-switch reset) scans
+		        -- tens of millions of partial-index entries per device and times the whole query out.
+		        (SELECT count(*) FROM (
+		           SELECT 1 FROM km_positions p2
+		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
+		              AND p2.is_spike = false AND p2.h3_ingested = false
+		            LIMIT 1001
+		         ) z) AS h3_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
