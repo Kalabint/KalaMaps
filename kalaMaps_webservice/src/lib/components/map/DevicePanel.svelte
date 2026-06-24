@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
 	import { followDevice } from '$lib/stores/shared';
-	import { selectedDeviceIDs } from '$lib/stores/devices';
+	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 
-	// Props
+	// Props (FrontendDevice: carries serverId + id)
 	export let devices: {
+		serverId: string;
 		deviceId?: number;
 		id?: number;
 		name?: string;
@@ -14,17 +16,18 @@
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
+	const getDeviceRef = (d: { serverId: string; deviceId?: number; id?: number }): DeviceRef => ({
+		serverId: d.serverId,
+		deviceId: getDeviceId(d)
+	});
 
+	// Select-all / clear span the whole device list, so they stay dispatched to the
+	// parent (which holds the unfiltered list); per-device toggles hit the store directly.
 	const dispatch = createEventDispatcher<{
 		close: void;
 		setAll: void;
 		setNone: void;
-		toggleDevice: { deviceId: number; checked: boolean };
 	}>();
-
-	const toggleCheckbox = (deviceId: number, checked: boolean) => {
-		dispatch('toggleDevice', { deviceId, checked });
-	};
 
 	function selectAllDevices() {
 		dispatch('setAll');
@@ -67,10 +70,11 @@
 	<div class="device-list-container flex-1 overflow-y-auto pb-14">
 		{#each devices as device, i (device.uniqueId ?? i)}
 			{@const deviceId = getDeviceId(device)}
+			{@const selected = $selectedDeviceKeys.has(deviceRefKey(getDeviceRef(device)))}
 			<button
 				type="button"
 				class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
-				class:selected={$selectedDeviceIDs.includes(deviceId)}
+				class:selected
 				class:followed={currentFollowedDeviceId === deviceId}
 				on:click={() => toggleFollow(deviceId)}
 				on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
@@ -80,8 +84,8 @@
 						<input
 							type="checkbox"
 							class="form-checkbox h-5 w-5 text-primary-600 rounded border-neutral-300 focus:ring-primary-500"
-							checked={$selectedDeviceIDs.includes(deviceId)}
-							on:change={() => toggleCheckbox(deviceId, !$selectedDeviceIDs.includes(deviceId))}
+							checked={selected}
+							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
 							disabled={device.disabled}
 						/>

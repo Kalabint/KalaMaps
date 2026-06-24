@@ -42,12 +42,13 @@
 	} from '$lib/stores/shared';
 	import type { SessionUser } from '$lib/types';
 
-	// selectedDeviceIDs store (with helper methods) lives in devices store
-	import { selectedDeviceIDs } from '$lib/stores/devices';
+	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 	import { processData } from '$lib/utils/live/dataProcessing';
 
 	// Define structure matching the layout load return
 	interface FrontendDevice {
+		serverId: string;
 		id: number;
 		name: string;
 		disabled: boolean;
@@ -55,7 +56,7 @@
 
 	// Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors.
 	interface MvtFeature {
-		properties?: { deviceid?: number; speed?: number };
+		properties?: { server_id?: string; deviceid?: number; speed?: number };
 	}
 
 	interface MapDefaults {
@@ -166,16 +167,16 @@
 	let currentMvtUrl = ''; // Define here
 	$: {
 		console.log('[%s] Recalculating MVT URL because dependencies changed...', '+page.svelte', {
-			visibleIDsCount: $selectedDeviceIDs.length,
+			visibleIDsCount: $selectedDevices.length,
 			baseUrl,
 			t_start_valid: isValid(t_start),
 			t_end_valid: isValid(t_end)
 		});
-		if (baseUrl && $selectedDeviceIDs.length > 0 && isValid(t_start) && isValid(t_end)) {
+		if (baseUrl && $selectedDevices.length > 0 && isValid(t_start) && isValid(t_end)) {
 			const startISO = formatISO(t_start);
 			const endISO = formatISO(t_end);
 			const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
-			currentMvtUrl = `${urlTemplate}?device_ids=${$selectedDeviceIDs.join(',')}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
+			currentMvtUrl = `${urlTemplate}?device_ids=${encodeDeviceRefs($selectedDevices)}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
 			console.log('[MVT URL Calc] Updated URL (Using Store):%s', currentMvtUrl);
 		} else {
 			if (currentMvtUrl !== '') {
@@ -183,6 +184,13 @@
 			}
 			currentMvtUrl = '';
 		}
+	}
+
+	// True when an MVT feature's (server_id, deviceid) is in the current selection.
+	function mvtFeatureSelected(feature: MvtFeature): boolean {
+		const p = feature?.properties;
+		if (!p || p.deviceid === undefined || p.server_id === undefined) return false;
+		return $selectedDeviceKeys.has(deviceRefKey({ serverId: p.server_id, deviceId: p.deviceid }));
 	}
 
 	// *** Reactive Layer Configurations (Use STORE) ***
@@ -197,41 +205,23 @@
 				binary: true,
 				pointType: 'circle',
 				filled: true,
-				getFillColor: (feature: MvtFeature) => {
-					const deviceId = feature?.properties?.deviceid;
-					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
-						const speed = feature?.properties?.speed;
-						// Use the same color as line, or adjust alpha if you want
-						return getColorForSpeed(speed);
-					}
-					return [0, 0, 0, 0];
-				},
-				getLineColor: (feature: MvtFeature) => {
-					const deviceId = feature?.properties?.deviceid;
-					if (deviceId !== undefined && $selectedDeviceIDs.includes(deviceId)) {
-						const speed = feature?.properties?.speed;
-						return getColorForSpeed(speed);
-					}
-					return [0, 0, 0, 0];
-				},
-				getLineWidth: (feature: MvtFeature) => {
-					const deviceId = feature?.properties?.deviceid;
-					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 3 : 0;
-				},
+				getFillColor: (feature: MvtFeature) =>
+					mvtFeatureSelected(feature) ? getColorForSpeed(feature?.properties?.speed) : [0, 0, 0, 0],
+				getLineColor: (feature: MvtFeature) =>
+					mvtFeatureSelected(feature) ? getColorForSpeed(feature?.properties?.speed) : [0, 0, 0, 0],
+				getLineWidth: (feature: MvtFeature) => (mvtFeatureSelected(feature) ? 3 : 0),
 				lineWidthMinPixels: 1,
-				getFilterValue: (d: MvtFeature) => {
-					const deviceId = d.properties?.deviceid;
-					return deviceId !== undefined && $selectedDeviceIDs.includes(deviceId) ? 1 : 0;
-				},
+				getFilterValue: (d: MvtFeature) => (mvtFeatureSelected(d) ? 1 : 0),
 				filterRange: [1, 1],
 				onViewportLoad: rampUpDensity,
 				pointRadiusMinPixels: 2
 			},
 			extensions: [new DataFilterExtension({ filterSize: 1 })],
 			updateTriggers: {
-				getLineColor: [$selectedDeviceIDs, getColorForSpeed],
-				getLineWidth: [$selectedDeviceIDs],
-				getFilterValue: [$selectedDeviceIDs],
+				getFillColor: [$selectedDeviceKeys, getColorForSpeed],
+				getLineColor: [$selectedDeviceKeys, getColorForSpeed],
+				getLineWidth: [$selectedDeviceKeys],
+				getFilterValue: [$selectedDeviceKeys],
 				data: [currentMvtUrl]
 			},
 			pickable: true
@@ -409,10 +399,10 @@
 				};
 			});
 			deviceData.set(initialDeviceStoreData);
-			selectedDeviceIDs.set(authorizedDevs.map((d) => d.id));
+			selectedDevices.setAll(authorizedDevs.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
 		} else {
 			deviceData.set({});
-			selectedDeviceIDs.set([]);
+			selectedDevices.clear();
 		}
 	});
 
@@ -496,12 +486,7 @@
 		<RouteEtaOverlay />
 	{/snippet}
 
-	<Sidebar
-		devices={data.authorizedDevices ?? []}
-		selectedDeviceIDs={$selectedDeviceIDs}
-		bind:t_start
-		bind:t_end
-	/>
+	<Sidebar devices={data.authorizedDevices ?? []} bind:t_start bind:t_end />
 </MapShell>
 
 <style>

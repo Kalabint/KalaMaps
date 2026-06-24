@@ -49,6 +49,8 @@ export async function fetchUserMapDefaults(
 }
 
 export interface FrontendDevice {
+	// (serverId, id) is the real identity — id alone collides across servers.
+	serverId: string;
 	id: number;
 	name: string;
 	disabled: boolean;
@@ -81,13 +83,14 @@ export async function fetchAuthorizedDevices(
 			!devicesData.every(
 				(d) =>
 					d &&
+					typeof d.serverId === 'string' &&
 					typeof d.id === 'number' &&
 					typeof d.name === 'string' &&
 					typeof d.disabled === 'boolean'
 			)
 		) {
 			logger.error(
-				`LAYOUT LOAD [${reqId}]: Invalid format received from /api/devices. Expected array of {id, name, disabled}`,
+				`LAYOUT LOAD [${reqId}]: Invalid format received from /api/devices. Expected array of {serverId, id, name, disabled}`,
 				{ response: devicesData }
 			);
 			return [];

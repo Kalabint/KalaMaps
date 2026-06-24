@@ -5,7 +5,7 @@
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
-	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
+	import { selectedDevices } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode } from '$lib/stores/ui';
 	import { get } from 'svelte/store';
@@ -17,6 +17,7 @@
 		t_end = $bindable()
 	}: {
 		devices?: {
+			serverId: string;
 			deviceId?: number;
 			id?: number;
 			name?: string;
@@ -39,22 +40,13 @@
 	);
 
 	function handleSetAll() {
-		selectedDeviceIDsStore.set(devices.map((d) => (d.deviceId ?? d.id) as number));
+		selectedDevices.setAll(
+			devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+		);
 	}
 
 	function handleSetNone() {
-		selectedDeviceIDsStore.set([]);
-	}
-
-	function handleToggleDevice(event: CustomEvent<{ deviceId: number; checked: boolean }>) {
-		const { deviceId, checked } = event.detail;
-		selectedDeviceIDsStore.update((ids) => {
-			if (checked) {
-				return ids.includes(deviceId) ? ids : [...ids, deviceId];
-			} else {
-				return ids.filter((id) => id !== deviceId);
-			}
-		});
+		selectedDevices.clear();
 	}
 
 	onMount(() => {
@@ -103,7 +95,6 @@
 				on:close={() => (devicePanelOpen = false)}
 				on:setAll={handleSetAll}
 				on:setNone={handleSetNone}
-				on:toggleDevice={handleToggleDevice}
 			/>
 		{:else if datePanelOpen}
 			<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />

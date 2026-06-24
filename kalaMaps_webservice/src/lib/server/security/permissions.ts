@@ -1,12 +1,8 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
 import type { SessionUser } from '$lib/types';
 import { logger, genReqId } from '$lib/logger';
-import {
-	getAllDeviceRefs,
-	getUserDeviceRefs,
-	deviceRefKey,
-	type DeviceRef
-} from '$lib/server/devices';
+import { getAllDeviceRefs, getUserDeviceRefs } from '$lib/server/devices';
+import { deviceRefKey, parseDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 export interface AuthResult {
@@ -46,35 +42,25 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 		return { authorized: true, allowedDevices: authorizedRefs };
 	}
 
-	const tokens = requestedStr
-		.split(',')
-		.map((t) => t.trim())
-		.filter((t) => t.length > 0);
-	if (tokens.length === 0) {
+	const { refs, bareIds } = parseDeviceRefs(requestedStr);
+	if (refs.length === 0 && bareIds.length === 0) {
 		logger.warn(`Auth [${reqId}]: Invalid device_ids format or empty list`, {
 			input: requestedStr
 		});
 		return { authorized: false, reason: 'Invalid or empty device_ids format' };
 	}
 
-	// Resolve each token against the authorized set; dedup by composite key.
+	// Keep only what the user is granted; dedup by composite key.
 	const allowed = new Map<string, DeviceRef>();
-	for (const tok of tokens) {
-		const sep = tok.lastIndexOf(':');
-		if (sep > 0) {
-			// "serverId:deviceId" — exact, server-qualified
-			const serverId = tok.slice(0, sep);
-			const deviceId = parseInt(tok.slice(sep + 1));
-			if (isNaN(deviceId)) continue;
-			const key = deviceRefKey({ serverId, deviceId });
-			if (authorizedByKey.has(key)) allowed.set(key, { serverId, deviceId });
-		} else {
-			// bare "deviceId" — legacy: match every authorized server with that id
-			const deviceId = parseInt(tok);
-			if (isNaN(deviceId)) continue;
-			for (const ref of authorizedRefs) {
-				if (ref.deviceId === deviceId) allowed.set(deviceRefKey(ref), ref);
-			}
+	for (const ref of refs) {
+		const key = deviceRefKey(ref);
+		if (authorizedByKey.has(key)) allowed.set(key, ref);
+	}
+	// Bare (legacy) ids name no server, so they grant every authorized server with that id.
+	if (bareIds.length > 0) {
+		const bareSet = new Set(bareIds);
+		for (const ref of authorizedRefs) {
+			if (bareSet.has(ref.deviceId)) allowed.set(deviceRefKey(ref), ref);
 		}
 	}
 

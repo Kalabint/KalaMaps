@@ -1,7 +1,10 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
+import type { DeviceRef } from '$lib/deviceRef';
 
 export interface KmDevice {
+	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
+	serverId: string;
 	id: number;
 	name: string;
 	disabled: boolean;
@@ -12,8 +15,6 @@ export interface KmDevice {
 export type CoverageMode = 'all' | 'window' | 'disabled';
 
 export interface KmDevicePolicy extends KmDevice {
-	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
-	serverId: string;
 	h3: boolean;
 	mobista: boolean;
 	coverage: CoverageMode;
@@ -21,7 +22,7 @@ export interface KmDevicePolicy extends KmDevice {
 }
 
 interface DeviceRow {
-	server_id?: string;
+	server_id: string;
 	device_id: string;
 	name: string;
 	disabled: boolean;
@@ -31,19 +32,24 @@ interface DeviceRow {
 }
 
 function rowToDevice(row: DeviceRow): KmDevice {
-	return { id: parseInt(row.device_id), name: row.name, disabled: row.disabled };
+	return {
+		serverId: row.server_id,
+		id: parseInt(row.device_id),
+		name: row.name,
+		disabled: row.disabled
+	};
 }
 
 export async function listDevices(): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT device_id, name, disabled FROM km_devices ORDER BY device_id'
+		'SELECT server_id, device_id, name, disabled FROM km_devices ORDER BY server_id, device_id'
 	);
 	return r.rows.map(rowToDevice);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		`SELECT m.device_id, m.name, m.disabled
+		`SELECT m.server_id, m.device_id, m.name, m.disabled
 		 FROM km_devices m
 		 JOIN km_device_access a
 		   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -53,24 +59,10 @@ export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 		   WHERE b.server_id = m.server_id AND b.device_id = m.device_id
 		     AND b.user_id = $1 AND b.kind = 'block'
 		 )
-		 ORDER BY m.device_id`,
+		 ORDER BY m.server_id, m.device_id`,
 		[userId]
 	);
 	return r.rows.map(rowToDevice);
-}
-
-// The device identity is (serverId, deviceId): device_id is unique only
-// within a server, so the same numeric id on two servers is two distinct
-// devices. The read plane (authz, tile/replay queries) keys on this pair.
-export interface DeviceRef {
-	serverId: string;
-	deviceId: number;
-}
-
-/** Composite key for set membership / client selection: "serverId:deviceId".
- * server_id is alnum/hex (no colon), so ':' is an unambiguous separator. */
-export function deviceRefKey(ref: { serverId: string; deviceId: number }): string {
-	return `${ref.serverId}:${ref.deviceId}`;
 }
 
 /**

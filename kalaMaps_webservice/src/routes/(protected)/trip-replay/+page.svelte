@@ -14,6 +14,7 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
@@ -40,7 +41,7 @@
 	}
 	interface PageData {
 		user: SessionUser;
-		devices: { id: number; name: string }[];
+		devices: { serverId: string; id: number; name: string }[];
 		layerConfig: LayerConfig[];
 		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
@@ -77,7 +78,11 @@
 	}
 
 	// ── Device / date selection ───────────────────────────────────────────────
-	let selectedDeviceId: number | null = data.devices[0]?.id ?? null;
+	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
+	// two servers stays distinct; the API gets ?server= plus the numeric id.
+	let selectedDeviceKey: string | null = data.devices[0]
+		? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
+		: null;
 
 	const _today = new Date();
 	let tStart: Date = new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
@@ -123,14 +128,15 @@
 	let map: maplibregl.Map | null = null;
 
 	async function loadOverview() {
-		if (!selectedDeviceId) return;
+		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+		if (!ref) return;
 		if (overviewController) overviewController.abort();
 		overviewController = new AbortController();
 		loading = true;
 		loadError = '';
 		try {
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
 				{ credentials: 'include', signal: overviewController.signal }
 			);
 			if (!res.ok) {
@@ -158,7 +164,8 @@
 	}
 
 	async function loadInner(cursorTs: number, zoom?: number) {
-		if (!selectedDeviceId || coarsePositions.length === 0) return;
+		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+		if (!ref || coarsePositions.length === 0) return;
 		if (innerController) innerController.abort();
 		innerController = new AbortController();
 		innerLoading = true;
@@ -171,7 +178,7 @@
 
 		try {
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
 				{ credentials: 'include', signal: innerController.signal }
 			);
 			if (!res.ok) return;
@@ -625,9 +632,11 @@
 			<div class="panel-scroll">
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
-					<select id="device-select" class="select" bind:value={selectedDeviceId}>
-						{#each data.devices as d (d.id)}
-							<option value={d.id}>{d.name}</option>
+					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
+						{#each data.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
+							<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
+								>{d.name}</option
+							>
 						{/each}
 					</select>
 				</div>
@@ -636,7 +645,11 @@
 					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
 				</div>
 
-				<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
+				<button
+					class="load-btn"
+					on:click={() => loadAll()}
+					disabled={loading || !selectedDeviceKey}
+				>
 					{#if loading}Loading…{:else}Load Trip{/if}
 				</button>
 

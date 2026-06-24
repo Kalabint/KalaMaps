@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import { selectedDeviceIDs } from '$lib/stores/devices';
+	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { followDevice } from '$lib/stores/shared';
 
 	export let devices: Array<{
+		serverId: string;
 		id?: number;
 		deviceId?: number;
 		name?: string;
@@ -15,16 +17,10 @@
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
-
-	function selectDevice(deviceId: number) {
-		selectedDeviceIDs.update((ids) => {
-			if (ids.includes(deviceId)) {
-				return ids.filter((id) => id !== deviceId);
-			} else {
-				return [...ids, deviceId];
-			}
-		});
-	}
+	const getDeviceRef = (d: { serverId: string; deviceId?: number; id?: number }): DeviceRef => ({
+		serverId: d.serverId,
+		deviceId: getDeviceId(d)
+	});
 
 	function followDeviceHandler(deviceId: number) {
 		followDevice.set(deviceId);
@@ -38,9 +34,10 @@
 			<div class="search-header">Search Results ({devices.length})</div>
 			{#each devices as device, i (device.uniqueId ?? i)}
 				{@const deviceId = getDeviceId(device)}
+				{@const selected = $selectedDeviceKeys.has(deviceRefKey(getDeviceRef(device)))}
 				<div
 					class="search-result-item"
-					class:selected={$selectedDeviceIDs.includes(deviceId)}
+					class:selected
 					on:click={() => followDeviceHandler(deviceId)}
 					on:keydown={(e) =>
 						e.key === 'Enter' || e.key === ' ' ? followDeviceHandler(deviceId) : null}
@@ -48,8 +45,8 @@
 					<div class="device-info">
 						<input
 							type="checkbox"
-							checked={$selectedDeviceIDs.includes(deviceId)}
-							on:change={() => selectDevice(deviceId)}
+							checked={selected}
+							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
 						/>
 						<span class="device-name">{device.name ?? `Device ${deviceId}`}</span>
