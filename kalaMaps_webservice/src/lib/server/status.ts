@@ -251,15 +251,14 @@ export async function backfillProgress(
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
-		        -- Capped at 1001 (H3_FRESH_PENDING+1): h3Status only needs ≤1000 vs >1000, and a
-		        -- full count over a large backlog (cold start / re-enable / mode-switch reset) scans
-		        -- tens of millions of partial-index entries per device and times the whole query out.
-		        (SELECT count(*) FROM (
-		           SELECT 1 FROM km_positions p2
+		        -- h3 freshness in TIME: the oldest clean row not yet ingested IS the ingest
+		        -- frontier (ingestor fetches ORDER BY id ASC and marks contiguously, so the
+		        -- done set is an id-prefix; stationary/below-MIN_SPEED points get marked too,
+		        -- so a parked device has nothing pending). One index seek via km_positions_h3_pending_idx.
+		        EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_positions p2
 		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
 		              AND p2.is_spike = false AND p2.h3_ingested = false
-		            LIMIT 1001
-		         ) z) AS h3_pending
+		            ORDER BY p2.id ASC LIMIT 1))             AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
@@ -283,21 +282,21 @@ export async function backfillProgress(
 		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
 		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
 		const loaderDone = hasData && loaderFront! >= target!;
-		// h3 freshness = is the ingestor caught up to the AVAILABLE clean data, measured by the
-		// MARKER (count of clean rows not yet h3_ingested), NOT a timestamp compare. The ingestor
-		// drops stationary / below-MIN_SPEED points (it marks them but emits no cell), so
-		// highest_fixtime tracks the last MOVING fix and can sit far behind a device's last
-		// (parked) fix — comparing h3_front to last_fixtime falsely read 'behind' for any device
-		// with a stationary tail (e.g. a long-parked device: last fix is a still point,
-		// fully ingested). A real backlog (catch-up / re-enable / stall) dwarfs the live trickle
-		// between ingest ticks, so a small tolerance keeps a busy live device from flickering.
-		const H3_FRESH_PENDING = 1000;
-		const h3Pending = num(row.h3_pending);
+		// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
+		// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
+		// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
+		// has nothing pending and reads fresh (lag 0) — this is the MARKER frontier, not the
+		// emitted-cell frontier, so it won't refire the old false-'behind' on stationary tails.
+		// >2min behind the last fix = a stall; in steady state it never should be.
+		const H3_LAG_BEHIND_S = 120;
+		const h3OldestPending = num(row.h3_oldest_pending);
 		const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
 			? 'off'
-			: h3Pending == null || h3Pending <= H3_FRESH_PENDING
+			: h3OldestPending == null
 				? 'fresh'
-				: 'behind';
+				: target != null && target - h3OldestPending > H3_LAG_BEHIND_S
+					? 'behind'
+					: 'fresh';
 		// the mobility-analysis sidecar has no output table (gated off); aggStatus kept for when it lands.
 		const FRESH_S = 86400;
 		const aggStatus = (enabled: boolean, frontEpoch: number | null): 'off' | 'behind' | 'fresh' => {
