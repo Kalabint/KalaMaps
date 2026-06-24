@@ -68,6 +68,7 @@
 	interface PageData {
 		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
+		serverNames?: Record<string, string>;
 		mapDefaults?: MapDefaults;
 	}
 
@@ -486,7 +487,12 @@
 		<RouteEtaOverlay />
 	{/snippet}
 
-	<Sidebar devices={data.authorizedDevices ?? []} bind:t_start bind:t_end />
+	<Sidebar
+		devices={data.authorizedDevices ?? []}
+		serverNames={data.serverNames ?? {}}
+		bind:t_start
+		bind:t_end
+	/>
 </MapShell>
 
 <style>

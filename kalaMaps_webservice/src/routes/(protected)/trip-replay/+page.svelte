@@ -42,6 +42,7 @@
 	interface PageData {
 		user: SessionUser;
 		devices: { serverId: string; id: number; name: string }[];
+		serverNames?: Record<string, string>;
 		layerConfig: LayerConfig[];
 		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
 	}
@@ -83,6 +84,16 @@
 	let selectedDeviceKey: string | null = data.devices[0]
 		? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
 		: null;
+
+	// Devices grouped under their server, for the dropdown's <optgroup>s.
+	$: deviceGroups = [...groupDevicesByServer(data.devices).entries()]
+		.map(([serverId, devs]) => ({ label: data.serverNames?.[serverId] || serverId, devices: devs }))
+		.sort((a, b) => a.label.localeCompare(b.label));
+	function groupDevicesByServer(list: PageData['devices']): Map<string, PageData['devices']> {
+		const m = new Map<string, PageData['devices']>();
+		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
+		return m;
+	}
 
 	const _today = new Date();
 	let tStart: Date = new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
@@ -633,10 +644,14 @@
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
 					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
-						{#each data.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-							<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
-								>{d.name}</option
-							>
+						{#each deviceGroups as g (g.label)}
+							<optgroup label={g.label}>
+								{#each g.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
+									<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
+										>{d.name}</option
+									>
+								{/each}
+							</optgroup>
 						{/each}
 					</select>
 				</div>

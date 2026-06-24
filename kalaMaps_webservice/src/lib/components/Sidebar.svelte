@@ -13,6 +13,7 @@
 
 	let {
 		devices = [],
+		serverNames = {},
 		t_start = $bindable(),
 		t_end = $bindable()
 	}: {
@@ -24,6 +25,7 @@
 			uniqueId?: string;
 			disabled?: boolean;
 		}[];
+		serverNames?: Record<string, string>;
 		t_start: Date;
 		t_end: Date;
 	} = $props();
@@ -92,6 +94,7 @@
 		{#if devicePanelOpen}
 			<DevicePanel
 				devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
+				{serverNames}
 				on:close={() => (devicePanelOpen = false)}
 				on:setAll={handleSetAll}
 				on:setNone={handleSetNone}
