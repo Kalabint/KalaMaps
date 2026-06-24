@@ -9,11 +9,18 @@ export async function GET(event: RequestEvent) {
 
 	const deviceId = parseInt(params.deviceId!);
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
+	// Optional ?server= qualifies the device. Without it we resolve to the first
+	// authorized server carrying this id — deterministic, and it never merges two
+	// servers' trajectories into one trip the way the old bare-deviceid query did.
+	const serverId = url.searchParams.get('server');
 
 	const authResult = await authorizeDevices(event);
 	if (!authResult.authorized) throw error(401, authResult.reason || 'Unauthorized');
-	if (!authResult.allowedDeviceIds?.includes(deviceId))
-		throw error(403, 'Not authorised for this device');
+	const allowed = authResult.allowedDevices ?? [];
+	const match = serverId
+		? allowed.find((d) => d.serverId === serverId && d.deviceId === deviceId)
+		: allowed.find((d) => d.deviceId === deviceId);
+	if (!match) throw error(403, 'Not authorised for this device');
 
 	const fromParam = url.searchParams.get('from');
 	const toParam = url.searchParams.get('to');
@@ -46,26 +53,32 @@ export async function GET(event: RequestEvent) {
 			COALESCE(course, 0)::float                    AS course,
 			COALESCE(altitude, 0)::float                  AS alt
 		FROM km_pruned
-		WHERE deviceid = $1
-		  AND fixtime >= $2::timestamptz
-		  AND fixtime <= $3::timestamptz
+		WHERE server_id = $1
+		  AND deviceid = $2
+		  AND fixtime >= $3::timestamptz
+		  AND fixtime <= $4::timestamptz
 		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		  AND (
 		    d_level <= ${level}
 		    OR fixtime = (SELECT min(fixtime) FROM km_pruned
-		                  WHERE deviceid = $1 AND fixtime >= $2::timestamptz AND fixtime <= $3::timestamptz
+		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
 		    OR fixtime = (SELECT max(fixtime) FROM km_pruned
-		                  WHERE deviceid = $1 AND fixtime >= $2::timestamptz AND fixtime <= $3::timestamptz
+		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
 		  )
 		ORDER BY fixtime
 	`;
 
 	try {
-		const result = await kmQueryLong(sql, [deviceId, from.toISOString(), to.toISOString()]);
+		const result = await kmQueryLong(sql, [
+			match.serverId,
+			deviceId,
+			from.toISOString(),
+			to.toISOString()
+		]);
 		logger.debug(
-			`Trip replay: ${result.rows.length} pts for device ${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
+			`Trip replay: ${result.rows.length} pts for ${match.serverId}/${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
 		);
 		return json(
 			{

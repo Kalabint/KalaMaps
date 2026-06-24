@@ -15,9 +15,10 @@ import { mvtConfig } from '$lib/server/config';
  *
  * Parameters (in order):
  *   $1 z, $2 x, $3 y   integer
- *   $4 deviceIds       integer[]
- *   $5 t_start, $6 t_end  timestamptz
- *   $7 tolerance       float (snap grid size, pre-computed = distance_m × factor)
+ *   $4 serverIds       text[]    \ parallel arrays unnested into (server_id, deviceid)
+ *   $5 deviceIds       integer[] / pairs, so the same id on two servers stays distinct
+ *   $6 t_start, $7 t_end  timestamptz
+ *   $8 tolerance       float (snap grid size, pre-computed = distance_m × factor)
  *
  * Returns one row: { mvt, count_before_thinning, count_after_thinning }.
  */
@@ -36,6 +37,7 @@ export function buildPrunedMvtQuery(level: number): string {
         ),
         transformed AS (
             SELECT
+                p.server_id,
                 p.deviceid,
                 p.geom,
                 extract(epoch from p.fixtime)::integer AS "timestamp",
@@ -43,18 +45,20 @@ export function buildPrunedMvtQuery(level: number): string {
                 p.course::float AS direction,
                 ST_Transform(p.geom, 3857) AS geom_3857
             FROM km_pruned p, bounds
-            WHERE p.deviceid = ANY($4)
-              AND p.fixtime BETWEEN $5 AND $6
+            WHERE (p.server_id, p.deviceid) IN (
+                    SELECT s, d FROM unnest($4::text[], $5::int[]) AS pairs(s, d)
+                  )
+              AND p.fixtime BETWEEN $6 AND $7
               AND p.d_level <= ${level}
               AND ST_Intersects(p.geom, bounds.bbox_4326)
         ),
         snapped AS (
-            SELECT *, ST_SnapToGrid(geom_3857, $7::float) AS snapped_geom
+            SELECT *, ST_SnapToGrid(geom_3857, $8::float) AS snapped_geom
             FROM transformed
         ),
         ranked AS (
             SELECT *,
-                ROW_NUMBER() OVER (PARTITION BY deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn
+                ROW_NUMBER() OVER (PARTITION BY server_id, deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn
             FROM snapped
         ),
         filtered AS (
@@ -69,6 +73,7 @@ export function buildPrunedMvtQuery(level: number): string {
                     ${mvtConfig.buffer},
                     ${mvtConfig.clip}
                 ) AS geom,
+                filtered.server_id,
                 filtered.deviceid,
                 filtered."timestamp",
                 filtered.speed,

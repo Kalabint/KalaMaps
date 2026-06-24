@@ -59,24 +59,40 @@ export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	return r.rows.map(rowToDevice);
 }
 
-/**
- * Effective device ids for a user = allow MINUS block (deny-overrides). The one
- * place position-read authz resolves a user's grant set (via authorizeDevices).
- * Single-server today: keyed on device_id; a second server adds server_id here.
- */
-export async function getUserDeviceIds(userId: number): Promise<number[]> {
-	const r = await kmQuery<{ device_id: string }>(
-		`SELECT device_id FROM km_device_access WHERE user_id = $1 AND kind = 'allow'
-		 EXCEPT
-		 SELECT device_id FROM km_device_access WHERE user_id = $1 AND kind = 'block'`,
-		[userId]
-	);
-	return r.rows.map((row) => parseInt(row.device_id));
+// The device identity is (serverId, deviceId): device_id is unique only
+// within a server, so the same numeric id on two servers is two distinct
+// devices. The read plane (authz, tile/replay queries) keys on this pair.
+export interface DeviceRef {
+	serverId: string;
+	deviceId: number;
 }
 
-export async function getAllDeviceIds(): Promise<number[]> {
-	const r = await kmQuery<{ device_id: string }>('SELECT device_id FROM km_devices');
-	return r.rows.map((row) => parseInt(row.device_id));
+/** Composite key for set membership / client selection: "serverId:deviceId".
+ * server_id is alnum/hex (no colon), so ':' is an unambiguous separator. */
+export function deviceRefKey(ref: { serverId: string; deviceId: number }): string {
+	return `${ref.serverId}:${ref.deviceId}`;
+}
+
+/**
+ * Effective devices for a user = allow MINUS block (deny-overrides), as
+ * (serverId, deviceId) pairs. The one place position-read authz resolves a
+ * user's grant set (via authorizeDevices).
+ */
+export async function getUserDeviceRefs(userId: number): Promise<DeviceRef[]> {
+	const r = await kmQuery<{ server_id: string; device_id: string }>(
+		`SELECT server_id, device_id FROM km_device_access WHERE user_id = $1 AND kind = 'allow'
+		 EXCEPT
+		 SELECT server_id, device_id FROM km_device_access WHERE user_id = $1 AND kind = 'block'`,
+		[userId]
+	);
+	return r.rows.map((row) => ({ serverId: row.server_id, deviceId: parseInt(row.device_id) }));
+}
+
+export async function getAllDeviceRefs(): Promise<DeviceRef[]> {
+	const r = await kmQuery<{ server_id: string; device_id: string }>(
+		'SELECT server_id, device_id FROM km_devices'
+	);
+	return r.rows.map((row) => ({ serverId: row.server_id, deviceId: parseInt(row.device_id) }));
 }
 
 /**

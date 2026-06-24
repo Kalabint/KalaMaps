@@ -1,21 +1,29 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
 import type { SessionUser } from '$lib/types';
 import { logger, genReqId } from '$lib/logger';
-import { getAllDeviceIds, getUserDeviceIds } from '$lib/server/devices';
+import {
+	getAllDeviceRefs,
+	getUserDeviceRefs,
+	deviceRefKey,
+	type DeviceRef
+} from '$lib/server/devices';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 export interface AuthResult {
 	authorized: boolean;
 	reason?: string;
-	allowedDeviceIds?: number[];
+	allowedDevices?: DeviceRef[];
 }
 
 /**
- * Returns the device IDs the session user may see, from km_device_access
- * (admins see every device in km_devices).
+ * Returns the devices the session user may see, as (serverId, deviceId) pairs,
+ * from km_device_access (admins see every device in km_devices).
  *
- * If no `device_ids` query param is present, all authorized IDs are returned.
- * If `device_ids` is present, the result is intersected with the authorized set.
+ * The `device_ids` query param is a CSV of "serverId:deviceId" tokens. A bare
+ * "deviceId" (no server) is accepted for backward compatibility and expands to
+ * EVERY authorized server carrying that id — i.e. it does NOT disambiguate
+ * across servers, so server-qualified tokens are required to avoid over-delivery.
+ * With no param, all authorized devices are returned.
  */
 export async function authorizeDevices(event: RequestEvent): Promise<AuthResult> {
 	const reqId = genReqId();
@@ -26,34 +34,53 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 		return { authorized: false, reason: 'Not authenticated' };
 	}
 
-	const authorizedIds = user.isAdmin ? await getAllDeviceIds() : await getUserDeviceIds(user.id);
-	const authorizedSet = new Set(authorizedIds);
+	const authorizedRefs = user.isAdmin ? await getAllDeviceRefs() : await getUserDeviceRefs(user.id);
+	const authorizedByKey = new Set(authorizedRefs.map(deviceRefKey));
 
-	const requestedDeviceIdsStr = event.url.searchParams.get('device_ids');
-	if (!requestedDeviceIdsStr) {
+	const requestedStr = event.url.searchParams.get('device_ids');
+	if (!requestedStr) {
 		logger.debug(`Auth [${reqId}]: No device_ids param, returning all authorized`, {
 			userId: user.id,
-			count: authorizedSet.size
+			count: authorizedRefs.length
 		});
-		return { authorized: true, allowedDeviceIds: authorizedIds };
+		return { authorized: true, allowedDevices: authorizedRefs };
 	}
 
-	const requestedDeviceIds = requestedDeviceIdsStr
+	const tokens = requestedStr
 		.split(',')
-		.map((id) => parseInt(id.trim()))
-		.filter((id) => !isNaN(id));
-
-	if (requestedDeviceIds.length === 0) {
+		.map((t) => t.trim())
+		.filter((t) => t.length > 0);
+	if (tokens.length === 0) {
 		logger.warn(`Auth [${reqId}]: Invalid device_ids format or empty list`, {
-			input: requestedDeviceIdsStr
+			input: requestedStr
 		});
 		return { authorized: false, reason: 'Invalid or empty device_ids format' };
 	}
 
-	const allowedDeviceIds = requestedDeviceIds.filter((id) => authorizedSet.has(id));
-	logger.debug(`Auth [${reqId}]: Filtered allowed device IDs`, { count: allowedDeviceIds.length });
+	// Resolve each token against the authorized set; dedup by composite key.
+	const allowed = new Map<string, DeviceRef>();
+	for (const tok of tokens) {
+		const sep = tok.lastIndexOf(':');
+		if (sep > 0) {
+			// "serverId:deviceId" — exact, server-qualified
+			const serverId = tok.slice(0, sep);
+			const deviceId = parseInt(tok.slice(sep + 1));
+			if (isNaN(deviceId)) continue;
+			const key = deviceRefKey({ serverId, deviceId });
+			if (authorizedByKey.has(key)) allowed.set(key, { serverId, deviceId });
+		} else {
+			// bare "deviceId" — legacy: match every authorized server with that id
+			const deviceId = parseInt(tok);
+			if (isNaN(deviceId)) continue;
+			for (const ref of authorizedRefs) {
+				if (ref.deviceId === deviceId) allowed.set(deviceRefKey(ref), ref);
+			}
+		}
+	}
 
-	return { authorized: true, allowedDeviceIds };
+	const allowedDevices = [...allowed.values()];
+	logger.debug(`Auth [${reqId}]: Filtered allowed devices`, { count: allowedDevices.length });
+	return { authorized: true, allowedDevices };
 }
 
 /**
@@ -73,7 +100,7 @@ export async function requireDeviceAccess(
 	if (exists.rowCount === 0) throw error(404, 'Unknown device');
 	if (user.isAdmin) return;
 	// Effective access = an allow grant AND no block (deny-overrides). Same rule
-	// as getUserDeviceIds, for the single-device path.
+	// as getUserDeviceRefs, for the single-device path.
 	const access = await kmQuery(
 		`SELECT 1 FROM km_device_access WHERE user_id = $1 AND server_id = $2 AND device_id = $3 AND kind = 'allow'
 		 AND NOT EXISTS (

@@ -36,7 +36,8 @@ export async function POST(event: RequestEvent) {
 				typeof rowsPerSec === 'number' && rowsPerSec > 0 ? Math.min(rowsPerSec, 100) : 5;
 			const resolvedLoop = body.loop === true;
 
-			const deviceIds = authResult.allowedDeviceIds ?? [];
+			// dev sim is server-blind (simulates into tc_positions by bare id)
+			const deviceIds = authResult.allowedDevices?.map((r) => r.deviceId) ?? [];
 			if (deviceIds.length === 0) throw error(403, 'No authorized devices');
 
 			await simEngine.start({

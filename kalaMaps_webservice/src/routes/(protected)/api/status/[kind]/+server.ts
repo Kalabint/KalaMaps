@@ -1,5 +1,5 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
-import { getUserDeviceIds } from '$lib/server/devices';
+import { getUserDeviceRefs } from '$lib/server/devices';
 import {
 	workerStatus,
 	tableStatus,
@@ -18,7 +18,12 @@ import {
 export async function GET(event: RequestEvent) {
 	if (event.params.kind === 'progress') {
 		const user = event.locals.user!;
-		const deviceIds = user.isAdmin ? null : await getUserDeviceIds(user.id);
+		// backfillProgress is server-blind (filters by device_id only); collapse the
+		// granted pairs to ids here. A cross-server device shows merged progress — a
+		// known limitation.
+		const deviceIds = user.isAdmin
+			? null
+			: (await getUserDeviceRefs(user.id)).map((r) => r.deviceId);
 		return json(await backfillProgress(deviceIds));
 	}
 	switch (event.params.kind) {

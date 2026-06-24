@@ -11,7 +11,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import {
-	getUserDeviceIds,
+	getUserDeviceRefs,
 	setUserDevices,
 	setUserDeviceBlock,
 	importDevicesForUser
@@ -35,22 +35,28 @@ beforeEach(() => {
 	kmQueryMock.mockReset();
 });
 
-describe('getUserDeviceIds (allow MINUS block)', () => {
-	it('maps device_id string rows to numbers', async () => {
+describe('getUserDeviceRefs (allow MINUS block)', () => {
+	it('maps rows to (serverId, deviceId) pairs', async () => {
 		kmQueryMock.mockResolvedValueOnce({
 			rowCount: 2,
-			rows: [{ device_id: '10' }, { device_id: '3' }]
+			rows: [
+				{ server_id: 'traccar', device_id: '10' },
+				{ server_id: '3518cffffedf', device_id: '3' }
+			]
 		} as never);
 
-		const ids = await getUserDeviceIds(42);
-		expect(ids).toEqual([10, 3]);
-		expect(ids.every((n) => typeof n === 'number')).toBe(true);
+		const refs = await getUserDeviceRefs(42);
+		expect(refs).toEqual([
+			{ serverId: 'traccar', deviceId: 10 },
+			{ serverId: '3518cffffedf', deviceId: 3 }
+		]);
+		expect(refs.every((r) => typeof r.deviceId === 'number')).toBe(true);
 	});
 
 	it('issues a single allow-EXCEPT-block query keyed on the user id', async () => {
 		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 
-		await getUserDeviceIds(42);
+		await getUserDeviceRefs(42);
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 
 		const sql = sqlOf(0);

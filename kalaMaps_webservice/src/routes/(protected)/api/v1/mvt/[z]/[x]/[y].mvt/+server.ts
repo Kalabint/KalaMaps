@@ -18,7 +18,7 @@ export async function GET(event: RequestEvent) {
 		if (!authResult.authorized) {
 			throw error(401, authResult.reason || 'Unauthorized');
 		}
-		if (!authResult.allowedDeviceIds || authResult.allowedDeviceIds.length === 0) {
+		if (!authResult.allowedDevices || authResult.allowedDevices.length === 0) {
 			logger.info('MVT Gen: No allowed devices after authorization. Returning 204.');
 			return new Response(null, { status: 204 });
 		}
@@ -52,11 +52,16 @@ export async function GET(event: RequestEvent) {
 		// match; tolerance is the pre-computed snap grid size. kmQueryLong raises the
 		// statement timeout to 30 s for a dense or cold tile. ---
 		const { level, tolerance } = await resolvePrunedTier(z, densityFactor);
+		// (server_id, deviceid) pairs as two parallel arrays — the query unnests them
+		// into a pair set so device N on server A never matches device N on server B.
+		const serverIds = authResult.allowedDevices.map((d) => d.serverId);
+		const deviceIds = authResult.allowedDevices.map((d) => d.deviceId);
 		const result = await kmQueryLong(buildPrunedMvtQuery(level), [
 			z,
 			x,
 			y,
-			authResult.allowedDeviceIds,
+			serverIds,
+			deviceIds,
 			t_start.toISOString(),
 			t_end.toISOString(),
 			tolerance
