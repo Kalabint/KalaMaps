@@ -428,6 +428,10 @@
 
 		m.on('load', () => {
 			setTimeout(() => m.resize(), 100);
+			// h3 mode: the hex layer (especially 3D extrusion) fights the basemap's OSM
+			// building extrusions at near zoom — drop them here. building-3d is minzoom 14,
+			// so this only affects near zoom. Scoped to this page; the main map keeps them.
+			if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', 'none');
 			if (prefetcher && $collapseMode !== 'all') {
 				const collapse = $collapseMode as 'none' | 'day';
 				const maxBin = collapse === 'day' ? 23 : 167;
