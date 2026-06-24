@@ -422,7 +422,7 @@
 }
 
 /* Toggle */
-.toggle {
+.settings-shell .toggle {
 	position: relative;
 	width: 40px;
 	height: 23px;
@@ -430,13 +430,13 @@
 	cursor: pointer;
 	display: inline-block;
 }
-.toggle input {
+.settings-shell .toggle input {
 	position: absolute;
 	opacity: 0;
 	width: 0;
 	height: 0;
 }
-.toggle .track {
+.settings-shell .toggle .track {
 	position: absolute;
 	inset: 0;
 	background: var(--km-surface-raised);
@@ -446,7 +446,7 @@
 		background var(--km-dur-fast),
 		border-color var(--km-dur-fast);
 }
-.toggle .thumb {
+.settings-shell .toggle .thumb {
 	position: absolute;
 	top: 4px;
 	left: 4px;
@@ -458,18 +458,18 @@
 		transform var(--km-dur-fast),
 		background var(--km-dur-fast);
 }
-.toggle input:checked + .track {
+.settings-shell .toggle input:checked + .track {
 	background: var(--km-cta);
 	border-color: var(--km-cta);
 }
-.toggle input:checked + .track + .thumb {
+.settings-shell .toggle input:checked + .track + .thumb {
 	transform: translateX(17px);
 	background: #fff;
 }
-.toggle.sm {
+.settings-shell .toggle.sm {
 	transform: scale(0.82);
 }
-.toggle.dis {
+.settings-shell .toggle.dis {
 	opacity: 0.32;
 	pointer-events: none;
 }
@@ -730,22 +730,22 @@
 	border-color: var(--km-danger);
 	color: var(--km-danger);
 }
-.progress {
+.settings-shell .progress {
 	margin-top: 12px;
 }
-.progress-bar {
+.settings-shell .progress-bar {
 	height: 6px;
 	border-radius: 3px;
 	background: var(--km-surface-sunk);
 	overflow: hidden;
 }
-.progress-bar > span {
+.settings-shell .progress-bar > span {
 	display: block;
 	height: 100%;
 	background: var(--km-accent);
 	border-radius: 3px;
 }
-.progress-cap {
+.settings-shell .progress-cap {
 	display: flex;
 	justify-content: space-between;
 	margin-top: 6px;
@@ -976,7 +976,7 @@
 }
 
 /* Buttons */
-.btn {
+.settings-shell .btn {
 	font-family: inherit;
 	font-size: 13px;
 	font-weight: 600;
@@ -990,26 +990,26 @@
 	gap: 8px;
 	transition: background var(--km-dur-fast);
 }
-.btn .material-icons {
+.settings-shell .btn .material-icons {
 	font-size: 17px;
 }
-.btn-ghost {
+.settings-shell .btn-ghost {
 	background: transparent;
 	color: var(--km-text);
 	border-color: var(--km-border);
 }
-.btn-ghost:hover {
+.settings-shell .btn-ghost:hover {
 	background: var(--km-surface-raised);
 	color: var(--km-text-strong);
 }
-.btn-accent {
+.settings-shell .btn-accent {
 	background: var(--km-accent);
 	color: #fff;
 }
-.btn-accent:hover {
+.settings-shell .btn-accent:hover {
 	background: #2f6dc4;
 }
-.btn-run {
+.settings-shell .btn-run {
 	background: var(--km-surface-raised);
 	color: var(--km-text-strong);
 	border-color: var(--km-border);
@@ -1017,22 +1017,22 @@
 	font-size: 12.5px;
 	white-space: nowrap;
 }
-.btn-run:hover {
+.settings-shell .btn-run:hover {
 	background: var(--km-accent);
 	border-color: var(--km-accent);
 	color: #fff;
 }
-.btn-run.disabled,
-.btn-run:disabled {
+.settings-shell .btn-run.disabled,
+.settings-shell .btn-run:disabled {
 	opacity: 0.45;
 	pointer-events: none;
 }
-.btn-danger-ghost {
+.settings-shell .btn-danger-ghost {
 	background: transparent;
 	color: #e08a8a;
 	border-color: rgba(255, 107, 107, 0.4);
 }
-.btn-danger-ghost:hover {
+.settings-shell .btn-danger-ghost:hover {
 	background: rgba(255, 107, 107, 0.12);
 	color: var(--km-danger);
 }
@@ -1340,7 +1340,7 @@
 	color: var(--km-text-dim);
 	margin-left: 8px;
 }
-.legend {
+.settings-shell .legend {
 	display: flex;
 	gap: 22px;
 	flex-wrap: wrap;
@@ -1348,15 +1348,15 @@
 	font-size: 11.5px;
 	color: var(--km-text-dim);
 }
-.legend-item {
+.settings-shell .legend-item {
 	display: inline-flex;
 	align-items: center;
 	gap: 7px;
 }
-.legend-item .material-icons {
+.settings-shell .legend-item .material-icons {
 	font-size: 15px;
 }
-.legend-item .lk-red {
+.settings-shell .legend-item .lk-red {
 	color: var(--km-danger);
 }
 
