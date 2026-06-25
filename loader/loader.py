@@ -81,6 +81,10 @@ KM_DB = os.environ.get("KM_DB", "kalamaps_db")
 HORIZON_S = 300.0
 DEFER_MAX_S = 86400.0
 DEFAULT_TICK_S = float(os.environ.get("LOADER_TICK_S", 60))
+# DB-down is not a crash: retry the connection in-process with backoff (cap
+# RECONNECT_MAX_S) so a postgis bounce doesn't fast-cycle the container.
+RECONNECT_BASE_S = float(os.environ.get("LOADER_RECONNECT_BASE_S", 5))
+RECONNECT_MAX_S = float(os.environ.get("LOADER_RECONNECT_MAX_S", 30))
 SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
 # Despike+commit granularity WITHIN a fetched window. The fetch is sized by memory (one
@@ -186,6 +190,29 @@ def connect():
         cur.execute("SET TIME ZONE 'UTC'")
     c.commit()
     return c
+
+
+def _sleep_interruptible(secs):
+    """Sleep up to secs, waking early on _stop so shutdown stays responsive."""
+    for _ in range(int(secs)):
+        if _stop:
+            return
+        time.sleep(1)
+
+
+def connect_with_retry():
+    """connect(), but a down DB is not fatal: retry in-process with backoff
+    (capped at RECONNECT_MAX_S) instead of exiting and letting Docker fast-cycle
+    the container. A non-DB crash still propagates and restarts the container."""
+    delay = RECONNECT_BASE_S
+    while not _stop:
+        try:
+            return connect()
+        except psycopg2.Error as e:
+            log.error(f"DB unreachable ({e!r}) — retrying in {delay:.0f}s")
+            _sleep_interruptible(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+    return None
 
 
 # ── time helpers (naive↔aware boundary; both ends UTC) ─────────────────────────
@@ -1210,7 +1237,9 @@ def run_fetch(km, job_id, params, now_ts):
 def main():
     log.info("Loader starting")
     start_health_server()
-    km = connect()
+    km = connect_with_retry()
+    if km is None:
+        return
     bootstrap(km)
     reclaim_orphans(km)
 
@@ -1266,11 +1295,12 @@ def main():
             except Exception:
                 pass
             if km.closed:
-                km = connect()
+                km = connect_with_retry()
             time.sleep(DEFAULT_TICK_S)
 
     log.info("Stopped cleanly")
-    km.close()
+    if km is not None:
+        km.close()
 
 
 if __name__ == "__main__":

@@ -60,6 +60,10 @@ CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
 H3_RES = int(os.environ.get("INGESTOR_H3_RES", 12))
 MIN_SPEED_KMH = float(os.environ.get("INGESTOR_MIN_KMH", 2.0))
 SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
+# DB-down is not a crash: retry the connection in-process with backoff (cap
+# RECONNECT_MAX_S) so a postgis bounce doesn't fast-cycle the container.
+RECONNECT_BASE_S = float(os.environ.get("INGESTOR_RECONNECT_BASE_S", 5))
+RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
 # Δt cap (s): a per-fix backward gap longer than this is clamped, so a stop or a gap
 # can't inflate one fix's dwell weight. 30s default; override INGESTOR_T_CAP_S.
 T_CAP_S = float(os.environ.get("INGESTOR_T_CAP_S", 30.0))
@@ -93,6 +97,31 @@ def _handle_signal(sig, _frame):
 
 signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
+
+
+def _sleep_interruptible(secs):
+    """Sleep up to secs, waking early on _stop so shutdown stays responsive."""
+    for _ in range(int(secs)):
+        if _stop:
+            return
+        time.sleep(1)
+
+
+def connect_with_retry():
+    """psycopg2.connect, but a down DB is not fatal: retry in-process with
+    backoff (capped at RECONNECT_MAX_S) instead of crashing the ingestor — which
+    start.sh would turn into a container restart cycle. A non-DB crash still
+    propagates and restarts the container."""
+    delay = RECONNECT_BASE_S
+    while not _stop:
+        try:
+            return psycopg2.connect(**DB_CONFIG)
+        except psycopg2.Error as e:
+            log.error(f"DB unreachable ({e!r}) — retrying in {delay:.0f}s")
+            _sleep_interruptible(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+    return None
+
 
 # ── H3 helpers ────────────────────────────────────────────────────────────────
 
@@ -763,7 +792,9 @@ def main():
         f"Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} MIN_SPEED={MIN_SPEED_KMH:.1f} km/h"
     )
 
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = connect_with_retry()
+    if conn is None:
+        return
     apply_schema(conn)
 
     cursors = get_cursors(conn)  # {(server_id, device_id) -> last_pos_id}
@@ -870,16 +901,17 @@ def main():
             except Exception:
                 pass
             if conn.closed:
-                try:
-                    conn = psycopg2.connect(**DB_CONFIG)
-                    log.info("Reconnected to database")
-                except Exception as ce:
-                    log.error(f"Reconnect failed: {ce!r}")
-            time.sleep(SLEEP_S)
+                conn = connect_with_retry()
+                if conn is None:
+                    break  # _stop during reconnect
+                log.info("Reconnected to database")
+            else:
+                _sleep_interruptible(SLEEP_S)
             continue
 
     log.info(f"Stopped cleanly (total rows={rows_done}, chunks={chunks_done})")
-    conn.close()
+    if conn is not None:
+        conn.close()
 
 
 if __name__ == "__main__":

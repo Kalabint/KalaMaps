@@ -80,9 +80,15 @@ GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
 GAP_SCAN_LIMIT = int(os.environ.get("KM_PRUNER_GAP_SCAN_LIMIT", 2000))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
 HEALTH_PORT = int(os.environ.get("PRUNER_API_PORT", "5002"))
-# /health returns 503 once the loop hasn't beaten in this long. Generous, and the
-# in-job progress points bump it, so a long catch-up sweep isn't restarted mid-work.
+# /health returns 503 once the loop hasn't beaten in this long. The in-job
+# progress points bump it, so a long catch-up sweep keeps /health green instead of
+# flapping to unhealthy. Observability only: compose does not restart on unhealthy,
+# so this never triggers a restart.
 HEALTH_STALE_S = float(os.environ.get("PRUNER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
+# DB-down is not a crash: retry the connection in-process with backoff (cap
+# RECONNECT_MAX_S) so a postgis bounce doesn't fast-cycle the container.
+RECONNECT_BASE_S = float(os.environ.get("PRUNER_RECONNECT_BASE_S", 5))
+RECONNECT_MAX_S = float(os.environ.get("PRUNER_RECONNECT_MAX_S", 30))
 # devices are independent → backfill/rebuild fan out one process per device.
 # Default leaves 2 cores for Postgres + the rest of the stack.
 PARALLELISM = int(os.environ.get("KM_PRUNER_WORKERS", "0")) or max(1, (os.cpu_count() or 2) - 2)
@@ -161,6 +167,29 @@ def connect():
         cur.execute("SET TIME ZONE 'UTC'")
     c.commit()
     return c
+
+
+def _sleep_interruptible(secs):
+    """Sleep up to secs, waking early on _stop so shutdown stays responsive."""
+    for _ in range(int(secs)):
+        if _stop:
+            return
+        time.sleep(1)
+
+
+def connect_with_retry():
+    """connect(), but a down DB is not fatal: retry in-process with backoff
+    (capped at RECONNECT_MAX_S) instead of exiting and letting Docker fast-cycle
+    the container. A non-DB crash still propagates and restarts the container."""
+    delay = RECONNECT_BASE_S
+    while not _stop:
+        try:
+            return connect()
+        except psycopg2.Error as e:
+            log.error(f"DB unreachable ({e!r}) — retrying in {delay:.0f}s")
+            _sleep_interruptible(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+    return None
 
 
 # ── bootstrap ────────────────────────────────────────────────────────────────
@@ -676,7 +705,9 @@ def main():
         f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} lookback={LOOKBACK_S:.0f}s"
     )
     start_health_server()
-    km = connect()
+    km = connect_with_retry()
+    if km is None:
+        return
     bootstrap(km)
 
     while not _stop:
@@ -731,11 +762,12 @@ def main():
             except Exception:
                 pass
             if km.closed:
-                km = connect()
+                km = connect_with_retry()
             time.sleep(DEFAULT_TICK_S)
 
     log.info("Stopped cleanly")
-    km.close()
+    if km is not None:
+        km.close()
 
 
 if __name__ == "__main__":
