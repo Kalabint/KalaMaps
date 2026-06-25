@@ -1,5 +1,5 @@
 #!/bin/bash
-# The worker loop runs in the
-# background, the status API is PID 1 (exec). restart:unless-stopped supervises.
-python3 pruner.py > pruner.log 2>&1 &
-exec gunicorn --bind 0.0.0.0:5002 --workers 2 status_api:app
+# Single process: the work loop is PID 1, so a crash exits the container and
+# Docker (restart: unless-stopped) brings it back. /health is served by an
+# in-process daemon thread inside pruner.py — no separate gunicorn.
+exec python3 -u pruner.py

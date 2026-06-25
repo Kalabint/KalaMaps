@@ -39,7 +39,9 @@ import logging
 import multiprocessing as mp
 import os
 import signal
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import psycopg2
 import psycopg2.extras
@@ -77,6 +79,10 @@ BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
 GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
 GAP_SCAN_LIMIT = int(os.environ.get("KM_PRUNER_GAP_SCAN_LIMIT", 2000))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
+HEALTH_PORT = int(os.environ.get("PRUNER_API_PORT", "5002"))
+# /health returns 503 once the loop hasn't beaten in this long. Generous, and the
+# in-job progress points bump it, so a long catch-up sweep isn't restarted mid-work.
+HEALTH_STALE_S = float(os.environ.get("PRUNER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 # devices are independent → backfill/rebuild fan out one process per device.
 # Default leaves 2 cores for Postgres + the rest of the stack.
 PARALLELISM = int(os.environ.get("KM_PRUNER_WORKERS", "0")) or max(1, (os.cpu_count() or 2) - 2)
@@ -97,6 +103,7 @@ TIER_SEED = [
 ]
 
 _stop = False
+_last_tick = time.time()  # in-memory liveness for /health; bumped each loop + per unit of work
 # prune_gaps change-gate: (server,device) -> (last despiked_id scanned, was-hole-free).
 # Skip the O(clean) gap scan when the loader hasn't despiked more AND the last scan was
 # clean. In-memory only — a restart just re-scans once, harmless.
@@ -111,6 +118,39 @@ def _handle_signal(sig, _frame):
 
 signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
+
+
+# ── in-process /health (readiness; the loop is PID 1 so a crash exits the
+# container and Docker restart: unless-stopped brings it back) ─────────────────
+def _tick():
+    global _last_tick
+    _last_tick = time.time()
+    return _last_tick
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        if self.path.rstrip("/") not in ("", "/health"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        age = time.time() - _last_tick
+        ok = age < HEALTH_STALE_S
+        self.send_response(200 if ok else 503)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(
+            json.dumps({"status": "ok" if ok else "stale", "loop_age_s": round(age, 1)}).encode()
+        )
+
+    def log_message(self, *_a):  # silence per-request logging
+        pass
+
+
+def start_health_server():
+    srv = HTTPServer(("0.0.0.0", HEALTH_PORT), _HealthHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log.info(f"/health on :{HEALTH_PORT} (stale > {HEALTH_STALE_S:.0f}s)")
 
 
 def connect():
@@ -173,6 +213,7 @@ def heartbeat(km, detail):
             (WORKER_NAME, VERSION, json.dumps(detail)),
         )
     km.commit()
+    _tick()
 
 
 # ── device processing ────────────────────────────────────────────────────────
@@ -501,6 +542,7 @@ def run_backfill(km, job_id, params, tiers, now_ts):
                 job_id,
                 {"devices_done": done, "of": len(units), "kept": total_kept, "last_device": unit},
             )
+            _tick()
             if _stop or job_cancelled(km, job_id):
                 pool.terminate()
                 return "cancelled", {"kept": total_kept, "devices_done": done}
@@ -607,12 +649,14 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
         with km.cursor() as cur:  # keep the heartbeat fresh through a long catch-up drain
             cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
         km.commit()
+        _tick()
     return total
 
 
 def run_incremental_slice(km, tiers, now_ts, job_id=None):
     total = 0
     for server_id, device in device_units(km):
+        _tick()  # keep /health fresh through a long multi-device sweep
         if _stop or (job_id is not None and job_cancelled(km, job_id)):
             break
         try:
@@ -631,6 +675,7 @@ def main():
     log.info(
         f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} lookback={LOOKBACK_S:.0f}s"
     )
+    start_health_server()
     km = connect()
     bootstrap(km)
 
