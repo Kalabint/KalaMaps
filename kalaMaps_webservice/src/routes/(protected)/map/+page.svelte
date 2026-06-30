@@ -13,6 +13,7 @@
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import { fupostaVisible } from '$lib/stores/ui';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
@@ -482,7 +483,9 @@
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
-		<FuturePositionStats />
+		{#if $fupostaVisible}
+			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
+		{/if}
 		<RouteInfoPanel />
 		<RouteEtaOverlay />
 	{/snippet}

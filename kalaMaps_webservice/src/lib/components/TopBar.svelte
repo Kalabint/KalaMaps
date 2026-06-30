@@ -8,6 +8,8 @@
 	export let rightIcon = 'schedule';
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let routing: boolean | null = null;
+	/** null hides the button; boolean renders it with active state (map only, only while following) */
+	export let fuposta: boolean | null = null;
 
 	let isMobileView = false;
 
@@ -46,6 +48,17 @@
 			on:click={() => dispatch('toggleRouting')}
 		>
 			<span class="material-icons">directions</span>
+		</button>
+	{/if}
+
+	{#if fuposta !== null}
+		<button
+			class="icon-button"
+			class:active={fuposta}
+			aria-label="Toggle speed statistics"
+			on:click={() => dispatch('toggleFuposta')}
+		>
+			<span class="material-icons">query_stats</span>
 		</button>
 	{/if}
 

@@ -7,7 +7,8 @@
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	import { selectedDevices } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
-	import { routingMode } from '$lib/stores/ui';
+	import { routingMode, fupostaVisible } from '$lib/stores/ui';
+	import { followDevice } from '$lib/stores/shared';
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
 
@@ -71,6 +72,8 @@
 	{#snippet header()}
 		<TopBar
 			routing={$routingMode}
+			fuposta={$followDevice !== null ? $fupostaVisible : null}
+			on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
 			on:toggleRouting={() => {
 				const entering = !get(routingMode);
 				routingMode.update((mode: boolean) => !mode);

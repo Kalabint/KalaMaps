@@ -612,7 +612,7 @@
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} />
 		{#if fupostaOpen}
-			<FuturePositionStats replayPos={fupostaPos} />
+			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
 		{/if}
 	{/snippet}
 
