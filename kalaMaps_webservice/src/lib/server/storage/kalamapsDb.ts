@@ -308,8 +308,8 @@ async function bootstrap(): Promise<pg.Pool> {
 		// requests queue, never overwhelm Postgres). Sized for ~5 browsers each
 		// painting a viewport (~15 tiles): 30 slots ≈ 6 per browser vs 1 at the old
 		// max=5. Bounded by the shared cluster budget (max_connections=100, ~3
-		// reserved, Traccar JDBC holds ~20), not RAM (30 × 32 MB work_mem ≈ 1 GB of
-		// total memory) and not directly cores — geometry-bound heavy tiles are
+		// reserved, Traccar JDBC holds ~20), not RAM (30 × 128 MB work_mem ≈ 3.8 GB
+		// of total memory) and not directly cores — geometry-bound heavy tiles are
 		// CPU-bound past ~12 anyway; the headroom keeps light/empty tiles from
 		// queuing behind them.
 		max: 30,
@@ -405,11 +405,11 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	try {
 		await client.query('BEGIN');
 		await client.query("SET LOCAL statement_timeout = '30s'");
-		// Dense mid-zoom MVT tiles run a snap-to-grid dedup sort that overflows the
-		// stock 4 MB work_mem and spills to disk. Lift it for this query only (auto-
-		// reverts on commit) — per-query, not global, since work_mem is allocated
-		// per-sort-node-per-connection and a server-wide bump multiplies under load.
-		await client.query("SET LOCAL work_mem = '32MB'");
+		// work_mem is no longer bumped per-query. It's a role-level default
+		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
+		// dedup sort inherits a budget large enough not to spill — and so does every
+		// other read path, instead of whack-a-mole SET LOCAL per slow query. The
+		// pool caps concurrency at 30, so the allocation is bounded.
 		const r = await client.query<R>(text, params);
 		await client.query('COMMIT');
 		return r;
