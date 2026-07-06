@@ -14,7 +14,7 @@ const SERVICES = ['loader', 'pruner', 'fuposta', ...(MOBISTA_ENABLED ? ['mobista
 const OUTPUT_TABLE: Record<string, string> = {
 	loader: 'km_positions',
 	pruner: 'km_pruned',
-	fuposta: 'km_h3_agg'
+	fuposta: 'km_h3_agg_v2'
 };
 
 export const load = async (event: RequestEvent) => {

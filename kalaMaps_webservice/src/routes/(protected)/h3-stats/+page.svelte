@@ -30,11 +30,18 @@
 		colorMode,
 		extruded,
 		showHeatmap,
-		collapseMode
+		collapseMode,
+		dataSource,
+		speedFloor,
+		speedCeil,
+		accelThresh
 	} from '$lib/stores/h3HeatmapStore';
 
 	interface H3CellProps {
 		n?: number;
+		occ?: number;
+		accel_share?: number;
+		brake_share?: number;
 		p50?: number;
 		p90?: number;
 	}
@@ -55,6 +62,12 @@
 	// ── Week mode state (collapse=none) ──────────────────────────────────────
 	let selectedDay = 0; // 0=Mon … 6=Sun
 	let hourBin = 0; // 0–23
+
+	// v2 speed-band sliders: live during drag (label), commit to the store on release.
+	let floorInput = 0;
+	let ceilInput = 200;
+	// v2 accel severity threshold (m/s²), same commit-on-release pattern.
+	let threshInput = 2.5;
 
 	/**
 	 * Week-mode bin order: all 7 days at the selected hour first, then spread
@@ -259,7 +272,18 @@
 			for (const d of [-4, -3, -2, -1, 1, 2, 3, 4]) {
 				const b = wrap(bin + d);
 				prefetcher.fetch(
-					buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints),
+					buildTileUrls(
+						[b],
+						tiles,
+						z,
+						mode,
+						$selectedDirectionBin,
+						resolutionBreakpoints,
+						$dataSource,
+						$speedFloor,
+						$speedCeil,
+						$accelThresh
+					),
 					signal,
 					b
 				);
@@ -269,7 +293,18 @@
 				for (const d of [-8, -7, -6, -5, 5, 6, 7, 8]) {
 					const b = wrap(bin + d);
 					prefetcher.fetch(
-						buildTileUrls([b], tiles, z, mode, $selectedDirectionBin, resolutionBreakpoints),
+						buildTileUrls(
+							[b],
+							tiles,
+							z,
+							mode,
+							$selectedDirectionBin,
+							resolutionBreakpoints,
+							$dataSource,
+							$speedFloor,
+							$speedCeil,
+							$accelThresh
+						),
 						signal,
 						b
 					);
@@ -291,7 +326,18 @@
 			const tiles = viewportCenterTiles(map, z);
 			const adjacent = [(dir + 10) % 12, (dir + 11) % 12, (dir + 1) % 12, (dir + 2) % 12];
 			const urls = adjacent.flatMap((d) =>
-				buildTileUrls([$selectedTimeBin], tiles, z, $collapseMode, d, resolutionBreakpoints)
+				buildTileUrls(
+					[$selectedTimeBin],
+					tiles,
+					z,
+					$collapseMode,
+					d,
+					resolutionBreakpoints,
+					$dataSource,
+					$speedFloor,
+					$speedCeil,
+					$accelThresh
+				)
 			);
 			prefetcher.fetch(urls, signal);
 		});
@@ -312,7 +358,11 @@
 				z,
 				$collapseMode,
 				$selectedDirectionBin,
-				resolutionBreakpoints
+				resolutionBreakpoints,
+				$dataSource,
+				$speedFloor,
+				$speedCeil,
+				$accelThresh
 			),
 			new AbortController().signal
 		);
@@ -375,11 +425,21 @@
 	// Stop play when switching modes
 	$: if ($collapseMode) stopPlay();
 
+	// Brake/Accel colours are v2-only (v1's accel columns are inert 0 → all-dark map)
+	$: if ($dataSource === 'v1' && ($colorMode === 'brake' || $colorMode === 'accel'))
+		colorMode.set('speed');
+
 	$: h3CellsTileUrl = (() => {
 		if (!$showHeatmap) return null;
 		let u = `/api/h3-cells/{z}/{x}/{y}?time_bin=${$selectedTimeBin}`;
 		if ($collapseMode !== 'none') u += `&collapse=${$collapseMode}`;
 		if ($selectedDirectionBin !== null) u += `&direction_bin=${$selectedDirectionBin}`;
+		if ($dataSource === 'v1') u += `&src=v1`;
+		else {
+			if ($speedFloor > 0 || $speedCeil < 200)
+				u += `&speed_floor=${$speedFloor}&speed_ceil=${$speedCeil}`;
+			if ($accelThresh !== 2.5) u += `&accel_thresh=${$accelThresh}`;
+		}
 		return u;
 	})();
 
@@ -395,27 +455,38 @@
 						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {
-								t = Math.min((d.n ?? 0) / 5000, 1);
+								// v2 n = pruned bead count (~6x fewer than v1's raw fixes) — different scale
+								t = Math.min((d.n ?? 0) / ($dataSource === 'v2' ? 1000 : 5000), 1);
 							} else if ($colorMode === 'spread') {
 								t = Math.min(((d.p90 ?? 0) - (d.p50 ?? 0)) / 60, 1);
+							} else if ($colorMode === 'brake' || $colorMode === 'accel') {
+								// Symmetric hard-event time shares from the signed accel tdigest:
+								// brake = share below -2.5 m/s², accel = share above +2.5. Measured to
+								// balance (medians 0.48%/0.38%, p99 3.1%/2.4%) → one common 3% cap, and a
+								// sqrt ramp because the signal is a sparse tail (~80% of cells zero).
+								const share = $colorMode === 'brake' ? (d.brake_share ?? 0) : (d.accel_share ?? 0);
+								t = Math.sqrt(Math.min(share / 0.03, 1));
 							} else {
 								t = Math.min((d.p50 ?? 0) / 200, 1);
 							}
 							return turboColor(t);
 						},
 						extruded: $extruded,
-						getElevation: (d: H3CellProps) => d.n ?? 0,
-						elevationScale: $extruded ? 1 : 0,
+						// v2 height = sqrt(occupancy seconds): keeps ordering but compresses the top so
+						// dwell cells (parking, 10^6 s) don't spike to space; v1 = linear fix count.
+						getElevation: (d: H3CellProps) =>
+							$dataSource === 'v2' ? Math.sqrt(d.occ ?? 0) : (d.n ?? 0),
+						elevationScale: $extruded ? ($dataSource === 'v2' ? 3 : 1) : 0,
 						opacity: 0.7,
 						pickable: true,
 						autoHighlight: true,
 						highlightColor: [255, 255, 255, 80]
 					},
 					updateTriggers: {
-						getFillColor: [$colorMode],
-						getElevation: [],
+						getFillColor: [$colorMode, $dataSource],
+						getElevation: [$dataSource],
 						extruded: [$extruded],
-						elevationScale: [$extruded]
+						elevationScale: [$extruded, $dataSource]
 					}
 				}
 			: null
@@ -488,7 +559,17 @@
 
 	const legendMin = '0';
 	$: legendMax =
-		$colorMode === 'density' ? '5000+' : $colorMode === 'spread' ? '60+ km/h range' : '200+ km/h';
+		$colorMode === 'density'
+			? $dataSource === 'v2'
+				? '1000+'
+				: '5000+'
+			: $colorMode === 'spread'
+				? '60+ km/h range'
+				: $colorMode === 'brake'
+					? `3%+ time < −${$accelThresh} m/s²`
+					: $colorMode === 'accel'
+						? `3%+ time > +${$accelThresh} m/s²`
+						: '200+ km/h';
 </script>
 
 <MapShell {initialViewState} onmapready={setupMap}>
@@ -529,6 +610,65 @@
 				</label>
 
 				{#if $showHeatmap}
+					<!-- Data source: live v2 line-hex vs the frozen pre-cutover v1 (comparison) -->
+					<div class="control-section">
+						<div class="btn-group">
+							<button
+								class="btn"
+								class:active={$dataSource === 'v2'}
+								on:click={() => dataSource.set('v2')}
+								title="km_h3_agg_v2 line-hex (occupancy/dist/accel) — the live path">v2 live</button
+							>
+							<button
+								class="btn"
+								class:active={$dataSource === 'v1'}
+								on:click={() => dataSource.set('v1')}
+								title="Frozen pre-cutover km_h3_agg (point-per-cell) — comparison only"
+								>v1 frozen</button
+							>
+						</div>
+					</div>
+
+					<!-- v2 speed band: height counts only time spent moving inside [floor, ceil] km/h -->
+					{#if $dataSource === 'v2'}
+						<div class="control-section">
+							<div class="floor-row">
+								<span class="section-label">Speed ≥</span>
+								<input
+									type="range"
+									min="0"
+									max="200"
+									step="1"
+									bind:value={floorInput}
+									on:change={() => {
+										if (floorInput > ceilInput) ceilInput = floorInput;
+										speedFloor.set(floorInput);
+										speedCeil.set(ceilInput);
+									}}
+									title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
+								/>
+								<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+							</div>
+							<div class="floor-row">
+								<span class="section-label">Speed ≤</span>
+								<input
+									type="range"
+									min="0"
+									max="200"
+									step="1"
+									bind:value={ceilInput}
+									on:change={() => {
+										if (ceilInput < floorInput) floorInput = ceilInput;
+										speedFloor.set(floorInput);
+										speedCeil.set(ceilInput);
+									}}
+									title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
+								/>
+								<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
+							</div>
+						</div>
+					{/if}
+
 					<!-- Collapse mode -->
 					<div class="control-section">
 						<div class="btn-group">
@@ -648,7 +788,38 @@
 								class:active={$colorMode === 'density'}
 								on:click={() => colorMode.set('density')}>Density</button
 							>
+							{#if $dataSource === 'v2'}
+								<button
+									class="btn"
+									class:active={$colorMode === 'brake'}
+									on:click={() => colorMode.set('brake')}
+									title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
+									>Braking</button
+								>
+								<button
+									class="btn"
+									class:active={$colorMode === 'accel'}
+									on:click={() => colorMode.set('accel')}
+									title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
+									>Accel</button
+								>
+							{/if}
 						</div>
+						{#if $dataSource === 'v2' && ($colorMode === 'brake' || $colorMode === 'accel')}
+							<div class="floor-row">
+								<span class="section-label">|a| ≥</span>
+								<input
+									type="range"
+									min="0.5"
+									max="10"
+									step="0.5"
+									bind:value={threshInput}
+									on:change={() => accelThresh.set(threshInput)}
+									title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
+								/>
+								<span class="value-label">{threshInput} m/s²</span>
+							</div>
+						{/if}
 					</div>
 
 					<!-- Extrusion -->
@@ -753,6 +924,25 @@
 	}
 	.time-row .section-label {
 		margin-bottom: 0;
+	}
+
+	.floor-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.floor-row .section-label {
+		margin-bottom: 0;
+		white-space: nowrap;
+	}
+	.floor-row input[type='range'] {
+		flex: 1;
+		min-width: 0;
+	}
+	.floor-row .value-label {
+		min-width: 52px;
+		text-align: right;
+		font-size: 0.85em;
 	}
 
 	/* Play button */

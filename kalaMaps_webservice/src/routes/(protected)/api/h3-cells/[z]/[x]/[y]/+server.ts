@@ -67,6 +67,32 @@ export async function GET(event: RequestEvent) {
 			? Math.max(2, Math.min(12, parseInt(resolutionParam)))
 			: zoomToResolution(z);
 
+	// Data source: 'v2' (km_h3_agg_v2 line-hex, the live path — DEFAULT) or 'v1' (the frozen
+	// pre-cutover km_h3_agg set, kept as an explicit comparison fallback via ?src=v1).
+	const src = url.searchParams.get('src') === 'v1' ? 'v1' : 'v2';
+	const AGG = src === 'v2' ? 'km_h3_agg_v2' : 'km_h3_agg';
+	const STATS = src === 'v2' ? 'km_h3_stats_v2' : 'km_h3_stats';
+	const ALL = src === 'v2' ? 'km_h3_agg_all_v2' : 'km_h3_agg_all';
+	const BYDIR = src === 'v2' ? 'km_h3_agg_by_dir_v2' : 'km_h3_agg_by_dir';
+	const usePreroll = true; // both v1 and v2 now carry the coarse pre-rolls
+
+	// Speed band (km/h): the returned `occ` (occupancy seconds) counts only time spent moving
+	// inside [speed_floor, speed_ceil]. The v2 tdigest is time-weighted, so
+	// occ = t · (pctof(ceil) − pctof(floor)). floor 0 + ceil ≥ 200 → total occupancy (the
+	// ceiling is open-ended at 200). Only meaningful for v2 (v1's digest is fix-weighted).
+	const floorParam = parseFloat(url.searchParams.get('speed_floor') ?? '0');
+	const ceilParam = parseFloat(url.searchParams.get('speed_ceil') ?? '200');
+	const speedFloor = Number.isFinite(floorParam) ? Math.max(0, Math.min(200, floorParam)) : 0;
+	const speedCeil = Number.isFinite(ceilParam)
+		? Math.max(speedFloor, Math.min(200, ceilParam))
+		: 200;
+
+	// Accel severity threshold (m/s²) for the symmetric hard-accel/hard-brake shares, read
+	// from the 0-centered signed accel tdigest (clamp ±15): brake = pctof(-thresh),
+	// accel = 1 − pctof(+thresh). One knob, both sides — the digest makes it query-time.
+	const threshParam = parseFloat(url.searchParams.get('accel_thresh') ?? '2.5');
+	const accelThresh = Number.isFinite(threshParam) ? Math.max(0.5, Math.min(15, threshParam)) : 2.5;
+
 	if (collapse !== 'all') {
 		const maxBin = collapse === 'day' ? 23 : 167;
 		if (isNaN(timeBin) || timeBin < 0 || timeBin > maxBin)
@@ -93,17 +119,18 @@ export async function GET(event: RequestEvent) {
 	const ROLLUP_BBOX_MAX_RES = 6;
 	let usesViewport = true;
 
-	if (collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
+	if (usePreroll && collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
 		if (resolution <= ROLLUP_BBOX_MAX_RES) {
 			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
 			// h3_cell_to_lat_lng returns point(lng, lat).
 			aggCte = `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
-             sum_speed AS sum_speed, t_digest_state AS td
+             sum_speed AS sum_speed, t_digest_state AS td, a_digest_state AS ad
       FROM (
-        SELECT cell, n, t, sum_speed, t_digest_state, h3_cell_to_lat_lng(cell::h3index) AS ll
-        FROM km_h3_agg_all WHERE resolution = ${resolution}::smallint
+        SELECT cell, n, t, sum_speed, t_digest_state, a_digest_state,
+               h3_cell_to_lat_lng(cell::h3index) AS ll
+        FROM ${ALL} WHERE resolution = ${resolution}::smallint
       ) a, bbox b
       WHERE (a.ll)[0] BETWEEN b.min_lon AND b.max_lon
         AND (a.ll)[1] BETWEEN b.min_lat AND b.max_lat
@@ -114,23 +141,28 @@ export async function GET(event: RequestEvent) {
 			aggCte = `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
-             sum_speed AS sum_speed, t_digest_state AS td
-      FROM km_h3_agg_all
+             sum_speed AS sum_speed, t_digest_state AS td, a_digest_state AS ad
+      FROM ${ALL}
       WHERE resolution = ${resolution}::smallint
         AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
     )`;
 		}
 		// resolution is interpolated above (not a bind param); only z/x/y are $1-$3.
 		queryParams = [z, x, y];
-	} else if (collapse === 'all' && directionBin !== null && BYDIR_ROLLUP_RES.has(resolution)) {
-		// Direct by-dir rollup read (resolution 10 only). t-digest not stored here; clients
+	} else if (
+		usePreroll &&
+		collapse === 'all' &&
+		directionBin !== null &&
+		BYDIR_ROLLUP_RES.has(resolution)
+	) {
+		// Direct by-dir rollup read (resolution 10 only). t-digest/accel not stored here; clients
 		// using p10/p50/p90 with a dir filter at r10 get null percentiles (acceptable: the dir
 		// view is a directional speed read, not a distribution view).
 		aggCte = `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
-             sum_speed AS sum_speed, NULL::tdigest AS td
-      FROM km_h3_agg_by_dir
+             sum_speed AS sum_speed, NULL::tdigest AS td, NULL::tdigest AS ad
+      FROM ${BYDIR}
       WHERE resolution = 10::smallint AND direction_bin = ${directionBin}::smallint
         AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
     )`;
@@ -144,8 +176,9 @@ export async function GET(event: RequestEvent) {
 		aggCte = `
     agg AS (
       SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_agg s
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
+             tdigest(s.a_digest_state) AS ad
+      FROM ${AGG} s
       WHERE ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
         ${dirFilter}
       GROUP BY 1
@@ -162,8 +195,9 @@ export async function GET(event: RequestEvent) {
 		aggCte = `
     agg AS (
       SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_agg s
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
+             tdigest(s.a_digest_state) AS ad
+      FROM ${AGG} s
       WHERE s.hour_of_day = $4::smallint
         ${dirFilter}
         AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
@@ -181,8 +215,9 @@ export async function GET(event: RequestEvent) {
 		aggCte = `
     agg AS (
       SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats s
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
+             tdigest(s.a_digest_state) AS ad
+      FROM ${STATS} s
       WHERE s.time_bin = $4::smallint
         ${dirFilter}
         AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
@@ -190,17 +225,18 @@ export async function GET(event: RequestEvent) {
     ),
     fallback_agg AS (
       SELECT ${fbParent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td
-      FROM km_h3_stats s
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
+             tdigest(s.a_digest_state) AS ad
+      FROM ${STATS} s
       WHERE s.time_bin = $4::smallint
         ${dirFilter}
         AND ${parent} = ANY(ARRAY(SELECT cell::bigint FROM agg WHERE n < ${minPoints}))
       GROUP BY 1
     ),
     combined AS (
-      SELECT cell, n, t, sum_speed, td FROM agg WHERE n >= ${minPoints}
+      SELECT cell, n, t, sum_speed, td, ad FROM agg WHERE n >= ${minPoints}
       UNION ALL
-      SELECT cell, n, t, sum_speed, td FROM fallback_agg
+      SELECT cell, n, t, sum_speed, td, ad FROM fallback_agg
     )`;
 		queryParams = [z, x, y, timeBin];
 	}
@@ -236,6 +272,17 @@ export async function GET(event: RequestEvent) {
       cell::text                                                AS h3_index,
       n::int                                                    AS n,
       ROUND((sum_speed / NULLIF(t, 0))::numeric, 1)::float      AS mean_speed,
+      ROUND((t * (
+        (CASE WHEN ${speedCeil} >= 200 THEN 1
+              ELSE COALESCE((SELECT tdigest_percentile_of(t_d, ${speedCeil}) FROM (VALUES (td)) v(t_d)), 1) END)
+        -
+        (CASE WHEN ${speedFloor} <= 0 THEN 0
+              ELSE COALESCE((SELECT tdigest_percentile_of(t_d, ${speedFloor}) FROM (VALUES (td)) v(t_d)), 0) END)
+      ))::numeric, 0)::float                                    AS occ,
+      ROUND((1 - COALESCE(
+        (SELECT tdigest_percentile_of(a_d, ${accelThresh}) FROM (VALUES (ad)) v(a_d)), 1))::numeric, 4)::float AS accel_share,
+      ROUND(COALESCE(
+        (SELECT tdigest_percentile_of(a_d, ${-accelThresh}) FROM (VALUES (ad)) v(a_d)), 0)::numeric, 4)::float AS brake_share,
       (SELECT tdigest_percentile(t_d, 0.1) FROM (VALUES (td)) v(t_d))::float AS p10,
       (SELECT tdigest_percentile(t_d, 0.5) FROM (VALUES (td)) v(t_d))::float AS p50,
       (SELECT tdigest_percentile(t_d, 0.9) FROM (VALUES (td)) v(t_d))::float AS p90
@@ -247,7 +294,7 @@ export async function GET(event: RequestEvent) {
 
 	try {
 		logger.debug(
-			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}${directionBin !== null ? ` dir=${directionBin}` : ''}`
+			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode} src=${src}${directionBin !== null ? ` dir=${directionBin}` : ''}`
 		);
 		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
 		const result = await kmQueryLong(sql, queryParams);

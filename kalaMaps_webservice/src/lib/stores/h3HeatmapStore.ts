@@ -34,11 +34,36 @@ export const selectedDirectionBin = writable<number | null>(null);
  *   'speed'  = speed P50 (typical speed, 0–200 km/h)
  *   'spread' = P90 − P50 (speed inconsistency, 0–60 km/h range)
  *   'density' = point count n (redundant with height, kept for reference)
+ *   'brake'  = hard-braking time fraction (brake_t/t, v2 only; junction/roundabout detector)
+ *   'accel'  = acceleration RMS (stop-and-go intensity, v2 only)
  */
-export const colorMode = writable<'speed' | 'spread' | 'density'>('speed');
+export const colorMode = writable<'speed' | 'spread' | 'density' | 'brake' | 'accel'>('speed');
 
 /** Whether to render hexagons as extruded 3D columns. */
 export const extruded = writable<boolean>(true);
 
 /** Toggle the heatmap layer on/off. */
 export const showHeatmap = writable<boolean>(true);
+
+/**
+ * H3 data source:
+ *   'v2' = km_h3_agg_v2 line-hex (occupancy/dist/accel) — the LIVE path, default
+ *   'v1' = the frozen pre-cutover km_h3_agg set, kept for comparison
+ */
+export const dataSource = writable<'v1' | 'v2'>('v2');
+
+/**
+ * Speed band (km/h) for v2 occupancy height: column height counts only time spent moving
+ * inside [floor, ceil]. floor 0 + ceil 200 = total occupancy; floor 2 = moving-only
+ * (v1's old ingest filter, recovered live); a narrow band isolates one speed regime
+ * (e.g. 10-30 cycling). Query-time on the time-weighted tdigest CDF — no rebuild.
+ */
+export const speedFloor = writable<number>(0);
+export const speedCeil = writable<number>(200);
+
+/**
+ * Accel severity threshold (m/s²) for the Braking/Accel colour modes — one knob, both
+ * sides of the 0-centered signed accel tdigest (clamp ±15). 2.5 ≈ firm; 5 ≈ hard;
+ * 8+ ≈ emergency-stop territory. Query-time on the digest — no rebuild.
+ */
+export const accelThresh = writable<number>(2.5);
