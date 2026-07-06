@@ -253,13 +253,17 @@ export async function backfillProgress(
 		        ))                                              AS pruner_front,
 		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
 		        -- the ingest frontier (the ingestor consumes km_pruned in id order; the cursor
-		        -- in system_cursors is the done-prefix bound).
-		        EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
+		        -- in system_cursors is the done-prefix bound). Gated on the ingestor's desired
+		        -- set (h3_enabled AND NOT disabled): a disabled device keeps its km_pruned
+		        -- archive forever but is not behind — the ingestor will never consume it.
+		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
+		          EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
 		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
 		              AND p2.id > COALESCE((SELECT sc.last_pos_id FROM system_cursors sc
 		                  WHERE sc.worker_name = 'h3' AND sc.server_id = d.server_id
 		                    AND sc.device_id = d.device_id), 0)
-		            ORDER BY p2.id ASC LIMIT 1))             AS h3_oldest_pending
+		            ORDER BY p2.id ASC LIMIT 1))
+		        END                                          AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
