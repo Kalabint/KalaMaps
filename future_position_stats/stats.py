@@ -41,8 +41,8 @@ _PCTS = (
 )
 
 
-# Heavy reads the fine head km_h3_stats (the only place with the 168-bin time_bin and the
-# per-(server,device) split). Light reads the device/server-blind km_h3_agg, which carries
+# Heavy reads the fine head km_h3_stats_v2 (the only place with the 168-bin time_bin and the
+# per-(server,device) split). Light reads the device/server-blind km_h3_agg_v2, which carries
 # hour_of_day, NOT time_bin — so the tier 1 / tier 4 sub-queries (time_bin filter) cannot
 # fire in light, and are replaced with empty SELECTs of the right column shape. The dashboard
 # then naturally degrades to tier 2 / tier 5 (hour_of_day) as the most refined tier available.
@@ -82,7 +82,7 @@ def _empty_row_c():
 
 
 def _tbl(mode: str) -> str:
-    return "km_h3_stats" if mode == "heavy" else "km_h3_agg"
+    return "km_h3_stats_v2" if mode == "heavy" else "km_h3_agg_v2"
 
 
 def _hour_col(mode: str) -> str:
@@ -236,8 +236,11 @@ def sql_mode_c(mode: str) -> str:
             f"GROUP BY direction_bin HAVING SUM(n) >= {T4}"
         )
     else:
-        t1 = f"SELECT direction_bin, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t1 WHERE (%s, %s) IS NOT NULL OR true"
-        t4 = f"SELECT direction_bin, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t4 WHERE (%s, %s) IS NOT NULL OR true"
+        # column ORDER must match the real branches (tier first): UNION ALL is
+        # positional and takes names from the first branch — a (direction_bin,
+        # tier) wrapper here name-swaps the whole CTE in light mode
+        t1 = f"SELECT tier, direction_bin, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t1 WHERE (%s, %s) IS NOT NULL OR true"
+        t4 = f"SELECT tier, direction_bin, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t4 WHERE (%s, %s) IS NOT NULL OR true"
     return f"""
 WITH tiers AS (
     {t1}

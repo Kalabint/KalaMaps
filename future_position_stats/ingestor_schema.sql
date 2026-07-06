@@ -107,6 +107,25 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     PRIMARY KEY (resolution, direction_bin, cell)
 );
 
+-- ── Forward-compat accumulators (line-hex occupancy + acceleration) ──────────
+-- Additive (merge by '+', like sum_speed), default 0 so they are INERT until the
+-- line-integrated ingestor path populates them — adding them now means that path never
+-- needs a schema rebuild. Idempotent ADD COLUMN IF NOT EXISTS = fast metadata-only add on
+-- the existing tables. Derivations: Edie space-mean = sum_dist / t; mean accel =
+-- sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below
+-- the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+DO $$
+DECLARE tbl text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all'] LOOP
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_dist  FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a_dt  FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a2_dt FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS brake_t   FLOAT8 NOT NULL DEFAULT 0', tbl);
+    END LOOP;
+    EXECUTE 'ALTER TABLE km_h3_agg_by_dir ADD COLUMN IF NOT EXISTS sum_dist FLOAT8 NOT NULL DEFAULT 0';
+END $$;
+
 -- ── Per-(server,device) ingestion cursor ────────────────────────────────────
 -- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
 -- backfilled low ids) AND per server (two instances' id spaces overlap). One contiguous
