@@ -1,0 +1,261 @@
+"""Unit tests for the pruner core (pruner_core.py).
+
+The algorithm itself is corpus-validated;
+these tests pin its behavioural contract on synthetic
+traces so a silent divergence or edit breaks loudly:
+
+  - stationary dwell keeps nothing but the entry point + keepalive beads
+  - a single-fix teleport (unconfirmed excursion) is never kept
+  - sustained movement confirms, flushes the pending run, and decimates at D
+  - arrival settles back to STOPPED and dwell noise stays suppressed
+  - represented-count conservation: sum(represented+1) == input count
+  - output ids are unique (bead-then-movement dedup) and position-preserving
+  - assign_levels: nested distance chain is deterministic and monotone;
+    time chain assigns beads only, movement points get t_level None
+
+All traces are deterministic (fixed jitter cycle, no RNG).
+"""
+
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pruner_core import Kept, Point, RobustConfig, assign_levels, prune  # noqa: E402
+
+LAT0, LON0 = 47.0, 8.0
+M_PER_DEG_LAT = 111194.93  # 2*pi*R/360, R = 6371008.8 (matches pruner_core._R)
+
+# same 9-tier pyramid as km_tiers seed / pruner/_smoketest.py
+TIERS = [
+    {"lod_level": 0, "distance_m": 8192, "time_min": 2048},
+    {"lod_level": 1, "distance_m": 1024, "time_min": 512},
+    {"lod_level": 2, "distance_m": 512, "time_min": 256},
+    {"lod_level": 3, "distance_m": 256, "time_min": 128},
+    {"lod_level": 4, "distance_m": 128, "time_min": 64},
+    {"lod_level": 5, "distance_m": 64, "time_min": 64},
+    {"lod_level": 6, "distance_m": 32, "time_min": 64},
+    {"lod_level": 7, "distance_m": 16, "time_min": 64},
+    {"lod_level": 8, "distance_m": 8, "time_min": 64},
+]
+
+# deterministic sub-scatter jitter (metres north/east), cycled
+JITTER = [(0.0, 0.0), (2.0, -1.0), (-2.0, 1.0), (1.0, 2.0), (-1.0, -2.0)]
+
+
+def _at(north_m: float, east_m: float) -> tuple[float, float]:
+    """(lat, lon) at a metre offset from the anchor."""
+    lat = LAT0 + north_m / M_PER_DEG_LAT
+    lon = LON0 + east_m / (M_PER_DEG_LAT * math.cos(math.radians(LAT0)))
+    return lat, lon
+
+
+class Trace:
+    """Synthetic trace builder: monotone ids and fixtimes, metre-space moves."""
+
+    def __init__(self, t0: float = 1_000_000.0):
+        self.points: list[Point] = []
+        self.t = t0
+        self.next_id = 1
+        self.north = 0.0
+        self.east = 0.0
+
+    def stationary(self, n: int, dt: float = 10.0, speed: float = 0.0):
+        for i in range(n):
+            jn, je = JITTER[i % len(JITTER)]
+            lat, lon = _at(self.north + jn, self.east + je)
+            self.points.append(Point(self.next_id, self.t, lon, lat, speed))
+            self.next_id += 1
+            self.t += dt
+        return self
+
+    def drive_east(self, n: int, step_m: float = 100.0, dt: float = 10.0, speed: float = 36.0):
+        for _ in range(n):
+            self.east += step_m
+            lat, lon = _at(self.north, self.east)
+            self.points.append(Point(self.next_id, self.t, lon, lat, speed))
+            self.next_id += 1
+            self.t += dt
+        return self
+
+    def teleport(self, north_m: float, east_m: float, speed: float = 0.0, dt: float = 10.0):
+        """One displaced fix; the trace position itself does not move."""
+        lat, lon = _at(self.north + north_m, self.east + east_m)
+        self.points.append(Point(self.next_id, self.t, lon, lat, speed))
+        self.next_id += 1
+        self.t += dt
+        return self
+
+
+def _ids(kept: list[Kept]) -> list[int]:
+    return [k.p.id for k in kept]
+
+
+def _assert_core_invariants(points: list[Point], kept: list[Kept]):
+    """Invariants that must hold for ANY input: unique ids, position-preserving
+    (only original fixes emitted), fixtime order."""
+    ids = _ids(kept)
+    assert len(ids) == len(set(ids)), "duplicate ids in output (dedup broken)"
+    by_id = {p.id: p for p in points}
+    for k in kept:
+        assert by_id[k.p.id] == k.p, "output fix differs from the input fix"
+    times = [k.p.t for k in kept]
+    assert times == sorted(times), "output not in fixtime order"
+
+
+def test_stationary_dwell_keeps_entry_plus_keepalive_beads():
+    # 2h of 60s fixes at one spot: keepalive_sec=3840 -> exactly one bead fires.
+    tr = Trace().stationary(120, dt=60.0)
+    cfg = RobustConfig()
+    kept = prune(tr.points, cfg)
+    _assert_core_invariants(tr.points, kept)
+
+    assert kept[0].p.id == tr.points[0].id and kept[0].kind == 0
+    beads = [k for k in kept[1:] if k.kind == 1]
+    movement = [k for k in kept[1:] if k.kind == 0]
+    assert movement == [], "stationary jitter produced movement points"
+    assert len(beads) == 1
+    # the bead fires at the first fix past the keepalive gap from the entry
+    assert beads[0].p.t - tr.points[0].t > cfg.keepalive_sec
+
+
+def test_single_fix_teleport_is_not_kept():
+    # 10 min dwell, one 500m excursion fix, 10 min dwell: the excursion is
+    # active (d >> bar) but never confirms (one fix, then calm clears pending).
+    tr = Trace().stationary(60)
+    spike_id = tr.next_id
+    tr.teleport(0.0, 500.0).stationary(60)
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)
+    assert spike_id not in _ids(kept)
+    assert all(k.kind == 0 for k in kept[:1]) and len(kept) == 1
+
+
+def test_noisy_speed_excursion_does_not_confirm():
+    # a persistent >bar excursion (multipath dwell 60m out) with one noisy
+    # speed fix must NOT confirm: the confirm gate is the pending run's MEDIAN
+    # speed (sustained_speed), not any single fix over the gate.
+    tr = Trace().stationary(60)
+    tr.east += 60.0  # jump the anchor: subsequent fixes cluster 60m out
+    tr.stationary(2, dt=30.0)
+    tr.stationary(1, dt=30.0, speed=10.0)  # the one noisy speed report
+    tr.stationary(9, dt=30.0)
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)
+    assert len(kept) == 1 and kept[0].p.id == tr.points[0].id
+
+
+def test_bead_that_confirms_movement_dedups_to_one_movement_row():
+    # sparse dwell then a drive timed so the keepalive gap (3840s) elapses
+    # mid-burst: the same fix is emitted as a bead AND re-emitted by the
+    # confirm flush. km_pruned is PK'd on (deviceid, id) — the output must
+    # carry that id once, as movement (kind 0).
+    tr = Trace().stationary(6, dt=600.0)  # fixes to t0+3000, next at t0+3600
+    tr.drive_east(40)  # t0+3600 .. t0+3990; bead gap crossed at t0+3850
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)  # unique ids is the core assert
+
+    bead_fix = next(p for p in tr.points if p.t == 1_000_000.0 + 3850.0)
+    occurrences = [k for k in kept if k.p.id == bead_fix.id]
+    assert len(occurrences) == 1 and occurrences[0].kind == 0
+
+
+def test_sustained_movement_confirms_and_keeps_the_drive():
+    # 10 min dwell then a 36 km/h drive (100 m / 10 s): persist_sec=300 of
+    # sustained displacement + median speed over the gate confirms MOVING and
+    # flushes the pending run. Every drive fix is > decimate_m apart -> kept.
+    tr = Trace().stationary(60)
+    first_drive_id = tr.next_id
+    tr.drive_east(40)
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)
+
+    drive_keeps = [k for k in kept if k.p.id >= first_drive_id]
+    dwell_keeps = [k for k in kept if 1 < k.p.id < first_drive_id]
+    assert dwell_keeps == [], "pre-drive dwell noise leaked into the output"
+    assert len(drive_keeps) == 40, "confirmed drive fixes 100m apart must all be kept"
+    assert all(k.kind == 0 for k in drive_keeps)
+
+
+def test_moving_decimates_below_decimate_m():
+    # once MOVING, fixes < decimate_m (8m) from the last keep are dropped:
+    # drive to confirm, then creep east 2m per fix — the creep run collapses
+    # onto ~1 keep per 8m of accumulated displacement, not 1 per fix.
+    tr = Trace().stationary(60).drive_east(40)
+    first_creep_id = tr.next_id
+    tr.drive_east(40, step_m=2.0, speed=36.0)  # keeps MOVING (speed high, no settle)
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)
+
+    creep_keeps = [k for k in kept if k.p.id >= first_creep_id]
+    # 40 fixes * 2m = 80m of travel at 8m decimation -> ~10 keeps, never 40
+    assert 5 <= len(creep_keeps) <= 15
+
+
+def test_arrival_settles_and_dwell_stays_suppressed():
+    # drive, then dwell: within settle_sec (60s) the machine flips to STOPPED
+    # (emitting the settle fix) and the remaining dwell adds nothing.
+    tr = Trace().stationary(60).drive_east(40)
+    arrival_t = tr.t
+    tr.stationary(60)  # 600s of dwell
+    kept = prune(tr.points, RobustConfig())
+    _assert_core_invariants(tr.points, kept)
+
+    cfg = RobustConfig()
+    late = [k for k in kept if k.p.t > arrival_t + cfg.settle_sec + 10.0]
+    assert late == [], "dwell noise after settle leaked into the output"
+
+
+def test_represented_conservation():
+    # sum(represented+1) over the kept rows == input count up to the last keep;
+    # this trace ends on a kept drive fix, so it covers the whole input. This is
+    # the km_pruned completeness contract (consumers reconstruct source density).
+    tr = Trace().stationary(60).drive_east(40)
+    kept = prune(tr.points, RobustConfig())
+    assert kept[-1].p.id == tr.points[-1].id  # precondition: ends on a keep
+    assert sum(k.represented + 1 for k in kept) == len(tr.points)
+
+
+def test_assign_levels_distance_chain_monotone_and_deterministic():
+    # straight 30km line, 10m spacing: cumulative survivor counts must shrink
+    # towards the coarse end, every point gets a d_level, movement t_level=None.
+    tr = Trace().drive_east(3000, step_m=10.0, dt=1.0, speed=36.0)
+    kept = [Kept(p, 0) for p in tr.points]
+
+    levels = assign_levels(kept, TIERS)
+    assert set(levels.keys()) == {p.id for p in tr.points}
+    assert all(0 <= d <= 8 and t is None for d, t in levels.values())
+
+    cumulative = [sum(1 for d, _ in levels.values() if d <= k) for k in range(9)]
+    assert cumulative == sorted(cumulative), "coarser tier kept more points than a finer one"
+    assert cumulative[8] == len(tr.points)  # finest level covers every kept point
+    # 30km at D=8192 leaves a handful of coarse anchors, not everything
+    assert 2 <= cumulative[0] <= 20
+
+    # seeded dither: same input -> same assignment
+    assert assign_levels(kept, TIERS) == levels
+
+
+def test_assign_levels_time_chain_assigns_beads_only():
+    # dwell beads at exactly the finest cadence (64 min): all get a t_level,
+    # the first bead anchors every chain (t_level 0), and each coarser tier
+    # keeps a subset of the one below.
+    tr = Trace()
+    beads = []
+    for i in range(49):
+        tr.stationary(1, dt=64 * 60.0)
+        beads.append(Kept(tr.points[-1], 1))
+    movement = Kept(Point(9999, tr.t + 10.0, LON0, LAT0 + 0.01, 36.0), 0)
+    levels = assign_levels(beads + [movement], TIERS)
+
+    assert levels[9999][1] is None  # movement point: no t_level
+    bead_t = {k.p.id: levels[k.p.id][1] for k in beads}
+    assert all(t is not None for t in bead_t.values())
+    assert bead_t[beads[0].p.id] == 0  # first bead survives to the coarsest cadence
+
+    counts = [sum(1 for t in bead_t.values() if t <= k) for k in range(9)]
+    assert counts == sorted(counts)
+    assert counts[8] == 49
+    # 2048-min coarsest cadence over 49 beads at 64-min spacing -> ~ every 32nd
+    assert counts[0] <= 3

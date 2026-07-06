@@ -1,0 +1,196 @@
+-- Unit tests for the v2 line-hex H3 ingestor (km_h3_v2_agg_chunk / km_h3_v2_ingest_chunk).
+-- Fully isolated: everything runs inside a transaction that ROLLBACKs, so km_pruned
+-- and km_h3_agg_v2 are untouched (TRUNCATE is transactional in PostgreSQL).
+-- Run:  docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
+--         -f - < future_position_stats/test_ingestor.sql
+-- Requires the functions from ingestor.sql to be loaded first.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL max_parallel_workers_per_gather = 0;
+TRUNCATE km_h3_agg_v2;
+TRUNCATE km_h3_stats_v2;
+DELETE FROM system_cursors WHERE worker_name = 'h3_v2' AND server_id = '__test__';
+
+-- Synthetic device __test__/999. speed is KNOTS (v_kmh = speed*1.852). Ids ascending.
+-- 2026-01-01 is a Thursday (ISODOW 4) -> time_bin = 3*24 + 8 = 80 for the 08:xx fixtures.
+--   1-4  accelerating 20->80 km/h, 5 s apart          -> 3 move segments, positive accel
+--   4-7  parked at one point, 60 s apart              -> 3 dwell segments (occupancy in place)
+--   7-8  launch 0->100 km/h over 5 s                  -> move (near-0 endpoint: accel excluded)
+--   8-9  brake 100->10 km/h over 3 s                  -> move, a = -8.33 m/s^2 (inside +/-15 clamp)
+--   9-10 one hour later AND ~7 km away (implied>=5, dt>30) -> gap segment (t capped at 30 s)
+-- Occupancy accounted: moving 5+5+5+5+3=23, dwell 60*3=180, gap cap 30  => sum(t)=233.
+INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_level, t_level) VALUES
+ ('__test__', 900000001, 999, '2026-01-01 08:00:00', ST_SetSRID(ST_MakePoint(8.50000,47.4000),4326), 10.80, 0,0,0),
+ ('__test__', 900000002, 999, '2026-01-01 08:00:05', ST_SetSRID(ST_MakePoint(8.50060,47.4000),4326), 21.60, 0,0,0),
+ ('__test__', 900000003, 999, '2026-01-01 08:00:10', ST_SetSRID(ST_MakePoint(8.50120,47.4000),4326), 32.40, 0,0,0),
+ ('__test__', 900000004, 999, '2026-01-01 08:00:15', ST_SetSRID(ST_MakePoint(8.50180,47.4000),4326), 43.20, 0,0,0),
+ ('__test__', 900000005, 999, '2026-01-01 08:01:15', ST_SetSRID(ST_MakePoint(8.50180,47.4000),4326),  0.50, 0,0,0),
+ ('__test__', 900000006, 999, '2026-01-01 08:02:15', ST_SetSRID(ST_MakePoint(8.50180,47.4000),4326),  0.50, 0,0,0),
+ ('__test__', 900000007, 999, '2026-01-01 08:03:15', ST_SetSRID(ST_MakePoint(8.50180,47.4000),4326),  0.50, 0,0,0),
+ ('__test__', 900000008, 999, '2026-01-01 08:03:20', ST_SetSRID(ST_MakePoint(8.50240,47.4000),4326), 54.00, 0,0,0),
+ ('__test__', 900000009, 999, '2026-01-01 08:03:23', ST_SetSRID(ST_MakePoint(8.50300,47.4000),4326),  5.40, 0,0,0),
+ ('__test__', 900000010, 999, '2026-01-01 09:03:23', ST_SetSRID(ST_MakePoint(8.60000,47.4000),4326), 19.44, 0,0,0);
+
+-- ── T1: dimension bins in range; fixtures land on Thursday bins 80/81 ────────
+DO $$
+DECLARE bad int; wrongday int;
+BEGIN
+  SELECT count(*) INTO bad FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010)
+   WHERE direction_bin NOT BETWEEN 0 AND 11 OR time_bin NOT BETWEEN 0 AND 167;
+  ASSERT bad = 0, format('T1 bins out of range: %s rows', bad);
+  SELECT count(*) INTO wrongday FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010)
+   WHERE time_bin NOT IN (80, 81);   -- Thu 08:xx and 09:xx (gap row keyed at origin 09:03)
+  ASSERT wrongday = 0, format('T1 time_bin not on Thursday 08/09h: %s rows', wrongday);
+  RAISE NOTICE 'PASS T1: direction_bin 0-11, time_bin 0-167, fixtures on Thu bins 80/81';
+END $$;
+
+-- ── T2: acceleration clamped to +/-15 m/s^2; brake seg lands unclamped -8.33 ─
+DO $$
+DECLARE mx float8; mn float8;
+BEGIN
+  SELECT max(abs(sum_a_dt / NULLIF(t,0))), min(sum_a_dt / NULLIF(t,0)) INTO mx, mn
+    FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010) WHERE sum_a_dt <> 0;
+  ASSERT mx IS NULL OR mx <= 15.0001, format('T2 accel exceeds clamp: %s', mx);
+  ASSERT mn < -8.0, format('T2 expected the -8.33 brake to survive unclamped, min = %s', mn);
+  RAISE NOTICE 'PASS T2: |mean accel| <= 15 (max %s), brake mean %s', round(coalesce(mx,0)::numeric,2), round(mn::numeric,2);
+END $$;
+
+-- ── T3: occupancy conserved (moving dt + capped dwell + capped gap = 233 s) ──
+DO $$
+DECLARE tot float8;
+BEGIN
+  SELECT sum(t) INTO tot FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010);
+  ASSERT abs(tot - 233) < 0.5, format('T3 occupancy = %s, expected 233', tot);
+  RAISE NOTICE 'PASS T3: occupancy conserved (%s s)', round(tot::numeric,2);
+END $$;
+
+-- ── T4: hard-brake produces brake_t; both accel signs; a_digest present ──────
+DO $$
+DECLARE brake float8; pos int; neg int; adig int; p10 float8;
+BEGIN
+  SELECT coalesce(sum(brake_t),0) INTO brake FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010);
+  SELECT count(*) FILTER (WHERE sum_a_dt > 0), count(*) FILTER (WHERE sum_a_dt < 0),
+         count(*) FILTER (WHERE a_digest_state IS NOT NULL) INTO pos, neg, adig
+    FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010);
+  SELECT min((SELECT tdigest_percentile(x,0.05) FROM (VALUES (a_digest_state)) v(x))) INTO p10
+    FROM km_h3_v2_agg_chunk('__test__',999,900000001,900000010) WHERE a_digest_state IS NOT NULL;
+  ASSERT brake > 2 AND brake < 4, format('T4 brake_t = %s, expected ~3', brake);
+  ASSERT pos > 0 AND neg > 0, format('T4 expected both accel signs, got +%s -%s', pos, neg);
+  ASSERT adig > 0, 'T4 expected a_digest_state on move groups';
+  ASSERT p10 < -2, format('T4 a_digest lower tail should reach the brake, p05 = %s', p10);
+  RAISE NOTICE 'PASS T4: brake_t=% s, accel groups +%/-%, a_digest groups=% (p05 %)',
+    round(brake::numeric,2), pos, neg, adig, round(p10::numeric,2);
+END $$;
+
+-- ── T5: chunk-boundary equivalence (1 chunk == 2 chunks) ────────────────────
+DO $$
+DECLARE t1 float8; n1 bigint; g1 bigint; d1 float8; t2 float8; n2 bigint; g2 bigint; d2 float8;
+BEGIN
+  TRUNCATE km_h3_agg_v2; DELETE FROM system_cursors WHERE worker_name='h3_v2' AND server_id='__test__';
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,1000);
+  SELECT sum(t),sum(n),count(*),sum(sum_dist) INTO t1,n1,g1,d1 FROM km_h3_agg_v2;
+  TRUNCATE km_h3_agg_v2; DELETE FROM system_cursors WHERE worker_name='h3_v2' AND server_id='__test__';
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,5);   -- ids 1-5
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,5);   -- ids 6-10, boundary segment 5->6 via lookback
+  SELECT sum(t),sum(n),count(*),sum(sum_dist) INTO t2,n2,g2,d2 FROM km_h3_agg_v2;
+  ASSERT abs(t1-t2)<0.001 AND n1=n2 AND g1=g2 AND abs(d1-d2)<0.001,
+    format('T5 boundary mismatch t %s/%s n %s/%s g %s/%s d %s/%s', t1,t2,n1,n2,g1,g2,d1,d2);
+  RAISE NOTICE 'PASS T5: chunk-boundary equivalence (t=% n=% groups=%)', round(t2::numeric,1), n2, g2;
+END $$;
+
+-- ── T6: idempotency (re-run at caught-up cursor is a no-op) ──────────────────
+DO $$
+DECLARE proc bigint; g_before bigint; g_after bigint;
+BEGIN
+  SELECT count(*) INTO g_before FROM km_h3_agg_v2;
+  SELECT groups_upserted INTO proc FROM km_h3_v2_ingest_chunk('__test__',999,1000);
+  SELECT count(*) INTO g_after FROM km_h3_agg_v2;
+  ASSERT proc = 0, format('T6 expected 0 processed at caught-up cursor, got %s', proc);
+  ASSERT g_before = g_after, format('T6 group count changed on no-op: %s -> %s', g_before, g_after);
+  RAISE NOTICE 'PASS T6: idempotent (re-run processed 0, groups stable at %)', g_after;
+END $$;
+
+-- ── T7: heavy mode — fine head written per device; agg identical to light ────
+DO $$
+DECLARE ta float8; na bigint; ts float8; ns bigint; srows bigint; lightt float8;
+BEGIN
+  -- light baseline
+  TRUNCATE km_h3_agg_v2; TRUNCATE km_h3_stats_v2;
+  DELETE FROM system_cursors WHERE worker_name='h3_v2' AND server_id='__test__';
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,1000,'light');
+  SELECT sum(t) INTO lightt FROM km_h3_agg_v2;
+  SELECT count(*) INTO srows FROM km_h3_stats_v2;
+  ASSERT srows = 0, format('T7 light wrote %s stats rows, expected 0', srows);
+  -- heavy run
+  TRUNCATE km_h3_agg_v2; TRUNCATE km_h3_stats_v2;
+  DELETE FROM system_cursors WHERE worker_name='h3_v2' AND server_id='__test__';
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,1000,'heavy');
+  SELECT sum(t), sum(n) INTO ta, na FROM km_h3_agg_v2;
+  SELECT sum(t), sum(n) INTO ts, ns FROM km_h3_stats_v2;
+  ASSERT abs(ta - lightt) < 0.001, format('T7 heavy agg t %s != light agg t %s', ta, lightt);
+  ASSERT abs(ta - ts) < 0.001 AND na = ns, format('T7 agg/stats mismatch t %s/%s n %s/%s', ta, ts, na, ns);
+  ASSERT (SELECT count(*) FROM km_h3_stats_v2 WHERE server_id='__test__' AND device_id=999
+            AND time_bin IN (80,81)) = (SELECT count(*) FROM km_h3_stats_v2),
+    'T7 stats rows not keyed to __test__/999 on Thu bins';
+  RAISE NOTICE 'PASS T7: heavy writes fine head (t=% n=%), agg == light', round(ts::numeric,1), ns;
+END $$;
+
+-- ── T8: preroll parity — per-tick incremental upserts == full rebuild ────────
+-- The one-off "prerolls == agg" check, made repeatable: ingest in
+-- two chunks (the second exercises the DO UPDATE merge path), snapshot the
+-- incrementally-maintained prerolls, then km_h3_v2_build_prerolls() and diff.
+DO $$
+DECLARE bad_all int; bad_dir int; n_all int; n_dir int; bad_dig int;
+BEGIN
+  TRUNCATE km_h3_agg_v2, km_h3_stats_v2, km_h3_agg_all_v2, km_h3_agg_by_dir_v2;
+  DELETE FROM system_cursors WHERE worker_name='h3_v2' AND server_id='__test__';
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,5);   -- ids 1-5: fresh INSERT path
+  PERFORM km_h3_v2_ingest_chunk('__test__',999,5);   -- ids 6-10: ON CONFLICT merge path
+
+  CREATE TEMP TABLE t8_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all_v2;
+  CREATE TEMP TABLE t8_dir ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_dir_v2;
+  SELECT count(*) INTO n_all FROM t8_all;
+  SELECT count(*) INTO n_dir FROM t8_dir;
+  ASSERT n_all > 0 AND n_dir > 0, 'T8 incremental prerolls are empty';
+  ASSERT (SELECT count(DISTINCT resolution) FROM t8_all) = 5, 'T8 expected 5 preroll resolutions';
+
+  PERFORM km_h3_v2_build_prerolls();
+
+  -- additive columns exact-ish (float sum order), m2 pairwise-vs-pooled epsilon
+  SELECT count(*) INTO bad_all
+  FROM t8_all i FULL OUTER JOIN km_h3_agg_all_v2 f USING (resolution, cell)
+  WHERE i.n IS NULL OR f.n IS NULL
+     OR i.n <> f.n
+     OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6
+     OR abs(i.sum_dist - f.sum_dist) > 1e-6
+     OR abs(i.sum_a_dt - f.sum_a_dt) > 1e-6 OR abs(i.sum_a2_dt - f.sum_a2_dt) > 1e-6
+     OR abs(i.brake_t - f.brake_t) > 1e-6
+     OR abs(i.m2 - f.m2) > 1e-3;
+  ASSERT bad_all = 0, format('T8 %s all_v2 rows diverge between incremental and rebuild', bad_all);
+  ASSERT (SELECT count(*) FROM km_h3_agg_all_v2) = n_all, 'T8 all_v2 row count changed on rebuild';
+
+  -- tdigests: percentile interpolation is union-order-sensitive on bimodal
+  -- micro-data (medians legitimately drift a few km/h here — verified: weights
+  -- identical, medians differ), but total WEIGHT is exact. A broken union
+  -- (dropped or double-merged digest) shows up as a weight or NULL mismatch.
+  SELECT count(*) INTO bad_dig
+  FROM t8_all i JOIN km_h3_agg_all_v2 f USING (resolution, cell)
+  WHERE (i.t_digest_state IS NULL) <> (f.t_digest_state IS NULL)
+     OR (regexp_match(i.t_digest_state::text, 'count (\d+)'))[1]
+        IS DISTINCT FROM (regexp_match(f.t_digest_state::text, 'count (\d+)'))[1]
+     OR (i.a_digest_state IS NULL) <> (f.a_digest_state IS NULL)
+     OR (regexp_match(i.a_digest_state::text, 'count (\d+)'))[1]
+        IS DISTINCT FROM (regexp_match(f.a_digest_state::text, 'count (\d+)'))[1];
+  ASSERT bad_dig = 0, format('T8 %s rows with digest weight/NULL mismatch', bad_dig);
+
+  SELECT count(*) INTO bad_dir
+  FROM t8_dir i FULL OUTER JOIN km_h3_agg_by_dir_v2 f USING (resolution, direction_bin, cell)
+  WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n
+     OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
+  ASSERT bad_dir = 0, format('T8 %s by_dir_v2 rows diverge between incremental and rebuild', bad_dir);
+
+  RAISE NOTICE 'PASS T8: preroll parity (all_v2 % rows, by_dir_v2 % rows, digest weights exact)',
+    n_all, n_dir;
+END $$;
+
+ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg_v2/_stats_v2 changes

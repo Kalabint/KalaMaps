@@ -145,19 +145,26 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
 		await importDevicesForUser(5, [
-			{ id: 1, name: 'Phone', disabled: false },
-			{ id: 2, name: 'Van', disabled: true }
+			{ id: 1, name: 'Phone' },
+			{ id: 2, name: 'Van', lastUpdate: '2026-07-01T00:00:00Z' }
 		]);
 		expect(kmQueryMock).toHaveBeenCalledTimes(2);
 
 		const upsertSql = sqlOf(0);
 		expect(upsertSql).toContain('INSERT INTO km_devices');
 		expect(upsertSql).toContain('ON CONFLICT (server_id, device_id)');
-		// arrays unzipped: [ids], [names], [disabled]
+		// disabled is the operator's coverage decision: new rows enter disabled=true
+		// and the conflict path must never write it (the disabled-clobber bug).
+		expect(upsertSql).toContain(
+			'DO UPDATE SET name = EXCLUDED.name, last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)'
+		);
+		expect(upsertSql).not.toContain('disabled = EXCLUDED');
+		// params: server_id, then arrays unzipped: [ids], [names], [lastUpdates]
 		expect(paramsOf(0)).toEqual([
+			'traccar',
 			[1, 2],
 			['Phone', 'Van'],
-			[false, true]
+			[null, '2026-07-01T00:00:00Z']
 		]);
 
 		const grantSql = sqlOf(1);
