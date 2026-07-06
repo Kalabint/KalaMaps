@@ -45,3 +45,5 @@ __pycache__/
 
 # Python tooling venv (ruff etc.; see requirements-dev.txt)
 .venv/
+
+# Exploratory work (not core to the app)

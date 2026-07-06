@@ -220,8 +220,7 @@ Initial kinds:
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}` — wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
 | `analytics.analyze`       | `{"device_id": n, "rerun": "auto"\|"all", "rerun_from"?: "passN"}`      | analytics  |
 | `analytics.analyze_all`   | `{"rerun": "auto"}` — fleet-wide; cheap because pass_status resume only runs missing passes                                                    | analytics  |
-| `fuposta.refresh_views` | `{"views"?: [..]}` (default: all 10 h3 mat views, worker runs them in dependency order — replaces the 10 staggered pg_cron rows)               | fuposta  |
-| `fuposta.reingest`      | `{}` — TRUNCATE `km_h3_stats` + reset ingestor cursor → full rebuild (the contract's one TRUNCATE+recompute op); manual-only, never scheduled  | fuposta  |
+| `fuposta.rebuild`       | `{}` — the built op (ingestor): TRUNCATE the h3 tables (heavy: `km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir`) + reset the ingestor cursor → full re-ingest from `km_positions`; also clears the light-mode device-blind residual after an opt-out. (The earlier `fuposta.refresh_views` matview-refresh kind is superseded — the ingestor live-UPSERTs the rollups per tick, no matviews to refresh) | fuposta  |
 | `fuposta.purge_device`  | `{"device_id": n}` — delete the device's h3 rows; enqueued by the webservice on opt-out                                                        | fuposta  |
 | `analytics.purge_device`  | `{"device_id": n}` — delete the device's staypoints/triplegs/derived rows + pass_status; enqueued by the webservice on opt-out                 | analytics  |
 
@@ -258,9 +257,10 @@ CREATE TABLE IF NOT EXISTS km_schedules (
 - UI: cron string stored; presets (hourly / nightly / weekly) are UI sugar
   that fill the string.
 - **No pg_cron in this stack.** The legacy 9-LOD plpgsql pruner and its pg_cron
-  jobs are gone (replaced by `km_pruned` + the `kalamaps_pruner` service); h3
-  mat-view refresh runs in the ingestor process (`fuposta.refresh_views`). All
-  recurring KM work is `km_schedules` (workers self-enqueue).
+  jobs are gone (replaced by `km_pruned` + the `kalamaps_pruner` service); the h3
+  rollups are live-UPSERTed by the ingestor per tick (no matview refresh; a full
+  recompute is the `fuposta.rebuild` op). All recurring KM work is `km_schedules`
+  (workers self-enqueue).
 - The loader and pruner ship without seeded schedules — their loops are
   continuous; backfill/rebuild stay manual.
 
@@ -335,8 +335,10 @@ for the `start.sh &` silent-ingestor-death class of failure.
 ## Loader contract
 
 > **Superseded (2026-06-19).** This section predates the loader redesign.
-> The current model — `km_connections` config, derived cursor (no
-> `km_loader_state`), poll-only (no `km_data_available`), in-process `/health`
+> The current model — `km_connections` config, `km_loader_state` **kept
+> but re-shaped** (`backfill_at` forward sweep + `despiked_fixtime`/`despiked_id`
+> + `earliest_fixtime`; the BACKWARD edge derived from `MIN(km_positions.fixtime)`,
+> no stored `swept_floor`/`last_*`), poll-only (no `km_data_available`), in-process `/health`
 > (no `km_workers`), server-manager device sync, and the ingestion-vs-read scope
 > invariant — is in [Loader & Control Plane](loader-control-plane.html). Kept
 > here for the decision history.
@@ -551,13 +553,24 @@ full history: ~7 s → ~0.55 s once dropped). `t_level` / `km_pruned_t_idx`
 remain for any future time-cadence-only consumer, but the map does not use
 them.
 
-The MVT read runs through `kmQueryLong`, which raises `work_mem` to 32 MB for
-the query (`SET LOCAL`, auto-reverts on commit). Dense mid-zoom tiles run a
-snap-to-grid dedup sort that overflows the stock 4 MB and spills to disk; the
-bump is per-query, **not** server-wide, because `work_mem` is allocated
-per-sort-node-per-connection and a global lift multiplies under concurrent tile
-load. (It removes the spill, not the per-row geometry cost — dense tiles stay
-geometry-bound.)
+`work_mem` is raised to **128 MB as a role default**
+(`ALTER ROLE kalamaps_user SET work_mem='128MB'`) — every `kalamaps_user`
+connection inherits it, so ALL read paths benefit, not just the MVT query
+(`kmQueryLong` now only sets `statement_timeout=30s`; its old per-query
+`SET LOCAL work_mem='32MB'` was removed, as it would cap the read path *below*
+the new role default). Dense mid-zoom tiles run a snap-to-grid dedup sort that
+overflows the stock 4 MB and spills to disk; the worst case is the densest z14
+tile over all history (~248k rows → ~42 MB sort), which now stays in RAM (the
+1-year frontend default is ~8 MB). Sizing: ceiling ~42 MB, so 128 MB is ~3× /
+roughly a decade of headroom; the RAM bound is the pool cap below, not
+`max_connections`. GUC precedence: `ALTER ROLE` outranks
+`ALTER SYSTEM`/postgresql.conf, so only `SET LOCAL` or
+`ALTER ROLE … IN DATABASE` could override it. (It removes the spill, not the
+per-row geometry cost — dense tiles stay geometry-bound.) Persisted for fresh
+volumes in `postgis/build/docker-entrypoint-initdb.d/05-role-config.sh` (runs
+once on init: `ALTER ROLE "$POSTGRES_USER" SET work_mem='128MB'`); an existing
+volume needs a manual `ALTER ROLE`. Rebuilding the postgis
+image bakes the script in, but it only fires on an empty data dir.
 
 The `kalamaps_db` pool is sized `max: 30`. This single shared pool is the
 **multi-client concurrency cap** for the whole webservice — excess tile
@@ -567,7 +580,7 @@ viewport ≈ 75 simultaneous requests): 30 slots ≈ 6 per browser, vs the old
 `max: 5` that starved a single viewport (one slot per browser → a 5 s
 staircase; with the bump, 75 requests finish in ~1.8 s). The cap is bounded by
 the cluster's connection budget (`max_connections=100`, ~3 reserved), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
-holds ~20), NOT by RAM (30 × 32 MB work_mem ≈ 1 GB) and NOT directly
+holds ~20), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
 by the CPU core count — geometry-bound heavy tiles are CPU-bound past ~12 concurrent,
 so the extra slots exist to keep light/empty tiles from queuing behind the
 heavy ones, not to speed the heavy ones. Going higher only oversubscribes the
@@ -755,7 +768,7 @@ audited).
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/status/health`  | `{ status: "ok"\|"degraded", db, workers: {alive, dead}, jobs: {running, queued, failedRecent} }` — one aggregated system-health read                   |
 | `GET /api/status/workers` | `{ workers: [{name, lastSeen, alive, version, detail}] }` from km_workers                                                                               |
-| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_positions` + `km_pruned` + `km_h3_stats` freshness (`status.ts:KM_HEALTH_TABLES`; the legacy `traccar_db` / 9-LOD tables are retired and not shown) |
+| `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime}] }` — `km_positions` + `km_pruned` + `km_h3_agg` freshness (`status.ts:KM_HEALTH_TABLES`; `km_h3_agg` not `km_h3_stats`, since the heavy-only fine head reads empty in light mode; the legacy `traccar_db` / 9-LOD tables are retired and not shown) |
 | `GET /api/config`         | `{ env: [{key, value, redacted}] }` — env-class display; `*SECRET*`/`*PASSWORD*` keys masked. Read-only by contract (class 1).                          |
 
 ### Webservice changes when the data plane ships (second)
