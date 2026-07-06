@@ -6,26 +6,29 @@
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
 
 -- The raw position copy from Traccar — the 1-year rolling buffer. VERBATIM:
--- speed in KNOTS, fixtime naive UTC, no conversion (geom from lon/lat is the only
--- thing computed at the door), so km_pruned (a 1:1 copy of is_spike=false rows)
+-- speed in KNOTS, fixtime naive UTC, no conversion (nothing computed at the door),
+-- so km_pruned (a 1:1 copy of is_spike=false rows)
 -- keeps the legacy units. Keyed (server_id, deviceid, id): server_id is the
 -- km_connections slug (multi-server key); id+deviceid are Traccar's per-instance
 -- values, unique only within a server.
 --   is_spike: despike verdict — NULL = pending, false = clean, true = spike.
 --   Flagged rows STAY (classification evidence + audit), never deleted.
 CREATE TABLE IF NOT EXISTS km_positions (
-    server_id  text NOT NULL DEFAULT 'traccar',
-    id         bigint NOT NULL,                       -- Traccar position id (per-server)
-    deviceid   bigint NOT NULL,                       -- Traccar device id (per-server)
-    fixtime    timestamp without time zone NOT NULL,  -- verbatim naive UTC
-    geom       geometry(Point, 4326) NOT NULL,        -- built from lon/lat at the door
-    speed      double precision,                      -- knots, verbatim
-    course     double precision,                      -- verbatim
-    altitude   double precision,                      -- verbatim (verbatim chain → km_pruned)
-    accuracy   double precision,                      -- verbatim (despike P0; mobista may filter)
-    attributes text,                                  -- verbatim JSON
-    is_spike   boolean,                               -- NULL = pending, false = clean, true = spike
-    ingested_at timestamp with time zone NOT NULL DEFAULT now(), -- retention clock (reap by ingestion-age, not fixtime)
+    -- fixed-width 8-byte columns first (packs without alignment padding)
+    id          bigint NOT NULL,                       -- Traccar position id (per-server)
+    deviceid    bigint NOT NULL,                       -- Traccar device id (per-server)
+    fixtime     timestamp without time zone NOT NULL,  -- verbatim naive UTC
+    lon         double precision NOT NULL,             -- verbatim WGS84 (CRS by convention,
+    lat         double precision NOT NULL,             --   like fixtime's naive UTC; no geom
+                                                       --   here — built at the pruner copy)
+    altitude    double precision,                      -- verbatim (3D viz reads it as an MVT property)
+    speed       double precision,                      -- knots, verbatim
+    course      double precision,                      -- verbatim
+    accuracy    double precision,                      -- verbatim (despike P0)
+    ingested_at timestamptz NOT NULL DEFAULT now(),    -- retention clock (reap by ingestion-age, not fixtime)
+    server_id   text NOT NULL DEFAULT 'traccar',
+    attributes  text,                                  -- verbatim JSON (kept: archive fidelity via km_pruned)
+    is_spike    boolean,                               -- NULL = pending, false = clean, true = spike
     PRIMARY KEY (server_id, deviceid, id)
 );
 
@@ -35,12 +38,6 @@ CREATE INDEX IF NOT EXISTS km_positions_fix_idx
 -- despike work-queue: keep the scan to PENDING rows, not the whole table
 CREATE INDEX IF NOT EXISTS km_positions_pending_idx
     ON km_positions (server_id, deviceid, id) WHERE is_spike IS NULL;
--- despike frontier max(id) WHERE is_spike IS NOT NULL
-CREATE INDEX IF NOT EXISTS km_positions_resolved_idx
-    ON km_positions (server_id, deviceid, id) WHERE is_spike IS NOT NULL;
--- consumer clean-row reads (the h3 ingestor's server-scoped ascending scan rides this too)
-CREATE INDEX IF NOT EXISTS km_positions_clean_idx
-    ON km_positions (server_id, deviceid, id) WHERE is_spike = false;
 
 -- Per-device loader cursor (naive UTC). Stored only where the value can't be derived from
 -- km_positions; the backward edge is DERIVED from MIN(fixtime) (loader.py _resolve_cursor /

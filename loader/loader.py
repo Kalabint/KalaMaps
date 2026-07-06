@@ -28,7 +28,9 @@ path: a loader.fetch job pages a range in; its done is the consumer's "go ahead"
 
 VERBATIM chain: speed in KNOTS, fixtime as naive UTC (the DB is naive UTC under a
 UTC session — verified; we pin SET TIME ZONE 'UTC' at connect so EXTRACT(EPOCH)
-is unambiguous). geom from lon/lat is the only thing computed at the door. The
+is unambiguous). Nothing is computed at the door — lon/lat are stored as plain
+columns (WGS84 by convention, like fixtime's naive-UTC); the pruner builds
+km_pruned.geom at the kept-row insert, the first place a geometry is needed. The
 despike uses km/h internally; the stored value stays knots.
 
 server_id (the km_connections slug) is in every km_positions key — composite
@@ -373,7 +375,7 @@ def heartbeat(km, detail):
 def _row(server_id, device, p):
     """One Traccar position dict → an INSERT tuple, or None if it lacks the
     load-bearing fields or is a null-island (0,0) no-fix sentinel. Verbatim
-    values; geom from lon/lat; fixtime naive UTC."""
+    values; fixtime naive UTC."""
     lat, lon = p.get("latitude"), p.get("longitude")
     if lat is None or lon is None or not p.get("fixTime"):
         return None
@@ -388,7 +390,7 @@ def _row(server_id, device, p):
         device,
         fix,
         lon,
-        lat,  # → ST_MakePoint(lon, lat)
+        lat,
         p.get("speed"),
         p.get("course"),
         p.get("altitude"),
@@ -403,11 +405,11 @@ def _upsert_rows(cur, rows):
     psycopg2.extras.execute_values(
         cur,
         """INSERT INTO km_positions
-             (server_id, id, deviceid, fixtime, geom, speed, course, altitude, accuracy, attributes)
+             (server_id, id, deviceid, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
            VALUES %s
            ON CONFLICT (server_id, deviceid, id) DO NOTHING""",
         rows,
-        template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s)",
+        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         page_size=1000,
     )
 
@@ -517,7 +519,7 @@ def _despike_window(km, server_id, device, horizon):
             km.commit()
             return 0, 0, Counter(), False
         cur.execute(
-            """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy
+            """SELECT id, EXTRACT(EPOCH FROM fixtime), lon, lat, speed, accuracy
                FROM km_positions
                WHERE server_id=%s AND deviceid=%s AND fixtime >= to_timestamp(%s)
                ORDER BY fixtime, id
@@ -751,7 +753,7 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
     with km.cursor() as cur:
         # despike window: warm-up [lo-lookback, lo) + block [lo, hi) + lead-out [hi, hi+horizon)
         cur.execute(
-            """SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), speed, accuracy, is_spike
+            """SELECT id, EXTRACT(EPOCH FROM fixtime), lon, lat, speed, accuracy, is_spike
                FROM km_positions
                WHERE server_id=%s AND deviceid=%s
                  AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)

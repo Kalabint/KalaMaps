@@ -61,9 +61,8 @@ Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling b
 
 Why API-pull instead of reading `tc_positions` (absorbed from the retired
 decoupling evaluation): the REST API is Traccar's intended addon surface —
-schema independence, no Traccar DB credentials in KM services, portability to
-any Traccar instance, and `geom` computed at ingest instead of relying on
-Traccar's insert trigger. Costs accepted: positions exist twice (bounded by
+schema independence, no Traccar DB credentials in KM services, and portability
+to any Traccar instance. Costs accepted: positions exist twice (bounded by
 the rolling buffer), and backfill is per-device (`deviceId + from + to` per
 request; the API serves 200k+ positions per request, so throughput is not the
 constraint). One sizing rule survives unchanged: **the buffer must cover the
@@ -344,9 +343,11 @@ for the `start.sh &` silent-ingestor-death class of failure.
 > here for the decision history.
 
 Source: Traccar REST API (`/api/devices`, `/api/positions?deviceId=&from=&to=`).
-Env (class 1): API URL + a Traccar service token with admin scope (it must see
-all devices). Conversions happen **once, at the door**: speed knots → km/h,
-`geom` from lat/lon; consumers never convert.
+Creds: `km_connections` row (api_url + read-only service token). Nothing is
+converted or computed at the door (D-CONV): speed stays knots, fixtime naive
+UTC, lon/lat stored as plain float8 columns (WGS84 by convention) — the pruner
+builds `km_pruned.geom` at the kept-row copy, the first place a geometry is
+needed.
 
 Steady-state loop (`loader.tick_seconds`, default 60):
 
@@ -399,21 +400,27 @@ the despike prototype.
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis;  -- loader bootstrap; kalamaps_db needs geometry
 
+-- AUTHORITATIVE DDL: loader/schema.sql (this block is the shape, not the source).
+-- Multi-server composite keys; no geom (lon/lat plain float8, geometry is built
+-- at the pruner copy); packed column order; indexes = pkey + fix_idx +
+-- pending_idx (resolved/clean/h3_clean retired — pkey/fix_idx serve
+-- their queries, measured).
 CREATE TABLE IF NOT EXISTS km_positions (
-    id         bigint,                 -- Traccar position id (carried through the pipeline)
-    deviceid   integer NOT NULL,
-    fixtime    timestamptz NOT NULL,   -- see open point 1: units/tz tension with verbatim km_pruned
-    geom       geometry(Point, 4326) NOT NULL,
-    speed      double precision,       -- see open point 1 (knots vs km/h)
-    course     double precision,       -- h3 direction bins need it
-    accuracy   double precision,       -- despike P0 needs it; analytics may filter on it
-    attributes text,                   -- motion/activity/charge — analytics attribute passes
-    is_spike   boolean,                -- despike verdict: NULL = pending; false = clean; true = spike
-    PRIMARY KEY (deviceid, id)
+    id          bigint NOT NULL,
+    deviceid    bigint NOT NULL,
+    fixtime     timestamp without time zone NOT NULL,  -- verbatim naive UTC
+    lon         double precision NOT NULL,             -- verbatim WGS84
+    lat         double precision NOT NULL,
+    altitude    double precision,
+    speed       double precision,                      -- knots, verbatim
+    course      double precision,
+    accuracy    double precision,                      -- despike P0
+    ingested_at timestamptz NOT NULL DEFAULT now(),    -- retention clock
+    server_id   text NOT NULL DEFAULT 'traccar',
+    attributes  text,                                  -- verbatim JSON
+    is_spike    boolean,                               -- NULL = pending; false = clean; true = spike
+    PRIMARY KEY (server_id, deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_positions_fix_idx   ON km_positions (deviceid, fixtime);
-CREATE INDEX IF NOT EXISTS km_positions_clean_idx ON km_positions (deviceid, id)
-    WHERE is_spike = false;
 
 CREATE TABLE IF NOT EXISTS km_loader_state (
     deviceid         integer PRIMARY KEY,

@@ -272,13 +272,12 @@ def load_state(km, server_id, device):
     return row[0], (row[1] or {})
 
 
-# Verbatim source columns we copy 1:1 into km_pruned (geom as hex EWKB so the
-# geometry round-trips byte-exact across the DB boundary). longitude/latitude/
-# speed feed the algorithm only; they are not stored separately.
+# Verbatim source columns we copy 1:1 into km_pruned. longitude/latitude feed
+# the algorithm AND build km_pruned.geom at the kept-row insert; speed feeds the
+# algorithm only.
 _FETCH_COLS = (
-    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, ST_X(geom) AS longitude, ST_Y(geom) AS latitude, "
-    "fixtime, speed, course, altitude, accuracy, attributes, "
-    "encode(ST_AsEWKB(geom), 'hex') AS geom_hex"
+    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, lon AS longitude, lat AS latitude, "
+    "fixtime, speed, course, altitude, accuracy, attributes"
 )
 
 
@@ -353,7 +352,8 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
     # server_id + the two LOD tags + skipped_points. r = (id, epoch, lon, lat, fixtime,
-    # speed, course, altitude, accuracy, attributes, geom_hex).
+    # speed, course, altitude, accuracy, attributes); km_pruned.geom is built here from
+    # lon/lat — the first place the pipeline needs a geometry.
     rows = []
     for k in commit:
         r = raw[k.p.id]
@@ -364,7 +364,8 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
                 r[0],
                 device,
                 r[4],
-                r[10],
+                r[2],
+                r[3],
                 r[5],
                 r[6],
                 r[7],
@@ -395,7 +396,7 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
                 "altitude, accuracy, attributes, d_level, t_level, skipped_points) VALUES %s",
                 rows,
-                template="(%s, %s, %s, %s, %s::geometry, %s, %s, %s, %s, %s, %s, %s, %s)",
+                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s)",
                 page_size=1000,
             )
     max_id = max((k.p.id for k in commit), default=None)
