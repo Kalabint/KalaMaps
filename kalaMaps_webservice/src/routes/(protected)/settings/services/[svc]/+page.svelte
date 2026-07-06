@@ -252,7 +252,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The v2 line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg_v2 + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats_v2; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. Settings only, no manual jobs or schedules.',
+			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. Settings only, no manual jobs or schedules.',
 		mobista:
 			'The mobista sidecar (:5001) runs a 14-pass analysis. Per-device recalc is triggered from stats views; Services owns the fleet-wide run and its schedule.'
 	};

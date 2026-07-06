@@ -14,23 +14,6 @@
 CREATE EXTENSION IF NOT EXISTS h3;
 CREATE EXTENSION IF NOT EXISTS tdigest;
 
--- Restructure: a pre-n+t/agg shape (km_h3_stats present but km_h3_agg absent) is from the
--- fix-count + 7-matview era. Drop it and rebuild as n+t / agg+rollups. km_h3_* is fully
--- derived from km_positions, so dropping costs only re-ingest time. h3_ingested is the
--- per-row "already aggregated" flag on km_positions; clear it (instant column drop) so the
--- rebuild re-fetches everything. Runs once.
-DO $$
-BEGIN
-    IF to_regclass('km_h3_stats') IS NOT NULL AND to_regclass('km_h3_agg') IS NULL THEN
-        DROP TABLE IF EXISTS km_h3_stats CASCADE;   -- drops the legacy 7 matviews with it
-        DROP TABLE IF EXISTS km_h3_agg_all, km_h3_agg_by_dir;
-        DROP TABLE IF EXISTS system_cursors;
-        IF to_regclass('km_positions') IS NOT NULL THEN
-            ALTER TABLE km_positions DROP COLUMN IF EXISTS h3_ingested;
-        END IF;
-    END IF;
-END $$;
-
 -- ── Heavy head (heavy mode only) ────────────────────────────────────────────
 -- Fine per-(server,device) grain: time_bin[168] + direction. server_id keeps overlapping
 -- Traccar device ids across instances separate. Read only by the heavy-only consumers
@@ -130,7 +113,7 @@ END $$;
 -- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
 -- backfilled low ids) AND per server (two instances' id spaces overlap). One contiguous
 -- ascending id stream per (server,device), so no dual front. The cursor's last_pos_id is a
--- presence marker for reconcile (ingestion progress lives on km_positions.h3_ingested).
+-- presence marker for reconcile; last_pos_id IS the ingest progress (a km_pruned id).
 CREATE TABLE IF NOT EXISTS system_cursors (
     worker_name     VARCHAR(50) NOT NULL,
     server_id       TEXT        NOT NULL DEFAULT 'traccar',

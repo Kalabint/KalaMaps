@@ -31,7 +31,6 @@
 		extruded,
 		showHeatmap,
 		collapseMode,
-		dataSource,
 		speedFloor,
 		speedCeil,
 		accelThresh
@@ -279,7 +278,6 @@
 						mode,
 						$selectedDirectionBin,
 						resolutionBreakpoints,
-						$dataSource,
 						$speedFloor,
 						$speedCeil,
 						$accelThresh
@@ -300,7 +298,6 @@
 							mode,
 							$selectedDirectionBin,
 							resolutionBreakpoints,
-							$dataSource,
 							$speedFloor,
 							$speedCeil,
 							$accelThresh
@@ -333,7 +330,6 @@
 					$collapseMode,
 					d,
 					resolutionBreakpoints,
-					$dataSource,
 					$speedFloor,
 					$speedCeil,
 					$accelThresh
@@ -359,7 +355,6 @@
 				$collapseMode,
 				$selectedDirectionBin,
 				resolutionBreakpoints,
-				$dataSource,
 				$speedFloor,
 				$speedCeil,
 				$accelThresh
@@ -425,21 +420,14 @@
 	// Stop play when switching modes
 	$: if ($collapseMode) stopPlay();
 
-	// Brake/Accel colours are v2-only (v1's accel columns are inert 0 → all-dark map)
-	$: if ($dataSource === 'v1' && ($colorMode === 'brake' || $colorMode === 'accel'))
-		colorMode.set('speed');
-
 	$: h3CellsTileUrl = (() => {
 		if (!$showHeatmap) return null;
 		let u = `/api/h3-cells/{z}/{x}/{y}?time_bin=${$selectedTimeBin}`;
 		if ($collapseMode !== 'none') u += `&collapse=${$collapseMode}`;
 		if ($selectedDirectionBin !== null) u += `&direction_bin=${$selectedDirectionBin}`;
-		if ($dataSource === 'v1') u += `&src=v1`;
-		else {
-			if ($speedFloor > 0 || $speedCeil < 200)
-				u += `&speed_floor=${$speedFloor}&speed_ceil=${$speedCeil}`;
-			if ($accelThresh !== 2.5) u += `&accel_thresh=${$accelThresh}`;
-		}
+		if ($speedFloor > 0 || $speedCeil < 200)
+			u += `&speed_floor=${$speedFloor}&speed_ceil=${$speedCeil}`;
+		if ($accelThresh !== 2.5) u += `&accel_thresh=${$accelThresh}`;
 		return u;
 	})();
 
@@ -455,8 +443,8 @@
 						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {
-								// v2 n = pruned bead count (~6x fewer than v1's raw fixes) — different scale
-								t = Math.min((d.n ?? 0) / ($dataSource === 'v2' ? 1000 : 5000), 1);
+								// n = pruned bead count
+								t = Math.min((d.n ?? 0) / 1000, 1);
 							} else if ($colorMode === 'spread') {
 								t = Math.min(((d.p90 ?? 0) - (d.p50 ?? 0)) / 60, 1);
 							} else if ($colorMode === 'brake' || $colorMode === 'accel') {
@@ -472,21 +460,19 @@
 							return turboColor(t);
 						},
 						extruded: $extruded,
-						// v2 height = sqrt(occupancy seconds): keeps ordering but compresses the top so
-						// dwell cells (parking, 10^6 s) don't spike to space; v1 = linear fix count.
-						getElevation: (d: H3CellProps) =>
-							$dataSource === 'v2' ? Math.sqrt(d.occ ?? 0) : (d.n ?? 0),
-						elevationScale: $extruded ? ($dataSource === 'v2' ? 3 : 1) : 0,
+						// height = sqrt(occupancy seconds): keeps ordering but compresses the top so
+						// dwell cells (parking, 10^6 s) don't spike to space.
+						getElevation: (d: H3CellProps) => Math.sqrt(d.occ ?? 0),
+						elevationScale: $extruded ? 3 : 0,
 						opacity: 0.7,
 						pickable: true,
 						autoHighlight: true,
 						highlightColor: [255, 255, 255, 80]
 					},
 					updateTriggers: {
-						getFillColor: [$colorMode, $dataSource],
-						getElevation: [$dataSource],
+						getFillColor: [$colorMode],
 						extruded: [$extruded],
-						elevationScale: [$extruded, $dataSource]
+						elevationScale: [$extruded]
 					}
 				}
 			: null
@@ -560,9 +546,7 @@
 	const legendMin = '0';
 	$: legendMax =
 		$colorMode === 'density'
-			? $dataSource === 'v2'
-				? '1000+'
-				: '5000+'
+			? '1000+'
 			: $colorMode === 'spread'
 				? '60+ km/h range'
 				: $colorMode === 'brake'
@@ -610,64 +594,43 @@
 				</label>
 
 				{#if $showHeatmap}
-					<!-- Data source: live v2 line-hex vs the frozen pre-cutover v1 (comparison) -->
+					<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
 					<div class="control-section">
-						<div class="btn-group">
-							<button
-								class="btn"
-								class:active={$dataSource === 'v2'}
-								on:click={() => dataSource.set('v2')}
-								title="km_h3_agg_v2 line-hex (occupancy/dist/accel) — the live path">v2 live</button
-							>
-							<button
-								class="btn"
-								class:active={$dataSource === 'v1'}
-								on:click={() => dataSource.set('v1')}
-								title="Frozen pre-cutover km_h3_agg (point-per-cell) — comparison only"
-								>v1 frozen</button
-							>
+						<div class="floor-row">
+							<span class="section-label">Speed ≥</span>
+							<input
+								type="range"
+								min="0"
+								max="200"
+								step="1"
+								bind:value={floorInput}
+								on:change={() => {
+									if (floorInput > ceilInput) ceilInput = floorInput;
+									speedFloor.set(floorInput);
+									speedCeil.set(ceilInput);
+								}}
+								title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
+							/>
+							<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+						</div>
+						<div class="floor-row">
+							<span class="section-label">Speed ≤</span>
+							<input
+								type="range"
+								min="0"
+								max="200"
+								step="1"
+								bind:value={ceilInput}
+								on:change={() => {
+									if (ceilInput < floorInput) floorInput = ceilInput;
+									speedFloor.set(floorInput);
+									speedCeil.set(ceilInput);
+								}}
+								title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
+							/>
+							<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
 						</div>
 					</div>
-
-					<!-- v2 speed band: height counts only time spent moving inside [floor, ceil] km/h -->
-					{#if $dataSource === 'v2'}
-						<div class="control-section">
-							<div class="floor-row">
-								<span class="section-label">Speed ≥</span>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									step="1"
-									bind:value={floorInput}
-									on:change={() => {
-										if (floorInput > ceilInput) ceilInput = floorInput;
-										speedFloor.set(floorInput);
-										speedCeil.set(ceilInput);
-									}}
-									title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
-								/>
-								<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
-							</div>
-							<div class="floor-row">
-								<span class="section-label">Speed ≤</span>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									step="1"
-									bind:value={ceilInput}
-									on:change={() => {
-										if (ceilInput < floorInput) floorInput = ceilInput;
-										speedFloor.set(floorInput);
-										speedCeil.set(ceilInput);
-									}}
-									title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
-								/>
-								<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
-							</div>
-						</div>
-					{/if}
 
 					<!-- Collapse mode -->
 					<div class="control-section">
@@ -788,24 +751,22 @@
 								class:active={$colorMode === 'density'}
 								on:click={() => colorMode.set('density')}>Density</button
 							>
-							{#if $dataSource === 'v2'}
-								<button
-									class="btn"
-									class:active={$colorMode === 'brake'}
-									on:click={() => colorMode.set('brake')}
-									title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
-									>Braking</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'accel'}
-									on:click={() => colorMode.set('accel')}
-									title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
-									>Accel</button
-								>
-							{/if}
+							<button
+								class="btn"
+								class:active={$colorMode === 'brake'}
+								on:click={() => colorMode.set('brake')}
+								title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
+								>Braking</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'accel'}
+								on:click={() => colorMode.set('accel')}
+								title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
+								>Accel</button
+							>
 						</div>
-						{#if $dataSource === 'v2' && ($colorMode === 'brake' || $colorMode === 'accel')}
+						{#if $colorMode === 'brake' || $colorMode === 'accel'}
 							<div class="floor-row">
 								<span class="section-label">|a| ≥</span>
 								<input

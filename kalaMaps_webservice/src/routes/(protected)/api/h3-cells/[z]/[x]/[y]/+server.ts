@@ -67,19 +67,16 @@ export async function GET(event: RequestEvent) {
 			? Math.max(2, Math.min(12, parseInt(resolutionParam)))
 			: zoomToResolution(z);
 
-	// Data source: 'v2' (km_h3_agg_v2 line-hex, the live path — DEFAULT) or 'v1' (the frozen
-	// pre-cutover km_h3_agg set, kept as an explicit comparison fallback via ?src=v1).
-	const src = url.searchParams.get('src') === 'v1' ? 'v1' : 'v2';
-	const AGG = src === 'v2' ? 'km_h3_agg_v2' : 'km_h3_agg';
-	const STATS = src === 'v2' ? 'km_h3_stats_v2' : 'km_h3_stats';
-	const ALL = src === 'v2' ? 'km_h3_agg_all_v2' : 'km_h3_agg_all';
-	const BYDIR = src === 'v2' ? 'km_h3_agg_by_dir_v2' : 'km_h3_agg_by_dir';
-	const usePreroll = true; // both v1 and v2 now carry the coarse pre-rolls
+	const AGG = 'km_h3_agg';
+	const STATS = 'km_h3_stats';
+	const ALL = 'km_h3_agg_all';
+	const BYDIR = 'km_h3_agg_by_dir';
+	const usePreroll = true;
 
 	// Speed band (km/h): the returned `occ` (occupancy seconds) counts only time spent moving
-	// inside [speed_floor, speed_ceil]. The v2 tdigest is time-weighted, so
+	// inside [speed_floor, speed_ceil]. The tdigest is time-weighted, so
 	// occ = t · (pctof(ceil) − pctof(floor)). floor 0 + ceil ≥ 200 → total occupancy (the
-	// ceiling is open-ended at 200). Only meaningful for v2 (v1's digest is fix-weighted).
+	// ceiling is open-ended at 200).
 	const floorParam = parseFloat(url.searchParams.get('speed_floor') ?? '0');
 	const ceilParam = parseFloat(url.searchParams.get('speed_ceil') ?? '200');
 	const speedFloor = Number.isFinite(floorParam) ? Math.max(0, Math.min(200, floorParam)) : 0;
@@ -294,7 +291,7 @@ export async function GET(event: RequestEvent) {
 
 	try {
 		logger.debug(
-			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode} src=${src}${directionBin !== null ? ` dir=${directionBin}` : ''}`
+			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}${directionBin !== null ? ` dir=${directionBin}` : ''}`
 		);
 		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
 		const result = await kmQueryLong(sql, queryParams);

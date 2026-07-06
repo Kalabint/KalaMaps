@@ -9,7 +9,7 @@ from stats import H3_RES, N_FLOOR
 
 bp_route_eta = Blueprint("bp_route_eta", __name__)
 
-# Reads the live device/server-blind km_h3_agg_v2 directly (no matviews). Exact-cell reads
+# Reads the live device/server-blind km_h3_agg directly (no matviews). Exact-cell reads
 # at res12 — each cell is at most 24×12=288 rows, so the GROUP BYs are cheap.
 # Time-weighted: mean km/h = ss/t. t3 derives m2 across the hour×dir rows for the cell using
 # the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
@@ -23,7 +23,7 @@ WITH
            SUM(s.sum_speed) AS ss,
            SUM(s.t)         AS t
     FROM   route_cells rc
-    JOIN   km_h3_agg_v2 s
+    JOIN   km_h3_agg s
                ON  s.h3_index       = rc.cell
                AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
                AND s.hour_of_day    = (SELECT h FROM hour_now)
@@ -36,7 +36,7 @@ WITH
            SUM(s.sum_speed) AS ss,
            SUM(s.t)         AS t
     FROM   route_cells rc
-    JOIN   km_h3_agg_v2 s
+    JOIN   km_h3_agg s
                ON  s.h3_index       = rc.cell
                AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
     GROUP  BY rc.cell
@@ -50,7 +50,7 @@ WITH
            SUM(s.m2) + SUM(s.sum_speed * s.sum_speed / NULLIF(s.t, 0))
              - POWER(SUM(s.sum_speed), 2) / NULLIF(SUM(s.t), 0) AS m2
     FROM   route_cells rc
-    JOIN   km_h3_agg_v2 s ON s.h3_index = rc.cell
+    JOIN   km_h3_agg s ON s.h3_index = rc.cell
     GROUP  BY rc.cell
     HAVING SUM(s.n) >= {n_floor}
   )

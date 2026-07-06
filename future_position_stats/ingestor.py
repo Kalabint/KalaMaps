@@ -3,9 +3,9 @@
 H3 Stats Ingestor v2 (line-hex, km_pruned-sourced)
 ==================================================
 Thin driver around the SQL engine (ingestor.sql): per enabled (server,device),
-round-robin, call km_h3_v2_ingest_chunk(server, device, chunk, mode) — which does the
-line-hex aggregation, upserts km_h3_agg_v2 (+ km_h3_stats_v2 in heavy) and the coarse
-pre-rolls, and advances the km_pruned id cursor (system_cursors, worker 'h3_v2') in one
+round-robin, call km_h3_ingest_chunk(server, device, chunk, mode) — which does the
+line-hex aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse
+pre-rolls, and advances the km_pruned id cursor (system_cursors, worker 'h3') in one
 transaction. All compute lives in SQL; this process is scheduling + liveness only.
 
 vs v1 (ingestor.py): sources km_pruned (post-despike) instead of km_positions, a plain
@@ -34,7 +34,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%H:%M:%S",
 )
-log = logging.getLogger("ingestor_v2")
+log = logging.getLogger("ingestor")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -53,7 +53,7 @@ RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
 H3_MODE_DEFAULT = os.environ.get("INGESTOR_H3_MODE", "light")
 DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))
 
-WORKER_NAME = "h3_v2"  # system_cursors key — MUST match ingestor.sql's hardcoded name
+WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
 KM_WORKER_VERSION = "0.3.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
@@ -141,7 +141,7 @@ def get_device_ids(conn) -> list:
 
 
 def get_cursors(conn) -> dict:
-    """{(server_id, device_id) -> last_pos_id} for worker 'h3_v2' (presence for reconcile)."""
+    """{(server_id, device_id) -> last_pos_id} for worker 'h3' (presence for reconcile)."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT server_id, device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
@@ -194,7 +194,7 @@ def snapshot_settings(conn):
 
 def do_mode_switch(conn, old_mode: str, new_mode: str):
     """Apply an h3_mode flip. v2 cursor semantics differ from v1's row marker:
-    - heavy → light: drop the fine head ONLY. km_h3_agg_v2 + pre-rolls stay current
+    - heavy → light: drop the fine head ONLY. km_h3_agg + pre-rolls stay current
       (heavy always derives them), and the cursors MUST stay — in v2 the cursor is the
       ingest progress, clearing it without truncating agg would double-count. Instant.
     - light → heavy: the fine head needs full history, and everything folds from the
@@ -203,12 +203,10 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
     log.warning(f"h3_mode switch: {old_mode} -> {new_mode}")
     with conn.cursor() as cur:
         if old_mode == "heavy" and new_mode == "light":
-            cur.execute("TRUNCATE km_h3_stats_v2")
+            cur.execute("TRUNCATE km_h3_stats")
             log.warning("heavy→light: dropped fine head; agg + pre-rolls + cursors kept (instant)")
         elif old_mode == "light" and new_mode == "heavy":
-            cur.execute(
-                "TRUNCATE km_h3_stats_v2, km_h3_agg_v2, km_h3_agg_all_v2, km_h3_agg_by_dir_v2"
-            )
+            cur.execute("TRUNCATE km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir")
             cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
             log.warning("light→heavy: truncated v2 tables + cursors; full re-ingest will rebuild")
         else:
@@ -218,7 +216,7 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
 
 def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
     """Purge (server,device) pairs that left the desired h3 set.
-    - heavy: delete the pair's km_h3_stats_v2 rows + cursor.
+    - heavy: delete the pair's km_h3_stats rows + cursor.
     - light: agg is device-blind — stop ingest (clear cursor) and warn; a rebuild
       clears the residual contribution.
     Returns the purged pairs (caller prunes its in-memory cursor map)."""
@@ -227,7 +225,7 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
         with conn.cursor() as cur:
             if mode == "heavy":
                 cur.execute(
-                    "DELETE FROM km_h3_stats_v2 WHERE server_id = %s AND device_id = %s",
+                    "DELETE FROM km_h3_stats WHERE server_id = %s AND device_id = %s",
                     (server_id, dev),
                 )
             cur.execute(
@@ -240,7 +238,7 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
         else:
             log.warning(
                 f"server={server_id} dev={dev} left the h3 set in light mode — ingest stopped "
-                "but its historical contribution remains in km_h3_agg_v2 (device-blind). "
+                "but its historical contribution remains in km_h3_agg (device-blind). "
                 "Run a fuposta.rebuild to clear it."
             )
     return stale
@@ -288,7 +286,7 @@ def main():
 
             # One chunk per device, round-robin — a single big backfilling device
             # can't starve the others' live edge. All compute + cursor advance is
-            # inside km_h3_v2_ingest_chunk; the commit here makes it durable.
+            # inside km_h3_ingest_chunk; the commit here makes it durable.
             did_work = False
             for server_id, device_id in devices:
                 if _stop:
@@ -296,7 +294,7 @@ def main():
                 t0 = time.perf_counter()
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT groups_upserted, new_cursor FROM km_h3_v2_ingest_chunk(%s, %s, %s, %s)",
+                        "SELECT groups_upserted, new_cursor FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
                         (server_id, device_id, CHUNK_SIZE, current_mode),
                     )
                     groups, new_cursor = cur.fetchone()

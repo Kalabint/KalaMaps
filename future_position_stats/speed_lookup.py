@@ -12,7 +12,7 @@ _SQL_FILL_R10 = """
 SELECT cell,
        sum_speed / NULLIF(t, 0)                                  AS spd,
        (m2 * t) / NULLIF(sum_speed * sum_speed, 0)               AS cv2
-FROM   km_h3_agg_all_v2
+FROM   km_h3_agg_all
 WHERE  resolution = 10
   AND  cell = ANY(%s)
   AND  n >= %s
@@ -22,7 +22,7 @@ WHERE  resolution = 10
 _SQL_FILL_R8 = """
 SELECT cell,
        sum_speed / NULLIF(t, 0) AS spd
-FROM   km_h3_agg_all_v2
+FROM   km_h3_agg_all
 WHERE  resolution = 8
   AND  cell = ANY(%s)
   AND  n >= %s
@@ -31,7 +31,7 @@ WHERE  resolution = 8
 
 _SQL_FILL_DIR_R10 = """
 SELECT direction_bin, cell, n, sum_speed, t
-FROM   km_h3_agg_by_dir_v2
+FROM   km_h3_agg_by_dir
 WHERE  resolution = 10
   AND  cell = ANY(%s)
   AND  n >= %s
@@ -40,7 +40,7 @@ WHERE  resolution = 10
 
 _SQL_TOUCHED_R10 = """
 SELECT cell
-FROM   km_h3_agg_all_v2
+FROM   km_h3_agg_all
 WHERE  resolution = 10
   AND  cell = ANY(%s)
   AND  n >= 1

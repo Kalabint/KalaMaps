@@ -175,19 +175,15 @@ export function buildTileUrls(
 	collapse: 'none' | 'day' | 'all',
 	directionBin: number | null,
 	breakpoints?: ResolutionBreakpoint[],
-	src: 'v1' | 'v2' = 'v2',
 	speedFloor = 0,
 	speedCeil = 200,
 	accelThresh = 2.5
 ): string[] {
 	const colStr = collapse !== 'none' ? `&collapse=${collapse}` : '';
 	const dirStr = directionBin !== null ? `&direction_bin=${directionBin}` : '';
-	const srcStr = src === 'v1' ? '&src=v1' : '';
 	const floorStr =
-		src === 'v2' && (speedFloor > 0 || speedCeil < 200)
-			? `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}`
-			: '';
-	const threshStr = src === 'v2' && accelThresh !== 2.5 ? `&accel_thresh=${accelThresh}` : '';
+		speedFloor > 0 || speedCeil < 200 ? `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}` : '';
+	const threshStr = accelThresh !== 2.5 ? `&accel_thresh=${accelThresh}` : '';
 
 	// Compute the set of (snapped) parent tile coords, deduplicated.
 	let parentTiles: [number, number, number][]; // [sz, sx, sy]
@@ -213,7 +209,7 @@ export function buildTileUrls(
 	return bins.flatMap((b) =>
 		parentTiles.map(
 			([sz, sx, sy]) =>
-				`/api/h3-cells/${sz}/${sx}/${sy}?time_bin=${b}${colStr}${dirStr}${srcStr}${floorStr}${threshStr}`
+				`/api/h3-cells/${sz}/${sx}/${sy}?time_bin=${b}${colStr}${dirStr}${floorStr}${threshStr}`
 		)
 	);
 }

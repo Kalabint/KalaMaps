@@ -1,21 +1,19 @@
--- v2 coarse pre-rolls — the km_h3_agg_all / km_h3_agg_by_dir twins the read path needs so
--- km_h3_agg_v2 can serve every zoom (not just street). Pure rollups of km_h3_agg_v2:
---   all_v2    : per (resolution, parent cell), all-time/all-direction  (res 2/4/6/8/10)
---   by_dir_v2 : per (resolution=10, direction_bin, parent cell)
+-- Coarse pre-rolls — the rollups the read path needs so
+-- km_h3_agg can serve every zoom (not just street). Pure rollups of km_h3_agg:
+--   agg_all   : per (resolution, parent cell), all-time/all-direction  (res 2/4/6/8/10)
+--   agg_by_dir: per (resolution=10, direction_bin, parent cell)
 -- Additive columns sum; m2 uses the pooled-variance correction (a plain sum is wrong across
 -- groups); the speed tdigest unions. m2 is stored but the coarse read path doesn't consume it.
--- One-shot full rebuild (TRUNCATE + INSERT); fast (a GROUP BY over km_h3_agg_v2, no beadwork).
-CREATE TABLE IF NOT EXISTS km_h3_agg_all_v2    (LIKE km_h3_agg_all    INCLUDING ALL);
-CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir_v2 (LIKE km_h3_agg_by_dir INCLUDING ALL);
+-- One-shot full rebuild (TRUNCATE + INSERT); fast (a GROUP BY over km_h3_agg, no beadwork).
 -- signed accel tdigest rolls up too (symmetric hard-accel/hard-brake shares at coarse zoom)
-ALTER TABLE km_h3_agg_all_v2 ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
+ALTER TABLE km_h3_agg_all ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
 
-CREATE OR REPLACE FUNCTION km_h3_v2_build_prerolls() RETURNS void LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION km_h3_build_prerolls() RETURNS void LANGUAGE plpgsql AS $$
 DECLARE r smallint;
 BEGIN
-  TRUNCATE km_h3_agg_all_v2;
+  TRUNCATE km_h3_agg_all;
   FOREACH r IN ARRAY ARRAY[2,4,6,8,10]::smallint[] LOOP
-    INSERT INTO km_h3_agg_all_v2
+    INSERT INTO km_h3_agg_all
       (resolution, cell, n, t, sum_speed, m2, t_digest_state, a_digest_state,
        sum_dist, sum_a_dt, sum_a2_dt, brake_t)
     SELECT r,
@@ -25,19 +23,19 @@ BEGIN
                     - power(sum(sum_speed),2)/nullif(sum(t),0), 0),   -- pooled variance sum
            tdigest(t_digest_state), tdigest(a_digest_state),
            sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
-    FROM km_h3_agg_v2
+    FROM km_h3_agg
     GROUP BY h3_cell_to_parent(h3_index::h3index, r);
   END LOOP;
 
-  TRUNCATE km_h3_agg_by_dir_v2;
-  INSERT INTO km_h3_agg_by_dir_v2 (resolution, direction_bin, cell, n, t, sum_speed)
+  TRUNCATE km_h3_agg_by_dir;
+  INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
   SELECT 10::smallint, direction_bin,
          h3_cell_to_parent(h3_index::h3index, 10)::bigint,
          sum(n), sum(t), sum(sum_speed)
-  FROM km_h3_agg_v2
+  FROM km_h3_agg
   GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10);
 END $$;
 
--- One-shot full build:  SELECT km_h3_v2_build_prerolls();
--- Live ticks keep these tables current incrementally (km_h3_v2_ingest_chunk upserts them);
+-- One-shot full build:  SELECT km_h3_build_prerolls();
+-- Live ticks keep these tables current incrementally (km_h3_ingest_chunk upserts them);
 -- the full build is for cold starts and post-rebuild refresh.

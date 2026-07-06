@@ -73,7 +73,7 @@ async function fupostaDataLag(): Promise<{
 	const FRESH_S = 86400;
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
-			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_agg_v2)) AS h3_front,
+			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_agg)) AS h3_front,
 			        EXTRACT(EPOCH FROM max(d.last_fixtime)) AS target,
 			        count(*) FILTER (WHERE d.h3_enabled) AS n
 			 FROM km_devices d WHERE d.h3_enabled`
@@ -92,7 +92,7 @@ async function fupostaDataLag(): Promise<{
 		return {
 			health,
 			detail: {
-				source: 'derived · km_h3_agg_v2 freshness',
+				source: 'derived · km_h3_agg freshness',
 				h3_enabled_devices: enabled,
 				latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
 			}
@@ -101,7 +101,7 @@ async function fupostaDataLag(): Promise<{
 		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { health: 'stale', detail: { source: 'derived · km_h3_agg_v2 freshness' } };
+		return { health: 'stale', detail: { source: 'derived · km_h3_agg freshness' } };
 	}
 }
 
@@ -159,7 +159,7 @@ export interface TableStatus {
 // Tables that live in kalamaps_db — the pipeline: loader buffer -> pruner
 // archive -> h3 aggregate. km_h3_agg is the always-present consumer-facing table
 // (km_h3_stats is heavy-mode only and would read empty in light).
-const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg_v2'];
+const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
 
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
@@ -171,7 +171,7 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		let latest: string | null = null;
 		try {
 			// km_h3_agg keeps highest_fixtime (per-cell), not a row fixtime
-			const col = name === 'km_h3_agg_v2' ? 'highest_fixtime' : 'fixtime';
+			const col = name === 'km_h3_agg' ? 'highest_fixtime' : 'fixtime';
 			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(${col}) AS m FROM ${name}`);
 			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
 		} catch {
@@ -251,13 +251,14 @@ export async function backfillProgress(
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
-		        -- h3 freshness in TIME: the oldest clean row not yet ingested IS the ingest
-		        -- frontier (ingestor fetches ORDER BY id ASC and marks contiguously, so the
-		        -- done set is an id-prefix; stationary/below-MIN_SPEED points get marked too,
-		        -- so a parked device has nothing pending). One index seek via km_positions_h3_pending_idx.
-		        EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_positions p2
+		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
+		        -- the ingest frontier (the ingestor consumes km_pruned in id order; the cursor
+		        -- in system_cursors is the done-prefix bound).
+		        EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
 		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
-		              AND p2.is_spike = false AND p2.h3_ingested = false
+		              AND p2.id > COALESCE((SELECT sc.last_pos_id FROM system_cursors sc
+		                  WHERE sc.worker_name = 'h3' AND sc.server_id = d.server_id
+		                    AND sc.device_id = d.device_id), 0)
 		            ORDER BY p2.id ASC LIMIT 1))             AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id

@@ -75,11 +75,11 @@ def db():
 
 
 def _seed_light(cur, bins=(0, 3)):
-    """km_h3_agg_v2 rows over the gates (T2=30/T3=25): tier 2 must win in light.
+    """km_h3_agg rows over the gates (T2=30/T3=25): tier 2 must win in light.
     direction_bin 0 is deliberate — pre-fix it surfaced as tier=0 (KeyError)."""
     for b in bins:
         cur.execute(
-            """INSERT INTO km_h3_agg_v2
+            """INSERT INTO km_h3_agg
                  (h3_index, hour_of_day, direction_bin, n, t, sum_speed, m2,
                   sum_cos, sum_sin, lowest_fixtime, highest_fixtime, t_digest_state)
                VALUES (%s, %s, %s, 100, 500.0, 10000.0, 50.0, 400.0, 100.0,
@@ -111,7 +111,7 @@ def test_mode_c_heavy_tier_and_direction_come_back_unswapped(db):
     cur = db.cursor()
     for b in (0, 3):
         cur.execute(
-            """INSERT INTO km_h3_stats_v2
+            """INSERT INTO km_h3_stats
                  (server_id, h3_index, time_bin, direction_bin, device_id, n, t,
                   sum_speed, m2, sum_cos, sum_sin, lowest_fixtime, highest_fixtime,
                   highest_pos_id, t_digest_state)

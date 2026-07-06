@@ -46,14 +46,7 @@ export const extruded = writable<boolean>(true);
 export const showHeatmap = writable<boolean>(true);
 
 /**
- * H3 data source:
- *   'v2' = km_h3_agg_v2 line-hex (occupancy/dist/accel) — the LIVE path, default
- *   'v1' = the frozen pre-cutover km_h3_agg set, kept for comparison
- */
-export const dataSource = writable<'v1' | 'v2'>('v2');
-
-/**
- * Speed band (km/h) for v2 occupancy height: column height counts only time spent moving
+ * Speed band (km/h) for occupancy height: column height counts only time spent moving
  * inside [floor, ceil]. floor 0 + ceil 200 = total occupancy; floor 2 = moving-only
  * (v1's old ingest filter, recovered live); a narrow band isolates one speed regime
  * (e.g. 10-30 cycling). Query-time on the time-weighted tdigest CDF — no rebuild.
