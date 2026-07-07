@@ -16,6 +16,7 @@ FROM   km_h3_agg_all
 WHERE  resolution = 10
   AND  cell = ANY(%s)
   AND  n >= %s
+  AND  sum_speed > 0
   AND  sum_speed / NULLIF(t, 0) <= %s
 """
 
@@ -26,6 +27,7 @@ FROM   km_h3_agg_all
 WHERE  resolution = 8
   AND  cell = ANY(%s)
   AND  n >= %s
+  AND  sum_speed > 0
   AND  sum_speed / NULLIF(t, 0) <= %s
 """
 
@@ -35,6 +37,7 @@ FROM   km_h3_agg_by_dir
 WHERE  resolution = 10
   AND  cell = ANY(%s)
   AND  n >= %s
+  AND  sum_speed > 0
   AND  sum_speed / NULLIF(t, 0) <= %s
 """
 

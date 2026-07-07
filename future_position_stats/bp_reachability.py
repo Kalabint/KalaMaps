@@ -86,8 +86,10 @@ def reachability():
                             base_spd = alldir_spd
                     else:
                         base_spd = alldir_spd
+                    if not base_spd or base_spd <= 0:
+                        continue  # zero-mean cell: no traversal evidence = wall
                     # Jensen correction: E[t] ≥ dist/E[v]; penalty ∝ CV²
-                    speed_kmh = base_spd / (1.0 + min(cv2, 2.0))
+                    speed_kmh = base_spd / (1.0 + min(cv2 or 0.0, 2.0))
                     dist_m = h3_utils.haversine_m(clon, clat, nlon, nlat)
                     new_cost = cost + (dist_m / 1000.0) / speed_kmh * 60.0
                     if new_cost <= minutes:
