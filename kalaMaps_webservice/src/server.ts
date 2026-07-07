@@ -116,6 +116,25 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	const clientIp = req.socket.remoteAddress;
 	console.log(`WSS: WebSocket upgrade request from ${clientIp}`);
 
+	// Same-origin guard (CSWSH defense-in-depth on top of the SameSite=Lax cookie).
+	// Browsers always send Origin on a WS handshake, set to the page origin; a
+	// cross-site new WebSocket() therefore fails host match here. A missing Origin
+	// (non-browser client) is allowed — CSWSH is a browser-only attack. Behind a
+	// TLS-terminating proxy that rewrites Host, set X-Forwarded-Host or relax this.
+	const origin = req.headers.origin;
+	if (origin) {
+		let originHost: string | null = null;
+		try {
+			originHost = new URL(origin).host;
+		} catch {
+			originHost = null;
+		}
+		if (originHost !== req.headers.host) {
+			reject(socket, 403, 'Forbidden', clientIp);
+			return;
+		}
+	}
+
 	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
 	const sessionToken = parseCookies(req.headers.cookie)[SESSION_COOKIE];
 	if (!sessionToken) {

@@ -2,6 +2,10 @@ import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { zoomToResolution } from '$lib/server/h3Resolution';
+
+// AUTHZ (by design): session-gated, NOT device-gated. Reads the device-blind h3
+// aggregates (all devices folded together) — a shared fleet-wide statistical
+// resource, intentionally not per-tenant. Any authenticated session is entitled.
 import { kmQuery, kmQueryLong } from '$lib/server/storage/kalamapsDb';
 
 function currentHourOfWeek(): number {

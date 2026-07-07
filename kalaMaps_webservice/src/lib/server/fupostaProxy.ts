@@ -7,6 +7,13 @@ import { logger, genReqId } from '$lib/logger';
  * stats service are the same handler — validate params, build the upstream
  * URL, forward, pass upstream errors through with their status, 502 when the
  * service is unreachable. Route-specific body validation stays in the routes.
+ *
+ * AUTHZ (by design): these endpoints are session-gated but NOT device-gated.
+ * They serve the DEVICE-BLIND h3 aggregates (every device folded together) —
+ * a shared, fleet-wide statistical resource, intentionally not isolated per
+ * server/tenant. Any authenticated user is entitled to it: logging in (OIDC or
+ * local) IS the entitlement. Do not add per-device filtering here (there is no
+ * device dimension in the aggregate tables to filter on).
  */
 
 /** GET proxy: forwards `required` + present `optional` query params to `path`. */

@@ -123,6 +123,11 @@ export async function updateUser(
 			fields.passwordHash ?? null
 		]
 	);
+	// A password change must not leave stolen sessions valid for their 7-day
+	// sliding window — revoke all of the user's sessions on a password write.
+	if (fields.passwordHash) {
+		await kmQuery('DELETE FROM km_sessions WHERE user_id = $1', [id]);
+	}
 }
 
 /** Focused flag update for the inline table toggle — leaves all other fields intact
