@@ -12,13 +12,8 @@
 	import { get } from 'svelte/store';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
-	import {
-		PrefetchManager,
-		buildTileUrls,
-		viewportCenterTiles,
-		viewportAllTiles
-	} from '$lib/utils/h3Prefetch';
-	import type { ResolutionBreakpoint } from '$lib/utils/h3Prefetch';
+	import { PrefetchManager, buildTileUrls } from '$lib/utils/h3Prefetch';
+	import { currentDeckTiles } from '$lib/utils/tileCache';
 	import type { SessionUser } from '$lib/types';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -49,12 +44,9 @@
 
 	interface PageData {
 		user: SessionUser;
-		resolutionBreakpoints?: ResolutionBreakpoint[];
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 	export let data: PageData;
-
-	const resolutionBreakpoints: ResolutionBreakpoint[] = data.resolutionBreakpoints ?? [];
 
 	// ── Time label ───────────────────────────────────────────────────────────
 	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -253,20 +245,25 @@
 			return;
 		}
 
+		// Warm EXACTLY the tiles deck requested (currentDeckTiles); on first mount
+		// deck hasn't fetched yet — retry until its indices exist.
+		const tiles = currentDeckTiles();
+		if (tiles.length === 0) {
+			warmCollapseMode = ''; // let the retry pass the change guard
+			setTimeout(() => maybeRestartWarm(get(collapseMode), get(selectedDirectionBin)), 600);
+			return;
+		}
+
 		const maxBin = collapse === 'day' ? 23 : 167;
 		resetLoadedBins(maxBin + 1);
-		const z = Math.round(map.getZoom());
-		const tiles = viewportCenterTiles(map, z);
 		const order = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
 		prefetcher.startWarm(
 			$selectedTimeBin,
 			maxBin,
 			tiles,
-			z,
 			collapse,
 			dir,
 			order,
-			resolutionBreakpoints,
 			$speedFloor,
 			$speedCeil,
 			$accelThresh
@@ -279,8 +276,7 @@
 		if (!prefetcher || !map) return;
 		prefetcher.schedule(200, (signal) => {
 			if (!map) return;
-			const z = Math.round(map.getZoom());
-			const tiles = viewportCenterTiles(map, z);
+			const tiles = currentDeckTiles();
 			const maxBin = mode === 'day' ? 23 : 167;
 			const wrap = (b: number) => ((b % (maxBin + 1)) + maxBin + 1) % (maxBin + 1);
 			for (const d of [-4, -3, -2, -1, 1, 2, 3, 4]) {
@@ -289,10 +285,8 @@
 					buildTileUrls(
 						[b],
 						tiles,
-						z,
 						mode,
 						$selectedDirectionBin,
-						resolutionBreakpoints,
 						$speedFloor,
 						$speedCeil,
 						$accelThresh
@@ -309,10 +303,8 @@
 						buildTileUrls(
 							[b],
 							tiles,
-							z,
 							mode,
 							$selectedDirectionBin,
-							resolutionBreakpoints,
 							$speedFloor,
 							$speedCeil,
 							$accelThresh
@@ -334,17 +326,14 @@
 		if (!prefetcher || !map || dir === null) return;
 		prefetcher.schedule(200, (signal) => {
 			if (!map) return;
-			const z = Math.round(map.getZoom());
-			const tiles = viewportCenterTiles(map, z);
+			const tiles = currentDeckTiles();
 			const adjacent = [(dir + 10) % 12, (dir + 11) % 12, (dir + 1) % 12, (dir + 2) % 12];
 			const urls = adjacent.flatMap((d) =>
 				buildTileUrls(
 					[$selectedTimeBin],
 					tiles,
-					z,
 					$collapseMode,
 					d,
-					resolutionBreakpoints,
 					$speedFloor,
 					$speedCeil,
 					$accelThresh
@@ -358,51 +347,18 @@
 
 	function prefetchViewport() {
 		if (!prefetcher || !map || $collapseMode === 'all') return;
-		const z = Math.round(map.getZoom());
-
-		// Immediately fetch current bin for all visible tiles
-		const allTiles = viewportAllTiles(map, z);
-		prefetcher.fetch(
-			buildTileUrls(
-				[$selectedTimeBin],
-				allTiles,
-				z,
-				$collapseMode,
-				$selectedDirectionBin,
-				resolutionBreakpoints,
-				$speedFloor,
-				$speedCeil,
-				$accelThresh
-			),
-			new AbortController().signal
-		);
-
-		// After pan/zoom settles: reset progress bar and restart warm for new viewport
+		// Deck fetches (and caches) the new viewport's current-bin tiles itself via
+		// getTileData; only the OTHER bins need re-warming after the move settles.
 		if (viewportWarmTimer) clearTimeout(viewportWarmTimer);
 		viewportWarmTimer = setTimeout(() => {
 			viewportWarmTimer = null;
 			// Re-read the live store: it may have changed during the 400ms timer.
 			const collapseNow = get(collapseMode);
 			if (!map || !prefetcher || collapseNow === 'all') return;
-			const collapse = collapseNow;
-			const maxBin = collapse === 'day' ? 23 : 167;
-			const newZ = Math.round(map.getZoom());
-			const centerTiles = viewportCenterTiles(map, newZ);
-			prefetcher.cancel();
-			resetLoadedBins(maxBin + 1);
-			const order2 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-			prefetcher.startWarm(
-				$selectedTimeBin,
-				maxBin,
-				centerTiles,
-				newZ,
-				collapse,
-				$selectedDirectionBin,
-				order2,
-				resolutionBreakpoints
-			);
-			warmCollapseMode = collapseNow;
-			warmDirectionBin = $selectedDirectionBin;
+			// Force a restart for the new viewport's deck tiles (incl. the retry path
+			// while deck is still fetching them).
+			warmCollapseMode = '';
+			maybeRestartWarm(collapseNow, get(selectedDirectionBin));
 		}, 400);
 	}
 
@@ -449,7 +405,6 @@
 					visible: true,
 					props: {
 						data: h3CellsTileUrl,
-						resolutionBreakpoints,
 						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {
@@ -499,24 +454,9 @@
 			// so this only affects near zoom. Scoped to this page; the main map keeps them.
 			if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', 'none');
 			if (prefetcher && $collapseMode !== 'all') {
-				const collapse = $collapseMode as 'none' | 'day';
-				const maxBin = collapse === 'day' ? 23 : 167;
-				const z = Math.round(m.getZoom());
-				const tiles = viewportCenterTiles(m, z);
-				resetLoadedBins(maxBin + 1);
-				const order3 = collapse === 'none' ? weekWarmOrder(hourBin) : undefined;
-				prefetcher.startWarm(
-					$selectedTimeBin,
-					maxBin,
-					tiles,
-					z,
-					collapse,
-					$selectedDirectionBin,
-					order3,
-					resolutionBreakpoints
-				);
-				warmCollapseMode = $collapseMode;
-				warmDirectionBin = $selectedDirectionBin;
+				// maybeRestartWarm retries until deck's first tiles are recorded.
+				warmCollapseMode = '';
+				maybeRestartWarm($collapseMode, $selectedDirectionBin);
 			}
 			if (progressCanvas) {
 				progressCanvas.width = progressCanvas.offsetWidth || 208;

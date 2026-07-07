@@ -10,6 +10,7 @@
 	import { MapboxOverlay } from '@deck.gl/mapbox';
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
+	import { tileParseCache, recordDeckTile } from '$lib/utils/tileCache';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
@@ -143,9 +144,30 @@
 				const hexExtruded = commonProps.extruded ?? false;
 				const hexElevScale = commonProps.elevationScale ?? 1;
 				const hexOpacity = commonProps.opacity ?? 0.7;
+				const tileTemplate = String(commonProps.data);
 				return new TileLayer({
 					id: config.id,
 					data: commonProps.data,
+					// Cache-first tile fetch: the prefetcher warms tileParseCache with
+					// EXACTLY these URLs (it mirrors the indices recorded here), so bin
+					// scrubs over warmed data cost zero network. Without this override
+					// the cache had no reader at all.
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+					getTileData: async (tile: any) => {
+						const { x, y, z } = tile.index;
+						recordDeckTile(z, x, y);
+						const url = tileTemplate
+							.replace('{z}', String(z))
+							.replace('{x}', String(x))
+							.replace('{y}', String(y));
+						const cached = tileParseCache.get(url);
+						if (cached) return cached;
+						const resp = await fetch(url, { credentials: 'include', signal: tile.signal });
+						if (!resp.ok) return [];
+						const data = (await resp.json()) as unknown[];
+						tileParseCache.set(url, data);
+						return data;
+					},
 					pickable: commonProps.pickable ?? true,
 					autoHighlight: commonProps.autoHighlight ?? true,
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],

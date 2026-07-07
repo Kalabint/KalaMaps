@@ -1,9 +1,6 @@
-import { tileXY } from './tileUtils';
-import { tileParseCache, snapZoomFromBreakpoints } from './tileCache';
-import type { ResolutionBreakpoint } from './tileCache';
-import type maplibregl from 'maplibre-gl';
+import { tileParseCache, type TileIndex } from './tileCache';
 
-export type { ResolutionBreakpoint };
+export type { TileIndex };
 
 /**
  * Manages prefetch requests for H3 tile data.
@@ -17,9 +14,9 @@ export type { ResolutionBreakpoint };
  *
  * cancel() aborts everything — call on mode/direction/viewport context changes.
  *
- * Every successful fetch is parsed and stored in tileParseCache so that
- * DeckGL's getTileData override can serve the data instantly without a
- * re-fetch or re-parse on bin change.
+ * Every successful fetch is parsed and stored in tileParseCache; DeckGL's
+ * getTileData (DeckGLOverlay) serves bin changes from that cache. Tile indices
+ * MUST come from currentDeckTiles() so warm URLs equal foreground URLs.
  */
 export class PrefetchManager {
 	private controllers = new Set<AbortController>();
@@ -91,6 +88,16 @@ export class PrefetchManager {
 		}
 		let remaining = urls.length;
 		for (const u of urls) {
+			// Already warmed (e.g. deck itself fetched it) — skip the network.
+			if (tileParseCache.has(u)) {
+				if (trackPending) {
+					this.pending = Math.max(0, this.pending - 1);
+					this.notify();
+				}
+				remaining--;
+				if (remaining === 0 && bin !== undefined && !signal.aborted) this.onBinLoaded?.(bin);
+				continue;
+			}
 			globalThis
 				.fetch(u, { method: 'GET', credentials: 'include', signal })
 				.then(async (resp) => {
@@ -122,12 +129,10 @@ export class PrefetchManager {
 	startWarm(
 		currentBin: number,
 		maxBin: number,
-		tiles: [number, number][],
-		z: number,
+		tiles: TileIndex[],
 		collapse: 'none' | 'day',
 		dirBin: number | null,
 		customOrder?: number[],
-		breakpoints?: ResolutionBreakpoint[],
 		speedFloor = 0,
 		speedCeil = 200,
 		accelThresh = 2.5
@@ -151,15 +156,11 @@ export class PrefetchManager {
 		}
 
 		for (const bin of ordered) {
-			// BUG FIX: the warm loop used to omit the slider params, so warmed cache
-			// entries never matched foreground URLs when sliders were off-default.
 			const urls = buildTileUrls(
 				[bin],
 				tiles,
-				z,
 				collapse,
 				dirBin,
-				breakpoints,
 				speedFloor,
 				speedCeil,
 				accelThresh
@@ -174,20 +175,15 @@ export class PrefetchManager {
 }
 
 /**
- * Build tile URLs for the given time bins, tile coords, zoom, and filter params.
- *
- * When breakpoints are provided the zoom is snapped to the band's canonical
- * (lowest) zoom level and tile x/y are mapped to the parent tile.  Multiple
- * viewport tiles within the same resolution band collapse to the same URL so
- * the browser HTTP cache and tileParseCache both deduplicate automatically.
+ * Build tile URLs for the given time bins and DECK tile indices. Param order
+ * mirrors the page's h3CellsTileUrl template exactly — the cache is keyed by
+ * the full URL string, so any drift (order, presence, zoom) is a silent miss.
  */
 export function buildTileUrls(
 	bins: number[],
-	tiles: [number, number][],
-	z: number,
+	tiles: TileIndex[],
 	collapse: 'none' | 'day' | 'all',
 	directionBin: number | null,
-	breakpoints?: ResolutionBreakpoint[],
 	speedFloor = 0,
 	speedCeil = 200,
 	accelThresh = 2.5
@@ -198,49 +194,10 @@ export function buildTileUrls(
 		speedFloor > 0 || speedCeil < 200 ? `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}` : '';
 	const threshStr = accelThresh !== 2.5 ? `&accel_thresh=${accelThresh}` : '';
 
-	// Compute the set of (snapped) parent tile coords, deduplicated.
-	let parentTiles: [number, number, number][]; // [sz, sx, sy]
-
-	if (breakpoints && breakpoints.length > 0) {
-		const sz = snapZoomFromBreakpoints(z, breakpoints);
-		const scale = Math.pow(2, z - sz);
-		const seen = new Set<string>();
-		parentTiles = [];
-		for (const [tx, ty] of tiles) {
-			const sx = Math.floor(tx / scale);
-			const sy = Math.floor(ty / scale);
-			const key = `${sx},${sy}`;
-			if (!seen.has(key)) {
-				seen.add(key);
-				parentTiles.push([sz, sx, sy]);
-			}
-		}
-	} else {
-		parentTiles = tiles.map(([tx, ty]) => [z, tx, ty]);
-	}
-
 	return bins.flatMap((b) =>
-		parentTiles.map(
-			([sz, sx, sy]) =>
-				`/api/h3-cells/${sz}/${sx}/${sy}?time_bin=${b}${colStr}${dirStr}${floorStr}${threshStr}`
+		tiles.map(
+			({ z, x, y }) =>
+				`/api/h3-cells/${z}/${x}/${y}?time_bin=${b}${colStr}${dirStr}${floorStr}${threshStr}`
 		)
 	);
-}
-
-/** 3×3 grid of tile coords centred on the map's current centre. */
-export function viewportCenterTiles(map: maplibregl.Map, z: number): [number, number][] {
-	const [cx, cy] = tileXY(map.getCenter().lng, map.getCenter().lat, z);
-	const tiles: [number, number][] = [];
-	for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) tiles.push([cx + dx, cy + dy]);
-	return tiles;
-}
-
-/** All tiles visible in the current map viewport. */
-export function viewportAllTiles(map: maplibregl.Map, z: number): [number, number][] {
-	const bounds = map.getBounds();
-	const [x0, y0] = tileXY(bounds.getWest(), bounds.getNorth(), z);
-	const [x1, y1] = tileXY(bounds.getEast(), bounds.getSouth(), z);
-	const tiles: [number, number][] = [];
-	for (let tx = x0; tx <= x1; tx++) for (let ty = y0; ty <= y1; ty++) tiles.push([tx, ty]);
-	return tiles;
 }

@@ -1,9 +1,7 @@
 /**
- * Single source of truth for H3 resolution bands.
- *
- * Both the h3-cells tile endpoint and the h3-resolution-config endpoint import
- * from here.  The frontend fetches the config endpoint once and derives the same
- * snap logic client-side — no duplicated constants that can drift.
+ * Single source of truth for H3 resolution bands (h3-cells tile endpoint).
+ * Server-side only: the client no longer snaps zooms — deck's own tile
+ * requests are the URL source of truth (see utils/tileCache.ts).
  */
 
 export interface ResolutionBreakpoint {

@@ -3,7 +3,7 @@ import { viewStateStore } from '$lib/stores/viewState';
 import { parseViewStateParams } from '$lib/utils/viewStateUrl';
 
 /** @type {import('./$types').PageLoad} */
-export async function load({ url, fetch }) {
+export async function load({ url }) {
 	const { initialViewState, timeRange, deviceIds, view, lon, lat, zoom, pitch, bearing } =
 		parseViewStateParams(url);
 
@@ -21,13 +21,5 @@ export async function load({ url, fetch }) {
 		});
 	}
 
-	let resolutionBreakpoints: unknown[] = [];
-	try {
-		const configResp = await fetch('/api/h3-resolution-config');
-		if (configResp.ok) resolutionBreakpoints = await configResp.json();
-	} catch {
-		// Non-fatal: fall back to no-snap behaviour (correct, just suboptimal).
-	}
-
-	return { initialViewState, timeRange, deviceIds, view, resolutionBreakpoints };
+	return { initialViewState, timeRange, deviceIds, view };
 }
