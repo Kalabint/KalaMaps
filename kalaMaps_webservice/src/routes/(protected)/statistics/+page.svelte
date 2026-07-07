@@ -567,6 +567,13 @@
 		{/snippet}
 
 		{#snippet panel()}
+			<!-- Statistics is the tools hub: h3 heatmap below; sibling analysis tools here. -->
+			<div class="tools-row">
+				<a class="tool-link" href="/travel-time">
+					<span class="material-icons">water_drop</span>
+					Travel time (floodfill)
+				</a>
+			</div>
 			{#if thresholdsOpen}
 				<div class="placeholder-pane">
 					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
@@ -1040,5 +1047,28 @@
 
 	:global(.maplibregl-canvas) {
 		outline: none;
+	}
+	.tools-row {
+		display: flex;
+		gap: 8px;
+		padding: 6px 10px;
+		border-bottom: 1px solid var(--km-border, #333);
+	}
+	.tool-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12.5px;
+		color: var(--km-text, #ddd);
+		text-decoration: none;
+		padding: 4px 8px;
+		border: 1px solid var(--km-border, #333);
+		border-radius: 6px;
+	}
+	.tool-link:hover {
+		border-color: var(--km-accent, #4a9);
+	}
+	.tool-link .material-icons {
+		font-size: 15px;
 	}
 </style>
