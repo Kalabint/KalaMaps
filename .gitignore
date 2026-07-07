@@ -47,3 +47,6 @@ __pycache__/
 .venv/
 
 # Exploratory work (not core to the app)
+
+# network override (external kalamaps_backend) — never deploy
+docker-compose.override.yml

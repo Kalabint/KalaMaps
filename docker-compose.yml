@@ -101,5 +101,7 @@ services:
 networks:
   kalamaps_network:
     driver: bridge
+  # Hosts with a co-located Traccar re-point this at its shared network via a
+  # docker-compose.override.yml (external: true, name: kalamaps_backend).
   kalamaps_backend:
-    external: true
+    driver: bridge
