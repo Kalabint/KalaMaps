@@ -17,6 +17,8 @@ export interface SessionUser {
 	email: string;
 	isAdmin: boolean;
 	oidcSub: string | null;
+	/** IdP issuer the account was provisioned by (login provenance); null = local. */
+	oidcIssuer: string | null;
 }
 
 export interface AuthResponse {

@@ -15,37 +15,40 @@ export function processData() {
 	updateScatterplotData();
 }
 
-function updateScatterplotData() {
-	const currentLiveData = get(LiveData);
+interface TrailPoint {
+	position: number[];
+	size: number;
+	color: number[];
+	timestamp: string | undefined;
+}
 
-	if (!currentLiveData.positions || Object.keys(currentLiveData.positions).length === 0) {
-		return; // No positions to process
-	}
-
-	// Get the latest position objects for all devices
-	const livePositions = Object.values(currentLiveData.positions);
-
-	// Map only the new points received (latest for each device)
-	const newPoints = livePositions.map((position) => ({
-		position: [position.longitude, position.latitude],
+function toTrailPoint(p: { longitude: number; latitude: number; fixTime?: string }): TrailPoint {
+	return {
+		position: [p.longitude, p.latitude],
 		size: 5, // Constant size
 		color: [255, 0, 0, 255], // Constant color
-		timestamp: position.fixTime // Ensure timestamp is included
-	}));
+		timestamp: p.fixTime // Ensure timestamp is included
+	};
+}
 
+// Prune cadence: the age filter is O(n) with a Date parse per point — at the
+// sizing envelope (200 devices x 10 min x 1 fix/s ~ 120k points) running it on
+// every append janks the main thread. Appends are cheap pushes; the prune runs
+// at most once per interval.
+const PRUNE_INTERVAL_MS = 30_000;
+let _lastPrune = 0;
+
+/** Append points to the trail; prune older than MAX_TRAIL_AGE_MS on an interval. */
+function appendTrailPoints(newPoints: TrailPoint[]) {
 	scatterplot_data.update((currentData) => {
-		// Append new points
 		const combinedData = [...currentData, ...newPoints];
-
 		const now = Date.now();
-
-		// Filter to keep only points within the last hour
-		const filteredData = combinedData.filter((point) => {
+		if (now - _lastPrune < PRUNE_INTERVAL_MS) return combinedData;
+		_lastPrune = now;
+		return combinedData.filter((point) => {
 			try {
-				// Ensure timestamp exists before trying to parse
 				if (!point?.timestamp) return false;
 				const pointTimestamp = new Date(point.timestamp).getTime();
-				// Check if timestamp is valid and within the allowed age
 				return !isNaN(pointTimestamp) && now - pointTimestamp <= MAX_TRAIL_AGE_MS;
 			} catch (e) {
 				console.warn(
@@ -56,8 +59,46 @@ function updateScatterplotData() {
 				return false; // Discard points with bad timestamps
 			}
 		});
-		return filteredData;
 	});
+}
+
+/**
+ * Seed the trail from /api/live-bridge — the recent window between the
+ * pruned/MVT layer and the first live WS frame. Trail ONLY: the marker comes
+ * from Traccar's WS keyframe on connect, and writing bridge data into LiveData
+ * could clobber a newer live fix with an older bridged one.
+ */
+// Last fixTime appended per device: with many devices online, every LiveData
+// tick used to re-append EVERY device's latest point, moved or not — the trail
+// grew by fleet-size per frame. Only changed fixes append now.
+const _lastAppended: Record<number, string> = {};
+
+export function seedTrail(
+	positions: { deviceId?: number; longitude: number; latitude: number; fixTime?: string }[]
+): void {
+	if (!positions?.length) return;
+	appendTrailPoints(positions.map(toTrailPoint));
+	// The seed contains each device's newest fix (time-ordered payload) — record
+	// it so the first live tick doesn't re-append the same point.
+	for (const p of positions) {
+		if (p.deviceId != null && p.fixTime) _lastAppended[p.deviceId] = p.fixTime;
+	}
+}
+
+function updateScatterplotData() {
+	const currentLiveData = get(LiveData);
+
+	if (!currentLiveData.positions || Object.keys(currentLiveData.positions).length === 0) {
+		return; // No positions to process
+	}
+
+	// Append only devices whose fix actually advanced since the last append.
+	const changed = Object.values(currentLiveData.positions).filter(
+		(p) => p.fixTime && _lastAppended[p.deviceId] !== p.fixTime
+	);
+	if (changed.length === 0) return;
+	for (const p of changed) _lastAppended[p.deviceId] = p.fixTime!;
+	appendTrailPoints(changed.map(toTrailPoint));
 }
 
 function extractLatLonPerDevice() {

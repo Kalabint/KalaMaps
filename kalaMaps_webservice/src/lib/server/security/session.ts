@@ -34,6 +34,7 @@ interface SessionRow {
 	email: string;
 	is_admin: boolean;
 	oidc_sub: string | null;
+	oidc_issuer: string | null;
 	expires_at: Date;
 }
 
@@ -45,7 +46,7 @@ interface SessionRow {
 export async function validateSession(token: string): Promise<SessionUser | null> {
 	const tokenHash = hashToken(token);
 	const r = await kmQuery<SessionRow>(
-		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, s.expires_at
+		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, u.oidc_issuer, s.expires_at
 		 FROM km_sessions s
 		 JOIN km_users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
@@ -69,7 +70,8 @@ export async function validateSession(token: string): Promise<SessionUser | null
 		name: row.name,
 		email: row.email,
 		isAdmin: row.is_admin,
-		oidcSub: row.oidc_sub
+		oidcSub: row.oidc_sub,
+		oidcIssuer: row.oidc_issuer
 	};
 }
 

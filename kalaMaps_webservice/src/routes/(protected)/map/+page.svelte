@@ -45,7 +45,7 @@
 
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
-	import { processData } from '$lib/utils/live/dataProcessing';
+	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
 
 	// Define structure matching the layout load return
 	interface FrontendDevice {
@@ -414,6 +414,13 @@
 			deviceData.set({});
 			selectedDevices.clear();
 		}
+
+		// Live-trail bridge: seed the recent window the map is otherwise blind to
+		// (newer than MVT, older than the first WS frame). Best-effort, trail only.
+		fetch('/api/live-bridge')
+			.then((res) => (res.ok ? res.json() : { positions: [] }))
+			.then((bridge) => seedTrail(bridge.positions ?? []))
+			.catch(() => {});
 	});
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {

@@ -66,6 +66,8 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
 export interface RelayTarget {
 	serverId: string;
 	wsUrl: string;
+	/** Traccar REST base WITH /api (loader convention) — same host the ws URL uses. */
+	restApiBase: string;
 	serviceToken: string;
 }
 
@@ -101,7 +103,12 @@ export async function resolveTraccarRelay(oidcIssuer: string): Promise<RelayTarg
 		.replace(/\/api$/, '');
 	if (!/^https?:\/\//.test(base)) return null;
 	const wsUrl = base.replace(/^http/, 'ws') + '/api/socket';
-	return { serverId: row.server_id, wsUrl, serviceToken: row.service_token };
+	return {
+		serverId: row.server_id,
+		wsUrl,
+		restApiBase: base + '/api',
+		serviceToken: row.service_token
+	};
 }
 
 /**
