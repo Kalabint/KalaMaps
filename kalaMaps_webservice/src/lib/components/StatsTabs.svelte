@@ -9,9 +9,6 @@
 </script>
 
 <nav class="stats-tabs" aria-label="Statistics tools">
-	<a class="hub" href="/statistics" title="All statistics tools">
-		<span class="material-icons">apps</span>
-	</a>
 	{#each tabs as t (t.href)}
 		<a class="tab" class:active={$page.url.pathname === t.href} href={t.href}>{t.label}</a>
 	{/each}
@@ -32,7 +29,6 @@
 		scrollbar-width: none;
 	}
 
-	.hub,
 	.tab {
 		display: flex;
 		align-items: center;
@@ -45,15 +41,6 @@
 		white-space: nowrap;
 	}
 
-	.hub {
-		padding: 0 6px;
-	}
-
-	.hub .material-icons {
-		font-size: 18px;
-	}
-
-	.hub:hover,
 	.tab:hover {
 		color: #fff;
 		background-color: rgba(255, 255, 255, 0.08);
