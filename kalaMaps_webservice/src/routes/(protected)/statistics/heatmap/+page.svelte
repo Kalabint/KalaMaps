@@ -32,7 +32,6 @@
 		selectedDirectionBin,
 		colorMode,
 		extruded,
-		showHeatmap,
 		collapseMode,
 		speedFloor,
 		speedCeil,
@@ -435,7 +434,6 @@
 	$: if ($collapseMode) stopPlay();
 
 	$: h3CellsTileUrl = (() => {
-		if (!$showHeatmap) return null;
 		let u = `/api/h3-cells/{z}/{x}/{y}?time_bin=${$selectedTimeBin}`;
 		if ($collapseMode !== 'none') u += `&collapse=${$collapseMode}`;
 		if ($selectedDirectionBin !== null) u += `&direction_bin=${$selectedDirectionBin}`;
@@ -592,247 +590,236 @@
 				</div>
 			{:else}
 				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
-				<!-- settings live at the panel BOTTOM; the space above is reserved for
-				     future readouts (cell details etc.) -->
-				<div class="panel-spacer"></div>
-				<label class="control-row">
-					<input type="checkbox" bind:checked={$showHeatmap} />
-					<span>Show layer</span>
-				</label>
+				<div class="panel-tabs">
+					<button class:active={panelTab === 'layer'} on:click={() => (panelTab = 'layer')}
+						>Layer</button
+					>
+					<button class:active={panelTab === 'time'} on:click={() => (panelTab = 'time')}
+						>Time</button
+					>
+					<button class:active={panelTab === 'color'} on:click={() => (panelTab = 'color')}
+						>Color</button
+					>
+				</div>
 
-				{#if $showHeatmap}
-					<div class="panel-tabs">
-						<button class:active={panelTab === 'layer'} on:click={() => (panelTab = 'layer')}
-							>Layer</button
-						>
-						<button class:active={panelTab === 'time'} on:click={() => (panelTab = 'time')}
-							>Time</button
-						>
-						<button class:active={panelTab === 'color'} on:click={() => (panelTab = 'color')}
-							>Color</button
-						>
-					</div>
-
-					{#if panelTab === 'layer'}
-						<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
-						<div class="control-section">
-							<div class="floor-row">
-								<span class="section-label">Speed ≥</span>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									step="1"
-									bind:value={floorInput}
-									on:change={() => {
-										if (floorInput > ceilInput) ceilInput = floorInput;
-										speedFloor.set(floorInput);
-										speedCeil.set(ceilInput);
-									}}
-									title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
-								/>
-								<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
-							</div>
-							<div class="floor-row">
-								<span class="section-label">Speed ≤</span>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									step="1"
-									bind:value={ceilInput}
-									on:change={() => {
-										if (ceilInput < floorInput) floorInput = ceilInput;
-										speedFloor.set(floorInput);
-										speedCeil.set(ceilInput);
-									}}
-									title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
-								/>
-								<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
-							</div>
-						</div>
-					{/if}
-
-					{#if panelTab === 'time'}
-						<!-- Collapse mode -->
-						<div class="control-section">
-							<div class="btn-group">
-								<button
-									class="btn"
-									class:active={$collapseMode === 'none'}
-									on:click={() => collapseMode.set('none')}
-									title="Hour of day per day of week">Week</button
-								>
-								<button
-									class="btn"
-									class:active={$collapseMode === 'day'}
-									on:click={() => collapseMode.set('day')}
-									title="Average across all days per hour">24h avg</button
-								>
-								<button
-									class="btn"
-									class:active={$collapseMode === 'all'}
-									on:click={() => collapseMode.set('all')}
-									title="All time — total aggregate">All</button
-								>
-							</div>
-						</div>
-
-						<!-- Time controls (hidden in 'all' mode) -->
-						{#if $collapseMode !== 'all'}
-							<div class="control-section">
-								<!-- Row: label + play button -->
-								<div class="time-row">
-									<span class="section-label">
-										{#if $collapseMode === 'none'}
-											<span class="value-label">{DAYS[selectedDay]}</span>
-											<span style="color:#aaa"> · </span>
-											<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
-										{:else}
-											<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span
-											>
-											<span style="color:#777; font-size:0.85em"> avg</span>
-										{/if}
-									</span>
-									<button
-										class="play-btn"
-										class:playing
-										on:click={togglePlay}
-										title={playing ? 'Pause' : 'Play'}
-									>
-										{#if playing}⏸{:else}▶{/if}
-									</button>
-								</div>
-
-								<!-- Week mode: day slider -->
-								{#if $collapseMode === 'none'}
-									<div class="slider-wrap" style="margin-bottom:4px">
-										<canvas
-											width={208}
-											height={14}
-											class="track-canvas day-track-canvas"
-											style="opacity:0"
-										></canvas>
-										<input
-											type="range"
-											min="0"
-											max="6"
-											bind:value={selectedDay}
-											class="track-input"
-										/>
-									</div>
-									<div class="day-tick-row">
-										{#each DAYS as _d, i (i)}
-											<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
-										{/each}
-									</div>
-								{/if}
-
-								<!-- Hour slider with cache progress canvas underneath -->
-								<div class="slider-wrap">
-									<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
-									></canvas>
-									{#if $collapseMode === 'none'}
-										<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
-									{:else}
-										<input
-											type="range"
-											min="0"
-											max="23"
-											bind:value={$selectedTimeBin}
-											class="track-input"
-										/>
-									{/if}
-								</div>
-								<div class="cache-label">
-									{#if $collapseMode === 'none'}
-										{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
-									{:else}
-										{loadedCount} / 24 bins cached
-									{/if}
-								</div>
-							</div>
-						{/if}
-					{/if}
-
-					{#if panelTab === 'color'}
-						<!-- Color mode -->
-						<div class="control-section">
-							<div class="section-label">Color</div>
-							<div class="btn-group">
-								<button
-									class="btn"
-									class:active={$colorMode === 'speed'}
-									on:click={() => colorMode.set('speed')}>Speed P50</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'spread'}
-									on:click={() => colorMode.set('spread')}
-									title="P90−P50: speed inconsistency">Spread</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'density'}
-									on:click={() => colorMode.set('density')}>Density</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'brake'}
-									on:click={() => colorMode.set('brake')}
-									title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
-									>Braking</button
-								>
-								<button
-									class="btn"
-									class:active={$colorMode === 'accel'}
-									on:click={() => colorMode.set('accel')}
-									title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
-									>Accel</button
-								>
-							</div>
-							{#if $colorMode === 'brake' || $colorMode === 'accel'}
-								<div class="floor-row">
-									<span class="section-label">|a| ≥</span>
-									<input
-										type="range"
-										min="0.5"
-										max="10"
-										step="0.5"
-										bind:value={threshInput}
-										on:change={() => accelThresh.set(threshInput)}
-										title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
-									/>
-									<span class="value-label">{threshInput} m/s²</span>
-								</div>
-							{/if}
-						</div>
-					{/if}
-
-					{#if panelTab === 'layer'}
-						<!-- Extrusion -->
-						<label class="control-row">
-							<input type="checkbox" bind:checked={$extruded} />
-							<span>3D extrusion</span>
-						</label>
-					{/if}
-
-					<!-- Legend -->
+				{#if panelTab === 'layer'}
+					<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
 					<div class="control-section">
-						<div class="legend">
-							<div
-								class="legend-bar"
-								style="background: linear-gradient(to right,
-		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-							></div>
-							<div class="legend-labels">
-								<span>{legendMin}</span>
-								<span>{legendMax}</span>
-							</div>
+						<div class="floor-row">
+							<span class="section-label">Speed ≥</span>
+							<input
+								type="range"
+								min="0"
+								max="200"
+								step="1"
+								bind:value={floorInput}
+								on:change={() => {
+									if (floorInput > ceilInput) ceilInput = floorInput;
+									speedFloor.set(floorInput);
+									speedCeil.set(ceilInput);
+								}}
+								title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
+							/>
+							<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+						</div>
+						<div class="floor-row">
+							<span class="section-label">Speed ≤</span>
+							<input
+								type="range"
+								min="0"
+								max="200"
+								step="1"
+								bind:value={ceilInput}
+								on:change={() => {
+									if (ceilInput < floorInput) floorInput = ceilInput;
+									speedFloor.set(floorInput);
+									speedCeil.set(ceilInput);
+								}}
+								title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
+							/>
+							<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
 						</div>
 					</div>
 				{/if}
+
+				{#if panelTab === 'time'}
+					<!-- Collapse mode -->
+					<div class="control-section">
+						<div class="btn-group">
+							<button
+								class="btn"
+								class:active={$collapseMode === 'none'}
+								on:click={() => collapseMode.set('none')}
+								title="Hour of day per day of week">Week</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'day'}
+								on:click={() => collapseMode.set('day')}
+								title="Average across all days per hour">24h avg</button
+							>
+							<button
+								class="btn"
+								class:active={$collapseMode === 'all'}
+								on:click={() => collapseMode.set('all')}
+								title="All time — total aggregate">All</button
+							>
+						</div>
+					</div>
+
+					<!-- Time controls (hidden in 'all' mode) -->
+					{#if $collapseMode !== 'all'}
+						<div class="control-section">
+							<!-- Row: label + play button -->
+							<div class="time-row">
+								<span class="section-label">
+									{#if $collapseMode === 'none'}
+										<span class="value-label">{DAYS[selectedDay]}</span>
+										<span style="color:#aaa"> · </span>
+										<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
+									{:else}
+										<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span>
+										<span style="color:#777; font-size:0.85em"> avg</span>
+									{/if}
+								</span>
+								<button
+									class="play-btn"
+									class:playing
+									on:click={togglePlay}
+									title={playing ? 'Pause' : 'Play'}
+								>
+									{#if playing}⏸{:else}▶{/if}
+								</button>
+							</div>
+
+							<!-- Week mode: day slider -->
+							{#if $collapseMode === 'none'}
+								<div class="slider-wrap" style="margin-bottom:4px">
+									<canvas
+										width={208}
+										height={14}
+										class="track-canvas day-track-canvas"
+										style="opacity:0"
+									></canvas>
+									<input
+										type="range"
+										min="0"
+										max="6"
+										bind:value={selectedDay}
+										class="track-input"
+									/>
+								</div>
+								<div class="day-tick-row">
+									{#each DAYS as _d, i (i)}
+										<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
+									{/each}
+								</div>
+							{/if}
+
+							<!-- Hour slider with cache progress canvas underneath -->
+							<div class="slider-wrap">
+								<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
+								></canvas>
+								{#if $collapseMode === 'none'}
+									<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
+								{:else}
+									<input
+										type="range"
+										min="0"
+										max="23"
+										bind:value={$selectedTimeBin}
+										class="track-input"
+									/>
+								{/if}
+							</div>
+							<div class="cache-label">
+								{#if $collapseMode === 'none'}
+									{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
+								{:else}
+									{loadedCount} / 24 bins cached
+								{/if}
+							</div>
+						</div>
+					{/if}
+				{/if}
+
+				{#if panelTab === 'color'}
+					<!-- Color mode -->
+					<div class="control-section">
+						<div class="section-label">Color</div>
+						<div class="btn-group">
+							<button
+								class="btn"
+								class:active={$colorMode === 'speed'}
+								on:click={() => colorMode.set('speed')}>Speed P50</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'spread'}
+								on:click={() => colorMode.set('spread')}
+								title="P90−P50: speed inconsistency">Spread</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'density'}
+								on:click={() => colorMode.set('density')}>Density</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'brake'}
+								on:click={() => colorMode.set('brake')}
+								title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
+								>Braking</button
+							>
+							<button
+								class="btn"
+								class:active={$colorMode === 'accel'}
+								on:click={() => colorMode.set('accel')}
+								title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
+								>Accel</button
+							>
+						</div>
+						{#if $colorMode === 'brake' || $colorMode === 'accel'}
+							<div class="floor-row">
+								<span class="section-label">|a| ≥</span>
+								<input
+									type="range"
+									min="0.5"
+									max="10"
+									step="0.5"
+									bind:value={threshInput}
+									on:change={() => accelThresh.set(threshInput)}
+									title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
+								/>
+								<span class="value-label">{threshInput} m/s²</span>
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				{#if panelTab === 'layer'}
+					<!-- Extrusion -->
+					<label class="control-row">
+						<input type="checkbox" bind:checked={$extruded} />
+						<span>3D extrusion</span>
+					</label>
+				{/if}
+
+				<!-- Legend -->
+				<div class="control-section">
+					<div class="legend">
+						<div
+							class="legend-bar"
+							style="background: linear-gradient(to right,
+		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+						></div>
+						<div class="legend-labels">
+							<span>{legendMin}</span>
+							<span>{legendMax}</span>
+						</div>
+					</div>
+				</div>
 			{/if}
 		{/snippet}
 
@@ -1083,17 +1070,6 @@
 
 	:global(.maplibregl-canvas) {
 		outline: none;
-	}
-
-	/* Bottom-anchor the settings block: the scrollable panel becomes a flex
-	   column and the spacer eats the free height (collapses when content
-	   overflows, so scrolling still works). */
-	:global(.panel-container.scrollable) {
-		display: flex;
-		flex-direction: column;
-	}
-	.panel-spacer {
-		flex: 1 1 auto;
 	}
 
 	.panel-tabs {

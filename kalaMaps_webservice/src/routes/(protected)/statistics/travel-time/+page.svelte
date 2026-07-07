@@ -11,6 +11,7 @@
 	import { STATS_TOOLS, lastStatsTool, rememberStatsTool } from '$lib/components/stats/tools';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
+	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import type { SessionUser } from '$lib/types';
 
 	interface ReachabilityCell {
@@ -42,11 +43,16 @@
 	let panelOpen = true;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
-	const initialViewState = {
+	// Same camera-continuity rule as map/heatmap: last in-session view wins over
+	// the configured default (this page has no ViewportManager, so its own moves
+	// aren't recorded — it only inherits).
+	const initialViewState = getInitialViewState({
 		longitude: data.mapDefaults.longitude,
 		latitude: data.mapDefaults.latitude,
-		zoom: data.mapDefaults.zoom
-	};
+		zoom: data.mapDefaults.zoom,
+		pitch: 0,
+		bearing: 0
+	});
 
 	let marker: maplibregl.Marker | null = null;
 

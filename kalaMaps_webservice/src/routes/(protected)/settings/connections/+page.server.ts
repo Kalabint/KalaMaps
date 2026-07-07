@@ -2,6 +2,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
 import {
 	listConnections,
+	duplicateServerPairs,
 	upsertConnection,
 	deleteConnection,
 	getDataSource
@@ -12,7 +13,7 @@ import { requireAdmin } from '$lib/server/security/permissions';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
-	return { connections: await listConnections() };
+	return { connections: await listConnections(), duplicates: await duplicateServerPairs() };
 };
 
 const SLUG = /^[a-z0-9][a-z0-9_-]*$/;

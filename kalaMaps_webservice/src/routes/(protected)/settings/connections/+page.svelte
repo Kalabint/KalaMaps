@@ -114,6 +114,14 @@
 		</p>
 	</header>
 
+	{#each data.duplicates as d (d.serverA + d.serverB)}
+		<p class="msg err">
+			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with identical id + name — almost
+			certainly the same Traccar enabled twice. Disable one: the overlap is ingested twice and double-counted
+			in the h3 statistics (fixing that afterwards needs a full h3 rebuild).
+		</p>
+	{/each}
+
 	{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
 	{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
 	{#if form?.refreshError}<p class="msg err">{form.refreshError}</p>{/if}

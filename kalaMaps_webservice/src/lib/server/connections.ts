@@ -79,6 +79,38 @@ function toView(
 	};
 }
 
+export interface DuplicateServerPair {
+	serverA: string;
+	serverB: string;
+	sharedDevices: number;
+}
+
+/**
+ * Likely-same-physical-Traccar detector: two ENABLED connections whose device
+ * rosters overlap on identical (device_id, name) pairs. Traccar exposes no
+ * instance GUID and server_id is operator-chosen, so the roster IS the
+ * fingerprint — distinct servers both starting device ids at 1 is why the
+ * floor is 3 pairs, not 1. Double-enabling one server double-ingests the
+ * overlap and double-counts it in the h3 aggregates.
+ */
+export async function duplicateServerPairs(): Promise<DuplicateServerPair[]> {
+	const r = await kmQuery<{ server_a: string; server_b: string; shared: string }>(
+		`SELECT a.server_id AS server_a, b.server_id AS server_b, count(*) AS shared
+		   FROM km_devices a
+		   JOIN km_devices b
+		     ON b.device_id = a.device_id AND b.name = a.name AND b.server_id > a.server_id
+		   JOIN km_connections ca ON ca.server_id = a.server_id AND ca.enabled
+		   JOIN km_connections cb ON cb.server_id = b.server_id AND cb.enabled
+		  GROUP BY 1, 2
+		 HAVING count(*) >= 3`
+	);
+	return r.rows.map((row) => ({
+		serverA: row.server_a,
+		serverB: row.server_b,
+		sharedDevices: Number(row.shared)
+	}));
+}
+
 export async function listConnections(): Promise<ConnectionView[]> {
 	// device_count + last_fixtime per server from km_devices (small, keyed on server_id)
 	// so the list can show each data source's reach + freshness cheaply.

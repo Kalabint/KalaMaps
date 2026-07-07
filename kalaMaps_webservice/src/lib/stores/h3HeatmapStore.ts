@@ -34,9 +34,6 @@ export const colorMode = writable<'speed' | 'spread' | 'density' | 'brake' | 'ac
 /** Whether to render hexagons as extruded 3D columns. */
 export const extruded = writable<boolean>(true);
 
-/** Toggle the heatmap layer on/off. */
-export const showHeatmap = writable<boolean>(true);
-
 /**
  * Speed band (km/h) for occupancy height: column height counts only time spent moving
  * inside [floor, ceil]. floor 0 + ceil 200 = total occupancy; floor 2 = moving-only
