@@ -77,11 +77,4 @@ export async function destroySession(token: string): Promise<void> {
 	await kmQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
 }
 
-export { SESSION_COOKIE, TRACCAR_TOKEN_COOKIE } from '$lib/shared/cookies';
-export const traccarTokenCookieOptions = {
-	path: '/',
-	httpOnly: true,
-	secure: process.env.NODE_ENV === 'production',
-	sameSite: 'lax' as const,
-	maxAge: 60 * 60 * 24 * 7
-};
+export { SESSION_COOKIE } from '$lib/shared/cookies';

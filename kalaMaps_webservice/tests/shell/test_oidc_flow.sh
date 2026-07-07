@@ -209,8 +209,8 @@ if [ ! -z "$CODE" ]; then
         # Call KalaMaps callback with valid state cookie
         CALLBACK_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=${STATE_PARAM}" 2>&1)
         
-        if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
-            echo "   [OK] KalaMaps callback set traccar_token cookie"
+        if echo "$CALLBACK_RESP" | grep -qi "set-cookie: km_session"; then
+            echo "   [OK] KalaMaps callback set km_session identity cookie"
             CALLBACK_SUCCESS=1
             
             # Test protected route using the same host
@@ -303,8 +303,8 @@ if [ -f /tmp/kalamaps_cookies.txt ]; then
     # Logout
     LOGOUT_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/after_logout.txt "${KALAMAPS_URL}/auth/logout" 2>&1)
     
-    if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
-        echo "   [OK] Logout clears traccar_token cookie"
+    if echo "$LOGOUT_RESP" | grep -q "km_session=; Max-Age=0"; then
+        echo "   [OK] Logout clears km_session cookie"
         
         # Try to access protected route after logout
         MAP_AFTER=$(curl -s -i -b /tmp/after_logout.txt "${KALAMAPS_URL}/map" 2>&1)
@@ -399,7 +399,7 @@ fi
 ((TOTAL++))
 
 # Test 9: Logout functionality
-if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
+if echo "$LOGOUT_RESP" | grep -q "km_session=; Max-Age=0"; then
     echo "[OK] Logout functionality"
     ((PASSED++))
 else

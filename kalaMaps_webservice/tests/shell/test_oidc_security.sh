@@ -239,7 +239,7 @@ echo ""
 
 # Test 16: MVT endpoint with invalid token
 echo "Test 16: MVT Endpoint - Invalid Token"
-RESPONSE=$(curl -s -i -H "Cookie: traccar_token=invalid_token_12345" "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt" || true)
+RESPONSE=$(curl -s -i -H "Cookie: km_session=invalid_token_12345" "${KALAMAPS_URL}/api/v1/mvt/10/512/512.mvt" || true)
 if echo "$RESPONSE" | grep -q "HTTP/[0-9.]* 401\|HTTP/[0-9.]* 403\|HTTP/[0-9.]* 303"; then
     test_result "MVT - Invalid Token" "PASS" "Invalid tokens rejected"
 else

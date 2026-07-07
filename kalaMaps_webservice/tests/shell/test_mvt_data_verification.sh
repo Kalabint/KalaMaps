@@ -116,8 +116,8 @@ fi
 CALLBACK_ENDPOINT=$(echo "$CALLBACK_URL" | sed 's|http://[^/]*|http://localhost:27155|')
 CALLBACK_RESP=$(curl -s -i -c cookies_hammer_oidc.txt "${CALLBACK_ENDPOINT}?code=${AUTH_CODE}&state=test123" 2>&1)
 
-if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
-    echo "  [OK] KalaMaps callback set traccar_token cookie"
+if echo "$CALLBACK_RESP" | grep -qi "set-cookie: km_session"; then
+    echo "  [OK] KalaMaps callback set km_session identity cookie"
 else
     echo "[ERROR] Failed to set cookie via callback"
     exit 1

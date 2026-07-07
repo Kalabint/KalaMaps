@@ -144,7 +144,9 @@ describe('importDevicesForUser (OIDC login import)', () => {
 	it('upserts km_devices on (server_id, device_id) and grants allow access', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
-		await importDevicesForUser(5, [
+		// serverId is the login-provenance connection, NOT a hardcoded 'traccar':
+		// devices and grants land under the server the user logged in via.
+		await importDevicesForUser('mirror-a', 5, [
 			{ id: 1, name: 'Phone' },
 			{ id: 2, name: 'Van', lastUpdate: '2026-07-01T00:00:00Z' }
 		]);
@@ -161,7 +163,7 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		expect(upsertSql).not.toContain('disabled = EXCLUDED');
 		// params: server_id, then arrays unzipped: [ids], [names], [lastUpdates]
 		expect(paramsOf(0)).toEqual([
-			'traccar',
+			'mirror-a',
 			[1, 2],
 			['Phone', 'Van'],
 			[null, '2026-07-01T00:00:00Z']
@@ -170,11 +172,11 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		const grantSql = sqlOf(1);
 		expect(grantSql).toContain('INSERT INTO km_device_access');
 		expect(grantSql).toContain("'allow'");
-		expect(paramsOf(1)).toEqual([5, [1, 2]]);
+		expect(paramsOf(1)).toEqual(['mirror-a', 5, [1, 2]]);
 	});
 
 	it('is a no-op for an empty device list', async () => {
-		await importDevicesForUser(5, []);
+		await importDevicesForUser('traccar', 5, []);
 		expect(kmQueryMock).not.toHaveBeenCalled();
 	});
 });

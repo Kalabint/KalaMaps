@@ -1,11 +1,7 @@
 import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import {
-	SESSION_COOKIE,
-	TRACCAR_TOKEN_COOKIE,
-	validateSession
-} from '$lib/server/security/session';
+import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
 import { startDevicePoller } from '$lib/server/devicePoller';
 
 // Background device-freshness poller (keeps km_devices.last_fixtime = the loader's
@@ -14,10 +10,9 @@ startDevicePoller();
 
 /**
  * KalaMaps-owned session middleware.
- * Identity lives in km_users / km_sessions (kalamaps_db) — Traccar is no
- * longer required to authenticate. The traccar_token cookie, when present
- * (OIDC logins), is carried along as a data-plane credential only (WebSocket
- * relay, Traccar map defaults); it grants no identity.
+ * Identity lives in km_users / km_sessions (kalamaps_db) — Traccar is not involved
+ * in authentication. No per-user Traccar credential is held: the live WS relay
+ * authenticates upstream with the connection's service token and filters km-side.
  */
 
 // Public routes that don't require authentication
@@ -61,7 +56,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	event.locals.user = user;
-	event.locals.traccarToken = cookies.get(TRACCAR_TOKEN_COOKIE);
 
 	logger.debug('User authenticated', {
 		userId: user.id,

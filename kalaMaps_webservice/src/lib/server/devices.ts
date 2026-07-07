@@ -158,17 +158,20 @@ export async function upsertDevices(
  * OIDC-login device import: upsert the user's Traccar devices (canonical invariant via
  * upsertDevices) AND record the user's access grants. The grant write is this function's
  * distinct responsibility; the km_devices upsert is shared with the admin sync.
+ * serverId is the login-provenance connection (the IdP's km_connections row) — devices
+ * and grants land under the server the user logged in via.
  */
 export async function importDevicesForUser(
+	serverId: string,
 	userId: number,
 	devices: { id: number; name?: string; lastUpdate?: string | null }[]
 ): Promise<void> {
 	if (devices.length === 0) return;
-	await upsertDevices('traccar', devices);
+	await upsertDevices(serverId, devices);
 	await kmQuery(
 		`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
-		 SELECT 'traccar', $1, unnest($2::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
-		[userId, devices.map((d) => d.id)]
+		 SELECT $1, $2, unnest($3::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
+		[serverId, userId, devices.map((d) => d.id)]
 	);
 }
 

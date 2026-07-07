@@ -1,16 +1,10 @@
 import { redirect, type RequestHandler, type Cookies } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import {
-	SESSION_COOKIE,
-	TRACCAR_TOKEN_COOKIE,
-	destroySession,
-	validateSession
-} from '$lib/server/security/session';
+import { SESSION_COOKIE, destroySession, validateSession } from '$lib/server/security/session';
 import { audit } from '$lib/server/security/audit';
 
 /**
- * Logout endpoint: destroys the KalaMaps session and clears both the session
- * cookie and the (OIDC-only) traccar_token data-plane cookie.
+ * Logout endpoint: destroys the KalaMaps session and clears the session cookie.
  */
 async function handleLogout({ cookies }: { cookies: Cookies }): Promise<never> {
 	const sessionToken = cookies.get(SESSION_COOKIE);
@@ -28,16 +22,14 @@ async function handleLogout({ cookies }: { cookies: Cookies }): Promise<never> {
 		}
 	}
 
-	logger.debug('Logout: clearing session cookies');
-	for (const name of [SESSION_COOKIE, TRACCAR_TOKEN_COOKIE]) {
-		cookies.set(name, '', {
-			path: '/',
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: 'lax',
-			maxAge: 0
-		});
-	}
+	logger.debug('Logout: clearing session cookie');
+	cookies.set(SESSION_COOKIE, '', {
+		path: '/',
+		httpOnly: true,
+		secure: process.env.NODE_ENV === 'production',
+		sameSite: 'lax',
+		maxAge: 0
+	});
 
 	throw redirect(303, '/');
 }

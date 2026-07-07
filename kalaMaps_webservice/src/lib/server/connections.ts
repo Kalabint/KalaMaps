@@ -195,6 +195,8 @@ export interface OidcProvider {
 	clientSecret: string;
 	redirectUri: string;
 	internalBase: string | null;
+	/** The row's data-source REST url (WITH /api, loader convention); null if not a data source. */
+	apiUrl: string | null;
 }
 
 export async function getOidcProvider(): Promise<OidcProvider | null> {
@@ -211,7 +213,8 @@ export async function getOidcProvider(): Promise<OidcProvider | null> {
 		clientId: row.oidc_client_id!,
 		clientSecret: row.oidc_client_secret ?? '',
 		redirectUri: row.oidc_redirect_uri ?? '',
-		internalBase: row.internal_base
+		internalBase: row.internal_base,
+		apiUrl: row.api_url
 	};
 }
 
@@ -228,6 +231,20 @@ export interface EffectiveOidc {
 	issuer: string;
 	internalBase: string;
 	redirectUri: string;
+	/** Login-provenance connection (km_connections.server_id); null on the env fallback. */
+	serverId: string | null;
+	/** The provenance row's Traccar REST base WITH /api, server-side reachable
+	 * (internal_base preferred over api_url); null when the row is not a data
+	 * source or on the env fallback. */
+	restApiBase: string | null;
+}
+
+/** <base or base/api> -> <base>/api — normalizes internal_base (no /api) and
+ * api_url (with /api) to the REST convention the /devices import needs. */
+function toRestApiBase(internalBase: string | null, apiUrl: string | null): string | null {
+	const raw = internalBase || apiUrl;
+	if (!raw) return null;
+	return raw.replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
 }
 
 export async function resolveOidcConfig(): Promise<EffectiveOidc> {
@@ -239,7 +256,9 @@ export async function resolveOidcConfig(): Promise<EffectiveOidc> {
 			clientSecret: db.clientSecret,
 			issuer: db.issuer,
 			internalBase: db.internalBase || db.issuer,
-			redirectUri: db.redirectUri
+			redirectUri: db.redirectUri,
+			serverId: db.serverId,
+			restApiBase: toRestApiBase(db.internalBase, db.apiUrl)
 		};
 	}
 	return {
@@ -248,6 +267,8 @@ export async function resolveOidcConfig(): Promise<EffectiveOidc> {
 		clientSecret: oidcConfig.clientSecret,
 		issuer: oidcConfig.issuerUrl,
 		internalBase: oidcConfig.internalBase,
-		redirectUri: oidcConfig.redirectUri
+		redirectUri: oidcConfig.redirectUri,
+		serverId: null,
+		restApiBase: null
 	};
 }

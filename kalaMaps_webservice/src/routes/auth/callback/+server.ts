@@ -4,13 +4,7 @@ import type { RequestHandler } from './$types';
 import { traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
 import { resolveOidcConfig } from '$lib/server/connections';
 import { logger } from '$lib/logger';
-import {
-	SESSION_COOKIE,
-	TRACCAR_TOKEN_COOKIE,
-	createSession,
-	sessionCookieOptions,
-	traccarTokenCookieOptions
-} from '$lib/server/security/session';
+import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/security/session';
 import { upsertOidcUser } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { importDevicesForUser } from '$lib/server/devices';
@@ -143,10 +137,14 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			);
 		}
 
-		// Import the user's Traccar devices into km_devices / km_device_access.
+		// Import the user's Traccar devices into km_devices / km_device_access,
+		// from and under the login-provenance connection: the IdP row's REST base
+		// and server_id (env fallback keeps the transitional 'traccar' identity).
 		// Best-effort: a failure here must not block the login.
 		try {
-			const devicesResponse = await fetch(`${traccarConfig.apiUrl}/devices`, {
+			const restApiBase = oidc.restApiBase ?? traccarConfig.apiUrl;
+			const serverId = oidc.serverId ?? 'traccar';
+			const devicesResponse = await fetch(`${restApiBase}/devices`, {
 				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
 			});
 			if (devicesResponse.ok) {
@@ -154,6 +152,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 					await devicesResponse.json();
 				if (Array.isArray(devices)) {
 					await importDevicesForUser(
+						serverId,
 						user.id,
 						devices
 							.filter((d) => d && typeof d.id === 'number')
@@ -173,14 +172,15 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			});
 		}
 
-		// KalaMaps session is the identity; the Traccar token is kept as a
-		// data-plane credential only (WebSocket relay, Traccar map defaults).
+		// The KalaMaps session is the sole identity. The Traccar access token is used
+		// here only to import the user's devices (above) and is then discarded — the
+		// live WS relay authenticates upstream with the connection's service token and
+		// filters the feed km-side, so no per-user Traccar credential is persisted.
 		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
 			provider: 'oidc'
 		});
 		const sessionToken = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions);
-		cookies.set(TRACCAR_TOKEN_COOKIE, accessToken, traccarTokenCookieOptions);
 
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect') ?? null;

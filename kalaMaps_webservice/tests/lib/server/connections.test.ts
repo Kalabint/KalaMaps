@@ -141,6 +141,10 @@ describe('resolveOidcConfig — DB provider path', () => {
 		expect(cfg.issuer).toBe('https://traccar.example');
 		expect(cfg.internalBase).toBe('http://traccar_server:8082');
 		expect(cfg.redirectUri).toBe('https://kalamaps.example/auth/callback');
+		// login provenance: the row's server_id + its REST base normalized to <base>/api
+		// (internal_base preferred; it carries no /api suffix -> one gets appended)
+		expect(cfg.serverId).toBe('traccar');
+		expect(cfg.restApiBase).toBe('http://traccar_server:8082/api');
 	});
 
 	it('falls back internalBase to the issuer when the DB row has none', async () => {
@@ -152,6 +156,20 @@ describe('resolveOidcConfig — DB provider path', () => {
 		const cfg = await resolveOidcConfig();
 		expect(cfg.enabled).toBe(true);
 		expect(cfg.internalBase).toBe('https://traccar.example');
+		// restApiBase falls to api_url, which already carries /api (loader convention,
+		// appended verbatim) — no double /api
+		expect(cfg.restApiBase).toBe('https://traccar.example/api');
+	});
+
+	it('restApiBase is null when the IdP row is not a data source', async () => {
+		kmQueryMock.mockResolvedValueOnce({
+			rowCount: 1,
+			rows: [makeRow({ internal_base: null, api_url: null })]
+		} as never);
+
+		const cfg = await resolveOidcConfig();
+		expect(cfg.serverId).toBe('traccar');
+		expect(cfg.restApiBase).toBeNull();
 	});
 });
 
@@ -209,6 +227,10 @@ describe('resolveOidcConfig — env fallback path (no enabled DB row)', () => {
 		expect(cfg.issuer).toBe('https://idp.env.example');
 		expect(cfg.internalBase).toBe('http://idp_internal:8082');
 		expect(cfg.redirectUri).toBe('https://kalamaps.example/cb');
+		// env fallback carries no provenance — the callback's device import falls
+		// back to the transitional 'traccar' identity + env REST base
+		expect(cfg.serverId).toBeNull();
+		expect(cfg.restApiBase).toBeNull();
 
 		restoreEnv();
 	});
