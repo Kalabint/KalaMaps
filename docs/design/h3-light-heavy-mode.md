@@ -1,6 +1,15 @@
 # H3 stats: heavy / light mode
 
-Status: design, not built. Supersedes the matview-refresh model.
+Status: **BUILT** (supersedes the matview-refresh model). Live in
+`future_position_stats/ingestor.py` + `ingestor.sql`: chunked line-hex engine
+sourced from `km_pruned`, `fuposta.h3_mode` (light default) read live, mode
+flip via `do_mode_switch`, and `fuposta.rebuild` as a claimed km_jobs kind.
+The design below is the as-built model; the "Open (build details)" section at
+the end is what remains. NOTE two shape corrections vs the original design:
+h3 sources **km_pruned**, not km_positions (post-despike, id-cursor); and the
+coarse rollups are UNSUFFIXED tables keyed by a `resolution` column
+(`km_h3_agg_all(resolution, cell, …)`, `km_h3_agg_by_dir(resolution,
+direction_bin, cell, …)`), not per-resolution `_r2/_r4/…` tables.
 
 ## Why
 

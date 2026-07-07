@@ -6,6 +6,8 @@ nav_order: 1
 
 # KalaMaps data architecture & pruner-service plan
 
+> **Status (2026-07-07):** foundation BUILT (loader/pruner/fuposta/webservice). The fuposta+analytics merge and the analytics leg are ASPIRATIONAL. Read as: principles + target shape, not current wiring.
+
 Productionizes the pruner prototype — the algorithm lives in `pruner/pruner_core.py`
 and its behaviour is pinned by `pruner/tests/` — and consolidates the
 derived-data DBs. Goal: a **points-only visual overview of travel patterns**,
@@ -113,10 +115,10 @@ worker format (principle 6) keeps one-container packaging a ten-line change.
 ## Data flow
 
 ```
-Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling buffer)
-                                          ├─▶ kalamaps_pruner ─▶ km_pruned ─▶ MVT map (d/t_level ≤ zoom→level)
-                                          ├─▶ h3 ingestor (fuposta) ─▶ km_h3_stats
-                                          └─▶ analytics worker (on-demand) ─▶ staypoints/triplegs/…
+Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-windowed buffer)
+                                          └─▶ kalamaps_pruner ─▶ km_pruned ─┬─▶ MVT map (d/t_level ≤ zoom→level)
+                                                                            ├─▶ h3 ingestor (fuposta) ─▶ km_h3_agg (+ km_h3_stats heavy)
+                                                                            └─▶ analytics worker (on-demand, future) ─▶ staypoints/triplegs/…
 ```
 
 Ingestion decision (supersedes "API-pull is orthogonal, not

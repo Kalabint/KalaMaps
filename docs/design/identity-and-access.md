@@ -6,6 +6,8 @@ nav_order: 4
 
 # Identity & access
 
+> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment — NOT multi-tenant; h3/stat aggregates are intentionally communal.
+
 How KalaMaps owns its users, why Traccar became optional, and where
 multi-user isolation is enforced. Built on
 `feat/user-management`.
@@ -42,10 +44,13 @@ All identity data lives in `kalamaps_db` (see the
 
 **Login paths.** Local: username/password form action on `/`. OIDC: the
 callback provisions `km_users` by `(issuer, sub)`, imports the user's own
-Traccar device list into `km_devices` + `km_device_access`, and keeps the
-Traccar access token as a **data-plane cookie only** (WebSocket relay, map
-defaults) — it grants no identity. Every request validates the `km_session`
-cookie against the DB; Traccar can be down or absent.
+Traccar device list into `km_devices` + `km_device_access`, then **discards**
+the Traccar access token (used only for that import). No Traccar token is
+persisted anywhere. Every request validates the `km_session` cookie against
+the DB; Traccar can be down or absent. (Superseded / isolation
+step 10: the old model kept the Traccar token as a data-plane cookie for the
+WS relay — gone; the relay now uses the connection's service token, see
+[Access control](#access-control).)
 
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env
@@ -73,7 +78,7 @@ the single PermissionsService). The isolation unit is the **device**;
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | MVT tiles, trip replay                   | grant set intersected in SQL / explicit check                                                                                              |
 | device list, consent toggles             | grant join / `requireDeviceAccess`                                                                                                         |
-| live WebSocket                           | relay forwards the user's own Traccar token — Traccar scopes the stream                                                                    |
+| live WebSocket                           | relay auths the browser by `km_session`, upstream via the login-provenance connection's SERVICE token, filters frames by `km_device_access` (admins unfiltered) |
 | worker data APIs                         | **the webservice is the only door**: worker ports stay docker-network-only; proxies inject the session-derived scope (`X-Allowed-Devices`) |
 | settings / jobs / schedules / users CRUD | admin-only, audited                                                                                                                        |
 
@@ -99,10 +104,14 @@ uses Node scrypt), password-reset-by-email, the manager tier
 ## Open points
 
 - A user approved in approval mode must log in again — no notification.
-- A side-branch data API is still host-published without the scope proxy — the
-  one open violation of "webservice is the only door" (see the
-  [service contracts](contracts.html), fix assigned to the
-  mobista compose).
-- Read-side scoping for the h3 heatmap is a product decision, not built.
+- Read-side scoping for the h3 heatmap is **decided: communal, not
+  per-tenant** (2026-07-07). KalaMaps is a single user-group deployment, never
+  multi-tenant SaaS; the h3 aggregates (and the fuposta stat endpoints) are a
+  shared fleet-wide resource — any authenticated session is entitled. Consent
+  gates contribution, not reads. Do not re-open this as a leak.
 - Deploying this branch invalidates all pre-existing sessions (the Traccar
   token no longer grants identity).
+
+(A side-branch data API was the one "webservice is the only door"
+violation; it is not part of the code, so the violation
+is moot until the side branch returns behind the proxy.)

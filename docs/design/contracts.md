@@ -6,6 +6,8 @@ nav_order: 2
 
 # KalaMaps service contracts
 
+> **Status (2026-07-07):** data plane BUILT (loader→km_positions→km_pruned→km_h3_*). The analytics rows are ASPIRATIONAL. h3/fuposta read km_pruned (NOT km_positions).
+
 Companion to `architecture-plan.md` (principles 2/3/5/6). One document, both
 planes: the **control plane** (settings, jobs, schedules, liveness — and the
 `/settings` admin area consuming them) and the **data plane** (loader →
@@ -25,9 +27,9 @@ Every contract has two faces:
   is the only door**: worker ports stay docker-network-only (never
   host-published), and user reads reach them solely through webservice proxy
   routes that enforce the session and inject the device scope
-  (`X-Allowed-Devices` from `km_device_access`). fuposta complies today;
-  the analytics worker currently violates both halves (host-published :5001, no proxy) —
-  fix lands with its compose: unpublish the port + add the proxy.
+  (`X-Allowed-Devices` from `km_device_access`). fuposta complies today.
+  would have violated both halves — host-published :5001, no proxy — but was
+  behind the proxy with its port unpublished.)
 
 ## Config classes (binding rule)
 
@@ -53,10 +55,10 @@ is poll-only over durable state (no `km_data_available` NOTIFY): the loader fill
 tick (one tick of latency, never a missed event). All table names lowercase.
 
 ```
-Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, rolling buffer)
-                                          ├─▶ kalamaps_pruner ─▶ km_pruned ─▶ MVT map
-                                          ├─▶ h3 ingestor (fuposta) ─▶ km_h3_stats
-                                          └─▶ analytics worker (on-demand) ─▶ staypoints/triplegs/…
+Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-windowed buffer)
+                                          └─▶ kalamaps_pruner ─▶ km_pruned ─┬─▶ MVT map
+                                                                            ├─▶ h3 ingestor (fuposta) ─▶ km_h3_agg (+ km_h3_stats heavy)
+                                                                            └─▶ analytics worker (on-demand, future) ─▶ staypoints/triplegs/…
 ```
 
 Why API-pull instead of reading `tc_positions` (absorbed from the retired
@@ -93,7 +95,7 @@ or triggers** (plan principle 5, now total). One DSN per worker.
 
 | Table             | Owner (sole writer) | Readers                  | Role                                                                 |
 | ----------------- | ------------------- | ------------------------ | -------------------------------------------------------------------- |
-| `km_positions`    | **loader**          | pruner, fuposta          | raw position copy from the Traccar API + `is_spike` despike flag; the 1-year rolling buffer (analytics does NOT read it — see km_pruned) |
+| `km_positions`    | **loader**          | pruner                   | raw position copy from the Traccar API + `is_spike` despike flag; the coverage-windowed rolling buffer. h3/fuposta and analytics both read `km_pruned`, NOT this |
 | `km_loader_state` | **loader**          | consumers (read cursors) | per-device loader cursor: `backfill_at` (forward sweep front), `despiked_fixtime`/`despiked_id` (despike-resolved edge), `earliest_fixtime` (`real_low` cache). The backward edge is **derived** from `MIN(km_positions.fixtime)` — the stored `swept_floor`/`history_from`/`last_*` cursors were removed (derive-rework, 2026-06-21). DDL in [Loader & Control Plane](loader-control-plane.html) / `loader/schema.sql` |
 | `km_pruned`       | **pruner**          | webservice MVT, analytics  | the pruned visual archive (precious — never truncated); **analytics source, all levels** |
 | `km_pruner_state` | **pruner**          | —                        | per-device cursor + machine state                                    |
@@ -219,7 +221,7 @@ Initial kinds:
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}` — wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
 | `analytics.analyze`       | `{"device_id": n, "rerun": "auto"\|"all", "rerun_from"?: "passN"}`      | analytics  |
 | `analytics.analyze_all`   | `{"rerun": "auto"}` — fleet-wide; cheap because pass_status resume only runs missing passes                                                    | analytics  |
-| `fuposta.rebuild`       | `{}` — the built op (ingestor): TRUNCATE the h3 tables (heavy: `km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir`) + reset the ingestor cursor → full re-ingest from `km_positions`; also clears the light-mode device-blind residual after an opt-out. (The earlier `fuposta.refresh_views` matview-refresh kind is superseded — the ingestor live-UPSERTs the rollups per tick, no matviews to refresh) | fuposta  |
+| `fuposta.rebuild`       | `{}` — the built op (ingestor): TRUNCATE the h3 tables (heavy: `km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir`) + reset the ingestor cursor → full re-ingest from `km_pruned`; also clears the light-mode device-blind residual after an opt-out. (The earlier `fuposta.refresh_views` matview-refresh kind is superseded — the ingestor live-UPSERTs the rollups per tick, no matviews to refresh) | fuposta  |
 | `fuposta.purge_device`  | `{"device_id": n}` — delete the device's h3 rows; enqueued by the webservice on opt-out                                                        | fuposta  |
 | `analytics.purge_device`  | `{"device_id": n}` — delete the device's staypoints/triplegs/derived rows + pass_status; enqueued by the webservice on opt-out                 | analytics  |
 
@@ -825,19 +827,31 @@ removed).
    internally; the stored value stays knots.) The earlier loader-DDL draft below that
    showed knots→km/h + `timestamptz` is superseded.
 2. **`km_positions` column set — FROZEN (built).** `loader/schema.sql` carries the
-   consumers' union: `geom`, `speed`, `course`, `altitude`, `accuracy` (despike P0),
-   `attributes` (analytics passes), `is_spike`, `ingested_at`.
-3. **Retention — RESOLVED.** `km_positions` is a coverage-windowed buffer; reap is
-   archive-gated, never wall-clock-only: `trim_windows` (always on) drops raw below the
-   rolling window start and `retention()` (opt-in `loader.retention_enabled`) caps the
-   now-all buffer, both via `reap_below`, which drops a band only once `km_pruned`
-   reconstructs it. **`km_pruned` is never auto-dropped** — the only thing that deletes
-   it is an explicit `pruner.rebuild`. End-to-end model: `pipeline-lifecycle.md`.
+   consumers' union: `lon`/`lat` (float8, **no geom** — geom is built at the pruner
+   copy), `speed`, `course`, `altitude`, `accuracy` (despike P0), `attributes`
+   (trip-analytics passes), `is_spike`, `ingested_at`. Indexes: pkey + fix_idx + pending_idx.
+3. **Retention — RESOLVED. KalaMaps is NOT a full Traccar copy (by design).** The durability
+   model, in order of record: (1) **Traccar upstream is the raw archive of record** — it
+   holds full-fidelity raw history (a Traccar without cleanup config keeps
+   forever; a public adopter's Traccar may differ — KalaMaps assumes upstream retains raw);
+   (2) **`km_pruned` is KalaMaps's durable derived archive** (never auto-dropped; only
+   `pruner.rebuild` deletes it) — but its historical DEPTH = the deepest coverage the
+   device was EVER set to. It is a full-history backup ONLY where **coverage=full** ran
+   at least once; under windowed-only coverage it holds just the accumulated window
+   (no deep past — that history was never fetched). So `km_pruned` is what backups
+   protect, but 'full backup' requires coverage=full; (3) **`km_positions`
+   is a disposable coverage-windowed buffer**, refetchable from Traccar. Reap is
+   archive-gated (`trim_windows` + opt-in `retention()`, both via `reap_below`, dropping a
+   band only once `km_pruned` reconstructs it). **Design intent (not yet enforced):** the
+   windowed reap should keep a small TRAILING raw buffer (~1 week or less) past the window
+   edge, not reap flush to it, so the live edge always has recent raw. **Backup rule:**
+   dump `km_pruned` + the small state tables; exclude `km_positions` + `km_h3_*`
+   (regenerable). End-to-end model: `pipeline-lifecycle.md`.
 4. **Loader's Traccar account**: needs an admin-scope service token in env —
    bootstrap documentation item.
-5. `fuposta.refresh_views` executor: assigned to the fuposta worker (owns h3).
-   Alternative: webservice runs the REFRESH itself — rejected for now to keep
-   "webservice never does long-running DB work" clean.
+5. **RESOLVED.** There is no `fuposta.refresh_views` — the ingestor live-UPSERTs
+   the rollups per tick (no matviews). The fuposta job kind is `fuposta.rebuild`
+   (full wipe + re-ingest from km_pruned), consumed by the ingestor.
 6. Job retention: km_jobs grows append-only; v1 ships without pruning, revisit
    with a `done/failed older than N days` cleanup job once volumes are known.
 7. `webservice.registration_enabled` double-source (env fallback + setting) is

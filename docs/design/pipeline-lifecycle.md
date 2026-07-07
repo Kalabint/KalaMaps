@@ -6,6 +6,8 @@ nav_order: 4
 
 # Pipeline lifecycle — bootstrap, hierarchy, and the rolling buffer
 
+> **Status (2026-07-07):** BUILT. Order is loader → pruner → {h3, side branch}; both consume km_pruned (h3 moved off km_positions).
+
 Resolves the open coordination questions in `pipeline-coordination.md` into one
 end-to-end model. The driving constraint is **reduced error
 surface**: a per-device, single-direction pipeline with one unit of work
@@ -18,15 +20,15 @@ where they conflict with this doc — see the reconciliation notes there.
 ## Processing hierarchy
 
 ```
-loader  ──▶  pruner  ──▶  side branch
-        └──▶  h3
+loader  ──▶  pruner  ──▶  h3 (fuposta)
+                     └──▶  side branch (future)
 ```
 
-Strict dependency order: **loader first** (raw GPS must exist), **pruner and h3
-second** (both consume km_positions, in parallel — independent outputs),
-**side branch last** (consumes km_pruned, so it cannot start until the pruner has
-produced output for the range). This ordering is the coordination contract; a
-downstream stage never runs ahead of its input.
+Strict dependency order: **loader first** (raw GPS must exist), **pruner second**
+(consumes km_positions → km_pruned), **h3 and segmentation third** (both consume
+km_pruned — h3 for the aggregates, a side-branch consumer for trips/stays; neither can start
+until the pruner has produced output for the range). This ordering is the
+coordination contract; a downstream stage never runs ahead of its input.
 
 ---
 
@@ -50,10 +52,11 @@ Phase 2.
 1. **Loader** loads the device's coverage range `[coverage start, now]` from Traccar
    into `km_positions`, despike-enabled at ingest, via a single forward sweep
    (`pipeline-coordination.md`).
-2. **Pruner and h3** process the loaded range into `km_pruned` and `km_h3_stats`.
-3. **The side branch waits** until pruner+h3 have fully consumed the device — it does
-   not run on a partial archive (hierarchy above). Once the device's km_pruned
-   is complete, the side branch segments it.
+2. **Pruner** processes the loaded range into `km_pruned`; **h3** then ingests
+   `km_pruned` into the aggregates (`km_h3_agg` + rollups; `km_h3_stats` in heavy).
+3. **The side-branch consumer waits** until the pruner has consumed the device — it does not run
+   on a partial archive (hierarchy above). Once km_pruned is complete, it
+   segments it.
 
 Backlog is **demand-steered**: a device's bootstrap is triggered when its
 user logs in (process the backlog that matters, not every device eagerly).

@@ -6,6 +6,8 @@ nav_order: 6
 
 # Loader & control plane — current design
 
+> **Status:** BUILT. See the state ledger near the end for the built / decided-unbuilt / deferred breakdown (env token → km_connections is DONE).
+
 Working design as of 2026-06-19, **reconciled
 to the built loader** (the derive-rework). **This supersedes the
 "Loader contract" section in [service contracts](contracts.html).** Source of
@@ -280,7 +282,7 @@ container (only an exited one), and a GIL/lock-wedged process can't serve
 | State | Items |
 | --- | --- |
 | **Built & current** | loader verbatim/UTC/despike core; `km_positions` schema; settings registry; compose service |
-| **Built, to rework** | env token → `km_connections`; NOTIFY removed; `km_loader_state` **kept** but re-shaped by the derive-rework (`backfill_at` + despike edge + `real_low`; backward edge derived); separate `status_api`+gunicorn → single-process + `km_workers` heartbeat + `/health`; `loader.enabled` → connection gate; `deviceid` → `bigint` + `server_id` (done) |
+| **Built (reworked 2026-07)** | env token → `km_connections` (DONE); NOTIFY removed; `km_loader_state` **kept** but re-shaped by the derive-rework (`backfill_at` + despike edge + `real_low`; backward edge derived); separate `status_api`+gunicorn → single-process + `km_workers` heartbeat + `/health`; `loader.enabled` → connection gate; `deviceid` → `bigint` + `server_id` (done) |
 | **Decided, unbuilt** | `km_connections` + server-manager UI; OIDC-config-from-DB (cache-bust); `km_devices` sync + `seeded_at`; `km_device_access` one-table allow/block; authz chokepoint + guard test; `server_id` full composite across 4 tables; scheduled grant re-sync; the test suites above |
 | **Resolved** | authz: allow−block, deny-overrides, per-login **+ scheduled** sync, direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; keep `km_loader_state` (derive-rework: `backfill_at` forward cursor + stored despike edge + `real_low` cache, backward edge derived from `MIN(km_positions.fixtime)`); `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
 | **Deferred** | secret encryption (AES later); multi-IdP selection UI; per-device-parallel loader; RLS for read-plane authz; the aggregate privacy-unit decision |

@@ -6,6 +6,8 @@ nav_order: 5
 
 # Auth / Loader-Credential / Multi-Server-Keying decisions
 
+> **Status:** mostly BUILT — WS relay decoupled (step 10, km_session + service token), loader reads km_connections, multi-server keying committed. Isolation steps 9 (OIDC env→DB) / 11 (compose) / 4 (seed-on-empty) still PENDING.
+
 Consolidated decision record with reasoning and conclusions. Scope: identity &
 access, OIDC + per-server credential storage, the loader's Traccar credential,
 and `km_positions` multi-server keying. Everything is dev-stage and freely
@@ -25,9 +27,9 @@ Companion docs: [identity & access](identity-and-access.html),
 > - **§2 config storage is COMMITTED, resolved into one `km_connections` table**
 >   (see **C6**, which supersedes C1–C2). Driver is the runtime-admin bootstrap
 >   UX (start → create local admin → log in → configure the Traccar/OIDC
->   connection in the UI, no `.env`), **not** multi-server. The built loader
->   currently reads its Traccar creds from `.env`; under C6 it reads them from
->   `km_connections` — a real rework, still to do.
+>   connection in the UI, no `.env`), **not** multi-server. DONE (2026-07): the
+>   loader reads its Traccar creds from `km_connections` (api_url + service_token
+>   per enabled row), not `.env`.
 > - **§4 multi-server *keying* is now COMMITTED (reversed).** One
 >   Traccar today, but `server_id` is added to all four position/identity tables
 >   now — `km_positions`/`km_pruned` (greenfield) and `km_devices`/
@@ -248,10 +250,11 @@ km_connections            -- external systems; each row plays one or both roles
   plaintext for now, AES-256-GCM the recorded upgrade.
 - **C4 / C5 stand:** login reads connection config from the DB (cached);
   cache-bust on write.
-- **Loader (built) reworks:** it reads `api_url` + `service_token` from
+- **Loader (DONE 2026-07):** reads `api_url` + `service_token` from
   `km_connections`, not `LOADER_TRACCAR_*` env, and idles until an `enabled`
-  data-source row exists — which **retires `loader.enabled`** as a separate gate
-  (the enabled row *is* the gate). Env holds zero Traccar/OIDC config.
+  data-source row exists — the enabled row *is* the gate (`loader.enabled`
+  retired). (Webservice OIDC-from-env fallback is the last env-config remnant,
+  isolation step 9.)
 
 **Bootstrap order** (works because local admin is the floor, A1): start → empty
 `km_users` → create-admin → local login → add the Traccar connection (one form:
@@ -409,8 +412,9 @@ knots and `fixtime` in the source type, exactly as Traccar serves them; the
 verbatim chain `km_positions → km_pruned → consumers` is preserved (the map
 colour scale stays calibrated to raw values). The "knots → km/h" line in the
 loader contract is struck. `geom` derived from lat/lon at ingest is not a value
-conversion (it adds a column, it does not rewrite a source value) and remains
-the only thing computed at the door.
+conversion (it adds a column, it does not rewrite a source value). NOTE: geom
+is built at the **pruner** copy, not at the loader door — the loader stores
+lon/lat verbatim and computes nothing (2026-07 geom-drop).
 
 ### D-RET — `km_positions` retention = 1 year · DECIDED
 
