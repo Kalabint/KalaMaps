@@ -364,11 +364,12 @@ km_device_access    grants carry (server_id, device_id)
 `X-Allowed-Devices` scope carries `(server_id, device_id)` pairs; the MVT
 `WHERE` matches pairs.
 
-**Adjacent flag (not a keying concern).** The live-WebSocket relay forwards the
-user's Traccar token and lets Traccar scope the stream — inherently one token =
-one server. With N servers the "Traccar token cookie" becomes plural; an
-enrollment/session problem to resolve at the relay, riding along with
-multi-server.
+**Adjacent flag (RESOLVED, isolation step 10).** The live-WebSocket
+relay no longer forwards a per-user Traccar token. It authenticates the browser
+by `km_session`, resolves the upstream from the login-provenance `km_connections`
+row (the user's `oidc_issuer`), connects with that row's SERVICE token, and
+filters frames km-side by `km_device_access` — inherently one session = one
+server (the multi-server key spans only the archive, not the live socket).
 
 ## 5. Documentation write-up — not yet executed
 
