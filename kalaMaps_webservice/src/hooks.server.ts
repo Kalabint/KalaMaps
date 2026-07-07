@@ -1,4 +1,4 @@
-import type { Handle } from '@sveltejs/kit';
+import type { Handle, RequestEvent } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
@@ -22,6 +22,30 @@ function isPublicRoute(pathname: string): boolean {
 	return PUBLIC_ROUTES.includes(pathname);
 }
 
+/**
+ * Data request (API/MVT/XHR) vs top-level page navigation. A page nav gets a
+ * 303-to-login (the browser follows it, the user sees the login page). A data
+ * request must NOT be 303'd — a fetch/tile follows the redirect and receives
+ * login HTML, which fails silently (blank map). It gets a machine-readable 401
+ * so the client can catch it and re-login instead of rendering garbage.
+ *
+ * `/api/` is the whole signal: every client XHR/tile call lives there
+ * (`/api/v1/mvt/…`, `/api/live-bridge`, `/api/devices`, …). Deliberately NOT
+ * sniffing Accept — SvelteKit's own client-navigation data loads (`__data.json`)
+ * would match it and get 401'd instead of cleanly redirecting to login.
+ */
+function isDataRequest(event: RequestEvent): boolean {
+	return event.url.pathname.startsWith('/api/');
+}
+
+/** 401 JSON for a data request; the client maps `session_expired` to re-login. */
+function unauthorized(): Response {
+	return new Response(JSON.stringify({ error: 'session_expired' }), {
+		status: 401,
+		headers: { 'content-type': 'application/json' }
+	});
+}
+
 export const handle: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
 
@@ -31,9 +55,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	const sessionToken = cookies.get(SESSION_COOKIE);
 	if (!sessionToken) {
-		logger.warn('No session found, redirecting to login', { path: url.pathname });
-		const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
-		throw redirect(303, redirectUrl);
+		logger.warn('No session', { path: url.pathname, data: isDataRequest(event) });
+		if (isDataRequest(event)) return unauthorized();
+		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
 	let user;
@@ -43,6 +67,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 		logger.error('Session validation error', {
 			error: err instanceof Error ? err.message : String(err)
 		});
+		if (isDataRequest(event)) {
+			return new Response(JSON.stringify({ error: 'auth_unavailable' }), {
+				status: 503,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
 		throw redirect(
 			303,
 			`/?error=${encodeURIComponent('Authentication is temporarily unavailable')}`
@@ -51,8 +81,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	if (!user) {
 		cookies.delete(SESSION_COOKIE, { path: '/' });
-		const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
-		throw redirect(303, redirectUrl);
+		if (isDataRequest(event)) return unauthorized();
+		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
 	event.locals.user = user;
