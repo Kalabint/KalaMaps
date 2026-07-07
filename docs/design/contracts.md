@@ -273,12 +273,14 @@ The three per-device data-processing legs and their defaults:
 | h3 ingestor (fuposta) | `km_h3_stats`         | **off** | opt-in, if `fuposta.opt_in_allowed`                          |
 | analytics               | staypoints/triplegs/… | **off** | opt-in, if `analytics.opt_in_allowed`                          |
 
-Flags live on `km_devices`:
+Flags live on `km_devices` (renamed `proc_* → *_enabled`; `analytics_enabled` still
+exists as an inert column but the webservice no longer reads/writes it — analytics is
+a side branch):
 
 ```sql
--- additions to km_devices
-proc_h3      boolean NOT NULL DEFAULT false,
-proc_analytics boolean NOT NULL DEFAULT false
+-- on km_devices
+h3_enabled       boolean NOT NULL DEFAULT false,
+mobista_enabled  boolean NOT NULL DEFAULT false   -- inert in km2 (side branch)
 ```
 
 **Effective-processing rule** (worker-side filter, evaluated per run):
@@ -287,7 +289,7 @@ proc_analytics boolean NOT NULL DEFAULT false
 processed(device, svc) =
     settings[svc.enabled]
     AND (svc == pruner
-         OR (settings[svc.opt_in_allowed] AND device.proc_<svc>))
+         OR (settings[svc.opt_in_allowed] AND device.<svc>_enabled))
 ```
 
 The ingestor and analytics worker restrict their device scope to opted-in devices; the
