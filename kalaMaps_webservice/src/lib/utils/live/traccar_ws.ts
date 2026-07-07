@@ -1,7 +1,6 @@
 // Imports
 import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
 import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
-import { get } from 'svelte/store'; // Added get for potential use
 
 interface TraccarWSData {
 	devices?: TraccarDevice[];
@@ -12,6 +11,7 @@ interface TraccarWSData {
 // Variables
 let socket: WebSocket | null = null;
 let firstAttemptTime: Date | null = null;
+let gaveUp = false; // reconnect loop exhausted its 30-min window
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
 function getWebSocketUrl(): string {
@@ -27,6 +27,7 @@ export function openTRCWebSocket(): void {
 
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
 		console.log('Attempting to open WebSocket to:', wsUrl);
+		gaveUp = false;
 		socket = new WebSocket(wsUrl);
 		socket.onopen = onWebSocketOpen;
 		socket.onmessage = onWebSocketMessage;
@@ -37,7 +38,9 @@ export function openTRCWebSocket(): void {
 
 function onWebSocketOpen(): void {
 	console.log('WebSocket connection opened');
+	// The store is the live open/closed signal: open = works, closed = issue.
 	websocket_connection_lost.set(false);
+	firstAttemptTime = null; // next outage gets a fresh 30-min reconnect window
 }
 
 function onWebSocketMessage(event: MessageEvent): void {
@@ -118,6 +121,7 @@ function processParsedData(data: TraccarWSData): void {
 
 function onWebSocketClose(event: CloseEvent): void {
 	console.log('WebSocket connection closed, starting Reconnection Routine...', event);
+	websocket_connection_lost.set(true);
 	if (!firstAttemptTime) firstAttemptTime = new Date();
 	attemptReconnect();
 }
@@ -136,14 +140,13 @@ function attemptReconnect(): void {
 	if (elapsed > 1800) {
 		// 30 minutes
 		console.log('Reconnection timeout reached. Stopping attempts.');
-		websocket_connection_lost.set(true);
+		gaveUp = true;
 		return;
 	}
 
 	const reconnectInterval = calculateReconnectInterval(elapsed);
 	setTimeout(() => {
-		const connectionLost = get(websocket_connection_lost); // Check current store value
-		if (!connectionLost) {
+		if (!gaveUp) {
 			console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
 			openTRCWebSocket();
 		}

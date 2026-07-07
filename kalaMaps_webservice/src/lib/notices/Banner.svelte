@@ -1,0 +1,62 @@
+<script lang="ts">
+	import { activeNotice } from './store';
+</script>
+
+{#if $activeNotice}
+	<div class="notice-banner {$activeNotice.severity}" role="alert">
+		<span class="message">{$activeNotice.message}</span>
+		{#if $activeNotice.action}
+			<a class="action" href={$activeNotice.action.href} data-sveltekit-reload>
+				{$activeNotice.action.label}
+			</a>
+		{/if}
+	</div>
+{/if}
+
+<style>
+	/* Bottom-centered pill so it never overlaps the top menu bars. */
+	.notice-banner {
+		position: fixed;
+		bottom: 16px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 10000;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 14px;
+		padding: 8px 18px;
+		border-radius: 6px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+		max-width: calc(100vw - 32px);
+		box-sizing: border-box;
+		font-size: 14px;
+		color: #fff;
+	}
+
+	.blocking {
+		background-color: #8f1d1d;
+	}
+
+	.degraded {
+		background-color: #8a5a0a;
+	}
+
+	.local {
+		background-color: #444;
+	}
+
+	.action {
+		color: #fff;
+		font-weight: 600;
+		text-decoration: none;
+		border: 1px solid rgba(255, 255, 255, 0.7);
+		border-radius: 4px;
+		padding: 3px 12px;
+		white-space: nowrap;
+	}
+
+	.action:hover {
+		background-color: rgba(255, 255, 255, 0.15);
+	}
+</style>

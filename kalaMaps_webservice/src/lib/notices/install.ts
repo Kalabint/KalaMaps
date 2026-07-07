@@ -1,0 +1,74 @@
+import { websocket_connection_lost } from '$lib/stores/shared';
+import { raiseNotice, clearNotice } from './store';
+
+/**
+ * The single client seam of the notice layer. Installed once from the
+ * protected layout:
+ *
+ *  - wraps window.fetch as a pure OBSERVER — the response is returned
+ *    untouched (never rewritten, retried or swallowed). One wrap covers every
+ *    caller of the global, including deck.gl/loaders.gl tile fetches, so no
+ *    call-site anywhere needs to know this module exists;
+ *  - subscribes to the live-WS state store.
+ *
+ * Two signals by design (see docs/design/identity-and-access.md):
+ *  - same-origin /api 401  → session expired  (blocking, re-login CTA)
+ *  - live WS closed        → connection issue (degraded, auto-clears on open)
+ */
+
+const INSTALLED_FLAG = '__kmNoticesInstalled';
+
+/** Pure classifier: does this (request, status) mean the km session is gone? */
+export function isSessionExpiredSignal(
+	input: RequestInfo | URL,
+	status: number,
+	origin: string
+): boolean {
+	if (status !== 401) return false;
+	const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+	let url: URL;
+	try {
+		url = new URL(raw, origin);
+	} catch {
+		return false;
+	}
+	return url.origin === origin && url.pathname.startsWith('/api/');
+}
+
+function sessionExpired(): void {
+	raiseNotice({
+		id: 'session-expired',
+		severity: 'blocking',
+		message: 'Your session has expired.',
+		action: {
+			label: 'Log in again',
+			href: `/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`
+		}
+	});
+}
+
+export function installNotices(): void {
+	if (typeof window === 'undefined') return;
+	const w = window as unknown as Record<string, unknown>;
+	if (w[INSTALLED_FLAG]) return; // idempotent: layout remounts, dev HMR
+	w[INSTALLED_FLAG] = true;
+
+	const realFetch = window.fetch.bind(window);
+	window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+		const res = await realFetch(input, init);
+		if (isSessionExpiredSignal(input, res.status, window.location.origin)) sessionExpired();
+		return res;
+	};
+
+	websocket_connection_lost.subscribe((lost) => {
+		if (lost) {
+			raiseNotice({
+				id: 'ws-connection',
+				severity: 'degraded',
+				message: 'Live connection issue — retrying.'
+			});
+		} else {
+			clearNotice('ws-connection');
+		}
+	});
+}
