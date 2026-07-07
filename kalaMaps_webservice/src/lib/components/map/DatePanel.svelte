@@ -72,99 +72,43 @@
 		setDates(new Date(2010, 0, 1), new Date());
 	}
 
-	// --- Shift Entire Range ---
-	function shiftRange(amount: number, unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year') {
+	// --- Shift / adjust helpers ---
+	type AdjustUnit = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
+
+	// One table instead of three copies of a 6-unit ternary ladder.
+	const UNIT_FNS: Record<
+		AdjustUnit,
+		{ add: (d: Date, n: number) => Date; sub: (d: Date, n: number) => Date }
+	> = {
+		minute: { add: addMinutes, sub: subMinutes },
+		hour: { add: addHours, sub: subHours },
+		day: { add: addDays, sub: subDays },
+		week: { add: addWeeks, sub: subWeeks },
+		month: { add: addMonths, sub: subMonths },
+		year: { add: addYears, sub: subYears }
+	};
+	const unitFn = (amount: number, unit: AdjustUnit) =>
+		amount > 0 ? UNIT_FNS[unit].add : UNIT_FNS[unit].sub;
+
+	function shiftRange(amount: number, unit: AdjustUnit) {
 		if (!isValid(startVal) || !isValid(endVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
+		const fn = unitFn(amount, unit);
 		const absAmount = Math.abs(amount);
-		startVal = addFn(startVal, absAmount);
-		endVal = addFn(endVal, absAmount);
+		startVal = fn(startVal, absAmount);
+		endVal = fn(endVal, absAmount);
 	}
 
 	// --- Adjust Start/End Independently ---
-	type AdjustUnit = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
-
 	function adjustStartTime(amount: number, unit: AdjustUnit) {
 		if (!isValid(startVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
-		let newStart = addFn(startVal, Math.abs(amount));
+		let newStart = unitFn(amount, unit)(startVal, Math.abs(amount));
 		if (newStart > endVal) newStart = endVal;
 		startVal = newStart;
 	}
 
 	function adjustEndTime(amount: number, unit: AdjustUnit) {
 		if (!isValid(endVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
-		let newEnd = addFn(endVal, Math.abs(amount));
+		let newEnd = unitFn(amount, unit)(endVal, Math.abs(amount));
 		if (newEnd < startVal) newEnd = startVal;
 		endVal = newEnd;
 	}

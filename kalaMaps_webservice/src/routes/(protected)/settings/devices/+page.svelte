@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 
 	export let data;
@@ -61,18 +61,9 @@
 
 	async function api(method: string, path: string, body?: unknown) {
 		busy = true;
-		errorMsg = '';
-		const res = await fetch(path, {
-			method,
-			headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-			body: body !== undefined ? JSON.stringify(body) : undefined
-		});
+		const r = await apiFetch(method, path, body);
 		busy = false;
-		if (!res.ok) {
-			const e = await res.json().catch(() => null);
-			errorMsg = e?.message ?? e?.error ?? `${res.status}`;
-		}
-		await invalidateAll();
+		errorMsg = r.message;
 	}
 
 	// Opt-out purges the device's derived data, so it gets a 5s regret countdown with

@@ -8,7 +8,8 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
-	import getSpeedColor from '$lib/utils/colors';
+	import { turboColor } from '$lib/utils/colormap';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import Sidebar from '$lib/components/Sidebar.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
@@ -69,42 +70,13 @@
 
 	export let data: PageData;
 
-	// Pre-compute colors for different speed ranges (Restore this section)
-	const speedColors = Array.from({ length: 51 }, (_, i) => {
-		const speed = i * 4; // 0, 4, 8, ..., 200
-		return getSpeedColor(speed * 1.85, 0, 200);
-	});
-
-	// Helper to parse hex/rgb (Restore this section)
-	function parseColorString(colorStr: string): [number, number, number] | null {
-		let match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(colorStr);
-		if (match) return [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)];
-		match = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(colorStr);
-		if (match) {
-			const r = parseInt(match[1], 10),
-				g = parseInt(match[2], 10),
-				b = parseInt(match[3], 10);
-			if (!isNaN(r) && !isNaN(g) && !isNaN(b)) return [r, g, b];
-		}
-		return null;
-	}
-
-	// Color lookup function (Restore this section)
+	// MVT feature speed is KNOTS (D-CONV). Same ramp as always: 4-knot buckets,
+	// knots -> km/h (x1.85), normalized over 0..200 km/h — now via the shared
+	// Turbo LUT instead of a string round-trip through the old polynomial impl.
 	function getColorForSpeed(speed: number | undefined | null): [number, number, number, number] {
-		const defaultColorRgb: [number, number, number, number] = [0, 124, 191, 204];
-		if (speed === undefined || speed === null) return defaultColorRgb;
-		const index = Math.min(Math.max(0, Math.floor(speed / 4)), 50);
-		const colorString = speedColors[index];
-		if (typeof colorString !== 'string') {
-			console.warn('getSpeedColor did not return a string, using default.');
-			return defaultColorRgb;
-		}
-		const rgb = parseColorString(colorString);
-		if (!rgb) {
-			console.warn(`Failed to parse color string: ${colorString}, using default.`);
-			return defaultColorRgb;
-		}
-		return [rgb[0], rgb[1], rgb[2], 204];
+		if (speed === undefined || speed === null) return [0, 124, 191, 204];
+		const bucket = Math.min(Math.max(0, Math.floor(speed / 4)), 50);
+		return turboColor((bucket * 4 * 1.85) / 200, 204);
 	}
 
 	// Speed color for future path segments
@@ -304,7 +276,6 @@
 	let followRaf: number | null = null;
 
 	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
-	const KNOTS_TO_KMH = 1.852;
 	function pushFix(p: TraccarPosition | undefined): void {
 		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
 		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").

@@ -2,6 +2,7 @@
 	import { onMount, createEventDispatcher } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { get } from 'svelte/store';
 	import { scaleLinear } from 'd3-scale';
 	import { select } from 'd3-selection';
@@ -108,7 +109,7 @@
 		const { latitude: lat, longitude: lon, course, speed } = latestPosition || {};
 		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
 			return;
-		currentSpeed = speed * 1.852;
+		currentSpeed = speed * KNOTS_TO_KMH;
 		// eslint-disable-next-line svelte/infinite-reactive-loop -- updates apiData/currentSpeed, neither a dependency of the calling $: block
 		fetchApiData(lat, lon, course);
 	}
@@ -125,7 +126,7 @@
 		if (!latestPosition) return;
 		const { speed } = latestPosition || {};
 		if (speed === undefined) return;
-		currentSpeed = speed * 1.852;
+		currentSpeed = speed * KNOTS_TO_KMH;
 		const stats = apiData?.stats ?? apiData?.current ?? null;
 		if (stats) renderBoxplot(stats, currentSpeed);
 	}

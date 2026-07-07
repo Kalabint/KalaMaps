@@ -12,6 +12,15 @@
 
 	let errorMessage = '';
 	let loggingIn = false;
+
+	// Shared use:enhance callback for the three auth forms (setup/register/login).
+	const trackSubmit = () => {
+		loggingIn = true;
+		return async ({ update }: { update: () => Promise<void> }) => {
+			loggingIn = false;
+			await update();
+		};
+	};
 	let registering = false;
 
 	onMount(() => {
@@ -73,18 +82,7 @@
 
 		{#if data.needsSetup}
 			<p class="setup-note">No accounts exist yet — create the admin account to get started.</p>
-			<form
-				class="login-form"
-				method="POST"
-				action="?/setup"
-				use:enhance={() => {
-					loggingIn = true;
-					return async ({ update }) => {
-						loggingIn = false;
-						await update();
-					};
-				}}
-			>
+			<form class="login-form" method="POST" action="?/setup" use:enhance={trackSubmit}>
 				<input
 					name="username"
 					type="text"
@@ -114,18 +112,7 @@
 				</button>
 			</form>
 		{:else if registering}
-			<form
-				class="login-form"
-				method="POST"
-				action="?/register"
-				use:enhance={() => {
-					loggingIn = true;
-					return async ({ update }) => {
-						loggingIn = false;
-						await update();
-					};
-				}}
-			>
+			<form class="login-form" method="POST" action="?/register" use:enhance={trackSubmit}>
 				<input
 					name="username"
 					type="text"
@@ -158,18 +145,7 @@
 				</button>
 			</form>
 		{:else}
-			<form
-				class="login-form"
-				method="POST"
-				action="?/login"
-				use:enhance={() => {
-					loggingIn = true;
-					return async ({ update }) => {
-						loggingIn = false;
-						await update();
-					};
-				}}
-			>
+			<form class="login-form" method="POST" action="?/login" use:enhance={trackSubmit}>
 				<input type="hidden" name="redirect" value={$page.url.searchParams.get('redirect') ?? ''} />
 				<input
 					name="username"

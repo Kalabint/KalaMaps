@@ -1,0 +1,57 @@
+import { fupostaConfig } from '$lib/server/config';
+import { json, error } from '@sveltejs/kit';
+import { logger, genReqId } from '$lib/logger';
+
+/**
+ * Shared fuposta proxy: the four /api/* endpoints that forward to the Python
+ * stats service are the same handler — validate params, build the upstream
+ * URL, forward, pass upstream errors through with their status, 502 when the
+ * service is unreachable. Route-specific body validation stays in the routes.
+ */
+
+/** GET proxy: forwards `required` + present `optional` query params to `path`. */
+export async function proxyFupostaGet(
+	path: string,
+	url: URL,
+	params: { required: string[]; optional?: string[] }
+): Promise<Response> {
+	const target = new URL(fupostaConfig.baseUrl + path);
+	for (const p of params.required) {
+		const v = url.searchParams.get(p);
+		if (!v) throw error(400, `Missing required parameter: ${p}`);
+		target.searchParams.set(p, v);
+	}
+	for (const p of params.optional ?? []) {
+		const v = url.searchParams.get(p);
+		if (v) target.searchParams.set(p, v);
+	}
+	return forward(path, target.toString());
+}
+
+/** POST proxy: forwards a JSON body to `path`. */
+export async function proxyFupostaPost(path: string, body: unknown): Promise<Response> {
+	return forward(path, fupostaConfig.baseUrl + path, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(body)
+	});
+}
+
+async function forward(path: string, url: string, init?: RequestInit): Promise<Response> {
+	const reqId = genReqId();
+	logger.debug(`fuposta proxy ${path} [${reqId}]`, { url });
+	try {
+		const res = await fetch(url, init);
+		const data = await res.json();
+		if (!res.ok) {
+			logger.warn(`fuposta proxy ${path} [${reqId}]: upstream error ${res.status}`, data);
+			return json(data, { status: res.status });
+		}
+		return json(data);
+	} catch (e) {
+		logger.error(`fuposta proxy ${path} [${reqId}]: unreachable`, {
+			error: e instanceof Error ? e.message : String(e)
+		});
+		throw error(502, 'Bad Gateway: statistics service unavailable');
+	}
+}

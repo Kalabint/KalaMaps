@@ -73,9 +73,22 @@ export class PrefetchManager {
 	 * onBinLoaded(bin).
 	 */
 	fetch(urls: string[], signal: AbortSignal, bin?: number) {
+		this._fetchBatch(urls, signal, bin, true);
+	}
+
+	/** Shared fetch->parse->cache loop for fetch() and startWarm(). trackPending
+	 * drives the foreground activity indicator; the warmer stays silent there. */
+	private _fetchBatch(
+		urls: string[],
+		signal: AbortSignal,
+		bin: number | undefined,
+		trackPending: boolean
+	) {
 		if (urls.length === 0) return;
-		this.pending += urls.length;
-		this.notify();
+		if (trackPending) {
+			this.pending += urls.length;
+			this.notify();
+		}
 		let remaining = urls.length;
 		for (const u of urls) {
 			globalThis
@@ -88,8 +101,10 @@ export class PrefetchManager {
 				})
 				.catch(() => {})
 				.finally(() => {
-					this.pending = Math.max(0, this.pending - 1);
-					this.notify();
+					if (trackPending) {
+						this.pending = Math.max(0, this.pending - 1);
+						this.notify();
+					}
 					remaining--;
 					if (remaining === 0 && bin !== undefined && !signal.aborted) {
 						this.onBinLoaded?.(bin);
@@ -112,7 +127,10 @@ export class PrefetchManager {
 		collapse: 'none' | 'day',
 		dirBin: number | null,
 		customOrder?: number[],
-		breakpoints?: ResolutionBreakpoint[]
+		breakpoints?: ResolutionBreakpoint[],
+		speedFloor = 0,
+		speedCeil = 200,
+		accelThresh = 2.5
 	) {
 		this.warmController?.abort();
 		const ctrl = new AbortController();
@@ -133,29 +151,24 @@ export class PrefetchManager {
 		}
 
 		for (const bin of ordered) {
-			const urls = buildTileUrls([bin], tiles, z, collapse, dirBin, breakpoints);
+			// BUG FIX: the warm loop used to omit the slider params, so warmed cache
+			// entries never matched foreground URLs when sliders were off-default.
+			const urls = buildTileUrls(
+				[bin],
+				tiles,
+				z,
+				collapse,
+				dirBin,
+				breakpoints,
+				speedFloor,
+				speedCeil,
+				accelThresh
+			);
 			if (urls.length === 0) {
 				if (!signal.aborted) this.onBinLoaded?.(bin);
 				continue;
 			}
-			let remaining = urls.length;
-			for (const u of urls) {
-				globalThis
-					.fetch(u, { credentials: 'include', signal })
-					.then(async (resp) => {
-						if (!signal.aborted && resp.ok) {
-							const data = await resp.json();
-							tileParseCache.set(u, data);
-						}
-					})
-					.catch(() => {})
-					.finally(() => {
-						remaining--;
-						if (remaining === 0 && !signal.aborted) {
-							this.onBinLoaded?.(bin);
-						}
-					});
-			}
+			this._fetchBatch(urls, signal, bin, false);
 		}
 	}
 }

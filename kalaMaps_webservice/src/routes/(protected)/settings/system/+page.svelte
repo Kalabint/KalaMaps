@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
 
 	export let data;
@@ -54,38 +54,13 @@
 	let errorMsg = '';
 	let busy = false;
 
-	function overrideFor(key: string) {
-		return data.overrides.find((o: { key: string }) => o.key === key);
-	}
-	function effective(key: string): unknown {
-		const o = overrideFor(key);
-		if (o) return o.value;
-		return data.schema.find((s: { key: string }) => s.key === key)?.default;
-	}
+	$: ({ overrideFor, effective } = makeSettingsResolvers(data.overrides, data.schema));
 
 	async function api(method: string, path: string, body?: unknown) {
 		busy = true;
-		errorMsg = '';
-		const res = await fetch(path, {
-			method,
-			headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-			body: body !== undefined ? JSON.stringify(body) : undefined
-		});
+		const r = await apiFetch(method, path, body);
 		busy = false;
-		if (!res.ok) {
-			const e = await res.json().catch(() => null);
-			errorMsg = e?.message ?? e?.error ?? `${res.status}`;
-		}
-		await invalidateAll();
-	}
-
-	function ago(iso: string | null): string {
-		if (!iso) return '—';
-		const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
-		if (s < 60) return `${s}s ago`;
-		if (s < 3600) return `${Math.round(s / 60)}m ago`;
-		if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-		return `${Math.round(s / 86400)}d ago`;
+		errorMsg = r.message;
 	}
 
 	function fresh(iso: string | null): 'ok' | 'stale' | null {

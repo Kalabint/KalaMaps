@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { routeInfo, followDevice, LiveData } from '$lib/stores/shared';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { routeLayerData } from '$lib/stores/shared';
 	import { nearestCoordEta, remainingDistance, fmtDistance } from '$lib/utils/route_eta.js';
 
@@ -31,7 +32,7 @@
 		} else {
 			const lon = pos.longitude as number;
 			const lat = pos.latitude as number;
-			const speedKmh = (pos.speed ?? 0) * 1.852;
+			const speedKmh = (pos.speed ?? 0) * KNOTS_TO_KMH;
 
 			const rawRemain = nearestCoordEta(info.coords, info.eta_profile, [lon, lat]);
 			remainM = remainingDistance(info.coords, [lon, lat]);

@@ -254,7 +254,10 @@
 			collapse,
 			dir,
 			order,
-			resolutionBreakpoints
+			resolutionBreakpoints,
+			$speedFloor,
+			$speedCeil,
+			$accelThresh
 		);
 	}
 
