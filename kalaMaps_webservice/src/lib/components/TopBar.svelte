@@ -32,12 +32,17 @@
 	</button>
 
 	<div class="search-container">
-		<input
-			class="search-input"
-			type="text"
-			placeholder="Search Devices"
-			bind:value={$searchQuery}
-		/>
+		{#if $$slots.center}
+			<!-- Pages without device search (statistics tools) fill this with their own control. -->
+			<slot name="center" />
+		{:else}
+			<input
+				class="search-input"
+				type="text"
+				placeholder="Search Devices"
+				bind:value={$searchQuery}
+			/>
+		{/if}
 	</div>
 
 	{#if routing !== null}

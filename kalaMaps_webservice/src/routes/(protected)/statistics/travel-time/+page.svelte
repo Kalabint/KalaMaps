@@ -6,6 +6,7 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
+	import StatsTabs from '$lib/components/StatsTabs.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
 	import type { SessionUser } from '$lib/types';
@@ -58,29 +59,61 @@
 	});
 
 	// ── Fetch ─────────────────────────────────────────────────────────────────────
+	// A flood for N minutes CONTAINS every smaller radius (each cell carries its
+	// cost), so only a LARGER radius or a new origin needs the API — smaller ones
+	// filter the cached superset client-side.
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let fetched: {
+		lat: number;
+		lon: number;
+		minutes: number;
+		cells: ReachabilityCell[];
+		elapsedMs: number;
+	} | null = null;
+
+	function applyFromCache(): boolean {
+		if (!origin || !fetched) return false;
+		if (fetched.lat !== origin.lat || fetched.lon !== origin.lon) return false;
+		if (maxMinutes > fetched.minutes) return false;
+		cells =
+			maxMinutes === fetched.minutes
+				? fetched.cells
+				: fetched.cells.filter((c) => c.minutes <= maxMinutes);
+		resultStats = {
+			cell_count: cells.length,
+			elapsed_ms: maxMinutes === fetched.minutes ? fetched.elapsedMs : 0
+		};
+		return true;
+	}
 
 	function scheduleRefetch() {
 		if (!origin) return;
 		if (debounceTimer) clearTimeout(debounceTimer);
+		if (applyFromCache()) return;
 		debounceTimer = setTimeout(doFetch, 300);
 	}
 
 	async function doFetch() {
 		if (!origin) return;
+		const target = { lat: origin.lat, lon: origin.lon, minutes: maxMinutes };
 		loading = true;
 		fetchError = null;
 		try {
 			const res = await fetch(
-				`/api/reachability?lat=${origin.lat}&lon=${origin.lon}&minutes=${maxMinutes}`
+				`/api/reachability?lat=${target.lat}&lon=${target.lon}&minutes=${target.minutes}`
 			);
 			if (!res.ok) {
 				const err = await res.json().catch(() => ({}));
 				throw new Error(err.error ?? `HTTP ${res.status}`);
 			}
 			const payload = await res.json();
-			cells = payload.cells ?? [];
-			resultStats = { cell_count: payload.cell_count, elapsed_ms: payload.elapsed_ms };
+			fetched = {
+				...target,
+				cells: payload.cells ?? [],
+				elapsedMs: payload.elapsed_ms
+			};
+			// Params may have moved while in flight; cache-miss reschedules.
+			if (!applyFromCache()) scheduleRefetch();
 		} catch (e) {
 			fetchError = e instanceof Error ? e.message : String(e);
 			cells = [];
@@ -137,7 +170,9 @@
 				on:toggleDevices={() => {
 					panelOpen = !panelOpen;
 				}}
-			/>
+			>
+				<svelte:fragment slot="center"><StatsTabs /></svelte:fragment>
+			</TopBar>
 		{/snippet}
 
 		{#snippet panel()}
