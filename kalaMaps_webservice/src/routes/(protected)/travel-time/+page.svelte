@@ -17,7 +17,7 @@
 
 	interface PageData {
 		user: SessionUser;
-		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 	export let data: PageData;
 
@@ -31,11 +31,10 @@
 	let panelOpen = true;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
-	const SAFE_DEFAULT = { longitude: 8.539618213015817, latitude: 47.37807458178747, zoom: 10 };
 	const initialViewState = {
-		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
-		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,
-		zoom: data.mapDefaults?.zoom ?? SAFE_DEFAULT.zoom
+		longitude: data.mapDefaults.longitude,
+		latitude: data.mapDefaults.latitude,
+		zoom: data.mapDefaults.zoom
 	};
 
 	let marker: maplibregl.Marker | null = null;

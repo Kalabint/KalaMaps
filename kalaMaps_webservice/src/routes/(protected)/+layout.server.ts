@@ -2,6 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 import { fetchAuthorizedDevices } from './layout-helpers';
 import { serverNames } from '$lib/server/devices';
+import { getEffectiveSetting } from '$lib/server/settings';
 
 export const load = async (event: RequestEvent) => {
 	const { fetch, locals } = event;
@@ -14,10 +15,13 @@ export const load = async (event: RequestEvent) => {
 	// serverId -> display name (km_connections.name), for grouping devices by server.
 	const servers = await serverNames();
 
-	// Map defaults are km-owned (no Traccar dependency): the client applies its own
-	// defaults when these are null. Per-user Traccar map preferences were dropped with
-	// the traccar_token cookie during the WS-relay isolation.
-	const mapDefaults = { latitude: null, longitude: null, zoom: null };
+	// Map defaults are km-owned settings (registry default = the seed; admins
+	// override via System settings). URL params / stored view state win over them.
+	const mapDefaults = {
+		latitude: (await getEffectiveSetting('webservice.map_center_lat')) as number,
+		longitude: (await getEffectiveSetting('webservice.map_center_lon')) as number,
+		zoom: (await getEffectiveSetting('webservice.map_zoom')) as number
+	};
 
 	return { user, authorizedDevices, serverNames: servers, mapDefaults };
 };

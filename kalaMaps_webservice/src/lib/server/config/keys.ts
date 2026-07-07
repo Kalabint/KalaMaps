@@ -43,6 +43,33 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'loader'
 	},
 	{
+		key: 'webservice.map_center_lat',
+		type: 'number',
+		default: 47.37807458178747,
+		min: -90,
+		max: 90,
+		description: 'Default map center latitude for all map views (URL/user state wins over it).',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.map_center_lon',
+		type: 'number',
+		default: 8.539618213015817,
+		min: -180,
+		max: 180,
+		description: 'Default map center longitude for all map views (URL/user state wins over it).',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.map_zoom',
+		type: 'number',
+		default: 10,
+		min: 1,
+		max: 20,
+		description: 'Default map zoom for all map views.',
+		consumer: 'webservice'
+	},
+	{
 		key: 'loader.coverage_window_days',
 		type: 'number',
 		default: 180,

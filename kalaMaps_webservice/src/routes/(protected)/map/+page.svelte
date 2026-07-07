@@ -60,17 +60,11 @@
 		properties?: { server_id?: string; deviceid?: number; speed?: number };
 	}
 
-	interface MapDefaults {
-		latitude: number | null;
-		longitude: number | null;
-		zoom: number | null;
-	}
-
 	interface PageData {
 		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
 		serverNames?: Record<string, string>;
-		mapDefaults?: MapDefaults;
+		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 
 	export let data: PageData;
@@ -119,9 +113,6 @@
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
-	const SAFE_DEFAULT_LONGITUDE = 8.539618213015817;
-	const SAFE_DEFAULT_LATITUDE = 47.37807458178747;
-	const SAFE_DEFAULT_ZOOM = 6;
 
 	// Prefer the shared store (populated by h3-stats or a previous map visit) when
 	// the URL carries no explicit position params — avoids snapping back to defaults.
@@ -140,9 +131,9 @@
 				bearing: storedView.bearing ?? 0
 			}
 		: {
-				longitude: data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
-				latitude: data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
-				zoom: data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
+				longitude: data.mapDefaults.longitude,
+				latitude: data.mapDefaults.latitude,
+				zoom: data.mapDefaults.zoom,
 				pitch: 0,
 				bearing: 0
 			};

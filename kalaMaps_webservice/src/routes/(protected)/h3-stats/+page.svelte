@@ -48,7 +48,7 @@
 	interface PageData {
 		user: SessionUser;
 		resolutionBreakpoints?: ResolutionBreakpoint[];
-		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 	export let data: PageData;
 
@@ -399,13 +399,10 @@
 	// Use the shared viewStateStore (populated by the map page) as the default,
 	// so navigating here keeps the same viewport. Fall back to user prefs or world view.
 	const storedView = browser ? get(viewStateStore) : null;
-	const SAFE_DEFAULT_LONGITUDE = 8.539618213015817;
-	const SAFE_DEFAULT_LATITUDE = 47.37807458178747;
-	const SAFE_DEFAULT_ZOOM = 6;
 	const defaultView = {
-		longitude: storedView?.longitude || data.mapDefaults?.longitude || SAFE_DEFAULT_LONGITUDE,
-		latitude: storedView?.latitude || data.mapDefaults?.latitude || SAFE_DEFAULT_LATITUDE,
-		zoom: storedView?.zoom || data.mapDefaults?.zoom || SAFE_DEFAULT_ZOOM,
+		longitude: storedView?.longitude || data.mapDefaults.longitude,
+		latitude: storedView?.latitude || data.mapDefaults.latitude,
+		zoom: storedView?.zoom || data.mapDefaults.zoom,
 		pitch: 0,
 		bearing: 0
 	};
