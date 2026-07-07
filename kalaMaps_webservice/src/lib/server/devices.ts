@@ -134,19 +134,21 @@ export async function setUserDeviceBlock(
  */
 export async function upsertDevices(
 	serverId: string,
-	devices: { id: number; name?: string; lastUpdate?: string | null }[]
+	devices: { id: number; name?: string; uniqueId?: string; lastUpdate?: string | null }[]
 ): Promise<void> {
 	if (devices.length === 0) return;
 	await kmQuery(
-		`INSERT INTO km_devices (server_id, device_id, name, disabled, last_fixtime)
-		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), true, unnest($4::timestamptz[])
+		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, last_fixtime)
+		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[]), true, unnest($5::timestamptz[])
 		 ON CONFLICT (server_id, device_id)
 		 DO UPDATE SET name = EXCLUDED.name,
+		               unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id),
 		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
 		[
 			serverId,
 			devices.map((d) => d.id),
 			devices.map((d) => d.name ?? `Device ${d.id}`),
+			devices.map((d) => d.uniqueId ?? null),
 			devices.map((d) => d.lastUpdate ?? null)
 		]
 	);
@@ -162,7 +164,7 @@ export async function upsertDevices(
 export async function importDevicesForUser(
 	serverId: string,
 	userId: number,
-	devices: { id: number; name?: string; lastUpdate?: string | null }[]
+	devices: { id: number; name?: string; uniqueId?: string; lastUpdate?: string | null }[]
 ): Promise<void> {
 	if (devices.length === 0) return;
 	await upsertDevices(serverId, devices);
@@ -191,6 +193,7 @@ export async function syncServerDevices(
 	const body = (await resp.json()) as {
 		id: number;
 		name?: string;
+		uniqueId?: string;
 		disabled?: boolean;
 		lastUpdate?: string | null;
 	}[];

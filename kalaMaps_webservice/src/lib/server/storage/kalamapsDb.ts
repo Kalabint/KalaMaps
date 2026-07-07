@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	server_id text NOT NULL DEFAULT 'traccar',
 	device_id bigint NOT NULL,
 	name text NOT NULL,
+	-- Traccar's uniqueId (IMEI etc.) — the physical-tracker fingerprint; the
+	-- duplicate-server detector matches on it across connections
+	unique_id text,
 	disabled boolean NOT NULL DEFAULT false,
 	source text NOT NULL DEFAULT 'traccar',
 	-- h3 ingestion is opt-in per device; the pruner is always on

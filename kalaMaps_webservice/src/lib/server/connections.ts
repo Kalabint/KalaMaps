@@ -87,22 +87,24 @@ export interface DuplicateServerPair {
 
 /**
  * Likely-same-physical-Traccar detector: two ENABLED connections whose device
- * rosters overlap on identical (device_id, name) pairs. Traccar exposes no
- * instance GUID and server_id is operator-chosen, so the roster IS the
- * fingerprint — distinct servers both starting device ids at 1 is why the
- * floor is 3 pairs, not 1. Double-enabling one server double-ingests the
- * overlap and double-counts it in the h3 aggregates.
+ * rosters share Traccar uniqueIds (IMEI etc. — the physical-tracker
+ * fingerprint; numeric device ids restart at 1 per server and mean nothing
+ * across them). Floor of 2: ONE shared identifier can be a tracker
+ * legitimately re-registered on a second server, several is the same server.
+ * Double-enabling one server double-ingests the overlap and double-counts it
+ * in the h3 aggregates.
  */
 export async function duplicateServerPairs(): Promise<DuplicateServerPair[]> {
 	const r = await kmQuery<{ server_a: string; server_b: string; shared: string }>(
 		`SELECT a.server_id AS server_a, b.server_id AS server_b, count(*) AS shared
 		   FROM km_devices a
 		   JOIN km_devices b
-		     ON b.device_id = a.device_id AND b.name = a.name AND b.server_id > a.server_id
+		     ON b.unique_id = a.unique_id AND b.server_id > a.server_id
 		   JOIN km_connections ca ON ca.server_id = a.server_id AND ca.enabled
 		   JOIN km_connections cb ON cb.server_id = b.server_id AND cb.enabled
+		  WHERE a.unique_id IS NOT NULL AND a.unique_id <> ''
 		  GROUP BY 1, 2
-		 HAVING count(*) >= 3`
+		 HAVING count(*) >= 2`
 	);
 	return r.rows.map((row) => ({
 		serverA: row.server_a,

@@ -116,7 +116,7 @@
 
 	{#each data.duplicates as d (d.serverA + d.serverB)}
 		<p class="msg err">
-			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with identical id + name — almost
+			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with the same identifier — almost
 			certainly the same Traccar enabled twice. Disable one: the overlap is ingested twice and double-counted
 			in the h3 statistics (fixing that afterwards needs a full h3 rebuild).
 		</p>
