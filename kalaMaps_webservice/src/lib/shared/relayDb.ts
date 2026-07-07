@@ -97,7 +97,34 @@ export async function resolveTraccarRelay(oidcIssuer: string): Promise<RelayTarg
 		[oidcIssuer]
 	);
 	if (r.rowCount === 0) return null;
-	const row = r.rows[0];
+	return toRelayTarget(r.rows[0]);
+}
+
+/**
+ * Fallback for sessions WITHOUT login provenance (local accounts) or whose
+ * issuer matches no connection row: if there is exactly ONE enabled connection
+ * with a service token, that is the unambiguous live upstream. With several,
+ * refuse — never guess which server's stream a viewer meant (the old
+ * lowest-server_id-wins was rejected for exactly that).
+ */
+export async function resolveSoleTraccarRelay(): Promise<RelayTarget | null> {
+	const r = await pool().query(
+		`SELECT server_id, api_url, internal_base, service_token
+		   FROM km_connections
+		  WHERE enabled AND service_token IS NOT NULL AND service_token <> ''
+		    AND COALESCE(internal_base, api_url) IS NOT NULL
+		  LIMIT 2`
+	);
+	if (r.rowCount !== 1) return null;
+	return toRelayTarget(r.rows[0]);
+}
+
+function toRelayTarget(row: {
+	server_id: string;
+	api_url: string | null;
+	internal_base: string | null;
+	service_token: string;
+}): RelayTarget | null {
 	const base = String(row.internal_base || row.api_url)
 		.replace(/\/+$/, '')
 		.replace(/\/api$/, '');

@@ -12,6 +12,7 @@ import { SESSION_COOKIE } from './lib/shared/cookies.js';
 import {
 	sessionUser,
 	resolveTraccarRelay,
+	resolveSoleTraccarRelay,
 	allowedDeviceIds,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
@@ -155,7 +156,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			reject(socket, 401, 'Unauthorized', clientIp);
 			return;
 		}
-		target = user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null;
+		// Provenance first (the IdP the user logged in via); local accounts and
+		// unmatched issuers fall back to the sole enabled connection, if unambiguous.
+		target =
+			(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
+			(await resolveSoleTraccarRelay());
 		allowed = target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null;
 	} catch (err) {
 		console.error(

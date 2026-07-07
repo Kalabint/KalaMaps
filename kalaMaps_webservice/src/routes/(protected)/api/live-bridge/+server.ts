@@ -1,5 +1,9 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
-import { resolveTraccarRelay, allowedDeviceIds } from '$lib/shared/relayDb';
+import {
+	resolveTraccarRelay,
+	resolveSoleTraccarRelay,
+	allowedDeviceIds
+} from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
@@ -33,8 +37,11 @@ interface BridgePosition {
 
 export async function GET(event: RequestEvent) {
 	const user = event.locals.user!;
-	// Local accounts have no remote IdP and therefore no live upstream (relay parity).
-	const target = user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null;
+	// Same upstream resolution as the WS relay: login provenance first, then the
+	// sole enabled connection for local accounts / unmatched issuers.
+	const target =
+		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
+		(await resolveSoleTraccarRelay());
 	if (!target) return json({ positions: [] });
 
 	const to = new Date();
