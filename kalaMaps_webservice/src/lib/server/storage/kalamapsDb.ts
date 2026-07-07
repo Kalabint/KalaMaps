@@ -56,17 +56,24 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 
--- migration: the table shipped briefly as km_devices_meta
-ALTER TABLE IF EXISTS km_devices_meta RENAME TO km_devices;
-
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
--- slug — the multi-server key ('traccar' is the single server today).
+-- slug — the multi-server key.
 CREATE TABLE IF NOT EXISTS km_devices (
 	server_id text NOT NULL DEFAULT 'traccar',
 	device_id bigint NOT NULL,
 	name text NOT NULL,
 	disabled boolean NOT NULL DEFAULT false,
 	source text NOT NULL DEFAULT 'traccar',
+	-- h3 ingestion is opt-in per device; the pruner is always on
+	h3_enabled boolean NOT NULL DEFAULT false,
+	-- coverage window (now-anchored): NULL = full history (now-all);
+	-- a value = rolling [now - coverage_window, now]
+	coverage_window interval,
+	-- newest fix known upstream (Traccar lastUpdate) — the loader's catch-up
+	-- target, kept fresh by the device-freshness poller, NOT the loader
+	last_fixtime timestamptz,
+	-- the loader catches up oldest-first; a priority device jumps that queue
+	priority boolean NOT NULL DEFAULT false,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (server_id, device_id)
 );
@@ -82,60 +89,6 @@ CREATE TABLE IF NOT EXISTS km_device_access (
 	PRIMARY KEY (server_id, user_id, device_id, kind),
 	FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE
 );
-
--- Per-device processing enable flag: h3 ingestion is opt-in per device; the
--- pruner is always on. (Renamed proc_h3 -> h3_enabled.)
-DO $$ BEGIN
-	IF EXISTS (SELECT 1 FROM information_schema.columns
-	           WHERE table_name = 'km_devices' AND column_name = 'proc_h3') THEN
-		ALTER TABLE km_devices RENAME COLUMN proc_h3 TO h3_enabled;
-	END IF;
-END $$;
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS h3_enabled boolean NOT NULL DEFAULT false;
-
--- Per-device coverage window (now-anchored, applies to all enabled services):
--- NULL = full history (now-all); a value = rolling [now - coverage_window, now].
--- the disabled flag is off. Per-service config is enable-only, not a window.
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS coverage_window interval;
-
--- Latest data point known for this device, from Traccar lastUpdate (the loader's
--- catch-up target). Kept fresh by the periodic device-freshness poller, NOT the
--- loader. A stale value just means no new work is seen until the next poll.
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS last_fixtime timestamptz;
-
--- High-priority flag: the loader catches devices up oldest-first (by loaded
--- frontier); a priority device jumps that queue and loads first.
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS priority boolean NOT NULL DEFAULT false;
-
--- Migrate a pre-existing km_devices/km_device_access (single-col PKs, no
--- server_id/kind, built before this rework) to the composite shape above.
--- Idempotent: columns via ADD IF NOT EXISTS; the PK/FK swap is guarded so it
--- runs exactly once (when server_id is not yet part of km_devices' PK). Existing
--- grant rows backfill as server_id='traccar', kind='allow'.
-ALTER TABLE km_devices ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
--- seeded_at retired: the catch-up loader derives the backward edge from MIN(fixtime), not a seed flag.
-ALTER TABLE km_devices DROP COLUMN IF EXISTS seeded_at;
-ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS server_id text NOT NULL DEFAULT 'traccar';
-ALTER TABLE km_device_access ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'allow';
-DO $$
-BEGIN
-	IF NOT EXISTS (
-		SELECT 1 FROM information_schema.key_column_usage
-		WHERE table_name = 'km_devices' AND constraint_name = 'km_devices_pkey'
-		  AND column_name = 'server_id'
-	) THEN
-		ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_device_id_fkey;
-		ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_pkey;
-		ALTER TABLE km_devices DROP CONSTRAINT IF EXISTS km_devices_pkey;
-		ALTER TABLE km_devices ADD CONSTRAINT km_devices_pkey PRIMARY KEY (server_id, device_id);
-		ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_pkey
-			PRIMARY KEY (server_id, user_id, device_id, kind);
-		ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_device_id_fkey
-			FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE;
-	END IF;
-END $$;
-ALTER TABLE km_device_access DROP CONSTRAINT IF EXISTS km_device_access_kind_check;
-ALTER TABLE km_device_access ADD CONSTRAINT km_device_access_kind_check CHECK (kind IN ('allow', 'block'));
 
 -- Runtime-tunable settings (overrides only; defaults live in consumer code)
 CREATE TABLE IF NOT EXISTS km_settings (
@@ -172,7 +125,6 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	last_auth_error timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE km_connections ADD COLUMN IF NOT EXISTS last_auth_error timestamptz;
 
 -- LOD pyramid (zoom -> lod_level + pruner D/T per tier)
 CREATE TABLE IF NOT EXISTS km_tiers (
