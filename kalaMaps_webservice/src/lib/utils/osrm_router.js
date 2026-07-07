@@ -10,6 +10,14 @@ import {
 	followDevice
 } from '$lib/stores/shared';
 
+/**
+ * @typedef {{ duration: number, distance: number, geometry: { coordinates: number[][] } }} OsrmRoute
+ */
+
+/**
+ * @param {{ coordinate: [number, number] }} info  deck.gl picking info
+ * @param {unknown} _event
+ */
 export function handleMapClick(info, _event) {
 	const { coordinate } = info;
 
@@ -36,6 +44,7 @@ export function handleMapClick(info, _event) {
 
 	const followedPos = followedDeviceId !== null ? $LiveData.positions[followedDeviceId] : null;
 	if (followedPos?.latitude != null) {
+		/** @type {[number, number]} */
 		const start = [followedPos.longitude, followedPos.latitude];
 		queryOSRMAndDisplayRoute(start, coordinate);
 		routePoints.set([]);
@@ -69,6 +78,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 
 	try {
 		const response = await fetch(osrmUrl);
+		/** @type {{ routes: OsrmRoute[] }} */
 		const data = await response.json();
 		const zOffset = 1;
 
@@ -77,7 +87,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 			return {
 				id: `route-layer-${index}`,
 				data: [{ path: adjustedCoords }],
-				getPath: (d) => d.path,
+				getPath: (/** @type {{ path: number[][] }} */ d) => d.path,
 				widthMaxPixels: 10,
 				widthScale: 5,
 				widthMinPixels: 5,
@@ -96,7 +106,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		});
 
 		// Populate routeInfo with OSRM data immediately (ETA filled in async below)
-		const initialInfo = data.routes.map((route) => ({
+		const initialInfo = data.routes.map((/** @type {OsrmRoute} */ route) => ({
 			duration: route.duration,
 			distance: route.distance,
 			coords: route.geometry.coordinates.map((c) => [...c, zOffset]),
@@ -139,6 +149,11 @@ export function rerouteWithCurrentSettings() {
 	queryOSRMAndDisplayRoute(eps.start, eps.end);
 }
 
+/**
+ * @param {number[][]} coords
+ * @param {number} osrm_duration_s
+ * @param {number} osrm_distance_m
+ */
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
 	try {
 		const res = await fetch('/api/route-eta', {

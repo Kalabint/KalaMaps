@@ -3,8 +3,9 @@ import type { ViewState } from '$lib/stores/viewState';
 
 // Configuration for URL updates
 const CONFIG = {
-	// Define which parameters should be included in URL
-	urlParams: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
+	// Define which parameters should be included in URL (literal tuple so
+	// indexing ViewState / thresholds with an element typechecks)
+	urlParams: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'] as const,
 	// Minimum change thresholds before updating URL
 	thresholds: {
 		longitude: 0.0001,

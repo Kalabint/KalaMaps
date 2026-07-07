@@ -22,14 +22,16 @@ export function validateCron(cron: string): string | null {
 	return null;
 }
 
-function rowToSchedule(row: {
+interface ScheduleRow {
 	id: string;
 	kind: string;
 	params: Record<string, unknown>;
 	cron: string;
 	enabled: boolean;
 	last_enqueued: Date | null;
-}): Schedule {
+}
+
+function rowToSchedule(row: ScheduleRow): Schedule {
 	return {
 		id: parseInt(row.id),
 		kind: row.kind,
@@ -41,7 +43,7 @@ function rowToSchedule(row: {
 }
 
 export async function listSchedules(): Promise<Schedule[]> {
-	const r = await kmQuery('SELECT * FROM km_schedules ORDER BY id');
+	const r = await kmQuery<ScheduleRow>('SELECT * FROM km_schedules ORDER BY id');
 	return r.rows.map(rowToSchedule);
 }
 
@@ -58,7 +60,7 @@ export async function createSchedule(
 ): Promise<{ schedule?: Schedule; invalid?: string }> {
 	const invalid = validateScheduleFields(fields.kind, fields.cron);
 	if (invalid) return { invalid };
-	const r = await kmQuery(
+	const r = await kmQuery<ScheduleRow>(
 		`INSERT INTO km_schedules (kind, params, cron, enabled, updated_by)
 		 VALUES ($1, $2, $3, $4, $5) RETURNING *`,
 		[fields.kind, JSON.stringify(fields.params), fields.cron, fields.enabled, userId]
@@ -73,7 +75,7 @@ export async function updateSchedule(
 ): Promise<{ schedule?: Schedule; invalid?: string }> {
 	const invalid = validateScheduleFields(fields.kind, fields.cron);
 	if (invalid) return { invalid };
-	const r = await kmQuery(
+	const r = await kmQuery<ScheduleRow>(
 		`UPDATE km_schedules SET kind=$2, params=$3, cron=$4, enabled=$5, updated_by=$6
 		 WHERE id=$1 RETURNING *`,
 		[id, fields.kind, JSON.stringify(fields.params), fields.cron, fields.enabled, userId]

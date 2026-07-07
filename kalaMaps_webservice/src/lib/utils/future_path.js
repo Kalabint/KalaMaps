@@ -10,7 +10,9 @@ import { futurePathData } from '$lib/stores/shared';
 const MIN_MOVE_M = 50; // minimum movement before re-fetching
 const EARTH_R = 6_371_000;
 
+/** @type {number | null} */
 let _lastLon = null;
+/** @type {number | null} */
 let _lastLat = null;
 let _inflight = false;
 
@@ -41,6 +43,7 @@ export async function updateFuturePath(position) {
 		if (!res.ok) return;
 
 		const data = await res.json();
+		/** @type {{ lon: number, lat: number, speed_kmh: number }[]} */
 		const segs = data.segments ?? [];
 
 		if (segs.length === 0) {
@@ -79,6 +82,12 @@ export function clearFuturePath() {
 	_lastLat = null;
 }
 
+/**
+ * @param {number} lon1
+ * @param {number} lat1
+ * @param {number} lon2
+ * @param {number} lat2
+ */
 function _haversine(lon1, lat1, lon2, lat2) {
 	const phi1 = (lat1 * Math.PI) / 180;
 	const phi2 = (lat2 * Math.PI) / 180;

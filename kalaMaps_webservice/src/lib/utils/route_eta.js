@@ -120,6 +120,12 @@ export function fmtBounds(eta_s, eta_min_s, eta_max_s) {
 
 // ── Internal ──────────────────────────────────────────────────────────────────
 
+/**
+ * @param {number} lon1
+ * @param {number} lat1
+ * @param {number} lon2
+ * @param {number} lat2
+ */
 function _haversine(lon1, lat1, lon2, lat2) {
 	const phi1 = (lat1 * Math.PI) / 180;
 	const phi2 = (lat2 * Math.PI) / 180;

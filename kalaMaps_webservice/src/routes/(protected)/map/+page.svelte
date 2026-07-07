@@ -196,78 +196,86 @@
 	}
 
 	// *** Reactive Layer Configurations (Use STORE) ***
-	$: deckLayerConfigs = [
-		// --- MVT Layer (Historical Tracks) ---
-		{
-			id: 'device-tracks-mvt',
-			type: 'MVTLayer',
-			visible: !!currentMvtUrl,
-			props: {
-				data: currentMvtUrl,
-				binary: true,
-				pointType: 'circle',
-				filled: true,
-				getFillColor: (feature: MvtFeature) =>
-					mvtFeatureSelected(feature) ? getColorForSpeed(feature?.properties?.speed) : [0, 0, 0, 0],
-				getLineColor: (feature: MvtFeature) =>
-					mvtFeatureSelected(feature) ? getColorForSpeed(feature?.properties?.speed) : [0, 0, 0, 0],
-				getLineWidth: (feature: MvtFeature) => (mvtFeatureSelected(feature) ? 3 : 0),
-				lineWidthMinPixels: 1,
-				getFilterValue: (d: MvtFeature) => (mvtFeatureSelected(d) ? 1 : 0),
-				filterRange: [1, 1],
-				onViewportLoad: rampUpDensity,
-				pointRadiusMinPixels: 2
-			},
-			extensions: [new DataFilterExtension({ filterSize: 1 })],
-			updateTriggers: {
-				getFillColor: [$selectedDeviceKeys, getColorForSpeed],
-				getLineColor: [$selectedDeviceKeys, getColorForSpeed],
-				getLineWidth: [$selectedDeviceKeys],
-				getFilterValue: [$selectedDeviceKeys],
-				data: [currentMvtUrl]
-			},
-			pickable: true
-		},
-		// --- Scatterplot Layer (Live Track) ---
-		{
-			id: 'live-track-scatterplot-layer',
-			type: 'ScatterplotLayer',
-			visible: true, // Always visible for now
-			pickable: false,
-			props: {
-				data: $scatterplot_data, // Use reactive store data
-				getPosition: (d: ScatterEntry) => d.position,
-				getRadius: (d: ScatterEntry) => d.size ?? 1,
-				getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
-				radiusMinPixels: 2
-				// radiusMaxPixels: 3, // Remove max radius constraint to match old behavior
-			}
-		},
-		// --- Icon Layer (Live Devices) ---
-		{
-			id: 'live-devices-icon-layer',
-			type: 'IconLayer',
-			visible: true, // Always visible for now
-			pickable: true,
-			props: {
-				data: $iconLayer_data, // Use reactive store data
-				iconAtlas:
-					'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
-				iconMapping: {
-					marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
+	// Widened element type: the three literal configs infer a narrow union that
+	// rejects the concat()ed route/future-path shapes (DeckGLOverlay takes any[]).
+	$: deckLayerConfigs = (
+		[
+			// --- MVT Layer (Historical Tracks) ---
+			{
+				id: 'device-tracks-mvt',
+				type: 'MVTLayer',
+				visible: !!currentMvtUrl,
+				props: {
+					data: currentMvtUrl,
+					binary: true,
+					pointType: 'circle',
+					filled: true,
+					getFillColor: (feature: MvtFeature) =>
+						mvtFeatureSelected(feature)
+							? getColorForSpeed(feature?.properties?.speed)
+							: [0, 0, 0, 0],
+					getLineColor: (feature: MvtFeature) =>
+						mvtFeatureSelected(feature)
+							? getColorForSpeed(feature?.properties?.speed)
+							: [0, 0, 0, 0],
+					getLineWidth: (feature: MvtFeature) => (mvtFeatureSelected(feature) ? 3 : 0),
+					lineWidthMinPixels: 1,
+					getFilterValue: (d: MvtFeature) => (mvtFeatureSelected(d) ? 1 : 0),
+					filterRange: [1, 1],
+					onViewportLoad: rampUpDensity,
+					pointRadiusMinPixels: 2
 				},
-				getPosition: (d: IconEntry) => d.coordinates,
-				getIcon: (d: IconEntry) => d.icon ?? 'marker',
-				getSize: (d: IconEntry) => d.size ?? 20, // Still uses data.size or defaults
-				getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
-				sizeUnits: 'meters',
-				sizeScale: 15,
-				sizeMinPixels: 30,
-				sizeMaxPixels: 75
-				// billboard: true, // Remove billboard when using sizeUnits: 'meters'
+				extensions: [new DataFilterExtension({ filterSize: 1 })],
+				updateTriggers: {
+					getFillColor: [$selectedDeviceKeys, getColorForSpeed],
+					getLineColor: [$selectedDeviceKeys, getColorForSpeed],
+					getLineWidth: [$selectedDeviceKeys],
+					getFilterValue: [$selectedDeviceKeys],
+					data: [currentMvtUrl]
+				},
+				pickable: true
+			},
+			// --- Scatterplot Layer (Live Track) ---
+			{
+				id: 'live-track-scatterplot-layer',
+				type: 'ScatterplotLayer',
+				visible: true, // Always visible for now
+				pickable: false,
+				props: {
+					data: $scatterplot_data, // Use reactive store data
+					getPosition: (d: ScatterEntry) => d.position,
+					getRadius: (d: ScatterEntry) => d.size ?? 1,
+					getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
+					radiusMinPixels: 2
+					// radiusMaxPixels: 3, // Remove max radius constraint to match old behavior
+				}
+			},
+			// --- Icon Layer (Live Devices) ---
+			{
+				id: 'live-devices-icon-layer',
+				type: 'IconLayer',
+				visible: true, // Always visible for now
+				pickable: true,
+				props: {
+					data: $iconLayer_data, // Use reactive store data
+					iconAtlas:
+						'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
+					iconMapping: {
+						marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
+					},
+					getPosition: (d: IconEntry) => d.coordinates,
+					getIcon: (d: IconEntry) => d.icon ?? 'marker',
+					getSize: (d: IconEntry) => d.size ?? 20, // Still uses data.size or defaults
+					getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
+					sizeUnits: 'meters',
+					sizeScale: 15,
+					sizeMinPixels: 30,
+					sizeMaxPixels: 75
+					// billboard: true, // Remove billboard when using sizeUnits: 'meters'
+				}
 			}
-		}
-	]
+		] as Record<string, unknown>[]
+	)
 		.filter((config) => config !== null)
 		.concat($routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })))
 		.concat(

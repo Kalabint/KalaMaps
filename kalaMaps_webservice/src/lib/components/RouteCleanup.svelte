@@ -14,8 +14,8 @@
 	});
 
 	afterNavigate(({ to }) => {
-		// Run caller-provided hook
-		onNavigate(to.url);
+		// Run caller-provided hook (`to` is null on external navigations)
+		if (to) onNavigate(to.url);
 	});
 </script>
 
