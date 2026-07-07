@@ -1,30 +1,9 @@
-import { get } from 'svelte/store';
-import { followDevice, deviceData } from '$lib/stores/shared';
-import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
-
-let viewportManager: ViewportManager | null = null;
-
-export function setViewportManager(manager: ViewportManager): void {
-	viewportManager = manager;
-}
-
-export function updateViewStateWithLatestDevicePosition(): void {
-	if (!viewportManager) {
-		// ViewportManager not initialized
-		return;
-	}
-
-	viewportManager.updateWithLatestDevicePosition();
-}
-
-export function getDeviceNameOrId(id: number | null): string {
-	if (id === null) return 'none';
-	const $deviceData = get(deviceData);
-	return $deviceData?.[id]?.name ?? `ID ${id}`;
-}
+import { followDevice } from '$lib/stores/shared';
 
 // -------------------------------------------------------------
-// Screen Wake Lock (keeps the screen on while following a device)
+// Screen Wake Lock (keeps the screen on while following a device).
+// Side-effect module: importing it wires the followDevice subscription —
+// pages do `import '$lib/utils/live/deviceFollower'`.
 // -------------------------------------------------------------
 let wakeLock: WakeLockSentinel | null = null;
 

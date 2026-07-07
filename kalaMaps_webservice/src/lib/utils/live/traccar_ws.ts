@@ -157,10 +157,3 @@ function calculateReconnectInterval(elapsed: number): number {
 	if (elapsed < 900) return 10;
 	return 15;
 }
-
-export function manualReconnect(): void {
-	console.log('Manual reconnect initiated');
-	firstAttemptTime = new Date();
-	websocket_connection_lost.set(false);
-	openTRCWebSocket();
-}

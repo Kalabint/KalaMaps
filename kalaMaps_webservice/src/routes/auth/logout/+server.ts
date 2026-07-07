@@ -35,4 +35,3 @@ async function handleLogout({ cookies }: { cookies: Cookies }): Promise<never> {
 }
 
 export const POST: RequestHandler = handleLogout;
-export const GET: RequestHandler = handleLogout;

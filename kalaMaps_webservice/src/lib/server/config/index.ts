@@ -35,16 +35,6 @@ export const mvtConfig = {
 // (legacy kalaMapsLayerConfig removed — the map MVT + trip-replay read km_pruned
 // with the zoom->LOD mapping in km_tiers; see resolvePrunedTier.)
 
-// H3 resolution mapping
-export const h3ResolutionMap = {
-	0: parseInt(env.H3_RESOLUTION_0 || '6'),
-	6: parseInt(env.H3_RESOLUTION_6 || '8'),
-	8: parseInt(env.H3_RESOLUTION_8 || '9'),
-	10: parseInt(env.H3_RESOLUTION_10 || '10'),
-	11: parseInt(env.H3_RESOLUTION_11 || '11'),
-	13: parseInt(env.H3_RESOLUTION_13 || '13')
-} as const;
-
 // OIDC configuration
 export const oidcConfig = {
 	enabled: env.OIDC_ENABLED === 'true',

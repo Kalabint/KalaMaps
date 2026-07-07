@@ -8,11 +8,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import {
-	listConnections,
-	getConnection,
-	resolveOidcConfig
-} from '../../../src/lib/server/connections';
+import { listConnections, resolveOidcConfig } from '../../../src/lib/server/connections';
 
 const kmQueryMock = vi.mocked(kmQuery);
 
@@ -61,35 +57,7 @@ describe('connections secret redaction (ConnectionView)', () => {
 		expect(view.hasOidcSecret).toBe(true);
 	});
 
-	it('getConnection never leaks secrets and maps fields onto the public view', async () => {
-		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [makeRow()] } as never);
 
-		const view = await getConnection('traccar');
-		expect(view).not.toBeNull();
-		const serialized = JSON.stringify(view);
-		expect(serialized).not.toContain('super-secret-service-token');
-		expect(serialized).not.toContain('super-secret-oidc-secret');
-
-		expect(view).toMatchObject({
-			serverId: 'traccar',
-			name: 'Traccar',
-			apiUrl: 'https://traccar.example/api',
-			internalBase: 'http://traccar_server:8082',
-			oidcIssuer: 'https://traccar.example',
-			oidcClientId: 'kalamaps',
-			oidcRedirectUri: 'https://kalamaps.example/auth/callback',
-			oidcEnabled: true,
-			enabled: true,
-			hasServiceToken: true,
-			hasOidcSecret: true
-		});
-		expect(view?.createdAt).toBe('2026-01-01T00:00:00.000Z');
-	});
-
-	it('getConnection returns null when the row is absent', async () => {
-		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
-		expect(await getConnection('nope')).toBeNull();
-	});
 
 	it('has* flags are false for a null stored secret', async () => {
 		kmQueryMock.mockResolvedValueOnce({

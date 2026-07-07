@@ -2,7 +2,7 @@ import type { Map, AnimationOptions, CameraOptions, MapLibreEvent } from '$lib/t
 import { ViewportPriority } from '$lib/types/mapbox';
 import { easeCubicInOut } from 'd3-ease';
 import { get } from 'svelte/store';
-import { LiveData, followDevice, deviceData } from '$lib/stores/shared';
+import { followDevice } from '$lib/stores/shared';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 import { updateURL } from '$lib/utils/viewStateUrl';
 import { browser } from '$app/environment';
@@ -280,65 +280,6 @@ export class ViewportManager {
 		this.goTo({ longitude: lng, latitude: lat, zoom: cam.zoom }, ViewportPriority.URL_SYNC);
 	}
 
-	public updateWithLatestDevicePosition(): void {
-		if (this.state !== ViewportState.FOLLOWING || this.currentFollowedDeviceId === null) {
-			return;
-		}
-
-		const $LiveData = get(LiveData);
-		const latestPosition = $LiveData?.positions?.[this.currentFollowedDeviceId];
-
-		if (!latestPosition) {
-			return;
-		}
-
-		if (
-			typeof latestPosition.latitude !== 'number' ||
-			typeof latestPosition.longitude !== 'number' ||
-			(latestPosition.latitude === 0 && latestPosition.longitude === 0)
-		) {
-			const $deviceData = get(deviceData);
-			const deviceName =
-				$deviceData?.[this.currentFollowedDeviceId]?.name ?? `ID ${this.currentFollowedDeviceId}`;
-			console.warn(
-				`[ViewportManager] Ignoring invalid position data for ${deviceName}:`,
-				latestPosition
-			);
-			return;
-		}
-
-		// Dedupe: this function fires on every WS message (any device). Skip if the
-		// followed device's raw position hasn't changed since last time we fed the VM.
-		// Comparing against viewstate is unreliable because EMA smoothing leaves a gap.
-		if (
-			this.lastFedDeviceLat === latestPosition.latitude &&
-			this.lastFedDeviceLng === latestPosition.longitude
-		) {
-			return;
-		}
-		this.lastFedDeviceLat = latestPosition.latitude;
-		this.lastFedDeviceLng = latestPosition.longitude;
-
-		const currentViewState = get(viewStateStore) as ViewState;
-		const minSpeedInKnots = 4 * 0.539957;
-		const shouldRotate =
-			currentViewState.pitch > TILT_ROTATION_THRESHOLD &&
-			latestPosition.speed !== undefined &&
-			latestPosition.speed > minSpeedInKnots &&
-			latestPosition.course !== undefined;
-
-		const newViewState: Partial<ViewState> = {
-			longitude: latestPosition.longitude,
-			latitude: latestPosition.latitude,
-			...(shouldRotate && { bearing: latestPosition.course })
-		};
-
-		this.goTo(newViewState, ViewportPriority.DEVICE_FOLLOW, {
-			duration: TRANSITION_DURATION.FOLLOW,
-			easing: easeCubicInOut
-		});
-	}
-
 	public goTo(
 		viewState: Partial<ViewState>,
 		priority: ViewportPriority,
@@ -582,14 +523,6 @@ export class ViewportManager {
 		this.map.on('pitchend', onEnd);
 		this.map.on('rotateend', onEnd);
 		this.map.on('zoomend', onEnd);
-	}
-
-	public isFollowing(): boolean {
-		return this.state === ViewportState.FOLLOWING;
-	}
-
-	public getFollowedDeviceId(): number | null {
-		return this.currentFollowedDeviceId;
 	}
 
 	public destroy(): void {

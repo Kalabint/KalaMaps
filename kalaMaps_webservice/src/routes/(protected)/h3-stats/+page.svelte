@@ -6,7 +6,7 @@
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
-	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { get } from 'svelte/store';
@@ -413,7 +413,6 @@
 	let initialViewState = browser ? getInitialViewState(defaultView) : defaultView;
 	$viewStateStore = initialViewState;
 
-	let deckOverlayComponent: DeckGLOverlay;
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 
@@ -481,7 +480,6 @@
 	function setupMap(m: maplibregl.Map): () => void {
 		map = m;
 		viewportManager = new ViewportManager(m, initialViewState);
-		setViewportManager(viewportManager);
 
 		m.on('load', () => {
 			setTimeout(() => m.resize(), 100);
@@ -535,14 +533,6 @@
 		prefetcher?.cancel();
 	});
 
-	function handleFeatureClick(
-		_event: CustomEvent<{
-			feature: { properties?: Record<string, unknown> } | null;
-			coordinate: [number, number];
-			layer: unknown;
-		}>
-	) {}
-
 	const legendMin = '0';
 	$: legendMax =
 		$colorMode === 'density'
@@ -559,12 +549,7 @@
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(m)}
 		{#if m}
-			<DeckGLOverlay
-				bind:this={deckOverlayComponent}
-				map={m}
-				layerConfigs={deckLayerConfigs}
-				on:featureClick={handleFeatureClick}
-			/>
+			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} />
 		{/if}
 	{/snippet}
 
@@ -1035,11 +1020,6 @@
 	}
 	.btn:hover:not(.active) {
 		background: #333;
-	}
-
-	.joystick-wrap {
-		display: flex;
-		justify-content: center;
 	}
 
 	.legend {

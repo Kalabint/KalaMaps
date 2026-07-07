@@ -393,18 +393,6 @@
 		background: #2a2a2a;
 	}
 
-	.close-button {
-		position: absolute;
-		top: 5px;
-		right: 5px;
-		background: none;
-		border: none;
-		font-size: 18px;
-		cursor: pointer;
-		padding: 0;
-		line-height: 1;
-	}
-
 	.date-inputs {
 		display: flex;
 		flex-direction: column;

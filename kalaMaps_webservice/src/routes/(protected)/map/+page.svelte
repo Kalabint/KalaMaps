@@ -25,7 +25,7 @@
 	import { DataFilterExtension } from '@deck.gl/extensions';
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
-	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { FollowEngine } from '$lib/utils/follow/followEngine';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 
@@ -150,7 +150,6 @@
 	$viewStateStore = initialViewState;
 
 	let map: maplibregl.Map | null = null;
-	let deckOverlayComponent: DeckGLOverlay;
 	let viewportManager: ViewportManager | null = null;
 
 	let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
@@ -161,29 +160,18 @@
 		if (!densityRampedUp && mvtDensityFactor !== 0.1) {
 			mvtDensityFactor = 0.1;
 			densityRampedUp = true;
-			console.log('Initial viewport loaded, ramping up MVT density to:', mvtDensityFactor);
 		}
 	}
 
 	// --- Reactive MVT URL Construction (Use STORE) ---
 	let currentMvtUrl = ''; // Define here
 	$: {
-		console.log('[%s] Recalculating MVT URL because dependencies changed...', '+page.svelte', {
-			visibleIDsCount: $selectedDevices.length,
-			baseUrl,
-			t_start_valid: isValid(t_start),
-			t_end_valid: isValid(t_end)
-		});
 		if (baseUrl && $selectedDevices.length > 0 && isValid(t_start) && isValid(t_end)) {
 			const startISO = formatISO(t_start);
 			const endISO = formatISO(t_end);
 			const urlTemplate = `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt`;
 			currentMvtUrl = `${urlTemplate}?device_ids=${encodeDeviceRefs($selectedDevices)}&t_start=${encodeURIComponent(startISO)}&t_end=${encodeURIComponent(endISO)}&density_factor=${mvtDensityFactor}`;
-			console.log('[MVT URL Calc] Updated URL (Using Store):%s', currentMvtUrl);
 		} else {
-			if (currentMvtUrl !== '') {
-				console.log('[MVT URL Calc] Clearing URL due to missing dependencies.');
-			}
 			currentMvtUrl = '';
 		}
 	}
@@ -426,7 +414,6 @@
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
 		viewportManager = new ViewportManager(m, initialViewState);
-		setViewportManager(viewportManager);
 
 		const adjustForMobile = () => {
 			const vh = window.visualViewport?.height ?? window.innerHeight;
@@ -488,7 +475,6 @@
 	{#snippet overlay(m)}
 		{#if m}
 			<DeckGLOverlay
-				bind:this={deckOverlayComponent}
 				map={m}
 				layerConfigs={deckLayerConfigs}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}

@@ -9,7 +9,7 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
-	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -518,7 +518,6 @@
 	function setupMap(m: maplibregl.Map): () => void {
 		map = m;
 		viewportManager = new ViewportManager(m, initialViewState);
-		setViewportManager(viewportManager);
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 

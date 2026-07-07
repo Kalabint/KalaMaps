@@ -6,14 +6,6 @@ function currentHourOfWeek(): number {
 	return ((d.getDay() + 6) % 7) * 24 + d.getHours();
 }
 
-/**
- * Map a compass angle (0–360°) to the nearest H3 12-bin index (0–11).
- * Approximates the H3-aligned bins as evenly spaced at 30° intervals.
- */
-export function angleToBin(angle: number): number {
-	return Math.round((((angle % 360) + 360) % 360) / 30) % 12;
-}
-
 /** 0–167: day_of_week * 24 + hour (Mon=0). Controls which time slice is displayed. */
 export const selectedTimeBin = writable<number>(
 	typeof window !== 'undefined' ? currentHourOfWeek() : 42

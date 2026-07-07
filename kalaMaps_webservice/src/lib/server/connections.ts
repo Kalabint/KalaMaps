@@ -94,13 +94,6 @@ export async function listConnections(): Promise<ConnectionView[]> {
 	return r.rows.map((row) => toView(row, Number(row.device_count), row.last_fixtime));
 }
 
-export async function getConnection(serverId: string): Promise<ConnectionView | null> {
-	const r = await kmQuery<ConnectionRow>('SELECT * FROM km_connections WHERE server_id = $1', [
-		serverId
-	]);
-	return r.rowCount === 0 ? null : toView(r.rows[0]);
-}
-
 /**
  * Upsert a connection. Secret fields are only written when a non-empty value is
  * supplied — passing `undefined`/`null`/'' leaves the stored secret untouched,
