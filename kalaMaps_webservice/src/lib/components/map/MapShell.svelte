@@ -72,4 +72,17 @@
 		position: absolute;
 		inset: 0;
 	}
+
+	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the
+	   maplibre control containers clear of them. */
+	@media (max-width: 1023px) {
+		.map-container :global(.maplibregl-ctrl-top-left),
+		.map-container :global(.maplibregl-ctrl-top-right) {
+			top: 56px;
+		}
+		.map-container :global(.maplibregl-ctrl-bottom-left),
+		.map-container :global(.maplibregl-ctrl-bottom-right) {
+			bottom: 56px;
+		}
+	}
 </style>

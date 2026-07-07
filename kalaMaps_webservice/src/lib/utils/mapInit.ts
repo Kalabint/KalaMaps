@@ -20,14 +20,19 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 		attributionControl: false
 	});
 
-	const isMobile = window.matchMedia('(max-width: 767px)').matches;
+	// MUST match the layout chrome's breakpoint (SidebarLayout/TopBar/BottomMenu
+	// flip at 1023px) — the old 767px cutoff left desktop control placement under
+	// full-width mobile chrome in the 768–1023 band. MapShell CSS shifts the
+	// control containers clear of the 56px bars on ≤1023px.
+	const isMobile = window.matchMedia('(max-width: 1023px)').matches;
 	if (isMobile) {
 		map.addControl(new maplibregl.NavigationControl(), 'top-left');
 		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 		map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 	} else {
 		map.addControl(new maplibregl.NavigationControl(), 'top-right');
-		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
+		// bottom-RIGHT: bottom-left sits under the floating 400px sidebar column.
+		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right');
 		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
 	}
 
