@@ -25,6 +25,8 @@
 	}
 	// device_id is unique only WITHIN a server, so progress is keyed by "serverId:deviceId".
 	let progress: Record<string, DeviceProgress> = {};
+	// Fresh volume: worker tables not created yet (pruner/fuposta still bootstrapping).
+	let bootstrapping = false;
 	const POLL_MS = 5000;
 	const pkey = (serverId: string, deviceId: number) => `${serverId}:${deviceId}`;
 
@@ -32,6 +34,7 @@
 		if (typeof document !== 'undefined' && document.hidden) return;
 		try {
 			const r = await fetch('/api/status/progress').then((res) => res.json());
+			bootstrapping = r.bootstrapping === true;
 			const next: Record<string, DeviceProgress> = {};
 			for (const d of r.devices as DeviceProgress[]) next[pkey(d.serverId, d.deviceId)] = d;
 			progress = next;
@@ -145,6 +148,16 @@
 	{#if errorMsg}
 		<div class="notice warn">
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
+		</div>
+	{/if}
+
+	{#if bootstrapping}
+		<div class="notice warn">
+			<span class="material-icons">hourglass_top</span>
+			<span
+				>Pipeline is bootstrapping — the loader/pruner tables don't exist yet. Progress appears once
+				the workers finish their first start.</span
+			>
 		</div>
 	{/if}
 

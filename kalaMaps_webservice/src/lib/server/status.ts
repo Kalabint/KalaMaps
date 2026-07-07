@@ -218,6 +218,9 @@ export interface BackfillProgress {
 		loaderDone: number;
 		prunerDone: number;
 	};
+	/** True while worker-owned tables (km_pruned/km_loader_state/system_cursors)
+	 *  don't exist yet — fresh volume, pruner/fuposta bootstraps still running. */
+	bootstrapping?: boolean;
 }
 
 // Per-device back→front backfill progress: the loader's delivery front
@@ -237,8 +240,10 @@ export async function backfillProgress(
 	//     recent block (the pruner pruned the live edge, not the history the loader is
 	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
-	const r = await kmQuery(
-		`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
+	let r;
+	try {
+		r = await kmQuery(
+			`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
 		        d.h3_enabled,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
@@ -266,8 +271,21 @@ export async function backfillProgress(
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
-		[deviceIds]
-	);
+			[deviceIds]
+		);
+	} catch (err) {
+		// 42P01 undefined_table: fresh volume, the pruner/fuposta bootstraps haven't
+		// created their tables yet (km_pruned/km_loader_state/system_cursors are
+		// worker-owned). A starting pipeline is a state, not a server error.
+		if ((err as { code?: string })?.code === '42P01') {
+			return {
+				devices: [],
+				aggregate: { devices: 0, loadedFrac: 0, prunedFrac: 0, loaderDone: 0, prunerDone: 0 },
+				bootstrapping: true
+			};
+		}
+		throw err;
+	}
 	const clamp = (x: number) => Math.max(0, Math.min(1, x));
 	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
 	const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);

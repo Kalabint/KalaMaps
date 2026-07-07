@@ -47,18 +47,27 @@ export async function proxyFupostaPost(path: string, body: unknown): Promise<Res
 async function forward(path: string, url: string, init?: RequestInit): Promise<Response> {
 	const reqId = genReqId();
 	logger.debug(`fuposta proxy ${path} [${reqId}]`, { url });
+	let res: Response;
 	try {
-		const res = await fetch(url, init);
-		const data = await res.json();
-		if (!res.ok) {
-			logger.warn(`fuposta proxy ${path} [${reqId}]: upstream error ${res.status}`, data);
-			return json(data, { status: res.status });
-		}
-		return json(data);
+		res = await fetch(url, init);
 	} catch (e) {
 		logger.error(`fuposta proxy ${path} [${reqId}]: unreachable`, {
 			error: e instanceof Error ? e.message : String(e)
 		});
 		throw error(502, 'Bad Gateway: statistics service unavailable');
 	}
+	// Parsed separately from the fetch: a live upstream answering non-JSON is a
+	// different failure than an unreachable one, and must be logged as such.
+	let data: unknown;
+	try {
+		data = await res.json();
+	} catch {
+		logger.error(`fuposta proxy ${path} [${reqId}]: non-JSON response`, { status: res.status });
+		throw error(502, 'Bad Gateway: statistics service returned a malformed response');
+	}
+	if (!res.ok) {
+		logger.warn(`fuposta proxy ${path} [${reqId}]: upstream error ${res.status}`, data as object);
+		return json(data, { status: res.status });
+	}
+	return json(data);
 }

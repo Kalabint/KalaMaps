@@ -12,5 +12,10 @@
 # restart: unless-stopped brings BOTH back. Without this the loop could sit dead
 # while gunicorn keeps answering and the container still looks "healthy" (the
 # failure mode of a dead pruner).
+# Schema BEFORE the API: on a fresh volume the HTTP endpoints (route-eta etc.)
+# must not answer against a DB whose km_h3_* tables don't exist yet. The apply
+# is idempotent; the ingestor runs it again on its own start — harmless.
+python3 -u ingestor.py --schema-only || exit 1
+
 ( python3 -u ingestor.py; rc=$?; echo "[start] ingestor exited (rc=$rc) — stopping container"; kill 1 ) &
 exec gunicorn --bind 0.0.0.0:5000 --workers 4 fuposta:app

@@ -26,6 +26,7 @@ import logging
 import os
 import signal
 import socket
+import sys
 import time
 
 import psycopg2
@@ -425,5 +426,20 @@ def main():
         conn.close()
 
 
+def schema_only():
+    """`ingestor.py --schema-only`: connect, apply the idempotent schema, exit.
+    start.sh runs this BEFORE gunicorn so the HTTP API never serves against a
+    fresh volume whose km_h3_* tables don't exist yet (the ingestor proper
+    applies the same schema again — harmless)."""
+    conn = connect_with_retry()
+    if conn is None:
+        sys.exit(1)
+    apply_schema(conn)
+    conn.close()
+
+
 if __name__ == "__main__":
-    main()
+    if "--schema-only" in sys.argv[1:]:
+        schema_only()
+    else:
+        main()
