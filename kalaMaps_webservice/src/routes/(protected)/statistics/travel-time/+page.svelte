@@ -6,7 +6,9 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
-	import StatsTabs from '$lib/components/StatsTabs.svelte';
+	import StatsToolMenu from '$lib/components/stats/StatsToolMenu.svelte';
+	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
+	import { STATS_TOOLS, lastStatsTool, rememberStatsTool } from '$lib/components/stats/tools';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
 	import type { SessionUser } from '$lib/types';
@@ -21,6 +23,14 @@
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 	export let data: PageData;
+
+	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
+	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/travel-time')!;
+	let menuOpen = false;
+	if (browser) {
+		menuOpen = lastStatsTool() === null;
+		rememberStatsTool(TOOL.href);
+	}
 
 	// ── State ────────────────────────────────────────────────────────────────────
 	let origin: { lat: number; lon: number } | null = null;
@@ -170,55 +180,58 @@
 				on:toggleDevices={() => {
 					panelOpen = !panelOpen;
 				}}
-			>
-				<svelte:fragment slot="center"><StatsTabs /></svelte:fragment>
-			</TopBar>
+			/>
 		{/snippet}
 
 		{#snippet panel()}
-			{#if !origin}
-				<p class="hint">Click anywhere on the map to calculate reachable area.</p>
-			{/if}
+			{#if menuOpen}
+				<StatsToolMenu current={TOOL.href} on:close={() => (menuOpen = false)} />
+			{:else}
+				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
+				{#if !origin}
+					<p class="hint">Click anywhere on the map to calculate reachable area.</p>
+				{/if}
 
-			<div class="control-section">
-				<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
-				<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
-				<div class="slider-ticks">
-					<span>5</span><span>30</span><span>60</span>
-				</div>
-			</div>
-
-			<div class="control-section">
-				{#if loading}
-					<div class="status-row">
-						<span class="spinner"></span>
-						<span class="status-text">Computing…</span>
+				<div class="control-section">
+					<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
+					<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
+					<div class="slider-ticks">
+						<span>5</span><span>30</span><span>60</span>
 					</div>
-				{:else if fetchError}
-					<div class="status-error">{fetchError}</div>
-				{:else if resultStats}
-					<div class="status-ok">
-						<span>{resultStats.cell_count} cells</span>
-						<span class="muted">{resultStats.elapsed_ms} ms</span>
+				</div>
+
+				<div class="control-section">
+					{#if loading}
+						<div class="status-row">
+							<span class="spinner"></span>
+							<span class="status-text">Computing…</span>
+						</div>
+					{:else if fetchError}
+						<div class="status-error">{fetchError}</div>
+					{:else if resultStats}
+						<div class="status-ok">
+							<span>{resultStats.cell_count} cells</span>
+							<span class="muted">{resultStats.elapsed_ms} ms</span>
+						</div>
+					{/if}
+				</div>
+
+				{#if cells.length > 0}
+					<div class="control-section">
+						<div class="section-label">Travel time</div>
+						<div class="legend-bar"></div>
+						<div class="legend-labels">
+							<span>0 min</span>
+							<span>{maxMinutes} min</span>
+						</div>
 					</div>
 				{/if}
-			</div>
 
-			{#if cells.length > 0}
-				<div class="control-section">
-					<div class="section-label">Travel time</div>
-					<div class="legend-bar"></div>
-					<div class="legend-labels">
-						<span>0 min</span>
-						<span>{maxMinutes} min</span>
-					</div>
-				</div>
+				<p class="note">
+					H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
+					data = wall.
+				</p>
 			{/if}
-
-			<p class="note">
-				H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
-				data = wall.
-			</p>
 		{/snippet}
 		{#snippet bottom()}
 			<BottomMenu />

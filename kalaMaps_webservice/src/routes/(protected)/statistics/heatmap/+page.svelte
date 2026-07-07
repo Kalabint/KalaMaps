@@ -22,8 +22,10 @@
 	import type { SessionUser } from '$lib/types';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
-	import StatsTabs from '$lib/components/StatsTabs.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import StatsToolMenu from '$lib/components/stats/StatsToolMenu.svelte';
+	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
+	import { STATS_TOOLS, lastStatsTool, rememberStatsTool } from '$lib/components/stats/tools';
 
 	import {
 		selectedTimeBin,
@@ -103,6 +105,16 @@
 	let thresholdsOpen = false;
 	// Which settings group the panel's bottom-anchored block shows.
 	let panelTab: 'layer' | 'time' | 'color' = 'layer';
+
+	// ── Tool menu (the statistics landing IS this menu) ──────────────────────
+	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/heatmap')!;
+	// First-ever visit: no remembered tool → open on the menu; afterwards land
+	// straight in the tool (back arrow / title re-opens the menu inline).
+	let menuOpen = false;
+	if (browser) {
+		menuOpen = lastStatsTool() === null;
+		rememberStatsTool(TOOL.href);
+	}
 	$: panelOpen = statsOpen || thresholdsOpen;
 
 	function toggleStats() {
@@ -563,21 +575,23 @@
 				rightIcon="tune"
 				on:toggleDevices={toggleStats}
 				on:toggleDates={toggleThresholds}
-			>
-				<svelte:fragment slot="center"><StatsTabs /></svelte:fragment>
-			</TopBar>
+			/>
 			{#if prefetchingCount > 0}
 				<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
 			{/if}
 		{/snippet}
 
 		{#snippet panel()}
-			{#if thresholdsOpen}
+			{#if menuOpen}
+				<StatsToolMenu current={TOOL.href} on:close={() => (menuOpen = false)} />
+			{:else if thresholdsOpen}
+				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 				<div class="placeholder-pane">
 					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
 					<p>Threshold settings coming soon</p>
 				</div>
 			{:else}
+				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 				<!-- settings live at the panel BOTTOM; the space above is reserved for
 				     future readouts (cell details etc.) -->
 				<div class="panel-spacer"></div>
