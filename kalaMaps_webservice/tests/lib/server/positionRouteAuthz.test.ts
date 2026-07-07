@@ -63,9 +63,10 @@ describe('position-read routes go through the device-authz chokepoint', () => {
 
 	it('scan finds the known position routes (guard is actually looking at something)', () => {
 		// Sanity floor: if the scan returns nothing, the test silently passes for
-		// the wrong reason. We expect at least the MVT, trip-replay and sim routes.
+		// the wrong reason. We expect at least the MVT and trip-replay routes
+		// (the dev-sim route was removed with the sim vertical).
 		const positionRoutes = endpoints.filter((f) => referencesPositionTable(readFileSync(f, 'utf8')).length > 0);
-		expect(positionRoutes.length).toBeGreaterThanOrEqual(3);
+		expect(positionRoutes.length).toBeGreaterThanOrEqual(2);
 
 		const rel = positionRoutes.map((f) => path.relative(ROUTES_DIR, f));
 		expect(rel.some((p) => p.includes('mvt'))).toBe(true);

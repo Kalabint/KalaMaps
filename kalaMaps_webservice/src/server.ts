@@ -68,11 +68,6 @@ const server: http.Server | https.Server = useHttps
 // --- Create WebSocket Server (without attaching it yet) ---
 const wss = new WebSocketServer({ noServer: true });
 
-// Expose wss to SimulationEngine (src/lib/server/simEngine.ts) via globalThis.
-// The engine is a singleton loaded by SvelteKit routes in the same process;
-// it reads this reference whenever it needs to broadcast positions.
-(globalThis as typeof globalThis & { __kalaMapsSimWss?: WebSocketServer }).__kalaMapsSimWss = wss;
-
 // --- Cookie parsing (raw node, no SvelteKit) ---
 function parseCookies(header: string | undefined): Record<string, string> {
 	if (!header) return {};
