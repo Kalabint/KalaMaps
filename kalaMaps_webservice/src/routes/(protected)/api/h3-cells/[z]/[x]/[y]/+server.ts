@@ -120,6 +120,31 @@ export async function GET(event: RequestEvent) {
 	const ROLLUP_BBOX_MAX_RES = 6;
 	let usesViewport = true;
 
+	// Query-time parent rollup of km_h3_agg (the 'all' non-preroll and 'day' paths).
+	// The parent predicate must stay in h3index space: idx_km_h3_agg_hour_r8/_r10
+	// index h3_cell_to_parent(h3_index::h3index, N) — an extra ::bigint cast is a
+	// different expression, forfeits the index and heap-scans the table (this was
+	// the tile statement-timeout). res 12 compares the bigint column itself (PK).
+	function aggRollupCte(extraFilter: string): string {
+		const parent =
+			resolution === 12
+				? 's.h3_index'
+				: `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)`;
+		const cellOut = resolution === 12 ? 's.h3_index::h3index' : parent;
+		const vcCast = resolution === 12 ? '::bigint' : '';
+		return `
+    agg AS (
+      SELECT ${cellOut} AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
+             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
+             tdigest(s.a_digest_state) AS ad
+      FROM ${AGG} s
+      WHERE ${parent} = ANY(ARRAY(SELECT vc${vcCast} FROM viewport_cells))
+        ${dirFilter}
+        ${extraFilter}
+      GROUP BY 1
+    )`;
+	}
+
 	if (usePreroll && collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
 		if (resolution <= ROLLUP_BBOX_MAX_RES) {
 			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
@@ -170,40 +195,13 @@ export async function GET(event: RequestEvent) {
 		queryParams = [z, x, y];
 	} else if (collapse === 'all') {
 		// res 12 or non-pre-rolled grain: aggregate km_h3_agg at query time.
-		const parent =
-			resolution === 12
-				? 's.h3_index'
-				: `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;
-		aggCte = `
-    agg AS (
-      SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
-             tdigest(s.a_digest_state) AS ad
-      FROM ${AGG} s
-      WHERE ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-        ${dirFilter}
-      GROUP BY 1
-    )`;
+		aggCte = aggRollupCte('');
 		queryParams = [z, x, y];
 	} else if (collapse === 'day') {
-		// hour-of-day filter on km_h3_agg; parent-cell rollup at query time.
-		// idx_km_h3_agg_hour_r8/_r10 cover res 8 and 10 directly; res 12 reads h3_index;
-		// res ≤ 6 falls back to a heap scan (acceptable for the small viewport at low zoom).
-		const parent =
-			resolution === 12
-				? 's.h3_index'
-				: `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;
-		aggCte = `
-    agg AS (
-      SELECT ${parent}::h3index AS cell, SUM(s.n)::bigint AS n, SUM(s.t) AS t,
-             SUM(s.sum_speed) AS sum_speed, tdigest(s.t_digest_state) AS td,
-             tdigest(s.a_digest_state) AS ad
-      FROM ${AGG} s
-      WHERE s.hour_of_day = $4::smallint
-        ${dirFilter}
-        AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-      GROUP BY 1
-    )`;
+		// Same rollup with the hour filter; idx_km_h3_agg_hour_r8/_r10 cover res 8/10
+		// directly, res 12 reads h3_index, res ≤ 6 falls back to a heap scan
+		// (acceptable for the small viewport at low zoom).
+		aggCte = aggRollupCte('AND s.hour_of_day = $4::smallint');
 		queryParams = [z, x, y, hour];
 	} else {
 		// collapse === 'none' && mode === 'heavy': read the fine head km_h3_stats with the

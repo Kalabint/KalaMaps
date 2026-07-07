@@ -20,6 +20,17 @@ import { filterFrame } from './lib/shared/relayFilter.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
+// Last-resort net: a stray rejection/exception (a dependency's fire-and-forget,
+// an unhandled pg event) must not take the whole webservice down — a DB restart
+// crash-looped the server through Node's default fatal behavior. Log loudly and
+// keep serving; the docker healthcheck restarts a genuinely wedged process.
+process.on('unhandledRejection', (reason) => {
+	console.error('UNHANDLED REJECTION (kept alive):', reason);
+});
+process.on('uncaughtException', (err) => {
+	console.error('UNCAUGHT EXCEPTION (kept alive):', err);
+});
+
 // --- Environment Variables & Config ---
 const PORT = process.env.PORT || '3000';
 const HOST = process.env.HOST || '0.0.0.0';

@@ -16,20 +16,29 @@ const POLL_MS = Math.max(60_000, Number(env.DEVICE_POLL_MS ?? 600_000)); // defa
 let started = false;
 
 async function pollOnce(): Promise<void> {
-	const r = await kmQuery<{ server_id: string; api_url: string; service_token: string }>(
-		`SELECT server_id, api_url, service_token FROM km_connections
-		 WHERE enabled AND api_url IS NOT NULL AND service_token IS NOT NULL`
-	);
-	for (const c of r.rows) {
-		try {
-			const n = await syncServerDevices(c.server_id, c.api_url, c.service_token);
-			logger.debug('device-poll: refreshed targets', { server: c.server_id, devices: n });
-		} catch (e) {
-			logger.warn('device-poll failed', {
-				server: c.server_id,
-				message: e instanceof Error ? e.message : String(e)
-			});
+	// Fully self-contained: the callers fire-and-forget (`void pollOnce()`), so any
+	// escape here is an unhandledRejection that kills the process (it did, on a DB
+	// outage — the connections query was outside the try).
+	try {
+		const r = await kmQuery<{ server_id: string; api_url: string; service_token: string }>(
+			`SELECT server_id, api_url, service_token FROM km_connections
+			 WHERE enabled AND api_url IS NOT NULL AND service_token IS NOT NULL`
+		);
+		for (const c of r.rows) {
+			try {
+				const n = await syncServerDevices(c.server_id, c.api_url, c.service_token);
+				logger.debug('device-poll: refreshed targets', { server: c.server_id, devices: n });
+			} catch (e) {
+				logger.warn('device-poll failed', {
+					server: c.server_id,
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
 		}
+	} catch (e) {
+		logger.warn('device-poll skipped (DB unavailable)', {
+			message: e instanceof Error ? e.message : String(e)
+		});
 	}
 }
 

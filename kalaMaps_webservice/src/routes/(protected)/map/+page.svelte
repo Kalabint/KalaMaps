@@ -27,6 +27,7 @@
 
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { FollowEngine } from '$lib/utils/follow/followEngine';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 
@@ -349,6 +350,9 @@
 
 	// onMount: Initialize stores and map
 	onMount(() => {
+		// Live relay socket — map-only; the other pages don't consume the feed.
+		openTRCWebSocket();
+
 		const authorizedDevs = data.authorizedDevices ?? [];
 		if (authorizedDevs.length > 0) {
 			const initialDeviceStoreData: Record<number, TraccarDevice> = {};

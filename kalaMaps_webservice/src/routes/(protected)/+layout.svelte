@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 	import { installNotices } from '$lib/notices/install';
 	import Banner from '$lib/notices/Banner.svelte';
@@ -8,8 +7,9 @@
 	/** @type {import('./$types').LayoutData} */
 	export let data;
 
+	// The live WS opens on the map page only — the other pages don't consume the
+	// live feed, so an idle relay socket per tab is pointless.
 	onMount(() => {
-		openTRCWebSocket();
 		installNotices();
 	});
 </script>

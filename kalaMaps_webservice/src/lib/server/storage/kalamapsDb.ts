@@ -263,6 +263,9 @@ async function bootstrap(): Promise<pg.Pool> {
 		idleTimeoutMillis: dbConfig.idleTimeoutMillis,
 		statement_timeout: dbConfig.statement_timeout
 	});
+	// Idle clients emit here when the DB goes away; without a handler that is a
+	// fatal Unhandled 'error' event (crashed the whole webservice on DB restart).
+	pool.on('error', (err) => logger.error('kalamapsDb pool error', { error: err.message }));
 	await pool.query(SCHEMA_SQL);
 	await seedAdmin(pool);
 	await seedTiers(pool);
