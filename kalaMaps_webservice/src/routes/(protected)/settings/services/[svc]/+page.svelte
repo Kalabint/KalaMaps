@@ -122,7 +122,6 @@
 	let backfillDevices = '';
 	let rebuildFrom = '';
 	let rebuildDevices = '';
-	let analyzeRerun: 'auto' | 'all' = 'auto';
 
 	// The worker does epoch arithmetic on from_fixtime — accept an ISO date or
 	// raw epoch seconds here and always send a number.
@@ -153,7 +152,6 @@
 	function jobParams(kind: string): Record<string, unknown> {
 		if (kind === 'pruner.backfill') return rangeParams(backfillFrom, backfillDevices);
 		if (kind === 'pruner.rebuild') return rangeParams(rebuildFrom, rebuildDevices);
-		if (kind === 'mobista.analyze_all') return { rerun: analyzeRerun };
 		return {};
 	}
 
@@ -185,7 +183,7 @@
 
 	async function addSchedule() {
 		if (!newKind) return;
-		const params = newKind === 'mobista.analyze_all' ? { rerun: 'auto' } : {};
+		const params = {};
 		if (await api('POST', '/api/schedules', { kind: newKind, cron: newCron, params })) {
 			addingSchedule = false;
 		}
@@ -252,9 +250,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. Settings only, no manual jobs or schedules.',
-		mobista:
-			'The mobista sidecar (:5001) runs a 14-pass analysis. Per-device recalc is triggered from stats views; Services owns the fleet-wide run and its schedule.'
+			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. Settings only, no manual jobs or schedules.'
 	};
 
 	const KIND_DESC: Record<string, string> = {
@@ -263,15 +259,11 @@
 		'pruner.backfill':
 			'Re-prune a historical range or device set in place (band delete-and-replace, no wipe). A per-device rebuild shortcut in stats views enqueues the same job — one history.',
 		'pruner.rebuild':
-			'Destructive. Wipes km_pruned + cursor for the device set (ALL when empty), then re-prunes from from_fixtime (or full history). The result contains exactly the rebuilt window. Required after a tier change (mixed-era rule).',
-		'mobista.analyze_all':
-			'Fleet-wide analysis. auto resumes only missing passes (cheap, via pass_status); all invalidates and rebuilds every device.'
+			'Destructive. Wipes km_pruned + cursor for the device set (ALL when empty), then re-prunes from from_fixtime (or full history). The result contains exactly the rebuilt window. Required after a tier change (mixed-era rule).'
 	};
 
 	// Per-device + purge kinds are not queued from this page
-	$: visibleKinds = data.kinds.filter(
-		(k: { kind: string }) => !k.kind.endsWith('.purge_device') && k.kind !== 'mobista.analyze'
-	);
+	$: visibleKinds = data.kinds.filter((k: { kind: string }) => !k.kind.endsWith('.purge_device'));
 </script>
 
 <svelte:head>
@@ -423,15 +415,6 @@
 				</span>
 			</div>
 		{/if}
-		{#if data.svc === 'mobista'}
-			<div class="notice">
-				<span class="material-icons">info</span>
-				<span>
-					Staypoint thresholds are not settings — changing them invalidates derived data, so they
-					ride along as a job param with a recompute, never ambient state.
-				</span>
-			</div>
-		{/if}
 	</div>
 
 	<!-- Run jobs -->
@@ -475,18 +458,6 @@
 								placeholder="device_ids — empty = ALL devices"
 							/>
 						</div>
-					{:else if k.kind === 'mobista.analyze_all'}
-						<div class="act-params">
-							<span style="font-size:11.5px;color:var(--km-text-dim)">rerun</span>
-							<div class="seg">
-								<button class:on={analyzeRerun === 'auto'} on:click={() => (analyzeRerun = 'auto')}
-									>auto</button
-								>
-								<button class:on={analyzeRerun === 'all'} on:click={() => (analyzeRerun = 'all')}
-									>all</button
-								>
-							</div>
-						</div>
 					{/if}
 				</div>
 				<div class="act-ctl">
@@ -527,15 +498,6 @@
 				</span>
 			</div>
 		{/each}
-		{#if data.svc === 'mobista'}
-			<div class="notice">
-				<span class="material-icons">person_pin_circle</span>
-				<span>
-					Per-device <code>mobista.analyze</code> is not here — users trigger their own device from a
-					stats view. Both paths converge on one km_jobs history.
-				</span>
-			</div>
-		{/if}
 	</div>
 
 	<!-- Cadence / Schedules -->

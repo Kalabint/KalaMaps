@@ -1,5 +1,4 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { MOBISTA_ENABLED } from '$lib/server/config';
 
 /** Known job kinds and which params they accept (loose validation). */
 export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
@@ -14,15 +13,7 @@ export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean
 	// loop then re-ingests from km_pruned. Auto-queued by the ingestor's devscan
 	// reconcile whenever a device leaves the h3 set (the device-blind agg cannot
 	// subtract a device's contribution); also creatable manually for a full rebuild.
-	'fuposta.rebuild': { service: 'fuposta', schedulable: false },
-	// the mobility-analysis sidecar is gated by MOBISTA_ENABLED — its kinds only exist when the sidecar ships
-	...(MOBISTA_ENABLED
-		? {
-				'mobista.analyze': { service: 'mobista', schedulable: false },
-				'mobista.analyze_all': { service: 'mobista', schedulable: true },
-				'mobista.purge_device': { service: 'mobista', schedulable: false }
-			}
-		: {})
+	'fuposta.rebuild': { service: 'fuposta', schedulable: false }
 };
 
 export interface Job {

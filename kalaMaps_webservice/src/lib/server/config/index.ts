@@ -25,13 +25,6 @@ export const fupostaConfig = {
 	baseUrl: env.FUPOSTA_BASE_URL ?? 'http://kalamaps_fuposta:5000'
 } as const;
 
-// Mobility-analysis sidecar feature flag. The sidecar is NOT deployed in
-// this build — there is no container and no pipeline leg — so its UI, jobs, gates and
-// freshness dots are inert stubs. Gate everything related to it on this one
-// flag so nothing of it is exposed while it is off; flip to `true` (and ship
-// the sidecar) to bring it all back. Single source of truth — do not duplicate.
-export const MOBISTA_ENABLED = false;
-
 // MVT configuration
 export const mvtConfig = {
 	extent: parseInt(env.MVT_EXTENT || '4096'),

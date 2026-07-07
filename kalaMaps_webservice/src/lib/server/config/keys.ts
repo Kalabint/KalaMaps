@@ -11,7 +11,7 @@ export interface SettingSchema {
 	min?: number;
 	max?: number;
 	description: string;
-	consumer: 'loader' | 'pruner' | 'fuposta' | 'mobista' | 'webservice';
+	consumer: 'loader' | 'pruner' | 'fuposta' | 'webservice';
 }
 
 export const SETTINGS_REGISTRY: SettingSchema[] = [
@@ -104,27 +104,6 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		default: true,
 		description: 'May users opt devices into h3 ingestion at all (data-heavy).',
 		consumer: 'fuposta'
-	},
-	{
-		key: 'mobista.geocoding_enabled',
-		type: 'boolean',
-		default: true,
-		description: 'Toggles the reverse-geocoder pass (pass3a). Skipped when false.',
-		consumer: 'mobista'
-	},
-	{
-		key: 'mobista.h3_enabled',
-		type: 'boolean',
-		default: true,
-		description: 'Toggles the h3 aggregation pass (pass3b); mirrors the CLI --no-h3.',
-		consumer: 'mobista'
-	},
-	{
-		key: 'mobista.opt_in_allowed',
-		type: 'boolean',
-		default: true,
-		description: 'May users opt devices into mobility analytics.',
-		consumer: 'mobista'
 	}
 ];
 

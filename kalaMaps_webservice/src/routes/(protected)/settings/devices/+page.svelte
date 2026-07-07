@@ -22,7 +22,6 @@
 		loaderDone: boolean;
 		prunerDone: boolean;
 		h3: 'off' | 'behind' | 'fresh';
-		mobista: 'off' | 'behind' | 'fresh';
 	}
 	// device_id is unique only WITHIN a server, so progress is keyed by "serverId:deviceId".
 	let progress: Record<string, DeviceProgress> = {};
@@ -81,11 +80,11 @@
 	let pendingOptOut: Record<string, { secs: number; timer: ReturnType<typeof setInterval> }> = {};
 	const gateKey = (d: Dev, gate: string) => `${d.serverId}:${d.id}:${gate}`;
 
-	async function commitGate(d: Dev, gate: 'h3' | 'mobista', next: boolean) {
+	async function commitGate(d: Dev, gate: 'h3', next: boolean) {
 		await api('PUT', `/api/devices/${d.id}/processing`, { [gate]: next, serverId: d.serverId });
 	}
 
-	function toggleGate(d: Dev, gate: 'h3' | 'mobista', current: boolean) {
+	function toggleGate(d: Dev, gate: 'h3', current: boolean) {
 		if (!current) {
 			commitGate(d, gate, true); // opt-in: no regret needed
 			return;
@@ -108,7 +107,7 @@
 		pendingOptOut = pendingOptOut;
 	}
 
-	function cancelOptOut(d: Dev, gate: 'h3' | 'mobista') {
+	function cancelOptOut(d: Dev, gate: 'h3') {
 		const e = pendingOptOut[gateKey(d, gate)];
 		if (e) {
 			clearInterval(e.timer);
@@ -119,8 +118,8 @@
 
 	// Admin-only: the global opt-in gate lives in the column header (one
 	// km_settings key per service, not per-device)
-	async function toggleGlobalGate(gate: 'h3' | 'mobista') {
-		const key = gate === 'h3' ? 'fuposta.opt_in_allowed' : 'mobista.opt_in_allowed';
+	async function toggleGlobalGate(gate: 'h3') {
+		const key = 'fuposta.opt_in_allowed';
 		await api('PUT', `/api/settings/${encodeURIComponent(key)}`, {
 			value: !data.optInAllowed[gate]
 		});
@@ -193,33 +192,13 @@
 							</button>
 						{/if}
 					</th>
-					{#if data.mobistaEnabled}
-						<th class="gate-th">
-							<span class="gname">Mobista</span><span class="gdef">mobility · opt-in</span>
-							{#if data.isAdmin}
-								<button
-									class="lockbtn"
-									class:open={data.optInAllowed.mobista}
-									class:closed={!data.optInAllowed.mobista}
-									title={data.optInAllowed.mobista
-										? 'Allowed — click to forbid opt-in'
-										: 'Forbidden — click to allow opt-in'}
-									on:click={() => toggleGlobalGate('mobista')}
-								>
-									<span class="material-icons"
-										>{data.optInAllowed.mobista ? 'lock_open' : 'lock'}</span
-									>
-								</button>
-							{/if}
-						</th>
-					{/if}
 				</tr>
 			</thead>
 			<tbody>
 				{#each groups as [serverId, devices] (serverId)}
 					{#if showSections}
 						<tr class="server-row">
-							<td colspan={data.mobistaEnabled ? 5 : 4}>
+							<td colspan={4}>
 								<span class="material-icons">hub</span>
 								{#if data.serverNames[serverId]}<span class="server-name"
 										>{data.serverNames[serverId]}</span
@@ -283,38 +262,12 @@
 									</label>
 								{/if}
 							</td>
-							{#if data.mobistaEnabled}
-								<td class="pol-cell">
-									{#if pendingOptOut[gateKey(d, 'mobista')]}
-										<button class="undo-optout" on:click={() => cancelOptOut(d, 'mobista')}>
-											Off in {pendingOptOut[gateKey(d, 'mobista')].secs}s · Undo
-										</button>
-									{:else}
-										<label
-											class="toggle sm"
-											class:behind={(p?.mobista ?? 'off') === 'behind'}
-											class:fresh={(p?.mobista ?? 'off') === 'fresh'}
-											class:dis={!d.mobista && !data.optInAllowed.mobista && !data.isAdmin}
-											title="mobista: {p?.mobista ?? 'off'}"
-										>
-											<input
-												type="checkbox"
-												checked={d.mobista}
-												disabled={busy ||
-													(!d.mobista && !data.optInAllowed.mobista && !data.isAdmin)}
-												on:change={() => toggleGate(d, 'mobista', d.mobista)}
-											/>
-											<span class="track"></span><span class="thumb"></span>
-										</label>
-									{/if}
-								</td>
-							{/if}
 						</tr>
 					{/each}
 				{/each}
 				{#if data.devices.length === 0}
 					<tr
-						><td colspan={data.mobistaEnabled ? 5 : 4} style="color:var(--km-text-dim)"
+						><td colspan={4} style="color:var(--km-text-dim)"
 							>No devices yet — they are imported on OIDC login.</td
 						></tr
 					>

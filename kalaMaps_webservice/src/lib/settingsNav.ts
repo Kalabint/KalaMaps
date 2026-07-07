@@ -30,15 +30,11 @@ export interface SettingsNavGroup {
 
 export interface SettingsNavInput {
 	isAdmin: boolean;
-	mobistaEnabled: boolean;
 }
 
-const SERVICES = ['loader', 'pruner', 'fuposta', 'mobista'] as const;
+const SERVICES = ['loader', 'pruner', 'fuposta'] as const;
 
-export function buildSettingsNav({
-	isAdmin,
-	mobistaEnabled
-}: SettingsNavInput): SettingsNavGroup[] {
+export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
 	// Devices is everyone's. Users / Connections / Services are admin-only.
 	const main: SettingsNavItem[] = [
@@ -60,7 +56,7 @@ export function buildSettingsNav({
 	groups.push({
 		label: 'Services',
 		icon: 'storage',
-		items: SERVICES.filter((s) => s !== 'mobista' || mobistaEnabled).map((svc) => ({
+		items: SERVICES.map((svc) => ({
 			href: `/settings/services/${svc}`,
 			label: svc.charAt(0).toUpperCase() + svc.slice(1),
 			worker: svc

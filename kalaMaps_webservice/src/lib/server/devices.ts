@@ -16,7 +16,6 @@ export type CoverageMode = 'all' | 'window' | 'disabled';
 
 export interface KmDevicePolicy extends KmDevice {
 	h3: boolean;
-	mobista: boolean;
 	coverage: CoverageMode;
 	coverageDays: number | null; // window length when coverage === 'window'
 }
@@ -27,7 +26,6 @@ interface DeviceRow {
 	name: string;
 	disabled: boolean;
 	h3_enabled?: boolean;
-	mobista_enabled?: boolean;
 	coverage_days?: number | null;
 }
 
@@ -210,12 +208,12 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT server_id, device_id, name, disabled, h3_enabled, mobista_enabled,
+					`SELECT server_id, device_id, name, disabled, h3_enabled,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.mobista_enabled,
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled,
 					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices m
 					 JOIN km_device_access a
@@ -233,7 +231,6 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 		...rowToDevice(row),
 		serverId: row.server_id!,
 		h3: row.h3_enabled!,
-		mobista: row.mobista_enabled!,
 		coverage: row.disabled ? 'disabled' : row.coverage_days == null ? 'all' : 'window',
 		coverageDays: row.coverage_days ?? null
 	}));
@@ -242,22 +239,22 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 export async function getProcessingFlags(
 	serverId: string,
 	deviceId: number
-): Promise<{ h3: boolean; mobista: boolean } | null> {
+): Promise<{ h3: boolean } | null> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT h3_enabled, mobista_enabled FROM km_devices WHERE server_id = $1 AND device_id = $2',
+		'SELECT h3_enabled FROM km_devices WHERE server_id = $1 AND device_id = $2',
 		[serverId, deviceId]
 	);
 	if (r.rowCount === 0) return null;
-	return { h3: r.rows[0].h3_enabled!, mobista: r.rows[0].mobista_enabled! };
+	return { h3: r.rows[0].h3_enabled! };
 }
 
 export async function setProcessingFlag(
 	serverId: string,
 	deviceId: number,
-	gate: 'h3' | 'mobista',
+	gate: 'h3',
 	enabled: boolean
 ): Promise<void> {
-	const col = gate === 'h3' ? 'h3_enabled' : 'mobista_enabled';
+	const col = 'h3_enabled';
 	await kmQuery(`UPDATE km_devices SET ${col} = $3 WHERE server_id = $1 AND device_id = $2`, [
 		serverId,
 		deviceId,

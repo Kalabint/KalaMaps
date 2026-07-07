@@ -1,7 +1,6 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
-import { MOBISTA_ENABLED } from '$lib/server/config';
 
 export interface WorkerStatus {
 	name: string;
@@ -208,7 +207,6 @@ export interface DeviceProgress {
 	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
 	// 'off' = not opted in; 'behind' = a real backlog of un-ingested clean rows; 'fresh' = caught up.
 	h3: 'off' | 'behind' | 'fresh';
-	mobista: 'off' | 'behind' | 'fresh';
 }
 
 export interface BackfillProgress {
@@ -241,7 +239,7 @@ export async function backfillProgress(
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
 	const r = await kmQuery(
 		`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
-		        d.h3_enabled, d.mobista_enabled,
+		        d.h3_enabled,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
@@ -302,13 +300,6 @@ export async function backfillProgress(
 				: target != null && target - h3OldestPending > H3_LAG_BEHIND_S
 					? 'behind'
 					: 'fresh';
-		// the mobility-analysis sidecar has no output table (gated off); aggStatus kept for when it lands.
-		const FRESH_S = 86400;
-		const aggStatus = (enabled: boolean, frontEpoch: number | null): 'off' | 'behind' | 'fresh' => {
-			if (!enabled) return 'off';
-			if (target != null && frontEpoch != null && target - frontEpoch <= FRESH_S) return 'fresh';
-			return 'behind';
-		};
 		return {
 			serverId: String(row.server_id),
 			deviceId: Number(row.device_id),
@@ -323,9 +314,7 @@ export async function backfillProgress(
 			prunedFrac,
 			loaderDone,
 			prunerDone: hasData && prunedFrac >= 0.999,
-			h3: h3Status,
-			// the mobility-analysis sidecar has no output table and is gated off — always 'off'
-			mobista: MOBISTA_ENABLED ? aggStatus(!!row.mobista_enabled, null) : 'off'
+			h3: h3Status
 		};
 	});
 

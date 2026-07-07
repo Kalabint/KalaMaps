@@ -1,7 +1,6 @@
 import type { RequestEvent } from '@sveltejs/kit';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
-import { MOBISTA_ENABLED } from '$lib/server/config';
 import { buildSettingsNav } from '$lib/settingsNav';
 
 // Keep this CHEAP — it runs on every settings navigation (it is the settings layout).
@@ -13,7 +12,7 @@ import { buildSettingsNav } from '$lib/settingsNav';
 export const load = async (event: RequestEvent) => {
 	const user = event.locals.user!;
 	const isAdmin = user.isAdmin;
-	const nav = buildSettingsNav({ isAdmin, mobistaEnabled: MOBISTA_ENABLED });
+	const nav = buildSettingsNav({ isAdmin });
 
 	let disabledUsers = 0;
 	if (isAdmin) {
@@ -29,5 +28,5 @@ export const load = async (event: RequestEvent) => {
 		}
 	}
 
-	return { nav, isAdmin, sidebar: { disabledUsers, mobistaEnabled: MOBISTA_ENABLED } };
+	return { nav, isAdmin, sidebar: { disabledUsers } };
 };
