@@ -21,9 +21,11 @@ Environment:
     INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
 """
 
+import json
 import logging
 import os
 import signal
+import socket
 import time
 
 import psycopg2
@@ -55,8 +57,17 @@ DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))
 
 WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
-KM_WORKER_VERSION = "0.3.0"
+KM_WORKER_VERSION = "0.4.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
+
+# fuposta.rebuild: wipe ALL derived h3 state (agg tables + cursors) in one transaction;
+# the live round-robin loop then re-ingests every desired device from km_pruned. This is
+# the only correct purge in light mode (km_h3_agg is device-blind — a device's contribution
+# cannot be subtracted: tdigests don't subtract), and heavy needs it too (the agg tables
+# are additively maintained in heavy as well, so a dropped device's residue would otherwise
+# surface on the next heavy->light flip).
+REBUILD_JOB_KIND = "fuposta.rebuild"
+DERIVED_TABLES = "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir"
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
@@ -214,11 +225,83 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
     conn.commit()
 
 
+# ── fuposta.rebuild job (km_jobs) ─────────────────────────────────────────────
+
+
+def enqueue_rebuild(conn, reason: str):
+    """Queue a global fuposta.rebuild (params {}), deduplicated: never a second row
+    while one is queued/running (the webservice createJob applies the same rule).
+    System-initiated -> requested_by NULL."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_jobs (kind, params)
+               SELECT %s, '{}'::jsonb
+               WHERE NOT EXISTS (SELECT 1 FROM km_jobs
+                                 WHERE kind = %s AND status IN ('queued', 'running'))
+               RETURNING id""",
+            (REBUILD_JOB_KIND, REBUILD_JOB_KIND),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    if row:
+        log.warning(f"queued {REBUILD_JOB_KIND} job #{row[0]} ({reason})")
+    else:
+        log.info(f"{REBUILD_JOB_KIND} already queued/running ({reason}) — not re-queued")
+    return row[0] if row else None
+
+
+def claim_rebuild_job(conn):
+    """Claim the oldest queued fuposta.rebuild (FOR UPDATE SKIP LOCKED — same pattern
+    as the pruner's claim_job). Returns job id or None."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE km_jobs SET status='running', worker=%s, started_at=now()
+               WHERE id = (SELECT id FROM km_jobs
+                           WHERE kind = %s AND status='queued'
+                           ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+               RETURNING id""",
+            (f"{KM_WORKER_NAME}@{socket.gethostname()}", REBUILD_JOB_KIND),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return row[0] if row else None
+
+
+def finish_job(conn, job_id, status, result: dict):
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
+            (status, json.dumps(result), job_id),
+        )
+    conn.commit()
+
+
+def run_rebuild(conn, job_id):
+    """Execute the rebuild: truncate ALL derived h3 tables + delete the h3 cursors in
+    ONE transaction (never one without the other — a cursor reset with aggregates kept
+    double-counts; a truncate with cursors kept under-counts). The re-ingest is NOT
+    part of the job: the live round-robin loop rebuilds from km_pruned chunk by chunk
+    (visible as h3 pending on the status page). TRUNCATE waits for any in-flight chunk
+    tx (ACCESS EXCLUSIVE), so an overlapping chunk commits first and is then wiped —
+    consistent either way."""
+    with conn.cursor() as cur:
+        cur.execute(f"TRUNCATE {DERIVED_TABLES}")
+        cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+    conn.commit()
+    finish_job(conn, job_id, "succeeded", {"note": "derived state wiped; live loop re-ingests"})
+    log.warning(f"{REBUILD_JOB_KIND} #{job_id}: derived tables + cursors wiped — re-ingest starts")
+
+
 def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
-    """Purge (server,device) pairs that left the desired h3 set.
-    - heavy: delete the pair's km_h3_stats rows + cursor.
-    - light: agg is device-blind — stop ingest (clear cursor) and warn; a rebuild
-      clears the residual contribution.
+    """Purge (server,device) pairs that left the desired h3 set. This is the single
+    choke point every exit funnels through (h3 toggle off, device disabled, device
+    deleted — all shrink the desired set), so the rebuild is queued HERE, not in the
+    webservice.
+    - both modes: delete the pair's cursor and enqueue a fuposta.rebuild — the
+      device-blind agg tables carry the pair's residue in light AND heavy (heavy
+      maintains them additively too; without a rebuild the residue surfaces on the
+      next heavy->light flip).
+    - heavy additionally deletes the pair's km_h3_stats rows now (surgical, instant).
     Returns the purged pairs (caller prunes its in-memory cursor map)."""
     stale = set(cursors) - desired
     for server_id, dev in stale:
@@ -233,14 +316,11 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
                 (WORKER_NAME, server_id, dev),
             )
         conn.commit()
-        if mode == "heavy":
-            log.info(f"server={server_id} dev={dev} purged from h3 (heavy: fine head deleted)")
-        else:
-            log.warning(
-                f"server={server_id} dev={dev} left the h3 set in light mode — ingest stopped "
-                "but its historical contribution remains in km_h3_agg (device-blind). "
-                "Run a fuposta.rebuild to clear it."
-            )
+        log.warning(
+            f"server={server_id} dev={dev} left the h3 set (mode={mode}) — cursor cleared"
+            + (", fine head deleted" if mode == "heavy" else "")
+        )
+        enqueue_rebuild(conn, f"server={server_id} dev={dev} left the h3 set")
     return stale
 
 
@@ -281,6 +361,13 @@ def main():
                     current_mode = settings["h3_mode"]
                     cursors = get_cursors(conn)  # switch may have cleared them
                 last_devscan = time.time()
+
+            # fuposta.rebuild consumer: wipe derived state, then the round-robin pass
+            # below re-ingests from km_pruned. In-memory cursors reset with the DB's.
+            job_id = claim_rebuild_job(conn)
+            if job_id is not None:
+                run_rebuild(conn, job_id)
+                cursors = {}
 
             heartbeat(conn, len(devices), current_mode)
 

@@ -10,6 +10,11 @@ export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean
 	'pruner.backfill': { service: 'pruner', schedulable: false },
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only
 	'pruner.rebuild': { service: 'pruner', schedulable: false },
+	// wipes ALL derived h3 state (agg tables + h3 cursors, one tx); the ingestor's live
+	// loop then re-ingests from km_pruned. Auto-queued by the ingestor's devscan
+	// reconcile whenever a device leaves the h3 set (the device-blind agg cannot
+	// subtract a device's contribution); also creatable manually for a full rebuild.
+	'fuposta.rebuild': { service: 'fuposta', schedulable: false },
 	// the mobility-analysis sidecar is gated by MOBISTA_ENABLED — its kinds only exist when the sidecar ships
 	...(MOBISTA_ENABLED
 		? {
@@ -18,8 +23,6 @@ export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean
 				'mobista.purge_device': { service: 'mobista', schedulable: false }
 			}
 		: {})
-	// fuposta is autonomous (no km_jobs claimer): matview refresh runs on the
-	// ingestor's own timer, opt-out purges via its devscan reconcile. It owns no kinds.
 };
 
 export interface Job {

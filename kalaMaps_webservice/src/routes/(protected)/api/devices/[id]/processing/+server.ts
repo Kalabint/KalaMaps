@@ -55,9 +55,12 @@ export async function PUT(event: RequestEvent) {
 
 	const before = (await getProcessingFlags(serverId, id))!;
 	const allowed = await optInAllowed();
-	// purgeKind null = the service reconciles opt-out itself (no job). The h3 ingestor
-	// purges any device that leaves the h3_enabled set on its next devscan; the other service is
-	// not a reconciling ingestor, so it still needs an explicit purge job.
+	// purgeKind null = the service reconciles opt-out itself (no job from here). The h3
+	// ingestor detects the exit on its next devscan and self-enqueues a fuposta.rebuild
+	// (the device-blind agg cannot subtract one device — reconcile is the single choke
+	// point ALL exits funnel through, including device disable/delete, so the job is
+	// queued there and not here). This service is not a reconciling ingestor, so it still
+	// needs an explicit purge job.
 	const gates: { name: 'h3' | 'mobista'; purgeKind: string | null }[] = [
 		{ name: 'h3', purgeKind: null },
 		// the gate only exists when the sidecar is enabled (MOBISTA_ENABLED)

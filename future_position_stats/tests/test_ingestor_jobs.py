@@ -1,0 +1,147 @@
+"""Unit tests for the fuposta.rebuild job machinery in ingestor.py.
+
+The rebuild exists because the device-blind agg tables cannot subtract a
+device's contribution (tdigests don't subtract) — any exit from the desired
+h3 set requires a full wipe + re-ingest. These tests pin:
+
+  - reconcile_dropped enqueues the rebuild on a drop (both modes; heavy also
+    deletes the pair's fine head), and clears the pair's cursor
+  - enqueue_rebuild is deduplicated (no second row while queued/running)
+  - run_rebuild wipes the derived tables AND the cursors in ONE transaction
+    (never one without the other: cursor reset with aggregates kept would
+    double-count, truncate with cursors kept would under-count), and only
+    then marks the job done
+  - claim_rebuild_job returns None when the queue is empty
+
+DB access is faked: FakeConn records every execute and COMMIT marker so the
+transaction boundaries themselves are assertable.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import ingestor  # noqa: E402
+
+
+class FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.conn.events.append((" ".join(sql.split()), params))
+
+    def fetchone(self):
+        if self.conn.fetch_results:
+            return self.conn.fetch_results.pop(0)
+        return None
+
+
+class FakeConn:
+    """Records executes and COMMIT markers in one ordered event list; scripted
+    fetchone results are consumed FIFO."""
+
+    def __init__(self, fetch_results=None):
+        self.events = []
+        self.fetch_results = list(fetch_results or [])
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.events.append(("COMMIT", None))
+
+    def sqls(self):
+        return [e[0] for e in self.events]
+
+
+def test_enqueue_rebuild_inserts_deduped_and_returns_id():
+    conn = FakeConn(fetch_results=[(42,)])
+    job_id = ingestor.enqueue_rebuild(conn, "test drop")
+    assert job_id == 42
+    insert = conn.events[0]
+    assert "INSERT INTO km_jobs" in insert[0]
+    # dedup guard: no second row while one is queued/running
+    assert "NOT EXISTS" in insert[0] and "'queued', 'running'" in insert[0]
+    assert insert[1] == (ingestor.REBUILD_JOB_KIND, ingestor.REBUILD_JOB_KIND)
+    assert conn.sqls()[-1] == "COMMIT"
+
+
+def test_enqueue_rebuild_dedup_returns_none():
+    conn = FakeConn(fetch_results=[None])
+    assert ingestor.enqueue_rebuild(conn, "second drop") is None
+    # still exactly one INSERT attempt + commit, no retry
+    assert sum("INSERT INTO km_jobs" in s for s in conn.sqls()) == 1
+
+
+def test_reconcile_dropped_light_clears_cursor_and_enqueues():
+    conn = FakeConn(fetch_results=[(7,)])  # the enqueue RETURNING id
+    cursors = {("traccar", 52): 12345}
+    stale = ingestor.reconcile_dropped(conn, cursors, desired=set(), mode="light")
+    assert stale == {("traccar", 52)}
+    sqls = conn.sqls()
+    # light: cursor delete only — NO fine-head delete (km_h3_stats is empty in light)
+    assert any("DELETE FROM system_cursors" in s for s in sqls)
+    assert not any("DELETE FROM km_h3_stats" in s for s in sqls)
+    assert any("INSERT INTO km_jobs" in s for s in sqls)
+    # cursor delete committed before the enqueue runs
+    assert sqls.index("COMMIT") < sqls.index(next(s for s in sqls if "INSERT INTO km_jobs" in s))
+
+
+def test_reconcile_dropped_heavy_also_deletes_fine_head():
+    conn = FakeConn(fetch_results=[(8,)])
+    cursors = {("traccar", 52): 12345}
+    ingestor.reconcile_dropped(conn, cursors, desired=set(), mode="heavy")
+    sqls = conn.sqls()
+    assert any("DELETE FROM km_h3_stats" in s for s in sqls)
+    assert any("DELETE FROM system_cursors" in s for s in sqls)
+    assert any("INSERT INTO km_jobs" in s for s in sqls)
+
+
+def test_reconcile_dropped_no_stale_no_enqueue():
+    conn = FakeConn()
+    cursors = {("traccar", 1): 100}
+    stale = ingestor.reconcile_dropped(conn, cursors, desired={("traccar", 1)}, mode="light")
+    assert stale == set()
+    assert conn.events == []  # nothing executed at all
+
+
+def test_run_rebuild_wipes_tables_and_cursors_in_one_tx_then_finishes():
+    conn = FakeConn()
+    ingestor.run_rebuild(conn, job_id=42)
+    sqls = conn.sqls()
+
+    truncate_i = next(i for i, s in enumerate(sqls) if s.startswith("TRUNCATE"))
+    cursor_del_i = next(i for i, s in enumerate(sqls) if "DELETE FROM system_cursors" in s)
+    first_commit_i = sqls.index("COMMIT")
+    finish_i = next(i for i, s in enumerate(sqls) if "UPDATE km_jobs" in s)
+
+    # every derived table in the single TRUNCATE
+    for table in ("km_h3_stats", "km_h3_agg", "km_h3_agg_all", "km_h3_agg_by_dir"):
+        assert table in sqls[truncate_i]
+    # atomicity: truncate AND cursor delete BOTH before the first COMMIT
+    assert truncate_i < first_commit_i and cursor_del_i < first_commit_i
+    # job finished only after the wipe committed
+    assert finish_i > first_commit_i
+    finish_params = conn.events[finish_i][1]
+    assert finish_params[0] == "succeeded" and finish_params[2] == 42
+
+
+def test_claim_rebuild_job_empty_queue_returns_none():
+    conn = FakeConn(fetch_results=[None])
+    assert ingestor.claim_rebuild_job(conn) is None
+    claim = conn.events[0]
+    assert "FOR UPDATE SKIP LOCKED" in claim[0]
+    assert "status='queued'" in claim[0]
+
+
+def test_claim_rebuild_job_returns_id():
+    conn = FakeConn(fetch_results=[(9,)])
+    assert ingestor.claim_rebuild_job(conn) == 9
