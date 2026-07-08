@@ -462,8 +462,10 @@
 						},
 						extruded: $extruded,
 						// height = sqrt(occupancy seconds): keeps ordering but compresses the top so
-						// dwell cells (parking, 10^6 s) don't spike to space.
-						getElevation: (d: H3CellProps) => Math.sqrt(d.occ ?? 0),
+						// dwell cells (parking, 10^6 s) don't spike to space. Floor of 2:
+						// near-zero extrusions z-fight the interleaved basemap and vanish (a
+						// single 2s pass has occ<1s — those cells rendered as holes in the trail).
+						getElevation: (d: H3CellProps) => Math.max(2, Math.sqrt(d.occ ?? 0)),
 						elevationScale: $extruded ? 3 : 0,
 						opacity: 0.7,
 						pickable: true,
@@ -532,6 +534,10 @@
 						? `3%+ time > +${$accelThresh} m/s²`
 						: '200+ km/h';
 </script>
+
+<svelte:head>
+	<title>KalaMaps - Statistics · Heatmap</title>
+</svelte:head>
 
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(m)}

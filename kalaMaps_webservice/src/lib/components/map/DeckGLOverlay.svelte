@@ -195,7 +195,10 @@
 							autoHighlight: commonProps.autoHighlight ?? true,
 							highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 							wireframe: false,
-							coverage: 0.9,
+							// Full tessellation. 0.9 read as a nice grid at low zoom, but the
+							// seam scales with the on-screen cell: at z18 a res-12 cell is
+							// ~150px, so 10% became a fat visible gap between adjacent cells.
+							coverage: 1,
 							material: false,
 							updateTriggers: config.updateTriggers ?? {}
 						});
