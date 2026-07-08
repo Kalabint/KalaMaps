@@ -154,17 +154,6 @@ CREATE TABLE IF NOT EXISTS km_jobs (
 );
 CREATE INDEX IF NOT EXISTS km_jobs_status_idx ON km_jobs (status, kind);
 
--- Recurring jobs: workers self-enqueue their kinds when due
-CREATE TABLE IF NOT EXISTS km_schedules (
-	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-	kind text NOT NULL,
-	params jsonb NOT NULL DEFAULT '{}',
-	cron text NOT NULL,
-	enabled boolean NOT NULL DEFAULT true,
-	last_enqueued timestamptz,
-	updated_by bigint REFERENCES km_users(id) ON DELETE SET NULL
-);
-
 -- Worker liveness heartbeats
 CREATE TABLE IF NOT EXISTS km_workers (
 	name text PRIMARY KEY,

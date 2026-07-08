@@ -144,47 +144,6 @@
 		await api('POST', '/api/jobs', { kind, params: jobParams(kind) });
 	}
 
-	// ---- schedules ----
-	const PRESETS: { label: string; cron: string }[] = [
-		{ label: 'Hourly', cron: '0 * * * *' },
-		{ label: 'Nightly', cron: '0 2 * * *' },
-		{ label: 'Weekly', cron: '0 3 * * 0' }
-	];
-	let addingSchedule = false;
-	let newKind = '';
-	let newCron = '0 2 * * *';
-
-	$: schedulableKinds = data.kinds.filter((k: { schedulable: boolean }) => k.schedulable);
-
-	async function addSchedule() {
-		if (!newKind) return;
-		const params = {};
-		if (await api('POST', '/api/schedules', { kind: newKind, cron: newCron, params })) {
-			addingSchedule = false;
-		}
-	}
-	async function setScheduleCron(
-		s: { id: number; kind: string; params: unknown; enabled: boolean },
-		cron: string
-	) {
-		await api('PUT', `/api/schedules/${s.id}`, { ...s, cron });
-	}
-	async function toggleSchedule(s: {
-		id: number;
-		kind: string;
-		params: unknown;
-		cron: string;
-		enabled: boolean;
-	}) {
-		await api('PUT', `/api/schedules/${s.id}`, { ...s, enabled: !s.enabled });
-	}
-	async function deleteSchedule(id: number) {
-		await api('DELETE', `/api/schedules/${id}`);
-	}
-	async function runScheduleNow(s: { kind: string; params: Record<string, unknown> }) {
-		await api('POST', '/api/jobs', { kind: s.kind, params: s.params });
-	}
-
 	// ---- tiers (pruner only) ----
 	let tiers = data.tiers.map((t) => ({ ...t }));
 	let tiersDirty = false;
@@ -475,7 +434,7 @@
 		{/each}
 	</div>
 
-	<!-- Cadence / Schedules -->
+	<!-- Cadence -->
 	{#if data.svc === 'pruner'}
 		<div class="blk">
 			<div class="blk-head">
@@ -489,9 +448,8 @@
 				<span>
 					The incremental prune is continuous — the worker drains new positions from the cursor
 					every tick while <code>pruner.enabled</code> is on, re-reading <code>pruner.*</code> +
-					<code>km_tiers</code> at each run start. It is not a cron job, so it has no
-					<code>km_schedules</code> row — that table is only for the periodic batch services. Pause
-					it with the <code>pruner.enabled</code> toggle above.
+					<code>km_tiers</code> at each run start. Pause it with the
+					<code>pruner.enabled</code> toggle above.
 				</span>
 			</div>
 		</div>
@@ -500,16 +458,16 @@
 			<div class="blk-head">
 				<div class="lhs">
 					<h4>Automation</h4>
-					<span class="src">self-managed — no km_schedules rows</span>
+					<span class="src">self-managed</span>
 				</div>
 			</div>
 			<div class="notice">
 				<span class="material-icons">autorenew</span>
 				<span>
 					fuposta runs itself — it refreshes its materialized views on the ingestor's own internal
-					timer (not a <code>km_schedules</code> row) and reconciles device opt-outs on its devscan,
-					so there is nothing to schedule here. To reprocess a device, opt it out and back in — the ingestor
-					rebuilds its h3 from raw on the next devscan.
+					timer and reconciles device opt-outs on its devscan, so there is nothing to schedule here.
+					To reprocess a device, opt it out and back in — the ingestor rebuilds its h3 from raw on
+					the next devscan.
 				</span>
 			</div>
 		</div>
@@ -517,107 +475,18 @@
 		<div class="blk">
 			<div class="blk-head">
 				<div class="lhs">
-					<h4>Schedules</h4>
-					<span class="src">km_schedules · workers self-enqueue when due</span>
+					<h4>Cadence</h4>
+					<span class="src">continuous worker — not a scheduled job</span>
 				</div>
-				<span class="rhs"><span>replaces pg_cron for {data.svc}</span></span>
 			</div>
-			{#each data.schedules as s (s.id)}
-				<div class="sched-row">
-					<div class="sched-main">
-						<span class="sched-kind">{s.kind}</span>
-						<input
-							class="sched-cron"
-							value={s.cron}
-							on:change={(e) => setScheduleCron(s, e.currentTarget.value)}
-						/>
-						<div class="preset">
-							{#each PRESETS as p (p.cron)}
-								<button
-									class="chip-sm"
-									class:on={s.cron === p.cron}
-									on:click={() => setScheduleCron(s, p.cron)}
-								>
-									{p.label}
-								</button>
-							{/each}
-						</div>
-						<span class="sched-when">
-							{s.lastEnqueued
-								? `last enqueued ${new Date(s.lastEnqueued).toLocaleString()}`
-								: 'never enqueued'}
-						</span>
-					</div>
-					<div class="sched-actions">
-						<button
-							class="en-pill"
-							class:on={s.enabled}
-							class:off={!s.enabled}
-							on:click={() => toggleSchedule(s)}
-						>
-							{s.enabled ? 'Enabled' : 'Disabled'}
-						</button>
-						<button class="icon-btn" title="Run now" on:click={() => runScheduleNow(s)}>
-							<span class="material-icons">play_arrow</span>
-						</button>
-						<button
-							class="icon-btn danger"
-							title="Delete schedule"
-							on:click={() => deleteSchedule(s.id)}
-						>
-							<span class="material-icons">delete</span>
-						</button>
-					</div>
-				</div>
-			{/each}
-			{#if addingSchedule}
-				<div class="sched-row">
-					<div class="sched-main">
-						<select class="paramctl" style="flex:none;width:220px" bind:value={newKind}>
-							<option value="" disabled>kind…</option>
-							{#each schedulableKinds as k (k.kind)}
-								<option value={k.kind}>{k.kind}</option>
-							{/each}
-						</select>
-						<input class="sched-cron" bind:value={newCron} />
-						<div class="preset">
-							{#each PRESETS as p (p.cron)}
-								<button
-									class="chip-sm"
-									class:on={newCron === p.cron}
-									on:click={() => (newCron = p.cron)}
-								>
-									{p.label}
-								</button>
-							{/each}
-						</div>
-					</div>
-					<div class="sched-actions">
-						<button
-							class="btn btn-accent"
-							style="padding:6px 14px"
-							disabled={!newKind || busy}
-							on:click={addSchedule}
-						>
-							Add
-						</button>
-						<button
-							class="btn btn-ghost"
-							style="padding:6px 14px"
-							on:click={() => (addingSchedule = false)}
-						>
-							Cancel
-						</button>
-					</div>
-				</div>
-			{:else}
-				<button
-					class="add-row-btn"
-					on:click={() => ((addingSchedule = true), (newKind = schedulableKinds[0]?.kind ?? ''))}
-				>
-					<span class="material-icons">add</span>Add schedule
-				</button>
-			{/if}
+			<div class="notice">
+				<span class="material-icons">autorenew</span>
+				<span>
+					The loader polls every device each tick (<code>loader.tick_seconds</code>) and drains
+					catch-up work round-robin between ticks. Backfills and full-history pulls are demand jobs
+					(<code>loader.fetch</code>, above), not timers — there is nothing to schedule.
+				</span>
+			</div>
 		</div>
 	{/if}
 

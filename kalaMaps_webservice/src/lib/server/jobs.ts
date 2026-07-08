@@ -1,19 +1,19 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 /** Known job kinds and which params they accept (loose validation). */
-export const KNOWN_KINDS: Record<string, { service: string; schedulable: boolean }> = {
+export const KNOWN_KINDS: Record<string, { service: string }> = {
 	// demand path: page a device/time range into km_positions, despike it, and
 	// signal done = "data available, go ahead" to the requesting consumer
-	'loader.fetch': { service: 'loader', schedulable: false },
-	'pruner.run': { service: 'pruner', schedulable: false },
-	'pruner.backfill': { service: 'pruner', schedulable: false },
+	'loader.fetch': { service: 'loader' },
+	'pruner.run': { service: 'pruner' },
+	'pruner.backfill': { service: 'pruner' },
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only
-	'pruner.rebuild': { service: 'pruner', schedulable: false },
+	'pruner.rebuild': { service: 'pruner' },
 	// wipes ALL derived h3 state (agg tables + h3 cursors, one tx); the ingestor's live
 	// loop then re-ingests from km_pruned. Auto-queued by the ingestor's devscan
 	// reconcile whenever a device leaves the h3 set (the device-blind agg cannot
 	// subtract a device's contribution); also creatable manually for a full rebuild.
-	'fuposta.rebuild': { service: 'fuposta', schedulable: false }
+	'fuposta.rebuild': { service: 'fuposta' }
 };
 
 export interface Job {

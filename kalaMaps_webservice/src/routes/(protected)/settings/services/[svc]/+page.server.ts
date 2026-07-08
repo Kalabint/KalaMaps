@@ -4,7 +4,6 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import { listSettings, SETTINGS_REGISTRY } from '$lib/server/settings';
 import { listTiers, defaultTiers } from '$lib/server/tiers';
 import { listJobs, KNOWN_KINDS } from '$lib/server/jobs';
-import { listSchedules } from '$lib/server/schedules';
 
 const SERVICES = ['loader', 'pruner', 'fuposta'];
 
@@ -22,11 +21,10 @@ export const load = async (event: RequestEvent) => {
 
 	const kinds = Object.entries(KNOWN_KINDS)
 		.filter(([, v]) => v.service === svc)
-		.map(([k, v]) => ({ kind: k, schedulable: v.schedulable }));
+		.map(([k]) => ({ kind: k }));
 
-	const [overrides, schedules, activeJobs] = await Promise.all([
+	const [overrides, activeJobs] = await Promise.all([
 		listSettings(svc + '.'),
-		listSchedules(),
 		listJobs({ limit: 100 })
 	]);
 
@@ -40,7 +38,6 @@ export const load = async (event: RequestEvent) => {
 		// and would block the whole page if awaited here. The client filters workers by
 		// name and tables by this name.
 		outputTableName: OUTPUT_TABLE[svc] ?? null,
-		schedules: schedules.filter((s) => s.kind.startsWith(svc + '.')),
 		activeJobs: activeJobs.filter(
 			(j) => j.kind.startsWith(svc + '.') && (j.status === 'queued' || j.status === 'running')
 		),
