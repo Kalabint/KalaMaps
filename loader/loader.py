@@ -47,6 +47,8 @@ Env:
     LOADER_RETENTION_DAYS     rolling-buffer depth (default 365)
     LOADER_API_PORT           in-process /health port (default 5003)
     LOADER_HEALTH_STALE_S     /health 503 when the loop hasn't ticked in this long
+    KM_LOADER_WORKERS         catch-up pool size (default cpu-2)
+    KM_LOADER_CHUNK_STALL_S   evict an in-flight chunk after this long (default 900)
 """
 
 import json
@@ -56,7 +58,7 @@ import os
 import signal
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -92,13 +94,15 @@ SEED_DAYS = float(os.environ.get("LOADER_SEED_DAYS", 365))
 FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7)))
 # Despike+commit granularity WITHIN a fetched window. The fetch is sized by memory (one
 # /positions call ~ FETCH_WINDOW), but a 7-day despike+commit is too coarse — it stalls
-# the heartbeat and holds a round-robin turn. Process the fetched window in these smaller
+# the heartbeat and holds a pool worker. Process the fetched window in these smaller
 # steps, one commit each, so the request count stays /FETCH_WINDOW while each unit of work
 # stays bounded. Should be <= FETCH_WINDOW.
 PROCESS_BLOCK = timedelta(days=float(os.environ.get("LOADER_PROCESS_BLOCK_DAYS", 1)))
 # Backfill drains chunks back-to-back (a bulk sweep), not one per 60 s tick — the
-# chunk work is ~150 ms so one-per-tick left the loader 99% idle. Each device drains
-# up to BACKFILL_DRAIN_S per tick; while any device is still catching up the loop
+# chunk work is ~150 ms so one-per-tick left the loader 99% idle. BACKFILL_DRAIN_S
+# bounds one PUMP PASS of run_tick (dispatch + fold over the persistent pool), so the
+# main loop keeps its heartbeat/settings/job cadence; chunks still in flight at the
+# bound carry over to the next pass. While any device is still catching up the loop
 # re-ticks after BACKFILL_BUSY_SLEEP_S instead of the full steady-state tick.
 BACKFILL_DRAIN_S = float(os.environ.get("LOADER_BACKFILL_DRAIN_S", 20))
 BACKFILL_BUSY_SLEEP_S = float(os.environ.get("LOADER_BACKFILL_BUSY_SLEEP_S", 1))
@@ -137,9 +141,6 @@ SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness; updated each loop + per device
-_rr_last = None  # round-robin pointer: (server_id, device) of the last chunk
-# serviced; next pick is the device after it. In-memory only —
-# a restart just begins the cycle afresh, which is harmless.
 
 
 def _handle_signal(sig, _frame):
@@ -977,6 +978,75 @@ def catch_up_chunk(km, conn, device, now_ts, cursor, target):
 # cpu-2: the measured ceiling is Traccar/link bandwidth at ~10x a single despike core, i.e.
 # about this many workers on a typical box. Override with KM_LOADER_WORKERS.
 LOADER_WORKERS = int(os.environ.get("KM_LOADER_WORKERS", "0")) or max(1, (os.cpu_count() or 2) - 2)
+# mp.Pool loses a task silently if its worker dies mid-chunk (OOM kill): the AsyncResult
+# never completes. Evict such an entry after this long; the durable cursor re-queues the
+# device on the next scan and the idempotent upsert absorbs any double-fetch.
+CHUNK_STALL_S = float(os.environ.get("KM_LOADER_CHUNK_STALL_S", 900))
+
+
+def _worker_init():
+    """spawn re-imports this module in each worker, re-running the module-level
+    signal.signal() registration — a worker then CATCHES the pool's terminate signal
+    ('stopping after current unit of work') and never exits, wedging pool.join().
+    Workers get the OS default; stopping is the parent's job."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+_pool = None  # persistent spawn pool — created once, reused every tick
+_in_flight = {}  # (server_id, device) -> (AsyncResult, conn, tier, dispatched_monotonic)
+
+
+def _get_pool():
+    global _pool
+    if _pool is None:
+        # maxtasksperchild: a 7-day fetch peaks tens of MB in a worker; recycling after
+        # N chunks returns that RSS instead of pinning it in an immortal process.
+        _pool = mp.get_context("spawn").Pool(
+            LOADER_WORKERS, initializer=_worker_init, maxtasksperchild=64
+        )
+    return _pool
+
+
+def _drain_in_flight(km):
+    """Block until no catch-up chunk is in flight — a loader.fetch job must not race a
+    chunk on the same device (cursor merge keeps it safe, but the job's range accounting
+    would be off). Bounded: a chunk is one fetch+despike."""
+    while _in_flight and not _stop:
+        for u in [u for u, (ar, *_r) in _in_flight.items() if ar.ready()]:
+            ar = _in_flight.pop(u)[0]
+            try:
+                (server_id, _d), _rows, *_rest, err = ar.get()
+                if err == "err401":
+                    note_auth(km, server_id, False)
+            except Exception:  # noqa: BLE001 — draining; the worker already logged
+                pass
+        now_mono = time.monotonic()
+        for u, (ar, *_r, t0) in list(_in_flight.items()):
+            if now_mono - t0 > CHUNK_STALL_S:  # lost worker — don't wait forever
+                log.error(f"{u[0]}/{u[1]}: chunk stalled >{CHUNK_STALL_S:.0f}s — evicting")
+                _in_flight.pop(u)
+        bump_heartbeat(km)
+        _tick()
+        time.sleep(0.1)
+
+
+def _shutdown_pool(grace_s=8.0):
+    """Stop the pool inside the container's stop-grace window: give in-flight chunks a
+    moment to finish (block commits are atomic — a kill only loses uncommitted work),
+    then terminate. Safe only because workers run SIG_DFL (see _worker_init)."""
+    global _pool
+    if _pool is None:
+        return
+    deadline = time.monotonic() + grace_s
+    while _in_flight and time.monotonic() < deadline:
+        for u in [u for u, (ar, *_r) in _in_flight.items() if ar.ready()]:
+            _in_flight.pop(u)
+        time.sleep(0.1)
+    _pool.terminate()
+    _pool.join()
+    _pool = None
+    _in_flight.clear()
 
 
 def _device_catch_up(args):
@@ -1008,17 +1078,23 @@ def _device_catch_up(args):
 
 
 def run_tick(km, now_ts):
-    """Catch-up scheduler. Each tick: read every device's (cursor, target) — the cheap
-    'what needs loading' check — then advance the BEHIND devices IN PARALLEL, one chunk
-    each, across LOADER_WORKERS processes (see _device_catch_up). Priority tier is submitted
-    first. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks promptly
-    instead of sleeping the full steady-state tick."""
+    """Catch-up pump over the PERSISTENT pool — no tick barrier. Every free worker
+    immediately takes the next behind-device's chunk (FIFO, priority tier first; a
+    still-behind device re-queues at the BACK), so a heavy device holds exactly one
+    worker while light devices race chunk-after-chunk to the live edge — a slow device
+    never delays a fast one (the per-device interleave the control-plane doc deferred).
+    One pass is bounded by BACKFILL_DRAIN_S and returns with chunks still in flight;
+    the next tick folds them under a fresh now_ts and freshly scanned targets. Devices
+    with a running chunk are skipped by the scan — at most one chunk per device in
+    flight, because chunk N+1 starts at N's advanced cursor. Returns (rows, busy)."""
     now_aware = datetime.now(timezone.utc)
-    work = []  # [prio_rank, cursor, conn, device, target]
+    scan = []  # (tier, server_id, device, conn, cursor, target)
     for conn in data_sources(km):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
                 return 0, False
+            if (conn["server_id"], device) in _in_flight:
+                continue  # chunk still running; its fold decides what's next
             bump_heartbeat(km)
             try:
                 cursor, target, prio = catch_up_status(km, conn, device, now_aware)
@@ -1033,41 +1109,56 @@ def run_tick(km, now_ts):
                 log.error(f"{conn['server_id']}/{device}: DB error {e!r}")
                 raise
             if cursor is not None and cursor < target:
-                work.append([0 if prio else 1, cursor, conn, device, target])
+                scan.append((0 if prio else 1, conn["server_id"], device, conn, cursor, target))
 
-    if not work:
+    prio_q, norm_q = deque(), deque()  # dispatch queues: (conn, device, cursor, target)
+    for tier, _sid, device, conn, cursor, target in sorted(scan, key=lambda w: w[:3]):
+        (prio_q if tier == 0 else norm_q).append((conn, device, cursor, target))
+    if not (prio_q or norm_q or _in_flight):
         return 0, False
 
-    # Fan out: one chunk per behind-device across LOADER_WORKERS processes, priority tier
-    # first. spawn (not fork): a fresh interpreter per worker so no inherited libpq handle —
-    # each opens its own in _device_catch_up. Per-device cursors are GREATEST-merged and the
-    # upsert is ON CONFLICT DO NOTHING, so parallel-by-device can't corrupt state; imap hands
-    # each device to exactly one worker. One chunk per device per tick; busy=True re-ticks so
-    # a deep backfill keeps draining while every device gets its turn. Parent stays the
-    # supervisor: it heartbeats between results so a long chunk can't mark the loader stale.
-    work.sort(key=lambda w: (w[0], w[2]["server_id"], w[3]))
-    tasks = [
-        (conn, device, now_ts, cursor, target)
-        for _prio, cursor, conn, device, target in work
-    ]
-    n_proc = max(1, min(LOADER_WORKERS, len(tasks)))
+    # spawn (not fork): no inherited libpq handle — each worker opens its own connection
+    # in _device_catch_up. Per-device cursors are GREATEST-merged and the upsert is
+    # ON CONFLICT DO NOTHING, so parallel-by-device can't corrupt state. Parent stays the
+    # supervisor: it folds results and heartbeats so a long chunk can't mark it stale.
+    pool = _get_pool()
+    deadline = time.monotonic() + BACKFILL_DRAIN_S
     total = 0
-    busy = False
-    with mp.get_context("spawn").Pool(n_proc) as pool:
-        for (server_id, device), rows, new_cursor, cur0, tgt0, err in pool.imap_unordered(
-            _device_catch_up, tasks
-        ):
+    last_beat = time.monotonic()
+    while not _stop:
+        while (prio_q or norm_q) and len(_in_flight) < LOADER_WORKERS:
+            q = prio_q if prio_q else norm_q
+            conn, device, cursor, target = q.popleft()
+            ar = pool.apply_async(_device_catch_up, ((conn, device, now_ts, cursor, target),))
+            _in_flight[(conn["server_id"], device)] = (
+                ar,
+                conn,
+                0 if q is prio_q else 1,
+                time.monotonic(),
+            )
+        done = [u for u, (ar, *_r) in _in_flight.items() if ar.ready()]
+        for u in done:
+            ar, conn, tier, _t0 = _in_flight.pop(u)
+            (server_id, device), rows, new_cursor, cur0, tgt0, err = ar.get()
             total += rows
-            bump_heartbeat(km)
-            _tick()
             if err == "err401":
                 note_auth(km, server_id, False)
-            if err is None and cur0 < new_cursor < tgt0:  # advanced, still behind → keep going
-                busy = True
-            if _stop:
-                pool.terminate()
-                break
-    return total, busy
+            if err is None and cur0 < new_cursor < tgt0:  # advanced, still behind
+                (prio_q if tier == 0 else norm_q).append((conn, device, new_cursor, tgt0))
+        now_mono = time.monotonic()
+        if done or now_mono - last_beat > 5.0:
+            bump_heartbeat(km)
+            last_beat = now_mono
+        _tick()
+        for u, (ar, *_r, t0) in list(_in_flight.items()):
+            if now_mono - t0 > CHUNK_STALL_S:  # lost worker (see CHUNK_STALL_S) — evict
+                log.error(f"{u[0]}/{u[1]}: chunk stalled >{CHUNK_STALL_S:.0f}s — evicting")
+                _in_flight.pop(u)
+        if now_mono > deadline or not (_in_flight or prio_q or norm_q):
+            break
+        if not done:
+            time.sleep(0.05)
+    return total, bool(_in_flight or prio_q or norm_q)
 
 
 def reap_below(km, server_id, device, cutoff_naive):
@@ -1306,6 +1397,7 @@ def main():
             if job:
                 job_id, _kind, params = job
                 log.info(f"Claimed job #{job_id} loader.fetch {params}")
+                _drain_in_flight(km)  # never race a catch-up chunk on the job's devices
                 try:
                     status, result = run_fetch(km, job_id, params, now_ts)
                     finish_job(km, job_id, status, result)
@@ -1342,6 +1434,7 @@ def main():
                 km = connect_with_retry()
             time.sleep(DEFAULT_TICK_S)
 
+    _shutdown_pool()
     log.info("Stopped cleanly")
     if km is not None:
         km.close()

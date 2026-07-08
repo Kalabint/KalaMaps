@@ -32,6 +32,10 @@ Env:
     KM_PRUNER_INITIAL_S    first-touch incremental window (default 86400 = 1 d)
     KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
     PRUNER_TICK_S          fallback loop tick when km_settings absent (default 60)
+    KM_PRUNER_WORKERS      incremental/backfill pool size (default cpu-2)
+    KM_PRUNER_TICK_DRAIN_S bound of one incremental pump pass (default 20)
+    KM_PRUNER_BUSY_SLEEP_S re-tick sleep while catching up (default 1)
+    KM_PRUNER_SLICE_STALL_S evict an in-flight slice after this long (default 1800)
 """
 
 import json
@@ -41,6 +45,7 @@ import os
 import signal
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import psycopg2
@@ -92,6 +97,19 @@ RECONNECT_MAX_S = float(os.environ.get("PRUNER_RECONNECT_MAX_S", 30))
 # devices are independent → backfill/rebuild fan out one process per device.
 # Default leaves 2 cores for Postgres + the rest of the stack.
 PARALLELISM = int(os.environ.get("KM_PRUNER_WORKERS", "0")) or max(1, (os.cpu_count() or 2) - 2)
+# Bounds ONE pump pass of run_incremental_slice so the main loop keeps its
+# heartbeat/settings/job cadence; in-flight slices persist across passes.
+TICK_DRAIN_S = float(os.environ.get("KM_PRUNER_TICK_DRAIN_S", 20.0))
+# While the pump is behind (slices in flight or queued), re-pump promptly
+# instead of sleeping the full tick — the loader's BACKFILL_BUSY_SLEEP_S pattern.
+BUSY_SLEEP_S = float(os.environ.get("KM_PRUNER_BUSY_SLEEP_S", 1.0))
+# mp.Pool loses a task silently if its worker dies mid-slice (OOM kill): the AsyncResult
+# never completes, the unit would sit in _in_flight forever (never re-dispatched, jobs
+# blocked in the drain). Evict after this long; the next tick re-queues the unit. Generous:
+# a slice is one bounded front band + GAP_DRAIN_S of gap bands, but a dense band can run
+# minutes — and a wrongly evicted STILL-RUNNING slice re-dispatched means two prune_bands
+# racing the same band.
+SLICE_STALL_S = float(os.environ.get("KM_PRUNER_SLICE_STALL_S", 1800))
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
@@ -110,9 +128,12 @@ TIER_SEED = [
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness for /health; bumped each loop + per unit of work
-# prune_gaps change-gate: (server,device) -> (last despiked_id scanned, was-hole-free).
-# Skip the O(clean) gap scan when the loader hasn't despiked more AND the last scan was
-# clean. In-memory only — a restart just re-scans once, harmless.
+# prune_gaps change-gate, PARENT-owned: (server,device) -> (last despiked_id scanned,
+# was-hole-free). Skip the O(clean) gap scan when the loader hasn't despiked more AND the
+# last scan was clean. Pool workers are separate processes — a per-worker gate would
+# fragment across workers and re-run the scan ~PARALLELISM times per device — so the gate
+# travels in the task args and the returned tuple is stored back here. In-memory only —
+# a restart just re-scans once, harmless.
 _gap_seen = {}
 
 
@@ -124,6 +145,51 @@ def _handle_signal(sig, _frame):
 
 signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
+
+
+def _worker_init():
+    """Pool workers must NOT inherit the graceful handlers: spawn re-imports this
+    module, which re-runs the signal.signal() registrations above, so a worker
+    would catch SIGTERM (set _stop, keep running) and pool.terminate() would hang
+    forever in join — the exact deadlock that wedged the live loader. Reset to
+    defaults so terminate() actually kills workers."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+# ── persistent incremental pool ──────────────────────────────────────────────
+# One spawn pool reused across ticks — the spawn re-import cost is paid once, not
+# per tick. _in_flight: (server_id, device) -> (AsyncResult, dispatched_monotonic);
+# slices may span ticks, that is the point (no tick barrier). maxtasksperchild bounds
+# worker RSS growth over a 24/7 run.
+_pool = None
+_in_flight = {}
+
+
+def _get_pool():
+    global _pool
+    if _pool is None:
+        _pool = mp.get_context("spawn").Pool(
+            PARALLELISM, initializer=_worker_init, maxtasksperchild=64
+        )
+    return _pool
+
+
+def _shutdown_pool(grace_s=8.0):
+    """Give in-flight slices a grace window (each self-bounds via GAP_DRAIN_S),
+    then terminate. Safe only because _worker_init restored SIG_DFL in workers —
+    otherwise terminate()'s SIGTERM is swallowed and join() hangs."""
+    global _pool, _in_flight
+    if _pool is not None:
+        deadline = time.monotonic() + grace_s
+        while _in_flight and time.monotonic() < deadline:
+            _in_flight = {u: (r, t0) for u, (r, t0) in _in_flight.items() if not r.ready()}
+            if _in_flight:
+                time.sleep(0.1)
+        _pool.terminate()
+        _pool.join()
+    _pool = None
+    _in_flight = {}
 
 
 # ── in-process /health (readiness; the loop is PID 1 so a crash exits the
@@ -440,11 +506,17 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
     last_fixtime = state.get("last_fixtime")
     commit_start = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
     if commit_start >= ceiling:
-        return 0
-    n, max_id, band_end = prune_band(km, server_id, device, commit_start, ceiling, tiers)
+        return 0, False
+    # Bound the band: a months-behind front in ONE prune_band means an unbounded
+    # _fetch_rows fetchall (10 workers x millions of rows) and no commit until the
+    # whole range is done — a restart lost it all. Per-band commits make progress
+    # durable (last_fixtime is GREATEST-merged per band); the pump re-dispatches
+    # while front_behind.
+    band_end_cap = min(ceiling, commit_start + BACKFILL_DAYS * 86400)
+    n, max_id, band_end = prune_band(km, server_id, device, commit_start, band_end_cap, tiers)
     km.commit()
     save_state(km, server_id, device, max_id, band_end, {"last_run": now_ts, "last_kept": n})
-    return n
+    return n, band_end_cap < ceiling  # front_behind: more history below the ceiling
 
 
 # ── jobs ─────────────────────────────────────────────────────────────────────
@@ -563,7 +635,8 @@ def run_backfill(km, job_id, params, tiers, now_ts):
     done = 0
     # spawn (not fork): a fresh interpreter per worker, so no inherited libpq
     # connections to corrupt — each worker opens its own in _device_backfill.
-    with mp.get_context("spawn").Pool(n_proc) as pool:
+    # _worker_init so terminate() on cancel can actually kill workers.
+    with mp.get_context("spawn").Pool(n_proc, initializer=_worker_init) as pool:
         for unit, kept in pool.imap_unordered(_device_backfill, tasks):
             total_kept += kept
             done += 1
@@ -615,7 +688,7 @@ def loader_despiked(km, server_id, device):
     return float(r[0]) if r and r[0] is not None else None
 
 
-def prune_gaps(km, server_id, device, tiers, now_ts):
+def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     """Re-prune the prune-bands below the despiked frontier where km_pruned under-reconstructs
     clean km_positions. Each kept bead carries skipped_points (the EXACT fixes it represents,
     computed per band in prune_band), so a fully-pruned band reconstructs sum(skipped+1) ==
@@ -623,12 +696,15 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
     to ~0. THIS is the windowed->full / device-30 fix: a re-fetched-but-unpruned band has clean
     rows and ~0 reconstruction, so it is detected and re-pruned, oldest-first, until covered.
     Replaces prune_backfill_step, which marched its cursor up and declared 'done' over a
-    re-filled range (the 4% bug). Change-gated on despiked_id so a settled device
-    skips the O(clean) scan. ONE scan drains ALL detected bands up to GAP_DRAIN_S (a cold
-    catch-up was one band per O(clean) scan per tick — the slow crawl)."""
+    re-filled range (the 4% bug). Change-gated on despiked_id via `seen`
+    ((last despiked_id, was-hole-free)) — passed in and returned, not module state: the
+    PARENT owns _gap_seen and this may run in a pool worker. Returns (kept, new_seen).
+    ONE scan drains ALL detected bands up to GAP_DRAIN_S (a cold catch-up was one band per
+    O(clean) scan per tick — the slow crawl); GAP_DRAIN_S bounds one dispatch,
+    the pump re-dispatches while holes remain."""
     despiked = loader_despiked(km, server_id, device)
     if despiked is None:
-        return 0
+        return 0, seen
     with km.cursor() as cur:
         cur.execute(
             "SELECT despiked_id FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
@@ -637,9 +713,8 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
         row = cur.fetchone()
     km.commit()
     did = row[0] if row and row[0] is not None else 0
-    seen = _gap_seen.get((server_id, device))
     if seen is not None and seen[0] == did and seen[1]:
-        return 0  # nothing newly despiked and the last scan was hole-free
+        return 0, seen  # nothing newly despiked and the last scan was hole-free
 
     band = BACKFILL_DAYS * 86400
     with km.cursor() as cur:
@@ -662,9 +737,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
         gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
     if not gaps:
-        _gap_seen[(server_id, device)] = (did, True)  # hole-free: gate further scans
-        return 0
-    _gap_seen[(server_id, device)] = (did, False)  # gaps remain: re-scan next tick
+        return 0, (did, True)  # hole-free: gate further scans
     deadline = time.monotonic() + GAP_DRAIN_S
     total = 0
     for lo in gaps:
@@ -680,22 +753,113 @@ def prune_gaps(km, server_id, device, tiers, now_ts):
             cur.execute("UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,))
         km.commit()
         _tick()
-    return total
+    return total, (did, False)  # gaps remain (or drain deadline hit): re-dispatch
+
+
+def _device_slice(args):
+    """Pool worker: one device's incremental slice — own DB connection via
+    connect() (never the parent's across spawn), incremental band then gap
+    drain (prune_gaps refreshes km_workers.last_seen per band on this
+    connection). On error returns the UNCHANGED seen so the parent's gate is
+    not corrupted; one bad device must never kill the sweep."""
+    server_id, device, tiers, now_ts, seen = args
+    km = None
+    try:
+        km = connect()
+        kept, front_behind = process_device_incremental(km, server_id, device, tiers, now_ts)
+        g, new_seen = prune_gaps(km, server_id, device, tiers, now_ts, seen)
+        return (server_id, device), kept + g, new_seen, front_behind, None
+    except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
+        try:
+            if km is not None:
+                km.rollback()
+        except Exception:
+            pass
+        log.error(f"incremental slice failed server={server_id} device={device}: {e!r}")
+        return (server_id, device), 0, seen, False, "err"
+    finally:
+        if km is not None:
+            km.close()
 
 
 def run_incremental_slice(km, tiers, now_ts, job_id=None):
+    """Continuous pump over the persistent pool: dispatch per-device slices,
+    fold results as they land, re-queue devices that still have holes at the
+    BACK of the queue (fair — everyone else gets a turn first). No tick
+    barrier: in-flight slices persist across calls and the next call collects
+    them, so one slow device never stalls the sweep; units already in flight
+    are skipped (their result decides what's next). Returns (total, busy)."""
+    ready = deque(u for u in device_units(km) if u not in _in_flight)
+    deadline = time.monotonic() + TICK_DRAIN_S
     total = 0
-    for server_id, device in device_units(km):
-        _tick()  # keep /health fresh through a long multi-device sweep
-        if _stop or (job_id is not None and job_cancelled(km, job_id)):
-            break
-        try:
-            total += process_device_incremental(km, server_id, device, tiers, now_ts)
-            total += prune_gaps(km, server_id, device, tiers, now_ts)
-        except psycopg2.Error:
-            km.rollback()
-            raise
-    return total
+    last_beat = last_cancel = time.monotonic()
+    while not _stop and time.monotonic() < deadline and (_in_flight or ready):
+        _tick()  # keep /health fresh through a long pump pass
+        if job_id is not None and time.monotonic() - last_cancel > 2.0:
+            last_cancel = time.monotonic()
+            if job_cancelled(km, job_id):
+                break
+        while ready and len(_in_flight) < PARALLELISM:
+            unit = ready.popleft()
+            _in_flight[unit] = (
+                _get_pool().apply_async(
+                    _device_slice, ((unit[0], unit[1], tiers, now_ts, _gap_seen.get(unit)),)
+                ),
+                time.monotonic(),
+            )
+        folded = 0
+        for unit in [u for u, (r, _t) in _in_flight.items() if r.ready()]:
+            _u, kept, new_seen, front_behind, err = _in_flight.pop(unit)[0].get()
+            total += kept
+            _gap_seen[unit] = new_seen
+            # front still below the ceiling or holes remain -> back of the queue;
+            # an errored device is NOT re-queued this pass (natural one-tick backoff)
+            if err is None and (front_behind or (new_seen is not None and not new_seen[1])):
+                ready.append(unit)
+            folded += 1
+        now_mono = time.monotonic()
+        for unit, (r, t0) in list(_in_flight.items()):
+            if now_mono - t0 > SLICE_STALL_S:  # lost worker (see SLICE_STALL_S) — evict
+                log.error(f"{unit[0]}/{unit[1]}: slice stalled >{SLICE_STALL_S:.0f}s — evicting")
+                _in_flight.pop(unit)
+        if folded or time.monotonic() - last_beat > 5.0:
+            last_beat = time.monotonic()
+            with km.cursor() as cur:
+                cur.execute(
+                    "UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,)
+                )
+            km.commit()
+        if not folded:
+            time.sleep(0.05)
+    # never terminate the pool here — in-flight slices continue across ticks
+    return total, bool(_in_flight) or bool(ready)
+
+
+def _drain_in_flight(km):
+    """Wait out in-flight incremental slices before a job runs: backfill/rebuild
+    spawn their own pool over the SAME devices, and a job's prune_band racing an
+    in-flight incremental prune_band on the same device would double-prune a
+    band. Bounded — each slice self-bounds via GAP_DRAIN_S + one prune_band."""
+    last_beat = time.monotonic()
+    while _in_flight and not _stop:
+        for unit in [u for u, (r, _t) in _in_flight.items() if r.ready()]:
+            _u, _kept, new_seen, _fb, _err = _in_flight.pop(unit)[0].get()
+            _gap_seen[unit] = new_seen
+        now_mono = time.monotonic()
+        for unit, (r, t0) in list(_in_flight.items()):
+            if now_mono - t0 > SLICE_STALL_S:  # lost worker — don't block the job forever
+                log.error(f"{unit[0]}/{unit[1]}: slice stalled >{SLICE_STALL_S:.0f}s — evicting")
+                _in_flight.pop(unit)
+        _tick()
+        if time.monotonic() - last_beat > 5.0:
+            last_beat = time.monotonic()
+            with km.cursor() as cur:
+                cur.execute(
+                    "UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,)
+                )
+            km.commit()
+        if _in_flight:
+            time.sleep(0.05)
 
 
 # ── main loop ────────────────────────────────────────────────────────────────
@@ -711,60 +875,69 @@ def main():
         return
     bootstrap(km)
 
-    while not _stop:
-        try:
-            now_ts = time.time()
-            settings = snapshot_settings(km)
-            tiers = load_tiers(km)
-
-            job = claim_job(km)
-            current_job = job[0] if job else None
-            heartbeat(
-                km,
-                {
-                    "tick_s": settings["tick_s"],
-                    "enabled": settings["enabled"],
-                    "current_job": current_job,
-                },
-            )
-
-            if job:
-                job_id, kind, params = job
-                log.info(f"Claimed job #{job_id} {kind} {params}")
-                try:
-                    if kind == "pruner.backfill":
-                        status, result = run_backfill(km, job_id, params, tiers, now_ts)
-                    elif kind == "pruner.rebuild":
-                        status, result = run_rebuild(km, job_id, params, tiers, now_ts)
-                    else:  # pruner.run
-                        kept = run_incremental_slice(km, tiers, now_ts, job_id)
-                        status, result = "done", {"kept": kept}
-                    finish_job(km, job_id, status, result)
-                    log.info(f"Job #{job_id} {status}: {result}")
-                except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
-                    km.rollback()
-                    finish_job(km, job_id, "failed", {"error": repr(e)})
-                    log.error(f"Job #{job_id} failed: {e!r}")
-                continue  # claim next job / tick immediately
-
-            if not settings["enabled"]:
-                time.sleep(settings["tick_s"])
-                continue
-
-            t0 = time.perf_counter()
-            kept = run_incremental_slice(km, tiers, now_ts)
-            log.info(f"tick: kept {kept} pts in {(time.perf_counter() - t0) * 1000:.0f}ms")
-            time.sleep(settings["tick_s"])
-
-        except psycopg2.Error as e:
-            log.error(f"DB error: {e!r} — recovering")
+    try:
+        while not _stop:
             try:
-                km.rollback()
-            except Exception:
-                pass
-            if km.closed:
-                km = connect_with_retry()
-            time.sleep(DEFAULT_TICK_S)
+                now_ts = time.time()
+                settings = snapshot_settings(km)
+                tiers = load_tiers(km)
+
+                job = claim_job(km)
+                current_job = job[0] if job else None
+                heartbeat(
+                    km,
+                    {
+                        "tick_s": settings["tick_s"],
+                        "enabled": settings["enabled"],
+                        "current_job": current_job,
+                    },
+                )
+
+                if job:
+                    job_id, kind, params = job
+                    log.info(f"Claimed job #{job_id} {kind} {params}")
+                    try:
+                        # jobs pool over the SAME devices — never race an
+                        # in-flight incremental slice's prune_band
+                        _drain_in_flight(km)
+                        if kind == "pruner.backfill":
+                            status, result = run_backfill(km, job_id, params, tiers, now_ts)
+                        elif kind == "pruner.rebuild":
+                            status, result = run_rebuild(km, job_id, params, tiers, now_ts)
+                        else:  # pruner.run
+                            kept, _busy = run_incremental_slice(km, tiers, now_ts, job_id)
+                            status, result = "done", {"kept": kept}
+                        finish_job(km, job_id, status, result)
+                        log.info(f"Job #{job_id} {status}: {result}")
+                    except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
+                        km.rollback()
+                        finish_job(km, job_id, "failed", {"error": repr(e)})
+                        log.error(f"Job #{job_id} failed: {e!r}")
+                    continue  # claim next job / tick immediately
+
+                if not settings["enabled"]:
+                    time.sleep(settings["tick_s"])
+                    continue
+
+                t0 = time.perf_counter()
+                kept, busy = run_incremental_slice(km, tiers, now_ts)
+                log.info(
+                    f"tick: kept {kept} pts in {(time.perf_counter() - t0) * 1000:.0f}ms"
+                    f"{' (catching up)' if busy else ''}"
+                )
+                time.sleep(BUSY_SLEEP_S if busy else settings["tick_s"])
+
+            except psycopg2.Error as e:
+                log.error(f"DB error: {e!r} — recovering")
+                try:
+                    km.rollback()
+                except Exception:
+                    pass
+                if km.closed:
+                    km = connect_with_retry()
+                time.sleep(DEFAULT_TICK_S)
+    finally:
+        _shutdown_pool()  # always — a leaked spawn pool would outlive the loop
 
     log.info("Stopped cleanly")
     if km is not None:
