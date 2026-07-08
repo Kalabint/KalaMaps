@@ -1,5 +1,6 @@
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 import fs from 'fs';
 import path from 'path';
@@ -31,7 +32,7 @@ if (process.env.NODE_ENV === 'development') {
 }
 
 export default defineConfig({
-	plugins: [sveltekit(), svelteTesting()],
+	plugins: [tailwindcss(), sveltekit(), svelteTesting()],
 	server: {
 		...serverConfig,
 		// Add proxy configuration

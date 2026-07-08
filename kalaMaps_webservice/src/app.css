@@ -1,0 +1,7 @@
+@import 'tailwindcss';
+/* class strategy: only elements carrying form-* classes are styled (one
+   form-checkbox in DevicePanel); the default base strategy would restyle every
+   form element app-wide — a look that never existed under the old CDN setup. */
+@plugin '@tailwindcss/forms' {
+	strategy: class;
+}
