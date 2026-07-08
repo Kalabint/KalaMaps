@@ -31,9 +31,11 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 		map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
 	} else {
 		map.addControl(new maplibregl.NavigationControl(), 'top-right');
-		// bottom-RIGHT: bottom-left sits under the floating 400px sidebar column.
-		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-right');
-		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+		// bottom-LEFT, beside the sidebar: MapShell offsets the container by
+		// --sidebar-width (page-overridable) on desktop, so the controls sit next
+		// to the panel instead of a screen-width away in the far right corner.
+		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-left');
+		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 	}
 
 	return map;

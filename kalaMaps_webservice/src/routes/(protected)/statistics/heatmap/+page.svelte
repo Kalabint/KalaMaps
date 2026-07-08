@@ -50,8 +50,13 @@
 	interface PageData {
 		user: SessionUser;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		h3Mode: 'heavy' | 'light';
 	}
 	export let data: PageData;
+
+	// The collapse-mode store outlives navigation; if it holds the heavy-only
+	// Week mode while the ingest runs light, snap to the closest real view.
+	$: if (browser && data.h3Mode !== 'heavy' && $collapseMode === 'none') collapseMode.set('day');
 
 	// ── Time label ───────────────────────────────────────────────────────────
 	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -597,15 +602,19 @@
 					</div>
 				</div>
 
-				<!-- Collapse mode -->
+				<!-- Collapse mode. Week (exact hour-of-week) exists only in heavy ingest
+				     mode — light mode has no day-of-week dimension and the API would
+				     silently serve the same hour-of-day data for all 7 days. -->
 				<div class="control-section">
 					<div class="btn-group">
-						<button
-							class="btn"
-							class:active={$collapseMode === 'none'}
-							on:click={() => collapseMode.set('none')}
-							title="Hour of day per day of week">Week</button
-						>
+						{#if data.h3Mode === 'heavy'}
+							<button
+								class="btn"
+								class:active={$collapseMode === 'none'}
+								on:click={() => collapseMode.set('none')}
+								title="Hour of day per day of week">Week</button
+							>
+						{/if}
 						<button
 							class="btn"
 							class:active={$collapseMode === 'day'}

@@ -46,6 +46,7 @@
 
 	/** Synchronously update both local DateInput state and parent $bindable() props. */
 	function setDates(newStart: Date, newEnd: Date) {
+		presetJustSet = true;
 		startVal = newStart;
 		t_start = newStart;
 		endVal = newEnd;
@@ -53,23 +54,42 @@
 	}
 
 	// --- Presets ---
+	// The clicked preset stays marked until the range changes by any OTHER means
+	// (manual date edit, shift buttons). presetJustSet lets the date-change effect
+	// below tell a preset's own writes apart from those.
+	let activePreset: string | null = $state(null);
+	let presetJustSet = false;
+	$effect(() => {
+		void startVal;
+		void endVal;
+		if (presetJustSet) {
+			presetJustSet = false;
+			return;
+		}
+		activePreset = null;
+	});
+
 	function setPreset(unit: 'hours' | 'days', amount: number) {
 		const now = new Date();
 		const start = unit === 'hours' ? subHours(now, amount) : subDays(now, amount);
 		setDates(start, now);
+		activePreset = `${amount}${unit}`;
 	}
 
 	function setToday() {
 		setDates(startOfToday(), endOfToday());
+		activePreset = 'today';
 	}
 
 	function setYesterday() {
 		setDates(startOfYesterday(), endOfYesterday());
+		activePreset = 'yesterday';
 	}
 
 	// All-time preset
 	function setAll() {
 		setDates(new Date(2010, 0, 1), new Date());
+		activePreset = 'all';
 	}
 
 	// --- Shift / adjust helpers ---
@@ -142,25 +162,36 @@
 	<div class="panel-section px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
-			<button class="btn-panel" onclick={setToday} title="Set range to today (00:00 - 23:59)"
-				>Today</button
+			<button
+				class="btn-panel"
+				class:active={activePreset === 'today'}
+				onclick={setToday}
+				title="Set range to today (00:00 - 23:59)">Today</button
 			>
 			<button
 				class="btn-panel"
+				class:active={activePreset === 'yesterday'}
 				onclick={setYesterday}
 				title="Set range to yesterday (00:00 - 23:59)">Yesterday</button
 			>
 			<button
 				class="btn-panel"
+				class:active={activePreset === '7days'}
 				onclick={() => setPreset('days', 7)}
 				title="Set range to last 7 days from now">Last 7d</button
 			>
 			<button
 				class="btn-panel"
+				class:active={activePreset === '30days'}
 				onclick={() => setPreset('days', 30)}
 				title="Set range to last month from now">Last month</button
 			>
-			<button class="btn-panel" onclick={setAll} title="Set range to 2010-01-01 → now">All</button>
+			<button
+				class="btn-panel"
+				class:active={activePreset === 'all'}
+				onclick={setAll}
+				title="Set range to 2010-01-01 → now">All</button
+			>
 		</div>
 	</div>
 
@@ -194,7 +225,8 @@
 		<div class="flex justify-center gap-2 mb-2">
 			{#each ['start', 'range', 'end'] as t (t)}
 				<button
-					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
+					class="btn-panel px-3 py-1"
+					class:active={target === t}
 					onclick={() => (target = t as 'start' | 'range' | 'end')}
 				>
 					{t.charAt(0).toUpperCase() + t.slice(1)}
@@ -391,6 +423,9 @@
 	}
 	.btn-panel:hover {
 		background-color: #404040;
+	}
+	.btn-panel.active {
+		background-color: rgba(255, 255, 255, 0.2);
 	}
 	.btn-panel:disabled {
 		opacity: 0.5;

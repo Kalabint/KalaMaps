@@ -85,4 +85,12 @@
 			bottom: 56px;
 		}
 	}
+
+	/* ≥1024px the scale + attribution live bottom-left (mapInit) — clear of the
+	   floating sidebar column (pages with a wider one override --sidebar-width). */
+	@media (min-width: 1024px) {
+		.map-container :global(.maplibregl-ctrl-bottom-left) {
+			left: var(--sidebar-width, 400px);
+		}
+	}
 </style>
