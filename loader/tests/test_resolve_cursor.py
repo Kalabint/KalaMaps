@@ -8,9 +8,13 @@ before the action ever runs on a real device:
   - unarmed + despiked frontier -> start at the frontier (no needless re-sweep)
   - armed                       -> cursor untouched
   - grow (floor < MIN)          -> reset to floor, even over an armed cursor
+  - grow_floor guard            -> a floor already swept from does NOT re-fire
+                                   (a floor inside a data gap would otherwise
+                                   loop forever); a floor BELOW grow_floor does
   - real_low clamp              -> a window floor below the device's real data
                                    does NOT fire a grow on the empty range
-  - the resolved cursor is persisted to km_loader_state
+  - the resolved cursor is persisted to km_loader_state; grow_floor is stamped
+    only when the sweep launches from the floor
 
 DB access is faked: load_state / position_extent are monkeypatched (they are
 plain module functions) and `km` records the persist INSERT's params.
@@ -72,7 +76,7 @@ def _resolve(monkeypatch, state, extent_lo, window_start, real_low):
 def test_unarmed_no_frontier_starts_at_floor(monkeypatch):
     cursor, params = _resolve(monkeypatch, None, None, FLOOR, None)
     assert cursor == FLOOR
-    assert params == ("traccar", 1, FLOOR)
+    assert params == ("traccar", 1, FLOOR, FLOOR)  # launches from floor -> stamps grow_floor
 
 
 def test_unarmed_with_despiked_frontier_starts_there(monkeypatch):
@@ -82,6 +86,7 @@ def test_unarmed_with_despiked_frontier_starts_there(monkeypatch):
         "despiked_fixtime": MID,
         "despiked_id": 7,
         "earliest_fixtime": None,
+        "grow_floor": None,
     }
     cursor, _ = _resolve(monkeypatch, state, FLOOR, FLOOR, None)
     assert cursor == MID
@@ -93,6 +98,7 @@ def test_armed_cursor_is_kept(monkeypatch):
         "despiked_fixtime": MID,
         "despiked_id": 7,
         "earliest_fixtime": None,
+        "grow_floor": None,
     }
     cursor, _ = _resolve(monkeypatch, state, FLOOR, FLOOR, None)
     assert cursor == HIGH
@@ -106,10 +112,11 @@ def test_grow_resets_an_armed_cursor_to_the_new_floor(monkeypatch):
         "despiked_fixtime": HIGH,
         "despiked_id": 7,
         "earliest_fixtime": None,
+        "grow_floor": None,
     }
     cursor, params = _resolve(monkeypatch, state, extent_lo=MID, window_start=FLOOR, real_low=None)
     assert cursor == FLOOR
-    assert params == ("traccar", 1, FLOOR)
+    assert params == ("traccar", 1, FLOOR, FLOOR)
 
 
 def test_real_low_clamps_the_floor_no_grow_on_empty_range(monkeypatch):
@@ -122,6 +129,7 @@ def test_real_low_clamps_the_floor_no_grow_on_empty_range(monkeypatch):
         "despiked_fixtime": HIGH,
         "despiked_id": 7,
         "earliest_fixtime": None,
+        "grow_floor": None,
     }
     cursor, _ = _resolve(monkeypatch, state, extent_lo=LOW, window_start=early_window, real_low=LOW)
     assert cursor == HIGH  # armed cursor untouched — no re-sweep of nothing
@@ -135,6 +143,7 @@ def test_grow_fires_when_real_low_reaches_below_loaded_block(monkeypatch):
         "despiked_fixtime": HIGH,
         "despiked_id": 7,
         "earliest_fixtime": None,
+        "grow_floor": None,
     }
     cursor, _ = _resolve(monkeypatch, state, extent_lo=MID, window_start=LOW, real_low=LOW)
     assert cursor == LOW
@@ -144,3 +153,48 @@ def test_no_positions_yet_means_no_grow(monkeypatch):
     # empty buffer (plo None): nothing loaded, nothing to grow below
     cursor, _ = _resolve(monkeypatch, None, None, FLOOR, LOW)
     assert cursor == FLOOR
+
+
+def test_grow_does_not_refire_from_an_already_swept_floor(monkeypatch):
+    # THE data-gap loop: floor < MIN because Traccar simply has no data there —
+    # the sweep already ran from this floor (grow_floor == floor) and inserted
+    # nothing. Without the guard this re-fired every tick (2%<->4% bar wobble).
+    state = {
+        "backfill_at": HIGH,
+        "despiked_fixtime": HIGH,
+        "despiked_id": 7,
+        "earliest_fixtime": None,
+        "grow_floor": FLOOR,
+    }
+    cursor, params = _resolve(monkeypatch, state, extent_lo=MID, window_start=FLOOR, real_low=None)
+    assert cursor == HIGH  # armed cursor untouched
+    assert params == ("traccar", 1, HIGH, None)  # mid-sweep persist keeps grow_floor
+
+
+def test_grow_refires_when_coverage_extends_below_grow_floor(monkeypatch):
+    # admin widens coverage: the new floor undercuts every floor swept so far
+    state = {
+        "backfill_at": HIGH,
+        "despiked_fixtime": HIGH,
+        "despiked_id": 7,
+        "earliest_fixtime": None,
+        "grow_floor": FLOOR,
+    }
+    cursor, params = _resolve(monkeypatch, state, extent_lo=MID, window_start=LOW, real_low=None)
+    assert cursor == LOW
+    assert params == ("traccar", 1, LOW, LOW)
+
+
+def test_sliding_window_floor_above_grow_floor_never_refires(monkeypatch):
+    # the daily case after one gap sweep: the window floor slides UP past the
+    # stamped grow_floor; floor < MIN still holds (the gap) but no reset
+    later_floor = T(2026, 1, 15)  # floor slid up, still below MIN
+    state = {
+        "backfill_at": HIGH,
+        "despiked_fixtime": HIGH,
+        "despiked_id": 7,
+        "earliest_fixtime": None,
+        "grow_floor": FLOOR,
+    }
+    cursor, _ = _resolve(monkeypatch, state, extent_lo=MID, window_start=later_floor, real_low=None)
+    assert cursor == HIGH

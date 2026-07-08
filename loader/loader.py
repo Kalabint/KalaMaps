@@ -463,7 +463,7 @@ def load_state(km, server_id, device):
     """The device's loader cursor, or None if never loaded."""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT backfill_at, despiked_fixtime, despiked_id, earliest_fixtime "
+            "SELECT backfill_at, despiked_fixtime, despiked_id, earliest_fixtime, grow_floor "
             "FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
             (server_id, device),
         )
@@ -476,6 +476,7 @@ def load_state(km, server_id, device):
         "despiked_fixtime": row[1],
         "despiked_id": row[2],
         "earliest_fixtime": row[3],
+        "grow_floor": row[4],
     }
 
 
@@ -863,10 +864,14 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
     explicit).
       - unarmed (NULL backfill_at): start at the despiked frontier (a device already loaded
         under the old model is caught up there — no needless re-sweep) else effective_floor.
-      - grow (effective_floor < MIN(fixtime)): coverage reaches below the loaded block — reset
-        to effective_floor and re-sweep the newly-included lower range (idempotent over the
-        already-loaded middle; grow is a rare manual toggle). drop-on-shrink keeps the buffer
-        contiguous, so MIN is the true bottom and grow derives from it — no swept_floor.
+      - grow (effective_floor < MIN(fixtime) AND effective_floor < grow_floor): coverage
+        reaches below the loaded block AND below every floor already swept from — reset to
+        effective_floor and re-sweep the newly-included lower range (idempotent over the
+        already-loaded middle; grow is a rare manual toggle). grow_floor makes this
+        edge-triggered: when the floor sits inside a data gap, the re-sweep inserts nothing,
+        MIN never drops to the floor, and a level-triggered check would re-fire every tick
+        forever (the 2%↔4% backfill-bar oscillation). drop-on-shrink keeps the buffer
+        contiguous above the gap, so MIN stays the true bottom of the LOADED block.
     Shrink needs no clamp here: trim_windows drops below window_start, MIN rises, and this
     forward cursor (near target) is untouched."""
     st = load_state(km, server_id, device)
@@ -875,15 +880,25 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
     if cursor is None:
         cursor = st["despiked_fixtime"] if (st and st["despiked_fixtime"] is not None) else floor
     plo, _ = position_extent(km, server_id, device)
-    if plo is not None and floor < plo:
-        cursor = floor  # grow: re-include the range below MIN
+    grow_floor = st["grow_floor"] if st else None
+    if plo is not None and floor < plo and (grow_floor is None or floor < grow_floor):
+        cursor = floor  # grow: re-include the range below MIN (once per coverage widening)
+    # A bottom sweep launched from the floor (grow, or a fresh device arming there)
+    # stamps grow_floor; mid-sweep resolves leave it untouched (NULL param).
+    launched_floor = floor if cursor == floor else None
     with km.cursor() as cur:
         cur.execute(
-            """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, updated_at)
-               VALUES (%s,%s,%s, now())
+            """INSERT INTO km_loader_state (server_id, deviceid, backfill_at, grow_floor, updated_at)
+               VALUES (%s,%s,%s,%s, now())
                ON CONFLICT (server_id, deviceid)
-               DO UPDATE SET backfill_at = EXCLUDED.backfill_at, updated_at = now()""",
-            (server_id, device, cursor),
+               DO UPDATE SET backfill_at = EXCLUDED.backfill_at,
+                             grow_floor = CASE
+                               WHEN EXCLUDED.grow_floor IS NULL THEN km_loader_state.grow_floor
+                               ELSE LEAST(COALESCE(km_loader_state.grow_floor, EXCLUDED.grow_floor),
+                                          EXCLUDED.grow_floor)
+                             END,
+                             updated_at = now()""",
+            (server_id, device, cursor, launched_floor),
         )
     km.commit()
     return cursor

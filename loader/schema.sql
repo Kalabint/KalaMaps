@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
     despiked_id      bigint NOT NULL DEFAULT 0,
     earliest_fixtime timestamp without time zone,
     backfill_at      timestamp without time zone,
+    grow_floor       timestamp without time zone,
     updated_at       timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (server_id, deviceid)
 );
+
+-- grow_floor: the lowest coverage floor a bottom sweep was ever launched from.
+-- The grow reset (_resolve_cursor) fires only when coverage extends BELOW this
+-- mark. Without it, a window floor inside a data gap re-fires the grow every
+-- tick forever: the re-sweep inserts nothing, so MIN(fixtime) never drops to
+-- the floor and the level-triggered check never settles.
+ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS grow_floor timestamp without time zone;
