@@ -51,6 +51,7 @@ Env:
 
 import json
 import logging
+import multiprocessing as mp
 import os
 import signal
 import threading
@@ -971,14 +972,46 @@ def catch_up_chunk(km, conn, device, now_ts, cursor, target):
     return n
 
 
+# Parallel catch-up. Devices are independent (per-device km_loader_state cursor, GREATEST-
+# merged; upsert ON CONFLICT DO NOTHING), so run one device per worker across cores. Default
+# cpu-2: the measured ceiling is Traccar/link bandwidth at ~10x a single despike core, i.e.
+# about this many workers on a typical box. Override with KM_LOADER_WORKERS.
+LOADER_WORKERS = int(os.environ.get("KM_LOADER_WORKERS", "0")) or max(1, (os.cpu_count() or 2) - 2)
+
+
+def _device_catch_up(args):
+    """Pool worker: load + inline-despike ONE chunk for one device, with its OWN DB
+    connection. spawn (see run_tick) = a fresh interpreter per worker, so no shared libpq
+    handle. Returns (unit, rows, new_cursor, cursor, target, err) for the parent to fold in."""
+    conn, device, now_ts, cursor, target = args
+    server_id = conn["server_id"]
+    km = connect()
+    try:
+        rows = catch_up_chunk(km, conn, device, now_ts, cursor, target)
+        st = load_state(km, server_id, device)
+        new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
+        return (server_id, device), rows, new_cursor, cursor, target, None
+    except requests.RequestException as e:
+        return (server_id, device), 0, cursor, cursor, target, ("err401" if is_401(e) else "err")
+    except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
+        try:
+            km.rollback()
+        except Exception:
+            pass
+        log.error(f"{server_id}/{device}: {e!r}")
+        return (server_id, device), 0, cursor, cursor, target, "err"
+    finally:
+        try:
+            km.close()
+        except Exception:
+            pass
+
+
 def run_tick(km, now_ts):
     """Catch-up scheduler. Each tick: read every device's (cursor, target) — the cheap
-    'what needs loading' check — then advance the BEHIND devices round-robin, one chunk
-    each. Priority devices go first and may hog; the rest cycle by a single in-memory
-    pointer (_rr_last) — the device after the last one serviced, wrapping around — so a
-    deep backfill yields its turn and only resumes after the others have had theirs. The
-    pointer carries across ticks, so this holds even when one big chunk outlasts a whole
-    tick. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks promptly
+    'what needs loading' check — then advance the BEHIND devices IN PARALLEL, one chunk
+    each, across LOADER_WORKERS processes (see _device_catch_up). Priority tier is submitted
+    first. Returns (rows, busy) — busy=still-behind, so the main loop re-ticks promptly
     instead of sleeping the full steady-state tick."""
     now_aware = datetime.now(timezone.utc)
     work = []  # [prio_rank, cursor, conn, device, target]
@@ -1005,47 +1038,36 @@ def run_tick(km, now_ts):
     if not work:
         return 0, False
 
-    global _rr_last
-    total = 0
-    deadline = time.monotonic() + BACKFILL_DRAIN_S
-    # Stable order so "the device after the last one serviced" is well-defined: priority
-    # tier first, then by (server_id, device). A cursor advance never changes this key,
-    # so one sort holds for the whole drain.
+    # Fan out: one chunk per behind-device across LOADER_WORKERS processes, priority tier
+    # first. spawn (not fork): a fresh interpreter per worker so no inherited libpq handle —
+    # each opens its own in _device_catch_up. Per-device cursors are GREATEST-merged and the
+    # upsert is ON CONFLICT DO NOTHING, so parallel-by-device can't corrupt state; imap hands
+    # each device to exactly one worker. One chunk per device per tick; busy=True re-ticks so
+    # a deep backfill keeps draining while every device gets its turn. Parent stays the
+    # supervisor: it heartbeats between results so a long chunk can't mark the loader stale.
     work.sort(key=lambda w: (w[0], w[2]["server_id"], w[3]))
-    while work and not _stop and time.monotonic() < deadline:
-        pool = [w for w in work if w[0] == 0] or work  # a priority device preempts (may hog)
-        item = (
-            next((w for w in pool if (w[2]["server_id"], w[3]) > _rr_last), pool[0])
-            if _rr_last is not None
-            else pool[0]
-        )
-        _prio, cursor, conn, device, target = item
-        _rr_last = (conn["server_id"], device)
-        _tick()
-        try:
-            total += catch_up_chunk(km, conn, device, now_ts, cursor, target)
-        except requests.RequestException as e:
-            if is_401(e):
-                note_auth(km, conn["server_id"], False)
-            log.warning(f"{conn['server_id']}/{device}: Traccar error {e!r} — skipping")
-            work.remove(item)
-            continue
-        except psycopg2.Error as e:
-            km.rollback()
-            log.error(f"{conn['server_id']}/{device}: DB error {e!r}")
-            raise
-        except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
-            km.rollback()
-            log.error(f"{conn['server_id']}/{device}: {e!r}")
-            work.remove(item)
-            continue
-        st = load_state(km, conn["server_id"], device)
-        new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
-        if new_cursor >= target or new_cursor <= cursor:  # caught up, or no progress (gap guard)
-            work.remove(item)
-        else:
-            item[1] = new_cursor
-    return total, bool(work)
+    tasks = [
+        (conn, device, now_ts, cursor, target)
+        for _prio, cursor, conn, device, target in work
+    ]
+    n_proc = max(1, min(LOADER_WORKERS, len(tasks)))
+    total = 0
+    busy = False
+    with mp.get_context("spawn").Pool(n_proc) as pool:
+        for (server_id, device), rows, new_cursor, cur0, tgt0, err in pool.imap_unordered(
+            _device_catch_up, tasks
+        ):
+            total += rows
+            bump_heartbeat(km)
+            _tick()
+            if err == "err401":
+                note_auth(km, server_id, False)
+            if err is None and cur0 < new_cursor < tgt0:  # advanced, still behind → keep going
+                busy = True
+            if _stop:
+                pool.terminate()
+                break
+    return total, busy
 
 
 def reap_below(km, server_id, device, cutoff_naive):
