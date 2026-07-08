@@ -142,25 +142,25 @@
 	<div class="panel-section px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
-			<button class="btn-panel" on:click={setToday} title="Set range to today (00:00 - 23:59)"
+			<button class="btn-panel" onclick={setToday} title="Set range to today (00:00 - 23:59)"
 				>Today</button
 			>
 			<button
 				class="btn-panel"
-				on:click={setYesterday}
+				onclick={setYesterday}
 				title="Set range to yesterday (00:00 - 23:59)">Yesterday</button
 			>
 			<button
 				class="btn-panel"
-				on:click={() => setPreset('days', 7)}
+				onclick={() => setPreset('days', 7)}
 				title="Set range to last 7 days from now">Last 7d</button
 			>
 			<button
 				class="btn-panel"
-				on:click={() => setPreset('days', 30)}
+				onclick={() => setPreset('days', 30)}
 				title="Set range to last month from now">Last month</button
 			>
-			<button class="btn-panel" on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
+			<button class="btn-panel" onclick={setAll} title="Set range to 2010-01-01 → now">All</button>
 		</div>
 	</div>
 
@@ -195,7 +195,7 @@
 			{#each ['start', 'range', 'end'] as t (t)}
 				<button
 					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
-					on:click={() => (target = t as 'start' | 'range' | 'end')}
+					onclick={() => (target = t as 'start' | 'range' | 'end')}
 				>
 					{t.charAt(0).toUpperCase() + t.slice(1)}
 				</button>
@@ -209,7 +209,7 @@
 						<div class="split-container relative group w-full">
 							<button
 								class="split-button left"
-								on:click={() => {
+								onclick={() => {
 									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = -1;
@@ -221,7 +221,7 @@
 							</button>
 							<button
 								class="split-button right"
-								on:click={() => {
+								onclick={() => {
 									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = 1;
@@ -376,13 +376,29 @@
 		flex-wrap: wrap;
 	}
 
-	/* Button style matching DevicePanel */
+	/* Button style matching DevicePanel. Plain CSS: @apply is never processed
+	   here (Tailwind runs from the CDN; component styles skip its compiler). */
 	.btn-panel {
-		@apply px-2 py-1 text-xs font-medium text-white bg-transparent border border-neutral-500 hover:bg-neutral-700 rounded disabled:opacity-50;
+		padding: 4px 8px;
+		font-size: 12px;
+		line-height: 16px;
+		font-weight: 500;
+		color: #fff;
+		background-color: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+	.btn-panel:hover {
+		background-color: #404040;
+	}
+	.btn-panel:disabled {
+		opacity: 0.5;
 	}
 
 	.panel-controls button {
-		@apply btn-panel flex-1 min-w-[35px];
+		flex: 1 1 0%;
+		min-width: 35px;
 	}
 
 	/* Date inputs dark background */

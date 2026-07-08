@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Pre-commit lint gate (run by .githooks/pre-commit). Two parts:
+# Pre-commit lint gate (run by .githooks/pre-commit). Three parts:
 #   1. webservice (JS/TS/Svelte): prettier --check + eslint
-#   2. Python services (loader/pruner/fuposta): ruff check + ruff format --check
+#   2. webservice types: svelte-check, errors AND warnings block (baseline is 0/0)
+#   3. Python services (loader/pruner/fuposta): ruff check + ruff format --check
 #      via the pinned tooling venv (.venv; see requirements-dev.txt).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
-# 1. webservice
-(cd "$ROOT/kalaMaps_webservice" && npm run lint)
+# 1+2. webservice
+(cd "$ROOT/kalaMaps_webservice" && npm run lint && npm run check -- --fail-on-warnings)
 
 # 2. python services
 RUFF="$ROOT/.venv/bin/ruff"

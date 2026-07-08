@@ -38,6 +38,8 @@
 				<div
 					class="search-result-item"
 					class:selected
+					role="button"
+					tabindex="0"
 					on:click={() => followDeviceHandler(deviceId)}
 					on:keydown={(e) =>
 						e.key === 'Enter' || e.key === ' ' ? followDeviceHandler(deviceId) : null}

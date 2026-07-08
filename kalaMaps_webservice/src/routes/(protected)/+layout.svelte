@@ -4,8 +4,8 @@
 	import { installNotices } from '$lib/notices/install';
 	import Banner from '$lib/notices/Banner.svelte';
 
-	/** @type {import('./$types').LayoutData} */
-	export let data;
+	// SvelteKit passes `data` to every layout; this one renders chrome only, so
+	// the prop is intentionally not declared.
 
 	// The live WS opens on the map page only — the other pages don't consume the
 	// live feed, so an idle relay socket per tab is pointless.

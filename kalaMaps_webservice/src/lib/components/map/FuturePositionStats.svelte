@@ -307,8 +307,13 @@
 			class="api-data"
 			class:transparent={isTransparent}
 			class:mobile={$isMobile}
+			role="button"
+			tabindex="0"
 			on:click={toggleTransparency}
 			on:dblclick|stopPropagation={hideComponent}
+			on:keydown={(e) => {
+				if (e.key === 'Enter' || e.key === ' ') toggleTransparency();
+			}}
 		>
 			<svg id="boxplot"></svg>
 		</div>
@@ -334,17 +339,6 @@
 		max-height: 200px;
 		overflow-y: auto;
 		z-index: 100;
-	}
-
-	.api-data h3 {
-		margin-bottom: 10px;
-	}
-
-	.api-data pre {
-		background: #f8f8f8;
-		padding: 10px;
-		border-radius: 4px;
-		overflow-x: auto;
 	}
 
 	svg {

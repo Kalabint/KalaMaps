@@ -120,6 +120,9 @@
 			class="route-chip"
 			style="left:{x}px; top:{y}px"
 			on:click={() => (panelMinimized = false)}
+			on:keydown={(e) => {
+				if (e.key === 'Enter' || e.key === ' ') panelMinimized = false;
+			}}
 			role="button"
 			tabindex="0"
 			aria-label="Restore route panel"
