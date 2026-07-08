@@ -32,6 +32,7 @@ vi.mock('svelte/store', () => ({
 class MockMap {
 	private listeners: { [event: string]: (() => void)[] } = {};
 	flyTo = vi.fn();
+	easeTo = vi.fn();
 	stop = vi.fn();
 	getCenter = vi.fn(() => ({ lng: 0, lat: 0 }));
 	getZoom = vi.fn(() => 10);
@@ -73,12 +74,13 @@ describe('ViewportManager Priority System', () => {
 	});
 
 	it('should allow higher priority to interrupt lower priority', () => {
+		// DEVICE_FOLLOW moves use the short easeTo mover, not flyTo
 		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
 
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
 		expect(mockMap.stop).toHaveBeenCalled();
-		expect(mockMap.flyTo).toHaveBeenCalledTimes(2);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
 	});
 
 	it('should enqueue URL sync during user interaction', () => {
@@ -91,10 +93,12 @@ describe('ViewportManager Priority System', () => {
 	});
 
 	it('should ignore lower priority requests', () => {
+		// DEVICE_FOLLOW moves use the short easeTo mover, not flyTo
 		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
 
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
-		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.flyTo).not.toHaveBeenCalled();
 	});
 });

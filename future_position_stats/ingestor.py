@@ -1,400 +1,445 @@
 #!/usr/bin/env python3
 """
-H3 Stats Ingestor
-=================
-Streams tc_positions chronologically (ORDER BY id ASC) and accumulates
-Welford statistics into "kalaMaps_h3_Stats".
+H3 Stats Ingestor v2 (line-hex, km_pruned-sourced)
+==================================================
+Thin driver around the SQL engine (ingestor.sql): per enabled (server,device),
+round-robin, call km_h3_ingest_chunk(server, device, chunk, mode) — which does the
+line-hex aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse
+pre-rolls, and advances the km_pruned id cursor (system_cursors, worker 'h3') in one
+transaction. All compute lives in SQL; this process is scheduling + liveness only.
 
-Design constraints:
-  1. Fast        — vectorized pandas/numpy, bulk execute_values upsert
-  2. Resumable   — system_cursors high-water mark + idempotency guard
-  3. Streamable  — configurable CHUNK_SIZE, clean SIGINT/SIGTERM shutdown
-  4. Global      — ORDER BY id = chronological fleet-wide slices, not region-by-region
+vs v1 (ingestor.py): sources km_pruned (post-despike) instead of km_positions, a plain
+max-id cursor instead of the h3_ingested row marker (space reclaimed), true line-hex
+occupancy instead of point-per-cell, and NO ingest-time speed floor — the low-speed cut
+is a read-time filter on the time-weighted tdigest now.
 
-Run:
-    python3 ingestor.py
-
-Environment variables:
-    POSTGRES_DB / USER / PASSWORD / HOST / PORT
+Environment:
+    POSTGRES_DB / USER / PASSWORD / HOST / PORT   (KM_DB overrides dbname)
     INGESTOR_CHUNK_SIZE   (default 50000)
-    INGESTOR_H3_RES       (default 12 — use even resolutions: 12, 10, 8…)
-    INGESTOR_MIN_KMH      (default 2.0)
-    INGESTOR_SLEEP_S      (default 5 — seconds to sleep when queue is empty)
+    INGESTOR_SLEEP_S      (default 5 — sleep when all devices are caught up)
+    INGESTOR_H3_MODE      (startup fallback; km_settings fuposta.h3_mode is live)
+    INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
 """
 
-import os
-import math
-import signal
-import time
+import json
 import logging
+import os
+import signal
+import socket
+import sys
+import time
 
-import h3
-import numpy as np
-import pandas as pd
 import psycopg2
 import psycopg2.extras
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s %(levelname)s %(message)s',
-    datefmt='%H:%M:%S',
+    format="%(asctime)s %(levelname)s %(message)s",
+    datefmt="%H:%M:%S",
 )
-log = logging.getLogger('ingestor')
+log = logging.getLogger("ingestor")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 DB_CONFIG = {
-    'dbname':   os.environ.get('POSTGRES_DB',       'traccar_db'),
-    'user':     os.environ.get('POSTGRES_USER',     'kalamaps_user'),
-    'password': os.environ.get('POSTGRES_PASSWORD', 'kalaMaps'),
-    'host':     os.environ.get('POSTGRES_HOST',     'kalamaps_postgis'),
-    'port':     int(os.environ.get('POSTGRES_PORT', '5432')),
+    "dbname": os.environ.get("KM_DB", os.environ.get("POSTGRES_DB", "kalamaps_db")),
+    "user": os.environ.get("POSTGRES_USER", "kalamaps_user"),
+    "password": os.environ.get("POSTGRES_PASSWORD", "change_me_db_password"),
+    "host": os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
+    "port": int(os.environ.get("POSTGRES_PORT", "5432")),
 }
 
-CHUNK_SIZE    = int(os.environ.get('INGESTOR_CHUNK_SIZE', 50_000))
-H3_RES        = int(os.environ.get('INGESTOR_H3_RES',    12))
-MIN_SPEED_KMH = float(os.environ.get('INGESTOR_MIN_KMH', 2.0))
-SLEEP_S       = float(os.environ.get('INGESTOR_SLEEP_S', 5.0))
-WORKER_NAME   = 'h3_ingestor'
+CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
+SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
+RECONNECT_BASE_S = float(os.environ.get("INGESTOR_RECONNECT_BASE_S", 5))
+RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
+H3_MODE_DEFAULT = os.environ.get("INGESTOR_H3_MODE", "light")
+DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))
 
-MIN_SPEED_KNOTS = MIN_SPEED_KMH / 1.852
+WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
+KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
+KM_WORKER_VERSION = "0.4.0"
+HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
-SCHEMA_FILE = os.path.join(os.path.dirname(__file__), 'ingestor_schema.sql')
+# fuposta.rebuild: wipe ALL derived h3 state (agg tables + cursors) in one transaction;
+# the live round-robin loop then re-ingests every desired device from km_pruned. This is
+# the only correct purge in light mode (km_h3_agg is device-blind — a device's contribution
+# cannot be subtracted: tdigests don't subtract), and heavy needs it too (the agg tables
+# are additively maintained in heavy as well, so a dropped device's residue would otherwise
+# surface on the next heavy->light flip).
+REBUILD_JOB_KIND = "fuposta.rebuild"
+DERIVED_TABLES = "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir"
+
+_SQL_FILES = [  # applied in order at startup; all idempotent
+    "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
+    "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
+    "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
+]
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
 
 _stop = False
 
+
 def _handle_signal(sig, _frame):
     global _stop
-    log.info(f'Signal {sig} received — will stop after current chunk')
+    log.info(f"Signal {sig} received — will stop after current chunk")
     _stop = True
 
-signal.signal(signal.SIGINT,  _handle_signal)
+
+signal.signal(signal.SIGINT, _handle_signal)
 signal.signal(signal.SIGTERM, _handle_signal)
 
-# ── H3 helpers ────────────────────────────────────────────────────────────────
 
-# np.vectorize wraps the h3 call; faster than df.apply but still per-element.
-# For 50k rows with ~1k unique cells this is the practical ceiling without C extensions.
-_latlng_to_cell = np.vectorize(lambda lat, lon: h3.latlng_to_cell(lat, lon, H3_RES))
+def _sleep_interruptible(secs):
+    for _ in range(int(secs)):
+        if _stop:
+            return
+        time.sleep(1)
 
-def compass_bearing(lat1, lon1, lat2, lon2):
-    lat1, lon1, lat2, lon2 = map(math.radians, [lat1, lon1, lat2, lon2])
-    dlon = lon2 - lon1
-    x = math.sin(dlon) * math.cos(lat2)
-    y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
-    return (math.degrees(math.atan2(x, y)) + 360) % 360
 
-def circ_mid(a, b):
-    return (a + ((b - a) % 360) / 2) % 360
+def connect_with_retry():
+    """psycopg2.connect, but a down DB is not fatal: retry in-process with backoff
+    (capped) instead of crashing — start.sh would turn a crash into a container
+    restart cycle. A non-DB crash still propagates and restarts the container."""
+    delay = RECONNECT_BASE_S
+    while not _stop:
+        try:
+            return psycopg2.connect(**DB_CONFIG)
+        except psycopg2.Error as e:
+            log.error(f"DB unreachable ({e!r}) — retrying in {delay:.0f}s")
+            _sleep_interruptible(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+    return None
 
-def get_12_bin_centers(cell: str) -> np.ndarray:
-    """
-    12 H3-aligned bin center bearings for cell:
-      6 edge bins  = bearing from centroid to each of 6 neighbor centroids
-      6 vertex bins = circular midpoint between consecutive edge bearings
-    Returns sorted float64 array of 12 values in [0, 360).
-    """
-    clat, clon = h3.cell_to_latlng(cell)
-    edge_b = sorted(
-        compass_bearing(clat, clon, *h3.cell_to_latlng(n))
-        for n in (set(h3.grid_disk(cell, 1)) - {cell})
-    )
-    vertex_b = [circ_mid(edge_b[i], edge_b[(i + 1) % 6]) for i in range(6)]
-    return np.array(sorted(edge_b + vertex_b), dtype=np.float64)
-
-# ── Direction bin assignment ───────────────────────────────────────────────────
-
-def assign_direction_bins(
-    course_arr: np.ndarray,
-    cell_str_arr: np.ndarray,
-    bin_cache: dict,
-) -> np.ndarray:
-    """
-    Assign each GPS course to one of 12 H3-aligned bins for its cell.
-    Vectorized: O(unique_cells) cache misses + O(n * 12) distance matrix per unique cell.
-    """
-    result = np.empty(len(course_arr), dtype=np.int16)
-    for cell in np.unique(cell_str_arr):
-        if cell not in bin_cache:
-            bin_cache[cell] = get_12_bin_centers(cell)
-        mask = cell_str_arr == cell
-        c       = course_arr[mask, np.newaxis]          # (m, 1)
-        centers = bin_cache[cell][np.newaxis, :]         # (1, 12)
-        diffs   = np.abs(c - centers) % 360
-        result[mask] = np.minimum(diffs, 360 - diffs).argmin(axis=1)
-    return result
 
 # ── Database helpers ──────────────────────────────────────────────────────────
 
-UPSERT_SQL = """
-INSERT INTO public."kalaMaps_h3_Stats" (
-    h3_index, time_bin, direction_bin, device_id,
-    lowest_fixtime, highest_fixtime, highest_pos_id,
-    n, sum_speed, m2, sum_cos, sum_sin, t_digest_state
-) VALUES %s
-ON CONFLICT (h3_index, time_bin, direction_bin, device_id) DO UPDATE SET
-    n         = "kalaMaps_h3_Stats".n + EXCLUDED.n,
-    sum_speed = "kalaMaps_h3_Stats".sum_speed + EXCLUDED.sum_speed,
-    m2        = "kalaMaps_h3_Stats".m2 + EXCLUDED.m2
-              + POWER(
-                    EXCLUDED.sum_speed / NULLIF(EXCLUDED.n, 0)
-                  - "kalaMaps_h3_Stats".sum_speed / NULLIF("kalaMaps_h3_Stats".n, 0),
-                  2)
-              * ("kalaMaps_h3_Stats".n::FLOAT8 * EXCLUDED.n)
-              / NULLIF("kalaMaps_h3_Stats".n + EXCLUDED.n, 0),
-    sum_cos         = "kalaMaps_h3_Stats".sum_cos + EXCLUDED.sum_cos,
-    sum_sin         = "kalaMaps_h3_Stats".sum_sin + EXCLUDED.sum_sin,
-    lowest_fixtime  = LEAST("kalaMaps_h3_Stats".lowest_fixtime,  EXCLUDED.lowest_fixtime),
-    highest_fixtime = GREATEST("kalaMaps_h3_Stats".highest_fixtime, EXCLUDED.highest_fixtime),
-    highest_pos_id  = GREATEST("kalaMaps_h3_Stats".highest_pos_id, EXCLUDED.highest_pos_id),
-    t_digest_state  = (SELECT tdigest(t) FROM (
-                           VALUES ("kalaMaps_h3_Stats".t_digest_state),
-                                  (EXCLUDED.t_digest_state)
-                       ) v(t))
-"""
-
-# Template for execute_values: build tdigest from speed array on INSERT side
-UPSERT_TEMPLATE = (
-    "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
-    " tdigest_add(NULL::tdigest, %s::float8[], 100))"
-)
 
 def apply_schema(conn):
-    with open(SCHEMA_FILE) as f:
-        sql = f.read()
+    base = os.path.dirname(__file__)
     with conn.cursor() as cur:
-        cur.execute(sql)
+        for name in _SQL_FILES:
+            with open(os.path.join(base, name)) as f:
+                cur.execute(f.read())
     conn.commit()
-    log.info('Schema applied')
+    log.info(f"Schema applied ({', '.join(_SQL_FILES)})")
 
-def get_cursor_pos(conn) -> int:
-    with conn.cursor() as cur:
-        cur.execute("""
-            INSERT INTO public.system_cursors (worker_name, last_pos_id)
-            VALUES (%s, 0)
-            ON CONFLICT (worker_name) DO NOTHING
-        """, (WORKER_NAME,))
-        cur.execute(
-            'SELECT last_pos_id FROM public.system_cursors WHERE worker_name = %s',
-            (WORKER_NAME,)
-        )
-        pos = cur.fetchone()[0]
-    conn.commit()
-    return pos
 
-def advance_cursor(conn, pos: int):
-    with conn.cursor() as cur:
-        cur.execute(
-            'UPDATE public.system_cursors SET last_pos_id = %s WHERE worker_name = %s',
-            (pos, WORKER_NAME)
-        )
-    conn.commit()
-
-def wait_for_source_table(conn, table: str = 'tc_positions'):
-    """
-    Block until the source table exists. On a fresh stack Traccar creates
-    tc_positions asynchronously (liquibase migration) after its own boot, so
-    the ingestor can start before the table is there. Polls until present.
-    """
+def wait_for_source_table(conn, table: str = "km_pruned"):
+    """Block until the source table exists (the pruner bootstraps km_pruned)."""
     while not _stop:
         with conn.cursor() as cur:
-            cur.execute('SELECT to_regclass(%s)', (f'public.{table}',))
+            cur.execute("SELECT to_regclass(%s)", (table,))
             present = cur.fetchone()[0] is not None
         conn.commit()
         if present:
             return True
-        log.info(f'Source table public.{table} not present yet — waiting {SLEEP_S}s '
-                 '(Traccar schema migration)')
+        log.info(f"Source table {table} not present yet — waiting {SLEEP_S}s")
         time.sleep(SLEEP_S)
     return False
 
-# ── Batch processing ──────────────────────────────────────────────────────────
 
-def process_chunk(df: pd.DataFrame, bin_cache: dict) -> pd.DataFrame:
-    """
-    Vectorized pipeline: raw tc_positions chunk → aggregated stat rows.
-    Returns DataFrame with columns matching UPSERT_SQL parameter order.
-    """
-    # ① Filter: Traccar motion flag + speed threshold (both vectorized)
-    moving = (
-        df['attributes'].str.contains('"motion":true', na=False)
-        & (df['speed'] > MIN_SPEED_KNOTS)
-    )
-    df = df[moving]
-    if df.empty:
-        return pd.DataFrame()
+def get_device_ids(conn) -> list:
+    """The DESIRED h3 set: enabled, non-disabled devices as (server_id, device_id)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT server_id, device_id FROM km_devices "
+            "WHERE h3_enabled AND NOT disabled ORDER BY server_id, device_id"
+        )
+        ids = [(str(s), int(d)) for s, d in cur.fetchall()]
+    conn.commit()
+    return ids
 
-    # ② Speed: knots → km/h
-    speed_kmh = df['speed'].to_numpy() * 1.852
 
-    # ③ H3 cell strings at H3_RES, then convert to int64
-    lat_arr = df['latitude'].to_numpy()
-    lon_arr = df['longitude'].to_numpy()
-    cell_strs = _latlng_to_cell(lat_arr, lon_arr)         # object array of hex strings
-    h3_ints   = np.array([int(c, 16) for c in cell_strs], dtype=np.int64)
+def get_cursors(conn) -> dict:
+    """{(server_id, device_id) -> last_pos_id} for worker 'h3' (presence for reconcile)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT server_id, device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
+            (WORKER_NAME,),
+        )
+        out = {(str(s), int(d)): int(p) for s, d, p in cur.fetchall()}
+    conn.commit()
+    return out
 
-    # ④ time_bin: 0-167 = dow * 24 + hour
-    ft = pd.to_datetime(df['fixtime'])
-    time_bins = (ft.dt.dayofweek * 24 + ft.dt.hour).to_numpy(dtype=np.int16)
 
-    # ⑤ direction_bin: H3-aligned 12-bin assignment
-    course_arr   = df['course'].to_numpy(dtype=np.float64)
-    dir_bins     = assign_direction_bins(course_arr, cell_strs, bin_cache)
+def heartbeat(conn, enabled_count: int, mode: str):
+    """Liveness beacon to km_workers (LIVENESS only; data-lag is derived webservice-side).
+    Best-effort: a not-yet-bootstrapped km_workers must not kill the ingestor."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO km_workers (name, last_seen, version, detail)
+                   VALUES (%s, now(), %s, %s)
+                   ON CONFLICT (name) DO UPDATE
+                     SET last_seen = now(), version = EXCLUDED.version, detail = EXCLUDED.detail""",
+                (
+                    KM_WORKER_NAME,
+                    KM_WORKER_VERSION,
+                    psycopg2.extras.Json(
+                        {
+                            "tick_s": HEARTBEAT_TICK_S,
+                            "h3_enabled_devices": enabled_count,
+                            "h3_mode": mode,
+                            "engine": "v2 line-hex (km_pruned)",
+                        }
+                    ),
+                ),
+            )
+        conn.commit()
+    except psycopg2.Error:
+        conn.rollback()
 
-    # ⑥ Heading vectors
-    course_rad = np.radians(course_arr)
-    cos_h = np.cos(course_rad)
-    sin_h = np.sin(course_rad)
 
-    # ⑦ Assemble working DataFrame for groupby
-    work = pd.DataFrame({
-        'h3_index':     h3_ints,
-        'time_bin':     time_bins,
-        'direction_bin': dir_bins,
-        'device_id':    df['deviceid'].to_numpy(),
-        'speed_kmh':    speed_kmh,
-        'cos_h':        cos_h,
-        'sin_h':        sin_h,
-        'fixtime':      df['fixtime'].to_numpy(),
-        'pos_id':       df['id'].to_numpy(),
-    })
+def snapshot_settings(conn):
+    """Read fuposta.h3_mode live from km_settings (devscan cadence, no restart needed)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode'")
+        row = cur.fetchone()
+    conn.commit()
+    mode = row[0] if row else H3_MODE_DEFAULT
+    if mode not in ("heavy", "light"):
+        mode = "light"
+    return {"h3_mode": mode}
 
-    # ⑧ Intra-batch aggregation — pre-aggregate before DB upsert
-    def batch_m2(x):
-        # var(ddof=0) * n = Σ(xi - mean)²  = correct batch M2
-        return x.var(ddof=0) * len(x) if len(x) > 1 else 0.0
 
-    grp_keys = ['h3_index', 'time_bin', 'direction_bin', 'device_id']
-    agg = work.groupby(grp_keys, sort=False).agg(
-        n               = ('speed_kmh',  'count'),
-        sum_speed       = ('speed_kmh',  'sum'),
-        m2              = ('speed_kmh',  batch_m2),
-        sum_cos         = ('cos_h',      'sum'),
-        sum_sin         = ('sin_h',      'sum'),
-        lowest_fixtime  = ('fixtime',    'min'),
-        highest_fixtime = ('fixtime',    'max'),
-        highest_pos_id  = ('pos_id',     'max'),
-        speeds          = ('speed_kmh',  list),   # raw list for tdigest
-    ).reset_index()
+def do_mode_switch(conn, old_mode: str, new_mode: str):
+    """Apply an h3_mode flip. v2 cursor semantics differ from v1's row marker:
+    - heavy → light: drop the fine head ONLY. km_h3_agg + pre-rolls stay current
+      (heavy always derives them), and the cursors MUST stay — in v2 the cursor is the
+      ingest progress, clearing it without truncating agg would double-count. Instant.
+    - light → heavy: the fine head needs full history, and everything folds from the
+      same cursor — so truncate ALL v2 tables + cursors and re-ingest from km_pruned
+      in heavy. The heatmap empties during the rebuild (same caveat as v1)."""
+    log.warning(f"h3_mode switch: {old_mode} -> {new_mode}")
+    with conn.cursor() as cur:
+        if old_mode == "heavy" and new_mode == "light":
+            cur.execute("TRUNCATE km_h3_stats")
+            log.warning("heavy→light: dropped fine head; agg + pre-rolls + cursors kept (instant)")
+        elif old_mode == "light" and new_mode == "heavy":
+            cur.execute("TRUNCATE km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir")
+            cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+            log.warning("light→heavy: truncated v2 tables + cursors; full re-ingest will rebuild")
+        else:
+            log.warning(f"no-op switch (modes unchanged or unknown): {old_mode} -> {new_mode}")
+    conn.commit()
 
-    return agg
+
+# ── fuposta.rebuild job (km_jobs) ─────────────────────────────────────────────
+
+
+def enqueue_rebuild(conn, reason: str):
+    """Queue a global fuposta.rebuild (params {}), deduplicated: never a second row
+    while one is queued/running (the webservice createJob applies the same rule).
+    System-initiated -> requested_by NULL."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO km_jobs (kind, params)
+               SELECT %s, '{}'::jsonb
+               WHERE NOT EXISTS (SELECT 1 FROM km_jobs
+                                 WHERE kind = %s AND status IN ('queued', 'running'))
+               RETURNING id""",
+            (REBUILD_JOB_KIND, REBUILD_JOB_KIND),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    if row:
+        log.warning(f"queued {REBUILD_JOB_KIND} job #{row[0]} ({reason})")
+    else:
+        log.info(f"{REBUILD_JOB_KIND} already queued/running ({reason}) — not re-queued")
+    return row[0] if row else None
+
+
+def claim_rebuild_job(conn):
+    """Claim the oldest queued fuposta.rebuild (FOR UPDATE SKIP LOCKED — same pattern
+    as the pruner's claim_job). Returns job id or None."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """UPDATE km_jobs SET status='running', worker=%s, started_at=now()
+               WHERE id = (SELECT id FROM km_jobs
+                           WHERE kind = %s AND status='queued'
+                           ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+               RETURNING id""",
+            (f"{KM_WORKER_NAME}@{socket.gethostname()}", REBUILD_JOB_KIND),
+        )
+        row = cur.fetchone()
+    conn.commit()
+    return row[0] if row else None
+
+
+def finish_job(conn, job_id, status, result: dict):
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE km_jobs SET status=%s, finished_at=now(), result=%s WHERE id=%s",
+            (status, json.dumps(result), job_id),
+        )
+    conn.commit()
+
+
+def run_rebuild(conn, job_id):
+    """Execute the rebuild: truncate ALL derived h3 tables + delete the h3 cursors in
+    ONE transaction (never one without the other — a cursor reset with aggregates kept
+    double-counts; a truncate with cursors kept under-counts). The re-ingest is NOT
+    part of the job: the live round-robin loop rebuilds from km_pruned chunk by chunk
+    (visible as h3 pending on the status page). TRUNCATE waits for any in-flight chunk
+    tx (ACCESS EXCLUSIVE), so an overlapping chunk commits first and is then wiped —
+    consistent either way."""
+    with conn.cursor() as cur:
+        cur.execute(f"TRUNCATE {DERIVED_TABLES}")
+        cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+    conn.commit()
+    finish_job(conn, job_id, "succeeded", {"note": "derived state wiped; live loop re-ingests"})
+    log.warning(f"{REBUILD_JOB_KIND} #{job_id}: derived tables + cursors wiped — re-ingest starts")
+
+
+def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
+    """Purge (server,device) pairs that left the desired h3 set. This is the single
+    choke point every exit funnels through (h3 toggle off, device disabled, device
+    deleted — all shrink the desired set), so the rebuild is queued HERE, not in the
+    webservice.
+    - both modes: delete the pair's cursor and enqueue a fuposta.rebuild — the
+      device-blind agg tables carry the pair's residue in light AND heavy (heavy
+      maintains them additively too; without a rebuild the residue surfaces on the
+      next heavy->light flip).
+    - heavy additionally deletes the pair's km_h3_stats rows now (surgical, instant).
+    Returns the purged pairs (caller prunes its in-memory cursor map)."""
+    stale = set(cursors) - desired
+    for server_id, dev in stale:
+        with conn.cursor() as cur:
+            if mode == "heavy":
+                cur.execute(
+                    "DELETE FROM km_h3_stats WHERE server_id = %s AND device_id = %s",
+                    (server_id, dev),
+                )
+            cur.execute(
+                "DELETE FROM system_cursors WHERE worker_name = %s AND server_id = %s AND device_id = %s",
+                (WORKER_NAME, server_id, dev),
+            )
+        conn.commit()
+        log.warning(
+            f"server={server_id} dev={dev} left the h3 set (mode={mode}) — cursor cleared"
+            + (", fine head deleted" if mode == "heavy" else "")
+        )
+        enqueue_rebuild(conn, f"server={server_id} dev={dev} left the h3 set")
+    return stale
+
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
-FETCH_SQL = """
-SELECT id, deviceid, fixtime, latitude, longitude, speed, course, attributes
-FROM public.tc_positions
-WHERE id > %s
-ORDER BY id ASC
-LIMIT %s
-"""
 
 def main():
-    log.info(f'Ingestor starting | H3_RES={H3_RES} CHUNK={CHUNK_SIZE} '
-             f'MIN_SPEED={MIN_SPEED_KMH:.1f} km/h')
+    log.info(f"Ingestor v2 starting | CHUNK={CHUNK_SIZE} engine=line-hex source=km_pruned")
 
-    conn = psycopg2.connect(**DB_CONFIG)
+    conn = connect_with_retry()
+    if conn is None:
+        return
     apply_schema(conn)
-
-    last_pos_id = get_cursor_pos(conn)
-    log.info(f'Resuming from pos_id={last_pos_id}')
 
     if not wait_for_source_table(conn):
         conn.close()
         return
 
-    bin_cache: dict = {}
+    cursors = get_cursors(conn)
+    log.info(f"Resuming {len(cursors)} per-(server,device) cursor(s)")
+
     chunks_done = 0
-    rows_done   = 0
+    rows_seen = 0
+    last_devscan = 0.0
+    devices: list = []
+    settings = {"h3_mode": H3_MODE_DEFAULT}
+    current_mode = H3_MODE_DEFAULT
 
     while not _stop:
         try:
-            t0 = time.perf_counter()
+            if time.time() - last_devscan > DEVSCAN_S:
+                devices = get_device_ids(conn)
+                for key in reconcile_dropped(conn, cursors, set(devices), current_mode):
+                    cursors.pop(key, None)
+                settings = snapshot_settings(conn)
+                if settings["h3_mode"] != current_mode:
+                    do_mode_switch(conn, current_mode, settings["h3_mode"])
+                    current_mode = settings["h3_mode"]
+                    cursors = get_cursors(conn)  # switch may have cleared them
+                last_devscan = time.time()
 
-            # ① Fetch chunk
-            with conn.cursor() as cur:
-                cur.execute(FETCH_SQL, (last_pos_id, CHUNK_SIZE))
-                rows = cur.fetchall()
-                cols = [d[0] for d in cur.description]
+            # fuposta.rebuild consumer: wipe derived state, then the round-robin pass
+            # below re-ingests from km_pruned. In-memory cursors reset with the DB's.
+            job_id = claim_rebuild_job(conn)
+            if job_id is not None:
+                run_rebuild(conn, job_id)
+                cursors = {}
 
-            if not rows:
-                log.debug(f'Queue empty at pos_id={last_pos_id} — sleeping {SLEEP_S}s')
+            heartbeat(conn, len(devices), current_mode)
+
+            # One chunk per device, round-robin — a single big backfilling device
+            # can't starve the others' live edge. All compute + cursor advance is
+            # inside km_h3_ingest_chunk; the commit here makes it durable.
+            did_work = False
+            for server_id, device_id in devices:
+                if _stop:
+                    break
+                t0 = time.perf_counter()
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT groups_upserted, new_cursor FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
+                        (server_id, device_id, CHUNK_SIZE, current_mode),
+                    )
+                    groups, new_cursor = cur.fetchone()
+                conn.commit()
+                prev = cursors.get((server_id, device_id), 0)
+                cursors[(server_id, device_id)] = int(new_cursor)
+                if groups == 0 and int(new_cursor) == prev:
+                    continue
+
+                did_work = True
+                chunks_done += 1
+                rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
+                log.info(
+                    f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
+                    f"groups={groups:6d} | cursor={prev}..{new_cursor} "
+                    f"| {(time.perf_counter() - t0) * 1000:.0f}ms | mode={current_mode}"
+                )
+
+            if not did_work:
+                log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
                 time.sleep(SLEEP_S)
-                continue
-
-            df_raw = pd.DataFrame(rows, columns=cols)
-            max_pos_id = int(df_raw['id'].max())
-
-            # ② Vectorized processing
-            agg = process_chunk(df_raw, bin_cache)
-
-            if agg.empty:
-                advance_cursor(conn, max_pos_id)
-                last_pos_id = max_pos_id
-                continue
-
-            # ③ Bulk upsert
-            records = [
-                (
-                    int(row.h3_index),
-                    int(row.time_bin),
-                    int(row.direction_bin),
-                    int(row.device_id),
-                    row.lowest_fixtime,
-                    row.highest_fixtime,
-                    int(row.highest_pos_id),
-                    int(row.n),
-                    float(row.sum_speed),
-                    float(row.m2),
-                    float(row.sum_cos),
-                    float(row.sum_sin),
-                    row.speeds,          # float list → tdigest_add(NULL, %s::float8[], 100)
-                )
-                for row in agg.itertuples(index=False)
-            ]
-
-            with conn.cursor() as cur:
-                psycopg2.extras.execute_values(
-                    cur, UPSERT_SQL, records,
-                    template=UPSERT_TEMPLATE, page_size=1000,
-                )
-            conn.commit()
-
-            # ④ Advance cursor
-            advance_cursor(conn, max_pos_id)
-            last_pos_id = max_pos_id
-
-            elapsed = time.perf_counter() - t0
-            chunks_done += 1
-            rows_done   += len(df_raw)
-            log.info(
-                f'chunk={chunks_done:4d} | raw={len(df_raw):6d} '
-                f'agg={len(agg):5d} | pos_id={last_pos_id} '
-                f'| {elapsed*1000:.0f}ms | cache={len(bin_cache)} cells'
-            )
 
         except psycopg2.Error as e:
-            # One DB hiccup (or a not-yet-ready table after restart) must not kill the
-            # ingestor — recover and keep streaming. Reconnect if the connection dropped.
-            log.error(f'DB error: {e!r} — recovering in {SLEEP_S}s')
+            # One DB hiccup must not kill the ingestor — recover and keep streaming.
+            log.error(f"DB error: {e!r} — recovering in {SLEEP_S}s")
             try:
                 conn.rollback()
             except Exception:
                 pass
             if conn.closed:
-                try:
-                    conn = psycopg2.connect(**DB_CONFIG)
-                    log.info('Reconnected to database')
-                except Exception as ce:
-                    log.error(f'Reconnect failed: {ce!r}')
-            time.sleep(SLEEP_S)
+                conn = connect_with_retry()
+                if conn is None:
+                    break
+                log.info("Reconnected to database")
+            else:
+                _sleep_interruptible(SLEEP_S)
             continue
 
-    log.info(f'Stopped cleanly at pos_id={last_pos_id} '
-             f'(total rows={rows_done}, chunks={chunks_done})')
+    log.info(f"Stopped cleanly (chunks={chunks_done}, ~rows={rows_seen})")
+    if conn is not None:
+        conn.close()
+
+
+def schema_only():
+    """`ingestor.py --schema-only`: connect, apply the idempotent schema, exit.
+    start.sh runs this BEFORE gunicorn so the HTTP API never serves against a
+    fresh volume whose km_h3_* tables don't exist yet (the ingestor proper
+    applies the same schema again — harmless)."""
+    conn = connect_with_retry()
+    if conn is None:
+        sys.exit(1)
+    apply_schema(conn)
     conn.close()
 
-if __name__ == '__main__':
-    main()
+
+if __name__ == "__main__":
+    if "--schema-only" in sys.argv[1:]:
+        schema_only()
+    else:
+        main()

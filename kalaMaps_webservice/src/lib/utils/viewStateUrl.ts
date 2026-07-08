@@ -1,10 +1,12 @@
 import { browser } from '$app/environment';
-import type { ViewState } from '$lib/stores/viewState';
+import { get } from 'svelte/store';
+import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 
 // Configuration for URL updates
 const CONFIG = {
-	// Define which parameters should be included in URL
-	urlParams: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
+	// Define which parameters should be included in URL (literal tuple so
+	// indexing ViewState / thresholds with an element typechecks)
+	urlParams: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'] as const,
 	// Minimum change thresholds before updating URL
 	thresholds: {
 		longitude: 0.0001,
@@ -92,6 +94,23 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 			delete urlState.longitude;
 			delete urlState.latitude;
 			delete urlState.zoom;
+		}
+
+		// No camera in the URL → keep the last in-session camera (ViewportManager
+		// writes every move into viewStateStore), so map ↔ statistics navigation
+		// stays where the user was. 0/0 = the store's never-written sentinel.
+		if (urlState.longitude === undefined && urlState.latitude === undefined) {
+			const last = get(viewStateStore);
+			if (last.longitude !== 0 || last.latitude !== 0) {
+				return {
+					...defaultState,
+					longitude: last.longitude,
+					latitude: last.latitude,
+					zoom: last.zoom,
+					pitch: last.pitch,
+					bearing: last.bearing
+				};
+			}
 		}
 
 		return { ...defaultState, ...urlState };

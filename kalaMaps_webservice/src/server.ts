@@ -8,26 +8,43 @@ import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
+import { SESSION_COOKIE } from './lib/shared/cookies.js';
+import {
+	sessionUser,
+	resolveTraccarRelay,
+	resolveSoleTraccarRelay,
+	allowedDeviceIds,
+	type RelayTarget
+} from './lib/shared/relayDb.js';
+import { filterFrame } from './lib/shared/relayFilter.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
+
+// Last-resort net: a stray rejection/exception (a dependency's fire-and-forget,
+// an unhandled pg event) must not take the whole webservice down — a DB restart
+// crash-looped the server through Node's default fatal behavior. Log loudly and
+// keep serving; the docker healthcheck restarts a genuinely wedged process.
+process.on('unhandledRejection', (reason) => {
+	console.error('UNHANDLED REJECTION (kept alive):', reason);
+});
+process.on('uncaughtException', (err) => {
+	console.error('UNCAUGHT EXCEPTION (kept alive):', err);
+});
 
 // --- Environment Variables & Config ---
 const PORT = process.env.PORT || '3000';
 const HOST = process.env.HOST || '0.0.0.0';
-const TRACCAR_URL = process.env.TRACCAR_URL;
+
+// The Traccar upstream is no longer read from env — the WS relay resolves it from
+// km_connections at upgrade time, bound to the viewer's login provenance (the IdP
+// row the user logged in via supplies the URL + service token).
 
 // Define certificate paths (relative to project root)
-const certPath = './192.0.2.10+3.pem';
-const keyPath = './192.0.2.10+3-key.pem';
+const certPath = process.env.TLS_CERT_PATH || './cert.pem';
+const keyPath = process.env.TLS_KEY_PATH || './key.pem';
 
 // Flag to decide whether HTTPS should be used. Default: only if USE_HTTPS env var === 'true' AND cert files are present.
 const USE_HTTPS = process.env.USE_HTTPS === 'true';
-
-// --- Validate Environment Variables ---
-if (!TRACCAR_URL) {
-	console.error('FATAL: TRACCAR_URL environment variable is not set.');
-	process.exit(1);
-}
 
 let useHttps = USE_HTTPS;
 let httpsOptions: { key: Buffer; cert: Buffer } | undefined;
@@ -47,19 +64,6 @@ if (useHttps) {
 	}
 }
 
-let traccarWsUrl = '';
-try {
-	if (!TRACCAR_URL.startsWith('http')) {
-		throw new Error(`Invalid TRACCAR_URL format: ${TRACCAR_URL}`);
-	}
-	traccarWsUrl = TRACCAR_URL.replace(/^http/, 'ws') + '/api/socket';
-} catch (e) {
-	console.error(
-		`FATAL: Could not determine Traccar WebSocket URL from TRACCAR_URL='${TRACCAR_URL}'. Error: ${e instanceof Error ? e.message : String(e)}`
-	);
-	process.exit(1);
-}
-
 // --- Create HTTPS Server ---
 // Type assertion for the SvelteKit handler function signature
 const skHandler = handler as (
@@ -76,144 +80,190 @@ const server: http.Server | https.Server = useHttps
 // --- Create WebSocket Server (without attaching it yet) ---
 const wss = new WebSocketServer({ noServer: true });
 
-// Expose wss to SimulationEngine (src/lib/server/simEngine.ts) via globalThis.
-// The engine is a singleton loaded by SvelteKit routes in the same process;
-// it reads this reference whenever it needs to broadcast positions.
-(globalThis as typeof globalThis & { __kalaMapsSimWss?: WebSocketServer }).__kalaMapsSimWss = wss;
+// --- Cookie parsing (raw node, no SvelteKit) ---
+function parseCookies(header: string | undefined): Record<string, string> {
+	if (!header) return {};
+	return header.split(';').reduce(
+		(acc, cookie) => {
+			const [name, ...rest] = cookie.trim().split('=');
+			if (name) acc[name] = rest.join('=');
+			return acc;
+		},
+		{} as Record<string, string>
+	);
+}
+
+function reject(socket: Socket, code: number, reason: string, clientIp?: string): void {
+	console.log(`WSS: upgrade rejected ${code} (${reason}) client: ${clientIp}`);
+	// The client may already have gone away during the async auth window — writing
+	// to a destroyed socket throws, so guard it (the destroy() below still cleans up).
+	try {
+		socket.write(`HTTP/1.1 ${code} ${reason}\r\n\r\n`);
+	} catch {
+		/* socket already closed */
+	}
+	socket.destroy();
+}
+
+function toUtf8(message: Buffer | ArrayBuffer | Buffer[]): string {
+	if (Buffer.isBuffer(message)) return message.toString('utf8');
+	if (message instanceof ArrayBuffer) return Buffer.from(message).toString('utf8');
+	if (Array.isArray(message)) return Buffer.concat(message).toString('utf8');
+	return String(message);
+}
 
 // --- Handle WebSocket Upgrades ---
-server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	if (!req || !req.url) {
 		socket.destroy();
 		return;
 	}
 
 	const { pathname } = parse(req.url);
+	if (pathname !== '/ws/traccar') {
+		socket.destroy();
+		return;
+	}
 
-	if (pathname === '/ws/traccar') {
-		const clientIp = req.socket.remoteAddress;
-		console.log(`WSS: WebSocket upgrade request from ${clientIp}`);
+	const clientIp = req.socket.remoteAddress;
+	console.log(`WSS: WebSocket upgrade request from ${clientIp}`);
 
-		// --- Authentication via Cookie ---
-		const cookieHeader = req.headers.cookie;
-		if (!cookieHeader) {
-			console.log(`WSS: Auth failed - no Cookie header present (client: ${clientIp})`);
-			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-			socket.destroy();
+	// Same-origin guard (CSWSH defense-in-depth on top of the SameSite=Lax cookie).
+	// Browsers always send Origin on a WS handshake, set to the page origin; a
+	// cross-site new WebSocket() therefore fails host match here. A missing Origin
+	// (non-browser client) is allowed — CSWSH is a browser-only attack. Behind a
+	// TLS-terminating proxy that rewrites Host, set X-Forwarded-Host or relax this.
+	const origin = req.headers.origin;
+	if (origin) {
+		let originHost: string | null = null;
+		try {
+			originHost = new URL(origin).host;
+		} catch {
+			originHost = null;
+		}
+		if (originHost !== req.headers.host) {
+			reject(socket, 403, 'Forbidden', clientIp);
 			return;
 		}
+	}
 
-		// Basic cookie parsing
-		const cookies: Record<string, string> = cookieHeader.split(';').reduce(
-			(acc, cookie) => {
-				const [name, ...rest] = cookie.trim().split('=');
-				if (name) acc[name] = rest.join('=');
-				return acc;
-			},
-			{} as Record<string, string>
+	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
+	const sessionToken = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+	if (!sessionToken) {
+		reject(socket, 401, 'Unauthorized', clientIp);
+		return;
+	}
+
+	// Validate the session and resolve the live upstream + this user's device authz
+	// BEFORE upgrading, so failures 401/500 cleanly at the raw socket. The upstream
+	// is bound to login provenance: the connection row of the IdP the user logged in
+	// via. Local accounts (no remote IdP) have no live upstream — idle socket.
+	let user: Awaited<ReturnType<typeof sessionUser>>;
+	let target: RelayTarget | null;
+	let allowed: Set<number> | null;
+	try {
+		user = await sessionUser(sessionToken);
+		if (!user) {
+			reject(socket, 401, 'Unauthorized', clientIp);
+			return;
+		}
+		// Provenance first (the IdP the user logged in via); local accounts and
+		// unmatched issuers fall back to the sole enabled connection, if unambiguous.
+		target =
+			(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
+			(await resolveSoleTraccarRelay());
+		allowed = target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null;
+	} catch (err) {
+		console.error(
+			`WSS: upgrade auth error (client: ${clientIp}):`,
+			err instanceof Error ? err.message : String(err)
 		);
+		reject(socket, 500, 'Internal Server Error', clientIp);
+		return;
+	}
 
-		// Use OIDC Bearer token instead of session cookie
-		const traccarToken = cookies['traccar_token'];
-
-		if (!traccarToken) {
-			const availableCookies = Object.keys(cookies).join(', ') || 'none';
+	wss.handleUpgrade(req, socket, head, (clientWs) => {
+		// No live upstream for this viewer: local account (no remote IdP) or the login
+		// IdP's connection row is disabled / not a data source. Answer the upgrade and
+		// hold the socket open, idle — not 401'd, so the client's reconnect loop stays
+		// quiet and local-only features can use it.
+		if (!target) {
 			console.log(
-				`WSS: Auth failed - traccar_token cookie missing (client: ${clientIp}, available cookies: ${availableCookies})`
+				`WSS: no upstream for this session — socket open, no relay (client: ${clientIp})`
 			);
-			socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-			socket.destroy();
+			clientWs.on('error', (err) =>
+				console.error(`WSS: idle client WS error (${clientIp}):`, err.message)
+			);
 			return;
 		}
 
 		console.log(
-			`WSS: Auth successful - establishing Traccar backend connection (client: ${clientIp})`
+			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}) for client ${clientIp}`
 		);
+		let backendWs: WebSocket | null = null;
+		try {
+			// Traccar WebSocket authenticates the connection's SERVICE token via query
+			// param (AsyncSocketServlet.java:63-67 - loginService.login(token)); the
+			// browser never carries a Traccar credential now — km filters the feed below.
+			backendWs = new WebSocket(`${target.wsUrl}?token=${encodeURIComponent(target.serviceToken)}`);
+		} catch (err) {
+			console.error(
+				`WSS: Backend connection failed (client: ${clientIp}):`,
+				err instanceof Error ? err.message : String(err)
+			);
+			clientWs.close(1011, 'Backend connection failed');
+			return;
+		}
 
-		// --- Upgrade the connection using 'ws' library ---
-		wss.handleUpgrade(req, socket, head, (clientWs) => {
-			let backendWs: WebSocket | null = null;
-			try {
-				// Traccar WebSocket supports token authentication via query parameter
-				// See AsyncSocketServlet.java:63-67 - loginService.login(token)
-				const traccarWsUrlWithToken = `${traccarWsUrl}?token=${encodeURIComponent(traccarToken)}`;
-				console.log(`WSS: Initiating backend connection to ${traccarWsUrl} (client: ${clientIp})`);
-				backendWs = new WebSocket(traccarWsUrlWithToken);
-			} catch (err) {
-				console.error(
-					`WSS: Backend connection failed (client: ${clientIp}):`,
-					err instanceof Error ? err.message : String(err)
-				);
-				clientWs.close(1011, 'Backend connection failed');
-				return;
-			}
-
-			// --- WebSocket Relay Logic ---
-			clientWs.on('message', (message: Buffer | string) => {
-				if (backendWs && backendWs.readyState === WebSocket.OPEN) {
-					backendWs.send(message);
-				}
-			});
-
-			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
-				if (clientWs.readyState === WebSocket.OPEN) {
-					let messageToSend: string;
-					if (Buffer.isBuffer(message)) {
-						messageToSend = message.toString('utf8');
-					} else if (message instanceof ArrayBuffer) {
-						messageToSend = Buffer.from(message).toString('utf8');
-					} else if (Array.isArray(message)) {
-						messageToSend = Buffer.concat(message).toString('utf8');
-					} else {
-						messageToSend = String(message);
-					}
-					clientWs.send(messageToSend);
-				}
-			});
-
-			// --- Error Handling ---
-			clientWs.on('error', (error) => {
-				console.error(`WSS: Client connection error (${clientIp}):`, error.message);
-				if (
-					backendWs &&
-					backendWs.readyState !== WebSocket.CLOSED &&
-					backendWs.readyState !== WebSocket.CLOSING
-				) {
-					backendWs.close();
-				}
-			});
-			backendWs.on('error', (error) => {
-				console.error(`WSS: Backend connection error (client: ${clientIp}):`, error.message);
-				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
-					clientWs.close(1011, 'Backend connection error');
-				}
-			});
-
-			// --- Close Handling (ensure cleanup) ---
-			clientWs.on('close', (code, reason) => {
-				const reasonStr = reason.toString();
-				console.log(`WSS Client WS Closed: ${code} ${reasonStr}`);
-				if (
-					backendWs &&
-					backendWs.readyState !== WebSocket.CLOSED &&
-					backendWs.readyState !== WebSocket.CLOSING
-				) {
-					console.log('WSS: Closing backend WS due to client WS closure.');
-					backendWs.close();
-				}
-			});
-			backendWs.on('close', (code, reason) => {
-				const reasonStr = reason.toString();
-				console.log(`WSS Backend WS Closed: ${code} ${reasonStr}`);
-				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
-					console.log('WSS: Closing client WS due to backend WS closure.');
-					clientWs.close(1000, 'Backend connection closed normally');
-				}
-			});
+		// --- Relay: backend -> client only, filtered to the viewer's device set ---
+		// The browser cannot drive the shared service-token upstream, so client
+		// messages are intentionally NOT forwarded.
+		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
+			if (clientWs.readyState !== WebSocket.OPEN) return;
+			const filtered = filterFrame(toUtf8(message), allowed);
+			if (filtered !== null) clientWs.send(filtered);
 		});
-	} else {
-		socket.destroy();
-	}
+
+		// --- Error Handling ---
+		clientWs.on('error', (error) => {
+			console.error(`WSS: Client connection error (${clientIp}):`, error.message);
+			if (
+				backendWs &&
+				backendWs.readyState !== WebSocket.CLOSED &&
+				backendWs.readyState !== WebSocket.CLOSING
+			) {
+				backendWs.close();
+			}
+		});
+		backendWs.on('error', (error) => {
+			console.error(`WSS: Backend connection error (client: ${clientIp}):`, error.message);
+			if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+				clientWs.close(1011, 'Backend connection error');
+			}
+		});
+
+		// --- Close Handling (ensure cleanup) ---
+		clientWs.on('close', (code, reason) => {
+			const reasonStr = reason.toString();
+			console.log(`WSS Client WS Closed: ${code} ${reasonStr}`);
+			if (
+				backendWs &&
+				backendWs.readyState !== WebSocket.CLOSED &&
+				backendWs.readyState !== WebSocket.CLOSING
+			) {
+				console.log('WSS: Closing backend WS due to client WS closure.');
+				backendWs.close();
+			}
+		});
+		backendWs.on('close', (code, reason) => {
+			const reasonStr = reason.toString();
+			console.log(`WSS Backend WS Closed: ${code} ${reasonStr}`);
+			if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+				console.log('WSS: Closing client WS due to backend WS closure.');
+				clientWs.close(1000, 'Backend connection closed normally');
+			}
+		});
+	});
 });
 
 // --- Start Listening ---

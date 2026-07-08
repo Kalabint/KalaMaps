@@ -1,0 +1,11 @@
+# Shared Ruff config for the Python services (loader/, pruner/, future_position_stats/).
+# Tool version is pinned in requirements-dev.txt and enforced by the pre-commit gate (lint.sh).
+# Drop-in for black (format) + flake8/isort (lint). Run: `ruff check <dirs>` + `ruff format <dirs>`.
+target-version = "py313"
+line-length = 100
+
+[lint]
+# E/W pycodestyle, F pyflakes (real bugs: unused imports/vars, undefined names), I import order.
+# Deliberately lean for a first pass on previously-unlinted code; add UP/B/SIM incrementally.
+select = ["E", "F", "W", "I"]
+ignore = ["E501"] # line length is the formatter's concern, not a lint error

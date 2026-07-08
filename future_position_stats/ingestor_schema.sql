@@ -1,62 +1,123 @@
--- kalamaps_h3_stats: streaming H3 traffic statistics
--- h3_index stored as BIGINT (h3index uint64); cast to h3index type on demand.
--- direction_bin 0-11: H3-aligned 30° bins derived from cell centroid-to-neighbor bearings.
--- time_bin 0-167: day-of-week * 24 + hour (168-bin week resolution).
--- Rollup to coarser time/space via standard SQL SUM + parallel Welford identity.
+-- H3 stats schema (kalamaps_db). See docs/design/h3-light-heavy-mode.md.
+--
+-- Weighting (both modes): n = fix count (sufficiency gate), t = Σ Δt dwell seconds.
+--   sum_speed / m2 / sum_cos / sum_sin are Δt-WEIGHTED, so mean speed = sum_speed / t.
+--   Consumer thresholds gate on n (count); means divide by t.
+-- Modes (fuposta.h3_mode):
+--   heavy → ingestor fills km_h3_stats (fine, per server/device, time_bin[168]) and derives
+--           km_h3_agg + rollups from it. Per-device drill-down + time-of-week available.
+--   light → ingestor fills km_h3_agg directly (no fine head). Cheaper; no 168 / no per-device.
+-- The consumer-facing tables (km_h3_agg + km_h3_agg_all + km_h3_agg_by_dir) are read identically
+-- in both modes; only the map none-path (168) and dashboard tier-1 are heavy-only.
+-- time_bin 0-167 = dow*24 + hour; hour_of_day 0-23 = time_bin % 24; direction_bin 0-11.
 
-CREATE TABLE IF NOT EXISTS public."kalaMaps_h3_Stats" (
+CREATE EXTENSION IF NOT EXISTS h3;
+CREATE EXTENSION IF NOT EXISTS tdigest;
 
-    -- ── Composite Primary Key (Dimensional Space) ────────────────────────────
-    h3_index        BIGINT      NOT NULL,   -- h3index uint64; CAST(h3_index AS h3index) on demand
-    time_bin        SMALLINT    NOT NULL,   -- 0-167: dow*24+hour
-    direction_bin   SMALLINT    NOT NULL,   -- 0-11: H3-aligned 12-bin directional standard
-    device_id       BIGINT      NOT NULL,   -- maps to tc_devices.id
-
-    -- ── Pipeline Metadata (Idempotency & Trust) ──────────────────────────────
-    lowest_fixtime  TIMESTAMP   NOT NULL,   -- oldest ping in this accumulator
-    highest_fixtime TIMESTAMP   NOT NULL,   -- newest ping (freshness / TTL)
-    highest_pos_id  BIGINT      NOT NULL,   -- hard cursor; prevents double-counting on replay
-
-    -- ── Welford Accumulators (Mergeable, Lossless) ───────────────────────────
-    -- FLOAT8 is safe: GPS speeds bounded 0-200 km/h, no cancellation risk
-    n               INT         NOT NULL DEFAULT 0,
-    sum_speed       FLOAT8      NOT NULL DEFAULT 0,   -- km/h
-    m2              FLOAT8      NOT NULL DEFAULT 0,   -- Welford sum-of-squared-deviations
-    sum_cos         FLOAT8      NOT NULL DEFAULT 0,   -- heading X-vector (cos of course)
-    sum_sin         FLOAT8      NOT NULL DEFAULT 0,   -- heading Y-vector (sin of course)
-
-    -- ── Probabilistic State (tdigest, compression=100) ───────────────────────
-    -- Merged in the streaming upsert alongside Welford accumulators.
-    -- Query with: tdigest_percentile(tdigest(t_digest_state), ARRAY[0.25,0.5,0.75])
+-- ── Heavy head (heavy mode only) ────────────────────────────────────────────
+-- Fine per-(server,device) grain: time_bin[168] + direction. server_id keeps overlapping
+-- Traccar device ids across instances separate. Read only by the heavy-only consumers
+-- (map 168 scrubber, dashboard tier-1, per-device drill-down) and as the source the agg
+-- derives from in heavy mode.
+CREATE TABLE IF NOT EXISTS km_h3_stats (
+    server_id       TEXT        NOT NULL DEFAULT 'traccar',
+    h3_index        BIGINT      NOT NULL,
+    time_bin        SMALLINT    NOT NULL,        -- 0-167
+    direction_bin   SMALLINT    NOT NULL,        -- 0-11
+    device_id       BIGINT      NOT NULL,
+    n               INT         NOT NULL DEFAULT 0,   -- fix count (gate)
+    t               FLOAT8      NOT NULL DEFAULT 0,   -- Σ Δt dwell seconds (weight)
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,   -- Σ speed_kmh·Δt
+    m2              FLOAT8      NOT NULL DEFAULT 0,   -- Δt-weighted M2
+    sum_cos         FLOAT8      NOT NULL DEFAULT 0,   -- Σ cos·Δt
+    sum_sin         FLOAT8      NOT NULL DEFAULT 0,   -- Σ sin·Δt
+    lowest_fixtime  TIMESTAMP   NOT NULL,
+    highest_fixtime TIMESTAMP   NOT NULL,
+    highest_pos_id  BIGINT      NOT NULL,             -- audit; cursor is system_cursors
     t_digest_state  tdigest,
-
-    PRIMARY KEY (h3_index, time_bin, direction_bin, device_id)
+    PRIMARY KEY (server_id, h3_index, time_bin, direction_bin, device_id)
 );
 
--- Cursor table: single row per named worker, stores the resume point.
-CREATE TABLE IF NOT EXISTS public.system_cursors (
-    worker_name     VARCHAR(50) PRIMARY KEY,
-    last_pos_id     BIGINT      NOT NULL DEFAULT 0
+-- ── Consumer-facing aggregate (always present) ──────────────────────────────
+-- device/server-blind, hour-of-day grain. In light the ingestor injects here directly;
+-- in heavy it is derived from km_h3_stats per tick. All common consumers read this:
+-- exact-cell (route-eta, dashboard) by h3_index; res12 all-view by h3_index; day-view by
+-- (hour_of_day, parent cell). Lower-res / all-default reads hit the rollups below.
+CREATE TABLE IF NOT EXISTS km_h3_agg (
+    h3_index        BIGINT      NOT NULL,
+    hour_of_day     SMALLINT    NOT NULL,        -- 0-23
+    direction_bin   SMALLINT    NOT NULL,        -- 0-11
+    n               INT         NOT NULL DEFAULT 0,
+    t               FLOAT8      NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    m2              FLOAT8      NOT NULL DEFAULT 0,
+    sum_cos         FLOAT8      NOT NULL DEFAULT 0,
+    sum_sin         FLOAT8      NOT NULL DEFAULT 0,
+    lowest_fixtime  TIMESTAMP   NOT NULL,
+    highest_fixtime TIMESTAMP   NOT NULL,
+    t_digest_state  tdigest,
+    PRIMARY KEY (h3_index, hour_of_day, direction_bin)
+);
+-- day-view viewport reads at the fast zooms (z8/z10): hour filter + parent-cell match
+CREATE INDEX IF NOT EXISTS idx_km_h3_agg_hour_r8
+    ON km_h3_agg (hour_of_day, h3_cell_to_parent(h3_index::h3index, 8));
+CREATE INDEX IF NOT EXISTS idx_km_h3_agg_hour_r10
+    ON km_h3_agg (hour_of_day, h3_cell_to_parent(h3_index::h3index, 10));
+
+-- ── Coarse rollups (always present) ─────────────────────────────────────────
+-- One row per coarse cell, collapsed for low-zoom viewport tiles and speed-lookup's flood.
+-- Consolidated by a `resolution` column instead of one table per _rN.
+--   km_h3_agg_all     — Σ over hour+dir (the all/all default + speed-lookup all_r8/r10)
+--   km_h3_agg_by_dir  — Σ over hour, keep direction (speed-lookup by_dir_r10)
+-- Resolutions materialised: 2,4,6,8,10 (r12 = km_h3_agg by h3_index directly).
+CREATE TABLE IF NOT EXISTS km_h3_agg_all (
+    resolution      SMALLINT    NOT NULL,        -- 2,4,6,8,10
+    cell            BIGINT      NOT NULL,         -- h3_cell_to_parent(h3_index, resolution)
+    n               INT         NOT NULL DEFAULT 0,
+    t               FLOAT8      NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    m2              FLOAT8      NOT NULL DEFAULT 0,   -- speed-lookup cv²
+    t_digest_state  tdigest,
+    PRIMARY KEY (resolution, cell)
+);
+CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
+    resolution      SMALLINT    NOT NULL,        -- 10 for now
+    direction_bin   SMALLINT    NOT NULL,
+    cell            BIGINT      NOT NULL,
+    n               INT         NOT NULL DEFAULT 0,
+    t               FLOAT8      NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    PRIMARY KEY (resolution, direction_bin, cell)
 );
 
--- ── Derived queries (no materialisation needed) ───────────────────────────────
---
--- Read-time stats from any accumulator row:
---   mean_speed   = sum_speed / n
---   variance     = m2 / n
---   stddev       = sqrt(m2 / n)
---   mean_heading = degrees(atan2(sum_sin, sum_cos))
---   R_bar        = sqrt(sum_cos^2 + sum_sin^2) / n   (von Mises concentration)
---
--- Rollup r12 → r10 (same H3 class, 0° rotation):
---   SELECT h3_cell_to_parent(h3_index::h3index, 10) AS h3_index_r10,
---          time_bin, direction_bin,
---          SUM(n), SUM(sum_speed),
---          SUM(m2) + SUM(sum_speed*sum_speed/NULLIF(n,0))
---            - SUM(sum_speed)^2 / NULLIF(SUM(n),0)  AS m2,
---          SUM(sum_cos), SUM(sum_sin)
---   FROM public.kalamaps_h3_stats
---   GROUP BY 1, 2, 3;
---
--- ALL_DEVICES aggregate:
---   GROUP BY h3_index, time_bin, direction_bin   (drop device_id)
+-- ── Forward-compat accumulators (line-hex occupancy + acceleration) ──────────
+-- Additive (merge by '+', like sum_speed), default 0 so they are INERT until the
+-- line-integrated ingestor path populates them — adding them now means that path never
+-- needs a schema rebuild. Idempotent ADD COLUMN IF NOT EXISTS = fast metadata-only add on
+-- the existing tables. Derivations: Edie space-mean = sum_dist / t; mean accel =
+-- sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below
+-- the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+DO $$
+DECLARE tbl text;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all'] LOOP
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_dist  FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a_dt  FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a2_dt FLOAT8 NOT NULL DEFAULT 0', tbl);
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS brake_t   FLOAT8 NOT NULL DEFAULT 0', tbl);
+    END LOOP;
+    EXECUTE 'ALTER TABLE km_h3_agg_by_dir ADD COLUMN IF NOT EXISTS sum_dist FLOAT8 NOT NULL DEFAULT 0';
+END $$;
+
+-- ── Per-(server,device) ingestion cursor ────────────────────────────────────
+-- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
+-- backfilled low ids) AND per server (two instances' id spaces overlap). One contiguous
+-- ascending id stream per (server,device), so no dual front. The cursor's last_pos_id is a
+-- presence marker for reconcile; last_pos_id IS the ingest progress (a km_pruned id).
+CREATE TABLE IF NOT EXISTS system_cursors (
+    worker_name     VARCHAR(50) NOT NULL,
+    server_id       TEXT        NOT NULL DEFAULT 'traccar',
+    device_id       BIGINT      NOT NULL DEFAULT 0,
+    last_pos_id     BIGINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (worker_name, server_id, device_id)
+);

@@ -1,0 +1,260 @@
+"""
+Pruner algorithm core: the two-state machine and the nested dither chain,
+adapted to the service: emit kind-tagged points and assign the two LOD axes per the
+data-plane contract (docs/design/contracts.md).
+
+Two outputs per kept point:
+  - kind:    0 = movement, 1 = dwell keepalive bead
+  - d_level: coarsest DISTANCE tier the point survives (0 = coarsest .. 8 = finest)
+  - t_level: coarsest TIME cadence a bead satisfies (movement points = None)
+
+The robust machine and the distance dither chain are corpus-validated.
+The TIME chain for t_level is the one piece without a reference
+experiment behind it — same chained construction,
+T instead of D.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections import deque
+from dataclasses import dataclass
+from statistics import median
+from typing import NamedTuple
+
+
+class Point(NamedTuple):
+    id: int
+    t: float  # epoch seconds
+    lon: float
+    lat: float
+    speed: float  # km/h (converted from DB knots ×1.852 at the loader/source)
+    acc: float = 0.0  # reported accuracy metres (0 = absent) — despike's P0
+
+
+_R = 6371008.8  # matches PostGIS ST_DistanceSphere
+
+
+def haversine(a: Point, b: Point) -> float:
+    p1, p2 = math.radians(a.lat), math.radians(b.lat)
+    dphi = math.radians(b.lat - a.lat)
+    dlmb = math.radians(b.lon - a.lon)
+    h = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
+    return _R * 2 * math.asin(math.sqrt(h))
+
+
+def _m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    x = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return _R * 2 * math.asin(math.sqrt(x))
+
+
+@dataclass
+class RobustConfig:
+    # The L8 (finest) base pass uses the validated robust config.
+    decimate_m: float = 8.0
+    min_scatter_m: float = 8.0
+    confirm_k: float = 4.0
+    persist_sec: float = 300.0
+    exit_budget_m: float = math.inf
+    calm_sec: float = 0.0
+    freeze_exit_ref: bool = True
+    sustained_speed: bool = True
+    confident_calm: bool = True
+    settle_sec: float = 60.0
+    window_sec: float = 180.0
+    speed_gate_kmh: float = 2.778
+    keepalive_sec: float = 3840.0  # ~64 min = the finest tier's T
+
+
+# kept point: (Point, kind, represented) — kind 0=movement 1=bead; represented =
+# input fixes this keep stands for (decimated points since the previous keep)
+class Kept(NamedTuple):
+    p: Point
+    kind: int
+    represented: int = 0
+
+
+def prune(points, cfg: RobustConfig) -> list[Kept]:
+    """Robust two-state machine. Position-preserving: emits
+    only original fixes, tagged movement (0) or keepalive bead (1)."""
+    if not points:
+        return []
+
+    out: list[Kept] = [Kept(points[0], 0)]
+    last = points[0]
+    state = "STOPPED"
+    win = deque([points[0]])
+    pending: list = []
+    reserve = cfg.exit_budget_m
+    calm_since = None
+
+    for cur in points[1:]:
+        if state == "STOPPED":
+            win.append(cur)
+            while len(win) > 1 and cur.t - win[0].t > cfg.window_sec:
+                win.popleft()
+            clat = median(p.lat for p in win)
+            clon = median(p.lon for p in win)
+            scat = max(cfg.min_scatter_m, median(_m(p.lat, p.lon, clat, clon) for p in win))
+            bar = cfg.confirm_k * scat
+            if not pending or not cfg.freeze_exit_ref:
+                f_lat, f_lon, f_bar = clat, clon, bar
+            d = _m(cur.lat, cur.lon, f_lat, f_lon)
+
+            if cur.t - last.t > cfg.keepalive_sec:
+                out.append(Kept(cur, 1))
+                last = cur
+
+            active = d > f_bar or (cfg.speed_gate_kmh > 0.0 and cur.speed > cfg.speed_gate_kmh)
+            if active:
+                calm_since = None
+                pending.append(cur)
+                if d > bar:
+                    reserve -= min(d - bar, cfg.exit_budget_m / 2)
+                if reserve <= 0 or cur.t - pending[0].t >= cfg.persist_sec:
+                    if cfg.speed_gate_kmh <= 0.0:
+                        moved = True
+                    elif cfg.sustained_speed:
+                        moved = (
+                            sorted(p.speed for p in pending)[len(pending) // 2] > cfg.speed_gate_kmh
+                        )
+                    else:
+                        moved = any(p.speed > cfg.speed_gate_kmh for p in pending)
+                    if moved:
+                        for p in pending:
+                            if _m(p.lat, p.lon, last.lat, last.lon) > cfg.decimate_m:
+                                out.append(Kept(p, 0))
+                                last = p
+                        if last.id != cur.id:
+                            out.append(Kept(cur, 0))
+                            last = cur
+                        state = "MOVING"
+                        win = deque([cur])
+                        pending = []
+                    else:
+                        pending = []
+                    reserve = cfg.exit_budget_m
+            else:
+                if calm_since is None:
+                    calm_since = cur.t
+                quiet = (
+                    not cfg.confident_calm
+                    or cfg.speed_gate_kmh <= 0.0
+                    or median(p.speed for p in win) < cfg.speed_gate_kmh
+                )
+                if quiet and cur.t - calm_since >= cfg.calm_sec:
+                    pending = []
+                    reserve = cfg.exit_budget_m
+        else:  # MOVING
+            if _m(cur.lat, cur.lon, last.lat, last.lon) > cfg.decimate_m:
+                out.append(Kept(cur, 0))
+                last = cur
+            win.append(cur)
+            while len(win) > 1 and cur.t - win[0].t > cfg.settle_sec:
+                win.popleft()
+            if cur.t - win[0].t >= cfg.settle_sec:
+                slat = median(p.lat for p in win)
+                slon = median(p.lon for p in win)
+                if max(_m(p.lat, p.lon, slat, slon) for p in win) < cfg.min_scatter_m:
+                    if last.id != cur.id:
+                        out.append(Kept(cur, 0))
+                        last = cur
+                    state = "STOPPED"
+                    pending = []
+                    reserve = cfg.exit_budget_m
+
+    # A fix can be emitted twice in one iteration — a keepalive bead that then
+    # confirms a movement onset. Harmless in a plot consumer, but
+    # km_pruned is PK'd on (deviceid, id); keep the last occurrence (movement
+    # over bead), preserving fixtime order.
+    last_idx = {}
+    for i, k in enumerate(out):
+        last_idx[k.p.id] = i
+    kept = [k for i, k in enumerate(out) if last_idx[k.p.id] == i]
+
+    # represented count: input fixes each keep stands for — the run of decimated
+    # points since the previous keep. Sum(represented+1) over any range == that
+    # range's input-point count, so a consumer reconstructs source density and
+    # verifies completeness from km_pruned alone (the legacy plpgsql `skipped_points`,
+    # here deterministic — no random representative). NOTE: counted over prune()'s
+    # input window; exact per-commit-band counts ride on the batch==incremental rework.
+    kind_by_id = {k.p.id: k.kind for k in kept}
+    out2, skipped = [], 0
+    for p in points:
+        kind = kind_by_id.get(p.id)
+        if kind is None:
+            skipped += 1
+        else:
+            out2.append(Kept(p, kind, skipped))
+            skipped = 0
+    return out2
+
+
+def _dither_decimate(pts, D):
+    """Coarser tier FROM a finer tier: seeded-dither
+    representative per >D bucket. Subset property by construction; deterministic
+    because the RNG is seeded from the anchor's id (intrinsic data)."""
+    if not pts:
+        return []
+    out = [pts[0]]
+    last = pts[0]
+    bucket = []
+    for p in pts[1:]:
+        bucket.append(p)
+        if haversine(p, last) > D:
+            pick = random.Random(last.id).choice(bucket)
+            out.append(pick)
+            last = pick
+            bucket = []
+    return out
+
+
+def assign_levels(kept: list[Kept], tiers):
+    """Compute (d_level, t_level) per kept point from the km_tiers pyramid.
+
+    tiers: list of dicts/rows with keys lod_level, distance_m, time_min, sorted
+    so index 0 = coarsest (largest distance). 0 = coarsest .. 8 = finest.
+
+    Returns dict id -> (d_level, t_level). d_level is set for every point (the
+    coarsest distance tier it survives via the nested dither chain). t_level is
+    set only for keepalive beads (kind 1), via the analogous time chain;
+    movement points get t_level = None.
+    """
+    tiers = sorted(tiers, key=lambda r: r["lod_level"])  # 0=coarsest .. 8=finest
+    finest = tiers[-1]["lod_level"]
+    pts = [k.p for k in kept]
+
+    # ── distance chain: every point starts at the finest level, then each
+    # coarser tier decimates the one below; a point's d_level ends as the
+    # coarsest tier it survives to.
+    d_level = {p.id: finest for p in pts}
+    cur = pts
+    for tier in reversed(tiers[:-1]):  # finest-1 .. coarsest
+        cur = _dither_decimate(cur, tier["distance_m"])
+        for p in cur:
+            d_level[p.id] = tier["lod_level"]
+
+    # ── time chain (beads only): the analogous cadence decimation on dwell
+    # keepalive beads. base cadence = finest tier's T; a bead's t_level is the
+    # coarsest tier whose time spacing it satisfies.
+    t_level = {}
+    beads = [k.p for k in kept if k.kind == 1]
+    cur_b = beads
+    # finest first so every bead gets at least the finest t_level, then coarsen
+    for tier in reversed(tiers):
+        T = tier["time_min"] * 60.0
+        keep = []
+        last_t = None
+        for b in cur_b:
+            if last_t is None or b.t - last_t >= T:
+                keep.append(b)
+                last_t = b.t
+        for b in keep:
+            t_level[b.id] = tier["lod_level"]
+        cur_b = keep
+
+    return {p.id: (d_level[p.id], t_level.get(p.id)) for p in pts}

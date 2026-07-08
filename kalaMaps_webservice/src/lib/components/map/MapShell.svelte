@@ -72,4 +72,27 @@
 		position: absolute;
 		inset: 0;
 	}
+
+	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the
+	   maplibre control containers clear of them. */
+	@media (max-width: 1023px) {
+		.map-container :global(.maplibregl-ctrl-top-left),
+		.map-container :global(.maplibregl-ctrl-top-right) {
+			top: 56px;
+		}
+		.map-container :global(.maplibregl-ctrl-bottom-left),
+		.map-container :global(.maplibregl-ctrl-bottom-right) {
+			bottom: 56px;
+		}
+	}
+
+	/* ≥1024px the scale lives bottom-left (mapInit) — clear of the floating
+	   sidebar column (pages with a wider one override --sidebar-width) and
+	   raised level with the sidebar's bottom-menu row, not the viewport edge. */
+	@media (min-width: 1024px) {
+		.map-container :global(.maplibregl-ctrl-bottom-left) {
+			left: var(--sidebar-width, 400px);
+			bottom: 20px;
+		}
+	}
 </style>

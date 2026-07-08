@@ -9,11 +9,12 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
-	import { setViewportManager } from '$lib/utils/live/deviceFollower';
+	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
@@ -40,9 +41,10 @@
 	}
 	interface PageData {
 		user: SessionUser;
-		devices: { id: number; name: string }[];
+		devices: { serverId: string; id: number; name: string }[];
+		serverNames?: Record<string, string>;
 		layerConfig: LayerConfig[];
-		mapDefaults?: { latitude: number | null; longitude: number | null; zoom: number | null };
+		mapDefaults: { latitude: number; longitude: number; zoom: number };
 	}
 	export let data: PageData;
 
@@ -77,7 +79,21 @@
 	}
 
 	// ── Device / date selection ───────────────────────────────────────────────
-	let selectedDeviceId: number | null = data.devices[0]?.id ?? null;
+	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
+	// two servers stays distinct; the API gets ?server= plus the numeric id.
+	let selectedDeviceKey: string | null = data.devices[0]
+		? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
+		: null;
+
+	// Devices grouped under their server, for the dropdown's <optgroup>s.
+	$: deviceGroups = [...groupDevicesByServer(data.devices).entries()]
+		.map(([serverId, devs]) => ({ label: data.serverNames?.[serverId] || serverId, devices: devs }))
+		.sort((a, b) => a.label.localeCompare(b.label));
+	function groupDevicesByServer(list: PageData['devices']): Map<string, PageData['devices']> {
+		const m = new Map<string, PageData['devices']>();
+		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
+		return m;
+	}
 
 	const _today = new Date();
 	let tStart: Date = new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
@@ -123,14 +139,15 @@
 	let map: maplibregl.Map | null = null;
 
 	async function loadOverview() {
-		if (!selectedDeviceId) return;
+		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+		if (!ref) return;
 		if (overviewController) overviewController.abort();
 		overviewController = new AbortController();
 		loading = true;
 		loadError = '';
 		try {
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
 				{ credentials: 'include', signal: overviewController.signal }
 			);
 			if (!res.ok) {
@@ -158,7 +175,8 @@
 	}
 
 	async function loadInner(cursorTs: number, zoom?: number) {
-		if (!selectedDeviceId || coarsePositions.length === 0) return;
+		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+		if (!ref || coarsePositions.length === 0) return;
 		if (innerController) innerController.abort();
 		innerController = new AbortController();
 		innerLoading = true;
@@ -171,7 +189,7 @@
 
 		try {
 			const res = await fetch(
-				`/api/trip-replay/${selectedDeviceId}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
 				{ credentials: 'include', signal: innerController.signal }
 			);
 			if (!res.ok) return;
@@ -214,6 +232,12 @@
 	let currentIndex = 0;
 	let playing = false;
 	let speedMult = 1;
+	// Gap fast-forward: a segment longer than GAP_MIN_MS counts as a data gap (device not
+	// reporting). When skipGaps is on, it is crossed in at most GAP_MAX_WALL_MS of wall-clock
+	// regardless of speedMult — but never slower than the user's chosen speed.
+	let skipGaps = true;
+	const GAP_MIN_MS = 60 * 1000;
+	const GAP_MAX_WALL_MS = 15 * 1000;
 	let playheadTs = 0;
 	let lastTickAt: number | null = null;
 	let rafHandle: number | null = null;
@@ -261,7 +285,15 @@
 	function tick(now: number) {
 		if (!playing) return;
 		if (lastTickAt !== null) {
-			playheadTs += (now - lastTickAt) * speedMult;
+			let mult = speedMult;
+			if (skipGaps) {
+				const b = positions[currentIndex + 1];
+				const seg = b ? b.ts - positions[currentIndex].ts : 0;
+				// The multiplier that covers `seg` within the budget is seg / budget; take the
+				// larger so a gap caps at GAP_MAX_WALL_MS without ever slowing normal playback.
+				if (seg > GAP_MIN_MS) mult = Math.max(speedMult, seg / GAP_MAX_WALL_MS);
+			}
+			playheadTs += (now - lastTickAt) * mult;
 
 			while (currentIndex < positions.length - 1 && positions[currentIndex + 1].ts <= playheadTs) {
 				currentIndex++;
@@ -398,6 +430,12 @@
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
+	// Progress bar spans the loaded data extent (first..last fix), not the requested query
+	// window — so the thumb sits on a real fix at both ends, with no dead zones when the
+	// window is wider than the data (e.g. the device was off for part of it).
+	$: barStartTs = positions.length ? positions[0].ts : tStart.getTime();
+	$: barEndTs = positions.length ? positions[positions.length - 1].ts : tEnd.getTime();
+
 	$: deckLayerConfigs =
 		positions.length < 2
 			? []
@@ -465,11 +503,10 @@
 				];
 
 	// ── Map setup ─────────────────────────────────────────────────────────────
-	const SAFE_DEFAULT = { longitude: 8.54, latitude: 47.378, zoom: 10 };
 	const defaultView = {
-		longitude: data.mapDefaults?.longitude ?? SAFE_DEFAULT.longitude,
-		latitude: data.mapDefaults?.latitude ?? SAFE_DEFAULT.latitude,
-		zoom: data.mapDefaults?.zoom ?? SAFE_DEFAULT.zoom,
+		longitude: data.mapDefaults.longitude,
+		latitude: data.mapDefaults.latitude,
+		zoom: data.mapDefaults.zoom,
 		pitch: 0,
 		bearing: 0
 	};
@@ -480,7 +517,6 @@
 	function setupMap(m: maplibregl.Map): () => void {
 		map = m;
 		viewportManager = new ViewportManager(m, initialViewState);
-		setViewportManager(viewportManager);
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
@@ -567,6 +603,10 @@
 	}
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Trip Replay</title>
+</svelte:head>
+
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(map)}
 		{#if map}
@@ -574,7 +614,7 @@
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} />
 		{#if fupostaOpen}
-			<FuturePositionStats replayPos={fupostaPos} />
+			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
 		{/if}
 	{/snippet}
 
@@ -605,9 +645,15 @@
 			<div class="panel-scroll">
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
-					<select id="device-select" class="select" bind:value={selectedDeviceId}>
-						{#each data.devices as d (d.id)}
-							<option value={d.id}>{d.name}</option>
+					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
+						{#each deviceGroups as g (g.label)}
+							<optgroup label={g.label}>
+								{#each g.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
+									<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
+										>{d.name}</option
+									>
+								{/each}
+							</optgroup>
 						{/each}
 					</select>
 				</div>
@@ -616,7 +662,11 @@
 					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
 				</div>
 
-				<button class="load-btn" on:click={() => loadAll()} disabled={loading || !selectedDeviceId}>
+				<button
+					class="load-btn"
+					on:click={() => loadAll()}
+					disabled={loading || !selectedDeviceKey}
+				>
 					{#if loading}Loading…{:else}Load Trip{/if}
 				</button>
 
@@ -652,14 +702,14 @@
 							min="0"
 							max="1"
 							step="0.0001"
-							value={tEnd > tStart
-								? (playheadTs - tStart.getTime()) / (tEnd.getTime() - tStart.getTime())
+							value={barEndTs > barStartTs
+								? (playheadTs - barStartTs) / (barEndTs - barStartTs)
 								: 0}
 							class="slider"
 							on:input={(e) => {
 								stopPlay();
-								const t0 = tStart.getTime();
-								const t1 = tEnd.getTime();
+								const t0 = barStartTs;
+								const t1 = barEndTs;
 								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
 								if (scrubDebounce) clearTimeout(scrubDebounce);
 								scrubDebounce = setTimeout(() => {
@@ -713,6 +763,11 @@
 						</div>
 					</div>
 
+					<label class="gap-toggle">
+						<input type="checkbox" bind:checked={skipGaps} />
+						<span>Skip data gaps (max 15s)</span>
+					</label>
+
 					<div class="progress-text">
 						{currentIndex + 1} / {positions.length}
 					</div>
@@ -733,7 +788,7 @@
 		{/snippet}
 
 		{#snippet bottom()}
-			<BottomMenu anchored routing={false} />
+			<BottomMenu anchored />
 		{/snippet}
 	</SidebarLayout>
 </MapShell>
@@ -962,6 +1017,21 @@
 		color: #555;
 		text-align: right;
 		margin-bottom: 8px;
+	}
+
+	.gap-toggle {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 11px;
+		color: #555;
+		margin-bottom: 6px;
+		cursor: pointer;
+		user-select: none;
+	}
+
+	.gap-toggle input {
+		cursor: pointer;
 	}
 
 	.legend-bar {

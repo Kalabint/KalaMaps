@@ -1,21 +1,18 @@
+import { isValidRedirectPath } from '$lib/server/security/redirect';
 import { redirect, error, isRedirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { oidcConfig, getOidcDiscovery, toInternalUrl } from '$lib/config';
-
-/**
- * Validates that a redirect path is safe (relative path within the application).
- * Prevents open redirect attacks by rejecting absolute URLs and protocol schemes.
- */
-function isValidRedirectPath(path: string | null): boolean {
-	if (!path) return false;
-	if (!path.startsWith('/')) return false;
-	if (path.startsWith('//')) return false;
-	if (/^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(path)) return false;
-	return true;
-}
+import { traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
+import { resolveOidcConfig } from '$lib/server/connections';
+import { logger } from '$lib/logger';
+import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/security/session';
+import { upsertOidcUser } from '$lib/server/users';
+import { getEffectiveSetting } from '$lib/server/settings';
+import { importDevicesForUser } from '$lib/server/devices';
+import { audit } from '$lib/server/security/audit';
 
 export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
-	if (!oidcConfig.enabled) {
+	const oidc = await resolveOidcConfig();
+	if (!oidc.enabled) {
 		throw error(404, 'OIDC is not enabled');
 	}
 
@@ -46,12 +43,10 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	cookies.delete('oidc_state', { path: '/' });
 
 	try {
-		const credentials = Buffer.from(`${oidcConfig.clientId}:${oidcConfig.clientSecret}`).toString(
-			'base64'
-		);
+		const credentials = Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString('base64');
 
-		const discovery = await getOidcDiscovery();
-		const tokenEndpoint = toInternalUrl(discovery.token_endpoint);
+		const discovery = await getOidcDiscovery(oidc.internalBase);
+		const tokenEndpoint = toInternalUrl(discovery.token_endpoint, oidc.issuer, oidc.internalBase);
 
 		// Exchange authorization code for access token
 		const tokenResponse = await fetch(tokenEndpoint, {
@@ -63,8 +58,8 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			body: new URLSearchParams({
 				grant_type: 'authorization_code',
 				code: code,
-				redirect_uri: oidcConfig.redirectUri,
-				client_id: oidcConfig.clientId
+				redirect_uri: oidc.redirectUri,
+				client_id: oidc.clientId
 			}).toString()
 		});
 
@@ -98,14 +93,94 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			);
 		}
 
-		// Store the OIDC access token - it will be used as Bearer token for Traccar API calls
-		cookies.set('traccar_token', accessToken, {
-			path: '/',
-			httpOnly: true,
-			secure: process.env.NODE_ENV === 'production',
-			sameSite: 'lax',
-			maxAge: 60 * 60 * 24 * 7
+		// Fetch the user profile from the OIDC userinfo endpoint
+		const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint, oidc.issuer, oidc.internalBase);
+		const userInfoResponse = await fetch(userInfoUrl, {
+			headers: { Authorization: `Bearer ${accessToken}` }
 		});
+		if (!userInfoResponse.ok) {
+			throw redirect(
+				303,
+				'/?error=' + encodeURIComponent('Could not fetch your user profile. Please try again.')
+			);
+		}
+		const profile: { sub: string; name?: string; email?: string } = await userInfoResponse.json();
+
+		// Provision (or refresh) the local account in km_users
+		const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
+		const user = await upsertOidcUser(
+			{
+				issuer: oidc.issuer,
+				sub: profile.sub,
+				name: profile.name ?? '',
+				email: profile.email ?? ''
+			},
+			autoEnable
+		);
+
+		if (user.created) {
+			await audit(
+				{ id: user.id, username: `traccar-${profile.sub}` },
+				'oidc-provision',
+				`user:${user.id}`,
+				{
+					pending: user.disabled
+				}
+			);
+		}
+
+		if (user.disabled) {
+			throw redirect(
+				303,
+				'/?error=' +
+					encodeURIComponent('This account is disabled or awaiting administrator approval.')
+			);
+		}
+
+		// Import the user's Traccar devices into km_devices / km_device_access,
+		// from and under the login-provenance connection: the IdP row's REST base
+		// and server_id (env fallback keeps the transitional 'traccar' identity).
+		// Best-effort: a failure here must not block the login.
+		try {
+			const restApiBase = oidc.restApiBase ?? traccarConfig.apiUrl;
+			const serverId = oidc.serverId ?? 'traccar';
+			const devicesResponse = await fetch(`${restApiBase}/devices`, {
+				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+			});
+			if (devicesResponse.ok) {
+				const devices: { id: number; name?: string; lastUpdate?: string | null }[] =
+					await devicesResponse.json();
+				if (Array.isArray(devices)) {
+					await importDevicesForUser(
+						serverId,
+						user.id,
+						devices
+							.filter((d) => d && typeof d.id === 'number')
+							.map((d) => ({
+								id: d.id,
+								name: d.name ?? `Device ${d.id}`,
+								lastUpdate: d.lastUpdate ?? null
+							}))
+					);
+				}
+			} else {
+				logger.warn('OIDC login: device import failed', { status: devicesResponse.status });
+			}
+		} catch (importErr) {
+			logger.warn('OIDC login: device import error', {
+				message: importErr instanceof Error ? importErr.message : String(importErr)
+			});
+		}
+
+		// The KalaMaps session is the sole identity. The Traccar access token is used
+		// here only to import the user's devices (above) and is then discarded — the
+		// live WS relay authenticates upstream with the connection's service token and
+		// filters the feed km-side, so no per-user Traccar credential is persisted.
+		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
+			provider: 'oidc'
+		});
+		const sessionToken = await createSession(user.id);
+		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions);
 
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect') ?? null;

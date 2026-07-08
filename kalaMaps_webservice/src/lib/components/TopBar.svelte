@@ -6,6 +6,10 @@
 
 	export let leftIcon = 'map';
 	export let rightIcon = 'schedule';
+	/** null hides the button; boolean renders it with active state (map only) */
+	export let routing: boolean | null = null;
+	/** null hides the button; boolean renders it with active state (map only, only while following) */
+	export let fuposta: boolean | null = null;
 
 	let isMobileView = false;
 
@@ -28,13 +32,40 @@
 	</button>
 
 	<div class="search-container">
-		<input
-			class="search-input"
-			type="text"
-			placeholder="Search Devices"
-			bind:value={$searchQuery}
-		/>
+		{#if $$slots.center}
+			<!-- Pages without device search (statistics tools) fill this with their own control. -->
+			<slot name="center" />
+		{:else}
+			<input
+				class="search-input"
+				type="text"
+				placeholder="Search Devices"
+				bind:value={$searchQuery}
+			/>
+		{/if}
 	</div>
+
+	{#if routing !== null}
+		<button
+			class="icon-button"
+			class:active={routing}
+			aria-label="Toggle routing"
+			on:click={() => dispatch('toggleRouting')}
+		>
+			<span class="material-icons">directions</span>
+		</button>
+	{/if}
+
+	{#if fuposta !== null}
+		<button
+			class="icon-button"
+			class:active={fuposta}
+			aria-label="Toggle speed statistics"
+			on:click={() => dispatch('toggleFuposta')}
+		>
+			<span class="material-icons">query_stats</span>
+		</button>
+	{/if}
 
 	<button
 		class="icon-button right"
@@ -105,5 +136,8 @@
 
 	.top-bar.mobile .search-input {
 		height: 36px;
+	}
+	.icon-button.active {
+		color: #3b82f6;
 	}
 </style>

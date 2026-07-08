@@ -13,6 +13,7 @@ traccar_server/build/*
 *.log
 dist/
 coverage/
+!**/src/routes/**/coverage/
 .DS_Store
 postgis/upgrade/*
 postgis/trc_logs/*
@@ -37,3 +38,15 @@ postgres-data/*
 postgis/data17*
 
 # MkDocs build output and venv
+
+# build caches / backups
+__pycache__/
+*.bak*
+
+# Python tooling venv (ruff etc.; see requirements-dev.txt)
+.venv/
+
+# Exploratory work (not core to the app)
+
+# network override (external kalamaps_backend) — never deploy
+docker-compose.override.yml

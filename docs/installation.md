@@ -26,7 +26,7 @@ Two `.env` files are required:
 ### Root `.env` (Docker Compose variables)
 
 ```env
-POSTGRES_DB=traccar_db
+POSTGRES_DB=kalamaps_db
 POSTGRES_USER=kalamaps_user
 POSTGRES_PASSWORD=your_secure_password
 ```
@@ -45,10 +45,10 @@ OIDC_CLIENT_ID=kalamaps
 OIDC_CLIENT_SECRET=your_oidc_secret
 OIDC_REDIRECT_URI=http://<your-host-ip>:27155/auth/callback
 
-# Database (internal Docker network — host-published on 5445)
+# Database (internal Docker network — host-published on 5446)
 POSTGRES_HOST=kalamaps_postgis
 POSTGRES_PORT=5432
-POSTGRES_DB=traccar_db
+POSTGRES_DB=kalamaps_db
 POSTGRES_USER=kalamaps_user
 POSTGRES_PASSWORD=your_secure_password
 
@@ -80,23 +80,11 @@ Navigate to `http://<your-host>:27155` and log in with your Traccar credentials.
 
 ## Database initialisation
 
-PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/`. This includes:
+PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and TimescaleDB extensions). The KalaMaps schema itself — `km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables — is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
 
-- PostGIS and H3 extensions
-- Pruned position tables (`kalaMaps_8m_64min` through `kalaMaps_8192m_2048min`)
-- H3 statistics tables and materialized views
-- pg_cron jobs for ongoing refresh
+## Loading data
 
-## Populating historical data
+There is no pg_cron and no manual refresh step — loading is demand-driven per device:
 
-This happens automatically: the pg_cron jobs create and backfill the zoom-level tables on their first run (full history, then incremental updates), and the `future_position_stats` ingestor fills the H3 statistics continuously.
-
-To populate immediately instead of waiting for the first scheduled run, trigger all tiers at once:
-
-```bash
-docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
-```
-
-It runs all nine zoom levels in sequence and echoes progress per table.
-
-> **Planned:** trigger this from the Settings page (see the [Roadmap](roadmap.md)).
+1. On the **Devices** page (under Settings) set a device's coverage to **All** (full history) or **Window** (a rolling recent window). A newly synced device stays disabled until you do this.
+2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **h3 ingestor** fills `km_h3_stats` continuously. Progress shows on the Devices page (the Backfill bar).

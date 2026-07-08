@@ -1,97 +1,107 @@
 services:
-  traccar_server:
-    build:
-      context: ./traccar_server
-      dockerfile: Dockerfile.build
-      additional_contexts:
-        traccar: ./traccar
-    container_name: kalaMaps_traccar_server
-    env_file:
-      - .env
-    environment:
-      - CONFIG_USE_ENVIRONMENT_VARIABLES=true
-      - DATABASE_DRIVER=org.postgresql.Driver
-      - DATABASE_URL=jdbc:postgresql://kalamaps_postgis:5432/traccar_db
-      - DATABASE_USER=${POSTGRES_USER}
-      - DATABASE_PASSWORD=${POSTGRES_PASSWORD}
-    volumes:
-      - ./traccar_server/logs:/opt/traccar/logs
-      - ./traccar_server/config/traccar_config.xml:/opt/traccar/conf/traccar.xml:ro
-      - ./traccar_server/config/changelog-5.9.xml:/opt/traccar/schema/changelog-5.9.xml:ro
-      - ./traccar_server/config/changelog-6.8.0.xml:/opt/traccar/schema/changelog-6.8.0.xml:ro
-      - ./traccar_server/config/changelog-6.11.0.xml:/opt/traccar/schema/changelog-6.11.0.xml:ro
-    ports:
-      - "27889:8082"
-      - "5056:5055"
-    networks:
-      - kalamaps_network
-    healthcheck:
-      test: [ "CMD", "wget", "-q", "--spider", "http://localhost:8082/api/health" ]
-      interval: 30s
-      timeout: 10s
-      start_period: 30s
-      retries: 3
-    depends_on:
-      kalamaps_postgis:
-        condition: service_healthy
-
   kalamaps_postgis:
-    container_name: kalaMaps_postgis
     build: ./postgis/build
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
+      - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
     volumes:
       - ./postgis/data:/var/lib/postgresql/data
       - ./backup:/backup
-    command: ["postgres", "-c", "shared_preload_libraries=timescaledb,pg_cron", "-c", "cron.database_name=traccar_db"]
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb"]
     networks:
       - kalamaps_network
     ports:
-      - "5445:5432"
+      - "5446:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER} -d ${POSTGRES_DB} --timeout=5 --quiet || exit 1"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER:-kalamaps_user} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-    restart: on-failure:3
+    restart: unless-stopped
 
   kalamaps_webservice:
-    container_name: kalamaps_webservice
     build: ./kalaMaps_webservice
     ports:
       - "27155:3000"
     networks:
       - kalamaps_network
+      - kalamaps_backend
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      - NODE_ENV=${NODE_ENV}
+      - NODE_ENV=${NODE_ENV:-development}
+      - POSTGRES_HOST=${POSTGRES_HOST:-kalamaps_postgis}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
+      - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
+      - TRACCAR_URL=${TRACCAR_URL:-http://traccar_server:8082}
     volumes:
       - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
     depends_on:
       - kalamaps_postgis
-      - traccar_server
 
-  future_position_stats:
-    container_name: future_position_stats
+  kalamaps_fuposta:
     build: ./future_position_stats
     env_file:
-      - .env
+      - path: .env
+        required: false
+    environment:
+      - KM_DB=kalamaps_db
     networks:
       - kalamaps_network
     restart: unless-stopped
     depends_on:
       kalamaps_postgis:
         condition: service_healthy
-      traccar_server:
+
+  kalamaps_pruner:
+    build: ./pruner
+    env_file:
+      - path: .env
+        required: false
+    networks:
+      - kalamaps_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5002/health', timeout=5)\""]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      kalamaps_postgis:
+        condition: service_healthy
+
+  kalamaps_loader:
+    build: ./loader
+    env_file:
+      - path: .env
+        required: false
+    networks:
+      - kalamaps_network
+      - kalamaps_backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5003/health', timeout=5)\""]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      kalamaps_postgis:
         condition: service_healthy
 
 networks:
   kalamaps_network:
+    driver: bridge
+  # Hosts with a co-located Traccar re-point this at its shared network via a
+  # docker-compose.override.yml (external: true, name: kalamaps_backend).
+  kalamaps_backend:
     driver: bridge

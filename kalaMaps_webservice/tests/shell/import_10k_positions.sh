@@ -3,7 +3,7 @@
 # Script to import 10k positions from a Traccar dump directly into tc_positions
 # Maps old device IDs to test device IDs (1-5)
 
-DB_CONTAINER="kalaMaps_postgis"
+DB_CONTAINER="kalamaps_postgis"
 DB_USER="kalamaps_user"
 DB_NAME="traccar_db"
 

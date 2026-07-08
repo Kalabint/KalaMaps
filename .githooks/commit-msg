@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Commit messages in this project are plain: subject + body, no trailers.
+#
+# Tooling appends machine trailers that carry no meaning for a reader of this log:
+# a backlink and a generated footer. Both are noise in `git log` and neither
+# survives as a useful reference.
+#
+# Human co-authors and message content are untouched.
+MSG="$1"
+sed -i -E '/^(Claude-Session:|Co-Authored-By:[[:space:]]*Claude|🤖 Generated with|https:\/\/claude\.ai\/code\/)/d' "$MSG"

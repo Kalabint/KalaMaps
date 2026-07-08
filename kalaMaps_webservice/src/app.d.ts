@@ -7,7 +7,6 @@ declare global {
 		// interface Error {}
 		interface Locals {
 			user?: SessionUser;
-			traccarToken?: string;
 		}
 		// interface PageData {}
 		// interface PageState {}

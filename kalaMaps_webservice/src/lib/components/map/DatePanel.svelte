@@ -46,6 +46,7 @@
 
 	/** Synchronously update both local DateInput state and parent $bindable() props. */
 	function setDates(newStart: Date, newEnd: Date) {
+		presetJustSet = true;
 		startVal = newStart;
 		t_start = newStart;
 		endVal = newEnd;
@@ -53,118 +54,81 @@
 	}
 
 	// --- Presets ---
+	// The clicked preset stays marked until the range changes by any OTHER means
+	// (manual date edit, shift buttons). presetJustSet lets the date-change effect
+	// below tell a preset's own writes apart from those.
+	let activePreset: string | null = $state(null);
+	let presetJustSet = false;
+	$effect(() => {
+		void startVal;
+		void endVal;
+		if (presetJustSet) {
+			presetJustSet = false;
+			return;
+		}
+		activePreset = null;
+	});
+
 	function setPreset(unit: 'hours' | 'days', amount: number) {
 		const now = new Date();
 		const start = unit === 'hours' ? subHours(now, amount) : subDays(now, amount);
 		setDates(start, now);
+		activePreset = `${amount}${unit}`;
 	}
 
 	function setToday() {
 		setDates(startOfToday(), endOfToday());
+		activePreset = 'today';
 	}
 
 	function setYesterday() {
 		setDates(startOfYesterday(), endOfYesterday());
+		activePreset = 'yesterday';
 	}
 
 	// All-time preset
 	function setAll() {
 		setDates(new Date(2010, 0, 1), new Date());
+		activePreset = 'all';
 	}
 
-	// --- Shift Entire Range ---
-	function shiftRange(amount: number, unit: 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year') {
+	// --- Shift / adjust helpers ---
+	type AdjustUnit = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
+
+	// One table instead of three copies of a 6-unit ternary ladder.
+	const UNIT_FNS: Record<
+		AdjustUnit,
+		{ add: (d: Date, n: number) => Date; sub: (d: Date, n: number) => Date }
+	> = {
+		minute: { add: addMinutes, sub: subMinutes },
+		hour: { add: addHours, sub: subHours },
+		day: { add: addDays, sub: subDays },
+		week: { add: addWeeks, sub: subWeeks },
+		month: { add: addMonths, sub: subMonths },
+		year: { add: addYears, sub: subYears }
+	};
+	const unitFn = (amount: number, unit: AdjustUnit) =>
+		amount > 0 ? UNIT_FNS[unit].add : UNIT_FNS[unit].sub;
+
+	function shiftRange(amount: number, unit: AdjustUnit) {
 		if (!isValid(startVal) || !isValid(endVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
+		const fn = unitFn(amount, unit);
 		const absAmount = Math.abs(amount);
-		startVal = addFn(startVal, absAmount);
-		endVal = addFn(endVal, absAmount);
+		startVal = fn(startVal, absAmount);
+		endVal = fn(endVal, absAmount);
 	}
 
 	// --- Adjust Start/End Independently ---
-	type AdjustUnit = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year';
-
 	function adjustStartTime(amount: number, unit: AdjustUnit) {
 		if (!isValid(startVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
-		let newStart = addFn(startVal, Math.abs(amount));
+		let newStart = unitFn(amount, unit)(startVal, Math.abs(amount));
 		if (newStart > endVal) newStart = endVal;
 		startVal = newStart;
 	}
 
 	function adjustEndTime(amount: number, unit: AdjustUnit) {
 		if (!isValid(endVal)) return;
-		const addFn =
-			amount > 0
-				? unit === 'minute'
-					? addMinutes
-					: unit === 'hour'
-						? addHours
-						: unit === 'day'
-							? addDays
-							: unit === 'week'
-								? addWeeks
-								: unit === 'month'
-									? addMonths
-									: addYears
-				: unit === 'minute'
-					? subMinutes
-					: unit === 'hour'
-						? subHours
-						: unit === 'day'
-							? subDays
-							: unit === 'week'
-								? subWeeks
-								: unit === 'month'
-									? subMonths
-									: subYears;
-		let newEnd = addFn(endVal, Math.abs(amount));
+		let newEnd = unitFn(amount, unit)(endVal, Math.abs(amount));
 		if (newEnd < startVal) newEnd = startVal;
 		endVal = newEnd;
 	}
@@ -194,7 +158,44 @@
 	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
 		Date Selector
 	</h3>
-	<div class="date-inputs px-4 py-2">
+	<!-- Presets first: the one-tap ranges are the common case; exact dates below. -->
+	<div class="panel-section px-4 py-2">
+		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
+		<div class="panel-controls flex flex-wrap gap-2">
+			<button
+				class="btn-panel"
+				class:active={activePreset === 'today'}
+				onclick={setToday}
+				title="Set range to today (00:00 - 23:59)">Today</button
+			>
+			<button
+				class="btn-panel"
+				class:active={activePreset === 'yesterday'}
+				onclick={setYesterday}
+				title="Set range to yesterday (00:00 - 23:59)">Yesterday</button
+			>
+			<button
+				class="btn-panel"
+				class:active={activePreset === '7days'}
+				onclick={() => setPreset('days', 7)}
+				title="Set range to last 7 days from now">Last 7d</button
+			>
+			<button
+				class="btn-panel"
+				class:active={activePreset === '30days'}
+				onclick={() => setPreset('days', 30)}
+				title="Set range to last month from now">Last month</button
+			>
+			<button
+				class="btn-panel"
+				class:active={activePreset === 'all'}
+				onclick={setAll}
+				title="Set range to 2010-01-01 → now">All</button
+			>
+		</div>
+	</div>
+
+	<div class="date-inputs border-t border-neutral-600 px-4 py-2">
 		<label class="flex items-center justify-between gap-2">
 			Start:
 			<DateInput
@@ -217,32 +218,6 @@
 		</label>
 	</div>
 
-	<!-- Presets -->
-	<div class="panel-section border-t border-neutral-600 px-4 py-2">
-		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
-		<div class="panel-controls flex flex-wrap gap-2">
-			<button class="btn-panel" on:click={setToday} title="Set range to today (00:00 - 23:59)"
-				>Today</button
-			>
-			<button
-				class="btn-panel"
-				on:click={setYesterday}
-				title="Set range to yesterday (00:00 - 23:59)">Yesterday</button
-			>
-			<button
-				class="btn-panel"
-				on:click={() => setPreset('days', 7)}
-				title="Set range to last 7 days from now">Last 7d</button
-			>
-			<button
-				class="btn-panel"
-				on:click={() => setPreset('days', 30)}
-				title="Set range to last month from now">Last month</button
-			>
-			<button class="btn-panel" on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
-		</div>
-	</div>
-
 	<!-- New Shift Controls -->
 	<div class="panel-section border-t border-neutral-600 px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-3">Shift</h4>
@@ -250,8 +225,9 @@
 		<div class="flex justify-center gap-2 mb-2">
 			{#each ['start', 'range', 'end'] as t (t)}
 				<button
-					class="btn-panel px-3 py-1 {target === t ? 'bg-white/20' : ''}"
-					on:click={() => (target = t as 'start' | 'range' | 'end')}
+					class="btn-panel px-3 py-1"
+					class:active={target === t}
+					onclick={() => (target = t as 'start' | 'range' | 'end')}
 				>
 					{t.charAt(0).toUpperCase() + t.slice(1)}
 				</button>
@@ -265,7 +241,7 @@
 						<div class="split-container relative group w-full">
 							<button
 								class="split-button left"
-								on:click={() => {
+								onclick={() => {
 									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = -1;
@@ -277,7 +253,7 @@
 							</button>
 							<button
 								class="split-button right"
-								on:click={() => {
+								onclick={() => {
 									unit = label.toLowerCase() as AdjustUnit;
 									amount = 1;
 									direction = 1;
@@ -393,18 +369,6 @@
 		background: #2a2a2a;
 	}
 
-	.close-button {
-		position: absolute;
-		top: 5px;
-		right: 5px;
-		background: none;
-		border: none;
-		font-size: 18px;
-		cursor: pointer;
-		padding: 0;
-		line-height: 1;
-	}
-
 	.date-inputs {
 		display: flex;
 		flex-direction: column;
@@ -444,13 +408,32 @@
 		flex-wrap: wrap;
 	}
 
-	/* Button style matching DevicePanel */
+	/* Button style matching DevicePanel. Plain CSS: @apply is never processed
+	   here (Tailwind runs from the CDN; component styles skip its compiler). */
 	.btn-panel {
-		@apply px-2 py-1 text-xs font-medium text-white bg-transparent border border-neutral-500 hover:bg-neutral-700 rounded disabled:opacity-50;
+		padding: 4px 8px;
+		font-size: 12px;
+		line-height: 16px;
+		font-weight: 500;
+		color: #fff;
+		background-color: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+	.btn-panel:hover {
+		background-color: #404040;
+	}
+	.btn-panel.active {
+		background-color: rgba(255, 255, 255, 0.2);
+	}
+	.btn-panel:disabled {
+		opacity: 0.5;
 	}
 
 	.panel-controls button {
-		@apply btn-panel flex-1 min-w-[35px];
+		flex: 1 1 0%;
+		min-width: 35px;
 	}
 
 	/* Date inputs dark background */

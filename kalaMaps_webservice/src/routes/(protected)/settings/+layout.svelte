@@ -1,87 +1,139 @@
 <script lang="ts">
+	import './settings.css';
 	import { page } from '$app/state';
+	import { afterNavigate } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
 
-	const settingsNavItems = [
-		{ href: '/settings/map', label: 'Map Settings', icon: '🗺️' },
-		{ href: '/settings/appearance', label: 'Appearance', icon: '🎨' }
-	];
+	export let data;
+
+	// Mobile (≤1023px) drawer state — the sidebar markup below doubles as the
+	// overlay drawer; settings.css switches presentation at the app breakpoint.
+	let menuOpen = false;
+	function closeMenu() {
+		menuOpen = false;
+	}
+	// Safety net for navigations that bypass the nav items (browser back/forward):
+	// the drawer must never stay open over a new page.
+	afterNavigate(closeMenu);
+
+	// Which items appear is decided by the gater (server load, data.nav) — see
+	// $lib/settingsNav. This component only RENDERS that list and fills in live
+	// decorations: the per-service status dots and the dead-worker / disabled-user
+	// badges. Worker telemetry is fetched CLIENT-SIDE so it never blocks navigation.
+	interface SbWorker {
+		name: string;
+		alive: boolean;
+		health?: 'fresh' | 'behind' | 'stale';
+	}
+	let workers: SbWorker[] = [];
+	$: deadWorkers = workers.filter((w) => !w.alive).length;
+
+	async function refreshWorkers() {
+		try {
+			const r = await fetch('/api/status/workers').then((res) => res.json());
+			workers = r.workers ?? [];
+		} catch {
+			/* keep the last-known list on a transient error */
+		}
+	}
+	onMount(() => {
+		if (!data.isAdmin) return;
+		refreshWorkers();
+		const id = setInterval(refreshWorkers, 5000);
+		return () => clearInterval(id);
+	});
 
 	function isActive(href: string): boolean {
-		return page.url.pathname === href;
+		return page.url.pathname === href || page.url.pathname.startsWith(href + '/');
+	}
+
+	function workerDot(svc: string | undefined): 'alive' | 'behind' | 'dead' | 'unknown' {
+		if (!svc) return 'unknown';
+		// fuposta heartbeats as 'fuposta-ingestor'
+		const w = workers.find((x) => x.name === svc || x.name.startsWith(svc + '-'));
+		if (!w) return 'unknown';
+		// fuposta carries a 3-state data-lag health; others use the binary heartbeat alive/dead
+		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
+		return w.alive ? 'alive' : 'dead';
+	}
+
+	function badgeCount(badge: string | undefined): number {
+		if (badge === 'deadWorkers') return deadWorkers;
+		if (badge === 'disabledUsers') return data.sidebar.disabledUsers;
+		return 0;
 	}
 </script>
 
-<div class="settings-layout">
-	<aside class="settings-sidebar">
-		<h2>Settings</h2>
-		<nav>
-			{#each settingsNavItems as { href, label, icon } (href)}
-				<a {href} class:active={isActive(href)}>
-					<span class="icon">{icon}</span>
-					<span class="label">{label}</span>
-				</a>
-			{/each}
-		</nav>
-	</aside>
+<div class="settings-shell">
+	<div class="settings-layout">
+		<header class="settings-mhead">
+			<a class="ibtn" href="/map" title="Back to map"
+				><span class="material-icons">arrow_back</span></a
+			>
+			<span class="title">Settings</span>
+			<button
+				class="ibtn"
+				type="button"
+				aria-label="Open settings menu"
+				aria-expanded={menuOpen}
+				on:click={() => (menuOpen = true)}
+			>
+				<span class="material-icons">menu</span>
+			</button>
+		</header>
 
-	<div class="settings-content">
-		<slot />
+		<button
+			class="sb-backdrop"
+			class:open={menuOpen}
+			type="button"
+			tabindex="-1"
+			aria-label="Close settings menu"
+			on:click={closeMenu}
+		></button>
+
+		<aside class="settings-sb" class:open={menuOpen}>
+			<div class="sb-head">
+				<a class="ibtn" href="/map" title="Back to map"
+					><span class="material-icons">arrow_back</span></a
+				>
+				<span class="title">Settings</span>
+			</div>
+			<div class="sb-list">
+				{#each data.nav as group (group.label ?? 'main')}
+					<div class="sb-group">
+						{#if group.label}
+							<div class="sb-grouplabel">
+								{#if group.icon}<span class="material-icons">{group.icon}</span>{/if}{group.label}
+							</div>
+						{/if}
+						{#each group.items as item (item.href)}
+							<a
+								class="nav-item"
+								href={item.href}
+								class:active={isActive(item.href)}
+								on:click={closeMenu}
+							>
+								{#if item.icon}
+									<span class="material-icons">{item.icon}</span>
+								{:else}
+									<span class="navdot"><span class="sdot {workerDot(item.worker)}"></span></span>
+								{/if}
+								<span class="label">{item.label}</span>
+								{#if item.badge && badgeCount(item.badge) > 0}
+									<span class="badge dead">{badgeCount(item.badge)}</span>
+								{/if}
+							</a>
+						{/each}
+					</div>
+				{/each}
+			</div>
+		</aside>
+
+		<main class="settings-main">
+			<slot />
+		</main>
 	</div>
+	<!-- Mobile only — hidden ≥1024px via settings.css so desktop settings keeps the full-height frame (kit frames). -->
+	<BottomMenu anchored />
 </div>
-
-<style>
-	.settings-layout {
-		display: flex;
-		height: 100%;
-		background-color: #f5f5f5;
-	}
-
-	.settings-sidebar {
-		width: 250px;
-		background-color: white;
-		border-right: 1px solid #e0e0e0;
-		padding: 1.5rem 1rem;
-	}
-
-	.settings-sidebar h2 {
-		font-size: 1.25rem;
-		font-weight: 600;
-		margin: 0 0 1.5rem 0;
-		padding: 0 0.5rem;
-		color: #1a1a1a;
-	}
-
-	.settings-sidebar nav {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-	}
-
-	.settings-sidebar a {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.75rem;
-		color: #666;
-		text-decoration: none;
-		border-radius: 0.375rem;
-		transition: all 0.2s;
-	}
-
-	.settings-sidebar a:hover {
-		background-color: #f5f5f5;
-		color: #1a1a1a;
-	}
-
-	.settings-sidebar a.active {
-		background-color: #f0f0f0;
-		color: #1a1a1a;
-		font-weight: 500;
-	}
-
-	.settings-content {
-		flex: 1;
-		padding: 2rem;
-		overflow-y: auto;
-	}
-</style>

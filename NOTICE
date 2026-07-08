@@ -1,0 +1,13 @@
+KalaMaps
+Copyright 2024-2026 Kalabint
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this project except in compliance with the License. A copy of the License is in
+the LICENSE file at the repository root.
+
+This product:
+  - is a Traccar (https://www.traccar.org/) add-on; Traccar is (c) the Traccar
+    Authors, licensed under the Apache License 2.0.
+  - uses Uber H3 (https://h3geo.org/), (c) Uber Technologies, Apache License 2.0.
+  - depends on MapLibre GL JS (BSD-3-Clause) and deck.gl (MIT), fetched as
+    packages at build time.

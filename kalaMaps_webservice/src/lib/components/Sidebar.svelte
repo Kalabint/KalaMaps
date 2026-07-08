@@ -5,24 +5,28 @@
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
-	import { selectedDeviceIDs as selectedDeviceIDsStore } from '$lib/stores/devices';
+	import { selectedDevices } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
-	import { routingMode } from '$lib/stores/ui';
+	import { routingMode, fupostaVisible } from '$lib/stores/ui';
+	import { followDevice } from '$lib/stores/shared';
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
 
 	let {
 		devices = [],
+		serverNames = {},
 		t_start = $bindable(),
 		t_end = $bindable()
 	}: {
 		devices?: {
+			serverId: string;
 			deviceId?: number;
 			id?: number;
 			name?: string;
 			uniqueId?: string;
 			disabled?: boolean;
 		}[];
+		serverNames?: Record<string, string>;
 		t_start: Date;
 		t_end: Date;
 	} = $props();
@@ -39,22 +43,13 @@
 	);
 
 	function handleSetAll() {
-		selectedDeviceIDsStore.set(devices.map((d) => (d.deviceId ?? d.id) as number));
+		selectedDevices.setAll(
+			devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+		);
 	}
 
 	function handleSetNone() {
-		selectedDeviceIDsStore.set([]);
-	}
-
-	function handleToggleDevice(event: CustomEvent<{ deviceId: number; checked: boolean }>) {
-		const { deviceId, checked } = event.detail;
-		selectedDeviceIDsStore.update((ids) => {
-			if (checked) {
-				return ids.includes(deviceId) ? ids : [...ids, deviceId];
-			} else {
-				return ids.filter((id) => id !== deviceId);
-			}
-		});
+		selectedDevices.clear();
 	}
 
 	onMount(() => {
@@ -76,6 +71,17 @@
 <SidebarLayout {panelOpen}>
 	{#snippet header()}
 		<TopBar
+			routing={$routingMode}
+			fuposta={$followDevice !== null ? $fupostaVisible : null}
+			on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
+			on:toggleRouting={() => {
+				const entering = !get(routingMode);
+				routingMode.update((mode: boolean) => !mode);
+				if (entering) {
+					devicePanelOpen = false;
+					datePanelOpen = false;
+				}
+			}}
 			on:toggleDevices={() => {
 				devicePanelOpen = !devicePanelOpen;
 				if (devicePanelOpen) datePanelOpen = false;
@@ -91,10 +97,10 @@
 		{#if devicePanelOpen}
 			<DevicePanel
 				devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
+				{serverNames}
 				on:close={() => (devicePanelOpen = false)}
 				on:setAll={handleSetAll}
 				on:setNone={handleSetNone}
-				on:toggleDevice={handleToggleDevice}
 			/>
 		{:else if datePanelOpen}
 			<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
@@ -114,15 +120,6 @@
 
 	{#snippet bottom()}
 		<BottomMenu
-			routing={$routingMode}
-			on:toggleRouting={() => {
-				const entering = !get(routingMode);
-				routingMode.update((mode: boolean) => !mode);
-				if (entering) {
-					devicePanelOpen = false;
-					datePanelOpen = false;
-				}
-			}}
 			on:toggleDates={() => {
 				datePanelOpen = !datePanelOpen;
 				if (datePanelOpen) devicePanelOpen = false;

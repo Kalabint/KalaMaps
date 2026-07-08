@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, createEventDispatcher } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { get } from 'svelte/store';
 	import { scaleLinear } from 'd3-scale';
 	import { select } from 'd3-selection';
@@ -14,15 +15,19 @@
 	// instead of live tracking stores. Updated externally at a throttled rate.
 	export let replayPos: { lat: number; lon: number; course: number; speed: number } | null = null;
 
+	const dispatch = createEventDispatcher<{ hide: void }>();
+
 	let isTransparent = false;
-	let isVisible = true;
 
 	function toggleTransparency() {
 		isTransparent = !isTransparent;
 	}
 
+	// dblclick asks the OWNER to hide us. The parent owns visibility — map page
+	// = the `fupostaVisible` store, replay page = its `fupostaOpen` flag — so we
+	// signal intent and keep no visibility state of our own (single source of truth).
 	function hideComponent() {
-		isVisible = false;
+		dispatch('hide');
 	}
 
 	interface BoxplotStats {
@@ -46,6 +51,13 @@
 	let currentSpeed = 0;
 	let lastPlotUpdate = 0;
 
+	// Show a small "no data" symbol (instead of the boxplot) once the backend
+	// returns 404 for enough distinct cells in a row — a single sparse cell
+	// shouldn't blank the stats.
+	let noData = false;
+	const notFoundCells = new Set<string>();
+	const NOT_FOUND_CELL_LIMIT = 5;
+
 	async function fetchApiData(lat: number, lon: number, course: number) {
 		if (isFetching) return;
 		isFetching = true;
@@ -59,7 +71,25 @@
 				apiData = await response.json();
 				// Normalise fuposta v4 response → flat stats object
 				const stats = apiData?.stats ?? apiData?.current ?? null;
-				if (stats) renderBoxplot(stats, currentSpeed);
+				if (stats) {
+					// data is back — clear the no-data streak and resume rendering
+					notFoundCells.clear();
+					// eslint-disable-next-line svelte/infinite-reactive-loop -- async update; noData is not a dependency of any $: block
+					noData = false;
+					renderBoxplot(stats, currentSpeed);
+				}
+			} else if (response.status === 404) {
+				// no stats for this cell; count distinct cells and hide the display
+				// once at least NOT_FOUND_CELL_LIMIT in a row come back empty
+				const body = await response.json().catch(() => ({}));
+				notFoundCells.add(body?.cell ?? `n${notFoundCells.size}`);
+				if (notFoundCells.size >= NOT_FOUND_CELL_LIMIT) {
+					// enough empty cells in a row — drop the plot, show the no-data symbol
+					// eslint-disable-next-line svelte/infinite-reactive-loop -- async update; apiData is not a dependency of any $: block
+					apiData = null;
+					// eslint-disable-next-line svelte/infinite-reactive-loop -- async update; noData is not a dependency of any $: block
+					noData = true;
+				}
 			}
 		} catch (_) {
 			// ignore network errors silently
@@ -79,7 +109,7 @@
 		const { latitude: lat, longitude: lon, course, speed } = latestPosition || {};
 		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
 			return;
-		currentSpeed = speed * 1.852;
+		currentSpeed = speed * KNOTS_TO_KMH;
 		// eslint-disable-next-line svelte/infinite-reactive-loop -- updates apiData/currentSpeed, neither a dependency of the calling $: block
 		fetchApiData(lat, lon, course);
 	}
@@ -96,7 +126,7 @@
 		if (!latestPosition) return;
 		const { speed } = latestPosition || {};
 		if (speed === undefined) return;
-		currentSpeed = speed * 1.852;
+		currentSpeed = speed * KNOTS_TO_KMH;
 		const stats = apiData?.stats ?? apiData?.current ?? null;
 		if (stats) renderBoxplot(stats, currentSpeed);
 	}
@@ -252,7 +282,6 @@
 
 	// Replay mode: fetch when position prop changes (caller throttles the rate)
 	$: if (replayPos) {
-		isVisible = true;
 		currentSpeed = replayPos.speed;
 		fetchApiData(replayPos.lat, replayPos.lon, replayPos.course);
 	}
@@ -260,27 +289,39 @@
 	// Live mode
 	$: if (!replayPos) {
 		if ($followDevice) {
-			isVisible = true;
 			// eslint-disable-next-line svelte/infinite-reactive-loop -- updates non-dependency vars; block depends only on replayPos/$followDevice
 			updateApiData();
 		} else {
 			cleanupBoxplot();
 			apiData = null;
 			currentSpeed = 0;
+			notFoundCells.clear();
+			noData = false;
 		}
 	}
 </script>
 
-{#if (replayPos || $followDevice) && apiData && isVisible}
-	<div
-		class="api-data"
-		class:transparent={isTransparent}
-		class:mobile={$isMobile}
-		on:click={toggleTransparency}
-		on:dblclick|stopPropagation={hideComponent}
-	>
-		<svg id="boxplot"></svg>
-	</div>
+{#if replayPos || $followDevice}
+	{#if apiData}
+		<div
+			class="api-data"
+			class:transparent={isTransparent}
+			class:mobile={$isMobile}
+			role="button"
+			tabindex="0"
+			on:click={toggleTransparency}
+			on:dblclick|stopPropagation={hideComponent}
+			on:keydown={(e) => {
+				if (e.key === 'Enter' || e.key === ' ') toggleTransparency();
+			}}
+		>
+			<svg id="boxplot"></svg>
+		</div>
+	{:else if noData}
+		<div class="no-data-symbol" class:mobile={$isMobile} title="No speed data for this area">
+			<span class="material-icons">search_off</span>
+		</div>
+	{/if}
 {/if}
 
 <style>
@@ -300,17 +341,6 @@
 		z-index: 100;
 	}
 
-	.api-data h3 {
-		margin-bottom: 10px;
-	}
-
-	.api-data pre {
-		background: #f8f8f8;
-		padding: 10px;
-		border-radius: 4px;
-		overflow-x: auto;
-	}
-
 	svg {
 		display: block;
 		margin: 5px auto;
@@ -323,5 +353,29 @@
 	.transparent {
 		background: rgba(255, 255, 255, 0.5);
 		box-shadow: none;
+	}
+
+	.no-data-symbol {
+		position: absolute;
+		top: 30px;
+		right: 60px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 34px;
+		height: 34px;
+		background: #fff;
+		border-radius: 8px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		color: #999;
+		z-index: 100;
+	}
+
+	.no-data-symbol .material-icons {
+		font-size: 22px;
+	}
+
+	.no-data-symbol.mobile {
+		top: 80px;
 	}
 </style>

@@ -1,0 +1,5 @@
+# Revisions to skip in `git blame` (mechanical reformats, not authored changes).
+# Enable locally once:  git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub/GitLab honour this file automatically in their blame views.
+
+# style(python): ruff format + import-sort across loader/pruner/fuposta

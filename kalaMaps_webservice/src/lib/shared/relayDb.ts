@@ -1,0 +1,163 @@
+// DB access for the raw-node WebSocket relay (src/server.ts). That relay is
+// compiled by a bare single-file `tsc src/server.ts` (see package.json "build"),
+// so — exactly like ./cookies.ts — this module MUST stay dependency-free of
+// $lib / $env / SvelteKit: it talks to Postgres directly through `pg` and
+// process.env, mirroring the connection params the app pool uses (dbConfig).
+//
+// It provides precisely what the relay needs on a /ws/traccar upgrade:
+//   - sessionUser(token)     identity from the km_session cookie (DB-validated)
+//   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
+//   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
+
+import { createHash } from 'node:crypto';
+import pg from 'pg';
+
+let _pool: pg.Pool | null = null;
+
+function pool(): pg.Pool {
+	if (!_pool) {
+		// Same host/port/user/password/db keys the app's dbConfig reads. The DB is
+		// bootstrapped by the SvelteKit side (same process) before any login, so the
+		// relay connects straight to KM_DB.
+		_pool = new pg.Pool({
+			host: process.env.POSTGRES_HOST,
+			port: parseInt(process.env.POSTGRES_PORT || '5445', 10),
+			user: process.env.POSTGRES_USER,
+			password: process.env.POSTGRES_PASSWORD,
+			database: process.env.KM_DB || 'kalamaps_db',
+			max: 4,
+			idleTimeoutMillis: 30000
+		});
+		_pool.on('error', (err: Error) => console.error('WSS relay DB pool error:', err.message));
+	}
+	return _pool;
+}
+
+export interface RelayUser {
+	id: number;
+	isAdmin: boolean;
+	/** The OIDC issuer this account was provisioned by; null = local account. */
+	oidcIssuer: string | null;
+}
+
+/**
+ * Validate a km_session token — same sha256 scheme and validity predicate as the
+ * app's security/session.ts (unknown/expired token, disabled or expired user all
+ * return null). Read-only: no sliding-expiry write; the HTTP path owns that.
+ */
+export async function sessionUser(token: string): Promise<RelayUser | null> {
+	const tokenHash = createHash('sha256').update(token).digest('hex');
+	const r = await pool().query(
+		`SELECT u.id, u.is_admin, u.oidc_issuer
+		   FROM km_sessions s
+		   JOIN km_users u ON u.id = s.user_id
+		  WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
+		    AND (u.expires_at IS NULL OR u.expires_at > now())`,
+		[tokenHash]
+	);
+	if (r.rowCount === 0) return null;
+	return {
+		id: Number(r.rows[0].id),
+		isAdmin: r.rows[0].is_admin === true,
+		oidcIssuer: r.rows[0].oidc_issuer ?? null
+	};
+}
+
+export interface RelayTarget {
+	serverId: string;
+	wsUrl: string;
+	/** Traccar REST base WITH /api (loader convention) — same host the ws URL uses. */
+	restApiBase: string;
+	serviceToken: string;
+}
+
+/**
+ * The Traccar data source whose live feed the relay forwards, bound to the
+ * viewer's login provenance: the km_connections row whose oidc_issuer matches
+ * the IdP the user was provisioned by. Local accounts have no remote IdP and
+ * therefore no live upstream (idle socket) — same for an issuer whose row is
+ * disabled or missing data-source creds. The live WS plane is single-upstream;
+ * the multi-server key only spans the DB archive, not the realtime socket (the
+ * client store keys devices by their Traccar-native id, which collides across
+ * servers).
+ *
+ * ws URL: api_url is stored WITH the /api suffix (the loader appends /positions),
+ * so strip a trailing /api and derive <base>/api/socket, http->ws. internal_base
+ * (container-to-container, when set) is preferred over api_url.
+ */
+export async function resolveTraccarRelay(oidcIssuer: string): Promise<RelayTarget | null> {
+	const r = await pool().query(
+		`SELECT server_id, api_url, internal_base, service_token
+		   FROM km_connections
+		  WHERE oidc_issuer = $1
+		    AND enabled AND service_token IS NOT NULL AND service_token <> ''
+		    AND COALESCE(internal_base, api_url) IS NOT NULL
+		  ORDER BY server_id
+		  LIMIT 1`,
+		[oidcIssuer]
+	);
+	if (r.rowCount === 0) return null;
+	return toRelayTarget(r.rows[0]);
+}
+
+/**
+ * Fallback for sessions WITHOUT login provenance (local accounts) or whose
+ * issuer matches no connection row: if there is exactly ONE enabled connection
+ * with a service token, that is the unambiguous live upstream. With several,
+ * refuse — never guess which server's stream a viewer meant (the old
+ * lowest-server_id-wins was rejected for exactly that).
+ */
+export async function resolveSoleTraccarRelay(): Promise<RelayTarget | null> {
+	const r = await pool().query(
+		`SELECT server_id, api_url, internal_base, service_token
+		   FROM km_connections
+		  WHERE enabled AND service_token IS NOT NULL AND service_token <> ''
+		    AND COALESCE(internal_base, api_url) IS NOT NULL
+		  LIMIT 2`
+	);
+	if (r.rowCount !== 1) return null;
+	return toRelayTarget(r.rows[0]);
+}
+
+function toRelayTarget(row: {
+	server_id: string;
+	api_url: string | null;
+	internal_base: string | null;
+	service_token: string;
+}): RelayTarget | null {
+	const base = String(row.internal_base || row.api_url)
+		.replace(/\/+$/, '')
+		.replace(/\/api$/, '');
+	if (!/^https?:\/\//.test(base)) return null;
+	const wsUrl = base.replace(/^http/, 'ws') + '/api/socket';
+	return {
+		serverId: row.server_id,
+		wsUrl,
+		restApiBase: base + '/api',
+		serviceToken: row.service_token
+	};
+}
+
+/**
+ * The Traccar-native device ids the user may see on `serverId`. Returns null for
+ * "all" (admins are unfiltered, matching a Traccar admin's own token). Non-admins
+ * get the allow-set MINUS the block-set (deny-overrides, same as km_device_access).
+ */
+export async function allowedDeviceIds(
+	serverId: string,
+	userId: number,
+	isAdmin: boolean
+): Promise<Set<number> | null> {
+	if (isAdmin) return null;
+	const r = await pool().query(
+		`SELECT device_id, kind FROM km_device_access WHERE server_id = $1 AND user_id = $2`,
+		[serverId, userId]
+	);
+	const allow = new Set<number>();
+	const block = new Set<number>();
+	for (const row of r.rows) {
+		(row.kind === 'block' ? block : allow).add(Number(row.device_id));
+	}
+	for (const b of block) allow.delete(b);
+	return allow;
+}

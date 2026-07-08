@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Derive KALAMAPS_VERSION from git on each commit and write it into the (gitignored)
+# root .env for the services to read. Format: vMAJOR.MINOR.<commits-since-tag>+<short-sha>
+# (semver, from `git describe`). The patch is the commit counter — auto, monotonic, and
+# deterministic (re-derived from history, so it never drifts). Bump MAJOR.MINOR by tagging
+# (e.g. `git tag -a v3.2 -m ...`). Best-effort: never fails the commit.
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+ENV="$root/.env"
+[ -f "$ENV" ] || exit 0
+
+# --long forces TAG-N-gSHA even when sitting on the tag (N=0); --always falls back to a
+# bare short SHA before the first tag exists.
+desc="$(git -C "$root" describe --tags --long --always 2>/dev/null)" || exit 0
+[ -n "$desc" ] || exit 0
+if [[ "$desc" =~ ^(.+)-([0-9]+)-g([0-9a-f]+)$ ]]; then
+	ver="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}+${BASH_REMATCH[3]}"
+else
+	ver="$desc" # no tag reachable yet — just the short sha
+fi
+
+# Full build (with sha) for the System tab; short build (no sha) for the public login
+# footer — PUBLIC_* is the only env SvelteKit exposes to the pre-auth page.
+set_env() { # key value -- replace the line if present, else append
+	if grep -qE "^$1=" "$ENV"; then sed -i "s|^$1=.*|$1=$2|" "$ENV"; else printf '%s=%s\n' "$1" "$2" >>"$ENV"; fi
+}
+set_env KALAMAPS_VERSION "$ver"
+set_env PUBLIC_KALAMAPS_VERSION "${ver%%+*}"
+echo "[post-commit] KALAMAPS_VERSION -> ${ver} (public ${ver%%+*})"

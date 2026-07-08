@@ -1,9 +1,7 @@
 /**
- * Single source of truth for H3 resolution bands.
- *
- * Both the h3-cells tile endpoint and the h3-resolution-config endpoint import
- * from here.  The frontend fetches the config endpoint once and derives the same
- * snap logic client-side — no duplicated constants that can drift.
+ * Single source of truth for H3 resolution bands (h3-cells tile endpoint).
+ * Server-side only: the client no longer snaps zooms — deck's own tile
+ * requests are the URL source of truth (see utils/tileCache.ts).
  */
 
 export interface ResolutionBreakpoint {
@@ -21,11 +19,16 @@ export interface ResolutionBreakpoint {
 }
 
 export const RESOLUTION_BREAKPOINTS: ResolutionBreakpoint[] = [
-	{ maxZoom: 5, resolution: 4, snapZ: -1 },
-	{ maxZoom: 8, resolution: 6, snapZ: 5 },
-	{ maxZoom: 11, resolution: 8, snapZ: 8 },
-	{ maxZoom: 14, resolution: 10, snapZ: 11 },
-	{ maxZoom: 99, resolution: 12, snapZ: 14 }
+	// Shifted one zoom DOWN: finest hexes resolve one z-level SOONER and each
+	// finer res persists one level further out when zooming out. Cost: the low end of each
+	// band enumerates ~4x more cells — measured worst case res 12 on a z13 Zurich tile: 37k
+	// cells, ~1.5 s cold. A SECOND level (~150k/tile) would blow the tile budget; don't.
+	{ maxZoom: 2, resolution: 2, snapZ: -1 },
+	{ maxZoom: 4, resolution: 4, snapZ: 2 },
+	{ maxZoom: 7, resolution: 6, snapZ: 4 },
+	{ maxZoom: 10, resolution: 8, snapZ: 7 },
+	{ maxZoom: 13, resolution: 10, snapZ: 10 },
+	{ maxZoom: 99, resolution: 12, snapZ: 13 }
 ];
 
 export function zoomToResolution(z: number): number {

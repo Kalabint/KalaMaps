@@ -30,6 +30,9 @@ export const isMobileSidebarOpen = writable(false);
  */
 export const routingMode = writable(false);
 
+/** Whether the fuposta speed-statistics HUD is shown on the map. */
+export const fupostaVisible = writable(true);
+
 /** Active OSRM routing profile. */
 export const routeProfile = writable<'car' | 'bike' | 'foot'>('car');
 

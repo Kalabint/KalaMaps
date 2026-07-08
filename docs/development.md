@@ -116,15 +116,24 @@ src/
 ## Key Conventions
 
 ### Authentication
-All protected routes rely on the `(protected)/+layout.server.ts` session check. Server routes under `(protected)/api/` call `authenticateAndAuthorize()` from `$lib/server/traccarAuth.ts` for per-request device authorisation.
+
+Every request is gated in `hooks.server.ts` by validating the `km_session`
+cookie against `kalamaps_db`. Device-scoped endpoints call
+`authorizeDevices()` / `requireDeviceAccess()` from
+`$lib/server/security/permissions.ts`; admin endpoints call `requireAdmin()`
+from the same module. `lib/server/` mirrors Traccar's layout: `security/`,
+`storage/`, `config/`, and flat domain modules.
 
 ### Database
+
 Use the shared pool from `$lib/server/db.ts`. Never create a new `pg.Pool` in a route handler.
 
 ### Map pages
+
 Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` callback that returns an optional cleanup function. UI overlays go in the `overlay` snippet; sidebar/panels go in the `children` snippet via `SidebarLayout.svelte`.
 
 ### Environment
+
 `NODE_ENV=development` is required for HTTP. Production mode marks cookies `Secure`, breaking OIDC over plain HTTP.
 
 ## Database Access

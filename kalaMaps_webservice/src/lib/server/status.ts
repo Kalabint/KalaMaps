@@ -1,0 +1,386 @@
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { env } from '$env/dynamic/private';
+import { logger } from '$lib/logger';
+
+export interface WorkerStatus {
+	name: string;
+	lastSeen: string;
+	ageS: number;
+	alive: boolean;
+	version: string;
+	detail: Record<string, unknown>;
+	// Data-freshness axis, SEPARATE from liveness (alive/lastSeen). Set on the fuposta
+	// ingestor — overlaid on its km_workers heartbeat, or synthesised if it is down — to
+	// show how far its h3 output trails the live edge: 'fresh' → green, 'behind' → orange,
+	// 'stale' → grey. Other workers leave it undefined (heartbeat liveness is enough).
+	health?: 'fresh' | 'behind' | 'stale';
+}
+
+export async function workerStatus(): Promise<WorkerStatus[]> {
+	const r = await kmQuery(
+		`SELECT name, last_seen, version, detail,
+		        EXTRACT(EPOCH FROM (now() - last_seen)) AS age_s,
+		        COALESCE((detail->>'tick_s')::float, 60) AS tick_s
+		 FROM km_workers ORDER BY name`
+	);
+	const workers: WorkerStatus[] = r.rows.map((row) => ({
+		name: row.name,
+		lastSeen: row.last_seen.toISOString(),
+		ageS: Math.round(parseFloat(row.age_s)),
+		alive: parseFloat(row.age_s) < 3 * parseFloat(row.tick_s),
+		version: row.version,
+		detail: row.detail
+	}));
+
+	// The fuposta (h3) ingestor heartbeats km_workers for LIVENESS (last_seen / alive).
+	// Its output can legitimately trail the live edge during a backfill, so overlay that
+	// data-lag as a SEPARATE `health` axis (green/orange/grey) — "behind" must never read
+	// as "last seen". If no heartbeat exists (ingestor down) synthesise a row whose
+	// liveness is unknown (alive=false) but still surface the data-lag.
+	const lag = await fupostaDataLag();
+	const fup = workers.find((w) => w.name === 'fuposta' || w.name.startsWith('fuposta-'));
+	if (fup) {
+		fup.health = lag.health;
+		fup.detail = { ...fup.detail, ...lag.detail };
+	} else {
+		workers.push({
+			name: 'fuposta-ingestor',
+			lastSeen: new Date(0).toISOString(),
+			ageS: 0,
+			alive: false,
+			version: 'derived',
+			detail: lag.detail,
+			health: lag.health
+		});
+		workers.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	return workers;
+}
+
+// fuposta DATA-LAG (not liveness): compare max(highest_fixtime) across km_h3_agg
+// against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
+// day of that target; behind = lagging; stale = no enabled devices or no h3 output.
+// Reads km_h3_agg (the always-present device/server-blind aggregate) rather than the
+// heavy-only km_h3_stats fine head — light-mode deployments would otherwise read 'stale'.
+// Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
+// the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
+async function fupostaDataLag(): Promise<{
+	health: 'fresh' | 'behind' | 'stale';
+	detail: Record<string, unknown>;
+}> {
+	const FRESH_S = 86400;
+	try {
+		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
+			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_agg)) AS h3_front,
+			        EXTRACT(EPOCH FROM max(d.last_fixtime)) AS target,
+			        count(*) FILTER (WHERE d.h3_enabled) AS n
+			 FROM km_devices d WHERE d.h3_enabled`
+		);
+		const h3Front = r.rows[0]?.h3_front != null ? parseFloat(r.rows[0].h3_front) : null;
+		const target = r.rows[0]?.target != null ? parseFloat(r.rows[0].target) : null;
+		const enabled = parseInt(r.rows[0]?.n ?? '0');
+		let health: 'fresh' | 'behind' | 'stale';
+		if (enabled === 0 || h3Front == null) {
+			health = 'stale';
+		} else if (target != null && target - h3Front <= FRESH_S) {
+			health = 'fresh';
+		} else {
+			health = 'behind';
+		}
+		return {
+			health,
+			detail: {
+				source: 'derived · km_h3_agg freshness',
+				h3_enabled_devices: enabled,
+				latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
+			}
+		};
+	} catch (err) {
+		logger.warn('fupostaDataLag failed', {
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return { health: 'stale', detail: { source: 'derived · km_h3_agg freshness' } };
+	}
+}
+
+export interface HealthStatus {
+	status: 'ok' | 'degraded';
+	db: { kalamapsDb: boolean };
+	workers: { alive: number; dead: number };
+	jobs: { running: number; queued: number; failedRecent: number };
+}
+
+// One aggregated system-health read; degraded = the DB unreachable or a dead
+// worker. Job counts are informational (a failed job may already be handled).
+export async function healthStatus(): Promise<HealthStatus> {
+	const kalamapsDb = await kmQuery('SELECT 1').then(
+		() => true,
+		() => false
+	);
+
+	let alive = 0;
+	let dead = 0;
+	let jobs = { running: 0, queued: 0, failedRecent: 0 };
+	if (kalamapsDb) {
+		for (const w of await workerStatus()) {
+			if (w.alive) alive++;
+			else dead++;
+		}
+		const r = await kmQuery(
+			`SELECT count(*) FILTER (WHERE status = 'running') AS running,
+			        count(*) FILTER (WHERE status = 'queued') AS queued,
+			        count(*) FILTER (WHERE status = 'failed'
+			                         AND finished_at > now() - interval '24 hours') AS failed_recent
+			 FROM km_jobs`
+		);
+		jobs = {
+			running: parseInt(r.rows[0].running),
+			queued: parseInt(r.rows[0].queued),
+			failedRecent: parseInt(r.rows[0].failed_recent)
+		};
+	}
+
+	return {
+		status: kalamapsDb && dead === 0 ? 'ok' : 'degraded',
+		db: { kalamapsDb },
+		workers: { alive, dead },
+		jobs
+	};
+}
+
+export interface TableStatus {
+	name: string;
+	rows: number | null;
+	latestFixtime: string | null;
+}
+
+// Tables that live in kalamaps_db — the pipeline: loader buffer -> pruner
+// archive -> h3 aggregate. km_h3_agg is the always-present consumer-facing table
+// (km_h3_stats is heavy-mode only and would read empty in light).
+const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
+
+async function oneKmTableStatus(name: string): Promise<TableStatus> {
+	try {
+		const est = await kmQuery<{ rows: string }>(
+			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
+			[name]
+		);
+		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
+		let latest: string | null = null;
+		try {
+			// km_h3_agg keeps highest_fixtime (per-cell), not a row fixtime
+			const col = name === 'km_h3_agg' ? 'highest_fixtime' : 'fixtime';
+			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(${col}) AS m FROM ${name}`);
+			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
+		} catch {
+			latest = null;
+		}
+		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
+	} catch (err) {
+		logger.warn('kmTableStatus failed', {
+			name,
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return { name, rows: null, latestFixtime: null };
+	}
+}
+
+export async function tableStatus(): Promise<TableStatus[]> {
+	return Promise.all(KM_HEALTH_TABLES.map(oneKmTableStatus));
+}
+
+export interface DeviceProgress {
+	serverId: string;
+	deviceId: number;
+	name: string;
+	disabled: boolean;
+	coverage: 'now-all' | 'now-window';
+	hasData: boolean;
+	earliest: string | null;
+	loadedTo: string | null;
+	prunedTo: string | null;
+	loadedFrac: number;
+	prunedFrac: number;
+	loaderDone: boolean;
+	prunerDone: boolean;
+	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
+	// 'off' = not opted in; 'behind' = a real backlog of un-ingested clean rows; 'fresh' = caught up.
+	h3: 'off' | 'behind' | 'fresh';
+}
+
+export interface BackfillProgress {
+	devices: DeviceProgress[];
+	aggregate: {
+		devices: number;
+		loadedFrac: number;
+		prunedFrac: number;
+		loaderDone: number;
+		prunerDone: number;
+	};
+	/** True while worker-owned tables (km_pruned/km_loader_state/system_cursors)
+	 *  don't exist yet — fresh volume, pruner/fuposta bootstraps still running. */
+	bootstrapping?: boolean;
+}
+
+// Per-device back→front backfill progress: the loader's delivery front
+// (km_loader_state.backfill_at, or now once merged) and the pruner's historical
+// front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
+// This is what the tick-driven pipeline is *doing* — the progress bar.
+export async function backfillProgress(
+	deviceIds: number[] | null = null
+): Promise<BackfillProgress> {
+	// Catch-up model: a device's coverage is [floor, target].
+	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
+	//   target = km_devices.last_fixtime (the device's last known point)
+	//   loader_front = the contiguous catch-up cursor (km_loader_state.backfill_at)
+	//   pruner_front = how far pruning has reached WITHIN the loaded-backfill region:
+	//     max(km_pruned.fixtime) at or below loader_front. NOT km_pruner_state.backfill_at —
+	//     that's the pruner's live/forward edge, which for an online device sits at the
+	//     recent block (the pruner pruned the live edge, not the history the loader is
+	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
+	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
+	let r;
+	try {
+		r = await kmQuery(
+			`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
+		        d.h3_enabled,
+		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
+		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
+		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
+		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
+		        EXTRACT(EPOCH FROM (
+		          SELECT max(p.fixtime) FROM km_pruned p
+		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
+		            AND p.fixtime <= ls.backfill_at
+		        ))                                              AS pruner_front,
+		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
+		        -- the ingest frontier (the ingestor consumes km_pruned in id order; the cursor
+		        -- in system_cursors is the done-prefix bound). Gated on the ingestor's desired
+		        -- set (h3_enabled AND NOT disabled): a disabled device keeps its km_pruned
+		        -- archive forever but is not behind — the ingestor will never consume it.
+		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
+		          EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
+		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
+		              AND p2.id > COALESCE((SELECT sc.last_pos_id FROM system_cursors sc
+		                  WHERE sc.worker_name = 'h3' AND sc.server_id = d.server_id
+		                    AND sc.device_id = d.device_id), 0)
+		            ORDER BY p2.id ASC LIMIT 1))
+		        END                                          AS h3_oldest_pending
+		 FROM km_devices d
+		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
+		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
+		 ORDER BY d.server_id, d.device_id`,
+			[deviceIds]
+		);
+	} catch (err) {
+		// 42P01 undefined_table: fresh volume, the pruner/fuposta bootstraps haven't
+		// created their tables yet (km_pruned/km_loader_state/system_cursors are
+		// worker-owned). A starting pipeline is a state, not a server error.
+		if ((err as { code?: string })?.code === '42P01') {
+			return {
+				devices: [],
+				aggregate: { devices: 0, loadedFrac: 0, prunedFrac: 0, loaderDone: 0, prunerDone: 0 },
+				bootstrapping: true
+			};
+		}
+		throw err;
+	}
+	const clamp = (x: number) => Math.max(0, Math.min(1, x));
+	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
+	const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
+
+	const devices: DeviceProgress[] = r.rows.map((row) => {
+		const target = num(row.target);
+		const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
+		const hasData = floor != null && target != null && target > floor;
+		const span = hasData ? Math.max(target! - floor!, 1) : 0;
+		// loader frontier, never below the floor; null state = nothing loaded yet = floor
+		const lf = num(row.loader_front);
+		const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
+		const pf = num(row.pruner_front);
+		const prunerFront = hasData ? Math.max(pf != null ? pf : floor!, floor!) : null;
+		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
+		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
+		const loaderDone = hasData && loaderFront! >= target!;
+		// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
+		// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
+		// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
+		// has nothing pending and reads fresh (lag 0) — this is the MARKER frontier, not the
+		// emitted-cell frontier, so it won't refire the old false-'behind' on stationary tails.
+		// >2min behind the last fix = a stall; in steady state it never should be.
+		const H3_LAG_BEHIND_S = 120;
+		const h3OldestPending = num(row.h3_oldest_pending);
+		const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
+			? 'off'
+			: h3OldestPending == null
+				? 'fresh'
+				: target != null && target - h3OldestPending > H3_LAG_BEHIND_S
+					? 'behind'
+					: 'fresh';
+		return {
+			serverId: String(row.server_id),
+			deviceId: Number(row.device_id),
+			name: row.name ?? String(row.device_id),
+			disabled: !!row.disabled,
+			coverage: row.coverage_window == null ? 'now-all' : 'now-window',
+			hasData,
+			earliest: iso(floor),
+			loadedTo: iso(loaderFront),
+			prunedTo: iso(prunerFront),
+			loadedFrac,
+			prunedFrac,
+			loaderDone,
+			prunerDone: hasData && prunedFrac >= 0.999,
+			h3: h3Status
+		};
+	});
+
+	const withData = devices.filter((d) => d.hasData);
+	const n = withData.length || 1;
+	return {
+		devices,
+		aggregate: {
+			devices: withData.length,
+			loadedFrac: withData.reduce((s, d) => s + d.loadedFrac, 0) / n,
+			prunedFrac: withData.reduce((s, d) => s + d.prunedFrac, 0) / n,
+			loaderDone: withData.filter((d) => d.loaderDone).length,
+			prunerDone: withData.filter((d) => d.prunerDone).length
+		}
+	};
+}
+
+// Env-class display: curated keys, secrets masked server-side
+const ENV_KEYS = [
+	'NODE_ENV',
+	'PORT',
+	'HOST',
+	'POSTGRES_HOST',
+	'POSTGRES_PORT',
+	'POSTGRES_DB',
+	'KM_DB',
+	'POSTGRES_USER',
+	'POSTGRES_PASSWORD',
+	'POSTGRES_MAX_CONNECTIONS',
+	'TRACCAR_URL',
+	'OIDC_ENABLED',
+	'OIDC_CLIENT_ID',
+	'OIDC_CLIENT_SECRET',
+	'OIDC_ISSUER_URL',
+	'KM_REGISTRATION',
+	'KM_ADMIN_USERNAME',
+	'KM_ADMIN_PASSWORD'
+];
+const REDACT = /SECRET|PASSWORD|TOKEN|KEY/i;
+
+export function envStatus(): { key: string; value: string; redacted: boolean }[] {
+	return ENV_KEYS.map((key) => {
+		const raw = env[key] ?? process.env[key];
+		const redacted = REDACT.test(key);
+		return {
+			key,
+			value: raw === undefined ? '—' : redacted ? '••••••••' : raw,
+			redacted
+		};
+	});
+}

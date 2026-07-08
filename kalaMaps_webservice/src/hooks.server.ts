@@ -1,15 +1,18 @@
-import type { Handle } from '@sveltejs/kit';
-import { redirect, isRedirect } from '@sveltejs/kit';
-import { getOidcDiscovery, toInternalUrl } from '$lib/config';
+import type { Handle, RequestEvent } from '@sveltejs/kit';
+import { redirect } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { sessionCache } from '$lib/server/sessionCache';
-import type { SessionUser } from '$lib/types';
+import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
+import { startDevicePoller } from '$lib/server/devicePoller';
+
+// Background device-freshness poller (keeps km_devices.last_fixtime = the loader's
+// catch-up target current). Module load = server startup; no-op after the first call.
+startDevicePoller();
 
 /**
- * Consolidated OIDC-only authentication middleware
- * - All authentication goes through Traccar OIDC
- * - Single source of truth for user identity
- * - User data stored in event.locals for all routes
+ * KalaMaps-owned session middleware.
+ * Identity lives in km_users / km_sessions (kalamaps_db) — Traccar is not involved
+ * in authentication. No per-user Traccar credential is held: the live WS relay
+ * authenticates upstream with the connection's service token and filters km-side.
  */
 
 // Public routes that don't require authentication
@@ -19,90 +22,76 @@ function isPublicRoute(pathname: string): boolean {
 	return PUBLIC_ROUTES.includes(pathname);
 }
 
-export const handle: Handle = async ({ event, resolve }) => {
-	const { url, cookies, fetch: serverFetch } = event;
+/**
+ * Data request (API/MVT/XHR) vs top-level page navigation. A page nav gets a
+ * 303-to-login (the browser follows it, the user sees the login page). A data
+ * request must NOT be 303'd — a fetch/tile follows the redirect and receives
+ * login HTML, which fails silently (blank map). It gets a machine-readable 401
+ * so the client can catch it and re-login instead of rendering garbage.
+ *
+ * `/api/` is the whole signal: every client XHR/tile call lives there
+ * (`/api/v1/mvt/…`, `/api/live-bridge`, `/api/devices`, …). Deliberately NOT
+ * sniffing Accept — SvelteKit's own client-navigation data loads (`__data.json`)
+ * would match it and get 401'd instead of cleanly redirecting to login.
+ */
+function isDataRequest(event: RequestEvent): boolean {
+	return event.url.pathname.startsWith('/api/');
+}
 
-	// Skip auth for public routes
+/** 401 JSON for a data request; the client maps `session_expired` to re-login. */
+function unauthorized(): Response {
+	return new Response(JSON.stringify({ error: 'session_expired' }), {
+		status: 401,
+		headers: { 'content-type': 'application/json' }
+	});
+}
+
+export const handle: Handle = async ({ event, resolve }) => {
+	const { url, cookies } = event;
+
 	if (isPublicRoute(url.pathname)) {
 		return resolve(event);
 	}
 
-	// Check for OIDC token (only authentication method)
-	const traccarToken = cookies.get('traccar_token');
-
-	if (!traccarToken) {
-		logger.warn('No OIDC token found, redirecting to login', { path: url.pathname });
-		// Preserve full path and URL parameters when redirecting to login
-		const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
-		throw redirect(303, redirectUrl);
+	const sessionToken = cookies.get(SESSION_COOKIE);
+	if (!sessionToken) {
+		logger.warn('No session', { path: url.pathname, data: isDataRequest(event) });
+		if (isDataRequest(event)) return unauthorized();
+		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
-	// Check cache for user session
-	const { data: cachedData, needsUserRefresh } = sessionCache.get(traccarToken);
-
-	if (cachedData?.user && !needsUserRefresh) {
-		// Cache hit - use cached user data
-		event.locals.user = cachedData.user;
-		event.locals.traccarToken = traccarToken;
-
-		logger.debug('User authenticated via cache', {
-			userId: cachedData.user.sub,
-			name: cachedData.user.name,
-			path: url.pathname
-		});
-
-		return resolve(event);
-	}
-
-	// Cache miss or refresh needed - verify token with Traccar OIDC userinfo endpoint
+	let user;
 	try {
-		const discovery = await getOidcDiscovery();
-		const userInfoUrl = toInternalUrl(discovery.userinfo_endpoint);
-		const response = await serverFetch(userInfoUrl, {
-			headers: {
-				Authorization: `Bearer ${traccarToken}`
-			}
-		});
-
-		if (!response.ok) {
-			logger.warn('OIDC token verification failed', {
-				status: response.status,
-				path: url.pathname
-			});
-			// Clear invalid token and cache
-			cookies.delete('traccar_token', { path: '/' });
-			sessionCache.delete(traccarToken);
-			// Preserve full path and URL parameters when redirecting to login
-			const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
-			throw redirect(303, redirectUrl);
-		}
-
-		const userData: SessionUser = await response.json();
-
-		sessionCache.set(traccarToken, { user: userData });
-
-		// Store user in event.locals for all routes to access
-		event.locals.user = userData;
-		event.locals.traccarToken = traccarToken;
-
-		logger.debug('User authenticated via OIDC and cached', {
-			userId: userData.sub,
-			name: userData.name,
-			path: url.pathname
-		});
+		user = await validateSession(sessionToken);
 	} catch (err) {
-		if (isRedirect(err)) {
-			throw err; // Re-throw redirects
-		}
-		logger.error('Auth middleware error', {
+		logger.error('Session validation error', {
 			error: err instanceof Error ? err.message : String(err)
 		});
-		cookies.delete('traccar_token', { path: '/' });
-		sessionCache.delete(traccarToken);
-		// Preserve full path and URL parameters when redirecting to login
-		const redirectUrl = `/?redirect=${encodeURIComponent(url.pathname + url.search)}`;
-		throw redirect(303, redirectUrl);
+		if (isDataRequest(event)) {
+			return new Response(JSON.stringify({ error: 'auth_unavailable' }), {
+				status: 503,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		throw redirect(
+			303,
+			`/?error=${encodeURIComponent('Authentication is temporarily unavailable')}`
+		);
 	}
+
+	if (!user) {
+		cookies.delete(SESSION_COOKIE, { path: '/' });
+		if (isDataRequest(event)) return unauthorized();
+		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
+	}
+
+	event.locals.user = user;
+
+	logger.debug('User authenticated', {
+		userId: user.id,
+		username: user.username,
+		path: url.pathname
+	});
 
 	return resolve(event);
 };

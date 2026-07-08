@@ -6,28 +6,30 @@ maintains a module-level LRU cache to avoid redundant neighbor lookups.
 """
 
 import math
+
 import h3
 
 EARTH_R = 6_371_000.0  # metres
 
 # ── Basic geometry ─────────────────────────────────────────────────────────────
 
+
 def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Forward azimuth from (lat1,lon1) to (lat2,lon2) in [0, 360)."""
     lat1r, lat2r = math.radians(lat1), math.radians(lat2)
     dlon = math.radians(lon2 - lon1)
     x = math.sin(dlon) * math.cos(lat2r)
-    y = (math.cos(lat1r) * math.sin(lat2r)
-         - math.sin(lat1r) * math.cos(lat2r) * math.cos(dlon))
+    y = math.cos(lat1r) * math.sin(lat2r) - math.sin(lat1r) * math.cos(lat2r) * math.cos(dlon)
     return (math.degrees(math.atan2(x, y)) + 360) % 360
 
 
 def haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     """Great-circle distance in metres (lon,lat order to match GeoJSON)."""
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    a = (math.sin(math.radians(lat2 - lat1) / 2) ** 2
-         + math.cos(phi1) * math.cos(phi2)
-         * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    a = (
+        math.sin(math.radians(lat2 - lat1) / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    )
     return EARTH_R * 2 * math.asin(math.sqrt(a))
 
 
@@ -51,8 +53,7 @@ def advance_position(
     brg_r = math.radians(bearing_deg)
     d = distance_m / EARTH_R
     new_lat_r = math.asin(
-        math.sin(lat_r) * math.cos(d)
-        + math.cos(lat_r) * math.sin(d) * math.cos(brg_r)
+        math.sin(lat_r) * math.cos(d) + math.cos(lat_r) * math.sin(d) * math.cos(brg_r)
     )
     new_lon_r = lon_r + math.atan2(
         math.sin(brg_r) * math.sin(d) * math.cos(lat_r),
@@ -102,19 +103,16 @@ def bin_pair(course: float, centers: list[float]) -> tuple[int, int]:
     """
     n = len(centers)
     nearest = min(range(n), key=lambda i: circ_diff(course, centers[i]))
-    prev    = (nearest - 1) % n
-    nxt     = (nearest + 1) % n
-    secondary = (
-        prev if circ_diff(course, centers[prev]) < circ_diff(course, centers[nxt])
-        else nxt
-    )
+    prev = (nearest - 1) % n
+    nxt = (nearest + 1) % n
+    secondary = prev if circ_diff(course, centers[prev]) < circ_diff(course, centers[nxt]) else nxt
     return nearest, secondary
 
 
 def next_cell(cell_str: str, course: float) -> str:
     """Return the H3 ring-1 neighbor whose centroid bearing best matches course."""
     clat, clon = h3.cell_to_latlng(cell_str)
-    neighbors  = list(set(h3.grid_disk(cell_str, 1)) - {cell_str})
+    neighbors = list(set(h3.grid_disk(cell_str, 1)) - {cell_str})
     return min(
         neighbors,
         key=lambda n: circ_diff(course, bearing(clat, clon, *h3.cell_to_latlng(n))),

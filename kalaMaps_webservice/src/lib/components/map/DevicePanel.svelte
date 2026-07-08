@@ -1,30 +1,50 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
 	import { followDevice } from '$lib/stores/shared';
-	import { selectedDeviceIDs } from '$lib/stores/devices';
+	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 
-	// Props
+	// Props (FrontendDevice: carries serverId + id)
 	export let devices: {
+		serverId: string;
 		deviceId?: number;
 		id?: number;
 		name?: string;
 		uniqueId?: string;
 		disabled?: boolean;
 	}[] = [];
+	// serverId -> display name, for the per-server group headers.
+	export let serverNames: Record<string, string> = {};
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
+	const getDeviceRef = (d: { serverId: string; deviceId?: number; id?: number }): DeviceRef => ({
+		serverId: d.serverId,
+		deviceId: getDeviceId(d)
+	});
 
+	type Dev = (typeof devices)[number];
+	// Devices grouped under their server, each group sorted under its display label.
+	$: groups = [...groupByServer(devices).entries()]
+		.map(([serverId, devs]) => ({
+			serverId,
+			label: serverNames[serverId] || serverId,
+			devices: devs
+		}))
+		.sort((a, b) => a.label.localeCompare(b.label));
+	function groupByServer(list: Dev[]): Map<string, Dev[]> {
+		const m = new Map<string, Dev[]>();
+		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
+		return m;
+	}
+
+	// Select-all / clear span the whole device list, so they stay dispatched to the
+	// parent (which holds the unfiltered list); per-device toggles hit the store directly.
 	const dispatch = createEventDispatcher<{
 		close: void;
 		setAll: void;
 		setNone: void;
-		toggleDevice: { deviceId: number; checked: boolean };
 	}>();
-
-	const toggleCheckbox = (deviceId: number, checked: boolean) => {
-		dispatch('toggleDevice', { deviceId, checked });
-	};
 
 	function selectAllDevices() {
 		dispatch('setAll');
@@ -65,36 +85,40 @@
 		</div>
 	</div>
 	<div class="device-list-container flex-1 overflow-y-auto pb-14">
-		{#each devices as device, i (getDeviceId(device) ?? i)}
-			{@const deviceId = getDeviceId(device)}
-			<button
-				type="button"
-				class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
-				class:selected={$selectedDeviceIDs.includes(deviceId)}
-				class:followed={currentFollowedDeviceId === deviceId}
-				on:click={() => toggleFollow(deviceId)}
-				on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
-			>
-				<div class="px-3 py-2">
-					<div class="flex items-center">
-						<input
-							type="checkbox"
-							class="form-checkbox h-5 w-5 text-primary-600 rounded border-neutral-300 focus:ring-primary-500"
-							checked={$selectedDeviceIDs.includes(deviceId)}
-							on:change={() => toggleCheckbox(deviceId, !$selectedDeviceIDs.includes(deviceId))}
-							on:click|stopPropagation
-							disabled={device.disabled}
-						/>
-						<span class="device-name ml-3 text-sm font-medium text-white truncate">
-							{device.name ?? `Device ${deviceId}`}
-						</span>
+		{#each groups as group (group.serverId)}
+			<div class="server-header">{group.label}</div>
+			{#each group.devices as device, i (device.uniqueId ?? `${group.serverId}:${i}`)}
+				{@const deviceId = getDeviceId(device)}
+				{@const selected = $selectedDeviceKeys.has(deviceRefKey(getDeviceRef(device)))}
+				<button
+					type="button"
+					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
+					class:selected
+					class:followed={currentFollowedDeviceId === deviceId}
+					on:click={() => toggleFollow(deviceId)}
+					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
+				>
+					<div class="px-3 py-2">
+						<div class="flex items-center">
+							<input
+								type="checkbox"
+								class="form-checkbox h-5 w-5 text-primary-600 rounded border-neutral-300 focus:ring-primary-500"
+								checked={selected}
+								on:change={() => selectedDevices.toggle(getDeviceRef(device))}
+								on:click|stopPropagation
+								disabled={device.disabled}
+							/>
+							<span class="device-name ml-3 text-sm font-medium text-white truncate">
+								{device.name ?? `Device ${deviceId}`}
+							</span>
+						</div>
+						<div class="device-meta mt-1 ml-8 text-xs text-neutral-400">
+							{device.uniqueId ?? `ID: ${deviceId}`}
+						</div>
 					</div>
-					<div class="device-meta mt-1 ml-8 text-xs text-neutral-400">
-						{device.uniqueId ?? `ID: ${deviceId}`}
-					</div>
-				</div>
-			</button>
-			<div class="divider h-px bg-neutral-700"></div>
+				</button>
+				<div class="divider h-px bg-neutral-700"></div>
+			{/each}
 		{:else}
 			<div class="p-4 text-center text-neutral-500 italic">No devices available.</div>
 		{/each}
@@ -145,6 +169,17 @@
 
 	.device-item.followed:hover:not(:disabled) {
 		background-color: #4a4a4a !important;
+	}
+
+	.server-header {
+		padding: 6px 12px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.4px;
+		text-transform: uppercase;
+		color: #9ca3af;
+		background-color: #161616;
+		border-bottom: 1px solid #2a2a2a;
 	}
 
 	.device-list-container {

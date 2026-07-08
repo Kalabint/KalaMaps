@@ -1,0 +1,143 @@
+"""DB-backed tests for the stats.py tier queries (sql_mode_a/b/c).
+
+Regression net for the light-mode C column swap: the tier-1/4
+placeholder branches emitted (direction_bin, tier, ...) while the real branches
+emit (tier, direction_bin, ...). UNION ALL is positional and takes names from
+the FIRST branch, so the whole CTE came back name-swapped — "tier" carried
+direction-bin values (KeyError: 0 in bp_query, HTTP 500, empty HUD fields).
+A string assertion on the generated SQL would just re-encode the mistake, so
+these tests EXECUTE the SQL against a postgis with synthetic rows inside
+a rolled-back transaction. Negative h3 indexes cannot collide with real cells.
+
+Run host-side:  .venv/bin/python -m pytest future_position_stats/tests/ -q
+Skips (not fails) when the test postgis isn't reachable.
+"""
+
+import os
+import sys
+
+import psycopg2
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from stats import (  # noqa: E402
+    _COLS_B,
+    _COLS_C,
+    TIER_LABELS,
+    _params_mode_bc,
+    derive_stats,
+    sql_mode_b,
+    sql_mode_c,
+)
+
+CELL = -777001  # fake h3 index: negative = guaranteed no real-cell collision
+HOUR = 14
+TIME_BIN = 3 * 24 + HOUR  # Thursday 14:xx
+
+
+def _password():
+    if os.environ.get("POSTGRES_PASSWORD"):
+        return os.environ["POSTGRES_PASSWORD"]
+    env = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env"
+    )
+    try:
+        with open(env) as f:
+            for line in f:
+                if line.strip().startswith("POSTGRES_PASSWORD="):
+                    return line.strip().split("=", 1)[1]
+    except OSError:
+        pass
+    return "change_me_db_password"
+
+
+@pytest.fixture()
+def db():
+    """Connection with an open transaction that is always rolled back."""
+    try:
+        conn = psycopg2.connect(
+            dbname=os.environ.get("POSTGRES_DB", "kalamaps_db"),
+            user=os.environ.get("POSTGRES_USER", "kalamaps_user"),
+            password=_password(),
+            host=os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+            port=int(os.environ.get("POSTGRES_PORT", "5446")),
+            connect_timeout=3,
+        )
+    except psycopg2.OperationalError as e:
+        pytest.skip(f"postgis not reachable: {e}")
+    conn.autocommit = False
+    try:
+        yield conn
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def _seed_light(cur, bins=(0, 3)):
+    """km_h3_agg rows over the gates (T2=30/T3=25): tier 2 must win in light.
+    direction_bin 0 is deliberate — pre-fix it surfaced as tier=0 (KeyError)."""
+    for b in bins:
+        cur.execute(
+            """INSERT INTO km_h3_agg
+                 (h3_index, hour_of_day, direction_bin, n, t, sum_speed, m2,
+                  sum_cos, sum_sin, lowest_fixtime, highest_fixtime, t_digest_state)
+               VALUES (%s, %s, %s, 100, 500.0, 10000.0, 50.0, 400.0, 100.0,
+                       now(), now(),
+                       (SELECT tdigest(v, 100) FROM unnest(ARRAY[15.0, 20.0, 25.0]) v))""",
+            (CELL, HOUR, b),
+        )
+
+
+def test_mode_c_light_tier_and_direction_come_back_unswapped(db):
+    cur = db.cursor()
+    _seed_light(cur)
+    cur.execute(sql_mode_c("light"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
+
+    assert rows, "expected per-direction rows for the seeded cell"
+    # THE regression asserts: tier must be a tier, direction_bin a direction
+    assert all(r["tier"] in TIER_LABELS for r in rows), rows
+    assert {r["direction_bin"] for r in rows} == {0, 3}, rows
+    # light cannot serve tier 1 (no time_bin); hour-of-day (2) is the best
+    assert all(r["tier"] == 2 for r in rows), rows
+    # derive_stats consumes the row end-to-end as bp_query does
+    s = derive_stats(rows[0], TIER_LABELS[rows[0]["tier"]], bin_bearing=15.0)
+    assert s["n"] == 100 and abs(s["mean_speed"] - 20.0) < 0.01
+    assert s["p50"] is not None
+
+
+def test_mode_c_heavy_tier_and_direction_come_back_unswapped(db):
+    cur = db.cursor()
+    for b in (0, 3):
+        cur.execute(
+            """INSERT INTO km_h3_stats
+                 (server_id, h3_index, time_bin, direction_bin, device_id, n, t,
+                  sum_speed, m2, sum_cos, sum_sin, lowest_fixtime, highest_fixtime,
+                  highest_pos_id, t_digest_state)
+               VALUES ('__test__', %s, %s, %s, 999, 100, 500.0, 10000.0, 50.0,
+                       400.0, 100.0, now(), now(), 1,
+                       (SELECT tdigest(v, 100) FROM unnest(ARRAY[15.0, 20.0, 25.0]) v))""",
+            (CELL, TIME_BIN, b),
+        )
+    cur.execute(sql_mode_c("heavy"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
+
+    assert rows
+    assert all(r["tier"] in TIER_LABELS for r in rows), rows
+    assert {r["direction_bin"] for r in rows} == {0, 3}, rows
+    # heavy has the 168-bin head: hour-of-week (tier 1, n=100 >= T1) wins
+    assert all(r["tier"] == 1 for r in rows), rows
+
+
+def test_mode_b_light_single_row_best_tier(db):
+    cur = db.cursor()
+    _seed_light(cur)
+    cur.execute(sql_mode_b("light"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    row = cur.fetchone()
+
+    assert row is not None
+    r = dict(zip(_COLS_B, row))
+    assert r["tier"] == 2 and r["n"] == 200  # both direction bins folded
+    s = derive_stats(r, TIER_LABELS[r["tier"]])
+    assert abs(s["mean_speed"] - 20.0) < 0.01

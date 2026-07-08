@@ -5,8 +5,8 @@ ARG POSTGIS_VERSION=3.5
 FROM postgis/postgis:${POSTGRES_VERSION}-${POSTGIS_VERSION}
 
 # ---- Environment variables ----
-ENV POSTGRES_DB=traccar_db \
-    POSTGRES_USER=traccar_user
+ENV POSTGRES_DB=kalamaps_db \
+    POSTGRES_USER=kalamaps_user
 
 USER root
 

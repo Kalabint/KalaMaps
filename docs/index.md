@@ -5,7 +5,7 @@ nav_order: 1
 
 # KalaMaps
 
-KalaMaps is a Traccar add-on for seeing your data in another light. It makes it possible to visualise all datapoints through time in one view, with a few inferred stats to dissect the data.
+KalaMaps is a Traccar add-on that renders the full position history — every stored GPS point at once — as a zoom-adaptive point map, with H3 cell statistics and trip replay on top.
 
 ## Motivation
 
@@ -46,22 +46,22 @@ Historical data is read from PostgreSQL; live positions are relayed from Traccar
 
 ## Services
 
-| Service | Port | Role |
-|---------|------|------|
-| `kalamaps_webservice` | 27155, 5173 (dev server) | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket |
-| `kalamaps_postgis` | 5445 | PostgreSQL 17 + PostGIS + H3 — stores `tc_positions`, the pruned tiers, and the H3 stats |
-| `traccar_server` | 27889 (web), 5056 (tracking) | GPS ingestion + OIDC identity provider |
-| `future_position_stats` | — | Python: H3 stats ingestor + reachability / route-eta / predict-path API |
+| Service                 | Port                         | Role                                                                                     |
+| ----------------------- | ---------------------------- | ---------------------------------------------------------------------------------------- |
+| `kalamaps_webservice`   | 27155, 5173 (dev server)     | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket   |
+| `kalamaps_postgis`      | 5445                         | PostgreSQL 17 + PostGIS + H3 — stores `tc_positions`, the pruned tiers, and the H3 stats |
+| `traccar_server`        | 27889 (web), 5056 (tracking) | GPS ingestion + OIDC identity provider                                                   |
+| `future_position_stats` | —                            | Python: H3 stats ingestor + reachability / route-eta / predict-path API                  |
 
 ## Technology Stack
 
-| Layer | Technology |
-|-------|-----------|
-| Frontend | SvelteKit 5, TypeScript, DeckGL, MapLibre GL JS |
-| Backend | Node.js (SvelteKit server routes) |
-| Database | PostgreSQL 17, PostGIS, H3 extension |
-| Auth | Traccar OIDC |
-| Infrastructure | Docker Compose |
+| Layer          | Technology                                             |
+| -------------- | ------------------------------------------------------ |
+| Frontend       | SvelteKit 5, TypeScript, DeckGL, MapLibre GL JS        |
+| Backend        | Node.js (SvelteKit server routes)                      |
+| Database       | PostgreSQL 17, PostGIS, H3 extension                   |
+| Auth           | KalaMaps accounts (local login), optional Traccar OIDC |
+| Infrastructure | Docker Compose                                         |
 
 ## Quick Start
 
@@ -74,18 +74,19 @@ Access the UI at the hostname configured in `docker-compose.yml` (default port `
 
 ## Authentication
 
-Traccar acts as the OIDC identity provider. The login flow:
-
-1. Browser hits `/auth/oidc` → redirected to Traccar login
-2. Traccar redirects back to `/auth/callback` with an authorisation code
-3. SvelteKit exchanges the code for tokens and sets a session cookie
-4. All protected routes validate the session cookie on every request
+KalaMaps owns its accounts (`km_users`): local username/password login, with
+Traccar as an optional OIDC provider. An OIDC login provisions a local
+account and imports that user's Traccar devices; by default new OIDC
+accounts await admin approval. All protected routes validate the KalaMaps
+session cookie against the database on every request — Traccar is not
+required for identity. Details and reasoning:
+[Identity & Access](design/identity-and-access.md).
 
 **Important:** `NODE_ENV=development` is required when running over HTTP. Setting `production` marks cookies `Secure`, which breaks OIDC over plain HTTP. See [Troubleshooting](troubleshooting.md) if login fails.
 
 ## Security
 
 - All UI and API routes are session-gated via the `(protected)` SvelteKit route group
-- Device authorisation: users can only query data for devices they own in Traccar
+- Device authorisation: users can only query data for devices granted to them (`km_device_access`, seeded from their own Traccar permissions on OIDC login)
 - SQL injection prevention: parameterised queries via the `pg` pool
 - HTTPS via your own reverse proxy — see [Deployment](deployment.md)

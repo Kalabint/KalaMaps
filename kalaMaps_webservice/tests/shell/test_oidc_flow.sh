@@ -60,23 +60,23 @@ fi
 echo "   [OK] Test user ready (ID: $HAMMER_USER_ID)"
 
 # Create test devices if they don't exist
-DEVICE_COUNT=$(docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
+DEVICE_COUNT=$(docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -t -c "SELECT COUNT(*) FROM tc_devices;" 2>/dev/null | tr -d ' ')
 
 if [ "$DEVICE_COUNT" = "0" ] || [ -z "$DEVICE_COUNT" ]; then
     echo "   Creating 5 test devices..."
     
     # Create 5 devices
     for i in {1..5}; do
-        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_devices (id, name, uniqueid, disabled) VALUES ($i, 'Test Device $i', 'device_$i', false) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, uniqueid = EXCLUDED.uniqueid;" > /dev/null 2>&1
+        docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_devices (id, name, uniqueid, disabled) VALUES ($i, 'Test Device $i', 'device_$i', false) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, uniqueid = EXCLUDED.uniqueid;" > /dev/null 2>&1
     done
     
     # Assign devices to hammer user (id=2)
     for i in {1..5}; do
-        docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_user_device (userid, deviceid) VALUES (2, $i) ON CONFLICT DO NOTHING;" > /dev/null 2>&1
+        docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "INSERT INTO tc_user_device (userid, deviceid) VALUES (2, $i) ON CONFLICT DO NOTHING;" > /dev/null 2>&1
     done
     
     # Update sequence
-    docker exec kalaMaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
+    docker exec kalamaps_postgis psql -U kalamaps_user -d traccar_db -c "SELECT setval('tc_devices_id_seq', (SELECT MAX(id) FROM tc_devices));" > /dev/null 2>&1
     
     echo "   [OK] Test devices created and assigned to hammer user"
 else
@@ -209,8 +209,8 @@ if [ ! -z "$CODE" ]; then
         # Call KalaMaps callback with valid state cookie
         CALLBACK_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/kalamaps_cookies.txt "${CALLBACK_URL}?code=${KALA_CODE}&state=${STATE_PARAM}" 2>&1)
         
-        if echo "$CALLBACK_RESP" | grep -q "set-cookie: traccar_token"; then
-            echo "   [OK] KalaMaps callback set traccar_token cookie"
+        if echo "$CALLBACK_RESP" | grep -qi "set-cookie: km_session"; then
+            echo "   [OK] KalaMaps callback set km_session identity cookie"
             CALLBACK_SUCCESS=1
             
             # Test protected route using the same host
@@ -303,8 +303,8 @@ if [ -f /tmp/kalamaps_cookies.txt ]; then
     # Logout
     LOGOUT_RESP=$(curl -s -i -b /tmp/kalamaps_cookies.txt -c /tmp/after_logout.txt "${KALAMAPS_URL}/auth/logout" 2>&1)
     
-    if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
-        echo "   [OK] Logout clears traccar_token cookie"
+    if echo "$LOGOUT_RESP" | grep -q "km_session=; Max-Age=0"; then
+        echo "   [OK] Logout clears km_session cookie"
         
         # Try to access protected route after logout
         MAP_AFTER=$(curl -s -i -b /tmp/after_logout.txt "${KALAMAPS_URL}/map" 2>&1)
@@ -399,7 +399,7 @@ fi
 ((TOTAL++))
 
 # Test 9: Logout functionality
-if echo "$LOGOUT_RESP" | grep -q "traccar_token=; Max-Age=0"; then
+if echo "$LOGOUT_RESP" | grep -q "km_session=; Max-Age=0"; then
     echo "[OK] Logout functionality"
     ((PASSED++))
 else

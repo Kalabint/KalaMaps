@@ -3,8 +3,8 @@
 	import { goto } from '$app/navigation';
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
+	import { statsMenuRequest } from '$lib/components/stats/tools';
 
-	export let routing = false;
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
 	const dispatch = createEventDispatcher();
@@ -35,10 +35,9 @@
 	// Menu items with Material Icons class names
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
-		{ id: 'route', label: 'Route', icon: 'directions', action: 'toggleRouting' },
 		{ id: 'replay', label: 'Replay', icon: 'play_circle', path: '/trip-replay' },
-		{ id: 'reports', label: 'Reports', icon: 'bar_chart', path: '/h3-stats' },
-		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings/preferences' },
+		{ id: 'statistics', label: 'Statistics', icon: 'bar_chart', path: '/statistics' },
+		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
 	];
 
@@ -50,6 +49,12 @@
 		// Special handling for account icon to toggle popup
 		if (item.id === 'account') {
 			accountMenuOpen = !accountMenuOpen;
+			return;
+		}
+		// Already inside a statistics tool: navigating to /statistics would just
+		// redirect back here — open the tool selection instead.
+		if (item.id === 'statistics' && currentPath.startsWith('/statistics')) {
+			statsMenuRequest.update((n) => n + 1);
 			return;
 		}
 		if (item.action) {
@@ -65,8 +70,7 @@
 		{#each menuItems as item (item.id)}
 			<button
 				class="menu-item"
-				class:active={(item.path && currentPath.startsWith(item.path)) ||
-					(item.id === 'route' && routing)}
+				class:active={item.path && currentPath.startsWith(item.path)}
 				on:click={() => handleAction(item)}
 				aria-label={item.label}
 			>
@@ -82,9 +86,9 @@
 			<button
 				type="button"
 				class="account-menu-item"
-				on:click|preventDefault={() => goto('/settings/user/')}
+				on:click|preventDefault={() => goto('/settings')}
 			>
-				<span>Account Settings</span>
+				<span>Settings</span>
 			</button>
 			<button type="button" class="account-menu-item logout" on:click|preventDefault={handleLogout}>
 				<span>Logout</span>

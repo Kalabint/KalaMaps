@@ -33,3 +33,9 @@ export function turboColor(t: number, alpha = 200): [number, number, number, num
 		alpha
 	];
 }
+
+/** turboColor as a CSS hex string (for non-deck consumers, e.g. gauge sectors). */
+export function turboHex(t: number): string {
+	const [r, g, b] = turboColor(t);
+	return '#' + [r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('');
+}

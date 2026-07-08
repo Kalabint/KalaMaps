@@ -1,23 +1,30 @@
 /**
- * Parsed-tile LRU cache and snap-zoom helpers.
+ * Parsed-tile LRU cache + the deck-requested tile registry.
  *
- * The cache stores decoded JSON arrays keyed by the canonical (snapped) tile URL.
- * When DeckGL's getTileData hits a cached entry it receives the pre-parsed array
- * immediately — zero network round-trip, zero JSON.parse cost.
- *
- * The snap helpers are the client-side mirror of src/lib/server/h3Resolution.ts.
- * They operate on the ResolutionBreakpoint objects delivered by /api/h3-resolution-config.
+ * The cache stores decoded JSON arrays keyed by the tile URL. DeckGL's
+ * getTileData (DeckGLOverlay, TiledH3HexagonLayer) is the sole reader AND
+ * records every tile index it fetches; the prefetch warm loops build their
+ * URLs from exactly those indices. Deck is the source of truth for z/x/y —
+ * computing tiles independently (own zoom rounding + snap tables) is how the
+ * warm and foreground URLs drifted apart and the cache served nothing.
  */
 
-// Re-export the type so consumers only need one import.
-export type { ResolutionBreakpoint } from '$lib/server/h3Resolution';
-import type { ResolutionBreakpoint } from '$lib/server/h3Resolution';
+export interface TileIndex {
+	z: number;
+	x: number;
+	y: number;
+}
 
-/** Return the canonical (snapped) zoom level for a given z and breakpoint table. */
-export function snapZoomFromBreakpoints(z: number, breakpoints: ResolutionBreakpoint[]): number {
-	const bp = breakpoints.find((b) => z < b.maxZoom);
-	if (!bp || bp.snapZ < 0) return z; // no-snap bands
-	return bp.snapZ;
+const deckTiles = new Map<string, TileIndex>();
+
+export function recordDeckTile(z: number, x: number, y: number): void {
+	if (deckTiles.size > 32) deckTiles.clear(); // viewport moved on; drop stale
+	deckTiles.set(`${z}/${x}/${y}`, { z, x, y });
+}
+
+/** Snapshot of the tile indices deck currently cares about. */
+export function currentDeckTiles(): TileIndex[] {
+	return [...deckTiles.values()];
 }
 
 // ---------------------------------------------------------------------------

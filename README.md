@@ -22,3 +22,11 @@ See the [documentation site](https://kalabint.github.io/KalaMaps/) — source in
 - **Backend**: Node.js (SvelteKit) + a Python stats service
 - **Database**: PostgreSQL 17 + PostGIS + H3
 - **Infrastructure**: Docker Compose
+
+## License
+
+KalaMaps is licensed under the **Apache License 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Traccar is a separate project under its own Apache-2.0 license; KalaMaps talks to it over its HTTP API.
+
+
+Routing needs an OSRM instance you control: set `PUBLIC_OSRM_BASE_URL`. There is no default, because the public OSRM demo servers do not permit this kind of use.
