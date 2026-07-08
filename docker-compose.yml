@@ -31,7 +31,14 @@ services:
     networks:
       - kalamaps_network
       - kalamaps_backend
+    # The webservice .env is injected via env_file, not bind-mounted to /app/.env.
+    # A bind mount of a missing file makes Docker create a root-owned directory on
+    # a bare `git clone` + up; env_file with required:false just skips it. Root
+    # .env is listed last so it keeps precedence over the webservice file, as the
+    # old dotenv load did (dotenv never overrode already-set vars).
     env_file:
+      - path: kalaMaps_webservice/.env
+        required: false
       - path: .env
         required: false
     environment:
@@ -42,8 +49,6 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
       - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
       - TRACCAR_URL=${TRACCAR_URL:-http://traccar_server:8082}
-    volumes:
-      - ./kalaMaps_webservice/.env:/app/.env:ro
     restart: unless-stopped
     depends_on:
       - kalamaps_postgis
