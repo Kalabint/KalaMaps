@@ -104,6 +104,10 @@
 	}
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Connections</title>
+</svelte:head>
+
 <div class="page">
 	<header>
 		<h1>Connections</h1>

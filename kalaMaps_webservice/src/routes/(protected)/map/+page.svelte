@@ -437,6 +437,10 @@
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Map</title>
+</svelte:head>
+
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(m)}
 		{#if m}

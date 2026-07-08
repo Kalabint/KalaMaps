@@ -603,6 +603,10 @@
 	}
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Trip Replay</title>
+</svelte:head>
+
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(map)}
 		{#if map}

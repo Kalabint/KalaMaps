@@ -182,6 +182,10 @@
 			: [];
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Statistics · Travel time</title>
+</svelte:head>
+
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(map)}
 		{#if map}
