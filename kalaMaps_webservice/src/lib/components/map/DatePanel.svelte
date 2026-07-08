@@ -138,31 +138,8 @@
 	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
 		Date Selector
 	</h3>
-	<div class="date-inputs px-4 py-2">
-		<label class="flex items-center justify-between gap-2">
-			Start:
-			<DateInput
-				bind:value={startVal}
-				timePrecision="minute"
-				format="yyyy-MM-dd HH:mm"
-				placeholder="Start date/time"
-				dynamicPositioning={true}
-			/>
-		</label>
-		<label class="flex items-center justify-between gap-2">
-			End:
-			<DateInput
-				bind:value={endVal}
-				timePrecision="minute"
-				format="yyyy-MM-dd HH:mm"
-				placeholder="End date/time"
-				dynamicPositioning={true}
-			/>
-		</label>
-	</div>
-
-	<!-- Presets -->
-	<div class="panel-section border-t border-neutral-600 px-4 py-2">
+	<!-- Presets first: the one-tap ranges are the common case; exact dates below. -->
+	<div class="panel-section px-4 py-2">
 		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
 			<button class="btn-panel" on:click={setToday} title="Set range to today (00:00 - 23:59)"
@@ -185,6 +162,29 @@
 			>
 			<button class="btn-panel" on:click={setAll} title="Set range to 2010-01-01 → now">All</button>
 		</div>
+	</div>
+
+	<div class="date-inputs border-t border-neutral-600 px-4 py-2">
+		<label class="flex items-center justify-between gap-2">
+			Start:
+			<DateInput
+				bind:value={startVal}
+				timePrecision="minute"
+				format="yyyy-MM-dd HH:mm"
+				placeholder="Start date/time"
+				dynamicPositioning={true}
+			/>
+		</label>
+		<label class="flex items-center justify-between gap-2">
+			End:
+			<DateInput
+				bind:value={endVal}
+				timePrecision="minute"
+				format="yyyy-MM-dd HH:mm"
+				placeholder="End date/time"
+				dynamicPositioning={true}
+			/>
+		</label>
 	</div>
 
 	<!-- New Shift Controls -->

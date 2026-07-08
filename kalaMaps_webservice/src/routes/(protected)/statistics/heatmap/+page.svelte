@@ -20,7 +20,12 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import StatsToolMenu from '$lib/components/stats/StatsToolMenu.svelte';
 	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
-	import { STATS_TOOLS, lastStatsTool, rememberStatsTool } from '$lib/components/stats/tools';
+	import {
+		STATS_TOOLS,
+		lastStatsTool,
+		rememberStatsTool,
+		statsMenuRequest
+	} from '$lib/components/stats/tools';
 
 	import {
 		selectedTimeBin,
@@ -104,6 +109,12 @@
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
 	}
+	// Bottom-nav "Statistics" while already here = open the selection.
+	$: if (browser && $statsMenuRequest > 0) {
+		menuOpen = true;
+		statsOpen = true;
+		statsMenuRequest.set(0);
+	}
 	$: panelOpen = statsOpen || thresholdsOpen;
 
 	function toggleStats() {
@@ -124,20 +135,39 @@
 		else startPlay();
 	}
 
+	// Player render-gate: deck reports the current bin's tiles loaded via
+	// onViewportLoad; a fixed interval outran the layer rebuild and bins never
+	// painted. The rAF hop guarantees at least one presented frame per bin.
+	let binRendered = true;
+	function onViewportLoad() {
+		requestAnimationFrame(() => {
+			binRendered = true;
+		});
+	}
+
 	function startPlay() {
 		playing = true;
+		binRendered = true;
 		if ($collapseMode === 'none') {
-			// Advance through days (7 steps) at 500 ms each
+			// Advance through days (7 steps), gated on the previous day being painted
 			playInterval = setInterval(() => {
+				if (!binRendered) return;
 				const nextDay = (selectedDay + 1) % 7;
 				const nextBin = nextDay * 24 + hourBin;
-				if (!loadedBins.length || loadedBins[nextBin]) selectedDay = nextDay;
+				if (!loadedBins.length || loadedBins[nextBin]) {
+					binRendered = false;
+					selectedDay = nextDay;
+				}
 			}, 500);
 		} else {
-			// Advance through 24 hour bins at 150 ms each
+			// Advance through 24 hour bins, gated on the previous bin being painted
 			playInterval = setInterval(() => {
+				if (!binRendered) return;
 				const next = $selectedTimeBin >= 23 ? 0 : $selectedTimeBin + 1;
-				if (!loadedBins.length || loadedBins[next]) selectedTimeBin.set(next);
+				if (!loadedBins.length || loadedBins[next]) {
+					binRendered = false;
+					selectedTimeBin.set(next);
+				}
 			}, 150);
 		}
 	}
@@ -405,6 +435,7 @@
 					visible: true,
 					props: {
 						data: h3CellsTileUrl,
+						onViewportLoad,
 						getFillColor: (d: H3CellProps) => {
 							let t: number;
 							if ($colorMode === 'density') {

@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
+	import { statsMenuRequest } from '$lib/components/stats/tools';
 
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
@@ -48,6 +49,12 @@
 		// Special handling for account icon to toggle popup
 		if (item.id === 'account') {
 			accountMenuOpen = !accountMenuOpen;
+			return;
+		}
+		// Already inside a statistics tool: navigating to /statistics would just
+		// redirect back here — open the tool selection instead.
+		if (item.id === 'statistics' && currentPath.startsWith('/statistics')) {
+			statsMenuRequest.update((n) => n + 1);
 			return;
 		}
 		if (item.action) {

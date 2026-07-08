@@ -8,7 +8,12 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import StatsToolMenu from '$lib/components/stats/StatsToolMenu.svelte';
 	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
-	import { STATS_TOOLS, lastStatsTool, rememberStatsTool } from '$lib/components/stats/tools';
+	import {
+		STATS_TOOLS,
+		lastStatsTool,
+		rememberStatsTool,
+		statsMenuRequest
+	} from '$lib/components/stats/tools';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -31,6 +36,12 @@
 	if (browser) {
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
+	}
+	// Bottom-nav "Statistics" while already here = open the selection.
+	$: if (browser && $statsMenuRequest > 0) {
+		menuOpen = true;
+		panelOpen = true;
+		statsMenuRequest.set(0);
 	}
 
 	// ── State ────────────────────────────────────────────────────────────────────

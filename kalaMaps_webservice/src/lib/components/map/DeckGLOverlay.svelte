@@ -148,6 +148,10 @@
 				return new TileLayer({
 					id: config.id,
 					data: commonProps.data,
+					// Fires when every visible tile for the CURRENT data URL is loaded —
+					// the heatmap player gates bin advancement on it (a fixed interval
+					// outran deck's layer rebuild and frames never showed).
+					onViewportLoad: commonProps.onViewportLoad,
 					// Cache-first tile fetch: the prefetcher warms tileParseCache with
 					// EXACTLY these URLs (it mirrors the indices recorded here), so bin
 					// scrubs over warmed data cost zero network. Without this override

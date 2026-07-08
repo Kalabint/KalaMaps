@@ -1,3 +1,5 @@
+import { writable } from 'svelte/store';
+
 // Single registry of statistics tools: the panel menu, the tool headers and
 // the /statistics last-tool redirect all read this list.
 
@@ -42,3 +44,11 @@ export function rememberStatsTool(href: string): void {
 		/* storage unavailable — the menu shows instead */
 	}
 }
+
+/**
+ * "Open the tool menu" request counter. The bottom nav increments it when
+ * Statistics is tapped while ALREADY on a /statistics page (navigating would
+ * just redirect back to the same tool — a visual no-op); the mounted tool
+ * page opens its inline menu and resets to 0.
+ */
+export const statsMenuRequest = writable(0);
