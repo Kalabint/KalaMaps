@@ -1,9 +1,21 @@
 <script lang="ts">
 	import './settings.css';
 	import { page } from '$app/state';
+	import { afterNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
 
 	export let data;
+
+	// Mobile (≤1023px) drawer state — the sidebar markup below doubles as the
+	// overlay drawer; settings.css switches presentation at the app breakpoint.
+	let menuOpen = false;
+	function closeMenu() {
+		menuOpen = false;
+	}
+	// Safety net for navigations that bypass the nav items (browser back/forward):
+	// the drawer must never stay open over a new page.
+	afterNavigate(closeMenu);
 
 	// Which items appear is decided by the gater (server load, data.nav) — see
 	// $lib/settingsNav. This component only RENDERS that list and fills in live
@@ -55,7 +67,32 @@
 
 <div class="settings-shell">
 	<div class="settings-layout">
-		<aside class="settings-sb">
+		<header class="settings-mhead">
+			<a class="ibtn" href="/map" title="Back to map"
+				><span class="material-icons">arrow_back</span></a
+			>
+			<span class="title">Settings</span>
+			<button
+				class="ibtn"
+				type="button"
+				aria-label="Open settings menu"
+				aria-expanded={menuOpen}
+				on:click={() => (menuOpen = true)}
+			>
+				<span class="material-icons">menu</span>
+			</button>
+		</header>
+
+		<button
+			class="sb-backdrop"
+			class:open={menuOpen}
+			type="button"
+			tabindex="-1"
+			aria-label="Close settings menu"
+			on:click={closeMenu}
+		></button>
+
+		<aside class="settings-sb" class:open={menuOpen}>
 			<div class="sb-head">
 				<a class="ibtn" href="/map" title="Back to map"
 					><span class="material-icons">arrow_back</span></a
@@ -71,7 +108,12 @@
 							</div>
 						{/if}
 						{#each group.items as item (item.href)}
-							<a class="nav-item" href={item.href} class:active={isActive(item.href)}>
+							<a
+								class="nav-item"
+								href={item.href}
+								class:active={isActive(item.href)}
+								on:click={closeMenu}
+							>
 								{#if item.icon}
 									<span class="material-icons">{item.icon}</span>
 								{:else}
@@ -92,5 +134,6 @@
 			<slot />
 		</main>
 	</div>
-	<!-- Bottom menu deferred to the mobile-styling pass; settings stays full-height on desktop (kit frames). Re-add <BottomMenu anchored /> here. -->
+	<!-- Mobile only — hidden ≥1024px via settings.css so desktop settings keeps the full-height frame (kit frames). -->
+	<BottomMenu anchored />
 </div>

@@ -626,4 +626,30 @@
 		gap: 0.6rem;
 		margin-top: 0.5rem;
 	}
+
+	@media (max-width: 1023px) {
+		.page {
+			padding: 1rem 0.75rem 2rem;
+		}
+		/* Connection rows wrap: dot + ident on the first line, meta and actions
+		   each on their own full-width line below. */
+		.row {
+			flex-wrap: wrap;
+			row-gap: 0.4rem;
+		}
+		.ident {
+			flex: 1 1 auto;
+			min-width: 0;
+		}
+		.meta {
+			flex: 1 1 100%;
+		}
+		.acts {
+			flex-basis: 100%;
+			flex-wrap: wrap;
+		}
+		button {
+			min-height: 34px;
+		}
+	}
 </style>

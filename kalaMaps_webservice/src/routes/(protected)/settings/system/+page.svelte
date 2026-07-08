@@ -188,36 +188,38 @@
 				<span class="src">status/tables · row counts &amp; freshness</span>
 			</div>
 		</div>
-		<table class="dtable">
-			<thead>
-				<tr
-					><th>Table</th><th class="num">Rows (est.)</th><th>Latest fixtime</th><th
-						style="width:140px">Freshness</th
-					></tr
-				>
-			</thead>
-			<tbody>
-				{#if !loaded}
-					<tr><td colspan="4" class="stub">Loading…</td></tr>
-				{/if}
-				{#each tables as t (t.name)}
-					<tr>
-						<td class="mono">{t.name}</td>
-						<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
-						<td class="mono" style="font-size:12px">
-							{t.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
-						</td>
-						<td>
-							{#if fresh(t.latestFixtime)}
-								<span class="freshpill {fresh(t.latestFixtime)}">● {ago(t.latestFixtime)}</span>
-							{:else}
-								<span style="color:var(--km-text-dim)">—</span>
-							{/if}
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+		<div class="tscroll">
+			<table class="dtable">
+				<thead>
+					<tr
+						><th>Table</th><th class="num">Rows (est.)</th><th>Latest fixtime</th><th
+							style="width:140px">Freshness</th
+						></tr
+					>
+				</thead>
+				<tbody>
+					{#if !loaded}
+						<tr><td colspan="4" class="stub">Loading…</td></tr>
+					{/if}
+					{#each tables as t (t.name)}
+						<tr>
+							<td class="mono">{t.name}</td>
+							<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
+							<td class="mono" style="font-size:12px">
+								{t.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
+							</td>
+							<td>
+								{#if fresh(t.latestFixtime)}
+									<span class="freshpill {fresh(t.latestFixtime)}">● {ago(t.latestFixtime)}</span>
+								{:else}
+									<span style="color:var(--km-text-dim)">—</span>
+								{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	</div>
 
 	<!-- Env (read-only, redacted) -->
@@ -226,17 +228,19 @@
 		<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
 			status/config · class 1 · read-only
 		</div>
-		<table class="dtable">
-			<thead><tr><th>Key</th><th>Value</th></tr></thead>
-			<tbody>
-				{#each data.env as e (e.key)}
-					<tr>
-						<td class="mono" style="font-size:12px">{e.key}</td>
-						<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
+		<div class="tscroll">
+			<table class="dtable">
+				<thead><tr><th>Key</th><th>Value</th></tr></thead>
+				<tbody>
+					{#each data.env as e (e.key)}
+						<tr>
+							<td class="mono" style="font-size:12px">{e.key}</td>
+							<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	</div>
 
 	<div class="notice">

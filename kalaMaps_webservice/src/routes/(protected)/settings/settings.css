@@ -1257,13 +1257,168 @@
 	gap: 24px;
 }
 
-@media (max-width: 900px) {
+/* ===== Mobile (≤1023px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
+
+/* Mobile-only chrome, hidden on desktop so ≥1024px stays pixel-identical */
+.settings-mhead,
+.sb-backdrop {
+	display: none;
+}
+
+@media (min-width: 1024px) {
+	/* Desktop settings keeps its full-height frame — no bottom menu.
+	   3-class selector so it outranks the component's scoped display:flex. */
+	.settings-shell .bottom-menu.anchored {
+		display: none;
+	}
+}
+
+@media (max-width: 1023px) {
+	.settings-layout {
+		flex-direction: column;
+	}
+	.settings-main {
+		/* keep the scroll inside main — header and bottom menu stay put */
+		min-height: 0;
+	}
+	.settings-shell .bottom-menu.anchored {
+		flex-shrink: 0;
+	}
+
+	/* Header row: back arrow / title / drawer trigger */
+	.settings-mhead {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		height: 56px;
+		flex-shrink: 0;
+		padding: 0 8px;
+		background: var(--km-surface-sunk);
+		border-bottom: 1px solid var(--km-divider);
+	}
+	.settings-mhead .ibtn {
+		background: transparent;
+		border: none;
+		cursor: pointer;
+		width: 40px;
+		height: 40px;
+		border-radius: var(--km-r-sm);
+		color: var(--km-text);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		text-decoration: none;
+	}
+	.settings-mhead .ibtn .material-icons {
+		font-size: 22px;
+	}
+	.settings-mhead .title {
+		flex: 1;
+		font-size: 17px;
+		font-weight: 600;
+		color: var(--km-text-strong);
+		padding-left: 4px;
+	}
+
+	/* The sidebar becomes a slide-in overlay drawer (same markup) */
+	.settings-sb {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 210; /* above the anchored bottom menu (100) */
+		width: 280px;
+		max-width: 84vw;
+		box-shadow: 4px 0 18px rgba(0, 0, 0, 0.35);
+		transform: translateX(-100%);
+		/* visibility keeps the closed drawer unfocusable; delaying it on close
+		   lets the slide-out transition stay visible */
+		visibility: hidden;
+		transition:
+			transform var(--km-dur-fast) ease,
+			visibility 0s var(--km-dur-fast);
+	}
+	.settings-sb.open {
+		transform: none;
+		visibility: visible;
+		transition: transform var(--km-dur-fast) ease;
+	}
+	.sb-backdrop {
+		display: block;
+		position: fixed;
+		inset: 0;
+		z-index: 205;
+		border: none;
+		padding: 0;
+		margin: 0;
+		background: rgba(0, 0, 0, 0.45);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--km-dur-fast) ease;
+	}
+	.sb-backdrop.open {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Content density */
+	.settings-content {
+		margin-top: 16px;
+		padding: 0 12px 32px;
+	}
+	.ch,
+	.blk-head {
+		flex-wrap: wrap;
+	}
+
+	/* Side-by-side grids collapse to one column */
 	.workers,
 	.defgrid,
 	.twocol {
 		grid-template-columns: 1fr;
 	}
-	.settings-sb {
-		width: 200px;
+	.set-row {
+		grid-template-columns: 1fr;
+		gap: 10px;
+	}
+	.set-info .keyline {
+		flex-wrap: wrap;
+	}
+	.set-info .kkey {
+		overflow-wrap: anywhere;
+	}
+	.set-ctl {
+		align-items: flex-start;
+	}
+	.act-row {
+		flex-direction: column;
+		gap: 10px;
+	}
+	.act-ctl {
+		align-items: flex-start;
+		padding-top: 0;
+	}
+
+	/* Wide tables scroll inside their own wrapper (pages wrap tables in .tscroll)
+	   instead of forcing page-level horizontal scroll */
+	.tscroll {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+	}
+
+	/* Tap targets ≥ ~34px */
+	.lockbtn,
+	.trow-x {
+		width: 34px;
+		height: 34px;
+	}
+	.reset-link {
+		padding: 8px 10px;
+	}
+	.paramctl {
+		padding: 9px 10px;
+	}
+	.settings-shell .toggle.sm {
+		transform: none;
 	}
 }

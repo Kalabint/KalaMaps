@@ -508,61 +508,63 @@
 					</button>
 				</span>
 			</div>
-			<table class="dtable">
-				<thead>
-					<tr>
-						<th style="width:64px">LOD</th>
-						<th class="num">Distance (m)</th>
-						<th class="num">Time (min)</th>
-						<th class="num">Min zoom</th>
-						<th style="width:110px">Serves</th>
-						<th style="width:44px"></th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each tiers as t, i (i)}
+			<div class="tscroll">
+				<table class="dtable">
+					<thead>
 						<tr>
-							<td><span class="lodtag">{t.lodLevel}</span></td>
-							<td class="num"
-								><input
-									class="cellinput"
-									type="number"
-									step="any"
-									bind:value={t.distanceM}
-									on:input={tierChanged}
-								/></td
-							>
-							<td class="num"
-								><input
-									class="cellinput"
-									type="number"
-									step="any"
-									bind:value={t.timeMin}
-									on:input={tierChanged}
-								/></td
-							>
-							<td class="num"
-								><input
-									class="cellinput"
-									type="number"
-									bind:value={t.minZoom}
-									on:input={tierChanged}
-								/></td
-							>
-							<td
-								><span class="mono" style="font-size:11.5px;color:var(--km-text-dim)"
-									>{serves(t)}</span
-								></td
-							>
-							<td class="num">
-								<button class="trow-x" title="Remove tier" on:click={() => removeTier(i)}>
-									<span class="material-icons">close</span>
-								</button>
-							</td>
+							<th style="width:64px">LOD</th>
+							<th class="num">Distance (m)</th>
+							<th class="num">Time (min)</th>
+							<th class="num">Min zoom</th>
+							<th style="width:110px">Serves</th>
+							<th style="width:44px"></th>
 						</tr>
-					{/each}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						{#each tiers as t, i (i)}
+							<tr>
+								<td><span class="lodtag">{t.lodLevel}</span></td>
+								<td class="num"
+									><input
+										class="cellinput"
+										type="number"
+										step="any"
+										bind:value={t.distanceM}
+										on:input={tierChanged}
+									/></td
+								>
+								<td class="num"
+									><input
+										class="cellinput"
+										type="number"
+										step="any"
+										bind:value={t.timeMin}
+										on:input={tierChanged}
+									/></td
+								>
+								<td class="num"
+									><input
+										class="cellinput"
+										type="number"
+										bind:value={t.minZoom}
+										on:input={tierChanged}
+									/></td
+								>
+								<td
+									><span class="mono" style="font-size:11.5px;color:var(--km-text-dim)"
+										>{serves(t)}</span
+									></td
+								>
+								<td class="num">
+									<button class="trow-x" title="Remove tier" on:click={() => removeTier(i)}>
+										<span class="material-icons">close</span>
+									</button>
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
 			<button class="add-row-btn" on:click={addTier}
 				><span class="material-icons">add</span>Add tier</button
 			>

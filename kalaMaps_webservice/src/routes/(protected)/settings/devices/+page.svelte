@@ -170,114 +170,116 @@
 			</div>
 			<span class="rhs"><span>{data.devices.length} devices</span></span>
 		</div>
-		<table class="dtable">
-			<thead>
-				<tr>
-					<th>Device</th>
-					<th class="gate-th"
-						><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
-					>
-					<th class="gate-th"
-						><span class="gname">Backfill</span><span class="gdef">loaded / pruned</span></th
-					>
-					<th class="gate-th">
-						<span class="gname">Ingestor → h3</span><span class="gdef">fuposta · opt-in</span>
-						{#if data.isAdmin}
-							<button
-								class="lockbtn"
-								class:open={data.optInAllowed.h3}
-								class:closed={!data.optInAllowed.h3}
-								title={data.optInAllowed.h3
-									? 'Allowed — click to forbid opt-in'
-									: 'Forbidden — click to allow opt-in'}
-								on:click={() => toggleGlobalGate('h3')}
-							>
-								<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
-							</button>
+		<div class="tscroll">
+			<table class="dtable">
+				<thead>
+					<tr>
+						<th>Device</th>
+						<th class="gate-th"
+							><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
+						>
+						<th class="gate-th"
+							><span class="gname">Backfill</span><span class="gdef">loaded / pruned</span></th
+						>
+						<th class="gate-th">
+							<span class="gname">Ingestor → h3</span><span class="gdef">fuposta · opt-in</span>
+							{#if data.isAdmin}
+								<button
+									class="lockbtn"
+									class:open={data.optInAllowed.h3}
+									class:closed={!data.optInAllowed.h3}
+									title={data.optInAllowed.h3
+										? 'Allowed — click to forbid opt-in'
+										: 'Forbidden — click to allow opt-in'}
+									on:click={() => toggleGlobalGate('h3')}
+								>
+									<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
+								</button>
+							{/if}
+						</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each groups as [serverId, devices] (serverId)}
+						{#if showSections}
+							<tr class="server-row">
+								<td colspan={4}>
+									<span class="material-icons">hub</span>
+									{#if data.serverNames[serverId]}<span class="server-name"
+											>{data.serverNames[serverId]}</span
+										>{/if}
+									<code class="server-id">{serverId}</code>
+									<span class="server-count">{devices.length}</span>
+								</td>
+							</tr>
 						{/if}
-					</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each groups as [serverId, devices] (serverId)}
-					{#if showSections}
-						<tr class="server-row">
-							<td colspan={4}>
-								<span class="material-icons">hub</span>
-								{#if data.serverNames[serverId]}<span class="server-name"
-										>{data.serverNames[serverId]}</span
-									>{/if}
-								<code class="server-id">{serverId}</code>
-								<span class="server-count">{devices.length}</span>
-							</td>
-						</tr>
-					{/if}
-					{#each devices as d (d.serverId + ':' + d.id)}
-						{@const p = progress[d.serverId + ':' + d.id]}
-						<tr>
-							<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
-							<td class="cov-cell">
-								<div class="seg" role="group" aria-label="Coverage">
-									<button
-										type="button"
-										class="seg-btn"
-										class:active={d.coverage === 'all'}
-										disabled={busy || !data.isAdmin}
-										title="Load full history"
-										on:click={() => setCoverage(d, 'all')}>All</button
-									><button
-										type="button"
-										class="seg-btn"
-										class:active={d.coverage === 'window'}
-										disabled={busy || !data.isAdmin}
-										title="Load the fixed rolling window (loader.coverage_window_days)"
-										on:click={() => setCoverage(d, 'window')}>Window</button
-									><button
-										type="button"
-										class="seg-btn off"
-										class:active={d.coverage === 'disabled'}
-										disabled={busy || !data.isAdmin}
-										title="Stop loading this device"
-										on:click={() => setCoverage(d, 'disabled')}>Off</button
-									>
-								</div>
-							</td>
-							<td class="bf-cell"><BackfillBar {...p ?? { hasData: false }} /></td>
-							<td class="pol-cell">
-								{#if pendingOptOut[gateKey(d, 'h3')]}
-									<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
-										Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
-									</button>
-								{:else}
-									<label
-										class="toggle sm"
-										class:behind={(p?.h3 ?? 'off') === 'behind'}
-										class:fresh={(p?.h3 ?? 'off') === 'fresh'}
-										class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
-										title="h3 ingest: {p?.h3 ?? 'off'}"
-									>
-										<input
-											type="checkbox"
-											checked={d.h3}
-											disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
-											on:change={() => toggleGate(d, 'h3', d.h3)}
-										/>
-										<span class="track"></span><span class="thumb"></span>
-									</label>
-								{/if}
-							</td>
-						</tr>
+						{#each devices as d (d.serverId + ':' + d.id)}
+							{@const p = progress[d.serverId + ':' + d.id]}
+							<tr>
+								<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
+								<td class="cov-cell">
+									<div class="seg" role="group" aria-label="Coverage">
+										<button
+											type="button"
+											class="seg-btn"
+											class:active={d.coverage === 'all'}
+											disabled={busy || !data.isAdmin}
+											title="Load full history"
+											on:click={() => setCoverage(d, 'all')}>All</button
+										><button
+											type="button"
+											class="seg-btn"
+											class:active={d.coverage === 'window'}
+											disabled={busy || !data.isAdmin}
+											title="Load the fixed rolling window (loader.coverage_window_days)"
+											on:click={() => setCoverage(d, 'window')}>Window</button
+										><button
+											type="button"
+											class="seg-btn off"
+											class:active={d.coverage === 'disabled'}
+											disabled={busy || !data.isAdmin}
+											title="Stop loading this device"
+											on:click={() => setCoverage(d, 'disabled')}>Off</button
+										>
+									</div>
+								</td>
+								<td class="bf-cell"><BackfillBar {...p ?? { hasData: false }} /></td>
+								<td class="pol-cell">
+									{#if pendingOptOut[gateKey(d, 'h3')]}
+										<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
+											Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
+										</button>
+									{:else}
+										<label
+											class="toggle sm"
+											class:behind={(p?.h3 ?? 'off') === 'behind'}
+											class:fresh={(p?.h3 ?? 'off') === 'fresh'}
+											class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
+											title="h3 ingest: {p?.h3 ?? 'off'}"
+										>
+											<input
+												type="checkbox"
+												checked={d.h3}
+												disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
+												on:change={() => toggleGate(d, 'h3', d.h3)}
+											/>
+											<span class="track"></span><span class="thumb"></span>
+										</label>
+									{/if}
+								</td>
+							</tr>
+						{/each}
 					{/each}
-				{/each}
-				{#if data.devices.length === 0}
-					<tr
-						><td colspan={4} style="color:var(--km-text-dim)"
-							>No devices yet — they are imported on OIDC login.</td
-						></tr
-					>
-				{/if}
-			</tbody>
-		</table>
+					{#if data.devices.length === 0}
+						<tr
+							><td colspan={4} style="color:var(--km-text-dim)"
+								>No devices yet — they are imported on OIDC login.</td
+							></tr
+						>
+					{/if}
+				</tbody>
+			</table>
+		</div>
 		<div class="legend">
 			<span class="legend-item"
 				><span class="material-icons" style="color:#3fb56a">toggle_on</span>Opted in · fresh</span
@@ -394,5 +396,15 @@
 	.toggle.fresh input:checked + .track {
 		background: #3fb56a;
 		border-color: #3fb56a;
+	}
+
+	@media (max-width: 1023px) {
+		/* tap targets ≥ ~34px; the table itself scrolls in its .tscroll wrapper */
+		.seg-btn {
+			padding: 0.55rem 0.7rem;
+		}
+		.undo-optout {
+			min-height: 34px;
+		}
 	}
 </style>

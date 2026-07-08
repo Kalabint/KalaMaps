@@ -58,133 +58,139 @@
 		{#if form && 'deleteError' in form && form.deleteError}
 			<p class="form-error">{form.deleteError}</p>
 		{/if}
-		<table>
-			<thead>
-				<tr>
-					<th>Username</th>
-					<th>Name</th>
-					<th>Login name</th>
-					<th>Provider</th>
-					<th>Admin</th>
-					<th>Status</th>
-					<th>Devices</th>
-					<th></th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each data.users as user (user.id)}
-					<tr class:disabled-row={user.disabled}>
-						<td>{user.username}</td>
-						<td>{user.name}</td>
-						<td>{user.email}</td>
-						<td>{providerLabel(user)}</td>
-						<td>{user.isAdmin ? 'yes' : ''}</td>
-						<td>
-							<form method="POST" action="?/setDisabled" use:enhance>
-								<input type="hidden" name="id" value={user.id} />
-								<label class="checkbox-label" title="Tick to disable this account">
-									<input
-										type="checkbox"
-										name="disabled"
-										checked={user.disabled}
-										on:change={(e) => e.currentTarget.form?.requestSubmit()}
-									/>
-									{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}
-								</label>
-							</form>
-						</td>
-						<td>{user.isAdmin ? 'all' : user.deviceIds.length}</td>
-						<td>
-							<button type="button" class="link-button" on:click={() => toggle(user.id)}>
-								{expandedId === user.id ? 'Close' : 'Edit'}
-							</button>
-						</td>
+		<div class="tscroll">
+			<table>
+				<thead>
+					<tr>
+						<th>Username</th>
+						<th>Name</th>
+						<th>Login name</th>
+						<th>Provider</th>
+						<th>Admin</th>
+						<th>Status</th>
+						<th>Devices</th>
+						<th></th>
 					</tr>
-					{#if expandedId === user.id}
-						<tr class="edit-row">
-							<td colspan="8">
-								<form method="POST" action="?/update" use:enhance>
+				</thead>
+				<tbody>
+					{#each data.users as user (user.id)}
+						<tr class:disabled-row={user.disabled}>
+							<td>{user.username}</td>
+							<td>{user.name}</td>
+							<td>{user.email}</td>
+							<td>{providerLabel(user)}</td>
+							<td>{user.isAdmin ? 'yes' : ''}</td>
+							<td>
+								<form method="POST" action="?/setDisabled" use:enhance>
 									<input type="hidden" name="id" value={user.id} />
-									<div class="edit-grid">
-										<label>
-											Display name
-											<input name="name" type="text" value={user.name} />
-										</label>
-										<label>
-											Login name
-											<input name="email" type="text" value={user.email} />
-										</label>
-										<label>
-											New password {user.hasPassword ? '(set)' : '(none — OIDC only)'}
-											<input
-												name="password"
-												type="password"
-												placeholder="Leave empty to keep"
-												autocomplete="new-password"
-											/>
-										</label>
-										<label>
-											Expires (empty = never)
-											<input
-												name="expiresAt"
-												type="date"
-												value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
-											/>
-										</label>
-										<div class="flags">
-											<label class="checkbox-label">
-												<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
-											</label>
-											<label class="checkbox-label">
-												<input name="disabled" type="checkbox" checked={user.disabled} /> Disabled
-											</label>
-										</div>
-									</div>
-									<fieldset class="devices-fieldset">
-										<legend>
-											Device access {user.isAdmin ? '(admins see all devices regardless)' : ''}
-										</legend>
-										{#if data.devices.length === 0}
-											<p class="hint">No devices known yet — they are imported on OIDC login.</p>
-										{:else}
-											<div class="device-list">
-												{#each data.devices as device (device.id)}
-													<label class="checkbox-label">
-														<input
-															name="deviceIds"
-															type="checkbox"
-															value={device.id}
-															checked={user.deviceIds.includes(device.id)}
-														/>
-														{device.name} (#{device.id})
-													</label>
-												{/each}
-											</div>
-										{/if}
-									</fieldset>
-									<div class="edit-actions">
-										<button type="submit">Save</button>
-									</div>
-								</form>
-								<form
-									method="POST"
-									action="?/delete"
-									use:enhance
-									on:submit={(e) => {
-										if (!confirm(`Delete user "${user.username}"? This cannot be undone.`)) {
-											e.preventDefault();
-										}
-									}}
-								>
-									<input type="hidden" name="id" value={user.id} />
-									<button type="submit" class="danger">Delete user</button>
+									<label class="checkbox-label" title="Tick to disable this account">
+										<input
+											type="checkbox"
+											name="disabled"
+											checked={user.disabled}
+											on:change={(e) => e.currentTarget.form?.requestSubmit()}
+										/>
+										{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}
+									</label>
 								</form>
 							</td>
+							<td>{user.isAdmin ? 'all' : user.deviceIds.length}</td>
+							<td>
+								<button type="button" class="link-button" on:click={() => toggle(user.id)}>
+									{expandedId === user.id ? 'Close' : 'Edit'}
+								</button>
+							</td>
 						</tr>
-					{/if}
-				{/each}
-			</tbody>
-		</table>
+						{#if expandedId === user.id}
+							<tr class="edit-row">
+								<td colspan="8">
+									<div class="edit-wrap">
+										<form method="POST" action="?/update" use:enhance>
+											<input type="hidden" name="id" value={user.id} />
+											<div class="edit-grid">
+												<label>
+													Display name
+													<input name="name" type="text" value={user.name} />
+												</label>
+												<label>
+													Login name
+													<input name="email" type="text" value={user.email} />
+												</label>
+												<label>
+													New password {user.hasPassword ? '(set)' : '(none — OIDC only)'}
+													<input
+														name="password"
+														type="password"
+														placeholder="Leave empty to keep"
+														autocomplete="new-password"
+													/>
+												</label>
+												<label>
+													Expires (empty = never)
+													<input
+														name="expiresAt"
+														type="date"
+														value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+													/>
+												</label>
+												<div class="flags">
+													<label class="checkbox-label">
+														<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
+													</label>
+													<label class="checkbox-label">
+														<input name="disabled" type="checkbox" checked={user.disabled} /> Disabled
+													</label>
+												</div>
+											</div>
+											<fieldset class="devices-fieldset">
+												<legend>
+													Device access {user.isAdmin ? '(admins see all devices regardless)' : ''}
+												</legend>
+												{#if data.devices.length === 0}
+													<p class="hint">
+														No devices known yet — they are imported on OIDC login.
+													</p>
+												{:else}
+													<div class="device-list">
+														{#each data.devices as device (device.id)}
+															<label class="checkbox-label">
+																<input
+																	name="deviceIds"
+																	type="checkbox"
+																	value={device.id}
+																	checked={user.deviceIds.includes(device.id)}
+																/>
+																{device.name} (#{device.id})
+															</label>
+														{/each}
+													</div>
+												{/if}
+											</fieldset>
+											<div class="edit-actions">
+												<button type="submit">Save</button>
+											</div>
+										</form>
+										<form
+											method="POST"
+											action="?/delete"
+											use:enhance
+											on:submit={(e) => {
+												if (!confirm(`Delete user "${user.username}"? This cannot be undone.`)) {
+													e.preventDefault();
+												}
+											}}
+										>
+											<input type="hidden" name="id" value={user.id} />
+											<button type="submit" class="danger">Delete user</button>
+										</form>
+									</div>
+								</td>
+							</tr>
+						{/if}
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	</section>
 </div>
 
@@ -392,5 +398,33 @@
 		color: var(--km-danger);
 		font-size: 0.875rem;
 		margin: 0.5rem 0 0;
+	}
+
+	@media (max-width: 1023px) {
+		/* This page has no .settings-content wrapper — give it its own edge padding */
+		.users-page {
+			padding: 12px 12px 24px;
+			box-sizing: border-box;
+		}
+		.field-row input[type='text'],
+		.field-row input[type='password'] {
+			flex: 1 1 100%;
+			min-width: 0;
+		}
+		button {
+			min-height: 34px;
+		}
+		/* The accounts table scrolls horizontally (.tscroll); the expanded editor
+		   sticks to the scrollport's left edge and caps at ~viewport width, so it
+		   is usable without chasing it across the wide table. */
+		.edit-wrap {
+			position: sticky;
+			left: 0;
+			max-width: calc(100vw - 3rem);
+		}
+		.edit-grid,
+		.device-list {
+			grid-template-columns: 1fr;
+		}
 	}
 </style>
