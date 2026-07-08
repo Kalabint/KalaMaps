@@ -22,7 +22,11 @@
 		: worker.alive
 			? 'alive'
 			: 'dead';
-	$: label = worker.health ?? (worker.alive ? 'alive' : 'dead');
+	// Status speaks ONE language across all cards: liveness. The data-lag axis
+	// (fresh/behind/stale) renders as its own row below, never as the Status.
+	$: label = worker.alive ? 'alive' : 'dead';
+	$: healthClass =
+		worker.health === 'fresh' ? 'alive' : worker.health === 'behind' ? 'behind' : 'dead';
 </script>
 
 <div class="wcard" class:dead={dot === 'dead'}>
@@ -39,13 +43,19 @@
 	<div class="wmeta">
 		<div class="wmeta-row">
 			<span class="k">Status</span>
-			<span
-				class="v"
-				class:alive={dot === 'alive'}
-				class:behind={dot === 'behind'}
-				class:dead={dot === 'dead'}>{label}</span
-			>
+			<span class="v" class:alive={worker.alive} class:dead={!worker.alive}>{label}</span>
 		</div>
+		{#if worker.health}
+			<div class="wmeta-row">
+				<span class="k">Data</span>
+				<span
+					class="v"
+					class:alive={healthClass === 'alive'}
+					class:behind={healthClass === 'behind'}
+					class:dead={healthClass === 'dead'}>{worker.health}</span
+				>
+			</div>
+		{/if}
 		<div class="wmeta-row">
 			<span class="k">Last seen</span><span class="v">{worker.ageS}s ago</span>
 		</div>

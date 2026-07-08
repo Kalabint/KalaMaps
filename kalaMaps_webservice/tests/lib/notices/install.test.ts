@@ -75,6 +75,33 @@ describe('installNotices', () => {
 		expect(get(activeNotice)).toBeNull();
 	});
 
+	it('clears the session notice once a same-origin /api call succeeds again', async () => {
+		// SPA logout->login keeps the store alive; the notice must self-heal.
+		let status = 401;
+		window.fetch = vi.fn(
+			async () => new Response(null, { status })
+		) as unknown as typeof window.fetch;
+		installNotices();
+		await window.fetch('/api/devices');
+		expect(get(activeNotice)?.id).toBe('session-expired');
+		status = 200; // session valid again (re-login)
+		await window.fetch('/api/devices');
+		expect(get(activeNotice)).toBeNull();
+	});
+
+	it('does not clear the session notice on successful cross-origin calls', async () => {
+		let status = 401;
+		window.fetch = vi.fn(
+			async () => new Response(null, { status })
+		) as unknown as typeof window.fetch;
+		installNotices();
+		await window.fetch('/api/devices');
+		expect(get(activeNotice)?.id).toBe('session-expired');
+		status = 200;
+		await window.fetch('https://router.example.com/api/route');
+		expect(get(activeNotice)?.id).toBe('session-expired');
+	});
+
 	it('is idempotent — a second install does not re-wrap fetch', () => {
 		stubFetch(200);
 		installNotices();

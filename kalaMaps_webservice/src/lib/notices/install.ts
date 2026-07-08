@@ -18,13 +18,8 @@ import { raiseNotice, clearNotice } from './store';
 
 const INSTALLED_FLAG = '__kmNoticesInstalled';
 
-/** Pure classifier: does this (request, status) mean the km session is gone? */
-export function isSessionExpiredSignal(
-	input: RequestInfo | URL,
-	status: number,
-	origin: string
-): boolean {
-	if (status !== 401) return false;
+/** Is this a request to our own /api/ surface (the only place a 401 means "km session gone")? */
+export function isSameOriginApi(input: RequestInfo | URL, origin: string): boolean {
 	const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 	let url: URL;
 	try {
@@ -33,6 +28,15 @@ export function isSessionExpiredSignal(
 		return false;
 	}
 	return url.origin === origin && url.pathname.startsWith('/api/');
+}
+
+/** Pure classifier: does this (request, status) mean the km session is gone? */
+export function isSessionExpiredSignal(
+	input: RequestInfo | URL,
+	status: number,
+	origin: string
+): boolean {
+	return status === 401 && isSameOriginApi(input, origin);
 }
 
 function sessionExpired(): void {
@@ -56,7 +60,14 @@ export function installNotices(): void {
 	const realFetch = window.fetch.bind(window);
 	window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 		const res = await realFetch(input, init);
-		if (isSessionExpiredSignal(input, res.status, window.location.origin)) sessionExpired();
+		if (isSessionExpiredSignal(input, res.status, window.location.origin)) {
+			sessionExpired();
+		} else if (res.ok && isSameOriginApi(input, window.location.origin)) {
+			// Self-heal: logout->login is client-side navigation (the store
+			// survives), so a successful API response is the only signal that
+			// the session is valid again.
+			clearNotice('session-expired');
+		}
 		return res;
 	};
 

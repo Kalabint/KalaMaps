@@ -39,7 +39,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		type: 'boolean',
 		default: false,
 		description:
-			'Drop km_positions rows older than the 1-year rolling buffer each tick. Default false until the full-history/re-enable flows are stable and the buffer is proven to cover the slowest consumer (contract open point 3).',
+			'Cap the raw km_positions buffer of devices set to All: each tick, reap rows older than loader.retention_days that are already archived in km_pruned. Window devices are trimmed by their window regardless of this switch. Off by default until the archive is proven to cover the slowest consumer.',
 		consumer: 'loader'
 	},
 	{
@@ -76,7 +76,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		min: 1,
 		max: 3650,
 		description:
-			'Rolling Window coverage length, in days. A now-window device loads [now - window, now]; the loader owns this boundary and reaps older rows (consumption-gated) — km_positions consumers do not filter by it (pipeline-coordination.md). Applied when a device is next set to Window.',
+			'Rolling window length for Window devices, in days: raw positions are kept for [now − window, now], older rows are reaped once archived in km_pruned — always on, independent of loader.retention_enabled. Applied when a device is next set to Window; devices set to All ignore it.',
 		consumer: 'loader'
 	},
 	{
@@ -96,7 +96,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		min: 1,
 		max: 3650,
 		description:
-			'Rolling-buffer depth for the now-all retention cap: when loader.retention_enabled is true, raw km_positions older than this (already archived in km_pruned) are reaped. Falls back to LOADER_RETENTION_DAYS, then 365.',
+			'Age of the raw buffer cap for devices set to All, in days — only acts while loader.retention_enabled is on. Falls back to LOADER_RETENTION_DAYS, then 365.',
 		consumer: 'loader'
 	},
 	{
