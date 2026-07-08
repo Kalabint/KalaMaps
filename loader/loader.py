@@ -115,6 +115,10 @@ DESPIKE_WINDOW_ROWS = int(os.environ.get("LOADER_DESPIKE_WINDOW_ROWS", 100000))
 # recent-block boundary (started <real_move_sec before it) can't resolve.
 BACKFILL_LEADOUT_S = DespikeConfig().real_move_sec
 RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
+# Trailing raw buffer kept BELOW a rolling window's start: the boundary rows keep
+# their despike warm-up context, and a small window bump re-covers the recent past
+# without refetching Traccar. Without it the reap runs flush to the edge.
+TRIM_TRAIL = timedelta(days=float(os.environ.get("LOADER_TRIM_TRAIL_DAYS", 7)))
 # Prune-band width for the reap reconstruction gate — MUST match the pruner's band
 # (KM_PRUNER_BACKFILL_DAYS) so a band the pruner fills as one unit is judged as one unit.
 PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
@@ -1109,11 +1113,12 @@ def reap_below(km, server_id, device, cutoff_naive):
 
 def trim_windows(km):
     """Drop-on-shrink (always on): for each enabled now-window device, reap raw below the
-    rolling window start (now - coverage_window). This keeps km_positions a contiguous
-    [window_start, latest] block — the keystone that lets the cursor stay derived (no
-    swept_floor / clamp-jump). now-all devices (coverage_window NULL) keep full raw history;
-    only the opt-in retention() caps their buffer. Safe by construction (reap_below drops
-    only archived bands), so the warn-on-shrink is a UI nicety, not a correctness gate."""
+    rolling window start minus TRIM_TRAIL (the kept trailing buffer). This keeps
+    km_positions a contiguous [window_start - trail, latest] block — the keystone that
+    lets the cursor stay derived (no swept_floor / clamp-jump). now-all devices
+    (coverage_window NULL) keep full raw history; only the opt-in retention() caps their
+    buffer. Safe by construction (reap_below drops only archived bands), so the
+    warn-on-shrink is a UI nicety, not a correctness gate."""
     now_naive = _to_naive(datetime.now(timezone.utc))
     total = 0
     for conn in data_sources(km):
@@ -1123,7 +1128,7 @@ def trim_windows(km):
             cov = coverage_window(km, conn["server_id"], device)
             if cov is None:
                 continue
-            total += reap_below(km, conn["server_id"], device, now_naive - cov)
+            total += reap_below(km, conn["server_id"], device, now_naive - cov - TRIM_TRAIL)
     if total:
         log.info(f"trim_windows: reaped {total} rows below rolling window starts")
     return total

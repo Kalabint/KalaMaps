@@ -76,7 +76,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		min: 1,
 		max: 3650,
 		description:
-			'Rolling window length for Window devices, in days: raw positions are kept for [now − window, now], older rows are reaped once archived in km_pruned — always on, independent of loader.retention_enabled. Applied when a device is next set to Window; devices set to All ignore it.',
+			'Rolling window length for Window devices, in days: raw positions are kept for [now − window, now] plus a ~1-week trailing buffer past the edge; older rows are reaped once archived in km_pruned — always on, independent of loader.retention_enabled. Applied when a device is next set to Window; devices set to All ignore it.',
 		consumer: 'loader'
 	},
 	{
