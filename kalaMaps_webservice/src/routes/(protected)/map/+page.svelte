@@ -516,42 +516,11 @@
 		pointer-events: none; /* Important */
 	}
 
+	/* Control placement lives in MapShell (left offset past the sidebar on
+	   desktop, 56px chrome offsets on mobile) — this page only declares its
+	   wider sidebar. The old page-local rules also moved the scale to the
+	   RIGHT on mobile, colliding with the attribution. */
 	:root {
 		--sidebar-width: 450px; /* keep in sync with sidebar width */
-	}
-
-	/* Position MapLibre bottom-left control group to the right of sidebar on desktop */
-	:global(.maplibregl-ctrl-bottom-left) {
-		left: var(--sidebar-width);
-		right: auto;
-		bottom: 20px;
-		transition: left 0.3s ease;
-	}
-
-	/* On mobile/tablet position controls on the right side */
-	@media (max-width: 1023px) {
-		:global(.maplibregl-ctrl-bottom-left) {
-			left: auto;
-			right: 10px;
-			bottom: 10px;
-		}
-
-		/* Adjust top controls to avoid notches and status bars */
-		:global(.maplibregl-ctrl-top-left),
-		:global(.maplibregl-ctrl-top-right) {
-			top: 60px; /* Move down from the top where browser controls often appear */
-		}
-
-		/* Move bottom-right controls up */
-		:global(.maplibregl-ctrl-bottom-right) {
-			bottom: 70px;
-		}
-	}
-
-	/* Stack controls in mobile to avoid overlap */
-	@media (max-width: 767px) {
-		:global(.maplibregl-ctrl-group) {
-			margin: 5px 0;
-		}
 	}
 </style>
