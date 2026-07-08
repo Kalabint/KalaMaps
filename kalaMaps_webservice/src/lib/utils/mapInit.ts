@@ -25,18 +25,26 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	// full-width mobile chrome in the 768–1023 band. MapShell CSS shifts the
 	// control containers clear of the 56px bars on ≤1023px.
 	const isMobile = window.matchMedia('(max-width: 1023px)').matches;
+	const dataCredit =
+		'<a href="https://github.com/Kalabint/KalaMaps" target="_blank" rel="noopener">Data provided by KalaMaps</a>';
 	if (isMobile) {
 		map.addControl(new maplibregl.NavigationControl(), 'top-left');
 		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
 		// bottom-right, not top-right: MapShell's 56px offset keeps it clear of the
 		// BottomMenu, and the top edge stays free for the panels.
-		map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+		map.addControl(
+			new maplibregl.AttributionControl({ compact: true, customAttribution: dataCredit }),
+			'bottom-right'
+		);
 	} else {
 		map.addControl(new maplibregl.NavigationControl(), 'top-right');
 		// Scale bottom-LEFT beside the sidebar (MapShell offsets the container by
 		// --sidebar-width, page-overridable); attribution lower-right in EVERY mode.
 		map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
-		map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+		map.addControl(
+			new maplibregl.AttributionControl({ compact: false, customAttribution: dataCredit }),
+			'bottom-right'
+		);
 	}
 
 	return map;
