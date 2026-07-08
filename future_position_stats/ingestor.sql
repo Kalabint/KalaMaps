@@ -40,13 +40,21 @@ s2 AS (SELECT *, EXTRACT(EPOCH FROM (n_ft-fixtime)) dt, ST_Distance(geom::geogra
               ((EXTRACT(ISODOW FROM fixtime)::int - 1) * 24 + EXTRACT(HOUR FROM fixtime)::int)::smallint tb,
               CASE WHEN ST_Equals(geom,n_geom) THEN 0 ELSE ST_Azimuth(geom,n_geom) END az
        FROM seg WHERE n_ft IS NOT NULL),
+-- move gate: bridge cap 30s + implied-speed sanity ceiling (250 km/h). km_pruned is
+-- POST-DESPIKE — the despiker is the spike authority. The old relative gate
+-- (implied <= 1.3*greatest(v,n_v)+5) double-guessed it and misclassified genuine
+-- driving as 'gap' whenever the reported speed lagged the chord (acceleration,
+-- phone GPS): measured 35/40 gap segments (~1.1 km of road) were such false
+-- gaps — their intermediate cells were never rasterized (the dotted-trail bug).
 cls AS (SELECT *, CASE WHEN dt<=0 THEN 'skip'
-             WHEN dt<=30 AND chord/nullif(dt,0)*3.6>=5 AND chord/nullif(dt,0)*3.6<=1.3*greatest(v,n_v)+5 THEN 'move'
+             WHEN dt<=30 AND chord/nullif(dt,0)*3.6>=5 AND chord/nullif(dt,0)*3.6<=250 THEN 'move'
              WHEN chord/nullif(dt,0)*3.6<5 THEN 'dwell' ELSE 'gap' END klass FROM s2),
 mv AS (SELECT row_number() OVER () gid, dt, v, n_v, line, tb, az, fixtime oft FROM cls WHERE klass='move'),
+-- 2 m sampling (was 5 m): a res-12 cell is ~19 m across; 5 m samples skipped
+-- corner-clipped cells (<5 m of line inside) — visible single-cell holes.
 cand AS (SELECT DISTINCT gid, dt, v, n_v, line, tb, az, oft,
                 h3_lat_lng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
-         FROM (SELECT gid,dt,v,n_v,line,tb,az,oft, ST_DumpPoints(ST_Segmentize(line::geography,5)::geometry) dp FROM mv) q),
+         FROM (SELECT gid,dt,v,n_v,line,tb,az,oft, ST_DumpPoints(ST_Segmentize(line::geography,2)::geometry) dp FROM mv) q),
 pc AS (SELECT gid, c cell, tb, az, oft, dt, v, n_v, ST_Length(cg::geography) d_c,
               ST_LineLocatePoint(line, ST_ClosestPoint(line, ST_Centroid(cg))) frac
        FROM (SELECT gid,c,tb,az,oft,dt,v,n_v,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
