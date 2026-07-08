@@ -128,11 +128,79 @@
 
 	{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
 	{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
-	{#if form?.refreshError}<p class="msg err">{form.refreshError}</p>{/if}
+	{#if form?.syncError}<p class="msg err">{form.syncError}</p>{/if}
+	{#if form?.coverageError}<p class="msg err">{form.coverageError}</p>{/if}
 	{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
 	{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
-	{#if form?.synced !== undefined}
-		<p class="msg ok">Synced {form.synced} device(s) from “{form.serverId}”.</p>
+	{#if form?.synced}
+		{#if form.userSyncError}
+			<p class="msg err">Devices synced, but users failed: {form.userSyncError}</p>
+		{/if}
+		<div class="msg ok">
+			<p>
+				Synced “{form.serverId}”: {form.devices} device{form.devices === 1 ? '' : 's'}
+				({form.newDevices.length} new){#if !form.usersUnavailable && !form.userSyncError}, {form.users}
+					user{form.users === 1 ? '' : 's'} ({form.usersCreated} new{form.pendingApproval
+						? ', pending approval'
+						: ''}), {form.grants} device grant{form.grants === 1 ? '' : 's'}{/if}.
+			</p>
+			{#if form.usersUnavailable}
+				<p class="quiet">
+					Users not synced — this connection has no OIDC issuer to key accounts to.
+				</p>
+			{/if}
+			{#if form.usersSkipped > 0 || form.grantErrors > 0}
+				<p class="quiet">
+					{#if form.usersSkipped > 0}{form.usersSkipped} user{form.usersSkipped === 1 ? '' : 's'} skipped
+						(username taken by another connection).{/if}
+					{#if form.grantErrors > 0}Device grants failed for {form.grantErrors} user{form.grantErrors ===
+						1
+							? ''
+							: 's'}.{/if}
+				</p>
+			{/if}
+			{#if form.newDevices.length > 0}
+				<div class="onboard">
+					<p>
+						{form.newDevices.length} new device{form.newDevices.length === 1 ? '' : 's'} arrived switched
+						off. What should KalaMaps load for {form.newDevices.length === 1 ? 'it' : 'them'}?
+					</p>
+					<p class="quiet">
+						{form.newDevices
+							.slice(0, 5)
+							.map((d) => d.name)
+							.join(', ')}{form.newDevices.length > 5 ? ` +${form.newDevices.length - 5} more` : ''}
+					</p>
+					<div class="choices">
+						<form method="POST" action="?/coverage" use:enhance>
+							<input type="hidden" name="serverId" value={form.serverId} />
+							<input type="hidden" name="mode" value="all" />
+							{#each form.newDevices as d (d.id)}
+								<input type="hidden" name="deviceIds" value={d.id} />
+							{/each}
+							<button type="submit">Everything (full history)</button>
+						</form>
+						<form method="POST" action="?/coverage" use:enhance>
+							<input type="hidden" name="serverId" value={form.serverId} />
+							<input type="hidden" name="mode" value="window" />
+							{#each form.newDevices as d (d.id)}
+								<input type="hidden" name="deviceIds" value={d.id} />
+							{/each}
+							<button type="submit">Recent only (last {form.windowDays} days)</button>
+						</form>
+						<a href="/settings/devices">Decide per device later</a>
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
+	{#if form?.coverageApplied !== undefined}
+		<p class="msg ok">
+			{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
+			'all'
+				? 'full history'
+				: `the last ${form.windowDays} days`}.
+		</p>
 	{/if}
 
 	<section class="list">
@@ -173,9 +241,9 @@
 				<div class="acts">
 					<button type="button" on:click={() => edit(c)}>Edit</button>
 					{#if c.apiUrl}
-						<form method="POST" action="?/refresh" use:enhance>
+						<form method="POST" action="?/sync" use:enhance>
 							<input type="hidden" name="serverId" value={c.serverId} />
-							<button type="submit" title="Pull the device list from this Traccar">Refresh</button>
+							<button type="submit" title="Pull devices and users from this Traccar">Sync</button>
 						</form>
 					{/if}
 					<form
@@ -346,6 +414,34 @@
 	.msg.ok {
 		background: rgba(60, 180, 90, 0.15);
 		color: #8d8;
+	}
+	.msg p {
+		margin: 0;
+	}
+	.msg .quiet {
+		margin-top: 0.25rem;
+		font-size: 0.8rem;
+		opacity: 0.75;
+	}
+	.onboard {
+		margin-top: 0.5rem;
+		padding-top: 0.5rem;
+		border-top: 1px solid rgba(128, 128, 128, 0.25);
+	}
+	.choices {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+		margin-top: 0.4rem;
+	}
+	.choices form {
+		display: inline;
+	}
+	.choices a {
+		font-size: 0.8rem;
+		color: inherit;
+		opacity: 0.75;
 	}
 	.empty {
 		opacity: 0.6;

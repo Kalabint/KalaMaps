@@ -7,7 +7,9 @@ import {
 	deleteConnection,
 	getDataSource
 } from '$lib/server/connections';
-import { syncServerDevices } from '$lib/server/devices';
+import { syncServerDevices, setCoverage } from '$lib/server/devices';
+import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
+import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
 
@@ -62,25 +64,103 @@ export const actions: Actions = {
 		return { deleted: serverId };
 	},
 
-	// Pull the device registry for a data-source connection from its Traccar.
-	refresh: async ({ request, locals }) => {
+	// Pull the device registry AND the user roster (with device grants) for a
+	// data-source connection from its Traccar. Users need the row's OIDC issuer
+	// to key accounts; a user-sync failure is partial success (devices synced).
+	sync: async ({ request, locals }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 		const serverId = String(form.get('serverId') ?? '').trim();
-		if (!serverId) return fail(400, { refreshError: 'Missing server id' });
+		if (!serverId) return fail(400, { syncError: 'Missing server id' });
 		const ds = await getDataSource(serverId);
 		if (!ds)
 			return fail(400, {
-				refreshError: 'This connection needs an API URL and a service token before it can sync.'
+				syncError: 'This connection needs an API URL and a service token before it can sync.'
 			});
+
+		let devices: { total: number; created: { id: number; name: string }[] };
 		try {
-			const count = await syncServerDevices(ds.serverId, ds.apiUrl, ds.serviceToken);
-			await audit(admin, 'connection-sync-devices', `connection:${serverId}`, { count });
-			return { synced: count, serverId };
+			devices = await syncServerDevices(ds.serverId, ds.apiUrl, ds.serviceToken);
 		} catch (err) {
 			return fail(502, {
-				refreshError: err instanceof Error ? err.message : 'Device sync failed'
+				syncError: err instanceof Error ? err.message : 'Device sync failed'
 			});
 		}
+
+		let u: UserSyncResult | null = null;
+		let userSyncError: string | null = null;
+		let pendingApproval = false;
+		if (ds.oidcIssuer) {
+			// Approval mode mirrors the OIDC login path: synced accounts arrive
+			// disabled unless auto-enable is on.
+			const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
+			try {
+				u = await syncServerUsers(
+					ds.serverId,
+					ds.apiUrl,
+					ds.serviceToken,
+					ds.oidcIssuer,
+					autoEnable
+				);
+				pendingApproval = u.created > 0 && !autoEnable;
+			} catch (err) {
+				userSyncError = err instanceof Error ? err.message : 'User sync failed';
+			}
+		}
+
+		const windowDays =
+			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+
+		await audit(admin, 'connection-sync', `connection:${serverId}`, {
+			devices: devices.total,
+			newDevices: devices.created.length,
+			users: u?.users ?? 0,
+			usersCreated: u?.created ?? 0,
+			usersSkipped: u?.skippedUsername ?? 0,
+			grants: u?.grants ?? 0,
+			grantErrors: u?.grantErrors ?? 0
+		});
+
+		return {
+			synced: true,
+			serverId,
+			devices: devices.total,
+			newDevices: devices.created,
+			users: u?.users ?? null,
+			usersCreated: u?.created ?? 0,
+			usersSkipped: u?.skippedUsername ?? 0,
+			grants: u?.grants ?? 0,
+			grantErrors: u?.grantErrors ?? 0,
+			usersUnavailable: !ds.oidcIssuer,
+			pendingApproval,
+			userSyncError,
+			windowDays
+		};
+	},
+
+	// Coverage onboarding for devices a sync just created (they enter disabled):
+	// apply one coverage mode to the whole batch.
+	coverage: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const serverId = String(form.get('serverId') ?? '').trim();
+		if (!serverId) return fail(400, { coverageError: 'Missing server id' });
+		const mode = String(form.get('mode') ?? '');
+		if (mode !== 'all' && mode !== 'window')
+			return fail(400, { coverageError: 'Invalid coverage mode' });
+		const deviceIds = form
+			.getAll('deviceIds')
+			.map((v) => parseInt(String(v)))
+			.filter((n) => Number.isInteger(n));
+		for (const id of deviceIds) {
+			await setCoverage(serverId, id, mode);
+		}
+		await audit(admin, 'devices-coverage-bulk', `connection:${serverId}`, {
+			mode,
+			count: deviceIds.length
+		});
+		const windowDays =
+			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+		return { coverageApplied: deviceIds.length, coverageMode: mode, windowDays };
 	}
 };

@@ -131,19 +131,22 @@ export async function setUserDeviceBlock(
  * operator's coverage decision and is NEVER written from Traccar's device flag. Both the
  * admin/scheduled sync and the per-user OIDC import funnel through here so the invariant
  * lives in one place (the divergence between the two paths was the disabled-clobber bug).
+ * Returns the rows this call CREATED (xmax = 0), so callers can offer the coverage
+ * onboarding choice for exactly the devices that just entered disabled.
  */
 export async function upsertDevices(
 	serverId: string,
 	devices: { id: number; name?: string; uniqueId?: string; lastUpdate?: string | null }[]
-): Promise<void> {
-	if (devices.length === 0) return;
-	await kmQuery(
+): Promise<{ id: number; name: string }[]> {
+	if (devices.length === 0) return [];
+	const r = await kmQuery<{ device_id: string; name: string; created: boolean }>(
 		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, last_fixtime)
 		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[]), true, unnest($5::timestamptz[])
 		 ON CONFLICT (server_id, device_id)
 		 DO UPDATE SET name = EXCLUDED.name,
 		               unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id),
-		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)`,
+		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)
+		 RETURNING device_id, name, (xmax = 0) AS created`,
 		[
 			serverId,
 			devices.map((d) => d.id),
@@ -152,6 +155,9 @@ export async function upsertDevices(
 			devices.map((d) => d.lastUpdate ?? null)
 		]
 	);
+	return r.rows
+		.filter((row) => row.created)
+		.map((row) => ({ id: parseInt(row.device_id), name: row.name }));
 }
 
 /**
@@ -179,13 +185,14 @@ export async function importDevicesForUser(
  * Sync one connection's device registry: pull /api/devices with the service
  * token and upsert km_devices keyed (server_id, device_id). Config-plane,
  * admin-initiated. Only the Traccar-sourced fields (name, disabled) are written;
- * KalaMaps-owned consent flags are left untouched. Returns the count.
+ * KalaMaps-owned consent flags are left untouched. Returns the total count plus
+ * the devices this sync created (for the coverage onboarding prompt).
  */
 export async function syncServerDevices(
 	serverId: string,
 	apiUrl: string,
 	serviceToken: string
-): Promise<number> {
+): Promise<{ total: number; created: { id: number; name: string }[] }> {
 	const resp = await fetch(`${apiUrl.replace(/\/$/, '')}/devices`, {
 		headers: { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' }
 	});
@@ -198,12 +205,12 @@ export async function syncServerDevices(
 		lastUpdate?: string | null;
 	}[];
 	const devices = Array.isArray(body) ? body.filter((d) => d && typeof d.id === 'number') : [];
-	if (devices.length === 0) return 0;
+	if (devices.length === 0) return { total: 0, created: [] };
 	// Admin/scheduled registry sync: name + last_fixtime (Traccar's lastUpdate) refresh;
 	// new devices enter disabled, existing devices' coverage decision untouched. The
 	// invariant + the SQL live in upsertDevices (shared with the OIDC-login import).
-	await upsertDevices(serverId, devices);
-	return devices.length;
+	const created = await upsertDevices(serverId, devices);
+	return { total: devices.length, created };
 }
 
 /** Devices with their processing-consent flags; userId null = all devices. */

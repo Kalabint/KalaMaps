@@ -27,7 +27,7 @@ async function pollOnce(): Promise<void> {
 		for (const c of r.rows) {
 			try {
 				const n = await syncServerDevices(c.server_id, c.api_url, c.service_token);
-				logger.debug('device-poll: refreshed targets', { server: c.server_id, devices: n });
+				logger.debug('device-poll: refreshed targets', { server: c.server_id, devices: n.total });
 			} catch (e) {
 				logger.warn('device-poll failed', {
 					server: c.server_id,

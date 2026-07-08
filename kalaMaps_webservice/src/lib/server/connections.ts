@@ -195,6 +195,8 @@ export interface DataSource {
 	apiUrl: string;
 	serviceToken: string;
 	enabled: boolean;
+	/** Keys synced user accounts (km_users.oidc_issuer); null = users can't be synced from this row. */
+	oidcIssuer: string | null;
 }
 
 export async function getDataSource(serverId: string): Promise<DataSource | null> {
@@ -208,7 +210,8 @@ export async function getDataSource(serverId: string): Promise<DataSource | null
 		serverId: row.server_id,
 		apiUrl: row.api_url,
 		serviceToken: row.service_token,
-		enabled: row.enabled
+		enabled: row.enabled,
+		oidcIssuer: row.oidc_issuer
 	};
 }
 
