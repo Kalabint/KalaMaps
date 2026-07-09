@@ -5,42 +5,57 @@ nav_order: 10
 
 # Backups
 
-Two scripts handle backup and restore:
+The tooling lives in `backup-tool/`:
 
-- `backup_script.sh` runs **inside** the PostGIS container — the actual `pg_dump` / `pg_restore`.
-- `backup_handler.sh` is the **host** wrapper: it copies the script into the container, runs it, and rsyncs the result out.
+- `backup-tool/backup.env` — all configuration, no secrets (the DB password is inherited from the container's own `POSTGRES_PASSWORD` at runtime).
+- `backup-tool/backup_script.sh` runs **inside** the PostGIS container — the actual `pg_dump` / `pg_restore`.
+- `backup-tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
 
 ## What gets backed up
 
-`backup_script.sh` runs `pg_dump -Fc` (custom format) and **excludes every `kalaMaps*` table** (one `-T` per table). The pruned tiers and H3 statistics are re-derivable from `tc_positions`, so the backup carries only Traccar's core data — smaller, and the KalaMaps tables rebuild from the pruner/ingestor after a restore. The dump is compressed with `pigz` and verified with `pigz -t`.
+`pg_dump -Fc` (custom format, `-Z0` piped through pigz/gzip) on `kalamaps_db`. Table **data** matching `EXCLUDE_PATTERN` (`km_h3%`, resolved case-insensitively against `pg_tables` at backup time) is excluded; the schemas stay in the dump so a restore boots clean.
+
+- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats` — rebuilt from `km_pruned` by the fuposta ingestor.
+- **Kept (core)**: `km_positions` — the raw archive; Traccar is NOT part of this stack, so there is no re-pull source — `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
+
+The dump is gzip-verified, chmod 600 (it carries password hashes and service tokens), and chowned back to the invoking host user.
 
 ## Create a backup
 
 ```bash
-bash backup_handler.sh
+backup-tool/backup_handler.sh
 ```
 
-Writes `/backup/traccar_db_<timestamp>.sql.gz` (the host `./backup` dir is mounted into the container).
+Writes `backup/kalamaps_db_<timestamp>.sql.gz` (the host `./backup` dir is mounted into the container at `/backup`). If the exclude-pattern resolution fails, the backup aborts rather than silently dumping everything.
 
 ## Restore
 
-Pass a backup filename — `backup_script.sh` switches to restore mode (`pg_restore --clean --if-exists`):
+Pass a backup filename — the script switches to restore mode (`pg_restore --clean --if-exists`):
 
 ```bash
-bash backup_handler.sh traccar_db_2026-06-09_03-00-00.sql.gz
+backup-tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz
 ```
+
+The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) for the duration — `pg_restore --clean` cannot DROP tables the workers hold connections on — and restarts them after.
+
+**Restore contract (automated in the script):** the dump keeps `system_cursors` data but not the `km_h3_*` data those cursors describe. After a successful restore the script therefore deletes the `worker_name='h3'` cursor rows (empty aggregates + no cursors = the fuposta loop re-ingests everything from `km_pruned`; same end state as a `fuposta.rebuild` job) and marks any `km_jobs` row restored as `running` as `failed` (a stale running job would block the rebuild queue forever).
 
 ## Parameters
 
-| Variable | Script | Default | Purpose |
-|----------|--------|---------|---------|
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` | container | from `.env` | DB credentials |
-| `DB_NAME` | both | `traccar_db` | database to dump/restore |
-| `BACKUP_DIR` | container | `/backup` (← host `./backup`) | dump location |
-| first argument (`$1`) | both | — | omitted = backup; a filename = restore it |
+All in `backup-tool/backup.env`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `CONTAINER_NAME` | `kalamaps-kalamaps_postgis-1` | target container |
+| `DB_USER` / `DB_NAME` | `kalamaps_user` / `kalamaps_db` | database to dump/restore |
+| `HOST_BACKUP_DIR` | `../backup` | host side of the `/backup` mount |
+| `EXCLUDE_PATTERN` | `km_h3%` | ILIKE pattern for excluded table data; empty = dump everything |
+| `RESTORE_STOP_SERVICES` | loader pruner fuposta webservice | compose services stopped around a restore |
+| `ENCRYPT` + `GPG_*` | `false` | stream the dump through gpg to a public key |
+| `REMOTE_ENABLED` + `REMOTE_*`, `SSH_KEY` | `false` | rsync the finished file off-box |
+
+First argument (`$1`): omitted = backup; a filename = restore it.
 
 ## Automating
 
-Schedule `backup_handler.sh` from host cron.
-
-Note: `backup_handler.sh` defines `REMOTE_USER` / `REMOTE_HOST` / `REMOTE_DIR`, but its rsync step currently writes to a local directory — those remote variables are unused. Point the rsync target at them for off-host backups.
+Schedule `backup-tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for a real off-box copy.

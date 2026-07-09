@@ -37,21 +37,24 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 ## Architecture
 
 ```
-GPS devices ──► Traccar ──► PostgreSQL/PostGIS ──► KalaMaps Web Service ──► Browser
-                   │                                       ▲
-                   └─ WebSocket (live positions) ──────────┘   (relayed to the browser)
+GPS devices ──► Traccar ──► (loader · REST) ──► PostgreSQL/PostGIS ──► KalaMaps Web Service ──► Browser
+                   │                                                          ▲
+                   └─ WebSocket (live positions) ─────────────────────────────┘   (relayed to the browser)
 ```
 
 Historical data is read from PostgreSQL; live positions are relayed from Traccar's WebSocket by the web service. The two stored-data pipelines — track tiles and H3 statistics — are detailed in [Data Flow](dataflow.md). Authentication is a separate concern, covered [below](#authentication).
 
 ## Services
 
-| Service                 | Port                         | Role                                                                                     |
-| ----------------------- | ---------------------------- | ---------------------------------------------------------------------------------------- |
-| `kalamaps_webservice`   | 27155, 5173 (dev server)     | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket   |
-| `kalamaps_postgis`      | 5445                         | PostgreSQL 17 + PostGIS + H3 — stores `tc_positions`, the pruned tiers, and the H3 stats |
-| `traccar_server`        | 27889 (web), 5056 (tracking) | GPS ingestion + OIDC identity provider                                                   |
-| `future_position_stats` | —                            | Python: H3 stats ingestor + reachability / route-eta / predict-path API                  |
+| Service               | Port                     | Role                                                                                              |
+| --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `kalamaps_webservice` | 27155, 5173 (dev server) | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket            |
+| `kalamaps_postgis`    | 5446                     | PostgreSQL 17 + PostGIS + H3 — `kalamaps_db`: `km_positions`, `km_pruned`, H3 stats, control plane |
+| `kalamaps_loader`     | —                        | Python: pages Traccar's REST API into `km_positions` and despikes it                              |
+| `kalamaps_pruner`     | —                        | Python: LOD-tags kept points from `km_positions` into `km_pruned`                                 |
+| `kalamaps_fuposta`    | —                        | Python: H3 stats ingestor + reachability / route-eta / predict-path API                           |
+
+Traccar itself runs as a separate stack — GPS ingestion + optional OIDC identity provider; KalaMaps reaches it through the connections registered in `km_connections`.
 
 ## Technology Stack
 

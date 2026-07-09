@@ -18,7 +18,7 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
-	import StatsToolMenu from '$lib/components/stats/StatsToolMenu.svelte';
+	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
 	import {
 		STATS_TOOLS,
@@ -560,9 +560,7 @@
 		{/snippet}
 
 		{#snippet panel()}
-			{#if menuOpen}
-				<StatsToolMenu current={TOOL.href} on:close={() => (menuOpen = false)} />
-			{:else if thresholdsOpen}
+			{#if thresholdsOpen}
 				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 				<div class="placeholder-pane">
 					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
@@ -783,6 +781,9 @@
 
 		{#snippet bottom()}
 			<BottomMenu />
+			{#if menuOpen}
+				<StatsMenuSheet current={TOOL.href} on:close={() => (menuOpen = false)} />
+			{/if}
 		{/snippet}
 	</SidebarLayout>
 </MapShell>

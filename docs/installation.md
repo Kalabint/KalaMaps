@@ -80,7 +80,7 @@ Navigate to `http://<your-host>:27155` and log in with your Traccar credentials.
 
 ## Database initialisation
 
-PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and TimescaleDB extensions). The KalaMaps schema itself — `km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables — is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
+PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself — `km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables — is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
 
 ## Loading data
 

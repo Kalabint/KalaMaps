@@ -164,6 +164,24 @@ def _worker_init():
 # worker RSS growth over a 24/7 run.
 _pool = None
 _in_flight = {}
+_evicted = {}  # (server_id, device) -> (AsyncResult, evicted_monotonic) — see _reap_evicted
+_last_served = {}  # (server_id, device) -> last dispatch monotonic (cross-pass rotation)
+
+
+def _reap_evicted():
+    """Tombstones for stall-evicted slices. Eviction frees the dispatch slot, it does NOT
+    stop the worker — re-dispatching the device would race two prune_bands on the same
+    band (PK abort / DELETE deadlock), and a job's wipe could race a zombie's late commit.
+    The unit stays blocked (dispatch scan skips it, slot accounting counts it) until the
+    AsyncResult lands (result discarded — its bands are committed) or a second
+    SLICE_STALL_S passes (worker presumed dead: the lost-task case eviction exists for)."""
+    now_mono = time.monotonic()
+    for u, (r, t0) in list(_evicted.items()):
+        if r.ready():
+            del _evicted[u]
+        elif now_mono - t0 > SLICE_STALL_S:
+            log.error(f"{u[0]}/{u[1]}: evicted slice never returned — presumed lost, unblocking")
+            del _evicted[u]
 
 
 def _get_pool():
@@ -190,6 +208,7 @@ def _shutdown_pool(grace_s=8.0):
         _pool.join()
     _pool = None
     _in_flight = {}
+    _evicted.clear()
 
 
 # ── in-process /health (readiness; the loop is PID 1 so a crash exits the
@@ -501,10 +520,22 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
     # the live edge over undelivered data — poisoning recent_lo so the backfill front
     # then reads "complete" with the history unpruned (the 4% bug).
     despiked = loader_despiked(km, server_id, device)
-    ceiling = horizon if despiked is None else min(horizon, despiked)
+    if despiked is None:
+        # Nothing despiked yet (no loader state — fresh boot's first minutes, or a device
+        # the loader hasn't touched). "No cap" here let first-touch commit an empty band
+        # at the live edge and GREATEST-merge a never-regressing front months above the
+        # data (the rebuild race). Nothing is despiked,
+        # so there is nothing to prune — wait for the loader.
+        return 0, False
+    ceiling = min(horizon, despiked)
     _, state = load_state(km, server_id, device)
     last_fixtime = state.get("last_fixtime")
-    commit_start = last_fixtime if last_fixtime is not None else (horizon - INITIAL_S)
+    # First touch anchors on the CEILING, not the horizon: same thing for a live device,
+    # but a device whose data ended long ago has ceiling << horizon — anchored at
+    # horizon-INITIAL_S it started above the ceiling, returned before save_state ever
+    # ran, and the front never armed (all its pruning ground through the slow
+    # prune_gaps path forever).
+    commit_start = last_fixtime if last_fixtime is not None else (ceiling - INITIAL_S)
     if commit_start >= ceiling:
         return 0, False
     # Bound the band: a months-behind front in ONE prune_band means an unbounded
@@ -716,6 +747,24 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     if seen is not None and seen[0] == did and seen[1]:
         return 0, seen  # nothing newly despiked and the last scan was hole-free
 
+    # Cap the hole scan at the last EMITTED point: clean rows above it are the state
+    # machine's held-open tail (never flushed once a device's data ends), which a
+    # re-prune can NEVER materialize — uncapped, the scan re-detected that "hole"
+    # every pass, re-pruned the band to no effect, and re-queued the device forever
+    # (perpetual "(catching up)": two devices, 2-4 tail rows each). Above the last
+    # emitted point is the incremental front's territory; below it, detection is
+    # unchanged. A device with no pruned rows yet keeps the full despiked range
+    # (bootstrap: everything is legitimately a hole).
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
+            "WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
+        r = cur.fetchone()
+    km.commit()
+    scan_cap = min(despiked, float(r[0])) if r and r[0] is not None else despiked
+
     band = BACKFILL_DAYS * 86400
     with km.cursor() as cur:
         cur.execute(
@@ -732,7 +781,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
                FROM clean LEFT JOIN pruned USING (b)
                WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
                ORDER BY clean.b LIMIT %s""",
-            (band, server_id, device, despiked, band, server_id, device, band, GAP_SCAN_LIMIT),
+            (band, server_id, device, scan_cap, band, server_id, device, band, GAP_SCAN_LIMIT),
         )
         gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
@@ -789,7 +838,14 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
     barrier: in-flight slices persist across calls and the next call collects
     them, so one slow device never stalls the sweep; units already in flight
     are skipped (their result decides what's next). Returns (total, busy)."""
-    ready = deque(u for u in device_units(km) if u not in _in_flight)
+    # Least-recently-served first: the queue is rebuilt every pass, so device_units'
+    # raw (server_id, deviceid) order restarts rotation at each pass boundary — with
+    # slices outlasting TICK_DRAIN_S, the head of the sort takes every freed slot and
+    # tail devices starve until everyone ahead is done. _last_served persists the
+    # rotation across passes; never-served units (0.0) go first.
+    units = [u for u in device_units(km) if u not in _in_flight and u not in _evicted]
+    units.sort(key=lambda u: (_last_served.get(u, 0.0), u))
+    ready = deque(units)
     deadline = time.monotonic() + TICK_DRAIN_S
     total = 0
     last_beat = last_cancel = time.monotonic()
@@ -799,8 +855,12 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
             last_cancel = time.monotonic()
             if job_cancelled(km, job_id):
                 break
-        while ready and len(_in_flight) < PARALLELISM:
+        # evicted tombstones still occupy pool workers — count them, or every eviction
+        # over-commits the pool by one and tasks queue inside it with their stall clock
+        # already running (evicted before they even start, snowballing while slow)
+        while ready and len(_in_flight) + len(_evicted) < PARALLELISM:
             unit = ready.popleft()
+            _last_served[unit] = time.monotonic()
             _in_flight[unit] = (
                 _get_pool().apply_async(
                     _device_slice, ((unit[0], unit[1], tiers, now_ts, _gap_seen.get(unit)),)
@@ -821,7 +881,9 @@ def run_incremental_slice(km, tiers, now_ts, job_id=None):
         for unit, (r, t0) in list(_in_flight.items()):
             if now_mono - t0 > SLICE_STALL_S:  # lost worker (see SLICE_STALL_S) — evict
                 log.error(f"{unit[0]}/{unit[1]}: slice stalled >{SLICE_STALL_S:.0f}s — evicting")
+                _evicted[unit] = (r, now_mono)  # tombstone: block re-dispatch until it lands
                 _in_flight.pop(unit)
+        _reap_evicted()
         if folded or time.monotonic() - last_beat > 5.0:
             last_beat = time.monotonic()
             with km.cursor() as cur:
@@ -841,7 +903,10 @@ def _drain_in_flight(km):
     in-flight incremental prune_band on the same device would double-prune a
     band. Bounded — each slice self-bounds via GAP_DRAIN_S + one prune_band."""
     last_beat = time.monotonic()
-    while _in_flight and not _stop:
+    # Waits out evicted-but-possibly-running slices too (tombstones self-expire in
+    # _reap_evicted): the job's prune_band racing a ZOMBIE slice is exactly the race
+    # this drain exists to prevent.
+    while (_in_flight or _evicted) and not _stop:
         for unit in [u for u, (r, _t) in _in_flight.items() if r.ready()]:
             _u, _kept, new_seen, _fb, _err = _in_flight.pop(unit)[0].get()
             _gap_seen[unit] = new_seen
@@ -849,7 +914,9 @@ def _drain_in_flight(km):
         for unit, (r, t0) in list(_in_flight.items()):
             if now_mono - t0 > SLICE_STALL_S:  # lost worker — don't block the job forever
                 log.error(f"{unit[0]}/{unit[1]}: slice stalled >{SLICE_STALL_S:.0f}s — evicting")
+                _evicted[unit] = (r, now_mono)
                 _in_flight.pop(unit)
+        _reap_evicted()
         _tick()
         if time.monotonic() - last_beat > 5.0:
             last_beat = time.monotonic()
@@ -858,7 +925,7 @@ def _drain_in_flight(km):
                     "UPDATE km_workers SET last_seen = now() WHERE name = %s", (WORKER_NAME,)
                 )
             km.commit()
-        if _in_flight:
+        if _in_flight or _evicted:
             time.sleep(0.05)
 
 
@@ -904,8 +971,18 @@ def main():
                             status, result = run_backfill(km, job_id, params, tiers, now_ts)
                         elif kind == "pruner.rebuild":
                             status, result = run_rebuild(km, job_id, params, tiers, now_ts)
-                        else:  # pruner.run
-                            kept, _busy = run_incremental_slice(km, tiers, now_ts, job_id)
+                        else:  # pruner.run — a manual run means the FULL sweep, not one
+                            # bounded 20 s pass reported "done" with slices still queued.
+                            # Loop passes until nothing is behind; bail after 3 zero-
+                            # progress passes (a persistently erroring device would
+                            # otherwise spin this loop forever).
+                            kept, idle_passes = 0, 0
+                            while not _stop:
+                                n, busy = run_incremental_slice(km, tiers, now_ts, job_id)
+                                kept += n
+                                idle_passes = 0 if n else idle_passes + 1
+                                if not busy or idle_passes >= 3 or job_cancelled(km, job_id):
+                                    break
                             status, result = "done", {"kept": kept}
                         finish_job(km, job_id, status, result)
                         log.info(f"Job #{job_id} {status}: {result}")

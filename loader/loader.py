@@ -5,9 +5,9 @@ kalamaps_loader — the Traccar client.
 Reads its data sources from km_connections (api_url + service_token per enabled
 row), the device list from km_devices (server-manager synced), and pages
 /api/positions per device into km_positions (the raw 1-year buffer), despiking in
-place. The cursor lives in km_loader_state (fixtime master, id tiebreak; the
-forward edge re-fetches a trailing overlap each tick so late, out-of-fixtime-order
-arrivals land in place). coverage_window (km_devices) bounds the first touch.
+place. The cursor lives in km_loader_state (fixtime master, id tiebreak; a fix
+arriving later with a fixtime below the cursor is NOT re-fetched — see the
+REORDER gotcha at the config block). coverage_window bounds the first touch.
 Fetch+upsert is chunked per window (bounded memory); despike runs in bounded row
 windows too, so a cold full-history pass never holds the whole table in RAM. For
 now-all coverage the tick also runs a deep BACKFILL — loading the rest of history
@@ -21,7 +21,7 @@ exits the container and Docker restarts it.
     km_connections (creds) + km_devices (which) ─▶ loader ─▶ km_positions
 
 Steady state (loader.tick_seconds): per enabled connection, per device → fetch
-from the live-edge cursor (km_loader_state, minus a reorder overlap), upsert
+from the live-edge cursor (km_loader_state), upsert
 km_positions ON CONFLICT DO NOTHING, despike the is_spike IS NULL queue older than
 the 300 s horizon, then (now-all) advance one back→front backfill chunk. Demand
 path: a loader.fetch job pages a range in; its done is the consumer's "go ahead".
@@ -127,10 +127,15 @@ TRIM_TRAIL = timedelta(days=float(os.environ.get("LOADER_TRIM_TRAIL_DAYS", 7)))
 # Prune-band width for the reap reconstruction gate — MUST match the pruner's band
 # (KM_PRUNER_BACKFILL_DAYS) so a band the pruner fills as one unit is judged as one unit.
 PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
-# trailing re-fetch window: fixtime is master (Traccar orders by fixtime), so a
-# late arrival lands behind the live edge; re-fetching this overlap each tick
-# catches it (observed worst reorder ~2h). Idempotent upsert dedups.
-REORDER_OVERLAP_S = float(os.environ.get("LOADER_REORDER_OVERLAP_S", 7200))
+# GOTCHA (dead REORDER_OVERLAP_S removed): late, out-of-fixtime-order arrivals BELOW the
+# cursor are NOT re-fetched automatically — the old trailing-overlap re-fetch was never
+# wired into the pump, and rebuilding it was ruled YAGNI. The reorder problem
+# is handled at the source: Traccar >=6.8 buffers each incoming location (~2.5 s default,
+# extended while older positions keep arriving) and processes the flush in fixtime order,
+# and a fully-offline device freezes lastUpdate so the catch-up target waits below its
+# buffered data. Residual (a >buffer-window disordered flush racing a fetch; a device
+# heartbeating without storing fixes): raise server.buffering.threshold on the Traccar
+# side, or cover the range with a manual loader.fetch job.
 HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
 HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
@@ -810,10 +815,15 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
                     "AND id = ANY(%s) AND is_spike IS NULL",
                     (server_id, device, spike_ids),
                 )
+        # GREATEST: a stall-evicted zombie chunk committing late must not drag the cursor
+        # back below where the live front advanced it. The grow rewind (_resolve_cursor)
+        # stays a plain overwrite — it's the one intentional backward write and never
+        # overlaps a running chunk.
         cur.execute(
-            "UPDATE km_loader_state SET backfill_at=%s, updated_at=now() "
+            "UPDATE km_loader_state "
+            "SET backfill_at=GREATEST(COALESCE(backfill_at, %s), %s), updated_at=now() "
             "WHERE server_id=%s AND deviceid=%s",
-            (advance_to, server_id, device),
+            (advance_to, advance_to, server_id, device),
         )
     km.commit()
     return advance_to
@@ -995,6 +1005,24 @@ def _worker_init():
 
 _pool = None  # persistent spawn pool — created once, reused every tick
 _in_flight = {}  # (server_id, device) -> (AsyncResult, conn, tier, dispatched_monotonic)
+_evicted = {}  # (server_id, device) -> (AsyncResult, evicted_monotonic) — see _reap_evicted
+_last_served = {}  # (server_id, device) -> last dispatch monotonic (cross-pass rotation)
+
+
+def _reap_evicted():
+    """Tombstones for stall-evicted chunks. Eviction frees the dispatch slot, it does NOT
+    stop the worker — re-dispatching the device would put two workers on one cursor
+    (backfill_at churn, duplicate fetches). The unit stays blocked (scan skips it, slot
+    accounting counts it) until the AsyncResult lands (result discarded — its state writes
+    are already committed) or a second CHUNK_STALL_S passes (worker presumed dead: the
+    lost-task case the eviction exists for)."""
+    now_mono = time.monotonic()
+    for u, (ar, t0) in list(_evicted.items()):
+        if ar.ready():
+            del _evicted[u]
+        elif now_mono - t0 > CHUNK_STALL_S:
+            log.error(f"{u[0]}/{u[1]}: evicted chunk never returned — presumed lost, unblocking")
+            del _evicted[u]
 
 
 def _get_pool():
@@ -1011,8 +1039,11 @@ def _get_pool():
 def _drain_in_flight(km):
     """Block until no catch-up chunk is in flight — a loader.fetch job must not race a
     chunk on the same device (cursor merge keeps it safe, but the job's range accounting
-    would be off). Bounded: a chunk is one fetch+despike."""
-    while _in_flight and not _stop:
+    would be off). Bounded: a chunk is one fetch+despike. Waits out evicted-but-possibly-
+    running chunks too (tombstones self-expire in _reap_evicted) — eviction frees the
+    slot, it doesn't stop the worker, and the job must not race a zombie either."""
+    last_beat = time.monotonic()
+    while (_in_flight or _evicted) and not _stop:
         for u in [u for u, (ar, *_r) in _in_flight.items() if ar.ready()]:
             ar = _in_flight.pop(u)[0]
             try:
@@ -1025,8 +1056,12 @@ def _drain_in_flight(km):
         for u, (ar, *_r, t0) in list(_in_flight.items()):
             if now_mono - t0 > CHUNK_STALL_S:  # lost worker — don't wait forever
                 log.error(f"{u[0]}/{u[1]}: chunk stalled >{CHUNK_STALL_S:.0f}s — evicting")
+                _evicted[u] = (ar, now_mono)
                 _in_flight.pop(u)
-        bump_heartbeat(km)
+        _reap_evicted()
+        if now_mono - last_beat > 5.0:  # was unconditional: ~10 commits/s on km_workers
+            bump_heartbeat(km)
+            last_beat = now_mono
         _tick()
         time.sleep(0.1)
 
@@ -1047,6 +1082,7 @@ def _shutdown_pool(grace_s=8.0):
     _pool.join()
     _pool = None
     _in_flight.clear()
+    _evicted.clear()
 
 
 def _device_catch_up(args):
@@ -1055,8 +1091,9 @@ def _device_catch_up(args):
     handle. Returns (unit, rows, new_cursor, cursor, target, err) for the parent to fold in."""
     conn, device, now_ts, cursor, target = args
     server_id = conn["server_id"]
-    km = connect()
-    try:
+    km = None  # connect() inside the try: a transient worker DB failure must surface as
+    try:  # this unit's "err", not escape through ar.get() into main's 60 s DB-recovery path
+        km = connect()
         rows = catch_up_chunk(km, conn, device, now_ts, cursor, target)
         st = load_state(km, server_id, device)
         new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
@@ -1065,14 +1102,16 @@ def _device_catch_up(args):
         return (server_id, device), 0, cursor, cursor, target, ("err401" if is_401(e) else "err")
     except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
         try:
-            km.rollback()
+            if km is not None:
+                km.rollback()
         except Exception:
             pass
         log.error(f"{server_id}/{device}: {e!r}")
         return (server_id, device), 0, cursor, cursor, target, "err"
     finally:
         try:
-            km.close()
+            if km is not None:
+                km.close()
         except Exception:
             pass
 
@@ -1093,8 +1132,8 @@ def run_tick(km, now_ts):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
                 return 0, False
-            if (conn["server_id"], device) in _in_flight:
-                continue  # chunk still running; its fold decides what's next
+            if (conn["server_id"], device) in _in_flight or (conn["server_id"], device) in _evicted:
+                continue  # chunk still running (or evicted-but-maybe-running); one per device
             bump_heartbeat(km)
             try:
                 cursor, target, prio = catch_up_status(km, conn, device, now_aware)
@@ -1112,23 +1151,37 @@ def run_tick(km, now_ts):
                 scan.append((0 if prio else 1, conn["server_id"], device, conn, cursor, target))
 
     prio_q, norm_q = deque(), deque()  # dispatch queues: (conn, device, cursor, target)
-    for tier, _sid, device, conn, cursor, target in sorted(scan, key=lambda w: w[:3]):
+    # Least-recently-served first (tier still wins). The queues are rebuilt every pass, so
+    # a raw (server_id, device) sort restarts rotation at each pass boundary — with chunks
+    # outlasting BACKFILL_DRAIN_S, the head of the sort order takes every freed slot and
+    # tail devices starve until everyone ahead is fully caught up. _last_served persists
+    # the rotation across passes; never-served units (0.0) go first.
+    for tier, _sid, device, conn, cursor, target in sorted(
+        scan, key=lambda w: (w[0], _last_served.get((w[1], w[2]), 0.0), w[1], w[2])
+    ):
         (prio_q if tier == 0 else norm_q).append((conn, device, cursor, target))
     if not (prio_q or norm_q or _in_flight):
         return 0, False
 
     # spawn (not fork): no inherited libpq handle — each worker opens its own connection
-    # in _device_catch_up. Per-device cursors are GREATEST-merged and the upsert is
-    # ON CONFLICT DO NOTHING, so parallel-by-device can't corrupt state. Parent stays the
-    # supervisor: it folds results and heartbeats so a long chunk can't mark it stale.
+    # in _device_catch_up. despiked_* is GREATEST-merged, backfill_at only advances
+    # (GREATEST in _despike_block; the one legit backward write is _resolve_cursor's grow
+    # rewind, which never overlaps a running chunk — the scan skips in-flight/evicted
+    # devices), and the upsert is ON CONFLICT DO NOTHING, so parallel-by-device can't
+    # corrupt state. Parent stays the supervisor: it folds results and heartbeats so a
+    # long chunk can't mark it stale.
     pool = _get_pool()
     deadline = time.monotonic() + BACKFILL_DRAIN_S
     total = 0
     last_beat = time.monotonic()
     while not _stop:
-        while (prio_q or norm_q) and len(_in_flight) < LOADER_WORKERS:
+        # evicted tombstones still occupy pool workers — count them, or every eviction
+        # over-commits the pool by one and tasks queue inside it with their stall clock
+        # already running (evicted before they even start, snowballing while slow)
+        while (prio_q or norm_q) and len(_in_flight) + len(_evicted) < LOADER_WORKERS:
             q = prio_q if prio_q else norm_q
             conn, device, cursor, target = q.popleft()
+            _last_served[(conn["server_id"], device)] = time.monotonic()
             ar = pool.apply_async(_device_catch_up, ((conn, device, now_ts, cursor, target),))
             _in_flight[(conn["server_id"], device)] = (
                 ar,
@@ -1153,7 +1206,9 @@ def run_tick(km, now_ts):
         for u, (ar, *_r, t0) in list(_in_flight.items()):
             if now_mono - t0 > CHUNK_STALL_S:  # lost worker (see CHUNK_STALL_S) — evict
                 log.error(f"{u[0]}/{u[1]}: chunk stalled >{CHUNK_STALL_S:.0f}s — evicting")
+                _evicted[u] = (ar, now_mono)  # tombstone: block re-dispatch until it lands
                 _in_flight.pop(u)
+        _reap_evicted()
         if now_mono > deadline or not (_in_flight or prio_q or norm_q):
             break
         if not done:
@@ -1378,63 +1433,65 @@ def main():
     bootstrap(km)
     reclaim_orphans(km)
 
-    while not _stop:
-        try:
-            now_ts = _tick()
-            settings = snapshot_settings(km)
-
-            job = claim_job(km)
-            srcs = data_sources(km)
-            heartbeat(
-                km,
-                {
-                    "tick_s": settings["tick_s"],
-                    "sources": len(srcs),
-                    "current_job": job[0] if job else None,
-                },
-            )
-
-            if job:
-                job_id, _kind, params = job
-                log.info(f"Claimed job #{job_id} loader.fetch {params}")
-                _drain_in_flight(km)  # never race a catch-up chunk on the job's devices
-                try:
-                    status, result = run_fetch(km, job_id, params, now_ts)
-                    finish_job(km, job_id, status, result)
-                    log.info(f"Job #{job_id} {status}: {result}")
-                except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
-                    km.rollback()
-                    finish_job(km, job_id, "failed", {"error": repr(e)})
-                    log.error(f"Job #{job_id} failed: {e!r}")
-                continue
-
-            if not srcs:
-                time.sleep(settings["tick_s"])  # idle: no enabled data source
-                continue
-
-            t0 = time.perf_counter()
-            inserted, busy = run_tick(km, now_ts)
-            trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
-            purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
-            if settings["retention_enabled"]:
-                retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
-            log.info(
-                f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
-                + (" (catching up)" if busy else "")
-            )
-            time.sleep(BACKFILL_BUSY_SLEEP_S if (busy or purging) else settings["tick_s"])
-
-        except psycopg2.Error as e:
-            log.error(f"DB error: {e!r} — recovering")
+    try:
+        while not _stop:
             try:
-                km.rollback()
-            except Exception:
-                pass
-            if km.closed:
-                km = connect_with_retry()
-            time.sleep(DEFAULT_TICK_S)
+                now_ts = _tick()
+                settings = snapshot_settings(km)
 
-    _shutdown_pool()
+                job = claim_job(km)
+                srcs = data_sources(km)
+                heartbeat(
+                    km,
+                    {
+                        "tick_s": settings["tick_s"],
+                        "sources": len(srcs),
+                        "current_job": job[0] if job else None,
+                    },
+                )
+
+                if job:
+                    job_id, _kind, params = job
+                    log.info(f"Claimed job #{job_id} loader.fetch {params}")
+                    _drain_in_flight(km)  # never race a catch-up chunk on the job's devices
+                    try:
+                        status, result = run_fetch(km, job_id, params, now_ts)
+                        finish_job(km, job_id, status, result)
+                        log.info(f"Job #{job_id} {status}: {result}")
+                    except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
+                        km.rollback()
+                        finish_job(km, job_id, "failed", {"error": repr(e)})
+                        log.error(f"Job #{job_id} failed: {e!r}")
+                    continue
+
+                if not srcs:
+                    time.sleep(settings["tick_s"])  # idle: no enabled data source
+                    continue
+
+                t0 = time.perf_counter()
+                inserted, busy = run_tick(km, now_ts)
+                trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
+                purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
+                if settings["retention_enabled"]:
+                    retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
+                log.info(
+                    f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
+                    + (" (catching up)" if busy else "")
+                )
+                time.sleep(BACKFILL_BUSY_SLEEP_S if (busy or purging) else settings["tick_s"])
+
+            except psycopg2.Error as e:
+                log.error(f"DB error: {e!r} — recovering")
+                try:
+                    km.rollback()
+                except Exception:
+                    pass
+                if km.closed:
+                    km = connect_with_retry()
+                time.sleep(DEFAULT_TICK_S)
+    finally:
+        _shutdown_pool()  # always — a leaked spawn pool outlives the loop (pruner parity)
+
     log.info("Stopped cleanly")
     if km is not None:
         km.close()
