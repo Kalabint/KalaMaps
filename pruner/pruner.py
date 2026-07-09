@@ -747,6 +747,24 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     if seen is not None and seen[0] == did and seen[1]:
         return 0, seen  # nothing newly despiked and the last scan was hole-free
 
+    # Cap the hole scan at the last EMITTED point: clean rows above it are the state
+    # machine's held-open tail (never flushed once a device's data ends), which a
+    # re-prune can NEVER materialize — uncapped, the scan re-detected that "hole"
+    # every pass, re-pruned the band to no effect, and re-queued the device forever
+    # (perpetual "(catching up)": two devices, 2-4 tail rows each). Above the last
+    # emitted point is the incremental front's territory; below it, detection is
+    # unchanged. A device with no pruned rows yet keeps the full despiked range
+    # (bootstrap: everything is legitimately a hole).
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
+            "WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
+        r = cur.fetchone()
+    km.commit()
+    scan_cap = min(despiked, float(r[0])) if r and r[0] is not None else despiked
+
     band = BACKFILL_DAYS * 86400
     with km.cursor() as cur:
         cur.execute(
@@ -763,7 +781,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
                FROM clean LEFT JOIN pruned USING (b)
                WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
                ORDER BY clean.b LIMIT %s""",
-            (band, server_id, device, despiked, band, server_id, device, band, GAP_SCAN_LIMIT),
+            (band, server_id, device, scan_cap, band, server_id, device, band, GAP_SCAN_LIMIT),
         )
         gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
