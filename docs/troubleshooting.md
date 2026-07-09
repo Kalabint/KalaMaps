@@ -30,9 +30,11 @@ OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
 
 **Possible causes:**
 
-1. **Pruned tables are empty** — run the initial data population:
+1. **`km_pruned` is empty** — the loader and pruner services fill it continuously;
+   on a fresh install they first have to work through the position backlog. Check
+   their progress:
    ```bash
-   docker exec -i kalaMaps_postgis psql -U kalamaps_user -d traccar_db < postgis/refresh_all_tables.sql
+   docker compose logs --tail 20 kalamaps_loader kalamaps_pruner
    ```
 
 2. **Time window** — the default time window is 14 days. If all data is older, adjust `t_start` in the URL or extend the default in `config.ts`.
@@ -58,13 +60,13 @@ Check that service names in `.env` match the container names in `docker-compose.
 
 ## H3 stats not showing / reachability returns empty
 
-The `future_position_stats` service may not have processed data yet. Check its logs:
+The fuposta service's ingestor may not have processed data yet. Check its logs:
 
 ```bash
-docker compose logs future_position_stats
+docker compose logs kalamaps_fuposta
 ```
 
-H3 stats are built from `tc_positions` — if the table is empty or the service hasn't run, stats will be empty. The service runs continuously; on first run it processes the full position backlog before stats appear — check its logs for progress.
+H3 stats are built from `km_pruned` — if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run it processes the full backlog before stats appear — check its logs for progress.
 
 ## Webservice won't start after config change
 

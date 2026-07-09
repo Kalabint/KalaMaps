@@ -55,10 +55,10 @@ npm test
 ### Shell integration tests (from repo root)
 
 ```bash
-bash kalaMaps_webservice/tests/shell/basic_setup_tests.sh    # Full suite (8 tests)
+bash kalaMaps_webservice/tests/shell/basic_setup_tests.sh    # Test users + OIDC flow + health
 bash kalaMaps_webservice/tests/shell/test_oidc_flow.sh       # OIDC flow (8 tests)
 bash kalaMaps_webservice/tests/shell/test_oidc_security.sh   # Security tests
-bash kalaMaps_webservice/tests/shell/test_mvt_data_simple.sh # MVT tile tests
+bash kalaMaps_webservice/tests/shell/test_mvt_filtering.sh   # MVT filtering/security tests
 ```
 
 ## Project Structure
@@ -74,7 +74,7 @@ src/
 │       ├── h3-stats/           # H3 statistics dashboard
 │       ├── travel-time/        # Reachability isochrones (page)
 │       ├── trip-replay/        # Historical trip playback (page)
-│       ├── settings/           # Settings / admin page (planned: OIDC, H3, cron, user mgmt)
+│       ├── settings/           # Settings / admin page (OIDC, H3, user management)
 │       ├── dev/                # Dev tools (active only when dev flag is set)
 │       └── api/
 │           ├── v1/mvt/                # Vector tile endpoint
@@ -139,7 +139,7 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 ## Database Access
 
 ```bash
-docker exec -it kalaMaps_postgis psql -U kalamaps_user -d traccar_db
+docker compose exec kalamaps_postgis psql -U kalamaps_user -d kalamaps_db
 ```
 
 Reset database (destroys all data):

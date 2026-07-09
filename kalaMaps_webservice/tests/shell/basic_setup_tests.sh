@@ -70,61 +70,20 @@ run_script() {
     fi
 }
 
-# Step 1: PostgreSQL Functions and Cron Jobs Setup
-echo ""
-echo "Step 1/4: Database Setup"
-run_script "$SCRIPT_DIR/setup_pg_functions_and_cron.sh" "PostgreSQL Functions & Cron Jobs Setup" || {
-    print_error "Database setup failed. Cannot continue."
-    exit 1
-}
+# DB schema setup is automatic: loader, pruner and the fuposta ingestor each
+# bootstrap their own idempotent schema (loader/schema.sql, pruner/schema.sql,
+# future_position_stats/ingestor*.sql) on container start — nothing to run here.
 
-# Step 2: Test Users and Devices Setup
+# Step 1: Test Users and Devices Setup
 echo ""
-echo "Step 2/4: Test Data Setup"
+echo "Step 1/2: Test Data Setup"
 run_script "$SCRIPT_DIR/setup_test_users.sh" "Test Users & Devices Setup" || {
     print_warning "Test setup failed, but continuing with verification tests..."
 }
 
-# Step 2.5: Refresh MVT tables after data import
+# Step 2: OIDC Authentication Testing
 echo ""
-echo "Step 2.5/4: Refreshing MVT Tables"
-print_info "Running spatial pruner to populate thinned tables..."
-DB_CONTAINER="kalamaps_postgis"
-DB_USER="kalamaps_user"
-DB_NAME="traccar_db"
-PROJECT_ROOT="$SCRIPT_DIR/../../.."
-
-SQL_REFRESH="$PROJECT_ROOT/postgis/refresh_all_tables.sql"
-if [ -f "$SQL_REFRESH" ]; then
-    docker cp "$SQL_REFRESH" "$DB_CONTAINER:/tmp/refresh_all_tables.sql"
-    if docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -f /tmp/refresh_all_tables.sql; then
-        echo ""
-        print_success "MVT tables refreshed successfully"
-        
-        # Show table counts
-        TOTAL_ROWS=$(docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -c "
-        SELECT SUM((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I', table_name), false, true, '')))[1]::text::int)
-        FROM information_schema.tables 
-        WHERE table_schema = 'public' AND table_name LIKE 'kalaMaps_%';" 2>/dev/null | tr -d ' ')
-        print_info "Total rows in MVT tables: ${TOTAL_ROWS:-0}"
-    else
-        print_warning "Failed to refresh MVT tables"
-    fi
-else
-    print_warning "Refresh script not found, skipping MVT table refresh"
-fi
-echo ""
-
-# Step 3: Basic MVT Data Verification
-echo ""
-echo "Step 3/4: Data Verification"
-run_script "$SCRIPT_DIR/test_mvt_data_simple.sh" "MVT Data Verification" || {
-    print_warning "MVT verification failed"
-}
-
-# Step 4: OIDC Authentication Testing
-echo ""
-echo "Step 4/4: OIDC Testing"
+echo "Step 2/2: OIDC Testing"
 run_script "$SCRIPT_DIR/test_oidc_flow.sh" "OIDC Authentication Flow Testing" || {
     print_warning "OIDC flow testing failed"
 }
@@ -174,8 +133,8 @@ print_info "Access URLs:"
 echo "  - KalaMaps Application: $DISPLAY_KALAMAPS_URL"
 echo "  - Traccar Server: $DISPLAY_TRACCAR_URL"
 echo ""
-print_info "Test Credentials:"
 source "$SCRIPT_DIR/lib_test_users.sh"
+print_info "Test Credentials:"
 echo "  - Username: ${_HAMMER_EMAIL}"
 echo "  - Password: ${_HAMMER_PASSWORD}"
 echo ""
@@ -184,7 +143,6 @@ echo "  1. Address any issues found during testing"
 echo "  2. Access the application at $DISPLAY_KALAMAPS_URL"
 echo "  3. Run additional test scripts if needed:"
 echo "     - test_oidc_security.sh (comprehensive OIDC security testing)"
-echo "     - test_mvt_data_final.sh (comprehensive MVT testing)"
 echo "     - test_mvt_filtering.sh (MVT filtering tests)"
 echo ""
 

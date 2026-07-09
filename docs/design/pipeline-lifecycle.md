@@ -107,10 +107,13 @@ Rationale and why this is safe:
   these columns — see the column-freeze note in `pipeline-coordination.md`.)
 
 **Acceptance gate before committing the side branch to km_pruned:** diff staypoint and
-tripleg counts for one device on km_pruned vs the earlier pipeline's output. The despike
-pre-pass removes jitter that may currently bridge dwell gaps, so the two are not
-guaranteed identical; the diff confirms km_pruned is adequate before the
-repoint (rollout step 5). Cheap, one-device, run once.
+tripleg counts for one device on km_pruned vs the earlier pipeline's output
+pyramid. NOTE: that table no longer exists in this repo or its
+database — it survives only in the earlier database stack, so the diff must run
+against a snapshot/export from there (or the gate is re-scoped when the
+side branch lands). The despike pre-pass removes jitter that may currently
+bridge dwell gaps, so the two are not guaranteed identical; the diff confirms
+km_pruned is adequate before the repoint (rollout step 5).
 
 ---
 

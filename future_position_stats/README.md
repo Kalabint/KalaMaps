@@ -2,7 +2,7 @@
 
 Python service with two roles:
 
-- **H3 stats ingestor** (`ingestor.py`) — streams `tc_positions` in `id` order and accumulates per-cell speed/direction statistics into the `kalaMaps_h3_Stats` table (no DB trigger; cursor-based).
+- **H3 stats ingestor** (`ingestor.py`) — streams `km_pruned` per (server, device) in `id` order, clips move-segments through H3 cells (line-hex), and accumulates per-cell speed/direction/occupancy statistics into `km_h3_agg` and its rollups `km_h3_agg_all` / `km_h3_agg_by_dir` (no DB trigger, no cron; cursor-based).
 - **Flask API** (`fuposta.py`, gunicorn on `:5000`) — the analytics endpoints the web service proxies to:
   - `GET /api/reachability` — H3 flood-fill travel-time isochrones
   - `GET /api/query` — future-position query
