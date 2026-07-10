@@ -61,6 +61,9 @@
 	if (browser) {
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
+		// This page IS the route tool - planning on by default, no extra tap. Off
+		// again on leave: a still-armed planner would hijack plain map-page clicks.
+		routingMode.set(true);
 	}
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
@@ -222,6 +225,7 @@
 
 	onDestroy(() => {
 		resizeObs?.disconnect();
+		if (browser) routingMode.set(false);
 	});
 
 	function drawChart() {
