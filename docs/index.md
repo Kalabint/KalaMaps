@@ -16,7 +16,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Full dataset visualisation — all historical GPS points, not just recent positions
 - High-performance rendering — DeckGL + WebGL handles millions of points smoothly
 - Real-time integration — live position updates via WebSocket alongside historical data
-- H3 hexagonal statistics — speed, direction, and density heatmaps using Uber's H3 indexing
+- Statistics tools — Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), travel-time isochrones, route analysis along a planned route
 - Vector tile backend — zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay — scrub through historical trips with smooth viewport following
 
@@ -26,9 +26,9 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ![KalaMaps map — full-dataset, speed-coloured point cloud](screenshots/map.png)
 
-**Reports** — the H3 heatmap (density / speed), extruded in 3D:
+**Traffic map** — per-H3-cell statistics (density / speed), extruded in 3D:
 
-![KalaMaps H3 heatmap](screenshots/heatmap.png)
+![KalaMaps Traffic map — H3 cell statistics](screenshots/heatmap.png)
 
 **Replay** — scrub a single trip, with live speed and per-cell stats:
 
@@ -70,10 +70,11 @@ Traccar itself runs as a separate stack — GPS ingestion + optional OIDC identi
 
 ```bash
 git clone <repo> && cd KalaMaps
+cp .env.template .env   # set KM_ADMIN_USERNAME/PASSWORD — seeds the first admin
 docker compose up -d
 ```
 
-Access the UI at the hostname configured in `docker-compose.yml` (default port `27155`). See the [Installation Guide](installation.md) for full setup, and [Deployment](deployment.md) for production.
+Access the UI at the hostname configured in `docker-compose.yml` (default port `27155`) and log in as the seeded admin. See the [Installation Guide](installation.md) for full setup, and [Deployment](deployment.md) for production.
 
 ## Authentication
 
@@ -85,7 +86,7 @@ session cookie against the database on every request — Traccar is not
 required for identity. Details and reasoning:
 [Identity & Access](design/identity-and-access.md).
 
-**Important:** `NODE_ENV=development` is required when running over HTTP. Setting `production` marks cookies `Secure`, which breaks OIDC over plain HTTP. See [Troubleshooting](troubleshooting.md) if login fails.
+**Important:** `NODE_ENV=development` is required when running over plain HTTP — see the [environment rule](deployment.md#environment), and [Troubleshooting](troubleshooting.md) if login fails.
 
 ## Security
 

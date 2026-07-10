@@ -18,6 +18,7 @@
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 	import { routeLayerData, futurePathData } from '$lib/stores/shared';
 
@@ -449,6 +450,7 @@
 				layerConfigs={deckLayerConfigs}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 			/>
+			<RouteEndpointMarkers map={m} />
 		{/if}
 		{#if !map && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
 			<p class="no-devices-message">No authorized devices found for this user.</p>

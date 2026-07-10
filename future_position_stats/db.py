@@ -12,13 +12,38 @@ DB_CONFIG = {
     "port": int(os.environ.get("POSTGRES_PORT", "5432")),
 }
 
-_pool = psycopg2.pool.ThreadedConnectionPool(1, 20, **DB_CONFIG)
+POOL_MAX = 20
+
+_pool = psycopg2.pool.ThreadedConnectionPool(1, POOL_MAX, **DB_CONFIG)
+
+
+def _checkout():
+    # Pooled connections go stale when the DB restarts under the running
+    # service; served as-is they 500 every request until the container is
+    # restarted. Probe each checkout and replace the dead ones (putconn
+    # close=True frees the slot, getconn then mints a fresh connection).
+    for _ in range(POOL_MAX):
+        conn = _pool.getconn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            conn.rollback()  # the probe's tx must not leak into the handler
+            return conn
+        except psycopg2.OperationalError:
+            _pool.putconn(conn, close=True)
+    # Every slot produced a dead connection: surface the failure to the caller
+    # (a genuinely down DB raises OperationalError out of getconn itself).
+    return _pool.getconn()
 
 
 @contextmanager
 def get_conn():
-    conn = _pool.getconn()
+    conn = _checkout()
+    close = False
     try:
         yield conn
+    except psycopg2.OperationalError:
+        close = True  # died mid-query: don't return the corpse to the pool
+        raise
     finally:
-        _pool.putconn(conn)
+        _pool.putconn(conn, close=close)

@@ -1,4 +1,5 @@
 import { get } from 'svelte/store';
+import { env } from '$env/dynamic/public';
 import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 import {
 	routeLayerData,
@@ -61,6 +62,50 @@ export function handleMapClick(info, _event) {
 }
 
 /**
+ * Pure OSRM query for the current routeProfile store: returns the routes and
+ * touches NO shared route stores (stats tools call this directly; the map
+ * page's queryOSRMAndDisplayRoute builds on it). Throws on an OSRM error
+ * response so callers keep a single failure path.
+ *
+ * @param {[number, number]} start  [lon, lat]
+ * @param {[number, number]} end    [lon, lat]
+ * @param {number} [alternatives]   requested OSRM alternatives (0 = primary only)
+ * @returns {Promise<OsrmRoute[]>}
+ */
+export async function queryOSRMRoute(start, end, alternatives = 0) {
+	const profile = get(routeProfile);
+	// No default server. The public demo instances (routing.openstreetmap.de,
+	// router.project-osrm.org) are volunteer-funded and their usage policy excludes
+	// production and bulk automated use, so a shipped default would point every
+	// clone's traffic at them. Set PUBLIC_OSRM_BASE_URL to your own OSRM, or add an
+	// OSRM service to docker-compose.yml.
+	const base = env.PUBLIC_OSRM_BASE_URL;
+	if (!base)
+		throw new Error(
+			'Routing is not configured: PUBLIC_OSRM_BASE_URL is unset. Point it at an OSRM ' +
+				'instance you run (e.g. http://osrm:5000). There is deliberately no default — ' +
+				'the public OSRM demo servers do not permit this kind of use.'
+		);
+	const osrmUrl =
+		`${base.replace(/\/$/, '')}/routed-${profile}/route/v1/${profile}/` +
+		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson`;
+	const response = await fetch(osrmUrl);
+	/** @type {{ routes?: OsrmRoute[], message?: string }} */
+	const data = await response.json();
+	if (!Array.isArray(data.routes)) throw new Error(data.message ?? 'OSRM returned no routes');
+	return data.routes;
+}
+
+/**
+ * Swap start/end and re-plan. Direction bins flip with the heading, so the
+ * route's stats (ETA, route-analysis charts) legitimately differ per direction.
+ */
+export function reverseRoute() {
+	const eps = get(routeEndpoints);
+	if (eps) queryOSRMAndDisplayRoute(eps.end, eps.start);
+}
+
+/**
  * Queries OSRM for a route, renders it, then fires /api/route-eta to fetch
  * the historical ETA from the fuposta service.
  *
@@ -68,21 +113,14 @@ export function handleMapClick(info, _event) {
  * @param {[number, number]} end    [lon, lat]
  */
 export async function queryOSRMAndDisplayRoute(start, end) {
-	const profile = get(routeProfile);
 	const alts = get(routeAlternatives) ? 2 : 0;
 	routeEndpoints.set({ start, end });
 
-	const osrmUrl =
-		`https://routing.openstreetmap.de/routed-${profile}/route/v1/${profile}/` +
-		`${start.join(',')};${end.join(',')}?alternatives=${alts}&overview=full&geometries=geojson`;
-
 	try {
-		const response = await fetch(osrmUrl);
-		/** @type {{ routes: OsrmRoute[] }} */
-		const data = await response.json();
+		const routes = await queryOSRMRoute(start, end, alts);
 		const zOffset = 1;
 
-		const routeLayers = data.routes.map((route, index) => {
+		const routeLayers = routes.map((route, index) => {
 			const adjustedCoords = route.geometry.coordinates.map((c) => [...c, zOffset]);
 			return {
 				id: `route-layer-${index}`,
@@ -106,7 +144,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		});
 
 		// Populate routeInfo with OSRM data immediately (ETA filled in async below)
-		const initialInfo = data.routes.map((/** @type {OsrmRoute} */ route) => ({
+		const initialInfo = routes.map((/** @type {OsrmRoute} */ route) => ({
 			duration: route.duration,
 			distance: route.distance,
 			coords: route.geometry.coordinates.map((c) => [...c, zOffset]),
@@ -123,12 +161,8 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		routeActivatedAt.set(Date.now());
 
 		// Fire ETA request for the primary route (async — updates routeInfo[0] when done)
-		if (data.routes.length > 0) {
-			_fetchRouteEta(
-				data.routes[0].geometry.coordinates,
-				data.routes[0].duration,
-				data.routes[0].distance
-			);
+		if (routes.length > 0) {
+			_fetchRouteEta(routes[0].geometry.coordinates, routes[0].duration, routes[0].distance);
 		}
 	} catch (err) {
 		console.error('OSRM query failed:', err);

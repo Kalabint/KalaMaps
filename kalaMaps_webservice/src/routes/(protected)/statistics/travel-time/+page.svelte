@@ -7,7 +7,6 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
-	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
 	import {
 		STATS_TOOLS,
 		lastStatsTool,
@@ -37,10 +36,10 @@
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
 	}
-	// Bottom-nav "Statistics" while already here = open the selection.
+	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
-		menuOpen = true;
-		panelOpen = true;
+		menuOpen = !menuOpen;
+		if (menuOpen) panelOpen = true;
 		statsMenuRequest.set(0);
 	}
 
@@ -205,7 +204,6 @@
 		{/snippet}
 
 		{#snippet panel()}
-			<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 			{#if !origin}
 				<p class="hint">Click anywhere on the map to calculate reachable area.</p>
 			{/if}

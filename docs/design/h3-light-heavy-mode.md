@@ -1,146 +1,152 @@
+---
+title: H3 Light / Heavy Mode
+parent: Design
+nav_order: 7
+---
+
 # H3 stats: heavy / light mode
 
-Status: **BUILT** (supersedes the matview-refresh model). Live in
-`future_position_stats/ingestor.py` + `ingestor.sql`: chunked line-hex engine
-sourced from `km_pruned`, `fuposta.h3_mode` (light default) read live, mode
-flip via `do_mode_switch`, and `fuposta.rebuild` as a claimed km_jobs kind.
-The design below is the as-built model; the "Open (build details)" section at
-the end is what remains. NOTE two shape corrections vs the original design:
-h3 sources **km_pruned**, not km_positions (post-despike, id-cursor); and the
-coarse rollups are UNSUFFIXED tables keyed by a `resolution` column
-(`km_h3_agg_all(resolution, cell, …)`, `km_h3_agg_by_dir(resolution,
-direction_bin, cell, …)`), not per-resolution `_r2/_r4/…` tables.
+Status: **BUILT**, in `future_position_stats/ingestor.py` +
+`ingestor.sql` (tables: `ingestor_schema.sql`; cold-start rollup build:
+`ingestor_prerolls.sql`). This replaced the previous model of 7 materialised
+views refreshed every 12 h — the rollups are now upserted incrementally inside
+each ingest chunk, so a new cell is visible within one chunk and there is no
+refresh CPU. Endpoint read paths and the table catalogue live in
+[Data Flow](../dataflow.html); this doc owns the mode semantics, the switch
+algorithm, and the n/t weighting model.
 
-## Why
+## Modes
 
-The h3 read layer today is a per-device fine base (`km_h3_stats`) + 7 materialised views
-refreshed every 12h. The pre-rolled views are **necessary** — read-time rollup of a
-country-zoom viewport measures ~1–2 s (benchmarked), too slow for the map. The problem
-isn't the views, it's that they're **refresh-based**: laggy (a new cell waits up to 12h)
-and CPU-heavy (each refresh full-rebuilds everything).
+`fuposta.h3_mode ∈ {heavy, light}` — a **live** `km_settings` key (default
+`light`), re-read by the ingestor on its devscan cadence (30 s, no restart)
+and switchable from the settings UI; a change triggers `do_mode_switch`.
 
-Fix: keep the rollup views, but **make them live** — the ingestor UPSERTs them incrementally
-per tick instead of a periodic full refresh. Same read speed, new cells in one tick, no
-refresh CPU. Plus a **heavy/light switch** that trades per-device + time-of-week detail for
-a smaller, cheaper pipeline. **Default is light.**
+The trade: heavy buys per-device drill-down and the exact 168-bin week-hour
+view for the price of the fine head `km_h3_stats` (per server / device /
+time_bin[168] / direction rows). Light skips the fine head entirely — smaller
+and cheaper — and week-hour consumers degrade to hour-of-day (`/api/h3-cells`
+`collapse=none` silently serves `day`; predict-path's week-hour tiers fall
+back in `stats.py`). The consumer-facing tables are identical in both modes;
+only the injection point moves.
 
-## Data-flow hierarchy
+## Write path
 
-Everything below the ingestor is live-UPSERTed per tick — no refresh.
-
-### Write path (what the ingestor maintains)
+Everything below the ingestor is upserted in one transaction per chunk
+(`km_h3_ingest_chunk(server, device, chunk, mode)`, default 50 000 rows) — no
+cron, no matviews. Source is `km_pruned` (post-despike); the cursor is a
+`km_pruned` id in `system_cursors` (worker `h3`), per (server, device).
 
 ```
-km_positions          raw despiked · per (server,device) · knots · naive UTC · source of truth
+km_pruned      per (server,device), id order · speed knots · naive UTC
     │
-    │  ingestor, per (server,device) chunk:
-    │  motion+speed filter → H3 res12 · course→dir bin[12] · fixtime→time_bin[168]
+    │  line-hex aggregation, computed once per chunk at time_bin[168] grain:
+    │  move segments clipped through every res-12 cell they cross,
+    │  course → direction_bin[12] · fixtime → time_bin[168]
     │
-    │     h3_mode = heavy ──► inject FINE          h3_mode = light ──► inject AGG (skips fine)
-    ▼                                                       │
-km_h3_stats   [HEAVY ONLY]                                  │
-    │  (server, device, h3@res12, time_bin[168], dir)       │
-    │  cols: n(count), t(dwell s), ss, m2, cos, sin, td, highest_fixtime  (ss/m2/cos/sin Δt-weighted) │
-    │                                                        │
-    │  ── derive per tick: − device, time_bin→hour ──────────┤   (runs in heavy;
-    ▼                                                        ▼    "nothing to do" in light)
-km_h3_agg     [ALWAYS]   ◄──────────────── light injects here directly
-    │  (h3@res12, hour_of_day[24], dir)  device/server-blind
-    │  cols: n(count), t(dwell s), ss, m2, cos, sin, td, highest_fixtime  +  cell_r2..r12
-    │
-    │  ── derive per tick: collapse to coarse cells ──
+    ├── heavy only ──► km_h3_stats   (server, device, h3@res12, time_bin[168], dir)
+    │                     fine head — same chunk output, per-device grain
     ▼
-coarse rollups  [ALWAYS]   one row per coarse cell:
-    ├─ km_h3_agg_all_r2 / _r4 / _r6       (Σ hour+dir)   — map world/low-zoom tiles (z<8)
-    ├─ km_h3_agg_all_r8 / _r10            (Σ hour+dir)   — speed-lookup flood   n, ss, m2, td
-    └─ km_h3_agg_by_dir_r10              (Σ hour)        — speed-lookup by-dir   n, ss, td
-    (24h_*, by_dir_* coarse rollups added only if the day/dir views measure slow at low zoom)
-```
-Resolutions: display bands r2(world) · r4(z<5) · r6(z<8) · r8(z<11) · r10(z<14) · r12(z≥14) —
-even resolutions. Data can be worldwide, so r2 is the world/continent floor and
-the slowest tile. r2/r4/r6 are pre-rolled (the slow low zooms); r8/r10/r12 read
-km_h3_agg.cell_rX directly. Adds a sub-z5 r2 breakpoint band to RESOLUTION_BREAKPOINTS.
-
-### Read path (who reads which layer)
-
-```
-viewport / flood  → live pre-rolled views (required for speed):
-    map tiles all/day/dir   →  z≥8 (r8/r10/r12): km_h3_agg.cell_rX   (fast: r8~0.4s, r10~0.1s)
-                               z<8  (r2/r4/r6):  all_r2 / all_r4 / all_r6 rollups   (the slow tiles)
-    speed-lookup flood      →  km_h3_agg_all_r10 / _all_r8 / _by_dir_r10
-
-exact-cell        → roll up at read time on the head (one cell, sparse, cheap):
-    route-eta (route cells) →  km_h3_agg   (t1 hour+dir / t2 Σ hour / t3 Σ hour+dir, m2 re-pool)
-    dashboard (cell + nbrs) →  km_h3_agg   (hour / all tiers)
-
-status freshness  →  max(highest_fixtime) on km_h3_agg
-
-heavy-only        →  km_h3_stats   (degrade/unavailable in light):
-    map 168 time-of-week scrubber  ·  dashboard tier-1 (exact week-hour)  ·  per-device drill-down
+km_h3_agg      [ALWAYS]   (h3@res12, hour_of_day[24], dir)   device/server-blind
+    │              exact regroup time_bin → hour_of_day (additive sums, pooled m2,
+    │              tdigest union); light injects here directly
+    │
+    │  collapsed to coarse parents in the same transaction:
+    ▼
+km_h3_agg_all     (resolution ∈ {2,4,6,8,10}, cell)         Σ hour+dir
+km_h3_agg_by_dir  (resolution = 10, direction_bin, cell)    Σ hour
 ```
 
-### Switch (changes the injection point only — never blanks the heatmap)
+The coarse rollups are **unsuffixed** tables keyed by a `resolution` column —
+not per-resolution `_r2/_r4/…` tables. They exist because read-time rollup of
+a country-zoom viewport measured ~1–2 s, too slow for the map; res 12 and the
+day view read `km_h3_agg` directly (expression indexes on
+`(hour_of_day, parent)` cover res 8/10). `km_h3_build_prerolls()` is a
+one-shot full rebuild of the rollups from `km_h3_agg`, used only for cold
+starts and post-rebuild refresh — live chunks keep them current.
 
-```
-heavy → light :  drop km_h3_stats ; ingestor injects km_h3_agg directly.
-                 agg + rollups already live → INSTANT.
+## Consumers
 
-light → heavy :  1. calc km_h3_stats  (re-ingest fine from km_positions; agg keeps serving)
-                 2. drop + recalc km_h3_agg & rollups, derived from the new km_h3_stats.
-                 heavy-only features light up when (1) finishes.
-```
+Mode-agnostic consumers read `km_h3_agg` + the rollups (fed directly in light,
+derived from the fine head in heavy):
 
-`fuposta.h3_mode ∈ {heavy, light}` — **live** km_settings key, switchable from the settings UI.
+| consumer | reads |
+|---|---|
+| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; dir: `km_h3_agg_by_dir`; day / res-12: `km_h3_agg` |
+| route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
+| route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
+| speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10 |
+| status freshness | `max(highest_fixtime)` on `km_h3_agg` |
 
-## Consumers — verified against source
+Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
+(`collapse=none`) and predict-path's exact week-hour tiers. The full
+source-selection matrix is in [Data Flow](../dataflow.md#h3-cells-endpoint).
 
-Common consumers are **mode-agnostic** (always read `km_h3_agg` + rollups, fed directly in
-light or derived from the fine head in heavy):
+## Switch (`do_mode_switch`, ingestor.py)
 
-| consumer | reads | columns |
-|---|---|---|
-| map all/day/dir tiles | `km_h3_agg.cell_rX` (z≥8) · `all_r2`/`all_r4`/`all_r6` (z<8) | n, ss, td |
-| route-eta | `km_h3_agg`, exact res12 cell | n, ss, m2 |
-| speed-lookup | `km_h3_agg_all_r10/_r8`, `_by_dir_r10` | n, ss, m2 |
-| dashboard hour/all tiers | `km_h3_agg`, exact cell + neighbours | full (+cos/sin) |
-| status freshness | `km_h3_agg.highest_fixtime` | — |
+The cursor IS the ingest progress and the agg tables are additive — the two
+must always move together, which shapes both directions:
 
-Heavy-only (read `km_h3_stats`; degrade in light): map 168 scrubber → day(24); dashboard
-tier-1 → hour-of-day; per-device drill-down → gone.
+- **heavy → light**: `TRUNCATE km_h3_stats` only. `km_h3_agg` + rollups stay
+  current (heavy always derives them), and the cursors MUST stay — clearing a
+  cursor without truncating the agg would double-count. Instant; the heatmap
+  never blinks.
+- **light → heavy**: truncate ALL derived tables (`km_h3_stats`, `km_h3_agg`,
+  `km_h3_agg_all`, `km_h3_agg_by_dir`) + delete the `h3` cursors; the live
+  loop re-ingests from `km_pruned` in heavy mode. The fine head needs full
+  history and everything folds from the same cursor, so the agg cannot keep
+  serving from the old position — the heatmap empties during the rebuild.
+
+`fuposta.rebuild` (a `km_jobs` kind, claimed by the ingestor) is the same wipe
+as a job: derived tables + cursors in ONE transaction — a cursor reset with
+aggregates kept double-counts, a truncate with cursors kept under-counts — and
+the live round-robin loop re-ingests chunk by chunk. TRUNCATE waits out any
+in-flight chunk (ACCESS EXCLUSIVE), and chunks serialize per device via an
+advisory lock, so a rebuild and the live worker can overlap safely. This job
+is also the only correct way to remove a device's contribution: the agg tables
+are device-blind and tdigests don't subtract.
 
 ## Weighting: n (count) + t (dwell), pipeline-wide
 
-Both modes store two weights per cell:
-- **`n`** = fix count — the sufficiency gate. Every consumer threshold stays count-based and
-  unchanged (`route-eta N_FLOOR`, `speed-lookup _FILL_MIN_OBS`, `map n<30`, `dashboard T1/T2`).
-- **`t`** = Σ Δt (dwell seconds, FLOAT8). Δt is the backward per-fix gap (capped at `T_CAP_S`,
-  cross-chunk per-device state, computed on the *unfiltered* chunk so a stop bounds Δt) — the
-  `compute_dt_s` logic from an earlier stack (commit 1dc697f), ported.
+Both modes store two weights per group:
 
-`ss / m2 / cos / sin` are **Δt-weighted** (Σ speed·Δt, etc.), so **mean speed = `sum_speed / t`**
-(time-average, fix-rate-independent — a 1 Hz device no longer outweighs a 0.1 Hz one). The only
-consumer change is the mean denominator `n → t`; the gates still read `n`.
+- **`n`** = fix count — the sufficiency gate. Every consumer threshold is
+  count-based (route-eta's `N_FLOOR`, speed-lookup's observation floors, the
+  map's `n < 30` density fallback).
+- **`t`** = Σ Δt dwell seconds (FLOAT8). Δt is the forward per-fix gap,
+  classified per segment: **move** (Δt ≤ 30 s, implied speed 5–250 km/h) is
+  clipped through every res-12 cell it crosses, sharing Δt proportional to
+  in-cell length; **dwell** caps Δt at 300 s in the start cell; **gap** caps
+  at 30 s.
 
-This is orthogonal to heavy/light — applied to both modes (never per-mode, or `n`/`t` would
-mean different things in the shared `km_h3_agg`). `n` is also the **build validation anchor**:
-counts must match today exactly, so the grain/mode machinery is verifiable independent of the
-new time-weighting.
+`sum_speed / m2 / sum_cos / sum_sin` are **Δt-weighted** (Σ speed·Δt, …), so
+**mean speed = `sum_speed / t`** — time-averaged and fix-rate-independent: a
+1 Hz device no longer outweighs a 0.1 Hz one. Gates still read `n`; the only
+consumer-visible change was the mean's denominator moving `n → t`.
 
-m2 re-pool (across hour/dir/resolution and the heavy→agg derive) uses the **t-weighted**
-parallel-variance combine: `SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)` (t replaces n as the
-weight). tdigest percentile weighting is a build detail (fix-sampled vs Δt-weighted).
+This is deliberately orthogonal to heavy/light — applied in both modes, never
+per-mode, or `n`/`t` would mean different things inside the shared `km_h3_agg`.
 
-## Ingestor
+m2 re-pooling (across hour/dir/resolution and the heavy→agg derive) uses the
+**t-weighted** parallel-variance combine:
+`SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)` — t replaces n as the weight; a plain
+sum of m2 across groups is wrong. The tdigests are Δt-weighted too: values
+enter with weight `round(t)` (min 1), for both the speed digest and the
+0-centred signed-acceleration digest (clamped ±15 m/s²).
 
-- `snapshot_settings`: add `h3_mode` (live, re-read on the devscan cadence).
-- The server-aware read of `km_positions` (per-(server,device) cursor + fetch — the L3 work)
-  is unchanged in both modes: id spaces overlap across servers regardless of output grain.
-- Per tick, write the head + the live read views (see write path).
-- On `h3_mode` change → run the switch algorithm.
+## Resolved build details
 
-## Open (build details, not blocking)
+Both items the original design left open are settled:
 
-- **Exact rollup set** — trim to what the benchmark shows read-time can't serve (coarse
-  all/day/by_dir + speed-lookup r8/r10); don't materialise grains an exact-cell read covers.
-- **168 at low zoom (heavy)** — the map none-path on the fine head is slow at country zoom;
-  pre-roll a coarse 168 view only if that view is actually used there.
+- **Rollup set — trimmed.** Only `km_h3_agg_all` (res 2/4/6/8/10) and
+  `km_h3_agg_by_dir` (res 10) are materialised. No coarse day- or extra
+  dir-rollups exist: the day view reads `km_h3_agg` at query time (the
+  `(hour_of_day, parent)` expression indexes cover the fast zooms), and any
+  non-pre-rolled grain rolls up `km_h3_agg` at read time.
+- **Coarse 168 pre-roll (heavy) — not built.** The `collapse=none` path reads
+  `km_h3_stats` directly, with the `n < 30` fallback re-aggregating at
+  `resolution − 2`. Revisit only if the week-hour view actually gets used at
+  country zoom.
+
+Open knob: `km_h3_agg_by_dir` materialises resolution 10 only; other
+resolutions are a schema-compatible insert away if a consumer needs
+directional reads at another grain.

@@ -13,9 +13,13 @@
 	// Close on tap/click outside the sheet. pointerdown, not click: the click
 	// that OPENED the sheet finishes bubbling after mount and would close it
 	// again immediately, while its pointerdown fired before the listener existed.
+	// The bottom bar does NOT count as outside — the sheet is its extension, and
+	// the bar's Statistics item TOGGLES the sheet: an outside-close on its
+	// pointerdown would race the toggle and net to "re-open" instead of "close".
 	onMount(() => {
 		const onPointerDown = (e: PointerEvent) => {
-			if (sheetEl && !sheetEl.contains(e.target as Node)) dispatch('close');
+			const t = e.target as Element;
+			if (sheetEl && !sheetEl.contains(t) && !t.closest('.bottom-menu')) dispatch('close');
 		};
 		document.addEventListener('pointerdown', onPointerDown, true);
 		return () => document.removeEventListener('pointerdown', onPointerDown, true);

@@ -15,9 +15,9 @@ docker compose up -d
 
 ## Environment
 
-Set `NODE_ENV=production` only when serving over HTTPS. With `production`, session cookies are marked `Secure` — they will not be sent over plain HTTP and the OIDC flow will break.
+Set `NODE_ENV=production` only when serving over HTTPS. With `production`, the session cookie (and the OIDC state cookie) are marked `Secure` — the browser never sends them over plain HTTP, so every login fails right after the redirect, local and OIDC alike.
 
-For HTTP-only deployments (internal/dev), keep `NODE_ENV=development`.
+For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root `.env` — the template ships `production`. This is the canonical statement of the rule; other docs link here.
 
 ## Ports
 
@@ -25,6 +25,8 @@ For HTTP-only deployments (internal/dev), keep `NODE_ENV=development`.
 |---------|--------------|---------------|
 | `kalamaps_webservice` | 27155 | 3000 |
 | `kalamaps_postgis` | 5446 | 5432 |
+
+The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports — their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
@@ -35,7 +37,7 @@ KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) 
 
 ## Backups
 
-`backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`, excluding the regenerable data (`km_positions`, `km_h3_*`, `system_cursors`) — `km_pruned` and the control plane are included. See [Backups](backups.md) for parameters and restore steps.
+`backup_tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
 
 ## Updating
 
@@ -53,13 +55,7 @@ docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
   -f /docker-entrypoint-initdb.d/10-extensions.sql
 ```
 
-A full wipe is the last resort:
-
-```bash
-docker compose down && rm -rf postgis/data && docker compose up -d
-```
-
-It destroys `kalamaps_db` — including `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a backup first (see [Backups](backups.md)); it preserves `km_pruned` and the control plane while skipping the regenerable tables.
+A full wipe is the last resort — the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
 
 ## Service Health
 

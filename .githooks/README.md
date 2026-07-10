@@ -8,9 +8,14 @@ These hooks live in the repo so they're shared, not hidden in each clone's `.git
   `.env`: `vMAJOR.MINOR.<commits-since-tag>+<short-sha>`. The patch counts up on every commit;
   bump `MAJOR.MINOR` by tagging (`git tag -a v3.2 -m "..."` then `git push --tags`).
 
-## Enable in a fresh clone (once)
+## Enable in a fresh clone
 
-Git does not auto-trust repo hooks, so each clone opts in:
+Wired automatically: `npm install` in `kalaMaps_webservice/` (needed for the lint
+gate's tooling anyway) runs the `prepare` script, which sets `core.hooksPath` to
+this directory. Inside the Docker build there is no `.git`, so the script
+no-ops there (`|| true`).
+
+Manual fallback, if you never npm-install:
 
 ```sh
 git config core.hooksPath .githooks

@@ -2,7 +2,7 @@
 	import { routeLayerData, routeInfo, routeActivatedAt, routeEndpoints } from '$lib/stores/shared';
 	import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 	import { fmtDuration, fmtDistance, fmtBounds } from '$lib/utils/route_eta.js';
-	import { rerouteWithCurrentSettings } from '$lib/utils/osrm_router.js';
+	import { rerouteWithCurrentSettings, reverseRoute } from '$lib/utils/osrm_router.js';
 
 	const PROFILES: { id: 'car' | 'bike' | 'foot'; label: string; icon: string }[] = [
 		{ id: 'car', label: 'Car', icon: 'directions_car' },
@@ -191,6 +191,15 @@
 					<span class="material-icons">minimize</span>
 				</button>
 
+				<!-- Reverse route -->
+				<button
+					class="close-btn"
+					on:click={reverseRoute}
+					aria-label="Reverse route"
+					title="Reverse route"
+				>
+					<span class="material-icons">swap_vert</span>
+				</button>
 				<!-- Clear route -->
 				<button
 					class="close-btn"

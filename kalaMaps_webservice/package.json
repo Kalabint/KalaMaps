@@ -5,6 +5,7 @@
 	"license": "Apache-2.0",
 	"type": "module",
 	"scripts": {
+		"prepare": "git -C .. config core.hooksPath .githooks 2>/dev/null || true",
 		"dev": "vite dev",
 		"build": "vite build && tsc src/server.ts --outDir build --target es2020 --module nodenext --moduleResolution nodenext --esModuleInterop --resolveJsonModule --skipLibCheck",
 		"preview": "node build/server.js",
@@ -65,6 +66,7 @@
 		"d3-ease": "^3.0.1",
 		"date-fns": "^4.4.0",
 		"deck.gl": "^9.3.0",
+		"h3-js": "^4.5.0",
 		"justgage": "^1.7.0",
 		"maplibre-gl": "^3.6.2",
 		"marked": "^15.0.12",

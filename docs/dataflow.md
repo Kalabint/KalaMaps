@@ -26,6 +26,7 @@ Traccar server(s) ── /api/positions, paged per device
              ├──► km_h3_agg_all · km_h3_agg_by_dir
              ├──► /api/h3-cells ──► DeckGL H3HexagonLayer
              └──► fuposta API: /api/reachability · /api/route-eta · /api/predict-path
+                               /api/route-stats · /api/query (proxied as /api/fuposta)
 ```
 
 Everything downstream hangs off `km_pruned`: the H3 statistics are aggregated from the pruner output, so a change to the pruning algorithm affects the track tiles **and** the H3 branch. (Auth is deliberately out of scope here — see [Authentication](index.md#authentication) for the OIDC flow.)
@@ -34,7 +35,7 @@ The three writers, one compose service each:
 
 - **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim** — speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
 - **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned` — a 1:1 copy of the *kept* rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_level` (coarsest distance tier survived, 0 = coarsest .. 8 = finest) and `t_level` (coarsest time cadence a dwell bead satisfies, NULL otherwise). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
-- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) in id order in 50k chunks, only for devices with `km_devices.h3_enabled`. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor — this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
+- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) in id order in 50k chunks, round-robin over devices with `km_devices.h3_enabled` — the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor — this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
 
 All services heartbeat into `km_workers` and claim maintenance jobs from `km_jobs` (`FOR UPDATE SKIP LOCKED`); runtime tunables are `km_settings` overrides.
 
@@ -146,9 +147,17 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 ---
 
-## Reachability / Route ETA / Predict Path
+## H3 Cell Directions Endpoint
 
-Three webservice routes proxy to the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`). Same auth model as H3 cells: session-gated, not device-gated.
+**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12` — all 12 direction bins for ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
+
+Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`) — other resolutions 400. Response: `[{direction_bin, n, t, mean_speed}]` (time-weighted km/h; bins with no data are absent). The bin bearings are NOT uniform 30° — the client re-derives the ingestor's per-cell 6-edge + 6-vertex scheme (`cellBinCenters` in `src/lib/components/stats/cellInspector.ts`, a port of `h3_utils.cell_bin_centers` pinned against Python reference values in its test) and width-normalizes dwell before drawing petals. `max-age=300`.
+
+---
+
+## Reachability / Route ETA / Predict Path / Route Stats
+
+Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py` — per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated.
 
 ### Reachability
 
@@ -171,6 +180,15 @@ Three webservice routes proxy to the fuposta Flask API (`future_position_stats/f
 ### Predict Path
 
 **Path:** `GET /api/predict-path?lat=&lon=&course=&steps=` → `bp_predict_path.py`. Dead-reckons up to `steps` (default 12, max 24) 10 s segments through the H3 grid using historical speed + heading. Heavy mode reads `km_h3_stats` (the only table with the 168-bin week-hour key); light reads `km_h3_agg`, so the week-hour tiers degrade to hour-of-day (`stats.py`). Response: `{segments: [{lon, lat, speed_kmh, heading, eta_s, tier}], horizon_s}`.
+
+### Route Stats
+
+**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point — consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells (`cum_km`).
+
+- **`mode=speed`** — speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`.
+- **`mode=fold`** — minute-of-hour occupancy straight from `km_pruned` (fold-at-build: a stored hour bin cannot be folded after the fact): rows join per cell via `ST_Intersects` with the cell boundary polygon, moving-only (≥ 5 km/h), course within ±90° of the route bearing at that cell, fixtime folded onto the 3600 s clock face in 15 s bins (240). Weight = `skipped_points + 1`: `km_pruned` is decimated and each kept row stands for that many source fixes — their times collapse onto the kept fixtime, a ≤ keepalive-interval smear, acceptable at 15 s bins. Response: `{bin_s, n_bins, min_kmh, cells_total, cells_matched, positions: [{pos, cum_km, w, bins}]}`.
+
+Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 km route at fold), over-cap → 400. They bound one request's index-probe count (measured on `km_pruned`: 2576 fold cells → 668 ms, 3029 speed cells → 482 ms), not a known cliff.
 
 ---
 
@@ -209,7 +227,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | Table | Contents |
 |-------|----------|
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
-| `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion, `coverage_window` bounds its raw depth |
+| `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window) — the loader reconciles actual raw depth toward it, it is not a passive cap |
 | `km_tiers` | The LOD pyramid (lod_level, distance_m, time_min, min_zoom) — read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |

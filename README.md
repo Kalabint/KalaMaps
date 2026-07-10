@@ -2,26 +2,22 @@
 
 ![KalaMaps — every stored GPS point at once, coloured by speed](docs/screenshots/map.png)
 
-This project is my try to be able to see all the data in my Traccar DB simultaneously. It evolved over time from a simple Leaflet HTML file with a GeoServer backend to this full-stack environment. Because my Traccar DB already had quite a few datapoints in it (“the database must grow” is my motto), it has quite a few optimisations in it to allow for fast viewing of big datasets.
+KalaMaps is a Traccar add-on that puts your entire position history on screen at once — a zoom-adaptive point map built for big datasets, with statistics tools and trip replay on top.
 
 ## Key Features
 
 - Full dataset — every historical GPS point at once, not just recent positions
 - High-performance WebGL rendering (DeckGL + MapLibre GL)
-- H3 hexagonal statistics and heatmaps
-- Trip replay with smooth follow, plus reachability isochrones
+- Traffic map — per-H3-cell speed, direction, and density statistics
+- Travel-time isochrones and route analysis
+- Trip replay with smooth follow
 - Live position updates via WebSocket alongside the history
 
-## Quick Start
+Built on SvelteKit 5 + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
 
-See the [documentation site](https://kalabint.github.io/KalaMaps/) — source in [`docs/`](./docs/) — for installation, data flow, and architecture.
+## Getting Started
 
-## Technology Stack
-
-- **Frontend**: SvelteKit 5, TypeScript, DeckGL, MapLibre GL
-- **Backend**: Node.js (SvelteKit) + a Python stats service
-- **Database**: PostgreSQL 17 + PostGIS + H3
-- **Infrastructure**: Docker Compose
+See the [documentation site](https://kalabint.github.io/KalaMaps/) — source in [`docs/`](./docs/) — for installation, deployment, data flow, and architecture.
 
 ## License
 

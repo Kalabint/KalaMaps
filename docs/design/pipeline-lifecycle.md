@@ -6,14 +6,15 @@ nav_order: 4
 
 # Pipeline lifecycle — bootstrap, hierarchy, and the rolling buffer
 
-> **Status (2026-07-07):** BUILT. Order is loader → pruner → {h3, side branch}; both consume km_pruned (h3 moved off km_positions).
+> **Status:** BUILT. Order is loader → pruner → {h3, segmentation side branch}; h3 consumes km_pruned. The segmentation sections below are archived design for the unwired side branch.
 
-Resolves the open coordination questions in `pipeline-coordination.md` into one
+Resolves the open coordination questions of the retired `pipeline-coordination.md`
+(its surviving decisions live in the
+[Loader & Control Plane](loader-control-plane.html) decision appendix) into one
 end-to-end model. The driving constraint is **reduced error
 surface**: a per-device, single-direction pipeline with one unit of work
 replaces the demand-driven partial-coverage model (three-edge cursors, watermark
-reconciliation). Those mechanics in `pipeline-coordination.md` are superseded
-where they conflict with this doc — see the reconciliation notes there.
+reconciliation).
 
 ---
 
@@ -21,7 +22,7 @@ where they conflict with this doc — see the reconciliation notes there.
 
 ```
 loader  ──▶  pruner  ──▶  h3 (fuposta)
-                     └──▶  side branch (future)
+                     └──▶  segmentation (side branch)
 ```
 
 Strict dependency order: **loader first** (raw GPS must exist), **pruner second**
@@ -42,16 +43,16 @@ per-device and demand-steered.
 
 **Bootstrap depth = the coverage range.** Supersedes the old "default
 one year" rule: depth is the device's coverage `[coverage start, now]`, loaded as a
-single forward sweep (`pipeline-coordination.md`) — now-all → coverage start =
-earliest fixtime (full history), now-window → coverage start = `now − retention` (the
-window length is the retention period). now-window is the footprint-bounded common
-case; now-all is the explicit
+single forward sweep (`loader-control-plane.md`) — now-all → coverage start =
+earliest fixtime (full history), now-window → coverage start =
+`now − loader.coverage_window_days` (default 180). now-window is the
+footprint-bounded common case; now-all is the explicit
 "build the deep archive". now-window devices hold the same footprint in Phase 1 and
 Phase 2.
 
 1. **Loader** loads the device's coverage range `[coverage start, now]` from Traccar
    into `km_positions`, despike-enabled at ingest, via a single forward sweep
-   (`pipeline-coordination.md`).
+   (`loader-control-plane.md`).
 2. **Pruner** processes the loaded range into `km_pruned`; **h3** then ingests
    `km_pruned` into the aggregates (`km_h3_agg` + rollups; `km_h3_stats` in heavy).
 3. **The side-branch consumer waits** until the pruner has consumed the device — it does not run
@@ -63,8 +64,10 @@ user logs in (process the backlog that matters, not every device eagerly).
 
 Full-history bootstrap is the path that produces an archive older than the
 buffer: those rows are pruned into `km_pruned` (which is never trimmed) and
-then the raw rows beyond one year age out, exactly as in Phase 2. Requesting
-full history is therefore "build the deep archive once"; the default skips it.
+then the raw rows beyond the retention cap (`loader.retention_days`, default
+365 — opt-in via `loader.retention_enabled`) age out, exactly as in Phase 2.
+Requesting full history is therefore "build the deep archive once"; the
+default skips it.
 
 ### Phase 2 — transition to rolling buffer
 
@@ -76,15 +79,19 @@ loader **reaps `km_positions` rows below the device's coverage window start**
 it — so a clean row in a not-yet-pruned hole is never lost. From here
 `km_positions` is a rolling buffer bounded by the coverage window; a now-all
 device keeps full raw history unless retention is enabled. (The earlier
-"1-year rolling buffer" wording predates the coverage-window model — the window
-length is now the knob; one year is just a common choice.)
+"1-year rolling buffer" wording predates the coverage-window model — the knobs
+are `loader.coverage_window_days`, default 180, for window devices, and
+`loader.retention_days` + `loader.retention_enabled` for the now-all cap.)
 
 The archive survives the buffer roll: `km_pruned` is never trimmed, `km_h3_stats`
 is regenerable, segmentation output persists. Only the raw buffer rolls.
 
 ---
 
-## A side-branch consumer reads km_pruned — all levels, no LOD limit
+## A side-branch consumer reads km_pruned — all levels, no LOD limit (archived design — unwired side branch)
+
+> Archived: segmentation is an unwired side branch. Kept because
+> the all-levels-safety rationale binds any future consumer of `km_pruned`.
 
 **Decision: segmentation's input is `km_pruned`, reading ALL rows for the device
 regardless of `d_level`/`t_level`.** It does not use the map's zoom selector
@@ -104,22 +111,24 @@ Rationale and why this is safe:
   `accuracy` and `attributes` (motion/activity/charge) verbatim — so trackintel
   segmentation and the attribute passes have their inputs. This is *why* the
   copy is verbatim, not a transform. (km_positions must therefore also carry
-  these columns — see the column-freeze note in `pipeline-coordination.md`.)
+  these columns — the column set is frozen to the consumers' union in
+  `loader/schema.sql`; see `loader-control-plane.md`.)
 
-**Acceptance gate before committing the side branch to km_pruned:** diff staypoint and
-tripleg counts for one device on km_pruned vs the earlier pipeline's output
-pyramid. NOTE: that table no longer exists in this repo or its
-database — it survives only in the earlier database stack, so the diff must run
-against a snapshot/export from there (or the gate is re-scoped when the
-side branch lands). The despike pre-pass removes jitter that may currently
-bridge dwell gaps, so the two are not guaranteed identical; the diff confirms
-km_pruned is adequate before the repoint (rollout step 5).
+**Acceptance gate — legacy-only, currently unrunnable.** The gate was: diff
+staypoint and tripleg counts for one device on km_pruned vs the legacy
+`kalaMaps_8m_64min` pyramid. That table no longer exists in this repo or its
+database — it survives only in the earlier database stack — so the diff could
+database; re-scope the gate when the
+segmentation side branch lands. The despike pre-pass removes jitter that may have
+bridged dwell gaps, so the two were never guaranteed identical; the diff
+confirms adequacy, not identity.
 
 ---
 
 ## Reprocessing after the buffer rolls — discouraged by design
 
-Once Phase 2 begins, raw GPS older than one year exists only in Traccar.
+Once Phase 2 begins, raw GPS older than the coverage window (or the
+`loader.retention_days` cap for now-all devices) exists only in Traccar.
 Re-running pruner/h3/segmentation with **changed parameters** (new tiers, new
 despike constants, new segmentation thresholds) over the full history requires
 re-fetching that history from Traccar — the expensive paged path.
@@ -148,7 +157,7 @@ The "all or nothing per device" unit of work removes, by design:
   **`km_pruned` is never auto-dropped** — only an explicit `pruner.rebuild` deletes
   the archive.
 
-The cursor mechanics that remain valid: the single-sweep cursor (coverage start →
-`last_fixtime`) for Phase 1, per-consumer leading cursors for incremental
-catch-up, and the despike `is_spike`/`despiked_id` edge. See
-`pipeline-coordination.md` for those, now read under this lifecycle.
+The cursor mechanics that remain valid: the single forward sweep
+(`km_loader_state.backfill_at`) for Phase 1, per-consumer leading cursors for
+incremental catch-up, and the despike `is_spike`/`despiked_id` edge. See
+`loader-control-plane.md` for the built shape.

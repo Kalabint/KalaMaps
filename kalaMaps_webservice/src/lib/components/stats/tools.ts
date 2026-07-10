@@ -14,7 +14,7 @@ export const STATS_TOOLS: StatsTool[] = [
 	{
 		href: '/statistics/heatmap',
 		icon: 'grid_on',
-		name: 'Heatmap',
+		name: 'Traffic map',
 		desc: 'Speed & occupancy by cell'
 	},
 	{
@@ -22,6 +22,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'water_drop',
 		name: 'Travel-time',
 		desc: 'Reachability flood from a point'
+	},
+	{
+		href: '/statistics/route-analysis',
+		icon: 'route',
+		name: 'Route analysis',
+		desc: 'Speed and timing along a route'
 	}
 ];
 

@@ -6,7 +6,7 @@ nav_order: 1
 
 # KalaMaps data architecture & pruner-service plan
 
-> **Status (2026-07-07):** foundation BUILT (loader/pruner/fuposta/webservice). The fuposta+analytics merge and the analytics leg are ASPIRATIONAL. Read as: principles + target shape, not current wiring.
+> **Status:** foundation BUILT (loader/pruner/fuposta/webservice). This is the decision record — principles + the shape they chose. Current wiring: [contracts](contracts.html) + [Loader & Control Plane](loader-control-plane.html).
 
 Productionizes the pruner prototype — the algorithm lives in `pruner/pruner_core.py`
 and its behaviour is pinned by `pruner/tests/` — and consolidates the
@@ -64,13 +64,13 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
 | **`kalamaps_loader` (NEW)**        | light deps, **continuous**, all-device, **map-critical**                      | the only Traccar client: pulls positions via the REST API into `km_positions`; every consumer comes off `km_positions` / `km_pruned`, never `traccar_db` (principle 5 made total)                                                                        |
 | **`kalamaps_pruner` (NEW)**        | light deps, **continuous**, all-device, **map-critical**                      | clears the split bar on every axis: tiny image (psycopg2/shapely/h3) vs heavy analytics; continuous vs on-demand; daily-use map vs experiment. Blast-radius isolation = an analytics experiment can't break the map. |
 | `fuposta` (existing)               | continuous h3 ingestor + read-only prediction/viz API (:5000)                 | existing boundary; correctly fronted by webservice proxies                                                                                                                                                           |
-| analytics worker (existing)   | heavy deps (trackintel/scipy/matplotlib), on-demand, per-device, experimental | own runtime profile                                                                                                                                                                                                  |
+| analytics worker                        | heavy deps (trackintel/scipy/matplotlib), on-demand, per-device, experimental | own runtime profile                                                                                                                                        |
 
-Note: **`fuposta` and the analytics worker are the same profile** (both heavy, on-demand,
-regenerable analytics). Splitting them was one past the line; candidate to merge
-into a single analytics worker later — not forced now. The same goes for
-**`loader` + `pruner`** (both light, continuous, map-critical): the uniform
-worker format (principle 6) keeps one-container packaging a ten-line change.
+Note: trip analytics is a side branch, not wired in; if it returns it shares
+fuposta's profile (heavy, on-demand, regenerable analytics), and the uniform
+worker format (principle 6) keeps a merge a ten-line compose change. The same
+goes for **`loader` + `pruner`** (both light, continuous, map-critical):
+one-container packaging stays a ten-line change.
 
 ## Databases
 
@@ -78,39 +78,20 @@ worker format (principle 6) keeps one-container packaging a ten-line change.
 | ------------------------ | -------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `traccar_db`             | Traccar  | upstream origin                    | stock schema; Traccar's own DB. **No KM service reads it** — the loader pulls positions via the REST API, not SQL. KM tables have moved OUT to `kalamaps_db`.                                                                                                                                                                          |
 | **`kalamaps_db` (NEW)**  | KalaMaps | **mixed (precious + regenerable)** | all KM-owned data: user mgmt (built — `km_users`/`km_sessions`/`km_device_access`/`km_audit`), pruner archive, analytics, h3 stats. Never dropped whole; regenerable tables (h3 stats) refreshed by `TRUNCATE` + recompute. Env override `KM_DB`. |
-| `trackintel_research_db` | analytics | sandbox                            | **RETIRES** into `kalamaps_db` (the name was the analytics worker's "what can I do" sandbox DB, never a keeper).                                                                                                                                               |
+| `trackintel_research_db` | prototype  | sandbox                            | **RETIRES** into `kalamaps_db` (the name was a scratch DB of an earlier prototype, never a keeper). Parked with the side branch.                                                                                                          |
 
 ### `kalamaps_db` tables
 
-- **app leg (precious — BUILT, commit `b0efb25`)**: `km_users`, `km_sessions`
-  (sha256 token hashes, sliding expiry), `km_device_access` (per-user device
-  grants), `km_audit` (append-only auth/admin log). KalaMaps-owned identity;
-  Traccar is an optional login provider, not required.
-- **loader leg**: `km_positions` (raw position copy, pulled from
-  the Traccar REST API by `kalamaps_loader` — regenerable while Traccar holds
-  the history; the rolling-buffer candidate) + `km_loader_state` (per-device
-  fetch cursor).
-- **pruner leg**: `km_pruned` — a **1:1 verbatim copy** of the kept source
-  rows (id, deviceid, fixtime, geom, speed, course, altitude, accuracy,
-  attributes) plus the **d_level/t_level** LOD axes (no kind column; the
-  pruner decides which rows survive, it never transforms them) — **the
-  archive**: once `km_positions` rolls it is the only full record — plus
-  `km_pruner_state`
-  (per-device cursor + jsonb machine state). `km_spikes` (despike audit —
-  flag, don't delete) defers with the despike pass. DDL + semantics: see the
-  [service contracts](contracts.html).
-- **analytics leg**: `staypoints` / `triplegs` / `locations` / `trips` / features
-  — **keep native trackintel names** (library IO depends on them);
-  `km_` prefix only for KM-specific tables.
-- **routing leg**: `km_h3_stats` (fuposta's `kalaMaps_h3_Stats` consolidates in —
-  decided, not open).
-- **shared/config**: `km_tiers` (zoom→lod_level + (D,T) per tier; today static in
-  `config.ts`, needs a rebuild to change → as a table it's runtime-tunable),
-  `km_jobs` (unified run/status for pruner runs + analytics recalcs → admin UI),
-  `km_dwell_descriptors` (parametric dwell / film-noise, viz-only),
-  `km_devices` (**BUILT** basic form: device_id/name/disabled/source,
-  imported from Traccar on OIDC login — KM device metadata vs Traccar's
-  tc_devices; hand-set zones are precious and still to be added).
+The authoritative table roster (owners, roles — the lean set) lives in
+[Loader & Control Plane](loader-control-plane.html); DDL + semantics in the
+[service contracts](contracts.html). Two decisions recorded here survive:
+
+- **app leg shipped first (commit `b0efb25`)**: `km_users` / `km_sessions` /
+  `km_device_access` / `km_audit` — KalaMaps-owned identity; Traccar is an
+  optional login provider, not required.
+- **analytics leg keeps native trackintel names** (`staypoints` / `triplegs` /
+  `locations` / `trips` — library IO depends on them); `km_` prefix only for
+  KM-specific tables.
 
 ## Data flow
 
@@ -118,7 +99,7 @@ worker format (principle 6) keeps one-container packaging a ten-line change.
 Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-windowed buffer)
                                           └─▶ kalamaps_pruner ─▶ km_pruned ─┬─▶ MVT map (d/t_level ≤ zoom→level)
                                                                             ├─▶ h3 ingestor (fuposta) ─▶ km_h3_agg (+ km_h3_stats heavy)
-                                                                            └─▶ analytics worker (on-demand, future) ─▶ staypoints/triplegs/…
+                                                                            └─▶ trip analytics (side branch, not wired) ─▶ staypoints/triplegs/…
 ```
 
 Ingestion decision (supersedes "API-pull is orthogonal, not
@@ -151,17 +132,6 @@ available, go ahead"). Rationale and protocol: the
   now−300 s; tail waits for next run → **O(new) per run** and **batch ≡
   incremental** (kills the legacy O(history) cost and path-dependence).
 
-## Open questions (answer before the pruner service ships)
-
-- **Retention/buffer in `km_positions`**: a ~1-year buffer is under
-  consideration — but the exact mechanics are undecided for (a) how ALL
-  history, older than any buffer, reliably reaches the pruned LODs, and
-  (b) what happens when a device is dropped and later re-enabled
-  (purge → re-opt-in → rebuild path). These flows must be boringly stable
-  before retention is enforced anywhere. Designed paths so far:
-  `loader.fetch` (history into the buffer) + `pruner.rebuild` (deterministic
-  reprocess) — see the [service contracts](contracts.html).
-
 ## Rollout (non-destructive)
 
 1. Create `kalamaps_db` + schema. **DB likely already exists** — the webservice
@@ -176,34 +146,27 @@ available, go ahead"). Rationale and protocol: the
 3. Validate: visual compare at overview zoom (the real acceptance test for the
    points-only goal) + assert batch ≡ incremental.
 4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`d/t_level` on
-   `km_pruned`. **DONE** — `km_pruned` is the default source
-   (`KM_MVT_SOURCE=legacy` reverts); level + snap tolerance from `km_tiers`.
+   `km_pruned`. **DONE** — `km_pruned` is the tile source (the
+   `KM_MVT_SOURCE=legacy` revert toggle has since been removed; MVT reads
+   `km_pruned` only); level + snap tolerance from `km_tiers`.
 5. Analytics `RES_DSN`/`SOURCE_TABLE` → `kalamaps_db`; migrate sandbox tables
    (drop experimental ones, don't lift-and-shift); retire
-   the earlier research database.
+   `trackintel_research_db`. **Parked** — analytics is a side branch, removed
+   wired in.
 6. Retire the 9 LOD tables + the legacy plpgsql pruner's pg_cron jobs; move
    `kalaMaps_h3_Stats` → `km_h3_stats`. **DONE** — there is no pg_cron in this
-   stack; the LOD tables are gone and h3 lives in `km_h3_stats`. Recurring KM work
-   is `km_schedules` (workers self-enqueue), not pg_cron.
-7. Later / deferred: merge of fuposta and the analytics worker. (User
+   stack; the LOD tables are gone and h3 lives in `km_h3_stats`. No recurring-job
+   machinery replaced it: `km_schedules` was designed but never built (YAGNI);
+   the loader/pruner loops are continuous.
+7. Later: merge of fuposta and the analytics worker — moot while analytics stays a side branch. (User
    management is already built into `kalamaps_db` — commit `b0efb25`, on branch
    `feat/user-management` — not deferred.)
 
-## Status / workspace
+## Superseded drafts
 
-- **App leg shipped** on branch `feat/user-management` (commit `b0efb25`,
-  unpushed): `kalamaps_db` + user-mgmt tables already bootstrap via the
-  webservice. The pruner leg lands its tables in the same DB — merge/rebase order
-  with the analytics branch is the only coordination point.
-- Built: the [service contracts](contracts.html) (control + data plane in one
-  doc — ownership map, DDL, loader demand protocol, d/t_level semantics,
-  LISTEN/NOTIFY design); supersedes the `points_schema.sql` draft under
-  an earlier prototype and the standalone decoupling evaluation.
-- Next steps (in order): **1)** implement the `kalamaps_loader` +
-  `kalamaps_pruner` services (algorithm core from the pruner prototype
-  - `lod_chain.py`, per the contracts; despike deferred — see the
-    algorithm section), **2)** fuposta alignment (control-plane DB face:
-    heartbeat, job claim, settings snapshot; refresh_views/reingest jobs),
-    **3)** analytics alignment (same, + unpublish :5001 behind a webservice
-    proxy), **4)** a new **stats page for data exploration** in the
-    webservice.
+The [service contracts](contracts.html) (control + data plane in one doc —
+ownership map, DDL, loader demand protocol, d/t_level semantics; coordination is
+poll-only — the LISTEN/NOTIFY design was never built) supersede the
+`points_schema.sql` draft and the standalone decoupling
+evaluation. The workspace/next-steps notes that stood here are all
+either done or parked with the side branch.

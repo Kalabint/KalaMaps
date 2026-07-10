@@ -1,5 +1,10 @@
 # Host dev tooling for the Python services (loader/, pruner/, future_position_stats/).
-# Install into the tooling venv used by the pre-commit gate (lint.sh):
+# Install into the tooling venv used by the pre-commit gate (lint.sh) and pytest:
 #   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-# Pin the version so the hook's behaviour is reproducible (no silent drift on upgrade).
+#   .venv/bin/python -m pytest pruner/tests/ loader/tests/ future_position_stats/tests/
+# Pin the versions so the gate's behaviour is reproducible (no silent drift on upgrade).
 ruff==0.15.18
+pytest==9.1.1
+# service deps the unit tests import (loader/pruner/fuposta code under test)
+psycopg2-binary==2.9.12
+requests==2.32.5

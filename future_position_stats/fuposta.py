@@ -6,6 +6,7 @@ from bp_predict_path import bp_predict_path
 from bp_query import bp_query
 from bp_reachability import bp_reachability
 from bp_route_eta import bp_route_eta
+from bp_route_stats import bp_route_stats
 from flask import Flask, g, jsonify
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
@@ -61,6 +62,7 @@ def version():
 
 app.register_blueprint(bp_query, url_prefix="/api")
 app.register_blueprint(bp_route_eta, url_prefix="/api")
+app.register_blueprint(bp_route_stats, url_prefix="/api")
 app.register_blueprint(bp_reachability, url_prefix="/api")
 app.register_blueprint(bp_predict_path, url_prefix="/api")
 

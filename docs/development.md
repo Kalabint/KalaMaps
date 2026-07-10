@@ -66,51 +66,47 @@ bash kalaMaps_webservice/tests/shell/test_mvt_filtering.sh   # MVT filtering/sec
 ```
 src/
 ├── routes/
-│   ├── auth/                   # OIDC login, callback, logout
+│   ├── +page.svelte / .server.ts   # Login page (local accounts, optional OIDC, registration)
+│   ├── auth/                   # OIDC start, callback, logout
 │   ├── api/health/             # Public health check
 │   └── (protected)/            # All auth-gated routes
 │       ├── +layout.server.ts   # Session validation
 │       ├── map/                # Main map page
-│       ├── h3-stats/           # H3 statistics dashboard
-│       ├── travel-time/        # Reachability isochrones (page)
+│       ├── statistics/         # Stats hub: heatmap (Traffic map), travel-time, route-analysis
 │       ├── trip-replay/        # Historical trip playback (page)
-│       ├── settings/           # Settings / admin page (OIDC, H3, user management)
-│       ├── dev/                # Dev tools (active only when dev flag is set)
+│       ├── settings/           # Connections, devices, users, services, system
 │       └── api/
-│           ├── v1/mvt/                # Vector tile endpoint
-│           ├── devices/               # Device list
-│           ├── h3-cells/              # H3 stats tiles
-│           ├── h3-resolution-config/  # H3 resolution config
-│           ├── fuposta/               # Proxy to Python service (query)
-│           ├── reachability/          # Reachability proxy
-│           ├── predict-path/          # Path prediction proxy
-│           ├── route-eta/             # Route ETA proxy
-│           ├── trip-replay/           # Trip replay data endpoint
-│           └── dev/                   # Dev endpoint (dev flag only)
+│           ├── v1/mvt/         # Vector tile endpoint
+│           ├── devices/        # Device list
+│           ├── h3-cells/       # H3 stats tiles
+│           ├── fuposta/        # Proxy to the Python stats service (query)
+│           ├── reachability/, predict-path/, route-eta/, route-stats/  # fuposta proxies
+│           ├── trip-replay/    # Trip replay data endpoint
+│           ├── live-bridge/    # Recent-positions seed for the live trail
+│           └── jobs/, settings/, status/, tiers/  # Control plane (admin)
 ├── lib/
 │   ├── components/
-│   │   ├── map/                # MapShell, DeckGLOverlay, panels, joysticks, gauges
-│   │   ├── SidebarLayout.svelte
-│   │   ├── Sidebar.svelte
-│   │   ├── TopBar.svelte
-│   │   └── BottomMenu.svelte
+│   │   ├── map/                # MapShell, DeckGLOverlay, panels, gauges
+│   │   ├── stats/              # Stats tool menu, sheet, route charts
+│   │   ├── SidebarLayout.svelte / Sidebar.svelte
+│   │   └── TopBar.svelte / BottomMenu.svelte
+│   ├── notices/                # Session/connection notice banner
 │   ├── server/
-│   │   ├── db.ts               # Shared pg connection pool
-│   │   ├── traccarAuth.ts      # authenticateAndAuthorize()
-│   │   ├── sessionCache.ts     # Session cache
+│   │   ├── security/           # session.ts, permissions.ts, password, audit, redirect
+│   │   ├── storage/            # kalamapsDb.ts (shared pg pool), queries/mvt.ts
+│   │   ├── config/             # km_settings keys + typed access
 │   │   ├── h3Resolution.ts     # Zoom → H3 resolution
-│   │   ├── simEngine.ts        # Live-sim engine
-│   │   └── queries/mvt.ts      # MVT SQL builder
-│   ├── stores/                 # Svelte stores (devices, viewState, ui, search)
+│   │   ├── fupostaProxy.ts     # Proxy to the Python service
+│   │   └── connections.ts, devices.ts, users.ts, jobs.ts, …  # Flat domain modules
+│   ├── shared/                 # Client/server-shared code (cookies, units, relay resolution)
+│   ├── stores/                 # Svelte stores (devices, viewState, ui, search, h3Heatmap)
 │   ├── utils/
 │   │   ├── viewport/ViewportManager.ts  # Map movement state machine
 │   │   ├── follow/             # Follow-camera engine
 │   │   ├── live/               # Live WebSocket processing
-│   │   ├── mapInit.ts
-│   │   └── viewStateUrl.ts
-│   ├── workers/                # tripReplayWorker.ts
+│   │   └── mapInit.ts, viewStateUrl.ts, tileCache.ts, …
 │   ├── types/                  # Shared TypeScript types
-│   └── config.ts               # Layer config, zoom breakpoints
+│   └── publicConfig.ts         # Client-safe config (map style URL, throttles)
 ```
 
 ## Key Conventions
@@ -126,7 +122,7 @@ from the same module. `lib/server/` mirrors Traccar's layout: `security/`,
 
 ### Database
 
-Use the shared pool from `$lib/server/db.ts`. Never create a new `pg.Pool` in a route handler.
+Use the shared pool from `$lib/server/storage/kalamapsDb.ts`. Never create a new `pg.Pool` in a route handler.
 
 ### Map pages
 
@@ -134,7 +130,7 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 
 ### Environment
 
-`NODE_ENV=development` is required for HTTP. Production mode marks cookies `Secure`, breaking OIDC over plain HTTP.
+`NODE_ENV=development` is required for HTTP — see the [environment rule](deployment.md#environment).
 
 ## Database Access
 
@@ -142,8 +138,4 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 docker compose exec kalamaps_postgis psql -U kalamaps_user -d kalamaps_db
 ```
 
-Reset database (destroys all data):
-
-```bash
-docker compose down && rm -rf postgis/data && docker compose up -d
-```
+To reset the database (destroys all data), see [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables).
