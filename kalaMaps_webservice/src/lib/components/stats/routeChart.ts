@@ -124,6 +124,79 @@ function buildGrid(
 	return { values, nCols, nRows };
 }
 
+/**
+ * Mask-aware separable gaussian smoothing (the prototype blurred its grid with
+ * σ = 0.5 speed buckets × 1.0 distance columns before rendering; this port adds
+ * the mask the prototype didn't need): a column with no mass at all — a data gap —
+ * neither donates nor receives, so gaps stay honest instead of smearing. The
+ * kernel is renormalized over the surviving taps, so mass doesn't fade at gap
+ * edges. Fold mode is deliberately NOT smoothed: 15 s bins are the resolution
+ * the binsweep chose, and blurring the minute axis eats the Takt peaks.
+ */
+export function gaussianSmoothMasked(grid: Grid, sigmaRow: number, sigmaCol: number): Grid {
+	const { nCols, nRows } = grid;
+	const kernel = (sigma: number): Float64Array => {
+		const radius = Math.max(1, Math.ceil(3 * sigma));
+		const k = new Float64Array(2 * radius + 1);
+		for (let i = -radius; i <= radius; i++)
+			k[i + radius] = Math.exp(-(i * i) / (2 * sigma * sigma));
+		return k;
+	};
+	const colHasData = new Uint8Array(nCols);
+	for (let c = 0; c < nCols; c++) {
+		for (let r = 0; r < nRows; r++) {
+			if (grid.values[r * nCols + c] > 0) {
+				colHasData[c] = 1;
+				break;
+			}
+		}
+	}
+	// Pass 1: along the distance axis, gap-masked, kernel renormalized per tap set.
+	const kc = kernel(sigmaCol);
+	const rc = (kc.length - 1) / 2;
+	const mid = new Float32Array(nCols * nRows);
+	for (let c = 0; c < nCols; c++) {
+		if (!colHasData[c]) continue;
+		for (let r = 0; r < nRows; r++) {
+			let acc = 0;
+			let wsum = 0;
+			for (let i = -rc; i <= rc; i++) {
+				const cc = c + i;
+				if (cc < 0 || cc >= nCols || !colHasData[cc]) continue;
+				const w = kc[i + rc];
+				acc += w * grid.values[r * nCols + cc];
+				wsum += w;
+			}
+			mid[r * nCols + c] = wsum > 0 ? acc / wsum : 0;
+		}
+	}
+	// Pass 2: along the value axis within each column (no mask needed vertically),
+	// then restore full color range with a per-column unit-max renormalize.
+	const kr = kernel(sigmaRow);
+	const rr = (kr.length - 1) / 2;
+	const out = new Float32Array(nCols * nRows);
+	for (let c = 0; c < nCols; c++) {
+		if (!colHasData[c]) continue;
+		let max = 0;
+		for (let r = 0; r < nRows; r++) {
+			let acc = 0;
+			let wsum = 0;
+			for (let i = -rr; i <= rr; i++) {
+				const rrow = r + i;
+				if (rrow < 0 || rrow >= nRows) continue;
+				const w = kr[i + rr];
+				acc += w * mid[rrow * nCols + c];
+				wsum += w;
+			}
+			const v = wsum > 0 ? acc / wsum : 0;
+			out[r * nCols + c] = v;
+			if (v > max) max = v;
+		}
+		if (max > 0) for (let r = 0; r < nRows; r++) out[r * nCols + c] /= max;
+	}
+	return { values: out, nCols, nRows };
+}
+
 /** mode=speed response → grid: x = cum_km, y = speed bucket (row 0 = 0 km/h). */
 export function buildSpeedGrid(
 	positions: SpeedPositionRow[],

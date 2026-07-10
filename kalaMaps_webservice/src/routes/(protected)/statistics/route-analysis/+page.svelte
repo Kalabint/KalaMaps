@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import type maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import { scaleLinear } from 'd3-scale';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
@@ -17,10 +17,14 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { queryOSRMRoute } from '$lib/utils/osrm_router.js';
+	import { handleMapClick } from '$lib/utils/osrm_router.js';
+	import { routingMode } from '$lib/stores/ui';
+	import { routeLayerData, routeInfo, routeEndpoints } from '$lib/stores/shared';
+	import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
 	import {
 		buildSpeedGrid,
 		buildFoldGrid,
+		gaussianSmoothMasked,
 		type SpeedPositionRow,
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
@@ -67,14 +71,13 @@
 
 	// ── State ────────────────────────────────────────────────────────────────────
 	const HOURS = Array.from({ length: 24 }, (_, i) => i);
+	const CHART_ML = 40; // chart plot margins, shared by drawChart and the hover map
+	const CHART_MR = 8;
 
-	let start: [number, number] | null = null; // [lon, lat]
-	let end: [number, number] | null = null;
-	let route: { coords: [number, number][]; distanceKm: number } | null = null;
-	let routeLoading = false;
-	let routeError: string | null = null;
 	let mode: 'speed' | 'fold' = 'speed';
 	let hour: number | null = null; // speed mode only; null = all-time
+	let smooth = true; // speed mode: POC's gaussian display smoothing (masked)
+	let hoverKm: number | null = null; // chart hover -> map marker + chart guide
 	let stats: RouteStatsResponse | null = null;
 	let statsLoading = false;
 	let statsError: string | null = null;
@@ -91,57 +94,32 @@
 		bearing: 0
 	});
 
-	// First click sets START, second sets END, further clicks move END.
-	function setupMap(m: maplibregl.Map) {
-		m.on('click', (e) => {
-			const c: [number, number] = [e.lngLat.lng, e.lngLat.lat];
-			if (!start) start = c;
-			else end = c;
-		});
-	}
+	// ── Route: the MAP PAGE's planner, shared stores and all ─────────────────────
+	// Clicks go through osrm_router.handleMapClick gated by the TopBar routing
+	// toggle; the route (and its opaque map styling) lives in routeLayerData /
+	// routeInfo / routeEndpoints, so a route planned here IS the map page's route
+	// (and vice versa), and RouteInfoPanel provides clear / reset / endpoint edit
+	// / profile switching — one planner, two consumers.
+	$: route =
+		$routeInfo.length > 0
+			? {
+					// routeInfo coords carry the render z-offset; the stats API wants [lon, lat]
+					coords: $routeInfo[0].coords.map((c) => [c[0], c[1]] as [number, number]),
+					distanceKm: $routeInfo[0].distance / 1000
+				}
+			: null;
 
-	function clearAll() {
-		start = null;
-		end = null;
-		route = null;
-		routeKey = '';
-		routeError = null;
-		stats = null;
-		statsError = null;
-		statsCache.clear();
-	}
-
-	// ── Route (client-side OSRM, current routeProfile store) ─────────────────────
+	// A new route (endpoints changed) invalidates the per-mode stats cache.
 	let routeKey = '';
-	$: if (browser && start && end) {
-		const k = `${start[0]},${start[1]}|${end[0]},${end[1]}`;
+	$: {
+		const k = $routeEndpoints
+			? `${$routeEndpoints.start.join(',')}|${$routeEndpoints.end.join(',')}`
+			: '';
 		if (k !== routeKey) {
 			routeKey = k;
-			fetchRoute(start, end);
-		}
-	}
-
-	async function fetchRoute(s: [number, number], e: [number, number]) {
-		const key = routeKey;
-		routeLoading = true;
-		routeError = null;
-		route = null;
-		stats = null;
-		statsError = null;
-		statsCache.clear();
-		try {
-			const routes = await queryOSRMRoute(s, e);
-			if (key !== routeKey) return; // endpoints moved while in flight
-			if (routes.length === 0) throw new Error('No route found');
-			route = {
-				coords: routes[0].geometry.coordinates as [number, number][],
-				distanceKm: routes[0].distance / 1000
-			};
-		} catch (err) {
-			if (key !== routeKey) return;
-			routeError = err instanceof Error ? err.message : String(err);
-		} finally {
-			if (key === routeKey) routeLoading = false;
+			stats = null;
+			statsError = null;
+			statsCache.clear();
 		}
 	}
 
@@ -207,6 +185,21 @@
 		requestStats();
 	}
 
+	// Chart <-> map linking: hovering the chart at a distance shows that point on
+	// the route (routeGeometry.ts owns the interpolation math).
+	$: routeCum = route ? cumulativeKm(route.coords) : null;
+	$: hoverPoint =
+		route && routeCum && hoverKm !== null ? pointAtKm(route.coords, routeCum, hoverKm) : null;
+
+	function chartKmFromEvent(e: PointerEvent): number | null {
+		if (!chartCanvas || !route) return null;
+		const rect = chartCanvas.getBoundingClientRect();
+		const plotW = rect.width - CHART_ML - CHART_MR;
+		const px = e.clientX - rect.left - CHART_ML;
+		if (plotW <= 0 || px < 0 || px > plotW) return null;
+		return (px / plotW) * route.distanceKm;
+	}
+
 	// ── Chart (canvas heatmap; all math in routeChart.ts) ────────────────────────
 	let chartWrap: HTMLDivElement | null = null;
 	let chartCanvas: HTMLCanvasElement | null = null;
@@ -220,7 +213,12 @@
 		resizeObs.observe(chartWrap);
 	}
 
-	$: if (browser && chartCanvas && stats) drawChart();
+	$: if (browser && chartCanvas && stats) {
+		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
+		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
+		(smooth, hoverKm);
+		drawChart();
+	}
 
 	onDestroy(() => {
 		resizeObs?.disconnect();
@@ -239,8 +237,8 @@
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
 		// Thin hand-drawn axis margins around the heatmap plot area.
-		const mL = 40;
-		const mR = 8;
+		const mL = CHART_ML;
+		const mR = CHART_MR;
 		const mT = 6;
 		const mB = 30;
 		const plotW = Math.max(10, cssW - mL - mR);
@@ -250,10 +248,12 @@
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		const routeKm = route.distanceKm;
-		const grid =
+		const raw =
 			stats.mode === 'speed'
 				? buildSpeedGrid(stats.positions, stats.edges, routeKm)
 				: buildFoldGrid(stats.positions, stats.n_bins, routeKm);
+		// POC blur σ: 0.5 speed buckets × 1.0 distance columns; fold stays raw.
+		const grid = stats.mode === 'speed' && smooth ? gaussianSmoothMasked(raw, 0.5, 1.0) : raw;
 
 		// Grid → ImageData (grid row 0 = chart bottom), scaled into the plot rect.
 		const img = ctx.createImageData(grid.nCols, grid.nRows);
@@ -329,52 +329,40 @@
 		ctx.textAlign = 'center';
 		ctx.fillText(stats.mode === 'speed' ? 'km/h' : 'min of hour', 0, 0);
 		ctx.restore();
+
+		// Hover guide: vertical line + km label at the hovered distance.
+		if (hoverKm !== null) {
+			const gx = x(Math.min(hoverKm, routeKm));
+			ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+			ctx.beginPath();
+			ctx.moveTo(gx, mT);
+			ctx.lineTo(gx, mT + plotH);
+			ctx.stroke();
+			ctx.fillStyle = '#fff';
+			ctx.font = '10px sans-serif';
+			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
+			ctx.textBaseline = 'top';
+			ctx.fillText(`${hoverKm.toFixed(1)} km`, gx + (gx > mL + plotW - 40 ? -4 : 4), mT + 2);
+		}
 	}
 
-	// ── DeckGL layer config ───────────────────────────────────────────────────────
-	interface EndpointDatum {
-		position: [number, number];
-		color: [number, number, number, number];
-	}
-	$: endpointData = [
-		...(start ? [{ position: start, color: [34, 197, 94, 255] } as EndpointDatum] : []),
-		...(end ? [{ position: end, color: [239, 68, 68, 255] } as EndpointDatum] : [])
-	];
+	// ── DeckGL layer config: the map page's own route layers (opaque styling) ────
 	$: deckLayerConfigs = [
-		...(route
+		...$routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })),
+		...(hoverPoint
 			? [
 					{
-						id: 'route-path',
-						type: 'PathLayer',
-						visible: true,
-						props: {
-							data: [{ path: route.coords }],
-							getPath: (d: { path: [number, number][] }) => d.path,
-							getColor: [59, 130, 246, 220],
-							widthUnits: 'pixels',
-							getWidth: 4,
-							capRounded: true,
-							jointRounded: true,
-							pickable: false
-						}
-					}
-				]
-			: []),
-		...(endpointData.length > 0
-			? [
-					{
-						id: 'route-endpoints',
+						id: 'route-hover-marker',
 						type: 'ScatterplotLayer',
-						visible: true,
-						props: {
-							data: endpointData,
-							getPosition: (d: EndpointDatum) => d.position,
-							getFillColor: (d: EndpointDatum) => d.color,
-							radiusMinPixels: 6,
-							radiusMaxPixels: 6,
-							pickable: false
-						},
-						updateTriggers: { getFillColor: [endpointData.length] }
+						data: [{ position: hoverPoint }],
+						getPosition: (d: { position: [number, number] }) => d.position,
+						getFillColor: [255, 255, 255, 255],
+						getLineColor: [30, 30, 30, 255],
+						lineWidthMinPixels: 2,
+						stroked: true,
+						radiusMinPixels: 7,
+						radiusMaxPixels: 7,
+						pickable: false
 					}
 				]
 			: [])
@@ -385,11 +373,16 @@
 	<title>KalaMaps - Statistics · Route analysis</title>
 </svelte:head>
 
-<MapShell {initialViewState} onmapready={setupMap}>
+<MapShell {initialViewState}>
 	{#snippet overlay(map)}
 		{#if map}
-			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} />
+			<DeckGLOverlay
+				{map}
+				layerConfigs={deckLayerConfigs}
+				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
+			/>
 		{/if}
+		<RouteInfoPanel />
 	{/snippet}
 
 	<SidebarLayout {panelOpen} scrollablePanel>
@@ -397,6 +390,8 @@
 			<TopBar
 				leftIcon="route"
 				rightIcon="tune"
+				routing={$routingMode}
+				on:toggleRouting={() => routingMode.update((m) => !m)}
 				on:toggleDevices={() => {
 					panelOpen = !panelOpen;
 				}}
@@ -404,8 +399,12 @@
 		{/snippet}
 
 		{#snippet panel()}
-			{#if !start || !end}
-				<p class="hint">Click the map to set start, then end.</p>
+			{#if !route}
+				<p class="hint">
+					{$routingMode
+						? 'Click the map to set start, then end.'
+						: 'Enable routing in the top bar (route icon), then click start and end.'}
+				</p>
 			{/if}
 
 			<div class="control-section">
@@ -437,24 +436,38 @@
 						{/each}
 					</select>
 				</div>
+				<div class="control-section">
+					<div class="btn-group">
+						<button
+							class="btn"
+							class:active={smooth}
+							on:click={() => (smooth = !smooth)}
+							title="Gaussian display smoothing (data gaps stay unsmoothed)"
+							>Smooth {smooth ? 'on' : 'off'}</button
+						>
+					</div>
+				</div>
 			{/if}
 
 			{#if stats}
 				<div class="control-section">
 					<div class="chart-wrap" bind:this={chartWrap}>
-						<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
+						<canvas
+							bind:this={chartCanvas}
+							class="chart-canvas"
+							on:pointermove={(e) => (hoverKm = chartKmFromEvent(e))}
+							on:pointerleave={() => (hoverKm = null)}
+						></canvas>
 					</div>
 				</div>
 			{/if}
 
 			<div class="control-section">
-				{#if routeLoading || statsLoading}
+				{#if statsLoading}
 					<div class="status-row">
 						<span class="spinner"></span>
-						<span class="status-text">{routeLoading ? 'Routing…' : 'Computing…'}</span>
+						<span class="status-text">Computing…</span>
 					</div>
-				{:else if routeError}
-					<div class="status-error">{routeError}</div>
 				{:else if statsError}
 					<div class="status-error">{statsError}</div>
 				{:else if stats}
@@ -465,10 +478,6 @@
 						{/if}
 					</div>
 				{/if}
-			</div>
-
-			<div class="control-section">
-				<button class="btn clear-btn" on:click={clearAll} disabled={!start}>Clear</button>
 			</div>
 		{/snippet}
 		{#snippet bottom()}
@@ -519,10 +528,6 @@
 	.btn:disabled {
 		color: #666;
 		cursor: default;
-	}
-
-	.clear-btn {
-		width: 100%;
 	}
 
 	.hour-select {

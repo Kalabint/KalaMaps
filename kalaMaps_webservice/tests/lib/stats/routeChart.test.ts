@@ -7,7 +7,9 @@ import {
 	mapColumnsToPositions,
 	buildSpeedGrid,
 	buildFoldGrid,
-	MAX_COLUMNS
+	MAX_COLUMNS,
+	gaussianSmoothMasked,
+	type Grid
 } from '$lib/components/stats/routeChart';
 
 // The chart is only as honest as these transforms: bucket masses from the CDF,
@@ -142,5 +144,32 @@ describe('buildFoldGrid', () => {
 		expect(grid.values[1]).toBe(1);
 		expect(grid.values[2]).toBe(0.5);
 		expect(grid.values[0]).toBe(0);
+	});
+});
+
+describe('gaussianSmoothMasked', () => {
+	// 5 cols × 3 rows; col 2 is a gap (all-zero), cols 0,1,3,4 carry data.
+	const mk = (): Grid => {
+		const values = new Float32Array(5 * 3);
+		for (const c of [0, 1, 3, 4]) values[1 * 5 + c] = 1; // mass in row 1 only
+		return { values, nCols: 5, nRows: 3 };
+	};
+
+	it('gap columns neither receive nor donate mass', () => {
+		const out = gaussianSmoothMasked(mk(), 0.5, 1.0);
+		for (let r = 0; r < 3; r++) expect(out.values[r * 5 + 2]).toBe(0);
+	});
+
+	it('columns beside a gap keep unit max (kernel renormalized, no fade)', () => {
+		const out = gaussianSmoothMasked(mk(), 0.5, 1.0);
+		expect(out.values[1 * 5 + 1]).toBeCloseTo(1, 6);
+		expect(out.values[1 * 5 + 3]).toBeCloseTo(1, 6);
+	});
+
+	it('spreads mass symmetrically along the value axis', () => {
+		const out = gaussianSmoothMasked(mk(), 0.5, 1.0);
+		expect(out.values[0 * 5 + 0]).toBeGreaterThan(0);
+		expect(out.values[0 * 5 + 0]).toBeCloseTo(out.values[2 * 5 + 0], 6);
+		expect(out.values[0 * 5 + 0]).toBeLessThan(out.values[1 * 5 + 0]);
 	});
 });

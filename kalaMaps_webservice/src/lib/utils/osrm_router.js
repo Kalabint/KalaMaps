@@ -97,6 +97,15 @@ export async function queryOSRMRoute(start, end, alternatives = 0) {
 }
 
 /**
+ * Swap start/end and re-plan. Direction bins flip with the heading, so the
+ * route's stats (ETA, route-analysis charts) legitimately differ per direction.
+ */
+export function reverseRoute() {
+	const eps = get(routeEndpoints);
+	if (eps) queryOSRMAndDisplayRoute(eps.end, eps.start);
+}
+
+/**
  * Queries OSRM for a route, renders it, then fires /api/route-eta to fetch
  * the historical ETA from the fuposta service.
  *
