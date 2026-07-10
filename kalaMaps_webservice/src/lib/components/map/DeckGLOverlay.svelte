@@ -223,6 +223,10 @@
 				onClick: (info, event) => {
 					dispatch('click', { info, event });
 				},
+				// Hover picking already runs for autoHighlight; this only surfaces it.
+				onHover: (info, event) => {
+					dispatch('hover', { info, event });
+				},
 				interleaved: true,
 				layers: layers // Initial layers
 			});

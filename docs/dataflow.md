@@ -147,6 +147,14 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 ---
 
+## H3 Cell Directions Endpoint
+
+**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12` — all 12 direction bins for ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
+
+Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`) — other resolutions 400. Response: `[{direction_bin, n, t, mean_speed}]` (time-weighted km/h; bins with no data are absent). The bin bearings are NOT uniform 30° — the client re-derives the ingestor's per-cell 6-edge + 6-vertex scheme (`cellBinCenters` in `src/lib/components/stats/cellInspector.ts`, a port of `h3_utils.cell_bin_centers` pinned against Python reference values in its test) and width-normalizes dwell before drawing petals. `max-age=300`.
+
+---
+
 ## Reachability / Route ETA / Predict Path / Route Stats
 
 Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py` — per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated.

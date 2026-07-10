@@ -36,15 +36,12 @@
 		speedCeil,
 		accelThresh
 	} from '$lib/stores/h3HeatmapStore';
-
-	interface H3CellProps {
-		n?: number;
-		occ?: number;
-		accel_share?: number;
-		brake_share?: number;
-		p50?: number;
-		p90?: number;
-	}
+	import CellInspectorCard from '$lib/components/stats/CellInspectorCard.svelte';
+	import {
+		dirResolution,
+		type CellScalars,
+		type DirBin
+	} from '$lib/components/stats/cellInspector';
 
 	interface PageData {
 		user: SessionUser;
@@ -418,6 +415,87 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 
+	// ── Cell inspector ───────────────────────────────────────────────────────
+	// Hover shows a live card (desktop only — touch never hovers); click/tap
+	// PINS a second card so pinned-vs-hover comparison works. Scalars ride the
+	// picked tile datum for free; the windrose (12 direction bins) is fetched
+	// per cell — all-time, only stored at r10/r12 (zoom ≥ 10).
+	let hoverCell: CellScalars | null = null;
+	let pinnedCell: CellScalars | null = null;
+	let hoverDir: DirBin[] | 'loading' | 'unavailable' | null = null;
+	let pinnedDir: DirBin[] | 'loading' | 'unavailable' | null = null;
+	let hoverDirTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const dirCache = new Map<string, DirBin[]>();
+
+	async function fetchDirBins(h3Index: string, res: 10 | 12): Promise<DirBin[]> {
+		try {
+			const r = await fetch(`/api/h3-cell-dir?h3=${h3Index}&resolution=${res}`);
+			if (!r.ok) return [];
+			const bins = (await r.json()) as DirBin[];
+			if (dirCache.size > 300) dirCache.clear();
+			dirCache.set(h3Index, bins);
+			return bins;
+		} catch {
+			return []; // errors show "no direction data", uncached so a retry can heal
+		}
+	}
+
+	// debounceMs > 0 = hover path: don't fetch until the cursor rests on the cell.
+	function resolveDir(
+		h3Index: string,
+		apply: (v: DirBin[] | 'loading' | 'unavailable') => void,
+		stillCurrent: () => boolean,
+		debounceMs = 0
+	) {
+		const res = dirResolution(h3Index);
+		if (res === null) return apply('unavailable');
+		const cached = dirCache.get(h3Index);
+		if (cached) return apply(cached);
+		apply('loading');
+		const run = () => fetchDirBins(h3Index, res).then((b) => stillCurrent() && apply(b));
+		if (debounceMs > 0) hoverDirTimer = setTimeout(run, debounceMs);
+		else run();
+	}
+
+	function onCellHover(e: CustomEvent<{ info: { object?: CellScalars } }>) {
+		const obj = e.detail.info?.object;
+		if (obj && typeof obj.h3_index === 'string') {
+			if (hoverCell?.h3_index === obj.h3_index) return;
+			if (hoverDirTimer) clearTimeout(hoverDirTimer);
+			hoverCell = obj;
+			const h3Index = obj.h3_index;
+			resolveDir(
+				h3Index,
+				(v) => (hoverDir = v),
+				() => hoverCell?.h3_index === h3Index,
+				250
+			);
+		} else if (hoverCell !== null) {
+			if (hoverDirTimer) clearTimeout(hoverDirTimer);
+			hoverCell = null;
+			hoverDir = null;
+		}
+	}
+
+	function onCellClick(e: CustomEvent<{ feature: CellScalars }>) {
+		const obj = e.detail.feature;
+		if (!obj || typeof obj.h3_index !== 'string') return;
+		if (pinnedCell?.h3_index === obj.h3_index) return unpinCell(); // tap again = unpin
+		pinnedCell = obj;
+		const h3Index = obj.h3_index;
+		resolveDir(
+			h3Index,
+			(v) => (pinnedDir = v),
+			() => pinnedCell?.h3_index === h3Index
+		);
+	}
+
+	function unpinCell() {
+		pinnedCell = null;
+		pinnedDir = null;
+	}
+
 	// Stop play when switching modes
 	$: if ($collapseMode) stopPlay();
 
@@ -440,7 +518,7 @@
 					props: {
 						data: h3CellsTileUrl,
 						onViewportLoad,
-						getFillColor: (d: H3CellProps) => {
+						getFillColor: (d: CellScalars) => {
 							let t: number;
 							if ($colorMode === 'density') {
 								// n = pruned bead count
@@ -464,7 +542,7 @@
 						// dwell cells (parking, 10^6 s) don't spike to space. Floor of 2:
 						// near-zero extrusions z-fight the interleaved basemap and vanish (a
 						// single 2s pass has occ<1s — those cells rendered as holes in the trail).
-						getElevation: (d: H3CellProps) => Math.max(2, Math.sqrt(d.occ ?? 0)),
+						getElevation: (d: CellScalars) => Math.max(2, Math.sqrt(d.occ ?? 0)),
 						elevationScale: $extruded ? 3 : 0,
 						opacity: 0.7,
 						pickable: true,
@@ -518,6 +596,7 @@
 		stopPlay();
 		if (rafId) cancelAnimationFrame(rafId);
 		if (viewportWarmTimer) clearTimeout(viewportWarmTimer);
+		if (hoverDirTimer) clearTimeout(hoverDirTimer);
 		prefetcher?.cancel();
 	});
 
@@ -541,8 +620,27 @@
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(m)}
 		{#if m}
-			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} />
+			<DeckGLOverlay
+				map={m}
+				layerConfigs={deckLayerConfigs}
+				on:hover={onCellHover}
+				on:featureClick={onCellClick}
+			/>
 		{/if}
+		<div class="inspector-stack">
+			{#if pinnedCell}
+				<CellInspectorCard
+					title="Pinned"
+					pinned
+					scalars={pinnedCell}
+					dirBins={pinnedDir}
+					on:close={unpinCell}
+				/>
+			{/if}
+			{#if hoverCell && hoverCell.h3_index !== pinnedCell?.h3_index}
+				<CellInspectorCard title="Hover" scalars={hoverCell} dirBins={hoverDir} />
+			{/if}
+		</div>
 	{/snippet}
 
 	<SidebarLayout {panelOpen} scrollablePanel>
@@ -1026,5 +1124,25 @@
 
 	:global(.maplibregl-canvas) {
 		outline: none;
+	}
+
+	/* Cell-inspector cards: top-right column, clear of the native zoom stack
+	   (right offset desktop; below the nudged nav on mobile). The stack itself
+	   is click-through; the cards re-enable pointer events. */
+	.inspector-stack {
+		position: absolute;
+		top: 8px;
+		right: 52px;
+		z-index: 1100;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		pointer-events: none;
+	}
+	@media (max-width: 1023px) {
+		.inspector-stack {
+			top: 64px;
+			right: 8px;
+		}
 	}
 </style>
