@@ -5,11 +5,11 @@ nav_order: 10
 
 # Backups
 
-The tooling lives in `backup-tool/`:
+The tooling lives in `backup_tool/`:
 
-- `backup-tool/backup.env` — all configuration, no secrets (the DB password is inherited from the container's own `POSTGRES_PASSWORD` at runtime).
-- `backup-tool/backup_script.sh` runs **inside** the PostGIS container — the actual `pg_dump` / `pg_restore`.
-- `backup-tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
+- `backup_tool/backup.env` — all configuration, no secrets (the DB password is inherited from the container's own `POSTGRES_PASSWORD` at runtime).
+- `backup_tool/backup_script.sh` runs **inside** the PostGIS container — the actual `pg_dump` / `pg_restore`.
+- `backup_tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
 
 ## What gets backed up
 
@@ -23,7 +23,7 @@ The dump is gzip-verified, chmod 600 (it carries password hashes and service tok
 ## Create a backup
 
 ```bash
-backup-tool/backup_handler.sh
+backup_tool/backup_handler.sh
 ```
 
 Writes `backup/kalamaps_db_<timestamp>.sql.gz` (the host `./backup` dir is mounted into the container at `/backup`). If the exclude-pattern resolution fails, the backup aborts rather than silently dumping everything.
@@ -33,7 +33,7 @@ Writes `backup/kalamaps_db_<timestamp>.sql.gz` (the host `./backup` dir is mount
 Pass a backup filename — the script switches to restore mode (`pg_restore --clean --if-exists`):
 
 ```bash
-backup-tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz
+backup_tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz
 ```
 
 The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) for the duration — `pg_restore --clean` cannot DROP tables the workers hold connections on — and restarts them after.
@@ -42,7 +42,7 @@ The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) 
 
 ## Parameters
 
-All in `backup-tool/backup.env`:
+All in `backup_tool/backup.env`:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -58,4 +58,4 @@ First argument (`$1`): omitted = backup; a filename = restore it.
 
 ## Automating
 
-Schedule `backup-tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for a real off-box copy.
+Schedule `backup_tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for a real off-box copy.

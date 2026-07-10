@@ -37,7 +37,7 @@ KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) 
 
 ## Backups
 
-`backup-tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
+`backup_tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
 
 ## Updating
 

@@ -25,7 +25,7 @@ nav_order: 9
   system observability
 - Settings area works on phones; notices module (session/connection banners)
 - Per-device processing consent (opt-in pipelines, opt-out purges)
-- Config-driven backup tooling (`backup-tool/`)
+- Config-driven backup tooling (`backup_tool/`)
 - Removed the pg_cron/matview cron-pruner system (pg_cron and timescaledb are
   gone from the image)
 - Fuposta API behind the webservice proxy — the Python services publish no host
