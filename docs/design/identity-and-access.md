@@ -70,8 +70,9 @@ their source):
 ## Access control
 
 Authorisation is **rights-based, never path-based** — no admin URL namespace;
-each endpoint enforces its requirement in code (`security/permissions.ts`,
-the single PermissionsService). The isolation unit is the **device**;
+each endpoint enforces its requirement in code via `security/permissions.ts`
+(`authorizeDevices` / `requireDeviceAccess` / `requireAdmin` — plain functions,
+no service class). The isolation unit is the **device**;
 `km_device_access` is the sole source of "who sees what".
 
 | Path                                     | Enforcement                                                                                                                                |
@@ -112,6 +113,4 @@ uses Node scrypt), password-reset-by-email, the manager tier
 - Deploying this branch invalidates all pre-existing sessions (the Traccar
   token no longer grants identity).
 
-(A side-branch data API was the one "webservice is the only door"
-violation; it is not part of the code, so the violation
-is moot until the side branch returns behind the proxy.)
+(A side-branch data API was the one "only door" violation — code

@@ -6,7 +6,17 @@ nav_order: 5
 
 # Auth / Loader-Credential / Multi-Server-Keying decisions
 
-> **Status:** mostly BUILT — WS relay decoupled (step 10, km_session + service token), loader reads km_connections, multi-server keying committed. Isolation steps 9 (OIDC env→DB) / 11 (compose) / 4 (seed-on-empty) still PENDING.
+> **Status:** mostly BUILT — WS relay decoupled (step 10,
+> km_session + service token), loader reads `km_connections`, multi-server
+> keying committed. Step 9 (OIDC env→DB): the DB-read path is built and live
+> (`resolveOidcConfig` reads `km_connections` first); only the env fallback
+> remains, and removing it is blocked until a connection row actually carries
+> OIDC config — today none does, so the fallback is load-bearing. Step 11
+> (compose isolation): done for the loader (no Traccar/OIDC env in its compose
+> block); pending for the webservice (`TRACCAR_URL` in compose,
+> `OIDC_*`/`KM_ADMIN_*` via `.env`). Seed-on-empty: the admin seed is BUILT
+> (`kalamapsDb.ts` `seedAdmin`); seeding a `km_connections`/OIDC row from env
+> is NOT built.
 
 Consolidated decision record with reasoning and conclusions. Scope: identity &
 access, OIDC + per-server credential storage, the loader's Traccar credential,
@@ -53,29 +63,29 @@ Traccar a hard runtime identity dependency — against the decoupling direction
 decoupling: once data access rides a service token, OIDC no longer touches the
 data plane and its role collapses to "log users in." A design that proxied
 Traccar's `/api/users` as the store was considered and rejected — it deepens
-coupling and cannot serve local users.
+coupling and cannot serve local users. DB-stored OIDC config (C6) also makes
+an OIDC-primary design unbootstrappable: the first admin could not log in to
+configure it.
 
-**Conclusion.** KalaMaps owns identity in `km_users`. OIDC is one optional
-login button; local login is the always-present floor. This also dissolves a
-bootstrap chicken-and-egg: if OIDC config lives in the DB (see C1) and OIDC
-were primary, the first admin could not log in to configure it.
+**Conclusion.** KalaMaps owns identity in `km_users`; local login is the
+permanent floor, OIDC an optional button — as built:
+[identity & access](identity-and-access.html).
 
 ### A2 — Bootstrap always yields a local admin · DECIDED
 
 **Reasoning.** A guaranteed-present floor credential must exist independent of
 any external IdP.
 
-**Conclusion.** Env seed (`KM_ADMIN_USERNAME`/`KM_ADMIN_PASSWORD`) or first-run
-create-admin form; first user is admin; same rule for a first OIDC login.
+**Conclusion.** Built — see Bootstrap in
+[identity & access](identity-and-access.html).
 
 ### A3 — OIDC approval mode, default off · DECIDED
 
 **Reasoning.** Mirrors Traccar's registration gate. Default-off means new OIDC
 identities cannot self-grant access; the admin remains the gate.
 
-**Conclusion.** `webservice.oidc_auto_enable` off → new OIDC accounts arrive
-`disabled`, admin enables them. The whitelist is `km_users` itself — no
-parallel list.
+**Conclusion.** Built — see Gates in
+[identity & access](identity-and-access.html).
 
 ### A4 — "Disable local admin → OIDC-only" path · DECIDED (skip)
 
@@ -116,80 +126,36 @@ disable/demote/expire/delete (one count query, retires the narrow check).
 
 ## 2. OIDC + multi-server credential storage
 
-### C1 — OIDC provider config moves `.env` → DB · DECIDED
+### C1–C5 — the superseded two-table arc (collapsed; C6 is the standing model)
 
-**Reasoning.** The initial position was KISS-env: OIDC config changes almost
-never, and DB storage adds secret-at-rest, cache-invalidation, and a lockout
-surface. That position was wrong — it assumed a single static IdP. The real
-requirement is N Traccar instances added at runtime via the UI, which is
-inherently dynamic config a fixed `.env` schema cannot express. Decisive
-precedent: another connector stores its credentials in the host store
-precedent: other connectors store their credentials in the host store
-provider creds in its DB for the same reason.
+Kept only as the reasoning trail for why each fork closed:
 
-**Conclusion.** Env-simplicity was never the simpler option — it was the one
-that cannot express the requirement. OIDC config → DB.
-
-### C2 — Two credential families → two tables, no FK in v1 · DECIDED
-
-**Reasoning.** The C1 concession surfaced two families of different cardinality
-and lifecycle: per-instance Traccar service tokens (N rows) and the OIDC-RP
-config (1 today, plural-capable). Overloading one row forces nullable columns
-for whichever role a given row is not playing. An earlier "single-row
-`km_oidc_config`" suggestion was wrong on the same single-instance assumption.
-A data source is not necessarily the IdP, so the two are independent.
-
-**Conclusion.** `km_servers` (N) + `km_oidc_providers` (issuer-keyed,
-plural-capable), no FK. Add a nullable `km_oidc_providers.server_id` later only
-if an "enroll this server as both" UX demands it.
-
-```
-km_servers              -- N rows; loader source list + per-server credential
-  server_id      PK     -- stable by policy (see K3)
-  name
-  api_url               -- Traccar REST base
-  service_token         -- write-only via API, encrypted at rest (C3)
-  enabled
-  created_at
-
-km_oidc_providers       -- keyed by issuer; plural-capable, holds 1 in practice
-  issuer         PK
-  client_id
-  client_secret         -- write-only via API, encrypted at rest (C3)
-  redirect_uri
-  internal_base         -- container-to-container rewrite base
-  enabled
-```
-
-### C3 — Secret-at-rest: plaintext for now · DECIDED
-
-**Reasoning.** AES-256-GCM (single `KM_SECRET_KEY` in `.env`, shared with the
-loader) would stop a DB dump/replica/backup from being credential disclosure
-for every server token + the OIDC secret at once, at ~30 LOC. On a single
-self-owned instance that property is not worth the moving part yet.
-
-**Conclusion.** Store the two secret columns plaintext jsonb/text for now.
-AES-256-GCM is the recorded upgrade path if the deployment surface ever widens.
-"Write-only via API" (GET never returns the secret) still holds regardless of
-encryption.
-
-### C4 — Bust the discovery cache on config write · DECIDED
-
-**Reasoning.** `getOidcDiscovery()` memoises into a module-level variable —
-harmless while env-driven, but DB-editable config means a UI edit silently
-needs a process restart unless the write path invalidates the cache.
-
-**Conclusion.** Bake cache-invalidation into the OIDC-config write path.
-Greenfield → a design note, not a retrofit.
-
-### C5 — Login path reads OIDC config from the DB · DECIDED
-
-**Reasoning.** `oidcConfig` is consumed directly in the `auth/callback` and
-`auth/oidc` handlers. First framed as "a refactor of the auth callback, scope
-carefully." Corrected by greenfield: there is no shipped callback to refactor —
-it is the first build.
-
-**Conclusion.** Read provider config from the DB (cached) from line one.
+- **C1 (OIDC config `.env` → DB) stands**, on C6's justification. The initial
+  KISS-env position assumed one static IdP; a fixed `.env` schema cannot
+  express connections added at runtime via the UI. Precedent: Authentik
+  stores provider creds in its own store because
+  its deployment model has no `.env` to edit. Env-simplicity was never the
+  simpler option — it was the one that cannot express the requirement.
+- **C2 (two tables, `km_servers` + `km_oidc_providers`, no FK) LOST — superseded
+  by C6.** It split by credential family (Traccar token vs OIDC-RP config).
+  Wrong axis: the real split is internal state (`km_settings`) vs external
+  systems, and data-source/IdP are *roles* of one connection, not tables — two
+  tables make the common case (Traccar plays both) two-rows-plus-a-link. Dead
+  DDL dropped; see C6 for the full argument.
+- **C3 (secret-at-rest: plaintext for now) stands — recorded deferral, NOT
+  built.** `service_token` and `oidc_client_secret` sit plaintext in
+  `km_connections`. AES-256-GCM (single `KM_SECRET_KEY` in `.env`, shared with
+  the loader, ~30 LOC) would stop a DB dump/replica/backup from being total
+  credential disclosure; on a single self-owned instance that is not worth the
+  moving part yet. "Write-only via API" (GET never returns the secret) holds
+  regardless of encryption.
+- **C4 (bust the discovery cache on config write) stands.** `getOidcDiscovery()`
+  memoises into a module-level variable — harmless while env-driven, but with
+  DB-editable config a UI edit silently needs a process restart unless the
+  write path invalidates the cache. Baked in greenfield, not retrofitted.
+- **C5 (login path reads OIDC config from the DB) stands.** First framed as "a
+  refactor of the auth callback"; corrected by greenfield — no shipped callback
+  existed, so it read from the DB (cached) from line one.
 
 ### C6 — RESOLVED: one `km_connections` table, roles-by-column (supersedes C1–C2) · DECIDED
 
@@ -374,17 +340,7 @@ row (the user's `oidc_issuer`), connects with that row's SERVICE token, and
 filters frames km-side by `km_device_access` — inherently one session = one
 server (the multi-server key spans only the archive, not the live socket).
 
-## 5. Documentation write-up — not yet executed
-
-All blocking decisions are closed; the diffs are determined but unwritten:
-
-- **contracts.md** — config-classes table split (OIDC-RP + per-server creds →
-  DB); open-point-4 (loader Traccar token) → resolved; `km_positions` DDL →
-  composite `(server_id, device_id, id)` + `server_id` through the state tables.
-- **identity-and-access.md** — OIDC config location `.env` → DB; the two-table
-  multi-server model; A4/A5 graduation + break-glass note; open points updated.
-
-## 6. Open decisions
+## 5. Open decisions
 
 None — all decisions are closed.
 
@@ -392,45 +348,6 @@ Resolved: C3 plaintext for now · A4 skip the disable-local-admin
 path · A5 leave the narrow lockout check as-is (Tier 0) · D-JOBS leave
 `km_jobs` unbounded.
 
-## 7. Data-plane points — now resolved
-
-### D-PO — No pruner opt-out · DECIDED (likely permanent)
-
-**Reasoning.** The pruner is the map; a per-device opt-out would delete from
-the precious `km_pruned` archive, with no foreseen legitimate case.
-
-**Conclusion.** No pruner opt-out — settled, not merely deferred.
-
-### D-CONV — No unit/time conversion; verbatim end to end · DECIDED
-
-**Reasoning.** This was open point 1 in `contracts.md`: the loader contract
-stated "convert at the door: knots → km/h" while `km_pruned` is documented as a
-1:1 verbatim copy holding knots — a direct self-contradiction in the doc.
-
-**Conclusion.** No value conversion anywhere. The loader stores `speed` in
-knots and `fixtime` in the source type, exactly as Traccar serves them; the
-verbatim chain `km_positions → km_pruned → consumers` is preserved (the map
-colour scale stays calibrated to raw values). The "knots → km/h" line in the
-loader contract is struck. `geom` derived from lat/lon at ingest is not a value
-conversion (it adds a column, it does not rewrite a source value). NOTE: geom
-is built at the **pruner** copy, not at the loader door — the loader stores
-lon/lat verbatim and computes nothing (2026-07 geom-drop).
-
-### D-RET — `km_positions` retention = 1 year · DECIDED
-
-**Conclusion.** Rolling buffer holds 1 year (1 a) per device. Constraint
-stands: the buffer must always cover the slowest consumer — a lagging consumer
-extends retention, it never drops unconsumed rows.
-
-### D-JOBS — `km_jobs` table retention: unbounded · DECIDED
-
-**Terminology** (the word collides with the `km_pruner` service): this is
-row-cleanup of the job-history table, unrelated to the data-plane pruner.
-
-**Reasoning.** Growth is slow — continuous loader/pruner ticks do not write job
-rows (tick stats go to the worker heartbeat); only real jobs (backfill,
-rebuild, manual, scheduled) land there. A bound is not worth a moving part yet.
-
-**Conclusion.** Leave `km_jobs` unbounded (append-only, no cleanup schedule). A
-`delete done/failed older than N days` `km_schedules` entry is the recorded
-option if volumes later warrant a bound.
+Data-plane decisions (D-PO / D-CONV / D-RET / D-JOBS) moved to
+[service contracts](contracts.html) and
+[loader & control plane](loader-control-plane.html).

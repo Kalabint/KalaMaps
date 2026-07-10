@@ -9,7 +9,7 @@ nav_order: 7
 
 **Cause:** `NODE_ENV=production` over HTTP. Production mode marks cookies `Secure`, so the state cookie is not sent back on the OIDC callback.
 
-**Fix:** Set `NODE_ENV=development` in both `.env` files and restart the webservice.
+**Fix:** Set `NODE_ENV=development` in the root `.env` and restart the webservice — see the [environment rule](deployment.md#environment).
 
 ```bash
 docker compose restart kalamaps_webservice
@@ -37,7 +37,7 @@ OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
    docker compose logs --tail 20 kalamaps_loader kalamaps_pruner
    ```
 
-2. **Time window** — the default time window is 14 days. If all data is older, adjust `t_start` in the URL or extend the default in `config.ts`.
+2. **Time window** — the default time window is 14 days. If all data is older, extend the range in the date panel (or via `t_start` in the URL).
 
 3. **Device authorisation** — verify the logged-in user owns the device in Traccar.
 
@@ -49,7 +49,7 @@ Reset the database (destroys all data):
 docker compose down && rm -rf postgis/data && docker compose up -d
 ```
 
-Wait for all services to reach `healthy` before accessing the UI.
+This destroys `kalamaps_db` — including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both. Wait for all services to reach `healthy` before accessing the UI.
 
 ## Connection refused from webservice to PostGIS or Traccar
 
