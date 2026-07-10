@@ -5,6 +5,7 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
@@ -385,6 +386,7 @@
 				layerConfigs={deckLayerConfigs}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 			/>
+			<RouteEndpointMarkers {map} />
 		{/if}
 		<RouteInfoPanel />
 	{/snippet}
