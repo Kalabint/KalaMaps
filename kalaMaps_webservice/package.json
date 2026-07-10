@@ -5,6 +5,7 @@
 	"license": "Apache-2.0",
 	"type": "module",
 	"scripts": {
+		"prepare": "git -C .. config core.hooksPath .githooks 2>/dev/null || true",
 		"dev": "vite dev",
 		"build": "vite build && tsc src/server.ts --outDir build --target es2020 --module nodenext --moduleResolution nodenext --esModuleInterop --resolveJsonModule --skipLibCheck",
 		"preview": "node build/server.js",
