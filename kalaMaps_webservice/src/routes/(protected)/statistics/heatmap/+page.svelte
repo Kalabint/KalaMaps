@@ -19,7 +19,6 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
-	import StatsToolHeader from '$lib/components/stats/StatsToolHeader.svelte';
 	import {
 		STATS_TOOLS,
 		lastStatsTool,
@@ -114,10 +113,10 @@
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
 	}
-	// Bottom-nav "Statistics" while already here = open the selection.
+	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
-		menuOpen = true;
-		statsOpen = true;
+		menuOpen = !menuOpen;
+		if (menuOpen) statsOpen = true;
 		statsMenuRequest.set(0);
 	}
 	$: panelOpen = statsOpen || thresholdsOpen;
@@ -561,13 +560,11 @@
 
 		{#snippet panel()}
 			{#if thresholdsOpen}
-				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 				<div class="placeholder-pane">
 					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
 					<p>Threshold settings coming soon</p>
 				</div>
 			{:else}
-				<StatsToolHeader tool={TOOL} on:menu={() => (menuOpen = true)} />
 				<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
 				<div class="control-section">
 					<div class="floor-row">
