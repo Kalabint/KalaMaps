@@ -687,6 +687,14 @@ goes through the existing `audit()` (`setting-update`, `setting-revert`,
 `device-processing-update`). No version prefix: this is an internal API
 deployed atomically with its only client (unlike `/api/v1/mvt`).
 
+**No OpenAPI spec**: not enough API surface — one
+consumer (our own frontend), shipped and tested in the same commit, so there
+is no independently-moving party for a contract to protect against. Drift
+shows up in the app, not in a spec. Revisit trigger: a second consumer
+(mobile client, third party); the path then is pydantic models on the fuposta
+endpoints (validation first, spec generated as a byproduct via spectree), not
+hand-written YAML.
+
 ### Settings
 
 | Method/Path                  | Req                   | Resp                                                                          | Notes                                                                |
