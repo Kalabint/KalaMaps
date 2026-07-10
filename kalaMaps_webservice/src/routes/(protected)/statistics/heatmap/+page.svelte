@@ -535,7 +535,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Heatmap</title>
+	<title>KalaMaps - Statistics · Traffic map</title>
 </svelte:head>
 
 <MapShell {initialViewState} onmapready={setupMap}>
