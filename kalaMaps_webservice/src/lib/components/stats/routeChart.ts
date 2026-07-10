@@ -1,0 +1,149 @@
+// Pure transforms for the route-analysis heatmap: /api/route-stats responses
+// → a row-major grid of 0..1 intensities ready for colormapping. No DOM/canvas
+// here — the page owns the drawing, this owns the math (unit-tested).
+
+/** One matched position of a mode=speed response (unmatched positions are absent). */
+export interface SpeedPositionRow {
+	pos: number;
+	cum_km: number;
+	n: number;
+	t: number;
+	/** 96 monotone CDF values, one per probe-speed edge. */
+	cdf: number[];
+}
+
+/** One matched position of a mode=fold response. */
+export interface FoldPositionRow {
+	pos: number;
+	cum_km: number;
+	w: number;
+	/** Sparse { "binIdx": weight } over the 240 × 15 s minute-of-hour clock face. */
+	bins: Record<string, number>;
+}
+
+export interface Grid {
+	/** Row-major intensities in [0, 1]; row 0 = value-axis 0 (chart bottom). */
+	values: Float32Array;
+	nCols: number;
+	nRows: number;
+}
+
+/** Cap on chart columns; fewer positions than this → one column per position. */
+export const MAX_COLUMNS = 600;
+/** A column with no position within (routeKm / nCols) × this stays background. */
+export const GAP_FACTOR = 1.5;
+
+export function columnCount(nPositions: number, cap = MAX_COLUMNS): number {
+	return Math.max(1, Math.min(cap, nPositions));
+}
+
+/**
+ * CDF → per-bucket masses with the Jensen flow correction:
+ *   m_k = (cdf[k+1] − cdf[k]) · max(s_k, 1),  s_k = (edges[k] + edges[k+1]) / 2.
+ * The CDFs are time-sampled, which over-represents slow traffic (a jam
+ * occupies a cell far longer per vehicle); weighting each bucket by its speed
+ * converts occupancy to flow. The floor of 1 keeps the standing bucket visible.
+ */
+export function speedBucketMasses(cdf: number[], edges: number[]): Float64Array {
+	const n = edges.length - 1;
+	const out = new Float64Array(n);
+	for (let k = 0; k < n; k++) {
+		const mid = (edges[k] + edges[k + 1]) / 2;
+		out[k] = (cdf[k + 1] - cdf[k]) * Math.max(mid, 1);
+	}
+	return out;
+}
+
+/** Sparse { "binIdx": weight } → dense length-nBins array (out-of-range keys dropped). */
+export function foldBinWeights(bins: Record<string, number>, nBins: number): Float64Array {
+	const out = new Float64Array(nBins);
+	for (const [key, w] of Object.entries(bins)) {
+		const i = Number(key);
+		if (Number.isInteger(i) && i >= 0 && i < nBins) out[i] = w;
+	}
+	return out;
+}
+
+/** Normalize in place to unit max (all-zero columns stay zero, i.e. background). */
+export function normalizeToUnitMax(col: Float64Array): Float64Array {
+	let max = 0;
+	for (let i = 0; i < col.length; i++) if (col[i] > max) max = col[i];
+	if (max > 0) for (let i = 0; i < col.length; i++) col[i] /= max;
+	return col;
+}
+
+/**
+ * Map chart columns onto positions by nearest cum_km (cumKm must be sorted
+ * ascending — the API sorts by pos). Column centers sit at
+ * (c + 0.5) / nCols · routeKm; a column with no position within maxGapKm gets
+ * −1 → drawn as background, so data gaps stay honest instead of smearing.
+ */
+export function mapColumnsToPositions(
+	cumKm: number[],
+	routeKm: number,
+	nCols: number,
+	maxGapKm: number
+): Int32Array {
+	const out = new Int32Array(nCols);
+	if (cumKm.length === 0) {
+		out.fill(-1);
+		return out;
+	}
+	let j = 0;
+	for (let c = 0; c < nCols; c++) {
+		const cx = ((c + 0.5) / nCols) * routeKm;
+		while (j + 1 < cumKm.length && Math.abs(cumKm[j + 1] - cx) <= Math.abs(cumKm[j] - cx)) j++;
+		out[c] = Math.abs(cumKm[j] - cx) <= maxGapKm ? j : -1;
+	}
+	return out;
+}
+
+function buildGrid(
+	cumKm: number[],
+	nRows: number,
+	routeKm: number,
+	columnFor: (posIdx: number) => Float64Array
+): Grid {
+	const nCols = columnCount(cumKm.length);
+	const values = new Float32Array(nRows * nCols);
+	if (cumKm.length === 0 || routeKm <= 0) return { values, nCols, nRows };
+	const maxGapKm = (routeKm / nCols) * GAP_FACTOR;
+	const colToPos = mapColumnsToPositions(cumKm, routeKm, nCols, maxGapKm);
+	// Several columns can share one position — compute each position once.
+	const memo = new Map<number, Float64Array>();
+	for (let c = 0; c < nCols; c++) {
+		const p = colToPos[c];
+		if (p < 0) continue;
+		let col = memo.get(p);
+		if (!col) {
+			col = columnFor(p);
+			memo.set(p, col);
+		}
+		for (let r = 0; r < nRows; r++) values[r * nCols + c] = col[r];
+	}
+	return { values, nCols, nRows };
+}
+
+/** mode=speed response → grid: x = cum_km, y = speed bucket (row 0 = 0 km/h). */
+export function buildSpeedGrid(
+	positions: SpeedPositionRow[],
+	edges: number[],
+	routeKm: number
+): Grid {
+	return buildGrid(
+		positions.map((p) => p.cum_km),
+		edges.length - 1,
+		routeKm,
+		(i) => normalizeToUnitMax(speedBucketMasses(positions[i].cdf, edges))
+	);
+}
+
+/** mode=fold response → grid: x = cum_km, y = 15 s minute-of-hour bin (row 0 = :00). */
+export function buildFoldGrid(positions: FoldPositionRow[], nBins: number, routeKm: number): Grid {
+	return buildGrid(
+		positions.map((p) => p.cum_km),
+		nBins,
+		routeKm,
+		(i) => normalizeToUnitMax(foldBinWeights(positions[i].bins, nBins))
+	);
+}
