@@ -2,14 +2,16 @@
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
-	import { routeEndpoints } from '$lib/stores/shared';
+	import { routeEndpoints, routePoints } from '$lib/stores/shared';
 	import { queryOSRMAndDisplayRoute } from '$lib/utils/osrm_router.js';
 
-	// Draggable start/end pins for the shared planner. Driven entirely by the
+	// Draggable start/end pins for the shared planner. Driven by the
 	// routeEndpoints store, so both consumers (map page, route-analysis) get the
 	// same markers, and any re-plan elsewhere (click, endpoint edit, reverse,
 	// profile switch) moves them for free. A pin drag re-queries OSRM on release
 	// only — dragmove would hammer the routing API for every intermediate frame.
+	// Before endpoints exist, a pending first press (routePoints[0]) shows just
+	// the start pin; dragging it then rewrites routePoints instead of re-querying.
 	export let map: maplibregl.Map | null = null;
 
 	const START_COLOR = '#22c55e'; // green: origin
@@ -19,10 +21,16 @@
 	let endMarker: maplibregl.Marker | null = null;
 
 	function onStartDragEnd() {
-		const eps = get(routeEndpoints);
-		if (!eps || !startMarker) return;
+		if (!startMarker) return;
 		const { lng, lat } = startMarker.getLngLat();
-		queryOSRMAndDisplayRoute([lng, lat], eps.end);
+		const eps = get(routeEndpoints);
+		if (eps) {
+			queryOSRMAndDisplayRoute([lng, lat], eps.end);
+		} else {
+			// Pending pin only: rewrite the stored first press so the eventual
+			// route starts from where the pin was dropped.
+			routePoints.set([[lng, lat]]);
+		}
 	}
 
 	function onEndDragEnd() {
@@ -54,22 +62,32 @@
 		return marker;
 	}
 
-	$: if (map) sync($routeEndpoints, map);
+	$: if (map) sync($routeEndpoints, $routePoints, map);
 
-	function sync(eps: { start: [number, number]; end: [number, number] } | null, m: maplibregl.Map) {
-		if (!eps) {
+	function sync(
+		eps: { start: [number, number]; end: [number, number] } | null,
+		pts: [number, number][],
+		m: maplibregl.Map
+	) {
+		// eps wins over pts: the second click sets routeEndpoints BEFORE clearing
+		// routePoints, so the pending start marker is reused, not recreated.
+		// Both stores hold requested (un-snapped) points, so a pin stays exactly
+		// where it was dropped even as the route line snaps to roads.
+		const start = eps?.start ?? pts[0];
+		if (start) {
+			startMarker = ensure(startMarker, START_COLOR, onStartDragEnd, m, start);
+			startMarker.setLngLat(start);
+		} else {
 			startMarker?.remove();
-			endMarker?.remove();
 			startMarker = null;
-			endMarker = null;
-			return;
 		}
-		startMarker = ensure(startMarker, START_COLOR, onStartDragEnd, m, eps.start);
-		endMarker = ensure(endMarker, END_COLOR, onEndDragEnd, m, eps.end);
-		// routeEndpoints stores the requested (un-snapped) points, so the pin stays
-		// exactly where it was dropped even as the route line snaps to roads.
-		startMarker.setLngLat(eps.start);
-		endMarker.setLngLat(eps.end);
+		if (eps) {
+			endMarker = ensure(endMarker, END_COLOR, onEndDragEnd, m, eps.end);
+			endMarker.setLngLat(eps.end);
+		} else {
+			endMarker?.remove();
+			endMarker = null;
+		}
 	}
 
 	onDestroy(() => {

@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { routeLayerData, routeInfo, routeActivatedAt, routeEndpoints } from '$lib/stores/shared';
+	import {
+		routeLayerData,
+		routeInfo,
+		routeActivatedAt,
+		routeEndpoints,
+		routePoints
+	} from '$lib/stores/shared';
 	import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 	import { fmtDuration, fmtDistance, fmtBounds } from '$lib/utils/route_eta.js';
 	import { rerouteWithCurrentSettings, reverseRoute } from '$lib/utils/osrm_router.js';
@@ -120,6 +126,7 @@
 		routeInfo.set([]);
 		routeActivatedAt.set(null);
 		routeEndpoints.set(null);
+		routePoints.set([]); // also drop a pending first-press pin
 		routingMode.set(false);
 		editingEndpoint.set(null);
 		settingsOpen = true;
