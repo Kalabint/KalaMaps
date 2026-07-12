@@ -1,120 +1,83 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { validateShareToken } from '$lib/server/security/shareToken';
-import { KNOTS_TO_KMH } from '$lib/shared/units';
+import { queryLodTrack, queryLiveTail } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
 /**
- * Token-gated track data (PUBLIC). Serves ONLY the token's device, clamped to the
- * token's viewable window — both read server-side from the token row. Query
- * params are ignored: the window is not client-controllable.
+ * Token-gated track data (PUBLIC). Serves ONLY the token's device; the
+ * requested from/to/zoom window is CLAMPED server-side to the token's viewable
+ * window, so nothing outside the share is reachable.
  *
- * Positions come from Traccar (the device is not in km_positions) via the sole
- * enabled connection's service token — the same server-side fetch as
- * /api/live-bridge. Bounded deviceId+from+to only; never a `limit` param.
+ * Same LOD path as /api/trip-replay (shared queryLodTrack over the km_pruned
+ * pyramid), so an arbitrary share window — 2 years+ — returns a bounded,
+ * zoom-appropriate point set instead of a flat dump. When the window reaches
+ * "now", the raw km_positions tail (fresher than the pruned front by the
+ * pruning cadence) is appended so LIVE has no gap.
  */
-
-const MAX_POINTS = 1500;
-
-interface TrackPoint {
-	latitude: number;
-	longitude: number;
-	fixTime: string;
-	/** Ground speed in km/h (Traccar reports knots; converted here). */
-	speed: number;
-	/** Heading, degrees clockwise from north (0 when Traccar omits it). */
-	course: number;
-	/** Altitude in metres (Traccar `altitude`; 0 when omitted/invalid). */
-	altitude: number;
-}
-
-/** Even-stride downsample that always keeps the first and last fix. */
-function downsample(points: TrackPoint[]): TrackPoint[] {
-	if (points.length <= MAX_POINTS) return points;
-	const stride = Math.ceil(points.length / MAX_POINTS);
-	const out: TrackPoint[] = [];
-	for (let i = 0; i < points.length; i += stride) out.push(points[i]);
-	const last = points[points.length - 1];
-	if (out[out.length - 1] !== last) out.push(last);
-	return out;
-}
-
 export async function GET(event: RequestEvent) {
 	const scope = await validateShareToken(event.params.token!);
 	if (!scope) throw error(404, 'Not found');
 
-	// Window is authoritative from the row. viewTo null = up to now (live).
-	const from = scope.viewFrom;
-	const to = scope.viewTo ?? new Date();
+	// Authoritative window from the token row. viewTo null = up to now (live).
+	const windowFrom = scope.viewFrom.getTime();
+	const windowTo = (scope.viewTo ?? new Date()).getTime();
 
+	// Requested sub-window (inner LOD loads); absent → the full share window.
+	const url = event.url;
+	const fromParam = url.searchParams.get('from');
+	const toParam = url.searchParams.get('to');
+	const zoomParam = parseInt(url.searchParams.get('zoom') ?? '4');
+	const zoom = isNaN(zoomParam) ? 4 : zoomParam;
+
+	const reqFrom = fromParam ? new Date(fromParam).getTime() : windowFrom;
+	const reqTo = toParam ? new Date(toParam).getTime() : windowTo;
+	if (isNaN(reqFrom) || isNaN(reqTo)) throw error(400, 'Invalid date range');
+
+	const from = new Date(Math.max(reqFrom, windowFrom));
+	const to = new Date(Math.min(Math.max(reqTo, reqFrom), windowTo));
+
+	// The token row carries no server: the share feed is pinned to the sole
+	// enabled Traccar connection (same rule as the share WS relay).
 	const relay = await resolveSoleTraccarRelay();
 	if (!relay) {
 		logger.error('share track: no sole Traccar relay available');
 		throw error(503, 'Upstream unavailable');
 	}
 
-	let raw: unknown;
 	try {
-		const url =
-			`${relay.restApiBase}/positions?deviceId=${scope.deviceId}` +
-			`&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
-		const res = await fetch(url, {
-			headers: { Authorization: `Bearer ${relay.serviceToken}`, Accept: 'application/json' }
-		});
-		if (!res.ok) {
-			logger.warn('share track: Traccar positions fetch not ok', {
-				deviceId: scope.deviceId,
-				status: res.status
-			});
-			throw error(502, 'Upstream fetch failed');
+		const { positions, level, detail } = await queryLodTrack(
+			relay.serverId,
+			scope.deviceId,
+			from,
+			to,
+			zoom
+		);
+
+		// Live tail: only when the (clamped) request actually reaches the present.
+		const wantsLiveTail = scope.viewTo === null && to.getTime() > Date.now() - 60_000;
+		if (wantsLiveTail) {
+			const prunedFront = positions.length ? positions[positions.length - 1].ts : from.getTime();
+			const tail = await queryLiveTail(relay.serverId, scope.deviceId, prunedFront, to);
+			positions.push(...tail);
 		}
-		raw = await res.json();
+
+		logger.debug(
+			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${zoom})`
+		);
+		return json(
+			{
+				deviceId: scope.deviceId,
+				metadata: { detail, pointCount: positions.length },
+				positions
+			},
+			{ headers: { 'Cache-Control': 'no-store' } }
+		);
 	} catch (err) {
-		// Re-throw SvelteKit HttpErrors; wrap anything else.
-		if (err && typeof err === 'object' && 'status' in err) throw err;
-		logger.error('share track: Traccar fetch error', {
+		logger.error('share track query error', {
 			deviceId: scope.deviceId,
 			message: err instanceof Error ? err.message : String(err)
 		});
-		throw error(502, 'Upstream fetch failed');
+		throw error(500, 'Failed to load track');
 	}
-
-	const points: TrackPoint[] = (Array.isArray(raw) ? raw : [])
-		.map((p) => {
-			const speedKnots = Number(p?.speed);
-			const course = Number(p?.course);
-			const altitude = Number(p?.altitude);
-			return {
-				latitude: Number(p?.latitude),
-				longitude: Number(p?.longitude),
-				fixTime: String(p?.fixTime),
-				// Speed stays knots through the pipeline; the public view wants km/h.
-				speed: Number.isFinite(speedKnots) ? speedKnots * KNOTS_TO_KMH : 0,
-				course: Number.isFinite(course) ? course : 0,
-				altitude: Number.isFinite(altitude) ? altitude : 0
-			};
-		})
-		// Drop invalid and Traccar's 0/0 "no fix" placeholder.
-		.filter(
-			(p) =>
-				Number.isFinite(p.latitude) &&
-				Number.isFinite(p.longitude) &&
-				!(p.latitude === 0 && p.longitude === 0) &&
-				p.fixTime !== 'null'
-		)
-		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
-
-	const positions = downsample(points);
-	const latest = positions.length ? positions[positions.length - 1] : null;
-
-	return json(
-		{
-			deviceId: scope.deviceId,
-			from: from.toISOString(),
-			to: to.toISOString(),
-			positions,
-			latest
-		},
-		{ headers: { 'Cache-Control': 'no-store' } }
-	);
 }

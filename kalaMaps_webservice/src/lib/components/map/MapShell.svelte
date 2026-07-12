@@ -36,6 +36,9 @@
 		const m = createKalaMap(mapContainer, initialViewState);
 		m.on('load', () => m.resize());
 		map = m;
+		// Verification hook: headless checks (puppeteer) read camera
+		// state through this handle; nothing in the app itself uses it.
+		(window as unknown as Record<string, unknown>).__kalaMap = m;
 		const result = onmapready?.(m, mapContainer);
 		if (typeof result === 'function') mapReadyCleanup = result;
 	});

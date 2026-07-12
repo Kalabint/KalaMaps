@@ -1,14 +1,12 @@
-<!-- Token-gated PUBLIC track view. Reuses the trip-replay rendering stack — MapShell
-     + a speed-coloured DeckGL 3D track + VehicleGauges (Tempo) — but with NO app
-     chrome (no SidebarLayout / BottomMenu / DatePanel): just the map, a top info
-     bar, and the gauge. Data comes from /tripshare/<token>/track (Traccar-direct); a live
-     WebSocket (?token=…) tops up the latest fix, with a poll fallback if it drops.
-
-     No ViewportManager: this chromeless view has no viewState store / URL sync or
-     follow to keep in sync, so it drives the camera directly (fitBounds / flyTo),
-     the same call-out the /demo route makes. Follow-mode rotation reuses the
-     store-free HeadingSpring extracted from the VM, so heading-up here matches
-     the app's follow camera without dragging in its stores. -->
+<!-- Token-gated PUBLIC track view — "KalaMaps light": a lean, standalone,
+     chromeless viewer (no SidebarLayout / BottomMenu / DatePanel) that consumes
+     the SAME engine as /map and /trip-replay: ViewportManager (camera + follow +
+     two-tier disengage), LodTrackLoader (coarse overview + fine inner windows,
+     server-thinned — a 2-year share window stays bounded), PlaybackClock (play
+     mode) and interpolateFix. Three playhead modes on one timeline: LIVE
+     (scrubTs null, WS-fed), scrub (drag the playhead), play (clock-driven).
+     A live WebSocket (?token=…) tops up the latest fix, with a poll fallback
+     that also retries a failed track load until it lands. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import maplibregl from 'maplibre-gl';
@@ -17,8 +15,11 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { turboColor } from '$lib/utils/colormap';
-	import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
-	import { bearingBetween } from '$lib/utils/follow/followEngine';
+	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { ViewportPriority } from '$lib/types/mapbox';
+	import { interpolateFix } from '$lib/utils/follow/followEngine';
+	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -26,21 +27,12 @@
 
 	// One fix on the track. Speed is km/h (the /track endpoint already converts;
 	// live WS frames are Traccar-native knots and get converted on ingest below).
-	interface Pos {
-		ts: number;
-		lat: number;
-		lng: number;
-		speed: number;
-		course: number;
-		alt: number;
-	}
+	type Pos = TrackPoint;
 
 	const POLL_MS = 15_000;
 	const WS_RETRY_MS = 5_000;
-	// Live appends grow the track unboundedly on a long-running share; cap it and
-	// drop the oldest fixes past the cap (the initial /track load is already ≤1500).
-	const MAX_POINTS = 5_000;
 	const LIVE_AGE_MS = 60_000; // a fix younger than this reads as "live"
+	const PLAY_SPEEDS = [1, 10, 60]; // playback speed cycle (the ×-chip)
 
 	const deviceId = $derived(data.deviceId);
 	// Always present for this route (/tripshare/[token]); `?? ''` only satisfies the
@@ -48,7 +40,10 @@
 	const shareToken = page.params.token ?? '';
 
 	let map: maplibregl.Map | null = null;
+	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
+	// Red "Daten nicht verfügbar" ONLY when there is nothing to show — a transient
+	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
 	// True from page open until the FIRST /track fetch settles (ok or fail); drives
 	// the centred "lädt…" state so the user sees activity before any data arrives.
@@ -57,15 +52,20 @@
 
 	// Height/elevation + speed graph — off by default, shown on toggle.
 	let showGraph = $state(false);
-	// Follow: when on, the camera recenters on the current point (live or scrubbed).
-	// Engaged by the LIVE button; the user's own pan/zoom turns it off (user-first).
+	// Follow: when on, the camera chases the current playhead point (LIVE, scrub
+	// or play). Engaged by the LIVE button; a casual pan/zoom only YIELDS it
+	// (auto-resume after 2 s, in the ViewportManager); a double-click disengages
+	// it permanently — the same two-tier rule as /map.
 	let followMode = $state(false);
 
 	// Timeline scrubbing. scrubTs === null → LIVE (follow the latest fix); a number
 	// pins the marker/gauge to the nearest fix at/under that time. `dragging` gates
-	// pointermove so only an active drag scrubs.
+	// pointermove so only an active drag scrubs. Play mode drives scrubTs from the
+	// shared PlaybackClock (same machinery as /trip-replay).
 	let scrubTs = $state<number | null>(null);
 	let dragging = $state(false);
+	let playing = $state(false);
+	let speedMult = $state(10);
 	let timelineEl = $state<HTMLDivElement | null>(null);
 
 	// Refs for offsetting the map controls below the top bar (scoped to this page).
@@ -502,189 +502,151 @@
 	// ── Camera ─────────────────────────────────────────────────────────────────
 	const initialViewState = { longitude: 0, latitude: 20, zoom: 1, pitch: 0, bearing: 0 };
 
+	function mapZoom(): number {
+		return map?.getZoom() ?? 14;
+	}
+
 	function fitToTrack(): void {
-		if (!map || positions.length === 0) return;
+		if (!viewportManager || positions.length === 0) return;
 		if (positions.length === 1) {
 			const p = positions[0];
-			// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-			map.jumpTo({ center: [p.lng, p.lat], zoom: 14, pitch: 45 });
+			viewportManager.goTo(
+				{ longitude: p.lng, latitude: p.lat, zoom: 14, pitch: 45 },
+				ViewportPriority.URL_SYNC
+			);
 			return;
 		}
-		const lngs = positions.map((p) => p.lng);
-		const lats = positions.map((p) => p.lat);
-		const bounds = new maplibregl.LngLatBounds(
-			[Math.min(...lngs), Math.min(...lats)],
-			[Math.max(...lngs), Math.max(...lats)]
-		);
+		let minLng = Infinity,
+			minLat = Infinity,
+			maxLng = -Infinity,
+			maxLat = -Infinity;
+		for (const p of positions) {
+			if (p.lng < minLng) minLng = p.lng;
+			if (p.lng > maxLng) maxLng = p.lng;
+			if (p.lat < minLat) minLat = p.lat;
+			if (p.lat > maxLat) maxLat = p.lat;
+		}
 		// Fit AND tilt in one move so the track reads as a 3D ribbon from the start.
-		// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-		map.fitBounds(bounds, { padding: 60, maxZoom: 15, pitch: 45, duration: 0 });
+		viewportManager.fitBounds(
+			[
+				[minLng, minLat],
+				[maxLng, maxLat]
+			],
+			{ padding: 60, maxZoom: 15, pitch: 45 }
+		);
 	}
 
 	function flyToLatest(): void {
-		if (!map || !latest) return;
-		// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-		map.flyTo({
-			center: [latest.lng, latest.lat],
-			zoom: Math.max(map.getZoom(), 15),
-			pitch: 45,
-			duration: 800
-		});
+		if (!viewportManager || !latest) return;
+		viewportManager.goTo(
+			{ longitude: latest.lng, latitude: latest.lat, zoom: Math.max(mapZoom(), 15), pitch: 45 },
+			ViewportPriority.URL_SYNC
+		);
 	}
 
-	// ── Follow rotation (heading-up) ────────────────────────────────────────────
-	// Same critically-damped spring as the app's follow camera (HeadingSpring,
-	// extracted from ViewportManager). The spring — and the camera — MUST be driven
-	// per animation frame, exactly like the VM, never once per fix. The VM is smooth
-	// at ANY fix rate precisely because it decouples the camera from fix arrival: it
-	// integrates the spring and moves the camera every RAF toward a continuously-held
-	// target. The original /tripshare follow instead ran a $effect per fix that fired
-	// easeTo(600 ms) and stepped the spring once — coupling both the recenter and the
-	// bearing to fix arrival. That move-pause-move jerks the camera and lets the
-	// bearing settle between fixes → laggy at any rate; the fix cadence was never the
-	// cause, the per-fix coupling was. So while follow is on we run a
-	// requestAnimationFrame loop (the VM / trip-replay shape): step the spring with
-	// the small FRAME dt and drive the camera once per frame, so the fix rate no
-	// longer matters — the invariant the VM already had.
-	const followSpring = new HeadingSpring();
-	const FOLLOW_FRAME_DT_MAX_S = 0.1; // per-frame integration cap (mirrors VPM)
-	const ROTATE_MIN_DIST_KM = 0.008; // need ≥8 m of travel for a trustworthy heading
-	const ROTATE_LOOKBACK = 6; // fixes to search back for that travel — parked jitter never rotates
-	const CENTER_TAU_S = 0.35; // exponential center-follow time constant (≈ the spring's)
+	// ── Follow / playback (shared engine) ───────────────────────────────────────
+	// The ViewportManager owns the whole follow camera (per-frame loop, heading
+	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage). This
+	// page only hands it a target source per mode: play → the shared interpolator
+	// at (playhead - lag), scrub → the interpolator at the scrub time, LIVE →
+	// null, which falls back to the VM's internal live buffer (fed via pushFix
+	// from the WS). Exactly the trip-replay source shape.
+	const followSource = () => {
+		// Centre on the current playhead — no CAM_LAG path-trail. The 800 ms trail
+		// (playbackClock) existed to avoid whip-around on turns, but the critically
+		// damped heading spring now does that on its own; the position trail only made
+		// the followed point run ahead of the camera ("springt davon"), the worse the
+		// faster you play. Scrub already samples its exact time.
+		const ts = playing ? clock.playheadTs : scrubTs;
+		return ts === null || positions.length === 0 ? null : interpolateFix(positions, ts);
+	};
 
-	// Target heading = TRACK direction: bearing from the nearest earlier fix that is
-	// ≥ ROTATE_MIN_DIST_KM away, within the lookback — NOT raw Traccar `course`
-	// (0 on a fair share of moving fixes). Null while stationary / at the first fix
-	// → the camera holds its current bearing.
-	const followHeading = $derived.by(() => {
-		const cur = selectedIndex >= 0 ? positions[selectedIndex] : null;
-		if (!cur) return null;
-		const stop = Math.max(0, selectedIndex - ROTATE_LOOKBACK);
-		for (let i = selectedIndex - 1; i >= stop; i--) {
-			const prev = positions[i];
-			if (haversineKm(prev, cur) >= ROTATE_MIN_DIST_KM)
-				return bearingBetween(prev.lat, prev.lng, cur.lat, cur.lng) ?? null;
+	function engageLive(): void {
+		pausePlay();
+		scrubTs = null;
+		followMode = true;
+		viewportManager?.beginFollow(followSource);
+		// Seed the buffer with the latest known fix so the camera engages
+		// immediately instead of waiting for the next WS frame.
+		if (latest) viewportManager?.pushFix(latest);
+	}
+
+	// Play: the shared PlaybackClock advances scrubTs (the timeline playhead), so
+	// marker/gauge/graph cursor all follow it — and so does the camera while
+	// following. Reaching the live end drops back to LIVE.
+	const clock = new PlaybackClock({
+		positions: () => positions,
+		onFrame: (ts, _idx, crossed) => {
+			scrubTs = ts;
+			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
+			loader.maybeAdvance(ts, mapZoom());
+		},
+		onEnd: () => {
+			playing = false;
+			scrubTs = null;
 		}
-		return null;
 	});
 
-	// Per-frame follow loop, started/stopped by the $effect below. Each frame steps
-	// the spring toward followHeading with the FRAME dt (small, capped) so the
-	// bearing continuously low-passes across fixes (smooth), exponentially eases the
-	// center toward the current fix so it isn't jumpy, and applies BOTH in one
-	// camera call — no per-fix easeTo fighting a per-frame turn.
-	let followRaf = 0;
-	let followPrevFrameMs = 0;
-	let followEngaging = true; // first frame after LIVE → one-time zoom-in
-	let followCenter: [number, number] | null = null; // eased camera center
-
-	function followFrame(): void {
-		// User pan cleared followMode (or the component is tearing down) → stop.
-		if (!followMode || !map) {
-			followRaf = 0;
+	function togglePlay(): void {
+		if (playing) {
+			pausePlay();
 			return;
 		}
-		followRaf = requestAnimationFrame(followFrame);
-		const p = selectedPos;
-		if (!p) return;
-
-		const nowMs = performance.now();
-		const dtS = followPrevFrameMs
-			? Math.min((nowMs - followPrevFrameMs) / 1000, FOLLOW_FRAME_DT_MAX_S)
-			: 0;
-		followPrevFrameMs = nowMs;
-
-		// Ease the center toward the current fix (frame-rate independent). Snap on
-		// the engage frame so LIVE recentres immediately.
-		const targetC: [number, number] = [p.lng, p.lat];
-		if (!followCenter || followEngaging) {
-			followCenter = targetC;
-		} else {
-			const k = 1 - Math.exp(-dtS / CENTER_TAU_S);
-			followCenter = [
-				followCenter[0] + (targetC[0] - followCenter[0]) * k,
-				followCenter[1] + (targetC[1] - followCenter[1]) * k
-			];
-		}
-
-		// Bearing: step the spring toward the track heading; seed from the current
-		// camera bearing so rotation eases in from where it points. Stationary →
-		// hold bearing (omit it) and re-seed when movement resumes.
-		const heading = followHeading;
-		let bearing: number | undefined;
-		if (heading !== null) {
-			bearing = followSpring.isSeeded
-				? followSpring.step(heading, dtS)
-				: followSpring.seed(map.getBearing());
-		} else {
-			followSpring.resetBearing();
-		}
-
-		// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-		map.jumpTo({
-			center: followCenter,
-			...(bearing !== undefined ? { bearing } : {}),
-			// Engage frame zooms in ONCE; later frames omit zoom so the user's zoom sticks.
-			...(followEngaging ? { zoom: Math.max(map.getZoom(), 15) } : {})
-		});
-		followEngaging = false;
+		if (positions.length < 2) return;
+		// From LIVE play the whole recorded track; from a scrub position continue there.
+		const fromTs = scrubTs ?? positions[0].ts;
+		ensureDetail(fromTs);
+		clock.play(fromTs);
+		playing = clock.playing;
 	}
 
-	// Start/stop the loop with followMode. Engaging (LIVE) re-arms the one-time
-	// zoom-in and re-seeds the spring; the user's own pan clears followMode
-	// (movestart+originalEvent, see onMapReady) → cleanup stops the loop; unmount
-	// runs the cleanup too. Leaving follow resets the spring, so re-engaging eases
-	// in from wherever the camera then points.
-	$effect(() => {
-		if (!followMode || !map) return;
-		followEngaging = true;
-		followPrevFrameMs = 0;
-		followCenter = null;
-		followSpring.reset();
-		followRaf = requestAnimationFrame(followFrame);
-		return () => {
-			if (followRaf) cancelAnimationFrame(followRaf);
-			followRaf = 0;
-			followSpring.reset();
-		};
-	});
+	function pausePlay(): void {
+		clock.pause();
+		playing = false;
+	}
 
-	// ── Data load (initial + poll fallback) ─────────────────────────────────────
-	async function loadTrack(fit: boolean): Promise<void> {
+	function cycleSpeed(): void {
+		speedMult = PLAY_SPEEDS[(PLAY_SPEEDS.indexOf(speedMult) + 1) % PLAY_SPEEDS.length];
+		clock.speedMult = speedMult;
+	}
+
+	// ── Data load (LOD overview + inner windows, shared with /trip-replay) ──────
+	// Constructed in onMount (a closure) so the static `data.layerConfig` read is
+	// not a reactive top-level capture; used only post-mount (onMapReady / WS).
+	let loader!: LodTrackLoader;
+
+	let trackLoaded = false; // the overview landed at least once
+	let fittedOnce = false;
+
+	async function loadOverview(): Promise<void> {
 		try {
-			const res = await fetch(trackUrl(), { cache: 'no-store' });
-			if (!res.ok) {
-				failed = true;
-				return;
-			}
+			const pos = await loader.loadOverview(
+				new Date(data.viewFrom),
+				data.viewTo ? new Date(data.viewTo) : null
+			);
+			if (pos === null) return; // superseded by a newer load
+			trackLoaded = true;
 			failed = false;
-			const body = await res.json();
-			const raw: {
-				latitude: number;
-				longitude: number;
-				fixTime: string;
-				speed?: number;
-				course?: number;
-				altitude?: number;
-			}[] = body.positions ?? [];
-			positions = raw
-				.map((p) => ({
-					ts: new Date(p.fixTime).getTime(),
-					lat: p.latitude,
-					lng: p.longitude,
-					speed: p.speed ?? 0,
-					course: p.course ?? 0,
-					alt: p.altitude ?? 0
-				}))
-				.filter((p) => Number.isFinite(p.ts))
-				.sort((a, b) => a.ts - b.ts);
-			now = Date.now();
-			if (fit) fitToTrack();
+			if (!fittedOnce && pos.length > 0) {
+				fitToTrack();
+				fittedOnce = true;
+			}
+			// Fine detail around the playhead end (the live edge, or the window end).
+			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
+			if (ws?.readyState === WebSocket.OPEN) stopPoll();
 		} catch {
-			failed = true;
+			// Keep whatever is on screen; go red only when there is nothing at all,
+			// and keep retrying through the poll timer even while the WS is healthy.
+			failed = positions.length === 0;
+			startPoll();
 		} finally {
 			loading = false;
 		}
+	}
+
+	/** Make sure fine detail is loaded around `ts` (scrub/tap/play jumps). */
+	function ensureDetail(ts: number): void {
+		if (loader.isOutsideInner(ts)) loader.requestInner(ts, mapZoom());
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
@@ -706,17 +668,15 @@
 			return;
 		}
 		const list = Array.isArray(frame.positions) ? frame.positions : [];
-		if (list.length === 0) return;
-		let lastTs = positions.length ? positions[positions.length - 1].ts : -Infinity;
-		const additions: Pos[] = [];
+		let appended = false;
 		for (const p of list as Record<string, unknown>[]) {
 			if (Number(p.deviceId) !== deviceId) continue;
 			const lat = Number(p.latitude);
 			const lng = Number(p.longitude);
 			if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
 			const ts = p.fixTime ? new Date(String(p.fixTime)).getTime() : Date.now();
-			if (!Number.isFinite(ts) || ts <= lastTs) continue;
-			additions.push({
+			if (!Number.isFinite(ts)) continue;
+			const fix: Pos = {
 				ts,
 				lat,
 				lng,
@@ -724,19 +684,25 @@
 				speed: (Number(p.speed) || 0) * KNOTS_TO_KMH,
 				course: Number(p.course) || 0,
 				alt: Number(p.altitude) || 0
-			});
-			lastTs = ts;
+			};
+			if (loader.appendLive(fix)) {
+				appended = true;
+				// Feed the follow buffer too — LIVE mode's camera samples it.
+				viewportManager?.pushFix(fix);
+			}
 		}
-		if (additions.length === 0) return;
-		let merged = [...positions, ...additions];
-		if (merged.length > MAX_POINTS) merged = merged.slice(merged.length - MAX_POINTS);
-		positions = merged;
-		now = Date.now();
+		if (appended) now = Date.now();
 	}
 
 	function startPoll(): void {
 		if (poll || destroyed) return;
-		poll = setInterval(() => void loadTrack(false), POLL_MS);
+		poll = setInterval(() => {
+			// Until the overview landed, the poll is the retry loop for it (a failed
+			// first load must recover even while the WS is healthy). Afterwards it
+			// only tops up the live tail while the WS is down.
+			if (!trackLoaded) void loadOverview();
+			else loader.requestInner(Date.now(), mapZoom());
+		}, POLL_MS);
 	}
 	function stopPoll(): void {
 		if (poll) {
@@ -761,7 +727,12 @@
 			scheduleReconnect();
 			return;
 		}
-		ws.onopen = () => stopPoll(); // live via WS → no need to poll
+		// Live via WS → no need to poll, UNLESS the track overview still hasn't
+		// loaded (then the poll keeps retrying it).
+		ws.onopen = () => {
+			if (trackLoaded) stopPoll();
+			else startPoll();
+		};
 		ws.onmessage = (e: MessageEvent) => {
 			if (typeof e.data === 'string') ingestFrame(e.data);
 			else if (e.data instanceof Blob) void e.data.text().then(ingestFrame);
@@ -783,10 +754,16 @@
 	// ── Lifecycle ────────────────────────────────────────────────────────────────
 	function onMapReady(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
-		// User-driven pan/zoom/rotate yields the camera (follow off). Our own eased
-		// recenters carry no originalEvent, so they never trip this.
-		m.on('movestart', (e) => {
-			if ((e as { originalEvent?: unknown }).originalEvent && followMode) followMode = false;
+		// The shared camera authority. Gesture yield/resume and the double-click
+		// hard-disengage live in the VM; it reports the latter so the LIVE button
+		// reflects it.
+		viewportManager = new ViewportManager(m, initialViewState, {
+			engageZoomMin: 15,
+			onFollowDisengage: () => (followMode = false)
+		});
+		// Zoom-bracket changes → refetch the inner window (debounced in the loader).
+		m.on('zoom', () => {
+			if (map) loader.zoomChanged(map.getZoom(), selectedPos?.ts ?? Date.now());
 		});
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
@@ -796,9 +773,11 @@
 		applyCtrlOffset();
 		m.on('load', () => {
 			m.resize();
-			void loadTrack(true).then(() => connectWs());
+			void loadOverview().then(() => connectWs());
 		});
 		return () => {
+			viewportManager?.destroy();
+			viewportManager = null;
 			map = null;
 			mapEl = null;
 		};
@@ -815,6 +794,22 @@
 	}
 
 	onMount(() => {
+		loader = new LodTrackLoader({
+			layerConfig: data.layerConfig,
+			fetchWindow: async (from, to, zoom, signal) => {
+				const res = await fetch(
+					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+					{ cache: 'no-store', signal }
+				);
+				if (!res.ok) throw new Error(String(res.status));
+				const body = await res.json();
+				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
+			},
+			onData: (pos) => {
+				positions = pos;
+				now = Date.now();
+			}
+		});
 		const tick = setInterval(() => (now = Date.now()), 10_000);
 		// Re-offset the controls whenever the top bar reflows (chips wrap on resize).
 		let ro: ResizeObserver | null = null;
@@ -826,6 +821,8 @@
 			destroyed = true;
 			clearInterval(tick);
 			ro?.disconnect();
+			pausePlay();
+			loader.destroy();
 			stopPoll();
 			if (wsRetry) clearTimeout(wsRetry);
 			ws?.close();
@@ -1094,12 +1091,18 @@
 					>
 					<button
 						class="tl-livebtn"
-						class:live={!isScrubbing}
+						aria-label={playing ? 'Pause' : 'Abspielen'}
+						disabled={positions.length < 2}
+						onclick={togglePlay}>{playing ? '⏸ Pause' : '▶ Play'}</button
+					>
+					<button class="tl-livebtn" aria-label="Wiedergabe-Tempo" onclick={cycleSpeed}
+						>{speedMult}×</button
+					>
+					<button
+						class="tl-livebtn"
+						class:live={!isScrubbing && followMode}
 						disabled={!isScrubbing && followMode}
-						onclick={() => {
-							scrubTs = null;
-							followMode = true;
-						}}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
+						onclick={engageLive}>{isScrubbing || !followMode ? 'zurück zu LIVE' : '● LIVE'}</button
 					>
 				</div>
 			</div>

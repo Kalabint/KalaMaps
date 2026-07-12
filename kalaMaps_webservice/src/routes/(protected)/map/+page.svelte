@@ -29,7 +29,6 @@
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { FollowEngine } from '$lib/utils/follow/followEngine';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 
 	// *** Live Data Imports ***
@@ -266,29 +265,19 @@
 	}
 
 	// ─────────────────────────────────────────────────────────────────────────
-	// Live follow camera — α-β filter (GPS smoothing) + spring-damper (camera).
-	// The filter produces a continuous estimate of vehicle position+velocity from
-	// the discrete WS stream; the spring pulls the camera toward that estimate
-	// every RAF frame. Same code path for 0.2 Hz / 1 Hz / 10 Hz / burst — the
-	// filter math absorbs all of it.
-	// State must be declared above followDevice.subscribe — that callback fires
-	// synchronously on init and would TDZ otherwise.
+	// Live follow camera: the ViewportManager owns the whole follow path
+	// (buffering, per-frame loop, heading spring, gesture yield/resume) — this
+	// page only feeds it fixes. The followDevice store drives the session via
+	// the VM's own subscription; the two-tier disengage (gesture yield + 2 s
+	// auto-resume, double-click = permanent) lives in the VM too.
 	// ─────────────────────────────────────────────────────────────────────────
-	const followEngine = new FollowEngine();
-	let followRaf: number | null = null;
 
-	// Traccar reports speed in knots — convert to km/h (FollowEngine + VM use km/h).
+	// Traccar reports speed in knots — convert to km/h (the VM buffer uses km/h).
 	function pushFix(p: TraccarPosition | undefined): void {
 		// typeof NaN === 'number' — must check isFinite explicitly, or a bad fix
 		// would interpolate to a NaN center and crash MapLibre ("failed to invert matrix").
 		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
-		if (p.latitude === 0 && p.longitude === 0) return; // Traccar default for "no fix"
-		// Tell the VM a genuine new fix arrived so it can measure the live input rate.
-		const last = followEngine.latest;
-		if (!last || last.lat !== p.latitude || last.lng !== p.longitude) {
-			viewportManager?.noteInputFix();
-		}
-		followEngine.push({
+		viewportManager?.pushFix({
 			ts: Date.now(),
 			lat: p.latitude,
 			lng: p.longitude,
@@ -297,43 +286,11 @@
 		});
 	}
 
-	// *** Subscribe to followDevice store ***
-	let currentFollowedDeviceId: number | null = null;
-	followDevice.subscribe((value: number | null) => {
-		// Tear down any previous follow first so a direct switch A→B behaves like
-		// A→null→B (mirror the unfollow path) — avoids a crash from stale follow state.
-		clearFuturePath();
-		stopFollowTick();
-		followEngine.reset();
-		currentFollowedDeviceId = value;
-		if (browser && value !== null) {
-			pushFix(get(LiveData)?.positions?.[value]);
-			startFollowTick();
-		}
-	});
+	// Page-side follow bookkeeping: only the future-path overlay is ours.
+	followDevice.subscribe(() => clearFuturePath());
 
-	function followTick() {
-		followRaf = null;
-		if (currentFollowedDeviceId === null || !viewportManager) return;
-		// Sample the buffer at (now - adaptive lag): the camera trails the latest fix,
-		// turning fixes of any rate into smooth, interpolated motion.
-		const target = followEngine.sampleAt(Date.now() - followEngine.lagMs);
-		if (target) viewportManager.follow(target);
-		followRaf = requestAnimationFrame(followTick);
-	}
-
-	function startFollowTick() {
-		if (followRaf !== null) return;
-		followRaf = requestAnimationFrame(followTick);
-	}
-	function stopFollowTick() {
-		if (followRaf !== null) {
-			cancelAnimationFrame(followRaf);
-			followRaf = null;
-		}
-	}
-
-	// Feed each new fix for the followed device into the buffer.
+	// Feed each new fix for the followed device into the VM's buffer (also fires
+	// on device switch, seeding the new session from the last known position).
 	$: if (browser && $LiveData && $followDevice !== null) {
 		pushFix($LiveData.positions?.[$followDevice]);
 	}
