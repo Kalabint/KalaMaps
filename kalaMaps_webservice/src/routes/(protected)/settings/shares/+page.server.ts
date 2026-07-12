@@ -170,5 +170,32 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
 		return { reactivated: true };
+	},
+
+	// Change an existing link's validity in place (same token/URL): a preset ttl
+	// sets expires_at = now + ttl; empty = unbegrenzt (NULL).
+	setValidity: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { validityError: 'Missing token reference' });
+		const ttlRaw = String(form.get('ttlSeconds') ?? '').trim();
+		let expiresAt: Date | null = null;
+		if (ttlRaw) {
+			const ttl = Number(ttlRaw);
+			if (!Number.isFinite(ttl) || ttl <= 0)
+				return fail(400, { validityError: 'Ungültige Gültigkeit.' });
+			expiresAt = new Date(Date.now() + ttl * 1000);
+		}
+		const r = await kmQuery<{ device_id: string }>(
+			`UPDATE km_share_tokens SET expires_at = $2 WHERE token_hash = $1 RETURNING device_id`,
+			[tokenHash, expiresAt]
+		);
+		if (r.rowCount === 0) return fail(404, { validityError: 'Share link not found' });
+		await audit(admin, 'share.setvalidity', `device:${r.rows[0].device_id}`, {
+			token_hash_prefix: tokenHash.slice(0, 12),
+			expiresAt: expiresAt?.toISOString() ?? null
+		});
+		return { validitySet: true };
 	}
 };

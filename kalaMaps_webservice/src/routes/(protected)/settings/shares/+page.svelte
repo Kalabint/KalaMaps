@@ -172,6 +172,18 @@
 								{:else}
 									<span class="eternal">unbegrenzt</span>
 								{/if}
+								<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
+									<input type="hidden" name="tokenHash" value={s.tokenHash} />
+									<select name="ttlSeconds" aria-label="Gültigkeit ändern">
+										<option value="">unbegrenzt</option>
+										<option value="86400">1 Tag</option>
+										<option value="604800">7 Tage</option>
+										<option value="2592000">30 Tage</option>
+										<option value="7776000">90 Tage</option>
+										<option value="31536000">365 Tage</option>
+									</select>
+									<button type="submit" class="setvalidity">setzen</button>
+								</form>
 							</td>
 							<td>
 								{#if s.revoked}
@@ -422,6 +434,32 @@
 
 	.eternal {
 		color: var(--km-text-muted);
+	}
+
+	.validity-edit {
+		display: flex;
+		gap: 0.3rem;
+		align-items: center;
+		margin-top: 0.35rem;
+	}
+	.validity-edit select {
+		font-size: 0.72rem;
+		padding: 0.1rem 0.25rem;
+		/* Dark native option popup — without this the options render white-on-white
+		   (only the hovered one shows), same fix the create-form select uses. */
+		color-scheme: dark;
+	}
+	button.setvalidity {
+		font-size: 0.72rem;
+		padding: 0.12rem 0.5rem;
+		border: 1px solid var(--km-border, rgba(128, 128, 128, 0.4));
+		border-radius: 6px;
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+	button.setvalidity:hover {
+		background: rgba(128, 128, 128, 0.15);
 	}
 
 	.tag {
