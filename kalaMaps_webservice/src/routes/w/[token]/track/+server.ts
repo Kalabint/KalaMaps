@@ -1,6 +1,7 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { validateShareToken } from '$lib/server/security/shareToken';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { logger } from '$lib/logger';
 
 /**
@@ -19,6 +20,10 @@ interface TrackPoint {
 	latitude: number;
 	longitude: number;
 	fixTime: string;
+	/** Ground speed in km/h (Traccar reports knots; converted here). */
+	speed: number;
+	/** Heading, degrees clockwise from north (0 when Traccar omits it). */
+	course: number;
 }
 
 /** Even-stride downsample that always keeps the first and last fix. */
@@ -73,11 +78,18 @@ export async function GET(event: RequestEvent) {
 	}
 
 	const points: TrackPoint[] = (Array.isArray(raw) ? raw : [])
-		.map((p) => ({
-			latitude: Number(p?.latitude),
-			longitude: Number(p?.longitude),
-			fixTime: String(p?.fixTime)
-		}))
+		.map((p) => {
+			const speedKnots = Number(p?.speed);
+			const course = Number(p?.course);
+			return {
+				latitude: Number(p?.latitude),
+				longitude: Number(p?.longitude),
+				fixTime: String(p?.fixTime),
+				// Speed stays knots through the pipeline; the public view wants km/h.
+				speed: Number.isFinite(speedKnots) ? speedKnots * KNOTS_TO_KMH : 0,
+				course: Number.isFinite(course) ? course : 0
+			};
+		})
 		// Drop invalid and Traccar's 0/0 "no fix" placeholder.
 		.filter(
 			(p) =>

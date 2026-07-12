@@ -14,6 +14,7 @@ import {
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
 	allowedDeviceIds,
+	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { filterFrame } from './lib/shared/relayFilter.js';
@@ -145,6 +146,100 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			reject(socket, 403, 'Forbidden', clientIp);
 			return;
 		}
+	}
+
+	// --- Share-token path (PUBLIC, additive) -------------------------------------
+	// A public share-link socket carries NO session cookie; it authenticates via a
+	// ?token=<share token> query param instead. When a valid, unexpired share token
+	// is present AND there is no session cookie, relay the sole enabled Traccar
+	// upstream filtered to that token's single device. Everything below this block
+	// (the authenticated-session path) is unchanged: a request bearing a session
+	// cookie skips this branch entirely, so logged-in relaying is byte-for-byte as
+	// before. The relay wiring is duplicated here (rather than shared with the
+	// session path) precisely to keep that session path untouched.
+	const shareTokenParam = ((): string | undefined => {
+		const q = parse(req.url, true).query.token;
+		return typeof q === 'string' ? q : undefined;
+	})();
+	const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+	if (shareTokenParam && !hasSessionCookie) {
+		let shareDeviceId: number | null;
+		let shareTarget: RelayTarget | null;
+		try {
+			shareDeviceId = await shareTokenDevice(shareTokenParam);
+			shareTarget = shareDeviceId !== null ? await resolveSoleTraccarRelay() : null;
+		} catch (err) {
+			console.error(
+				`WSS: share-token upgrade error (client: ${clientIp}):`,
+				err instanceof Error ? err.message : String(err)
+			);
+			reject(socket, 500, 'Internal Server Error', clientIp);
+			return;
+		}
+		// Unknown/expired token, or no unambiguous sole upstream to relay → refuse.
+		if (shareDeviceId === null || !shareTarget) {
+			reject(socket, 401, 'Unauthorized', clientIp);
+			return;
+		}
+		const shareAllowed = new Set<number>([shareDeviceId]);
+		const relayTarget: RelayTarget = shareTarget;
+		console.log(
+			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${shareDeviceId} for client ${clientIp}`
+		);
+		wss.handleUpgrade(req, socket, head, (clientWs) => {
+			let backendWs: WebSocket | null = null;
+			try {
+				backendWs = new WebSocket(
+					`${relayTarget.wsUrl}?token=${encodeURIComponent(relayTarget.serviceToken)}`
+				);
+			} catch (err) {
+				console.error(
+					`WSS: share backend connection failed (client: ${clientIp}):`,
+					err instanceof Error ? err.message : String(err)
+				);
+				clientWs.close(1011, 'Backend connection failed');
+				return;
+			}
+			// backend -> client only, filtered to the token's single device.
+			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
+				if (clientWs.readyState !== WebSocket.OPEN) return;
+				const filtered = filterFrame(toUtf8(message), shareAllowed);
+				if (filtered !== null) clientWs.send(filtered);
+			});
+			clientWs.on('error', (error) => {
+				console.error(`WSS: share client connection error (${clientIp}):`, error.message);
+				if (
+					backendWs &&
+					backendWs.readyState !== WebSocket.CLOSED &&
+					backendWs.readyState !== WebSocket.CLOSING
+				) {
+					backendWs.close();
+				}
+			});
+			backendWs.on('error', (error) => {
+				console.error(`WSS: share backend connection error (client: ${clientIp}):`, error.message);
+				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+					clientWs.close(1011, 'Backend connection error');
+				}
+			});
+			clientWs.on('close', (code, reason) => {
+				console.log(`WSS Share Client WS Closed: ${code} ${reason.toString()}`);
+				if (
+					backendWs &&
+					backendWs.readyState !== WebSocket.CLOSED &&
+					backendWs.readyState !== WebSocket.CLOSING
+				) {
+					backendWs.close();
+				}
+			});
+			backendWs.on('close', (code, reason) => {
+				console.log(`WSS Share Backend WS Closed: ${code} ${reason.toString()}`);
+				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+					clientWs.close(1000, 'Backend connection closed normally');
+				}
+			});
+		});
+		return;
 	}
 
 	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
