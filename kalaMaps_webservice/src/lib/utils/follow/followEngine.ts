@@ -32,7 +32,7 @@ export interface FollowSample {
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** Clockwise-from-north bearing between two lat/lng points. */
-function bearingBetween(
+export function bearingBetween(
 	lat1: number,
 	lng1: number,
 	lat2: number,
