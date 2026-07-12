@@ -148,15 +148,15 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 	}
 
-	// --- Share-token path (PUBLIC, additive) -------------------------------------
-	// A public share-link socket carries NO session cookie; it authenticates via a
-	// ?token=<share token> query param instead. When a valid, unexpired share token
-	// is present AND there is no session cookie, relay the sole enabled Traccar
-	// upstream filtered to that token's single device. Everything below this block
-	// (the authenticated-session path) is unchanged: a request bearing a session
-	// cookie skips this branch entirely, so logged-in relaying is byte-for-byte as
-	// before. The relay wiring is duplicated here (rather than shared with the
-	// session path) precisely to keep that session path untouched.
+	// --- Share-token path (PUBLIC, no session) -----------------------------------
+	// A ?token=<share token> query param authenticates a share-link socket for an
+	// ANONYMOUS viewer (no km_session cookie): the server opens the upstream with its
+	// OWN service token and relays a feed scoped to the token's single device, capped
+	// at view_to. A LOGGED-IN viewer opening the same /tripshare link does NOT take
+	// this path — they authenticate with their own session below (user scope, their
+	// relay), and that session path narrows the feed to the share device (see there).
+	// So the share token is never the auth for someone who is logged in; it only ever
+	// authorizes an anonymous socket. The main app never sends ?token=.
 	const shareTokenParam = ((): string | undefined => {
 		const q = parse(req.url, true).query.token;
 		return typeof q === 'string' ? q : undefined;
@@ -259,6 +259,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	let user: Awaited<ReturnType<typeof sessionUser>>;
 	let target: RelayTarget | null;
 	let allowed: Set<number> | null;
+	// Effective device filter for the relay. Normally the user's full authz; on a
+	// /tripshare socket (?token=) it is narrowed to the share token's one device.
+	let effectiveAllowed: Set<number> | null;
+	// view_to cap for a fixed-window share token (undefined = live / unbounded).
+	let shareScopeViewToMs: number | undefined;
 	try {
 		user = await sessionUser(sessionToken);
 		if (!user) {
@@ -271,6 +276,27 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 			(await resolveSoleTraccarRelay());
 		allowed = target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null;
+
+		// A logged-in viewer opening a /tripshare link authenticates with THIS
+		// session (user scope + their relay above), not the share token — but the
+		// share view must still show only the share link's device + window, incl. the
+		// WS. So narrow the session's device authz to the share token's single device
+		// and carry its view_to cap. Admin (allowed === null = sees all) narrows to
+		// exactly that device; a scoped user narrows to it only if it's within their
+		// authz (else empty → no live data, matching "user scope"). An unknown/expired
+		// token leaves the full session scope (the /tripshare page 404s anyway).
+		effectiveAllowed = allowed;
+		shareScopeViewToMs = undefined;
+		if (shareTokenParam) {
+			const share = await shareTokenDevice(shareTokenParam);
+			if (share) {
+				effectiveAllowed =
+					allowed === null || allowed.has(share.deviceId)
+						? new Set<number>([share.deviceId])
+						: new Set<number>();
+				shareScopeViewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+			}
+		}
 	} catch (err) {
 		console.error(
 			`WSS: upgrade auth error (client: ${clientIp}):`,
@@ -296,7 +322,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 
 		console.log(
-			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}) for client ${clientIp}`
+			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}${
+				shareTokenParam
+					? `, share-scoped to devices [${[...(effectiveAllowed ?? [])].join(',')}]`
+					: ''
+			}) for client ${clientIp}`
 		);
 		let backendWs: WebSocket | null = null;
 		try {
@@ -318,7 +348,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// messages are intentionally NOT forwarded.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
-			const filtered = filterFrame(toUtf8(message), allowed);
+			const filtered = filterFrame(toUtf8(message), effectiveAllowed, shareScopeViewToMs);
 			if (filtered !== null) clientWs.send(filtered);
 		});
 
