@@ -1,0 +1,145 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
+import { logger } from '$lib/logger';
+
+/**
+ * Read-only "share tokens": a scoped, expiring grant to view ONE device's track
+ * over a fixed window. Mirrors the km_sessions scheme in security/session.ts —
+ * the raw token is a random secret, only its sha256 hash is stored, and validity
+ * is a `expires_at > now()` predicate. The viewable window (viewFrom..viewTo) is
+ * carried on the row and is the sole authority for what the /w route may serve;
+ * it is NEVER read from the URL or the client.
+ */
+
+function hashToken(token: string): string {
+	return createHash('sha256').update(token).digest('hex');
+}
+
+export interface ShareTokenScope {
+	deviceId: number;
+	/** Start of the viewable window. */
+	viewFrom: Date;
+	/** End of the viewable window; null = up to "now" (live). */
+	viewTo: Date | null;
+}
+
+interface CreateShareTokenArgs {
+	deviceId: number;
+	viewFrom: Date;
+	viewTo: Date | null;
+	/** Token lifetime in seconds (how long the token itself keeps working). */
+	ttlSeconds: number;
+}
+
+/**
+ * Mint a token. Returns the raw token (shown once) and its expiry. The row stores
+ * the sha256 hash (the lookup key) AND the raw token — the latter solely so the
+ * admin panel can re-render the copyable link (an intentional tradeoff);
+ * expires_at = now + ttlSeconds.
+ */
+export async function createShareToken(
+	args: CreateShareTokenArgs
+): Promise<{ token: string; expiresAt: Date }> {
+	const token = randomBytes(32).toString('base64url');
+	const expiresAt = new Date(Date.now() + args.ttlSeconds * 1000);
+	await kmQuery(
+		`INSERT INTO km_share_tokens (token_hash, token, device_id, view_from, view_to, expires_at)
+		 VALUES ($1, $2, $3, $4, $5, $6)`,
+		[hashToken(token), token, args.deviceId, args.viewFrom, args.viewTo, expiresAt]
+	);
+	return { token, expiresAt };
+}
+
+interface ShareTokenRow {
+	device_id: string;
+	view_from: Date;
+	view_to: Date | null;
+}
+
+/**
+ * Resolve a raw token to its scope, or null when unknown or expired. Read-only:
+ * no sliding expiry (a share token's lifetime is fixed at mint / refresh).
+ */
+export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
+	const r = await kmQuery<ShareTokenRow>(
+		`SELECT device_id, view_from, view_to
+		   FROM km_share_tokens
+		  WHERE token_hash = $1 AND expires_at > now()`,
+		[hashToken(token)]
+	);
+	if (r.rowCount === 0) return null;
+	const row = r.rows[0];
+	return {
+		deviceId: parseInt(row.device_id),
+		viewFrom: row.view_from,
+		viewTo: row.view_to
+	};
+}
+
+/**
+ * Extend a token's lifetime to now + ttlSeconds. Returns the new expiry, or null
+ * when the token is unknown (a revoked/expired-and-deleted token cannot be
+ * refreshed). The viewable window is untouched.
+ */
+export async function refreshShareToken(token: string, ttlSeconds: number): Promise<Date | null> {
+	const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+	const r = await kmQuery(`UPDATE km_share_tokens SET expires_at = $2 WHERE token_hash = $1`, [
+		hashToken(token),
+		expiresAt
+	]);
+	return r.rowCount && r.rowCount > 0 ? expiresAt : null;
+}
+
+/**
+ * The device a token is bound to, ignoring expiry — used to authorize a
+ * refresh/revoke against "the device from the existing row" even when the token
+ * has lapsed. Returns null when the token is unknown. Does NOT prove validity;
+ * use validateShareToken for that.
+ */
+export async function shareTokenDeviceId(token: string): Promise<number | null> {
+	const r = await kmQuery<{ device_id: string }>(
+		'SELECT device_id FROM km_share_tokens WHERE token_hash = $1',
+		[hashToken(token)]
+	);
+	return r.rowCount === 0 ? null : parseInt(r.rows[0].device_id);
+}
+
+/** Delete a token so it stops working immediately. */
+export async function revokeShareToken(token: string): Promise<void> {
+	await kmQuery('DELETE FROM km_share_tokens WHERE token_hash = $1', [hashToken(token)]);
+}
+
+/**
+ * Authorize a mint/refresh/revoke request by the CALLER's own Traccar token: the
+ * caller may only manage share tokens for a device their token can see. We ask
+ * Traccar directly (GET /devices with the caller's Bearer) and require the device
+ * to be in the response — binding minting authority to the caller's Traccar
+ * device permissions, with no shared secret of our own. restApiBase comes from
+ * the sole enabled connection (resolveSoleTraccarRelay). Any failure (no relay,
+ * 401, network error, device absent) is a plain "not authorized" → false.
+ */
+export async function callerCanAccessDevice(
+	callerToken: string,
+	deviceId: number
+): Promise<boolean> {
+	const relay = await resolveSoleTraccarRelay();
+	if (!relay) {
+		logger.warn('shareToken: no sole Traccar relay to authorize against');
+		return false;
+	}
+	try {
+		const res = await fetch(`${relay.restApiBase}/devices`, {
+			headers: { Authorization: `Bearer ${callerToken}`, Accept: 'application/json' }
+		});
+		if (!res.ok) return false;
+		const body = await res.json();
+		if (!Array.isArray(body)) return false;
+		return body.some((d) => Number(d?.id) === deviceId);
+	} catch (err) {
+		logger.warn('shareToken: device authorization call failed', {
+			message: err instanceof Error ? err.message : String(err)
+		});
+		return false;
+	}
+}

@@ -128,7 +128,7 @@ function toRelayTarget(row: {
 	const base = String(row.internal_base || row.api_url)
 		.replace(/\/+$/, '')
 		.replace(/\/api$/, '');
-	if (!/^https?:\/\//.test(base)) return null;
+	if (!/^https?:\/\//i.test(base)) return null;
 	const wsUrl = base.replace(/^http/, 'ws') + '/api/socket';
 	return {
 		serverId: row.server_id,

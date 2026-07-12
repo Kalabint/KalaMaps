@@ -56,6 +56,34 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 
+-- Read-only share tokens: a scoped, expiring grant to view ONE device's track,
+-- clamped to a fixed viewable window. Same sha256-hash-at-rest scheme as
+-- km_sessions (raw token never stored). The window (view_from..view_to) is the
+-- authority for what the token-gated /w route may show — enforced from this row,
+-- never from the URL. view_to NULL = up to "now" (live). expires_at bounds the
+-- token's own lifetime, independent of the viewable window.
+CREATE TABLE IF NOT EXISTS km_share_tokens (
+	token_hash text PRIMARY KEY,
+	-- raw token kept ALONGSIDE its hash so the admin panel can render the
+	-- copyable /w/<token> link (an intentional tradeoff — token_hash
+	-- stays the lookup key). Legacy rows default to '' (no link to show).
+	token text NOT NULL DEFAULT '',
+	device_id bigint NOT NULL,
+	view_from timestamptz NOT NULL,
+	view_to timestamptz,
+	expires_at timestamptz NOT NULL,
+	-- per-visit stats for the admin panel; bumped once per /w page open (not per poll)
+	visit_count integer NOT NULL DEFAULT 0,
+	last_visit_at timestamptz,
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
+-- Backfill the token/visit columns onto a km_share_tokens created before they
+-- existed (the table predates this migration on already-bootstrapped databases).
+ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS token text NOT NULL DEFAULT '';
+ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS visit_count integer NOT NULL DEFAULT 0;
+ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS last_visit_at timestamptz;
+
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
 CREATE TABLE IF NOT EXISTS km_devices (
