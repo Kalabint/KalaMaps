@@ -46,6 +46,9 @@
 	let map: maplibregl.Map | null = null;
 	let positions = $state<Pos[]>([]);
 	let failed = $state(false);
+	// True from page open until the FIRST /track fetch settles (ok or fail); drives
+	// the centred "lädt…" state so the user sees activity before any data arrives.
+	let loading = $state(true);
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
 
 	// Height/elevation + speed graph — off by default, shown on toggle.
@@ -207,21 +210,73 @@
 				]
 	);
 
-	// ── Elevation + speed graph (always computed; only rendered when toggled on) ──
-	// x-axis = cumulative distance (km), falling back to point index for a track
-	// with no real distance. Emits ready-to-draw SVG polyline point strings in a
-	// fixed 320×120 viewBox (the panel stretches it to width via preserveAspect).
-	const graphData = $derived.by(() => {
+	// ── Elevation + speed graph ──────────────────────────────────────────────────
+	// Split so panning (which only moves the zoom window) never re-runs the per-point
+	// haversine: `graphBase` = cumulative distance + full x-domain, recomputed only
+	// when `positions` changes; `graphData` = the WINDOWED polylines + axis range for
+	// the current zoom, recomputed on zoom/pan.
+	//
+	// The zoom window is held in DISPLAYED-x units — cumulative km when the track has
+	// real distance, else point index. null = auto full range, so an un-zoomed graph
+	// keeps following live growth as new fixes arrive.
+	let zoomLo = $state<number | null>(null);
+	let zoomHi = $state<number | null>(null);
+	const isGraphZoomed = $derived(zoomLo !== null || zoomHi !== null);
+
+	const graphBase = $derived.by(() => {
 		const n = positions.length;
 		if (n < 2) return null;
-		const xs: number[] = [];
+		const xs = new Array<number>(n);
 		let cum = 0;
+		for (let i = 0; i < n; i++) {
+			if (i > 0) cum += haversineKm(positions[i - 1], positions[i]);
+			xs[i] = cum;
+		}
+		const totalKm = cum;
+		const useDist = totalKm > 0.05; // ~stationary track → index the x-axis instead
+		return { n, xs, totalKm, useDist, domainMax: useDist ? totalKm : n - 1 };
+	});
+
+	// Fixed 320×120 viewBox; the panel stretches it to width via preserveAspectRatio.
+	const GRAPH_W = 320;
+	const GRAPH_H = 120;
+	const GRAPH_PADX = 6;
+	const GRAPH_PADY = 10;
+	const graphData = $derived.by(() => {
+		const base = graphBase;
+		if (!base) return null;
+		const { n, xs, totalKm, useDist, domainMax } = base;
+		const dxOf = (i: number) => (useDist ? xs[i] : i);
+		// Effective visible window, clamped to the domain with a floored minimum span
+		// (caps zoom at ~200×) so it can never invert or collapse to a point.
+		const minSpan = Math.max(domainMax * 0.005, useDist ? 0.01 : 1);
+		let dxLo = zoomLo ?? 0;
+		let dxHi = zoomHi ?? domainMax;
+		dxLo = Math.max(0, Math.min(dxLo, domainMax - minSpan));
+		dxHi = Math.max(dxLo + minSpan, Math.min(dxHi, domainMax));
+		const dxSpan = dxHi - dxLo;
+		// First/last point inside the window; pad one either side so the lines enter
+		// and leave the plot edges instead of stopping short.
+		let first = -1;
+		let last = -1;
+		for (let i = 0; i < n; i++) {
+			const dx = dxOf(i);
+			if (dx >= dxLo && dx <= dxHi) {
+				if (first < 0) first = i;
+				last = i;
+			}
+		}
+		if (first < 0) {
+			first = 0;
+			last = n - 1;
+		}
+		const iLo = Math.max(0, first - 1);
+		const iHi = Math.min(n - 1, last + 1);
+		// y-range fits the rendered slice, so zooming a flat stretch still fills height.
 		let minAlt = Infinity;
 		let maxAlt = -Infinity;
 		let maxSp = 0;
-		for (let i = 0; i < n; i++) {
-			if (i > 0) cum += haversineKm(positions[i - 1], positions[i]);
-			xs.push(cum);
+		for (let i = iLo; i <= iHi; i++) {
 			const a = positions[i].alt;
 			if (a < minAlt) minAlt = a;
 			if (a > maxAlt) maxAlt = a;
@@ -231,34 +286,214 @@
 			minAlt = 0;
 			maxAlt = 0;
 		}
-		const totalKm = cum;
-		const useDist = totalKm > 0.05; // ~stationary track → index the x-axis instead
 		const spTop = Math.max(1, maxSp);
 		const altSpan = Math.max(1, maxAlt - minAlt);
-		const W = 320;
-		const H = 120;
-		const padX = 6;
-		const padTop = 10;
-		const padBot = 10;
-		const plotW = W - 2 * padX;
-		const plotH = H - padTop - padBot;
-		const xAt = (i: number) => padX + (useDist ? xs[i] / totalKm : n > 1 ? i / (n - 1) : 0) * plotW;
-		const yAlt = (v: number) => padTop + (1 - (v - minAlt) / altSpan) * plotH;
-		const ySp = (v: number) => padTop + (1 - v / spTop) * plotH;
+		const plotW = GRAPH_W - 2 * GRAPH_PADX;
+		const plotH = GRAPH_H - 2 * GRAPH_PADY;
+		const xAt = (i: number) => GRAPH_PADX + ((dxOf(i) - dxLo) / dxSpan) * plotW;
+		const yAlt = (v: number) => GRAPH_PADY + (1 - (v - minAlt) / altSpan) * plotH;
+		const ySp = (v: number) => GRAPH_PADY + (1 - v / spTop) * plotH;
 		let altLine = '';
 		let spLine = '';
-		for (let i = 0; i < n; i++) {
-			const sep = i ? ' ' : '';
+		for (let i = iLo; i <= iHi; i++) {
+			const sep = i > iLo ? ' ' : '';
 			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(positions[i].alt).toFixed(1)}`;
 			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(positions[i].speed).toFixed(1)}`;
 		}
-		return { W, H, altLine, spLine, minAlt, maxAlt, maxSp: spTop, totalKm, useDist, xAt };
+		return {
+			W: GRAPH_W,
+			H: GRAPH_H,
+			padX: GRAPH_PADX,
+			plotW,
+			altLine,
+			spLine,
+			minAlt,
+			maxAlt,
+			maxSp: spTop,
+			totalKm,
+			useDist,
+			domainMax,
+			dxLo,
+			dxHi,
+			iLo,
+			iHi,
+			dxOf,
+			xAt
+		};
 	});
 
-	// Vertical cursor on the graph, tied to the timeline's currently selected fix.
-	const graphCursorX = $derived.by(() =>
-		graphData && selectedIndex >= 0 ? graphData.xAt(selectedIndex) : null
-	);
+	// Vertical cursor on the graph, tied to the timeline's selected fix — shown only
+	// while that fix falls inside the current zoom window.
+	const graphCursorX = $derived.by(() => {
+		const gd = graphData;
+		if (!gd || selectedIndex < gd.iLo || selectedIndex > gd.iHi) return null;
+		const dx = gd.dxOf(selectedIndex);
+		if (dx < gd.dxLo - 1e-9 || dx > gd.dxHi + 1e-9) return null;
+		return gd.xAt(selectedIndex);
+	});
+
+	// ── Graph zoom / pan / tap-to-jump ───────────────────────────────────────────
+	// Pointer-event driven so one code path covers mouse + touch: two active pointers
+	// = pinch-zoom, one moved pointer (when zoomed) = pan, a stationary tap = jump.
+	let gpEl = $state<HTMLDivElement | null>(null);
+	const gPointers = new Map<number, number>(); // pointerId → clientX
+	let gPanLast = 0; // last clientX while panning
+	let gPinchLast = 0; // last two-pointer x-distance (px)
+	let gDownX = 0;
+	let gDownY = 0;
+	let gDownT = 0;
+	let gMoved = false;
+	let gLastTapT = 0; // for double-tap → reset detection
+	const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+	// clientX over the plot → position in DISPLAYED-x (km/index) space, honouring the
+	// viewBox padding so the mapping matches what's drawn.
+	function graphDxAtClientX(clientX: number): number | null {
+		const gd = graphData;
+		if (!gd || !gpEl) return null;
+		const rect = gpEl.getBoundingClientRect();
+		const frac = clamp01((clientX - rect.left) / Math.max(1, rect.width));
+		const plotFrac = clamp01((frac * gd.W - gd.padX) / gd.plotW);
+		return gd.dxLo + plotFrac * (gd.dxHi - gd.dxLo);
+	}
+	function graphPlotFrac(clientX: number): number {
+		const gd = graphData;
+		if (!gd || !gpEl) return 0;
+		const rect = gpEl.getBoundingClientRect();
+		const frac = clamp01((clientX - rect.left) / Math.max(1, rect.width));
+		return clamp01((frac * gd.W - gd.padX) / gd.plotW);
+	}
+
+	// Commit a window [lo, hi], clamped to the domain; a window ≈ the full domain
+	// clears the zoom (back to auto/live-following).
+	function setGraphWindow(lo: number, hi: number): void {
+		const gd = graphData;
+		if (!gd) return;
+		const span = Math.min(hi - lo, gd.domainMax);
+		if (lo < 0) lo = 0;
+		hi = lo + span;
+		if (hi > gd.domainMax) {
+			hi = gd.domainMax;
+			lo = hi - span;
+		}
+		lo = Math.max(0, lo);
+		if (hi - lo >= gd.domainMax - 1e-6) {
+			zoomLo = null;
+			zoomHi = null;
+		} else {
+			zoomLo = lo;
+			zoomHi = hi;
+		}
+	}
+
+	// Scale the window span by `factor` around the data point under `pivotClientX`.
+	function zoomGraph(pivotClientX: number, factor: number): void {
+		const gd = graphData;
+		if (!gd) return;
+		const pivotDx = graphDxAtClientX(pivotClientX);
+		if (pivotDx === null) return;
+		const pivotFrac = graphPlotFrac(pivotClientX);
+		const minSpan = Math.max(gd.domainMax * 0.005, gd.useDist ? 0.01 : 1);
+		const span = Math.min(gd.domainMax, Math.max(minSpan, (gd.dxHi - gd.dxLo) * factor));
+		const lo = pivotDx - pivotFrac * span;
+		setGraphWindow(lo, lo + span);
+	}
+
+	function panGraph(deltaPx: number): void {
+		const gd = graphData;
+		if (!gd || !gpEl) return;
+		const rect = gpEl.getBoundingClientRect();
+		const pxPerDx = ((gd.plotW / gd.W) * rect.width) / (gd.dxHi - gd.dxLo);
+		const ddx = -deltaPx / Math.max(1e-6, pxPerDx);
+		setGraphWindow(gd.dxLo + ddx, gd.dxHi + ddx);
+	}
+
+	function resetGraphZoom(): void {
+		zoomLo = null;
+		zoomHi = null;
+	}
+
+	// Tap/click on the graph → nearest fix within the window → scrub the timeline
+	// (drives selectedPos + the on-map marker/gauge) AND recentre the map on it.
+	function jumpToGraphX(clientX: number): void {
+		const gd = graphData;
+		const targetDx = graphDxAtClientX(clientX);
+		if (!gd || targetDx === null) return;
+		let best = gd.iLo;
+		let bestD = Infinity;
+		for (let i = gd.iLo; i <= gd.iHi; i++) {
+			const d = Math.abs(gd.dxOf(i) - targetDx);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		}
+		const p = positions[best];
+		if (!p) return;
+		scrubTs = p.ts;
+		if (map) {
+			// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
+			map.easeTo({ center: [p.lng, p.lat], duration: 600 });
+		}
+	}
+
+	function graphPointerDown(e: PointerEvent): void {
+		if (!graphData) return;
+		gpEl?.setPointerCapture?.(e.pointerId);
+		gPointers.set(e.pointerId, e.clientX);
+		gDownX = e.clientX;
+		gDownY = e.clientY;
+		gDownT = performance.now();
+		gMoved = false;
+		if (gPointers.size === 2) {
+			const [a, b] = [...gPointers.values()];
+			gPinchLast = Math.abs(a - b);
+		} else {
+			gPanLast = e.clientX;
+		}
+	}
+
+	function graphPointerMove(e: PointerEvent): void {
+		if (!gPointers.has(e.pointerId)) return;
+		gPointers.set(e.pointerId, e.clientX);
+		if (gPointers.size >= 2) {
+			const [a, b] = [...gPointers.values()];
+			const dist = Math.abs(a - b);
+			if (gPinchLast > 0 && dist > 0) zoomGraph((a + b) / 2, gPinchLast / dist);
+			gPinchLast = dist;
+			gMoved = true;
+			return;
+		}
+		if (!gMoved && Math.hypot(e.clientX - gDownX, e.clientY - gDownY) > 6) gMoved = true;
+		if (gMoved && isGraphZoomed) {
+			panGraph(e.clientX - gPanLast);
+			gPanLast = e.clientX;
+		}
+	}
+
+	function graphPointerUp(e: PointerEvent): void {
+		gpEl?.releasePointerCapture?.(e.pointerId);
+		gPointers.delete(e.pointerId);
+		// A stationary, brief press with no pointers left = a tap.
+		if (!gMoved && gPointers.size === 0 && performance.now() - gDownT < 350) {
+			const t = performance.now();
+			if (isGraphZoomed && t - gLastTapT < 300) {
+				resetGraphZoom(); // double-tap while zoomed → back to full range
+				gLastTapT = 0;
+			} else {
+				gLastTapT = t;
+				jumpToGraphX(gDownX);
+			}
+		}
+		// A finger lifted mid-pinch → re-anchor the pan to the one still down.
+		if (gPointers.size === 1) gPanLast = [...gPointers.values()][0];
+	}
+
+	function graphWheel(e: WheelEvent): void {
+		if (!graphData) return;
+		e.preventDefault();
+		zoomGraph(e.clientX, e.deltaY > 0 ? 1.2 : 1 / 1.2);
+	}
 
 	// ── Camera ─────────────────────────────────────────────────────────────────
 	const initialViewState = { longitude: 0, latitude: 20, zoom: 1, pitch: 0, bearing: 0 };
@@ -336,6 +571,8 @@
 			if (fit) fitToTrack();
 		} catch {
 			failed = true;
+		} finally {
+			loading = false;
 		}
 	}
 
@@ -575,37 +812,57 @@
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} />
 
-		<!-- Elevation + speed graph toggle (hidden by default). Lives inside the map
-		     container so it inherits the same measured control-offset var. -->
-		<button
-			class="graphtoggle"
-			class:active={showGraph}
-			aria-pressed={showGraph}
-			title="Höhen- & Tempo-Diagramm"
-			onclick={() => (showGraph = !showGraph)}
-		>
-			<svg viewBox="0 0 24 24" aria-hidden="true">
-				<polyline
-					points="3,17 9,11 13,14 21,5"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="2"
-					stroke-linecap="round"
-					stroke-linejoin="round"
-				/>
-				<line
-					x1="3"
-					y1="21"
-					x2="21"
-					y2="21"
-					stroke="currentColor"
-					stroke-width="2"
-					stroke-linecap="round"
-				/>
-			</svg>
-		</button>
+		<!-- Centred load / empty / error state. Visible from page open (positions
+		     empty + initial /track in flight), independent of the graph toggle. -->
+		{#if positions.length === 0}
+			<div class="loadstate" role="status" aria-live="polite">
+				{#if loading}
+					<span class="spinner" aria-hidden="true"></span>
+					<span>lädt…</span>
+				{:else if failed}
+					<span class="lserr">Daten nicht verfügbar</span>
+				{:else}
+					<span>keine Positionen im Zeitraum</span>
+				{/if}
+			</div>
+		{/if}
 
-		{#if showGraph && graphData}
+		<!-- Elevation + speed graph toggle (top-left; hidden while the panel is open).
+		     Lives inside the map container so it inherits the measured offset var. -->
+		{#if !showGraph}
+			<button
+				class="graphtoggle"
+				class:active={showGraph}
+				aria-pressed={showGraph}
+				title="Höhen- & Tempo-Diagramm"
+				onclick={() => (showGraph = !showGraph)}
+			>
+				<svg viewBox="0 0 24 24" aria-hidden="true">
+					<polyline
+						points="3,17 9,11 13,14 21,5"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					/>
+					<line
+						x1="3"
+						y1="21"
+						x2="21"
+						y2="21"
+						stroke="currentColor"
+						stroke-width="2"
+						stroke-linecap="round"
+					/>
+				</svg>
+			</button>
+		{/if}
+
+		<!-- Top strip: zoomable elevation + speed graph. Sits directly under the top
+		     bar via the same measured --tripshare-ctrl-top offset; right-cleared of the
+		     top-right map controls; never over the bottom-right gauges. -->
+		{#if showGraph}
 			<div class="graphpanel">
 				<div class="graphhead">
 					<span class="gtitle">Höhe &amp; Tempo</span>
@@ -613,47 +870,79 @@
 						<span class="gk gk-alt">Höhe</span>
 						<span class="gk gk-sp">Tempo</span>
 					</span>
+					{#if isGraphZoomed}
+						<button class="greset" title="Zoom zurücksetzen" onclick={resetGraphZoom}
+							>⤢ Reset</button
+						>
+					{/if}
 					<button class="gclose" aria-label="Diagramm schließen" onclick={() => (showGraph = false)}
 						>×</button
 					>
 				</div>
-				<svg
-					class="gsvg"
-					viewBox={`0 0 ${graphData.W} ${graphData.H}`}
-					preserveAspectRatio="none"
-					role="img"
-					aria-label="Höhe und Tempo über die Strecke"
-				>
-					<polyline
-						class="gline-alt"
-						points={graphData.altLine}
-						vector-effect="non-scaling-stroke"
-					/>
-					<polyline class="gline-sp" points={graphData.spLine} vector-effect="non-scaling-stroke" />
-					{#if graphCursorX !== null}
-						<line
-							class="gcursor"
-							x1={graphCursorX}
-							x2={graphCursorX}
-							y1="0"
-							y2={graphData.H}
-							vector-effect="non-scaling-stroke"
-						/>
-					{/if}
-				</svg>
-				<div class="gaxis">
-					<span>{graphData.useDist ? '0 km' : '0'}</span>
-					<span class="gmid"
-						>Höhe {Math.round(graphData.minAlt)}–{Math.round(graphData.maxAlt)} m · max {Math.round(
-							graphData.maxSp
-						)} km/h</span
+				{#if graphData}
+					<div
+						class="gplot"
+						bind:this={gpEl}
+						role="application"
+						aria-label="Höhen- und Tempo-Diagramm – tippen zum Anspringen, scrollen oder ziehen zum Zoomen"
+						title="Scrollen / Pinch: Zoom · Ziehen: Verschieben · Tippen: zur Position · Doppeltippen: Reset"
+						onpointerdown={graphPointerDown}
+						onpointermove={graphPointerMove}
+						onpointerup={graphPointerUp}
+						onpointercancel={graphPointerUp}
+						onwheel={graphWheel}
 					>
-					<span
-						>{graphData.useDist
-							? `${graphData.totalKm.toFixed(1)} km`
-							: positions.length.toString()}</span
-					>
-				</div>
+						<svg
+							class="gsvg"
+							viewBox={`0 0 ${graphData.W} ${graphData.H}`}
+							preserveAspectRatio="none"
+							role="img"
+							aria-label="Höhe und Tempo über die Strecke"
+						>
+							<polyline
+								class="gline-alt"
+								points={graphData.altLine}
+								vector-effect="non-scaling-stroke"
+							/>
+							<polyline
+								class="gline-sp"
+								points={graphData.spLine}
+								vector-effect="non-scaling-stroke"
+							/>
+							{#if graphCursorX !== null}
+								<line
+									class="gcursor"
+									x1={graphCursorX}
+									x2={graphCursorX}
+									y1="0"
+									y2={graphData.H}
+									vector-effect="non-scaling-stroke"
+								/>
+							{/if}
+						</svg>
+					</div>
+					<div class="gaxis">
+						<span
+							>{graphData.useDist
+								? `${graphData.dxLo.toFixed(1)} km`
+								: `${Math.round(graphData.dxLo)}`}</span
+						>
+						<span class="gmid"
+							>Höhe {Math.round(graphData.minAlt)}–{Math.round(graphData.maxAlt)} m · max {Math.round(
+								graphData.maxSp
+							)} km/h{isGraphZoomed ? ' · gezoomt' : ''}</span
+						>
+						<span
+							>{graphData.useDist
+								? `${graphData.dxHi.toFixed(1)} km`
+								: `${Math.round(graphData.dxHi)}`}</span
+						>
+					</div>
+				{:else}
+					<div class="gempty">
+						{loading ? 'lädt…' : failed ? 'Daten nicht verfügbar' : 'keine Positionen'}
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -965,14 +1254,16 @@
 		height: 20px;
 	}
 
-	/* Graph panel — bottom-left, above the timeline; never over the top-right
-	   controls (it's bottom-left) nor the timeline (it sits above it). */
+	/* Graph panel — TOP strip, directly under the top bar via the same measured
+	   offset var; right edge cleared of the top-right map controls (~50px). Never
+	   over the bottom-right gauges (it's pinned to the top). */
 	.graphpanel {
 		position: absolute;
 		left: 12px;
-		bottom: 58px;
+		right: 56px;
+		top: var(--tripshare-ctrl-top, 60px);
 		z-index: 7;
-		width: min(440px, calc(100vw - 24px));
+		max-width: 1100px;
 		padding: 8px 10px 6px;
 		box-sizing: border-box;
 		border-radius: 10px;
@@ -1033,6 +1324,34 @@
 	.gclose:hover {
 		color: #fff;
 	}
+	.greset {
+		border: none;
+		border-radius: 6px;
+		padding: 2px 7px;
+		font-size: 10px;
+		font-weight: 700;
+		background: rgba(255, 255, 255, 0.12);
+		color: rgba(255, 255, 255, 0.85);
+		cursor: pointer;
+	}
+	.greset:hover {
+		background: rgba(255, 255, 255, 0.22);
+	}
+	/* Interaction surface: swallow touch gestures (pinch/pan) instead of scrolling
+	   the page, and hint the tap-to-jump affordance. */
+	.gplot {
+		position: relative;
+		touch-action: none;
+		cursor: crosshair;
+	}
+	.gempty {
+		height: 120px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 12px;
+		color: rgba(255, 255, 255, 0.6);
+	}
 	.gsvg {
 		display: block;
 		width: 100%;
@@ -1067,6 +1386,49 @@
 	.gaxis .gmid {
 		color: rgba(255, 255, 255, 0.7);
 		text-align: center;
+	}
+
+	/* Centred load / empty / error pill. Purely informational → click-through so the
+	   map underneath stays draggable while it shows. */
+	.loadstate {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		z-index: 8;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 12px 18px;
+		border-radius: 12px;
+		background: rgba(12, 14, 18, 0.82);
+		color: rgba(255, 255, 255, 0.92);
+		font:
+			600 14px/1.2 -apple-system,
+			BlinkMacSystemFont,
+			'Segoe UI',
+			Roboto,
+			sans-serif;
+		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+		pointer-events: none;
+	}
+	.loadstate .lserr {
+		color: #ff8a80;
+	}
+	.spinner {
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		border: 2.5px solid rgba(255, 255, 255, 0.25);
+		border-top-color: #34d15b;
+		animation: spin 0.8s linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
 	}
 
 	/* Bottom timeline (pinned). Click-through except the track/button so the map
