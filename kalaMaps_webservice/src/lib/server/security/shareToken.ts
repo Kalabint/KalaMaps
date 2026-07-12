@@ -92,17 +92,17 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 }
 
 /**
- * Extend a token's lifetime to now + ttlSeconds. Returns the new expiry, or null
- * when the token is unknown (a revoked/expired-and-deleted token cannot be
- * refreshed). The viewable window is untouched.
+ * Set a token's validity in place: expires_at = the given date, or NULL for
+ * eternal (never expires). The viewable window is untouched. Returns true when the
+ * row existed (false = unknown token). Callers compute the target date (now+ttl,
+ * an absolute date, or null).
  */
-export async function refreshShareToken(token: string, ttlSeconds: number): Promise<Date | null> {
-	const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+export async function setShareTokenExpiry(token: string, expiresAt: Date | null): Promise<boolean> {
 	const r = await kmQuery(`UPDATE km_share_tokens SET expires_at = $2 WHERE token_hash = $1`, [
 		hashToken(token),
 		expiresAt
 	]);
-	return r.rowCount && r.rowCount > 0 ? expiresAt : null;
+	return !!(r.rowCount && r.rowCount > 0);
 }
 
 /**
