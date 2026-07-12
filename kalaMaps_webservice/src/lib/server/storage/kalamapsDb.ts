@@ -67,7 +67,7 @@ CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 CREATE TABLE IF NOT EXISTS km_share_tokens (
 	token_hash text PRIMARY KEY,
 	-- raw token kept ALONGSIDE its hash so the admin panel can render the
-	-- copyable /w/<token> link (an intentional tradeoff — token_hash
+	-- copyable /tripshare/<token> link (an intentional tradeoff; token_hash
 	-- stays the lookup key). Legacy rows default to '' (no link to show).
 	token text NOT NULL DEFAULT '',
 	device_id bigint NOT NULL,

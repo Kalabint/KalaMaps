@@ -75,7 +75,7 @@ export async function POST(event: RequestEvent) {
 
 	return json({
 		token,
-		url: `${base.replace(/\/+$/, '')}/w/${token}`,
+		url: `${base.replace(/\/+$/, '')}/tripshare/${token}`,
 		expiresAt: expiresAt ? expiresAt.toISOString() : null
 	});
 }

@@ -11,7 +11,7 @@ import { listDevices } from '$lib/server/devices';
  * Admin panel for read-only share links (km_share_tokens). ADMIN-ONLY — same gate
  * as the Users page. Lists every token with its viewable window, validity (eternal
  * when expires_at is NULL), status (active/revoked), visit stats and the copyable
- * /w/<token> link (the raw token is stored on the row for exactly this — an
+ * /tripshare/<token> link (the raw token is stored on the row for exactly this — an
  * intentional tradeoff). Can mint a new link, soft-revoke one, and
  * reactivate a revoked one. The admin session IS the authorization here (no Traccar
  * bearer — that gate is only for the machine API).
@@ -65,7 +65,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			expired: row.expired,
 			revoked: row.revoked,
 			// null when the row predates raw-token storage (nothing copyable to show)
-			url: row.token ? `${base}/w/${row.token}` : null
+			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
 		// (id, name) for the create dropdown; ordered by (server, device_id)
 		devices: (await listDevices()).map((d) => ({ id: d.id, name: d.name }))
@@ -132,7 +132,7 @@ export const actions: Actions = {
 		});
 		return {
 			created: true,
-			createdUrl: `${shareBase()}/w/${token}`,
+			createdUrl: `${shareBase()}/tripshare/${token}`,
 			createdExpiresAt: expiresAt ? expiresAt.toISOString() : null
 		};
 	},

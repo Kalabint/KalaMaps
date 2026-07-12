@@ -16,7 +16,7 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress }
 	if (!scope) throw error(404, 'Not found');
 
 	// Best-effort per-visit bookkeeping: one audit row + one counter bump per PAGE
-	// open (the /w/[token]/track poll is deliberately NOT counted). A failure here
+	// open (the /tripshare/[token]/track poll is deliberately NOT counted). A failure here
 	// must never break the public view, so the whole block is swallowed.
 	const tokenHash = createHash('sha256').update(params.token).digest('hex');
 	try {

@@ -1,7 +1,7 @@
 <!-- Token-gated PUBLIC track view. Reuses the trip-replay rendering stack — MapShell
      + a speed-coloured DeckGL 3D track + VehicleGauges (Tempo) — but with NO app
      chrome (no SidebarLayout / BottomMenu / DatePanel): just the map, a top info
-     bar, and the gauge. Data comes from /w/<token>/track (Traccar-direct); a live
+     bar, and the gauge. Data comes from /tripshare/<token>/track (Traccar-direct); a live
      WebSocket (?token=…) tops up the latest fix, with a poll fallback if it drops.
 
      No ViewportManager: this chromeless view has no viewState store / URL sync or
@@ -38,7 +38,7 @@
 	const LIVE_AGE_MS = 60_000; // a fix younger than this reads as "live"
 
 	const deviceId = $derived(data.deviceId);
-	// Always present for this route (/w/[token]); `?? ''` only satisfies the
+	// Always present for this route (/tripshare/[token]); `?? ''` only satisfies the
 	// string|undefined param type — an empty token simply fails validation upstream.
 	const shareToken = page.params.token ?? '';
 
@@ -48,7 +48,7 @@
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
 
 	// Track endpoint is a child of this page's own path — no need to thread the
-	// token through: /w/<token> -> /w/<token>/track.
+	// token through: /tripshare/<token> -> /tripshare/<token>/track.
 	const trackUrl = (): string =>
 		`${(typeof location !== 'undefined' ? location.pathname : '').replace(/\/+$/, '')}/track`;
 

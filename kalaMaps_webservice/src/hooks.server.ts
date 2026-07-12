@@ -20,8 +20,8 @@ const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/ap
 
 // Public route SUBTREES (dynamic paths). Share tokens carry their own
 // authorization: `/api/share-tokens*` authenticates via a Traccar bearer token,
-// and `/w/<token>*` is gated by the share token itself — neither uses a km session.
-const PUBLIC_PREFIXES = ['/w/', '/api/share-tokens'];
+// and `/tripshare/<token>*` is gated by the share token itself — neither uses a km session.
+const PUBLIC_PREFIXES = ['/tripshare/', '/api/share-tokens'];
 
 function isPublicRoute(pathname: string): boolean {
 	if (PUBLIC_ROUTES.includes(pathname)) return true;
