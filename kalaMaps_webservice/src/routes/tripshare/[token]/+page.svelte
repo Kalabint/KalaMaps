@@ -50,6 +50,9 @@
 
 	// Height/elevation + speed graph — off by default, shown on toggle.
 	let showGraph = $state(false);
+	// Follow: when on, the camera recenters on the current point (live or scrubbed).
+	// Engaged by the LIVE button; the user's own pan/zoom turns it off (user-first).
+	let followMode = $state(false);
 
 	// Timeline scrubbing. scrubTs === null → LIVE (follow the latest fix); a number
 	// pins the marker/gauge to the nearest fix at/under that time. `dragging` gates
@@ -290,6 +293,16 @@
 		});
 	}
 
+	// Follow: recenter on the current point whenever follow is on and it moves
+	// (a fresh live fix, or a scrub). The user's pan clears followMode (see onMapReady).
+	$effect(() => {
+		if (!followMode || !map) return;
+		const p = selectedPos;
+		if (!p) return;
+		// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
+		map.easeTo({ center: [p.lng, p.lat], duration: 600 });
+	});
+
 	// ── Data load (initial + poll fallback) ─────────────────────────────────────
 	async function loadTrack(fit: boolean): Promise<void> {
 		try {
@@ -422,6 +435,11 @@
 	// ── Lifecycle ────────────────────────────────────────────────────────────────
 	function onMapReady(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
+		// User-driven pan/zoom/rotate yields the camera (follow off). Our own eased
+		// recenters carry no originalEvent, so they never trip this.
+		m.on('movestart', (e) => {
+			if ((e as { originalEvent?: unknown }).originalEvent && followMode) followMode = false;
+		});
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
 		// any other route, and so the on-map UI inherits the measured offset var.
@@ -677,8 +695,11 @@
 					<button
 						class="tl-livebtn"
 						class:live={!isScrubbing}
-						disabled={!isScrubbing}
-						onclick={() => (scrubTs = null)}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
+						disabled={!isScrubbing && followMode}
+						onclick={() => {
+							scrubTs = null;
+							followMode = true;
+						}}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
 					>
 				</div>
 			</div>
