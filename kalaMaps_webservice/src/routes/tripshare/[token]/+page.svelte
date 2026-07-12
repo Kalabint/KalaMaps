@@ -6,7 +6,9 @@
 
      No ViewportManager: this chromeless view has no viewState store / URL sync or
      follow to keep in sync, so it drives the camera directly (fitBounds / flyTo),
-     the same call-out the /demo route makes. -->
+     the same call-out the /demo route makes. Follow-mode rotation reuses the
+     store-free HeadingSpring extracted from the VM, so heading-up here matches
+     the app's follow camera without dragging in its stores. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import maplibregl from 'maplibre-gl';
@@ -15,6 +17,8 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { turboColor } from '$lib/utils/colormap';
+	import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
+	import { bearingBetween } from '$lib/utils/follow/followEngine';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -528,14 +532,121 @@
 		});
 	}
 
-	// Follow: recenter on the current point whenever follow is on and it moves
-	// (a fresh live fix, or a scrub). The user's pan clears followMode (see onMapReady).
-	$effect(() => {
-		if (!followMode || !map) return;
+	// ── Follow rotation (heading-up) ────────────────────────────────────────────
+	// Same critically-damped spring as the app's follow camera (HeadingSpring,
+	// extracted from ViewportManager). The spring — and the camera — MUST be driven
+	// per animation frame, exactly like the VM, never once per fix. The VM is smooth
+	// at ANY fix rate precisely because it decouples the camera from fix arrival: it
+	// integrates the spring and moves the camera every RAF toward a continuously-held
+	// target. The original /tripshare follow instead ran a $effect per fix that fired
+	// easeTo(600 ms) and stepped the spring once — coupling both the recenter and the
+	// bearing to fix arrival. That move-pause-move jerks the camera and lets the
+	// bearing settle between fixes → laggy at any rate; the fix cadence was never the
+	// cause, the per-fix coupling was. So while follow is on we run a
+	// requestAnimationFrame loop (the VM / trip-replay shape): step the spring with
+	// the small FRAME dt and drive the camera once per frame, so the fix rate no
+	// longer matters — the invariant the VM already had.
+	const followSpring = new HeadingSpring();
+	const FOLLOW_FRAME_DT_MAX_S = 0.1; // per-frame integration cap (mirrors VPM)
+	const ROTATE_MIN_DIST_KM = 0.008; // need ≥8 m of travel for a trustworthy heading
+	const ROTATE_LOOKBACK = 6; // fixes to search back for that travel — parked jitter never rotates
+	const CENTER_TAU_S = 0.35; // exponential center-follow time constant (≈ the spring's)
+
+	// Target heading = TRACK direction: bearing from the nearest earlier fix that is
+	// ≥ ROTATE_MIN_DIST_KM away, within the lookback — NOT raw Traccar `course`
+	// (0 on a fair share of moving fixes). Null while stationary / at the first fix
+	// → the camera holds its current bearing.
+	const followHeading = $derived.by(() => {
+		const cur = selectedIndex >= 0 ? positions[selectedIndex] : null;
+		if (!cur) return null;
+		const stop = Math.max(0, selectedIndex - ROTATE_LOOKBACK);
+		for (let i = selectedIndex - 1; i >= stop; i--) {
+			const prev = positions[i];
+			if (haversineKm(prev, cur) >= ROTATE_MIN_DIST_KM)
+				return bearingBetween(prev.lat, prev.lng, cur.lat, cur.lng) ?? null;
+		}
+		return null;
+	});
+
+	// Per-frame follow loop, started/stopped by the $effect below. Each frame steps
+	// the spring toward followHeading with the FRAME dt (small, capped) so the
+	// bearing continuously low-passes across fixes (smooth), exponentially eases the
+	// center toward the current fix so it isn't jumpy, and applies BOTH in one
+	// camera call — no per-fix easeTo fighting a per-frame turn.
+	let followRaf = 0;
+	let followPrevFrameMs = 0;
+	let followEngaging = true; // first frame after LIVE → one-time zoom-in
+	let followCenter: [number, number] | null = null; // eased camera center
+
+	function followFrame(): void {
+		// User pan cleared followMode (or the component is tearing down) → stop.
+		if (!followMode || !map) {
+			followRaf = 0;
+			return;
+		}
+		followRaf = requestAnimationFrame(followFrame);
 		const p = selectedPos;
 		if (!p) return;
+
+		const nowMs = performance.now();
+		const dtS = followPrevFrameMs
+			? Math.min((nowMs - followPrevFrameMs) / 1000, FOLLOW_FRAME_DT_MAX_S)
+			: 0;
+		followPrevFrameMs = nowMs;
+
+		// Ease the center toward the current fix (frame-rate independent). Snap on
+		// the engage frame so LIVE recentres immediately.
+		const targetC: [number, number] = [p.lng, p.lat];
+		if (!followCenter || followEngaging) {
+			followCenter = targetC;
+		} else {
+			const k = 1 - Math.exp(-dtS / CENTER_TAU_S);
+			followCenter = [
+				followCenter[0] + (targetC[0] - followCenter[0]) * k,
+				followCenter[1] + (targetC[1] - followCenter[1]) * k
+			];
+		}
+
+		// Bearing: step the spring toward the track heading; seed from the current
+		// camera bearing so rotation eases in from where it points. Stationary →
+		// hold bearing (omit it) and re-seed when movement resumes.
+		const heading = followHeading;
+		let bearing: number | undefined;
+		if (heading !== null) {
+			bearing = followSpring.isSeeded
+				? followSpring.step(heading, dtS)
+				: followSpring.seed(map.getBearing());
+		} else {
+			followSpring.resetBearing();
+		}
+
 		// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-		map.easeTo({ center: [p.lng, p.lat], duration: 600 });
+		map.jumpTo({
+			center: followCenter,
+			...(bearing !== undefined ? { bearing } : {}),
+			// Engage frame zooms in ONCE; later frames omit zoom so the user's zoom sticks.
+			...(followEngaging ? { zoom: Math.max(map.getZoom(), 15) } : {})
+		});
+		followEngaging = false;
+	}
+
+	// Start/stop the loop with followMode. Engaging (LIVE) re-arms the one-time
+	// zoom-in and re-seeds the spring; the user's own pan clears followMode
+	// (movestart+originalEvent, see onMapReady) → cleanup stops the loop; unmount
+	// runs the cleanup too. Leaving follow resets the spring, so re-engaging eases
+	// in from wherever the camera then points.
+	$effect(() => {
+		if (!followMode || !map) return;
+		followEngaging = true;
+		followPrevFrameMs = 0;
+		followCenter = null;
+		followSpring.reset();
+		followRaf = requestAnimationFrame(followFrame);
+		return () => {
+			if (followRaf) cancelAnimationFrame(followRaf);
+			followRaf = 0;
+			followSpring.reset();
+		};
 	});
 
 	// ── Data load (initial + poll fallback) ─────────────────────────────────────
