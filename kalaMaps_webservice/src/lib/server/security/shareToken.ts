@@ -33,6 +33,8 @@ interface CreateShareTokenArgs {
 	 * Omitted/null = eternal (never expires) — the default.
 	 */
 	ttlSeconds?: number | null;
+	/** Absolute expiry (a specific date). Takes precedence over ttlSeconds. */
+	expiresAt?: Date | null;
 }
 
 /**
@@ -47,9 +49,11 @@ export async function createShareToken(
 ): Promise<{ token: string; expiresAt: Date | null }> {
 	const token = randomBytes(32).toString('base64url');
 	const expiresAt =
-		args.ttlSeconds != null && args.ttlSeconds > 0
-			? new Date(Date.now() + args.ttlSeconds * 1000)
-			: null;
+		args.expiresAt != null
+			? args.expiresAt
+			: args.ttlSeconds != null && args.ttlSeconds > 0
+				? new Date(Date.now() + args.ttlSeconds * 1000)
+				: null;
 	await kmQuery(
 		`INSERT INTO km_share_tokens (token_hash, token, device_id, view_from, view_to, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)`,

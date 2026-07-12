@@ -28,6 +28,10 @@
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
 
+	// Validity mode of the create form: '' = unbegrenzt, a number = preset ttl (s),
+	// 'date' = a specific expiry date (reveals the datetime field).
+	let validity = '';
+
 	// Per-item "copied" flash, keyed by tokenHash (or 'new' for the fresh link).
 	let copied: string | null = null;
 	async function copyText(text: string | null | undefined, key: string) {
@@ -98,15 +102,22 @@
 				</label>
 				<label class="fld">
 					<span>Gültigkeit</span>
-					<select name="ttlSeconds">
-						<option value="" selected>unbegrenzt</option>
+					<select name="ttlSeconds" bind:value={validity}>
+						<option value="">unbegrenzt</option>
 						<option value="86400">1 Tag</option>
 						<option value="604800">7 Tage</option>
 						<option value="2592000">30 Tage</option>
 						<option value="7776000">90 Tage</option>
 						<option value="31536000">365 Tage</option>
+						<option value="date">bestimmtes Datum…</option>
 					</select>
 				</label>
+				{#if validity === 'date'}
+					<label class="fld">
+						<span>Ablaufdatum</span>
+						<input name="expiresAt" type="datetime-local" required />
+					</label>
+				{/if}
 				<button type="submit" class="create-btn">Erstellen</button>
 			</div>
 			{#if form && 'createError' in form && form.createError}

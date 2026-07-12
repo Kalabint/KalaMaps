@@ -98,19 +98,37 @@ export const actions: Actions = {
 				return fail(400, { createError: 'Bis darf nicht vor Von liegen.' });
 		}
 
+		// Validity: 'date' => an absolute expiry from the datetime field; a number
+		// => ttl in seconds (preset); empty => eternal.
 		const ttlRaw = String(form.get('ttlSeconds') ?? '').trim();
 		let ttlSeconds: number | null = null;
-		if (ttlRaw) {
+		let expiresAtArg: Date | null = null;
+		if (ttlRaw === 'date') {
+			const expRaw = String(form.get('expiresAt') ?? '').trim();
+			if (!expRaw) return fail(400, { createError: 'Ablaufdatum ist erforderlich.' });
+			expiresAtArg = new Date(expRaw);
+			if (isNaN(expiresAtArg.getTime()))
+				return fail(400, { createError: 'Ungültiges Ablaufdatum.' });
+			if (expiresAtArg.getTime() <= Date.now())
+				return fail(400, { createError: 'Ablaufdatum muss in der Zukunft liegen.' });
+		} else if (ttlRaw) {
 			ttlSeconds = Number(ttlRaw);
 			if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
 				return fail(400, { createError: 'Gültigkeit muss eine positive Sekundenzahl sein.' });
 		}
 
-		const { token, expiresAt } = await createShareToken({ deviceId, viewFrom, viewTo, ttlSeconds });
+		const { token, expiresAt } = await createShareToken({
+			deviceId,
+			viewFrom,
+			viewTo,
+			ttlSeconds,
+			expiresAt: expiresAtArg
+		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null,
-			ttlSeconds
+			ttlSeconds,
+			expiresAt: expiresAtArg?.toISOString() ?? null
 		});
 		return {
 			created: true,
