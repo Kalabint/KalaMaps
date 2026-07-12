@@ -64,17 +64,21 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
 }
 
 /**
- * The device a valid, unexpired share token grants live access to, or null when
- * the token is unknown or expired. This is the relay-side mirror of
+ * The device a valid share token grants live access to, or null when the token is
+ * unknown, expired or revoked. This is the relay-side mirror of
  * validateShareToken() in $lib/server/security/shareToken — which the single-file
  * `tsc src/server.ts` relay build cannot import (same reason sessionUser() above
- * re-implements security/session.ts). Same sha256 lookup + `expires_at > now()`
- * predicate; returns only the deviceId the live feed is filtered to.
+ * re-implements security/session.ts). Same sha256 lookup; validity = not revoked
+ * AND (eternal OR not past expiry); returns only the deviceId the live feed is
+ * filtered to.
  */
 export async function shareTokenDevice(token: string): Promise<number | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id FROM km_share_tokens WHERE token_hash = $1 AND expires_at > now()`,
+		`SELECT device_id FROM km_share_tokens
+		  WHERE token_hash = $1
+		    AND revoked_at IS NULL
+		    AND (expires_at IS NULL OR expires_at > now())`,
 		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;

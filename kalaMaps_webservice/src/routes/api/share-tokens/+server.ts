@@ -9,12 +9,13 @@ import { logger } from '$lib/logger';
  * caller may mint a token only for a device that token can see (checked live
  * against Traccar). No shared secret, no TOTP.
  *
- * Body: { deviceId:number, viewFrom:string(ISO), viewTo?:string(ISO)|null, ttlSeconds:number }
- * 200:  { token, url, expiresAt }
+ * Body: { deviceId:number, viewFrom:string(ISO), viewTo?:string(ISO)|null, ttlSeconds?:number|null }
+ *   ttlSeconds omitted/null => eternal (never expires), the default.
+ * 200:  { token, url, expiresAt }   (expiresAt is null when eternal)
  */
 
-// Guard rail: a share token cannot outlive this (well past any real use), so a
-// fat-fingered ttlSeconds can't mint a de-facto permanent grant.
+// Guard rail: a ttl-bounded token cannot outlive this. Eternal (no ttl) is a
+// deliberate choice; this only caps a fat-fingered explicit ttlSeconds.
 const MAX_TTL_SECONDS = 366 * 24 * 60 * 60;
 
 function bearer(event: RequestEvent): string | null {
@@ -54,10 +55,15 @@ export async function POST(event: RequestEvent) {
 		if (viewTo.getTime() < viewFrom.getTime()) throw error(400, 'viewTo must not precede viewFrom');
 	}
 
-	const ttlSeconds = Number(body.ttlSeconds);
-	if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
-		throw error(400, 'ttlSeconds must be a positive number');
-	if (ttlSeconds > MAX_TTL_SECONDS) throw error(400, `ttlSeconds exceeds max (${MAX_TTL_SECONDS})`);
+	// ttlSeconds optional; omitted/null => eternal (never expires).
+	let ttlSeconds: number | null = null;
+	if (body.ttlSeconds !== undefined && body.ttlSeconds !== null) {
+		ttlSeconds = Number(body.ttlSeconds);
+		if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
+			throw error(400, 'ttlSeconds must be a positive number');
+		if (ttlSeconds > MAX_TTL_SECONDS)
+			throw error(400, `ttlSeconds exceeds max (${MAX_TTL_SECONDS})`);
+	}
 
 	if (!(await callerCanAccessDevice(callerToken, deviceId))) {
 		throw error(403, 'Not authorized for this device');
@@ -65,11 +71,11 @@ export async function POST(event: RequestEvent) {
 
 	const { token, expiresAt } = await createShareToken({ deviceId, viewFrom, viewTo, ttlSeconds });
 	const base = env.PUBLIC_SHARE_BASE || 'https://maps.example.com';
-	logger.info('shareToken: minted', { deviceId, expiresAt: expiresAt.toISOString() });
+	logger.info('shareToken: minted', { deviceId, expiresAt: expiresAt?.toISOString() ?? null });
 
 	return json({
 		token,
 		url: `${base.replace(/\/+$/, '')}/w/${token}`,
-		expiresAt: expiresAt.toISOString()
+		expiresAt: expiresAt ? expiresAt.toISOString() : null
 	});
 }

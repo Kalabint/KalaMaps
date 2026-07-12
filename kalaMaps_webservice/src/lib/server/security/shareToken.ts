@@ -28,21 +28,28 @@ interface CreateShareTokenArgs {
 	deviceId: number;
 	viewFrom: Date;
 	viewTo: Date | null;
-	/** Token lifetime in seconds (how long the token itself keeps working). */
-	ttlSeconds: number;
+	/**
+	 * Token lifetime in seconds (how long the token itself keeps working).
+	 * Omitted/null = eternal (never expires) — the default.
+	 */
+	ttlSeconds?: number | null;
 }
 
 /**
- * Mint a token. Returns the raw token (shown once) and its expiry. The row stores
- * the sha256 hash (the lookup key) AND the raw token — the latter solely so the
- * admin panel can re-render the copyable link (an intentional tradeoff);
- * expires_at = now + ttlSeconds.
+ * Mint a token. Returns the raw token (shown once) and its expiry (null =
+ * eternal). The row stores the sha256 hash (the lookup key) AND the raw token —
+ * the latter solely so the admin panel can re-render the copyable link (an
+ * intentional tradeoff). expires_at = now + ttlSeconds, or NULL when no
+ * ttl is given (never expires).
  */
 export async function createShareToken(
 	args: CreateShareTokenArgs
-): Promise<{ token: string; expiresAt: Date }> {
+): Promise<{ token: string; expiresAt: Date | null }> {
 	const token = randomBytes(32).toString('base64url');
-	const expiresAt = new Date(Date.now() + args.ttlSeconds * 1000);
+	const expiresAt =
+		args.ttlSeconds != null && args.ttlSeconds > 0
+			? new Date(Date.now() + args.ttlSeconds * 1000)
+			: null;
 	await kmQuery(
 		`INSERT INTO km_share_tokens (token_hash, token, device_id, view_from, view_to, expires_at)
 		 VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -58,14 +65,17 @@ interface ShareTokenRow {
 }
 
 /**
- * Resolve a raw token to its scope, or null when unknown or expired. Read-only:
- * no sliding expiry (a share token's lifetime is fixed at mint / refresh).
+ * Resolve a raw token to its scope, or null when unknown, expired or revoked.
+ * Validity = not revoked AND (eternal OR not yet past expiry). Read-only: no
+ * sliding expiry (a share token's lifetime is fixed at mint / refresh).
  */
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
 		`SELECT device_id, view_from, view_to
 		   FROM km_share_tokens
-		  WHERE token_hash = $1 AND expires_at > now()`,
+		  WHERE token_hash = $1
+		    AND revoked_at IS NULL
+		    AND (expires_at IS NULL OR expires_at > now())`,
 		[hashToken(token)]
 	);
 	if (r.rowCount === 0) return null;
@@ -105,9 +115,21 @@ export async function shareTokenDeviceId(token: string): Promise<number | null> 
 	return r.rowCount === 0 ? null : parseInt(r.rows[0].device_id);
 }
 
-/** Delete a token so it stops working immediately. */
+/**
+ * Soft-revoke a token so it stops working immediately (validate/shareTokenDevice
+ * exclude revoked rows). The row STAYS so the grant can be reactivated later.
+ */
 export async function revokeShareToken(token: string): Promise<void> {
-	await kmQuery('DELETE FROM km_share_tokens WHERE token_hash = $1', [hashToken(token)]);
+	await kmQuery('UPDATE km_share_tokens SET revoked_at = now() WHERE token_hash = $1', [
+		hashToken(token)
+	]);
+}
+
+/** Undo a revoke — the token works again (subject to its expiry, if any). */
+export async function reactivateShareToken(token: string): Promise<void> {
+	await kmQuery('UPDATE km_share_tokens SET revoked_at = NULL WHERE token_hash = $1', [
+		hashToken(token)
+	]);
 }
 
 /**
