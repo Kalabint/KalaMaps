@@ -51,6 +51,12 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private lastFollowMs = 0;
 	private recenterUntilMs = 0; // a "jump to" transition is playing until this wall time
+	// Map pointer is pressed. The per-frame follow easeTo calls _stop(false) →
+	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
+	// every frame, so `dragstart` never fires and the camera can't be grabbed while
+	// following. While the pointer is down, follow() yields (below) so the gesture
+	// can develop into a real drag.
+	private pointerDown = false;
 
 	constructor(map: Map, initialViewState: ViewState) {
 		this.map = map;
@@ -141,6 +147,10 @@ export class ViewportManager {
 	): void {
 		if (!Number.isFinite(target.latitude) || !Number.isFinite(target.longitude)) return;
 		if (this.state === ViewportState.USER_INTERACTION) return;
+		// Pointer down but no drag threshold crossed yet: driving easeTo here would
+		// reset the nascent gesture (see the pointerDown field), so dragstart never
+		// fires. Yield until the press ends or becomes a drag (→ USER_INTERACTION).
+		if (this.pointerDown) return;
 		if (Date.now() - this.lastInteractionEndMs < 2000) return;
 
 		const now = Date.now();
@@ -482,6 +492,19 @@ export class ViewportManager {
 		this.map.on('pitchend', onEnd);
 		this.map.on('rotateend', onEnd);
 		this.map.on('zoomend', onEnd);
+
+		// Pause the follow loop the instant the pointer goes down — BEFORE any drag
+		// threshold — so the per-frame easeTo's _stop(false) can't reset the gesture
+		// mid-press (the real "can't steer while following" cause). Cleared on release;
+		// a real drag additionally flips into USER_INTERACTION via dragstart above.
+		const pointerDown = () => (this.pointerDown = true);
+		const pointerUp = () => (this.pointerDown = false);
+		this.map.on('mousedown', pointerDown);
+		this.map.on('touchstart', pointerDown);
+		this.map.on('mouseup', pointerUp);
+		this.map.on('touchend', pointerUp);
+		this.map.on('touchcancel', pointerUp);
+		this.map.on('dragend', pointerUp); // a drag can release off-canvas — clear here too
 	}
 
 	public destroy(): void {
