@@ -28,6 +28,7 @@
 		lng: number;
 		speed: number;
 		course: number;
+		alt: number;
 	}
 
 	const POLL_MS = 15_000;
@@ -47,6 +48,20 @@
 	let failed = $state(false);
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
 
+	// Height/elevation + speed graph — off by default, shown on toggle.
+	let showGraph = $state(false);
+
+	// Timeline scrubbing. scrubTs === null → LIVE (follow the latest fix); a number
+	// pins the marker/gauge to the nearest fix at/under that time. `dragging` gates
+	// pointermove so only an active drag scrubs.
+	let scrubTs = $state<number | null>(null);
+	let dragging = $state(false);
+	let timelineEl = $state<HTMLDivElement | null>(null);
+
+	// Refs for offsetting the map controls below the top bar (scoped to this page).
+	let topbarEl: HTMLDivElement;
+	let mapEl: HTMLDivElement | null = null;
+
 	// Track endpoint is a child of this page's own path — no need to thread the
 	// token through: /tripshare/<token> -> /tripshare/<token>/track.
 	const trackUrl = (): string =>
@@ -55,7 +70,44 @@
 	// ── Derived data ──────────────────────────────────────────────────────────
 	const latest = $derived(positions.length ? positions[positions.length - 1] : null);
 	const maxSpeed = $derived(Math.max(1, ...positions.map((p) => p.speed)));
-	const gaugeSpeed = $derived(latest ? Math.round(latest.speed) : null);
+
+	// ── Timeline ↔ position ─────────────────────────────────────────────────────
+	// Domain = the fix time-range [first fix … latest fix]; the latest fix is the
+	// "live" point at the far right. Each new WS fix pushes `domainEnd` out, so a
+	// live playhead stays pinned right while a scrubbed one keeps its absolute time.
+	const domainStart = $derived(
+		positions.length ? positions[0].ts : new Date(data.viewFrom).getTime()
+	);
+	const domainEnd = $derived(latest ? latest.ts : now);
+
+	// Nearest fix to the scrub time (binary search over ts-sorted positions);
+	// LIVE → the last fix.
+	const selectedIndex = $derived.by(() => {
+		if (positions.length === 0) return -1;
+		if (scrubTs === null) return positions.length - 1;
+		const t = scrubTs;
+		let lo = 0;
+		let hi = positions.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (positions[mid].ts < t) lo = mid + 1;
+			else hi = mid;
+		}
+		// `lo` is the first fix ≥ t; pick whichever of lo / lo-1 is closer in time.
+		if (lo > 0 && Math.abs(positions[lo - 1].ts - t) <= Math.abs(positions[lo].ts - t))
+			return lo - 1;
+		return lo;
+	});
+	const selectedPos = $derived(selectedIndex >= 0 ? positions[selectedIndex] : null);
+	const isScrubbing = $derived(scrubTs !== null);
+	const playheadFrac = $derived.by(() => {
+		if (positions.length === 0 || scrubTs === null) return 1;
+		const span = Math.max(1, domainEnd - domainStart);
+		return Math.min(1, Math.max(0, (scrubTs - domainStart) / span));
+	});
+
+	// Gauge follows the scrubbed fix while scrubbing, else the latest fix.
+	const gaugeSpeed = $derived(selectedPos ? Math.round(selectedPos.speed) : null);
 
 	const ageMs = $derived(latest ? Math.max(0, now - latest.ts) : null);
 	const isLive = $derived(ageMs !== null && ageMs < LIVE_AGE_MS);
@@ -75,7 +127,6 @@
 		return {
 			distanceKm: dist,
 			durationMs: positions[positions.length - 1].ts - positions[0].ts,
-			count: positions.length,
 			avgSpeed: sumSpeed / positions.length,
 			maxSpeed: maxSp
 		};
@@ -124,29 +175,86 @@
 						},
 						updateTriggers: { getColor: [maxSpeed, positions.length] }
 					},
-					...(latest
+					...(selectedPos
 						? [
 								{
-									id: 'latest',
+									id: 'marker',
 									type: 'ScatterplotLayer',
 									visible: true,
 									pickable: false,
 									props: {
-										data: [latest],
+										data: [selectedPos],
 										getPosition: (d: Pos) => [d.lng, d.lat],
 										getRadius: 8,
 										getFillColor: [255, 255, 255, 255],
-										getLineColor: [10, 132, 255, 235],
+										// Amber while scrubbing a past fix; blue when tracking live.
+										getLineColor: isScrubbing ? [255, 159, 10, 235] : [10, 132, 255, 235],
 										stroked: true,
 										lineWidthMinPixels: 2,
 										radiusMinPixels: 6,
 										radiusMaxPixels: 16
 									},
-									updateTriggers: { getPosition: [latest.lat, latest.lng] }
+									updateTriggers: {
+										getPosition: [selectedPos.lat, selectedPos.lng],
+										getLineColor: [isScrubbing]
+									}
 								}
 							]
 						: [])
 				]
+	);
+
+	// ── Elevation + speed graph (always computed; only rendered when toggled on) ──
+	// x-axis = cumulative distance (km), falling back to point index for a track
+	// with no real distance. Emits ready-to-draw SVG polyline point strings in a
+	// fixed 320×120 viewBox (the panel stretches it to width via preserveAspect).
+	const graphData = $derived.by(() => {
+		const n = positions.length;
+		if (n < 2) return null;
+		const xs: number[] = [];
+		let cum = 0;
+		let minAlt = Infinity;
+		let maxAlt = -Infinity;
+		let maxSp = 0;
+		for (let i = 0; i < n; i++) {
+			if (i > 0) cum += haversineKm(positions[i - 1], positions[i]);
+			xs.push(cum);
+			const a = positions[i].alt;
+			if (a < minAlt) minAlt = a;
+			if (a > maxAlt) maxAlt = a;
+			if (positions[i].speed > maxSp) maxSp = positions[i].speed;
+		}
+		if (!Number.isFinite(minAlt)) {
+			minAlt = 0;
+			maxAlt = 0;
+		}
+		const totalKm = cum;
+		const useDist = totalKm > 0.05; // ~stationary track → index the x-axis instead
+		const spTop = Math.max(1, maxSp);
+		const altSpan = Math.max(1, maxAlt - minAlt);
+		const W = 320;
+		const H = 120;
+		const padX = 6;
+		const padTop = 10;
+		const padBot = 10;
+		const plotW = W - 2 * padX;
+		const plotH = H - padTop - padBot;
+		const xAt = (i: number) => padX + (useDist ? xs[i] / totalKm : n > 1 ? i / (n - 1) : 0) * plotW;
+		const yAlt = (v: number) => padTop + (1 - (v - minAlt) / altSpan) * plotH;
+		const ySp = (v: number) => padTop + (1 - v / spTop) * plotH;
+		let altLine = '';
+		let spLine = '';
+		for (let i = 0; i < n; i++) {
+			const sep = i ? ' ' : '';
+			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(positions[i].alt).toFixed(1)}`;
+			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(positions[i].speed).toFixed(1)}`;
+		}
+		return { W, H, altLine, spLine, minAlt, maxAlt, maxSp: spTop, totalKm, useDist, xAt };
+	});
+
+	// Vertical cursor on the graph, tied to the timeline's currently selected fix.
+	const graphCursorX = $derived.by(() =>
+		graphData && selectedIndex >= 0 ? graphData.xAt(selectedIndex) : null
 	);
 
 	// ── Camera ─────────────────────────────────────────────────────────────────
@@ -198,6 +306,7 @@
 				fixTime: string;
 				speed?: number;
 				course?: number;
+				altitude?: number;
 			}[] = body.positions ?? [];
 			positions = raw
 				.map((p) => ({
@@ -205,7 +314,8 @@
 					lat: p.latitude,
 					lng: p.longitude,
 					speed: p.speed ?? 0,
-					course: p.course ?? 0
+					course: p.course ?? 0,
+					alt: p.altitude ?? 0
 				}))
 				.filter((p) => Number.isFinite(p.ts))
 				.sort((a, b) => a.ts - b.ts);
@@ -251,7 +361,8 @@
 				lng,
 				// Live frames are Traccar-native → speed in KNOTS.
 				speed: (Number(p.speed) || 0) * KNOTS_TO_KMH,
-				course: Number(p.course) || 0
+				course: Number(p.course) || 0,
+				alt: Number(p.altitude) || 0
 			});
 			lastTs = ts;
 		}
@@ -309,28 +420,89 @@
 	}
 
 	// ── Lifecycle ────────────────────────────────────────────────────────────────
-	function onMapReady(m: maplibregl.Map): () => void {
+	function onMapReady(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
+		// Tag THIS page's map container so the control-offset CSS (in the style
+		// block) can target its maplibre control corner without touching MapShell or
+		// any other route, and so the on-map UI inherits the measured offset var.
+		mapEl = container;
+		container.classList.add('tripshare-map');
+		applyCtrlOffset();
 		m.on('load', () => {
 			m.resize();
 			void loadTrack(true).then(() => connectWs());
 		});
 		return () => {
 			map = null;
+			mapEl = null;
 		};
+	}
+
+	// Offset the top-right map controls (and the on-map graph toggle) below the
+	// full-width top bar. The bar height is dynamic (it wraps on narrow screens),
+	// so measure it and publish the offset as a CSS var ON the map container —
+	// inherited by both the controls and the on-map UI, and scoped to this page
+	// since only this route sets the var + the `.tripshare-map` class.
+	function applyCtrlOffset(): void {
+		if (mapEl && topbarEl)
+			mapEl.style.setProperty('--tripshare-ctrl-top', `${topbarEl.offsetHeight + 12}px`);
 	}
 
 	onMount(() => {
 		const tick = setInterval(() => (now = Date.now()), 10_000);
+		// Re-offset the controls whenever the top bar reflows (chips wrap on resize).
+		let ro: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined' && topbarEl) {
+			ro = new ResizeObserver(() => applyCtrlOffset());
+			ro.observe(topbarEl);
+		}
 		return () => {
 			destroyed = true;
 			clearInterval(tick);
+			ro?.disconnect();
 			stopPoll();
 			if (wsRetry) clearTimeout(wsRetry);
 			ws?.close();
 			ws = null;
 		};
 	});
+
+	// ── Timeline interaction ─────────────────────────────────────────────────────
+	// Map a pointer x back to a time within the domain, then let `selectedIndex`
+	// snap it to the nearest fix. Releasing at/near the far right returns to LIVE.
+	function tsFromClientX(clientX: number): number {
+		if (!timelineEl) return domainEnd;
+		const rect = timelineEl.getBoundingClientRect();
+		const frac = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+		return domainStart + frac * Math.max(1, domainEnd - domainStart);
+	}
+	function timelinePointerDown(e: PointerEvent): void {
+		if (positions.length === 0) return;
+		dragging = true;
+		timelineEl?.setPointerCapture?.(e.pointerId);
+		scrubTs = tsFromClientX(e.clientX);
+	}
+	function timelinePointerMove(e: PointerEvent): void {
+		if (dragging) scrubTs = tsFromClientX(e.clientX);
+	}
+	function timelinePointerUp(): void {
+		if (!dragging) return;
+		dragging = false;
+		// Released at/near the far right → snap back to LIVE (follow new fixes).
+		if (playheadFrac >= 0.985) scrubTs = null;
+	}
+	function timelineKey(e: KeyboardEvent): void {
+		if (positions.length === 0) return;
+		const last = positions.length - 1;
+		let idx = selectedIndex < 0 ? last : selectedIndex;
+		if (e.key === 'ArrowRight') idx = Math.min(last, idx + 1);
+		else if (e.key === 'ArrowLeft') idx = Math.max(0, idx - 1);
+		else if (e.key === 'End') idx = last;
+		else if (e.key === 'Home') idx = 0;
+		else return;
+		e.preventDefault();
+		scrubTs = idx >= last ? null : positions[idx].ts;
+	}
 
 	// ── Formatters ───────────────────────────────────────────────────────────────
 	function haversineKm(a: Pos, b: Pos): number {
@@ -384,10 +556,138 @@
 			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} />
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} />
+
+		<!-- Elevation + speed graph toggle (hidden by default). Lives inside the map
+		     container so it inherits the same measured control-offset var. -->
+		<button
+			class="graphtoggle"
+			class:active={showGraph}
+			aria-pressed={showGraph}
+			title="Höhen- & Tempo-Diagramm"
+			onclick={() => (showGraph = !showGraph)}
+		>
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<polyline
+					points="3,17 9,11 13,14 21,5"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				/>
+				<line
+					x1="3"
+					y1="21"
+					x2="21"
+					y2="21"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+				/>
+			</svg>
+		</button>
+
+		{#if showGraph && graphData}
+			<div class="graphpanel">
+				<div class="graphhead">
+					<span class="gtitle">Höhe &amp; Tempo</span>
+					<span class="glegend">
+						<span class="gk gk-alt">Höhe</span>
+						<span class="gk gk-sp">Tempo</span>
+					</span>
+					<button class="gclose" aria-label="Diagramm schließen" onclick={() => (showGraph = false)}
+						>×</button
+					>
+				</div>
+				<svg
+					class="gsvg"
+					viewBox={`0 0 ${graphData.W} ${graphData.H}`}
+					preserveAspectRatio="none"
+					role="img"
+					aria-label="Höhe und Tempo über die Strecke"
+				>
+					<polyline
+						class="gline-alt"
+						points={graphData.altLine}
+						vector-effect="non-scaling-stroke"
+					/>
+					<polyline class="gline-sp" points={graphData.spLine} vector-effect="non-scaling-stroke" />
+					{#if graphCursorX !== null}
+						<line
+							class="gcursor"
+							x1={graphCursorX}
+							x2={graphCursorX}
+							y1="0"
+							y2={graphData.H}
+							vector-effect="non-scaling-stroke"
+						/>
+					{/if}
+				</svg>
+				<div class="gaxis">
+					<span>{graphData.useDist ? '0 km' : '0'}</span>
+					<span class="gmid"
+						>Höhe {Math.round(graphData.minAlt)}–{Math.round(graphData.maxAlt)} m · max {Math.round(
+							graphData.maxSp
+						)} km/h</span
+					>
+					<span
+						>{graphData.useDist
+							? `${graphData.totalKm.toFixed(1)} km`
+							: positions.length.toString()}</span
+					>
+				</div>
+			</div>
+		{/if}
+
+		<!-- Bottom timeline: draggable playhead + a pulsing "live" point at the far
+		     right. Container is click-through except the track/button (map stays
+		     draggable); it sits below the bottom-right gauge with no overlap. -->
+		{#if positions.length}
+			<div class="timeline">
+				<div
+					class="tl-track"
+					bind:this={timelineEl}
+					role="slider"
+					tabindex="0"
+					aria-label="Zeitleiste – Position scrubben"
+					aria-valuemin={domainStart}
+					aria-valuemax={domainEnd}
+					aria-valuenow={selectedPos ? selectedPos.ts : domainEnd}
+					onpointerdown={timelinePointerDown}
+					onpointermove={timelinePointerMove}
+					onpointerup={timelinePointerUp}
+					onpointercancel={timelinePointerUp}
+					onkeydown={timelineKey}
+				>
+					<div class="tl-fill" style={`width:${(playheadFrac * 100).toFixed(2)}%`}></div>
+					<div class="tl-live" class:on={isLive}></div>
+					<div
+						class="tl-head"
+						class:scrub={isScrubbing}
+						style={`left:${(playheadFrac * 100).toFixed(2)}%`}
+					></div>
+				</div>
+				<div class="tl-labels">
+					<span>{fmtStamp(domainStart)}</span>
+					<span class="tl-now"
+						>{isScrubbing && selectedPos
+							? `${fmtStamp(selectedPos.ts)} · ${Math.round(selectedPos.speed)} km/h`
+							: ''}</span
+					>
+					<button
+						class="tl-livebtn"
+						class:live={!isScrubbing}
+						disabled={!isScrubbing}
+						onclick={() => (scrubTs = null)}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
+					>
+				</div>
+			</div>
+		{/if}
 	{/snippet}
 
 	<div
 		class="topbar"
+		bind:this={topbarEl}
 		role="button"
 		tabindex="0"
 		title="Zur letzten Position springen"
@@ -415,11 +715,6 @@
 				</div>
 				<div class="chip">
 					<span class="val">{formatDuration(stats.durationMs)}</span><span class="lbl">Dauer</span>
-				</div>
-				<div class="chip">
-					<span class="val">{stats.count.toLocaleString('de-DE')}</span><span class="lbl"
-						>Punkte</span
-					>
 				</div>
 				<div class="chip">
 					<span class="val">{Math.round(stats.avgSpeed)}</span><span class="lbl">Ø km/h</span>
@@ -603,5 +898,252 @@
 			justify-content: space-between;
 			align-items: center;
 		}
+	}
+
+	/* ── /tripshare-scoped: push the top-right map controls below the top bar ──────
+	   `.tripshare-map` is added (in JS, onMapReady) ONLY to this page's map
+	   container, and this component's CSS only loads on this route — so this rule
+	   can never reach another page's controls. `--tripshare-ctrl-top` is the bar
+	   height, measured + set on the container; `!important` beats MapShell's
+	   ≤1023px `top: 56px` app-chrome offset (which does not apply to this
+	   chromeless view). */
+	:global(.tripshare-map .maplibregl-ctrl-top-right) {
+		top: var(--tripshare-ctrl-top, 60px) !important;
+	}
+
+	/* Graph toggle — top-left, cleared below the bar via the same inherited var. */
+	.graphtoggle {
+		position: absolute;
+		left: 12px;
+		top: var(--tripshare-ctrl-top, 60px);
+		z-index: 6;
+		width: 34px;
+		height: 34px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: none;
+		border-radius: 8px;
+		background: rgba(12, 14, 18, 0.78);
+		color: rgba(255, 255, 255, 0.9);
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+		cursor: pointer;
+	}
+	.graphtoggle:hover {
+		background: rgba(16, 19, 24, 0.9);
+	}
+	.graphtoggle.active {
+		color: #34d15b;
+		box-shadow: 0 0 0 1px rgba(52, 209, 91, 0.5);
+	}
+	.graphtoggle svg {
+		width: 20px;
+		height: 20px;
+	}
+
+	/* Graph panel — bottom-left, above the timeline; never over the top-right
+	   controls (it's bottom-left) nor the timeline (it sits above it). */
+	.graphpanel {
+		position: absolute;
+		left: 12px;
+		bottom: 58px;
+		z-index: 7;
+		width: min(440px, calc(100vw - 24px));
+		padding: 8px 10px 6px;
+		box-sizing: border-box;
+		border-radius: 10px;
+		background: rgba(12, 14, 18, 0.86);
+		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+		backdrop-filter: blur(10px);
+		-webkit-backdrop-filter: blur(10px);
+		color: rgba(255, 255, 255, 0.92);
+	}
+	.graphhead {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin-bottom: 4px;
+	}
+	.gtitle {
+		font:
+			700 12px/1.2 -apple-system,
+			BlinkMacSystemFont,
+			'Segoe UI',
+			Roboto,
+			sans-serif;
+		letter-spacing: 0.02em;
+	}
+	.glegend {
+		display: flex;
+		gap: 10px;
+		margin-left: auto;
+	}
+	.gk {
+		font-size: 10px;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		color: rgba(255, 255, 255, 0.7);
+	}
+	.gk::before {
+		content: '';
+		width: 12px;
+		height: 2px;
+		border-radius: 2px;
+	}
+	.gk-alt::before {
+		background: #ff9f0a;
+	}
+	.gk-sp::before {
+		background: #35c5f0;
+	}
+	.gclose {
+		border: none;
+		background: transparent;
+		color: rgba(255, 255, 255, 0.6);
+		font-size: 18px;
+		line-height: 1;
+		padding: 0 2px;
+		cursor: pointer;
+	}
+	.gclose:hover {
+		color: #fff;
+	}
+	.gsvg {
+		display: block;
+		width: 100%;
+		height: 120px;
+	}
+	.gline-alt {
+		fill: none;
+		stroke: #ff9f0a;
+		stroke-width: 1.6;
+		stroke-linejoin: round;
+	}
+	.gline-sp {
+		fill: none;
+		stroke: #35c5f0;
+		stroke-width: 1.6;
+		stroke-linejoin: round;
+	}
+	.gcursor {
+		stroke: rgba(255, 255, 255, 0.55);
+		stroke-width: 1;
+		stroke-dasharray: 3 3;
+	}
+	.gaxis {
+		display: flex;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 2px;
+		font-size: 10px;
+		color: rgba(255, 255, 255, 0.5);
+		font-variant-numeric: tabular-nums;
+	}
+	.gaxis .gmid {
+		color: rgba(255, 255, 255, 0.7);
+		text-align: center;
+	}
+
+	/* Bottom timeline (pinned). Click-through except the track/button so the map
+	   stays draggable; below the bottom-right gauge with no vertical overlap. */
+	.timeline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 6;
+		padding: 8px 16px 10px;
+		box-sizing: border-box;
+		background: linear-gradient(to top, rgba(12, 14, 18, 0.82), rgba(12, 14, 18, 0));
+		pointer-events: none;
+	}
+	.tl-track {
+		position: relative;
+		height: 10px;
+		border-radius: 6px;
+		background: rgba(255, 255, 255, 0.16);
+		cursor: pointer;
+		pointer-events: auto;
+		touch-action: none;
+	}
+	.tl-fill {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		border-radius: 6px;
+		background: rgba(10, 132, 255, 0.6);
+		pointer-events: none;
+	}
+	.tl-head {
+		position: absolute;
+		top: 50%;
+		width: 16px;
+		height: 16px;
+		margin-left: -8px;
+		transform: translateY(-50%);
+		border-radius: 50%;
+		background: #fff;
+		border: 2px solid rgba(10, 132, 255, 0.95);
+		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+		pointer-events: none;
+	}
+	.tl-head.scrub {
+		border-color: #ff9f0a;
+	}
+	.tl-live {
+		position: absolute;
+		right: -2px;
+		top: 50%;
+		width: 10px;
+		height: 10px;
+		margin-top: -5px;
+		border-radius: 50%;
+		background: rgba(255, 255, 255, 0.4);
+		pointer-events: none;
+	}
+	.tl-live.on {
+		background: #34d15b;
+		box-shadow: 0 0 0 0 rgba(52, 209, 91, 0.6);
+		animation: pulse 1.8s ease-out infinite;
+	}
+	.tl-labels {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 5px;
+		font-size: 11px;
+		color: rgba(255, 255, 255, 0.6);
+		font-variant-numeric: tabular-nums;
+		pointer-events: none;
+	}
+	.tl-now {
+		flex: 1 1 auto;
+		text-align: center;
+		color: #fff;
+	}
+	.tl-livebtn {
+		pointer-events: auto;
+		border: none;
+		border-radius: 6px;
+		padding: 2px 8px;
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		background: rgba(255, 255, 255, 0.1);
+		color: rgba(255, 255, 255, 0.85);
+		cursor: pointer;
+	}
+	.tl-livebtn.live {
+		color: #34d15b;
+		background: rgba(52, 209, 91, 0.12);
+	}
+	.tl-livebtn:disabled {
+		cursor: default;
 	}
 </style>

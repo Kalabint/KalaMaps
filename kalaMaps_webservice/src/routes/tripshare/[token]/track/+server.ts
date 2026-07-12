@@ -24,6 +24,8 @@ interface TrackPoint {
 	speed: number;
 	/** Heading, degrees clockwise from north (0 when Traccar omits it). */
 	course: number;
+	/** Altitude in metres (Traccar `altitude`; 0 when omitted/invalid). */
+	altitude: number;
 }
 
 /** Even-stride downsample that always keeps the first and last fix. */
@@ -81,13 +83,15 @@ export async function GET(event: RequestEvent) {
 		.map((p) => {
 			const speedKnots = Number(p?.speed);
 			const course = Number(p?.course);
+			const altitude = Number(p?.altitude);
 			return {
 				latitude: Number(p?.latitude),
 				longitude: Number(p?.longitude),
 				fixTime: String(p?.fixTime),
 				// Speed stays knots through the pipeline; the public view wants km/h.
 				speed: Number.isFinite(speedKnots) ? speedKnots * KNOTS_TO_KMH : 0,
-				course: Number.isFinite(course) ? course : 0
+				course: Number.isFinite(course) ? course : 0,
+				altitude: Number.isFinite(altitude) ? altitude : 0
 			};
 		})
 		// Drop invalid and Traccar's 0/0 "no fix" placeholder.
