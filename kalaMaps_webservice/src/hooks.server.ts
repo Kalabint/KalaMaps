@@ -18,8 +18,14 @@ startDevicePoller();
 // Public routes that don't require authentication
 const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/api/health'];
 
+// Public route SUBTREES (dynamic paths). Share tokens carry their own
+// authorization: `/api/share-tokens*` authenticates via a Traccar bearer token,
+// and `/tripshare/<token>*` is gated by the share token itself — neither uses a km session.
+const PUBLIC_PREFIXES = ['/tripshare/', '/api/share-tokens'];
+
 function isPublicRoute(pathname: string): boolean {
-	return PUBLIC_ROUTES.includes(pathname);
+	if (PUBLIC_ROUTES.includes(pathname)) return true;
+	return PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
 /**

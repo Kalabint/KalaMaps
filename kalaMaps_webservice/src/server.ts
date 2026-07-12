@@ -14,6 +14,7 @@ import {
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
 	allowedDeviceIds,
+	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { filterFrame } from './lib/shared/relayFilter.js';
@@ -147,6 +148,103 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 	}
 
+	// --- Share-token path (PUBLIC, no session) -----------------------------------
+	// A ?token=<share token> query param authenticates a share-link socket for an
+	// ANONYMOUS viewer (no km_session cookie): the server opens the upstream with its
+	// OWN service token and relays a feed scoped to the token's single device, capped
+	// at view_to. A LOGGED-IN viewer opening the same /tripshare link does NOT take
+	// this path — they authenticate with their own session below (user scope, their
+	// relay), and that session path narrows the feed to the share device (see there).
+	// So the share token is never the auth for someone who is logged in; it only ever
+	// authorizes an anonymous socket. The main app never sends ?token=.
+	const shareTokenParam = ((): string | undefined => {
+		const q = parse(req.url, true).query.token;
+		return typeof q === 'string' ? q : undefined;
+	})();
+	const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+	if (shareTokenParam && !hasSessionCookie) {
+		let share: { deviceId: number; viewTo: Date | null } | null;
+		let shareTarget: RelayTarget | null;
+		try {
+			share = await shareTokenDevice(shareTokenParam);
+			shareTarget = share ? await resolveSoleTraccarRelay() : null;
+		} catch (err) {
+			console.error(
+				`WSS: share-token upgrade error (client: ${clientIp}):`,
+				err instanceof Error ? err.message : String(err)
+			);
+			reject(socket, 500, 'Internal Server Error', clientIp);
+			return;
+		}
+		// Unknown/expired token, or no unambiguous sole upstream to relay → refuse.
+		if (!share || !shareTarget) {
+			reject(socket, 401, 'Unauthorized', clientIp);
+			return;
+		}
+		const shareAllowed = new Set<number>([share.deviceId]);
+		// A fixed-window token still gets the live feed, but capped at view_to
+		// (undefined = null view_to = live / unbounded).
+		const viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+		const relayTarget: RelayTarget = shareTarget;
+		console.log(
+			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${share.deviceId} for client ${clientIp}`
+		);
+		wss.handleUpgrade(req, socket, head, (clientWs) => {
+			let backendWs: WebSocket | null = null;
+			try {
+				backendWs = new WebSocket(
+					`${relayTarget.wsUrl}?token=${encodeURIComponent(relayTarget.serviceToken)}`
+				);
+			} catch (err) {
+				console.error(
+					`WSS: share backend connection failed (client: ${clientIp}):`,
+					err instanceof Error ? err.message : String(err)
+				);
+				clientWs.close(1011, 'Backend connection failed');
+				return;
+			}
+			// backend -> client only, filtered to the token's single device.
+			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
+				if (clientWs.readyState !== WebSocket.OPEN) return;
+				const filtered = filterFrame(toUtf8(message), shareAllowed, viewToMs);
+				if (filtered !== null) clientWs.send(filtered);
+			});
+			clientWs.on('error', (error) => {
+				console.error(`WSS: share client connection error (${clientIp}):`, error.message);
+				if (
+					backendWs &&
+					backendWs.readyState !== WebSocket.CLOSED &&
+					backendWs.readyState !== WebSocket.CLOSING
+				) {
+					backendWs.close();
+				}
+			});
+			backendWs.on('error', (error) => {
+				console.error(`WSS: share backend connection error (client: ${clientIp}):`, error.message);
+				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+					clientWs.close(1011, 'Backend connection error');
+				}
+			});
+			clientWs.on('close', (code, reason) => {
+				console.log(`WSS Share Client WS Closed: ${code} ${reason.toString()}`);
+				if (
+					backendWs &&
+					backendWs.readyState !== WebSocket.CLOSED &&
+					backendWs.readyState !== WebSocket.CLOSING
+				) {
+					backendWs.close();
+				}
+			});
+			backendWs.on('close', (code, reason) => {
+				console.log(`WSS Share Backend WS Closed: ${code} ${reason.toString()}`);
+				if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
+					clientWs.close(1000, 'Backend connection closed normally');
+				}
+			});
+		});
+		return;
+	}
+
 	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
 	const sessionToken = parseCookies(req.headers.cookie)[SESSION_COOKIE];
 	if (!sessionToken) {
@@ -161,6 +259,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	let user: Awaited<ReturnType<typeof sessionUser>>;
 	let target: RelayTarget | null;
 	let allowed: Set<number> | null;
+	// Effective device filter for the relay. Normally the user's full authz; on a
+	// /tripshare socket (?token=) it is narrowed to the share token's one device.
+	let effectiveAllowed: Set<number> | null;
+	// view_to cap for a fixed-window share token (undefined = live / unbounded).
+	let shareScopeViewToMs: number | undefined;
 	try {
 		user = await sessionUser(sessionToken);
 		if (!user) {
@@ -173,6 +276,27 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 			(await resolveSoleTraccarRelay());
 		allowed = target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null;
+
+		// A logged-in viewer opening a /tripshare link authenticates with THIS
+		// session (user scope + their relay above), not the share token — but the
+		// share view must still show only the share link's device + window, incl. the
+		// WS. So narrow the session's device authz to the share token's single device
+		// and carry its view_to cap. Admin (allowed === null = sees all) narrows to
+		// exactly that device; a scoped user narrows to it only if it's within their
+		// authz (else empty → no live data, matching "user scope"). An unknown/expired
+		// token leaves the full session scope (the /tripshare page 404s anyway).
+		effectiveAllowed = allowed;
+		shareScopeViewToMs = undefined;
+		if (shareTokenParam) {
+			const share = await shareTokenDevice(shareTokenParam);
+			if (share) {
+				effectiveAllowed =
+					allowed === null || allowed.has(share.deviceId)
+						? new Set<number>([share.deviceId])
+						: new Set<number>();
+				shareScopeViewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+			}
+		}
 	} catch (err) {
 		console.error(
 			`WSS: upgrade auth error (client: ${clientIp}):`,
@@ -198,7 +322,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 
 		console.log(
-			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}) for client ${clientIp}`
+			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}${
+				shareTokenParam
+					? `, share-scoped to devices [${[...(effectiveAllowed ?? [])].join(',')}]`
+					: ''
+			}) for client ${clientIp}`
 		);
 		let backendWs: WebSocket | null = null;
 		try {
@@ -220,7 +348,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// messages are intentionally NOT forwarded.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
-			const filtered = filterFrame(toUtf8(message), allowed);
+			const filtered = filterFrame(toUtf8(message), effectiveAllowed, shareScopeViewToMs);
 			if (filtered !== null) clientWs.send(filtered);
 		});
 

@@ -5,6 +5,7 @@ import { get } from 'svelte/store';
 import { followDevice } from '$lib/stores/shared';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 import { updateURL } from '$lib/utils/viewStateUrl';
+import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
 import { browser } from '$app/environment';
 
 const TRANSITION_DURATION = {
@@ -18,25 +19,11 @@ const TILT_ROTATION_THRESHOLD = 15;
 // /trip-replay). VM just animates whatever target it's told to. Short fixed
 // duration absorbs sub-frame jitter without adding visible lag.
 const FOLLOW_DURATION_MS = 60;
-// Heading is smoothed with a critically-damped spring (no overshoot), restored
-// from the original follow camera and stiffened a touch. ω = √K = 3 rad/s →
-// ~0.33 s time constant. This is the per-frame equivalent of the old 800 ms cubic
-// ease-per-fix: a strong low-pass that absorbs GPS-course noise and the per-fix
-// angular-velocity kinks. Raise K to chase the heading harder, lower to soften.
-const BEARING_SPRING_K = 9;
-const BEARING_SPRING_D = 2 * Math.sqrt(BEARING_SPRING_K); // critical damping
-// The heading spring's speed-up is driven by the INPUT RATE — how many genuine
-// fixes arrive per wall-second, measured inside the VM (noteInputFix). The pages
-// just signal "a fix happened"; the VM infers the Hz. Live is a few Hz and jittery,
-// replay is a steady stream, so we measure with a sliding window (averages out the
-// live variance). timeScale = inputHz / BASELINE, clamped to [1, MAX]: at/below
-// baseline (live, 1× replay) no speed-up; fast replay chases harder but is capped
-// so it stays smooth instead of twitchy.
-const INPUT_RATE_WINDOW_MS = 4000; // sliding window for measuring input Hz — wide
-// (3–5 s) so the rate (and thus the spring speed)
-// doesn't wobble with live's few-Hz jitter
-const INPUT_RATE_BASELINE_HZ = 5; // at/below this, heading runs at 1× (no speed-up)
-const HEADING_RATE_MAX = 6; // cap on heading spring speed-up — lower = smoother
+// Heading smoothing (spring constants, input-rate speed-up) lives in
+// HeadingSpring — pure math, shared with the chromeless /tripshare view.
+// Per-frame integration is capped here: follow() runs per RAF, so one call
+// never integrates more than a tenth of a second of wall time.
+const FOLLOW_FRAME_DT_MAX_S = 0.1;
 
 enum ViewportState {
 	IDLE,
@@ -61,12 +48,15 @@ export class ViewportManager {
 	private lastInteractionEndMs = 0;
 	private lastFedDeviceLat: number | null = null;
 	private lastFedDeviceLng: number | null = null;
-	private followBearingDeg: number | null = null; // spring-smoothed heading
-	private followBearingVelDeg = 0; // bearing spring velocity (deg/s)
+	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private lastFollowMs = 0;
-	private fixWallTimes: number[] = []; // wall times of recent fixes (input-rate window)
-	private inputRateHz = 0; // measured input rate (fixes/sec)
 	private recenterUntilMs = 0; // a "jump to" transition is playing until this wall time
+	// Map pointer is pressed. The per-frame follow easeTo calls _stop(false) →
+	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
+	// every frame, so `dragstart` never fires and the camera can't be grabbed while
+	// following. While the pointer is down, follow() yields (below) so the gesture
+	// can develop into a real drag.
+	private pointerDown = false;
 
 	constructor(map: Map, initialViewState: ViewState) {
 		this.map = map;
@@ -125,27 +115,20 @@ export class ViewportManager {
 	private resetFollowSmoothing(): void {
 		this.lastFedDeviceLat = null;
 		this.lastFedDeviceLng = null;
-		this.followBearingDeg = null;
-		this.followBearingVelDeg = 0;
+		this.headingSpring.reset();
 		this.lastFollowMs = 0;
-		this.fixWallTimes = [];
-		this.inputRateHz = 0;
 		this.recenterUntilMs = 0;
 	}
 
 	/**
 	 * Signal that a genuine new fix arrived (live: per WS fix for the followed
-	 * device; replay: per path point the playhead crosses). The VM infers the input
-	 * rate from the cadence of these calls — a sliding window over wall time, which
-	 * averages out live's few-Hz jitter while tracking replay's steady stream. Pages
-	 * pass no rate/speed value; only the event.
+	 * device; replay: per path point the playhead crosses). The heading spring
+	 * infers the input rate from the cadence of these calls — a sliding window
+	 * over wall time, which averages out live's few-Hz jitter while tracking
+	 * replay's steady stream. Pages pass no rate/speed value; only the event.
 	 */
 	public noteInputFix(): void {
-		const now = Date.now();
-		this.fixWallTimes.push(now);
-		const cutoff = now - INPUT_RATE_WINDOW_MS;
-		while (this.fixWallTimes.length && this.fixWallTimes[0] < cutoff) this.fixWallTimes.shift();
-		this.inputRateHz = this.fixWallTimes.length * (1000 / INPUT_RATE_WINDOW_MS);
+		this.headingSpring.noteInputFix();
 	}
 
 	/**
@@ -164,6 +147,10 @@ export class ViewportManager {
 	): void {
 		if (!Number.isFinite(target.latitude) || !Number.isFinite(target.longitude)) return;
 		if (this.state === ViewportState.USER_INTERACTION) return;
+		// Pointer down but no drag threshold crossed yet: driving easeTo here would
+		// reset the nascent gesture (see the pointerDown field), so dragstart never
+		// fires. Yield until the press ends or becomes a drag (→ USER_INTERACTION).
+		if (this.pointerDown) return;
 		if (Date.now() - this.lastInteractionEndMs < 2000) return;
 
 		const now = Date.now();
@@ -189,39 +176,21 @@ export class ViewportManager {
 			typeof target.course === 'number' &&
 			Number.isFinite(target.course);
 
-		// Critically-damped spring drives the camera bearing toward the target heading
-		// — smooth ease-in-out, no overshoot. Seed from the current camera bearing on a
-		// resume so it eases in from where the camera is. The spring runs faster when
-		// fixes arrive faster (inputRateHz, measured in the VM) so the heading keeps up
-		// at high replay speed, capped so it isn't twitchy. Substepped for stability.
+		// HeadingSpring (critically damped) drives the camera bearing toward the
+		// target heading — smooth ease-in-out, no overshoot. Seed from the current
+		// camera bearing on a resume so it eases in from where the camera is. The
+		// spring runs faster when fixes arrive faster (input rate from the
+		// noteInputFix cadence) so the heading keeps up at high replay speed,
+		// capped so it isn't twitchy.
 		let bearing: number | undefined;
 		if (shouldRotate) {
-			if (this.followBearingDeg === null || resuming) {
-				this.followBearingDeg = this.map.getBearing();
-				this.followBearingVelDeg = 0;
-			} else {
-				const timeScale = Math.max(
-					1,
-					Math.min(this.inputRateHz / INPUT_RATE_BASELINE_HZ, HEADING_RATE_MAX)
-				);
-				let remaining = Math.min(rawDt, 0.1) * timeScale;
-				const STEP = 0.02;
-				let guard = 128;
-				while (remaining > 1e-4 && guard-- > 0) {
-					const dt = Math.min(remaining, STEP);
-					const err = ((target.course! - this.followBearingDeg + 540) % 360) - 180;
-					const accel = BEARING_SPRING_K * err - BEARING_SPRING_D * this.followBearingVelDeg;
-					this.followBearingVelDeg += accel * dt;
-					this.followBearingDeg =
-						(this.followBearingDeg + this.followBearingVelDeg * dt + 360) % 360;
-					remaining -= dt;
-				}
-			}
-			bearing = this.followBearingDeg;
+			bearing =
+				!this.headingSpring.isSeeded || resuming
+					? this.headingSpring.seed(this.map.getBearing())
+					: this.headingSpring.step(target.course!, Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S));
 		} else {
 			// Not rotating → forget the spring state so it re-seeds next time.
-			this.followBearingDeg = null;
-			this.followBearingVelDeg = 0;
+			this.headingSpring.resetBearing();
 		}
 
 		const viewState: Partial<ViewState> = {
@@ -523,6 +492,19 @@ export class ViewportManager {
 		this.map.on('pitchend', onEnd);
 		this.map.on('rotateend', onEnd);
 		this.map.on('zoomend', onEnd);
+
+		// Pause the follow loop the instant the pointer goes down — BEFORE any drag
+		// threshold — so the per-frame easeTo's _stop(false) can't reset the gesture
+		// mid-press (the real "can't steer while following" cause). Cleared on release;
+		// a real drag additionally flips into USER_INTERACTION via dragstart above.
+		const pointerDown = () => (this.pointerDown = true);
+		const pointerUp = () => (this.pointerDown = false);
+		this.map.on('mousedown', pointerDown);
+		this.map.on('touchstart', pointerDown);
+		this.map.on('mouseup', pointerUp);
+		this.map.on('touchend', pointerUp);
+		this.map.on('touchcancel', pointerUp);
+		this.map.on('dragend', pointerUp); // a drag can release off-canvas — clear here too
 	}
 
 	public destroy(): void {
