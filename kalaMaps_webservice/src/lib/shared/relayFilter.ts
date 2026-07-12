@@ -6,7 +6,7 @@
 
 export interface TraccarFrame {
 	devices?: Array<{ id?: unknown }>;
-	positions?: Array<{ deviceId?: unknown }>;
+	positions?: Array<{ deviceId?: unknown; fixTime?: unknown }>;
 	events?: Array<{ deviceId?: unknown }>;
 }
 
@@ -18,7 +18,13 @@ export interface TraccarFrame {
  * Returns the JSON string to forward, or null when nothing in the frame is
  * visible to this viewer (caller sends nothing) or the input is not valid JSON.
  */
-export function filterFrame(raw: string, allowed: Set<number> | null): string | null {
+export function filterFrame(
+	raw: string,
+	allowed: Set<number> | null,
+	maxFixTimeMs?: number
+): string | null {
+	// `maxFixTimeMs` caps a windowed share's live feed at its view_to (positions
+	// past it are dropped). Existing callers pass it undefined → unchanged behaviour.
 	if (allowed === null) return raw;
 	let data: TraccarFrame;
 	try {
@@ -38,7 +44,14 @@ export function filterFrame(raw: string, allowed: Set<number> | null): string | 
 		}
 	}
 	if (Array.isArray(data.positions)) {
-		const p = data.positions.filter((x) => allowed.has(idOf(x, 'deviceId')));
+		const p = data.positions.filter((x) => {
+			if (!allowed.has(idOf(x, 'deviceId'))) return false;
+			if (maxFixTimeMs !== undefined) {
+				const ft = Date.parse(String((x as Record<string, unknown>).fixTime ?? ''));
+				if (!Number.isFinite(ft) || ft > maxFixTimeMs) return false;
+			}
+			return true;
+		});
 		if (p.length) {
 			out.positions = p;
 			any = true;

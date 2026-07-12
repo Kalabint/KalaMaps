@@ -163,11 +163,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	})();
 	const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
 	if (shareTokenParam && !hasSessionCookie) {
-		let shareDeviceId: number | null;
+		let share: { deviceId: number; viewTo: Date | null } | null;
 		let shareTarget: RelayTarget | null;
 		try {
-			shareDeviceId = await shareTokenDevice(shareTokenParam);
-			shareTarget = shareDeviceId !== null ? await resolveSoleTraccarRelay() : null;
+			share = await shareTokenDevice(shareTokenParam);
+			shareTarget = share ? await resolveSoleTraccarRelay() : null;
 		} catch (err) {
 			console.error(
 				`WSS: share-token upgrade error (client: ${clientIp}):`,
@@ -177,14 +177,17 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			return;
 		}
 		// Unknown/expired token, or no unambiguous sole upstream to relay → refuse.
-		if (shareDeviceId === null || !shareTarget) {
+		if (!share || !shareTarget) {
 			reject(socket, 401, 'Unauthorized', clientIp);
 			return;
 		}
-		const shareAllowed = new Set<number>([shareDeviceId]);
+		const shareAllowed = new Set<number>([share.deviceId]);
+		// A fixed-window token still gets the live feed, but capped at view_to
+		// (undefined = null view_to = live / unbounded).
+		const viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
 		const relayTarget: RelayTarget = shareTarget;
 		console.log(
-			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${shareDeviceId} for client ${clientIp}`
+			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${share.deviceId} for client ${clientIp}`
 		);
 		wss.handleUpgrade(req, socket, head, (clientWs) => {
 			let backendWs: WebSocket | null = null;
@@ -203,7 +206,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			// backend -> client only, filtered to the token's single device.
 			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 				if (clientWs.readyState !== WebSocket.OPEN) return;
-				const filtered = filterFrame(toUtf8(message), shareAllowed);
+				const filtered = filterFrame(toUtf8(message), shareAllowed, viewToMs);
 				if (filtered !== null) clientWs.send(filtered);
 			});
 			clientWs.on('error', (error) => {
