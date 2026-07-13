@@ -140,9 +140,9 @@
 	</div>
 	<p class="ch-sub">
 		Identity (name, ID) is owned by Traccar and shown read-only. What KalaMaps owns is data policy —
-		which pipelines each device flows into. Admin decides if a gate is even allowed (the data-heavy
-		ingestor especially); users opt their own devices in among what's allowed. Switching a gate off
-		purges that device's data for it. Workers honour the policy at run start (snapshot rule).
+		which pipelines each device flows into. A locked gate is admin-only: users can move it in
+		neither direction. Unlocked, users decide for their own devices. Switching a gate off purges
+		that device's data for it. Workers honour the policy at run start (snapshot rule).
 	</p>
 
 	{#if errorMsg}
@@ -189,8 +189,8 @@
 									class:open={data.optInAllowed.h3}
 									class:closed={!data.optInAllowed.h3}
 									title={data.optInAllowed.h3
-										? 'Allowed — click to forbid opt-in'
-										: 'Forbidden — click to allow opt-in'}
+										? 'Users may change this gate — click to lock it to admins'
+										: 'Admin-only — click to let users change it'}
 									on:click={() => toggleGlobalGate('h3')}
 								>
 									<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
@@ -254,13 +254,15 @@
 											class="toggle sm"
 											class:behind={(p?.h3 ?? 'off') === 'behind'}
 											class:fresh={(p?.h3 ?? 'off') === 'fresh'}
-											class:dis={!d.h3 && !data.optInAllowed.h3 && !data.isAdmin}
-											title="h3 ingest: {p?.h3 ?? 'off'}"
+											class:dis={!data.optInAllowed.h3 && !data.isAdmin}
+											title={!data.optInAllowed.h3 && !data.isAdmin
+												? 'Admin-locked — ask an admin to change it'
+												: `h3 ingest: ${p?.h3 ?? 'off'}`}
 										>
 											<input
 												type="checkbox"
 												checked={d.h3}
-												disabled={busy || (!d.h3 && !data.optInAllowed.h3 && !data.isAdmin)}
+												disabled={busy || (!data.optInAllowed.h3 && !data.isAdmin)}
 												on:change={() => toggleGate(d, 'h3', d.h3)}
 											/>
 											<span class="track"></span><span class="thumb"></span>
@@ -304,8 +306,8 @@
 			<span class="material-icons">delete_sweep</span>
 			<span>
 				Toggling a gate <b>off purges</b> that device's data for that pipeline — a
-				<code>purge_device</code> job is enqueued. Re-opting-in rebuilds from raw. The admin forbidding
-				opt-in stops new opt-ins but does not auto-purge existing data.
+				<code>purge_device</code> job is enqueued. Re-opting-in rebuilds from raw. Locking a gate freezes
+				it where it stands: users can no longer move it either way, and nothing is purged.
 			</span>
 		</div>
 	</div>

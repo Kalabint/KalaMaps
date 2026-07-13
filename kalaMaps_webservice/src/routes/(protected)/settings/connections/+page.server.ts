@@ -7,7 +7,7 @@ import {
 	deleteConnection,
 	getDataSource
 } from '$lib/server/connections';
-import { syncServerDevices, setCoverage } from '$lib/server/devices';
+import { syncServerDevices, setCoverage, setProcessingFlag } from '$lib/server/devices';
 import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
@@ -152,15 +152,22 @@ export const actions: Actions = {
 			.getAll('deviceIds')
 			.map((v) => parseInt(String(v)))
 			.filter((n) => Number.isInteger(n));
+
+		// The h3 opt-in rides along with the coverage choice. No lock check: that lock
+		// governs USER mutability, and requireAdmin above means the actor is an admin.
+		const h3 = form.get('h3') === 'on';
+
 		for (const id of deviceIds) {
 			await setCoverage(serverId, id, mode);
+			if (h3) await setProcessingFlag(serverId, id, 'h3', true);
 		}
 		await audit(admin, 'devices-coverage-bulk', `connection:${serverId}`, {
 			mode,
-			count: deviceIds.length
+			count: deviceIds.length,
+			h3
 		});
 		const windowDays =
 			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
-		return { coverageApplied: deviceIds.length, coverageMode: mode, windowDays };
+		return { coverageApplied: deviceIds.length, coverageMode: mode, windowDays, h3Applied: h3 };
 	}
 };

@@ -23,6 +23,13 @@
 	};
 	let registering = false;
 
+	$: oidcAvailable =
+		!data.needsSetup && !!data.oidcEnabled && !!data.oidcAuthUrl && !!data.oidcClientId;
+	// Nothing on this page can log anyone in: no account holds a usable password,
+	// self-registration is off, and Traccar OIDC is disabled or unreachable.
+	$: noLoginMethod =
+		!data.needsSetup && !data.localLoginAvailable && !data.registrationEnabled && !oidcAvailable;
+
 	onMount(() => {
 		// Check for error message in URL parameter
 		const urlParams = new URLSearchParams(window.location.search);
@@ -144,7 +151,7 @@
 					Back to sign in
 				</button>
 			</form>
-		{:else}
+		{:else if data.localLoginAvailable}
 			<form class="login-form" method="POST" action="?/login" use:enhance={trackSubmit}>
 				<input type="hidden" name="redirect" value={$page.url.searchParams.get('redirect') ?? ''} />
 				<input
@@ -173,10 +180,27 @@
 					</button>
 				{/if}
 			</form>
+		{:else if data.registrationEnabled}
+			<p class="setup-note">
+				No account can sign in with a password yet — create one to get started.
+			</p>
+			<button class="login-button" type="button" on:click={() => (registering = true)}>
+				Create an account
+			</button>
 		{/if}
 
-		{#if !data.needsSetup && data?.oidcEnabled && data?.oidcAuthUrl && data?.oidcClientId}
-			<div class="divider"><span>or</span></div>
+		{#if noLoginMethod}
+			<p class="setup-note">
+				No login method is available: no account holds a usable password, self-registration is off,
+				and Traccar sign-in is disabled or unreachable. Restoring access takes a database-side
+				change — re-enable an account, or set a password on one.
+			</p>
+		{/if}
+
+		{#if oidcAvailable}
+			{#if data.localLoginAvailable || data.registrationEnabled}
+				<div class="divider"><span>or</span></div>
+			{/if}
 			<button class="oidc-button" on:click={handleOidcLogin} type="button">
 				<svg
 					xmlns="http://www.w3.org/2000/svg"

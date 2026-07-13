@@ -129,7 +129,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		key: 'fuposta.opt_in_allowed',
 		type: 'boolean',
 		default: true,
-		description: 'May users opt devices into h3 ingestion at all (data-heavy).',
+		description:
+			'May users move the h3 gate on their own devices, in either direction. Off = admin-only: users can neither opt in nor opt out (the ingestor is data-heavy and opting out purges). Admins are never bound by it.',
 		consumer: 'fuposta'
 	}
 ];
