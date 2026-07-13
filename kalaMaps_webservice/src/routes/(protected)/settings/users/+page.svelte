@@ -24,7 +24,7 @@
 	<title>KalaMaps - Users</title>
 </svelte:head>
 
-<div class="users-page">
+<div class="settings-content users-page">
 	<h1>Users</h1>
 
 	<section class="create-section">
@@ -58,7 +58,7 @@
 		{#if form && 'deleteError' in form && form.deleteError}
 			<p class="form-error">{form.deleteError}</p>
 		{/if}
-		<div class="tscroll">
+		<div class="tscroll km-scroll">
 			<table>
 				<thead>
 					<tr>
@@ -198,8 +198,9 @@
 	/* Dark theme: the whole app shell is dark (body #eee on a dark page). This page
 	   uses the same --km-* tokens the rest of /settings does (defined in settings.css
 	   on .settings-layout). No separate light mode exists — these are the only styles. */
+	/* Width, centring and edge padding come from .settings-content (settings.css),
+	   same as every other settings page — this class only carries what is local. */
 	.users-page {
-		max-width: 960px;
 		color: var(--km-text);
 	}
 
@@ -401,11 +402,6 @@
 	}
 
 	@media (max-width: 1023px) {
-		/* This page has no .settings-content wrapper — give it its own edge padding */
-		.users-page {
-			padding: 12px 12px 24px;
-			box-sizing: border-box;
-		}
 		.field-row input[type='text'],
 		.field-row input[type='password'] {
 			flex: 1 1 100%;

@@ -17,6 +17,7 @@
 }
 .km-scroll::-webkit-scrollbar {
 	width: 6px;
+	height: 6px; /* horizontal bars too — the settings tables scroll sideways */
 }
 .km-scroll::-webkit-scrollbar-track {
 	background: transparent;

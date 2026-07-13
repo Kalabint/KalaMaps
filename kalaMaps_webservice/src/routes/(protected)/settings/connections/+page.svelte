@@ -108,7 +108,7 @@
 	<title>KalaMaps - Connections</title>
 </svelte:head>
 
-<div class="page">
+<div class="settings-content page">
 	<header>
 		<h1>Connections</h1>
 		<p class="sub">
@@ -387,10 +387,7 @@
 </div>
 
 <style>
-	.page {
-		max-width: 760px;
-		padding: 1.5rem;
-	}
+	/* Width, centring and edge padding come from .settings-content (settings.css). */
 	h1 {
 		margin: 0 0 0.25rem;
 	}
@@ -631,9 +628,6 @@
 	}
 
 	@media (max-width: 1023px) {
-		.page {
-			padding: 1rem 0.75rem 2rem;
-		}
 		/* Connection rows wrap: dot + ident on the first line, meta and actions
 		   each on their own full-width line below. */
 		.row {

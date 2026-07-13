@@ -50,7 +50,7 @@
 	<title>KalaMaps - Share-Links</title>
 </svelte:head>
 
-<div class="shares-page">
+<div class="settings-content shares-page">
 	<h1>Share-Links</h1>
 	<p class="sub">
 		Alle ausgestellten Freigabe-Links: ein schreibgeschützter Zugriff auf die Spur <em>eines</em>
@@ -142,7 +142,7 @@
 	{#if data.shares.length === 0}
 		<p class="empty">Noch keine Share-Links ausgestellt.</p>
 	{:else}
-		<div class="tscroll">
+		<div class="tscroll km-scroll">
 			<table>
 				<thead>
 					<tr>
@@ -251,9 +251,9 @@
 </div>
 
 <style>
-	/* Same --km-* tokens as the rest of /settings (defined on .settings-layout). */
+	/* Same --km-* tokens as the rest of /settings (defined on .settings-layout).
+	   Width, centring and edge padding come from .settings-content (settings.css). */
 	.shares-page {
-		max-width: 1000px;
 		color: var(--km-text);
 	}
 
@@ -565,10 +565,6 @@
 	}
 
 	@media (max-width: 1023px) {
-		.shares-page {
-			padding: 12px 12px 24px;
-			box-sizing: border-box;
-		}
 		.fld {
 			flex: 1 1 100%;
 			min-width: 0;
