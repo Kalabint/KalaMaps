@@ -74,13 +74,12 @@ describe('ViewportManager Priority System', () => {
 	});
 
 	it('should allow higher priority to interrupt lower priority', () => {
-		// DEVICE_FOLLOW moves use the short easeTo mover, not flyTo
 		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
 
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
 		expect(mockMap.stop).toHaveBeenCalled();
-		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(2);
 	});
 
 	it('should enqueue URL sync during user interaction', () => {
@@ -93,12 +92,19 @@ describe('ViewportManager Priority System', () => {
 	});
 
 	it('should ignore lower priority requests', () => {
-		// DEVICE_FOLLOW moves use the short easeTo mover, not flyTo
 		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
-		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
 
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.URL_SYNC);
-		expect(mockMap.easeTo).toHaveBeenCalledTimes(1);
-		expect(mockMap.flyTo).not.toHaveBeenCalled();
+		expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+	});
+
+	// goTo is the transition mover (flyTo) only. The follow path never routes through
+	// it: it drives jumpTo per frame. easeTo was the fixed-duration low-pass whose lag
+	// grew with playback speed — it is gone, and must not come back.
+	it('never uses easeTo', () => {
+		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
+		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
+		expect(mockMap.easeTo).not.toHaveBeenCalled();
 	});
 });

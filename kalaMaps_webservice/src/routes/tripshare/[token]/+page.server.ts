@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { PageServerLoad } from './$types';
 import { validateShareToken } from '$lib/server/security/shareToken';
 import { audit } from '$lib/server/security/audit';
-import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
 
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
@@ -43,6 +43,8 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress }
 	return {
 		deviceId: scope.deviceId,
 		viewFrom: scope.viewFrom.toISOString(),
-		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null
+		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
+		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
+		layerConfig: await getLayerConfig()
 	};
 };

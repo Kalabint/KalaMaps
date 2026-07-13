@@ -11,6 +11,8 @@
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
+	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -20,14 +22,7 @@
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import type { SessionUser } from '$lib/types';
 
-	interface Position {
-		ts: number;
-		lat: number;
-		lng: number;
-		speed: number;
-		course: number;
-		alt: number;
-	}
+	type Position = TrackPoint;
 	interface PathSegment {
 		idx: number;
 		path: number[][];
@@ -105,114 +100,60 @@
 	let loadError = '';
 	let maxSpeed = 1;
 	let detail = '';
-	let loadedBracket = -1;
 
-	function zoomBracket(zoom: number): number {
-		const idx = data.layerConfig.findIndex((l: LayerConfig) => zoom < l.maxZoom);
-		return idx === -1 ? data.layerConfig.length : idx;
-	}
-
-	const COARSE_ZOOM = 4;
-	const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
-	const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
-
-	let coarsePositions: Position[] = [];
-	let innerFromTs = 0;
-	let innerToTs = 0;
-	let innerLoading = false;
-
-	function mergePositions(
-		coarse: Position[],
-		fine: Position[],
-		fromTs: number,
-		toTs: number
-	): Position[] {
-		const outside = coarse.filter((p) => p.ts < fromTs || p.ts > toTs);
-		return [...outside, ...fine].sort((a, b) => a.ts - b.ts);
-	}
-
-	// ── Fetch ─────────────────────────────────────────────────────────────────
-	let overviewController: AbortController | null = null;
-	let innerController: AbortController | null = null;
-	let zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 	let map: maplibregl.Map | null = null;
 
-	async function loadOverview() {
-		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
-		if (!ref) return;
-		if (overviewController) overviewController.abort();
-		overviewController = new AbortController();
+	function maxSpeedOf(list: Position[]): number {
+		let m = 1;
+		for (const p of list) if (p.speed > m) m = p.speed;
+		return m;
+	}
+
+	// Coarse overview + fine inner windows via the shared LOD loader (same
+	// machinery as /tripshare); this page only supplies its endpoint + sink.
+	const loader = new LodTrackLoader({
+		layerConfig: data.layerConfig,
+		fetchWindow: async (from, to, zoom, signal) => {
+			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+			if (!ref) throw new Error('No device selected');
+			const res = await fetch(
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+				{ credentials: 'include', signal }
+			);
+			if (!res.ok) throw new Error(await res.text());
+			const body = await res.json();
+			return { positions: body.positions, detail: body.metadata.detail };
+		},
+		onData: (pos, det) => {
+			positions = pos;
+			detail = det;
+			maxSpeed = maxSpeedOf(pos);
+			snapToTimestamp(playheadTs);
+		}
+	});
+
+	async function loadAll() {
 		loading = true;
 		loadError = '';
 		try {
-			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(tStart.toISOString())}&to=${encodeURIComponent(tEnd.toISOString())}&zoom=${COARSE_ZOOM}`,
-				{ credentials: 'include', signal: overviewController.signal }
-			);
-			if (!res.ok) {
-				loadError = await res.text();
-				return;
-			}
-			const body = await res.json();
-
-			coarsePositions = body.positions;
-			positions = coarsePositions;
-			maxSpeed = Math.max(1, ...positions.map((p: Position) => p.speed));
-			detail = body.metadata.detail;
-			loadedBracket = zoomBracket(COARSE_ZOOM);
-
+			const pos = await loader.loadOverview(tStart, tEnd);
+			if (pos === null) return; // superseded by a newer load
 			currentIndex = 0;
-			playheadTs = positions[0]?.ts ?? 0;
-			interpPos = positions[0] ?? null;
+			playheadTs = pos[0]?.ts ?? 0;
+			clock.seek(playheadTs);
+			interpPos = pos[0] ?? null;
 			fitMap();
+			if (pos.length > 0) loader.requestInner(playheadTs || tStart.getTime(), mapZoom());
 		} catch (e) {
-			if (e instanceof Error && e.name === 'AbortError') return;
 			loadError = e instanceof Error ? e.message : String(e);
 		} finally {
 			loading = false;
 		}
 	}
 
-	async function loadInner(cursorTs: number, zoom?: number) {
-		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
-		if (!ref || coarsePositions.length === 0) return;
-		if (innerController) innerController.abort();
-		innerController = new AbortController();
-		innerLoading = true;
-
-		const z = zoom ?? Math.round(map?.getZoom() ?? 14);
-		const from = new Date(Math.max(tStart.getTime(), cursorTs - INNER_WINDOW_MS));
-		const to = new Date(Math.min(tEnd.getTime(), cursorTs + INNER_WINDOW_MS));
-		innerFromTs = from.getTime();
-		innerToTs = to.getTime();
-
-		try {
-			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${z}`,
-				{ credentials: 'include', signal: innerController.signal }
-			);
-			if (!res.ok) return;
-			const body = await res.json();
-			const fine: Position[] = body.positions;
-
-			detail = body.metadata.detail;
-			maxSpeed = Math.max(1, ...coarsePositions.map((p) => p.speed), ...fine.map((p) => p.speed));
-			positions = mergePositions(coarsePositions, fine, innerFromTs, innerToTs);
-			snapToTimestamp(playheadTs);
-		} catch (e) {
-			if (e instanceof Error && e.name === 'AbortError') return;
-		} finally {
-			innerLoading = false;
-		}
-	}
-
-	async function loadAll() {
-		innerFromTs = 0;
-		innerToTs = 0;
-		coarsePositions = [];
-		await loadOverview();
-		if (positions.length > 0) loadInner(playheadTs || tStart.getTime());
+	function mapZoom(): number {
+		return map?.getZoom() ?? 14;
 	}
 
 	function fitMap() {
@@ -229,19 +170,33 @@
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────
+	// The playhead advance (speed ×, gap fast-forward, crossing signals) lives in
+	// the shared PlaybackClock; this page mirrors its per-frame state into the
+	// reactive vars the template binds to.
 	let currentIndex = 0;
 	let playing = false;
 	let speedMult = 1;
-	// Gap fast-forward: a segment longer than GAP_MIN_MS counts as a data gap (device not
-	// reporting). When skipGaps is on, it is crossed in at most GAP_MAX_WALL_MS of wall-clock
-	// regardless of speedMult — but never slower than the user's chosen speed.
 	let skipGaps = true;
-	const GAP_MIN_MS = 60 * 1000;
-	const GAP_MAX_WALL_MS = 15 * 1000;
 	let playheadTs = 0;
-	let lastTickAt: number | null = null;
-	let rafHandle: number | null = null;
 	let interpPos: Position | null = null;
+
+	const clock = new PlaybackClock({
+		positions: () => positions,
+		onFrame: (ts, idx, crossed) => {
+			playheadTs = ts;
+			currentIndex = idx;
+			interpPos = interpolate(idx, ts);
+			// Each crossed point is a genuine fix — lets the VM measure the input
+			// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
+			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
+			loader.maybeAdvance(ts, mapZoom());
+		},
+		onEnd: () => {
+			playing = false;
+		}
+	});
+	$: clock.speedMult = speedMult;
+	$: clock.skipGaps = skipGaps;
 
 	function snapToTimestamp(ts: number) {
 		if (!positions.length) return;
@@ -264,6 +219,7 @@
 		}
 		currentIndex = result;
 		playheadTs = positions[result].ts;
+		clock.seek(playheadTs);
 		interpPos = positions[result];
 	}
 
@@ -282,69 +238,15 @@
 		};
 	}
 
-	function tick(now: number) {
-		if (!playing) return;
-		if (lastTickAt !== null) {
-			let mult = speedMult;
-			if (skipGaps) {
-				const b = positions[currentIndex + 1];
-				const seg = b ? b.ts - positions[currentIndex].ts : 0;
-				// The multiplier that covers `seg` within the budget is seg / budget; take the
-				// larger so a gap caps at GAP_MAX_WALL_MS without ever slowing normal playback.
-				if (seg > GAP_MIN_MS) mult = Math.max(speedMult, seg / GAP_MAX_WALL_MS);
-			}
-			playheadTs += (now - lastTickAt) * mult;
-
-			while (currentIndex < positions.length - 1 && positions[currentIndex + 1].ts <= playheadTs) {
-				currentIndex++;
-				// Each crossed point is a genuine fix — lets the VM measure the input
-				// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
-				if (followMode) viewportManager?.noteInputFix();
-			}
-
-			interpPos = interpolate(currentIndex, playheadTs);
-
-			if (currentIndex >= positions.length - 1) {
-				stopPlay();
-				return;
-			}
-
-			if (
-				!innerLoading &&
-				innerToTs < tEnd.getTime() &&
-				playheadTs > innerToTs - INNER_ADVANCE_MS
-			) {
-				loadInner(playheadTs);
-			}
-
-			if (followMode && interpPos) {
-				const snapZoom = !followDidSnap && map && map.getZoom() < 14 ? 15 : undefined;
-				if (snapZoom !== undefined) followDidSnap = true;
-				// Shared interpolator gives an angle-smoothed (non-stepping) heading,
-				// same as live /map. Sample lagged so the camera trails the path.
-				const cam = interpolateFix(positions, playheadTs - CAM_LAG_PATH_MS);
-				if (cam) viewportManager?.follow(cam, snapZoom);
-			}
-		}
-		lastTickAt = now;
-		rafHandle = requestAnimationFrame(tick);
-	}
-
 	function startPlay() {
 		if (positions.length < 2) return;
-		playing = true;
-		playheadTs = positions[currentIndex].ts;
-		lastTickAt = null;
-		rafHandle = requestAnimationFrame(tick);
+		clock.play(positions[currentIndex].ts);
+		playing = clock.playing;
 	}
 
 	function stopPlay() {
+		clock.pause();
 		playing = false;
-		if (rafHandle) {
-			cancelAnimationFrame(rafHandle);
-			rafHandle = null;
-		}
-		lastTickAt = null;
 	}
 
 	function togglePlay() {
@@ -353,31 +255,19 @@
 	}
 
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
-	// Interaction detection is NOT tracked here — ViewportManager is the single
-	// camera authority and already yields while the user is interacting. The page
-	// just feeds it a target every frame; VPM decides whether to honor it.
+	// The ViewportManager owns the whole follow path (per-frame loop, heading
+	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage).
+	// This page only hands it a target source: the shared interpolator sampled
+	// at (playhead - lag), so the camera trails the path — turns lag, bearing
+	// changes lag, no whip-around. Same source shape as /tripshare's play mode.
 	let followMode = false;
-	let followDidSnap = false;
 	let viewportManager: ViewportManager | null = null;
-
-	// Camera lags the playhead by this much of PATH TIME (so at speedMult=10 the camera
-	// is 80ms wall-clock behind; at 1× it is 800ms). Causes the camera to follow the
-	// actual path with a slight delay — turns lag, bearing changes lag, no whip-around.
-	const CAM_LAG_PATH_MS = 800;
 
 	function enableFollow() {
 		followMode = true;
-		followDidSnap = false;
-		const pos = interpPos ?? positions[currentIndex];
-		if (pos && map) {
-			const cam = interpolateFix(positions, pos.ts) ?? {
-				latitude: pos.lat,
-				longitude: pos.lng,
-				course: pos.course,
-				speed: pos.speed
-			};
-			viewportManager?.follow(cam);
-		}
+		viewportManager?.beginFollow(() =>
+			positions.length ? interpolateFix(positions, clock.playheadTs - CAM_LAG_PATH_MS) : null
+		);
 	}
 
 	function disableFollow() {
@@ -516,28 +406,16 @@
 
 	function setupMap(m: maplibregl.Map): () => void {
 		map = m;
-		viewportManager = new ViewportManager(m, initialViewState);
+		viewportManager = new ViewportManager(m, initialViewState, {
+			engageZoomMin: 15,
+			onFollowDisengage: () => (followMode = false)
+		});
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
+		// Zoom-bracket changes → refetch the inner window (debounced in the loader).
 		m.on('zoom', () => {
-			if (!map || coarsePositions.length === 0) return;
-			const z = Math.round(map.getZoom());
-			if (zoomBracket(z) === loadedBracket) {
-				if (zoomDebounce) {
-					clearTimeout(zoomDebounce);
-					zoomDebounce = null;
-				}
-				return;
-			}
-			if (zoomDebounce) return;
-			zoomDebounce = setTimeout(() => {
-				zoomDebounce = null;
-				if (map) {
-					loadedBracket = zoomBracket(Math.round(map.getZoom()));
-					loadInner(playheadTs, Math.round(map.getZoom()));
-				}
-			}, 400);
+			if (map) loader.zoomChanged(map.getZoom(), playheadTs);
 		});
 
 		return () => {
@@ -559,9 +437,7 @@
 
 	onDestroy(() => {
 		stopPlay();
-		if (overviewController) overviewController.abort();
-		if (innerController) innerController.abort();
-		if (zoomDebounce) clearTimeout(zoomDebounce);
+		loader.destroy();
 		if (scrubDebounce) clearTimeout(scrubDebounce);
 		if (fupostaInterval) {
 			clearInterval(fupostaInterval);
@@ -714,8 +590,8 @@
 								if (scrubDebounce) clearTimeout(scrubDebounce);
 								scrubDebounce = setTimeout(() => {
 									snapToTimestamp(playheadTs);
-									if (playheadTs < innerFromTs || playheadTs > innerToTs) {
-										loadInner(playheadTs);
+									if (loader.isOutsideInner(playheadTs)) {
+										loader.requestInner(playheadTs, mapZoom());
 									}
 								}, 200);
 							}}
@@ -742,7 +618,7 @@
 						<button
 							class="play-btn"
 							class:active={followMode}
-							on:click={() => (followMode ? (followMode = false) : enableFollow())}
+							on:click={() => (followMode ? disableFollow() : enableFollow())}
 							title="{followMode ? 'Disable' : 'Enable'} follow"
 						>
 							<span class="material-icons">navigation</span>

@@ -409,3 +409,127 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 		client.release();
 	}
 }
+
+// ── LOD track loading (shared by /api/trip-replay and /tripshare track) ─────
+
+/** A track point in the client playback shape (ts epoch ms, speed km/h). */
+export interface LodTrackPoint {
+	ts: number;
+	lat: number;
+	lng: number;
+	speed: number;
+	course: number;
+	alt: number;
+}
+
+/** km_tiers → the client zoom-bracket config (bracket change → refetch). */
+export async function getLayerConfig(): Promise<
+	{ minZoom: number; maxZoom: number; layerName: string }[]
+> {
+	const tiers = await getTiers();
+	return tiers.map((t, i) => ({
+		minZoom: t.min_zoom,
+		maxZoom: i + 1 < tiers.length ? tiers[i + 1].min_zoom : 24,
+		layerName: `${t.distance_m}m`
+	}));
+}
+
+/**
+ * LOD-thinned track for one device+range from km_pruned — the single query
+ * behind both trip-replay and the public tripshare track. A row shows at this
+ * zoom when its distance axis qualifies (d_level <= level) — same predicate as
+ * the map MVT. level is a validated integer, inlined to match the per-level
+ * partial indexes; the (deviceid, d_level, fixtime) btree serves the range scan.
+ * PLUS the range's true first/last fix are always included regardless of LOD:
+ * at coarse levels (the overview load uses level 0) the real start/end fixes
+ * have a high d_level and get dropped, which would start the overview/playhead
+ * mid-trip and short the timeline.
+ */
+export async function queryLodTrack(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date,
+	zoom: number
+): Promise<{ positions: LodTrackPoint[]; level: number; detail: string }> {
+	const { level, tolerance } = await resolvePrunedTier(zoom, null);
+	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
+	const sql = `
+		SELECT
+			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
+			ST_Y(geom)::float                             AS lat,
+			ST_X(geom)::float                             AS lng,
+			COALESCE(speed, 0)::float * 1.852             AS speed,
+			COALESCE(course, 0)::float                    AS course,
+			COALESCE(altitude, 0)::float                  AS alt
+		FROM km_pruned
+		WHERE server_id = $1
+		  AND deviceid = $2
+		  AND fixtime >= $3::timestamptz
+		  AND fixtime <= $4::timestamptz
+		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		  AND (
+		    d_level <= ${level}
+		    OR fixtime = (SELECT min(fixtime) FROM km_pruned
+		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+		    OR fixtime = (SELECT max(fixtime) FROM km_pruned
+		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+		  )
+		ORDER BY fixtime
+	`;
+	const result = await kmQueryLong<LodTrackPoint>(sql, [
+		serverId,
+		deviceId,
+		from.toISOString(),
+		to.toISOString()
+	]);
+	return { positions: result.rows, level, detail: `${Math.round(tolerance)}m` };
+}
+
+// km_pruned trails the loader by the pruning cadence (typically minutes). When a
+// requested window reaches "now", top the LOD result up with the raw recent rows
+// from km_positions — bounded to this many ms so a stalled pruner can never turn
+// the tail into an unthinned dump.
+const LIVE_TAIL_MAX_MS = 6 * 60 * 60 * 1000;
+const LIVE_TAIL_MAX_POINTS = 1000;
+
+/**
+ * Raw km_positions tail for (afterTs, to] — the fixes newer than the pruned
+ * front. Evenly downsampled to LIVE_TAIL_MAX_POINTS, always keeping the last.
+ */
+export async function queryLiveTail(
+	serverId: string,
+	deviceId: number,
+	afterTs: number,
+	to: Date
+): Promise<LodTrackPoint[]> {
+	const fromMs = Math.max(afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	if (fromMs >= to.getTime()) return [];
+	const r = await kmQuery<LodTrackPoint>(
+		`SELECT
+			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8 AS ts,
+			lat::float                                   AS lat,
+			lon::float                                   AS lng,
+			COALESCE(speed, 0)::float * 1.852            AS speed,
+			COALESCE(course, 0)::float                   AS course,
+			COALESCE(altitude, 0)::float                 AS alt
+		FROM km_positions
+		WHERE server_id = $1
+		  AND deviceid = $2
+		  AND fixtime > $3::timestamptz
+		  AND fixtime <= $4::timestamptz
+		  AND NOT (lon = 0 AND lat = 0)
+		  AND is_spike IS NOT TRUE
+		ORDER BY fixtime`,
+		[serverId, deviceId, new Date(fromMs).toISOString(), to.toISOString()]
+	);
+	const rows = r.rows;
+	if (rows.length <= LIVE_TAIL_MAX_POINTS) return rows;
+	const stride = Math.ceil(rows.length / LIVE_TAIL_MAX_POINTS);
+	const out: LodTrackPoint[] = [];
+	for (let i = 0; i < rows.length; i += stride) out.push(rows[i]);
+	if (out[out.length - 1] !== rows[rows.length - 1]) out.push(rows[rows.length - 1]);
+	return out;
+}
