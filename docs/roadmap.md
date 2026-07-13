@@ -17,19 +17,15 @@ nav_order: 9
   fair scheduler, eviction tombstones
 - Worker adoption of the control-plane DB face (`km_workers`/`km_jobs`:
   heartbeats, job claim, settings snapshot)
-- Statistics hub with the tool menu as a bottom-bar sheet
 - Traffic map — the H3 cell statistics tool (speed, direction, density)
+- Traffic-map cell inspector — tap-to-pin card with a windrose from
+  `km_h3_agg_by_dir`
 - Route analysis — speed and clock-face timing folded along an OSRM route
 - Travel-time isochrones (reachability)
 - Settings & control plane — per-service settings, job queue, LOD tier editor,
   system observability
 - Settings area works on phones; notices module (session/connection banners)
 - Per-device processing consent (opt-in pipelines, opt-out purges)
-- Config-driven backup tooling (`backup_tool/`)
-- Removed the pg_cron/matview cron-pruner system (pg_cron and timescaledb are
-  gone from the image)
-- Fuposta API behind the webservice proxy — the Python services publish no host
-  ports
 - Infrastructure cleanup — GeoServer, MobilityDB, Trackintel, Nginx removed;
   fuposta integrated; Tailwind as a build dependency
 
@@ -38,14 +34,11 @@ nav_order: 9
 - Device info tooltips and map style switching
 - Performance optimisations (PostGIS tuning, server caching)
 - UI enhancements (device grouping)
+- Comprehensive test coverage & user documentation
 
 ## Planned
 
 - Fog-of-war coverage layer — points served via the `km_pruned` MVT path,
   isolated per device and date range
-- Traffic-map cell inspector — tap-to-pin card with a windrose from
-  `km_h3_agg_by_dir`
 - Flow-direction layer — nullschool-style particle advection per direction bin
-- Torrent-style coverage piece-map
 - Mobility analysis — remains a side branch, not wired in
-- Comprehensive test coverage & user documentation

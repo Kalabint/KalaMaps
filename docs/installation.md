@@ -17,8 +17,6 @@ git clone <repo-url>
 cd KalaMaps
 ```
 
-The `traccar/` directory is a git submodule. The submodule init step is required.
-
 ## 2. Configure environment variables
 
 One `.env` file at the repo root; Docker Compose feeds it to every service:
@@ -57,9 +55,9 @@ PostGIS initialises automatically on first start from scripts in `postgis/build/
 
 ## Loading data
 
-There is no pg_cron and no manual refresh step — loading is demand-driven per device:
+Loading is demand-driven per device:
 
-1. On the **Devices** page (under Settings) set a device's coverage to **All** (full history) or **Window** (a rolling recent window). A newly synced device stays disabled until you do this.
+1. Devices arrive from a sync switched off, and you are prompted right there for what to load — **All** (full history) or **Window** (a rolling recent window) — and whether to feed them to the h3 ingestor. Both are per-device settings on the **Devices** page afterwards.
 2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **h3 ingestor** fills `km_h3_stats` continuously. Progress shows on the Devices page (the Backfill bar).
 
 ## Going to production

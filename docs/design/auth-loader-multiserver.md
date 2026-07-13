@@ -114,7 +114,7 @@ expiry to the past. (2) **Delete-sole-admin** — the guard is on update; delete
 is a separate action. (3) **Mutual cross-edit** — A disables B (allowed, B≠A)
 → A sole admin; combined with (1) or (2), reaches zero.
 
-**Reasoning for the call.** All three holes are recoverable by a ~30 s SQL
+**Reasoning for the call.** All three holes are recoverable by a single SQL
 `UPDATE`, and operating this system already requires DB knowledge — so a guard
 adds code to prevent a state the operator can trivially undo and is equipped to
 undo. The invariant (Tier 2) was the alternative; it is not worth the surface
@@ -255,14 +255,18 @@ admin, when the loader only reads `/api/devices` and `/api/positions`.
 ### L3 — Long / uncapped TTL is acceptable · DECIDED
 
 **Reasoning.** Initially pushed 1–2 a rotation "for hygiene." Corrected: each
-rotation forces the continuous loader to wait minutes-to-hours to catch its
-cursor back up — a self-inflicted outage plus backlog drain. On a test instance
+rotation forces the continuous loader to re-drain the backlog that accumulates
+while it catches its cursor back up — a self-inflicted outage plus backlog drain. On a test instance
 with a read-only principal there is no offsetting blast-radius, so rotation is
 pure downside; the hygiene argument does not apply.
 
 **Conclusion.** Long/uncapped TTL acceptable. Revocation
 (`POST /api/session/token/revoke`, RevokedToken table) is the kill switch, not
 expiry.
+
+> Minting one: the expiration param wants `ISO_ZONED_DATE_TIME`
+> (`9999-12-31T23:59:59Z`), not RFC1123. Passing no param does **not** mean "no
+> expiry" — it means now + 7 days, which would strand the loader a week later.
 
 ### L4 — Authenticate via the `Authorization: Bearer` header · DECIDED
 
@@ -271,20 +275,6 @@ expiry.
 auth. Bearer is the loader's path regardless.
 
 **Conclusion.** Loader uses `Authorization: Bearer <token>`.
-
-### L5 — Revoke the admin test token · TODO
-
-**Reasoning.** The kept year-9999 token is a user-1 admin test
-credential (re-tested HTTP 200), not the loader's credential, and is a standing
-liability while it lives on disk.
-
-**Conclusion.** Revoke it once the read-only service user exists; the loader
-carries the read-only token only.
-
-> Verified 2026-06-15 against a Traccar instance on `:27889`. Token payload is
-> Verified against a running Traccar instance. Token payload is
-> `{i,u,e}` is the tail. Expiration param needs `ISO_ZONED_DATE_TIME`
-> (`9999-12-31T23:59:59Z`), not RFC1123. Default (no param) = now + 7 d.
 
 ## 4. `km_positions` / multi-server keying
 

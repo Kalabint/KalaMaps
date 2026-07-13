@@ -49,7 +49,7 @@ Reset the database (destroys all data):
 docker compose down && rm -rf postgis/data && docker compose up -d
 ```
 
-This destroys `kalamaps_db` — including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both. Wait for all services to reach `healthy` before accessing the UI.
+This destroys `kalamaps_db` — including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both.
 
 ## Connection refused from webservice to PostGIS or Traccar
 
