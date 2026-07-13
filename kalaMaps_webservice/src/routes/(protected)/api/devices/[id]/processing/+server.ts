@@ -5,11 +5,13 @@ import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 
 /**
- * Per-device processing consent (h3). Turning ON requires fuposta.opt_in_allowed
- * (admins bypass); turning OFF always works and needs no job from here — the h3
- * ingestor detects the exit on its next devscan and self-enqueues a
- * fuposta.rebuild (its reconcile is the single choke point ALL exits funnel
- * through, including device disable/delete).
+ * Per-device processing consent (h3). fuposta.opt_in_allowed is the admin's lock
+ * on user mutability: while it is off, only an admin may move the gate — in
+ * EITHER direction, so a user cannot opt out any more than they can opt in.
+ * Admins always bypass it. Turning OFF needs no job from here — the h3 ingestor
+ * detects the exit on its next devscan and self-enqueues a fuposta.rebuild (its
+ * reconcile is the single choke point ALL exits funnel through, including device
+ * disable/delete).
  */
 
 async function optInAllowed(): Promise<{ h3: boolean }> {
@@ -52,8 +54,8 @@ export async function PUT(event: RequestEvent) {
 	const next: boolean = body.h3;
 
 	if (next !== before.h3) {
-		if (next && !user.isAdmin && !allowed.h3) {
-			throw error(403, 'Opt-in for h3 is not allowed by the admin');
+		if (!user.isAdmin && !allowed.h3) {
+			throw error(403, 'The h3 gate is admin-locked — only an admin can change it');
 		}
 
 		await setProcessingFlag(serverId, id, 'h3', next);
