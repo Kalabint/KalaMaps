@@ -29,7 +29,7 @@
 </script>
 
 {#if visible && devices.length > 0}
-	<div class="search-popup">
+	<div class="search-popup km-scroll">
 		<div class="search-results">
 			<div class="search-header">Search Results ({devices.length})</div>
 			{#each devices as device, i (device.uniqueId ?? i)}
@@ -123,21 +123,5 @@
 		margin-left: 24px;
 	}
 
-	.search-popup {
-		scrollbar-width: thin;
-		scrollbar-color: #c1c1c1 transparent;
-	}
-
-	.search-popup::-webkit-scrollbar {
-		width: 6px;
-	}
-
-	.search-popup::-webkit-scrollbar-track {
-		background: transparent;
-	}
-
-	.search-popup::-webkit-scrollbar-thumb {
-		background-color: #c1c1c1;
-		border-radius: 3px;
-	}
+	/* Scrollbar: the shared .km-scroll class in app.css (on the element). */
 </style>

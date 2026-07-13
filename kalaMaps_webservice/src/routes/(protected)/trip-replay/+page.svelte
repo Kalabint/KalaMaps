@@ -518,7 +518,7 @@
 		{/snippet}
 
 		{#snippet panel()}
-			<div class="panel-scroll">
+			<div class="panel-scroll km-scroll">
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
 					<select id="device-select" class="select" bind:value={selectedDeviceKey}>

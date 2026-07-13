@@ -84,7 +84,7 @@
 			</button>
 		</div>
 	</div>
-	<div class="device-list-container flex-1 overflow-y-auto pb-14">
+	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14">
 		{#each groups as group (group.serverId)}
 			<div class="server-header">{group.label}</div>
 			{#each group.devices as device, i (device.uniqueId ?? `${group.serverId}:${i}`)}
@@ -182,23 +182,7 @@
 		border-bottom: 1px solid #2a2a2a;
 	}
 
-	.device-list-container {
-		scrollbar-width: thin;
-		scrollbar-color: #c1c1c1 transparent;
-	}
-
-	.device-list-container::-webkit-scrollbar {
-		width: 6px;
-	}
-
-	.device-list-container::-webkit-scrollbar-track {
-		background: transparent;
-	}
-
-	.device-list-container::-webkit-scrollbar-thumb {
-		background-color: #c1c1c1;
-		border-radius: 3px;
-	}
+	/* Scrollbar: the shared .km-scroll class in app.css (on the element). */
 
 	/* Base text colours */
 	.device-name {

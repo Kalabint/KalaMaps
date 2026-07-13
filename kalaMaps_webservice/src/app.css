@@ -5,3 +5,23 @@
 @plugin '@tailwindcss/forms' {
 	strategy: class;
 }
+
+/* The app's scrollbar, for any panel scrolling on a dark surface — without it the
+   browser paints its default light bar straight down the edge of a near-black panel.
+   These are the values the /map device list and the search popup already used; this is
+   that same grey, lifted to one class so every scrolling panel matches instead of each
+   growing its own. Wear it wherever you set overflow: auto on a dark panel. */
+.km-scroll {
+	scrollbar-width: thin; /* Firefox / standard */
+	scrollbar-color: #c1c1c1 transparent;
+}
+.km-scroll::-webkit-scrollbar {
+	width: 6px;
+}
+.km-scroll::-webkit-scrollbar-track {
+	background: transparent;
+}
+.km-scroll::-webkit-scrollbar-thumb {
+	background-color: #c1c1c1;
+	border-radius: 3px;
+}

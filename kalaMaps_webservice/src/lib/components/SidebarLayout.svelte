@@ -24,7 +24,12 @@
 	</div>
 
 	{#if panelOpen && panel}
-		<div class="panel-container" class:scrollable={scrollablePanel}>
+		<!-- km-scroll (app.css): the app's shared scrollbar; only bites when this scrolls. -->
+		<div
+			class="panel-container"
+			class:scrollable={scrollablePanel}
+			class:km-scroll={scrollablePanel}
+		>
 			{@render panel()}
 		</div>
 	{/if}
