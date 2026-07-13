@@ -10,13 +10,18 @@ import { logger } from '$lib/logger';
  * against Traccar). No shared secret, no TOTP.
  *
  * Body: { deviceId:number, viewFrom:string(ISO), viewTo?:string(ISO)|null, ttlSeconds?:number|null }
- *   ttlSeconds omitted/null => eternal (never expires), the default.
+ *   ttlSeconds omitted/null => the default window (DEFAULT_TTL_SECONDS); 0 => eternal.
  * 200:  { token, url, expiresAt }   (expiresAt is null when eternal)
  */
 
-// Guard rail: a ttl-bounded token cannot outlive this. Eternal (no ttl) is a
-// deliberate choice; this only caps a fat-fingered explicit ttlSeconds.
+// Guard rail: a ttl-bounded token cannot outlive this. Only caps a fat-fingered
+// explicit ttlSeconds; eternal is still reachable via an explicit ttlSeconds:0.
 const MAX_TTL_SECONDS = 366 * 24 * 60 * 60;
+
+// Default lifetime when the caller specifies no ttl. A share link should expire on
+// its own so a leaked URL isn't a forever-live tracker; eternal is now an explicit
+// opt-in (ttlSeconds:0), not the default.
+const DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 function bearer(event: RequestEvent): string | null {
 	const h = event.request.headers.get('authorization') ?? '';
@@ -55,14 +60,15 @@ export async function POST(event: RequestEvent) {
 		if (viewTo.getTime() < viewFrom.getTime()) throw error(400, 'viewTo must not precede viewFrom');
 	}
 
-	// ttlSeconds optional; omitted/null => eternal (never expires).
-	let ttlSeconds: number | null = null;
+	// ttlSeconds optional. Omitted/null => the default window (1 week). An explicit
+	// 0 => eternal (never expires) — the deliberate opt-out, same convention as the
+	// PUT validity endpoint. A positive value is the ttl in seconds (capped).
+	let ttlSeconds: number | null = DEFAULT_TTL_SECONDS;
 	if (body.ttlSeconds !== undefined && body.ttlSeconds !== null) {
-		ttlSeconds = Number(body.ttlSeconds);
-		if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
-			throw error(400, 'ttlSeconds must be a positive number');
-		if (ttlSeconds > MAX_TTL_SECONDS)
-			throw error(400, `ttlSeconds exceeds max (${MAX_TTL_SECONDS})`);
+		const t = Number(body.ttlSeconds);
+		if (!Number.isFinite(t) || t < 0) throw error(400, 'ttlSeconds must be >= 0 (0 = eternal)');
+		if (t > MAX_TTL_SECONDS) throw error(400, `ttlSeconds exceeds max (${MAX_TTL_SECONDS})`);
+		ttlSeconds = t === 0 ? null : t;
 	}
 
 	if (!(await callerCanAccessDevice(callerToken, deviceId))) {

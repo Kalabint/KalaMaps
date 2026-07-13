@@ -64,6 +64,25 @@ export async function userCount(): Promise<number> {
 	return r.rows[0].n;
 }
 
+/**
+ * Whether any account could actually complete a password login — the same
+ * conditions the login action rejects on. OIDC provisioning inserts users with
+ * no password_hash, so an OIDC-only estate has nobody who can use the local
+ * form; without this the form still renders and answers every attempt with
+ * "invalid username or password", which reads as a typo rather than as an
+ * absent login method.
+ */
+export async function localLoginAvailable(): Promise<boolean> {
+	const r = await kmQuery<{ available: boolean }>(
+		`SELECT EXISTS (
+			SELECT 1 FROM km_users
+			WHERE NOT service AND NOT disabled AND password_hash IS NOT NULL
+			  AND (expires_at IS NULL OR expires_at > now())
+		) AS available`
+	);
+	return r.rows[0]?.available === true;
+}
+
 export async function getUserForLogin(username: string): Promise<{
 	id: number;
 	passwordHash: string | null;

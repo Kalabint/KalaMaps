@@ -48,12 +48,7 @@ docker compose up -d --build kalamaps_webservice
 
 The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now — the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.
 
-A data volume created by a pre-2026-07 image may still have the `timescaledb` extension in its catalog; the current image ships no timescale `.so`, so that volume will crash-loop at boot (every worker's `CREATE TABLE IF NOT EXISTS` trips timescale's DDL event triggers, and even `DROP EXTENSION timescaledb` needs the event triggers dropped first). Migrate such a volume on the OLD image (`DROP EXTENSION timescaledb CASCADE`, same for `pg_cron`) before switching, or start from a fresh volume + backup restore. To re-apply the extension script against a running DB:
-
-```bash
-docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
-  -f /docker-entrypoint-initdb.d/10-extensions.sql
-```
+A data volume created by a pre-2026-07 image may still have the `timescaledb` extension in its catalog; the current image ships no timescale `.so`, so that volume will crash-loop at boot (every worker's `CREATE TABLE IF NOT EXISTS` trips timescale's DDL event triggers, and even `DROP EXTENSION timescaledb` needs the event triggers dropped first). Migrate such a volume on the OLD image (`DROP EXTENSION timescaledb CASCADE`, same for `pg_cron`) before switching, or start from a fresh volume + backup restore.
 
 A full wipe is the last resort — the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
 

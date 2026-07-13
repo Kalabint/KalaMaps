@@ -36,12 +36,6 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ## Architecture
 
-```
-GPS devices ──► Traccar ──► (loader · REST) ──► PostgreSQL/PostGIS ──► KalaMaps Web Service ──► Browser
-                   │                                                          ▲
-                   └─ WebSocket (live positions) ─────────────────────────────┘   (relayed to the browser)
-```
-
 Historical data is read from PostgreSQL; live positions are relayed from Traccar's WebSocket by the web service. The two stored-data pipelines — track tiles and H3 statistics — are detailed in [Data Flow](dataflow.md). Authentication is a separate concern, covered [below](#authentication).
 
 ## Services

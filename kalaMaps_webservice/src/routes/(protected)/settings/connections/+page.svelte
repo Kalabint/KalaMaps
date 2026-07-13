@@ -171,25 +171,24 @@
 							.map((d) => d.name)
 							.join(', ')}{form.newDevices.length > 5 ? ` +${form.newDevices.length - 5} more` : ''}
 					</p>
-					<div class="choices">
-						<form method="POST" action="?/coverage" use:enhance>
-							<input type="hidden" name="serverId" value={form.serverId} />
-							<input type="hidden" name="mode" value="all" />
-							{#each form.newDevices as d (d.id)}
-								<input type="hidden" name="deviceIds" value={d.id} />
-							{/each}
-							<button type="submit">Everything (full history)</button>
-						</form>
-						<form method="POST" action="?/coverage" use:enhance>
-							<input type="hidden" name="serverId" value={form.serverId} />
-							<input type="hidden" name="mode" value="window" />
-							{#each form.newDevices as d (d.id)}
-								<input type="hidden" name="deviceIds" value={d.id} />
-							{/each}
-							<button type="submit">Recent only (last {form.windowDays} days)</button>
-						</form>
-						<a href="/settings/devices">Decide per device later</a>
-					</div>
+					<form method="POST" action="?/coverage" use:enhance>
+						<input type="hidden" name="serverId" value={form.serverId} />
+						{#each form.newDevices as d (d.id)}
+							<input type="hidden" name="deviceIds" value={d.id} />
+						{/each}
+						<label class="h3-optin">
+							<input type="checkbox" name="h3" />
+							Also feed {form.newDevices.length === 1 ? 'it' : 'them'} to the h3 ingestor (Traffic map
+							statistics)
+						</label>
+						<div class="choices">
+							<button type="submit" name="mode" value="all">Everything (full history)</button>
+							<button type="submit" name="mode" value="window"
+								>Recent only (last {form.windowDays} days)</button
+							>
+							<a href="/settings/devices">Decide per device later</a>
+						</div>
+					</form>
 				</div>
 			{/if}
 		</div>
@@ -199,7 +198,7 @@
 			{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
 			'all'
 				? 'full history'
-				: `the last ${form.windowDays} days`}.
+				: `the last ${form.windowDays} days`}{form.h3Applied ? ', h3 ingestor on' : ''}.
 		</p>
 	{/if}
 
@@ -428,15 +427,19 @@
 		padding-top: 0.5rem;
 		border-top: 1px solid rgba(128, 128, 128, 0.25);
 	}
+	.h3-optin {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		margin-top: 0.5rem;
+		font-size: 0.9rem;
+	}
 	.choices {
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
 		flex-wrap: wrap;
 		margin-top: 0.4rem;
-	}
-	.choices form {
-		display: inline;
 	}
 	.choices a {
 		font-size: 0.8rem;

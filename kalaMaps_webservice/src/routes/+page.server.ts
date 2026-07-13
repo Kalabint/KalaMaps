@@ -11,7 +11,7 @@ import {
 	validateSession,
 	sessionCookieOptions
 } from '$lib/server/security/session';
-import { createUser, getUserForLogin, userCount } from '$lib/server/users';
+import { createUser, getUserForLogin, localLoginAvailable, userCount } from '$lib/server/users';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { getSettingOverride } from '$lib/server/settings';
@@ -76,8 +76,20 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		});
 	}
 
+	// Fail open: a probe error must not remove the only login path over a
+	// transient DB fault. The login action re-checks these conditions anyway.
+	let localLogin = true;
+	try {
+		localLogin = await localLoginAvailable();
+	} catch (err) {
+		logger.error('Login page local-login check failed', {
+			error: err instanceof Error ? err.message : String(err)
+		});
+	}
+
 	return {
 		needsSetup,
+		localLoginAvailable: localLogin,
 		registrationEnabled: !needsSetup && (await registrationEnabled()),
 		oidcEnabled: oidc.enabled && discovery !== null,
 		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
