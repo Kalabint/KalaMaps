@@ -30,7 +30,7 @@
 
 	// Validity mode of the create form: '' = unbegrenzt, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
-	let validity = '';
+	let validity = '604800';
 
 	// Per-item "copied" flash, keyed by tokenHash (or 'new' for the fresh link).
 	let copied: string | null = null;
@@ -105,7 +105,7 @@
 					<select name="ttlSeconds" bind:value={validity}>
 						<option value="">unbegrenzt</option>
 						<option value="86400">1 Tag</option>
-						<option value="604800">7 Tage</option>
+						<option value="604800">7 Tage (Standard)</option>
 						<option value="2592000">30 Tage</option>
 						<option value="7776000">90 Tage</option>
 						<option value="31536000">365 Tage</option>

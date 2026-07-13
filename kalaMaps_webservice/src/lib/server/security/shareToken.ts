@@ -106,6 +106,21 @@ export async function setShareTokenExpiry(token: string, expiresAt: Date | null)
 }
 
 /**
+ * Cap a token's viewable window end in place: view_to = the given date, or NULL to
+ * (re)open it to live. view_from is untouched, as is expires_at (token validity is a
+ * separate axis). Returns true when the row existed (false = unknown token). Used to
+ * "close" an open-ended live share into a fixed [view_from..viewTo] trip once the
+ * journey ends.
+ */
+export async function setShareTokenWindowEnd(token: string, viewTo: Date | null): Promise<boolean> {
+	const r = await kmQuery(`UPDATE km_share_tokens SET view_to = $2 WHERE token_hash = $1`, [
+		hashToken(token),
+		viewTo
+	]);
+	return !!(r.rowCount && r.rowCount > 0);
+}
+
+/**
  * The device a token is bound to, ignoring expiry — used to authorize a
  * refresh/revoke against "the device from the existing row" even when the token
  * has lapsed. Returns null when the token is unknown. Does NOT prove validity;
