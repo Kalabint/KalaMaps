@@ -9,7 +9,6 @@ export interface ViewState {
 	transitionDuration?: number;
 	transitionEasing?: (t: number) => number;
 	transitionInterruption?: string;
-	followStateChanged?: boolean;
 	// Allow for future parameters
 	[key: string]: number | boolean | string | undefined | ((t: number) => number);
 }

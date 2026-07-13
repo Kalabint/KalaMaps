@@ -6,26 +6,29 @@ import { followDevice } from '$lib/stores/shared';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 import { updateURL } from '$lib/utils/viewStateUrl';
 import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
+import { CameraRecenter, isOffLeash } from '$lib/utils/viewport/cameraRecenter';
 import { FollowEngine, type FollowFix, type FollowSample } from '$lib/utils/follow/followEngine';
 import { browser } from '$app/environment';
 
 const TRANSITION_DURATION = {
-	NORMAL: 800,
-	IMMEDIATE: 660,
-	FOLLOW: 800
+	NORMAL: 800
 };
 const POSITION_TOLERANCE = 0.000001;
 const TILT_ROTATION_THRESHOLD = 15;
-// Smoothing is the follow source's job (time-buffered playback — the internal
-// FollowEngine for live feeds, interpolateFix over a playhead for replay). The
-// VM just animates whatever target the source yields. Short fixed duration
-// absorbs sub-frame jitter without adding visible lag.
-const FOLLOW_DURATION_MS = 60;
 // Heading smoothing (spring constants, input-rate speed-up) lives in
 // HeadingSpring — pure math. Per-frame integration is capped here: the follow
 // loop runs per RAF, so one call never integrates more than a tenth of a
 // second of wall time.
 const FOLLOW_FRAME_DT_MAX_S = 0.1;
+// Follow is yielded for this long after a gesture ends, so the user can look
+// around without the camera fighting them. It is WALL time, so at high playback
+// speed the target runs a long way during it — the recenter below (snap when
+// off-leash) is what makes that safe, not a shorter cooldown.
+const INTERACTION_COOLDOWN_MS = 2000;
+// Leash. Beyond this many viewport-heights from the camera, an eased catch-up is
+// the wrong move — it would pan across half the world, and at high playback speed
+// the target outruns the pan anyway. Snap instead.
+const SNAP_VIEWPORTS = 1.5;
 
 enum ViewportState {
 	IDLE,
@@ -63,6 +66,12 @@ export interface ViewportManagerOptions {
  * Disengage is two-tier, uniform for all consumers: a casual gesture
  * (pan/drag/rotate/zoom) yields and follow auto-resumes 2 s after it ends
  * (deliberate); a double-click disengages permanently until re-engaged.
+ *
+ * Engaging and resuming both run an eased recenter that re-aims at the live target
+ * every frame (so it converges even when the target is moving at 60x playback), and
+ * snap instead of easing when the target is off-leash — see CameraRecenter/isOffLeash.
+ * Nothing in the camera path is a low-pass: every filter whose lag scales with target
+ * velocity (easeTo, spring-damper) has been tried here and removed.
  */
 export class ViewportManager {
 	private map: Map;
@@ -78,8 +87,8 @@ export class ViewportManager {
 	private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
 	private lastInteractionEndMs = 0;
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
+	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
-	private recenterUntilMs = 0; // a "jump to" transition is playing until this wall time
 
 	// ── Follow session ──────────────────────────────────────────────────────
 	private engine = new FollowEngine(); // live buffer for pushFix-fed sessions
@@ -89,7 +98,7 @@ export class ViewportManager {
 	private storeDriven = false; // session came from the followDevice store
 	private storeDeviceId: number | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
-	// Map pointer is pressed. The per-frame easeTo calls _stop(false) →
+	// Map pointer is pressed. The per-frame jumpTo calls _stop(false) →
 	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
 	// every frame, so `dragstart` never fires and the camera can't be grabbed. While
 	// the pointer is down the follow loop yields (below) so the gesture can develop.
@@ -196,8 +205,8 @@ export class ViewportManager {
 
 	private resetFollowSmoothing(): void {
 		this.headingSpring.reset();
+		this.recenter.cancel();
 		this.lastFollowMs = 0;
-		this.recenterUntilMs = 0;
 	}
 
 	// The one follow loop, shared by every consumer. Ask the session source for
@@ -217,8 +226,7 @@ export class ViewportManager {
 
 	/**
 	 * One follow frame: yield to the user, honor the post-gesture cooldown, then
-	 * animate toward the target through the one `goTo()` mover (60 ms easeTo,
-	 * same-priority mid-flight redirect — no map.stop).
+	 * either run the eased recenter (engage/resume) or drive the tight follow.
 	 *
 	 * Rotation is a camera concern, so it lives here: only rotate toward heading
 	 * when the map is pitched into 3D and the target is actually moving;
@@ -227,26 +235,20 @@ export class ViewportManager {
 	private followFrame(target: FollowSample): void {
 		if (!Number.isFinite(target.latitude) || !Number.isFinite(target.longitude)) return;
 		if (this.state === ViewportState.USER_INTERACTION) return;
-		// Pointer down but no drag threshold crossed yet: driving easeTo here would
-		// reset the nascent gesture (see the pointerDown field). Yield until it either
-		// ends or becomes a drag (→ USER_INTERACTION above).
+		// Pointer down but no drag threshold crossed yet: driving the camera here
+		// would reset the nascent gesture (see the pointerDown field). Yield until it
+		// either ends or becomes a drag (→ USER_INTERACTION above).
 		if (this.pointerDown) return;
-		if (Date.now() - this.lastInteractionEndMs < 2000) return;
 
 		const now = Date.now();
-		// A "jump to" recenter transition is in flight → let it play out; don't
-		// override it with the per-frame tight follow (overriding it is what made the
-		// recenter/resume snap before).
-		if (now < this.recenterUntilMs) {
-			this.lastFollowMs = now;
-			return;
-		}
+		if (now - this.lastInteractionEndMs < INTERACTION_COOLDOWN_MS) return;
 
 		// First follow frame after a gap = newly engaged (state was reset, so
-		// lastFollowMs is 0) or resuming after a break (the 2 s interaction cooldown
-		// leaves a >0.5 s hole in follow frames). Either event → one smooth "jump to".
+		// lastFollowMs is 0) or resuming after a break (the interaction cooldown leaves
+		// a >0.5 s hole in follow frames). Either event → open a recenter.
 		const rawDt = this.lastFollowMs ? (now - this.lastFollowMs) / 1000 : 0;
 		const resuming = this.lastFollowMs === 0 || rawDt > 0.5;
+		this.lastFollowMs = now;
 
 		const MIN_SPEED_KMH = 5;
 		const pitch = this.map.getPitch();
@@ -273,39 +275,62 @@ export class ViewportManager {
 			this.headingSpring.resetBearing();
 		}
 
-		const viewState: Partial<ViewState> = {
-			longitude: target.longitude,
-			latitude: target.latitude,
-			...(bearing !== undefined ? { bearing } : {})
-		};
+		// Engage/resume: ease onto the target — unless it is off-leash, in which case
+		// snap (recenter stays closed and the tight follow below lands on it directly).
+		let snapZoom: number | undefined;
+		if (resuming) snapZoom = this.openRecenter(target, now);
 
-		this.lastFollowMs = now;
+		const frame = this.recenter.step({ lng: target.longitude, lat: target.latitude }, now);
+		this.driveFollow(
+			frame
+				? {
+						longitude: frame.lng,
+						latitude: frame.lat,
+						zoom: frame.zoom,
+						...(bearing !== undefined ? { bearing } : {})
+					}
+				: {
+						longitude: target.longitude,
+						latitude: target.latitude,
+						...(bearing !== undefined ? { bearing } : {}),
+						...(snapZoom !== undefined ? { zoom: snapZoom } : {})
+					}
+		);
+	}
 
-		if (resuming) {
-			// Newly engaged or resuming after a break → one smooth eased "jump to" the
-			// target (followStateChanged → flyTo), and hold the per-frame tight follow
-			// off until it lands so it isn't cut short.
-			this.recenterUntilMs = now + TRANSITION_DURATION.IMMEDIATE + 200;
-			// Anchor the flyTo to the committed zoom, not the live camera zoom. flyTo
-			// arcs out and back; if a switch interrupts it mid-arc, a target-less flyTo
-			// would lock onto the transient zoomed-out value. The store zoom is only
-			// written by deliberate changes (initial/user), never the arc, so it stays
-			// the stable zoom to return to across rapid device switches.
-			let stableZoom = (get(viewStateStore) as ViewState).zoom;
-			// Engage-once zoom floor (per-consumer option): applied on the session's
-			// first recenter only — gesture resumes keep the user's chosen zoom.
-			if (this.pendingEngageZoom !== undefined) {
-				stableZoom = Math.max(stableZoom, this.pendingEngageZoom);
-				this.pendingEngageZoom = undefined;
-			}
-			this.goTo(
-				{ ...viewState, zoom: stableZoom, followStateChanged: true },
-				ViewportPriority.DEVICE_FOLLOW
-			);
-			return;
+	/**
+	 * Open a recenter onto the target — or, if it is off-leash, leave the recenter
+	 * closed and return the zoom the caller should snap with this frame.
+	 *
+	 * The zoom recentring settles on is the COMMITTED zoom, not the live camera zoom:
+	 * the store zoom is only written by deliberate changes (initial/user), so it stays
+	 * the stable zoom to return to across rapid device switches.
+	 */
+	private openRecenter(target: FollowSample, now: number): number | undefined {
+		let targetZoom = (get(viewStateStore) as ViewState).zoom;
+		// Engage-once zoom floor (per-consumer option): applied on the session's first
+		// recenter only — gesture resumes keep the user's chosen zoom.
+		if (this.pendingEngageZoom !== undefined) {
+			targetZoom = Math.max(targetZoom, this.pendingEngageZoom);
+			this.pendingEngageZoom = undefined;
 		}
 
-		this.driveFollow(viewState);
+		const center = this.map.getCenter();
+		const camera = {
+			lng: center.lng,
+			lat: center.lat,
+			zoom: this.map.getZoom(),
+			heightPx: this.map.getCanvas().clientHeight || 600
+		};
+		const dest = { lng: target.longitude, lat: target.latitude };
+
+		if (isOffLeash(camera, dest, SNAP_VIEWPORTS)) {
+			this.recenter.cancel();
+			return targetZoom;
+		}
+
+		this.recenter.open(camera, targetZoom, now);
+		return undefined;
 	}
 
 	/**
@@ -323,7 +348,8 @@ export class ViewportManager {
 		const next = { ...(get(viewStateStore) as ViewState), ...viewState };
 		this.map.jumpTo({
 			center: [next.longitude, next.latitude],
-			...(viewState.bearing !== undefined ? { bearing: next.bearing } : {})
+			...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
+			...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
 		});
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(next);
@@ -375,41 +401,16 @@ export class ViewportManager {
 			return;
 		}
 
-		if (
-			priority === ViewportPriority.DEVICE_FOLLOW &&
-			this.currentPriority === ViewportPriority.DEVICE_FOLLOW
-		) {
-			// Mid-flight redirect: detach handlers without stopping the animation.
-			// MapLibre starts the new easeTo from the current in-flight camera position.
-			if (this.transitionTimeout) {
-				clearTimeout(this.transitionTimeout);
-				this.transitionTimeout = null;
-			}
-			if (this.currentMoveendHandler) {
-				this.map.off('moveend', this.currentMoveendHandler);
-				this.currentMoveendHandler = null;
-			}
-			this.isTransitioning = false;
-			this.currentPriority = null;
-		} else {
-			this.cancelCurrentTransition();
-		}
+		this.cancelCurrentTransition();
 
 		this.currentPriority = priority;
 		this.isTransitioning = true;
 		this.state = ViewportState.TRANSITIONING;
 
-		const isFollowStateChange = viewState.followStateChanged === true;
-		const isFollow = priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange;
-
 		const currentViewState = get(viewStateStore) as ViewState;
 		const newViewState: ViewState = { ...currentViewState, ...viewState };
 
-		const duration = isFollow
-			? FOLLOW_DURATION_MS
-			: isFollowStateChange
-				? TRANSITION_DURATION.IMMEDIATE
-				: options.duration || TRANSITION_DURATION.NORMAL;
+		const duration = options.duration || TRANSITION_DURATION.NORMAL;
 
 		const flyToOptions: CameraOptions & AnimationOptions = {
 			center: [newViewState.longitude, newViewState.latitude],
@@ -452,11 +453,7 @@ export class ViewportManager {
 
 		this.map.on('moveend', this.currentMoveendHandler);
 
-		if (priority === ViewportPriority.DEVICE_FOLLOW && !isFollowStateChange) {
-			this.map.easeTo(flyToOptions);
-		} else {
-			this.map.flyTo(flyToOptions);
-		}
+		this.map.flyTo(flyToOptions);
 
 		this.transitionTimeout = setTimeout(() => {
 			if (this.isTransitioning && this.currentPriority === priority) {
