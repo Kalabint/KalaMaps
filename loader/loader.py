@@ -1332,15 +1332,30 @@ def reconcile_disabled(km):
     while more raw remains to purge (busy)."""
     cap = 500000
     with km.cursor() as cur:
-        cur.execute(
-            """DELETE FROM km_positions WHERE ctid IN (
-                 SELECT p.ctid FROM km_positions p
-                 JOIN km_devices d ON d.server_id = p.server_id AND d.device_id = p.deviceid
-                 WHERE d.disabled
-                 LIMIT %s)""",
-            (cap,),
-        )
-        pos = cur.rowcount
+        # Per-device, not one table-wide join. The join form has no index to stand on
+        # (km_devices.disabled isn't indexed, and the planner can't push the predicate into
+        # km_positions), so it seq-scans all of km_positions EVERY tick — including the
+        # steady state where the disabled devices' raw is long gone and it deletes nothing.
+        # Measured (the full km_positions, one disabled device with 0 rows left):
+        # the join form still cost 6.1 s per tick; keyed per device it rides the
+        # (server_id, deviceid, id) index and costs 0.12 ms. The cap still bounds a tick's
+        # total deletes (each device's LIMIT is what's left of it), so one huge device's
+        # purge spreads over ticks as before.
+        # fetchall() first: it drains the result set, so re-executing on the same cursor
+        # inside the loop is safe.
+        cur.execute("SELECT server_id, device_id FROM km_devices WHERE disabled")
+        pos = 0
+        for server_id, device_id in cur.fetchall():
+            if pos >= cap:
+                break
+            cur.execute(
+                """DELETE FROM km_positions WHERE ctid IN (
+                     SELECT ctid FROM km_positions
+                     WHERE server_id = %s AND deviceid = %s
+                     LIMIT %s)""",
+                (server_id, device_id, cap - pos),
+            )
+            pos += cur.rowcount
         cur.execute(
             """DELETE FROM km_loader_state ls USING km_devices d
                WHERE d.disabled AND d.server_id = ls.server_id AND d.device_id = ls.deviceid
