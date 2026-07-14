@@ -7,8 +7,8 @@
 
 	type Share = PageData['shares'][number];
 
-	// German-locale date/time; the row values are ISO strings from the server load.
-	const dt = new Intl.DateTimeFormat('de-DE', {
+	// Day-first date/time; the row values are ISO strings from the server load.
+	const dt = new Intl.DateTimeFormat('en-GB', {
 		day: '2-digit',
 		month: '2-digit',
 		year: 'numeric',
@@ -21,14 +21,15 @@
 		return isNaN(d.getTime()) ? '–' : dt.format(d);
 	}
 
-	function windowLabel(s: Share): string {
-		return `${fmt(s.viewFrom)} – ${s.viewTo ? fmt(s.viewTo) : 'live'}`;
+	function statusOf(s: Share): 'revoked' | 'expired' | 'active' {
+		if (s.revoked) return 'revoked';
+		return s.expired ? 'expired' : 'active';
 	}
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
 
-	// Validity mode of the create form: '' = unbegrenzt, a number = preset ttl (s),
+	// Validity mode of the create form: '' = unlimited, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
 	let validity = '604800';
 
@@ -47,26 +48,26 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Share-Links</title>
+	<title>KalaMaps - Share links</title>
 </svelte:head>
 
 <div class="settings-content shares-page">
-	<h1>Share-Links</h1>
+	<h1>Share links</h1>
 	<p class="sub">
-		Alle ausgestellten Freigabe-Links: ein schreibgeschützter Zugriff auf die Spur <em>eines</em>
-		Geräts, begrenzt auf ein festes Zeitfenster. Der Link enthält das Token im Klartext – wer ihn hat,
-		sieht die Spur (bis zum Ablauf, falls gesetzt). Ein widerrufener Link lässt sich reaktivieren.
+		Every share link issued: read-only access to the track of <em>one</em> device, limited to a fixed
+		time window. The link carries its token in plain text — whoever holds it can see the track (until
+		it expires, if an expiry is set). A revoked link can be reactivated.
 	</p>
 
 	<section class="create-section">
-		<h2>Neuen Link erstellen</h2>
+		<h2>Create a new link</h2>
 
 		{#if created}
 			<div class="created-box">
 				<span class="created-label">
-					Link erstellt – {created.createdExpiresAt
-						? `gültig bis ${fmt(created.createdExpiresAt)}`
-						: 'unbegrenzt gültig'}:
+					Link created — {created.createdExpiresAt
+						? `valid until ${fmt(created.createdExpiresAt)}`
+						: 'valid indefinitely'}:
 				</span>
 				<a href={created.createdUrl} target="_blank" rel="noopener noreferrer" class="share-url"
 					>{created.createdUrl}</a
@@ -76,7 +77,7 @@
 					class="copy-btn"
 					on:click={() => copyText(created?.createdUrl, 'new')}
 				>
-					{copied === 'new' ? 'Kopiert' : 'Kopieren'}
+					{copied === 'new' ? 'Copied' : 'Copy'}
 				</button>
 			</div>
 		{/if}
@@ -84,47 +85,47 @@
 		<form method="POST" action="?/create" use:enhance>
 			<div class="field-row">
 				<label class="fld">
-					<span>Gerät</span>
+					<span>Device</span>
 					<select name="deviceId" required>
-						<option value="" disabled selected>– Gerät wählen –</option>
+						<option value="" disabled selected>– select device –</option>
 						{#each data.devices as d (d.id)}
 							<option value={d.id}>{d.name} (#{d.id})</option>
 						{/each}
 					</select>
 				</label>
 				<label class="fld">
-					<span>Von</span>
+					<span>From</span>
 					<input name="viewFrom" type="datetime-local" required />
 				</label>
 				<label class="fld">
-					<span>Bis <em>(leer = live)</em></span>
+					<span>To <em>(empty = live)</em></span>
 					<input name="viewTo" type="datetime-local" />
 				</label>
 				<label class="fld">
-					<span>Gültigkeit</span>
+					<span>Validity</span>
 					<select name="ttlSeconds" bind:value={validity}>
-						<option value="">unbegrenzt</option>
-						<option value="86400">1 Tag</option>
-						<option value="604800">7 Tage (Standard)</option>
-						<option value="2592000">30 Tage</option>
-						<option value="7776000">90 Tage</option>
-						<option value="31536000">365 Tage</option>
-						<option value="date">bestimmtes Datum…</option>
+						<option value="">unlimited</option>
+						<option value="86400">1 day</option>
+						<option value="604800">7 days (default)</option>
+						<option value="2592000">30 days</option>
+						<option value="7776000">90 days</option>
+						<option value="31536000">365 days</option>
+						<option value="date">specific date…</option>
 					</select>
 				</label>
 				{#if validity === 'date'}
 					<label class="fld">
-						<span>Ablaufdatum</span>
+						<span>Expiry date</span>
 						<input name="expiresAt" type="datetime-local" required />
 					</label>
 				{/if}
-				<button type="submit" class="create-btn">Erstellen</button>
+				<button type="submit" class="create-btn">Create</button>
 			</div>
 			{#if form && 'createError' in form && form.createError}
 				<p class="form-error">{form.createError}</p>
 			{/if}
 			{#if data.devices.length === 0}
-				<p class="hint">Noch keine Geräte bekannt – sie werden beim OIDC-Login importiert.</p>
+				<p class="hint">No devices known yet — they are imported on OIDC login.</p>
 			{/if}
 		</form>
 	</section>
@@ -133,26 +134,29 @@
 		<p class="form-error">{form.revokeError}</p>
 	{/if}
 	{#if form && 'revoked' in form && form.revoked}
-		<p class="form-ok">Link widerrufen.</p>
+		<p class="form-ok">Link revoked.</p>
 	{/if}
 	{#if form && 'reactivated' in form && form.reactivated}
-		<p class="form-ok">Link reaktiviert.</p>
+		<p class="form-ok">Link reactivated.</p>
 	{/if}
 
 	{#if data.shares.length === 0}
-		<p class="empty">Noch keine Share-Links ausgestellt.</p>
+		<p class="empty">No share links issued yet.</p>
 	{:else}
+		<!-- Five columns, not seven: the status tag rides in the device cell, the last
+		     visit is a tooltip on the visit count, and the link is a Copy/Open pair
+		     rather than a 280px URL. The full URL is still one click away (Open) and one
+		     click into the clipboard (Copy) — printing it in the row bought nothing and
+		     pushed the whole table out of its column. -->
 		<div class="tscroll km-scroll">
 			<table>
 				<thead>
 					<tr>
-						<th>Gerät</th>
-						<th>Fenster</th>
-						<th>Gültig bis</th>
-						<th>Status</th>
-						<th>Aufrufe</th>
-						<th>Link</th>
-						<th>Aktion</th>
+						<th>Device</th>
+						<th>Window</th>
+						<th>Valid until</th>
+						<th class="num">Visits</th>
+						<th>Actions</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -163,84 +167,85 @@
 									<span class="dev-name">{s.deviceName}</span>
 								{/if}
 								<span class="dev-id">#{s.deviceId}</span>
+								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
 							</td>
-							<td class="nowrap">{windowLabel(s)}</td>
+
+							<td class="window">
+								<span>{fmt(s.viewFrom)}</span>
+								<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+							</td>
+
 							<td>
 								{#if s.expiresAt}
 									{fmt(s.expiresAt)}
-									{#if s.expired}<span class="tag expired">abgelaufen</span>{/if}
 								{:else}
-									<span class="eternal">unbegrenzt</span>
+									<span class="eternal">unlimited</span>
 								{/if}
 								<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
 									<input type="hidden" name="tokenHash" value={s.tokenHash} />
-									<select name="ttlSeconds" aria-label="Gültigkeit ändern">
-										<option value="">unbegrenzt</option>
-										<option value="86400">1 Tag</option>
-										<option value="604800">7 Tage</option>
-										<option value="2592000">30 Tage</option>
-										<option value="7776000">90 Tage</option>
-										<option value="31536000">365 Tage</option>
+									<select name="ttlSeconds" aria-label="Change validity">
+										<option value="">unlimited</option>
+										<option value="86400">1 day</option>
+										<option value="604800">7 days</option>
+										<option value="2592000">30 days</option>
+										<option value="7776000">90 days</option>
+										<option value="31536000">365 days</option>
 									</select>
-									<button type="submit" class="setvalidity">setzen</button>
+									<button type="submit" class="setvalidity">Set</button>
 								</form>
 							</td>
-							<td>
-								{#if s.revoked}
-									<span class="tag revoked">widerrufen</span>
-								{:else}
-									<span class="tag active">aktiv</span>
-								{/if}
+
+							<td class="num">
+								<span
+									class="count"
+									title={s.lastVisitAt ? `Last visit ${fmt(s.lastVisitAt)}` : 'Never visited'}
+									>{s.visitCount}</span
+								>
 							</td>
+
 							<td>
-								<span class="count">{s.visitCount}</span>
-								{#if s.lastVisitAt}
-									<span class="last">zuletzt {fmt(s.lastVisitAt)}</span>
-								{/if}
-							</td>
-							<td class="linkcell">
-								{#if s.url}
-									<a href={s.url} target="_blank" rel="noopener noreferrer" class="share-url"
-										>{s.url}</a
-									>
-									<button
-										type="button"
-										class="copy-btn"
-										on:click={() => copyText(s.url, s.tokenHash)}
-									>
-										{copied === s.tokenHash ? 'Kopiert' : 'Kopieren'}
-									</button>
-								{:else}
-									<span class="nolink" title="Vor Einführung der Klartext-Speicherung ausgestellt"
-										>– (kein Link)</span
-									>
-								{/if}
-							</td>
-							<td>
-								{#if s.revoked}
-									<form method="POST" action="?/reactivate" use:enhance>
-										<input type="hidden" name="tokenHash" value={s.tokenHash} />
-										<button type="submit" class="reactivate">Reaktivieren</button>
-									</form>
-								{:else}
-									<form
-										method="POST"
-										action="?/revoke"
-										use:enhance
-										on:submit={(e) => {
-											if (
-												!confirm(
-													'Diesen Share-Link widerrufen? Er funktioniert danach sofort nicht mehr (lässt sich aber reaktivieren).'
-												)
-											) {
-												e.preventDefault();
-											}
-										}}
-									>
-										<input type="hidden" name="tokenHash" value={s.tokenHash} />
-										<button type="submit" class="danger">Widerrufen</button>
-									</form>
-								{/if}
+								<!-- Flex lives on this wrapper, not the <td>: display:flex on a table cell
+								     drops its table-cell box and the row borders stop lining up. -->
+								<div class="actions">
+									{#if s.url}
+										<a href={s.url} target="_blank" rel="noopener noreferrer" class="abtn">Open</a>
+										<button
+											type="button"
+											class="abtn"
+											on:click={() => copyText(s.url, s.tokenHash)}
+										>
+											{copied === s.tokenHash ? 'Copied' : 'Copy'}
+										</button>
+									{:else}
+										<span class="nolink" title="Issued before links were stored in plain text"
+											>no link</span
+										>
+									{/if}
+									{#if s.revoked}
+										<form method="POST" action="?/reactivate" use:enhance>
+											<input type="hidden" name="tokenHash" value={s.tokenHash} />
+											<button type="submit" class="abtn reactivate">Reactivate</button>
+										</form>
+									{:else}
+										<form
+											method="POST"
+											action="?/revoke"
+											use:enhance
+											on:submit={(e) => {
+												if (
+													!confirm(
+														'Revoke this share link? It stops working immediately (but can be reactivated).'
+													)
+												) {
+													e.preventDefault();
+												}
+											}}
+										>
+											<input type="hidden" name="tokenHash" value={s.tokenHash} />
+											<button type="submit" class="abtn danger">Revoke</button>
+										</form>
+									{/if}
+								</div>
 							</td>
 						</tr>
 					{/each}
@@ -362,6 +367,37 @@
 		color: #8d8;
 	}
 
+	.share-url {
+		display: inline-block;
+		max-width: 32rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		vertical-align: bottom;
+		color: var(--km-accent);
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 0.78rem;
+	}
+
+	.share-url:hover {
+		text-decoration: underline;
+	}
+
+	.copy-btn {
+		padding: 0.2rem 0.5rem;
+		border-radius: 0.25rem;
+		border: 1px solid var(--km-border);
+		background: transparent;
+		color: inherit;
+		font-size: 0.75rem;
+		cursor: pointer;
+	}
+
+	.copy-btn:hover {
+		border-color: var(--km-accent);
+		color: var(--km-text-strong);
+	}
+
 	.hint {
 		font-size: 0.8125rem;
 		color: var(--km-text-dim);
@@ -412,8 +448,8 @@
 		color: var(--km-text-strong);
 	}
 
-	.nowrap {
-		white-space: nowrap;
+	.num {
+		text-align: right;
 	}
 
 	.expired-row td,
@@ -432,6 +468,16 @@
 		color: var(--km-text-dim);
 	}
 
+	/* The window is two lines rather than one nowrap line — as a single line it was
+	   the widest column in the table and forced the whole thing out of its column. */
+	.window span {
+		display: block;
+		white-space: nowrap;
+	}
+	.win-to {
+		color: var(--km-text-dim);
+	}
+
 	.eternal {
 		color: var(--km-text-muted);
 	}
@@ -445,10 +491,22 @@
 	.validity-edit select {
 		font-size: 0.72rem;
 		padding: 0.1rem 0.25rem;
-		/* Dark native option popup — without this the options render white-on-white
-		   (only the hovered one shows), same fix the create-form select uses. */
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+		color: var(--km-text-strong);
+		background: var(--km-surface-sunk);
 		color-scheme: dark;
 	}
+	/* The native option popup rendered white-on-white — only the row under the cursor
+	   was legible. `color-scheme: dark` on the select alone did NOT fix it: the popup
+	   kept the light system background while the option text inherited the dark
+	   theme's near-white. Paint the options themselves. */
+	.fld select option,
+	.validity-edit select option {
+		background: var(--km-surface-sunk);
+		color: var(--km-text-strong);
+	}
+
 	button.setvalidity {
 		font-size: 0.72rem;
 		padding: 0.12rem 0.5rem;
@@ -464,16 +522,11 @@
 
 	.tag {
 		display: inline-block;
+		margin-left: 0.35rem;
 		font-size: 0.7rem;
 		padding: 0.1rem 0.45rem;
 		border-radius: 999px;
 		white-space: nowrap;
-	}
-
-	.tag.expired {
-		margin-left: 0.4rem;
-		color: var(--km-danger);
-		background: rgba(255, 107, 107, 0.14);
 	}
 
 	.tag.active {
@@ -481,6 +534,7 @@
 		background: rgba(76, 175, 80, 0.15);
 	}
 
+	.tag.expired,
 	.tag.revoked {
 		color: var(--km-danger);
 		background: rgba(255, 107, 107, 0.14);
@@ -488,32 +542,7 @@
 
 	.count {
 		font-variant-numeric: tabular-nums;
-	}
-
-	.last {
-		display: block;
-		font-size: 0.75rem;
-		color: var(--km-text-dim);
-	}
-
-	.linkcell {
-		max-width: 340px;
-	}
-
-	.share-url {
-		display: inline-block;
-		max-width: 260px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		vertical-align: bottom;
-		color: var(--km-accent);
-		font-family: ui-monospace, Menlo, monospace;
-		font-size: 0.78rem;
-	}
-
-	.share-url:hover {
-		text-decoration: underline;
+		cursor: help; /* the last visit is the tooltip */
 	}
 
 	.nolink {
@@ -521,46 +550,52 @@
 		font-size: 0.8rem;
 	}
 
-	button {
-		padding: 0.35rem 0.7rem;
+	/* ===== Row actions ===== */
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.35rem;
+	}
+
+	.abtn {
+		display: inline-block;
+		padding: 0.25rem 0.55rem;
 		border-radius: 0.25rem;
 		border: 1px solid var(--km-border);
 		background: transparent;
 		color: inherit;
-		font-size: 0.8125rem;
+		font-size: 0.78rem;
+		line-height: 1.3;
+		text-decoration: none;
+		white-space: nowrap;
 		cursor: pointer;
 	}
 
-	.copy-btn {
-		margin-left: 0.4rem;
-		padding: 0.2rem 0.5rem;
-		font-size: 0.75rem;
-	}
-
-	.copy-btn:hover {
+	.abtn:hover {
 		border-color: var(--km-accent);
 		color: var(--km-text-strong);
 	}
 
-	button.danger {
+	.abtn.danger {
 		border-color: rgba(255, 107, 107, 0.4);
 		color: #e08a8a;
-		white-space: nowrap;
 	}
 
-	button.danger:hover {
+	.abtn.danger:hover {
 		background: rgba(255, 107, 107, 0.12);
+		border-color: rgba(255, 107, 107, 0.6);
 		color: var(--km-danger);
 	}
 
-	button.reactivate {
+	.abtn.reactivate {
 		border-color: rgba(76, 175, 80, 0.4);
 		color: #7ed492;
-		white-space: nowrap;
 	}
 
-	button.reactivate:hover {
+	.abtn.reactivate:hover {
 		background: rgba(76, 175, 80, 0.12);
+		border-color: rgba(76, 175, 80, 0.6);
 		color: #8fe0a3;
 	}
 
@@ -574,7 +609,9 @@
 			width: 100%;
 			box-sizing: border-box;
 		}
-		button {
+		.abtn,
+		.copy-btn,
+		.create-btn {
 			min-height: 34px;
 		}
 	}
