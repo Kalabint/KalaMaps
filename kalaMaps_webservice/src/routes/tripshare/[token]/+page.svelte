@@ -563,13 +563,30 @@
 		return ts === null || positions.length === 0 ? null : interpolateFix(positions, ts);
 	};
 
+	/**
+	 * LIVE is a PLAYHEAD control, not a camera one: it parks the playhead back on the
+	 * latest fix. Whether the CAMERA chases that point is `followMode` — a separate
+	 * toggle. The two used to be welded together (engageLive also began the follow
+	 * session), which meant pressing LIVE was the only way to get a following camera,
+	 * and Play on its own never followed anything.
+	 */
 	function engageLive(): void {
 		pausePlay();
 		scrubTs = null;
-		followMode = true;
+		// While following AND live the source yields null, and the VM falls back to its
+		// internal live buffer — seed it with the known fix so the camera engages now
+		// rather than on the next WS frame.
+		if (latest) viewportManager?.pushFix(latest);
+	}
+
+	/** The camera follow toggle — orthogonal to LIVE / scrub / play. */
+	function toggleFollow(): void {
+		followMode = !followMode;
+		if (!followMode) {
+			viewportManager?.endFollow();
+			return;
+		}
 		viewportManager?.beginFollow(followSource);
-		// Seed the buffer with the latest known fix so the camera engages
-		// immediately instead of waiting for the next WS frame.
 		if (latest) viewportManager?.pushFix(latest);
 	}
 
@@ -1127,12 +1144,25 @@
 						<button class="tl-livebtn" aria-label="Wiedergabe-Tempo" onclick={cycleSpeed}
 							>{speedMult}×</button
 						>
+						<!-- Camera follow — independent of LIVE. Icon-only, so the row still fits
+						     the text buttons on a phone. -->
+						<button
+							class="tl-livebtn followbtn"
+							class:live={followMode}
+							aria-pressed={followMode}
+							aria-label="Kamera folgt dem Gerät"
+							title={followMode ? 'Kamera folgt – ausschalten' : 'Kamera dem Gerät folgen lassen'}
+							onclick={toggleFollow}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true"
+								><path d="M12 2.5 4.8 20.2l7.2-3.8 7.2 3.8Z" /></svg
+							>
+						</button>
 						<button
 							class="tl-livebtn"
-							class:live={!isScrubbing && followMode}
-							disabled={!isScrubbing && followMode}
-							onclick={engageLive}
-							>{isScrubbing || !followMode ? 'zurück zu LIVE' : '● LIVE'}</button
+							class:live={!isScrubbing}
+							disabled={!isScrubbing}
+							onclick={engageLive}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
 						>
 					</div>
 				</div>
@@ -1729,6 +1759,23 @@
 		cursor: default;
 	}
 
+	/* Follow toggle: icon-only, so a fourth control fits the bar. Lights up green like
+	   the other "engaged" states when the camera is chasing the device. */
+	.followbtn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 2px 7px;
+	}
+	.followbtn svg {
+		width: 15px;
+		height: 15px;
+		fill: currentColor;
+	}
+	.followbtn.live {
+		box-shadow: 0 0 0 1px rgba(52, 209, 91, 0.5);
+	}
+
 	/* Touch: on a phone the play bar was a row of 11px/20px-tall buttons squeezed
 	   against the stamps and the viewport edge. Give the scrub track a real grab
 	   height, and drop the transport controls onto their own full-width row of
@@ -1768,9 +1815,17 @@
 			border-radius: 10px;
 			background: rgba(255, 255, 255, 0.14);
 		}
-		/* The speed chip is a two-character label — don't let it take a full third. */
+		/* The speed chip and the follow icon are narrow — don't let either take an equal
+		   share of the row; the two text buttons get the rest. */
 		.tl-btns .tl-livebtn:nth-child(2) {
 			flex: 0 0 60px;
+		}
+		.tl-btns .followbtn {
+			flex: 0 0 52px;
+		}
+		.followbtn svg {
+			width: 18px;
+			height: 18px;
 		}
 	}
 </style>
