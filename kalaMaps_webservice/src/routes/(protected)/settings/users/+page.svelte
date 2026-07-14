@@ -83,14 +83,16 @@
 							<td>
 								<form method="POST" action="?/setDisabled" use:enhance>
 									<input type="hidden" name="id" value={user.id} />
-									<label class="checkbox-label" title="Tick to disable this account">
+									<label class="checkbox-label" title="Untick to disable this account">
 										<input
 											type="checkbox"
-											name="disabled"
-											checked={user.disabled}
+											name="active"
+											checked={!user.disabled}
 											on:change={(e) => e.currentTarget.form?.requestSubmit()}
 										/>
-										{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}
+										<span class="statustext"
+											>{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}</span
+										>
 									</label>
 								</form>
 							</td>
@@ -138,7 +140,7 @@
 														<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
 													</label>
 													<label class="checkbox-label">
-														<input name="disabled" type="checkbox" checked={user.disabled} /> Disabled
+														<input name="active" type="checkbox" checked={!user.disabled} /> Active
 													</label>
 												</div>
 											</div>
@@ -259,6 +261,14 @@
 		gap: 0.375rem;
 		font-size: 0.875rem;
 		white-space: nowrap;
+	}
+
+	/* The word swaps between active / disabled / expired as you toggle. The table is
+	   auto-layout, so a longer word re-widths the whole column and the row jumps under
+	   the cursor. Reserve the width of the longest label so nothing moves. */
+	.statustext {
+		display: inline-block;
+		min-width: 4.5rem;
 	}
 
 	button {
