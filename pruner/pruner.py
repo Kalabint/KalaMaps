@@ -336,9 +336,33 @@ def heartbeat(km, detail):
 def device_units(km):
     # Distinct (server_id, deviceid) units present in the source — each is pruned
     # independently and keyed that way through km_pruned / km_pruner_state.
+    #
+    # Skip scan, not DISTINCT: Postgres has no loose index scan, so a plain DISTINCT
+    # seq-scans the whole source to find the handful of units. Measured on a large table
+    # (the full km_positions, all units): DISTINCT reads many buffers in 7.3 s; the recursive
+    # form below walks the (server_id, deviceid, …) index one unit at a time — an
+    # index-only scan per step — for 32k buffers in 0.13 s. Cost is O(units), not O(rows).
+    #
+    # Two things this leans on, both true today:
+    #   - server_id and deviceid are NOT NULL. If either ever becomes nullable, the row
+    #     comparison below yields NULL, the LATERAL returns no row, and the recursion stops
+    #     EARLY — silently dropping every remaining unit from the prune list. Nothing would
+    #     error; the pruner would just quietly stop pruning some devices.
+    #   - SRC_TABLE has an index with (server_id, deviceid) as a leading prefix (both
+    #     km_positions and km_pruned do, via their pkey). Without one this degrades to one
+    #     seq scan PER UNIT, which is far worse than the single scan it replaces.
     with km.cursor() as cur:
         cur.execute(
-            f"SELECT DISTINCT server_id, deviceid FROM {SRC_TABLE} ORDER BY server_id, deviceid"
+            f"""WITH RECURSIVE u AS (
+                    (SELECT server_id, deviceid FROM {SRC_TABLE}
+                      ORDER BY server_id, deviceid LIMIT 1)
+                  UNION ALL
+                    SELECT n.server_id, n.deviceid FROM u,
+                      LATERAL (SELECT p.server_id, p.deviceid FROM {SRC_TABLE} p
+                                WHERE (p.server_id, p.deviceid) > (u.server_id, u.deviceid)
+                                ORDER BY p.server_id, p.deviceid LIMIT 1) n
+                )
+                SELECT server_id, deviceid FROM u ORDER BY server_id, deviceid"""
         )
         return [(r[0], r[1]) for r in cur.fetchall()]
 
