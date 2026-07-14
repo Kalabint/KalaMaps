@@ -26,6 +26,35 @@
 		return s.expired ? 'expired' : 'active';
 	}
 
+	// Prefill for the datetime-local editor, in browser-local wall-clock — the same tz the
+	// read-only Window column renders in (fmt uses the browser locale), so the editor
+	// shows the admin the same times they see in the row.
+	function toLocalInput(iso: string | null): string {
+		if (!iso) return '';
+		const d = new Date(iso);
+		if (isNaN(d.getTime())) return '';
+		const p = (n: number) => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+	}
+
+	// A datetime-local value is a naive wall-clock with no zone; new Date() reads it in the
+	// BROWSER's zone. Convert to an absolute ISO instant here, on the client, before it is
+	// posted — so the server stores the exact instant the admin picked regardless of the
+	// server's own timezone, and the value round-trips with the browser-local prefill/
+	// display above (an unedited save changes nothing).
+	const windowToIso = ({ formData }: { formData: FormData }) => {
+		for (const k of ['viewFrom', 'viewTo']) {
+			const v = String(formData.get(k) ?? '').trim();
+			if (v) formData.set(k, new Date(v).toISOString());
+		}
+	};
+
+	// Which row's window is being edited (tokenHash), or null. Two datetime inputs are too
+	// wide to sit in every row, so the editor reveals on demand.
+	let editWindow: string | null = null;
+	// Close the editor once a setWindow submit succeeds (data reloads with the new window).
+	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
+
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
 
@@ -139,6 +168,12 @@
 	{#if form && 'reactivated' in form && form.reactivated}
 		<p class="form-ok">Link reactivated.</p>
 	{/if}
+	{#if form && 'windowError' in form && form.windowError}
+		<p class="form-error">{form.windowError}</p>
+	{/if}
+	{#if form && 'windowSet' in form && form.windowSet}
+		<p class="form-ok">Window updated.</p>
+	{/if}
 
 	{#if data.shares.length === 0}
 		<p class="empty">No share links issued yet.</p>
@@ -171,8 +206,45 @@
 							</td>
 
 							<td class="window">
-								<span>{fmt(s.viewFrom)}</span>
-								<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+								{#if editWindow === s.tokenHash}
+									<form
+										method="POST"
+										action="?/setWindow"
+										use:enhance={windowToIso}
+										class="window-edit"
+									>
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<label>
+											<span>From</span>
+											<input
+												type="datetime-local"
+												name="viewFrom"
+												value={toLocalInput(s.viewFrom)}
+												required
+											/>
+										</label>
+										<label>
+											<span>To <em>(empty = live)</em></span>
+											<input type="datetime-local" name="viewTo" value={toLocalInput(s.viewTo)} />
+										</label>
+										<div class="window-actions">
+											<button type="submit" class="setvalidity">Save</button>
+											<button
+												type="button"
+												class="setvalidity"
+												on:click={() => (editWindow = null)}
+											>
+												Cancel
+											</button>
+										</div>
+									</form>
+								{:else}
+									<span>{fmt(s.viewFrom)}</span>
+									<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+									<button type="button" class="editwin" on:click={() => (editWindow = s.tokenHash)}
+										>Edit window</button
+									>
+								{/if}
 							</td>
 
 							<td>
@@ -487,6 +559,53 @@
 		gap: 0.3rem;
 		align-items: center;
 		margin-top: 0.35rem;
+	}
+
+	/* Window in-place editor — hidden behind "Edit window" so the row stays compact. */
+	.editwin {
+		display: block;
+		margin-top: 0.35rem;
+		padding: 0.1rem 0.4rem;
+		font-size: 0.7rem;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+		background: transparent;
+		color: var(--km-text-dim);
+		cursor: pointer;
+	}
+	.editwin:hover {
+		color: var(--km-text-strong);
+		border-color: var(--km-accent);
+	}
+	.window-edit {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.window-edit label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		font-size: 0.68rem;
+		color: var(--km-text-dim);
+	}
+	.window-edit label em {
+		font-style: normal;
+		color: var(--km-text-muted);
+	}
+	.window-edit input {
+		padding: 0.2rem 0.3rem;
+		font-size: 0.72rem;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+		color: var(--km-text-strong);
+		background: var(--km-surface-sunk);
+		color-scheme: dark; /* dark native datetime picker + indicator */
+	}
+	.window-actions {
+		display: flex;
+		gap: 0.3rem;
+		margin-top: 0.1rem;
 	}
 	.validity-edit select {
 		font-size: 0.72rem;

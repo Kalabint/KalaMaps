@@ -197,5 +197,42 @@ export const actions: Actions = {
 			expiresAt: expiresAt?.toISOString() ?? null
 		});
 		return { validitySet: true };
+	},
+
+	// Change the viewable WINDOW of an existing link in place — what the recipient may
+	// see, not the link's validity. from is required; to empty => live (open-ended, up to
+	// now). The token's device and expiry are untouched.
+	setWindow: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { windowError: 'Missing token reference' });
+
+		const fromRaw = String(form.get('viewFrom') ?? '').trim();
+		if (!fromRaw) return fail(400, { windowError: 'A start time is required.' });
+		const viewFrom = new Date(fromRaw);
+		if (isNaN(viewFrom.getTime())) return fail(400, { windowError: 'Invalid start time.' });
+
+		const toRaw = String(form.get('viewTo') ?? '').trim();
+		let viewTo: Date | null = null;
+		if (toRaw) {
+			viewTo = new Date(toRaw);
+			if (isNaN(viewTo.getTime())) return fail(400, { windowError: 'Invalid end time.' });
+			if (viewTo.getTime() < viewFrom.getTime())
+				return fail(400, { windowError: 'End time must be after the start time.' });
+		}
+
+		const r = await kmQuery<{ device_id: string }>(
+			`UPDATE km_share_tokens SET view_from = $2, view_to = $3 WHERE token_hash = $1
+			 RETURNING device_id`,
+			[tokenHash, viewFrom, viewTo]
+		);
+		if (r.rowCount === 0) return fail(404, { windowError: 'Share link not found' });
+		await audit(admin, 'share.setwindow', `device:${r.rows[0].device_id}`, {
+			token_hash_prefix: tokenHash.slice(0, 12),
+			viewFrom: viewFrom.toISOString(),
+			viewTo: viewTo?.toISOString() ?? null
+		});
+		return { windowSet: true };
 	}
 };
