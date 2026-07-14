@@ -49,11 +49,14 @@
 		}
 	};
 
-	// Which row's window is being edited (tokenHash), or null. Two datetime inputs are too
-	// wide to sit in every row, so the editor reveals on demand.
+	// Which row's window / validity is being edited (tokenHash), or null. Both editors
+	// reveal on demand — click the displayed value — instead of sitting in every row, so
+	// the table stays compact.
 	let editWindow: string | null = null;
-	// Close the editor once a setWindow submit succeeds (data reloads with the new window).
+	let editValidity: string | null = null;
+	// Close the relevant editor once its submit succeeds (data reloads with the new value).
 	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
+	$: if (form && 'validitySet' in form && form.validitySet) editValidity = null;
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
@@ -239,32 +242,49 @@
 										</div>
 									</form>
 								{:else}
-									<span>{fmt(s.viewFrom)}</span>
-									<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
-									<button type="button" class="editwin" on:click={() => (editWindow = s.tokenHash)}
-										>Edit window</button
+									<button
+										type="button"
+										class="cell-edit"
+										title="Click to edit the window"
+										on:click={() => (editWindow = s.tokenHash)}
 									>
+										<span>{fmt(s.viewFrom)}</span>
+										<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+									</button>
 								{/if}
 							</td>
 
 							<td>
-								{#if s.expiresAt}
-									{fmt(s.expiresAt)}
+								{#if editValidity === s.tokenHash}
+									<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<select name="ttlSeconds" aria-label="Change validity">
+											<option value="">unlimited</option>
+											<option value="86400">1 day</option>
+											<option value="604800">7 days</option>
+											<option value="2592000">30 days</option>
+											<option value="7776000">90 days</option>
+											<option value="31536000">365 days</option>
+										</select>
+										<button type="submit" class="setvalidity">Set</button>
+										<button type="button" class="setvalidity" on:click={() => (editValidity = null)}
+											>Cancel</button
+										>
+									</form>
 								{:else}
-									<span class="eternal">unlimited</span>
+									<button
+										type="button"
+										class="cell-edit"
+										title="Click to change validity"
+										on:click={() => (editValidity = s.tokenHash)}
+									>
+										{#if s.expiresAt}
+											{fmt(s.expiresAt)}
+										{:else}
+											<span class="eternal">unlimited</span>
+										{/if}
+									</button>
 								{/if}
-								<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
-									<input type="hidden" name="tokenHash" value={s.tokenHash} />
-									<select name="ttlSeconds" aria-label="Change validity">
-										<option value="">unlimited</option>
-										<option value="86400">1 day</option>
-										<option value="604800">7 days</option>
-										<option value="2592000">30 days</option>
-										<option value="7776000">90 days</option>
-										<option value="31536000">365 days</option>
-									</select>
-									<button type="submit" class="setvalidity">Set</button>
-								</form>
 							</td>
 
 							<td class="num">
@@ -561,21 +581,30 @@
 		margin-top: 0.35rem;
 	}
 
-	/* Window in-place editor — hidden behind "Edit window" so the row stays compact. */
-	.editwin {
-		display: block;
-		margin-top: 0.35rem;
-		padding: 0.1rem 0.4rem;
-		font-size: 0.7rem;
-		border: 1px solid var(--km-border);
-		border-radius: 6px;
+	/* Click-to-edit: the displayed value IS the trigger (window + validity), so no extra
+	   button eats a row. Looks like text; a dotted underline + hover marks it editable. */
+	.cell-edit {
+		display: inline-block;
+		max-width: 100%;
+		padding: 0.1rem 0.2rem;
+		margin: -0.1rem -0.2rem;
+		border: none;
 		background: transparent;
-		color: var(--km-text-dim);
+		color: inherit;
+		font: inherit;
+		text-align: left;
 		cursor: pointer;
+		border-radius: 4px;
+		text-decoration: underline dotted var(--km-text-muted);
+		text-underline-offset: 3px;
 	}
-	.editwin:hover {
-		color: var(--km-text-strong);
-		border-color: var(--km-accent);
+	.cell-edit:hover {
+		background: var(--km-surface-sunk);
+		text-decoration-color: var(--km-accent);
+	}
+	.cell-edit:focus-visible {
+		outline: 1px solid var(--km-accent);
+		outline-offset: 1px;
 	}
 	.window-edit {
 		display: flex;
