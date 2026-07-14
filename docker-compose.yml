@@ -1,6 +1,15 @@
 services:
   kalamaps_postgis:
     build: ./postgis/build
+    # Postgres puts parallel-query shared memory in /dev/shm (dynamic_shared_memory_type
+    # = posix). Docker's default is 64 MB, and a single parallel hash join can want
+    # work_mem x participants there — with work_mem at 128 MB and 2 workers per gather
+    # that is ~384 MB for one query, so ingest died with
+    #   DiskFull: could not resize shared memory segment ... to 4194304 bytes
+    # while trying to grow a segment to a mere 4 MB. 1 GB covers the ceiling the current
+    # settings allow (max_parallel_workers 8 x work_mem 128 MB). It costs nothing at rest:
+    # /dev/shm is tmpfs, so this is a CAP, not a reservation.
+    shm_size: 1gb
     env_file:
       - path: .env
         required: false
