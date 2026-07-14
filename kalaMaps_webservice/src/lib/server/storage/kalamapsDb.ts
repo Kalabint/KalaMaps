@@ -490,6 +490,51 @@ export async function queryLodTrack(
 
 // km_pruned trails the loader by the pruning cadence (typically minutes). When a
 // requested window reaches "now", top the LOD result up with the raw recent rows
+/**
+ * Trip distance for a window, in km, from Traccar's cumulative `totalDistance`
+ * odometer (stored in the attributes JSON) — the delta between the first and last
+ * reading in [from, to].
+ *
+ * This exists because summing point-to-point distance is LOD-dependent: the pruner
+ * thins points by zoom tier, cutting corners, so a client-side haversine sum over the
+ * loaded points shrinks the more it is zoomed out (measured 10 km vs 1410 km for the
+ * same month at two LOD levels). The odometer is a monotonic counter Traccar computed
+ * over the FULL raw track before pruning, so its delta is both zoom-independent AND more
+ * accurate than any surviving-point sum. Two index-ordered LIMIT 1 reads (~2 ms even
+ * over a full-history window), not a scan.
+ *
+ * Returns null when the window has no odometer readings, or when the counter went
+ * BACKWARDS between the endpoints (a device swap / odometer reset) — the delta would be
+ * meaningless, so the caller falls back to its point-based estimate rather than show a
+ * wrong number.
+ */
+export async function queryWindowDistanceKm(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<number | null> {
+	// LIKE-prefilter so the index scan skips rows without the key before the JSON parse.
+	const endpoint = (order: 'ASC' | 'DESC') => `
+		SELECT (attributes::json->>'totalDistance')::float8 AS odo
+		FROM km_pruned
+		WHERE server_id = $1 AND deviceid = $2
+		  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+		  AND attributes LIKE '%totalDistance%'
+		ORDER BY fixtime ${order}
+		LIMIT 1`;
+	const args = [serverId, deviceId, from.toISOString(), to.toISOString()];
+	const [first, last] = await Promise.all([
+		kmQuery<{ odo: number }>(endpoint('ASC'), args),
+		kmQuery<{ odo: number }>(endpoint('DESC'), args)
+	]);
+	const a = first.rows[0]?.odo;
+	const b = last.rows[0]?.odo;
+	if (a == null || b == null) return null;
+	const km = (b - a) / 1000;
+	return km >= 0 ? km : null; // negative ⇒ odometer reset in-window ⇒ untrustworthy
+}
+
 // from km_positions — bounded to this many ms so a stalled pruner can never turn
 // the tail into an unthinned dump.
 const LIVE_TAIL_MAX_MS = 6 * 60 * 60 * 1000;

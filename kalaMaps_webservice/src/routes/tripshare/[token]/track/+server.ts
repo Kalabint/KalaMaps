@@ -1,7 +1,11 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { validateShareToken } from '$lib/server/security/shareToken';
-import { queryLodTrack, queryLiveTail } from '$lib/server/storage/kalamapsDb';
+import {
+	queryLodTrack,
+	queryLiveTail,
+	queryWindowDistanceKm
+} from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
 /**
@@ -65,10 +69,29 @@ export async function GET(event: RequestEvent) {
 		logger.debug(
 			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${zoom})`
 		);
+		// Trip distance for the WHOLE share window (not this LOD sub-request) from the
+		// odometer, so the client shows one stable, accurate figure instead of a haversine
+		// sum over the loaded points that shrinks as you zoom out. Same value on every
+		// response for a fixed window; grows with `now` for a live one. ~4 ms, best-effort:
+		// a failure here must not fail the track load.
+		let distanceKm: number | null = null;
+		try {
+			distanceKm = await queryWindowDistanceKm(
+				relay.serverId,
+				scope.deviceId,
+				new Date(windowFrom),
+				new Date(windowTo)
+			);
+		} catch (e) {
+			logger.warn('share track: window distance failed', {
+				message: e instanceof Error ? e.message : String(e)
+			});
+		}
+
 		return json(
 			{
 				deviceId: scope.deviceId,
-				metadata: { detail, pointCount: positions.length },
+				metadata: { detail, pointCount: positions.length, distanceKm },
 				positions
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }

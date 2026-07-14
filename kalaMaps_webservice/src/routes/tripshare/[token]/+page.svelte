@@ -42,6 +42,10 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
+	// Trip distance (km) from the server's odometer delta over the whole share window —
+	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
+	// first /track response, or when the window carries no odometer (→ point-sum fallback).
+	let serverDistanceKm = $state<number | null>(null);
 	// Red "Daten nicht verfügbar" ONLY when there is nothing to show — a transient
 	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
@@ -174,7 +178,9 @@
 			if (i > 0) dist += haversineKm(positions[i - 1], p);
 		}
 		return {
-			distanceKm: dist,
+			// Prefer the odometer figure; the haversine `dist` is the fallback when the
+			// window has no odometer (older data), and it is a zoom-dependent underestimate.
+			distanceKm: serverDistanceKm ?? dist,
 			durationMs: positions[positions.length - 1].ts - positions[0].ts,
 			avgSpeed: sumSpeed / positions.length,
 			maxSpeed: maxSp
@@ -914,6 +920,11 @@
 				);
 				if (!res.ok) throw new Error(String(res.status));
 				const body = await res.json();
+				// Authoritative full-window distance (odometer-based) — the same on every LOD
+				// response, so the top-bar figure stays put across zooms. null when the window
+				// has no odometer; the stats block falls back to the point sum then.
+				if (typeof body.metadata?.distanceKm === 'number')
+					serverDistanceKm = body.metadata.distanceKm;
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
 			onData: (pos) => {
