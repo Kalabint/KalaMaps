@@ -616,10 +616,19 @@
 	function engageLive(): void {
 		pausePlay();
 		scrubTs = null;
-		// While following AND live the source yields null, and the VM falls back to its
-		// internal live buffer — seed it with the known fix so the camera engages now
-		// rather than on the next WS frame.
-		if (latest) viewportManager?.pushFix(latest);
+		if (latest) {
+			// While following AND live the source yields null, and the VM falls back to its
+			// internal live buffer — seed it with the known fix so the camera engages now
+			// rather than on the next WS frame; the follow loop then recenters itself.
+			viewportManager?.pushFix(latest);
+			// Not following → nothing moves the camera, so LIVE would jump the marker to a
+			// spot off-screen and leave the map put. Pan to the live fix so "go to LIVE"
+			// actually goes there (keep the current zoom — the user didn't ask to zoom).
+			if (!followMode && map) {
+				// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
+				map.easeTo({ center: [latest.lng, latest.lat], duration: 600 });
+			}
+		}
 	}
 
 	/** The camera follow toggle — orthogonal to LIVE / scrub / play. */
@@ -1499,6 +1508,15 @@
 	.gaugeslot :global(.gauges) {
 		bottom: var(--tripshare-gauge-bottom, 96px);
 	}
+	/* The gauge is bottom-right, the zoom controls are top-right. On a short viewport the
+	   two close in and the gauge covers the +/- controls (measured: clear at 480px tall,
+	   overlapping by 440px). Below the threshold there simply isn't room for both, so drop
+	   the gauge and keep the controls usable. */
+	@media (max-height: 460px) {
+		.gaugeslot :global(.gauges) {
+			display: none;
+		}
+	}
 
 	/* Graph toggle — top-left, cleared below the bar via the same inherited var. */
 	.graphtoggle {
@@ -1823,6 +1841,18 @@
 	   they read as controls no matter what is underneath. */
 	.tl-livebtn {
 		pointer-events: auto;
+		/* One box model for every control in the row — text and the icon-only follow
+		   button — so they are the same height whatever their content. Without this the
+		   follow button (a 15px icon, tighter padding) sat a couple px shorter. */
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		/* Fixed, not min-height: the text buttons render ~28px and the icon-only follow
+		   button's content is shorter, so min-height let it stay short. A definite height
+		   makes every control identical; the mobile min-height:44px below still wins (it is
+		   larger). */
+		height: 28px;
+		box-sizing: border-box;
 		border: 1px solid rgba(255, 255, 255, 0.22);
 		border-radius: 6px;
 		padding: 3px 9px;
@@ -1850,13 +1880,12 @@
 		color: rgba(255, 255, 255, 0.55);
 	}
 
-	/* Follow toggle: icon-only, so a fourth control fits the bar. Lights up green like
-	   the other "engaged" states when the camera is chasing the device. */
+	/* Follow toggle: icon-only, so a fourth control fits the bar. Box model, height and
+	   padding come from .tl-livebtn — only the icon width is tightened here. Lights up
+	   green like the other "engaged" states when the camera is chasing the device. */
 	.followbtn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		padding: 2px 7px;
+		padding-left: 7px;
+		padding-right: 7px;
 	}
 	.followbtn svg {
 		width: 15px;
