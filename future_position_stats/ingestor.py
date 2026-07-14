@@ -226,6 +226,75 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
     conn.commit()
 
 
+# ── Pre-roll reconcile ────────────────────────────────────────────────────────
+
+# Every point in km_h3_agg appears exactly once in each rollup: the res-2 slice of
+# km_h3_agg_all and the whole of km_h3_agg_by_dir are both complete partitions of the
+# same points. So all three sums are equal, exactly, or the rollups are wrong.
+_PREROLL_SUMS_SQL = """
+    SELECT (SELECT coalesce(sum(n), 0) FROM km_h3_agg),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_all WHERE resolution = 2),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_by_dir)
+"""
+
+
+def _preroll_sums(cur) -> tuple[int, int, int]:
+    cur.execute(_PREROLL_SUMS_SQL)
+    return cur.fetchone()
+
+
+def reconcile_prerolls(conn):
+    """Rebuild the coarse pre-rolls if they no longer agree with the fine table.
+
+    km_h3_agg and the pre-rolls (km_h3_agg_all, km_h3_agg_by_dir) are maintained
+    INCREMENTALLY and in lockstep by the ingest path — km_h3_ingest_chunk upserts all
+    three from the same chunk. So anything that changes km_h3_agg WITHOUT going through
+    that path leaves the rollups derived from the table's previous contents. Restoring
+    km_h3_agg from a pg_dump is exactly such an operation, and it is silent: no error, no
+    failed health check, both tables still non-empty. The map simply serves a different
+    picture at coarse zoom than at fine zoom.
+
+    The rollups are additive (n, t, sum_speed, m2, tdigests), so they never converge back
+    on their own: later ingest keeps adding increments on top of the stale base and the
+    divergence is permanent. It has to be detected and repaired, and the invariant above
+    detects it exactly. km_h3_build_prerolls() reconstructs them from km_h3_agg alone, so
+    the repair is always safe — it cannot lose anything the fine table still has.
+
+    (A real incident: a restore left the rollups holding a small fraction of the points — a
+    247x understatement at every zoom below the fine one, noticed only by the map looking
+    empty.)
+    """
+    with conn.cursor() as cur:
+        fine, roll_all, roll_dir = _preroll_sums(cur)
+        if fine == roll_all == roll_dir:
+            log.info(f"pre-rolls reconcile: ok ({fine} points)")
+            return
+
+        log.warning(
+            "pre-rolls DIVERGED from km_h3_agg — rebuilding from the fine table. "
+            f"km_h3_agg={fine} km_h3_agg_all(res2)={roll_all} km_h3_agg_by_dir={roll_dir}. "
+            "Something changed km_h3_agg outside the ingest path (a restore?); the rollups "
+            "are incremental, so they cannot recover on their own."
+        )
+        started = time.time()
+        cur.execute("SELECT km_h3_build_prerolls()")
+        conn.commit()
+
+        fine, roll_all, roll_dir = _preroll_sums(cur)
+        if fine == roll_all == roll_dir:
+            log.warning(f"pre-rolls rebuilt: {fine} points, {time.time() - started:.0f}s elapsed")
+        else:
+            # Not reachable from a stale rollup — the rebuild is a pure function of
+            # km_h3_agg. If it fires, the fine table itself changed under us, or
+            # km_h3_build_prerolls no longer matches the invariant.
+            log.error(
+                "pre-rolls STILL diverged after rebuild — the invariant or the build "
+                f"function is wrong. km_h3_agg={fine} km_h3_agg_all(res2)={roll_all} "
+                f"km_h3_agg_by_dir={roll_dir}"
+            )
+    conn.commit()
+
+
 # ── fuposta.rebuild job (km_jobs) ─────────────────────────────────────────────
 
 
@@ -335,6 +404,11 @@ def main():
     if conn is None:
         return
     apply_schema(conn)
+
+    # Before ingesting anything: if the rollups no longer agree with the fine table,
+    # rebuild them. Ingesting on top of a stale base is what makes the divergence
+    # permanent, so this has to happen before the first chunk, not after.
+    reconcile_prerolls(conn)
 
     if not wait_for_source_table(conn):
         conn.close()
