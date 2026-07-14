@@ -227,6 +227,10 @@
 				onHover: (info, event) => {
 					dispatch('hover', { info, event });
 				},
+				// deck.gl picks a 1x1 px region by default. The trip-replay route is a 2-3 px
+				// line, so hitting it needed pixel-perfect aim — clicking the track to seek
+				// there simply did not work. Widen the pick to a small disc around the cursor.
+				pickingRadius: 8,
 				interleaved: true,
 				layers: layers // Initial layers
 			});
