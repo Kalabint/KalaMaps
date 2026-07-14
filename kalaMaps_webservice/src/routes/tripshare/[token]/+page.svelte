@@ -42,6 +42,10 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
+	// Trip distance (km) from the server's odometer delta over the whole share window —
+	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
+	// first /track response, or when the window carries no odometer (→ point-sum fallback).
+	let serverDistanceKm = $state<number | null>(null);
 	// Red "Daten nicht verfügbar" ONLY when there is nothing to show — a transient
 	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
@@ -67,6 +71,7 @@
 	let playing = $state(false);
 	let speedMult = $state(10);
 	let timelineEl = $state<HTMLDivElement | null>(null);
+	let btnsEl = $state<HTMLDivElement | null>(null);
 
 	// Refs for offsetting the map controls clear of this page's bars (scoped here).
 	let topbarEl: HTMLDivElement;
@@ -110,7 +115,43 @@
 			return lo - 1;
 		return lo;
 	});
-	const selectedPos = $derived(selectedIndex >= 0 ? positions[selectedIndex] : null);
+	/**
+	 * The position AT the playhead, interpolated between the two bracketing fixes —
+	 * not snapped to the nearest one. Snapping made the marker jump from fix to fix
+	 * while the CAMERA slid smoothly (followSource already interpolates), so the two
+	 * disagreed and the marker twitched. Same shape as /trip-replay's interpolate().
+	 */
+	function interpAt(ts: number): Pos {
+		// largest i with positions[i].ts <= ts
+		let lo = 0;
+		let hi = positions.length - 1;
+		let i = 0;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			if (positions[mid].ts <= ts) {
+				i = mid;
+				lo = mid + 1;
+			} else hi = mid - 1;
+		}
+		const a = positions[i];
+		const b = positions[i + 1];
+		if (!b || b.ts === a.ts) return a;
+		const f = Math.min(1, Math.max(0, (ts - a.ts) / (b.ts - a.ts)));
+		return {
+			ts,
+			lat: a.lat + (b.lat - a.lat) * f,
+			lng: a.lng + (b.lng - a.lng) * f,
+			speed: a.speed + (b.speed - a.speed) * f,
+			course: a.course, // heading is the segment's; don't lerp across the 0/360 seam
+			alt: a.alt + (b.alt - a.alt) * f
+		};
+	}
+
+	const selectedPos = $derived.by(() => {
+		if (positions.length === 0) return null;
+		if (scrubTs === null) return latest; // LIVE → the last fix
+		return interpAt(scrubTs);
+	});
 	const isScrubbing = $derived(scrubTs !== null);
 	const playheadFrac = $derived.by(() => {
 		if (positions.length === 0 || scrubTs === null) return 1;
@@ -137,7 +178,9 @@
 			if (i > 0) dist += haversineKm(positions[i - 1], p);
 		}
 		return {
-			distanceKm: dist,
+			// Prefer the odometer figure; the haversine `dist` is the fallback when the
+			// window has no odometer (older data), and it is a zoom-dependent underestimate.
+			distanceKm: serverDistanceKm ?? dist,
 			durationMs: positions[positions.length - 1].ts - positions[0].ts,
 			avgSpeed: sumSpeed / positions.length,
 			maxSpeed: maxSp
@@ -445,6 +488,9 @@
 
 	function graphPointerDown(e: PointerEvent): void {
 		if (!graphData) return;
+		// Same as the timeline: this panel is inside the map container, so let the event
+		// bubble and MapLibre pans the map underneath while you drag/pinch the graph.
+		e.stopPropagation();
 		gpEl?.setPointerCapture?.(e.pointerId);
 		gPointers.set(e.pointerId, e.clientX);
 		gDownX = e.clientX;
@@ -461,6 +507,7 @@
 
 	function graphPointerMove(e: PointerEvent): void {
 		if (!gPointers.has(e.pointerId)) return;
+		e.stopPropagation();
 		gPointers.set(e.pointerId, e.clientX);
 		if (gPointers.size >= 2) {
 			const [a, b] = [...gPointers.values()];
@@ -559,7 +606,9 @@
 		// damped heading spring now does that on its own; the position trail only made
 		// the followed point run ahead of the camera ("springt davon"), the worse the
 		// faster you play. Scrub already samples its exact time.
-		const ts = playing ? clock.playheadTs : scrubTs;
+		// `!dragging`: mid-drag the user owns the playhead, so follow THEM — otherwise the
+		// camera kept chasing the clock, which is still running underneath the drag.
+		const ts = playing && !dragging ? clock.playheadTs : scrubTs;
 		return ts === null || positions.length === 0 ? null : interpolateFix(positions, ts);
 	};
 
@@ -573,10 +622,19 @@
 	function engageLive(): void {
 		pausePlay();
 		scrubTs = null;
-		// While following AND live the source yields null, and the VM falls back to its
-		// internal live buffer — seed it with the known fix so the camera engages now
-		// rather than on the next WS frame.
-		if (latest) viewportManager?.pushFix(latest);
+		if (latest) {
+			// While following AND live the source yields null, and the VM falls back to its
+			// internal live buffer — seed it with the known fix so the camera engages now
+			// rather than on the next WS frame; the follow loop then recenters itself.
+			viewportManager?.pushFix(latest);
+			// Not following → nothing moves the camera, so LIVE would jump the marker to a
+			// spot off-screen and leave the map put. Pan to the live fix so "go to LIVE"
+			// actually goes there (keep the current zoom — the user didn't ask to zoom).
+			if (!followMode && map) {
+				// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
+				map.easeTo({ center: [latest.lng, latest.lat], duration: 600 });
+			}
+		}
 	}
 
 	/** The camera follow toggle — orthogonal to LIVE / scrub / play. */
@@ -596,6 +654,11 @@
 	const clock = new PlaybackClock({
 		positions: () => positions,
 		onFrame: (ts, _idx, crossed) => {
+			// While the user is dragging, THEY own the playhead. Without this the clock
+			// overwrote scrubTs on every frame, so a drag during playback was undone as
+			// fast as it was made and the playhead could not be moved at all. On release
+			// the clock is seeked to where they dropped it (timelinePointerUp).
+			if (dragging) return;
 			scrubTs = ts;
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
 			loader.maybeAdvance(ts, mapZoom());
@@ -842,6 +905,12 @@
 	});
 
 	onMount(() => {
+		// Keep a press on the transport row from bubbling to MapLibre's drag handler (the
+		// row is inside the map container). Bound here, not inline, so the div needs no
+		// ARIA role — the buttons inside carry the semantics.
+		const stopBtnDrag = (e: PointerEvent) => e.stopPropagation();
+		btnsEl?.addEventListener('pointerdown', stopBtnDrag);
+
 		loader = new LodTrackLoader({
 			layerConfig: data.layerConfig,
 			fetchWindow: async (from, to, zoom, signal) => {
@@ -851,6 +920,11 @@
 				);
 				if (!res.ok) throw new Error(String(res.status));
 				const body = await res.json();
+				// Authoritative full-window distance (odometer-based) — the same on every LOD
+				// response, so the top-bar figure stays put across zooms. null when the window
+				// has no odometer; the stats block falls back to the point sum then.
+				if (typeof body.metadata?.distanceKm === 'number')
+					serverDistanceKm = body.metadata.distanceKm;
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
 			onData: (pos) => {
@@ -862,6 +936,7 @@
 		return () => {
 			destroyed = true;
 			clearInterval(tick);
+			btnsEl?.removeEventListener('pointerdown', stopBtnDrag);
 			pausePlay();
 			loader.destroy();
 			stopPoll();
@@ -882,18 +957,37 @@
 	}
 	function timelinePointerDown(e: PointerEvent): void {
 		if (positions.length === 0) return;
+		// The timeline renders INSIDE the map container, so without this the pointerdown
+		// bubbles on to MapLibre's drag handler and the map pans while you scrub — which is
+		// why aiming for the playhead so often just dragged the map instead.
+		e.stopPropagation();
+		e.preventDefault();
 		dragging = true;
 		timelineEl?.setPointerCapture?.(e.pointerId);
 		scrubTs = tsFromClientX(e.clientX);
 	}
 	function timelinePointerMove(e: PointerEvent): void {
-		if (dragging) scrubTs = tsFromClientX(e.clientX);
+		if (!dragging) return;
+		e.stopPropagation();
+		scrubTs = tsFromClientX(e.clientX);
 	}
 	function timelinePointerUp(): void {
 		if (!dragging) return;
 		dragging = false;
-		// Released at/near the far right → snap back to LIVE (follow new fixes).
-		if (playheadFrac >= 0.985) scrubTs = null;
+		// Released at/near the far right → back to LIVE (follow new fixes). Playback has
+		// nowhere left to run, so stop it rather than let the clock drag the playhead off
+		// LIVE again on its next frame.
+		if (playheadFrac >= 0.985) {
+			pausePlay();
+			scrubTs = null;
+			return;
+		}
+		// Dropped mid-track while playing → carry on from there, don't snap back to where
+		// the clock had got to during the drag.
+		if (playing && scrubTs !== null) {
+			ensureDetail(scrubTs);
+			clock.seek(scrubTs);
+		}
 	}
 	function timelineKey(e: KeyboardEvent): void {
 		if (positions.length === 0) return;
@@ -940,13 +1034,15 @@
 		return `${s} s`;
 	}
 
+	/** y-m-d h:m:s, local time. Built by hand rather than via toLocaleString: the format is
+	 *  fixed and sortable, and no locale can reorder the fields or drop the seconds. */
 	function fmtStamp(ts: number): string {
-		return new Date(ts).toLocaleString('de-DE', {
-			day: '2-digit',
-			month: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit'
-		});
+		const d = new Date(ts);
+		const p = (n: number) => String(n).padStart(2, '0');
+		return (
+			`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+			`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+		);
 	}
 </script>
 
@@ -1133,8 +1229,11 @@
 							: ''}</span
 					>
 					<!-- Grouped so the whole control row can wrap below the stamps on a phone
-					     (flex-basis:100%) instead of the three buttons breaking apart. -->
-					<div class="tl-btns">
+					     (flex-basis:100%) instead of the three buttons breaking apart. The
+					     pointerdown that keeps a press-and-drift from panning the map is bound
+					     in onMount (btnsEl), not inline, so this stays a plain non-interactive
+					     container (no a11y role needed). -->
+					<div class="tl-btns" bind:this={btnsEl}>
 						<button
 							class="tl-livebtn"
 							aria-label={playing ? 'Pause' : 'Abspielen'}
@@ -1419,6 +1518,15 @@
 	   over the LIVE button. */
 	.gaugeslot :global(.gauges) {
 		bottom: var(--tripshare-gauge-bottom, 96px);
+	}
+	/* The gauge is bottom-right, the zoom controls are top-right. On a short viewport the
+	   two close in and the gauge covers the +/- controls (measured: clear at 480px tall,
+	   overlapping by 440px). Below the threshold there simply isn't room for both, so drop
+	   the gauge and keep the controls usable. */
+	@media (max-height: 460px) {
+		.gaugeslot :global(.gauges) {
+			display: none;
+		}
 	}
 
 	/* Graph toggle — top-left, cleared below the bar via the same inherited var. */
@@ -1739,33 +1847,56 @@
 		gap: 8px;
 		flex-shrink: 0;
 	}
+	/* These sit over a live map, so a 10%-white fill on the bar's gradient washed out to
+	   nothing against bright terrain. Give them their own opaque chip + a real border, so
+	   they read as controls no matter what is underneath. */
 	.tl-livebtn {
 		pointer-events: auto;
-		border: none;
-		border-radius: 6px;
-		padding: 2px 8px;
-		font-size: 11px;
-		font-weight: 700;
-		letter-spacing: 0.04em;
-		background: rgba(255, 255, 255, 0.1);
-		color: rgba(255, 255, 255, 0.85);
-		cursor: pointer;
-	}
-	.tl-livebtn.live {
-		color: #34d15b;
-		background: rgba(52, 209, 91, 0.12);
-	}
-	.tl-livebtn:disabled {
-		cursor: default;
-	}
-
-	/* Follow toggle: icon-only, so a fourth control fits the bar. Lights up green like
-	   the other "engaged" states when the camera is chasing the device. */
-	.followbtn {
+		/* One box model for every control in the row — text and the icon-only follow
+		   button — so they are the same height whatever their content. Without this the
+		   follow button (a 15px icon, tighter padding) sat a couple px shorter. */
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		padding: 2px 7px;
+		/* Fixed, not min-height: the text buttons render ~28px and the icon-only follow
+		   button's content is shorter, so min-height let it stay short. A definite height
+		   makes every control identical; the mobile min-height:44px below still wins (it is
+		   larger). */
+		height: 28px;
+		box-sizing: border-box;
+		border: 1px solid rgba(255, 255, 255, 0.22);
+		border-radius: 6px;
+		padding: 3px 9px;
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		background: rgba(12, 14, 18, 0.88);
+		color: #fff;
+		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+		backdrop-filter: blur(6px);
+		-webkit-backdrop-filter: blur(6px);
+		cursor: pointer;
+	}
+	.tl-livebtn:hover:not(:disabled) {
+		background: rgba(28, 32, 40, 0.94);
+		border-color: rgba(255, 255, 255, 0.38);
+	}
+	.tl-livebtn.live {
+		color: #34d15b;
+		border-color: rgba(52, 209, 91, 0.55);
+		background: rgba(12, 14, 18, 0.9);
+	}
+	.tl-livebtn:disabled {
+		cursor: default;
+		color: rgba(255, 255, 255, 0.55);
+	}
+
+	/* Follow toggle: icon-only, so a fourth control fits the bar. Box model, height and
+	   padding come from .tl-livebtn — only the icon width is tightened here. Lights up
+	   green like the other "engaged" states when the camera is chasing the device. */
+	.followbtn {
+		padding-left: 7px;
+		padding-right: 7px;
 	}
 	.followbtn svg {
 		width: 15px;
