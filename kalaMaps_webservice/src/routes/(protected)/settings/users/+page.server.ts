@@ -55,7 +55,9 @@ export const actions: Actions = {
 		if (isNaN(id)) return fail(400, { updateError: 'Invalid user id' });
 
 		const isAdmin = form.get('isAdmin') === 'on';
-		const disabled = form.get('disabled') === 'on';
+		// The checkbox is ACTIVE (ticked = enabled), so an absent field means disable —
+		// an unticked checkbox posts nothing at all.
+		const disabled = form.get('active') !== 'on';
 		if (id === admin.id && (!isAdmin || disabled)) {
 			return fail(400, { updateError: 'You cannot demote or disable your own account' });
 		}
@@ -106,9 +108,13 @@ export const actions: Actions = {
 		const form = await request.formData();
 		const id = parseInt(String(form.get('id')));
 		if (isNaN(id)) return fail(400, { updateError: 'Invalid user id' });
-		const disabled = form.get('disabled') === 'on';
+		// The checkbox is ACTIVE (ticked = enabled), so an absent field means disable —
+		// an unticked checkbox posts nothing at all.
+		const disabled = form.get('active') !== 'on';
 		if (id === admin.id && disabled) {
-			return fail(400, { updateError: 'You cannot disable your own account' });
+			// rowError carries the id so the page can show this AT the offending row's
+			// checkbox rather than as a banner above the table, which shifted the whole list.
+			return fail(400, { updateError: 'You cannot disable your own account', rowError: id });
 		}
 		await setUserDisabled(id, disabled);
 		logger.info('User disabled flag set', { id, disabled, by: admin.id });

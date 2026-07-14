@@ -18,6 +18,49 @@
 	function isExpired(user: PageData['users'][number]): boolean {
 		return user.expiresAt !== null && new Date(user.expiresAt).getTime() < Date.now();
 	}
+
+	// A refused row toggle (you cannot disable your own account) shows as a transient
+	// bubble AT that row's checkbox. It used to be a <p> above the table, which pushed
+	// the whole list down the moment it appeared — the error moved the thing you were
+	// clicking. The bubble is absolutely positioned, so it costs no layout.
+	//
+	// Set from the enhance callback rather than a `$:` block reacting to `form`: the
+	// dismiss timer writes the same state the block would depend on, which is a genuine
+	// reactive loop (eslint svelte/infinite-reactive-loop). The callback already knows
+	// exactly which row failed and why.
+	let toastRow: number | null = null;
+	let toastMsg = '';
+	let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function showRowToast(id: number, msg: string) {
+		toastRow = id;
+		toastMsg = msg;
+		if (toastTimer) clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => (toastRow = null), 4000);
+	}
+
+	/**
+	 * The inline toggle, submitted through enhance. On a server refusal enhance leaves
+	 * the box exactly as the user clicked it, so the UI would claim a change the
+	 * database never made — put the box back to the server's truth, and say why.
+	 */
+	function toggleActive(user: PageData['users'][number]) {
+		return ({ formElement }: { formElement: HTMLFormElement }) =>
+			async ({
+				result,
+				update
+			}: {
+				result: { type: string; data?: Record<string, unknown> };
+				update: (o?: { reset?: boolean }) => Promise<void>;
+			}) => {
+				if (result.type === 'failure') {
+					const cb = formElement.querySelector<HTMLInputElement>('input[name="active"]');
+					if (cb) cb.checked = !user.disabled;
+					showRowToast(user.id, String(result.data?.updateError ?? 'Change refused'));
+				}
+				await update({ reset: false });
+			};
+	}
 </script>
 
 <svelte:head>
@@ -52,7 +95,9 @@
 
 	<section>
 		<h2>Accounts</h2>
-		{#if form && 'updateError' in form && form.updateError}
+		<!-- Errors that belong to a ROW (rowError) are shown at that row's checkbox, not
+		     here — a banner appearing above the table shifts every row down. -->
+		{#if form && 'updateError' in form && form.updateError && !('rowError' in form)}
 			<p class="form-error">{form.updateError}</p>
 		{/if}
 		{#if form && 'deleteError' in form && form.deleteError}
@@ -81,17 +126,27 @@
 							<td>{providerLabel(user)}</td>
 							<td>{user.isAdmin ? 'yes' : ''}</td>
 							<td>
-								<form method="POST" action="?/setDisabled" use:enhance>
+								<form
+									method="POST"
+									action="?/setDisabled"
+									class="statusform"
+									use:enhance={toggleActive(user)}
+								>
 									<input type="hidden" name="id" value={user.id} />
-									<label class="checkbox-label" title="Tick to disable this account">
+									<label class="checkbox-label" title="Untick to disable this account">
 										<input
 											type="checkbox"
-											name="disabled"
-											checked={user.disabled}
+											name="active"
+											checked={!user.disabled}
 											on:change={(e) => e.currentTarget.form?.requestSubmit()}
 										/>
-										{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}
+										<span class="statustext"
+											>{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}</span
+										>
 									</label>
+									{#if toastRow === user.id && toastMsg}
+										<span class="rowtoast" role="alert">{toastMsg}</span>
+									{/if}
 								</form>
 							</td>
 							<td>{user.isAdmin ? 'all' : user.deviceIds.length}</td>
@@ -138,7 +193,7 @@
 														<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
 													</label>
 													<label class="checkbox-label">
-														<input name="disabled" type="checkbox" checked={user.disabled} /> Disabled
+														<input name="active" type="checkbox" checked={!user.disabled} /> Active
 													</label>
 												</div>
 											</div>
@@ -259,6 +314,55 @@
 		gap: 0.375rem;
 		font-size: 0.875rem;
 		white-space: nowrap;
+	}
+
+	/* The word swaps between active / disabled / expired as you toggle. The table is
+	   auto-layout, so a longer word re-widths the whole column and the row jumps under
+	   the cursor. Reserve the width of the longest label so nothing moves. */
+	.statustext {
+		display: inline-block;
+		min-width: 4.5rem;
+	}
+
+	/* Refusal bubble, anchored to the row's own checkbox. position:absolute keeps it out
+	   of flow, so showing it moves nothing — the whole point of not using a banner. */
+	.statusform {
+		position: relative;
+	}
+
+	/* Beside the checkbox, not beneath it — beneath, the bubble sat on top of the next
+	   row. It grows LEFTWARDS, over this row's own Admin/Provider cells: to the right
+	   there are only ~160px of column left before the table's scroll wrapper clips it,
+	   and the message is wider than that. Left there is room to spare, and it still sits
+	   on the row it belongs to. */
+	.rowtoast {
+		position: absolute;
+		right: calc(100% + 0.5rem);
+		top: 50%;
+		transform: translateY(-50%); /* must live here too, or it drops when the anim ends */
+		z-index: 20;
+		width: max-content;
+		padding: 0.25rem 0.5rem;
+		border-radius: 0.25rem;
+		border: 1px solid rgba(255, 107, 107, 0.5);
+		background: #2a1f1f;
+		color: #ffb4b4;
+		font-size: 0.75rem;
+		line-height: 1.35;
+		white-space: nowrap;
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+		animation: rowtoast-in 0.12s ease-out;
+	}
+
+	@keyframes rowtoast-in {
+		from {
+			opacity: 0;
+			transform: translate(4px, -50%);
+		}
+		to {
+			opacity: 1;
+			transform: translate(0, -50%);
+		}
 	}
 
 	button {
