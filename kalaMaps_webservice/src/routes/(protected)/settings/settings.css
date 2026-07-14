@@ -222,6 +222,14 @@
 	padding: 0 32px 48px;
 	box-sizing: border-box;
 }
+/* Wide tables (users, share-links) scroll inside their own wrapper instead of
+   forcing page-level horizontal scroll — pages wrap their table in .tscroll. This
+   was mobile-only, so on desktop the tables spilled straight out of the centred
+   content column and ran off the right of the page. */
+.tscroll {
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
 .ch {
 	display: flex;
 	align-items: center;
@@ -1397,13 +1405,6 @@
 	.act-ctl {
 		align-items: flex-start;
 		padding-top: 0;
-	}
-
-	/* Wide tables scroll inside their own wrapper (pages wrap tables in .tscroll)
-	   instead of forcing page-level horizontal scroll */
-	.tscroll {
-		overflow-x: auto;
-		-webkit-overflow-scrolling: touch;
 	}
 
 	/* Tap targets ≥ ~34px */

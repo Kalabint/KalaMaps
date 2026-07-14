@@ -68,9 +68,11 @@
 	let speedMult = $state(10);
 	let timelineEl = $state<HTMLDivElement | null>(null);
 
-	// Refs for offsetting the map controls below the top bar (scoped to this page).
+	// Refs for offsetting the map controls clear of this page's bars (scoped here).
 	let topbarEl: HTMLDivElement;
-	let mapEl: HTMLDivElement | null = null;
+	let playbarEl = $state<HTMLDivElement | null>(null);
+	// $state so the offset effect below re-runs once the map container exists.
+	let mapEl = $state<HTMLDivElement | null>(null);
 
 	// Track endpoint is a child of this page's own path — no need to thread the
 	// token through: /tripshare/<token> -> /tripshare/<token>/track.
@@ -561,13 +563,30 @@
 		return ts === null || positions.length === 0 ? null : interpolateFix(positions, ts);
 	};
 
+	/**
+	 * LIVE is a PLAYHEAD control, not a camera one: it parks the playhead back on the
+	 * latest fix. Whether the CAMERA chases that point is `followMode` — a separate
+	 * toggle. The two used to be welded together (engageLive also began the follow
+	 * session), which meant pressing LIVE was the only way to get a following camera,
+	 * and Play on its own never followed anything.
+	 */
 	function engageLive(): void {
 		pausePlay();
 		scrubTs = null;
-		followMode = true;
+		// While following AND live the source yields null, and the VM falls back to its
+		// internal live buffer — seed it with the known fix so the camera engages now
+		// rather than on the next WS frame.
+		if (latest) viewportManager?.pushFix(latest);
+	}
+
+	/** The camera follow toggle — orthogonal to LIVE / scrub / play. */
+	function toggleFollow(): void {
+		followMode = !followMode;
+		if (!followMode) {
+			viewportManager?.endFollow();
+			return;
+		}
 		viewportManager?.beginFollow(followSource);
-		// Seed the buffer with the latest known fix so the camera engages
-		// immediately instead of waiting for the next WS frame.
 		if (latest) viewportManager?.pushFix(latest);
 	}
 
@@ -783,15 +802,44 @@
 		};
 	}
 
-	// Offset the top-right map controls (and the on-map graph toggle) below the
-	// full-width top bar. The bar height is dynamic (it wraps on narrow screens),
-	// so measure it and publish the offset as a CSS var ON the map container —
-	// inherited by both the controls and the on-map UI, and scoped to this page
-	// since only this route sets the var + the `.tripshare-map` class.
+	// Offset the map controls clear of this page's own chrome. Both bars are dynamic
+	// (the top bar's chips wrap; the play bar stacks on narrow screens), so measure
+	// them and publish the offsets as CSS vars ON the map container — the overlay
+	// (controls, gauge, graph toggle, play bar) all render inside it and inherit
+	// them, and only this route sets the vars + the `.tripshare-map` class.
 	function applyCtrlOffset(): void {
-		if (mapEl && topbarEl)
+		if (!mapEl) return;
+		if (topbarEl)
 			mapEl.style.setProperty('--tripshare-ctrl-top', `${topbarEl.offsetHeight + 12}px`);
+
+		// Height of the play bar, so the maplibre bottom controls sit above it instead
+		// of under it. 0 before the track loads (no bar yet).
+		const bar = playbarEl?.offsetHeight ?? 0;
+		mapEl.style.setProperty('--tripshare-ctrl-bottom', `${bar + 8}px`);
+
+		// The gauge clears the attribution row too, so it never covers the map credits
+		// (which wrap to two lines on a phone — hence measured, not guessed).
+		const attrib = mapEl.querySelector<HTMLElement>('.maplibregl-ctrl-bottom-right');
+		mapEl.style.setProperty(
+			'--tripshare-gauge-bottom',
+			`${bar + 8 + (attrib?.offsetHeight ?? 0) + 6}px`
+		);
 	}
+
+	// One observer for every bar whose height feeds those offsets: the top bar (chips
+	// wrap), the play bar (mounts with the track, buttons wrap to their own row on a
+	// phone) and the attribution. Each only changes SIZE here — the vars move things,
+	// so this cannot feed back into itself.
+	$effect(() => {
+		if (!mapEl || typeof ResizeObserver === 'undefined') return;
+		const ro = new ResizeObserver(() => applyCtrlOffset());
+		if (topbarEl) ro.observe(topbarEl);
+		if (playbarEl) ro.observe(playbarEl);
+		const attrib = mapEl.querySelector('.maplibregl-ctrl-bottom-right');
+		if (attrib) ro.observe(attrib);
+		applyCtrlOffset();
+		return () => ro.disconnect();
+	});
 
 	onMount(() => {
 		loader = new LodTrackLoader({
@@ -811,16 +859,9 @@
 			}
 		});
 		const tick = setInterval(() => (now = Date.now()), 10_000);
-		// Re-offset the controls whenever the top bar reflows (chips wrap on resize).
-		let ro: ResizeObserver | null = null;
-		if (typeof ResizeObserver !== 'undefined' && topbarEl) {
-			ro = new ResizeObserver(() => applyCtrlOffset());
-			ro.observe(topbarEl);
-		}
 		return () => {
 			destroyed = true;
 			clearInterval(tick);
-			ro?.disconnect();
 			pausePlay();
 			loader.destroy();
 			stopPoll();
@@ -918,7 +959,9 @@
 		{#if m}
 			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} />
 		{/if}
-		<VehicleGauges speed={gaugeSpeed} />
+		<!-- Wrapper exists purely to scope the gauge's bottom offset to this page
+		     (see .gaugeslot in the style block) without touching the shared component. -->
+		<div class="gaugeslot"><VehicleGauges speed={gaugeSpeed} /></div>
 
 		<!-- Centred load / empty / error state. Visible from page open (positions
 		     empty + initial /track in flight), independent of the graph toggle. -->
@@ -1058,7 +1101,7 @@
 		     right. Container is click-through except the track/button (map stays
 		     draggable); it sits below the bottom-right gauge with no overlap. -->
 		{#if positions.length}
-			<div class="timeline">
+			<div class="timeline" bind:this={playbarEl}>
 				<div
 					class="tl-track"
 					bind:this={timelineEl}
@@ -1089,21 +1132,39 @@
 							? `${fmtStamp(selectedPos.ts)} · ${Math.round(selectedPos.speed)} km/h`
 							: ''}</span
 					>
-					<button
-						class="tl-livebtn"
-						aria-label={playing ? 'Pause' : 'Abspielen'}
-						disabled={positions.length < 2}
-						onclick={togglePlay}>{playing ? '⏸ Pause' : '▶ Play'}</button
-					>
-					<button class="tl-livebtn" aria-label="Wiedergabe-Tempo" onclick={cycleSpeed}
-						>{speedMult}×</button
-					>
-					<button
-						class="tl-livebtn"
-						class:live={!isScrubbing && followMode}
-						disabled={!isScrubbing && followMode}
-						onclick={engageLive}>{isScrubbing || !followMode ? 'zurück zu LIVE' : '● LIVE'}</button
-					>
+					<!-- Grouped so the whole control row can wrap below the stamps on a phone
+					     (flex-basis:100%) instead of the three buttons breaking apart. -->
+					<div class="tl-btns">
+						<button
+							class="tl-livebtn"
+							aria-label={playing ? 'Pause' : 'Abspielen'}
+							disabled={positions.length < 2}
+							onclick={togglePlay}>{playing ? '⏸ Pause' : '▶ Play'}</button
+						>
+						<button class="tl-livebtn" aria-label="Wiedergabe-Tempo" onclick={cycleSpeed}
+							>{speedMult}×</button
+						>
+						<!-- Camera follow — independent of LIVE. Icon-only, so the row still fits
+						     the text buttons on a phone. -->
+						<button
+							class="tl-livebtn followbtn"
+							class:live={followMode}
+							aria-pressed={followMode}
+							aria-label="Kamera folgt dem Gerät"
+							title={followMode ? 'Kamera folgt – ausschalten' : 'Kamera dem Gerät folgen lassen'}
+							onclick={toggleFollow}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true"
+								><path d="M12 2.5 4.8 20.2l7.2-3.8 7.2 3.8Z" /></svg
+							>
+						</button>
+						<button
+							class="tl-livebtn"
+							class:live={!isScrubbing}
+							disabled={!isScrubbing}
+							onclick={engageLive}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
+						>
+					</div>
 				</div>
 			</div>
 		{/if}
@@ -1335,6 +1396,31 @@
 		top: var(--tripshare-ctrl-top, 60px) !important;
 	}
 
+	/* ── /tripshare-scoped: lift the BOTTOM map controls clear of the play bar ─────
+	   MapShell's bottom offsets are written for the app-chrome pages: `bottom: 56px`
+	   to clear the BottomMenu (≤1023px) and `left: var(--sidebar-width, 400px)` to
+	   clear the sidebar (≥1024px). This page is chromeless — no BottomMenu, no
+	   sidebar — so those offsets were meaningless here: the scale bar floated 400px
+	   in from the left, and the attribution + info button sat ON the play bar, where
+	   they stole taps meant for the transport controls. Re-anchor to the left edge
+	   and raise both containers by the measured bar height. Same `.tripshare-map`
+	   scoping as above, so /map and /trip-replay keep MapShell's offsets untouched. */
+	:global(.tripshare-map .maplibregl-ctrl-bottom-left),
+	:global(.tripshare-map .maplibregl-ctrl-bottom-right) {
+		bottom: var(--tripshare-ctrl-bottom, 64px) !important;
+	}
+	:global(.tripshare-map .maplibregl-ctrl-bottom-left) {
+		left: 0 !important;
+	}
+
+	/* The speed gauge is the shared VehicleGauges component (also used by
+	   /trip-replay), so its own `bottom` is left alone and overridden only here,
+	   under this page's wrapper — it was landing on the play bar's right end, right
+	   over the LIVE button. */
+	.gaugeslot :global(.gauges) {
+		bottom: var(--tripshare-gauge-bottom, 96px);
+	}
+
 	/* Graph toggle — top-left, cleared below the bar via the same inherited var. */
 	.graphtoggle {
 		position: absolute;
@@ -1545,27 +1631,49 @@
 		}
 	}
 
-	/* Bottom timeline (pinned). Click-through except the track/button so the map
-	   stays draggable; below the bottom-right gauge with no vertical overlap. */
+	/* Bottom timeline / play bar (pinned). Click-through except the track and the
+	   buttons, so the map stays draggable. The bottom padding carries the safe-area
+	   inset: without it the controls sit under the home indicator / browser chrome on
+	   a phone, which is what made them hard to hit. */
 	.timeline {
 		position: absolute;
 		left: 0;
 		right: 0;
 		bottom: 0;
 		z-index: 6;
-		padding: 8px 16px 10px;
+		padding: 8px 16px calc(10px + env(safe-area-inset-bottom, 0px));
 		box-sizing: border-box;
 		background: linear-gradient(to top, rgba(12, 14, 18, 0.82), rgba(12, 14, 18, 0));
 		pointer-events: none;
 	}
 	.tl-track {
 		position: relative;
-		height: 10px;
+		height: 12px;
 		border-radius: 6px;
 		background: rgba(255, 255, 255, 0.16);
 		cursor: pointer;
 		pointer-events: auto;
 		touch-action: none;
+	}
+	/* The bar is deliberately thin, but the GRAB target must not be — aiming at a
+	   12px sliver was hard even with a mouse. A pseudo-element is hit-tested as part
+	   of its originating element, so this widens the pointer target to ~40px while
+	   the existing handlers on .tl-track fire unchanged (they only read clientX, so
+	   the extra vertical room costs nothing). */
+	.tl-track::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: -14px;
+		bottom: -14px;
+	}
+	.tl-head {
+		transition: transform 0.1s ease-out;
+	}
+	.tl-track:hover .tl-head,
+	.tl-head.scrub {
+		transform: translateY(-50%) scale(1.2);
 	}
 	.tl-fill {
 		position: absolute;
@@ -1612,6 +1720,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		flex-wrap: wrap;
 		gap: 8px;
 		margin-top: 5px;
 		font-size: 11px;
@@ -1623,6 +1732,12 @@
 		flex: 1 1 auto;
 		text-align: center;
 		color: #fff;
+	}
+	.tl-btns {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-shrink: 0;
 	}
 	.tl-livebtn {
 		pointer-events: auto;
@@ -1642,5 +1757,75 @@
 	}
 	.tl-livebtn:disabled {
 		cursor: default;
+	}
+
+	/* Follow toggle: icon-only, so a fourth control fits the bar. Lights up green like
+	   the other "engaged" states when the camera is chasing the device. */
+	.followbtn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 2px 7px;
+	}
+	.followbtn svg {
+		width: 15px;
+		height: 15px;
+		fill: currentColor;
+	}
+	.followbtn.live {
+		box-shadow: 0 0 0 1px rgba(52, 209, 91, 0.5);
+	}
+
+	/* Touch: on a phone the play bar was a row of 11px/20px-tall buttons squeezed
+	   against the stamps and the viewport edge. Give the scrub track a real grab
+	   height, and drop the transport controls onto their own full-width row of
+	   44px targets (the usual minimum touch size). */
+	@media (max-width: 640px) {
+		.timeline {
+			padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+		}
+		.tl-track {
+			height: 14px;
+		}
+		.tl-track::before {
+			top: -16px;
+			bottom: -16px; /* ~46px grab target for a thumb */
+		}
+		.tl-head {
+			width: 22px;
+			height: 22px;
+			margin-left: -11px;
+		}
+		.tl-labels {
+			row-gap: 10px;
+			margin-top: 8px;
+			font-size: 12px;
+		}
+		.tl-btns {
+			flex-basis: 100%; /* → wraps below the stamps, as its own row */
+			gap: 10px;
+		}
+		.tl-livebtn {
+			flex: 1 1 0;
+			min-height: 44px;
+			padding: 0 8px;
+			font-size: 13px;
+			line-height: 1.2;
+			white-space: nowrap; /* "zurück zu LIVE" was breaking across two lines */
+			border-radius: 10px;
+			background: rgba(255, 255, 255, 0.14);
+		}
+		/* The speed chip and the follow icon are narrow — don't let either take an equal
+		   share of the row; the two text buttons get the rest. */
+		.tl-btns .tl-livebtn:nth-child(2) {
+			flex: 0 0 60px;
+		}
+		.tl-btns .followbtn {
+			flex: 0 0 52px;
+		}
+		.followbtn svg {
+			width: 18px;
+			height: 18px;
+		}
 	}
 </style>
