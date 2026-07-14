@@ -112,7 +112,9 @@ export const actions: Actions = {
 		// an unticked checkbox posts nothing at all.
 		const disabled = form.get('active') !== 'on';
 		if (id === admin.id && disabled) {
-			return fail(400, { updateError: 'You cannot disable your own account' });
+			// rowError carries the id so the page can show this AT the offending row's
+			// checkbox rather than as a banner above the table, which shifted the whole list.
+			return fail(400, { updateError: 'You cannot disable your own account', rowError: id });
 		}
 		await setUserDisabled(id, disabled);
 		logger.info('User disabled flag set', { id, disabled, by: admin.id });
