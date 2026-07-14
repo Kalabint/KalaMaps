@@ -21,10 +21,14 @@ export interface TraccarFrame {
 export function filterFrame(
 	raw: string,
 	allowed: Set<number> | null,
-	maxFixTimeMs?: number
+	maxFixTimeMs?: number,
+	minFixTimeMs?: number
 ): string | null {
-	// `maxFixTimeMs` caps a windowed share's live feed at its view_to (positions
-	// past it are dropped). Existing callers pass it undefined → unchanged behaviour.
+	// `maxFixTimeMs`/`minFixTimeMs` clamp a windowed share's live feed to its
+	// [view_from … view_to]: a position whose fixTime is past view_to OR before
+	// view_from is dropped. The lower bound closes the leak where Traccar pushes a
+	// device's last-known position (from before view_from, e.g. on subscribe) into a
+	// fresh share. Existing callers pass both undefined → unchanged behaviour.
 	if (allowed === null) return raw;
 	let data: TraccarFrame;
 	try {
@@ -46,9 +50,11 @@ export function filterFrame(
 	if (Array.isArray(data.positions)) {
 		const p = data.positions.filter((x) => {
 			if (!allowed.has(idOf(x, 'deviceId'))) return false;
-			if (maxFixTimeMs !== undefined) {
+			if (maxFixTimeMs !== undefined || minFixTimeMs !== undefined) {
 				const ft = Date.parse(String((x as Record<string, unknown>).fixTime ?? ''));
-				if (!Number.isFinite(ft) || ft > maxFixTimeMs) return false;
+				if (!Number.isFinite(ft)) return false;
+				if (maxFixTimeMs !== undefined && ft > maxFixTimeMs) return false;
+				if (minFixTimeMs !== undefined && ft < minFixTimeMs) return false;
 			}
 			return true;
 		});

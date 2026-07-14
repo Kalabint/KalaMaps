@@ -70,23 +70,28 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
  * `tsc src/server.ts` relay build cannot import (same reason sessionUser() above
  * re-implements security/session.ts). Same sha256 lookup; validity = not revoked
  * AND (eternal OR not past expiry); returns the deviceId the live feed is filtered
- * to PLUS the token's view_to so the relay can cap the feed at the window end — a
- * fixed-window token still gets live frames, but only those with fixTime <= view_to
- * (null view_to = live / unbounded).
+ * to PLUS the token's view_from/view_to so the relay can clamp the feed to the window:
+ * a fixed-window token still gets live frames, but only those with
+ * view_from <= fixTime <= view_to (null view_to = live / unbounded upper end). The
+ * view_from floor drops Traccar's pre-window last-known position (pushed on subscribe).
  */
 export async function shareTokenDevice(
 	token: string
-): Promise<{ deviceId: number; viewTo: Date | null } | null> {
+): Promise<{ deviceId: number; viewFrom: Date; viewTo: Date | null } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, view_to FROM km_share_tokens
+		`SELECT device_id, view_from, view_to FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
 		    AND (expires_at IS NULL OR expires_at > now())`,
 		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;
-	return { deviceId: Number(r.rows[0].device_id), viewTo: r.rows[0].view_to ?? null };
+	return {
+		deviceId: Number(r.rows[0].device_id),
+		viewFrom: r.rows[0].view_from,
+		viewTo: r.rows[0].view_to ?? null
+	};
 }
 
 export interface RelayTarget {
