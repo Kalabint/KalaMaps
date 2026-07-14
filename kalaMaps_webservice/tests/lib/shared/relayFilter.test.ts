@@ -61,4 +61,41 @@ describe('filterFrame', () => {
 	it('returns null on malformed JSON rather than forwarding it', () => {
 		expect(filterFrame('not json{', new Set([1]))).toBeNull();
 	});
+
+	describe('windowed share time bounds (view_from … view_to)', () => {
+		const MIN = Date.parse('2026-07-14T11:00:00Z'); // view_from
+		const MAX = Date.parse('2026-07-14T12:00:00Z'); // view_to
+		const pos = (fixTime: string) => frame({ positions: [{ deviceId: 1, fixTime }] });
+
+		it('drops a fix from before view_from (the last-known-position leak)', () => {
+			// Traccar pushes the device's last known position on subscribe; here it predates
+			// the share window and must never reach the viewer.
+			expect(filterFrame(pos('2026-07-13T20:31:00Z'), new Set([1]), MAX, MIN)).toBeNull();
+		});
+
+		it('drops a fix from after view_to', () => {
+			expect(filterFrame(pos('2026-07-14T13:00:00Z'), new Set([1]), MAX, MIN)).toBeNull();
+		});
+
+		it('keeps a fix inside the window', () => {
+			const out = JSON.parse(filterFrame(pos('2026-07-14T11:30:00Z'), new Set([1]), MAX, MIN)!);
+			expect(out.positions).toHaveLength(1);
+		});
+
+		it('keeps fixes exactly on both bounds (inclusive)', () => {
+			expect(filterFrame(pos('2026-07-14T11:00:00Z'), new Set([1]), MAX, MIN)).not.toBeNull();
+			expect(filterFrame(pos('2026-07-14T12:00:00Z'), new Set([1]), MAX, MIN)).not.toBeNull();
+		});
+
+		it('drops a fix with an unparseable fixTime when a bound is set', () => {
+			expect(filterFrame(pos('not-a-date'), new Set([1]), MAX, MIN)).toBeNull();
+		});
+
+		it('live share (no view_to) still drops pre-window fixes but keeps in-window ones', () => {
+			// The open-ended case: view_to null => maxFixTimeMs undefined, only the floor applies.
+			expect(filterFrame(pos('2026-07-13T20:31:00Z'), new Set([1]), undefined, MIN)).toBeNull();
+			const out = JSON.parse(filterFrame(pos('2026-07-14T11:30:00Z'), new Set([1]), undefined, MIN)!);
+			expect(out.positions).toHaveLength(1);
+		});
+	});
 });

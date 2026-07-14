@@ -163,7 +163,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	})();
 	const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
 	if (shareTokenParam && !hasSessionCookie) {
-		let share: { deviceId: number; viewTo: Date | null } | null;
+		let share: { deviceId: number; viewFrom: Date; viewTo: Date | null } | null;
 		let shareTarget: RelayTarget | null;
 		try {
 			share = await shareTokenDevice(shareTokenParam);
@@ -185,6 +185,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// A fixed-window token still gets the live feed, but capped at view_to
 		// (undefined = null view_to = live / unbounded).
 		const viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+		// Lower bound: drop live frames from before view_from (e.g. Traccar's last-known
+		// position pushed on subscribe), which would otherwise leak a pre-window fix.
+		const viewFromMs = share.viewFrom.getTime();
 		const relayTarget: RelayTarget = shareTarget;
 		console.log(
 			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${share.deviceId} for client ${clientIp}`
@@ -206,7 +209,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			// backend -> client only, filtered to the token's single device.
 			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 				if (clientWs.readyState !== WebSocket.OPEN) return;
-				const filtered = filterFrame(toUtf8(message), shareAllowed, viewToMs);
+				const filtered = filterFrame(toUtf8(message), shareAllowed, viewToMs, viewFromMs);
 				if (filtered !== null) clientWs.send(filtered);
 			});
 			clientWs.on('error', (error) => {
@@ -264,6 +267,8 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	let effectiveAllowed: Set<number> | null;
 	// view_to cap for a fixed-window share token (undefined = live / unbounded).
 	let shareScopeViewToMs: number | undefined;
+	// view_from floor for a share token: drop live frames from before the window start.
+	let shareScopeViewFromMs: number | undefined;
 	try {
 		user = await sessionUser(sessionToken);
 		if (!user) {
@@ -287,6 +292,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// token leaves the full session scope (the /tripshare page 404s anyway).
 		effectiveAllowed = allowed;
 		shareScopeViewToMs = undefined;
+		shareScopeViewFromMs = undefined;
 		if (shareTokenParam) {
 			const share = await shareTokenDevice(shareTokenParam);
 			if (share) {
@@ -295,6 +301,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 						? new Set<number>([share.deviceId])
 						: new Set<number>();
 				shareScopeViewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+				shareScopeViewFromMs = share.viewFrom.getTime();
 			}
 		}
 	} catch (err) {
@@ -348,7 +355,12 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// messages are intentionally NOT forwarded.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
-			const filtered = filterFrame(toUtf8(message), effectiveAllowed, shareScopeViewToMs);
+			const filtered = filterFrame(
+				toUtf8(message),
+				effectiveAllowed,
+				shareScopeViewToMs,
+				shareScopeViewFromMs
+			);
 			if (filtered !== null) clientWs.send(filtered);
 		});
 
