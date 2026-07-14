@@ -25,6 +25,9 @@ const FOLLOW_FRAME_DT_MAX_S = 0.1;
 // speed the target runs a long way during it — the recenter below (snap when
 // off-leash) is what makes that safe, not a shorter cooldown.
 const INTERACTION_COOLDOWN_MS = 2000;
+// How long the follow loop yields after a wheel tick, so the scroll-zoom gesture can
+// survive long enough to activate. See the lastWheelMs field.
+const WHEEL_YIELD_MS = 250;
 // Leash. Beyond this many viewport-heights from the camera, an eased catch-up is
 // the wrong move — it would pan across half the world, and at high playback speed
 // the target outruns the pan anyway. Snap instead.
@@ -103,6 +106,13 @@ export class ViewportManager {
 	// every frame, so `dragstart` never fires and the camera can't be grabbed. While
 	// the pointer is down the follow loop yields (below) so the gesture can develop.
 	private pointerDown = false;
+	// Same wound, different gesture: scroll-zoom has NO pointer-down phase, so the gate
+	// above cannot cover it. The per-frame jumpTo reset the ScrollZoomHandler's
+	// accumulated delta on every frame, `zoomstart` never fired, and the wheel did
+	// nothing at all while following. Timestamp of the last wheel tick — the loop yields
+	// for WHEEL_YIELD_MS after it, long enough for the handler to activate (from then on
+	// USER_INTERACTION takes over, exactly as for a drag).
+	private lastWheelMs = 0;
 
 	constructor(
 		map: Map,
@@ -241,6 +251,9 @@ export class ViewportManager {
 		if (this.pointerDown) return;
 
 		const now = Date.now();
+		// A wheel tick just landed: yield so the scroll-zoom handler isn't reset out from
+		// under itself by this frame's jumpTo (see lastWheelMs).
+		if (now - this.lastWheelMs < WHEEL_YIELD_MS) return;
 		if (now - this.lastInteractionEndMs < INTERACTION_COOLDOWN_MS) return;
 
 		// First follow frame after a gap = newly engaged (state was reset, so
@@ -638,6 +651,10 @@ export class ViewportManager {
 		this.map.on('touchend', pointerUp);
 		this.map.on('touchcancel', pointerUp);
 		this.map.on('dragend', pointerUp); // a drag can release off-canvas — clear here too
+
+		// The same gate for the wheel, which never goes through a pointer press (see the
+		// lastWheelMs field). Without it, scroll-zoom is dead the whole time follow runs.
+		this.map.on('wheel', () => (this.lastWheelMs = Date.now()));
 
 		// Tier 2 of the disengage model: double-click anywhere permanently stops
 		// following (the default double-click zoom still plays — only follow ends).
