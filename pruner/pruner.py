@@ -381,6 +381,23 @@ def load_state(km, server_id, device):
     return row[0], (row[1] or {})
 
 
+def save_gap_scanned_id(km, server_id, device, scanned_id):
+    """Persist the highest despiked_id the gap scan has examined and found covered, into
+    km_pruner_state.state->'gap_scanned_id'. The next scan only re-checks bands touched by
+    rows with a NEWER id — which is how a backfilled row (a NEW id at an OLD fixtime) is
+    caught: its id is above this, so its band is re-verified. UPDATE only (no row yet =>
+    nothing pruned => the first scan runs unscoped, cheap on a tiny history)."""
+    with km.cursor() as cur:
+        cur.execute(
+            """UPDATE km_pruner_state
+                  SET state = jsonb_set(coalesce(state, '{}'::jsonb),
+                                        '{gap_scanned_id}', to_jsonb(%s::bigint), true)
+                WHERE server_id = %s AND deviceid = %s""",
+            (int(scanned_id), server_id, device),
+        )
+    km.commit()
+
+
 # Verbatim source columns we copy 1:1 into km_pruned. longitude/latitude feed
 # the algorithm AND build km_pruned.geom at the kept-row insert; speed feeds the
 # algorithm only.
@@ -790,27 +807,103 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     scan_cap = min(despiked, float(r[0])) if r and r[0] is not None else despiked
 
     band = BACKFILL_DAYS * 86400
+
+    # Scope the scan by the ID axis, not fixtime. The old scan re-bucketed the device's
+    # ENTIRE history on a computed floor(epoch) every dispatch (a full parallel seq-scan no
+    # index can serve) — and since despiked_id advances continuously for a live device the
+    # `seen` gate above never fired, so it ran every time to re-confirm years-old bands are
+    # still hole-free. Stacked across the pool that was the ~9-core CPU spike.
+    #
+    # Instead: only the rows the loader added since the last covered scan (id > gap_scanned_id)
+    # can have changed a band, so bucket ONLY those by fixtime to get the touched bands, then
+    # re-check just those. This is the correct axis for the one case that matters — a
+    # backfilled row is a NEW id at an OLD fixtime, so it lands above gap_scanned_id and its
+    # old band is re-verified; a fixtime watermark would skip it. O(new rows), index-served.
+    _, gstate = load_state(km, server_id, device)
+    since_id = gstate.get("gap_scanned_id")
+    if since_id is None:
+        # First sight of this device (deploy / new device). SEED the cursor at the current
+        # frontier WITHOUT a full-history scan and trust the coverage the pruner has been
+        # maintaining up to now — a bootstrap scan of every device at once is a deploy-time
+        # CPU spike, and the delta path below catches every NEW backfill (a new id) from here.
+        # An operator who wants a full re-verify sets state->gap_scanned_id = 0 (=> the GROUP
+        # BY branch runs once, then the cursor advances back to the frontier).
+        save_gap_scanned_id(km, server_id, device, did)
+        return 0, (did, True)
+    if did <= since_id:
+        return 0, (did, True)  # no new ids despiked => no band can have changed
+    since = int(since_id)
+
+    args = {
+        "band": band,
+        "sid": server_id,
+        "dev": device,
+        "since": since,
+        "did": did,
+        "cap": scan_cap,
+        "lim": GAP_SCAN_LIMIT,
+    }
+    if since == 0:
+        # Bootstrap (first scan ever for this device, or one still draining): every band is
+        # in play, so one GROUP BY over the whole history is far cheaper than the delta form
+        # below (which would nest a per-band index join over hundreds of bands). One-time per
+        # device — once it comes back clean the id cursor advances and the delta form takes
+        # over. Same query the detector always used.
+        sql = """WITH clean AS (
+                   SELECT floor(EXTRACT(EPOCH FROM fixtime) / %(band)s) AS b, count(*) AS c
+                   FROM km_positions
+                   WHERE server_id=%(sid)s AND deviceid=%(dev)s AND is_spike=false
+                     AND fixtime <= to_timestamp(%(cap)s)
+                   GROUP BY 1),
+                 pruned AS (
+                   SELECT floor(EXTRACT(EPOCH FROM fixtime) / %(band)s) AS b,
+                          sum(coalesce(skipped_points,0)) + count(*) AS recon
+                   FROM km_pruned WHERE server_id=%(sid)s AND deviceid=%(dev)s GROUP BY 1)
+                 SELECT clean.b * %(band)s
+                 FROM clean LEFT JOIN pruned USING (b)
+                 WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
+                 ORDER BY clean.b LIMIT %(lim)s"""
+    else:
+        # Delta: only the rows added since the cursor (id > since) can have changed a band, so
+        # bucket ONLY those to get the touched bands (small), then re-check just those with a
+        # per-band index join. O(new rows), not O(history) — this is the steady-state path.
+        sql = """WITH touched AS (
+                   SELECT DISTINCT floor(EXTRACT(EPOCH FROM fixtime) / %(band)s)::bigint AS b
+                   FROM km_positions
+                   WHERE server_id=%(sid)s AND deviceid=%(dev)s AND is_spike=false
+                     AND id > %(since)s AND id <= %(did)s
+                     AND fixtime <= to_timestamp(%(cap)s)),
+                 clean AS (
+                   SELECT t.b, count(*) AS c
+                   FROM touched t
+                   JOIN km_positions p
+                     ON p.server_id=%(sid)s AND p.deviceid=%(dev)s AND p.is_spike=false
+                    AND p.fixtime >= to_timestamp(t.b * %(band)s)
+                    AND p.fixtime <  to_timestamp((t.b + 1) * %(band)s)
+                    AND p.fixtime <= to_timestamp(%(cap)s)
+                   GROUP BY t.b),
+                 pruned AS (
+                   SELECT t.b, sum(coalesce(pr.skipped_points,0)) + count(*) AS recon
+                   FROM touched t
+                   JOIN km_pruned pr
+                     ON pr.server_id=%(sid)s AND pr.deviceid=%(dev)s
+                    AND pr.fixtime >= to_timestamp(t.b * %(band)s)
+                    AND pr.fixtime <  to_timestamp((t.b + 1) * %(band)s)
+                   GROUP BY t.b)
+                 SELECT clean.b * %(band)s
+                 FROM clean LEFT JOIN pruned USING (b)
+                 WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
+                 ORDER BY clean.b LIMIT %(lim)s"""
+
     with km.cursor() as cur:
-        cur.execute(
-            """WITH clean AS (
-                 SELECT floor(EXTRACT(EPOCH FROM fixtime) / %s) AS b, count(*) AS c
-                 FROM km_positions
-                 WHERE server_id=%s AND deviceid=%s AND is_spike=false AND fixtime <= to_timestamp(%s)
-                 GROUP BY 1),
-               pruned AS (
-                 SELECT floor(EXTRACT(EPOCH FROM fixtime) / %s) AS b,
-                        sum(coalesce(skipped_points,0)) + count(*) AS recon
-                 FROM km_pruned WHERE server_id=%s AND deviceid=%s GROUP BY 1)
-               SELECT clean.b * %s
-               FROM clean LEFT JOIN pruned USING (b)
-               WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
-               ORDER BY clean.b LIMIT %s""",
-            (band, server_id, device, scan_cap, band, server_id, device, band, GAP_SCAN_LIMIT),
-        )
+        cur.execute(sql, args)
         gaps = [float(x[0]) for x in cur.fetchall()]
     km.commit()
     if not gaps:
-        return 0, (did, True)  # hole-free: gate further scans
+        # Every band touched since `since` reconstructs — advance the id cursor so those
+        # rows are never re-examined. (did unchanged for a dormant device => same as before.)
+        save_gap_scanned_id(km, server_id, device, did)
+        return 0, (did, True)  # covered: gate further scans
     deadline = time.monotonic() + GAP_DRAIN_S
     total = 0
     for lo in gaps:
