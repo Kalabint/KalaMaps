@@ -16,11 +16,16 @@ import { logger, genReqId } from '$lib/logger';
  * device dimension in the aggregate tables to filter on).
  */
 
-/** GET proxy: forwards `required` + present `optional` query params to `path`. */
+/**
+ * GET proxy: forwards `required` + present `optional` query params to `path`.
+ * Pass `signal` (the SvelteKit request signal) to abort the upstream when the
+ * client disconnects — matters for expensive endpoints like reachability.
+ */
 export async function proxyFupostaGet(
 	path: string,
 	url: URL,
-	params: { required: string[]; optional?: string[] }
+	params: { required: string[]; optional?: string[] },
+	signal?: AbortSignal
 ): Promise<Response> {
 	const target = new URL(fupostaConfig.baseUrl + path);
 	for (const p of params.required) {
@@ -32,7 +37,7 @@ export async function proxyFupostaGet(
 		const v = url.searchParams.get(p);
 		if (v) target.searchParams.set(p, v);
 	}
-	return forward(path, target.toString());
+	return forward(path, target.toString(), signal ? { signal } : undefined);
 }
 
 /** POST proxy: forwards a JSON body to `path`. */
@@ -51,6 +56,9 @@ async function forward(path: string, url: string, init?: RequestInit): Promise<R
 	try {
 		res = await fetch(url, init);
 	} catch (e) {
+		// Client disconnected (a newer request superseded this one): a cancellation,
+		// not a service failure. Rethrow quietly — the response is already moot.
+		if (init?.signal?.aborted || (e instanceof Error && e.name === 'AbortError')) throw e;
 		logger.error(`fuposta proxy ${path} [${reqId}]: unreachable`, {
 			error: e instanceof Error ? e.message : String(e)
 		});

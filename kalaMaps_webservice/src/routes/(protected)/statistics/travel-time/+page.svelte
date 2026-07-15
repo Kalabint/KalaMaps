@@ -81,6 +81,7 @@
 
 	onDestroy(() => {
 		if (debounceTimer) clearTimeout(debounceTimer);
+		inflight?.abort();
 		marker?.remove();
 	});
 
@@ -89,6 +90,11 @@
 	// cost), so only a LARGER radius or a new origin needs the API — smaller ones
 	// filter the cached superset client-side.
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	// The in-flight reachability request. Each new fetch aborts it: a newer origin
+	// or budget makes its result stale, and the flood is expensive, so cancel rather
+	// than let clicks pile requests onto the (serial) fuposta service. The abort
+	// propagates through the proxy to the upstream, so the queue actually drains.
+	let inflight: AbortController | null = null;
 	let fetched: {
 		lat: number;
 		lon: number;
@@ -122,11 +128,16 @@
 	async function doFetch() {
 		if (!origin) return;
 		const target = { lat: origin.lat, lon: origin.lon, minutes: maxMinutes };
+		// Supersede any request still in flight — its answer is for a stale point/budget.
+		inflight?.abort();
+		const ctrl = new AbortController();
+		inflight = ctrl;
 		loading = true;
 		fetchError = null;
 		try {
 			const res = await fetch(
-				`/api/reachability?lat=${target.lat}&lon=${target.lon}&minutes=${target.minutes}`
+				`/api/reachability?lat=${target.lat}&lon=${target.lon}&minutes=${target.minutes}`,
+				{ signal: ctrl.signal }
 			);
 			if (!res.ok) {
 				const err = await res.json().catch(() => ({}));
@@ -141,11 +152,17 @@
 			// Params may have moved while in flight; cache-miss reschedules.
 			if (!applyFromCache()) scheduleRefetch();
 		} catch (e) {
+			if (ctrl.signal.aborted) return; // superseded — the newer request owns the UI
 			fetchError = e instanceof Error ? e.message : String(e);
 			cells = [];
 			resultStats = null;
 		} finally {
-			loading = false;
+			// Only the current request clears the spinner; a superseded one leaves
+			// loading=true for its successor, so the UI never flickers to idle.
+			if (inflight === ctrl) {
+				inflight = null;
+				loading = false;
+			}
 		}
 	}
 
