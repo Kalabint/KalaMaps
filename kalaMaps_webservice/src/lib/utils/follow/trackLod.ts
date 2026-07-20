@@ -143,6 +143,33 @@ export class LodTrackLoader {
 	 * transient blip must never drop what is already rendered).
 	 */
 	requestInner(cursorTs: number, zoom: number): void {
+		this.requestWindow(cursorTs - INNER_WINDOW_MS, cursorTs + INNER_WINDOW_MS, zoom);
+	}
+
+	/**
+	 * Viewport-driven refinement: ensure the time span visible on the map is
+	 * loaded at `zoom`'s bracket. Without this, detail only ever followed the
+	 * PLAYHEAD (one inner window around it plus the raw live tail), so zooming
+	 * into any other part of the track showed the 8 km overview. No-op when the
+	 * span is already covered at this-or-finer detail; spans wider than two
+	 * inner windows are clamped around their centre (a view that wide sits at a
+	 * zoom whose coarse bracket the overview already serves).
+	 */
+	requestVisible(fromTs: number, toTs: number, zoom: number): void {
+		if (this.coarse.length === 0) return;
+		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
+		if (bracket <= this.loadedBracket && fromTs >= this.innerFromTs && toTs <= this.innerToTs)
+			return;
+		const max = 2 * INNER_WINDOW_MS;
+		if (toTs - fromTs > max) {
+			const mid = (fromTs + toTs) / 2;
+			fromTs = mid - max / 2;
+			toTs = mid + max / 2;
+		}
+		this.requestWindow(fromTs, toTs, zoom);
+	}
+
+	private requestWindow(fromTs: number, toTs: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
 		this.innerCtl?.abort();
 		const ctl = new AbortController();
@@ -151,8 +178,8 @@ export class LodTrackLoader {
 
 		const z = Math.round(zoom);
 		this.loadedBracket = zoomBracket(this.opts.layerConfig, z);
-		const from = Math.max(this.tStartMs, cursorTs - INNER_WINDOW_MS);
-		const to = Math.min(this.windowEndMs(), cursorTs + INNER_WINDOW_MS);
+		const from = Math.max(this.tStartMs, fromTs);
+		const to = Math.min(this.windowEndMs(), toTs);
 		this.innerFromTs = from;
 		this.innerToTs = to;
 

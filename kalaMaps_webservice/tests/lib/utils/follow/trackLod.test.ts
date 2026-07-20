@@ -149,6 +149,55 @@ describe('zoomChanged never downgrades', () => {
 	});
 });
 
+describe('requestVisible', () => {
+	const H24 = 24 * 60 * 60 * 1000;
+
+	async function loaded() {
+		const made = makeLoader(() => [P(0), P(100_000_000)]);
+		await made.loader.loadOverview(new Date(0), null);
+		made.loader.requestInner(100_000_000, 15); // window ends at "now", bracket 6
+		await flush();
+		return made;
+	}
+
+	it('no-ops when the span is covered at this-or-finer detail', async () => {
+		const { loader, calls } = await loaded();
+		const n = calls.length;
+		loader.requestVisible(90_000_000, 100_000_000, 15); // same bracket, inside window
+		loader.requestVisible(90_000_000, 100_000_000, 12); // coarser bracket, inside window
+		await flush();
+		expect(calls.length).toBe(n);
+	});
+
+	it('fetches when the zoom got finer even inside the covered span', async () => {
+		const { loader, calls } = await loaded();
+		loader.requestVisible(90_000_000, 100_000_000, 19);
+		await flush();
+		expect(calls[calls.length - 1]).toMatchObject({
+			from: 90_000_000,
+			to: 100_000_000,
+			zoom: 19
+		});
+	});
+
+	it('fetches an uncovered span at the current bracket', async () => {
+		const { loader, calls } = await loaded();
+		loader.requestVisible(1_000_000, 5_000_000, 15); // mid-track, outside the inner window
+		await flush();
+		expect(calls[calls.length - 1]).toMatchObject({ from: 1_000_000, to: 5_000_000, zoom: 15 });
+	});
+
+	it('clamps a wide span around its centre to two inner windows', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
+		const { loader, calls } = makeLoader(() => [P(0), P(390_000_000)]);
+		await loader.loadOverview(new Date(0), null);
+		loader.requestVisible(0, 390_000_000, 15); // far wider than 48 h
+		await flush();
+		const mid = 195_000_000;
+		expect(calls[calls.length - 1]).toMatchObject({ from: mid - H24, to: mid + H24 });
+	});
+});
+
 describe('topUpTail', () => {
 	it('heals the gap after the freshest fetched row and keeps newer WS appends', async () => {
 		// Overview ends at the load-time DB edge (100M). WS then delivers 100.5M
