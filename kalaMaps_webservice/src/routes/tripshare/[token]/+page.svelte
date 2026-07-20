@@ -5,8 +5,9 @@
      server-thinned — a 2-year share window stays bounded), PlaybackClock (play
      mode) and interpolateFix. Three playhead modes on one timeline: LIVE
      (scrubTs null, WS-fed), scrub (drag the playhead), play (clock-driven).
-     A live WebSocket (?token=…) tops up the latest fix, with a poll fallback
-     that also retries a failed track load until it lands. -->
+     A live WebSocket (?token=…) tops up the latest fix; an always-on poll
+     retries a failed track load and re-syncs the live edge from the DB (the WS
+     only streams from "now" on — the DB heals load-time and outage gaps). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import maplibregl from 'maplibre-gl';
@@ -715,12 +716,10 @@
 			}
 			// Fine detail around the playhead end (the live edge, or the window end).
 			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
-			if (ws?.readyState === WebSocket.OPEN) stopPoll();
 		} catch {
-			// Keep whatever is on screen; go red only when there is nothing at all,
-			// and keep retrying through the poll timer even while the WS is healthy.
+			// Keep whatever is on screen; go red only when there is nothing at all.
+			// The always-on poll keeps retrying this load until it lands.
 			failed = positions.length === 0;
-			startPoll();
 		} finally {
 			loading = false;
 		}
@@ -779,11 +778,13 @@
 	function startPoll(): void {
 		if (poll || destroyed) return;
 		poll = setInterval(() => {
-			// Until the overview landed, the poll is the retry loop for it (a failed
-			// first load must recover even while the WS is healthy). Afterwards it
-			// only tops up the live tail while the WS is down.
+			// Until the overview landed, the poll is the retry loop for it. Afterwards
+			// it re-syncs the live edge from the DB — always, WS healthy or not: the WS
+			// only streams fixes from "now" on, so the span the loader hadn't ingested
+			// at page load (and any WS outage) is only ever healed by this fetch, which
+			// also re-thins the raw appended tail as the pruned front advances.
 			if (!trackLoaded) void loadOverview();
-			else loader.requestInner(Date.now(), mapZoom());
+			else loader.topUpTail(mapZoom());
 		}, POLL_MS);
 	}
 	function stopPoll(): void {
@@ -805,16 +806,9 @@
 		try {
 			ws = new WebSocket(wsUrl());
 		} catch {
-			startPoll();
 			scheduleReconnect();
 			return;
 		}
-		// Live via WS → no need to poll, UNLESS the track overview still hasn't
-		// loaded (then the poll keeps retrying it).
-		ws.onopen = () => {
-			if (trackLoaded) stopPoll();
-			else startPoll();
-		};
 		ws.onmessage = (e: MessageEvent) => {
 			if (typeof e.data === 'string') ingestFrame(e.data);
 			else if (e.data instanceof Blob) void e.data.text().then(ingestFrame);
@@ -828,7 +822,6 @@
 		};
 		ws.onclose = () => {
 			ws = null;
-			startPoll(); // fall back to polling while the socket is down
 			scheduleReconnect();
 		};
 	}
@@ -856,6 +849,7 @@
 		m.on('load', () => {
 			m.resize();
 			void loadOverview().then(() => connectWs());
+			startPoll();
 		});
 		return () => {
 			viewportManager?.destroy();

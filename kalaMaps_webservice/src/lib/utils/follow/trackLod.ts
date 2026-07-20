@@ -33,9 +33,12 @@ export const COARSE_ZOOM = 4;
 const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
 const ZOOM_DEBOUNCE_MS = 400;
-// Live appends grow the track unboundedly on a long-running share; cap and drop
-// the oldest (the LOD skeleton is re-fetched on the next window load anyway).
-const MAX_LIVE_POINTS = 5000;
+// topUpTail re-syncs at least this much of the live edge each call, so raw WS
+// appends keep getting replaced by server-thinned rows — that re-thinning (not
+// a client-side point cap) is what bounds growth on a long-running share. A cap
+// on the merged array is a trap: one fine inner load can exceed any cap, and
+// slicing then chops the old half of the track off the map.
+const TAIL_SYNC_MAX_AGE_MS = 60 * 60 * 1000;
 
 /** Index of the zoom bracket `zoom` falls into (bracket change → refetch). */
 export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): number {
@@ -64,9 +67,14 @@ export class LodTrackLoader {
 	private loadedBracket = -1;
 	private overviewCtl: AbortController | null = null;
 	private innerCtl: AbortController | null = null;
+	private tailCtl: AbortController | null = null;
+	private tailLoading = false;
 	private zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	private tStartMs = 0;
 	private tEndMs: number | null = null; // null = open-ended (live) → "now"
+	// Freshest ts ever received from a FETCH (never from a WS append): where
+	// topUpTail's gap fill resumes, so a WS/server outage span is re-covered.
+	private lastServerTs = 0;
 
 	constructor(
 		private readonly opts: {
@@ -116,6 +124,8 @@ export class LodTrackLoader {
 			this.coarse = res.positions;
 			this.current = res.positions;
 			this.detail = res.detail;
+			const lastPos = res.positions[res.positions.length - 1];
+			this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
 			this.loadedBracket = zoomBracket(this.opts.layerConfig, COARSE_ZOOM);
 			this.innerFromTs = 0;
 			this.innerToTs = 0;
@@ -149,8 +159,14 @@ export class LodTrackLoader {
 		this.opts
 			.fetchWindow(new Date(from), new Date(to), z, ctl.signal)
 			.then((res) => {
-				this.current = mergePositions(this.coarse, res.positions, from, to);
+				// The response is authoritative only up to its own last row: keep any
+				// (WS-appended) skeleton points the requested window covered but the
+				// server doesn't have yet — the DB ingest trails the WS by its cadence.
+				const lastPos = res.positions[res.positions.length - 1];
+				const covered = Math.min(to, lastPos ? lastPos.ts : from);
+				this.current = mergePositions(this.coarse, res.positions, from, covered);
 				this.detail = res.detail;
+				if (lastPos && lastPos.ts > this.lastServerTs) this.lastServerTs = lastPos.ts;
 				this.emit();
 			})
 			.catch(() => {
@@ -161,11 +177,14 @@ export class LodTrackLoader {
 			});
 	}
 
-	/** Map-zoom change: refetch the inner window when the zoom bracket changed
-	 *  (debounced, like the map's own LOD tiles). */
+	/** Map-zoom change: refetch the inner window only when the bracket got FINER
+	 *  (debounced). Never downgrade: LOD levels nest (d_level <= L is a superset
+	 *  chain), so the fine points already loaded render correctly at any lower
+	 *  zoom — refetching coarser only threw away detail the track AND the graph
+	 *  had on screen. */
 	zoomChanged(zoom: number, cursorTs: number): void {
 		if (this.coarse.length === 0) return;
-		if (zoomBracket(this.opts.layerConfig, Math.round(zoom)) === this.loadedBracket) {
+		if (zoomBracket(this.opts.layerConfig, Math.round(zoom)) <= this.loadedBracket) {
 			if (this.zoomDebounce) {
 				clearTimeout(this.zoomDebounce);
 				this.zoomDebounce = null;
@@ -199,15 +218,59 @@ export class LodTrackLoader {
 	appendLive(p: TrackPoint): boolean {
 		const last = this.current[this.current.length - 1];
 		if (last && p.ts <= last.ts) return false;
-		const next = [...this.current, p];
-		this.current = next.length > MAX_LIVE_POINTS ? next.slice(next.length - MAX_LIVE_POINTS) : next;
+		this.current = [...this.current, p];
+		// The skeleton too: every inner fetch rebuilds `current` from `coarse`, so
+		// a fix held only in `current` vanished on the next scrub/play/zoom merge.
+		const lastC = this.coarse[this.coarse.length - 1];
+		if (!lastC || p.ts > lastC.ts) this.coarse = [...this.coarse, p];
 		this.emit();
 		return true;
+	}
+
+	/**
+	 * Re-sync the live edge from the server: refetch (from, now] and replace that
+	 * span in skeleton and merged track, keeping any WS appends newer than the
+	 * response (the WS outruns the DB by the ingest lag). `from` = the older of
+	 * (now - TAIL_SYNC_MAX_AGE_MS) and the freshest fetched ts, so the span the
+	 * DB hadn't ingested at page load — and any WS/server outage — gets covered
+	 * once it lands, and the raw appended tail is re-thinned as the pruned front
+	 * advances past it. Fixed-window shares have no live edge: no-op.
+	 */
+	topUpTail(zoom: number): void {
+		if (this.tEndMs !== null || this.coarse.length === 0 || this.tailLoading) return;
+		const nowMs = Date.now();
+		const from = Math.max(this.tStartMs, Math.min(nowMs - TAIL_SYNC_MAX_AGE_MS, this.lastServerTs));
+		this.tailCtl?.abort();
+		const ctl = new AbortController();
+		this.tailCtl = ctl;
+		this.tailLoading = true;
+		this.opts
+			.fetchWindow(new Date(from), new Date(nowMs), Math.round(zoom), ctl.signal)
+			.then((res) => {
+				const fresh = res.positions.filter((p) => p.ts > from);
+				const respEnd = fresh.length ? fresh[fresh.length - 1].ts : from;
+				const splice = (arr: TrackPoint[]): TrackPoint[] => [
+					...arr.filter((p) => p.ts <= from),
+					...fresh,
+					...arr.filter((p) => p.ts > respEnd)
+				];
+				this.coarse = splice(this.coarse);
+				this.current = splice(this.current);
+				if (respEnd > this.lastServerTs) this.lastServerTs = respEnd;
+				this.emit();
+			})
+			.catch(() => {
+				/* aborted or transient failure — the next poll tick retries */
+			})
+			.finally(() => {
+				if (this.tailCtl === ctl) this.tailLoading = false;
+			});
 	}
 
 	destroy(): void {
 		this.overviewCtl?.abort();
 		this.innerCtl?.abort();
+		this.tailCtl?.abort();
 		if (this.zoomDebounce) {
 			clearTimeout(this.zoomDebounce);
 			this.zoomDebounce = null;
