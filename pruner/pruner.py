@@ -29,6 +29,7 @@ Env:
     KM_PRUNER_SOURCE_TABLE source table (default km_positions)
     KM_PRUNER_SOURCE_KNOTS '1' = source speed is knots, convert ×1.852 (default 1)
     KM_PRUNER_LOOKBACK_S   backward context window (default 21600 = 6 h)
+    KM_PRUNER_IDLE_S       despiked-front static this long = stream ended, commit its tail (default 900)
     KM_PRUNER_INITIAL_S    first-touch incremental window (default 86400 = 1 d)
     KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
     PRUNER_TICK_S          fallback loop tick when km_settings absent (default 60)
@@ -75,6 +76,12 @@ SRC_TABLE = os.environ.get("KM_PRUNER_SOURCE_TABLE", "km_positions")
 SRC_KNOTS = os.environ.get("KM_PRUNER_SOURCE_KNOTS", "1") == "1"
 
 HORIZON_S = 300.0
+# The commit ceiling holds back HORIZON_S of DATA beyond the band edge (not just
+# wall clock): is_spike is NULL until despiked, so past `despiked` the machine sees
+# nothing, and a band cut there mid-onset drops the whole pending acceleration as
+# a 1-2 point stub (100 clean rows -> 2 kept). IDLE_S is the
+# escape hatch: despiked static this long = the stream ended, its tail is final.
+IDLE_S = float(os.environ.get("KM_PRUNER_IDLE_S", 900))
 LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
@@ -554,6 +561,7 @@ def save_state(km, server_id, device, max_id, last_fixtime, extra):
 
 
 def process_device_incremental(km, server_id, device, tiers, now_ts):
+    """Returns (kept, front_behind, ceiling); ceiling is None when despiked is None."""
     horizon = now_ts - HORIZON_S
     # Never advance past the loader's clean (despiked) watermark. The source is
     # is_spike=false, so for a device the catch-up loader hasn't despiked up to the live
@@ -567,18 +575,44 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
         # at the live edge and GREATEST-merge a never-regressing front months above the
         # data (the rebuild race). Nothing is despiked,
         # so there is nothing to prune — wait for the loader.
-        return 0, False
-    ceiling = min(horizon, despiked)
+        return 0, False, None
     _, state = load_state(km, server_id, device)
     last_fixtime = state.get("last_fixtime")
+    # Hold back HORIZON_S of DATA past the band edge, not just wall clock: past
+    # `despiked` rows are invisible (is_spike NULL), so despite prune_band's +HORIZON_S
+    # context fetch, ceiling==despiked means ZERO future context — a band cut mid
+    # motion-onset then drops the whole pending run as a stub (never re-detected:
+    # skipped_points folds the dropped rows into the last bead, so recon balances).
+    # While despiked advances, commit only to despiked-HORIZON_S; once it has been
+    # static for IDLE_S the stream is over and the tail is final.
+    prev_seen, prev_seen_at = state.get("despiked_seen"), state.get("despiked_seen_at")
+    if prev_seen is None or despiked > prev_seen:
+        seen, seen_at = despiked, now_ts
+    else:
+        seen, seen_at = prev_seen, prev_seen_at if prev_seen_at is not None else now_ts
+    data_cap = despiked if now_ts - seen_at >= IDLE_S else despiked - HORIZON_S
+    ceiling = min(horizon, data_cap)
     # First touch anchors on the CEILING, not the horizon: same thing for a live device,
     # but a device whose data ended long ago has ceiling << horizon — anchored at
     # horizon-INITIAL_S it started above the ceiling, returned before save_state ever
     # ran, and the front never armed (all its pruning ground through the slow
     # prune_gaps path forever).
     commit_start = last_fixtime if last_fixtime is not None else (ceiling - INITIAL_S)
+    # Stream resumed after an idle-finalized tail (front sits AT the old despiked and
+    # new data arrived): re-open HORIZON_S below the front so the finalized tail —
+    # possibly a mid-motion stub, committed then without future context — is
+    # delete-and-replaced now that context exists.
+    if last_fixtime is not None and prev_seen is not None:
+        if last_fixtime >= prev_seen and despiked > prev_seen:
+            commit_start = last_fixtime - HORIZON_S
+    seen_extra = {"despiked_seen": seen, "despiked_seen_at": seen_at}
     if commit_start >= ceiling:
-        return 0, False
+        # No band, but persist a moved idle clock (armed devices only): without this
+        # a stream that ends inside the holdback re-seeds seen_at every tick and the
+        # IDLE_S escape never fires.
+        if last_fixtime is not None and (seen, seen_at) != (prev_seen, prev_seen_at):
+            save_state(km, server_id, device, 0, last_fixtime, {"last_run": now_ts, **seen_extra})
+        return 0, False, ceiling
     # Bound the band: a months-behind front in ONE prune_band means an unbounded
     # _fetch_rows fetchall (10 workers x millions of rows) and no commit until the
     # whole range is done — a restart lost it all. Per-band commits make progress
@@ -587,8 +621,10 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
     band_end_cap = min(ceiling, commit_start + BACKFILL_DAYS * 86400)
     n, max_id, band_end = prune_band(km, server_id, device, commit_start, band_end_cap, tiers)
     km.commit()
-    save_state(km, server_id, device, max_id, band_end, {"last_run": now_ts, "last_kept": n})
-    return n, band_end_cap < ceiling  # front_behind: more history below the ceiling
+    save_state(
+        km, server_id, device, max_id, band_end, {"last_run": now_ts, "last_kept": n, **seen_extra}
+    )
+    return n, band_end_cap < ceiling, ceiling  # front_behind: more history below the ceiling
 
 
 # ── jobs ─────────────────────────────────────────────────────────────────────
@@ -760,7 +796,7 @@ def loader_despiked(km, server_id, device):
     return float(r[0]) if r and r[0] is not None else None
 
 
-def prune_gaps(km, server_id, device, tiers, now_ts, seen):
+def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
     """Re-prune the prune-bands below the despiked frontier where km_pruned under-reconstructs
     clean km_positions. Each kept bead carries skipped_points (the EXACT fixes it represents,
     computed per band in prune_band), so a fully-pruned band reconstructs sum(skipped+1) ==
@@ -777,6 +813,11 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     despiked = loader_despiked(km, server_id, device)
     if despiked is None:
         return 0, seen
+    # Re-prune bands stop at the incremental commit ceiling (data-holdback + idle
+    # escape, computed by process_device_incremental): a re-prune whose hi lands ON
+    # `despiked` has zero future context past its edge and re-creates the very stub
+    # this function exists to heal. Above the ceiling is the incremental's territory.
+    cap = despiked if ceiling is None else min(despiked, ceiling)
     with km.cursor() as cur:
         cur.execute(
             "SELECT despiked_id FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
@@ -909,10 +950,14 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen):
     for lo in gaps:
         if _stop or time.monotonic() > deadline:
             break
-        hi = min(lo + band, despiked)
+        hi = min(lo + band, cap)
         if hi <= lo:
             continue
-        n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
+        # Start HORIZON_S below the detected band: rows that arrived late get NEW ids
+        # and map the rescan to THEIR fixtime band, but the stub they should heal sits
+        # in the ~HORIZON_S just BEFORE them (the onset committed without context).
+        # One extra 300 s window per re-prune, still id-scoped.
+        n, _max_id, _end = prune_band(km, server_id, device, lo - HORIZON_S, hi, tiers)
         km.commit()
         total += n
         with km.cursor() as cur:  # keep the heartbeat fresh through a long catch-up drain
@@ -932,8 +977,10 @@ def _device_slice(args):
     km = None
     try:
         km = connect()
-        kept, front_behind = process_device_incremental(km, server_id, device, tiers, now_ts)
-        g, new_seen = prune_gaps(km, server_id, device, tiers, now_ts, seen)
+        kept, front_behind, ceiling = process_device_incremental(
+            km, server_id, device, tiers, now_ts
+        )
+        g, new_seen = prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling)
         return (server_id, device), kept + g, new_seen, front_behind, None
     except Exception as e:  # noqa: BLE001 — one bad device must not kill the sweep
         try:

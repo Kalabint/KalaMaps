@@ -259,3 +259,27 @@ def test_assign_levels_time_chain_assigns_beads_only():
     assert counts[8] == 49
     # 2048-min coarsest cadence over 49 beads at 64-min spacing -> ~ every 32nd
     assert counts[0] <= 3
+
+
+def test_input_truncated_mid_onset_drops_the_pending_run():
+    """Documents WHY the pruner's commit ceiling must hold back HORIZON_S of
+    data (pruner.process_device_incremental): a window that ENDS mid
+    motion-onset cannot confirm the onset (persist_sec unreached, exit budget
+    infinite), so the whole pending acceleration is silently dropped — the
+    stub (101 clean fixes -> 2 kept). The same trace
+    with context past the onset keeps the run."""
+
+    def trace():
+        return Trace().stationary(120).drive_east(11, step_m=100.0, dt=10.0)
+
+    # full context: onset confirms (110 s of pending + persist via later fixes)
+    full = trace().drive_east(30, step_m=100.0, dt=10.0)
+    kept_full = prune(full.points, RobustConfig())
+    drive_ids = {p.id for p in full.points[120:131]}
+    assert len(drive_ids & {k.p.id for k in kept_full}) >= 8
+
+    # truncated at the live edge mid-onset: the pending run is dropped entirely
+    cut = trace()
+    kept_cut = prune(cut.points, RobustConfig())
+    assert len(drive_ids & {k.p.id for k in kept_cut}) == 0
+    _assert_core_invariants(cut.points, kept_cut)
