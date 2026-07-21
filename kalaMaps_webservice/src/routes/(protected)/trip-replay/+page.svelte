@@ -13,6 +13,11 @@
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import {
+		buildTrackSegments,
+		nearestEndpointIndex,
+		type TrackSegment
+	} from '$lib/utils/follow/pathClick';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -23,10 +28,8 @@
 	import type { SessionUser } from '$lib/types';
 
 	type Position = TrackPoint;
-	interface PathSegment {
-		idx: number;
-		path: number[][];
-		speed: number;
+	// The shared {idx, path, speed} segment plus this page's past/future flag.
+	interface PathSegment extends TrackSegment {
 		isPast: boolean;
 	}
 	interface LayerConfig {
@@ -305,18 +308,11 @@
 	// ── Layer config ──────────────────────────────────────────────────────────
 	const TRAIL_LEN = 120;
 
-	$: pathSegments = (() => {
-		if (positions.length < 2) return [];
-		return positions.slice(0, -1).map((p, i) => ({
-			idx: i,
-			path: [
-				[p.lng, p.lat],
-				[positions[i + 1].lng, positions[i + 1].lat]
-			],
-			speed: p.speed,
-			isPast: i < currentIndex
-		}));
-	})();
+	// Shared {idx, path, speed} builder; this page overlays past/future colouring.
+	$: pathSegments = buildTrackSegments(positions).map((s) => ({
+		...s,
+		isPast: s.idx < currentIndex
+	}));
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
@@ -475,20 +471,9 @@
 		if (layer?.id !== 'full-route' && layer?.id !== 'trail') return;
 		if (feature?.idx === undefined || !coordinate) return;
 
-		const idx = feature.idx as number;
-		const a = positions[idx];
-		const b = positions[idx + 1];
-		if (!a) return;
-
-		let target = a;
-		if (b) {
-			const [cLng, cLat] = coordinate as [number, number];
-			const distA = (a.lng - cLng) ** 2 + (a.lat - cLat) ** 2;
-			const distB = (b.lng - cLng) ** 2 + (b.lat - cLat) ** 2;
-			if (distB < distA) target = b;
-		}
-
-		playheadTs = target.ts;
+		const targetIdx = nearestEndpointIndex(positions, feature.idx as number, coordinate);
+		if (targetIdx === null) return;
+		playheadTs = positions[targetIdx].ts;
 		snapToTimestamp(playheadTs);
 	}
 
