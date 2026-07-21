@@ -21,6 +21,7 @@
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -195,42 +196,25 @@
 	);
 
 	// ── Deck.GL layers (same speed→turbo colouring as trip-replay) ─────────────
-	const pathSegments = $derived(
-		positions.length < 2
-			? []
-			: positions.slice(0, -1).map((p, i) => ({
-					idx: i, // back-reference for click-to-scrub (see onPathClick)
-					path: [
-						[p.lng, p.lat],
-						[positions[i + 1].lng, positions[i + 1].lat]
-					],
-					speed: p.speed
-				}))
-	);
+	// Each segment carries `idx` (its start-fix back-reference) for click-to-scrub.
+	const pathSegments = $derived(buildTrackSegments(positions));
 
 	/** Click a route segment → move the playhead to its nearest endpoint (the
-	 *  map-side twin of tapping the graph). Same pattern as /trip-replay. */
+	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
 	function onPathClick(e: CustomEvent): void {
 		const { feature, coordinate, layer } = e.detail as {
 			feature?: { idx?: number };
-			coordinate?: [number, number];
+			coordinate?: number[];
 			layer?: { id?: string };
 		};
 		if (layer?.id !== 'track' || feature?.idx === undefined || !coordinate) return;
-		const a = positions[feature.idx];
-		const b = positions[feature.idx + 1];
-		if (!a) return;
-		let target = a;
-		if (b) {
-			const [cLng, cLat] = coordinate;
-			const dA = (a.lng - cLng) ** 2 + (a.lat - cLat) ** 2;
-			const dB = (b.lng - cLng) ** 2 + (b.lat - cLat) ** 2;
-			if (dB < dA) target = b;
-		}
-		scrubTs = target.ts;
-		ensureDetail(target.ts);
+		const targetIdx = nearestEndpointIndex(positions, feature.idx, coordinate);
+		if (targetIdx === null) return;
+		const targetTs = positions[targetIdx].ts;
+		scrubTs = targetTs;
+		ensureDetail(targetTs);
 		// Mid-playback: continue from the clicked spot, like a timeline drop.
-		if (playing) clock.seek(target.ts);
+		if (playing) clock.seek(targetTs);
 	}
 
 	const deckLayerConfigs = $derived(
