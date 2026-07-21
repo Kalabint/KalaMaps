@@ -5,8 +5,9 @@
      server-thinned — a 2-year share window stays bounded), PlaybackClock (play
      mode) and interpolateFix. Three playhead modes on one timeline: LIVE
      (scrubTs null, WS-fed), scrub (drag the playhead), play (clock-driven).
-     A live WebSocket (?token=…) tops up the latest fix, with a poll fallback
-     that also retries a failed track load until it lands. -->
+     A live WebSocket (?token=…) tops up the latest fix; an always-on poll
+     retries a failed track load and re-syncs the live edge from the DB (the WS
+     only streams from "now" on — the DB heals load-time and outage gaps). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import maplibregl from 'maplibre-gl';
@@ -19,7 +20,7 @@
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -198,6 +199,7 @@
 		positions.length < 2
 			? []
 			: positions.slice(0, -1).map((p, i) => ({
+					idx: i, // back-reference for click-to-scrub (see onPathClick)
 					path: [
 						[p.lng, p.lat],
 						[positions[i + 1].lng, positions[i + 1].lat]
@@ -205,6 +207,31 @@
 					speed: p.speed
 				}))
 	);
+
+	/** Click a route segment → move the playhead to its nearest endpoint (the
+	 *  map-side twin of tapping the graph). Same pattern as /trip-replay. */
+	function onPathClick(e: CustomEvent): void {
+		const { feature, coordinate, layer } = e.detail as {
+			feature?: { idx?: number };
+			coordinate?: [number, number];
+			layer?: { id?: string };
+		};
+		if (layer?.id !== 'track' || feature?.idx === undefined || !coordinate) return;
+		const a = positions[feature.idx];
+		const b = positions[feature.idx + 1];
+		if (!a) return;
+		let target = a;
+		if (b) {
+			const [cLng, cLat] = coordinate;
+			const dA = (a.lng - cLng) ** 2 + (a.lat - cLat) ** 2;
+			const dB = (b.lng - cLng) ** 2 + (b.lat - cLat) ** 2;
+			if (dB < dA) target = b;
+		}
+		scrubTs = target.ts;
+		ensureDetail(target.ts);
+		// Mid-playback: continue from the clicked spot, like a timeline drop.
+		if (playing) clock.seek(target.ts);
+	}
 
 	const deckLayerConfigs = $derived(
 		positions.length < 2
@@ -214,7 +241,7 @@
 						id: 'track',
 						type: 'PathLayer',
 						visible: true,
-						pickable: false,
+						pickable: true, // click-to-scrub (onPathClick); overlay widens the pick radius
 						props: {
 							data: pathSegments,
 							getPath: (d: { path: number[][] }) => d.path,
@@ -698,9 +725,14 @@
 	let loader!: LodTrackLoader;
 
 	let trackLoaded = false; // the overview landed at least once
+	// Guards the poll's retry: loader.loadOverview aborts its predecessor, so a
+	// retry fired into a still-running load cancelled it — on a link slower than
+	// the poll period the first overview never completed at all.
+	let overviewInFlight = false;
 	let fittedOnce = false;
 
 	async function loadOverview(): Promise<void> {
+		overviewInFlight = true;
 		try {
 			const pos = await loader.loadOverview(
 				new Date(data.viewFrom),
@@ -715,20 +747,38 @@
 			}
 			// Fine detail around the playhead end (the live edge, or the window end).
 			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
-			if (ws?.readyState === WebSocket.OPEN) stopPoll();
 		} catch {
-			// Keep whatever is on screen; go red only when there is nothing at all,
-			// and keep retrying through the poll timer even while the WS is healthy.
+			// Keep whatever is on screen; go red only when there is nothing at all.
+			// The always-on poll keeps retrying this load until it lands.
 			failed = positions.length === 0;
-			startPoll();
 		} finally {
 			loading = false;
+			overviewInFlight = false;
 		}
 	}
 
 	/** Make sure fine detail is loaded around `ts` (scrub/tap/play jumps). */
 	function ensureDetail(ts: number): void {
 		if (loader.isOutsideInner(ts)) loader.requestInner(ts, mapZoom());
+	}
+
+	// Viewport → detail: after any camera move, load the time span the map SHOWS
+	// at the current zoom's LOD (no-op in the loader when already covered). This
+	// is what lets a zoom into any mid-track region refine it — detail used to
+	// follow only the playhead, so everything else stayed at the 8 km overview.
+	// Segment-based span (visibleSpanTs), so criss-crossing lines whose points
+	// all sit outside the view still refine.
+	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
+	function refineVisible(): void {
+		if (!map || positions.length === 0) return;
+		const b = map.getBounds();
+		const span = visibleSpanTs(positions, {
+			west: b.getWest(),
+			south: b.getSouth(),
+			east: b.getEast(),
+			north: b.getNorth()
+		});
+		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
@@ -779,11 +829,19 @@
 	function startPoll(): void {
 		if (poll || destroyed) return;
 		poll = setInterval(() => {
-			// Until the overview landed, the poll is the retry loop for it (a failed
-			// first load must recover even while the WS is healthy). Afterwards it
-			// only tops up the live tail while the WS is down.
-			if (!trackLoaded) void loadOverview();
-			else loader.requestInner(Date.now(), mapZoom());
+			// Until an overview with DATA landed, the poll is the retry loop for it —
+			// gated on overviewInFlight so a slow first load is never aborted by its
+			// own retry. `hasOverview` matters beyond `trackLoaded`: a share opened
+			// before its trip starts loads an EMPTY overview successfully, and
+			// topUpTail bails on an empty skeleton, so without the re-check a WS-less
+			// viewer sat on "keine Positionen" forever. Afterwards it re-syncs the
+			// live edge from the DB — always, WS healthy or not: the WS only streams
+			// fixes from "now" on, so the span the loader hadn't ingested at page
+			// load (and any WS outage) is only ever healed by this fetch, which also
+			// re-thins the raw appended tail as the pruned front advances.
+			if (!trackLoaded || !loader.hasOverview) {
+				if (!overviewInFlight) void loadOverview();
+			} else loader.topUpTail();
 		}, POLL_MS);
 	}
 	function stopPoll(): void {
@@ -805,16 +863,9 @@
 		try {
 			ws = new WebSocket(wsUrl());
 		} catch {
-			startPoll();
 			scheduleReconnect();
 			return;
 		}
-		// Live via WS → no need to poll, UNLESS the track overview still hasn't
-		// loaded (then the poll keeps retrying it).
-		ws.onopen = () => {
-			if (trackLoaded) stopPoll();
-			else startPoll();
-		};
 		ws.onmessage = (e: MessageEvent) => {
 			if (typeof e.data === 'string') ingestFrame(e.data);
 			else if (e.data instanceof Blob) void e.data.text().then(ingestFrame);
@@ -828,7 +879,6 @@
 		};
 		ws.onclose = () => {
 			ws = null;
-			startPoll(); // fall back to polling while the socket is down
 			scheduleReconnect();
 		};
 	}
@@ -843,9 +893,15 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
-		// Zoom-bracket changes → refetch the inner window (debounced in the loader).
-		m.on('zoom', () => {
-			if (map) loader.zoomChanged(map.getZoom(), selectedPos?.ts ?? Date.now());
+		// Camera settled (pan, zoom, follow step) → refine what it shows. moveend
+		// fires per WS-driven follow jump too, so debounce; the loader's covered
+		// check makes the settled-state call a no-op.
+		m.on('moveend', () => {
+			if (moveDebounce) clearTimeout(moveDebounce);
+			moveDebounce = setTimeout(() => {
+				moveDebounce = null;
+				refineVisible();
+			}, 300);
 		});
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
@@ -856,8 +912,10 @@
 		m.on('load', () => {
 			m.resize();
 			void loadOverview().then(() => connectWs());
+			startPoll();
 		});
 		return () => {
+			if (moveDebounce) clearTimeout(moveDebounce);
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
@@ -1053,7 +1111,7 @@
 <MapShell {initialViewState} onmapready={onMapReady}>
 	{#snippet overlay(m)}
 		{#if m}
-			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} />
+			<DeckGLOverlay map={m} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
 		<!-- Wrapper exists purely to scope the gauge's bottom offset to this page
 		     (see .gaugeslot in the style block) without touching the shared component. -->

@@ -12,7 +12,7 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -413,16 +413,41 @@
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
-		// Zoom-bracket changes → refetch the inner window (debounced in the loader).
-		m.on('zoom', () => {
-			if (map) loader.zoomChanged(map.getZoom(), playheadTs);
+		// Camera settled (pan, zoom, follow step) → refine the time span the map
+		// SHOWS at the current zoom's LOD (viewport-anchored; the loader no-ops
+		// when the span is already covered at this-or-finer detail). Replaces the
+		// zoom-bracket handler, which was playhead-anchored: zooming into any
+		// region away from the playhead never refined it. Debounced because
+		// moveend fires per follow-mode camera step.
+		m.on('moveend', () => {
+			if (moveDebounce) clearTimeout(moveDebounce);
+			moveDebounce = setTimeout(() => {
+				moveDebounce = null;
+				refineVisible();
+			}, 300);
 		});
 
 		return () => {
+			if (moveDebounce) clearTimeout(moveDebounce);
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
 		};
+	}
+
+	// Segment-based visible span (visibleSpanTs), so criss-crossing lines whose
+	// points all sit outside a tight zoom still refine.
+	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
+	function refineVisible(): void {
+		if (!map || positions.length === 0) return;
+		const b = map.getBounds();
+		const span = visibleSpanTs(positions, {
+			west: b.getWest(),
+			south: b.getSouth(),
+			east: b.getEast(),
+			north: b.getNorth()
+		});
+		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
 	}
 
 	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
