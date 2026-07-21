@@ -4,7 +4,10 @@ import { validateShareToken } from '$lib/server/security/shareToken';
 import {
 	queryLodTrack,
 	queryLiveTail,
-	queryWindowDistanceKm
+	queryWindowDistanceKm,
+	projectTraccarTail,
+	prefillDevice,
+	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
@@ -16,9 +19,26 @@ import { logger } from '$lib/logger';
  * Same LOD path as /api/trip-replay (shared queryLodTrack over the km_pruned
  * pyramid), so an arbitrary share window — 2 years+ — returns a bounded,
  * zoom-appropriate point set instead of a flat dump. When the window reaches
- * "now", the raw km_positions tail (fresher than the pruned front by the
- * pruning cadence) is appended so LIVE has no gap.
+ * "now", the live edge is filled by THREE legs so LIVE has no gap:
+ *   Leg A — km_pruned beads between the coarse LOD front and the true pruned
+ *     front (a dwelling device emits only fine-tier beads, so its coarse front
+ *     can trail by days, leaving a dead-edge anchor).
+ *   Leg B — the raw km_positions fresher than the pruned front.
+ *   Leg C — a bounded Traccar prefill (now-30min, now], STRAIGHT from Traccar,
+ *     pipeline-independent like the main map's /api/live-bridge trail. Legs A/B
+ *     are DB-only, and the DB trails the Traccar edge ALL THE TIME: a
+ *     batch-uploading tracker lands its full-rate log minutes after the fact
+ *     (ingest lag p50 ~6 min, p90 ~10 min, max ~13 min),
+ *     so without Leg C the last minutes of EVERY live share render as a sparse
+ *     straight line toward the marker — steady state, not an outage artefact
+ *     (the Traccar-prefilled
+ *     main map never showed it). Leg C is the live edge's standing correctness
+ *     mechanism, within the token's window.
+ *
+ * Legs A/B are queryLiveTail; Leg C is prefillDevice — both live in the shared
+ * server layer ($lib/server/storage/kalamapsDb), reused verbatim by /trip-replay.
  */
+
 export async function GET(event: RequestEvent) {
 	const scope = await validateShareToken(event.params.token!);
 	if (!scope) throw error(404, 'Not found');
@@ -59,11 +79,40 @@ export async function GET(event: RequestEvent) {
 		);
 
 		// Live tail: only when the (clamped) request actually reaches the present.
-		const wantsLiveTail = scope.viewTo === null && to.getTime() > Date.now() - 60_000;
+		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
+		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
+		// never leave the live edge stale.
+		const wantsLiveTail = scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
 		if (wantsLiveTail) {
-			const prunedFront = positions.length ? positions[positions.length - 1].ts : from.getTime();
-			const tail = await queryLiveTail(relay.serverId, scope.deviceId, prunedFront, to);
+			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);
 			positions.push(...tail);
+
+			// Leg C — Traccar prefill (avoids the straight-line tail). Legs A/B are
+			// DB-only and the DB trails the Traccar edge by the tracker's batch
+			// cadence at all times (see the module doc), so without this leg the
+			// share's last minutes are ALWAYS a sparse straight line. Pull them
+			// STRAIGHT from Traccar, exactly like the main map's /api/live-bridge
+			// trail, keeping only fixes strictly newer than the last appended point.
+			// Wrapped in try/catch AND fed by projectTraccarTail (which drops
+			// re-adds): any failure degrades silently to the DB-only tail — a stale
+			// edge beats a 500.
+			try {
+				// LAZY: synchronous last-known window; a stale entry refreshes in the
+				// background and lands on the NEXT poll — this response never waits.
+				const raw = prefillDevice(relay, scope.deviceId);
+				const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+				// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
+				// share; also clamp the upper edge to the token's viewable window.
+				for (const p of projectTraccarTail(raw, lastTs)) {
+					if (p.ts <= windowTo) positions.push(p);
+				}
+			} catch (e) {
+				logger.warn('share track: Leg C prefill skipped', {
+					deviceId: scope.deviceId,
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
 		}
 
 		logger.debug(

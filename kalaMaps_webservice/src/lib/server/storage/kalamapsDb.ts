@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
+import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -488,8 +489,6 @@ export async function queryLodTrack(
 	return { positions: result.rows, level, detail: `${Math.round(tolerance)}m` };
 }
 
-// km_pruned trails the loader by the pruning cadence (typically minutes). When a
-// requested window reaches "now", top the LOD result up with the raw recent rows
 /**
  * Trip distance for a window, in km, from Traccar's cumulative `totalDistance`
  * odometer (stored in the attributes JSON) — the delta between the first and last
@@ -535,14 +534,89 @@ export async function queryWindowDistanceKm(
 	return km >= 0 ? km : null; // negative ⇒ odometer reset in-window ⇒ untrustworthy
 }
 
-// from km_positions — bounded to this many ms so a stalled pruner can never turn
-// the tail into an unthinned dump.
+// Leg B (raw km_positions) is bounded to this many ms so a stalled pruner can
+// never turn the tail into an unthinned dump. Past the pruned front raw can
+// never be older than the pruning cadence, so in normal operation this clamp
+// never bites — it is a safety net, not a boundary (see queryLiveTail).
 const LIVE_TAIL_MAX_MS = 6 * 60 * 60 * 1000;
 const LIVE_TAIL_MAX_POINTS = 1000;
+// Leg A (pruned beads) row ceiling so an edge/degenerate device can never dump
+// the whole pruned history into the tail. Dwell keepalive beads land at the
+// coarsest T tier (~3840 s = the 64-min bucket), so 5000 rows ≈ 7 months of
+// PURE dwell — a ceiling nothing real reaches (a 43 h hole
+// was ~40 beads). Applied as ORDER BY fixtime DESC LIMIT (keep the NEWEST).
+const LIVE_TAIL_MAX_PRUNED = 5000;
 
 /**
- * Raw km_positions tail for (afterTs, to] — the fixes newer than the pruned
- * front. Evenly downsampled to LIVE_TAIL_MAX_POINTS, always keeping the last.
+ * Evenly stride-downsample an ascending point list to at most `max`, always
+ * keeping the LAST row (the live edge). Pure and unit-tested: it is the single
+ * thinning rule applied to queryLiveTail's merged two-leg result.
+ */
+export function downsampleTail(rows: LodTrackPoint[], max: number): LodTrackPoint[] {
+	if (rows.length <= max) return rows;
+	const stride = Math.ceil(rows.length / max);
+	const out: LodTrackPoint[] = [];
+	for (let i = 0; i < rows.length; i += stride) out.push(rows[i]);
+	if (out[out.length - 1] !== rows[rows.length - 1]) out.push(rows[rows.length - 1]);
+	return out;
+}
+
+/**
+ * Project raw Traccar /positions rows (the /tripshare Leg C prefill) to
+ * LodTrackPoint, keeping ONLY fixes strictly newer than `afterTs`, ascending.
+ * Pure + unit-tested — the single Traccar→LodTrackPoint rule:
+ *   - speed is Traccar KNOTS → km/h (*1.852), the SAME conversion the DB legs
+ *     apply, so a mixed DB+Traccar tail is in one unit
+ *   - missing speed/course/altitude default to 0 (Traccar omits idle fields)
+ *   - fixTime → epoch-ms `ts`, which also drives the `> afterTs` filter, so the
+ *     prefill never re-adds a fix already in the tail (a bad/absent fixTime →
+ *     NaN, dropped by the same `>` test)
+ *
+ * `afterTs` is the ts of the LAST point already in the response after the DB
+ * tail append; since that point is itself clamped to the share's view_from, a
+ * `> afterTs` fix is always inside the share window too.
+ */
+export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): LodTrackPoint[] {
+	return raw
+		.map((p) => ({
+			ts: new Date(p.fixTime).getTime(),
+			lat: p.latitude,
+			lng: p.longitude,
+			speed: (p.speed ?? 0) * 1.852,
+			course: p.course ?? 0,
+			alt: p.altitude ?? 0
+		}))
+		.filter((p) => p.ts > afterTs)
+		.sort((a, b) => a.ts - b.ts);
+}
+
+/**
+ * Live-edge filler for (afterTs, to], where afterTs is the LOD result's LAST
+ * point — the fixes newer than what queryLodTrack already returned. TWO legs,
+ * concatenated ascending then stride-downsampled (downsampleTail) to
+ * LIVE_TAIL_MAX_POINTS:
+ *
+ *   Leg A — km_pruned, ALL depths, (afterTs, prunedFront]. The LOD result is
+ *     anchored at the COARSE tier; a DWELLING device barely moves, so the pruner
+ *     emits only fine-level keepalive beads and the coarse front can trail the
+ *     true pruned front by days. Leg A closes that coarse-front → pruned-front
+ *     span with the beads (geom via ST_Y/ST_X — km_pruned stores geom, not
+ *     lat/lon). Bounded by LIVE_TAIL_MAX_PRUNED.
+ *   Leg B — km_positions, raw, (max(prunedFront, to-6h), to]. The raw fixes
+ *     fresher than the pruned front (the pruner trails the loader by its
+ *     cadence). Anchored at the pruned front, so the 6 h clamp is a pure safety
+ *     net rather than the hole-maker it was as a single-leg anchor.
+ *
+ * A live /tripshare of a DWELLING device showed a dead
+ * live edge despite the "LIVE has no gap" tail append. The old single raw leg
+ * anchored fromMs = max(lodLastTs, to-6h): the device had its raw+pruned front
+ * minutes old but a coarse d0 front ~43 h back, so that ~43 h span
+ * up to now-6h fell in NEITHER the LOD result NOR the tail: an
+ * uncovered hole in EVERY overview response of the share. Leg A now fills it.
+ * A device with all fronts within minutes masked the bug in earlier testing.
+ *
+ * Strict `>` boundaries everywhere (and the same (0,0)/is_spike guards as the
+ * LOD and old tail) so the legs and the LOD result never duplicate a fix.
  */
 export async function queryLiveTail(
 	serverId: string,
@@ -550,31 +624,155 @@ export async function queryLiveTail(
 	afterTs: number,
 	to: Date
 ): Promise<LodTrackPoint[]> {
-	const fromMs = Math.max(afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
-	if (fromMs >= to.getTime()) return [];
-	const r = await kmQuery<LodTrackPoint>(
-		`SELECT
-			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8 AS ts,
-			lat::float                                   AS lat,
-			lon::float                                   AS lng,
-			COALESCE(speed, 0)::float * 1.852            AS speed,
-			COALESCE(course, 0)::float                   AS course,
-			COALESCE(altitude, 0)::float                 AS alt
-		FROM km_positions
-		WHERE server_id = $1
-		  AND deviceid = $2
-		  AND fixtime > $3::timestamptz
-		  AND fixtime <= $4::timestamptz
-		  AND NOT (lon = 0 AND lat = 0)
-		  AND is_spike IS NOT TRUE
-		ORDER BY fixtime`,
-		[serverId, deviceId, new Date(fromMs).toISOString(), to.toISOString()]
+	// The device's TRUE pruned front (all depths) — cheap on the
+	// (server_id, deviceid, fixtime) index. This is the Leg A / Leg B seam and
+	// is independent of where the coarse-anchored LOD result happened to end.
+	const frontRes = await kmQuery<{ front: number | null }>(
+		`SELECT (EXTRACT(EPOCH FROM max(fixtime)) * 1000)::float8 AS front
+		 FROM km_pruned WHERE server_id = $1 AND deviceid = $2`,
+		[serverId, deviceId]
 	);
-	const rows = r.rows;
-	if (rows.length <= LIVE_TAIL_MAX_POINTS) return rows;
-	const stride = Math.ceil(rows.length / LIVE_TAIL_MAX_POINTS);
-	const out: LodTrackPoint[] = [];
-	for (let i = 0; i < rows.length; i += stride) out.push(rows[i]);
-	if (out[out.length - 1] !== rows[rows.length - 1]) out.push(rows[rows.length - 1]);
-	return out;
+	const prunedFront = frontRes.rows[0]?.front ?? null;
+
+	// Leg A — pruned beads across (afterTs, prunedFront], NO d_level filter so
+	// the dwell fine-tier beads (dropped by the coarse LOD) are included. DESC
+	// LIMIT keeps the NEWEST rows if the ceiling is ever hit, then re-sort ASC.
+	let legA: LodTrackPoint[] = [];
+	if (prunedFront != null && prunedFront > afterTs) {
+		const rA = await kmQuery<LodTrackPoint>(
+			`SELECT
+				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8 AS ts,
+				ST_Y(geom)::float                            AS lat,
+				ST_X(geom)::float                            AS lng,
+				COALESCE(speed, 0)::float * 1.852            AS speed,
+				COALESCE(course, 0)::float                   AS course,
+				COALESCE(altitude, 0)::float                 AS alt
+			FROM km_pruned
+			WHERE server_id = $1
+			  AND deviceid = $2
+			  AND fixtime > $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+			ORDER BY fixtime DESC
+			LIMIT ${LIVE_TAIL_MAX_PRUNED}`,
+			[serverId, deviceId, new Date(afterTs).toISOString(), new Date(prunedFront).toISOString()]
+		);
+		legA = rA.rows.reverse();
+	}
+
+	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
+	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
+	// as the outer bound, matching the old single-leg behaviour.
+	const legBFromMs = Math.max(prunedFront ?? afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	let legB: LodTrackPoint[] = [];
+	if (legBFromMs < to.getTime()) {
+		const rB = await kmQuery<LodTrackPoint>(
+			`SELECT
+				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8 AS ts,
+				lat::float                                   AS lat,
+				lon::float                                   AS lng,
+				COALESCE(speed, 0)::float * 1.852            AS speed,
+				COALESCE(course, 0)::float                   AS course,
+				COALESCE(altitude, 0)::float                 AS alt
+			FROM km_positions
+			WHERE server_id = $1
+			  AND deviceid = $2
+			  AND fixtime > $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (lon = 0 AND lat = 0)
+			  AND is_spike IS NOT TRUE
+			ORDER BY fixtime`,
+			[serverId, deviceId, new Date(legBFromMs).toISOString(), to.toISOString()]
+		);
+		legB = rB.rows;
+	}
+
+	return downsampleTail([...legA, ...legB], LIVE_TAIL_MAX_POINTS);
+}
+
+// The live edge (queryLiveTail Legs A/B + the Leg C prefill below) is appended
+// to a track response only when the request's upper bound reaches the present.
+// A `to` a hair behind wall-clock now — client/server skew, or a `to = new
+// Date()` that serialized a moment before the query runs — still counts as live:
+// the 60 s grace is the SAME envelope /tripshare's wantsLiveTail gate has always
+// used, now shared so /trip-replay reaches-now the same way.
+export const LIVE_EDGE_GATE_MS = 60_000;
+
+/**
+ * True when a track window's upper bound `toMs` reaches "now" (within
+ * LIVE_EDGE_GATE_MS) — i.e. the request asks up to the present, so the live edge
+ * must be appended. Pure; the caller supplies `nowMs` (Date.now()).
+ */
+export function reachesLiveEdge(toMs: number, nowMs: number): boolean {
+	return toMs >= nowMs - LIVE_EDGE_GATE_MS;
+}
+
+// ── Leg C: recent-Traccar prefill (the live edge's pipeline-independent tail) ──
+// Shared by BOTH live-edge consumers — the public /tripshare track and the
+// authenticated /trip-replay endpoint — so there is ONE prefill path, one cache,
+// one window rule (house rule: same live edge, same module). Route-local in the
+// /tripshare track route originally; hoisted here beside queryLiveTail (Legs A/B)
+// when /trip-replay became the second consumer.
+
+// Leg C prefill window: FIXED (now-30min, now], device-level and
+// token/window-independent (every consumer of a device sees the same recent
+// Traccar positions; each then applies its own projectTraccarTail(afterTs)
+// filter, which is what anchors the prefill to that request's actual edge). 30
+// min covers the measured steady-state DB lag envelope (p90 ~10 min, max ~13
+// min) with headroom while staying hard-bounded per the
+// no-unbounded-range JVM rule; a loader outage longer than this stays holey
+// until ingestion catches up — by design, the window bounds Traccar's cost, not
+// the outage.
+const PREFILL_WINDOW_MS = 30 * 60_000;
+// Fan-out bound. /tripshare is anonymous and N viewers of one share poll their
+// track endpoint every ~15 s; without a cache each poll is a Traccar fetch per
+// device (and /trip-replay's overview/inner refetches pile onto the same key).
+// This collapses all callers of a (server, device) onto AT MOST one upstream
+// fetch per TTL. The promise is cached BEFORE it resolves, so a burst of
+// concurrent polls coalesces onto the single in-flight request.
+const PREFILL_TTL_MS = 5_000;
+const prefillCache = new Map<string, { at: number; data: TraccarPosition[]; inflight: boolean }>();
+
+/**
+ * Recent raw Traccar positions for one device over the fixed prefill window,
+ * short-TTL memoized (see PREFILL_TTL_MS). Raw (not projected) so each caller can
+ * run its own projectTraccarTail(afterTs) filter over the shared result.
+ *
+ * LAZY by design: a track response must never wait on Traccar — deliver the
+ * DB edge now, let Traccar's answer ride the NEXT poll. The call returns the
+ * last-known raw window synchronously (empty on a device's first view) and,
+ * when the entry is stale, kicks a background refresh that lands in the cache
+ * for the poll that follows (~15 s later). A failed refresh keeps the previous
+ * data and retries on the next stale call — a stale edge beats a 500, and an
+ * absent one beats a slow response.
+ */
+export function prefillDevice(relay: RelayTarget, deviceId: number): TraccarPosition[] {
+	const key = `${relay.serverId}:${deviceId}`;
+	let e = prefillCache.get(key);
+	if (!e) {
+		e = { at: 0, data: [], inflight: false };
+		prefillCache.set(key, e);
+	}
+	if (!e.inflight && Date.now() - e.at >= PREFILL_TTL_MS) {
+		e.inflight = true;
+		const to = new Date();
+		const from = new Date(to.getTime() - PREFILL_WINDOW_MS);
+		const entry = e;
+		void fetchTraccarWindow(relay, [deviceId], from, to)
+			.then((raw) => {
+				entry.data = raw;
+				entry.at = Date.now();
+			})
+			.catch((err) => {
+				entry.at = Date.now(); // failed refresh still paces the retry to the TTL
+				logger.warn('live edge: Leg C prefill refresh failed', {
+					deviceId,
+					message: err instanceof Error ? err.message : String(err)
+				});
+			})
+			.finally(() => {
+				entry.inflight = false;
+			});
+	}
+	return e.data;
 }
