@@ -16,8 +16,11 @@ import { logger } from '$lib/logger';
  * Same LOD path as /api/trip-replay (shared queryLodTrack over the km_pruned
  * pyramid), so an arbitrary share window — 2 years+ — returns a bounded,
  * zoom-appropriate point set instead of a flat dump. When the window reaches
- * "now", the raw km_positions tail (fresher than the pruned front by the
- * pruning cadence) is appended so LIVE has no gap.
+ * "now", queryLiveTail appends a two-leg live edge so LIVE has no gap: Leg A the
+ * pruned beads between the coarse LOD front and the true pruned front (a
+ * dwelling device emits only fine-tier beads, so its coarse front can trail by
+ * days), Leg B the raw km_positions
+ * fresher than the pruned front.
  */
 export async function GET(event: RequestEvent) {
 	const scope = await validateShareToken(event.params.token!);
@@ -59,10 +62,13 @@ export async function GET(event: RequestEvent) {
 		);
 
 		// Live tail: only when the (clamped) request actually reaches the present.
+		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
+		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
+		// never leave the live edge stale.
 		const wantsLiveTail = scope.viewTo === null && to.getTime() > Date.now() - 60_000;
 		if (wantsLiveTail) {
-			const prunedFront = positions.length ? positions[positions.length - 1].ts : from.getTime();
-			const tail = await queryLiveTail(relay.serverId, scope.deviceId, prunedFront, to);
+			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);
 			positions.push(...tail);
 		}
 
