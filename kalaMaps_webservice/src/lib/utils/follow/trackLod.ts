@@ -32,7 +32,6 @@ export const COARSE_ZOOM = 4;
 
 const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
-const ZOOM_DEBOUNCE_MS = 400;
 // topUpTail re-syncs at least this much of the live edge each call, so raw WS
 // appends keep getting replaced by server-thinned rows — that re-thinning (not
 // a client-side point cap) is what bounds growth on a long-running share. A cap
@@ -44,6 +43,42 @@ const TAIL_SYNC_MAX_AGE_MS = 60 * 60 * 1000;
 export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): number {
 	const idx = layerConfig.findIndex((l) => zoom < l.maxZoom);
 	return idx === -1 ? layerConfig.length : idx;
+}
+
+/**
+ * Time span of the track visible inside a lng/lat rect — SEGMENT-based, not
+ * point-based: a long coarse segment can cross the view with both endpoints
+ * outside (criss-crossing lines through a tight zoom), so a point-in-bounds
+ * test misses it and its span never refines. Cohen–Sutherland outcodes: a
+ * segment whose endpoints share an outside half-plane cannot cross the rect
+ * (rejected); every other segment contributes both endpoint timestamps.
+ * Conservative near corners — over-inclusion only widens the refine span.
+ * Returns null when nothing is visible.
+ */
+export function visibleSpanTs(
+	positions: TrackPoint[],
+	rect: { west: number; south: number; east: number; north: number }
+): { fromTs: number; toTs: number } | null {
+	const code = (lng: number, lat: number): number =>
+		(lng < rect.west ? 1 : 0) |
+		(lng > rect.east ? 2 : 0) |
+		(lat < rect.south ? 4 : 0) |
+		(lat > rect.north ? 8 : 0);
+	let lo = Infinity;
+	let hi = -Infinity;
+	let prevCode = 0;
+	for (let i = 0; i < positions.length; i++) {
+		const p = positions[i];
+		const c = code(p.lng, p.lat);
+		const segVisible = i > 0 && (c & prevCode) === 0;
+		if (c === 0 || segVisible) {
+			const from = segVisible ? positions[i - 1].ts : p.ts;
+			if (from < lo) lo = from;
+			if (p.ts > hi) hi = p.ts;
+		}
+		prevCode = c;
+	}
+	return lo === Infinity ? null : { fromTs: lo, toTs: hi };
 }
 
 /** Coarse skeleton outside [fromTs, toTs] + fine detail inside, time-ordered. */
@@ -69,7 +104,6 @@ export class LodTrackLoader {
 	private innerCtl: AbortController | null = null;
 	private tailCtl: AbortController | null = null;
 	private tailLoading = false;
-	private zoomDebounce: ReturnType<typeof setTimeout> | null = null;
 	private tStartMs = 0;
 	private tEndMs: number | null = null; // null = open-ended (live) → "now"
 	// Freshest ts ever received from a FETCH (never from a WS append): where
@@ -204,27 +238,6 @@ export class LodTrackLoader {
 			});
 	}
 
-	/** Map-zoom change: refetch the inner window only when the bracket got FINER
-	 *  (debounced). Never downgrade: LOD levels nest (d_level <= L is a superset
-	 *  chain), so the fine points already loaded render correctly at any lower
-	 *  zoom — refetching coarser only threw away detail the track AND the graph
-	 *  had on screen. */
-	zoomChanged(zoom: number, cursorTs: number): void {
-		if (this.coarse.length === 0) return;
-		if (zoomBracket(this.opts.layerConfig, Math.round(zoom)) <= this.loadedBracket) {
-			if (this.zoomDebounce) {
-				clearTimeout(this.zoomDebounce);
-				this.zoomDebounce = null;
-			}
-			return;
-		}
-		if (this.zoomDebounce) return;
-		this.zoomDebounce = setTimeout(() => {
-			this.zoomDebounce = null;
-			this.requestInner(cursorTs, zoom);
-		}, ZOOM_DEBOUNCE_MS);
-	}
-
 	/** During playback: pull the next inner window before the playhead leaves the
 	 *  loaded one. */
 	maybeAdvance(playheadTs: number, zoom: number): void {
@@ -298,9 +311,5 @@ export class LodTrackLoader {
 		this.overviewCtl?.abort();
 		this.innerCtl?.abort();
 		this.tailCtl?.abort();
-		if (this.zoomDebounce) {
-			clearTimeout(this.zoomDebounce);
-			this.zoomDebounce = null;
-		}
 	}
 }

@@ -20,7 +20,7 @@
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -760,20 +760,19 @@
 	// at the current zoom's LOD (no-op in the loader when already covered). This
 	// is what lets a zoom into any mid-track region refine it — detail used to
 	// follow only the playhead, so everything else stayed at the 8 km overview.
+	// Segment-based span (visibleSpanTs), so criss-crossing lines whose points
+	// all sit outside the view still refine.
 	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
 	function refineVisible(): void {
 		if (!map || positions.length === 0) return;
 		const b = map.getBounds();
-		let lo = Infinity;
-		let hi = -Infinity;
-		for (const p of positions) {
-			if (b.contains([p.lng, p.lat])) {
-				if (p.ts < lo) lo = p.ts;
-				if (p.ts > hi) hi = p.ts;
-			}
-		}
-		if (lo === Infinity) return;
-		loader.requestVisible(lo, hi, mapZoom());
+		const span = visibleSpanTs(positions, {
+			west: b.getWest(),
+			south: b.getSouth(),
+			east: b.getEast(),
+			north: b.getNorth()
+		});
+		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────

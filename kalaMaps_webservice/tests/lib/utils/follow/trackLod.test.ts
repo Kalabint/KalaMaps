@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { LodTrackLoader, zoomBracket, type TrackPoint } from '$lib/utils/follow/trackLod';
+import { LodTrackLoader, visibleSpanTs, zoomBracket, type TrackPoint } from '$lib/utils/follow/trackLod';
 
 /**
  * Pins the tripshare live-edge fixes so none regress:
@@ -127,25 +127,36 @@ describe('appendLive vs merges', () => {
 	});
 });
 
-describe('zoomChanged never downgrades', () => {
-	it('zoom-out keeps the fine window; zoom-in past a bracket refetches', async () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(110_000_000);
-		const { loader, calls } = makeLoader(() => [P(0), P(100_000_000)]);
-		await loader.loadOverview(new Date(0), null);
-		loader.requestInner(100_000_000, 15);
-		await vi.advanceTimersByTimeAsync(0);
-		const after = calls.length;
+describe('visibleSpanTs', () => {
+	const RECT = { west: 0, south: 0, east: 1, north: 1 };
+	const at = (ts: number, lng: number, lat: number): TrackPoint => ({
+		ts,
+		lat,
+		lng,
+		speed: 0,
+		course: 0,
+		alt: 0
+	});
 
-		loader.zoomChanged(5, 100_000_000); // coarser bracket → no refetch
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(calls.length).toBe(after);
+	it('spans the points inside the rect', () => {
+		const pos = [at(1, -2, 0.5), at(2, 0.2, 0.5), at(3, 0.8, 0.5), at(4, 3, 0.5)];
+		// The entry/exit segments are visible too, so their outside endpoints count.
+		expect(visibleSpanTs(pos, RECT)).toEqual({ fromTs: 1, toTs: 4 });
+	});
 
-		loader.zoomChanged(19, 100_000_000); // finer bracket → refetch after debounce
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(calls.length).toBe(after + 1);
-		expect(calls[calls.length - 1].zoom).toBe(19);
-		vi.useRealTimers();
+	it('a criss-crossing segment with both endpoints outside still contributes', () => {
+		const pos = [at(10, -5, 0.5), at(20, 5, 0.5)]; // straight through the rect
+		expect(visibleSpanTs(pos, RECT)).toEqual({ fromTs: 10, toTs: 20 });
+	});
+
+	it('a segment passing on one side is rejected', () => {
+		const pos = [at(10, -5, 2), at(20, 5, 2)]; // both north of the rect
+		expect(visibleSpanTs(pos, RECT)).toBeNull();
+	});
+
+	it('nothing visible returns null', () => {
+		expect(visibleSpanTs([at(1, -2, -2), at(2, -3, -3)], RECT)).toBeNull();
+		expect(visibleSpanTs([], RECT)).toBeNull();
 	});
 });
 
