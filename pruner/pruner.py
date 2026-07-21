@@ -571,9 +571,28 @@ def save_state(km, server_id, device, max_id, last_fixtime, extra):
     km.commit()
 
 
+def commit_ceiling(despiked, state, now_ts):
+    """The incremental commit ceiling and the idle clock it rides on, as a PURE function of
+    (despiked, pruner_state, now_ts). ceiling = min(now - HORIZON_S, data_cap): a band edge
+    must keep HORIZON_S of DATA context beyond it — past `despiked` rows are invisible
+    (is_spike NULL), so despite prune_band's +HORIZON_S context fetch, ceiling==despiked is
+    ZERO future context and a band cut mid motion-onset drops the whole pending run as a
+    stub (never re-detected, skipped_points folds the dropped rows
+    into the last bead so recon balances). data_cap holds HORIZON_S back while despiked
+    advances and releases to despiked once it has been static for IDLE_S (the stream ended,
+    its tail is final). Returns (ceiling, seen, seen_at): process_device_incremental persists
+    seen/seen_at as the idle clock, run_reprune uses only the ceiling to bound its span."""
+    prev_seen, prev_seen_at = state.get("despiked_seen"), state.get("despiked_seen_at")
+    if prev_seen is None or despiked > prev_seen:
+        seen, seen_at = despiked, now_ts
+    else:
+        seen, seen_at = prev_seen, prev_seen_at if prev_seen_at is not None else now_ts
+    data_cap = despiked if now_ts - seen_at >= IDLE_S else despiked - HORIZON_S
+    return min(now_ts - HORIZON_S, data_cap), seen, seen_at
+
+
 def process_device_incremental(km, server_id, device, tiers, now_ts):
     """Returns (kept, front_behind, ceiling); ceiling is None when despiked is None."""
-    horizon = now_ts - HORIZON_S
     # Never advance past the loader's clean (despiked) watermark. The source is
     # is_spike=false, so for a device the catch-up loader hasn't despiked up to the live
     # edge yet, pruning to `horizon` would commit nothing but still march last_fixtime to
@@ -589,20 +608,11 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
         return 0, False, None
     _, state = load_state(km, server_id, device)
     last_fixtime = state.get("last_fixtime")
-    # Hold back HORIZON_S of DATA past the band edge, not just wall clock: past
-    # `despiked` rows are invisible (is_spike NULL), so despite prune_band's +HORIZON_S
-    # context fetch, ceiling==despiked means ZERO future context — a band cut mid
-    # motion-onset then drops the whole pending run as a stub (never re-detected:
-    # skipped_points folds the dropped rows into the last bead, so recon balances).
-    # While despiked advances, commit only to despiked-HORIZON_S; once it has been
-    # static for IDLE_S the stream is over and the tail is final.
+    # Commit ceiling holds HORIZON_S of DATA past the band edge (the data-holdback + IDLE_S
+    # escape now live in commit_ceiling, shared with run_reprune's span bound). prev_seen is
+    # still read here for the resume-reopen test below; seen/seen_at ride the idle clock.
     prev_seen, prev_seen_at = state.get("despiked_seen"), state.get("despiked_seen_at")
-    if prev_seen is None or despiked > prev_seen:
-        seen, seen_at = despiked, now_ts
-    else:
-        seen, seen_at = prev_seen, prev_seen_at if prev_seen_at is not None else now_ts
-    data_cap = despiked if now_ts - seen_at >= IDLE_S else despiked - HORIZON_S
-    ceiling = min(horizon, data_cap)
+    ceiling, seen, seen_at = commit_ceiling(despiked, state, now_ts)
     # First touch anchors on the CEILING, not the horizon: same thing for a live device,
     # but a device whose data ended long ago has ceiling << horizon — anchored at
     # horizon-INITIAL_S it started above the ceiling, returned before save_state ever
@@ -651,7 +661,7 @@ def claim_job(km):
                RETURNING id, kind, params""",
             (
                 f"{WORKER_NAME}@{os.uname().nodename}",
-                ["pruner.run", "pruner.backfill", "pruner.rebuild"],
+                ["pruner.run", "pruner.backfill", "pruner.rebuild", "pruner.reprune"],
             ),
         )
         row = cur.fetchone()
@@ -805,6 +815,35 @@ def loader_despiked(km, server_id, device):
         r = cur.fetchone()
     km.commit()
     return float(r[0]) if r and r[0] is not None else None
+
+
+def run_reprune(km, job_id, params, tiers, now_ts):
+    """pruner.reprune {server_id, device_id, from, to} (from/to are epochs): an
+    UNCONDITIONAL delete-and-replace of the archive over a span the loader recovered — a
+    late-upload burst it job-inserted into km_positions (loader.queue_reprune). No tolerance
+    decision: the delta gap scan has a detection FLOOR (a concentrated hole below the 0.9
+    reconstruction tolerance over its sub-band is invisible — one tracker), but
+    recovery does not need detection, the loader KNOWS the span. Bounds mirror prune_gaps'
+    repair cap — never prune past the despiked frontier or the commit ceiling (past
+    `despiked` there is zero clean context and the band re-creates the very mid-onset stub
+    this heals), and start HORIZON_S below `from` (the burst's onset stub sits just before
+    it, exactly like prune_gaps' `lo - HORIZON_S`). No save_state: like prune_gaps' repairs
+    this is historical and must not fast-forward the incremental front. Returns
+    (status, {kept})."""
+    server_id, device = params["server_id"], params["device_id"]
+    frm_ts, to_ts = float(params["from"]), float(params["to"])
+    despiked = loader_despiked(km, server_id, device)
+    if despiked is None:
+        return "done", {"kept": 0}  # nothing despiked yet — no clean rows to archive
+    _, state = load_state(km, server_id, device)
+    ceiling, _seen, _seen_at = commit_ceiling(despiked, state, now_ts)
+    lo = frm_ts - HORIZON_S
+    hi = min(to_ts, despiked, ceiling)  # the cap prune_gaps applies to its repair band
+    if hi <= lo:
+        return "done", {"kept": 0}  # span sits entirely above the cap (a recent burst top)
+    n, _max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
+    km.commit()
+    return "done", {"kept": n}
 
 
 def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
@@ -1198,6 +1237,10 @@ def main():
                             status, result = run_backfill(km, job_id, params, tiers, now_ts)
                         elif kind == "pruner.rebuild":
                             status, result = run_rebuild(km, job_id, params, tiers, now_ts)
+                        elif kind == "pruner.reprune":
+                            # self-heal a loader-recovered span; _drain_in_flight above
+                            # already cleared any incremental slice racing this device's band
+                            status, result = run_reprune(km, job_id, params, tiers, now_ts)
                         else:  # pruner.run — a manual run means the FULL sweep, not one
                             # bounded 20 s pass reported "done" with slices still queued.
                             # Loop passes until nothing is behind; bail after 3 zero-
