@@ -127,15 +127,23 @@ TRIM_TRAIL = timedelta(days=float(os.environ.get("LOADER_TRIM_TRAIL_DAYS", 7)))
 # Prune-band width for the reap reconstruction gate — MUST match the pruner's band
 # (KM_PRUNER_BACKFILL_DAYS) so a band the pruner fills as one unit is judged as one unit.
 PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
-# GOTCHA (dead REORDER_OVERLAP_S removed): late, out-of-fixtime-order arrivals BELOW the
-# cursor are NOT re-fetched automatically — the old trailing-overlap re-fetch was never
-# wired into the pump, and rebuilding it was ruled YAGNI. The reorder problem
-# is handled at the source: Traccar >=6.8 buffers each incoming location (~2.5 s default,
-# extended while older positions keep arriving) and processes the flush in fixtime order,
-# and a fully-offline device freezes lastUpdate so the catch-up target waits below its
-# buffered data. Residual (a >buffer-window disordered flush racing a fetch; a device
-# heartbeating without storing fixes): raise server.buffering.threshold on the Traccar
-# side, or cover the range with a manual loader.fetch job.
+# Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
+# incoming location (~2.5 s default) and processes the flush in fixtime order, and a
+# fully-offline device freezes lastUpdate so the catch-up target waits below its
+# buffered data — which is why the old trailing-overlap re-fetch was ruled YAGNI.
+# The ruling missed one mode (1969 rows): a
+# tracker running TWO channels — live keepalives with current fixtimes that keep the
+# cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
+# rows land below it, invisible to the pump forever. The pump now detects that upload
+# AS IT HAPPENS (a fetched row whose serverTime is fresh yet far ahead of its fixTime
+# is the visible top of the burst) and queues a bounded recovery loader.fetch over the
+# window below the cursor — the existing demand path: idempotent upsert + fixtime-
+# window despike (the id-frontier queue cannot reach rows whose receive-ordered ids
+# sit below the already-resolved frontier). A burst deeper than the refetch window
+# needs KM_LOADER_LATE_REFETCH_S raised or a manual loader.fetch over the range.
+LATE_SKEW_S = float(os.environ.get("KM_LOADER_LATE_SKEW_S", 300))
+LATE_RECENT_S = float(os.environ.get("KM_LOADER_LATE_RECENT_S", 600))
+LATE_REFETCH_S = float(os.environ.get("KM_LOADER_LATE_REFETCH_S", 21600))
 HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
 HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
@@ -714,6 +722,60 @@ def ensure_real_low(km, conn, device):
     return earliest
 
 
+def late_upload_span(batch, cursor_ts, now_ts):
+    """Detect an in-progress delayed log upload in a fetched /positions batch.
+    Signal: a row whose serverTime is RECENT (this is a live upload — a historical
+    row re-fetched later keeps its original ingest-time serverTime and must not
+    re-trigger) yet trails its fixTime by more than LATE_SKEW_S. That row is the
+    visible top of a burst whose older rows sit below the fetch cursor. Returns
+    the recovery span (lo_ts, hi_ts) or None."""
+    for p in batch:
+        st, ft = p.get("serverTime"), p.get("fixTime")
+        if not st or not ft:
+            continue
+        st_ts = _parse_fixtime(st).timestamp()
+        if now_ts - st_ts > LATE_RECENT_S:
+            continue
+        if st_ts - _parse_fixtime(ft).timestamp() > LATE_SKEW_S:
+            return (cursor_ts - LATE_REFETCH_S, cursor_ts)
+    return None
+
+
+def queue_late_recovery(km, server_id, device, lo_ts, hi_ts):
+    """Queue the bounded recovery loader.fetch for a detected late upload. Skipped
+    while a fetch job for this device is already queued/running — the job itself
+    is idempotent (ON CONFLICT upsert), so an extra one only wastes a request."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM km_jobs WHERE kind='loader.fetch' AND status IN ('queued','running')"
+            " AND params->'device_ids' @> to_jsonb(%s::bigint) LIMIT 1",
+            (device,),
+        )
+        if cur.fetchone():
+            km.commit()
+            return False
+        cur.execute(
+            "INSERT INTO km_jobs (kind, params) VALUES ('loader.fetch', %s)",
+            (
+                json.dumps(
+                    {
+                        "device_ids": [device],
+                        "from": datetime.fromtimestamp(lo_ts, timezone.utc).isoformat(),
+                        "to": datetime.fromtimestamp(hi_ts, timezone.utc).isoformat(),
+                        "late_recovery": True,
+                    }
+                ),
+            ),
+        )
+    km.commit()
+    log.info(
+        f"{server_id}/{device}: late upload detected — queued recovery fetch "
+        f"[{datetime.fromtimestamp(lo_ts, timezone.utc):%Y-%m-%d %H:%M} … "
+        f"{datetime.fromtimestamp(hi_ts, timezone.utc):%Y-%m-%d %H:%M}]"
+    )
+    return True
+
+
 def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     """Fetch ONE [lo, hi) window (default 7 d) in a single /positions call, then despike +
     advance the cursor in PROCESS_BLOCK (default 1 d) steps, each its own commit.
@@ -731,6 +793,9 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
         "/positions",
         {"deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()},
     )
+    span = late_upload_span(batch, lo_aware.timestamp(), time.time())
+    if span:
+        queue_late_recovery(km, server_id, device, *span)
     rows = [r for r in (_row(server_id, device, p) for p in batch) if r is not None]
     if rows:
         with km.cursor() as cur:
@@ -751,14 +816,17 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     return len(rows)
 
 
-def _despike_block(km, server_id, device, lo_naive, hi_naive):
+def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=True):
     """Despike + advance backfill_at for ONE [lo, hi) block in a single commit; returns the
     naive-UTC time backfill_at was advanced to (= hi, or an open excursion's start). The
     despike reads a DESPIKE_LOOKBACK_S warm-up (the prior committed tail reconstructs the
     dwell machine) and a BACKFILL_LEADOUT_S lead-out (the next block's raw — already
     upserted — or, for the fetch window's final block, empty so an open excursion defers to
     the next chunk) around [lo, hi) from km_positions, so the windowed verdict equals a
-    single pass. Only still-pending rows in [lo, hi) below the cutoff are committed."""
+    single pass. Only still-pending rows in [lo, hi) below the cutoff are committed.
+    advance_cursor=False for demand-path span despikes (run_fetch): a recovery job over
+    the recent past must not fast-forward a mid-sweep backfill cursor past unswept
+    history."""
     lo_t = lo_naive.replace(tzinfo=timezone.utc).timestamp()
     hi_t = hi_naive.replace(tzinfo=timezone.utc).timestamp()
     advance_to = hi_naive
@@ -819,12 +887,13 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive):
         # back below where the live front advanced it. The grow rewind (_resolve_cursor)
         # stays a plain overwrite — it's the one intentional backward write and never
         # overlaps a running chunk.
-        cur.execute(
-            "UPDATE km_loader_state "
-            "SET backfill_at=GREATEST(COALESCE(backfill_at, %s), %s), updated_at=now() "
-            "WHERE server_id=%s AND deviceid=%s",
-            (advance_to, advance_to, server_id, device),
-        )
+        if advance_cursor:
+            cur.execute(
+                "UPDATE km_loader_state "
+                "SET backfill_at=GREATEST(COALESCE(backfill_at, %s), %s), updated_at=now() "
+                "WHERE server_id=%s AND deviceid=%s",
+                (advance_to, advance_to, server_id, device),
+            )
     km.commit()
     return advance_to
 
@@ -1431,9 +1500,39 @@ def run_fetch(km, job_id, params, now_ts):
                 return "cancelled", {"inserted": total}
             _tick()
             inserted = fetch_range(km, conn, device, frm_aware, to_aware)
+            if inserted:
+                # A demand fetch can land rows below the id frontier (late upload:
+                # receive-ordered ids, old fixtimes). The frontier queue commits only
+                # id > max(resolved id), so resolve the fetched span by fixtime.
+                _despike_pending_blocks(km, conn["server_id"], device, frm_aware, to_aware)
             despike_device(km, conn["server_id"], device, now_ts)
             total += inserted
     return "done", {"inserted": total}
+
+
+def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
+    """Fixtime-window despike of every PROCESS_BLOCK in [frm, to) that still has
+    unresolved rows — the demand-path counterpart of the frontier queue, able to
+    reach a backfilled burst whose Traccar ids sit below the already-resolved
+    frontier. Blocks with no pending rows are skipped up front, so a full_history
+    job doesn't walk years of empty windows."""
+    step = PROCESS_BLOCK.total_seconds()
+    with km.cursor() as cur:
+        cur.execute(
+            """SELECT DISTINCT floor(EXTRACT(EPOCH FROM fixtime) / %s)::bigint
+               FROM km_positions
+               WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL
+                 AND fixtime >= %s AND fixtime < %s""",
+            (step, server_id, device, _to_naive(frm_aware), _to_naive(to_aware)),
+        )
+        blocks = sorted(r[0] for r in cur.fetchall())
+    km.commit()
+    for b in blocks:
+        if _stop:
+            break
+        lo = datetime.fromtimestamp(b * step, timezone.utc).replace(tzinfo=None)
+        _despike_block(km, server_id, device, lo, lo + PROCESS_BLOCK, advance_cursor=False)
+        _tick()
 
 
 # ── main loop ──────────────────────────────────────────────────────────────────

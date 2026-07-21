@@ -90,6 +90,11 @@ BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
 # time per tick; GAP_SCAN_LIMIT caps the scan's band list.
 GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
 GAP_SCAN_LIMIT = int(os.environ.get("KM_PRUNER_GAP_SCAN_LIMIT", 2000))
+# Hole-test granularity for the delta gap scan. The 0.9 reconciliation tolerance over a
+# whole BACKFILL_DAYS band cannot see a concentrated hole (a backfilled late-upload burst
+# is a small fraction of a 14-day band's clean rows); over a sub-band the same hole is a
+# large fraction. Detection only — re-pruning stays band-sized.
+GAP_SUBBAND_S = float(os.environ.get("KM_PRUNER_GAP_SUBBAND_S", 3 * 3600))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
 HEALTH_PORT = int(os.environ.get("PRUNER_API_PORT", "5002"))
 # /health returns 503 once the loop hasn't beaten in this long. The in-job
@@ -877,6 +882,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
 
     args = {
         "band": band,
+        "sub": GAP_SUBBAND_S,
         "sid": server_id,
         "dev": device,
         "since": since,
@@ -906,35 +912,44 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
                  ORDER BY clean.b LIMIT %(lim)s"""
     else:
         # Delta: only the rows added since the cursor (id > since) can have changed a band, so
-        # bucket ONLY those to get the touched bands (small), then re-check just those with a
-        # per-band index join. O(new rows), not O(history) — this is the steady-state path.
+        # bucket ONLY those to get the touched spans (small), then re-check just those with a
+        # per-span index join. O(new rows), not O(history) — this is the steady-state path.
+        #
+        # The hole test runs at SUB-band granularity (GAP_SUBBAND_S), not band: the 0.9
+        # reconciliation tolerance over a full BACKFILL_DAYS band swallows a concentrated
+        # hole (a late-upload burst backfilled ~2k rows into a band with far more clean
+        # rows — and the band still "reconstructed"). A sub-band
+        # sees the same hole as a large fraction of ITS clean count. Re-pruning stays at
+        # band granularity (the flagged sub-band maps to its parent band start) so the
+        # repair path below is unchanged. The since==0 bootstrap branch stays band-coarse:
+        # it sweeps ALL history once, and sub-banding it would explode the group count.
         sql = """WITH touched AS (
-                   SELECT DISTINCT floor(EXTRACT(EPOCH FROM fixtime) / %(band)s)::bigint AS b
+                   SELECT DISTINCT floor(EXTRACT(EPOCH FROM fixtime) / %(sub)s)::bigint AS sb
                    FROM km_positions
                    WHERE server_id=%(sid)s AND deviceid=%(dev)s AND is_spike=false
                      AND id > %(since)s AND id <= %(did)s
                      AND fixtime <= to_timestamp(%(cap)s)),
                  clean AS (
-                   SELECT t.b, count(*) AS c
+                   SELECT t.sb, count(*) AS c
                    FROM touched t
                    JOIN km_positions p
                      ON p.server_id=%(sid)s AND p.deviceid=%(dev)s AND p.is_spike=false
-                    AND p.fixtime >= to_timestamp(t.b * %(band)s)
-                    AND p.fixtime <  to_timestamp((t.b + 1) * %(band)s)
+                    AND p.fixtime >= to_timestamp(t.sb * %(sub)s)
+                    AND p.fixtime <  to_timestamp((t.sb + 1) * %(sub)s)
                     AND p.fixtime <= to_timestamp(%(cap)s)
-                   GROUP BY t.b),
+                   GROUP BY t.sb),
                  pruned AS (
-                   SELECT t.b, sum(coalesce(pr.skipped_points,0)) + count(*) AS recon
+                   SELECT t.sb, sum(coalesce(pr.skipped_points,0)) + count(*) AS recon
                    FROM touched t
                    JOIN km_pruned pr
                      ON pr.server_id=%(sid)s AND pr.deviceid=%(dev)s
-                    AND pr.fixtime >= to_timestamp(t.b * %(band)s)
-                    AND pr.fixtime <  to_timestamp((t.b + 1) * %(band)s)
-                   GROUP BY t.b)
-                 SELECT clean.b * %(band)s
-                 FROM clean LEFT JOIN pruned USING (b)
+                    AND pr.fixtime >= to_timestamp(t.sb * %(sub)s)
+                    AND pr.fixtime <  to_timestamp((t.sb + 1) * %(sub)s)
+                   GROUP BY t.sb)
+                 SELECT DISTINCT floor(clean.sb * %(sub)s / %(band)s) * %(band)s
+                 FROM clean LEFT JOIN pruned USING (sb)
                  WHERE coalesce(pruned.recon, 0) < clean.c * 0.9
-                 ORDER BY clean.b LIMIT %(lim)s"""
+                 ORDER BY 1 LIMIT %(lim)s"""
 
     with km.cursor() as cur:
         cur.execute(sql, args)
