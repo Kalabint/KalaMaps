@@ -1,7 +1,14 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { queryLodTrack } from '$lib/server/storage/kalamapsDb';
+import {
+	queryLodTrack,
+	queryLiveTail,
+	projectTraccarTail,
+	prefillDevice,
+	reachesLiveEdge
+} from '$lib/server/storage/kalamapsDb';
+import { resolveTraccarRelay, resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
 
 export async function GET(event: RequestEvent) {
@@ -41,6 +48,60 @@ export async function GET(event: RequestEvent) {
 			to,
 			isNaN(zoom) ? 14 : zoom
 		);
+
+		// Live edge: when the replay window's upper bound reaches "now", the coarse/
+		// pruned LOD front dead-ends minutes-to-hours short of a still-running trip (a
+		// dwelling device emits only fine-tier keepalive beads, so its coarse front
+		// trails). Give /trip-replay the SAME three-leg live edge /tripshare has, by
+		// reusing the SAME functions — no parallel implementation (same live edge,
+		// same module). Legs A/B (queryLiveTail) fill (lodLastTs, now] from the DB up
+		// to the true pruned front then raw beyond it; Leg C (prefillDevice +
+		// projectTraccarTail) prefills the last minutes STRAIGHT from Traccar, since
+		// the DB trails the Traccar edge by the tracker's batch cadence at all times.
+		//
+		// This is a tail-on-LOAD only. Continuous following (polling/WS) is
+		// deliberately NOT this endpoint's job: the shared LodTrackLoader re-requests
+		// this window as the replay advances (and topUpTail no-ops on the fixed tEnd),
+		// so one fresh edge per load is the whole contract here — /tripshare owns the
+		// polling live view.
+		const wantsLiveTail = reachesLiveEdge(to.getTime(), Date.now());
+		if (wantsLiveTail) {
+			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+			const tail = await queryLiveTail(match.serverId, deviceId, lodLastTs, to);
+			positions.push(...tail);
+
+			// Leg C — Traccar prefill, pipeline-independent like /api/live-bridge. The
+			// authenticated relay is resolved by login provenance, then the sole enabled
+			// connection — the SAME resolution as /api/live-bridge and the WS relay. The
+			// live WS plane is single-upstream, so only prefill when that relay actually
+			// serves the device's archive server (match.serverId); a cross-server relay
+			// would fetch the wrong Traccar, so skip Leg C and keep the DB-only tail.
+			// Wrapped in try/catch AND fed by projectTraccarTail (which drops re-adds):
+			// any failure degrades silently to the DB-only tail — a stale edge beats a 500.
+			try {
+				const user = event.locals.user!;
+				const relay =
+					(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
+					(await resolveSoleTraccarRelay());
+				if (relay && relay.serverId === match.serverId) {
+					// LAZY: synchronous last-known window; a stale entry refreshes in the
+					// background and lands on the NEXT request — this response never waits.
+					const raw = prefillDevice(relay, deviceId);
+					const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+					// afterTs = lastTs already ≥ from, so > lastTs stays inside the request;
+					// clamp the upper edge to the requested `to` (same bound as Legs A/B).
+					for (const p of projectTraccarTail(raw, lastTs)) {
+						if (p.ts <= to.getTime()) positions.push(p);
+					}
+				}
+			} catch (e) {
+				logger.warn('Trip replay: Leg C prefill skipped', {
+					deviceId,
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
+		}
+
 		logger.debug(
 			`Trip replay: ${positions.length} pts for ${match.serverId}/${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
 		);
@@ -54,7 +115,9 @@ export async function GET(event: RequestEvent) {
 				positions
 			},
 			{
-				headers: { 'Cache-Control': 'private, max-age=60' }
+				// A live-edge response must not be cached: a 60 s cache would re-serve a
+				// stale edge to the next load. Historical windows stay privately cacheable.
+				headers: { 'Cache-Control': wantsLiveTail ? 'no-store' : 'private, max-age=60' }
 			}
 		);
 	} catch (err) {

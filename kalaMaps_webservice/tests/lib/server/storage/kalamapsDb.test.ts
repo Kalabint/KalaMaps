@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	downsampleTail,
 	projectTraccarTail,
+	reachesLiveEdge,
+	LIVE_EDGE_GATE_MS,
 	type LodTrackPoint
 } from '$lib/server/storage/kalamapsDb';
 import type { TraccarPosition } from '$lib/shared/relayDb';
@@ -104,5 +106,44 @@ describe('projectTraccarTail', () => {
 	it('preserves course and altitude when present', () => {
 		const out = projectTraccarTail([T({ fixTime: iso(2000), course: 123, altitude: 456 })], 1000);
 		expect(out[0]).toMatchObject({ course: 123, alt: 456 });
+	});
+});
+
+/**
+ * reachesLiveEdge is the single "does this window reach now?" gate SHARED by both
+ * live-edge consumers — /tripshare (AND-ed with viewTo === null) and /trip-replay
+ * (used directly). It decides whether queryLiveTail + the Leg C prefill get
+ * appended. The LIVE_EDGE_GATE_MS grace absorbs client/server skew and a
+ * `to = new Date()` that serialized a moment before the query runs, so a `to`
+ * a hair behind wall-clock now still counts as live. Decision table, now = 10_000.
+ */
+describe('reachesLiveEdge', () => {
+	const now = 10_000;
+	const gate = LIVE_EDGE_GATE_MS;
+
+	it('exports the 60 s gate the tripshare/trip-replay live edge has always used', () => {
+		expect(LIVE_EDGE_GATE_MS).toBe(60_000);
+	});
+
+	it('to at or after now reaches the live edge', () => {
+		expect(reachesLiveEdge(now, now)).toBe(true); // exactly now
+		expect(reachesLiveEdge(now + 5_000, now)).toBe(true); // future to (clock skew)
+	});
+
+	it('to inside the grace window (now - gate, now) reaches', () => {
+		expect(reachesLiveEdge(now - 1, now)).toBe(true);
+		expect(reachesLiveEdge(now - gate / 2, now)).toBe(true);
+	});
+
+	it('to exactly at the grace boundary (now - gate) still reaches (inclusive >=)', () => {
+		expect(reachesLiveEdge(now - gate, now)).toBe(true);
+	});
+
+	it('to one ms past the grace boundary does NOT reach', () => {
+		expect(reachesLiveEdge(now - gate - 1, now)).toBe(false);
+	});
+
+	it('a plainly historical to does not reach', () => {
+		expect(reachesLiveEdge(now - 6 * 60 * 60 * 1000, now)).toBe(false);
 	});
 });

@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
-import type { TraccarPosition } from '$lib/shared/relayDb';
+import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -688,4 +688,91 @@ export async function queryLiveTail(
 	}
 
 	return downsampleTail([...legA, ...legB], LIVE_TAIL_MAX_POINTS);
+}
+
+// The live edge (queryLiveTail Legs A/B + the Leg C prefill below) is appended
+// to a track response only when the request's upper bound reaches the present.
+// A `to` a hair behind wall-clock now — client/server skew, or a `to = new
+// Date()` that serialized a moment before the query runs — still counts as live:
+// the 60 s grace is the SAME envelope /tripshare's wantsLiveTail gate has always
+// used, now shared so /trip-replay reaches-now the same way.
+export const LIVE_EDGE_GATE_MS = 60_000;
+
+/**
+ * True when a track window's upper bound `toMs` reaches "now" (within
+ * LIVE_EDGE_GATE_MS) — i.e. the request asks up to the present, so the live edge
+ * must be appended. Pure; the caller supplies `nowMs` (Date.now()).
+ */
+export function reachesLiveEdge(toMs: number, nowMs: number): boolean {
+	return toMs >= nowMs - LIVE_EDGE_GATE_MS;
+}
+
+// ── Leg C: recent-Traccar prefill (the live edge's pipeline-independent tail) ──
+// Shared by BOTH live-edge consumers — the public /tripshare track and the
+// authenticated /trip-replay endpoint — so there is ONE prefill path, one cache,
+// one window rule (house rule: same live edge, same module). Route-local in the
+// /tripshare track route originally; hoisted here beside queryLiveTail (Legs A/B)
+// when /trip-replay became the second consumer.
+
+// Leg C prefill window: FIXED (now-30min, now], device-level and
+// token/window-independent (every consumer of a device sees the same recent
+// Traccar positions; each then applies its own projectTraccarTail(afterTs)
+// filter, which is what anchors the prefill to that request's actual edge). 30
+// min covers the measured steady-state DB lag envelope (p90 ~10 min, max ~13
+// min) with headroom while staying hard-bounded per the
+// no-unbounded-range JVM rule; a loader outage longer than this stays holey
+// until ingestion catches up — by design, the window bounds Traccar's cost, not
+// the outage.
+const PREFILL_WINDOW_MS = 30 * 60_000;
+// Fan-out bound. /tripshare is anonymous and N viewers of one share poll their
+// track endpoint every ~15 s; without a cache each poll is a Traccar fetch per
+// device (and /trip-replay's overview/inner refetches pile onto the same key).
+// This collapses all callers of a (server, device) onto AT MOST one upstream
+// fetch per TTL. The promise is cached BEFORE it resolves, so a burst of
+// concurrent polls coalesces onto the single in-flight request.
+const PREFILL_TTL_MS = 5_000;
+const prefillCache = new Map<string, { at: number; data: TraccarPosition[]; inflight: boolean }>();
+
+/**
+ * Recent raw Traccar positions for one device over the fixed prefill window,
+ * short-TTL memoized (see PREFILL_TTL_MS). Raw (not projected) so each caller can
+ * run its own projectTraccarTail(afterTs) filter over the shared result.
+ *
+ * LAZY by design: a track response must never wait on Traccar — deliver the
+ * DB edge now, let Traccar's answer ride the NEXT poll. The call returns the
+ * last-known raw window synchronously (empty on a device's first view) and,
+ * when the entry is stale, kicks a background refresh that lands in the cache
+ * for the poll that follows (~15 s later). A failed refresh keeps the previous
+ * data and retries on the next stale call — a stale edge beats a 500, and an
+ * absent one beats a slow response.
+ */
+export function prefillDevice(relay: RelayTarget, deviceId: number): TraccarPosition[] {
+	const key = `${relay.serverId}:${deviceId}`;
+	let e = prefillCache.get(key);
+	if (!e) {
+		e = { at: 0, data: [], inflight: false };
+		prefillCache.set(key, e);
+	}
+	if (!e.inflight && Date.now() - e.at >= PREFILL_TTL_MS) {
+		e.inflight = true;
+		const to = new Date();
+		const from = new Date(to.getTime() - PREFILL_WINDOW_MS);
+		const entry = e;
+		void fetchTraccarWindow(relay, [deviceId], from, to)
+			.then((raw) => {
+				entry.data = raw;
+				entry.at = Date.now();
+			})
+			.catch((err) => {
+				entry.at = Date.now(); // failed refresh still paces the retry to the TTL
+				logger.warn('live edge: Leg C prefill refresh failed', {
+					deviceId,
+					message: err instanceof Error ? err.message : String(err)
+				});
+			})
+			.finally(() => {
+				entry.inflight = false;
+			});
+	}
+	return e.data;
 }

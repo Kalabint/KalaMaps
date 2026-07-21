@@ -1,16 +1,13 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import {
-	resolveSoleTraccarRelay,
-	fetchTraccarWindow,
-	type RelayTarget,
-	type TraccarPosition
-} from '$lib/shared/relayDb';
+import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { validateShareToken } from '$lib/server/security/shareToken';
 import {
 	queryLodTrack,
 	queryLiveTail,
 	queryWindowDistanceKm,
-	projectTraccarTail
+	projectTraccarTail,
+	prefillDevice,
+	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
@@ -38,51 +35,9 @@ import { logger } from '$lib/logger';
  *     main map never showed it). Leg C is the live edge's standing correctness
  *     mechanism, within the token's window.
  *
- * Legs A/B are queryLiveTail; Leg C is prefillDevice (below), short-TTL cached.
+ * Legs A/B are queryLiveTail; Leg C is prefillDevice — both live in the shared
+ * server layer ($lib/server/storage/kalamapsDb), reused verbatim by /trip-replay.
  */
-
-// Leg C prefill window: FIXED (now-30min, now], device-level and
-// token-independent (every share of a device sees the same recent Traccar
-// positions; each token then applies its own view_from / last-ts filter, which
-// is what anchors the prefill to that share's actual edge). 30 min covers the
-// measured steady-state DB lag envelope (p90 ~10 min, max ~13 min)
-// with headroom while staying hard-bounded per the no-unbounded-range JVM rule;
-// a loader outage longer than this stays holey until ingestion catches up — by
-// design, the window bounds Traccar's cost, not the outage.
-const PREFILL_WINDOW_MS = 30 * 60_000;
-// Public-page fan-out bound. /tripshare is anonymous and N viewers of one share
-// poll this endpoint every ~15 s; without a cache each poll is a Traccar fetch
-// per device. This collapses all viewers of a (server, device) onto AT MOST one
-// upstream fetch per TTL. The promise is cached BEFORE it resolves, so a burst
-// of concurrent polls coalesces onto the single in-flight request.
-const PREFILL_TTL_MS = 5_000;
-const prefillCache = new Map<string, { at: number; raw: Promise<TraccarPosition[]> }>();
-
-/**
- * Recent raw Traccar positions for one device over the fixed prefill window,
- * short-TTL memoized (see PREFILL_TTL_MS). Raw (not projected) so each token can
- * run its own projectTraccarTail(afterTs) filter over the shared result. On a
- * rejected fetch the entry is evicted so the next poll retries; callers still
- * degrade to [] — a stale edge beats a 500 (see the Leg C block below).
- */
-function prefillDevice(relay: RelayTarget, deviceId: number): Promise<TraccarPosition[]> {
-	const key = `${relay.serverId}:${deviceId}`;
-	const hit = prefillCache.get(key);
-	if (hit && Date.now() - hit.at < PREFILL_TTL_MS) return hit.raw;
-
-	const to = new Date();
-	const from = new Date(to.getTime() - PREFILL_WINDOW_MS);
-	const raw = fetchTraccarWindow(relay, [deviceId], from, to).catch((err) => {
-		prefillCache.delete(key);
-		logger.warn('share track: Leg C prefill fetch failed', {
-			deviceId,
-			message: err instanceof Error ? err.message : String(err)
-		});
-		return [] as TraccarPosition[];
-	});
-	prefillCache.set(key, { at: Date.now(), raw });
-	return raw;
-}
 
 export async function GET(event: RequestEvent) {
 	const scope = await validateShareToken(event.params.token!);
@@ -127,7 +82,7 @@ export async function GET(event: RequestEvent) {
 		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
 		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
 		// never leave the live edge stale.
-		const wantsLiveTail = scope.viewTo === null && to.getTime() > Date.now() - 60_000;
+		const wantsLiveTail = scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
 		if (wantsLiveTail) {
 			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
 			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);
@@ -143,7 +98,9 @@ export async function GET(event: RequestEvent) {
 			// re-adds): any failure degrades silently to the DB-only tail — a stale
 			// edge beats a 500.
 			try {
-				const raw = await prefillDevice(relay, scope.deviceId);
+				// LAZY: synchronous last-known window; a stale entry refreshes in the
+				// background and lands on the NEXT poll — this response never waits.
+				const raw = prefillDevice(relay, scope.deviceId);
 				const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
 				// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
 				// share; also clamp the upper edge to the token's viewable window.
