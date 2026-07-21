@@ -792,13 +792,21 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     return True
 
 
-def _maybe_queue_recon(km, server_id, device, cursor_naive):
+def _maybe_queue_recon(km, conn, device, cursor_naive):
     """Periodic reconciliation — the guarantee behind the inline detector (see the
     late-arrival config block). Due when no recon job for this device was created
     within RECON_INTERVAL_S; the sweep covers the trailing RECON_WINDOW_S below
-    the device's live cursor."""
+    the device's live cursor.
+
+    The same cadence refreshes the earliest-history probe: ensure_real_low caches
+    it once, so bulk-imported PRE-history (Google Timeline 2013-2017 injected in
+    2026 for a device whose earliest was cached at 2017) stayed invisible to the
+    backfill forever. A probe LOWER than the cache updates earliest_fixtime and
+    the grow rewind re-sweeps the new range through the normal backfill; a higher
+    probe is ignored (Traccar losing history must not raise our floor)."""
     if RECON_INTERVAL_S <= 0:
         return False
+    server_id = conn["server_id"]
     with km.cursor() as cur:
         cur.execute(
             "SELECT max(created_at) FROM km_jobs"
@@ -810,6 +818,15 @@ def _maybe_queue_recon(km, server_id, device, cursor_naive):
     km.commit()
     if last is not None and (datetime.now(timezone.utc) - last).total_seconds() < RECON_INTERVAL_S:
         return False
+    st = load_state(km, server_id, device)
+    cached = st["earliest_fixtime"] if st else None
+    probed = probe_earliest(conn, device)
+    if probed is not None and (cached is None or probed < cached):
+        cache_earliest(km, server_id, device, probed)
+        log.info(
+            f"{server_id}/{device}: earliest history grew {cached} -> {probed} — "
+            "the backfill re-sweeps the new range"
+        )
     to_ts = cursor_naive.replace(tzinfo=timezone.utc).timestamp()
     return queue_late_recovery(km, server_id, device, to_ts - RECON_WINDOW_S, to_ts, recon=True)
 
@@ -1246,7 +1263,7 @@ def run_tick(km, now_ts):
                 cursor, target, prio = catch_up_status(km, conn, device, now_aware)
                 note_auth(km, conn["server_id"], True)
                 if cursor is not None:
-                    _maybe_queue_recon(km, conn["server_id"], device, cursor)
+                    _maybe_queue_recon(km, conn, device, cursor)
             except requests.RequestException as e:
                 if is_401(e):
                     note_auth(km, conn["server_id"], False)
