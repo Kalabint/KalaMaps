@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { LodTrackLoader, visibleSpanTs, zoomBracket, type TrackPoint } from '$lib/utils/follow/trackLod';
+import {
+	COARSE_ZOOM,
+	LodTrackLoader,
+	visibleSpanTs,
+	zoomBracket,
+	type TrackPoint
+} from '$lib/utils/follow/trackLod';
 
 /**
  * Pins the tripshare live-edge fixes so none regress:
@@ -22,6 +28,19 @@ import { LodTrackLoader, visibleSpanTs, zoomBracket, type TrackPoint } from '$li
  *                               live edge while the WS was healthy, so the span
  *                               between the load-time DB edge and the first WS
  *                               fix — and any WS outage — was a permanent hole.
+ *
+ * Plus further fixes:
+ *  - stale-window guard      -> an inner/tail response from before a
+ *                               loadOverview merged into the NEW window.
+ *  - no phantom coverage     -> a failed fine fetch kept its claimed window,
+ *                               excluding the span from refinement all session.
+ *  - union, never shrink     -> requestVisible re-claimed a smaller/coarser
+ *                               window over the fine one; a centre-anchored
+ *                               clamp made giant spans refetch on every settle.
+ *  - reload keeps appends    -> an overview retry dropped WS fixes that arrived
+ *                               while it was in flight (live marker stepped back).
+ *  - antimeridian            -> visibleSpanTs compared canonical lng against
+ *                               MapLibre's unwrapped rect bounds.
  */
 
 // Brackets mirroring km_tiers min_zoom boundaries (index rises with zoom).
@@ -158,6 +177,18 @@ describe('visibleSpanTs', () => {
 		expect(visibleSpanTs([at(1, -2, -2), at(2, -3, -3)], RECT)).toBeNull();
 		expect(visibleSpanTs([], RECT)).toBeNull();
 	});
+
+	it('finds points across the antimeridian of an unwrapped rect', () => {
+		// MapLibre rect bounds are unwrapped (a date-line view runs 175..185;
+		// world copies push west past ±180) while fixes stay canonical: lng −178
+		// IS inside (≡ 182). Compared raw it read as far west of the rect, so
+		// refinement went silently dead around the date line.
+		const rect = { west: 175, south: 0, east: 185, north: 1 };
+		expect(visibleSpanTs([at(1, -178, 0.5), at(2, -177, 0.5)], rect)).toEqual({
+			fromTs: 1,
+			toTs: 2
+		});
+	});
 });
 
 describe('requestVisible', () => {
@@ -187,9 +218,13 @@ describe('requestVisible', () => {
 		const { loader, calls } = await loaded();
 		loader.requestVisible(90_000_000, 100_000_000, 19);
 		await flush();
+		// The span overlaps the fine window → the request is the UNION with it
+		// (the fixture's inner window [13.6M, 110M]), never a shrink: a smaller
+		// claim would re-open the rest of the window for downgrade on the next
+		// settle. LOD levels nest, so refetching the superset finer is correct.
 		expect(calls[calls.length - 1]).toMatchObject({
-			from: 90_000_000,
-			to: 100_000_000,
+			from: 13_600_000,
+			to: 110_000_000,
 			zoom: 19
 		});
 	});
@@ -198,17 +233,101 @@ describe('requestVisible', () => {
 		const { loader, calls } = await loaded();
 		loader.requestVisible(1_000_000, 5_000_000, 15); // mid-track, outside the inner window
 		await flush();
-		expect(calls[calls.length - 1]).toMatchObject({ from: 1_000_000, to: 5_000_000, zoom: 15 });
+		// Disjoint from the fine window → fetched as-is, at the bracket's FLOOR
+		// zoom (15 sits in [14,18) → 14): one deterministic zoom per LOD tier.
+		expect(calls[calls.length - 1]).toMatchObject({ from: 1_000_000, to: 5_000_000, zoom: 14 });
 	});
 
-	it('clamps a wide span around its centre to two inner windows', async () => {
+	it('clamps a wide span to two inner windows anchored at its newest end', async () => {
 		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
 		const { loader, calls } = makeLoader(() => [P(0), P(390_000_000)]);
 		await loader.loadOverview(new Date(0), null);
 		loader.requestVisible(0, 390_000_000, 15); // far wider than 48 h
 		await flush();
-		const mid = 195_000_000;
-		expect(calls[calls.length - 1]).toMatchObject({ from: mid - H24, to: mid + H24 });
+		// Anchored at the NEWEST end — the end a live viewer looks at. The old
+		// centre clamp claimed a mid-track window the viewport check never
+		// matched, so the same giant span refetched on every camera settle.
+		expect(calls[calls.length - 1]).toMatchObject({
+			from: 390_000_000 - 2 * H24,
+			to: 390_000_000,
+			zoom: 14
+		});
+		// Same view again → clamp + union land inside the claim: converged.
+		const n = calls.length;
+		loader.requestVisible(0, 390_000_000, 15);
+		await flush();
+		expect(calls.length).toBe(n);
+	});
+
+	it('a failed fine fetch releases its claimed window so the span refines later', async () => {
+		// requestWindow claims [from,to] BEFORE the fetch. If the fetch fails and
+		// the claim stands, it becomes phantom coverage: the covered-check reads
+		// the span as loaded and never retries it for the rest of the session. The
+		// .catch must drop the claim so the very same view refetches next time.
+		let fail = true;
+		const skel = [P(0), P(100_000_000)];
+		const { loader, calls } = makeLoader((_f, _t, zoom) => {
+			if (zoom === COARSE_ZOOM) return skel;
+			if (fail) {
+				fail = false;
+				throw new Error('transient');
+			}
+			return [P(2_000_000), P(4_000_000)];
+		});
+		await loader.loadOverview(new Date(0), null);
+		loader.requestVisible(1_000_000, 5_000_000, 15); // fine fetch #1 → throws
+		await flush();
+		const afterFail = calls.length;
+		loader.requestVisible(1_000_000, 5_000_000, 15); // same span → must refetch
+		await flush();
+		expect(calls.length).toBe(afterFail + 1);
+	});
+});
+
+describe('loadOverview reload', () => {
+	it('drops an inner response that resolves after a newer loadOverview', async () => {
+		// A slow fine fetch can outlive the window it was issued for (the share is
+		// re-opened → a new loadOverview) and still arrive past the network layer,
+		// running its .then after the abort. The generation guard drops it so the
+		// OLD window's fine rows never overlay the NEW skeleton.
+		let releaseInner!: (rows: TrackPoint[]) => void;
+		const innerPromise = new Promise<TrackPoint[]>((r) => (releaseInner = r));
+		const overview = [P(0), P(100_000_000)];
+		const loader = new LodTrackLoader({
+			layerConfig: LC,
+			fetchWindow: async (_f, _t, zoom) => ({
+				positions: zoom === COARSE_ZOOM ? overview : await innerPromise,
+				detail: ''
+			}),
+			onData: () => {}
+		});
+		await loader.loadOverview(new Date(0), null);
+		loader.requestInner(50_000_000, 15); // inner fetch hangs on innerPromise
+		await loader.loadOverview(new Date(0), null); // new window → gen bump + abort
+		releaseInner([P(50_000_000)]); // stale response lands late
+		await flush();
+		expect(ts(loader.positions)).toEqual([0, 100_000_000]); // fine rows dropped
+	});
+
+	it('keeps live appends newer than the retry response (and an empty one)', async () => {
+		// The overview refetch (poll retry) can land with DB data OLDER than WS
+		// fixes appended while it was in flight — a wholesale replace steps the
+		// live marker back. Keep every current row past the response's own edge.
+		let resp: TrackPoint[] = [P(0), P(100_000_000)];
+		const { loader, latest } = makeLoader(() => resp);
+		await loader.loadOverview(new Date(0), null);
+		loader.appendLive(P(100_500_000));
+		loader.appendLive(P(101_000_000));
+
+		resp = [P(0), P(100_000_000)]; // retry: the DB still trails the WS at 100M
+		await loader.loadOverview(new Date(0), null);
+		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000, 101_000_000]);
+
+		// Empty retry response (share opened pre-trip, DB momentarily empty): keep
+		// the whole appended track rather than blanking the live edge.
+		resp = [];
+		await loader.loadOverview(new Date(0), null);
+		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000, 101_000_000]);
 	});
 });
 

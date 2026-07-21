@@ -725,9 +725,14 @@
 	let loader!: LodTrackLoader;
 
 	let trackLoaded = false; // the overview landed at least once
+	// Guards the poll's retry: loader.loadOverview aborts its predecessor, so a
+	// retry fired into a still-running load cancelled it — on a link slower than
+	// the poll period the first overview never completed at all.
+	let overviewInFlight = false;
 	let fittedOnce = false;
 
 	async function loadOverview(): Promise<void> {
+		overviewInFlight = true;
 		try {
 			const pos = await loader.loadOverview(
 				new Date(data.viewFrom),
@@ -748,6 +753,7 @@
 			failed = positions.length === 0;
 		} finally {
 			loading = false;
+			overviewInFlight = false;
 		}
 	}
 
@@ -823,13 +829,19 @@
 	function startPoll(): void {
 		if (poll || destroyed) return;
 		poll = setInterval(() => {
-			// Until the overview landed, the poll is the retry loop for it. Afterwards
-			// it re-syncs the live edge from the DB — always, WS healthy or not: the WS
-			// only streams fixes from "now" on, so the span the loader hadn't ingested
-			// at page load (and any WS outage) is only ever healed by this fetch, which
-			// also re-thins the raw appended tail as the pruned front advances.
-			if (!trackLoaded) void loadOverview();
-			else loader.topUpTail();
+			// Until an overview with DATA landed, the poll is the retry loop for it —
+			// gated on overviewInFlight so a slow first load is never aborted by its
+			// own retry. `hasOverview` matters beyond `trackLoaded`: a share opened
+			// before its trip starts loads an EMPTY overview successfully, and
+			// topUpTail bails on an empty skeleton, so without the re-check a WS-less
+			// viewer sat on "keine Positionen" forever. Afterwards it re-syncs the
+			// live edge from the DB — always, WS healthy or not: the WS only streams
+			// fixes from "now" on, so the span the loader hadn't ingested at page
+			// load (and any WS outage) is only ever healed by this fetch, which also
+			// re-thins the raw appended tail as the pruned front advances.
+			if (!trackLoaded || !loader.hasOverview) {
+				if (!overviewInFlight) void loadOverview();
+			} else loader.topUpTail();
 		}, POLL_MS);
 	}
 	function stopPoll(): void {

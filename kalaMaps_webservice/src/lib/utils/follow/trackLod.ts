@@ -67,6 +67,19 @@ export function visibleSpanTs(
 	positions: TrackPoint[],
 	rect: { west: number; south: number; east: number; north: number }
 ): { fromTs: number; toTs: number } | null {
+	// MapLibre rect bounds are UNWRAPPED (world copies push west/east past ±180; a
+	// rect over the antimeridian runs e.g. 175..185) while fixes carry canonical
+	// lng — compared raw, a fix at −178 (≡ 182) read as far west of a 175..185
+	// rect, so refinement went silently dead around the date line. Shift each lng
+	// by k*360 into the rect-CENTRED half-turn [c−180, c+180): the rect half-span
+	// is ≤180, so a fix inside the rect always lands inside, while a genuinely
+	// west fix (rect 0..1, lng −5) stays west instead of wrapping the long way to
+	// 355 — a plain [west, west+360) shift breaks that ordinary crossing.
+	const c = (rect.west + rect.east) / 2;
+	const wrapLng = (lng: number): number => {
+		const d = (lng - c + 180) % 360;
+		return c - 180 + (d < 0 ? d + 360 : d);
+	};
 	const code = (lng: number, lat: number): number =>
 		(lng < rect.west ? 1 : 0) |
 		(lng > rect.east ? 2 : 0) |
@@ -77,7 +90,7 @@ export function visibleSpanTs(
 	let prevCode = 0;
 	for (let i = 0; i < positions.length; i++) {
 		const p = positions[i];
-		const c = code(p.lng, p.lat);
+		const c = code(wrapLng(p.lng), p.lat);
 		const segVisible = i > 0 && (c & prevCode) === 0;
 		if (c === 0 || segVisible) {
 			const from = segVisible ? positions[i - 1].ts : p.ts;
@@ -116,6 +129,11 @@ export class LodTrackLoader {
 	private overviewCtl: AbortController | null = null;
 	private innerCtl: AbortController | null = null;
 	private tailCtl: AbortController | null = null;
+	// Bumped by loadOverview: an inner/tail response captured under an older
+	// generation belongs to the OLD window and is dropped on arrival. Aborting
+	// alone is not enough — a response already past the network layer still runs
+	// its .then and would overlay stale fine rows on the new skeleton.
+	private generation = 0;
 	private tailLoading = false;
 	private tStartMs = 0;
 	private tEndMs: number | null = null; // null = open-ended (live) → "now"
@@ -166,6 +184,12 @@ export class LodTrackLoader {
 		this.tStartMs = tStart.getTime();
 		this.tEndMs = tEnd ? tEnd.getTime() : null;
 		this.overviewCtl?.abort();
+		// A new window invalidates every in-flight inner/tail fetch (generation
+		// bump — see the field) and aborts them so a doomed response stops
+		// downloading.
+		this.generation++;
+		this.innerCtl?.abort();
+		this.tailCtl?.abort();
 		const ctl = new AbortController();
 		this.overviewCtl = ctl;
 		try {
@@ -175,13 +199,21 @@ export class LodTrackLoader {
 				COARSE_ZOOM,
 				ctl.signal
 			);
-			this.coarse = res.positions;
-			this.current = res.positions;
+			// The response replaces the skeleton wholesale — but on a live window WS
+			// fixes may have arrived while this (re)fetch was in flight, and dropping
+			// them steps the live marker back until the next fix. Keep every current
+			// row newer than the response's own edge (all of them when it is empty).
+			const lastPos = res.positions[res.positions.length - 1];
+			const kept =
+				this.tEndMs === null
+					? this.current.filter((p) => p.ts > (lastPos ? lastPos.ts : -Infinity))
+					: [];
+			this.coarse = [...res.positions, ...kept];
+			this.current = this.coarse;
 			this.fine = [];
 			this.fineFromTs = 0;
 			this.fineToTs = 0;
 			this.detail = res.detail;
-			const lastPos = res.positions[res.positions.length - 1];
 			this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
 			this.loadedBracket = zoomBracket(this.opts.layerConfig, COARSE_ZOOM);
 			this.innerFromTs = 0;
@@ -207,27 +239,39 @@ export class LodTrackLoader {
 	 * Viewport-driven refinement: ensure the time span visible on the map is
 	 * loaded at `zoom`'s bracket. Without this, detail only ever followed the
 	 * PLAYHEAD (one inner window around it plus the raw live tail), so zooming
-	 * into any other part of the track showed the 8 km overview. No-op when the
-	 * span is already covered at this-or-finer detail; spans wider than two
-	 * inner windows are clamped around their centre (a view that wide sits at a
-	 * zoom whose coarse bracket the overview already serves).
+	 * into any other part of the track showed the 8 km overview.
+	 *
+	 * Over-wide spans are clamped FIRST, anchored at the NEWEST end (the end a
+	 * viewer of a live share looks at). On overlap with the retained fine
+	 * window the request becomes the UNION of both spans at the FINER of both
+	 * brackets: LOD levels nest (d_level), so a viewport request must never
+	 * shrink the fine window nor downgrade its detail — clamping/covered-
+	 * checking before the union did both, re-claiming a smaller or coarser
+	 * window on every camera settle. The covered check runs against the FINAL
+	 * request, so a giant span (clamped + unioned into what is already loaded)
+	 * converges to a no-op instead of refetching per settle.
 	 */
 	requestVisible(fromTs: number, toTs: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
-		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
+		let bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
+		const max = 2 * INNER_WINDOW_MS;
+		if (toTs - fromTs > max) fromTs = toTs - max;
+		if (this.innerToTs > this.innerFromTs && fromTs <= this.innerToTs && toTs >= this.innerFromTs) {
+			fromTs = Math.min(fromTs, this.innerFromTs);
+			toTs = Math.max(toTs, this.innerToTs);
+			if (toTs - fromTs > max) fromTs = toTs - max; // still bounded after union
+			bracket = Math.max(bracket, this.loadedBracket);
+		}
 		if (
 			bracket <= this.loadedBracket &&
 			fromTs >= this.innerFromTs &&
 			toTs <= this.innerToTs + COVERED_SLACK_MS
 		)
 			return;
-		const max = 2 * INNER_WINDOW_MS;
-		if (toTs - fromTs > max) {
-			const mid = (fromTs + toTs) / 2;
-			fromTs = mid - max / 2;
-			toTs = mid + max / 2;
-		}
-		this.requestWindow(fromTs, toTs, zoom);
+		const lc = this.opts.layerConfig;
+		// The bracket's floor zoom: any zoom inside one bracket is the same LOD
+		// tier server-side, and a fixed zoom keeps the request deterministic.
+		this.requestWindow(fromTs, toTs, bracket < lc.length ? lc[bracket].minZoom : 24);
 	}
 
 	private requestWindow(fromTs: number, toTs: number, zoom: number): void {
@@ -243,10 +287,15 @@ export class LodTrackLoader {
 		const to = Math.min(this.windowEndMs(), toTs);
 		this.innerFromTs = from;
 		this.innerToTs = to;
+		const gen = this.generation;
 
 		this.opts
 			.fetchWindow(new Date(from), new Date(to), z, ctl.signal)
 			.then((res) => {
+				// A loadOverview since this fetch started: the response describes the
+				// OLD window — merging it would overlay stale fine rows on the new
+				// skeleton and claim a fine window the new overview never loaded.
+				if (gen !== this.generation) return;
 				// The response is authoritative only up to its own last row: keep any
 				// (WS-appended) skeleton points the requested window covered but the
 				// server doesn't have yet — the DB ingest trails the WS by its cadence.
@@ -260,7 +309,14 @@ export class LodTrackLoader {
 				this.emit();
 			})
 			.catch(() => {
-				/* aborted or transient failure — keep the current track */
+				// Aborted or transient failure — keep the current track. But the window
+				// was claimed at request time: left standing, a failed fetch turns into
+				// phantom coverage that excludes the span from refinement for the rest
+				// of the session. Not when superseded — a newer request owns the claim.
+				if (this.innerCtl === ctl) {
+					this.innerFromTs = 0;
+					this.innerToTs = 0;
+				}
 			})
 			.finally(() => {
 				if (this.innerCtl === ctl) this.innerLoading = false;
@@ -317,9 +373,13 @@ export class LodTrackLoader {
 		const ctl = new AbortController();
 		this.tailCtl = ctl;
 		this.tailLoading = true;
+		const gen = this.generation;
 		this.opts
 			.fetchWindow(new Date(from), new Date(nowMs), COARSE_ZOOM, ctl.signal)
 			.then((res) => {
+				// A loadOverview since this fetch started: splicing the old window's
+				// tail into the new skeleton would corrupt it — drop the response.
+				if (gen !== this.generation) return;
 				const fresh = res.positions.filter((p) => p.ts > from);
 				const respEnd = fresh.length ? fresh[fresh.length - 1].ts : from;
 				this.coarse = [
