@@ -134,14 +134,20 @@ def test_single_fix_teleport_is_not_kept():
 
 def test_noisy_speed_excursion_does_not_confirm():
     # a persistent >bar excursion (multipath dwell 60m out) with one noisy
-    # speed fix must NOT confirm: the confirm gate is the pending run's MEDIAN
-    # speed (sustained_speed), not any single fix over the gate.
+    # speed fix must NOT confirm UNDER REFERENCE SEMANTICS (exit_budget_m=inf): the
+    # confirm gate is then the pending run's MEDIAN speed (sustained_speed),
+    # not any single fix over the gate. The finite default DELIBERATELY
+    # diverges: a sustained offset that never returns inside the bar exhausts
+    # the displacement reserve and confirms — it is indistinguishable from a
+    # real 60 m reposition, and suppressing it is what hid sub-gate hiking
+    # (a slow climb on foot; see test_slow_movement). A RETURNING excursion still
+    # never confirms — that contract lives in test_returning_jitter_never_exits.
     tr = Trace().stationary(60)
     tr.east += 60.0  # jump the anchor: subsequent fixes cluster 60m out
     tr.stationary(2, dt=30.0)
     tr.stationary(1, dt=30.0, speed=10.0)  # the one noisy speed report
     tr.stationary(9, dt=30.0)
-    kept = prune(tr.points, RobustConfig())
+    kept = prune(tr.points, RobustConfig(exit_budget_m=math.inf))
     _assert_core_invariants(tr.points, kept)
     assert len(kept) == 1 and kept[0].p.id == tr.points[0].id
 
@@ -278,8 +284,12 @@ def test_input_truncated_mid_onset_drops_the_pending_run():
     drive_ids = {p.id for p in full.points[120:131]}
     assert len(drive_ids & {k.p.id for k in kept_full}) >= 8
 
-    # truncated at the live edge mid-onset: the pending run is dropped entirely
+    # truncated at the live edge mid-onset: the pending run is dropped entirely.
+    # Pinned under reference semantics (inf budget) — the docstring's premise. The
+    # finite default confirms a fast onset via the displacement reserve within
+    # ~2 fixes, shrinking (not eliminating) the stub class the commit-ceiling
+    # holdback protects against; the holdback stays load-bearing either way.
     cut = trace()
-    kept_cut = prune(cut.points, RobustConfig())
+    kept_cut = prune(cut.points, RobustConfig(exit_budget_m=math.inf))
     assert len(drive_ids & {k.p.id for k in kept_cut}) == 0
     _assert_core_invariants(cut.points, kept_cut)
