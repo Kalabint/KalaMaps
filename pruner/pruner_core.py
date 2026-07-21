@@ -54,12 +54,20 @@ def _m(lat1, lon1, lat2, lon2):
 
 @dataclass
 class RobustConfig:
-    # The L8 (finest) base pass uses the validated robust config.
+    # The L8 (finest) base pass uses the validated reference config —
+    # except exit_budget_m, which the reference ships as inf. Finite here: with inf, the ONLY
+    # dwell exit is the speed-median gate, so SUSTAINED SLOW movement (a slow climb
+    # at about 1 km/h, under the 2.778 gate) re-anchors forever and emits nothing —
+    # a phone on a slow climb on foot walked some 800 m and km_pruned kept a
+    # long void the map bridged as a straight line. The budget is jitter-immune
+    # by construction: a fix back inside the frozen bar refills it instantly
+    # (calm_sec 0), so scatter that COMES BACK never exhausts it — only drift that
+    # doesn't. inf restores the reference semantics (see the moved test in prune()).
     decimate_m: float = 8.0
     min_scatter_m: float = 8.0
     confirm_k: float = 4.0
     persist_sec: float = 300.0
-    exit_budget_m: float = math.inf
+    exit_budget_m: float = 50.0
     calm_sec: float = 0.0
     freeze_exit_ref: bool = True
     sustained_speed: bool = True
@@ -104,19 +112,40 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
             if not pending or not cfg.freeze_exit_ref:
                 f_lat, f_lon, f_bar = clat, clon, bar
             d = _m(cur.lat, cur.lon, f_lat, f_lon)
+            # Displacement from the dwell ANCHOR (the last kept point) against a FIXED
+            # bar. The adaptive bar cannot see sustained sub-gate drift: both d (from
+            # the TRAILING window median) and scat scale with drift speed, so d/bar is
+            # speed-independent (~1/2) and never confirms — the slow climb walked
+            # 800 m under it. The anchor does not trail and its bar does not inflate:
+            # parked jitter oscillates within it forever (and refills the reserve on
+            # every return — jitter comes back), a walker leaves and never returns.
+            d_anchor = _m(cur.lat, cur.lon, last.lat, last.lon)
+            anchor_bar = cfg.confirm_k * cfg.min_scatter_m
 
             if cur.t - last.t > cfg.keepalive_sec:
                 out.append(Kept(cur, 1))
                 last = cur
 
-            active = d > f_bar or (cfg.speed_gate_kmh > 0.0 and cur.speed > cfg.speed_gate_kmh)
+            active = (
+                d > f_bar
+                or d_anchor > anchor_bar
+                or (cfg.speed_gate_kmh > 0.0 and cur.speed > cfg.speed_gate_kmh)
+            )
             if active:
                 calm_since = None
                 pending.append(cur)
-                if d > bar:
-                    reserve -= min(d - bar, cfg.exit_budget_m / 2)
+                excess = max(d - bar, d_anchor - anchor_bar)
+                if excess > 0:
+                    reserve -= min(excess, cfg.exit_budget_m / 2)
                 if reserve <= 0 or cur.t - pending[0].t >= cfg.persist_sec:
-                    if cfg.speed_gate_kmh <= 0.0:
+                    if reserve <= 0 or cfg.speed_gate_kmh <= 0.0:
+                        # An exhausted reserve IS the movement verdict: only drift that
+                        # never returns inside the frozen bar can drain it (returning
+                        # jitter refills instantly via the calm path), so the speed
+                        # median must not veto it — that veto made sub-gate hiking
+                        # (a slow climb on foot) dwell its way up 800 m emitting nothing:
+                        # each persist_sec timeout discarded the pending run and
+                        # re-anchored on the walker's drifted window median.
                         moved = True
                     elif cfg.sustained_speed:
                         moved = (
