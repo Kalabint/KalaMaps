@@ -1594,6 +1594,47 @@ def _queue_late_continuation(km, server_id, device, frm_aware, to_aware):
     )
 
 
+def queue_reprune(km, server_id, device, frm_aware, to_aware):
+    """Self-heal the archive after a recovered late burst. A late_recovery fetch that
+    ingested NEW rows job-inserted them into km_positions at OLD fixtimes (receive-ordered
+    ids), and the pruner's delta gap scan can MISS that span: a concentrated hole (a
+    3.7-min gap inside a dense 3-h sub-band, ~5%) sits below the 0.9 reconstruction
+    tolerance, so the band never re-prunes into km_pruned — and km_pruned is the ARCHIVE
+    while km_positions rolls with retention, so the recovered rows are eventually LOST
+    (one tracker). Detection has a floor; recovery does not need it — the job
+    KNOWS its span, so hand the pruner an unconditional pruner.reprune over the fetched
+    window (it adds its own HORIZON_S margin and clamps to the despiked frontier). from/to
+    are stored as EPOCH floats, the pruner's native currency (prune_band, loader_despiked
+    all work in epochs) — no ISO round-trip and no datetime import over there. Deduped on
+    the exact span like queue_late_recovery: a re-run of the identical fetch does not stack
+    a second reprune. Returns True if queued."""
+    frm_ts, to_ts = frm_aware.timestamp(), to_aware.timestamp()
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM km_jobs WHERE kind='pruner.reprune' AND status IN ('queued','running')"
+            " AND params->>'server_id' = %s AND (params->>'device_id')::bigint = %s"
+            " AND (params->>'from')::float = %s AND (params->>'to')::float = %s LIMIT 1",
+            (server_id, device, frm_ts, to_ts),
+        )
+        if cur.fetchone():
+            km.commit()
+            return False
+        cur.execute(
+            "INSERT INTO km_jobs (kind, params) VALUES ('pruner.reprune', %s)",
+            (
+                json.dumps(
+                    {"server_id": server_id, "device_id": device, "from": frm_ts, "to": to_ts}
+                ),
+            ),
+        )
+    km.commit()
+    log.info(
+        f"{server_id}/{device}: recovered rows — queued pruner.reprune "
+        f"[{frm_aware:%Y-%m-%d %H:%M} … {to_aware:%Y-%m-%d %H:%M}]"
+    )
+    return True
+
+
 def run_fetch(km, job_id, params, now_ts):
     """loader.fetch {device_ids?, from?, to?, full_history?, late_recovery?}: page
     the range into km_positions across all enabled connections, despike, finish.
@@ -1641,6 +1682,13 @@ def run_fetch(km, job_id, params, now_ts):
                 new_rows = (
                     _count_window(km, conn["server_id"], device, frm_aware, to_aware) - before
                 )
+                if new_rows > 0:
+                    # This late_recovery fetch upserted rows the pruner's gap scan can miss
+                    # (a concentrated hole below its tolerance floor) — but the span is known,
+                    # so hand the pruner an unconditional reprune over it (see queue_reprune).
+                    # Fires for EVERY origin — the inline detector, _maybe_queue_recon, and the
+                    # bottom-probe continuation all run through run_fetch as late_recovery jobs.
+                    queue_reprune(km, conn["server_id"], device, frm_aware, to_aware)
                 # Probe floor = the HIGHER of retention and the device's coverage floor:
                 # for a window-coverage device the retention floor alone let the probe
                 # descend through all of Traccar history below its coverage — rows trim
