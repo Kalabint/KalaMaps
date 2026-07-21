@@ -149,6 +149,17 @@ PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
 LATE_SKEW_S = float(os.environ.get("KM_LOADER_LATE_SKEW_S", 300))
 LATE_RECENT_S = float(os.environ.get("KM_LOADER_LATE_RECENT_S", 600))
 LATE_REFETCH_S = float(os.environ.get("KM_LOADER_LATE_REFETCH_S", 21600))
+# The inline detector is only the FAST path: it needs the burst's top to poke into a
+# fetch window above the cursor, and a backlog uploaded after the device went quiet
+# lands entirely below it (one event cleared the cursor by 14 s of
+# keepalive timing). No Traccar API answers "are there rows below the cursor we
+# lack" cheaply, so the GUARANTEE is periodic reconciliation: every RECON_INTERVAL_S
+# per device, re-fetch the trailing RECON_WINDOW_S below the cursor through the same
+# idempotent late_recovery job — detection by insertion, deepened by the
+# bottom-probe when the window lands new rows. One deduped job per device per
+# interval, paged like any fetch. RECON_INTERVAL_S=0 disables.
+RECON_INTERVAL_S = float(os.environ.get("KM_LOADER_RECON_INTERVAL_S", 21600))
+RECON_WINDOW_S = float(os.environ.get("KM_LOADER_RECON_WINDOW_S", 86400))
 HEALTH_PORT = int(os.environ.get("LOADER_API_PORT", "5003"))
 HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DEFAULT_TICK_S)))
 
@@ -746,10 +757,19 @@ def late_upload_span(batch, cursor_ts, now_ts):
     return None
 
 
-def queue_late_recovery(km, server_id, device, lo_ts, hi_ts):
-    """Queue the bounded recovery loader.fetch for a detected late upload. Skipped
-    while a fetch job for this device is already queued/running — the job itself
-    is idempotent (ON CONFLICT upsert), so an extra one only wastes a request."""
+def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
+    """Queue the bounded recovery loader.fetch for a detected late upload (or a
+    periodic recon sweep). Skipped while a fetch job for this device is already
+    queued/running — the job itself is idempotent (ON CONFLICT upsert), so an
+    extra one only wastes a request."""
+    params = {
+        "device_ids": [device],
+        "from": datetime.fromtimestamp(lo_ts, timezone.utc).isoformat(),
+        "to": datetime.fromtimestamp(hi_ts, timezone.utc).isoformat(),
+        "late_recovery": True,
+    }
+    if recon:
+        params["recon"] = True
     with km.cursor() as cur:
         cur.execute(
             "SELECT 1 FROM km_jobs WHERE kind='loader.fetch' AND status IN ('queued','running')"
@@ -761,24 +781,37 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts):
             return False
         cur.execute(
             "INSERT INTO km_jobs (kind, params) VALUES ('loader.fetch', %s)",
-            (
-                json.dumps(
-                    {
-                        "device_ids": [device],
-                        "from": datetime.fromtimestamp(lo_ts, timezone.utc).isoformat(),
-                        "to": datetime.fromtimestamp(hi_ts, timezone.utc).isoformat(),
-                        "late_recovery": True,
-                    }
-                ),
-            ),
+            (json.dumps(params),),
         )
     km.commit()
     log.info(
-        f"{server_id}/{device}: late upload detected — queued recovery fetch "
-        f"[{datetime.fromtimestamp(lo_ts, timezone.utc):%Y-%m-%d %H:%M} … "
+        f"{server_id}/{device}: {'recon sweep' if recon else 'late upload detected'} — "
+        f"queued recovery fetch [{datetime.fromtimestamp(lo_ts, timezone.utc):%Y-%m-%d %H:%M} … "
         f"{datetime.fromtimestamp(hi_ts, timezone.utc):%Y-%m-%d %H:%M}]"
     )
     return True
+
+
+def _maybe_queue_recon(km, server_id, device, cursor_naive):
+    """Periodic reconciliation — the guarantee behind the inline detector (see the
+    late-arrival config block). Due when no recon job for this device was created
+    within RECON_INTERVAL_S; the sweep covers the trailing RECON_WINDOW_S below
+    the device's live cursor."""
+    if RECON_INTERVAL_S <= 0:
+        return False
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT max(created_at) FROM km_jobs"
+            " WHERE kind='loader.fetch' AND params->>'recon' = 'true'"
+            "   AND params->'device_ids' @> to_jsonb(%s::bigint)",
+            (device,),
+        )
+        last = cur.fetchone()[0]
+    km.commit()
+    if last is not None and (datetime.now(timezone.utc) - last).total_seconds() < RECON_INTERVAL_S:
+        return False
+    to_ts = cursor_naive.replace(tzinfo=timezone.utc).timestamp()
+    return queue_late_recovery(km, server_id, device, to_ts - RECON_WINDOW_S, to_ts, recon=True)
 
 
 def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
@@ -1212,6 +1245,8 @@ def run_tick(km, now_ts):
             try:
                 cursor, target, prio = catch_up_status(km, conn, device, now_aware)
                 note_auth(km, conn["server_id"], True)
+                if cursor is not None:
+                    _maybe_queue_recon(km, conn["server_id"], device, cursor)
             except requests.RequestException as e:
                 if is_401(e):
                     note_auth(km, conn["server_id"], False)
