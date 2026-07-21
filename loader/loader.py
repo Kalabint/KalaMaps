@@ -749,10 +749,17 @@ def late_upload_span(batch, cursor_ts, now_ts):
         st, ft = p.get("serverTime"), p.get("fixTime")
         if not st or not ft:
             continue
-        st_ts = _parse_fixtime(st).timestamp()
+        # A malformed timestamp string must not escape: this runs BEFORE the chunk's
+        # upsert, so a raise here wedged the device's catch-up permanently — the
+        # identical batch was refetched and re-crashed every scan. Skip the row.
+        try:
+            st_ts = _parse_fixtime(st).timestamp()
+            ft_ts = _parse_fixtime(ft).timestamp()
+        except ValueError:
+            continue
         if now_ts - st_ts > LATE_RECENT_S:
             continue
-        if st_ts - _parse_fixtime(ft).timestamp() > LATE_SKEW_S:
+        if st_ts - ft_ts > LATE_SKEW_S:
             return (cursor_ts - LATE_REFETCH_S, cursor_ts)
     return None
 
@@ -764,6 +771,10 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     extra one only wastes a request."""
     params = {
         "device_ids": [device],
+        # device_ids are numeric Traccar ids, shared across connections — without the
+        # server pin a probe runs against BOTH servers (and dedups across them).
+        # run_fetch skips non-matching connections when server_id is present.
+        "server_id": server_id,
         "from": datetime.fromtimestamp(lo_ts, timezone.utc).isoformat(),
         "to": datetime.fromtimestamp(hi_ts, timezone.utc).isoformat(),
         "late_recovery": True,
@@ -771,10 +782,13 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     if recon:
         params["recon"] = True
     with km.cursor() as cur:
+        # coalesce: a job without server_id (operator demand fetch, runs against every
+        # connection) still dedups for all of them; a pinned job dedups only its own.
         cur.execute(
             "SELECT 1 FROM km_jobs WHERE kind='loader.fetch' AND status IN ('queued','running')"
-            " AND params->'device_ids' @> to_jsonb(%s::bigint) LIMIT 1",
-            (device,),
+            " AND params->'device_ids' @> to_jsonb(%s::bigint)"
+            " AND coalesce(params->>'server_id', %s) = %s LIMIT 1",
+            (device, server_id, server_id),
         )
         if cur.fetchone():
             km.commit()
@@ -808,11 +822,14 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
         return False
     server_id = conn["server_id"]
     with km.cursor() as cur:
+        # per-(server, device) cadence: recon jobs carry server_id, and without the match
+        # one server's sweep would suppress the other's forever on a shared device id
         cur.execute(
             "SELECT max(created_at) FROM km_jobs"
             " WHERE kind='loader.fetch' AND params->>'recon' = 'true'"
-            "   AND params->'device_ids' @> to_jsonb(%s::bigint)",
-            (device,),
+            "   AND params->'device_ids' @> to_jsonb(%s::bigint)"
+            "   AND coalesce(params->>'server_id', %s) = %s",
+            (device, server_id, server_id),
         )
         last = cur.fetchone()[0]
     km.commit()
@@ -1562,6 +1579,7 @@ def _queue_late_continuation(km, server_id, device, frm_aware, to_aware):
                 json.dumps(
                     {
                         "device_ids": [device],
+                        "server_id": server_id,  # pin the probe (see queue_late_recovery)
                         "from": frm_aware.isoformat(),
                         "to": to_aware.isoformat(),
                         "late_recovery": True,
@@ -1584,6 +1602,8 @@ def run_fetch(km, job_id, params, now_ts):
     one continuation window below this one (see the late-arrival config block)."""
     want = set(params.get("device_ids") or [])
     late = bool(params.get("late_recovery"))
+    srv = params.get("server_id")  # late_recovery jobs pin their connection (numeric
+    # device ids are shared across servers); absent = every connection, as before
     to_aware = (
         _parse_fixtime(params["to"]).astimezone(timezone.utc)
         if params.get("to")
@@ -1598,6 +1618,8 @@ def run_fetch(km, job_id, params, now_ts):
 
     total = 0
     for conn in data_sources(km):
+        if srv is not None and conn["server_id"] != srv:
+            continue
         for device in server_devices(km, conn["server_id"]):
             if want and device not in want:
                 continue
@@ -1619,7 +1641,15 @@ def run_fetch(km, job_id, params, now_ts):
                 new_rows = (
                     _count_window(km, conn["server_id"], device, frm_aware, to_aware) - before
                 )
-                floor_aware = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+                # Probe floor = the HIGHER of retention and the device's coverage floor:
+                # for a window-coverage device the retention floor alone let the probe
+                # descend through all of Traccar history below its coverage — rows trim
+                # then re-deleted, refetched again on the next incident.
+                now_aware = datetime.now(timezone.utc)
+                floor_aware = now_aware - timedelta(days=RETENTION_DAYS)
+                cov_floor = coverage_floor(km, conn, device, now_aware)
+                if cov_floor is not None:
+                    floor_aware = max(floor_aware, cov_floor.replace(tzinfo=timezone.utc))
                 nxt = late_next_window(frm_aware, to_aware, floor_aware) if new_rows > 0 else None
                 if nxt:
                     _queue_late_continuation(km, conn["server_id"], device, *nxt)
@@ -1647,8 +1677,18 @@ def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
         if _stop:
             break
         lo = datetime.fromtimestamp(b * step, timezone.utc).replace(tzinfo=None)
-        _despike_block(km, server_id, device, lo, lo + PROCESS_BLOCK, advance_cursor=False)
-        _tick()
+        hi = lo + PROCESS_BLOCK
+        # Drain the block like _backfill_chunk. _despike_block returns an open excursion's
+        # START when it can't resolve the block tail; the demand path has no next-block loop
+        # to re-load those rows, so beyond DESPIKE_LOOKBACK_S of the next populated block they
+        # strand NULL forever. Re-enter from that start (the continuation is now in the
+        # lead-out) until the block closes or stops progressing.
+        while lo < hi and not _stop:
+            advance = _despike_block(km, server_id, device, lo, hi, advance_cursor=False)
+            _tick()
+            if advance <= lo:  # no forward progress (excursion start at/before lo)
+                break
+            lo = advance
 
 
 # ── main loop ──────────────────────────────────────────────────────────────────
@@ -1692,7 +1732,10 @@ def main():
                         km.rollback()
                         finish_job(km, job_id, "failed", {"error": repr(e)})
                         log.error(f"Job #{job_id} failed: {e!r}")
-                    continue
+                    # Fall through to one pump pass (no `continue`): back-to-back job claims
+                    # would run the N-round probe chain gapless with the live pump paused, so a
+                    # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
+                    # re-scans it. One run_tick between claims keeps the inline detector live.
 
                 if not srcs:
                     time.sleep(settings["tick_s"])  # idle: no enabled data source

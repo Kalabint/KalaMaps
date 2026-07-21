@@ -95,6 +95,12 @@ GAP_SCAN_LIMIT = int(os.environ.get("KM_PRUNER_GAP_SCAN_LIMIT", 2000))
 # is a small fraction of a 14-day band's clean rows); over a sub-band the same hole is a
 # large fraction. Detection only — re-pruning stays band-sized.
 GAP_SUBBAND_S = float(os.environ.get("KM_PRUNER_GAP_SUBBAND_S", 3 * 3600))
+# Effective sub-band width: snapped so it divides the band exactly. The delta scan maps a
+# flagged sub-band to its parent band via floor(sb*sub/band)*band; a non-dividing width
+# puts some sub-bands astride a band boundary, so the hole's rows can lie in the NEXT band
+# while the mapping repairs the previous one — the flag then never clears. (Default
+# 3 h divides 14 d exactly; this guards the env-overridden case.)
+GAP_SUBBAND_EFF_S = (BACKFILL_DAYS * 86400) / max(1, round(BACKFILL_DAYS * 86400 / GAP_SUBBAND_S))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
 HEALTH_PORT = int(os.environ.get("PRUNER_API_PORT", "5002"))
 # /health returns 503 once the loop hasn't beaten in this long. The in-job
@@ -882,12 +888,13 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
 
     args = {
         "band": band,
-        "sub": GAP_SUBBAND_S,
+        "sub": GAP_SUBBAND_EFF_S,
         "sid": server_id,
         "dev": device,
         "since": since,
         "did": did,
         "cap": scan_cap,
+        "keep": RobustConfig().keepalive_sec,
         "lim": GAP_SCAN_LIMIT,
     }
     if since == 0:
@@ -923,6 +930,17 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
         # band granularity (the flagged sub-band maps to its parent band start) so the
         # repair path below is unchanged. The since==0 bootstrap branch stays band-coarse:
         # it sweeps ALL history once, and sub-banding it would explode the group count.
+        #
+        # The pruned CTE reads one keepalive interval PAST each sub-band's edge. Dwell
+        # beads quantize at keepalive_sec (3840 s), and each bead's skipped_points covers
+        # the rows since the PREVIOUS bead — so a sub-band's tail rows are credited to the
+        # first bead ABOVE it. By phase, a 3 h sub-band interior to a steady dwell holds 2
+        # or 3 beads; in the 2-bead phase the in-band recon is ~2*3840/10800 = 0.71 < 0.9,
+        # a false hole whose band re-prunes to IDENTICAL beads — the flag never cleared,
+        # freezing the gap cursor in a perpetual re-prune loop. Counting the tail bead
+        # credits those rows to this sub-band; the over-credit (that bead also represents
+        # rows past the edge) only ever suppresses a borderline flag — detection tolerance,
+        # not repair, so nothing is mis-pruned.
         sql = """WITH touched AS (
                    SELECT DISTINCT floor(EXTRACT(EPOCH FROM fixtime) / %(sub)s)::bigint AS sb
                    FROM km_positions
@@ -944,7 +962,7 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
                    JOIN km_pruned pr
                      ON pr.server_id=%(sid)s AND pr.deviceid=%(dev)s
                     AND pr.fixtime >= to_timestamp(t.sb * %(sub)s)
-                    AND pr.fixtime <  to_timestamp((t.sb + 1) * %(sub)s)
+                    AND pr.fixtime <  to_timestamp((t.sb + 1) * %(sub)s + %(keep)s)
                    GROUP BY t.sb)
                  SELECT DISTINCT floor(clean.sb * %(sub)s / %(band)s) * %(band)s
                  FROM clean LEFT JOIN pruned USING (sb)
@@ -958,6 +976,36 @@ def prune_gaps(km, server_id, device, tiers, now_ts, seen, ceiling=None):
     if not gaps:
         # Every band touched since `since` reconstructs — advance the id cursor so those
         # rows are never re-examined. (did unchanged for a dormant device => same as before.)
+        # BUT the scan only sees is_spike=false: a burst's ids still pending despike — or
+        # not yet upserted at all by a running late_recovery job — would slide under the
+        # cursor here and their sub-bands would never be hole-tested. Hold the advance
+        # while such a job is in flight, and otherwise stop just below the oldest pending
+        # id at-or-below the cap (cheap via the pending partial index); returning
+        # not-hole-free keeps the pump re-dispatching until the burst resolves.
+        with km.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM km_jobs WHERE kind='loader.fetch' AND status IN ('queued','running')"
+                " AND params->>'late_recovery' = 'true'"
+                " AND params->'device_ids' @> to_jsonb(%s::bigint)"
+                " AND coalesce(params->>'server_id', %s) = %s LIMIT 1",
+                (device, server_id, server_id),
+            )
+            recovering = cur.fetchone() is not None
+            pending_min = None
+            if not recovering:
+                cur.execute(
+                    "SELECT min(id) FROM km_positions WHERE server_id=%s AND deviceid=%s"
+                    " AND is_spike IS NULL AND fixtime <= to_timestamp(%s)",
+                    (server_id, device, scan_cap),
+                )
+                r = cur.fetchone()
+                pending_min = r[0] if r else None
+        km.commit()
+        if recovering:
+            return 0, (did, False)
+        if pending_min is not None:
+            save_gap_scanned_id(km, server_id, device, min(did, pending_min - 1))
+            return 0, (did, False)
         save_gap_scanned_id(km, server_id, device, did)
         return 0, (did, True)  # covered: gate further scans
     deadline = time.monotonic() + GAP_DRAIN_S
