@@ -139,8 +139,13 @@ PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
 # is the visible top of the burst) and queues a bounded recovery loader.fetch over the
 # window below the cursor — the existing demand path: idempotent upsert + fixtime-
 # window despike (the id-frontier queue cannot reach rows whose receive-ordered ids
-# sit below the already-resolved frontier). A burst deeper than the refetch window
-# needs KM_LOADER_LATE_REFETCH_S raised or a manual loader.fetch over the range.
+# sit below the already-resolved frontier). LATE_REFETCH_S only SEEDS the recovery
+# depth: a burst can be days deep (device offline, buffering), so each recovery job
+# measures whether it landed NEW rows and, if so, queues ONE continuation over twice
+# its own span below itself — an exponential bottom-probe that stops at the first
+# all-empty window or the retention floor. Total work is bounded by ~2x the true
+# burst depth, and the probe is serialized through the job queue (one bounded job
+# at a time), so a deep burst cannot starve the pump or hammer Traccar.
 LATE_SKEW_S = float(os.environ.get("KM_LOADER_LATE_SKEW_S", 300))
 LATE_RECENT_S = float(os.environ.get("KM_LOADER_LATE_RECENT_S", 600))
 LATE_REFETCH_S = float(os.environ.get("KM_LOADER_LATE_REFETCH_S", 21600))
@@ -1475,10 +1480,58 @@ def finish_job(km, job_id, status, result):
     km.commit()
 
 
+def _count_window(km, server_id, device, frm_aware, to_aware):
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM km_positions WHERE server_id=%s AND deviceid=%s"
+            " AND fixtime >= %s AND fixtime < %s",
+            (server_id, device, _to_naive(frm_aware), _to_naive(to_aware)),
+        )
+        n = cur.fetchone()[0]
+    km.commit()
+    return n
+
+
+def late_next_window(frm_aware, to_aware, floor_aware):
+    """The bottom-probe's next window: twice this job's span, directly below it,
+    clamped at the coverage floor. None when the floor is reached — the probe
+    stops there regardless of what the last window found."""
+    new_frm = max(floor_aware, frm_aware - 2 * (to_aware - frm_aware))
+    return (new_frm, frm_aware) if new_frm < frm_aware else None
+
+
+def _queue_late_continuation(km, server_id, device, frm_aware, to_aware):
+    """Direct insert (no queued/running dedup — this IS the running job's own
+    continuation, exactly one per completed probe round)."""
+    with km.cursor() as cur:
+        cur.execute(
+            "INSERT INTO km_jobs (kind, params) VALUES ('loader.fetch', %s)",
+            (
+                json.dumps(
+                    {
+                        "device_ids": [device],
+                        "from": frm_aware.isoformat(),
+                        "to": to_aware.isoformat(),
+                        "late_recovery": True,
+                    }
+                ),
+            ),
+        )
+    km.commit()
+    log.info(
+        f"{server_id}/{device}: late-upload probe continues "
+        f"[{frm_aware:%Y-%m-%d %H:%M} … {to_aware:%Y-%m-%d %H:%M}]"
+    )
+
+
 def run_fetch(km, job_id, params, now_ts):
-    """loader.fetch {device_ids?, from?, to?, full_history?}: page the range into
-    km_positions across all enabled connections, despike, finish. done = go-ahead."""
+    """loader.fetch {device_ids?, from?, to?, full_history?, late_recovery?}: page
+    the range into km_positions across all enabled connections, despike, finish.
+    done = go-ahead. late_recovery jobs are one round of the exponential
+    bottom-probe: landing NEW rows means the burst may extend deeper, so queue
+    one continuation window below this one (see the late-arrival config block)."""
     want = set(params.get("device_ids") or [])
+    late = bool(params.get("late_recovery"))
     to_aware = (
         _parse_fixtime(params["to"]).astimezone(timezone.utc)
         if params.get("to")
@@ -1499,6 +1552,9 @@ def run_fetch(km, job_id, params, now_ts):
             if _stop or job_cancelled(km, job_id):
                 return "cancelled", {"inserted": total}
             _tick()
+            before = (
+                _count_window(km, conn["server_id"], device, frm_aware, to_aware) if late else 0
+            )
             inserted = fetch_range(km, conn, device, frm_aware, to_aware)
             if inserted:
                 # A demand fetch can land rows below the id frontier (late upload:
@@ -1507,6 +1563,14 @@ def run_fetch(km, job_id, params, now_ts):
                 _despike_pending_blocks(km, conn["server_id"], device, frm_aware, to_aware)
             despike_device(km, conn["server_id"], device, now_ts)
             total += inserted
+            if late:
+                new_rows = (
+                    _count_window(km, conn["server_id"], device, frm_aware, to_aware) - before
+                )
+                floor_aware = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+                nxt = late_next_window(frm_aware, to_aware, floor_aware) if new_rows > 0 else None
+                if nxt:
+                    _queue_late_continuation(km, conn["server_id"], device, *nxt)
     return "done", {"inserted": total}
 
 

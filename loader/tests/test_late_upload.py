@@ -52,3 +52,27 @@ def test_ordinary_live_rows_do_not_trigger():
 def test_missing_fields_and_empty_batch_are_ignored():
     assert loader.late_upload_span([], NOW - 120, NOW) is None
     assert loader.late_upload_span([{"fixTime": None}, {}], NOW - 120, NOW) is None
+
+
+def _aware(ts):
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(ts, timezone.utc)
+
+
+def test_bottom_probe_doubles_below_the_last_window():
+    # [T-6h, T] found new rows -> next window is [T-18h, T-6h] (2x span, below).
+    frm, to, floor = _aware(NOW - 21600), _aware(NOW), _aware(NOW - 86400 * 30)
+    assert loader.late_next_window(frm, to, floor) == (_aware(NOW - 3 * 21600), frm)
+
+
+def test_bottom_probe_clamps_at_the_floor():
+    frm, to = _aware(NOW - 21600), _aware(NOW)
+    floor = _aware(NOW - 30000)  # shallower than the doubled window
+    assert loader.late_next_window(frm, to, floor) == (floor, frm)
+
+
+def test_bottom_probe_stops_at_the_floor():
+    frm, to = _aware(NOW - 21600), _aware(NOW)
+    assert loader.late_next_window(frm, to, frm) is None  # floor reached
+    assert loader.late_next_window(frm, to, _aware(NOW)) is None  # floor above frm
