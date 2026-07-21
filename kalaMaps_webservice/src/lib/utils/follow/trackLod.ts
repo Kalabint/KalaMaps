@@ -32,12 +32,20 @@ export const COARSE_ZOOM = 4;
 
 const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
-// topUpTail re-syncs at least this much of the live edge each call, so raw WS
-// appends keep getting replaced by server-thinned rows — that re-thinning (not
-// a client-side point cap) is what bounds growth on a long-running share. A cap
-// on the merged array is a trap: one fine inner load can exceed any cap, and
-// slicing then chops the old half of the track off the map.
+// topUpTail re-syncs at least this much of the live edge each call — at
+// COARSE_ZOOM, so the skeleton continuously re-thins to overview density as
+// the pruned front advances past the raw tail. That re-thinning, plus fine
+// detail living ONLY in the single retained inner window, is what bounds
+// client memory on a long-lived page: O(overview) + O(one fine fetch) +
+// O(fixes per poll tick), constant in session duration. A client-side point
+// cap is a trap — one fine inner load can exceed any cap, and slicing then
+// chops the old half of the track off the map (the removed MAX_LIVE_POINTS
+// bug).
 const TAIL_SYNC_MAX_AGE_MS = 60 * 60 * 1000;
+// The newest sliver past the inner window is raw tail/appends — already the
+// finest data there is — so a visible span reaching just beyond the window
+// needs no refetch.
+const COVERED_SLACK_MS = 60_000;
 
 /** Index of the zoom bracket `zoom` falls into (bracket change → refetch). */
 export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): number {
@@ -95,6 +103,11 @@ export function mergePositions(
 export class LodTrackLoader {
 	private coarse: TrackPoint[] = [];
 	private current: TrackPoint[] = [];
+	// The last fine inner response and its merge bounds — retained so topUpTail
+	// can re-derive `current` without downgrading the inner window.
+	private fine: TrackPoint[] = [];
+	private fineFromTs = 0;
+	private fineToTs = 0;
 	private detail = '';
 	private innerFromTs = 0;
 	private innerToTs = 0;
@@ -136,6 +149,13 @@ export class LodTrackLoader {
 		this.opts.onData(this.current, this.detail);
 	}
 
+	/** current = coarse skeleton with the fine window overlaid (fresh array). */
+	private remerge(): void {
+		this.current = this.fine.length
+			? mergePositions(this.coarse, this.fine, this.fineFromTs, this.fineToTs)
+			: [...this.coarse];
+	}
+
 	/**
 	 * Load the coarse overview for [tStart, tEnd] (tEnd null = live, open-ended).
 	 * Resolves with the positions (also emitted via onData); null when aborted by
@@ -157,6 +177,9 @@ export class LodTrackLoader {
 			);
 			this.coarse = res.positions;
 			this.current = res.positions;
+			this.fine = [];
+			this.fineFromTs = 0;
+			this.fineToTs = 0;
 			this.detail = res.detail;
 			const lastPos = res.positions[res.positions.length - 1];
 			this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
@@ -192,7 +215,11 @@ export class LodTrackLoader {
 	requestVisible(fromTs: number, toTs: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
 		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
-		if (bracket <= this.loadedBracket && fromTs >= this.innerFromTs && toTs <= this.innerToTs)
+		if (
+			bracket <= this.loadedBracket &&
+			fromTs >= this.innerFromTs &&
+			toTs <= this.innerToTs + COVERED_SLACK_MS
+		)
 			return;
 		const max = 2 * INNER_WINDOW_MS;
 		if (toTs - fromTs > max) {
@@ -224,8 +251,10 @@ export class LodTrackLoader {
 				// (WS-appended) skeleton points the requested window covered but the
 				// server doesn't have yet — the DB ingest trails the WS by its cadence.
 				const lastPos = res.positions[res.positions.length - 1];
-				const covered = Math.min(to, lastPos ? lastPos.ts : from);
-				this.current = mergePositions(this.coarse, res.positions, from, covered);
+				this.fine = res.positions;
+				this.fineFromTs = from;
+				this.fineToTs = Math.min(to, lastPos ? lastPos.ts : from);
+				this.remerge();
 				this.detail = res.detail;
 				if (lastPos && lastPos.ts > this.lastServerTs) this.lastServerTs = lastPos.ts;
 				this.emit();
@@ -268,15 +297,19 @@ export class LodTrackLoader {
 	}
 
 	/**
-	 * Re-sync the live edge from the server: refetch (from, now] and replace that
-	 * span in skeleton and merged track, keeping any WS appends newer than the
+	 * Re-sync the live edge from the server: refetch (from, now] AT COARSE_ZOOM
+	 * and splice it into the skeleton, keeping any WS appends newer than the
 	 * response (the WS outruns the DB by the ingest lag). `from` = the older of
 	 * (now - TAIL_SYNC_MAX_AGE_MS) and the freshest fetched ts, so the span the
 	 * DB hadn't ingested at page load — and any WS/server outage — gets covered
-	 * once it lands, and the raw appended tail is re-thinned as the pruned front
-	 * advances past it. Fixed-window shares have no live edge: no-op.
+	 * once it lands. COARSE_ZOOM is what keeps client memory constant on a
+	 * long-lived page: the skeleton re-thins to overview density as the pruned
+	 * front advances (the raw tail stays raw — the server's live tail is
+	 * zoom-independent), and fine detail lives only in the retained inner
+	 * window, never accreting in the skeleton. Fixed-window shares have no live
+	 * edge: no-op.
 	 */
-	topUpTail(zoom: number): void {
+	topUpTail(): void {
 		if (this.tEndMs !== null || this.coarse.length === 0 || this.tailLoading) return;
 		const nowMs = Date.now();
 		const from = Math.max(this.tStartMs, Math.min(nowMs - TAIL_SYNC_MAX_AGE_MS, this.lastServerTs));
@@ -285,17 +318,16 @@ export class LodTrackLoader {
 		this.tailCtl = ctl;
 		this.tailLoading = true;
 		this.opts
-			.fetchWindow(new Date(from), new Date(nowMs), Math.round(zoom), ctl.signal)
+			.fetchWindow(new Date(from), new Date(nowMs), COARSE_ZOOM, ctl.signal)
 			.then((res) => {
 				const fresh = res.positions.filter((p) => p.ts > from);
 				const respEnd = fresh.length ? fresh[fresh.length - 1].ts : from;
-				const splice = (arr: TrackPoint[]): TrackPoint[] => [
-					...arr.filter((p) => p.ts <= from),
+				this.coarse = [
+					...this.coarse.filter((p) => p.ts <= from),
 					...fresh,
-					...arr.filter((p) => p.ts > respEnd)
+					...this.coarse.filter((p) => p.ts > respEnd)
 				];
-				this.coarse = splice(this.coarse);
-				this.current = splice(this.current);
+				this.remerge();
 				if (respEnd > this.lastServerTs) this.lastServerTs = respEnd;
 				this.emit();
 			})

@@ -176,6 +176,9 @@ describe('requestVisible', () => {
 		const n = calls.length;
 		loader.requestVisible(90_000_000, 100_000_000, 15); // same bracket, inside window
 		loader.requestVisible(90_000_000, 100_000_000, 12); // coarser bracket, inside window
+		// The sliver just past the inner window is raw tail/appends — already the
+		// finest data, so it stays covered (slack), no refetch churn at LIVE.
+		loader.requestVisible(90_000_000, 110_000_000 + 30_000, 15);
 		await flush();
 		expect(calls.length).toBe(n);
 	});
@@ -221,12 +224,17 @@ describe('topUpTail', () => {
 		loader.appendLive(P(100_500_000));
 		loader.appendLive(P(101_000_000));
 
-		loader.topUpTail(14);
+		loader.topUpTail();
 		await flush();
 
 		// from = min(now - 1h, lastServerTs) = lastServerTs = the overview edge.
-		expect(calls[calls.length - 1].from).toBe(100_000_000);
-		expect(calls[calls.length - 1].to).toBe(110_000_000);
+		// Fetched at COARSE_ZOOM: the skeleton re-thins instead of accreting
+		// bracket-LOD rows — the client memory bound for long-lived pages.
+		expect(calls[calls.length - 1]).toMatchObject({
+			from: 100_000_000,
+			to: 110_000_000,
+			zoom: 4
+		});
 		// Hole filled, in-span append replaced by the DB rows, newest append kept.
 		expect(ts(latest())).toEqual([
 			0, 100_000_000, 100_200_000, 100_400_000, 100_600_000, 101_000_000
@@ -237,7 +245,7 @@ describe('topUpTail', () => {
 		const skel = [P(0), P(109_000_000)]; // edge 109M, now 110M, 1 h = 3.6M
 		const { loader, calls } = makeLoader((from) => (from === 0 ? skel : []));
 		await loader.loadOverview(new Date(0), null);
-		loader.topUpTail(14);
+		loader.topUpTail();
 		await flush();
 		expect(calls[calls.length - 1].from).toBe(110_000_000 - 3_600_000);
 	});
@@ -250,20 +258,39 @@ describe('topUpTail', () => {
 		await loader.loadOverview(new Date(0), null);
 		loader.requestInner(40_000_000, 15); // response ends mid-track (41M)
 		await flush();
-		loader.topUpTail(14);
+		loader.topUpTail();
 		await flush();
 		expect(calls[calls.length - 1].from).toBe(100_000_000); // still the true edge
 	});
 
 	it('no-op for a fixed-window share and before the overview landed', async () => {
 		const { loader, calls } = makeLoader(() => [P(0), P(1000)]);
-		loader.topUpTail(14); // nothing loaded yet
+		loader.topUpTail(); // nothing loaded yet
 		await flush();
 		expect(calls.length).toBe(0);
 		await loader.loadOverview(new Date(0), new Date(1000)); // viewTo set → no live edge
-		loader.topUpTail(14);
+		loader.topUpTail();
 		await flush();
 		expect(calls.length).toBe(1); // just the overview
+	});
+
+	it('does not downgrade the retained fine inner window in current', async () => {
+		const skel = [P(0), P(100_000_000)];
+		const fineRows = [P(96_000_000), P(97_000_000), P(98_000_000), P(99_000_000), P(100_000_000)];
+		const tail = [P(98_000_000), P(100_200_000)]; // coarse re-thin overlapping fine + tail
+		const { loader, calls, latest } = makeLoader((_f, _t, zoom) =>
+			zoom === 15 ? fineRows : calls.length > 1 ? tail : skel
+		);
+		await loader.loadOverview(new Date(0), null);
+		loader.requestInner(98_000_000, 15);
+		await flush();
+		loader.topUpTail();
+		await flush();
+		// The fine rows stay (never downgrade); only the span beyond them comes
+		// from the coarse-zoom top-up.
+		expect(ts(latest())).toEqual([
+			0, 96_000_000, 97_000_000, 98_000_000, 99_000_000, 100_000_000, 100_200_000
+		]);
 	});
 
 	it('an empty response leaves the track untouched', async () => {
@@ -271,7 +298,7 @@ describe('topUpTail', () => {
 		const { loader, latest } = makeLoader((from) => (from === 0 ? skel : []));
 		await loader.loadOverview(new Date(0), null);
 		loader.appendLive(P(100_500_000));
-		loader.topUpTail(14);
+		loader.topUpTail();
 		await flush();
 		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000]);
 	});

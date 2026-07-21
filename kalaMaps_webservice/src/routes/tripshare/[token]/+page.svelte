@@ -829,7 +829,7 @@
 			// at page load (and any WS outage) is only ever healed by this fetch, which
 			// also re-thins the raw appended tail as the pruned front advances.
 			if (!trackLoaded) void loadOverview();
-			else loader.topUpTail(mapZoom());
+			else loader.topUpTail();
 		}, POLL_MS);
 	}
 	function stopPoll(): void {
