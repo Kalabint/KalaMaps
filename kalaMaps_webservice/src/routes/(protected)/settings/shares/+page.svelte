@@ -26,6 +26,38 @@
 		return s.expired ? 'expired' : 'active';
 	}
 
+	// Prefill for the datetime-local editor, in browser-local wall-clock — the same tz the
+	// read-only Window column renders in (fmt uses the browser locale), so the editor
+	// shows the admin the same times they see in the row.
+	function toLocalInput(iso: string | null): string {
+		if (!iso) return '';
+		const d = new Date(iso);
+		if (isNaN(d.getTime())) return '';
+		const p = (n: number) => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+	}
+
+	// A datetime-local value is a naive wall-clock with no zone; new Date() reads it in the
+	// BROWSER's zone. Convert to an absolute ISO instant here, on the client, before it is
+	// posted — so the server stores the exact instant the admin picked regardless of the
+	// server's own timezone, and the value round-trips with the browser-local prefill/
+	// display above (an unedited save changes nothing).
+	const windowToIso = ({ formData }: { formData: FormData }) => {
+		for (const k of ['viewFrom', 'viewTo']) {
+			const v = String(formData.get(k) ?? '').trim();
+			if (v) formData.set(k, new Date(v).toISOString());
+		}
+	};
+
+	// Which row's window / validity is being edited (tokenHash), or null. Both editors
+	// reveal on demand — click the displayed value — instead of sitting in every row, so
+	// the table stays compact.
+	let editWindow: string | null = null;
+	let editValidity: string | null = null;
+	// Close the relevant editor once its submit succeeds (data reloads with the new value).
+	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
+	$: if (form && 'validitySet' in form && form.validitySet) editValidity = null;
+
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
 
@@ -139,6 +171,12 @@
 	{#if form && 'reactivated' in form && form.reactivated}
 		<p class="form-ok">Link reactivated.</p>
 	{/if}
+	{#if form && 'windowError' in form && form.windowError}
+		<p class="form-error">{form.windowError}</p>
+	{/if}
+	{#if form && 'windowSet' in form && form.windowSet}
+		<p class="form-ok">Window updated.</p>
+	{/if}
 
 	{#if data.shares.length === 0}
 		<p class="empty">No share links issued yet.</p>
@@ -171,28 +209,82 @@
 							</td>
 
 							<td class="window">
-								<span>{fmt(s.viewFrom)}</span>
-								<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+								{#if editWindow === s.tokenHash}
+									<form
+										method="POST"
+										action="?/setWindow"
+										use:enhance={windowToIso}
+										class="window-edit"
+									>
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<label>
+											<span>From</span>
+											<input
+												type="datetime-local"
+												name="viewFrom"
+												value={toLocalInput(s.viewFrom)}
+												required
+											/>
+										</label>
+										<label>
+											<span>To <em>(empty = live)</em></span>
+											<input type="datetime-local" name="viewTo" value={toLocalInput(s.viewTo)} />
+										</label>
+										<div class="window-actions">
+											<button type="submit" class="setvalidity">Save</button>
+											<button
+												type="button"
+												class="setvalidity"
+												on:click={() => (editWindow = null)}
+											>
+												Cancel
+											</button>
+										</div>
+									</form>
+								{:else}
+									<button
+										type="button"
+										class="cell-edit"
+										title="Click to edit the window"
+										on:click={() => (editWindow = s.tokenHash)}
+									>
+										<span>{fmt(s.viewFrom)}</span>
+										<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
+									</button>
+								{/if}
 							</td>
 
 							<td>
-								{#if s.expiresAt}
-									{fmt(s.expiresAt)}
+								{#if editValidity === s.tokenHash}
+									<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<select name="ttlSeconds" aria-label="Change validity">
+											<option value="">unlimited</option>
+											<option value="86400">1 day</option>
+											<option value="604800">7 days</option>
+											<option value="2592000">30 days</option>
+											<option value="7776000">90 days</option>
+											<option value="31536000">365 days</option>
+										</select>
+										<button type="submit" class="setvalidity">Set</button>
+										<button type="button" class="setvalidity" on:click={() => (editValidity = null)}
+											>Cancel</button
+										>
+									</form>
 								{:else}
-									<span class="eternal">unlimited</span>
+									<button
+										type="button"
+										class="cell-edit"
+										title="Click to change validity"
+										on:click={() => (editValidity = s.tokenHash)}
+									>
+										{#if s.expiresAt}
+											{fmt(s.expiresAt)}
+										{:else}
+											<span class="eternal">unlimited</span>
+										{/if}
+									</button>
 								{/if}
-								<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
-									<input type="hidden" name="tokenHash" value={s.tokenHash} />
-									<select name="ttlSeconds" aria-label="Change validity">
-										<option value="">unlimited</option>
-										<option value="86400">1 day</option>
-										<option value="604800">7 days</option>
-										<option value="2592000">30 days</option>
-										<option value="7776000">90 days</option>
-										<option value="31536000">365 days</option>
-									</select>
-									<button type="submit" class="setvalidity">Set</button>
-								</form>
 							</td>
 
 							<td class="num">
@@ -487,6 +579,62 @@
 		gap: 0.3rem;
 		align-items: center;
 		margin-top: 0.35rem;
+	}
+
+	/* Click-to-edit: the displayed value IS the trigger (window + validity), so no extra
+	   button eats a row. Looks like text; a dotted underline + hover marks it editable. */
+	.cell-edit {
+		display: inline-block;
+		max-width: 100%;
+		padding: 0.1rem 0.2rem;
+		margin: -0.1rem -0.2rem;
+		border: none;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		border-radius: 4px;
+		text-decoration: underline dotted var(--km-text-muted);
+		text-underline-offset: 3px;
+	}
+	.cell-edit:hover {
+		background: var(--km-surface-sunk);
+		text-decoration-color: var(--km-accent);
+	}
+	.cell-edit:focus-visible {
+		outline: 1px solid var(--km-accent);
+		outline-offset: 1px;
+	}
+	.window-edit {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.window-edit label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		font-size: 0.68rem;
+		color: var(--km-text-dim);
+	}
+	.window-edit label em {
+		font-style: normal;
+		color: var(--km-text-muted);
+	}
+	.window-edit input {
+		padding: 0.2rem 0.3rem;
+		font-size: 0.72rem;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+		color: var(--km-text-strong);
+		background: var(--km-surface-sunk);
+		color-scheme: dark; /* dark native datetime picker + indicator */
+	}
+	.window-actions {
+		display: flex;
+		gap: 0.3rem;
+		margin-top: 0.1rem;
 	}
 	.validity-edit select {
 		font-size: 0.72rem;
