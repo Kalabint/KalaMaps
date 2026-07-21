@@ -192,3 +192,80 @@ export async function allowedDeviceIds(
 	for (const b of block) allow.delete(b);
 	return allow;
 }
+
+// Bounded fan-out batch size: per-device REST reads run in groups of this many,
+// never one burst per fleet.
+const FETCH_BATCH = 8;
+
+/**
+ * A raw Traccar /positions row, narrowed to the fields the live-edge callers
+ * project from. Traccar sends far more per row (a big `attributes` blob ~5x this
+ * size); the callers keep only these. `speed` is in KNOTS (Traccar's unit) —
+ * callers convert (*1.852 → km/h).
+ */
+export interface TraccarPosition {
+	deviceId: number;
+	latitude: number;
+	longitude: number;
+	fixTime: string;
+	speed?: number;
+	course?: number;
+	altitude?: number;
+}
+
+/**
+ * Bounded-window position fetch — the ONE server-side Traccar read shared by the
+ * map's live-trail seed (/api/live-bridge) and the public /tripshare live edge
+ * (Leg C). It exists here, beside the relay resolvers, so the service token read
+ * off the resolved RelayTarget is sent as the Bearer and NEVER leaves the server.
+ *
+ * Fans the per-device reads out in batches of FETCH_BATCH so a large fleet never
+ * hits Traccar as one burst, and returns the raw rows flat (each caller projects
+ * to its own shape). Per-device failures degrade to an empty result for that
+ * device (logged) rather than failing the whole fetch.
+ *
+ * HARD RULE: the window is bounded ONLY by from/to — there is NEVER a `limit`
+ * param. Traccar's /api/positions ignores `limit` anyway, and an UNBOUNDED range
+ * (no from/to) once OOM-killed the Traccar JVM. from/to is the only safe bound,
+ * so callers MUST pass a real, bounded window.
+ */
+export async function fetchTraccarWindow(
+	relay: RelayTarget,
+	deviceIds: number[],
+	from: Date,
+	to: Date
+): Promise<TraccarPosition[]> {
+	const fromIso = from.toISOString();
+	const toIso = to.toISOString();
+
+	const fetchDevice = async (id: number): Promise<TraccarPosition[]> => {
+		try {
+			// NEVER a `limit` param — from/to is the only bound (an unbounded range
+			// once OOM-killed the Traccar JVM).
+			const url =
+				`${relay.restApiBase}/positions?deviceId=${id}` +
+				`&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
+			const res = await fetch(url, {
+				headers: { Authorization: `Bearer ${relay.serviceToken}`, Accept: 'application/json' }
+			});
+			if (!res.ok) return [];
+			const body = await res.json();
+			return Array.isArray(body) ? (body as TraccarPosition[]) : [];
+		} catch (err) {
+			// dependency-free module (single-file relay build): console, not $lib/logger.
+			console.warn(
+				`fetchTraccarWindow: device ${id} fetch failed:`,
+				err instanceof Error ? err.message : String(err)
+			);
+			return [];
+		}
+	};
+
+	// Bounded fan-out: batches of FETCH_BATCH, never the whole fleet at once.
+	const out: TraccarPosition[] = [];
+	for (let i = 0; i < deviceIds.length; i += FETCH_BATCH) {
+		const batch = await Promise.all(deviceIds.slice(i, i + FETCH_BATCH).map(fetchDevice));
+		for (const rows of batch) out.push(...rows);
+	}
+	return out;
+}

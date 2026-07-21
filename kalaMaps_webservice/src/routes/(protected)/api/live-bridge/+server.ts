@@ -2,10 +2,10 @@ import { json, type RequestEvent } from '@sveltejs/kit';
 import {
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
-	allowedDeviceIds
+	allowedDeviceIds,
+	fetchTraccarWindow
 } from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { logger } from '$lib/logger';
 
 /**
  * Live-trail bridge: the recent positions the map is blind to on load — newer
@@ -14,19 +14,21 @@ import { logger } from '$lib/logger';
  * device authz as the WS relay, service token never leaves the server) and
  * returned as one WS-shaped { positions } payload for the client trail seed.
  *
- * Purely visual: no DB writes — the loader fills the archive independently.
+ * Purely visual: no DB writes — the loader fills the archive independently. This
+ * pipeline-independence is the whole point: the trail comes STRAIGHT from
+ * Traccar, so a coverage gap in the loader/pruner pipeline can't dead the trail.
  *
  * Sizing envelope: <= 200 devices x 10 min x 1 fix/s ~ 120k points.
- * - window FIXED at 10 min ( /api/positions ignores `limit`; from/to is the
- *   only bound — an unbounded range once OOM-killed the Traccar JVM)
+ * - window FIXED at 10 min — the bounded from/to handed to fetchTraccarWindow,
+ *   which owns the no-`limit` / no-unbounded-range rule (see that helper)
  * - only devices with a fix inside the window (km_devices.last_fixtime) are
  *   fetched — offline/dead trackers cost nothing, admins included
- * - upstream fetches run in small batches, never one burst per fleet
+ * - the shared helper runs the upstream reads in bounded batches, never one
+ *   burst per fleet
  * - positions are projected to the four fields the trail needs (a raw Traccar
  *   position carries an attributes blob ~5x the size)
  */
 const BRIDGE_WINDOW_MIN = 10;
-const FETCH_BATCH = 8;
 
 interface BridgePosition {
 	deviceId: number;
@@ -59,41 +61,17 @@ export async function GET(event: RequestEvent) {
 	const deviceIds = r.rows.map((row) => parseInt(row.device_id));
 	if (deviceIds.length === 0) return json({ positions: [] });
 
-	const fetchDevice = async (id: number): Promise<BridgePosition[]> => {
-		try {
-			const url =
-				`${target.restApiBase}/positions?deviceId=${id}` +
-				`&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
-			const res = await fetch(url, {
-				headers: { Authorization: `Bearer ${target.serviceToken}`, Accept: 'application/json' }
-			});
-			if (!res.ok) return [];
-			const body = await res.json();
-			if (!Array.isArray(body)) return [];
-			return body.map((p) => ({
-				deviceId: p.deviceId,
-				latitude: p.latitude,
-				longitude: p.longitude,
-				fixTime: p.fixTime
-			}));
-		} catch (err) {
-			logger.warn('live-bridge: device fetch failed', {
-				deviceId: id,
-				message: err instanceof Error ? err.message : String(err)
-			});
-			return [];
-		}
-	};
-
-	// Bounded fan-out: batches of FETCH_BATCH, never the whole fleet at once.
-	const results: BridgePosition[][] = [];
-	for (let i = 0; i < deviceIds.length; i += FETCH_BATCH) {
-		results.push(...(await Promise.all(deviceIds.slice(i, i + FETCH_BATCH).map(fetchDevice))));
-	}
-
-	// One flat, time-ordered payload — the client seeds the trail from it.
-	const positions = results
-		.flat()
+	// Shared bounded-window Traccar fetch (batched fan-out, from/to-only bound —
+	// never a limit). Project to the four fields the trail seed needs, then one
+	// flat, time-ordered payload — the client seeds the trail from it.
+	const raw = await fetchTraccarWindow(target, deviceIds, from, to);
+	const positions: BridgePosition[] = raw
+		.map((p) => ({
+			deviceId: p.deviceId,
+			latitude: p.latitude,
+			longitude: p.longitude,
+			fixTime: p.fixTime
+		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
 	return json({ positions });
 }

@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
+import type { TraccarPosition } from '$lib/shared/relayDb';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -558,6 +559,35 @@ export function downsampleTail(rows: LodTrackPoint[], max: number): LodTrackPoin
 	for (let i = 0; i < rows.length; i += stride) out.push(rows[i]);
 	if (out[out.length - 1] !== rows[rows.length - 1]) out.push(rows[rows.length - 1]);
 	return out;
+}
+
+/**
+ * Project raw Traccar /positions rows (the /tripshare Leg C prefill) to
+ * LodTrackPoint, keeping ONLY fixes strictly newer than `afterTs`, ascending.
+ * Pure + unit-tested — the single Traccar→LodTrackPoint rule:
+ *   - speed is Traccar KNOTS → km/h (*1.852), the SAME conversion the DB legs
+ *     apply, so a mixed DB+Traccar tail is in one unit
+ *   - missing speed/course/altitude default to 0 (Traccar omits idle fields)
+ *   - fixTime → epoch-ms `ts`, which also drives the `> afterTs` filter, so the
+ *     prefill never re-adds a fix already in the tail (a bad/absent fixTime →
+ *     NaN, dropped by the same `>` test)
+ *
+ * `afterTs` is the ts of the LAST point already in the response after the DB
+ * tail append; since that point is itself clamped to the share's view_from, a
+ * `> afterTs` fix is always inside the share window too.
+ */
+export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): LodTrackPoint[] {
+	return raw
+		.map((p) => ({
+			ts: new Date(p.fixTime).getTime(),
+			lat: p.latitude,
+			lng: p.longitude,
+			speed: (p.speed ?? 0) * 1.852,
+			course: p.course ?? 0,
+			alt: p.altitude ?? 0
+		}))
+		.filter((p) => p.ts > afterTs)
+		.sort((a, b) => a.ts - b.ts);
 }
 
 /**
