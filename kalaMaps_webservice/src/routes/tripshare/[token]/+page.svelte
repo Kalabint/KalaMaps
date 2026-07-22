@@ -215,7 +215,9 @@
 
 	// ── Deck.GL layers (same speed→turbo colouring as trip-replay) ─────────────
 	// Each segment carries `idx` (its start-fix back-reference) for click-to-scrub.
-	const pathSegments = $derived(buildTrackSegments(positions));
+	// maxSegLenDeg is the chord gate (see buildTrackSegments), set on camera settle.
+	let maxSegLenDeg = $state(Infinity);
+	const pathSegments = $derived(buildTrackSegments(positions, maxSegLenDeg));
 
 	/** Click a route segment → move the playhead to its nearest endpoint (the
 	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
@@ -859,6 +861,10 @@
 	function refineVisible(): void {
 		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
+		// Chord gate threshold: 2× the viewport diagonal, refreshed per settle —
+		// see buildTrackSegments. Set even when the refine below no-ops, so the
+		// gate tracks the camera, not the fetch.
+		maxSegLenDeg = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
 		loader.requestVisible(
 			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
 			mapZoom()

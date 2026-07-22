@@ -29,17 +29,41 @@ export interface TrackSegment {
 
 /** Positions → one feature per gap between consecutive fixes; fewer than two
  *  fixes yields no segments. Each `idx` indexes the segment's START fix — the
- *  contract nearestEndpointIndex depends on. */
-export function buildTrackSegments(positions: TrackPoint[]): TrackSegment[] {
+ *  contract nearestEndpointIndex depends on.
+ *
+ *  `maxSegLenDeg` is the chord gate: a segment longer than this (raw planar
+ *  degrees) is skipped. A coarse-LOD chord whose endpoints are far off-screen
+ *  (a 72 km — or 1500 km — straight line through a 6 km viewport) is a lie at
+ *  that zoom: when a viewport patch covers the view, the true in-view geometry
+ *  was already returned and drawn, so what the chord claims is elsewhere.
+ *  Pages pass a multiple of the viewport diagonal, refreshed on camera settle;
+ *  raw-degree lengths are fine because the gate separates ~10× scales, not
+ *  edges. Skipping (not splitting) preserves every surviving segment's `idx`,
+ *  so click-to-scrub resolves unchanged; a suppressed chord is simply not a
+ *  click target — which is the point. */
+export function buildTrackSegments(
+	positions: TrackPoint[],
+	maxSegLenDeg = Infinity
+): TrackSegment[] {
 	if (positions.length < 2) return [];
-	return positions.slice(0, -1).map((p, i) => ({
-		idx: i,
-		path: [
-			[p.lng, p.lat],
-			[positions[i + 1].lng, positions[i + 1].lat]
-		],
-		speed: p.speed
-	}));
+	const maxSq = maxSegLenDeg === Infinity ? Infinity : maxSegLenDeg * maxSegLenDeg;
+	const out: TrackSegment[] = [];
+	for (let i = 0; i < positions.length - 1; i++) {
+		const p = positions[i];
+		const q = positions[i + 1];
+		const dLng = q.lng - p.lng;
+		const dLat = q.lat - p.lat;
+		if (dLng * dLng + dLat * dLat > maxSq) continue;
+		out.push({
+			idx: i,
+			path: [
+				[p.lng, p.lat],
+				[q.lng, q.lat]
+			],
+			speed: p.speed
+		});
+	}
+	return out;
 }
 
 /**

@@ -309,7 +309,9 @@
 	const TRAIL_LEN = 120;
 
 	// Shared {idx, path, speed} builder; this page overlays past/future colouring.
-	$: pathSegments = buildTrackSegments(positions).map((s) => ({
+	// maxSegLenDeg is the chord gate (see buildTrackSegments), set on camera settle.
+	let maxSegLenDeg = Infinity;
+	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).map((s) => ({
 		...s,
 		isPast: s.idx < currentIndex
 	}));
@@ -437,6 +439,10 @@
 	function refineVisible(): void {
 		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
+		// Chord gate threshold: 2× the viewport diagonal, refreshed per settle —
+		// see buildTrackSegments. Set even when the refine below no-ops, so the
+		// gate tracks the camera, not the fetch.
+		maxSegLenDeg = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
 		loader.requestVisible(
 			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
 			mapZoom()
