@@ -28,10 +28,6 @@
 	import type { SessionUser } from '$lib/types';
 
 	type Position = TrackPoint;
-	// The shared {idx, path, speed} segment plus this page's past/future flag.
-	interface PathSegment extends TrackSegment {
-		isPast: boolean;
-	}
 	interface LayerConfig {
 		minZoom: number;
 		maxZoom: number;
@@ -308,13 +304,14 @@
 	// ── Layer config ──────────────────────────────────────────────────────────
 	const TRAIL_LEN = 120;
 
-	// Shared {idx, path, speed} builder; this page overlays past/future colouring.
-	// maxSegLenDeg is the chord gate (see buildTrackSegments), set on camera settle.
+	// Shared {idx, path, speed} builder. maxSegLenDeg is the chord gate (see
+	// buildTrackSegments), set on camera settle. Past/future colouring is NOT baked
+	// into the segments here — it lives in the getColor accessor keyed on
+	// currentIndex through updateTriggers, so a playback frame RECOLOURS without
+	// rebuilding the segment array. Rebuilding it per frame was O(positions)
+	// allocation at 60 fps over a whole corridor — the play-mode lag and OOM.
 	let maxSegLenDeg = Infinity;
-	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).map((s) => ({
-		...s,
-		isPast: s.idx < currentIndex
-	}));
+	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg);
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
@@ -334,10 +331,12 @@
 						visible: true,
 						props: {
 							data: pathSegments,
-							getPath: (d: PathSegment) => d.path,
-							getColor: (d: PathSegment) => {
+							getPath: (d: TrackSegment) => d.path,
+							// isPast read live from currentIndex here (not baked into the
+							// segment), re-run by the updateTrigger below without a rebuild.
+							getColor: (d: TrackSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
-								return d.isPast ? [r, g, b, 180] : [r, g, b, 50];
+								return d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
 							},
 							getWidth: 3,
 							widthMinPixels: 2,
@@ -352,9 +351,11 @@
 						type: 'PathLayer',
 						visible: true,
 						props: {
-							data: pathSegments.slice(trailStart, currentIndex),
-							getPath: (d: PathSegment) => d.path,
-							getColor: (d: PathSegment) => {
+							// By idx, not a plain slice: the chord gate drops segments, so array
+							// position no longer equals the fix index trailStart/currentIndex are in.
+							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
+							getPath: (d: TrackSegment) => d.path,
+							getColor: (d: TrackSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
 								return [r, g, b, 255];
 							},
