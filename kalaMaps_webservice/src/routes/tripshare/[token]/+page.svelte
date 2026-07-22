@@ -62,6 +62,11 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
+	// The coarse skeleton — stable across viewport/playhead patch merges (only an
+	// overview load, live append, or tail sync replaces it). Trip-level summaries
+	// derive from this, not `positions`, so a viewport refine landing every ~1.5 s
+	// during playback does not re-run O(N) haversine/scans over the whole track.
+	let basePositions = $state<Pos[]>([]);
 	// Trip distance (km) from the server's odometer delta over the whole share window —
 	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
 	// first /track response, or when the window carries no odometer (→ point-sum fallback).
@@ -106,7 +111,10 @@
 
 	// ── Derived data ──────────────────────────────────────────────────────────
 	const latest = $derived(positions.length ? positions[positions.length - 1] : null);
-	const maxSpeed = $derived(Math.max(1, ...positions.map((p) => p.speed)));
+	// From the stable base (a reduce, not `Math.max(...spread)` — the spread stack-
+	// overflows on a large array). The color scale barely shifts when a detail patch
+	// reveals a slightly faster point, so the overview max is the right anchor.
+	const maxSpeed = $derived(basePositions.reduce((m, p) => Math.max(m, p.speed), 1));
 
 	// ── Timeline ↔ position ─────────────────────────────────────────────────────
 	// Domain = the fix time-range [first fix … latest fix]; the latest fix is the
@@ -187,23 +195,26 @@
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
+	// Trip summary over the stable base — a mid-track viewport patch must not re-run
+	// this O(N) haversine loop. The base carries the trip's true first/last fix
+	// (queryLodTrack's endpoint anchors), so the duration and extent are exact.
 	const stats = $derived.by(() => {
-		if (positions.length === 0) return null;
+		if (basePositions.length === 0) return null;
 		let dist = 0;
 		let sumSpeed = 0;
 		let maxSp = 0;
-		for (let i = 0; i < positions.length; i++) {
-			const p = positions[i];
+		for (let i = 0; i < basePositions.length; i++) {
+			const p = basePositions[i];
 			sumSpeed += p.speed;
 			if (p.speed > maxSp) maxSp = p.speed;
-			if (i > 0) dist += haversineKm(positions[i - 1], p);
+			if (i > 0) dist += haversineKm(basePositions[i - 1], p);
 		}
 		return {
 			// Prefer the odometer figure; the haversine `dist` is the fallback when the
 			// window has no odometer (older data), and it is a zoom-dependent underestimate.
 			distanceKm: serverDistanceKm ?? dist,
-			durationMs: positions[positions.length - 1].ts - positions[0].ts,
-			avgSpeed: sumSpeed / positions.length,
+			durationMs: basePositions[basePositions.length - 1].ts - basePositions[0].ts,
+			avgSpeed: sumSpeed / basePositions.length,
 			maxSpeed: maxSp
 		};
 	});
@@ -292,10 +303,12 @@
 	);
 
 	// ── Elevation + speed graph ──────────────────────────────────────────────────
-	// Split so panning (which only moves the zoom window) never re-runs the per-point
-	// haversine: `graphBase` = cumulative distance + full x-domain, recomputed only
-	// when `positions` changes; `graphData` = the WINDOWED polylines + axis range for
-	// the current zoom, recomputed on zoom/pan.
+	// A whole-trip profile, so it reads the stable coarse base (not `positions`): a
+	// viewport patch adds sub-pixel mid-track detail the graph can't show anyway, and
+	// re-running its haversine on every patch is the playback hitch. Split so panning
+	// (which only moves the zoom window) never re-runs the per-point haversine:
+	// `graphBase` = cumulative distance + full x-domain, recomputed only when the base
+	// changes; `graphData` = the WINDOWED polylines + axis range, recomputed on zoom/pan.
 	//
 	// The zoom window is held in DISPLAYED-x units — cumulative km when the track has
 	// real distance, else point index. null = auto full range, so an un-zoomed graph
@@ -305,12 +318,12 @@
 	const isGraphZoomed = $derived(zoomLo !== null || zoomHi !== null);
 
 	const graphBase = $derived.by(() => {
-		const n = positions.length;
+		const n = basePositions.length;
 		if (n < 2) return null;
 		const xs = new Array<number>(n);
 		let cum = 0;
 		for (let i = 0; i < n; i++) {
-			if (i > 0) cum += haversineKm(positions[i - 1], positions[i]);
+			if (i > 0) cum += haversineKm(basePositions[i - 1], basePositions[i]);
 			xs[i] = cum;
 		}
 		const totalKm = cum;
@@ -358,10 +371,10 @@
 		let maxAlt = -Infinity;
 		let maxSp = 0;
 		for (let i = iLo; i <= iHi; i++) {
-			const a = positions[i].alt;
+			const a = basePositions[i].alt;
 			if (a < minAlt) minAlt = a;
 			if (a > maxAlt) maxAlt = a;
-			if (positions[i].speed > maxSp) maxSp = positions[i].speed;
+			if (basePositions[i].speed > maxSp) maxSp = basePositions[i].speed;
 		}
 		if (!Number.isFinite(minAlt)) {
 			minAlt = 0;
@@ -378,8 +391,8 @@
 		let spLine = '';
 		for (let i = iLo; i <= iHi; i++) {
 			const sep = i > iLo ? ' ' : '';
-			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(positions[i].alt).toFixed(1)}`;
-			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(positions[i].speed).toFixed(1)}`;
+			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(basePositions[i].alt).toFixed(1)}`;
+			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(basePositions[i].speed).toFixed(1)}`;
 		}
 		return {
 			W: GRAPH_W,
@@ -1043,8 +1056,9 @@
 					serverDistanceKm = body.metadata.distanceKm;
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
-			onData: (pos) => {
+			onData: (pos, _det, base) => {
 				positions = pos;
+				basePositions = base;
 				now = Date.now();
 			}
 		});

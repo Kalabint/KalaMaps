@@ -250,7 +250,14 @@ export class LodTrackLoader {
 				signal: AbortSignal,
 				bbox?: Rect
 			) => Promise<LodResult>;
-			onData: (positions: TrackPoint[], detail: string) => void;
+			// `base` is the coarse skeleton — a stable reference across viewport- and
+			// playhead-patch emits (only loadOverview/appendLive/topUpTail replace it).
+			// Trip-level summaries (total distance, max speed, the overview graph) that
+			// a mid-track detail patch does not materially change should derive from
+			// `base`, not the merged `positions`, so a viewport refine that lands every
+			// ~1.5 s does not re-run O(N) haversine/scans over the whole multi-year
+			// track (the tripshare playback hitch).
+			onData: (positions: TrackPoint[], detail: string, base: TrackPoint[]) => void;
 			pointBudget?: number;
 		}
 	) {
@@ -273,7 +280,7 @@ export class LodTrackLoader {
 	}
 
 	private emit(): void {
-		this.opts.onData(this.current, this.detail);
+		this.opts.onData(this.current, this.detail, this.coarse);
 	}
 
 	/** current = coarse (minus every patch's island intervals) merged with every

@@ -96,6 +96,12 @@
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
+	// The coarse skeleton — a stable reference across viewport/playhead patch merges
+	// (only overview/append/tail replace it). Trip summaries (distance, avg, max
+	// speed) derive from this so a viewport refine does not re-run O(N) over the
+	// whole track. Assigned only when the reference changes: a plain `$:` invalidates
+	// on any assignment, so re-assigning the same array every emit would defeat it.
+	let basePositions: Position[] = [];
 	let loading = false;
 	let loadError = '';
 	let maxSpeed = 1;
@@ -125,10 +131,16 @@
 			const body = await res.json();
 			return { positions: body.positions, detail: body.metadata.detail };
 		},
-		onData: (pos, det) => {
+		onData: (pos, det, base) => {
 			positions = pos;
 			detail = det;
-			maxSpeed = maxSpeedOf(pos);
+			// Only when the skeleton actually changed (structural emit) — a viewport/
+			// playhead patch emit reuses the same `base` reference, and re-assigning it
+			// would re-trigger the O(N) summary reactives (totalDistanceKm/avgSpeed).
+			if (base !== basePositions) {
+				basePositions = base;
+				maxSpeed = maxSpeedOf(base);
+			}
 			snapToTimestamp(playheadTs);
 		}
 	});
@@ -279,13 +291,15 @@
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 
+	// Over the stable base, not `positions` — a viewport patch must not re-run this
+	// O(N) haversine. The base carries the trip's true endpoints, so the total is exact.
 	$: totalDistanceKm = (() => {
-		if (positions.length < 2) return 0;
+		if (basePositions.length < 2) return 0;
 		let d = 0;
-		for (let i = 1; i < positions.length; i++) {
+		for (let i = 1; i < basePositions.length; i++) {
 			const R = 6371,
-				a = positions[i],
-				b = positions[i - 1];
+				a = basePositions[i],
+				b = basePositions[i - 1];
 			const dLat = ((a.lat - b.lat) * Math.PI) / 180;
 			const dLng = ((a.lng - b.lng) * Math.PI) / 180;
 			const s =
@@ -298,8 +312,8 @@
 		return d;
 	})();
 
-	$: avgSpeed = positions.length
-		? positions.reduce((s, p) => s + p.speed, 0) / positions.length
+	$: avgSpeed = basePositions.length
+		? basePositions.reduce((s, p) => s + p.speed, 0) / basePositions.length
 		: 0;
 
 	// ── Layer config ──────────────────────────────────────────────────────────

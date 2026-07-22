@@ -63,6 +63,7 @@ function makeLoader(
 ) {
 	const calls: Call[] = [];
 	let latest: TrackPoint[] = [];
+	let lastBase: TrackPoint[] = [];
 	const loader = new LodTrackLoader({
 		layerConfig: LC,
 		pointBudget,
@@ -70,11 +71,12 @@ function makeLoader(
 			calls.push({ from: from.getTime(), to: to.getTime(), zoom, bbox });
 			return { positions: handler(from.getTime(), to.getTime(), zoom, bbox), detail: '' };
 		},
-		onData: (p) => {
+		onData: (p, _detail, base) => {
 			latest = p;
+			lastBase = base;
 		}
 	});
-	return { loader, calls, latest: () => latest };
+	return { loader, calls, latest: () => latest, base: () => lastBase };
 }
 
 // Rects far enough apart that neither's 2× inflation contains the other.
@@ -300,6 +302,22 @@ describe('requestVisible — patch model', () => {
 		loader.requestVisible(rectAt(0), 15); // remerge rebuilds current from coarse + patch
 		await flush();
 		expect(ts(latest())).toContain(100_500_000);
+	});
+
+	it('11: the emitted base is a stable ref across viewport patches, new ref on structural change', async () => {
+		// The trip-summary deriveds key on this ref — if a viewport patch changed it,
+		// they would re-run O(N) on every refine (the playback hitch this fix removes).
+		const { loader, base } = makeLoader((_f, _t, _z, bbox) => (bbox ? [P(15_000_000)] : skel));
+		await loader.loadOverview(new Date(0), null);
+		const base0 = base();
+		expect(base0.length).toBe(skel.length);
+
+		loader.requestVisible(rectAt(0), 15); // viewport patch merges
+		await flush();
+		expect(base()).toBe(base0); // same coarse reference — summaries stay put
+
+		loader.appendLive(P(210_000_000)); // structural: extends the skeleton
+		expect(base()).not.toBe(base0); // new reference — summaries recompute
 	});
 });
 
