@@ -12,7 +12,7 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
 		buildTrackSegments,
 		nearestEndpointIndex,
@@ -117,11 +117,11 @@
 	// machinery as /tripshare); this page only supplies its endpoint + sink.
 	const loader = new LodTrackLoader({
 		layerConfig: data.layerConfig,
-		fetchWindow: async (from, to, zoom, signal) => {
+		fetchWindow: async (from, to, zoom, signal, bbox) => {
 			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
 			if (!ref) throw new Error('No device selected');
 			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
 				{ credentials: 'include', signal }
 			);
 			if (!res.ok) throw new Error(await res.text());
@@ -431,19 +431,16 @@
 		};
 	}
 
-	// Segment-based visible span (visibleSpanTs), so criss-crossing lines whose
+	// Server-side exact-geometry visibility (bbox), so criss-crossing lines whose
 	// points all sit outside a tight zoom still refine.
 	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
 	function refineVisible(): void {
-		if (!map || positions.length === 0) return;
+		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		const span = visibleSpanTs(positions, {
-			west: b.getWest(),
-			south: b.getSouth(),
-			east: b.getEast(),
-			north: b.getNorth()
-		});
-		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
+		loader.requestVisible(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			mapZoom()
+		);
 	}
 
 	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
@@ -475,6 +472,9 @@
 		if (targetIdx === null) return;
 		playheadTs = positions[targetIdx].ts;
 		snapToTimestamp(playheadTs);
+		// Load fine detail around the clicked spot when it falls outside the loaded
+		// window — the same idiom the timeline slider uses.
+		if (loader.isOutsideInner(playheadTs)) loader.requestInner(playheadTs, mapZoom());
 	}
 
 	function fmtTime(ts: number) {

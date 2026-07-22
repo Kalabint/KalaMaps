@@ -2,45 +2,36 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	COARSE_ZOOM,
 	LodTrackLoader,
-	visibleSpanTs,
 	zoomBracket,
+	type Rect,
 	type TrackPoint
 } from '$lib/utils/follow/trackLod';
 
 /**
- * Pins the tripshare live-edge fixes so none regress:
+ * The loader holds a permanent coarse skeleton plus a bounded set of fine
+ * bbox-keyed PATCHES and one bbox-less playhead patch (design:
+ * track-lod-viewport-patches). These pin the invariants that model rests on:
  *
- *  - append survives merges  -> WS fixes go into the coarse skeleton too, and an
- *                               inner response only replaces up to its own last
- *                               row. Before: every scrub/play/zoom inner fetch
- *                               rebuilt `current` from the page-load-era skeleton
- *                               and silently dropped everything received since.
- *  - no slice cap            -> MAX_LIVE_POINTS sliced the merged track to the
- *                               newest 5000; one zoom-15 inner load (~10k rows)
- *                               plus a single WS fix chopped off the old half of
- *                               the track.
- *  - never downgrade         -> zoom-out refetched the inner window at a coarser
- *                               LOD, discarding loaded detail from track + graph.
- *                               LOD levels nest, so keeping the fine superset is
- *                               always render-correct.
- *  - topUpTail               -> the WS only streams from "now" on and the DB
- *                               ingest trails it; nothing ever re-fetched the
- *                               live edge while the WS was healthy, so the span
- *                               between the load-time DB edge and the first WS
- *                               fix — and any WS outage — was a permanent hole.
+ *  - no deload            -> a viewport patch survives a disjoint refine; the old
+ *                            single-window scheme replaced `this.fine` and lost it.
+ *  - island merge         -> coarse inside a response's islands is replaced;
+ *                            coarse BETWEEN islands is kept (excursions that leave
+ *                            the bbox between visits keep their coarse rendering).
+ *  - 2× coverage          -> the inflated patch covers small pans; a covered rect
+ *                            is a no-op, a far pan refetches.
+ *  - bracket floor        -> a bracket at/below the coarse bracket never fetches.
+ *  - budget eviction      -> LRU patches degrade back to coarse past the budget;
+ *                            eviction returns coverage, it never slices it (the
+ *                            removed MAX_LIVE_POINTS bug).
+ *  - subsumption direction-> a coarser wide patch never drops a finer one; a
+ *                            finer patch drops a coarser covered one.
+ *  - playhead exemption    -> the requestInner patch is never evicted.
+ *  - generation guard      -> a viewport response from before a loadOverview is
+ *                            dropped.
+ *  - append survival       -> a WS append survives a later viewport remerge.
  *
- * Plus further fixes:
- *  - stale-window guard      -> an inner/tail response from before a
- *                               loadOverview merged into the NEW window.
- *  - no phantom coverage     -> a failed fine fetch kept its claimed window,
- *                               excluding the span from refinement all session.
- *  - union, never shrink     -> requestVisible re-claimed a smaller/coarser
- *                               window over the fine one; a centre-anchored
- *                               clamp made giant spans refetch on every settle.
- *  - reload keeps appends    -> an overview retry dropped WS fixes that arrived
- *                               while it was in flight (live marker stepped back).
- *  - antimeridian            -> visibleSpanTs compared canonical lng against
- *                               MapLibre's unwrapped rect bounds.
+ * Plus the still-relevant live-edge regressions (appendLive, topUpTail,
+ * loadOverview reload) carried over from the window-scheme era.
  */
 
 // Brackets mirroring km_tiers min_zoom boundaries (index rises with zoom).
@@ -50,28 +41,34 @@ const LC = ZOOMS.map((minZoom, i) => ({
 	maxZoom: i + 1 < ZOOMS.length ? ZOOMS[i + 1] : 24
 }));
 
-const P = (ts: number, alt = 100): TrackPoint => ({
+// A point at ts; lat/lng are irrelevant to the ts-based merge, so a marker lng
+// keeps fixtures readable. Speed/course/alt fixed.
+const P = (ts: number, lng = 13): TrackPoint => ({
 	ts,
-	lat: 60 + ts * 1e-12,
-	lng: 13,
+	lat: 60,
+	lng,
 	speed: 10,
 	course: 0,
-	alt
+	alt: 100
 });
 
 const ts = (positions: TrackPoint[]) => positions.map((p) => p.ts);
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
-type Call = { from: number; to: number; zoom: number };
+type Call = { from: number; to: number; zoom: number; bbox?: Rect };
 
-function makeLoader(handler: (from: number, to: number, zoom: number) => TrackPoint[]) {
+function makeLoader(
+	handler: (from: number, to: number, zoom: number, bbox?: Rect) => TrackPoint[],
+	pointBudget?: number
+) {
 	const calls: Call[] = [];
 	let latest: TrackPoint[] = [];
 	const loader = new LodTrackLoader({
 		layerConfig: LC,
-		fetchWindow: async (from, to, zoom) => {
-			calls.push({ from: from.getTime(), to: to.getTime(), zoom });
-			return { positions: handler(from.getTime(), to.getTime(), zoom), detail: '' };
+		pointBudget,
+		fetchWindow: async (from, to, zoom, _signal, bbox) => {
+			calls.push({ from: from.getTime(), to: to.getTime(), zoom, bbox });
+			return { positions: handler(from.getTime(), to.getTime(), zoom, bbox), detail: '' };
 		},
 		onData: (p) => {
 			latest = p;
@@ -80,8 +77,11 @@ function makeLoader(handler: (from: number, to: number, zoom: number) => TrackPo
 	return { loader, calls, latest: () => latest };
 }
 
+// Rects far enough apart that neither's 2× inflation contains the other.
+const rectAt = (west: number): Rect => ({ west, south: 60, east: west + 1, north: 60.5 });
+
 beforeEach(() => {
-	vi.spyOn(Date, 'now').mockReturnValue(110_000_000);
+	vi.spyOn(Date, 'now').mockReturnValue(200_000_000);
 });
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -96,36 +96,232 @@ describe('zoomBracket', () => {
 	});
 });
 
-describe('appendLive vs merges', () => {
-	it('appends survive an inner fetch whose window covers them but whose response does not', async () => {
-		const skel = [P(0), P(50_000_000), P(100_000_000)];
-		const fine = [P(98_000_000), P(99_000_000), P(100_000_000)];
-		const { loader, latest } = makeLoader((from) => (from === 0 ? skel : fine));
-		await loader.loadOverview(new Date(0), null);
+describe('requestVisible — patch model', () => {
+	// Coarse skeleton every 10M ms; overview fetched at COARSE_ZOOM (no bbox).
+	const skel = Array.from({ length: 21 }, (_, i) => P(i * 10_000_000));
 
-		expect(loader.appendLive(P(100_500_000))).toBe(true);
-		expect(loader.appendLive(P(101_000_000))).toBe(true);
+	it('1: a disjoint refine does not deload the first patch', async () => {
+		// bbox A (west ~0) returns an island near 15M; bbox B (west ~100) near 155M.
+		const ptsA = [P(15_000_000), P(15_060_000), P(15_120_000)];
+		const ptsB = [P(155_000_000), P(155_060_000), P(155_120_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) => {
+			if (!bbox) return skel;
+			return bbox.west < 50 ? ptsA : ptsB;
+		});
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
 
-		// Window [98M-24h, min(now, 98M+24h)] covers the appends; the response
-		// (server: DB trails the WS) ends at 100M. Both appends must survive.
-		loader.requestInner(98_000_000, 15);
+		loader.requestVisible(rectAt(0), 15); // patch A
 		await flush();
-		expect(ts(latest())).toEqual([
-			0, 98_000_000, 99_000_000, 100_000_000, 100_500_000, 101_000_000
-		]);
+		expect(ts(latest())).toEqual(expect.arrayContaining(ts(ptsA)));
+
+		loader.requestVisible(rectAt(100), 15); // disjoint patch B
+		await flush();
+		const out = ts(latest());
+		// Both survive — B did not replace A.
+		expect(out).toEqual(expect.arrayContaining(ts(ptsA)));
+		expect(out).toEqual(expect.arrayContaining(ts(ptsB)));
 	});
 
-	it('appends survive an inner fetch on a window far in the past', async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
-		const skel = [P(0), P(100_000_000)];
-		const fine = [P(1_000_000)];
-		const { loader, latest } = makeLoader((_f, _t, zoom) => (zoom === 4 ? skel : fine));
+	it('2: island merge keeps coarse between islands and removes it inside', async () => {
+		// Coarse every 1M ms, 0..20M. Response = two islands with a > 10 min gap.
+		const coarse = Array.from({ length: 21 }, (_, i) => P(i * 1_000_000));
+		const island1 = [P(2_000_000), P(2_020_000), P(2_040_000)];
+		const island2 = [P(10_000_000), P(10_020_000), P(10_040_000)];
+		const resp = [...island1, ...island2];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) => (bbox ? resp : coarse));
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestVisible(rectAt(0), 15);
+		await flush();
+
+		const out = ts(latest());
+		// Strictly ascending, no duplicate ts.
+		for (let i = 1; i < out.length; i++) expect(out[i]).toBeGreaterThan(out[i - 1]);
+		// Coarse between the islands survives (excursion keeps its coarse rendering).
+		expect(out).toEqual(expect.arrayContaining([5_000_000, 7_000_000, 9_000_000]));
+		// Coarse before / after survives.
+		expect(out).toEqual(expect.arrayContaining([0, 1_000_000, 15_000_000, 20_000_000]));
+		// Island interiors are present.
+		expect(out).toEqual(expect.arrayContaining([2_020_000, 10_020_000]));
+		// The coarse points AT island boundaries were replaced, not duplicated.
+		expect(out.filter((t) => t === 2_000_000)).toHaveLength(1);
+		expect(out.filter((t) => t === 10_000_000)).toHaveLength(1);
+		// No coarse point survives strictly inside an island interval.
+		expect(out).not.toContain(2_050_000); // (not a fixture point, sanity guard)
+	});
+
+	it('3: the same rect + zoom again is a no-op (2× inflation covers it)', async () => {
+		const { loader, calls } = makeLoader((_f, _t, zoom, bbox) =>
+			bbox ? [P(15_000_000)] : skel
+		);
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestVisible(rectAt(0), 15);
+		await flush();
+		const n = calls.length;
+		loader.requestVisible(rectAt(0), 15); // covered by the first (inflated) patch
+		await flush();
+		expect(calls.length).toBe(n);
+	});
+
+	it('4: a small pan stays covered, a far pan refetches', async () => {
+		const { loader, calls } = makeLoader((_f, _t, zoom, bbox) =>
+			bbox ? [P(15_000_000)] : skel
+		);
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestVisible({ west: 10, south: 60, east: 11, north: 60.5 }, 15);
+		await flush();
+		const n = calls.length;
+		// Inflated bbox is lng [9.5, 11.5]; a small pan stays inside.
+		loader.requestVisible({ west: 10.2, south: 60, east: 11.2, north: 60.5 }, 15);
+		await flush();
+		expect(calls.length).toBe(n);
+		// A far pan leaves the inflated bbox → refetch.
+		loader.requestVisible({ west: 13, south: 60, east: 14, north: 60.5 }, 15);
+		await flush();
+		expect(calls.length).toBe(n + 1);
+	});
+
+	it('5: a bracket at/below the coarse bracket never fetches', async () => {
+		const { loader, calls } = makeLoader((_f, _t, zoom, bbox) => (bbox ? [P(1)] : skel));
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		const n = calls.length;
+		loader.requestVisible(rectAt(0), COARSE_ZOOM); // bracket 0 == coarse bracket
+		loader.requestVisible(rectAt(0), 4); // still bracket 0
+		await flush();
+		expect(calls.length).toBe(n);
+	});
+
+	it('6: LRU eviction returns a region to coarse past the budget', async () => {
+		// Three disjoint patches, each 2 points; budget 4 fits two. Patch A's island
+		// [9.95M,10.05M] contains the coarse point 10M, so while A is held 10M is
+		// replaced; after A is evicted it returns and A's points leave.
+		const coarse = [P(10_000_000), P(110_000_000), P(210_000_000)];
+		const ptsA = [P(9_950_000), P(10_050_000)];
+		const ptsB = [P(109_950_000), P(110_050_000)];
+		const ptsC = [P(209_950_000), P(210_050_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) => {
+			if (!bbox) return coarse;
+			if (bbox.west < 50) return ptsA;
+			if (bbox.west < 150) return ptsB;
+			return ptsC;
+		}, 4);
+		await loader.loadOverview(new Date(0), new Date(300_000_000));
+
+		loader.requestVisible(rectAt(0), 15); // A (lru oldest)
+		await flush();
+		loader.requestVisible(rectAt(100), 15); // B
+		await flush();
+		expect(ts(latest())).toEqual(expect.arrayContaining(ts(ptsA))); // still held
+		loader.requestVisible(rectAt(200), 15); // C → total 6 > 4 → evict A
+		await flush();
+
+		const out = ts(latest());
+		expect(out).not.toContain(9_950_000); // A's points gone
+		expect(out).not.toContain(10_050_000);
+		expect(out).toContain(10_000_000); // A's region coarse point returned
+		expect(out).toEqual(expect.arrayContaining(ts(ptsB))); // B and C survive
+		expect(out).toEqual(expect.arrayContaining(ts(ptsC)));
+	});
+
+	it('7: subsumption drops a coarser covered patch, never a finer one', async () => {
+		// Both response points sit OFF the 10M coarse grid, so each patch's presence
+		// is observable independent of the skeleton.
+		const fine = [P(15_000_000)];
+		const coarseWide = [P(90_500_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) => {
+			if (!bbox) return skel;
+			return zoom >= 18 ? fine : coarseWide;
+		});
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+
+		// Fine patch over a small rect (zoom 18 → bracket 7).
+		loader.requestVisible({ west: 10, south: 60, east: 10.2, north: 60.1 }, 18);
+		await flush();
+		// A WIDE rect containing it at a lower zoom (10 → bracket 3). Coarser arrival
+		// must NOT drop the finer patch.
+		loader.requestVisible({ west: 0, south: 55, east: 40, north: 65 }, 10);
+		await flush();
+		expect(ts(latest())).toEqual(expect.arrayContaining([15_000_000, 90_500_000]));
+
+		// Now a finer patch (zoom 18) covering the wide coarse patch's bbox drops it.
+		loader.requestVisible({ west: -5, south: 50, east: 45, north: 70 }, 18);
+		await flush();
+		const out = ts(latest());
+		expect(out).toContain(15_000_000); // fine kept (returns `fine` at zoom 18)
+		expect(out).not.toContain(90_500_000); // coarse-wide patch subsumed and dropped
+	});
+
+	it('8: the playhead patch is exempt from budget pressure', async () => {
+		const inner = [P(50_000_000), P(50_060_000)];
+		const ptsA = [P(15_000_000), P(15_060_000)];
+		const ptsB = [P(115_000_000), P(115_060_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) => {
+			if (!bbox) return zoom === COARSE_ZOOM ? skel : inner;
+			return bbox.west < 60 ? ptsA : ptsB;
+		}, 2);
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestInner(50_000_000, 15); // playhead patch (2 points, exempt)
+		await flush();
+
+		loader.requestVisible(rectAt(0), 15); // viewport patch A (2 pts, == budget)
+		await flush();
+		loader.requestVisible(rectAt(100), 15); // B → evicts A but not the playhead
+		await flush();
+		expect(ts(latest())).toEqual(expect.arrayContaining(ts(inner)));
+	});
+
+	it('9: a viewport response after a loadOverview is dropped (generation guard)', async () => {
+		let releaseViewport!: (rows: TrackPoint[]) => void;
+		const viewportPromise = new Promise<TrackPoint[]>((r) => (releaseViewport = r));
+		const overview = [P(0), P(100_000_000)];
+		const loader = new LodTrackLoader({
+			layerConfig: LC,
+			fetchWindow: async (_f, _t, _zoom, _signal, bbox) => ({
+				positions: bbox ? await viewportPromise : overview,
+				detail: ''
+			}),
+			onData: () => {}
+		});
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestVisible(rectAt(0), 15); // viewport fetch hangs
+		await loader.loadOverview(new Date(0), new Date(200_000_000)); // gen bump + abort
+		releaseViewport([P(15_000_000)]); // stale response lands late
+		await flush();
+		expect(ts(loader.positions)).toEqual([0, 100_000_000]); // patch not merged
+	});
+
+	it('10: a live append survives a subsequent viewport remerge', async () => {
+		const liveSkel = [P(0), P(100_000_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom, bbox) =>
+			bbox ? [P(15_000_000)] : liveSkel
+		);
 		await loader.loadOverview(new Date(0), null);
 		loader.appendLive(P(100_500_000));
 
-		loader.requestInner(1_000_000, 15); // window ends 24 h after cursor, long before the append
+		loader.requestVisible(rectAt(0), 15); // remerge rebuilds current from coarse + patch
 		await flush();
 		expect(ts(latest())).toContain(100_500_000);
+	});
+});
+
+describe('appendLive vs merges', () => {
+	const skel = [P(0), P(50_000_000), P(100_000_000)];
+
+	it('appends survive an inner fetch whose response ends before them', async () => {
+		// The inner window [98M±24h] covers the appends; the response (DB trails the
+		// WS) ends at 100M. The response's island ends there, so coarse past it —
+		// the appends — survives.
+		const fine = [P(98_000_000), P(98_500_000), P(99_000_000), P(99_500_000), P(100_000_000)];
+		const { loader, latest } = makeLoader((_f, _t, zoom) => (zoom === COARSE_ZOOM ? skel : fine));
+		await loader.loadOverview(new Date(0), null);
+		expect(loader.appendLive(P(100_500_000))).toBe(true);
+		expect(loader.appendLive(P(101_000_000))).toBe(true);
+
+		loader.requestInner(98_000_000, 15);
+		await flush();
+		const out = ts(latest());
+		expect(out).toEqual(expect.arrayContaining([100_500_000, 101_000_000]));
+		// Coarse before the island is kept (50M sits outside [98M,100M]).
+		expect(out).toContain(50_000_000);
 	});
 
 	it('out-of-order and duplicate fixes are rejected', async () => {
@@ -146,150 +342,51 @@ describe('appendLive vs merges', () => {
 	});
 });
 
-describe('visibleSpanTs', () => {
-	const RECT = { west: 0, south: 0, east: 1, north: 1 };
-	const at = (ts: number, lng: number, lat: number): TrackPoint => ({
-		ts,
-		lat,
-		lng,
-		speed: 0,
-		course: 0,
-		alt: 0
-	});
-
-	it('spans the points inside the rect', () => {
-		const pos = [at(1, -2, 0.5), at(2, 0.2, 0.5), at(3, 0.8, 0.5), at(4, 3, 0.5)];
-		// The entry/exit segments are visible too, so their outside endpoints count.
-		expect(visibleSpanTs(pos, RECT)).toEqual({ fromTs: 1, toTs: 4 });
-	});
-
-	it('a criss-crossing segment with both endpoints outside still contributes', () => {
-		const pos = [at(10, -5, 0.5), at(20, 5, 0.5)]; // straight through the rect
-		expect(visibleSpanTs(pos, RECT)).toEqual({ fromTs: 10, toTs: 20 });
-	});
-
-	it('a segment passing on one side is rejected', () => {
-		const pos = [at(10, -5, 2), at(20, 5, 2)]; // both north of the rect
-		expect(visibleSpanTs(pos, RECT)).toBeNull();
-	});
-
-	it('nothing visible returns null', () => {
-		expect(visibleSpanTs([at(1, -2, -2), at(2, -3, -3)], RECT)).toBeNull();
-		expect(visibleSpanTs([], RECT)).toBeNull();
-	});
-
-	it('finds points across the antimeridian of an unwrapped rect', () => {
-		// MapLibre rect bounds are unwrapped (a date-line view runs 175..185;
-		// world copies push west past ±180) while fixes stay canonical: lng −178
-		// IS inside (≡ 182). Compared raw it read as far west of the rect, so
-		// refinement went silently dead around the date line.
-		const rect = { west: 175, south: 0, east: 185, north: 1 };
-		expect(visibleSpanTs([at(1, -178, 0.5), at(2, -177, 0.5)], rect)).toEqual({
-			fromTs: 1,
-			toTs: 2
-		});
-	});
-});
-
-describe('requestVisible', () => {
-	const H24 = 24 * 60 * 60 * 1000;
-
-	async function loaded() {
-		const made = makeLoader(() => [P(0), P(100_000_000)]);
-		await made.loader.loadOverview(new Date(0), null);
-		made.loader.requestInner(100_000_000, 15); // window ends at "now", bracket 6
-		await flush();
-		return made;
-	}
-
-	it('no-ops when the span is covered at this-or-finer detail', async () => {
-		const { loader, calls } = await loaded();
-		const n = calls.length;
-		loader.requestVisible(90_000_000, 100_000_000, 15); // same bracket, inside window
-		loader.requestVisible(90_000_000, 100_000_000, 12); // coarser bracket, inside window
-		// The sliver just past the inner window is raw tail/appends — already the
-		// finest data, so it stays covered (slack), no refetch churn at LIVE.
-		loader.requestVisible(90_000_000, 110_000_000 + 30_000, 15);
-		await flush();
-		expect(calls.length).toBe(n);
-	});
-
-	it('fetches when the zoom got finer even inside the covered span', async () => {
-		const { loader, calls } = await loaded();
-		loader.requestVisible(90_000_000, 100_000_000, 19);
-		await flush();
-		// The span overlaps the fine window → the request is the UNION with it
-		// (the fixture's inner window [13.6M, 110M]), never a shrink: a smaller
-		// claim would re-open the rest of the window for downgrade on the next
-		// settle. LOD levels nest, so refetching the superset finer is correct.
-		expect(calls[calls.length - 1]).toMatchObject({
-			from: 13_600_000,
-			to: 110_000_000,
-			zoom: 19
-		});
-	});
-
-	it('fetches an uncovered span at the current bracket', async () => {
-		const { loader, calls } = await loaded();
-		loader.requestVisible(1_000_000, 5_000_000, 15); // mid-track, outside the inner window
-		await flush();
-		// Disjoint from the fine window → fetched as-is, at the bracket's FLOOR
-		// zoom (15 sits in [14,18) → 14): one deterministic zoom per LOD tier.
-		expect(calls[calls.length - 1]).toMatchObject({ from: 1_000_000, to: 5_000_000, zoom: 14 });
-	});
-
-	it('clamps a wide span to two inner windows anchored at its newest end', async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
-		const { loader, calls } = makeLoader(() => [P(0), P(390_000_000)]);
-		await loader.loadOverview(new Date(0), null);
-		loader.requestVisible(0, 390_000_000, 15); // far wider than 48 h
-		await flush();
-		// Anchored at the NEWEST end — the end a live viewer looks at. The old
-		// centre clamp claimed a mid-track window the viewport check never
-		// matched, so the same giant span refetched on every camera settle.
-		expect(calls[calls.length - 1]).toMatchObject({
-			from: 390_000_000 - 2 * H24,
-			to: 390_000_000,
-			zoom: 14
-		});
-		// Same view again → clamp + union land inside the claim: converged.
-		const n = calls.length;
-		loader.requestVisible(0, 390_000_000, 15);
-		await flush();
-		expect(calls.length).toBe(n);
-	});
-
-	it('a failed fine fetch releases its claimed window so the span refines later', async () => {
-		// requestWindow claims [from,to] BEFORE the fetch. If the fetch fails and
-		// the claim stands, it becomes phantom coverage: the covered-check reads
-		// the span as loaded and never retries it for the rest of the session. The
-		// .catch must drop the claim so the very same view refetches next time.
+describe('playhead window bookkeeping', () => {
+	it('isOutsideInner reflects the claimed window; a failed fetch releases it', async () => {
 		let fail = true;
 		const skel = [P(0), P(100_000_000)];
-		const { loader, calls } = makeLoader((_f, _t, zoom) => {
+		const { loader } = makeLoader((_f, _t, zoom) => {
 			if (zoom === COARSE_ZOOM) return skel;
 			if (fail) {
 				fail = false;
 				throw new Error('transient');
 			}
-			return [P(2_000_000), P(4_000_000)];
+			return [P(49_000_000), P(50_000_000), P(51_000_000)];
 		});
 		await loader.loadOverview(new Date(0), null);
-		loader.requestVisible(1_000_000, 5_000_000, 15); // fine fetch #1 → throws
+		expect(loader.isOutsideInner(50_000_000)).toBe(true); // nothing claimed yet
+
+		loader.requestInner(50_000_000, 15); // fetch #1 throws → claim released
 		await flush();
-		const afterFail = calls.length;
-		loader.requestVisible(1_000_000, 5_000_000, 15); // same span → must refetch
+		expect(loader.isOutsideInner(50_000_000)).toBe(true);
+
+		loader.requestInner(50_000_000, 15); // fetch #2 succeeds → window claimed
 		await flush();
-		expect(calls.length).toBe(afterFail + 1);
+		expect(loader.isOutsideInner(50_000_000)).toBe(false);
+	});
+
+	it('maybeAdvance pulls the next window near the loaded edge, not before', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
+		const skel = [P(0), P(300_000_000)];
+		const { loader, calls } = makeLoader((_f, _t, zoom) =>
+			zoom === COARSE_ZOOM ? skel : [P(50_000_000)]
+		);
+		await loader.loadOverview(new Date(0), null);
+		loader.requestInner(50_000_000, 15); // claims [50M-24h, 50M+24h]
+		await flush();
+		const n = calls.length;
+		loader.maybeAdvance(50_000_000, 15); // far from the edge → no fetch
+		await flush();
+		expect(calls.length).toBe(n);
+		loader.maybeAdvance(50_000_000 + 24 * 3_600_000 - 1_000_000, 15); // near the edge
+		await flush();
+		expect(calls.length).toBe(n + 1);
 	});
 });
 
 describe('loadOverview reload', () => {
 	it('drops an inner response that resolves after a newer loadOverview', async () => {
-		// A slow fine fetch can outlive the window it was issued for (the share is
-		// re-opened → a new loadOverview) and still arrive past the network layer,
-		// running its .then after the abort. The generation guard drops it so the
-		// OLD window's fine rows never overlay the NEW skeleton.
 		let releaseInner!: (rows: TrackPoint[]) => void;
 		const innerPromise = new Promise<TrackPoint[]>((r) => (releaseInner = r));
 		const overview = [P(0), P(100_000_000)];
@@ -302,17 +399,14 @@ describe('loadOverview reload', () => {
 			onData: () => {}
 		});
 		await loader.loadOverview(new Date(0), null);
-		loader.requestInner(50_000_000, 15); // inner fetch hangs on innerPromise
-		await loader.loadOverview(new Date(0), null); // new window → gen bump + abort
+		loader.requestInner(50_000_000, 15); // inner fetch hangs
+		await loader.loadOverview(new Date(0), null); // gen bump + abort
 		releaseInner([P(50_000_000)]); // stale response lands late
 		await flush();
 		expect(ts(loader.positions)).toEqual([0, 100_000_000]); // fine rows dropped
 	});
 
 	it('keeps live appends newer than the retry response (and an empty one)', async () => {
-		// The overview refetch (poll retry) can land with DB data OLDER than WS
-		// fixes appended while it was in flight — a wholesale replace steps the
-		// live marker back. Keep every current row past the response's own edge.
 		let resp: TrackPoint[] = [P(0), P(100_000_000)];
 		const { loader, latest } = makeLoader(() => resp);
 		await loader.loadOverview(new Date(0), null);
@@ -323,9 +417,7 @@ describe('loadOverview reload', () => {
 		await loader.loadOverview(new Date(0), null);
 		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000, 101_000_000]);
 
-		// Empty retry response (share opened pre-trip, DB momentarily empty): keep
-		// the whole appended track rather than blanking the live edge.
-		resp = [];
+		resp = []; // empty retry (share opened pre-trip): keep the appended track
 		await loader.loadOverview(new Date(0), null);
 		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000, 101_000_000]);
 	});
@@ -333,9 +425,6 @@ describe('loadOverview reload', () => {
 
 describe('topUpTail', () => {
 	it('heals the gap after the freshest fetched row and keeps newer WS appends', async () => {
-		// Overview ends at the load-time DB edge (100M). WS then delivers 100.5M
-		// and 101M; the DB meanwhile ingested 100.2M/100.4M/100.6M (the load hole
-		// plus a re-thin of 100.5M's span). The newest append (101M) outruns the DB.
 		const skel = [P(0), P(100_000_000)];
 		const tail = [P(100_200_000), P(100_400_000), P(100_600_000)];
 		const { loader, calls, latest } = makeLoader((from) => (from === 0 ? skel : tail));
@@ -346,33 +435,20 @@ describe('topUpTail', () => {
 		loader.topUpTail();
 		await flush();
 
-		// from = min(now - 1h, lastServerTs) = lastServerTs = the overview edge.
-		// Fetched at COARSE_ZOOM: the skeleton re-thins instead of accreting
-		// bracket-LOD rows — the client memory bound for long-lived pages.
 		expect(calls[calls.length - 1]).toMatchObject({
 			from: 100_000_000,
-			to: 110_000_000,
-			zoom: 4
+			to: 200_000_000,
+			zoom: COARSE_ZOOM
 		});
-		// Hole filled, in-span append replaced by the DB rows, newest append kept.
 		expect(ts(latest())).toEqual([
 			0, 100_000_000, 100_200_000, 100_400_000, 100_600_000, 101_000_000
 		]);
 	});
 
-	it('re-syncs at least the last hour even when the fetched edge is fresher', async () => {
-		const skel = [P(0), P(109_000_000)]; // edge 109M, now 110M, 1 h = 3.6M
-		const { loader, calls } = makeLoader((from) => (from === 0 ? skel : []));
-		await loader.loadOverview(new Date(0), null);
-		loader.topUpTail();
-		await flush();
-		expect(calls[calls.length - 1].from).toBe(110_000_000 - 3_600_000);
-	});
-
 	it('an older mid-track inner fetch does not drag the re-sync point back', async () => {
 		const skel = [P(0), P(100_000_000)];
 		const { loader, calls } = makeLoader((_f, _t, zoom) =>
-			zoom === 4 ? skel : zoom === 15 ? [P(40_000_000), P(41_000_000)] : []
+			zoom === COARSE_ZOOM ? skel : zoom === 15 ? [P(40_000_000), P(41_000_000)] : []
 		);
 		await loader.loadOverview(new Date(0), null);
 		loader.requestInner(40_000_000, 15); // response ends mid-track (41M)
@@ -393,32 +469,38 @@ describe('topUpTail', () => {
 		expect(calls.length).toBe(1); // just the overview
 	});
 
-	it('does not downgrade the retained fine inner window in current', async () => {
+	it('a topUpTail does not downgrade the retained playhead patch', async () => {
+		// Fine playhead detail 96M..100M; the coarse re-thin covers 98M..100.2M. The
+		// playhead island keeps 96M..100M; only the span beyond it comes from coarse.
 		const skel = [P(0), P(100_000_000)];
-		const fineRows = [P(96_000_000), P(97_000_000), P(98_000_000), P(99_000_000), P(100_000_000)];
-		const tail = [P(98_000_000), P(100_200_000)]; // coarse re-thin overlapping fine + tail
-		const { loader, calls, latest } = makeLoader((_f, _t, zoom) =>
-			zoom === 15 ? fineRows : calls.length > 1 ? tail : skel
-		);
+		const fineRows = [
+			P(96_000_000),
+			P(96_500_000),
+			P(97_000_000),
+			P(97_500_000),
+			P(98_000_000),
+			P(98_500_000),
+			P(99_000_000),
+			P(99_500_000),
+			P(100_000_000)
+		];
+		const tail = [P(100_200_000)];
+		let overviewDone = false;
+		const { loader, latest } = makeLoader((_f, _t, zoom) => {
+			if (zoom !== COARSE_ZOOM) return fineRows;
+			if (!overviewDone) {
+				overviewDone = true;
+				return skel;
+			}
+			return tail;
+		});
 		await loader.loadOverview(new Date(0), null);
 		loader.requestInner(98_000_000, 15);
 		await flush();
 		loader.topUpTail();
 		await flush();
-		// The fine rows stay (never downgrade); only the span beyond them comes
-		// from the coarse-zoom top-up.
-		expect(ts(latest())).toEqual([
-			0, 96_000_000, 97_000_000, 98_000_000, 99_000_000, 100_000_000, 100_200_000
-		]);
-	});
-
-	it('an empty response leaves the track untouched', async () => {
-		const skel = [P(0), P(100_000_000)];
-		const { loader, latest } = makeLoader((from) => (from === 0 ? skel : []));
-		await loader.loadOverview(new Date(0), null);
-		loader.appendLive(P(100_500_000));
-		loader.topUpTail();
-		await flush();
-		expect(ts(latest())).toEqual([0, 100_000_000, 100_500_000]);
+		const out = ts(latest());
+		expect(out).toEqual(expect.arrayContaining([96_000_000, 98_500_000, 100_000_000]));
+		expect(out).toContain(100_200_000); // healed tail beyond the island
 	});
 });

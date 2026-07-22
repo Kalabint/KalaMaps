@@ -356,6 +356,19 @@ export async function getTiers(): Promise<KmTier[]> {
 }
 
 /**
+ * The `detail` tolerance (metres) the client shows for a tier: the pruner's
+ * per-level DP epsilon (`distance_m`) scaled by densityFactor (null/≤0 → 1),
+ * floored at 1 so the 8 m finest tier never rounds to "0m". Factored out so the
+ * zoom-pick (resolvePrunedTier) and the bbox step-down (queryLodTrack, which
+ * needs the tolerance for an already-chosen level, not a zoom) report it the
+ * same way.
+ */
+function tierTolerance(distanceM: number, densityFactor: number | null): number {
+	const factor = densityFactor && densityFactor > 0 ? densityFactor : 1;
+	return Math.max(1, distanceM * factor);
+}
+
+/**
  * Resolve the pruned-MVT tier for a zoom: the finest LOD whose min_zoom <= zoom
  * (matching the old `ORDER BY lod_level DESC LIMIT 1` CTE), plus the snap grid
  * size for that level. The level is inlined as a literal by buildPrunedMvtQuery
@@ -376,8 +389,7 @@ export async function resolvePrunedTier(
 		// No tier qualifies (zoom below the coarsest min_zoom) — use the coarsest.
 		match = tiers[0];
 	}
-	const factor = densityFactor && densityFactor > 0 ? densityFactor : 1;
-	return { level: match.lod_level, tolerance: Math.max(1, match.distance_m * factor) };
+	return { level: match.lod_level, tolerance: tierTolerance(match.distance_m, densityFactor) };
 }
 
 /**
@@ -435,58 +447,172 @@ export async function getLayerConfig(): Promise<
 	}));
 }
 
+// Viewport-patch (bbox) row ceiling. A bbox query at the zoom-resolved tier that
+// returns more than this drops two levels and retries (queryLodTrack), so a
+// client patch stays bounded however dense the view. 60k clears the measured
+// worst case (~42k rows at level 7 over a 4×4.5 km bbox / 434 disjoint
+// visits) with headroom, and caps a pathological zoom-19-over-the-world request
+// the un-capped window query never did.
+const BBOX_ROW_CAP = 60_000;
+
 /**
  * LOD-thinned track for one device+range from km_pruned — the single query
  * behind both trip-replay and the public tripshare track. A row shows at this
  * zoom when its distance axis qualifies (d_level <= level) — same predicate as
  * the map MVT. level is a validated integer, inlined to match the per-level
  * partial indexes; the (deviceid, d_level, fixtime) btree serves the range scan.
- * PLUS the range's true first/last fix are always included regardless of LOD:
- * at coarse levels (the overview load uses level 0) the real start/end fixes
- * have a high d_level and get dropped, which would start the overview/playhead
- * mid-trip and short the timeline.
+ *
+ * TWO modes on one query:
+ *  - No bbox (overview / playhead loads): the range's true first/last fix are
+ *    always included regardless of LOD — at coarse levels (the overview load
+ *    uses level 0) the real start/end fixes carry a high d_level and get
+ *    dropped, which would start the overview/playhead mid-trip and short the
+ *    timeline.
+ *  - bbox (viewport patch): an exact-geometry filter riding the per-level
+ *    partial GiST index (km_pruned_geom_lodN). MapLibre hands an UNWRAPPED bbox
+ *    (west < east; either may exceed ±180 across the antimeridian); it is
+ *    normalized server-side — a crossing becomes two OR-ed envelopes, width
+ *    ≥ 360° drops the filter (whole world). The first/last-fix anchors are
+ *    dropped (a bbox crossing has no meaningful trip endpoints), and a row cap
+ *    with a two-level step-down bounds the patch (see BBOX_ROW_CAP). `detail`
+ *    reports the ACHIEVED tier after any step-down.
  */
 export async function queryLodTrack(
 	serverId: string,
 	deviceId: number,
 	from: Date,
 	to: Date,
-	zoom: number
+	zoom: number,
+	bbox?: { west: number; south: number; east: number; north: number } | null
 ): Promise<{ positions: LodTrackPoint[]; level: number; detail: string }> {
 	const { level, tolerance } = await resolvePrunedTier(zoom, null);
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
-	const sql = `
-		SELECT
-			(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
-			ST_Y(geom)::float                             AS lat,
-			ST_X(geom)::float                             AS lng,
-			COALESCE(speed, 0)::float * 1.852             AS speed,
-			COALESCE(course, 0)::float                    AS course,
-			COALESCE(altitude, 0)::float                  AS alt
-		FROM km_pruned
-		WHERE server_id = $1
-		  AND deviceid = $2
-		  AND fixtime >= $3::timestamptz
-		  AND fixtime <= $4::timestamptz
-		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-		  AND (
-		    d_level <= ${level}
-		    OR fixtime = (SELECT min(fixtime) FROM km_pruned
-		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-		    OR fixtime = (SELECT max(fixtime) FROM km_pruned
-		                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-		                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-		  )
-		ORDER BY fixtime
-	`;
-	const result = await kmQueryLong<LodTrackPoint>(sql, [
-		serverId,
-		deviceId,
-		from.toISOString(),
-		to.toISOString()
-	]);
-	return { positions: result.rows, level, detail: `${Math.round(tolerance)}m` };
+
+	if (!bbox) {
+		const sql = `
+			SELECT
+				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
+				ST_Y(geom)::float                             AS lat,
+				ST_X(geom)::float                             AS lng,
+				COALESCE(speed, 0)::float * 1.852             AS speed,
+				COALESCE(course, 0)::float                    AS course,
+				COALESCE(altitude, 0)::float                  AS alt
+			FROM km_pruned
+			WHERE server_id = $1
+			  AND deviceid = $2
+			  AND fixtime >= $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+			  AND (
+			    d_level <= ${level}
+			    OR fixtime = (SELECT min(fixtime) FROM km_pruned
+			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+			    OR fixtime = (SELECT max(fixtime) FROM km_pruned
+			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
+			  )
+			ORDER BY fixtime
+		`;
+		const result = await kmQueryLong<LodTrackPoint>(sql, [
+			serverId,
+			deviceId,
+			from.toISOString(),
+			to.toISOString()
+		]);
+		return { positions: result.rows, level, detail: `${Math.round(tolerance)}m` };
+	}
+
+	// ── Viewport-patch (bbox) mode ──────────────────────────────────────────
+	// Clamp latitude to the valid range; an inverted/degenerate band selects
+	// nothing. Report the zoom-resolved tier so client bracket bookkeeping is
+	// unchanged (no step-down happened).
+	const south = Math.max(-90, Math.min(90, bbox.south));
+	const north = Math.max(-90, Math.min(90, bbox.north));
+	if (south >= north) {
+		return { positions: [], level, detail: `${Math.round(tolerance)}m` };
+	}
+
+	// Longitude: shift west into [-180, 180) (east follows by the same k·360, so
+	// the window keeps its width) and build the envelope predicate. Width ≥ 360°
+	// is the whole world — no spatial filter, only the row cap guards it. bbox
+	// edges are caller-supplied, so they bind as params, never interpolated; the
+	// fixed ±180 antimeridian seam stays a literal.
+	let bboxSql = '';
+	const bboxParams: number[] = [];
+	if (bbox.east - bbox.west < 360) {
+		const k = Math.floor((bbox.west + 180) / 360);
+		const west = bbox.west - k * 360; // ∈ [-180, 180)
+		const east = bbox.east - k * 360; // ∈ (west, west + 360)
+		if (east <= 180) {
+			// One envelope, wholly inside the canonical lng range.
+			bboxParams.push(west, south, east, north);
+			bboxSql = 'AND geom && ST_MakeEnvelope($5, $6, $7, $8, 4326)';
+		} else {
+			// Antimeridian crossing → split at ±180 into two OR-ed envelopes.
+			bboxParams.push(west, south, north, east - 360);
+			bboxSql =
+				'AND (geom && ST_MakeEnvelope($5, $6, 180, $7, 4326)' +
+				' OR geom && ST_MakeEnvelope(-180, $6, $8, $7, 4326))';
+		}
+	}
+
+	const baseParams = [serverId, deviceId, from.toISOString(), to.toISOString(), ...bboxParams];
+	const runAtLevel = (lvl: number) =>
+		kmQueryLong<LodTrackPoint>(
+			`
+			SELECT
+				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
+				ST_Y(geom)::float                             AS lat,
+				ST_X(geom)::float                             AS lng,
+				COALESCE(speed, 0)::float * 1.852             AS speed,
+				COALESCE(course, 0)::float                    AS course,
+				COALESCE(altitude, 0)::float                  AS alt
+			FROM km_pruned
+			WHERE server_id = $1
+			  AND deviceid = $2
+			  AND fixtime >= $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+			  AND d_level <= ${lvl}
+			  ${bboxSql}
+			ORDER BY fixtime
+			LIMIT ${BBOX_ROW_CAP + 1}
+		`,
+			baseParams
+		);
+
+	// Fetch at the zoom-resolved tier; on overflow (LIMIT cap+1 is the probe) drop
+	// two levels and retry, floor 0.
+	let achievedLevel = level;
+	let rows: LodTrackPoint[];
+	for (;;) {
+		const r = await runAtLevel(achievedLevel);
+		if (r.rows.length <= BBOX_ROW_CAP) {
+			rows = r.rows;
+			break;
+		}
+		if (achievedLevel === 0) {
+			// The coarsest tier still overflows — effectively unreachable
+			// (single-device level 0 is ~13k rows). Truncate rather than dump.
+			logger.warn('queryLodTrack bbox: level 0 exceeds row cap, truncating', {
+				deviceId,
+				level: achievedLevel,
+				count: r.rows.length
+			});
+			rows = r.rows.slice(0, BBOX_ROW_CAP);
+			break;
+		}
+		achievedLevel = Math.max(0, achievedLevel - 2);
+	}
+
+	const tiers = await getTiers();
+	const achieved = tiers.find((t) => t.lod_level === achievedLevel) ?? tiers[0];
+	return {
+		positions: rows,
+		level: achievedLevel,
+		detail: `${Math.round(tierTolerance(achieved.distance_m, null))}m`
+	};
 }
 
 /**

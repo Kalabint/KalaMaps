@@ -1,9 +1,16 @@
-// LOD track loading: coarse overview + fine inner windows, extracted from
-// /trip-replay so /tripshare shares the same scalable path (an arbitrary
-// window — 2 years+ — loads as a bounded, progressively-refined track, never a
-// flat dump). Server-side thinning does the real work (km_pruned LOD query);
-// this module owns the client half: fetch orchestration, abort/debounce,
-// window bookkeeping, coarse+fine merging, and live tail appends.
+// LOD track loading: a permanent coarse skeleton plus a bounded set of fine
+// PATCHES, extracted from /trip-replay so /tripshare shares the same scalable
+// path (an arbitrary window — 2 years+ — loads as a bounded, progressively-
+// refined track, never a flat dump). Server-side thinning does the real work
+// (km_pruned LOD query, exact-geometry bbox filter); this module owns the
+// client half: fetch orchestration, abort/debounce, patch bookkeeping,
+// skeleton+patch merging, and live tail appends.
+//
+// Two patch kinds over one skeleton, one merge path: viewport patches keyed by
+// bbox+zoom (LRU-evicted past a point budget) and a single bbox-less playhead
+// patch (time-keyed, replaced per requestInner, eviction-exempt). Each patch
+// carries its own islands (see ISLAND_GAP_MS), so the merge overlays fine detail
+// only where the response actually has it.
 //
 // No map, no stores: consumers hand in a `fetchWindow` (their endpoint) and an
 // `onData` sink; every emission is a fresh array (safe for Svelte reactivity).
@@ -15,6 +22,16 @@ export interface TrackPoint {
 	speed: number; // km/h
 	course: number; // degrees, 0 when unknown
 	alt: number; // metres
+}
+
+/** A lng/lat rectangle. MapLibre bounds are UNWRAPPED (west/east may exceed ±180
+ *  on antimeridian-spanning views); the server normalizes — the client passes
+ *  them through as-is. */
+export interface Rect {
+	west: number;
+	south: number;
+	east: number;
+	north: number;
 }
 
 export interface ZoomBracketRange {
@@ -32,20 +49,37 @@ export const COARSE_ZOOM = 4;
 
 const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
-// topUpTail re-syncs at least this much of the live edge each call — at
-// COARSE_ZOOM, so the skeleton continuously re-thins to overview density as
-// the pruned front advances past the raw tail. That re-thinning, plus fine
-// detail living ONLY in the single retained inner window, is what bounds
-// client memory on a long-lived page: O(overview) + O(one fine fetch) +
-// O(fixes per poll tick), constant in session duration. A client-side point
-// cap is a trap — one fine inner load can exceed any cap, and slicing then
-// chops the old half of the track off the map (the removed MAX_LIVE_POINTS
-// bug).
 const TAIL_SYNC_MAX_AGE_MS = 60 * 60 * 1000;
-// The newest sliver past the inner window is raw tail/appends — already the
-// finest data there is — so a visible span reaching just beyond the window
-// needs no refetch.
-const COVERED_SLACK_MS = 60_000;
+// Split a fine response into islands wherever consecutive fixes are more than
+// this apart. The merge overlays a patch only INSIDE its islands, so a bbox a
+// track re-enters over weeks keeps the coarse rendering of every excursion
+// BETWEEN visits. Retaining coarse there is at worst a small seam; collapsing
+// the visits into one [min,max] time span and deleting coarse across it would
+// erase those excursions — the data-loss failure mode of the removed
+// single-span visibility scheme, which the bbox key avoids by construction.
+const ISLAND_GAP_MS = 10 * 60 * 1000;
+// topUpTail re-syncs at least TAIL_SYNC_MAX_AGE_MS of the live edge each call at
+// COARSE_ZOOM, so the skeleton re-thins to overview density as the pruned front
+// advances past the raw tail. That re-thinning, plus fine detail living only in
+// evictable patches, bounds client memory on a long-lived page: O(coarse) +
+// O(pointBudget) + O(one playhead window) + O(fixes per poll tick), constant in
+// session duration. The budget is NOT the removed MAX_LIVE_POINTS cap: that cap
+// sliced the MERGED array, chopping the old half of the track off the map
+// (coverage loss); evicting a patch only degrades its region back to the coarse
+// skeleton, which still covers the whole time range (refinement loss).
+
+/** A fine overlay over the coarse skeleton. `bbox` null = the playhead patch
+ *  (time-keyed, eviction-exempt); non-null = a viewport patch keyed by its
+ *  fetched (inflated) bbox. `islands` are the disjoint [first,last] ts intervals
+ *  the response actually covers; only coarse inside them is replaced. `lastUsed`
+ *  is a monotonic counter (NOT wall time), so LRU ordering is total. */
+interface Patch {
+	bbox: Rect | null;
+	bracket: number;
+	islands: [number, number][];
+	points: TrackPoint[];
+	lastUsed: number;
+}
 
 /** Index of the zoom bracket `zoom` falls into (bracket change → refetch). */
 export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): number {
@@ -53,101 +87,176 @@ export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): numb
 	return idx === -1 ? layerConfig.length : idx;
 }
 
-/**
- * Time span of the track visible inside a lng/lat rect — SEGMENT-based, not
- * point-based: a long coarse segment can cross the view with both endpoints
- * outside (criss-crossing lines through a tight zoom), so a point-in-bounds
- * test misses it and its span never refines. Cohen–Sutherland outcodes: a
- * segment whose endpoints share an outside half-plane cannot cross the rect
- * (rejected); every other segment contributes both endpoint timestamps.
- * Conservative near corners — over-inclusion only widens the refine span.
- * Returns null when nothing is visible.
- */
-export function visibleSpanTs(
-	positions: TrackPoint[],
-	rect: { west: number; south: number; east: number; north: number }
-): { fromTs: number; toTs: number } | null {
-	// MapLibre rect bounds are UNWRAPPED (world copies push west/east past ±180; a
-	// rect over the antimeridian runs e.g. 175..185) while fixes carry canonical
-	// lng — compared raw, a fix at −178 (≡ 182) read as far west of a 175..185
-	// rect, so refinement went silently dead around the date line. Shift each lng
-	// by k*360 into the rect-CENTRED half-turn [c−180, c+180): the rect half-span
-	// is ≤180, so a fix inside the rect always lands inside, while a genuinely
-	// west fix (rect 0..1, lng −5) stays west instead of wrapping the long way to
-	// 355 — a plain [west, west+360) shift breaks that ordinary crossing.
-	const c = (rect.west + rect.east) / 2;
-	const wrapLng = (lng: number): number => {
-		const d = (lng - c + 180) % 360;
-		return c - 180 + (d < 0 ? d + 360 : d);
-	};
-	const code = (lng: number, lat: number): number =>
-		(lng < rect.west ? 1 : 0) |
-		(lng > rect.east ? 2 : 0) |
-		(lat < rect.south ? 4 : 0) |
-		(lat > rect.north ? 8 : 0);
-	let lo = Infinity;
-	let hi = -Infinity;
-	let prevCode = 0;
-	for (let i = 0; i < positions.length; i++) {
-		const p = positions[i];
-		const c = code(wrapLng(p.lng), p.lat);
-		const segVisible = i > 0 && (c & prevCode) === 0;
-		if (c === 0 || segVisible) {
-			const from = segVisible ? positions[i - 1].ts : p.ts;
-			if (from < lo) lo = from;
-			if (p.ts > hi) hi = p.ts;
-		}
-		prevCode = c;
-	}
-	return lo === Infinity ? null : { fromTs: lo, toTs: hi };
+/** inner ⊆ outer (closed). */
+function rectContains(outer: Rect, inner: Rect): boolean {
+	return (
+		inner.west >= outer.west &&
+		inner.east <= outer.east &&
+		inner.south >= outer.south &&
+		inner.north <= outer.north
+	);
 }
 
-/** Coarse skeleton outside [fromTs, toTs] + fine detail inside, time-ordered. */
-export function mergePositions(
-	coarse: TrackPoint[],
-	fine: TrackPoint[],
-	fromTs: number,
-	toTs: number
-): TrackPoint[] {
-	const outside = coarse.filter((p) => p.ts < fromTs || p.ts > toTs);
-	return [...outside, ...fine].sort((a, b) => a.ts - b.ts);
+/**
+ * Expand a viewport rect to 2× its size (half a width each side, half a height
+ * top/bottom), so small pans stay covered by the last patch and continuous
+ * panning does not refetch every settle. Lat clamps to ±85 (Web Mercator edge);
+ * lng width caps at 360 — a wider request is the whole world, which the server
+ * reads as "no bbox filter".
+ */
+function inflateViewport(rect: Rect): Rect {
+	const w = rect.east - rect.west;
+	const h = rect.north - rect.south;
+	let west = rect.west - w / 2;
+	let east = rect.east + w / 2;
+	if (east - west > 360) {
+		const mid = (rect.west + rect.east) / 2;
+		west = mid - 180;
+		east = mid + 180;
+	}
+	return {
+		west,
+		east,
+		south: Math.max(-85, rect.south - h / 2),
+		north: Math.min(85, rect.north + h / 2)
+	};
+}
+
+/** Time-ordered points → the [first,last] intervals split at gaps > ISLAND_GAP_MS. */
+function deriveIslands(points: TrackPoint[]): [number, number][] {
+	if (points.length === 0) return [];
+	const islands: [number, number][] = [];
+	let start = points[0].ts;
+	let prev = points[0].ts;
+	for (let i = 1; i < points.length; i++) {
+		const t = points[i].ts;
+		if (t - prev > ISLAND_GAP_MS) {
+			islands.push([start, prev]);
+			start = t;
+		}
+		prev = t;
+	}
+	islands.push([start, prev]);
+	return islands;
+}
+
+/** Union of possibly-overlapping intervals, sorted and disjoint. */
+function mergeIntervals(intervals: [number, number][]): [number, number][] {
+	if (intervals.length === 0) return [];
+	const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+	const out: [number, number][] = [[sorted[0][0], sorted[0][1]]];
+	for (let i = 1; i < sorted.length; i++) {
+		const last = out[out.length - 1];
+		const [s, e] = sorted[i];
+		if (s <= last[1]) {
+			if (e > last[1]) last[1] = e;
+		} else {
+			out.push([s, e]);
+		}
+	}
+	return out;
+}
+
+/** Coarse points whose ts falls in no interval of the (sorted, disjoint) union. */
+function filterOutsideIntervals(coarse: TrackPoint[], union: [number, number][]): TrackPoint[] {
+	if (union.length === 0) return coarse;
+	const out: TrackPoint[] = [];
+	let j = 0;
+	for (const p of coarse) {
+		while (j < union.length && union[j][1] < p.ts) j++;
+		const inside = j < union.length && p.ts >= union[j][0] && p.ts <= union[j][1];
+		if (!inside) out.push(p);
+	}
+	return out;
+}
+
+/**
+ * k-way merge of pre-sorted point lists by ts, deduping exact-equal ts (patch
+ * points and coarse never collide — coarse inside islands is already gone — so a
+ * collision is two patches carrying the identical row; keep either). Always a
+ * fresh array. No full-array sort per emission: at the point budget that O(n log
+ * n) is the perf trap the patch scheme exists to avoid.
+ */
+function kwayMerge(lists: TrackPoint[][]): TrackPoint[] {
+	const nonEmpty = lists.filter((l) => l.length > 0);
+	if (nonEmpty.length === 0) return [];
+	if (nonEmpty.length === 1) return [...nonEmpty[0]];
+	const idx = new Array(nonEmpty.length).fill(0);
+	const out: TrackPoint[] = [];
+	let lastTs = -Infinity;
+	for (;;) {
+		let minI = -1;
+		let minTs = Infinity;
+		for (let i = 0; i < nonEmpty.length; i++) {
+			const k = idx[i];
+			if (k < nonEmpty[i].length && nonEmpty[i][k].ts < minTs) {
+				minTs = nonEmpty[i][k].ts;
+				minI = i;
+			}
+		}
+		if (minI === -1) break;
+		const p = nonEmpty[minI][idx[minI]++];
+		if (p.ts !== lastTs) {
+			out.push(p);
+			lastTs = p.ts;
+		}
+	}
+	return out;
 }
 
 export class LodTrackLoader {
 	private coarse: TrackPoint[] = [];
 	private current: TrackPoint[] = [];
-	// The last fine inner response and its merge bounds — retained so topUpTail
-	// can re-derive `current` without downgrading the inner window.
-	private fine: TrackPoint[] = [];
-	private fineFromTs = 0;
-	private fineToTs = 0;
+	// Fine overlays over the skeleton. Viewport patches are LRU-evicted past the
+	// point budget; the playhead patch is a single bbox-less overlay replaced on
+	// each requestInner, exempt from eviction and the budget. One merge path.
+	private viewportPatches: Patch[] = [];
+	private playheadPatch: Patch | null = null;
+	// Monotonic LRU stamp — NOT Date.now(): two patches touched in the same ms
+	// must still order, and only the order matters.
+	private useCounter = 0;
 	private detail = '';
+	// The playhead's CLAIMED window: set at requestInner time, reset on failure.
+	// isOutsideInner / maybeAdvance read it; the response's own islands (not this
+	// window) decide which coarse the merge replaces.
 	private innerFromTs = 0;
 	private innerToTs = 0;
 	private innerLoading = false;
-	private loadedBracket = -1;
 	private overviewCtl: AbortController | null = null;
 	private innerCtl: AbortController | null = null;
+	private viewportCtl: AbortController | null = null;
 	private tailCtl: AbortController | null = null;
-	// Bumped by loadOverview: an inner/tail response captured under an older
-	// generation belongs to the OLD window and is dropped on arrival. Aborting
-	// alone is not enough — a response already past the network layer still runs
-	// its .then and would overlay stale fine rows on the new skeleton.
+	// Bumped by loadOverview: an inner/viewport/tail response captured under an
+	// older generation belongs to the OLD window and is dropped on arrival.
+	// Aborting alone is not enough — a response already past the network layer
+	// still runs its .then and would overlay stale rows on the new skeleton.
 	private generation = 0;
 	private tailLoading = false;
 	private tStartMs = 0;
 	private tEndMs: number | null = null; // null = open-ended (live) → "now"
-	// Freshest ts ever received from a FETCH (never from a WS append): where
-	// topUpTail's gap fill resumes, so a WS/server outage span is re-covered.
+	// Freshest ts ever received from a FULL-WINDOW fetch (overview/playhead/tail,
+	// never a WS append and never a bbox fetch): where topUpTail's gap fill
+	// resumes, so a WS/server outage span is re-covered.
 	private lastServerTs = 0;
+	private readonly pointBudget: number;
 
 	constructor(
 		private readonly opts: {
 			layerConfig: ZoomBracketRange[];
-			fetchWindow: (from: Date, to: Date, zoom: number, signal: AbortSignal) => Promise<LodResult>;
+			fetchWindow: (
+				from: Date,
+				to: Date,
+				zoom: number,
+				signal: AbortSignal,
+				bbox?: Rect
+			) => Promise<LodResult>;
 			onData: (positions: TrackPoint[], detail: string) => void;
+			pointBudget?: number;
 		}
-	) {}
+	) {
+		// Default ~4.5× the measured worst single-bbox case (41,711 rows).
+		this.pointBudget = opts.pointBudget ?? 200_000;
+	}
 
 	get positions(): TrackPoint[] {
 		return this.current;
@@ -167,11 +276,33 @@ export class LodTrackLoader {
 		this.opts.onData(this.current, this.detail);
 	}
 
-	/** current = coarse skeleton with the fine window overlaid (fresh array). */
+	/** current = coarse (minus every patch's island intervals) merged with every
+	 *  patch's points, time-ordered, deduped. Fresh array. */
 	private remerge(): void {
-		this.current = this.fine.length
-			? mergePositions(this.coarse, this.fine, this.fineFromTs, this.fineToTs)
-			: [...this.coarse];
+		const intervals: [number, number][] = [];
+		for (const p of this.viewportPatches) intervals.push(...p.islands);
+		if (this.playheadPatch) intervals.push(...this.playheadPatch.islands);
+		const union = mergeIntervals(intervals);
+		const lists: TrackPoint[][] = [filterOutsideIntervals(this.coarse, union)];
+		for (const p of this.viewportPatches) lists.push(p.points);
+		if (this.playheadPatch) lists.push(this.playheadPatch.points);
+		this.current = kwayMerge(lists);
+	}
+
+	/** Drop least-recently-used viewport patches while their total points exceed
+	 *  the budget. The playhead patch is never a member, so it is exempt. */
+	private evictToBudget(): void {
+		let total = 0;
+		for (const p of this.viewportPatches) total += p.points.length;
+		if (total <= this.pointBudget) return;
+		const byLru = [...this.viewportPatches].sort((a, b) => a.lastUsed - b.lastUsed);
+		const evicted = new Set<Patch>();
+		for (const p of byLru) {
+			if (total <= this.pointBudget) break;
+			evicted.add(p);
+			total -= p.points.length;
+		}
+		if (evicted.size) this.viewportPatches = this.viewportPatches.filter((p) => !evicted.has(p));
 	}
 
 	/**
@@ -184,11 +315,12 @@ export class LodTrackLoader {
 		this.tStartMs = tStart.getTime();
 		this.tEndMs = tEnd ? tEnd.getTime() : null;
 		this.overviewCtl?.abort();
-		// A new window invalidates every in-flight inner/tail fetch (generation
-		// bump — see the field) and aborts them so a doomed response stops
-		// downloading.
+		// A new window invalidates every in-flight inner/viewport/tail fetch
+		// (generation bump — see the field) and aborts them so a doomed response
+		// stops downloading.
 		this.generation++;
 		this.innerCtl?.abort();
+		this.viewportCtl?.abort();
 		this.tailCtl?.abort();
 		const ctl = new AbortController();
 		this.overviewCtl = ctl;
@@ -210,12 +342,11 @@ export class LodTrackLoader {
 					: [];
 			this.coarse = [...res.positions, ...kept];
 			this.current = this.coarse;
-			this.fine = [];
-			this.fineFromTs = 0;
-			this.fineToTs = 0;
+			// A fresh skeleton invalidates every overlay — they were keyed to the old.
+			this.viewportPatches = [];
+			this.playheadPatch = null;
 			this.detail = res.detail;
 			this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
-			this.loadedBracket = zoomBracket(this.opts.layerConfig, COARSE_ZOOM);
 			this.innerFromTs = 0;
 			this.innerToTs = 0;
 			this.emit();
@@ -227,53 +358,91 @@ export class LodTrackLoader {
 	}
 
 	/**
-	 * Fetch the fine window around `cursorTs` at `zoom` and merge it over the
-	 * coarse skeleton. Fire-and-forget; failures keep the current track (a
-	 * transient blip must never drop what is already rendered).
+	 * Fetch the fine window around `cursorTs` at `zoom` and overlay it on the
+	 * coarse skeleton as THE playhead patch. Fire-and-forget; failures keep the
+	 * current track (a transient blip must never drop what is already rendered).
 	 */
 	requestInner(cursorTs: number, zoom: number): void {
 		this.requestWindow(cursorTs - INNER_WINDOW_MS, cursorTs + INNER_WINDOW_MS, zoom);
 	}
 
 	/**
-	 * Viewport-driven refinement: ensure the time span visible on the map is
-	 * loaded at `zoom`'s bracket. Without this, detail only ever followed the
-	 * PLAYHEAD (one inner window around it plus the raw live tail), so zooming
-	 * into any other part of the track showed the 8 km overview.
+	 * Viewport-driven refinement: ensure the map's current bbox is loaded at
+	 * `zoom`'s bracket. The server answers exact geometry ("all points in this
+	 * bbox at this tier, time-ordered"), so a stretch whose coarse approximation
+	 * lies outside the view — a corridor the collapsed time-span scheme could not
+	 * express — still refines.
 	 *
-	 * Over-wide spans are clamped FIRST, anchored at the NEWEST end (the end a
-	 * viewer of a live share looks at). On overlap with the retained fine
-	 * window the request becomes the UNION of both spans at the FINER of both
-	 * brackets: LOD levels nest (d_level), so a viewport request must never
-	 * shrink the fine window nor downgrade its detail — clamping/covered-
-	 * checking before the union did both, re-claiming a smaller or coarser
-	 * window on every camera settle. The covered check runs against the FINAL
-	 * request, so a giant span (clamped + unioned into what is already loaded)
-	 * converges to a no-op instead of refetching per settle.
+	 * Coverage is judged ONLY on held patches: a held viewport patch whose bbox
+	 * contains the rect at equal-or-finer detail is a no-op (LRU bumped). There is
+	 * no claimed-window bookkeeping — a failed fetch stores nothing, so the next
+	 * settle retries. Otherwise fetch the rect inflated to 2× the viewport at the
+	 * bracket's floor zoom, over the loader's full time window (the bbox does the
+	 * spatial filtering).
 	 */
-	requestVisible(fromTs: number, toTs: number, zoom: number): void {
+	requestVisible(rect: Rect, zoom: number): void {
 		if (this.coarse.length === 0) return;
-		let bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
-		const max = 2 * INNER_WINDOW_MS;
-		if (toTs - fromTs > max) fromTs = toTs - max;
-		if (this.innerToTs > this.innerFromTs && fromTs <= this.innerToTs && toTs >= this.innerFromTs) {
-			fromTs = Math.min(fromTs, this.innerFromTs);
-			toTs = Math.max(toTs, this.innerToTs);
-			if (toTs - fromTs > max) fromTs = toTs - max; // still bounded after union
-			bracket = Math.max(bracket, this.loadedBracket);
+		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
+		// The skeleton IS level 0; a bracket at or below the coarse bracket has
+		// nothing finer to fetch.
+		if (bracket <= zoomBracket(this.opts.layerConfig, COARSE_ZOOM)) return;
+		for (const p of this.viewportPatches) {
+			if (p.bbox && bracket <= p.bracket && rectContains(p.bbox, rect)) {
+				p.lastUsed = ++this.useCounter;
+				return;
+			}
 		}
-		if (
-			bracket <= this.loadedBracket &&
-			fromTs >= this.innerFromTs &&
-			toTs <= this.innerToTs + COVERED_SLACK_MS
-		)
-			return;
+		const inflated = inflateViewport(rect);
 		const lc = this.opts.layerConfig;
-		// The bracket's floor zoom: any zoom inside one bracket is the same LOD
+		// The bracket's floor zoom: every zoom inside one bracket is the same LOD
 		// tier server-side, and a fixed zoom keeps the request deterministic.
-		this.requestWindow(fromTs, toTs, bracket < lc.length ? lc[bracket].minZoom : 24);
+		const z = bracket < lc.length ? lc[bracket].minZoom : 24;
+		this.fetchViewport(inflated, bracket, z);
 	}
 
+	/** Fetch a bbox patch. Latest settle wins (aborts the prior viewport fetch);
+	 *  isInnerLoading is untouched (it reflects only the playhead fetch). */
+	private fetchViewport(bbox: Rect, bracket: number, zoom: number): void {
+		this.viewportCtl?.abort();
+		const ctl = new AbortController();
+		this.viewportCtl = ctl;
+		const from = this.tStartMs;
+		const to = this.windowEndMs();
+		const gen = this.generation;
+		this.opts
+			.fetchWindow(new Date(from), new Date(to), zoom, ctl.signal, bbox)
+			.then((res) => {
+				if (gen !== this.generation) return;
+				const patch: Patch = {
+					bbox,
+					bracket,
+					islands: deriveIslands(res.positions),
+					points: res.positions,
+					lastUsed: ++this.useCounter
+				};
+				// Subsumption: drop held patches this one covers at equal-or-finer
+				// detail. The direction is load-bearing — `p.bracket <= bracket` never
+				// drops a FINER patch, so zoom-out (a coarser wide patch) leaves the
+				// fine one standing and zoom back in is instant until eviction.
+				this.viewportPatches = this.viewportPatches.filter(
+					(p) => !(p.bbox && p.bracket <= bracket && rectContains(bbox, p.bbox))
+				);
+				this.viewportPatches.push(patch);
+				this.evictToBudget();
+				this.remerge();
+				this.detail = res.detail;
+				// No lastServerTs update: a bbox response's last row is the newest point
+				// INSIDE the bbox (the server omits the live tail in bbox mode), so it
+				// must not advance topUpTail's gap-fill resume point past un-ingested
+				// spans that lie outside the current view.
+				this.emit();
+			})
+			.catch(() => {
+				/* aborted or transient — a failed fetch stores nothing; next settle retries */
+			});
+	}
+
+	/** Fetch the playhead window [from,to] and store it as THE playhead patch. */
 	private requestWindow(fromTs: number, toTs: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
 		this.innerCtl?.abort();
@@ -282,7 +451,7 @@ export class LodTrackLoader {
 		this.innerLoading = true;
 
 		const z = Math.round(zoom);
-		this.loadedBracket = zoomBracket(this.opts.layerConfig, z);
+		const bracket = zoomBracket(this.opts.layerConfig, z);
 		const from = Math.max(this.tStartMs, fromTs);
 		const to = Math.min(this.windowEndMs(), toTs);
 		this.innerFromTs = from;
@@ -293,16 +462,20 @@ export class LodTrackLoader {
 			.fetchWindow(new Date(from), new Date(to), z, ctl.signal)
 			.then((res) => {
 				// A loadOverview since this fetch started: the response describes the
-				// OLD window — merging it would overlay stale fine rows on the new
-				// skeleton and claim a fine window the new overview never loaded.
+				// OLD window — merging it would overlay stale rows on the new skeleton
+				// and claim a window the new overview never loaded.
 				if (gen !== this.generation) return;
-				// The response is authoritative only up to its own last row: keep any
-				// (WS-appended) skeleton points the requested window covered but the
-				// server doesn't have yet — the DB ingest trails the WS by its cadence.
 				const lastPos = res.positions[res.positions.length - 1];
-				this.fine = res.positions;
-				this.fineFromTs = from;
-				this.fineToTs = Math.min(to, lastPos ? lastPos.ts : from);
+				// The response's islands end at its own last row, so coarse past it —
+				// including WS-appended skeleton points the DB has not ingested yet —
+				// survives the merge without touching the claimed window.
+				this.playheadPatch = {
+					bbox: null,
+					bracket,
+					islands: deriveIslands(res.positions),
+					points: res.positions,
+					lastUsed: ++this.useCounter
+				};
 				this.remerge();
 				this.detail = res.detail;
 				if (lastPos && lastPos.ts > this.lastServerTs) this.lastServerTs = lastPos.ts;
@@ -344,8 +517,8 @@ export class LodTrackLoader {
 		const last = this.current[this.current.length - 1];
 		if (last && p.ts <= last.ts) return false;
 		this.current = [...this.current, p];
-		// The skeleton too: every inner fetch rebuilds `current` from `coarse`, so
-		// a fix held only in `current` vanished on the next scrub/play/zoom merge.
+		// The skeleton too: every merge rebuilds `current` from `coarse` + patches,
+		// so a fix held only in `current` vanished on the next scrub/play/zoom merge.
 		const lastC = this.coarse[this.coarse.length - 1];
 		if (!lastC || p.ts > lastC.ts) this.coarse = [...this.coarse, p];
 		this.emit();
@@ -361,9 +534,8 @@ export class LodTrackLoader {
 	 * once it lands. COARSE_ZOOM is what keeps client memory constant on a
 	 * long-lived page: the skeleton re-thins to overview density as the pruned
 	 * front advances (the raw tail stays raw — the server's live tail is
-	 * zoom-independent), and fine detail lives only in the retained inner
-	 * window, never accreting in the skeleton. Fixed-window shares have no live
-	 * edge: no-op.
+	 * zoom-independent), and fine detail lives only in evictable patches, never
+	 * accreting in the skeleton. Fixed-window shares have no live edge: no-op.
 	 */
 	topUpTail(): void {
 		if (this.tEndMs !== null || this.coarse.length === 0 || this.tailLoading) return;
@@ -402,6 +574,7 @@ export class LodTrackLoader {
 	destroy(): void {
 		this.overviewCtl?.abort();
 		this.innerCtl?.abort();
+		this.viewportCtl?.abort();
 		this.tailCtl?.abort();
 	}
 }

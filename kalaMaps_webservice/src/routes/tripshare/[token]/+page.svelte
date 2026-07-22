@@ -20,7 +20,7 @@
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
@@ -818,12 +818,11 @@
 		if (loader.isOutsideInner(ts)) loader.requestInner(ts, mapZoom());
 	}
 
-	// Viewport → detail: after any camera move, load the time span the map SHOWS
-	// at the current zoom's LOD (no-op in the loader when already covered). This
-	// is what lets a zoom into any mid-track region refine it — detail used to
-	// follow only the playhead, so everything else stayed at the 8 km overview.
-	// Segment-based span (visibleSpanTs), so criss-crossing lines whose points
-	// all sit outside the view still refine.
+	// Viewport → detail: after any camera move, refine the map's current bbox at
+	// the current zoom's LOD (no-op in the loader when a held patch already covers
+	// it). This is what lets a zoom into any mid-track region refine it — detail
+	// used to follow only the playhead, so everything else stayed at the 8 km
+	// overview. Server-side exact-geometry visibility (bbox).
 	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
 	let lastRefineMs = 0;
 	const REFINE_DEBOUNCE_MS = 300;
@@ -858,15 +857,12 @@
 	}
 
 	function refineVisible(): void {
-		if (!map || positions.length === 0) return;
+		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		const span = visibleSpanTs(positions, {
-			west: b.getWest(),
-			south: b.getSouth(),
-			east: b.getEast(),
-			north: b.getNorth()
-		});
-		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
+		loader.requestVisible(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			mapZoom()
+		);
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
@@ -1052,9 +1048,9 @@
 
 		loader = new LodTrackLoader({
 			layerConfig: data.layerConfig,
-			fetchWindow: async (from, to, zoom, signal) => {
+			fetchWindow: async (from, to, zoom, signal, bbox) => {
 				const res = await fetch(
-					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
 					{ cache: 'no-store', signal }
 				);
 				if (!res.ok) throw new Error(String(res.status));
