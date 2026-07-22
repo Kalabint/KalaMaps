@@ -160,13 +160,18 @@ export class ViewportManager {
 	 * animation has settled. Issuing a flyTo here — synchronously, right after
 	 * stopping the previous animation in the same stack — corrupted MapLibre's
 	 * render-task queue and hung the main thread.
+	 *
+	 * `engageZoomMin` overrides the consumer's configured floor for THIS session
+	 * only (still engage-once). Playback needs it: the configured floor is tuned
+	 * for a live feed at real speed and is far too tight once the ×-chip multiplies
+	 * the ground speed.
 	 */
-	public beginFollow(source?: FollowSource): void {
+	public beginFollow(source?: FollowSource, engageZoomMin?: number): void {
 		this.endFollow();
 		this.followSource = source ?? null;
 		this.followActive = true;
 		this.state = ViewportState.FOLLOWING;
-		this.pendingEngageZoom = this.opts.engageZoomMin;
+		this.pendingEngageZoom = engageZoomMin ?? this.opts.engageZoomMin;
 		this.followRaf = requestAnimationFrame(this.followTick);
 	}
 

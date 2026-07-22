@@ -34,7 +34,24 @@
 	const POLL_MS = 15_000;
 	const WS_RETRY_MS = 5_000;
 	const LIVE_AGE_MS = 60_000; // a fix younger than this reads as "live"
+	// Whether the camera takes itself to the device on load is a SEPARATE question from
+	// whether the badge says "live", and needs a looser threshold: a device reporting
+	// every few minutes is plainly on a trip, but fails the 60 s test and would be left
+	// staring at the overview. Only a genuinely cold link keeps the whole-track view.
+	const FOLLOW_ON_LOAD_AGE_MS = 10 * 60_000;
 	const PLAY_SPEEDS = [1, 10, 60]; // playback speed cycle (the ×-chip)
+	// Play engages the camera, but only after showing the whole trip first: fit the
+	// track, hold it while the marker starts moving, then drop onto the playhead.
+	// Engaging straight away teleports the viewer into a close-up before they have
+	// seen the shape they are being shown around.
+	const PLAY_INTRO_MS = 2_000;
+	// Follow zoom for playback. The configured engage floor (15) is the LIVE value —
+	// at 10× and highway pace the ground crosses a phone viewport in a couple of
+	// seconds, which is a smear. One zoom level per doubling of the multiplier keeps
+	// the on-screen ground speed roughly constant across the ×-chip: 1×→15, 10×→11.7,
+	// 60×→9.1.
+	const PLAY_ZOOM_AT_1X = 15;
+	const PLAY_ZOOM_FLOOR = 9;
 
 	const deviceId = $derived(data.deviceId);
 	// Always present for this route (/tripshare/[token]); `?? ''` only satisfies the
@@ -166,6 +183,7 @@
 
 	const ageMs = $derived(latest ? Math.max(0, now - latest.ts) : null);
 	const isLive = $derived(ageMs !== null && ageMs < LIVE_AGE_MS);
+	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
 	const stats = $derived.by(() => {
@@ -624,28 +642,30 @@
 	};
 
 	/**
-	 * LIVE is a PLAYHEAD control, not a camera one: it parks the playhead back on the
-	 * latest fix. Whether the CAMERA chases that point is `followMode` — a separate
-	 * toggle. The two used to be welded together (engageLive also began the follow
-	 * session), which meant pressing LIVE was the only way to get a following camera,
-	 * and Play on its own never followed anything.
+	 * LIVE parks the playhead on the latest fix AND takes the camera there, following.
+	 *
+	 * It used to only pan once, leaving `followMode` (the ▲ toggle) as the sole way to
+	 * get a following camera. That split existed so Play could not be starved of the
+	 * camera by LIVE owning it — Play now engages follow on its own (armPlayFollow), so
+	 * both entry points can take it and ▲ stays the explicit off switch. A one-off pan
+	 * was the wrong shape for LIVE anyway: it parked the camera on a fix the very next
+	 * WS frame then drifted away from.
 	 */
 	function engageLive(): void {
 		pausePlay();
 		scrubTs = null;
-		if (latest) {
-			// While following AND live the source yields null, and the VM falls back to its
-			// internal live buffer — seed it with the known fix so the camera engages now
-			// rather than on the next WS frame; the follow loop then recenters itself.
-			viewportManager?.pushFix(latest);
-			// Not following → nothing moves the camera, so LIVE would jump the marker to a
-			// spot off-screen and leave the map put. Pan to the live fix so "go to LIVE"
-			// actually goes there (keep the current zoom — the user didn't ask to zoom).
-			if (!followMode && map) {
-				// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
-				map.easeTo({ center: [latest.lng, latest.lat], duration: 600 });
-			}
+		if (!latest) return;
+		if (!followMode && viewportManager) {
+			followMode = true;
+			// No zoom override: LIVE runs at real speed, which is what the configured
+			// engageZoomMin is tuned for (unlike playback — see PLAY_ZOOM_AT_1X).
+			viewportManager.beginFollow(followSource);
 		}
+		// STRICTLY after beginFollow, which starts by calling endFollow() → engine.reset().
+		// While following AND live the source yields null and the VM falls back to this
+		// internal buffer, so seeding it is what makes the camera engage NOW instead of on
+		// the next WS fix — and seeding before the begin would just be reset away.
+		viewportManager?.pushFix(latest);
 	}
 
 	/** The camera follow toggle — orthogonal to LIVE / scrub / play. */
@@ -691,9 +711,51 @@
 		ensureDetail(fromTs);
 		clock.play(fromTs);
 		playing = clock.playing;
+		if (playing) armPlayFollow();
+	}
+
+	/** Deferred camera engage — see PLAY_INTRO_MS. */
+	let introTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/**
+	 * Show the whole trip, wait, then engage. The overview is the only frame that
+	 * carries the shape of the journey, so this re-fits it (the viewer may have panned)
+	 * and holds it while the marker starts moving; after the beat the camera drops onto
+	 * the playhead, the VM's engage-once floor supplying the zoom.
+	 *
+	 * `engage` runs when the beat ends and is what actually takes the camera, so each
+	 * caller keeps its own zoom and its own live/playback source. It is skipped if the
+	 * intent lapsed meanwhile (`stillWanted`) or the user engaged follow themselves —
+	 * they have chosen their framing and re-fitting would throw it away.
+	 */
+	function armFollowIntro(stillWanted: () => boolean, engage: () => void): void {
+		if (followMode || introTimer !== null) return;
+		fitToTrack();
+		introTimer = setTimeout(() => {
+			introTimer = null;
+			if (followMode || !viewportManager || !stillWanted()) return;
+			engage();
+		}, PLAY_INTRO_MS);
+	}
+
+	function armPlayFollow(): void {
+		armFollowIntro(
+			() => playing, // Pause or "zurück zu LIVE" during the beat drops the intent
+			() => {
+				followMode = true;
+				viewportManager?.beginFollow(
+					followSource,
+					Math.max(PLAY_ZOOM_FLOOR, PLAY_ZOOM_AT_1X - Math.log2(speedMult))
+				);
+			}
+		);
 	}
 
 	function pausePlay(): void {
+		if (introTimer !== null) {
+			clearTimeout(introTimer);
+			introTimer = null;
+		}
 		clock.pause();
 		playing = false;
 	}
@@ -726,8 +788,18 @@
 			trackLoaded = true;
 			failed = false;
 			if (!fittedOnce && pos.length > 0) {
-				fitToTrack();
 				fittedOnce = true;
+				// A LIVE device gets the same treatment as Play — whole trip first, then the
+				// camera drops onto it — because opening the link IS already the live state:
+				// the LIVE button is disabled while live and following, so nothing else would
+				// ever hand the camera over. A stale device keeps the overview instead:
+				// chasing a fix that has not moved for hours throws the trip away.
+				//
+				// Judged when the beat ENDS, off the same reactive age the header renders.
+				// Judging it here instead read the newest point of the OVERVIEW LOD, which
+				// lags the live edge — the page said "live" while the camera had already
+				// decided the device was stale and stayed on the overview.
+				armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
 			}
 			// Fine detail around the playhead end (the live edge, or the window end).
 			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
@@ -753,6 +825,38 @@
 	// Segment-based span (visibleSpanTs), so criss-crossing lines whose points
 	// all sit outside the view still refine.
 	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
+	let lastRefineMs = 0;
+	const REFINE_DEBOUNCE_MS = 300;
+	const REFINE_MAX_WAIT_MS = 700;
+
+	/**
+	 * Debounce a burst of camera moves into one refine — but with a MAX WAIT, without
+	 * which following loads no detail at all.
+	 *
+	 * The follow loop drives the camera with `jumpTo` on every animation frame, and
+	 * MapLibre fires `moveend` synchronously per call: ~60 resets/s of a 300 ms timer
+	 * that consequently never elapsed. The track under a following camera stayed at the
+	 * overview LOD until the user grabbed the map — measured: 12 s of following produced
+	 * only the zoom=4 poll, and a single manual drag immediately produced zoom=14.
+	 *
+	 * The extra calls are cheap: the loader's covered-check makes a refine over an
+	 * already-loaded span a no-op.
+	 */
+	function scheduleRefine(): void {
+		if (moveDebounce) clearTimeout(moveDebounce);
+		if (Date.now() - lastRefineMs >= REFINE_MAX_WAIT_MS) {
+			moveDebounce = null;
+			lastRefineMs = Date.now();
+			refineVisible();
+			return;
+		}
+		moveDebounce = setTimeout(() => {
+			moveDebounce = null;
+			lastRefineMs = Date.now();
+			refineVisible();
+		}, REFINE_DEBOUNCE_MS);
+	}
+
 	function refineVisible(): void {
 		if (!map || positions.length === 0) return;
 		const b = map.getBounds();
@@ -877,16 +981,9 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
-		// Camera settled (pan, zoom, follow step) → refine what it shows. moveend
-		// fires per WS-driven follow jump too, so debounce; the loader's covered
-		// check makes the settled-state call a no-op.
-		m.on('moveend', () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
-			moveDebounce = setTimeout(() => {
-				moveDebounce = null;
-				refineVisible();
-			}, 300);
-		});
+		// Camera settled (pan, zoom, follow step) → refine what it shows. See
+		// scheduleRefine for why this is not a plain debounce.
+		m.on('moveend', scheduleRefine);
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
 		// any other route, and so the on-map UI inherits the measured offset var.
@@ -1090,6 +1187,23 @@
 
 <svelte:head>
 	<title>KalaMaps — Gerät {deviceId}</title>
+	<!-- Chat/link preview. Without these a share link posts as a bare URL with a
+	     random 43-char token and no card, which reads as spam — the card exists to
+	     make the link tappable, nothing more.
+
+	     Deliberately says nothing about who, where or how far: a share link gets
+	     forwarded, and the card travels with it into rooms the sender never chose.
+	     The <title> keeps the device (it is the viewer's tab, not the card — every
+	     crawler that reads og:title prefers it over <title>).
+
+	     No og:url: that would re-emit the token into the page body, which this route
+	     deliberately never does (see +page.server.ts). Cards render without it. -->
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="KalaMaps" />
+	<meta property="og:title" content="KalaMaps — Tripshare" />
+	<meta property="og:description" content="Geteilte Position und Streckenverlauf auf der Karte." />
+	<meta name="description" content="Geteilte Position und Streckenverlauf auf der Karte." />
+	<meta name="twitter:card" content="summary" />
 </svelte:head>
 
 <MapShell {initialViewState} onmapready={onMapReady}>
@@ -1302,7 +1416,7 @@
 						<button
 							class="tl-livebtn"
 							class:live={!isScrubbing}
-							disabled={!isScrubbing}
+							disabled={!isScrubbing && followMode}
 							onclick={engageLive}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
 						>
 					</div>
