@@ -18,6 +18,7 @@
 		nearestEndpointIndex,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -412,22 +413,16 @@
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
-		// Camera settled (pan, zoom, follow step) → refine the time span the map
-		// SHOWS at the current zoom's LOD (viewport-anchored; the loader no-ops
-		// when the span is already covered at this-or-finer detail). Replaces the
-		// zoom-bracket handler, which was playhead-anchored: zooming into any
-		// region away from the playhead never refined it. Debounced because
-		// moveend fires per follow-mode camera step.
-		m.on('moveend', () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
-			moveDebounce = setTimeout(() => {
-				moveDebounce = null;
-				refineVisible();
-			}, 300);
-		});
+		// Camera settled (pan, zoom, follow step) → refine the bbox the map SHOWS at
+		// the current zoom's LOD (viewport-anchored; the loader no-ops when already
+		// covered at this-or-finer detail). Replaces the zoom-bracket handler, which
+		// was playhead-anchored: zooming into any region away from the playhead never
+		// refined it. Burst-debounced WITH a max-wait — a following camera fires
+		// moveend ~60/s and a plain debounce never elapses (see refineScheduler).
+		m.on('moveend', () => refineScheduler.schedule());
 
 		return () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
+			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
@@ -436,14 +431,19 @@
 
 	// Server-side exact-geometry visibility (bbox), so criss-crossing lines whose
 	// points all sit outside a tight zoom still refine.
-	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
+	const refineScheduler = createBurstDebounce(refineVisible);
 	function refineVisible(): void {
 		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal, refreshed per settle —
-		// see buildTrackSegments. Set even when the refine below no-ops, so the
-		// gate tracks the camera, not the fetch.
-		maxSegLenDeg = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
+		// changes by >15% (a zoom, not a pan) — a pan reassigning the same value still
+		// invalidates `$: pathSegments` and re-tessellates the WHOLE PathLayer (the
+		// A lag trace: 44 of 45 full rebuilds were pan-settles reassigning an
+		// unchanged threshold over the whole-track segment set).
+		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
+			maxSegLenDeg = diag;
+		}
 		loader.requestVisible(
 			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
 			mapZoom()

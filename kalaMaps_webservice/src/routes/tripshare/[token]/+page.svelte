@@ -22,6 +22,7 @@
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -825,46 +826,19 @@
 	// it). This is what lets a zoom into any mid-track region refine it — detail
 	// used to follow only the playhead, so everything else stayed at the 8 km
 	// overview. Server-side exact-geometry visibility (bbox).
-	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
-	let lastRefineMs = 0;
-	const REFINE_DEBOUNCE_MS = 300;
-	const REFINE_MAX_WAIT_MS = 700;
-
-	/**
-	 * Debounce a burst of camera moves into one refine — but with a MAX WAIT, without
-	 * which following loads no detail at all.
-	 *
-	 * The follow loop drives the camera with `jumpTo` on every animation frame, and
-	 * MapLibre fires `moveend` synchronously per call: ~60 resets/s of a 300 ms timer
-	 * that consequently never elapsed. The track under a following camera stayed at the
-	 * overview LOD until the user grabbed the map — measured: 12 s of following produced
-	 * only the zoom=4 poll, and a single manual drag immediately produced zoom=14.
-	 *
-	 * The extra calls are cheap: the loader's covered-check makes a refine over an
-	 * already-loaded span a no-op.
-	 */
-	function scheduleRefine(): void {
-		if (moveDebounce) clearTimeout(moveDebounce);
-		if (Date.now() - lastRefineMs >= REFINE_MAX_WAIT_MS) {
-			moveDebounce = null;
-			lastRefineMs = Date.now();
-			refineVisible();
-			return;
-		}
-		moveDebounce = setTimeout(() => {
-			moveDebounce = null;
-			lastRefineMs = Date.now();
-			refineVisible();
-		}, REFINE_DEBOUNCE_MS);
-	}
+	const refineScheduler = createBurstDebounce(refineVisible);
 
 	function refineVisible(): void {
 		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal, refreshed per settle —
-		// see buildTrackSegments. Set even when the refine below no-ops, so the
-		// gate tracks the camera, not the fetch.
-		maxSegLenDeg = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
+		// changes by >15% (a zoom, not a pan) — otherwise every settle re-tessellates
+		// the whole PathLayer. ($state dedupes bit-equal E/W pans; the guard also
+		// covers the small N/S-pan drift from mercator latitude scaling.)
+		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
+			maxSegLenDeg = diag;
+		}
 		loader.requestVisible(
 			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
 			mapZoom()
@@ -983,9 +957,10 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
-		// Camera settled (pan, zoom, follow step) → refine what it shows. See
-		// scheduleRefine for why this is not a plain debounce.
-		m.on('moveend', scheduleRefine);
+		// Camera settled (pan, zoom, follow step) → refine what it shows. Burst-
+		// debounced with a max-wait (see refineScheduler) — a following camera fires
+		// moveend ~60/s, so a plain debounce would never elapse.
+		m.on('moveend', () => refineScheduler.schedule());
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
 		// any other route, and so the on-map UI inherits the measured offset var.
@@ -998,7 +973,7 @@
 			startPoll();
 		});
 		return () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
+			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
