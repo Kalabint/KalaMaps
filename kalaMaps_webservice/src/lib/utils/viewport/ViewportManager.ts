@@ -52,6 +52,13 @@ export interface ViewportManagerOptions {
 	 * Store-driven sessions (followDevice) clear the store instead.
 	 */
 	onFollowDisengage?: () => void;
+	/**
+	 * Fired on each genuine user camera gesture (pan/zoom/rotate/pitch), already
+	 * filtered against our own programmatic moves via the same guard the follow-yield
+	 * uses. Lets a consumer know the viewer has taken the camera off its last
+	 * automated framing — e.g. to stop re-fitting a view they have since adjusted.
+	 */
+	onUserGesture?: () => void;
 }
 
 /**
@@ -623,6 +630,7 @@ export class ViewportManager {
 		// programmatic. dragstart is gesture-only and always safe.
 		const onStart = (e: MapLibreEvent) => {
 			if (e && e.type !== 'dragstart' && !e.originalEvent) return; // programmatic
+			this.opts.onUserGesture?.(); // a real gesture reached here — the viewer took the camera
 			// No isTransitioning bail — the check above already proved this is a real
 			// gesture, and during follow an easeTo is in flight nearly every frame, so
 			// bailing here would drop it. Let it pre-empt (see userInteractionStarted).

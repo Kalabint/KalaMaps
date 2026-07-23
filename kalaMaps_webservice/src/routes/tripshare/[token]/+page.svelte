@@ -86,6 +86,12 @@
 	// (auto-resume after 2 s, in the ViewportManager); a double-click disengages
 	// it permanently — the same two-tier rule as /map.
 	let followMode = $state(false);
+	// Sticky: true once the camera has LEFT the start overview — either the viewer
+	// panned/zoomed/rotated (VM gesture callback) OR a follow session engaged and drove
+	// it onto the playhead/live edge. Play consults it: the whole-trip overview intro
+	// must only re-fit a camera still sitting ON that overview, never one already
+	// repositioned (else pause → defollow → play would zoom back out).
+	let cameraMoved = false;
 
 	// Timeline scrubbing. scrubTs === null → LIVE (follow the latest fix); a number
 	// pins the marker/gauge to the nearest fix at/under that time. `dragging` gates
@@ -533,7 +539,14 @@
 		const p = positions[best];
 		if (!p) return;
 		scrubTs = p.ts;
-		if (map) {
+		ensureDetail(p.ts);
+		// Mid-playback the clock rewrites scrubTs every frame — seek it so playback
+		// continues from the tap instead of snapping straight back to the playhead (the
+		// map-side twin, onPathClick, does the same).
+		if (playing) clock.seek(p.ts);
+		// Recentre only when no follow loop will: while following, the camera already
+		// tracks the (re-seeked) playhead, and a manual easeTo would just fight it.
+		if (map && !followMode) {
 			// eslint-disable-next-line no-restricted-syntax -- chromeless view, no ViewportManager (see file header)
 			map.easeTo({ center: [p.lng, p.lat], duration: 600 });
 		}
@@ -681,6 +694,7 @@
 		if (!latest) return;
 		if (!followMode && viewportManager) {
 			followMode = true;
+			cameraMoved = true; // follow drives the camera off the start overview
 			// No zoom override: LIVE runs at real speed, which is what the configured
 			// engageZoomMin is tuned for (unlike playback — see PLAY_ZOOM_AT_1X).
 			viewportManager.beginFollow(followSource);
@@ -699,6 +713,7 @@
 			viewportManager?.endFollow();
 			return;
 		}
+		cameraMoved = true; // follow drives the camera off the start overview
 		viewportManager?.beginFollow(followSource);
 		if (latest) viewportManager?.pushFix(latest);
 	}
@@ -763,16 +778,24 @@
 	}
 
 	function armPlayFollow(): void {
-		armFollowIntro(
-			() => playing, // Pause or "zurück zu LIVE" during the beat drops the intent
-			() => {
-				followMode = true;
-				viewportManager?.beginFollow(
-					followSource,
-					Math.max(PLAY_ZOOM_FLOOR, PLAY_ZOOM_AT_1X - Math.log2(speedMult))
-				);
-			}
-		);
+		const engage = () => {
+			followMode = true;
+			cameraMoved = true; // follow drives the camera off the start overview
+			viewportManager?.beginFollow(
+				followSource,
+				Math.max(PLAY_ZOOM_FLOOR, PLAY_ZOOM_AT_1X - Math.log2(speedMult))
+			);
+		};
+		// The viewer already moved the camera off its start framing → don't reposition
+		// at all; engage on their view. The overview intro exists to re-fit a camera
+		// still sitting on the start overview — re-fitting one they have since panned or
+		// zoomed is an out-and-back that reads as a bug. (Untouched → intro still
+		// runs; the re-fit is then a no-op that keeps its "see the shape first" hold.)
+		if (cameraMoved) {
+			engage();
+			return;
+		}
+		armFollowIntro(() => playing, engage);
 	}
 
 	function pausePlay(): void {
@@ -976,7 +999,9 @@
 		// reflects it.
 		viewportManager = new ViewportManager(m, initialViewState, {
 			engageZoomMin: 15,
-			onFollowDisengage: () => (followMode = false)
+			onFollowDisengage: () => (followMode = false),
+			// Once the viewer takes the camera, Play stops re-fitting to the overview.
+			onUserGesture: () => (cameraMoved = true)
 		});
 		// Camera settled (pan, zoom, follow step) → refine what it shows. Burst-
 		// debounced with a max-wait (see refineScheduler) — a following camera fires
@@ -1267,6 +1292,12 @@
 		{#if showGraph}
 			<div class="graphpanel">
 				<div class="graphhead">
+					<!-- Close sits at the LEFT, where the open toggle is — so the panel is
+					     dismissed from the same side it was opened (top-right holds the map
+					     zoom controls). -->
+					<button class="gclose" aria-label="Diagramm schließen" onclick={() => (showGraph = false)}
+						>×</button
+					>
 					<span class="gtitle">Höhe &amp; Tempo</span>
 					<span class="glegend">
 						<span class="gk gk-alt">Höhe</span>
@@ -1277,9 +1308,6 @@
 							>⤢ Reset</button
 						>
 					{/if}
-					<button class="gclose" aria-label="Diagramm schließen" onclick={() => (showGraph = false)}
-						>×</button
-					>
 				</div>
 				{#if graphData}
 					<div
