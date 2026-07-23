@@ -12,12 +12,13 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
 		buildTrackSegments,
 		nearestEndpointIndex,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -28,10 +29,6 @@
 	import type { SessionUser } from '$lib/types';
 
 	type Position = TrackPoint;
-	// The shared {idx, path, speed} segment plus this page's past/future flag.
-	interface PathSegment extends TrackSegment {
-		isPast: boolean;
-	}
 	interface LayerConfig {
 		minZoom: number;
 		maxZoom: number;
@@ -99,6 +96,16 @@
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
+	// The coarse skeleton — a stable reference across viewport/playhead patch merges
+	// (only overview/append/tail replace it). Trip summaries (distance, avg, max
+	// speed) derive from this so a viewport refine does not re-run O(N) over the
+	// whole track. Assigned only when the reference changes: a plain `$:` invalidates
+	// on any assignment, so re-assigning the same array every emit would defeat it.
+	let basePositions: Position[] = [];
+	// Odometer distance (Traccar totalDistance) for the loaded window, captured from
+	// the overview response — LOD-independent, so the trip distance/avg speed stay
+	// stable as the skeleton re-thins. null → fall back to haversine over the base.
+	let serverDistanceKm: number | null = null;
 	let loading = false;
 	let loadError = '';
 	let maxSpeed = 1;
@@ -117,21 +124,33 @@
 	// machinery as /tripshare); this page only supplies its endpoint + sink.
 	const loader = new LodTrackLoader({
 		layerConfig: data.layerConfig,
-		fetchWindow: async (from, to, zoom, signal) => {
+		fetchWindow: async (from, to, zoom, signal, bbox) => {
 			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
 			if (!ref) throw new Error('No device selected');
 			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
 				{ credentials: 'include', signal }
 			);
 			if (!res.ok) throw new Error(await res.text());
 			const body = await res.json();
+			// Odometer distance only from the full-window overview (from === tStart):
+			// the endpoint returns it just for the coarse overview/tail, and the tail's
+			// narrower figure would understate the trip.
+			if (typeof body.metadata?.distanceKm === 'number' && from.getTime() === tStart.getTime()) {
+				serverDistanceKm = body.metadata.distanceKm;
+			}
 			return { positions: body.positions, detail: body.metadata.detail };
 		},
-		onData: (pos, det) => {
+		onData: (pos, det, base) => {
 			positions = pos;
 			detail = det;
-			maxSpeed = maxSpeedOf(pos);
+			// Only when the skeleton actually changed (structural emit) — a viewport/
+			// playhead patch emit reuses the same `base` reference, and re-assigning it
+			// would re-trigger the O(N) summary reactives (totalDistanceKm/avgSpeed).
+			if (base !== basePositions) {
+				basePositions = base;
+				maxSpeed = maxSpeedOf(base);
+			}
 			snapToTimestamp(playheadTs);
 		}
 	});
@@ -139,6 +158,7 @@
 	async function loadAll() {
 		loading = true;
 		loadError = '';
+		serverDistanceKm = null; // clear the old window's odometer until the overview returns
 		try {
 			const pos = await loader.loadOverview(tStart, tEnd);
 			if (pos === null) return; // superseded by a newer load
@@ -282,13 +302,15 @@
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 
-	$: totalDistanceKm = (() => {
-		if (positions.length < 2) return 0;
+	// Haversine over the stable base — the fallback when the odometer is absent. Over
+	// the base, not `positions`, so a viewport patch never re-runs this O(N) loop.
+	$: haversineKmBase = (() => {
+		if (basePositions.length < 2) return 0;
 		let d = 0;
-		for (let i = 1; i < positions.length; i++) {
+		for (let i = 1; i < basePositions.length; i++) {
 			const R = 6371,
-				a = positions[i],
-				b = positions[i - 1];
+				a = basePositions[i],
+				b = basePositions[i - 1];
 			const dLat = ((a.lat - b.lat) * Math.PI) / 180;
 			const dLng = ((a.lng - b.lng) * Math.PI) / 180;
 			const s =
@@ -300,19 +322,34 @@
 		}
 		return d;
 	})();
+	$: tripDurationH =
+		basePositions.length >= 2
+			? (basePositions[basePositions.length - 1].ts - basePositions[0].ts) / 3_600_000
+			: 0;
+	// Prefer the odometer (Traccar totalDistance): LOD-independent, so it stays put as
+	// the skeleton re-thins, where haversine over coarse points underestimates and jitters.
+	$: totalDistanceKm = serverDistanceKm ?? haversineKmBase;
 
-	$: avgSpeed = positions.length
-		? positions.reduce((s, p) => s + p.speed, 0) / positions.length
-		: 0;
+	// Odometer distance over trip duration — LOD-independent and stable; the point-
+	// speed mean is a density-biased fallback when the odometer is absent.
+	$: avgSpeed =
+		serverDistanceKm != null && tripDurationH > 0
+			? serverDistanceKm / tripDurationH
+			: basePositions.length
+				? basePositions.reduce((s, p) => s + p.speed, 0) / basePositions.length
+				: 0;
 
 	// ── Layer config ──────────────────────────────────────────────────────────
 	const TRAIL_LEN = 120;
 
-	// Shared {idx, path, speed} builder; this page overlays past/future colouring.
-	$: pathSegments = buildTrackSegments(positions).map((s) => ({
-		...s,
-		isPast: s.idx < currentIndex
-	}));
+	// Shared {idx, path, speed} builder. maxSegLenDeg is the chord gate (see
+	// buildTrackSegments), set on camera settle. Past/future colouring is NOT baked
+	// into the segments here — it lives in the getColor accessor keyed on
+	// currentIndex through updateTriggers, so a playback frame RECOLOURS without
+	// rebuilding the segment array. Rebuilding it per frame was O(positions)
+	// allocation at 60 fps over a whole corridor — the play-mode lag and OOM.
+	let maxSegLenDeg = Infinity;
+	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg);
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
@@ -332,10 +369,12 @@
 						visible: true,
 						props: {
 							data: pathSegments,
-							getPath: (d: PathSegment) => d.path,
-							getColor: (d: PathSegment) => {
+							getPath: (d: TrackSegment) => d.path,
+							// isPast read live from currentIndex here (not baked into the
+							// segment), re-run by the updateTrigger below without a rebuild.
+							getColor: (d: TrackSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
-								return d.isPast ? [r, g, b, 180] : [r, g, b, 50];
+								return d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
 							},
 							getWidth: 3,
 							widthMinPixels: 2,
@@ -350,9 +389,11 @@
 						type: 'PathLayer',
 						visible: true,
 						props: {
-							data: pathSegments.slice(trailStart, currentIndex),
-							getPath: (d: PathSegment) => d.path,
-							getColor: (d: PathSegment) => {
+							// By idx, not a plain slice: the chord gate drops segments, so array
+							// position no longer equals the fix index trailStart/currentIndex are in.
+							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
+							getPath: (d: TrackSegment) => d.path,
+							getColor: (d: TrackSegment) => {
 								const [r, g, b] = turboColor(d.speed / maxSpeed);
 								return [r, g, b, 255];
 							},
@@ -409,41 +450,41 @@
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
-		// Camera settled (pan, zoom, follow step) → refine the time span the map
-		// SHOWS at the current zoom's LOD (viewport-anchored; the loader no-ops
-		// when the span is already covered at this-or-finer detail). Replaces the
-		// zoom-bracket handler, which was playhead-anchored: zooming into any
-		// region away from the playhead never refined it. Debounced because
-		// moveend fires per follow-mode camera step.
-		m.on('moveend', () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
-			moveDebounce = setTimeout(() => {
-				moveDebounce = null;
-				refineVisible();
-			}, 300);
-		});
+		// Camera settled (pan, zoom, follow step) → refine the bbox the map SHOWS at
+		// the current zoom's LOD (viewport-anchored; the loader no-ops when already
+		// covered at this-or-finer detail). Replaces the zoom-bracket handler, which
+		// was playhead-anchored: zooming into any region away from the playhead never
+		// refined it. Burst-debounced WITH a max-wait — a following camera fires
+		// moveend ~60/s and a plain debounce never elapses (see refineScheduler).
+		m.on('moveend', () => refineScheduler.schedule());
 
 		return () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
+			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
 		};
 	}
 
-	// Segment-based visible span (visibleSpanTs), so criss-crossing lines whose
+	// Server-side exact-geometry visibility (bbox), so criss-crossing lines whose
 	// points all sit outside a tight zoom still refine.
-	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
+	const refineScheduler = createBurstDebounce(refineVisible);
 	function refineVisible(): void {
-		if (!map || positions.length === 0) return;
+		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		const span = visibleSpanTs(positions, {
-			west: b.getWest(),
-			south: b.getSouth(),
-			east: b.getEast(),
-			north: b.getNorth()
-		});
-		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
+		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
+		// changes by >15% (a zoom, not a pan) — a pan reassigning the same value still
+		// invalidates `$: pathSegments` and re-tessellates the WHOLE PathLayer (the
+		// A lag trace: 44 of 45 full rebuilds were pan-settles reassigning an
+		// unchanged threshold over the whole-track segment set).
+		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
+			maxSegLenDeg = diag;
+		}
+		loader.requestVisible(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			mapZoom()
+		);
 	}
 
 	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
@@ -475,17 +516,24 @@
 		if (targetIdx === null) return;
 		playheadTs = positions[targetIdx].ts;
 		snapToTimestamp(playheadTs);
+		// Load fine detail around the clicked spot when it falls outside the loaded
+		// window — the same idiom the timeline slider uses.
+		if (loader.isOutsideInner(playheadTs)) loader.requestInner(playheadTs, mapZoom());
 	}
 
+	// 24-hour local time (hour12:false), ISO ordering — pairs with fmtDate for a
+	// full YYYY-MM-DD HH:MM:SS stamp so the year is never ambiguous on a long trip.
 	function fmtTime(ts: number) {
 		return new Date(ts).toLocaleTimeString([], {
 			hour: '2-digit',
 			minute: '2-digit',
-			second: '2-digit'
+			second: '2-digit',
+			hour12: false
 		});
 	}
+	// ISO date (en-CA → YYYY-MM-DD) in local time, so the year shows.
 	function fmtDate(ts: number) {
-		return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+		return new Date(ts).toLocaleDateString('en-CA');
 	}
 </script>
 

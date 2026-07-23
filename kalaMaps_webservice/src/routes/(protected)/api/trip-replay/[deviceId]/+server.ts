@@ -4,12 +4,28 @@ import { logger } from '$lib/logger';
 import {
 	queryLodTrack,
 	queryLiveTail,
+	queryWindowDistanceKm,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
 import { resolveTraccarRelay, resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
+
+type Bbox = { west: number; south: number; east: number; north: number };
+
+/**
+ * Parse an optional `bbox=west,south,east,north` param: exactly four finite
+ * floats or a 400. null when the param is absent (a non-bbox overview load).
+ */
+function parseBbox(raw: string | null): Bbox | null {
+	if (raw === null) return null;
+	const n = raw.split(',').map((p) => (p.trim() === '' ? NaN : Number(p)));
+	if (n.length !== 4 || !n.every(Number.isFinite)) {
+		throw error(400, 'bbox must be west,south,east,north (4 finite floats)');
+	}
+	return { west: n[0], south: n[1], east: n[2], north: n[3] };
+}
 
 export async function GET(event: RequestEvent) {
 	const { params, url } = event;
@@ -39,6 +55,12 @@ export async function GET(event: RequestEvent) {
 
 	const zoom = parseInt(url.searchParams.get('zoom') ?? '14');
 
+	// Optional viewport bbox (west,south,east,north — MapLibre-unwrapped lng/lat).
+	// Present → the LOD query answers as a viewport patch (exact-geometry filter)
+	// and the live tail is skipped: the live edge belongs to overview/playhead/
+	// topUpTail, never a bbox fetch.
+	const bbox = parseBbox(url.searchParams.get('bbox'));
+
 	try {
 		// Shared LOD track query (km_pruned pyramid) — same path as /tripshare track.
 		const { positions, level, detail } = await queryLodTrack(
@@ -46,7 +68,8 @@ export async function GET(event: RequestEvent) {
 			deviceId,
 			from,
 			to,
-			isNaN(zoom) ? 14 : zoom
+			isNaN(zoom) ? 14 : zoom,
+			bbox
 		);
 
 		// Live edge: when the replay window's upper bound reaches "now", the coarse/
@@ -64,7 +87,7 @@ export async function GET(event: RequestEvent) {
 		// this window as the replay advances (and topUpTail no-ops on the fixed tEnd),
 		// so one fresh edge per load is the whole contract here — /tripshare owns the
 		// polling live view.
-		const wantsLiveTail = reachesLiveEdge(to.getTime(), Date.now());
+		const wantsLiveTail = !bbox && reachesLiveEdge(to.getTime(), Date.now());
 		if (wantsLiveTail) {
 			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
 			const tail = await queryLiveTail(match.serverId, deviceId, lodLastTs, to);
@@ -102,6 +125,23 @@ export async function GET(event: RequestEvent) {
 			}
 		}
 
+		// Odometer distance (Traccar totalDistance) for the loaded window — LOD-
+		// independent, so the client shows a stable trip distance instead of a
+		// haversine sum that shrinks as the track is thinned. Computed ONLY for the
+		// coarse overview/tail load (no bbox, coarse zoom); a bbox/inner refine skips
+		// it, so viewport moves never pay this DB round-trip. The client reads it off
+		// the full-window overview and ignores the tail's narrower figure.
+		let distanceKm: number | null = null;
+		if (!bbox && (isNaN(zoom) ? 14 : zoom) <= 6) {
+			try {
+				distanceKm = await queryWindowDistanceKm(match.serverId, deviceId, from, to);
+			} catch (e) {
+				logger.warn('Trip replay: window distance failed', {
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
+		}
+
 		logger.debug(
 			`Trip replay: ${positions.length} pts for ${match.serverId}/${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
 		);
@@ -110,7 +150,8 @@ export async function GET(event: RequestEvent) {
 				metadata: {
 					layer: `km_pruned (lod<=${level})`,
 					detail,
-					pointCount: positions.length
+					pointCount: positions.length,
+					distanceKm
 				},
 				positions
 			},

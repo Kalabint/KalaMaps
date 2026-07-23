@@ -11,6 +11,21 @@ import {
 } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 
+type Bbox = { west: number; south: number; east: number; north: number };
+
+/**
+ * Parse an optional `bbox=west,south,east,north` param: exactly four finite
+ * floats or a 400. null when the param is absent (a non-bbox overview load).
+ */
+function parseBbox(raw: string | null): Bbox | null {
+	if (raw === null) return null;
+	const n = raw.split(',').map((p) => (p.trim() === '' ? NaN : Number(p)));
+	if (n.length !== 4 || !n.every(Number.isFinite)) {
+		throw error(400, 'bbox must be west,south,east,north (4 finite floats)');
+	}
+	return { west: n[0], south: n[1], east: n[2], north: n[3] };
+}
+
 /**
  * Token-gated track data (PUBLIC). Serves ONLY the token's device; the
  * requested from/to/zoom window is CLAMPED server-side to the token's viewable
@@ -61,6 +76,13 @@ export async function GET(event: RequestEvent) {
 	const from = new Date(Math.max(reqFrom, windowFrom));
 	const to = new Date(Math.min(Math.max(reqTo, reqFrom), windowTo));
 
+	// Optional viewport bbox (west,south,east,north — MapLibre-unwrapped lng/lat).
+	// Present → the LOD query answers as a viewport patch and the live tail is
+	// skipped (the live edge belongs to overview/playhead/topUpTail). The token
+	// window still clamps from/to above — a bbox does not widen the reachable
+	// window.
+	const bbox = parseBbox(url.searchParams.get('bbox'));
+
 	// The token row carries no server: the share feed is pinned to the sole
 	// enabled Traccar connection (same rule as the share WS relay).
 	const relay = await resolveSoleTraccarRelay();
@@ -75,14 +97,16 @@ export async function GET(event: RequestEvent) {
 			scope.deviceId,
 			from,
 			to,
-			zoom
+			zoom,
+			bbox
 		);
 
 		// Live tail: only when the (clamped) request actually reaches the present.
 		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
 		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
 		// never leave the live edge stale.
-		const wantsLiveTail = scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
+		const wantsLiveTail =
+			!bbox && scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
 		if (wantsLiveTail) {
 			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
 			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);

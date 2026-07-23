@@ -17,6 +17,7 @@ says what comes next; these say how and why.
 - [Auth / Loader-Credential / Multi-Server](auth-loader-multiserver.html) — decision record: OIDC + per-server creds in DB, the loader's service token, composite multi-server keying
 - [Identity & Access](identity-and-access.html) — as-built identity model, login gates, where device access is enforced
 - [H3 light / heavy mode](h3-light-heavy-mode.html) — mode semantics and switch algorithm, count-vs-dwell (n/t) weighting
+- [Track LOD viewport patches](track-lod-viewport-patches.html) — trip-replay/tripshare refinement: bbox+zoom fetch unit, bounded patch cache over the coarse skeleton, why the time-window scheme couldn't serve corridors
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into

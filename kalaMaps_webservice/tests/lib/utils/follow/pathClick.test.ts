@@ -49,6 +49,31 @@ describe('buildTrackSegments', () => {
 			speed: 10
 		});
 	});
+
+	describe('chord gate (maxSegLenDeg)', () => {
+		// Fixes at lng 0, 1, 9, 10: the middle gap is an 8°-long chord.
+		const pos = [P(0), P(1), P(9), P(10)];
+
+		it('skips segments longer than the gate, keeping surviving idx intact', () => {
+			const seg = buildTrackSegments(pos, 2);
+			expect(seg.map((s) => s.idx)).toEqual([0, 2]); // chord idx 1 suppressed
+			// The click contract survives suppression: idx still indexes positions.
+			expect(nearestEndpointIndex(pos, seg[1].idx, [9.9, 0])).toBe(3);
+		});
+
+		it('default (no gate) draws everything', () => {
+			expect(buildTrackSegments(pos)).toHaveLength(3);
+		});
+
+		it('a segment exactly at the gate length is kept (strictly-longer skips)', () => {
+			expect(buildTrackSegments([P(0), P(1)], 1)).toHaveLength(1);
+		});
+
+		it('lat spans count too, not just lng', () => {
+			const vertical = [P(0), { ...P(0), ts: 1000, lat: 5 }];
+			expect(buildTrackSegments(vertical, 2)).toHaveLength(0);
+		});
+	});
 });
 
 describe('nearestEndpointIndex', () => {

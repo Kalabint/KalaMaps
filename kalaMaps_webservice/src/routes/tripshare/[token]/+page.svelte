@@ -20,8 +20,9 @@
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, visibleSpanTs, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
@@ -61,6 +62,11 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
+	// The coarse skeleton — stable across viewport/playhead patch merges (only an
+	// overview load, live append, or tail sync replaces it). Trip-level summaries
+	// derive from this, not `positions`, so a viewport refine landing every ~1.5 s
+	// during playback does not re-run O(N) haversine/scans over the whole track.
+	let basePositions = $state<Pos[]>([]);
 	// Trip distance (km) from the server's odometer delta over the whole share window —
 	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
 	// first /track response, or when the window carries no odometer (→ point-sum fallback).
@@ -105,7 +111,10 @@
 
 	// ── Derived data ──────────────────────────────────────────────────────────
 	const latest = $derived(positions.length ? positions[positions.length - 1] : null);
-	const maxSpeed = $derived(Math.max(1, ...positions.map((p) => p.speed)));
+	// From the stable base (a reduce, not `Math.max(...spread)` — the spread stack-
+	// overflows on a large array). The color scale barely shifts when a detail patch
+	// reveals a slightly faster point, so the overview max is the right anchor.
+	const maxSpeed = $derived(basePositions.reduce((m, p) => Math.max(m, p.speed), 1));
 
 	// ── Timeline ↔ position ─────────────────────────────────────────────────────
 	// Domain = the fix time-range [first fix … latest fix]; the latest fix is the
@@ -186,23 +195,34 @@
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
+	// Trip summary over the stable base — a mid-track viewport patch must not re-run
+	// this O(N) haversine loop. The base carries the trip's true first/last fix
+	// (queryLodTrack's endpoint anchors), so the duration and extent are exact.
 	const stats = $derived.by(() => {
-		if (positions.length === 0) return null;
+		if (basePositions.length === 0) return null;
 		let dist = 0;
 		let sumSpeed = 0;
 		let maxSp = 0;
-		for (let i = 0; i < positions.length; i++) {
-			const p = positions[i];
+		for (let i = 0; i < basePositions.length; i++) {
+			const p = basePositions[i];
 			sumSpeed += p.speed;
 			if (p.speed > maxSp) maxSp = p.speed;
-			if (i > 0) dist += haversineKm(positions[i - 1], p);
+			if (i > 0) dist += haversineKm(basePositions[i - 1], p);
 		}
+		const durationMs = basePositions[basePositions.length - 1].ts - basePositions[0].ts;
+		const distanceKm = serverDistanceKm ?? dist;
+		const durationH = durationMs / 3_600_000;
 		return {
 			// Prefer the odometer figure; the haversine `dist` is the fallback when the
 			// window has no odometer (older data), and it is a zoom-dependent underestimate.
-			distanceKm: serverDistanceKm ?? dist,
-			durationMs: positions[positions.length - 1].ts - positions[0].ts,
-			avgSpeed: sumSpeed / positions.length,
+			distanceKm,
+			durationMs,
+			// Odometer distance over trip duration — LOD-independent and stable. The
+			// point-speed mean is a density-biased fallback when the odometer is absent.
+			avgSpeed:
+				serverDistanceKm != null && durationH > 0
+					? serverDistanceKm / durationH
+					: sumSpeed / basePositions.length,
 			maxSpeed: maxSp
 		};
 	});
@@ -215,7 +235,9 @@
 
 	// ── Deck.GL layers (same speed→turbo colouring as trip-replay) ─────────────
 	// Each segment carries `idx` (its start-fix back-reference) for click-to-scrub.
-	const pathSegments = $derived(buildTrackSegments(positions));
+	// maxSegLenDeg is the chord gate (see buildTrackSegments), set on camera settle.
+	let maxSegLenDeg = $state(Infinity);
+	const pathSegments = $derived(buildTrackSegments(positions, maxSegLenDeg));
 
 	/** Click a route segment → move the playhead to its nearest endpoint (the
 	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
@@ -289,10 +311,12 @@
 	);
 
 	// ── Elevation + speed graph ──────────────────────────────────────────────────
-	// Split so panning (which only moves the zoom window) never re-runs the per-point
-	// haversine: `graphBase` = cumulative distance + full x-domain, recomputed only
-	// when `positions` changes; `graphData` = the WINDOWED polylines + axis range for
-	// the current zoom, recomputed on zoom/pan.
+	// A whole-trip profile, so it reads the stable coarse base (not `positions`): a
+	// viewport patch adds sub-pixel mid-track detail the graph can't show anyway, and
+	// re-running its haversine on every patch is the playback hitch. Split so panning
+	// (which only moves the zoom window) never re-runs the per-point haversine:
+	// `graphBase` = cumulative distance + full x-domain, recomputed only when the base
+	// changes; `graphData` = the WINDOWED polylines + axis range, recomputed on zoom/pan.
 	//
 	// The zoom window is held in DISPLAYED-x units — cumulative km when the track has
 	// real distance, else point index. null = auto full range, so an un-zoomed graph
@@ -302,12 +326,12 @@
 	const isGraphZoomed = $derived(zoomLo !== null || zoomHi !== null);
 
 	const graphBase = $derived.by(() => {
-		const n = positions.length;
+		const n = basePositions.length;
 		if (n < 2) return null;
 		const xs = new Array<number>(n);
 		let cum = 0;
 		for (let i = 0; i < n; i++) {
-			if (i > 0) cum += haversineKm(positions[i - 1], positions[i]);
+			if (i > 0) cum += haversineKm(basePositions[i - 1], basePositions[i]);
 			xs[i] = cum;
 		}
 		const totalKm = cum;
@@ -355,10 +379,10 @@
 		let maxAlt = -Infinity;
 		let maxSp = 0;
 		for (let i = iLo; i <= iHi; i++) {
-			const a = positions[i].alt;
+			const a = basePositions[i].alt;
 			if (a < minAlt) minAlt = a;
 			if (a > maxAlt) maxAlt = a;
-			if (positions[i].speed > maxSp) maxSp = positions[i].speed;
+			if (basePositions[i].speed > maxSp) maxSp = basePositions[i].speed;
 		}
 		if (!Number.isFinite(minAlt)) {
 			minAlt = 0;
@@ -375,8 +399,8 @@
 		let spLine = '';
 		for (let i = iLo; i <= iHi; i++) {
 			const sep = i > iLo ? ' ' : '';
-			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(positions[i].alt).toFixed(1)}`;
-			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(positions[i].speed).toFixed(1)}`;
+			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(basePositions[i].alt).toFixed(1)}`;
+			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(basePositions[i].speed).toFixed(1)}`;
 		}
 		return {
 			W: GRAPH_W,
@@ -818,55 +842,28 @@
 		if (loader.isOutsideInner(ts)) loader.requestInner(ts, mapZoom());
 	}
 
-	// Viewport → detail: after any camera move, load the time span the map SHOWS
-	// at the current zoom's LOD (no-op in the loader when already covered). This
-	// is what lets a zoom into any mid-track region refine it — detail used to
-	// follow only the playhead, so everything else stayed at the 8 km overview.
-	// Segment-based span (visibleSpanTs), so criss-crossing lines whose points
-	// all sit outside the view still refine.
-	let moveDebounce: ReturnType<typeof setTimeout> | null = null;
-	let lastRefineMs = 0;
-	const REFINE_DEBOUNCE_MS = 300;
-	const REFINE_MAX_WAIT_MS = 700;
-
-	/**
-	 * Debounce a burst of camera moves into one refine — but with a MAX WAIT, without
-	 * which following loads no detail at all.
-	 *
-	 * The follow loop drives the camera with `jumpTo` on every animation frame, and
-	 * MapLibre fires `moveend` synchronously per call: ~60 resets/s of a 300 ms timer
-	 * that consequently never elapsed. The track under a following camera stayed at the
-	 * overview LOD until the user grabbed the map — measured: 12 s of following produced
-	 * only the zoom=4 poll, and a single manual drag immediately produced zoom=14.
-	 *
-	 * The extra calls are cheap: the loader's covered-check makes a refine over an
-	 * already-loaded span a no-op.
-	 */
-	function scheduleRefine(): void {
-		if (moveDebounce) clearTimeout(moveDebounce);
-		if (Date.now() - lastRefineMs >= REFINE_MAX_WAIT_MS) {
-			moveDebounce = null;
-			lastRefineMs = Date.now();
-			refineVisible();
-			return;
-		}
-		moveDebounce = setTimeout(() => {
-			moveDebounce = null;
-			lastRefineMs = Date.now();
-			refineVisible();
-		}, REFINE_DEBOUNCE_MS);
-	}
+	// Viewport → detail: after any camera move, refine the map's current bbox at
+	// the current zoom's LOD (no-op in the loader when a held patch already covers
+	// it). This is what lets a zoom into any mid-track region refine it — detail
+	// used to follow only the playhead, so everything else stayed at the 8 km
+	// overview. Server-side exact-geometry visibility (bbox).
+	const refineScheduler = createBurstDebounce(refineVisible);
 
 	function refineVisible(): void {
-		if (!map || positions.length === 0) return;
+		if (!map || !loader.hasOverview) return;
 		const b = map.getBounds();
-		const span = visibleSpanTs(positions, {
-			west: b.getWest(),
-			south: b.getSouth(),
-			east: b.getEast(),
-			north: b.getNorth()
-		});
-		if (span) loader.requestVisible(span.fromTs, span.toTs, mapZoom());
+		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
+		// changes by >15% (a zoom, not a pan) — otherwise every settle re-tessellates
+		// the whole PathLayer. ($state dedupes bit-equal E/W pans; the guard also
+		// covers the small N/S-pan drift from mercator latitude scaling.)
+		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
+		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
+			maxSegLenDeg = diag;
+		}
+		loader.requestVisible(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			mapZoom()
+		);
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
@@ -981,9 +978,10 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
-		// Camera settled (pan, zoom, follow step) → refine what it shows. See
-		// scheduleRefine for why this is not a plain debounce.
-		m.on('moveend', scheduleRefine);
+		// Camera settled (pan, zoom, follow step) → refine what it shows. Burst-
+		// debounced with a max-wait (see refineScheduler) — a following camera fires
+		// moveend ~60/s, so a plain debounce would never elapse.
+		m.on('moveend', () => refineScheduler.schedule());
 		// Tag THIS page's map container so the control-offset CSS (in the style
 		// block) can target its maplibre control corner without touching MapShell or
 		// any other route, and so the on-map UI inherits the measured offset var.
@@ -996,7 +994,7 @@
 			startPoll();
 		});
 		return () => {
-			if (moveDebounce) clearTimeout(moveDebounce);
+			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
@@ -1052,9 +1050,9 @@
 
 		loader = new LodTrackLoader({
 			layerConfig: data.layerConfig,
-			fetchWindow: async (from, to, zoom, signal) => {
+			fetchWindow: async (from, to, zoom, signal, bbox) => {
 				const res = await fetch(
-					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}`,
+					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
 					{ cache: 'no-store', signal }
 				);
 				if (!res.ok) throw new Error(String(res.status));
@@ -1066,8 +1064,9 @@
 					serverDistanceKm = body.metadata.distanceKm;
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
-			onData: (pos) => {
+			onData: (pos, _det, base) => {
 				positions = pos;
+				basePositions = base;
 				now = Date.now();
 			}
 		});

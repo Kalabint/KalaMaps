@@ -14,10 +14,13 @@
 {/if}
 
 <style>
-	/* Bottom-centered pill so it never overlaps the top menu bars. */
+	/* Bottom-centered pill so it never overlaps the top menu bars — but clear of the
+	   BottomMenu (height 56px, fixed to the bottom on mobile), which it used to cover:
+	   the notice sat over the Replay/Statistics/Settings labels exactly when something
+	   had gone wrong and the user most wanted to navigate. */
 	.notice-banner {
 		position: fixed;
-		bottom: 16px;
+		bottom: calc(56px + 16px + env(safe-area-inset-bottom, 0px));
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 10000;
