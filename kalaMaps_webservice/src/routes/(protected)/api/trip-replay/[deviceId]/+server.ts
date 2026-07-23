@@ -4,6 +4,7 @@ import { logger } from '$lib/logger';
 import {
 	queryLodTrack,
 	queryLiveTail,
+	queryWindowDistanceKm,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
@@ -124,6 +125,23 @@ export async function GET(event: RequestEvent) {
 			}
 		}
 
+		// Odometer distance (Traccar totalDistance) for the loaded window — LOD-
+		// independent, so the client shows a stable trip distance instead of a
+		// haversine sum that shrinks as the track is thinned. Computed ONLY for the
+		// coarse overview/tail load (no bbox, coarse zoom); a bbox/inner refine skips
+		// it, so viewport moves never pay this DB round-trip. The client reads it off
+		// the full-window overview and ignores the tail's narrower figure.
+		let distanceKm: number | null = null;
+		if (!bbox && (isNaN(zoom) ? 14 : zoom) <= 6) {
+			try {
+				distanceKm = await queryWindowDistanceKm(match.serverId, deviceId, from, to);
+			} catch (e) {
+				logger.warn('Trip replay: window distance failed', {
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
+		}
+
 		logger.debug(
 			`Trip replay: ${positions.length} pts for ${match.serverId}/${deviceId} from km_pruned (lod<=${level}, zoom ${zoom})`
 		);
@@ -132,7 +150,8 @@ export async function GET(event: RequestEvent) {
 				metadata: {
 					layer: `km_pruned (lod<=${level})`,
 					detail,
-					pointCount: positions.length
+					pointCount: positions.length,
+					distanceKm
 				},
 				positions
 			},

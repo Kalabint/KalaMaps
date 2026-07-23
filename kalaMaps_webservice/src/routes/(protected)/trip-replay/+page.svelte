@@ -102,6 +102,10 @@
 	// whole track. Assigned only when the reference changes: a plain `$:` invalidates
 	// on any assignment, so re-assigning the same array every emit would defeat it.
 	let basePositions: Position[] = [];
+	// Odometer distance (Traccar totalDistance) for the loaded window, captured from
+	// the overview response — LOD-independent, so the trip distance/avg speed stay
+	// stable as the skeleton re-thins. null → fall back to haversine over the base.
+	let serverDistanceKm: number | null = null;
 	let loading = false;
 	let loadError = '';
 	let maxSpeed = 1;
@@ -129,6 +133,12 @@
 			);
 			if (!res.ok) throw new Error(await res.text());
 			const body = await res.json();
+			// Odometer distance only from the full-window overview (from === tStart):
+			// the endpoint returns it just for the coarse overview/tail, and the tail's
+			// narrower figure would understate the trip.
+			if (typeof body.metadata?.distanceKm === 'number' && from.getTime() === tStart.getTime()) {
+				serverDistanceKm = body.metadata.distanceKm;
+			}
 			return { positions: body.positions, detail: body.metadata.detail };
 		},
 		onData: (pos, det, base) => {
@@ -148,6 +158,7 @@
 	async function loadAll() {
 		loading = true;
 		loadError = '';
+		serverDistanceKm = null; // clear the old window's odometer until the overview returns
 		try {
 			const pos = await loader.loadOverview(tStart, tEnd);
 			if (pos === null) return; // superseded by a newer load
@@ -291,9 +302,9 @@
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 
-	// Over the stable base, not `positions` — a viewport patch must not re-run this
-	// O(N) haversine. The base carries the trip's true endpoints, so the total is exact.
-	$: totalDistanceKm = (() => {
+	// Haversine over the stable base — the fallback when the odometer is absent. Over
+	// the base, not `positions`, so a viewport patch never re-runs this O(N) loop.
+	$: haversineKmBase = (() => {
 		if (basePositions.length < 2) return 0;
 		let d = 0;
 		for (let i = 1; i < basePositions.length; i++) {
@@ -311,10 +322,22 @@
 		}
 		return d;
 	})();
+	$: tripDurationH =
+		basePositions.length >= 2
+			? (basePositions[basePositions.length - 1].ts - basePositions[0].ts) / 3_600_000
+			: 0;
+	// Prefer the odometer (Traccar totalDistance): LOD-independent, so it stays put as
+	// the skeleton re-thins, where haversine over coarse points underestimates and jitters.
+	$: totalDistanceKm = serverDistanceKm ?? haversineKmBase;
 
-	$: avgSpeed = basePositions.length
-		? basePositions.reduce((s, p) => s + p.speed, 0) / basePositions.length
-		: 0;
+	// Odometer distance over trip duration — LOD-independent and stable; the point-
+	// speed mean is a density-biased fallback when the odometer is absent.
+	$: avgSpeed =
+		serverDistanceKm != null && tripDurationH > 0
+			? serverDistanceKm / tripDurationH
+			: basePositions.length
+				? basePositions.reduce((s, p) => s + p.speed, 0) / basePositions.length
+				: 0;
 
 	// ── Layer config ──────────────────────────────────────────────────────────
 	const TRAIL_LEN = 120;

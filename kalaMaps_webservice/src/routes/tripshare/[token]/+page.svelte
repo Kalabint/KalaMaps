@@ -209,12 +209,20 @@
 			if (p.speed > maxSp) maxSp = p.speed;
 			if (i > 0) dist += haversineKm(basePositions[i - 1], p);
 		}
+		const durationMs = basePositions[basePositions.length - 1].ts - basePositions[0].ts;
+		const distanceKm = serverDistanceKm ?? dist;
+		const durationH = durationMs / 3_600_000;
 		return {
 			// Prefer the odometer figure; the haversine `dist` is the fallback when the
 			// window has no odometer (older data), and it is a zoom-dependent underestimate.
-			distanceKm: serverDistanceKm ?? dist,
-			durationMs: basePositions[basePositions.length - 1].ts - basePositions[0].ts,
-			avgSpeed: sumSpeed / basePositions.length,
+			distanceKm,
+			durationMs,
+			// Odometer distance over trip duration — LOD-independent and stable. The
+			// point-speed mean is a density-biased fallback when the odometer is absent.
+			avgSpeed:
+				serverDistanceKm != null && durationH > 0
+					? serverDistanceKm / durationH
+					: sumSpeed / basePositions.length,
 			maxSpeed: maxSp
 		};
 	});
