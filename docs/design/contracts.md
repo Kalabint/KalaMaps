@@ -678,13 +678,16 @@ removed).
    at least once; under windowed-only coverage it holds just the accumulated window
    (no deep past — that history was never fetched). So `km_pruned` is what backups
    protect, but 'full backup' requires coverage=full; (3) **`km_positions`
-   is a disposable coverage-windowed buffer**, refetchable from Traccar. Reap is
+   is a coverage-windowed buffer**, refetchable from Traccar only within the
+   upstream's own retention. Reap is
    archive-gated (`trim_windows` + opt-in `retention()`, both via `reap_below`, dropping a
-   band only once `km_pruned` reconstructs it). **Design intent (not yet enforced):** the
-   windowed reap should keep a small TRAILING raw buffer (~1 week or less) past the window
-   edge, not reap flush to it, so the live edge always has recent raw. **Backup rule:**
-   dump `km_pruned` + the small state tables; exclude `km_positions` + `km_h3_*`
-   (regenerable). End-to-end model: `pipeline-lifecycle.md`.
+   band only once `km_pruned` reconstructs it), and the windowed reap keeps a TRAILING
+   raw buffer past the window edge (`LOADER_TRIM_TRAIL_DAYS`, default 7 d — `TRIM_TRAIL`
+   in `loader/loader.py`), so the live edge always has recent raw. **Backup rule:**
+   dump `km_positions` + `km_pruned` + all state/config tables; exclude ONLY `km_h3_*`
+   (`EXCLUDE_PATTERN="km_h3%"`, rebuildable from km_pruned). `km_positions` is kept
+   because Traccar is not part of the backup topology — history beyond the upstream's
+   own retention has no re-pull source. End-to-end model: `pipeline-lifecycle.md`.
 4. **Loader's Traccar account**: needs an admin-scope service token in env —
    bootstrap documentation item.
 5. **RESOLVED.** There is no `fuposta.refresh_views` — the ingestor live-UPSERTs
