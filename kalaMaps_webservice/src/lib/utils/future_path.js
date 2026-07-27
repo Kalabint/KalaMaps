@@ -6,6 +6,7 @@
  * futurePathData store for the DeckGL PathLayer.
  */
 import { futurePathData } from '$lib/stores/shared';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 
 const MIN_MOVE_M = 50; // minimum movement before re-fetching
 const EARTH_R = 6_371_000;
@@ -17,10 +18,11 @@ let _lastLat = null;
 let _inflight = false;
 
 /**
- * @param {{ longitude: number, latitude: number, course?: number }} position
+ * @param {{ longitude: number, latitude: number, course?: number, speed?: number }} position
+ *   speed is the raw Traccar field, i.e. KNOTS -- converted here, since the endpoint takes km/h.
  */
 export async function updateFuturePath(position) {
-	const { longitude, latitude, course } = position;
+	const { longitude, latitude, course, speed } = position;
 	if (longitude == null || latitude == null) return;
 
 	// Throttle: only re-fetch after MIN_MOVE_M metres of movement
@@ -38,6 +40,9 @@ export async function updateFuturePath(position) {
 		url.searchParams.set('lat', latitude.toString());
 		url.searchParams.set('lon', longitude.toString());
 		if (course != null) url.searchParams.set('course', course.toString());
+		// Seeding the integrator with the device's real pace, instead of letting it start from the
+		// cell's historical mean, is what stops the first seconds of the path being paced by a guess.
+		if (speed != null) url.searchParams.set('speed', (speed * KNOTS_TO_KMH).toString());
 
 		const res = await fetch(url.toString());
 		if (!res.ok) return;
