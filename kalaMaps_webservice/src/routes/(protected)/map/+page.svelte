@@ -258,7 +258,8 @@
 				updateFuturePath({
 					longitude: _pos.longitude,
 					latitude: _pos.latitude,
-					course: _pos.course
+					course: _pos.course,
+					speed: _pos.speed
 				});
 			}
 		}

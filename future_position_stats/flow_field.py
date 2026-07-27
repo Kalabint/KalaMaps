@@ -1,0 +1,219 @@
+"""km_h3_agg read layer for the path integrator: res-12 directional flow, loaded in res-8 tiles.
+
+WHY TILES AND NOT A QUERY PER STEP. The integrator takes a ~25 m step and probes up to 13
+candidate cells per step, so a 120 s path costs several hundred cell lookups. One query per
+lookup is hopeless; one query per res-8 tile is not. A res-8 cell is ~460 m across, so a single
+grid_disk(1) load (7 tiles, ~1.4 km of margin) usually covers a whole 120 s path and a fast one
+triggers a second load.
+
+WHY IT IS CACHED IN-PROCESS. The all-hours load is the expensive shape: measured ~190 ms warm
+for 7 tiles, against ~32 ms for a 3-hour window, because km_h3_agg is not clustered by cell so
+the heap reads scatter. The client re-polls every 50 m of device movement along the same road, so
+consecutive requests want the same tiles -- one device driving costs one load, not one per poll.
+TTL is generous on purpose: a steering field minutes stale is indistinguishable from a fresh one.
+
+WHY STEERING IS HOUR-BLIND BUT SPEED IS NOT. Road geometry does not change by hour; congestion
+does. One query returns both an all-hours directional vector (dense, for steering) and an
+hour-windowed speed (time-aware, for pace), so widening the steering field costs nothing in
+time-awareness.
+
+direction_bin here is the INGESTOR's definition -- floor(degrees(ST_Azimuth)/30) % 12, i.e. a
+30 deg sector of the bearing between consecutive fixes, NOT the device-reported `course` column
+(about 22% of moving fixes report course=0 as a default) and NOT the H3-aligned bin geometry in
+h3_utils. Bin i therefore covers bearings [30i, 30i+30) and is centred on 30i+15.
+"""
+
+import math
+import threading
+import time
+
+import h3
+
+TILE_RES = 8
+TTL_S = 900.0  # a steering field this stale is indistinguishable from fresh
+MAX_TILES = 4000  # bound the cache; entries are small dicts per res-8 tile
+N_HOUR_FLOOR = 20  # below this the hour-windowed speed is noise, fall back to all hours
+MAX_S_PER_FIX = 2.0  # t/n above this means the cell's speed is standing time, not travel
+
+_SQL = """
+SELECT h3_index,
+       direction_bin,
+       sum(n)::bigint                                        AS n_all,
+       sum(t)                                                AS t_all,
+       sum(sum_speed)                                        AS ss_all,
+       sum(sum_cos)                                          AS sum_cos,
+       sum(sum_sin)                                          AS sum_sin,
+       sum(n) FILTER (WHERE hour_of_day = ANY(%(hw)s))::bigint AS n_h,
+       sum(t) FILTER (WHERE hour_of_day = ANY(%(hw)s))         AS t_h,
+       sum(sum_speed) FILTER (WHERE hour_of_day = ANY(%(hw)s)) AS ss_h
+FROM km_h3_agg
+WHERE hour_of_day = ANY(%(hours)s)
+  AND h3_cell_to_parent(h3_index::h3index, %(tres)s) = ANY(%(tiles)s::h3index[])
+GROUP BY h3_index, direction_bin
+"""
+# hour_of_day = ANY(all 24) is deliberate: idx_km_h3_agg_hour_r8 leads with hour_of_day, so an
+# unrestricted scan cannot use it. Listing the hours turns it into 24 cheap index scans per tile.
+_ALL_HOURS = list(range(24))
+
+_lock = threading.Lock()
+_cache = {}  # (tile_int, hour) -> (expires_at, {(cell,dir): row})
+
+
+def _sectors(heading, half_width):
+    """Bin indices whose 30 deg sector centre lies within half_width of heading."""
+    out = []
+    for s in range(12):
+        d = abs(heading - (s * 30.0 + 15.0)) % 360
+        if min(d, 360 - d) <= half_width:
+            out.append(s)
+    return out
+
+
+class H3FlowField:
+    """Per-request field view. Tiles are shared process-wide; the cursor is not."""
+
+    def __init__(self, cur, hour):
+        self.cur = cur
+        self.hour = hour
+        self.hw_hours = [(hour - 1) % 24, hour, (hour + 1) % 24]
+        self.loaded = set()
+        self.rows = {}
+        self.tiles_loaded = 0
+
+    def _ensure(self, cell_str):
+        tile = h3.cell_to_parent(cell_str, TILE_RES)
+        if tile in self.loaded:
+            return
+        key = (tile, self.hour)
+        now = time.monotonic()
+        with _lock:
+            hit = _cache.get(key)
+            if hit and hit[0] > now:
+                self.rows.update(hit[1])
+                self.loaded.add(tile)
+                return
+
+        # Load the tile plus its ring so the walk does not re-query at every tile boundary.
+        disk = [t for t in h3.grid_disk(tile, 1)]
+        self.cur.execute(
+            _SQL, {"hw": self.hw_hours, "hours": _ALL_HOURS, "tres": TILE_RES, "tiles": disk}
+        )
+        # Rows must be filed under the tile that OWNS them. Caching the whole disk's rows under
+        # the centre tile and an empty dict under its neighbours made every neighbour a cached
+        # miss, so a walk crossing a tile boundary lost the field and gave up.
+        by_tile = {t: {} for t in disk}
+        got = {}
+        for r in self.cur.fetchall():
+            cell = int(r[0])
+            rec = r[2:]
+            owner = h3.cell_to_parent(h3.int_to_str(cell), TILE_RES)
+            by_tile.setdefault(owner, {})[(cell, int(r[1]))] = rec
+            got[(cell, int(r[1]))] = rec
+        self.tiles_loaded += len(disk)
+        exp = time.monotonic() + TTL_S
+        with _lock:
+            if len(_cache) > MAX_TILES:
+                _cache.clear()  # cheap bound: the working set reloads in one poll
+            for t, rows in by_tile.items():
+                # empty tiles are cached too: that is what stops an off-network probe re-querying
+                _cache[(t, self.hour)] = (exp, rows)
+        self.loaded.update(disk)
+        self.rows.update(got)
+
+    def _agg(self, lat, lon, heading, half_width):
+        cs = h3.latlng_to_cell(lat, lon, 12)
+        self._ensure(cs)
+        cell = int(cs, 16)
+        n_all = t_all = ss_all = sc = sn = 0.0
+        n_h = t_h = ss_h = 0.0
+        for s in _sectors(heading, half_width):
+            r = self.rows.get((cell, s))
+            if r is None:
+                continue
+            n_all += r[0] or 0
+            t_all += r[1] or 0.0
+            ss_all += r[2] or 0.0
+            sc += r[3] or 0.0
+            sn += r[4] or 0.0
+            n_h += r[5] or 0
+            t_h += r[6] or 0.0
+            ss_h += r[7] or 0.0
+        return n_all, t_all, ss_all, sc, sn, n_h, t_h, ss_h
+
+    def modes(self, lat, lon, bearing, half_width):
+        """Per-direction-bin MODES of a cell, kept SEPARATE. One dict per populated bin.
+
+        Summing every bin in the window merges distinct populations: measured in one region, 68
+        res-12 cells hold two modes 60-150 deg apart whose mean speeds differ by >=35 km/h -- e.g. an
+        83 km/h road and an 11 km/h side street 79 deg away, where the summed vector points at
+        neither and carries a speed neither drives. That is what steered a fast path into a slow
+        turn. Each mode carries its own heading and its own pace, so speed discriminates between
+        them and momentum falls out of the data rather than needing a lateral-acceleration cap.
+
+        `weight` is t (dwell seconds) so the caller normalises alignment the same way as flowvec.
+        """
+        cs = h3.latlng_to_cell(lat, lon, 12)
+        self._ensure(cs)
+        cell = int(cs, 16)
+        out = []
+        for s in _sectors(bearing, half_width):
+            r = self.rows.get((cell, s))
+            if r is None:
+                continue
+            n_all, t_all, ss_all, sc, sn, n_h, t_h, ss_h = r
+            n_all = n_all or 0
+            t_all = t_all or 0.0
+            if n_all <= 0 or t_all <= 0:
+                continue
+            # same dwell gate as speed(): a bin dominated by standing time reports no usable pace
+            spd = None
+            if (n_h or 0) >= N_HOUR_FLOOR and 0 < (t_h or 0) <= (n_h or 0) * MAX_S_PER_FIX:
+                spd = (ss_h or 0.0) / t_h
+            elif 0 < t_all <= n_all * MAX_S_PER_FIX:
+                spd = (ss_all or 0.0) / t_all
+            out.append(
+                {
+                    "sec": s,
+                    "n": n_all,
+                    "weight": t_all,
+                    "sum_cos": sc or 0.0,
+                    "sum_sin": sn or 0.0,
+                    "mean_kmh": spd,
+                }
+            )
+        return out
+
+    def flowvec(self, lat, lon, bearing, half_width):
+        """(sum_cos, sum_sin, n, weight). weight is t, the dwell seconds the sums are weighted by,
+        so the caller can normalise the alignment instead of being dominated by standing time."""
+        n_all, t_all, _, sc, sn, _, _, _ = self._agg(lat, lon, bearing, half_width)
+        return sc, sn, n_all, t_all
+
+    def speed(self, lat, lon, bearing, half_width):
+        """Dwell-weighted mean km/h, or None when the cell's pace is not travel.
+
+        km_h3_agg weights speed by t = DWELL SECONDS, which includes standing time: a parking cell
+        reaches t of order 1e6 s and its mean (and its t-digest percentiles, weighted the same way)
+        collapse to ~0. Measured against true moving speed from km_positions, binned by t/n:
+
+            t/n  <1s   1-2s   2-4s   4-8s   8-20s   >=20s
+            agg/true  0.99   0.86   0.62   0.55   0.44    0.35     (n=3425 cells)
+
+        So below MAX_S_PER_FIX the column is trustworthy and above it it is not. Returning None
+        there makes the integrator hold its current speed rather than be told a road is a car park.
+
+        Dwell-weighted mean rather than a t-digest p50: on held-out trips in two regions the two
+        are within noise (and disagree in sign), and the mean is already a column.
+        """
+        n_all, t_all, ss_all, _, _, n_h, t_h, ss_h = self._agg(lat, lon, bearing, half_width)
+        if n_h >= N_HOUR_FLOOR and 0 < t_h <= n_h * MAX_S_PER_FIX:
+            return ss_h / t_h
+        if n_all > 0 and 0 < t_all <= n_all * MAX_S_PER_FIX:
+            return ss_all / t_all
+        return None
+
+
+def circ_mean_deg(sum_cos, sum_sin):
+    if sum_cos == 0.0 and sum_sin == 0.0:
+        return None
+    return (math.degrees(math.atan2(sum_sin, sum_cos)) + 360) % 360
