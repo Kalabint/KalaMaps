@@ -11,10 +11,12 @@
 	import { followDevice } from '$lib/stores/shared';
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	let {
 		devices = [],
 		serverNames = {},
+		prefs = USER_PREFS_DEFAULTS,
 		t_start = $bindable(),
 		t_end = $bindable()
 	}: {
@@ -27,6 +29,8 @@
 			disabled?: boolean;
 		}[];
 		serverNames?: Record<string, string>;
+		/** The viewer's own UI preferences — relayed to DevicePanel, which reads the row keys. */
+		prefs?: UserPrefs;
 		t_start: Date;
 		t_end: Date;
 	} = $props();
@@ -98,6 +102,7 @@
 			<DevicePanel
 				devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
 				{serverNames}
+				{prefs}
 				on:close={() => (devicePanelOpen = false)}
 				on:setAll={handleSetAll}
 				on:setNone={handleSetNone}

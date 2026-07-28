@@ -7,6 +7,9 @@ export interface TraccarDevice {
 	id: number;
 	positionId?: number;
 	name?: string;
+	/** online | offline | unknown — pushed whenever Traccar flips a connection. */
+	status?: string;
+	lastUpdate?: string | null;
 	attributes?: Record<string, unknown>;
 }
 

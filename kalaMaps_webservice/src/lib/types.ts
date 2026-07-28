@@ -25,6 +25,34 @@ export interface SessionUser {
 	prefs: UserPrefs;
 }
 
+/**
+ * Live per-device detail for the map sidebar row — the shape /api/devices/details
+ * returns and $lib/stores/deviceInfo merges the WS feed into.
+ */
+export interface DeviceDetail {
+	deviceId: number;
+	/** Traccar connection status: online | offline | unknown. */
+	status: string;
+	lastUpdate: string | null;
+	uniqueId: string | null;
+	phone: string | null;
+	model: string | null;
+	contact: string | null;
+	category: string | null;
+	/** Battery charge in percent, from the last position; null when unreported. */
+	battery: number | null;
+	/** Whether that last position reported the device as charging. */
+	charging: boolean | null;
+	/**
+	 * External supply voltage in volts (Traccar `power`) — for a hardwired/OBD
+	 * tracker this IS the vehicle's lead battery, so it replaces the percent
+	 * readout. null for phones, which report no external supply.
+	 */
+	supplyVolts: number | null;
+	/** Ignition state of a hardwired tracker: with it on, the alternator is charging. */
+	ignition: boolean | null;
+}
+
 export interface AuthResponse {
 	success: boolean;
 	message: string;
