@@ -50,3 +50,9 @@ __pycache__/
 
 # network override (external kalamaps_backend) — never deploy
 docker-compose.override.yml
+
+# Analysis workspace: venvs, run data, GPX/CSV output, and its own nested
+# git repo. Large and not a submodule -- kept out of this repo.
+# out of this repo.
+
+# Raw tc_positions exports for debugging.
