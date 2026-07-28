@@ -25,14 +25,31 @@
 	let deckOverlay: MapboxOverlay | null = null;
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
 
+	// deck.gl runs a per-frame GPU picking readPixels for autoHighlight / onHover —
+	// the pan-lag hotspot (a drag-pan cost ~43% of the main thread to readPixels).
+	// Switch picking off for the duration of a USER gesture and restore it the instant
+	// the gesture ends. Only user gestures carry e.originalEvent; programmatic camera
+	// moves (follow-cam, url-sync, flyTo/easeTo) do NOT — so scripted motion never
+	// touches picking, and user interaction is never fought.
+	let userMoving = false;
+	function onUserMoveStart(e: { originalEvent?: unknown }) {
+		if (!e?.originalEvent || userMoving) return;
+		userMoving = true; // reactive → layers rebuild with picking off
+	}
+	function onMoveEnd() {
+		if (!userMoving) return;
+		userMoving = false; // reactive → picking restored
+	}
+
 	const dispatch = createEventDispatcher();
 
 	// --- Reactive Layer Generation ---
-	// This block runs whenever the layerConfigs prop changes
+	// This block runs whenever layerConfigs (or the userMoving picking gate) changes
 	$: {
+		const suppressPicking = userMoving;
 		const newLayers = layerConfigs
 			// .filter(config => config.visible ?? true) // Visibility should be handled by Deck.gl layer prop
-			.map((config) => createLayer(config)) // Create layer instances
+			.map((config) => createLayer(config, suppressPicking)) // Create layer instances
 			.filter((layer): layer is Layer => layer !== null); // Filter out any null results
 
 		layers = newLayers;
@@ -47,11 +64,16 @@
 	// Creates a Deck.GL layer instance based on a config object
 	// config is one heterogeneous layer bag; see the layerConfigs note above.
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	function createLayer(config: any): Layer | null {
+	function createLayer(config: any, suppressPicking = false): Layer | null {
 		if (!config || !config.id || !config.type) {
 			console.warn('DeckGLOverlay: Invalid layer config provided', config);
 			return null;
 		}
+
+		// Applied LAST in every layer constructor so it wins over config / commonProps:
+		// while a user gesture is in flight, no layer is pickable, so deck.gl skips the
+		// per-frame picking pass and its readPixels entirely.
+		const pickOverride = suppressPicking ? { pickable: false, autoHighlight: false } : {};
 
 		// Common props extracted from config, with defaults
 		const commonProps = {
@@ -93,10 +115,10 @@
 
 		switch (config.type) {
 			case 'MVTLayer':
-				return new MVTLayer({ ...commonProps, ...config });
+				return new MVTLayer({ ...commonProps, ...config, ...pickOverride });
 
 			case 'H3HexagonLayer':
-				return new H3HexagonLayer({ ...commonProps, ...config });
+				return new H3HexagonLayer({ ...commonProps, ...config, ...pickOverride });
 
 			case 'ScatterplotLayer':
 				return new ScatterplotLayer({
@@ -108,7 +130,8 @@
 					getFillColor:
 						commonProps.getFillColor ?? ((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
 					radiusMinPixels: commonProps.radiusMinPixels ?? 2,
-					radiusMaxPixels: commonProps.radiusMaxPixels ?? 5
+					radiusMaxPixels: commonProps.radiusMaxPixels ?? 5,
+					...pickOverride
 				});
 
 			case 'IconLayer':
@@ -127,11 +150,12 @@
 					getIcon: commonProps.getIcon ?? ((d: IconEntry) => d.icon ?? 'marker'),
 					getSize: commonProps.getSize ?? ((d: IconEntry) => d.size ?? 20),
 					getColor: commonProps.getColor ?? ((d: IconEntry) => d.color ?? [0, 0, 0, 255]),
-					sizeScale: commonProps.sizeScale ?? 1 // Ensure sizeScale is defined
+					sizeScale: commonProps.sizeScale ?? 1, // Ensure sizeScale is defined
+					...pickOverride
 				});
 
 			case 'PathLayer':
-				return new PathLayer({ ...commonProps, ...config });
+				return new PathLayer({ ...commonProps, ...config, ...pickOverride });
 
 			// TileLayer wrapping H3HexagonLayer — server returns [{h3_index, n, p50, mean_speed}] JSON,
 			// DeckGL computes hex boundaries client-side (no PostGIS geometry needed).
@@ -172,8 +196,8 @@
 						tileParseCache.set(url, data);
 						return data;
 					},
-					pickable: commonProps.pickable ?? true,
-					autoHighlight: commonProps.autoHighlight ?? true,
+					pickable: suppressPicking ? false : (commonProps.pickable ?? true),
+					autoHighlight: suppressPicking ? false : (commonProps.autoHighlight ?? true),
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
 					onClick: commonProps.onClick,
@@ -191,8 +215,8 @@
 							extruded: hexExtruded,
 							elevationScale: hexElevScale,
 							opacity: hexOpacity,
-							pickable: true,
-							autoHighlight: commonProps.autoHighlight ?? true,
+							pickable: suppressPicking ? false : true,
+							autoHighlight: suppressPicking ? false : (commonProps.autoHighlight ?? true),
 							highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 							wireframe: false,
 							// Full tessellation. 0.9 read as a nice grid at low zoom, but the
@@ -235,6 +259,9 @@
 				layers: layers // Initial layers
 			});
 			map.addControl(deckOverlay);
+			// Gate deck.gl picking on real user gestures only (see userMoving).
+			map.on('movestart', onUserMoveStart);
+			map.on('moveend', onMoveEnd);
 			// console.log("DeckGLOverlay Mounted and added to map");
 		} else {
 			console.error('DeckGLOverlay: Map instance not provided on mount.');
@@ -242,6 +269,8 @@
 	});
 
 	onDestroy(() => {
+		map?.off('movestart', onUserMoveStart);
+		map?.off('moveend', onMoveEnd);
 		// Clean up Deck instance and remove control from map
 		if (deckOverlay) {
 			map?.removeControl(deckOverlay);
