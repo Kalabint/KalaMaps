@@ -1,3 +1,5 @@
+import type { UserPrefs } from '$lib/userPrefs';
+
 export interface User {
 	id: number;
 	name: string;
@@ -19,6 +21,8 @@ export interface SessionUser {
 	oidcSub: string | null;
 	/** IdP issuer the account was provisioned by (login provenance); null = local. */
 	oidcIssuer: string | null;
+	/** Per-user UI preferences (km_users.prefs), normalized — see $lib/userPrefs. */
+	prefs: UserPrefs;
 }
 
 export interface AuthResponse {

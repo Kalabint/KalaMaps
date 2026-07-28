@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import type { SessionUser } from '$lib/types';
+import { normalizeUserPrefs } from '$lib/userPrefs';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -35,6 +36,7 @@ interface SessionRow {
 	is_admin: boolean;
 	oidc_sub: string | null;
 	oidc_issuer: string | null;
+	prefs: unknown;
 	expires_at: Date;
 }
 
@@ -46,7 +48,7 @@ interface SessionRow {
 export async function validateSession(token: string): Promise<SessionUser | null> {
 	const tokenHash = hashToken(token);
 	const r = await kmQuery<SessionRow>(
-		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, u.oidc_issuer, s.expires_at
+		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, u.oidc_issuer, u.prefs, s.expires_at
 		 FROM km_sessions s
 		 JOIN km_users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
@@ -71,7 +73,8 @@ export async function validateSession(token: string): Promise<SessionUser | null
 		email: row.email,
 		isAdmin: row.is_admin,
 		oidcSub: row.oidc_sub,
-		oidcIssuer: row.oidc_issuer
+		oidcIssuer: row.oidc_issuer,
+		prefs: normalizeUserPrefs(row.prefs)
 	};
 }
 

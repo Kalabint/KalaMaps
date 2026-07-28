@@ -32,9 +32,13 @@ CREATE TABLE IF NOT EXISTS km_users (
 	service boolean NOT NULL DEFAULT false,
 	oidc_issuer text,
 	oidc_sub text,
+	-- per-user UI preferences (Traccar keeps the equivalent in user attributes);
+	-- shape + defaults live in $lib/userPrefs, never in SQL
+	prefs jsonb NOT NULL DEFAULT '{}'::jsonb,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (oidc_issuer, oidc_sub)
 );
+ALTER TABLE km_users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- Append-only audit of auth and admin actions (actor_username denormalized so
 -- rows survive user deletion)
