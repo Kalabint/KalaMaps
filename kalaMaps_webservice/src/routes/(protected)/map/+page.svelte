@@ -46,6 +46,8 @@
 	import type { SessionUser } from '$lib/types';
 
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
 
@@ -311,6 +313,9 @@
 	onMount(() => {
 		// Live relay socket — map-only; the other pages don't consume the feed.
 		openTRCWebSocket();
+		// Sidebar row detail (status/battery/fields): load-time snapshot, then the
+		// WS patches it. Best-effort — a failure just leaves name-only rows.
+		loadDeviceDetails();
 
 		const authorizedDevs = data.authorizedDevices ?? [];
 		if (authorizedDevs.length > 0) {
@@ -424,6 +429,7 @@
 	<Sidebar
 		devices={data.authorizedDevices ?? []}
 		serverNames={data.serverNames ?? {}}
+		prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
 		bind:t_start
 		bind:t_end
 	/>
