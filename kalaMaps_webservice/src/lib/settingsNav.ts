@@ -36,9 +36,11 @@ const SERVICES = ['loader', 'pruner', 'fuposta'] as const;
 
 export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
-	// Devices is everyone's. Users / Connections / Services are admin-only.
+	// Devices and Preferences (the viewer's own UI settings) are everyone's.
+	// Users / Connections / Services are admin-only.
 	const main: SettingsNavItem[] = [
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
+		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' },
 		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' }
 	];
 	if (isAdmin) {

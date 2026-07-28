@@ -2,7 +2,9 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from './devices';
 import type { SessionUser } from '$lib/types';
 
-export interface KmUserRecord extends SessionUser {
+// The admin user list is identity + access only; UI prefs are the user's own
+// business (read via the session, written from /settings/preferences).
+export interface KmUserRecord extends Omit<SessionUser, 'prefs'> {
 	disabled: boolean;
 	expiresAt: string | null;
 	// prepared, not enforced yet — see km_users schema comment
