@@ -69,6 +69,38 @@ def _sectors(heading, half_width):
     return out
 
 
+def _dwell_speed(n_all, t_all, ss_all, n_h, t_h, ss_h):
+    """Dwell-weighted mean km/h, or None when the pace on offer is not travel.
+
+    km_h3_agg weights speed by t = DWELL SECONDS, which includes standing time: a parking cell
+    reaches t of order 1e6 s and its mean (and its t-digest percentiles, weighted the same way)
+    collapse to ~0. Measured against true moving speed from km_positions, binned by t/n:
+
+        t/n  <1s   1-2s   2-4s   4-8s   8-20s   >=20s
+        agg/true  0.99   0.86   0.62   0.55   0.44    0.35     (n=3425 cells)
+
+    So below MAX_S_PER_FIX the column is trustworthy and above it it is not. Returning None
+    there makes the integrator hold its current speed rather than be told a road is a car park.
+
+    A CONFIDENT HOUR WINDOW IS FINAL -- it never defers to all-hours. Falling through looked
+    harmless, but the only way to reach it is high dwell NOW over low dwell historically: a
+    genuinely stationary cell (car park) is stationary in every hour and fails the all-hours
+    gate too. So the fall-through fired precisely on cells that are slower than they usually
+    are -- congestion, a queue at a light -- and answered with the free-flowing historical
+    mean. Holding the device's own speed is the safer read of a cell we can see has changed.
+
+    Dwell-weighted mean rather than a t-digest p50: on held-out trips in two regions the two
+    are within noise (and disagree in sign), and the mean is already a column.
+    """
+    n_h, t_h = n_h or 0, t_h or 0.0
+    if n_h >= N_HOUR_FLOOR:
+        return (ss_h or 0.0) / t_h if 0 < t_h <= n_h * MAX_S_PER_FIX else None
+    n_all, t_all = n_all or 0, t_all or 0.0
+    if 0 < t_all <= n_all * MAX_S_PER_FIX:
+        return (ss_all or 0.0) / t_all
+    return None
+
+
 class H3FlowField:
     """Per-request field view. Tiles are shared process-wide; the cursor is not."""
 
@@ -165,12 +197,8 @@ class H3FlowField:
             t_all = t_all or 0.0
             if n_all <= 0 or t_all <= 0:
                 continue
-            # same dwell gate as speed(): a bin dominated by standing time reports no usable pace
-            spd = None
-            if (n_h or 0) >= N_HOUR_FLOOR and 0 < (t_h or 0) <= (n_h or 0) * MAX_S_PER_FIX:
-                spd = (ss_h or 0.0) / t_h
-            elif 0 < t_all <= n_all * MAX_S_PER_FIX:
-                spd = (ss_all or 0.0) / t_all
+            # per-bin pace under the same dwell gate speed() applies to the whole window
+            spd = _dwell_speed(n_all, t_all, ss_all, n_h, t_h, ss_h)
             out.append(
                 {
                     "sec": s,
@@ -190,27 +218,9 @@ class H3FlowField:
         return sc, sn, n_all, t_all
 
     def speed(self, lat, lon, bearing, half_width):
-        """Dwell-weighted mean km/h, or None when the cell's pace is not travel.
-
-        km_h3_agg weights speed by t = DWELL SECONDS, which includes standing time: a parking cell
-        reaches t of order 1e6 s and its mean (and its t-digest percentiles, weighted the same way)
-        collapse to ~0. Measured against true moving speed from km_positions, binned by t/n:
-
-            t/n  <1s   1-2s   2-4s   4-8s   8-20s   >=20s
-            agg/true  0.99   0.86   0.62   0.55   0.44    0.35     (n=3425 cells)
-
-        So below MAX_S_PER_FIX the column is trustworthy and above it it is not. Returning None
-        there makes the integrator hold its current speed rather than be told a road is a car park.
-
-        Dwell-weighted mean rather than a t-digest p50: on held-out trips in two regions the two
-        are within noise (and disagree in sign), and the mean is already a column.
-        """
+        """Dwell-weighted mean km/h over the window, or None -- gate lives in _dwell_speed."""
         n_all, t_all, ss_all, _, _, n_h, t_h, ss_h = self._agg(lat, lon, bearing, half_width)
-        if n_h >= N_HOUR_FLOOR and 0 < t_h <= n_h * MAX_S_PER_FIX:
-            return ss_h / t_h
-        if n_all > 0 and 0 < t_all <= n_all * MAX_S_PER_FIX:
-            return ss_all / t_all
-        return None
+        return _dwell_speed(n_all, t_all, ss_all, n_h, t_h, ss_h)
 
 
 def circ_mean_deg(sum_cos, sum_sin):
