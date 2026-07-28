@@ -43,18 +43,21 @@ highway-snap the alignment score exists to prevent.
 
 import math
 
-STEP_M = 25.0  # advance per step; ~one res-12 cell, so every step samples new ground
-FAN_DEG = 60.0  # candidate bearings either side of the current heading
+# Swept parameters, read down the comment column; see the module docstring.
+# fmt: off
+STEP_M = 25.0      # advance per step; ~one res-12 cell, so every step samples new ground
+FAN_DEG = 60.0     # candidate bearings either side of the current heading
 FAN_STEP = 10.0
-WIDE_DEG = 90.0  # relax pass: wider fan when the strict pass finds nothing
-TURN_P = 1.0  # exponent on cos(turn); higher = stronger straight-ahead bias
-ALPHA = 0.45  # heading low-pass toward the chosen bearing
-TAU_S = 8.0  # speed relaxation time constant, seconds
-MIN_N = 3  # a candidate cell thinner than this is not evidence of a road
-HW = 60.0  # half-width of the direction window on a field lookup, degrees
-V_FLOOR = 5.0  # km/h; below this dt explodes and the walk stalls
-SIG_V = 0.6  # speed-match width as a fraction of current speed (swept: 0.6 improved both regions)
-MAX_STEPS = 400  # hard bound so a pathological field cannot spin the request
+WIDE_DEG = 90.0    # relax pass: wider fan when the strict pass finds nothing
+TURN_P = 1.0       # exponent on cos(turn); higher = stronger straight-ahead bias
+ALPHA = 0.45       # heading low-pass toward the chosen bearing
+TAU_S = 8.0        # speed relaxation time constant, seconds
+MIN_N = 3          # a candidate cell thinner than this is not evidence of a road
+HW = 60.0          # half-width of the direction window on a field lookup, degrees
+V_FLOOR = 5.0      # km/h; below this dt explodes and the walk stalls
+SIG_V = 0.6        # speed-match width as a fraction of current speed (swept: 0.6 improved both regions)
+MAX_STEPS = 400    # hard bound so a pathological field cannot spin the request
+# fmt: on
 
 EARTH_R = 6_371_000.0
 

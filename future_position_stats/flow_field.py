@@ -29,11 +29,14 @@ import time
 
 import h3
 
+# The comment column is the point here: this block is read down, not across.
+# fmt: off
 TILE_RES = 8
-TTL_S = 900.0  # a steering field this stale is indistinguishable from fresh
-MAX_TILES = 4000  # bound the cache; entries are small dicts per res-8 tile
-N_HOUR_FLOOR = 20  # below this the hour-windowed speed is noise, fall back to all hours
-MAX_S_PER_FIX = 2.0  # t/n above this means the cell's speed is standing time, not travel
+TTL_S = 900.0          # a steering field this stale is indistinguishable from fresh
+MAX_TILES = 4000       # bound the cache; entries are small dicts per res-8 tile
+N_HOUR_FLOOR = 20      # below this the hour-windowed speed is noise, fall back to all hours
+MAX_S_PER_FIX = 2.0    # t/n above this means the cell's speed is standing time, not travel
+# fmt: on
 
 _SQL = """
 SELECT h3_index,
