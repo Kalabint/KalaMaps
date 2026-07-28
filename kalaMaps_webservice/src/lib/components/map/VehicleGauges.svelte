@@ -30,6 +30,12 @@
 
 	let speedGauge: JustGageInstance | null = null;
 	let rpmGauge: JustGageInstance | null = null;
+	// Skip a gauge refresh when its rounded value is unchanged. Each refresh() kicks
+	// off a 660ms Raphael needle+counter animation that forces a layout reflow every
+	// frame, so redrawing to the SAME value — a stationary device, or a $LiveData tick
+	// for another device — is pure waste. Real value changes still refresh.
+	let lastSpeedVal: number | null = null;
+	let lastRpmVal: number | null = null;
 	let canShowRpm = false;
 	let speedGaugeElement: HTMLDivElement | null = null;
 	let rpmGaugeElement: HTMLDivElement | null = null;
@@ -130,9 +136,10 @@
 				titleFontColor: '#ffffff',
 				textRenderer: (v: number) => `${v} km/h`
 			});
-		} else {
+		} else if (value !== lastSpeedVal) {
 			speedGauge.refresh(value);
 		}
+		lastSpeedVal = value;
 	}
 
 	function renderRpmGauge(value: number) {
@@ -159,9 +166,10 @@
 				titleFontColor: '#ffffff',
 				customSectors: rpmSectors
 			});
-		} else {
+		} else if (value !== lastRpmVal) {
 			rpmGauge.refresh(value);
 		}
+		lastRpmVal = value;
 	}
 	// --- Main Reactive Logic Block -----------------------------------------------
 	$: {
