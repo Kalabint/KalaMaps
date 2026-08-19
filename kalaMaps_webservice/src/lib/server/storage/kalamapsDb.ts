@@ -181,9 +181,10 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- LOD pyramid (zoom -> lod_level + pruner D/T per tier)
+-- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
+-- 15 = 32768 m coarsest .. 3 = 8 m finest, so HIGH is coarse.
 CREATE TABLE IF NOT EXISTS km_tiers (
-	lod_level int PRIMARY KEY,
+	log2_m int PRIMARY KEY,
 	distance_m numeric NOT NULL,
 	time_min numeric NOT NULL,
 	min_zoom int NOT NULL,
@@ -215,32 +216,38 @@ CREATE TABLE IF NOT EXISTS km_workers (
 );
 `;
 
-// Current 9-tier pyramid (the zoom->LOD source map; resolvePrunedTier reads it);
+// Current 13-tier pyramid (the zoom->LOD source map; resolvePrunedTier reads it);
 // the pruner will own this seed once it exists — until then the webservice seeds
-// it so the settings UI has rows to edit. lod_level 0 = coarsest.
+// it so the settings UI has real rows to edit. Keyed by log2(distance_m), so
+// log2_m 15 = 32768 m is the COARSEST and 3 = 8 m the finest. Adding a tier does
+// not renumber the others — see docs/design/lod-tier-ladder.md.
 const TIER_SEED: [number, number, number, number][] = [
-	// [lod_level, distance_m, time_min, min_zoom]
-	[0, 8192, 2048, 0],
-	[1, 1024, 512, 5],
-	[2, 512, 256, 9],
-	[3, 256, 128, 10],
-	[4, 128, 64, 11],
-	[5, 64, 64, 12],
-	[6, 32, 64, 14],
-	[7, 16, 64, 18],
-	[8, 8, 64, 19]
+	// [log2_m, distance_m, time_min, min_zoom]
+	[15, 32768, 8192, 0],
+	[14, 16384, 4096, 4],
+	[13, 8192, 2048, 5],
+	[12, 4096, 1024, 6],
+	[11, 2048, 512, 7],
+	[10, 1024, 512, 8],
+	[9, 512, 256, 9],
+	[8, 256, 128, 10],
+	[7, 128, 64, 11],
+	[6, 64, 64, 12],
+	[5, 32, 64, 14],
+	[4, 16, 64, 18],
+	[3, 8, 64, 19]
 ];
 
 async function seedTiers(pool: pg.Pool): Promise<void> {
 	const r = await pool.query('SELECT count(*)::int AS n FROM km_tiers');
 	if (r.rows[0].n > 0) return;
-	for (const [lod, d, t, z] of TIER_SEED) {
+	for (const [log2m, d, t, z] of TIER_SEED) {
 		await pool.query(
-			'INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
-			[lod, d, t, z]
+			'INSERT INTO km_tiers (log2_m, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
+			[log2m, d, t, z]
 		);
 	}
-	logger.info('kalamapsDb: seeded km_tiers with the 9-tier pyramid');
+	logger.info('kalamapsDb: seeded km_tiers with the 13-tier pyramid');
 }
 
 export { TIER_SEED };
@@ -339,7 +346,7 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 }
 
 interface KmTier {
-	lod_level: number;
+	log2_m: number;
 	min_zoom: number;
 	distance_m: number;
 }
@@ -352,7 +359,7 @@ let tierCache: KmTier[] | null = null;
 export async function getTiers(): Promise<KmTier[]> {
 	if (!tierCache) {
 		const r = await kmQuery<KmTier>(
-			'SELECT lod_level, min_zoom, distance_m FROM km_tiers ORDER BY lod_level'
+			'SELECT log2_m, min_zoom, distance_m FROM km_tiers ORDER BY log2_m DESC'
 		);
 		tierCache = r.rows;
 	}
@@ -385,7 +392,8 @@ export async function resolvePrunedTier(
 	const tiers = await getTiers();
 	let match: KmTier | undefined;
 	for (const t of tiers) {
-		if (t.min_zoom <= z && (!match || t.lod_level > match.lod_level)) {
+		// Finest qualifying tier. Keys are log2(distance_m), so finest = LOWEST.
+		if (t.min_zoom <= z && (!match || t.log2_m < match.log2_m)) {
 			match = t;
 		}
 	}
@@ -393,7 +401,7 @@ export async function resolvePrunedTier(
 		// No tier qualifies (zoom below the coarsest min_zoom) — use the coarsest.
 		match = tiers[0];
 	}
-	return { level: match.lod_level, tolerance: tierTolerance(match.distance_m, densityFactor) };
+	return { level: match.log2_m, tolerance: tierTolerance(match.distance_m, densityFactor) };
 }
 
 /**
@@ -462,18 +470,18 @@ const BBOX_ROW_CAP = 60_000;
 /**
  * LOD-thinned track for one device+range from km_pruned — the single query
  * behind both trip-replay and the public tripshare track. A row shows at this
- * zoom when its distance axis qualifies (d_level <= level) — same predicate as
- * the map MVT. level is a validated integer, inlined to match the per-level
- * partial indexes; the (deviceid, d_level, fixtime) btree serves the range scan.
+ * zoom when its distance axis qualifies (d_log2 >= level) — same predicate as
+ * the map MVT. level is a validated integer, inlined to match the per-tier
+ * partial indexes; the (deviceid, d_log2, fixtime) btree serves the range scan.
  *
  * TWO modes on one query:
  *  - No bbox (overview / playhead loads): the range's true first/last fix are
  *    always included regardless of LOD — at coarse levels (the overview load
- *    uses level 0) the real start/end fixes carry a high d_level and get
+ *    uses the coarsest tier) the real start/end fixes carry a LOW d_log2 and get
  *    dropped, which would start the overview/playhead mid-trip and short the
  *    timeline.
  *  - bbox (viewport patch): an exact-geometry filter riding the per-level
- *    partial GiST index (km_pruned_geom_lodN). MapLibre hands an UNWRAPPED bbox
+ *    partial GiST index (km_pruned_geom_dN). MapLibre hands an UNWRAPPED bbox
  *    (west < east; either may exceed ±180 across the antimeridian); it is
  *    normalized server-side — a crossing becomes two OR-ed envelopes, width
  *    ≥ 360° drops the filter (whole world). The first/last-fix anchors are
@@ -508,7 +516,7 @@ export async function queryLodTrack(
 			  AND fixtime <= $4::timestamptz
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			  AND (
-			    d_level <= ${level}
+			    d_log2 >= ${level}
 			    OR fixtime = (SELECT min(fixtime) FROM km_pruned
 			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
@@ -578,7 +586,7 @@ export async function queryLodTrack(
 			  AND fixtime >= $3::timestamptz
 			  AND fixtime <= $4::timestamptz
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			  AND d_level <= ${lvl}
+			  AND d_log2 >= ${lvl}
 			  ${bboxSql}
 			ORDER BY fixtime
 			LIMIT ${BBOX_ROW_CAP + 1}
@@ -586,8 +594,11 @@ export async function queryLodTrack(
 			baseParams
 		);
 
-	// Fetch at the zoom-resolved tier; on overflow (LIMIT cap+1 is the probe) drop
-	// two levels and retry, floor 0.
+	// Fetch at the zoom-resolved tier; on overflow (LIMIT cap+1 is the probe) step
+	// two tiers COARSER and retry. Keys are log2(distance_m), so coarser counts UP
+	// and the ceiling is the coarsest tier in km_tiers (getTiers is DESC-sorted).
+	const tiers = await getTiers();
+	const coarsest = tiers[0].log2_m;
 	let achievedLevel = level;
 	let rows: LodTrackPoint[];
 	for (;;) {
@@ -596,10 +607,10 @@ export async function queryLodTrack(
 			rows = r.rows;
 			break;
 		}
-		if (achievedLevel === 0) {
+		if (achievedLevel >= coarsest) {
 			// The coarsest tier still overflows — effectively unreachable
-			// (single-device level 0 is ~13k rows). Truncate rather than dump.
-			logger.warn('queryLodTrack bbox: level 0 exceeds row cap, truncating', {
+			// (a single device's coarsest tier is ~13k). Truncate rather than dump.
+			logger.warn('queryLodTrack bbox: coarsest tier exceeds row cap, truncating', {
 				deviceId,
 				level: achievedLevel,
 				count: r.rows.length
@@ -607,11 +618,10 @@ export async function queryLodTrack(
 			rows = r.rows.slice(0, BBOX_ROW_CAP);
 			break;
 		}
-		achievedLevel = Math.max(0, achievedLevel - 2);
+		achievedLevel = Math.min(coarsest, achievedLevel + 2);
 	}
 
-	const tiers = await getTiers();
-	const achieved = tiers.find((t) => t.lod_level === achievedLevel) ?? tiers[0];
+	const achieved = tiers.find((t) => t.log2_m === achievedLevel) ?? tiers[0];
 	return {
 		positions: rows,
 		level: achievedLevel,

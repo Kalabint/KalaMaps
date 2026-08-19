@@ -153,8 +153,13 @@
 		tiersDirty = true;
 	}
 	function addTier() {
-		const maxLod = Math.max(-1, ...tiers.map((t: { lodLevel: number }) => t.lodLevel));
-		tiers = [...tiers, { lodLevel: maxLod + 1, distanceM: 1, timeMin: 1, minZoom: 22 }];
+		// Keys are log2(distance_m), so a new tier is added at the FINE end: one
+		// exponent below the current finest, with the matching distance.
+		const finest = Math.min(4, ...tiers.map((t: { log2M: number }) => t.log2M));
+		tiers = [
+			...tiers,
+			{ log2M: finest - 1, distanceM: 2 ** (finest - 1), timeMin: 1, minZoom: 22 }
+		];
 		tiersDirty = true;
 	}
 	function removeTier(i: number) {
@@ -523,7 +528,7 @@
 					<tbody>
 						{#each tiers as t, i (i)}
 							<tr>
-								<td><span class="lodtag">{t.lodLevel}</span></td>
+								<td><span class="lodtag">{t.log2M}</span></td>
 								<td class="num"
 									><input
 										class="cellinput"

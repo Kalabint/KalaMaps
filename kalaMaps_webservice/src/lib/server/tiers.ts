@@ -2,7 +2,7 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { TIER_SEED } from '$lib/server/storage/kalamapsDb';
 
 export interface Tier {
-	lodLevel: number;
+	log2M: number;
 	distanceM: number;
 	timeMin: number;
 	minZoom: number;
@@ -10,10 +10,10 @@ export interface Tier {
 
 export async function listTiers(): Promise<Tier[]> {
 	const r = await kmQuery(
-		'SELECT lod_level, distance_m, time_min, min_zoom FROM km_tiers ORDER BY lod_level'
+		'SELECT log2_m, distance_m, time_min, min_zoom FROM km_tiers ORDER BY log2_m DESC'
 	);
 	return r.rows.map((row) => ({
-		lodLevel: row.lod_level,
+		log2M: row.log2_m,
 		distanceM: parseFloat(row.distance_m),
 		timeMin: parseFloat(row.time_min),
 		minZoom: row.min_zoom
@@ -21,8 +21,8 @@ export async function listTiers(): Promise<Tier[]> {
 }
 
 export function defaultTiers(): Tier[] {
-	return TIER_SEED.map(([lod, d, t, z]) => ({
-		lodLevel: lod,
+	return TIER_SEED.map(([log2m, d, t, z]) => ({
+		log2M: log2m,
 		distanceM: d,
 		timeMin: t,
 		minZoom: z
@@ -35,14 +35,13 @@ export function validateTiers(tiers: Tier[]): string | null {
 	const lods = new Set<number>();
 	const zooms = new Set<number>();
 	for (const t of tiers) {
-		if (!Number.isInteger(t.lodLevel) || t.lodLevel < 0)
-			return 'lod must be a non-negative integer';
+		if (!Number.isInteger(t.log2M) || t.log2M < 0) return 'log2_m must be a non-negative integer';
 		if (!Number.isInteger(t.minZoom) || t.minZoom < 0 || t.minZoom > 24)
 			return 'min_zoom must be 0–24';
 		if (!(t.distanceM > 0) || !(t.timeMin > 0)) return 'distance and time must be positive';
-		if (lods.has(t.lodLevel)) return `Duplicate lod ${t.lodLevel}`;
+		if (lods.has(t.log2M)) return `Duplicate tier ${t.log2M}`;
 		if (zooms.has(t.minZoom)) return `Duplicate min_zoom ${t.minZoom}`;
-		lods.add(t.lodLevel);
+		lods.add(t.log2M);
 		zooms.add(t.minZoom);
 	}
 	// Coarser tiers (lower min_zoom) must not have smaller distance/time than finer ones
@@ -61,8 +60,8 @@ export async function replaceTiers(tiers: Tier[]): Promise<void> {
 	await kmQuery('DELETE FROM km_tiers');
 	for (const t of tiers) {
 		await kmQuery(
-			'INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
-			[t.lodLevel, t.distanceM, t.timeMin, t.minZoom]
+			'INSERT INTO km_tiers (log2_m, distance_m, time_min, min_zoom) VALUES ($1,$2,$3,$4)',
+			[t.log2M, t.distanceM, t.timeMin, t.minZoom]
 		);
 	}
 }

@@ -11,7 +11,7 @@ traces so a silent divergence or edit breaks loudly:
   - represented-count conservation: sum(represented+1) == input count
   - output ids are unique (bead-then-movement dedup) and position-preserving
   - assign_levels: nested distance chain is deterministic and monotone;
-    time chain assigns beads only, movement points get t_level None
+    time chain assigns beads only, movement points get t_log2 None
 
 All traces are deterministic (fixed jitter cycle, no RNG).
 """
@@ -28,20 +28,26 @@ LAT0, LON0 = 47.0, 8.0
 M_PER_DEG_LAT = 111194.93  # 2*pi*R/360, R = 6371008.8 (matches pruner_core._R)
 
 # same 9-tier pyramid as km_tiers seed / pruner/_smoketest.py
+# Keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest.
 TIERS = [
-    {"lod_level": 0, "distance_m": 8192, "time_min": 2048},
-    {"lod_level": 1, "distance_m": 1024, "time_min": 512},
-    {"lod_level": 2, "distance_m": 512, "time_min": 256},
-    {"lod_level": 3, "distance_m": 256, "time_min": 128},
-    {"lod_level": 4, "distance_m": 128, "time_min": 64},
-    {"lod_level": 5, "distance_m": 64, "time_min": 64},
-    {"lod_level": 6, "distance_m": 32, "time_min": 64},
-    {"lod_level": 7, "distance_m": 16, "time_min": 64},
-    {"lod_level": 8, "distance_m": 8, "time_min": 64},
+    {"log2_m": 15, "distance_m": 32768, "time_min": 8192},
+    {"log2_m": 14, "distance_m": 16384, "time_min": 4096},
+    {"log2_m": 13, "distance_m": 8192, "time_min": 2048},
+    {"log2_m": 12, "distance_m": 4096, "time_min": 1024},
+    {"log2_m": 11, "distance_m": 2048, "time_min": 512},
+    {"log2_m": 10, "distance_m": 1024, "time_min": 512},
+    {"log2_m": 9, "distance_m": 512, "time_min": 256},
+    {"log2_m": 8, "distance_m": 256, "time_min": 128},
+    {"log2_m": 7, "distance_m": 128, "time_min": 64},
+    {"log2_m": 6, "distance_m": 64, "time_min": 64},
+    {"log2_m": 5, "distance_m": 32, "time_min": 64},
+    {"log2_m": 4, "distance_m": 16, "time_min": 64},
+    {"log2_m": 3, "distance_m": 8, "time_min": 64},
 ]
 
 # deterministic sub-scatter jitter (metres north/east), cycled
 JITTER = [(0.0, 0.0), (2.0, -1.0), (-2.0, 1.0), (1.0, 2.0), (-1.0, -2.0)]
+TIER_KEYS = sorted((t["log2_m"] for t in TIERS), reverse=True)
 
 
 def _at(north_m: float, east_m: float) -> tuple[float, float]:
@@ -225,27 +231,28 @@ def test_represented_conservation():
 
 def test_assign_levels_distance_chain_monotone_and_deterministic():
     # straight 30km line, 10m spacing: cumulative survivor counts must shrink
-    # towards the coarse end, every point gets a d_level, movement t_level=None.
+    # towards the coarse end, every point gets a d_log2, movement t_log2=None.
     tr = Trace().drive_east(3000, step_m=10.0, dt=1.0, speed=36.0)
     kept = [Kept(p, 0) for p in tr.points]
 
     levels = assign_levels(kept, TIERS)
     assert set(levels.keys()) == {p.id for p in tr.points}
-    assert all(0 <= d <= 8 and t is None for d, t in levels.values())
+    assert all(3 <= d <= 15 and t is None for d, t in levels.values())
 
-    cumulative = [sum(1 for d, _ in levels.values() if d <= k) for k in range(9)]
+    # walk coarse -> fine; the set a zoom shows is {d_log2 >= L}
+    cumulative = [sum(1 for d, _ in levels.values() if d >= k) for k in TIER_KEYS]
     assert cumulative == sorted(cumulative), "coarser tier kept more points than a finer one"
-    assert cumulative[8] == len(tr.points)  # finest level covers every kept point
-    # 30km at D=8192 leaves a handful of coarse anchors, not everything
-    assert 2 <= cumulative[0] <= 20
+    assert cumulative[-1] == len(tr.points)  # finest tier covers every kept point
+    # 30km at D=32768 leaves a handful of coarse anchors, not everything
+    assert 1 <= cumulative[0] <= 20
 
     # seeded dither: same input -> same assignment
     assert assign_levels(kept, TIERS) == levels
 
 
 def test_assign_levels_time_chain_assigns_beads_only():
-    # dwell beads at exactly the finest cadence (64 min): all get a t_level,
-    # the first bead anchors every chain (t_level 0), and each coarser tier
+    # dwell beads at exactly the finest cadence (64 min): all get a t_log2,
+    # the first bead anchors every chain (coarsest tier), and each coarser tier
     # keeps a subset of the one below.
     tr = Trace()
     beads = []
@@ -255,15 +262,15 @@ def test_assign_levels_time_chain_assigns_beads_only():
     movement = Kept(Point(9999, tr.t + 10.0, LON0, LAT0 + 0.01, 36.0), 0)
     levels = assign_levels(beads + [movement], TIERS)
 
-    assert levels[9999][1] is None  # movement point: no t_level
+    assert levels[9999][1] is None  # movement point: no t_log2
     bead_t = {k.p.id: levels[k.p.id][1] for k in beads}
     assert all(t is not None for t in bead_t.values())
-    assert bead_t[beads[0].p.id] == 0  # first bead survives to the coarsest cadence
+    assert bead_t[beads[0].p.id] == TIER_KEYS[0]  # first bead survives to the coarsest cadence
 
-    counts = [sum(1 for t in bead_t.values() if t <= k) for k in range(9)]
+    counts = [sum(1 for t in bead_t.values() if t >= k) for k in TIER_KEYS]
     assert counts == sorted(counts)
-    assert counts[8] == 49
-    # 2048-min coarsest cadence over 49 beads at 64-min spacing -> ~ every 32nd
+    assert counts[-1] == 49
+    # 8192-min coarsest cadence over 49 beads at 64-min spacing -> ~ every 128th
     assert counts[0] <= 3
 
 

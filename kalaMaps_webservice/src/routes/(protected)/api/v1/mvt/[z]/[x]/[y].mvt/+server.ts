@@ -56,6 +56,24 @@ export async function GET(event: RequestEvent) {
 		// into a pair set so device N on server A never matches device N on server B.
 		const serverIds = authResult.allowedDevices.map((d) => d.serverId);
 		const deviceIds = authResult.allowedDevices.map((d) => d.deviceId);
+		// ADAPTIVE DEPTH — two attempts, BOTH reverted.
+		//
+		// (1) Feature-count target. Cannot see scan cost, so where traces overlap heavily
+		//     (many rows, few distinct features) it never reached the target and paid for
+		//     every level: one dense viewport 6,830 ms / another 6,066 ms per 4x3 viewport,
+		//     WORSE than the fixed tier's 3,887 ms.
+		// (2) Global per-tile time budget. Faster (a dense viewport 1,883 ms, Zurich 682 ms,
+		//     0-17 % features lost) but WRONG: one budget shared across all selected devices
+		//     lets a dense device starve the others. A parked device emitting thousands of
+		//     points in one spot exhausts the budget at a shallow level, and a second device
+		//     that drove through that spot is never rendered deep enough to appear. Density
+		//     of one device must never suppress another.
+		//
+		// The fix is per-device depth, which the query already permits: dedup PARTITIONs BY
+		// (server_id, deviceid), so per-device results compose EXACTLY — Tile(D1 u D2) =
+		// Tile(D1) u Tile(D2). Each device needs its own budget share and its own literal
+		// d_level (a UNION branch per device keeps the per-level partial GiST matching).
+		// Not built yet.
 		const result = await kmQueryLong(buildPrunedMvtQuery(level), [
 			z,
 			x,
@@ -82,7 +100,10 @@ export async function GET(event: RequestEvent) {
 			countBefore,
 			countAfter,
 			thinnedCount: countBefore - countAfter,
-			source: SOURCE_TABLE
+			source: SOURCE_TABLE,
+			lodUsed: level,
+			servers: [...new Set(serverIds)],
+			deviceCount: serverIds.length
 		});
 
 		if (!mvtData) {

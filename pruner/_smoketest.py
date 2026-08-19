@@ -15,15 +15,19 @@ DB = dict(
 )
 
 TIERS = [
-    {"lod_level": 0, "distance_m": 8192, "time_min": 2048},
-    {"lod_level": 1, "distance_m": 1024, "time_min": 512},
-    {"lod_level": 2, "distance_m": 512, "time_min": 256},
-    {"lod_level": 3, "distance_m": 256, "time_min": 128},
-    {"lod_level": 4, "distance_m": 128, "time_min": 64},
-    {"lod_level": 5, "distance_m": 64, "time_min": 64},
-    {"lod_level": 6, "distance_m": 32, "time_min": 64},
-    {"lod_level": 7, "distance_m": 16, "time_min": 64},
-    {"lod_level": 8, "distance_m": 8, "time_min": 64},
+    {"log2_m": 15, "distance_m": 32768, "time_min": 8192},
+    {"log2_m": 14, "distance_m": 16384, "time_min": 4096},
+    {"log2_m": 13, "distance_m": 8192, "time_min": 2048},
+    {"log2_m": 12, "distance_m": 4096, "time_min": 1024},
+    {"log2_m": 11, "distance_m": 2048, "time_min": 512},
+    {"log2_m": 10, "distance_m": 1024, "time_min": 512},
+    {"log2_m": 9, "distance_m": 512, "time_min": 256},
+    {"log2_m": 8, "distance_m": 256, "time_min": 128},
+    {"log2_m": 7, "distance_m": 128, "time_min": 64},
+    {"log2_m": 6, "distance_m": 64, "time_min": 64},
+    {"log2_m": 5, "distance_m": 32, "time_min": 64},
+    {"log2_m": 4, "distance_m": 16, "time_min": 64},
+    {"log2_m": 3, "distance_m": 8, "time_min": 64},
 ]
 
 conn = psycopg2.connect(**DB)
@@ -47,7 +51,9 @@ n_move = sum(1 for k in kept if k.kind == 0)
 n_bead = sum(1 for k in kept if k.kind == 1)
 print(f"in={len(pts)}  kept={len(kept)}  movement={n_move}  beads={n_bead}")
 
-# d_level histogram (0=coarsest .. 8=finest)
+# Tier keys, coarsest first (15 = 32768 m .. 3 = 8 m).
+TIER_KEYS = sorted((t["log2_m"] for t in TIERS), reverse=True)
+
 dh = {}
 th = {}
 for kp in kept:
@@ -55,18 +61,18 @@ for kp in kept:
     dh[d] = dh.get(d, 0) + 1
     if t is not None:
         th[t] = th.get(t, 0) + 1
-print("d_level histogram:", {k: dh.get(k, 0) for k in range(9)})
-print("t_level histogram (beads):", {k: th.get(k, 0) for k in range(9)})
+print("d_log2 histogram:", {k: dh.get(k, 0) for k in TIER_KEYS})
+print("t_log2 histogram (beads):", {k: th.get(k, 0) for k in TIER_KEYS})
 
-# subset property: the set at a coarse zoom level L = {points with d_level<=L}
-# must be a subset of every finer level. By construction d_level is the coarsest
-# tier survived, so {d_level<=L} ⊆ {d_level<=L+1} trivially — assert monotone
-# nesting of the cumulative counts and that coarser is never larger.
+# subset property: the set a zoom shows is {points with d_log2 >= L}, and it must
+# be contained in every finer tier's set. d_log2 is the COARSEST tier survived,
+# so {d_log2>=L} ⊆ {d_log2>=L-1} by construction — assert the cumulative counts
+# are monotone as L walks coarse→fine, i.e. coarser is never the larger set.
 cum = []
 running = 0
-for L in range(9):
+for L in TIER_KEYS:  # coarsest first
     running += dh.get(L, 0)
     cum.append(running)
-assert cum == sorted(cum), "cumulative d_level counts must be monotone non-decreasing"
-print("cumulative (zoom L shows d_level<=L):", cum)
+assert cum == sorted(cum), "cumulative d_log2 counts must be monotone non-decreasing"
+print("cumulative (zoom at tier L shows d_log2>=L):", dict(zip(TIER_KEYS, cum)))
 print("subset property OK — coarse ⊆ fine by construction")

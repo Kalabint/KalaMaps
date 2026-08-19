@@ -19,7 +19,7 @@ DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = '__test__';
 --   8-9  brake 100->10 km/h over 3 s                  -> move, a = -8.33 m/s^2 (inside +/-15 clamp)
 --   9-10 one hour later AND ~7 km away (implied>=5, dt>30) -> gap segment (t capped at 30 s)
 -- Occupancy accounted: moving 5+5+5+5+3=23, dwell 60*3=180, gap cap 30  => sum(t)=233.
-INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_level, t_level) VALUES
+INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2) VALUES
  ('__test__', 900000001, 999, '2026-01-01 08:00:00', ST_SetSRID(ST_MakePoint(8.50000,47.4000),4326), 10.80, 0,0,0),
  ('__test__', 900000002, 999, '2026-01-01 08:00:05', ST_SetSRID(ST_MakePoint(8.50060,47.4000),4326), 21.60, 0,0,0),
  ('__test__', 900000003, 999, '2026-01-01 08:00:10', ST_SetSRID(ST_MakePoint(8.50120,47.4000),4326), 32.40, 0,0,0),
