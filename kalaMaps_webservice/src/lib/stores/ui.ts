@@ -30,6 +30,13 @@ export const isMobileSidebarOpen = writable(false);
  */
 export const routingMode = writable(false);
 
+/**
+ * Whether point-route mode is active: a click on a track point resolves the one
+ * trip that point belongs to. Mutually exclusive with routingMode — both consume
+ * the same map click.
+ */
+export const pointRouteMode = writable(false);
+
 /** Whether the fuposta speed-statistics HUD is shown on the map. */
 export const fupostaVisible = writable(true);
 

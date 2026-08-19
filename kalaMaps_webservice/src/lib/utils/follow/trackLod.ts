@@ -390,8 +390,8 @@ export class LodTrackLoader {
 	requestVisible(rect: Rect, zoom: number): void {
 		if (this.coarse.length === 0) return;
 		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
-		// The skeleton IS level 0; a bracket at or below the coarse bracket has
-		// nothing finer to fetch.
+		// The skeleton IS the coarse level; a bracket at or below the coarse bracket
+		// has nothing finer to fetch.
 		if (bracket <= zoomBracket(this.opts.layerConfig, COARSE_ZOOM)) return;
 		for (const p of this.viewportPatches) {
 			if (p.bbox && bracket <= p.bracket && rectContains(p.bbox, rect)) {
@@ -533,12 +533,14 @@ export class LodTrackLoader {
 	}
 
 	/**
-	 * Re-sync the live edge from the server: refetch (from, now] AT COARSE_ZOOM
-	 * and splice it into the skeleton, keeping any WS appends newer than the
-	 * response (the WS outruns the DB by the ingest lag). `from` = the older of
-	 * (now - TAIL_SYNC_MAX_AGE_MS) and the freshest fetched ts, so the span the
-	 * DB hadn't ingested at page load — and any WS/server outage — gets covered
-	 * once it lands. COARSE_ZOOM is what keeps client memory constant on a
+	 * Re-sync the live edge from the server: refetch (from, now] AT COARSE_ZOOM —
+	 * the tail has to arrive at the same detail as the skeleton it splices into —
+	 * and splice it in, keeping any WS
+	 * appends newer than the response (the WS outruns the DB by the ingest lag).
+	 * `from` = the older of (now - TAIL_SYNC_MAX_AGE_MS) and the freshest fetched
+	 * ts, so the span the DB hadn't ingested at page load — and any WS/server
+	 * outage — gets covered once the DB catches up. COARSE_ZOOM is what keeps
+	 * client memory constant on a
 	 * long-lived page: the skeleton re-thins to overview density as the pruned
 	 * front advances (the raw tail stays raw — the server's live tail is
 	 * zoom-independent), and fine detail lives only in evictable patches, never

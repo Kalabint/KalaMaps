@@ -467,6 +467,26 @@ export async function getLayerConfig(): Promise<
 // the un-capped window query never did.
 const BBOX_ROW_CAP = 60_000;
 
+// Window (no-bbox) row ceiling — same step-down, applied to the mode that had no
+// ceiling at all. It binds two callers that ask for a fine window: point-route,
+// which loads a whole trip at the finest tier, and trip-replay's playhead patch
+// over its 24 h inner window.
+//
+// Measured over km_pruned with the 15-min gap rule /extent uses: 102,009 runs,
+// median 1 fix, p95 940, p99 4,094, max 49,101 (1,011 min
+// at 0.81 fixes/s, a long travel day, not an artefact). Runs over 2k: 2,726;
+// over 5k: 726; over 10k: 115; over 25k: 3.
+//
+// 10k therefore steps down 115 runs of 102,009 while p99 clears it 2.4x, and it
+// holds the response near 1 MB. Worked example, the largest run anyone has opened
+// (624 min): 28,746 at 8 m -> 21,783 at 32 m -> 6,273 at
+// 128 m. The step is TWO tiers, so it overshoots the cap rather than landing on
+// it; raising this to 15k would stop that trip at 12,915 (64 m) instead.
+//
+// It is deliberately BELOW the bbox cap: a bbox patch is bounded by the viewport
+// as well, a window is bounded only by how long someone drove.
+const WINDOW_ROW_CAP = 10_000;
+
 /**
  * LOD-thinned track for one device+range from km_pruned — the single query
  * behind both trip-replay and the public tripshare track. A row shows at this
@@ -489,6 +509,43 @@ const BBOX_ROW_CAP = 60_000;
  *    with a two-level step-down bounds the patch (see BBOX_ROW_CAP). `detail`
  *    reports the ACHIEVED tier after any step-down.
  */
+/**
+ * Fetch at `startLevel`; while the result exceeds `cap`, step two tiers COARSER
+ * and retry. Keys are log2(distance_m), so coarser counts UP and the ceiling is
+ * the coarsest tier in km_tiers (getTiers is DESC-sorted). The caller's query
+ * must carry `LIMIT cap + 1` — that extra row is the overflow probe.
+ *
+ * Shared by both modes of queryLodTrack. It was written for bbox patches and
+ * lived inside that branch, which left the window mode with no ceiling at all:
+ * the one path where a single response can be a whole travel day.
+ */
+async function stepDownToCap(
+	runAtLevel: (lvl: number) => Promise<{ rows: LodTrackPoint[] }>,
+	startLevel: number,
+	cap: number,
+	ctx: { mode: 'bbox' | 'window'; deviceId: number }
+): Promise<{ rows: LodTrackPoint[]; achievedLevel: number }> {
+	const tiers = await getTiers();
+	const coarsest = tiers[0].log2_m;
+	let achievedLevel = startLevel;
+	for (;;) {
+		const r = await runAtLevel(achievedLevel);
+		if (r.rows.length <= cap) return { rows: r.rows, achievedLevel };
+		if (achievedLevel >= coarsest) {
+			// The coarsest tier still overflows — effectively unreachable
+			// (a single device's coarsest tier is ~13k). Truncate rather than dump.
+			logger.warn('queryLodTrack: coarsest tier exceeds row cap, truncating', {
+				mode: ctx.mode,
+				deviceId: ctx.deviceId,
+				level: achievedLevel,
+				count: r.rows.length
+			});
+			return { rows: r.rows.slice(0, cap), achievedLevel };
+		}
+		achievedLevel = Math.min(coarsest, achievedLevel + 2);
+	}
+}
+
 export async function queryLodTrack(
 	serverId: string,
 	deviceId: number,
@@ -501,7 +558,12 @@ export async function queryLodTrack(
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
 
 	if (!bbox) {
-		const sql = `
+		// The two anchor subqueries survive a step-down deliberately: they are why
+		// an overview/playhead window starts and ends on the range's REAL first and
+		// last fix rather than mid-trip, and that is true at every tier.
+		const runWindowAtLevel = (lvl: number) =>
+			kmQueryLong<LodTrackPoint>(
+				`
 			SELECT
 				(EXTRACT(EPOCH FROM fixtime) * 1000)::float8  AS ts,
 				ST_Y(geom)::float                             AS lat,
@@ -516,7 +578,7 @@ export async function queryLodTrack(
 			  AND fixtime <= $4::timestamptz
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			  AND (
-			    d_log2 >= ${level}
+			    d_log2 >= ${lvl}
 			    OR fixtime = (SELECT min(fixtime) FROM km_pruned
 			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
@@ -525,14 +587,24 @@ export async function queryLodTrack(
 			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
 			  )
 			ORDER BY fixtime
-		`;
-		const result = await kmQueryLong<LodTrackPoint>(sql, [
-			serverId,
-			deviceId,
-			from.toISOString(),
-			to.toISOString()
-		]);
-		return { positions: result.rows, level, detail: `${Math.round(tolerance)}m` };
+			LIMIT ${WINDOW_ROW_CAP + 1}
+		`,
+				[serverId, deviceId, from.toISOString(), to.toISOString()]
+			);
+
+		const { rows, achievedLevel } = await stepDownToCap(runWindowAtLevel, level, WINDOW_ROW_CAP, {
+			mode: 'window',
+			deviceId
+		});
+		const achieved = (await getTiers()).find((t) => t.log2_m === achievedLevel);
+		return {
+			positions: rows,
+			level: achievedLevel,
+			// The ACHIEVED tier, not the requested one — the client renders this string
+			// and its bracket bookkeeping keys off `level`, so a silent step-down would
+			// have it believe it holds finer detail than it does.
+			detail: `${Math.round(achieved ? tierTolerance(achieved.distance_m, null) : tolerance)}m`
+		};
 	}
 
 	// ── Viewport-patch (bbox) mode ──────────────────────────────────────────
@@ -594,38 +666,15 @@ export async function queryLodTrack(
 			baseParams
 		);
 
-	// Fetch at the zoom-resolved tier; on overflow (LIMIT cap+1 is the probe) step
-	// two tiers COARSER and retry. Keys are log2(distance_m), so coarser counts UP
-	// and the ceiling is the coarsest tier in km_tiers (getTiers is DESC-sorted).
-	const tiers = await getTiers();
-	const coarsest = tiers[0].log2_m;
-	let achievedLevel = level;
-	let rows: LodTrackPoint[];
-	for (;;) {
-		const r = await runAtLevel(achievedLevel);
-		if (r.rows.length <= BBOX_ROW_CAP) {
-			rows = r.rows;
-			break;
-		}
-		if (achievedLevel >= coarsest) {
-			// The coarsest tier still overflows — effectively unreachable
-			// (a single device's coarsest tier is ~13k). Truncate rather than dump.
-			logger.warn('queryLodTrack bbox: coarsest tier exceeds row cap, truncating', {
-				deviceId,
-				level: achievedLevel,
-				count: r.rows.length
-			});
-			rows = r.rows.slice(0, BBOX_ROW_CAP);
-			break;
-		}
-		achievedLevel = Math.min(coarsest, achievedLevel + 2);
-	}
-
-	const achieved = tiers.find((t) => t.log2_m === achievedLevel) ?? tiers[0];
+	const { rows, achievedLevel } = await stepDownToCap(runAtLevel, level, BBOX_ROW_CAP, {
+		mode: 'bbox',
+		deviceId
+	});
+	const achieved = (await getTiers()).find((t) => t.log2_m === achievedLevel);
 	return {
 		positions: rows,
 		level: achievedLevel,
-		detail: `${Math.round(tierTolerance(achieved.distance_m, null))}m`
+		detail: `${Math.round(tierTolerance(achieved ? achieved.distance_m : tolerance, null))}m`
 	};
 }
 
@@ -672,6 +721,174 @@ export async function queryWindowDistanceKm(
 	if (a == null || b == null) return null;
 	const km = (b - a) / 1000;
 	return km >= 0 ? km : null; // negative ⇒ odometer reset in-window ⇒ untrustworthy
+}
+
+/**
+ * Extent of the trip containing `at`: walk out from that instant to the first
+ * silence longer than `gapS` on each side.
+ *
+ * Server-side because neither client-side alternative is sound. Resolving it
+ * from a TIER makes the answer depend on how much GROUND the device covered —
+ * a stop-start session leaves almost no survivors at any coarse tier (a
+ * 3.5 h session: 2 rows at 256 m against 193 at 8 m), so the walk finds a boundary
+ * wherever the tier happens to thin out. Resolving it from a fixed probe WINDOW
+ * caps the answer at the window: a trip longer than the probe reports the probe's
+ * own edge as its start. Both clip a real trip and neither can tell that it did.
+ *
+ * Here a gap is an absence of fixes at FULL detail, which is what "stopped"
+ * actually means. Dwell beads carry t_log2 only and the d_log2 axis is what all
+ * these reads filter on, so a parked vehicle produces no rows and reads as the
+ * silence it is.
+ *
+ * Scans expand outward (SPAN_STEPS) rather than opening one wide window: the
+ * (server_id, deviceid, fixtime) index makes a bounded range cheap, and most
+ * trips resolve inside the first step. `truncated` marks a run still going at
+ * the last step's edge — the caller then knows the extent is a floor, not a
+ * measurement.
+ */
+const EXTENT_SPAN_STEPS_H = [6, 24, 72];
+
+/** Trip totals, measured over FULL detail regardless of what the map draws. */
+export interface TripStats {
+	points: number;
+	distanceKm: number;
+	/** 'odometer' = Traccar totalDistance delta; 'geometry' = full-detail path sum. */
+	distanceSource: 'odometer' | 'geometry';
+	durationS: number;
+	movingS: number;
+	maxKmh: number;
+	avgKmh: number;
+	avgMovingKmh: number;
+}
+
+/**
+ * Totals for [from, to] at full detail.
+ *
+ * Server-side because the line is LOD'd and the totals must not be: deriving them
+ * from the drawn geometry makes distance a chord sum over whatever tier happens to
+ * be on screen and maxKmh the max of that tier's surviving samples — which is how
+ * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
+ * only when the trip changes, never when the camera moves.
+ *
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
+ * client computed before, so the panel's Moving/Stopped split is unchanged.
+ */
+const MOVING_KMH = 3;
+
+export async function queryTripStats(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<TripStats | null> {
+	const r = await kmQueryLong<{
+		points: number;
+		distance_m: number | null;
+		duration_s: number | null;
+		moving_s: number | null;
+		max_kmh: number | null;
+	}>(
+		`
+		WITH s AS (
+			SELECT fixtime, geom,
+			       COALESCE(speed, 0)::float * 1.852 AS kmh,
+			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
+			FROM km_pruned
+			WHERE server_id = $1 AND deviceid = $2
+			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		)
+		SELECT count(*)::int                                        AS points,
+		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
+		       extract(epoch FROM max(fixtime) - min(fixtime))      AS duration_s,
+		       sum(CASE WHEN kmh >= ${MOVING_KMH}
+		                THEN extract(epoch FROM fixtime - prev_ft) END) AS moving_s,
+		       max(kmh)                                             AS max_kmh
+		FROM s`,
+		[serverId, deviceId, from.toISOString(), to.toISOString()]
+	);
+	const row = r.rows[0];
+	if (!row || row.points < 2) return null;
+
+	// Distance prefers the vehicle's OWN odometer (Traccar totalDistance delta),
+	// same source and same precedence /trip-replay and /tripshare already use — it
+	// is measured by the vehicle rather than inferred from GPS, so it neither
+	// inflates on fix noise nor deflates on chord-cutting through curves. The
+	// geometry sum is the fallback for a device that reports no odometer, and it
+	// is taken at FULL detail, unlike the coarse-base fallback those two pages
+	// compute client-side.
+	const odometerKm = await queryWindowDistanceKm(serverId, deviceId, from, to);
+	const geometryKm = (row.distance_m ?? 0) / 1000;
+	const distanceKm = odometerKm ?? geometryKm;
+	const durationS = row.duration_s ?? 0;
+	const movingS = row.moving_s ?? 0;
+	return {
+		points: row.points,
+		distanceKm,
+		distanceSource: odometerKm === null ? 'geometry' : 'odometer',
+		durationS,
+		movingS,
+		maxKmh: row.max_kmh ?? 0,
+		avgKmh: durationS > 0 ? (distanceKm / durationS) * 3600 : 0,
+		avgMovingKmh: movingS > 0 ? (distanceKm / movingS) * 3600 : 0
+	};
+}
+
+export async function resolveTripExtent(
+	serverId: string,
+	deviceId: number,
+	at: Date,
+	gapS: number
+): Promise<{ from: Date; to: Date; truncated: boolean } | null> {
+	const sql = `
+		WITH w AS (
+			SELECT fixtime,
+			       fixtime - lag(fixtime) OVER (ORDER BY fixtime) AS gap
+			FROM km_pruned
+			WHERE server_id = $1 AND deviceid = $2
+			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+		)
+		SELECT
+			-- a row whose preceding gap exceeds the threshold STARTS a run
+			(SELECT max(fixtime) FROM w WHERE fixtime <= $5::timestamptz AND gap > $6 * interval '1s') AS run_start,
+			(SELECT min(fixtime) FROM w WHERE fixtime >  $5::timestamptz AND gap > $6 * interval '1s') AS next_start,
+			(SELECT min(fixtime) FROM w) AS win_first,
+			(SELECT max(fixtime) FROM w) AS win_last`;
+
+	for (let i = 0; i < EXTENT_SPAN_STEPS_H.length; i++) {
+		const halfMs = EXTENT_SPAN_STEPS_H[i] * 3600_000;
+		const lo = new Date(at.getTime() - halfMs);
+		const hi = new Date(at.getTime() + halfMs);
+		const r = await kmQuery<{
+			run_start: Date | null;
+			next_start: Date | null;
+			win_first: Date | null;
+			win_last: Date | null;
+		}>(sql, [serverId, deviceId, lo.toISOString(), hi.toISOString(), at.toISOString(), gapS]);
+		const row = r.rows[0];
+		if (!row?.win_first || !row.win_last) return null;
+		const winFirst = new Date(row.win_first);
+		const winLast = new Date(row.win_last);
+		const gapMs = gapS * 1000;
+
+		// A side is resolved either by an in-window boundary, or by more than gapS
+		// of scanned silence before the first / after the last fix — that silence IS
+		// the boundary. Unresolved means the run was still going where the scan
+		// stopped, which is the one case that must widen instead of answering.
+		const startResolved = row.run_start !== null || winFirst.getTime() - lo.getTime() > gapMs;
+		const endResolved = row.next_start !== null || hi.getTime() - winLast.getTime() > gapMs;
+		const last = i === EXTENT_SPAN_STEPS_H.length - 1;
+		if (!last && !(startResolved && endResolved)) continue;
+
+		// next_start is the first fix of the NEXT run, so this run ends before it.
+		return {
+			from: row.run_start ? new Date(row.run_start) : winFirst,
+			to: row.next_start ? new Date(new Date(row.next_start).getTime() - 1) : winLast,
+			truncated: !startResolved || !endResolved
+		};
+	}
+	return null;
 }
 
 // Leg B (raw km_positions) is bounded to this many ms so a stalled pruner can
