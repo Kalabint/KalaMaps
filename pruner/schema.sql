@@ -2,6 +2,9 @@
 -- start. km_positions belongs to the loader, not here.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
+-- btree_gist lets the composite tile indexes below carry deviceid/fixtime
+-- alongside geom in one GiST.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 -- Migration: an old-shape km_pruned / km_pruner_state (no server_id, integer
 -- deviceid, keyed (deviceid,id)) is DROPPED and recreated below in the composite
@@ -81,6 +84,23 @@ CREATE INDEX IF NOT EXISTS km_pruned_geom_d7  ON km_pruned USING GIST (geom) WHE
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d6  ON km_pruned USING GIST (geom) WHERE d_log2 >= 6;
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d5  ON km_pruned USING GIST (geom) WHERE d_log2 >= 5;
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d4  ON km_pruned USING GIST (geom) WHERE d_log2 >= 4;
+
+-- Composite tile indexes for the zooms the map serves hottest (z6-z13 resolve to
+-- tiers 12/10/8/7/6). The MVT query filters device + time + bbox together; a
+-- geom-only partial answers just the bbox, so the planner BitmapAnds it against a
+-- btree and pays for the btree's full device+time slice - measured at z8, all
+-- devices: km_pruned_t_idx scanned many entries in 1.6 s of a 2.0 s tile.
+-- With deviceid+fixtime inside the GiST (btree_gist) all three predicates resolve
+-- in one scan: same tiles measured 1,998 -> 376 ms (z8), 586 -> 79 ms (z11),
+-- 291 -> 135 ms (z6), 311 -> 177 ms (z10), 66 -> 30 ms (z12). +1,033 MB across
+-- the five, on rows at d_log2 >= 6 only, so the pruner's fine-end writes touch
+-- none of them. Plain CREATE INDEX blocks writes while building; on a running instance
+-- build them CONCURRENTLY by hand first and these lines no-op.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 12;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 10;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d8_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 8;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d7_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 7;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 6;
 
 -- Per-(server, device) resume cursor + carried state.
 CREATE TABLE IF NOT EXISTS km_pruner_state (
