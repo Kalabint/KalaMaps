@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
+	import { confirmSubmit } from '$lib/utils/forms';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -322,16 +323,9 @@
 										<form
 											method="POST"
 											action="?/revoke"
-											use:enhance
-											on:submit={(e) => {
-												if (
-													!confirm(
-														'Revoke this share link? It stops working immediately (but can be reactivated).'
-													)
-												) {
-													e.preventDefault();
-												}
-											}}
+											use:enhance={confirmSubmit(
+												'Revoke this share link? It stops working immediately (but can be reactivated).'
+											)}
 										>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn danger">Revoke</button>
