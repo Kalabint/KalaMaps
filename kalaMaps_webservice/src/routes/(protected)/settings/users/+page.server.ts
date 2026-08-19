@@ -1,7 +1,7 @@
 import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { createUser, deleteUser, listUsers, updateUser, setUserDisabled } from '$lib/server/users';
+import { createUser, deleteUser, listUsers, updateUser } from '$lib/server/users';
 import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
@@ -85,41 +85,36 @@ export const actions: Actions = {
 			passwordHash: password ? await hashPassword(password) : undefined
 		});
 
+		// Device grants are deliberately NOT touched here — they are their own action
+		// below. This form does not post `deviceIds`, so calling setUserDevices from it
+		// would resolve to an empty list and wipe every grant the user holds on each Save.
+		logger.info('User updated', { id, by: admin.id });
+		await audit(admin, 'user-update', `user:${id}`, {
+			isAdmin,
+			disabled,
+			expiresAt: expiresAt?.toISOString() ?? null,
+			passwordChanged: Boolean(password)
+		});
+		return { updated: id };
+	},
+
+	// Device access, split off from `update` the way Traccar splits UserPage (attributes,
+	// behind Save) from UserConnectionsPage (permissions, written as they are toggled).
+	setDevices: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const id = parseInt(String(form.get('id')));
+		if (isNaN(id)) return fail(400, { devicesError: 'Invalid user id' });
+
 		const deviceIds = form
 			.getAll('deviceIds')
 			.map((v) => parseInt(String(v)))
 			.filter((n) => !isNaN(n));
 		await setUserDevices(id, deviceIds);
 
-		logger.info('User updated', { id, by: admin.id });
-		await audit(admin, 'user-update', `user:${id}`, {
-			isAdmin,
-			disabled,
-			expiresAt: expiresAt?.toISOString() ?? null,
-			passwordChanged: Boolean(password),
-			deviceIds
-		});
-		return { updated: id };
-	},
-
-	// Inline enable/disable from the Accounts table (admin-guarded; can't disable self).
-	setDisabled: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
-		const form = await request.formData();
-		const id = parseInt(String(form.get('id')));
-		if (isNaN(id)) return fail(400, { updateError: 'Invalid user id' });
-		// The checkbox is ACTIVE (ticked = enabled), so an absent field means disable —
-		// an unticked checkbox posts nothing at all.
-		const disabled = form.get('active') !== 'on';
-		if (id === admin.id && disabled) {
-			// rowError carries the id so the page can show this AT the offending row's
-			// checkbox rather than as a banner above the table, which shifted the whole list.
-			return fail(400, { updateError: 'You cannot disable your own account', rowError: id });
-		}
-		await setUserDisabled(id, disabled);
-		logger.info('User disabled flag set', { id, disabled, by: admin.id });
-		await audit(admin, 'user-set-disabled', `user:${id}`, { disabled });
-		return { updated: id };
+		logger.info('User devices set', { id, count: deviceIds.length, by: admin.id });
+		await audit(admin, 'user-set-devices', `user:${id}`, { deviceIds });
+		return { devicesSaved: id };
 	},
 
 	delete: async ({ request, locals }) => {

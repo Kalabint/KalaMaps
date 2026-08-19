@@ -1,65 +1,135 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
+	import { confirmSubmit } from '$lib/utils/forms';
+	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
 
 	export let data: PageData;
 	export let form: ActionData;
 
-	let expandedId: number | null = null;
+	type User = PageData['users'][number];
 
-	function toggle(id: number) {
-		expandedId = expandedId === id ? null : id;
+	// A row expands into ONE of two panes, never a mixed form: the pencil opens the
+	// attribute editor (written on Save), the Devices link opens access (written as you
+	// tick). Traccar splits these across UserPage and UserConnectionsPage for the same
+	// reason — a control's save semantics should never be ambiguous.
+	let expanded: { id: number; pane: 'edit' | 'devices' } | null = null;
+
+	function openPane(id: number, pane: 'edit' | 'devices') {
+		const same = expanded && expanded.id === id && expanded.pane === pane;
+		expanded = same ? null : { id, pane };
+		resetDeviceState();
 	}
 
-	function providerLabel(user: PageData['users'][number]): string {
+	let search = '';
+	$: q = search.trim().toLowerCase();
+	$: shown = q
+		? data.users.filter((u) => `${u.username} ${u.name} ${u.email}`.toLowerCase().includes(q))
+		: data.users;
+
+	function providerLabel(user: User): string {
 		return user.oidcSub ? 'OIDC' : 'local';
 	}
 
-	function isExpired(user: PageData['users'][number]): boolean {
+	function isExpired(user: User): boolean {
 		return user.expiresAt !== null && new Date(user.expiresAt).getTime() < Date.now();
 	}
 
-	// A refused row toggle (you cannot disable your own account) shows as a transient
-	// bubble AT that row's checkbox. It used to be a <p> above the table, which pushed
-	// the whole list down the moment it appeared — the error moved the thing you were
-	// clicking. The bubble is absolutely positioned, so it costs no layout.
-	//
-	// Set from the enhance callback rather than a `$:` block reacting to `form`: the
-	// dismiss timer writes the same state the block would depend on, which is a genuine
-	// reactive loop (eslint svelte/infinite-reactive-loop). The callback already knows
-	// exactly which row failed and why.
-	let toastRow: number | null = null;
-	let toastMsg = '';
-	let toastTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function showRowToast(id: number, msg: string) {
-		toastRow = id;
-		toastMsg = msg;
-		if (toastTimer) clearTimeout(toastTimer);
-		toastTimer = setTimeout(() => (toastRow = null), 4000);
-	}
-
 	/**
-	 * The inline toggle, submitted through enhance. On a server refusal enhance leaves
-	 * the box exactly as the user clicked it, so the UI would claim a change the
-	 * database never made — put the box back to the server's truth, and say why.
+	 * A save used to look like data loss: the whole editor came back blank. Default
+	 * enhance calls update(), which calls form.reset() on success — and under Svelte 5
+	 * `value`/`checked` are written as DOM PROPERTIES only, so defaultValue stays ""
+	 * and defaultChecked stays false; reset() therefore restores the fields to empty,
+	 * not to what was rendered. The re-render that follows cannot repair it either: the
+	 * value Svelte last set is unchanged, so the update short-circuits. Suppress the
+	 * reset, and clear by hand the one field that must not linger — the password box.
 	 */
-	function toggleActive(user: PageData['users'][number]) {
+	function saveUser(user: User) {
 		return ({ formElement }: { formElement: HTMLFormElement }) =>
 			async ({
 				result,
 				update
 			}: {
-				result: { type: string; data?: Record<string, unknown> };
+				result: { type: string };
 				update: (o?: { reset?: boolean }) => Promise<void>;
 			}) => {
-				if (result.type === 'failure') {
-					const cb = formElement.querySelector<HTMLInputElement>('input[name="active"]');
-					if (cb) cb.checked = !user.disabled;
-					showRowToast(user.id, String(result.data?.updateError ?? 'Change refused'));
+				if (result.type === 'success') {
+					const pw = formElement.querySelector<HTMLInputElement>('input[name="password"]');
+					if (pw) pw.value = '';
+					showSaved(user.id);
 				}
 				await update({ reset: false });
 			};
+	}
+
+	// Success had no signal at all, which is half of why the blanking read as loss.
+	// Set from the enhance callback, not a `$:` on `form`, because the dismiss timer
+	// writes the very state such a block would depend on — a real reactive loop.
+	let savedRow: number | null = null;
+	let savedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function showSaved(id: number) {
+		savedRow = id;
+		if (savedTimer) clearTimeout(savedTimer);
+		savedTimer = setTimeout(() => (savedRow = null), 3000);
+	}
+
+	// --- Device access: written as it is toggled, no Save button (Traccar's LinkField).
+	// Debounced, so ticking several devices — or pressing All over the whole roster — is
+	// one request rather than one per click.
+	let devForm: HTMLFormElement | null = null;
+	let devTimer: ReturnType<typeof setTimeout> | null = null;
+	let devClear: ReturnType<typeof setTimeout> | null = null;
+	let devBusy = false;
+	let devAgain = false; // a change arrived mid-flight; re-submit once we land
+	let devState: 'idle' | 'saving' | 'saved' = 'idle';
+	let devError = '';
+
+	function resetDeviceState() {
+		if (devTimer) clearTimeout(devTimer);
+		if (devClear) clearTimeout(devClear);
+		devState = 'idle';
+		devError = '';
+		devAgain = false;
+	}
+
+	function onDevicesChange() {
+		if (devTimer) clearTimeout(devTimer);
+		devTimer = setTimeout(() => {
+			if (devBusy) {
+				devAgain = true; // never overlap; the tail submit carries the final state
+				return;
+			}
+			devForm?.requestSubmit();
+		}, 400);
+	}
+
+	function saveDevices() {
+		devBusy = true;
+		devState = 'saving';
+		devError = '';
+		if (devClear) clearTimeout(devClear);
+		return async ({
+			result,
+			update
+		}: {
+			result: { type: string; data?: Record<string, unknown> };
+			update: (o?: { reset?: boolean }) => Promise<void>;
+		}) => {
+			devBusy = false;
+			if (result.type === 'failure') {
+				devError = String(result.data?.devicesError ?? 'Change refused');
+				devState = 'idle';
+			} else {
+				devState = 'saved';
+				devClear = setTimeout(() => (devState = 'idle'), 3000);
+			}
+			await update({ reset: false });
+			if (devAgain) {
+				devAgain = false;
+				devForm?.requestSubmit();
+			}
+		};
 	}
 </script>
 
@@ -95,14 +165,21 @@
 
 	<section>
 		<h2>Accounts</h2>
-		<!-- Errors that belong to a ROW (rowError) are shown at that row's checkbox, not
-		     here — a banner appearing above the table shifts every row down. -->
-		{#if form && 'updateError' in form && form.updateError && !('rowError' in form)}
+		{#if form && 'updateError' in form && form.updateError}
 			<p class="form-error">{form.updateError}</p>
 		{/if}
 		{#if form && 'deleteError' in form && form.deleteError}
 			<p class="form-error">{form.deleteError}</p>
 		{/if}
+
+		<input
+			class="search"
+			type="search"
+			placeholder="Search"
+			autocomplete="off"
+			bind:value={search}
+		/>
+
 		<div class="tscroll km-scroll">
 			<table>
 				<thead>
@@ -112,137 +189,186 @@
 						<th>Login name</th>
 						<th>Provider</th>
 						<th>Admin</th>
-						<th>Status</th>
+						<th>Disabled</th>
+						<th>Expiration</th>
 						<th>Devices</th>
 						<th></th>
 					</tr>
 				</thead>
 				<tbody>
-					{#each data.users as user (user.id)}
+					{#each shown as user (user.id)}
 						<tr class:disabled-row={user.disabled}>
 							<td>{user.username}</td>
 							<td>{user.name}</td>
 							<td>{user.email}</td>
 							<td>{providerLabel(user)}</td>
-							<td>{user.isAdmin ? 'yes' : ''}</td>
+							<td>{user.isAdmin ? 'Yes' : 'No'}</td>
+							<td>{user.disabled ? 'Yes' : 'No'}</td>
+							<!-- The old Status column folded "expired" into its wording; with the date
+							     itself on show, an elapsed one is coloured instead so nothing is lost. -->
+							<td class="exp" class:expired={isExpired(user)}>
+								{user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+							</td>
 							<td>
+								{#if user.isAdmin}
+									all
+								{:else}
+									<button
+										type="button"
+										class="link-button"
+										on:click={() => openPane(user.id, 'devices')}
+									>
+										Show ({user.deviceIds.length})
+									</button>
+								{/if}
+							</td>
+							<td class="acts">
+								<button
+									type="button"
+									class="iconbtn"
+									title="Edit account"
+									aria-label={`Edit ${user.username}`}
+									on:click={() => openPane(user.id, 'edit')}
+								>
+									<span class="material-icons">edit</span>
+								</button>
 								<form
 									method="POST"
-									action="?/setDisabled"
-									class="statusform"
-									use:enhance={toggleActive(user)}
+									action="?/delete"
+									use:enhance={confirmSubmit(
+										`Delete user "${user.username}"? This cannot be undone.`
+									)}
 								>
 									<input type="hidden" name="id" value={user.id} />
-									<label class="checkbox-label" title="Untick to disable this account">
-										<input
-											type="checkbox"
-											name="active"
-											checked={!user.disabled}
-											on:change={(e) => e.currentTarget.form?.requestSubmit()}
-										/>
-										<span class="statustext"
-											>{user.disabled ? 'disabled' : isExpired(user) ? 'expired' : 'active'}</span
-										>
-									</label>
-									{#if toastRow === user.id && toastMsg}
-										<span class="rowtoast" role="alert">{toastMsg}</span>
-									{/if}
+									<button
+										type="submit"
+										class="iconbtn danger"
+										title="Delete user"
+										aria-label={`Delete ${user.username}`}
+									>
+										<span class="material-icons">delete</span>
+									</button>
 								</form>
 							</td>
-							<td>{user.isAdmin ? 'all' : user.deviceIds.length}</td>
-							<td>
-								<button type="button" class="link-button" on:click={() => toggle(user.id)}>
-									{expandedId === user.id ? 'Close' : 'Edit'}
-								</button>
-							</td>
 						</tr>
-						{#if expandedId === user.id}
+
+						{#if expanded && expanded.id === user.id}
 							<tr class="edit-row">
-								<td colspan="8">
+								<td colspan="9">
 									<div class="edit-wrap">
-										<form method="POST" action="?/update" use:enhance>
-											<input type="hidden" name="id" value={user.id} />
-											<div class="edit-grid">
-												<label>
-													Display name
-													<input name="name" type="text" value={user.name} />
-												</label>
-												<label>
-													Login name
-													<input name="email" type="text" value={user.email} />
-												</label>
-												<label>
-													New password {user.hasPassword ? '(set)' : '(none — OIDC only)'}
-													<input
-														name="password"
-														type="password"
-														placeholder="Leave empty to keep"
-														autocomplete="new-password"
-													/>
-												</label>
-												<label>
-													Expires (empty = never)
-													<input
-														name="expiresAt"
-														type="date"
-														value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
-													/>
-												</label>
-												<div class="flags">
-													<label class="checkbox-label">
-														<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
+										{#if expanded.pane === 'edit'}
+											<form method="POST" action="?/update" use:enhance={saveUser(user)}>
+												<input type="hidden" name="id" value={user.id} />
+												<div class="edit-grid">
+													<label>
+														Display name
+														<input name="name" type="text" value={user.name} />
 													</label>
-													<label class="checkbox-label">
-														<input name="active" type="checkbox" checked={!user.disabled} /> Active
+													<label>
+														Login name
+														<input name="email" type="text" value={user.email} />
 													</label>
-												</div>
-											</div>
-											<fieldset class="devices-fieldset">
-												<legend>
-													Device access {user.isAdmin ? '(admins see all devices regardless)' : ''}
-												</legend>
-												{#if data.devices.length === 0}
-													<p class="hint">
-														No devices known yet — they are imported on OIDC login.
-													</p>
-												{:else}
-													<div class="device-list">
-														{#each data.devices as device (device.id)}
-															<label class="checkbox-label">
-																<input
-																	name="deviceIds"
-																	type="checkbox"
-																	value={device.id}
-																	checked={user.deviceIds.includes(device.id)}
-																/>
-																{device.name} (#{device.id})
-															</label>
-														{/each}
+													<label>
+														New password {user.hasPassword ? '(set)' : '(none — OIDC only)'}
+														<input
+															name="password"
+															type="password"
+															placeholder="Leave empty to keep"
+															autocomplete="new-password"
+														/>
+													</label>
+													<label>
+														Expires (empty = never)
+														<input
+															name="expiresAt"
+															type="date"
+															value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+														/>
+													</label>
+													<div class="flags">
+														<label class="checkbox-label">
+															<input name="isAdmin" type="checkbox" checked={user.isAdmin} /> Admin
+														</label>
+														<label class="checkbox-label">
+															<input name="active" type="checkbox" checked={!user.disabled} /> Active
+														</label>
 													</div>
-												{/if}
-											</fieldset>
-											<div class="edit-actions">
-												<button type="submit">Save</button>
-											</div>
-										</form>
-										<form
-											method="POST"
-											action="?/delete"
-											use:enhance
-											on:submit={(e) => {
-												if (!confirm(`Delete user "${user.username}"? This cannot be undone.`)) {
-													e.preventDefault();
-												}
-											}}
-										>
-											<input type="hidden" name="id" value={user.id} />
-											<button type="submit" class="danger">Delete user</button>
-										</form>
+												</div>
+												<div class="edit-actions">
+													<button type="submit">Save</button>
+													<button type="button" class="ghost" on:click={() => (expanded = null)}>
+														Cancel
+													</button>
+													<!-- Always mounted, only faded: inserting it on save would re-flow the
+													     actions row under the cursor. -->
+													<span
+														class="savedtag"
+														class:show={savedRow === user.id}
+														role="status"
+														aria-live="polite">Saved</span
+													>
+												</div>
+											</form>
+										{:else}
+											<!-- No Save button by design: each change is written as it is made, the
+											     way Traccar's LinkField writes a permission the moment it is ticked. -->
+											<form
+												method="POST"
+												action="?/setDevices"
+												bind:this={devForm}
+												use:enhance={saveDevices}
+											>
+												<input type="hidden" name="id" value={user.id} />
+												<fieldset class="devices-fieldset">
+													<legend>Device access</legend>
+													{#if data.devices.length === 0}
+														<p class="hint">
+															No devices known yet — they are imported on OIDC login.
+														</p>
+													{:else}
+														<DeviceMultiSelect
+															devices={data.devices}
+															selected={user.deviceIds}
+															on:change={onDevicesChange}
+														/>
+													{/if}
+												</fieldset>
+												<div class="edit-actions">
+													<span
+														class="devstate"
+														class:err={devError}
+														role="status"
+														aria-live="polite"
+													>
+														{#if devError}
+															{devError}
+														{:else if devState === 'saving'}
+															Saving…
+														{:else if devState === 'saved'}
+															Saved
+														{:else}
+															Changes are saved as you make them
+														{/if}
+													</span>
+													<button type="button" class="ghost" on:click={() => (expanded = null)}>
+														Close
+													</button>
+												</div>
+											</form>
+										{/if}
 									</div>
 								</td>
 							</tr>
 						{/if}
 					{/each}
+
+					{#if shown.length === 0}
+						<tr>
+							<td colspan="9" style="color:var(--km-text-dim)">
+								{data.users.length === 0 ? 'No users yet.' : `No account matches “${search}”.`}
+							</td>
+						</tr>
+					{/if}
 				</tbody>
 			</table>
 		</div>
@@ -298,14 +424,30 @@
 	}
 
 	.field-row input::placeholder,
-	.edit-grid input::placeholder {
+	.edit-grid input::placeholder,
+	.search::placeholder {
 		color: var(--km-text-dim);
 	}
 
 	.field-row input:focus,
-	.edit-grid input:focus {
+	.edit-grid input:focus,
+	.search:focus {
 		border-color: var(--km-accent);
 		outline: none;
+	}
+
+	/* Filters the rendered rows only — the roster is already fully loaded, so there is
+	   nothing to fetch and no reason to debounce. */
+	.search {
+		width: 100%;
+		box-sizing: border-box;
+		margin-bottom: 0.75rem;
+		padding: 0.5rem 0.625rem;
+		border: 1px solid var(--km-border);
+		border-radius: 0.25rem;
+		font-size: 0.875rem;
+		color: var(--km-text-strong);
+		background: var(--km-surface-sunk);
 	}
 
 	.checkbox-label {
@@ -314,55 +456,6 @@
 		gap: 0.375rem;
 		font-size: 0.875rem;
 		white-space: nowrap;
-	}
-
-	/* The word swaps between active / disabled / expired as you toggle. The table is
-	   auto-layout, so a longer word re-widths the whole column and the row jumps under
-	   the cursor. Reserve the width of the longest label so nothing moves. */
-	.statustext {
-		display: inline-block;
-		min-width: 4.5rem;
-	}
-
-	/* Refusal bubble, anchored to the row's own checkbox. position:absolute keeps it out
-	   of flow, so showing it moves nothing — the whole point of not using a banner. */
-	.statusform {
-		position: relative;
-	}
-
-	/* Beside the checkbox, not beneath it — beneath, the bubble sat on top of the next
-	   row. It grows LEFTWARDS, over this row's own Admin/Provider cells: to the right
-	   there are only ~160px of column left before the table's scroll wrapper clips it,
-	   and the message is wider than that. Left there is room to spare, and it still sits
-	   on the row it belongs to. */
-	.rowtoast {
-		position: absolute;
-		right: calc(100% + 0.5rem);
-		top: 50%;
-		transform: translateY(-50%); /* must live here too, or it drops when the anim ends */
-		z-index: 20;
-		width: max-content;
-		padding: 0.25rem 0.5rem;
-		border-radius: 0.25rem;
-		border: 1px solid rgba(255, 107, 107, 0.5);
-		background: #2a1f1f;
-		color: #ffb4b4;
-		font-size: 0.75rem;
-		line-height: 1.35;
-		white-space: nowrap;
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
-		animation: rowtoast-in 0.12s ease-out;
-	}
-
-	@keyframes rowtoast-in {
-		from {
-			opacity: 0;
-			transform: translate(4px, -50%);
-		}
-		to {
-			opacity: 1;
-			transform: translate(0, -50%);
-		}
 	}
 
 	button {
@@ -379,15 +472,15 @@
 		background: #2f6dc4;
 	}
 
-	button.danger {
+	button.ghost {
 		background: transparent;
-		color: #e08a8a;
-		border-color: rgba(255, 107, 107, 0.4);
+		color: var(--km-text-dim);
+		border-color: var(--km-border-strong);
 	}
 
-	button.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
-		color: var(--km-danger);
+	button.ghost:hover {
+		background: var(--km-surface-raised);
+		color: var(--km-text-strong);
 	}
 
 	.link-button {
@@ -400,6 +493,43 @@
 	.link-button:hover {
 		background: none;
 		text-decoration: underline;
+	}
+
+	/* Row actions share one cell; the delete form is display:contents so its icon sits
+	   in the same flex run as the pencil instead of forming a second box. */
+	.acts {
+		display: flex;
+		gap: 0.25rem;
+		justify-content: flex-end;
+	}
+
+	.acts form {
+		display: contents;
+	}
+
+	.iconbtn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0.25rem;
+		background: none;
+		border: none;
+		border-radius: 0.25rem;
+		color: var(--km-text-dim);
+	}
+
+	.iconbtn:hover {
+		background: var(--km-surface-raised);
+		color: var(--km-text-strong);
+	}
+
+	.iconbtn.danger:hover {
+		background: rgba(255, 107, 107, 0.12);
+		color: var(--km-danger);
+	}
+
+	.iconbtn .material-icons {
+		font-size: 1.125rem;
 	}
 
 	table {
@@ -432,6 +562,14 @@
 
 	.disabled-row td {
 		color: var(--km-text-dim);
+	}
+
+	.exp {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.exp.expired {
+		color: var(--km-danger);
 	}
 
 	.edit-row td {
@@ -483,14 +621,35 @@
 		padding: 0 0.375rem;
 	}
 
-	.device-list {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-		gap: 0.375rem;
+	.edit-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
+		margin-bottom: 0.75rem;
 	}
 
-	.edit-actions {
-		margin-bottom: 0.75rem;
+	.savedtag {
+		font-size: 0.8125rem;
+		color: var(--km-cta);
+		opacity: 0;
+		transition: opacity 0.35s ease;
+	}
+
+	.savedtag.show {
+		opacity: 1;
+		transition-duration: var(--km-dur-fast);
+	}
+
+	/* Carries the idle hint too, so the absence of a Save button is stated rather than
+	   left for the user to infer. */
+	.devstate {
+		flex: 1 1 auto;
+		font-size: 0.8125rem;
+		color: var(--km-text-dim);
+	}
+
+	.devstate.err {
+		color: var(--km-danger);
 	}
 
 	.hint {
@@ -522,8 +681,7 @@
 			left: 0;
 			max-width: calc(100vw - 3rem);
 		}
-		.edit-grid,
-		.device-list {
+		.edit-grid {
 			grid-template-columns: 1fr;
 		}
 	}

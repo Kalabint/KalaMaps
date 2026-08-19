@@ -42,6 +42,18 @@ export default ts.config(
 						'CallExpression[callee.object.name=/^(map|m)$/][callee.property.name=/^(flyTo|easeTo|jumpTo|fitBounds|stop)$/]',
 					message:
 						'Raw map camera control is centralized in ViewportManager — call the ViewportManager handle, not map.flyTo/easeTo/jumpTo/fitBounds/stop.'
+				},
+				{
+					// A cancelled confirm() still submitted, silently deleting the record the
+					// user had just declined to delete. enhance registers its own submit
+					// listener that preventDefaults and fetches without reading
+					// event.defaultPrevented, so an on:submit guard on the same form is
+					// simply not consulted. cancel() inside enhance's callback is the only
+					// working gate — confirmSubmit() in $lib/utils/forms wraps it.
+					selector:
+						'SvelteStartTag:has(SvelteDirective[kind="Action"][key.name.name="enhance"]):has(SvelteDirective[kind="EventHandler"][key.name.name="submit"])',
+					message:
+						'on:submit cannot cancel a use:enhance form — enhance never checks defaultPrevented, so the submit goes through anyway. Use use:enhance={confirmSubmit(...)} from $lib/utils/forms.'
 				}
 			]
 		}

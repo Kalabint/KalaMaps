@@ -20,8 +20,10 @@ export const load = async (event: RequestEvent) => {
 		schema: isAdmin ? SETTINGS_REGISTRY.filter((s) => s.key.startsWith('webservice.')) : [],
 		overrides,
 		env: envStatus(),
-		// Full build string (with the git sha, e.g. v3.1.2+3a75a3b) — the exact commit
-		// the running container was built from. The login footer shows the short one.
-		build: env.KALAMAPS_VERSION || env.PUBLIC_KALAMAPS_VERSION || 'dev'
+		// Version + build number + sha, e.g. v3.2.0+156e7d0 — the exact commit the running
+		// container was built from. The login footer shows the same minus the sha. No
+		// PUBLIC_ fallback here: $env/dynamic/private excludes PUBLIC_-prefixed vars, so
+		// the one that used to sit in this chain could never have fired.
+		build: env.KALAMAPS_VERSION || 'dev'
 	};
 };

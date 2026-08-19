@@ -33,6 +33,7 @@ export interface DeviceDetail {
 	deviceId: number;
 	/** Traccar connection status: online | offline | unknown. */
 	status: string;
+	/** When Traccar last HEARD from the device — its receive clock, so monotonic. */
 	lastUpdate: string | null;
 	uniqueId: string | null;
 	phone: string | null;

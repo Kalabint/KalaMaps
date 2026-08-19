@@ -95,7 +95,10 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		oidcAuthUrl: discovery?.authorization_endpoint ?? '',
 		oidcClientId: oidc.clientId,
 		oidcRedirectUri: oidc.redirectUri,
-		version: env.PUBLIC_KALAMAPS_VERSION || 'v3.1'
+		// Version + build number, no sha — the sha belongs on the System tab, not in front
+		// of an unauthenticated page. Written by .githooks/post-commit from `git describe`;
+		// the fallback fires only on an unstamped .env.
+		version: env.PUBLIC_KALAMAPS_VERSION || 'dev'
 	};
 };
 

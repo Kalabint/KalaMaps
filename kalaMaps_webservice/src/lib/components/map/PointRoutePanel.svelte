@@ -1,0 +1,222 @@
+<script lang="ts">
+	import {
+		pointRouteStats,
+		pointRouteLoading,
+		pointRouteError,
+		clearPointRoute
+	} from '$lib/stores/pointRoute';
+	import { deviceData } from '$lib/stores/shared';
+
+	/** h:mm:ss of a measured span — never a forecast. */
+	function hms(seconds: number): string {
+		const s = Math.max(0, Math.round(seconds));
+		const h = Math.floor(s / 3600);
+		const m = Math.floor((s % 3600) / 60);
+		const r = s % 60;
+		return h > 0
+			? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+			: `${m}:${String(r).padStart(2, '0')}`;
+	}
+
+	/** dd.mm.yyyy HH:MM, local time, 24 h. */
+	function clock(ms: number): string {
+		const d = new Date(ms);
+		const p = (n: number) => String(n).padStart(2, '0');
+		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+	}
+
+	$: stats = $pointRouteStats;
+	$: deviceName = stats ? ($deviceData?.[stats.deviceId]?.name ?? `Device ${stats.deviceId}`) : '';
+	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
+
+	// Drag-to-move. null = docked bottom-right (the CSS default); once dragged the
+	// panel is positioned absolutely and KEEPS that spot across trips, so moving it
+	// off something you wanted to see is a one-time action, not per click.
+	let panel: HTMLDivElement | null = null;
+	let pos: { x: number; y: number } | null = null;
+	let grab: { dx: number; dy: number } | null = null;
+
+	/** Keep the panel reachable: its header must stay on screen even if the window
+	 *  is resized smaller than the position it was dropped at. */
+	function clamp(x: number, y: number): { x: number; y: number } {
+		const w = panel?.offsetWidth ?? 280;
+		const h = panel?.offsetHeight ?? 120;
+		return {
+			x: Math.max(0, Math.min(x, window.innerWidth - w)),
+			y: Math.max(0, Math.min(y, window.innerHeight - h))
+		};
+	}
+
+	function onGrab(e: PointerEvent): void {
+		// Let the close button be a button.
+		if ((e.target as HTMLElement).closest('button')) return;
+		if (!panel) return;
+		const r = panel.getBoundingClientRect();
+		grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+		// Pointer capture, so a fast drag that outruns the cursor keeps tracking and
+		// never leaks the move to the map underneath.
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		e.preventDefault();
+	}
+
+	function onMove(e: PointerEvent): void {
+		if (!grab) return;
+		pos = clamp(e.clientX - grab.dx, e.clientY - grab.dy);
+	}
+
+	function onDrop(e: PointerEvent): void {
+		if (!grab) return;
+		grab = null;
+		(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+	}
+
+	function onResize(): void {
+		if (pos) pos = clamp(pos.x, pos.y);
+	}
+</script>
+
+<svelte:window on:resize={onResize} />
+
+{#if $pointRouteLoading || $pointRouteError || stats}
+	<div
+		class="pr-panel"
+		class:pr-floating={pos !== null}
+		bind:this={panel}
+		style={pos ? `left:${pos.x}px; top:${pos.y}px;` : ''}
+	>
+		<!-- svelte-ignore a11y-no-static-element-interactions -->
+		<div
+			class="pr-head"
+			class:pr-dragging={grab !== null}
+			on:pointerdown={onGrab}
+			on:pointermove={onMove}
+			on:pointerup={onDrop}
+			on:pointercancel={onDrop}
+		>
+			<span class="material-icons">route</span>
+			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
+			<button class="pr-close" aria-label="Clear route" on:click={clearPointRoute}>
+				<span class="material-icons">close</span>
+			</button>
+		</div>
+
+		{#if $pointRouteError}
+			<p class="pr-error">{$pointRouteError}</p>
+		{:else if stats}
+			<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
+			<div class="pr-grid">
+				<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
+				<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
+				<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
+				<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
+				<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
+				<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
+				<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
+				<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
+				     count, which is a property of the current zoom once the track is LOD'd. -->
+				<div><span>Points</span><strong>{stats.points}</strong></div>
+			</div>
+		{/if}
+	</div>
+{/if}
+
+<style>
+	.pr-panel {
+		position: absolute;
+		right: 12px;
+		bottom: 12px;
+		z-index: 5;
+		width: 280px;
+		padding: 10px 12px 12px;
+		border-radius: 8px;
+		background: rgba(30, 30, 30, 0.92);
+		color: #eee;
+		font-size: 13px;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+	}
+
+	/* Dropped position wins over the docked corner; right/bottom must be released
+	   or the panel would be pinned by four edges at once and stretch. */
+	.pr-panel.pr-floating {
+		right: auto;
+		bottom: auto;
+	}
+
+	.pr-head {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-bottom: 6px;
+		cursor: grab;
+		/* The map is a touch-drag surface; without this a drag on the header pans
+		   the map underneath on touch devices instead of moving the panel. */
+		touch-action: none;
+		user-select: none;
+	}
+
+	.pr-head.pr-dragging {
+		cursor: grabbing;
+	}
+
+	.pr-head .material-icons {
+		font-size: 18px;
+		color: #4fc3f7;
+	}
+
+	.pr-title {
+		flex: 1;
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.pr-close {
+		background: none;
+		border: none;
+		color: #aaa;
+		cursor: pointer;
+		padding: 0;
+		display: flex;
+	}
+
+	.pr-close:hover {
+		color: #fff;
+	}
+
+	.pr-close .material-icons {
+		font-size: 18px;
+		color: inherit;
+	}
+
+	.pr-when {
+		color: #aaa;
+		font-size: 12px;
+		margin-bottom: 8px;
+	}
+
+	.pr-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 6px 10px;
+	}
+
+	.pr-grid div {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.pr-grid span {
+		color: #999;
+		font-size: 11px;
+	}
+
+	.pr-grid strong {
+		font-weight: 600;
+	}
+
+	.pr-error {
+		margin: 0;
+		color: #ef9a9a;
+	}
+</style>

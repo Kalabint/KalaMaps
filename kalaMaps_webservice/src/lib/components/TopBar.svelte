@@ -8,6 +8,8 @@
 	export let rightIcon = 'schedule';
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let routing: boolean | null = null;
+	/** null hides the button; boolean renders it with active state (map only) */
+	export let pointRoute: boolean | null = null;
 	/** null hides the button; boolean renders it with active state (map only, only while following) */
 	export let fuposta: boolean | null = null;
 
@@ -30,6 +32,18 @@
 	>
 		<span class="material-icons">{leftIcon}</span>
 	</button>
+
+	{#if pointRoute !== null}
+		<button
+			class="icon-button"
+			class:active={pointRoute}
+			aria-label="Toggle point route"
+			title="Click a track point to show only its trip"
+			on:click={() => dispatch('togglePointRoute')}
+		>
+			<span class="material-icons">route</span>
+		</button>
+	{/if}
 
 	<div class="search-container">
 		{#if $$slots.center}

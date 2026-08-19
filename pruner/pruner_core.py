@@ -5,11 +5,12 @@ data-plane contract (docs/design/contracts.md).
 
 Two outputs per kept point:
   - kind:    0 = movement, 1 = dwell keepalive bead
-  - d_level: coarsest DISTANCE tier the point survives (0 = coarsest .. 8 = finest)
-  - t_level: coarsest TIME cadence a bead satisfies (movement points = None)
+  - d_log2: log2(distance_m) of the coarsest DISTANCE tier the point survives
+    (15 = 32768 m coarsest .. 3 = 8 m finest — HIGH is coarse)
+  - t_log2: tier key of the coarsest TIME cadence a bead satisfies (movement = None)
 
 The robust machine and the distance dither chain are corpus-validated.
-The TIME chain for t_level is the one piece without a reference
+The TIME chain for t_log2 is the one piece without an
 experiment behind it — same chained construction,
 T instead of D.
 """
@@ -243,37 +244,41 @@ def _dither_decimate(pts, D):
 
 
 def assign_levels(kept: list[Kept], tiers):
-    """Compute (d_level, t_level) per kept point from the km_tiers pyramid.
+    """Compute (d_log2, t_log2) per kept point from the km_tiers pyramid.
 
-    tiers: list of dicts/rows with keys lod_level, distance_m, time_min, sorted
-    so index 0 = coarsest (largest distance). 0 = coarsest .. 8 = finest.
+    tiers: list of dicts/rows with keys log2_m, distance_m, time_min. Sorted here
+    DESCENDING by log2_m so index 0 = coarsest (largest distance): the key is the
+    threshold's exponent, so coarse is the HIGH number.
 
-    Returns dict id -> (d_level, t_level). d_level is set for every point (the
-    coarsest distance tier it survives via the nested dither chain). t_level is
+    Returns dict id -> (d_log2, t_log2). d_log2 is set for every point (the
+    coarsest distance tier it survives via the nested dither chain). t_log2 is
     set only for keepalive beads (kind 1), via the analogous time chain;
-    movement points get t_level = None.
+    movement points get t_log2 = None. t_log2 carries the tier's DISTANCE key —
+    the time ladder repeats 64 min across five tiers, so log2(time_min) is not
+    unique and cannot identify a tier.
     """
-    tiers = sorted(tiers, key=lambda r: r["lod_level"])  # 0=coarsest .. 8=finest
-    finest = tiers[-1]["lod_level"]
+    tiers = sorted(tiers, key=lambda r: -r["log2_m"])  # 0=coarsest .. -1=finest
+    finest = tiers[-1]["log2_m"]
     pts = [k.p for k in kept]
 
-    # ── distance chain: every point starts at the finest level, then each
-    # coarser tier decimates the one below; a point's d_level ends as the
-    # coarsest tier it survives to.
-    d_level = {p.id: finest for p in pts}
+    # ── distance chain: every point starts at the finest tier, then each
+    # coarser tier decimates the one below; a point's d_log2 ends as the
+    # coarsest tier it survives to. Inserting a tier therefore leaves every
+    # FINER tier's set untouched — only the insertion point and above change.
+    d_log2 = {p.id: finest for p in pts}
     cur = pts
     for tier in reversed(tiers[:-1]):  # finest-1 .. coarsest
         cur = _dither_decimate(cur, tier["distance_m"])
         for p in cur:
-            d_level[p.id] = tier["lod_level"]
+            d_log2[p.id] = tier["log2_m"]
 
     # ── time chain (beads only): the analogous cadence decimation on dwell
-    # keepalive beads. base cadence = finest tier's T; a bead's t_level is the
+    # keepalive beads. base cadence = finest tier's T; a bead's t_log2 is the
     # coarsest tier whose time spacing it satisfies.
-    t_level = {}
+    t_log2 = {}
     beads = [k.p for k in kept if k.kind == 1]
     cur_b = beads
-    # finest first so every bead gets at least the finest t_level, then coarsen
+    # finest first so every bead gets at least the finest t_log2, then coarsen
     for tier in reversed(tiers):
         T = tier["time_min"] * 60.0
         keep = []
@@ -283,7 +288,7 @@ def assign_levels(kept: list[Kept], tiers):
                 keep.append(b)
                 last_t = b.t
         for b in keep:
-            t_level[b.id] = tier["lod_level"]
+            t_log2[b.id] = tier["log2_m"]
         cur_b = keep
 
-    return {p.id: (d_level[p.id], t_level.get(p.id)) for p in pts}
+    return {p.id: (d_log2[p.id], t_log2.get(p.id)) for p in pts}

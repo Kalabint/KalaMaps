@@ -18,8 +18,11 @@ else
 	ver="$desc" # no tag reachable yet — just the short sha
 fi
 
-# Full build (with sha) for the System tab; short build (no sha) for the public login
-# footer — PUBLIC_* is the only env SvelteKit exposes to the pre-auth page.
+# TWO values because the two surfaces show different strings, not because of any env
+# plumbing: the System tab gets the full build (version + build number + sha), the login
+# footer gets version + build number only — no sha in front of an unauthenticated page.
+# They are identical ONLY when `git describe` finds no reachable tag and falls back to a
+# bare sha, which is what made them look like a pointless pair.
 set_env() { # key value -- replace the line if present, else append
 	if grep -qE "^$1=" "$ENV"; then sed -i "s|^$1=.*|$1=$2|" "$ENV"; else printf '%s=%s\n' "$1" "$2" >>"$ENV"; fi
 }

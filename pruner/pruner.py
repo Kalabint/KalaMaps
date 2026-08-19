@@ -8,7 +8,7 @@ robust two-state machine + nested LOD dither chain).
 
 Reads clean positions (is_spike=false) from the loader's km_positions in
 kalamaps_db — one DB, one connection — and writes the pruned visual archive
-km_pruned (d_level / t_level), keyed (server_id, deviceid, id). Resumable per
+km_pruned (d_log2 / t_log2), keyed (server_id, deviceid, id). Resumable per
 (server, device) via km_pruner_state. The loader despikes upstream, so the pruner
 runs only the robust two-state machine + LOD chains.
 
@@ -133,16 +133,23 @@ SLICE_STALL_S = float(os.environ.get("KM_PRUNER_SLICE_STALL_S", 1800))
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
 SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
 
+# (log2_m, distance_m, time_min, min_zoom). Keyed by the threshold's exponent so
+# a tier can be added without renumbering the others — docs/design/lod-tier-ladder.md.
+# One tier per zoom z3..z12, each sized at ~3.4 screen px on 512 px tiles.
 TIER_SEED = [
-    (0, 8192, 2048, 0),
-    (1, 1024, 512, 5),
-    (2, 512, 256, 9),
-    (3, 256, 128, 10),
-    (4, 128, 64, 11),
-    (5, 64, 64, 12),
-    (6, 32, 64, 14),
-    (7, 16, 64, 18),
-    (8, 8, 64, 19),
+    (15, 32768, 8192, 0),
+    (14, 16384, 4096, 4),
+    (13, 8192, 2048, 5),
+    (12, 4096, 1024, 6),
+    (11, 2048, 512, 7),
+    (10, 1024, 512, 8),
+    (9, 512, 256, 9),
+    (8, 256, 128, 10),
+    (7, 128, 64, 11),
+    (6, 64, 64, 12),
+    (5, 32, 64, 14),
+    (4, 16, 64, 18),
+    (3, 8, 64, 19),
 ]
 
 _stop = False
@@ -308,19 +315,19 @@ def bootstrap(km):
         if cur.fetchone()[0] == 0:
             psycopg2.extras.execute_values(
                 cur,
-                "INSERT INTO km_tiers (lod_level, distance_m, time_min, min_zoom) VALUES %s",
+                "INSERT INTO km_tiers (log2_m, distance_m, time_min, min_zoom) VALUES %s",
                 TIER_SEED,
             )
-            log.info("Seeded km_tiers (9-tier pyramid)")
+            log.info("Seeded km_tiers (13-tier pyramid)")
     km.commit()
     log.info("Bootstrap complete")
 
 
 def load_tiers(km):
     with km.cursor() as cur:
-        cur.execute("SELECT lod_level, distance_m, time_min FROM km_tiers ORDER BY lod_level")
+        cur.execute("SELECT log2_m, distance_m, time_min FROM km_tiers ORDER BY log2_m DESC")
         return [
-            {"lod_level": r[0], "distance_m": float(r[1]), "time_min": float(r[2])}
+            {"log2_m": r[0], "distance_m": float(r[1]), "time_min": float(r[2])}
             for r in cur.fetchall()
         ]
 
@@ -627,7 +634,7 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-                "altitude, accuracy, attributes, d_level, t_level, skipped_points) VALUES %s",
+                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points) VALUES %s",
                 rows,
                 template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s)",
                 page_size=1000,

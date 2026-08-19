@@ -7,7 +7,8 @@
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	import { selectedDevices } from '$lib/stores/devices';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
-	import { routingMode, fupostaVisible } from '$lib/stores/ui';
+	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
+	import { clearPointRoute } from '$lib/stores/pointRoute';
 	import { followDevice } from '$lib/stores/shared';
 	import { get } from 'svelte/store';
 	import { onMount } from 'svelte';
@@ -76,12 +77,27 @@
 	{#snippet header()}
 		<TopBar
 			routing={$routingMode}
+			pointRoute={$pointRouteMode}
 			fuposta={$followDevice !== null ? $fupostaVisible : null}
 			on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
+			on:togglePointRoute={() => {
+				const entering = !get(pointRouteMode);
+				pointRouteMode.set(entering);
+				// Both modes consume the map click; routing yields.
+				if (entering) {
+					routingMode.set(false);
+					devicePanelOpen = false;
+					datePanelOpen = false;
+				} else {
+					clearPointRoute();
+				}
+			}}
 			on:toggleRouting={() => {
 				const entering = !get(routingMode);
 				routingMode.update((mode: boolean) => !mode);
 				if (entering) {
+					pointRouteMode.set(false);
+					clearPointRoute();
 					devicePanelOpen = false;
 					datePanelOpen = false;
 				}

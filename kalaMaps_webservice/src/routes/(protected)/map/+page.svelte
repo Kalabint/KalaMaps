@@ -16,6 +16,10 @@
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible } from '$lib/stores/ui';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
+	import { pointRouteMode } from '$lib/stores/ui';
+	import { pointRoutePath, selectPointRoute, destroyPointRoute } from '$lib/stores/pointRoute';
+	import { buildTrackSegments, type TrackSegment } from '$lib/utils/follow/pathClick';
+	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
@@ -82,6 +86,19 @@
 		return turboColor((bucket * 4 * 1.85) / 200, 204);
 	}
 
+	/**
+	 * Turbo for a speed already in km/h, over the SAME 0..200 range
+	 * getColorForSpeed normalises its knots to. Both scales have to agree: the
+	 * trip line is drawn directly over the speed-coloured point cloud, and a hue
+	 * that means 90 km/h in the line and 140 in the points underneath it is worse
+	 * than no colour at all. Fixed range, not the trip's own max, for the same
+	 * reason — a per-trip max would recolour the line against a cloud that never
+	 * moves.
+	 */
+	function speedColorKmh(kmh: number, alpha = 255): [number, number, number, number] {
+		return turboColor(kmh / 200, alpha);
+	}
+
 	// Speed color for future path segments
 	function _speedColor(speed_kmh: number): [number, number, number, number] {
 		return getColorForSpeed(speed_kmh);
@@ -121,7 +138,20 @@
 	let mvtDensityFactor = 1.0; // State for MVT density factor - Default to 1.0
 	let densityRampedUp = false; // Flag to ensure ramp-up happens only once
 
-	// Function to handle the density ramp-up
+	// Density ramp: the first viewport paints at 1.0 (the tier's own spacing, so
+	// the fewest features), then detail is added once those tiles are in.
+	//
+	// 0.1, NOT a larger value: the factor multiplies the TIER's distance, and a
+	// tier serves a BAND of zooms (tier 5 = 32 m covers z14-z17). Inside a band
+	// the tier's spacing doubles per zoom step, so at factor 1.0 it is 2.5 px at
+	// the band's min_zoom but 39 px at the top. The 0.1 is what compensates for
+	// that: measured at lat 47, it gives 0.25 px at z6-z12 and 0.98-3.9 px at
+	// z15-z19. Raising it to 0.3 was tried and REVERTED -- 5.9 px at z16, 11.8 px
+	// at z17, visibly sparse tracks.
+	//
+	// The real fix is a tolerance derived from the zoom rather than from the tier
+	// (target_px * tile_span_3857 / 512), which would hold one pixel everywhere
+	// instead of sweeping 0.25 -> 3.9 px across the ladder.
 	function rampUpDensity() {
 		if (!densityRampedUp && mvtDensityFactor !== 0.1) {
 			mvtDensityFactor = 0.1;
@@ -247,7 +277,78 @@
 				jointRounded: true,
 				depthTest: false
 			}))
+		)
+		.concat(
+			$pointRoutePath.length > 1
+				? (() => {
+						const shared = {
+							type: 'PathLayer',
+							pickable: false,
+							capRounded: true,
+							jointRounded: true,
+							depthTest: false,
+							// PIXELS, not PathLayer's default of metres. A metre-width line keeps
+							// widening once the zoom makes 1 m exceed widthMinPixels, so both the
+							// casing and its margin grew on zoom-in. An outline marks the line; it
+							// is not a ground feature, so it holds its screen width at every zoom.
+							widthUnits: 'pixels'
+						};
+						// Casing first, then core: the point cloud stays visible underneath, so
+						// the trip needs its own outline to read against speed-coloured points —
+						// and now that the core is speed-coloured too, the black outline is what
+						// still separates the two.
+						//
+						// Casing is ONE polyline, core is per-segment: only the core needs a
+						// colour per fix, and one wide black path tessellates once instead of
+						// once per segment.
+						return [
+							{
+								...shared,
+								id: 'point-route-casing',
+								data: [{ path: $pointRoutePath.map((pt) => [pt.lng, pt.lat]) }],
+								getPath: (d: { path: number[][] }) => d.path,
+								getColor: [0, 0, 0, 235],
+								// 8, not 11: the outline the eye sees is the MARGIN either side of
+								// the 5 px core, so halving it means 3 px -> 1.5 px per side. Halving
+								// the width value itself (11 -> 5.5) leaves 0.25 px and no outline.
+								getWidth: 8
+							},
+							{
+								...shared,
+								id: 'point-route-core',
+								// Shared {idx, path, speed} builder — same segments trip-replay
+								// colours, no chord gate here: the trip is loaded at full detail,
+								// so there are no coarse-LOD chords to suppress.
+								data: buildTrackSegments($pointRoutePath),
+								getPath: (d: TrackSegment) => d.path,
+								getColor: (d: TrackSegment) => speedColorKmh(d.speed),
+								getWidth: 5
+							}
+						];
+					})()
+				: []
 		);
+
+	/**
+	 * Point-route mode: a click on a rendered track point resolves the ONE trip
+	 * that point belongs to. Only fires on a feature hit (DeckGLOverlay dispatches
+	 * featureClick with info.object), so empty-map clicks still reach the router.
+	 */
+	function onFeatureClick(e: CustomEvent) {
+		if (!$pointRouteMode) return;
+		const feature = e.detail?.feature;
+		// The tile carries every AUTHORIZED device (the MVT route builds its pair
+		// set from allowedDevices, not the picker), and deck.gl picks features the
+		// DataFilterExtension has filtered out — a deselected device is invisible
+		// but still hittable. Honour the picker here or a click lands on a device
+		// the user switched off.
+		if (!mvtFeatureSelected(feature)) return;
+		const props = feature?.properties;
+		const deviceId = Number(props?.deviceid);
+		const ts = Number(props?.timestamp);
+		if (!Number.isFinite(deviceId) || !Number.isFinite(ts)) return;
+		void selectPointRoute(deviceId, String(props?.server_id ?? ''), ts);
+	}
 
 	// *** Reactive Statement to Trigger Data Processing ***
 	$: if (browser && $LiveData) {
@@ -378,6 +479,7 @@
 
 		return () => {
 			if (resizeTimeout) clearTimeout(resizeTimeout);
+			destroyPointRoute();
 			viewportManager?.destroy();
 			viewportManager = null;
 			map = null;
@@ -412,6 +514,7 @@
 				map={m}
 				layerConfigs={deckLayerConfigs}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
+				on:featureClick={onFeatureClick}
 			/>
 			<RouteEndpointMarkers map={m} />
 		{/if}
@@ -422,6 +525,7 @@
 		{#if $fupostaVisible}
 			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
 		{/if}
+		<PointRoutePanel />
 		<RouteInfoPanel />
 		<RouteEtaOverlay />
 	{/snippet}

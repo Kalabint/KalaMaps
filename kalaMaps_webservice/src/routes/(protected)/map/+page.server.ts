@@ -5,8 +5,5 @@ export const load: PageServerLoad = async ({ parent }) => {
 	// layout load and passed down — no need to re-fetch here.
 	const { user, mapDefaults } = await parent();
 
-	return {
-		user,
-		mapDefaults
-	};
+	return { user, mapDefaults };
 };
