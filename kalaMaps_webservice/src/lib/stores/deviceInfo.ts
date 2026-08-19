@@ -57,7 +57,16 @@ function blank(deviceId: number): DeviceDetail {
 /**
  * Snapshot merged with the live feed, keyed by Traccar device id. The WS wins on
  * every field it carries: a device frame updates status/lastUpdate, a position
- * frame updates the battery and the last-fix time.
+ * frame updates the power readout.
+ *
+ * `lastUpdate` is owned by the DEVICE frame alone, deliberately: it is Traccar's
+ * receive wall-clock (BaseProtocolDecoder calls updateDevice(id, ONLINE, new Date())
+ * on every decoded message, position-carrying or not, and broadcasts it), so it is
+ * monotonic and means "last heard from". A position's `fixTime` does not: a tracker
+ * replaying a buffered log uploads old fixtimes that climb FASTER than wall-clock,
+ * so basing the age on fixTime made the sidebar counter run backwards for the length
+ * of the burst -- and painted an actively-uploading device stale. Same skew the
+ * loader detects as a late upload (loader.py late_upload_span).
  */
 export const deviceInfo = derived([snapshot, LiveData], ([$snap, $live]) => {
 	const byDevice: Record<number, DeviceDetail> = { ...$snap.byDevice };
@@ -82,8 +91,7 @@ export const deviceInfo = derived([snapshot, LiveData], ([$snap, $live]) => {
 			battery: numOrNull(attrs.batteryLevel) ?? base.battery,
 			charging: typeof attrs.charge === 'boolean' ? attrs.charge : base.charging,
 			supplyVolts: numOrNull(attrs.power) ?? base.supplyVolts,
-			ignition: typeof attrs.ignition === 'boolean' ? attrs.ignition : base.ignition,
-			lastUpdate: pos.fixTime ?? base.lastUpdate
+			ignition: typeof attrs.ignition === 'boolean' ? attrs.ignition : base.ignition
 		};
 	}
 

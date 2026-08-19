@@ -79,116 +79,85 @@
 
 	const SECOND_MS = 1_000;
 	const MINUTE_MS = 60 * SECOND_MS;
-	const HOUR_MS = 60 * MINUTE_MS;
-	/** Past this the counter drops its seconds — and with them the need for a 1 s tick. */
-	const SECONDS_UNTIL_MS = 12 * HOUR_MS;
-	const STALE_AFTER_MS = 24 * HOUR_MS;
-
-	const pad = (n: number) => String(n).padStart(2, '0');
 
 	/**
-	 * How long since the device was last heard from, at three resolutions:
+	 * Relative age, Traccar's shape: "2 minutes ago", "3 days ago". Built on
+	 * Intl.RelativeTimeFormat with the locale PINNED -- the browser default renders a
+	 * different string per machine, and this column has to read the same for everyone
+	 * looking at the same fleet.
 	 *
-	 *   < 12h   03h07m09s          live counter, ticking every second
-	 *   < 24h   13h45m             still counting; the second stopped being information
-	 *   >= 24h  2026-01-15 12:00   at a day out "how long ago" is no longer a number
-	 *                              anyone holds in their head, so name the moment
-	 *
-	 * UNIT LETTERS, NOT COLONS, on the two counters. Colons made an elapsed time read
-	 * as a wall clock -- "03:07:09" is indistinguishable from 3am at a glance, and it
-	 * shared a column with absolute stamps whose time half is punctuated the same way.
-	 * Two colon-separated numbers side by side, one naming a moment and one counting
-	 * away from it in the opposite direction. The letters make the direction explicit,
-	 * and cost nothing: both counters stay fixed-width, so the column cannot wobble.
-	 *
-	 * Both boundaries earn their keep twice. SECONDS_UNTIL_MS decides the format AND
-	 * the refresh rate -- a reading with no seconds in it cannot change more than once
-	 * a minute, so it must not cost a wake a second. STALE_AFTER_MS is the same 24h
-	 * line that turns the colour orange, so format and colour can never disagree about
-	 * what stale means: a counter is always green, an absolute stamp always orange.
-	 *
-	 * Absolute side is ISO 8601 in LOCAL time, built by hand rather than through Intl
-	 * (every locale renders its own thing; the browser default gave US dates like
-	 * 7/4/26, 7:15 AM). No seconds there either, for the same reason.
+	 * Unit is chosen here rather than by Intl: it has no notion of "pick the sensible
+	 * one", so the ladder below is the same succession dayjs's fromNow walks (seconds
+	 * to minutes at a minute, to hours at an hour, to days at a day, then months and
+	 * years). Coarse on purpose -- past a few minutes nobody reads the seconds, and a
+	 * value that changes every second is a value the eye cannot rest on.
 	 */
-	function lastSeen(iso: string, now: number): string {
-		const d = new Date(iso);
-		// Clamp: a device whose clock runs ahead would otherwise report a negative age.
-		const age = Math.max(0, now - d.getTime());
-		if (age < SECONDS_UNTIL_MS) {
-			const s = Math.floor(age / SECOND_MS);
-			return `${pad(Math.floor(s / 3600))}h${pad(Math.floor(s / 60) % 60)}m${pad(s % 60)}s`;
+	const RELATIVE = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto' });
+	const LADDER: [Intl.RelativeTimeFormatUnit, number][] = [
+		['second', 60],
+		['minute', 60],
+		['hour', 24],
+		['day', 30],
+		['month', 12],
+		['year', Infinity]
+	];
+
+	function fromNow(iso: string, now: number): string {
+		// Clamp: a device whose clock runs ahead would otherwise report a future time.
+		let value = Math.max(0, Math.round((now - new Date(iso).getTime()) / SECOND_MS));
+		for (const [unit, span] of LADDER) {
+			if (value < span || span === Infinity) return RELATIVE.format(-value, unit);
+			value = Math.round(value / span);
 		}
-		if (age < STALE_AFTER_MS) {
-			const m = Math.floor(age / MINUTE_MS);
-			// 12..23, so the hour is two digits without padding. Padded out to the width of
-			// the seconds form so h and m stay in the same place whether ss is there or not
-			// -- the column is monospaced precisely so this padding lands (see .status).
-			return `${Math.floor(m / 60)}h${pad(m % 60)}m`.padEnd(9);
-		}
-		const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-		return `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+		return RELATIVE.format(-value, 'year');
 	}
 
 	/**
-	 * The age counts up on its own. Its base is the device's OWN last known timestamp,
-	 * so a WS push carrying a newer lastUpdate resets that row's counter to zero for
-	 * free -- the push moves the base, it does not move this clock.
+	 * Status column, following Traccar's own rule (traccar-web DeviceRow.jsx): an
+	 * ONLINE device shows the WORD, not a time, and only a device that is not online
+	 * shows how long ago it was last heard from. A device with no timestamp at all
+	 * falls back to the word too, since there is nothing to count from.
 	 *
-	 * CAPPED at the resolution actually on screen, set by the FRESHEST row since that
-	 * is the one whose reading turns over soonest. Only an hh:mm:ss counter needs a
-	 * wake every second; once the freshest device is over SECONDS_UNTIL_MS old, no row
-	 * displays a second and a wake a minute is enough -- sixty times less work for a
-	 * list of long-silent devices. Re-arming is driven off freshestMs, so a push that
-	 * brings a device back restores the fast rate immediately rather than at the end
-	 * of a slow timeout.
-	 *
-	 * Every consumer takes `now` as an argument instead of calling Date.now() itself:
-	 * that is what makes Svelte treat it as a dependency, and it keeps the text and
-	 * the colour reading the same instant.
-	 */
-	let nowMs = Date.now();
-	let tickId: ReturnType<typeof setTimeout> | undefined;
-
-	$: freshestMs = Object.values($deviceInfo.byDevice).reduce(
-		(max, d) => (d.lastUpdate ? Math.max(max, new Date(d.lastUpdate).getTime()) : max),
-		0
-	);
-
-	function scheduleTick(freshest: number) {
-		clearTimeout(tickId);
-		const showingSeconds = Date.now() - freshest < SECONDS_UNTIL_MS;
-		tickId = setTimeout(
-			() => {
-				nowMs = Date.now();
-				scheduleTick(freshestMs);
-			},
-			showingSeconds ? SECOND_MS : MINUTE_MS
-		);
-	}
-
-	$: if (browser) scheduleTick(freshestMs);
-	onDestroy(() => clearTimeout(tickId));
-
-	/**
-	 * The timestamp IS the status: when a device was last heard from says more than
-	 * the word "Online" did, so every row shows its last fix and only falls back to
-	 * the word when there is no timestamp to show at all.
+	 * The reason the word beats a number for a live device: a running counter on a
+	 * healthy row invites the reader to interpret its magnitude, and the magnitude of
+	 * "time since last packet" is meaningless while packets are arriving -- a
+	 * five-hour counter reads as five hours of DRIVING. "Online"
+	 * cannot be misread. The number is kept for exactly the case where its magnitude is
+	 * the point: the device has stopped, and how long ago it stopped is the question.
 	 */
 	function statusText(info: DeviceDetail, now: number): string {
-		if (!info.lastUpdate) return info.status.charAt(0).toUpperCase() + info.status.slice(1);
-		return lastSeen(info.lastUpdate, now);
+		if (info.status === 'online' || !info.lastUpdate) {
+			return info.status.charAt(0).toUpperCase() + info.status.slice(1);
+		}
+		return fromNow(info.lastUpdate, now);
 	}
 
 	/**
-	 * Colour by AGE OF THE FIX, deliberately not by Traccar's online flag: a device
-	 * Traccar still calls online but has not reported since yesterday is exactly the
-	 * case the green should stop vouching for.
+	 * Colour from Traccar's status, matching its own palette (getStatusColor): online
+	 * green, offline red, anything else neutral. This replaces colouring by AGE -- the
+	 * two disagreed, and a row that showed a green age while Traccar called the
+	 * device online was making a claim about freshness the flag was not making. One
+	 * source now answers both what the column says and what colour it says it in.
 	 */
-	function statusAge(info: DeviceDetail, now: number): 'fresh' | 'stale' | 'none' {
-		if (!info.lastUpdate) return 'none';
-		return now - new Date(info.lastUpdate).getTime() >= STALE_AFTER_MS ? 'stale' : 'fresh';
+	function statusColor(status: string): 'online' | 'offline' | 'unknown' {
+		return status === 'online' ? 'online' : status === 'offline' ? 'offline' : 'unknown';
 	}
+
+	/**
+	 * Relative readings change at minute granularity at the finest, so a wake a minute
+	 * refreshes every one of them. The old adaptive schedule existed to drive a seconds
+	 * counter; with no seconds on screen there is nothing left for it to adapt to.
+	 *
+	 * Consumers still take `now` as an argument rather than calling Date.now(): that is
+	 * what makes Svelte treat it as a dependency, so the rows re-render on the tick.
+	 */
+	let nowMs = Date.now();
+	let tickId: ReturnType<typeof setInterval> | undefined;
+
+	if (browser) {
+		tickId = setInterval(() => (nowMs = Date.now()), MINUTE_MS);
+	}
+	onDestroy(() => clearInterval(tickId));
 
 	/** The user's chosen field, when the device actually reports it. */
 	function secondaryText(info: DeviceDetail | null, dev: Dev): string {
@@ -282,6 +251,10 @@
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
 					class:followed={currentFollowedDeviceId === deviceId}
+					class:coverage-off={device.disabled}
+					title={device.disabled
+						? 'Not loaded — set this device’s coverage under Settings → Devices'
+						: undefined}
 					on:click={() => toggleFollow(deviceId)}
 					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
 				>
@@ -310,7 +283,7 @@
 									<span class="truncate">{device.uniqueId ?? `ID: ${deviceId}`}</span>
 								{/if}
 								{#if info}
-									<span class="status {statusAge(info, nowMs)} ml-auto shrink-0"
+									<span class="status {statusColor(info.status)} ml-auto shrink-0"
 										>{statusText(info, nowMs)}</span
 									>
 								{/if}
@@ -432,6 +405,20 @@
 		background-color: #4a4a4a !important;
 	}
 
+	/* km_devices.disabled = the loader is not covering this device, so there is nothing of
+	   it to put on the map and its checkbox is inert. Greyed because an unexplained dead
+	   control reads as a broken one -- the row now says "not loaded" before you click it,
+	   and the title says where to change that. Dimming the CONTENT rather than the button
+	   keeps the hover background at full strength, so the row still responds to the
+	   pointer: it is unavailable, not absent. */
+	.device-item.coverage-off > div:first-child {
+		opacity: 0.4;
+	}
+
+	.device-item.coverage-off:hover > div:first-child {
+		opacity: 0.55;
+	}
+
 	.server-header {
 		padding: 6px 12px;
 		font-size: 11px;
@@ -454,25 +441,23 @@
 		color: #d1d5db; /* light grey */
 	}
 
-	/* Last-fix reading. Monospaced and pre so the h/m/s letters hold the same column
-	   whether or not the seconds are present: past 12h the counter drops "00s" and
-	   pads the gap with spaces, which only lines up if every glyph is one cell wide.
-	   Proportional digits (even tabular ones) would not do it -- tabular-nums equalises
-	   digits but leaves the space narrower than the "35s" it stands in for. */
+	/* Status reading. Proportional now, not monospaced: the old fixed-width font was
+	   there to stop an hh:mm:ss counter jittering as its digits changed, and "3 days
+	   ago" has no digit that ticks. nowrap keeps a two-word reading on one line. */
 	.status {
 		font-weight: 500;
-		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-		white-space: pre;
+		white-space: nowrap;
 	}
-	/* Age of the last fix, not the online flag — see statusAge(). */
-	.status.fresh {
-		color: #4ade80; /* green-400 — heard from within the day */
+
+	/* Traccar's own status palette (getStatusColor): success / error / neutral. */
+	.status.online {
+		color: #4ade80; /* green-400 */
 	}
-	.status.stale {
-		color: #fbbf24; /* amber-400 — over a day old, online or not */
+	.status.offline {
+		color: #f87171; /* red-400 */
 	}
-	.status.none {
-		color: #9ca3af; /* neutral-400 — no timestamp to judge */
+	.status.unknown {
+		color: #9ca3af; /* neutral-400 — status unknown, or no timestamp to judge */
 	}
 
 	/* Power column: glyph over the reading, centred on the two text lines. ONE width
