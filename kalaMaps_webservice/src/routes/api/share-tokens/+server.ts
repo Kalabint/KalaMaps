@@ -1,6 +1,9 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { env } from '$env/dynamic/public';
-import { createShareToken, callerCanAccessDevice } from '$lib/server/security/shareToken';
+import {
+	createShareToken,
+	callerCanAccessDevice,
+	shareBase
+} from '$lib/server/security/shareToken';
 import { logger } from '$lib/logger';
 
 /**
@@ -76,12 +79,12 @@ export async function POST(event: RequestEvent) {
 	}
 
 	const { token, expiresAt } = await createShareToken({ deviceId, viewFrom, viewTo, ttlSeconds });
-	const base = env.PUBLIC_SHARE_BASE || 'https://maps.example.com';
+	const base = shareBase(event.url);
 	logger.info('shareToken: minted', { deviceId, expiresAt: expiresAt?.toISOString() ?? null });
 
 	return json({
 		token,
-		url: `${base.replace(/\/+$/, '')}/tripshare/${token}`,
+		url: `${base}/tripshare/${token}`,
 		expiresAt: expiresAt ? expiresAt.toISOString() : null
 	});
 }

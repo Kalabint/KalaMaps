@@ -1,10 +1,9 @@
 import type { Actions, PageServerLoad } from './$types';
 import { fail } from '@sveltejs/kit';
-import { env } from '$env/dynamic/public';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { createShareToken } from '$lib/server/security/shareToken';
+import { createShareToken, shareBase } from '$lib/server/security/shareToken';
 import { listDevices } from '$lib/server/devices';
 
 /**
@@ -33,13 +32,9 @@ interface ShareRow {
 	revoked: boolean;
 }
 
-function shareBase(): string {
-	return (env.PUBLIC_SHARE_BASE || 'https://maps.example.com').replace(/\/+$/, '');
-}
-
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
 	requireAdmin(locals);
-	const base = shareBase();
+	const base = shareBase(url);
 	const r = await kmQuery<ShareRow>(
 		`SELECT t.token_hash, t.token, t.device_id,
 		        (SELECT d.name FROM km_devices d WHERE d.device_id = t.device_id LIMIT 1) AS device_name,
@@ -76,7 +71,7 @@ export const actions: Actions = {
 	// Mint a new share link. The admin session is the authorization — no Traccar
 	// bearer (that gate is only for the machine API). ttlSeconds empty => eternal;
 	// viewTo empty => live (up to now).
-	create: async ({ request, locals }) => {
+	create: async ({ request, locals, url }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 
@@ -132,7 +127,7 @@ export const actions: Actions = {
 		});
 		return {
 			created: true,
-			createdUrl: `${shareBase()}/tripshare/${token}`,
+			createdUrl: `${shareBase(url)}/tripshare/${token}`,
 			createdExpiresAt: expiresAt ? expiresAt.toISOString() : null
 		};
 	},

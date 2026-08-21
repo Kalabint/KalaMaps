@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { env } from '$env/dynamic/public';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
 import { logger } from '$lib/logger';
@@ -14,6 +15,16 @@ import { logger } from '$lib/logger';
 
 function hashToken(token: string): string {
 	return createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Base URL for a /tripshare link. The request origin is right for every ordinary
+ * deployment, so it is the default; PUBLIC_SHARE_BASE overrides it when the link
+ * must name a different public host than the one that minted it (a proxy in
+ * front, or an internal hostname the outside world cannot resolve).
+ */
+export function shareBase(url: URL): string {
+	return (env.PUBLIC_SHARE_BASE || url.origin).replace(/\/+$/, '');
 }
 
 export interface ShareTokenScope {
