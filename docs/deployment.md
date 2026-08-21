@@ -35,6 +35,28 @@ network via the connections registered in `km_connections`.
 
 KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) in front for HTTPS termination, pointing it at host port `27155` (container port `3000`).
 
+### Origin
+
+Absolute URLs the server generates, `/tripshare` links above all, come from the
+request origin. `adapter-node` builds that from the `Host` header and assumes
+`https` unless `PROTOCOL_HEADER` says otherwise, so a proxy that forwards `Host`
+unchanged needs no configuration for HTTPS.
+
+Set one of these when that assumption does not hold:
+
+| Case | Setting |
+|------|---------|
+| Proxy rewrites `Host` to the internal name | `HOST_HEADER=x-forwarded-host` |
+| Serving over plain HTTP | `PROTOCOL_HEADER=x-forwarded-proto`, or `ORIGIN=http://host` |
+| You want the origin pinned regardless of headers | `ORIGIN=https://maps.example.org` |
+
+`PUBLIC_SHARE_BASE` overrides the origin for share links only, for the case where
+the link must name a different public host than the one that minted it. It does
+not affect anything else the server emits.
+
+Pinning `ORIGIN` also lets `csrf.checkOrigin` be turned back on in
+`svelte.config.js`, where it is currently disabled for the proxy.
+
 ## Backups
 
 `backup_tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
