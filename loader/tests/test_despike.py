@@ -31,9 +31,9 @@ from despike import DespikeConfig, DPoint, _m, despike  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "despike_corpus.json")
 
-# Stationary truth / bboxes / spike window.
-S1_TRUTH = (47.3769, 8.5417)
-S3_BBOX = (47.372, 47.382, 8.536, 8.546)  # lat0, lat1, lon0, lon1
+# The stationary truth and the circuit bbox are read from the fixture's _meta
+# (see _geom). The spike window is a time range, so it stays. All three come
+# from the original run verbatim.
 S6_SPIKE = (
     datetime(2025, 9, 24, 10, 35, 21, tzinfo=timezone.utc).timestamp(),
     datetime(2025, 9, 24, 10, 39, 43, tzinfo=timezone.utc).timestamp(),
@@ -44,11 +44,23 @@ def _epoch(ts_str):
     return datetime.fromisoformat(ts_str.strip()).replace(tzinfo=timezone.utc).timestamp()
 
 
-def _load_scenario(name):
+def _corpus():
     if not os.path.exists(FIXTURE):
         pytest.skip(f"corpus fixture missing ({FIXTURE})")
     with open(FIXTURE, encoding="utf-8") as fh:
-        scenarios = json.load(fh)["scenarios"]
+        return json.load(fh)
+
+
+def _geom(key):
+    """Read a real-coordinate constant from the fixture's _meta."""
+    val = _corpus().get("_meta", {}).get(key)
+    if val is None:
+        pytest.skip(f"{key} missing from corpus fixture _meta; regenerate the fixture")
+    return val
+
+
+def _load_scenario(name):
+    scenarios = _corpus()["scenarios"]
     if name not in scenarios:
         pytest.skip(f"scenario {name} not in corpus fixture")
     return [
@@ -58,12 +70,13 @@ def _load_scenario(name):
 
 
 def _truth_stats(pts):
-    ds = [_m(p.lat, p.lon, S1_TRUTH[0], S1_TRUTH[1]) for p in pts]
+    truth = _geom("s1_truth")
+    ds = [_m(p.lat, p.lon, truth[0], truth[1]) for p in pts]
     return (sum(1 for d in ds if d > 150), max(ds) if ds else 0.0)
 
 
 def _circ_count(pts):
-    lat0, lat1, lon0, lon1 = S3_BBOX
+    lat0, lat1, lon0, lon1 = _geom("s3_bbox")
     return sum(1 for p in pts if lat0 <= p.lat <= lat1 and lon0 <= p.lon <= lon1)
 
 
