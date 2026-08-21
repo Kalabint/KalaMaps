@@ -8,8 +8,9 @@ in three places (`pruner/schema.sql`, `pruner/pruner.py`, `kalamapsDb.ts`).
 
 **1. Levels 0 and 1 each spanned a run of zooms; levels 2–5 spanned one.**
 Level 1 (1024 m) served z5–z8, so across z8→z6 the bbox grew 16× while the
-threshold stayed put. Warm, 12-tile viewport over Zurich, large pruned
-corpus (`bench_viewport`, each combination run twice, first discarded):
+threshold stayed put. Warm, 12-tile viewport over Zurich, 714.5 M-row synthetic
+corpus — worldwide OSM geometry loaded into `km_pruned`, not GPS history
+(`bench_viewport`, each combination run twice, first discarded):
 
 | z | tier | viewport ms | worst tile ms | features |
 |---|---|---|---|---|
