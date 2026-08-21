@@ -2,16 +2,16 @@
 
 Python service with two roles:
 
-- **H3 stats ingestor** (`ingestor.py`) — streams `km_pruned` per (server, device) in `id` order, clips move-segments through H3 cells (line-hex), and accumulates per-cell speed/direction/occupancy statistics into `km_h3_agg` and its rollups `km_h3_agg_all` / `km_h3_agg_by_dir` (no DB trigger, no cron; cursor-based).
-- **Flask API** (`fuposta.py`, gunicorn on `:5000`) — the analytics endpoints the web service proxies to:
-  - `GET /api/reachability` — H3 flood-fill travel-time isochrones
-  - `GET /api/query` — future-position query
-  - `POST /api/route-eta` — route travel-time estimate
-  - `GET /api/predict-path` — next-position prediction
+- **H3 stats ingestor** (`ingestor.py`): streams `km_pruned` per (server, device) in `id` order, clips move-segments through H3 cells (line-hex), and accumulates per-cell speed/direction/occupancy statistics into `km_h3_agg` and its rollups `km_h3_agg_all` / `km_h3_agg_by_dir` (no DB trigger, no cron; cursor-based).
+- **Flask API** (`fuposta.py`, gunicorn on `:5000`): the analytics endpoints the web service proxies to:
+  - `GET /api/reachability`: H3 flood-fill travel-time isochrones
+  - `GET /api/query`: future-position query
+  - `POST /api/route-eta`: route travel-time estimate
+  - `GET /api/predict-path`: next-position prediction
 
 ## Running
 
-Normally started as the `future_position_stats` Docker Compose service — `start.sh` launches the ingestor in the background and gunicorn for the API. Standalone:
+Normally started as the `future_position_stats` Docker Compose service, `start.sh` launches the ingestor in the background and gunicorn for the API. Standalone:
 
 ```bash
 pip install -r requirements.txt
@@ -20,4 +20,4 @@ pip install -r requirements.txt
 
 ## Docs
 
-Architecture, data flow, and the reachability algorithm live in the central docs — see [`docs/dataflow.md`](../docs/dataflow.md) (H3 statistics path + "Reachability / Travel Time"). This README intentionally stays thin; don't duplicate the data-flow docs here.
+Architecture, data flow, and the reachability algorithm live in the central docs; see [`docs/dataflow.md`](../docs/dataflow.md) (H3 statistics path + "Reachability / Travel Time"). This README intentionally stays thin; don't duplicate the data-flow docs here.

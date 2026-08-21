@@ -6,7 +6,7 @@ nav_order: 4
 
 # Identity & access
 
-> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment — NOT multi-tenant; h3/stat aggregates are intentionally communal.
+> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; h3/stat aggregates are intentionally communal.
 
 How KalaMaps owns its users, why Traccar became optional, and where
 multi-user isolation is enforced. Built on
@@ -17,13 +17,13 @@ multi-user isolation is enforced. Built on
 KalaMaps authenticated exclusively through Traccar: every request
 re-validated a Traccar bearer token against the OIDC userinfo endpoint, and
 device authorisation called Traccar's `/api/devices` per request. That made
-Traccar a hard runtime dependency for identity — against the decoupling
+Traccar a hard runtime dependency for identity, against the decoupling
 direction now codified in the [architecture plan](architecture-plan.html)
 (principle 5: only the loader talks to Traccar).
 
 Decision: **full independence from Traccar, optional OIDC
 login**. KalaMaps owns identity; Traccar is one login provider among
-(potentially) others, and the daily identity source when configured —
+(potentially) others, and the daily identity source when configured,
 but never required.
 
 An earlier design proxied Traccar's `/api/users` as the user store. It was
@@ -38,7 +38,7 @@ All identity data lives in `kalamaps_db` (see the
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `km_users`         | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`       | `tc_users`          |
 | `km_sessions`      | sha256-hashed 256-bit tokens, 7-day sliding expiry                                                                        | Traccar sessions    |
-| `km_devices`       | device registry: `tc_devices` mirror (name, disabled — refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
+| `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
 | `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
 | `km_audit`         | append-only log of auth + admin actions, actor denormalised                                                               | `LogAction`         |
 
@@ -49,7 +49,7 @@ the Traccar access token (used only for that import). No Traccar token is
 persisted anywhere. Every request validates the `km_session` cookie against
 the DB; Traccar can be down or absent. (Superseded / isolation
 step 10: the old model kept the Traccar token as a data-plane cookie for the
-WS relay — gone; the relay now uses the connection's service token, see
+WS relay: gone; the relay now uses the connection's service token, see
 [Access control](#access-control).)
 
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
@@ -59,19 +59,19 @@ seed: `KM_ADMIN_USERNAME`/`KM_ADMIN_PASSWORD`.
 **Gates** (mirroring Traccar's `UserResource.add` branch structure, read from
 their source):
 
-- `webservice.registration_enabled` — self-registration of local accounts
+- `webservice.registration_enabled`: self-registration of local accounts
   (Traccar's server `registration` flag; `KM_REGISTRATION` env is the
   fallback until removed).
-- `webservice.oidc_auto_enable` — default **off** = approval mode: new OIDC
+- `webservice.oidc_auto_enable`, default **off** = approval mode: new OIDC
   accounts arrive `disabled`, an admin enables them under Users (pending
-  count badges the sidebar). The whitelist is `km_users` itself — no parallel
+  count badges the sidebar). The whitelist is `km_users` itself, no parallel
   list. Returning logins never modify `disabled`, so admin decisions stick.
 
 ## Access control
 
-Authorisation is **rights-based, never path-based** — no admin URL namespace;
+Authorisation is **rights-based, never path-based**, no admin URL namespace;
 each endpoint enforces its requirement in code via `security/permissions.ts`
-(`authorizeDevices` / `requireDeviceAccess` / `requireAdmin` — plain functions,
+(`authorizeDevices` / `requireDeviceAccess` / `requireAdmin`, plain functions,
 no service class). The isolation unit is the **device**;
 `km_device_access` is the sole source of "who sees what".
 
@@ -85,32 +85,31 @@ no service class). The isolation unit is the **device**;
 
 Per-device **processing consent** gates which devices feed the h3 and
 analytics pipelines (opt-in; opt-out purges that device's derived rows).
-Known, deliberate exception: the h3 heatmap is **communal at read time** —
+Known, deliberate exception: the h3 heatmap is **communal at read time**,
 stored per device (purgeable) but aggregated across all opted-in devices for
 every viewer. Consent gates contribution, not reads.
 
 ## Traccar patterns: adopted and rejected
 
 Adopted (verified against Traccar source, not docs): account expiration
-(`Disableable.checkDisabled` semantics — checked at login and per session),
+(`Disableable.checkDisabled` semantics, checked at login and per session),
 audit log (`LogAction` set), first-user-admin + registration gate
 (`UserResource.add`), the user/device table split, rights-in-code instead of
 privileged namespaces (no "admin" exists anywhere in Traccar's tree).
 
-Rejected: Traccar's password hashing (PBKDF2-SHA1, 1000 iterations — KalaMaps
+Rejected: Traccar's password hashing (PBKDF2-SHA1, 1000 iterations, KalaMaps
 uses Node scrypt), password-reset-by-email, the manager tier
 (`userLimit`/`ManagedUser`), TOTP 2FA. Prepared but unwired: `readonly` and
 `service` (worker accounts) flags on `km_users`.
 
 ## Open points
 
-- A user approved in approval mode must log in again — no notification.
+- A user approved in approval mode must log in again, no notification.
 - Read-side scoping for the h3 heatmap is **decided: communal, not
   per-tenant** (2026-07-07). KalaMaps is a single user-group deployment, never
   multi-tenant SaaS; the h3 aggregates (and the fuposta stat endpoints) are a
-  shared fleet-wide resource — any authenticated session is entitled. Consent
+  shared fleet-wide resource; any authenticated session is entitled. Consent
   gates contribution, not reads. Do not re-open this as a leak.
 - Deploying this branch invalidates all pre-existing sessions (the Traccar
   token no longer grants identity).
 
-(A side-branch data API was the one "only door" violation — code

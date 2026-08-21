@@ -8,7 +8,7 @@ nav_order: 3
 ## Prerequisites
 
 - An existing Traccar installation (KalaMaps talks to it over its HTTP API)
-- **Resources:** Light. A typical setup — 4 devices pinging every 5 minutes for a couple of years, about a million positions — runs comfortably on **~2 GB of RAM and 2 cores**, with under a gigabyte of database. A heavier personal install (several devices, frequent pings, years of history — into the low millions of points) still sits around **~8 GB of RAM** and a few gigabytes of disk. Raw positions cost about 0.5 GB per million (measured), and the H3 statistics grow with how much ground you cover, not how often you ping. The CPU mostly idles, with short spikes while the pipeline services work through a backlog — and it scales well past personal use: tested to 20 million datapoints without issues.
+- **Resources:** Light. A typical setup, 4 devices pinging every 5 minutes for a couple of years, about a million positions, runs comfortably on **~2 GB of RAM and 2 cores**, with under a gigabyte of database. A heavier install (several devices, frequent pings, years of history, into the low millions of points) still sits around **~8 GB of RAM** and a few gigabytes of disk. Raw positions cost about 0.5 GB per million (measured), and the H3 statistics grow with how much ground you cover, not how often you ping. The CPU mostly idles, with short spikes while the pipeline services work through a backlog, and it scales well past personal use.
 
 ## 1. Clone the repository
 
@@ -27,12 +27,12 @@ cp .env.template .env
 
 Edit the copy:
 
-- `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD` — **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
-- `KM_REGISTRATION` — allow self-registration of non-admin accounts on the login page (default `false`).
-- `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars) — change from the template default.
-- `TRACCAR_URL` — where your Traccar's web API listens. The template default `http://traccar_server:8082` fits the bundled container; adjust it to your own Traccar's host and port.
-- `NODE_ENV` — the template ships `production`, which requires HTTPS. For plain-HTTP access set `development` — see the [environment rule](deployment.md#environment).
-- `OIDC_*` — **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
+- `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
+- `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`).
+- `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default.
+- `TRACCAR_URL`: where your Traccar's web API listens. The template default `http://traccar_server:8082` fits the bundled container; adjust it to your own Traccar's host and port.
+- `NODE_ENV`: the template ships `production`, which requires HTTPS. For plain-HTTP access set `development`; see the [environment rule](deployment.md#environment).
+- `OIDC_*`: **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
 
 ## 3. Start services
 
@@ -51,13 +51,13 @@ Under **Settings → Connections**, register your Traccar server. Connection Syn
 
 ## Database initialisation
 
-PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself — `km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables — is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
+PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself (`km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables) is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
 
 ## Loading data
 
 Loading is demand-driven per device:
 
-1. Devices arrive from a sync switched off, and you are prompted right there for what to load — **All** (full history) or **Window** (a rolling recent window) — and whether to feed them to the h3 ingestor. Both are per-device settings on the **Devices** page afterwards.
+1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **All** (full history) or **Window** (a rolling recent window), and whether to feed them to the h3 ingestor. Both are per-device settings on the **Devices** page afterwards.
 2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **h3 ingestor** fills `km_h3_stats` continuously. Progress shows on the Devices page (the Backfill bar).
 
 ## Going to production

@@ -81,7 +81,7 @@ npm test
 npm run test:watch
 ```
 
-Shell integration tests and the PostgreSQL pruner/cron setup scripts live in `tests/shell/` — see [`tests/shell/README_SETUP.md`](tests/shell/README_SETUP.md).
+Shell integration tests and the PostgreSQL pruner/cron setup scripts live in `tests/shell/`; see [`tests/shell/README_SETUP.md`](tests/shell/README_SETUP.md).
 
 ## Linting and Formatting
 
@@ -104,7 +104,7 @@ The repository root contains a full `docker-compose.yml` that spins up **all** r
 docker compose up -d
 ```
 
-The web UI will be available on host port `27155`. For HTTPS, front it with your own reverse proxy (Traefik, nginx, Caddy) — see the Deployment guide.
+The web UI will be available on host port `27155`. For HTTPS, front it with your own reverse proxy (Traefik, nginx, Caddy); see the Deployment guide.
 
 If you only need the web service without the supporting stack you can still run it standalone (`npm run build && npm run start`), but the recommended approach for production is the compose stack.
 
@@ -112,7 +112,7 @@ If you only need the web service without the supporting stack you can still run 
 
 ## Roadmap
 
-Project status (completed / in progress / planned) and the code-cleanup plan live in the central docs — see [`docs/roadmap.md`](../docs/roadmap.md).
+Project status (completed / in progress / planned) and the code-cleanup plan live in the central docs; see [`docs/roadmap.md`](../docs/roadmap.md).
 
 ---
 

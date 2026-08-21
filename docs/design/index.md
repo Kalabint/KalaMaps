@@ -10,14 +10,14 @@ Living design records: decided principles, contracts between components,
 and evaluations that ended in a decision. The [roadmap](../roadmap.html)
 says what comes next; these say how and why.
 
-- [Architecture & Pruner Plan](architecture-plan.html) — the decided principles (service split, one DB, regenerable vs precious), pruner algorithm overview
-- [Service Contracts](contracts.html) — control-plane semantics (settings/jobs/workers, claim protocol), pruner contract, d_level/t_level, HTTP face (job kinds, consent, no-OpenAPI decision)
-- [Pipeline Lifecycle](pipeline-lifecycle.html) — bootstrap → rolling buffer, processing hierarchy, reprocessing friction (authoritative end-to-end model)
-- [Loader & Control Plane (current)](loader-control-plane.html) — loader I/O, three-plane split + authz invariant, the control-plane table roster, cursor design, decision appendix (fixtime-master ordering, reports/summary probe, latency floor)
-- [Auth / Loader-Credential / Multi-Server](auth-loader-multiserver.html) — decision record: OIDC + per-server creds in DB, the loader's service token, composite multi-server keying
-- [Identity & Access](identity-and-access.html) — as-built identity model, login gates, where device access is enforced
-- [H3 light / heavy mode](h3-light-heavy-mode.html) — mode semantics and switch algorithm, count-vs-dwell (n/t) weighting
-- [Track LOD viewport patches](track-lod-viewport-patches.html) — trip-replay/tripshare refinement: bbox+zoom fetch unit, bounded patch cache over the coarse skeleton, why the time-window scheme couldn't serve corridors
+- [Architecture & Pruner Plan](architecture-plan.html): the decided principles (service split, one DB, regenerable vs precious), pruner algorithm overview
+- [Service Contracts](contracts.html): control-plane semantics (settings/jobs/workers, claim protocol), pruner contract, d_level/t_level, HTTP face (job kinds, consent, no-OpenAPI decision)
+- [Pipeline Lifecycle](pipeline-lifecycle.html): bootstrap → rolling buffer, processing hierarchy, reprocessing friction (authoritative end-to-end model)
+- [Loader & Control Plane (current)](loader-control-plane.html): loader I/O, three-plane split + authz invariant, the control-plane table roster, cursor design, decision appendix (fixtime-master ordering, reports/summary probe, latency floor)
+- [Auth / Loader-Credential / Multi-Server](auth-loader-multiserver.html): decision record: OIDC + per-server creds in DB, the loader's service token, composite multi-server keying
+- [Identity & Access](identity-and-access.html): as-built identity model, login gates, where device access is enforced
+- [H3 light / heavy mode](h3-light-heavy-mode.html): mode semantics and switch algorithm, count-vs-dwell (n/t) weighting
+- [Track LOD viewport patches](track-lod-viewport-patches.html): trip-replay/tripshare refinement: bbox+zoom fetch unit, bounded patch cache over the coarse skeleton, why the time-window scheme couldn't serve corridors
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into

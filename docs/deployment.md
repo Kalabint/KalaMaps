@@ -15,9 +15,9 @@ docker compose up -d
 
 ## Environment
 
-Set `NODE_ENV=production` only when serving over HTTPS. With `production`, the session cookie (and the OIDC state cookie) are marked `Secure` — the browser never sends them over plain HTTP, so every login fails right after the redirect, local and OIDC alike.
+Set `NODE_ENV=production` only when serving over HTTPS. With `production`, the session cookie (and the OIDC state cookie) are marked `Secure`; the browser never sends them over plain HTTP, so every login fails right after the redirect, local and OIDC alike.
 
-For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root `.env` — the template ships `production`. This is the canonical statement of the rule; other docs link here.
+For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root `.env`; the template ships `production`. This is the canonical statement of the rule; other docs link here.
 
 ## Ports
 
@@ -26,7 +26,7 @@ For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root
 | `kalamaps_webservice` | 27155 | 3000 |
 | `kalamaps_postgis` | 5446 | 5432 |
 
-The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports — their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
+The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports; their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
@@ -46,11 +46,11 @@ git pull
 docker compose up -d --build kalamaps_webservice
 ```
 
-The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now — the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.
+The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now, the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.
 
 A data volume created by a pre-2026-07 image may still have the `timescaledb` extension in its catalog; the current image ships no timescale `.so`, so that volume will crash-loop at boot (every worker's `CREATE TABLE IF NOT EXISTS` trips timescale's DDL event triggers, and even `DROP EXTENSION timescaledb` needs the event triggers dropped first). Migrate such a volume on the OLD image (`DROP EXTENSION timescaledb CASCADE`, same for `pg_cron`) before switching, or start from a fresh volume + backup restore.
 
-A full wipe is the last resort — the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
+A full wipe is the last resort; the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
 
 ## Service Health
 

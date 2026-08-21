@@ -15,13 +15,13 @@ regions stay refined until evicted, and client memory stays bounded.
 Three independent causes, all measured (one tracker: about 0.3% as many coarse points as at full detail; tier ladder `TIER_SEED` level 0 = 8192 m … level
 8 = 8 m):
 
-1. **Single retained window** — each viewport refinement *replaced* `this.fine`;
+1. **Single retained window**: each viewport refinement *replaced* `this.fine`;
    panning to a non-overlapping region deloaded the previous detail.
-2. **Coarse-displacement blindness** — visibility was judged on the level-0
+2. **Coarse-displacement blindness**: visibility was judged on the level-0
    skeleton, whose DP tolerance is 8192 m. At z14 the viewport half-height is
    ~5 km, so a genuinely visible stretch's coarse approximation can lie entirely
    outside the bbox and is never requested.
-3. **Span collapse vs corridors** — `visibleSpanTs` collapsed all bbox
+3. **Span collapse vs corridors**: `visibleSpanTs` collapsed all bbox
    crossings into one `[min,max]` span. A 4×4.5 km bbox over a dense city area intersects
    **434 disjoint visits** (55,498 fine points); the collapsed span
    is the whole recorded history, which the 48 h newest-anchored clamp cut to the last two
@@ -30,13 +30,13 @@ Three independent causes, all measured (one tracker: about 0.3% as many coarse p
 ## Decision
 
 **The refinement fetch unit is bbox+zoom, not a time window.** The server
-answers "all points of this device inside this bbox at this tier, time-ordered"
-— exact geometry via the existing per-level partial GiST indexes
+answers "all points of this device inside this bbox at this tier, time-ordered",
+exact geometry via the existing per-level partial GiST indexes
 (`km_pruned_geom_lodN`; a dense city area worst case 41,711 rows in 182 ms cold at level 7).
 The client holds a bounded set of such patches over the permanent coarse
 skeleton and evicts least-recently-visible patches beyond a point budget.
 
-Eviction degrades a region back to coarse — it never removes coverage. This is
+Eviction degrades a region back to coarse; it never removes coverage. This is
 what distinguishes the patch budget from the removed `MAX_LIVE_POINTS` cap:
 that cap sliced the merged array (coverage loss); this one drops refinement
 while the level-0 skeleton keeps covering the full time range.
@@ -45,7 +45,7 @@ while the level-0 skeleton keeps covering the full time range.
 
 `queryLodTrack` gains an optional bbox; both endpoints
 (`/api/trip-replay/[deviceId]`, `/tripshare/[token]/track`) accept
-`bbox=west,south,east,north` (lng/lat degrees, MapLibre-unwrapped — west/east
+`bbox=west,south,east,north` (lng/lat degrees, MapLibre-unwrapped; west/east
 may exceed ±180 on antimeridian-spanning views).
 
 - **Normalization is server-side**: shift lngs into canonical range; a bbox
@@ -66,7 +66,7 @@ may exceed ±180 on antimeridian-spanning views).
 ## Client contract (`LodTrackLoader`)
 
 - **Patch** = `{bbox, bracket, islands, points, lastUsed}`. `islands` are the
-  disjoint time intervals derived from gaps > 10 min in the response — the
+  disjoint time intervals derived from gaps > 10 min in the response, the
   merge replaces coarse points only *inside* islands, so track excursions that
   leave the bbox between visits keep their coarse rendering (cause 3's
   data-loss failure mode, inverted safely: retaining coarse is at worst a
@@ -80,14 +80,14 @@ may exceed ±180 on antimeridian-spanning views).
   (small pans stay covered; bounds refetch waste on continuous panning) at the
   bracket's floor zoom.
 - **Coverage is judged on held patches, not claimed windows**: a failed fetch
-  stores nothing and the next settle retries — the phantom-coverage
+  stores nothing and the next settle retries, the phantom-coverage
   bookkeeping of the window scheme disappears.
 - **Budget**: evict least-recently-visible patches while total patch points
   exceed 200,000 (~4.5× the dense-city worst case; the coarse skeleton and playhead
   patch are exempt). A patch whose bbox and bracket are subsumed by a newer
   patch is dropped immediately.
 - **Merge** = k-way merge of pre-sorted inputs (coarse minus island-interval
-  union, plus each patch, plus live appends), deduped by ts — no full re-sort
+  union, plus each patch, plus live appends), deduped by ts, no full re-sort
   per emission.
 - Zoom out does not downgrade: the wide coarser patch coexists with finer
   ones (subsumption only drops *coarser-or-equal* covered patches), so zoom
@@ -97,9 +97,9 @@ may exceed ±180 on antimeridian-spanning views).
 
 - **Client-side visibility inflation** (test the skeleton against the bbox
   inflated by 8192 m): conservative-correct but on a corridor the inflated
-  bbox spans the whole history — degenerates to cause 3. The server's exact
+  bbox spans the whole history, degenerates to cause 3. The server's exact
   geometry test costs one indexed query and has no such failure mode.
-- **Reusing the MVT path**: `mvt.ts` dedups on snapped geometry — destroys
+- **Reusing the MVT path**: `mvt.ts` dedups on snapped geometry, destroys
   time-ordering; the scrubber needs the ordered polyline.
 - **Precomputed static chunks**: dynamic bbox queries against the existing
   GiST indexes are exact and already fast; a chunk table adds surface for no
@@ -107,7 +107,7 @@ may exceed ±180 on antimeridian-spanning views).
 
 Prior art (LOCALIS EuroVis'20, Dou et al. 2024): both confirm the
 screen-space-error selection rule the `km_tiers` zoom ladder already
-implements, and both assume resident data — neither addresses streaming
+implements, and both assume resident data; neither addresses streaming
 eviction, which is the entire problem here. Their feature-aware-importance
 lesson is already embodied in the pruner's velocity/dwell-aware `d_level`;
 the client never re-simplifies.
