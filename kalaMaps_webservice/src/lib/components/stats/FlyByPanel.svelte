@@ -190,10 +190,20 @@
 			ctx.lineTo(X(predictionFromKm), py + ph);
 			ctx.stroke();
 			ctx.setLineDash([]);
-			ctx.fillStyle = 'rgba(240,166,64,0.9)';
-			ctx.textAlign = 'left';
+			// The strip underneath is at its busiest right here, so the label needs a
+			// plate to be legible, and the other side of the line when it would run
+			// off the end of the plot.
+			const text = 'predicted from here';
 			ctx.textBaseline = 'bottom';
-			ctx.fillText('predicted from here', X(predictionFromKm) + 4, py + ph - 6);
+			const tw = ctx.measureText(text).width;
+			const left = X(predictionFromKm) + 4;
+			const tx = left + tw > px + pw ? X(predictionFromKm) - 4 - tw : left;
+			const ty = py + ph - 6;
+			ctx.fillStyle = 'rgba(20,20,20,0.72)';
+			ctx.fillRect(tx - 3, ty - 11, tw + 6, 14);
+			ctx.fillStyle = 'rgba(240,166,64,0.95)';
+			ctx.textAlign = 'left';
+			ctx.fillText(text, tx, ty);
 		}
 
 		ctx.strokeStyle = '#fff';
