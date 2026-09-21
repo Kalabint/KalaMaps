@@ -7,6 +7,7 @@ import {
 	snapForward,
 	usablePrediction,
 	trimTrail,
+	buildCorridorState,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
 	MIN_CORRIDOR_KM,
@@ -255,5 +256,62 @@ describe('buildFlyByState', () => {
 		const s = await buildFlyByState(trail, ahead, failing);
 		expect(s.error).toBe('Route too short');
 		expect(s.corridor).toBeNull();
+	});
+
+	// A planned route and a replayed track are geometry with no live device on
+	// them, so they price through buildCorridorState directly.
+	describe('buildCorridorState', () => {
+		const planned = line(200, 20); // 4 km, as a planner would hand it over
+
+		it('prices a polyline that has no cursor on it', async () => {
+			const s = await buildCorridorState(planned, 0, fakeFetch);
+			expect(s.error).toBeNull();
+			expect(s.corridor!.routeKm).toBeCloseTo(3.98, 2);
+			expect(s.positionKm).toBe(0);
+			expect(s.trail).toEqual([]);
+			expect(s.predictionFromKm).toBeNull();
+			expect(s.speedKmh).toBe(0);
+		});
+
+		it('keeps the posted geometry so fixes can be snapped onto it later', async () => {
+			const s = await buildCorridorState(planned, 0, fakeFetch);
+			expect(s.coords.length).toBeGreaterThan(1);
+			expect(s.cumM.length).toBe(s.coords.length);
+			expect(s.cumM[s.cumM.length - 1] / 1000).toBeCloseTo(s.corridor!.routeKm, 6);
+		});
+
+		it('builds the same corridor the fly-by builds from the same geometry', async () => {
+			const fixes: Fix[] = planned.map(([lon, lat], i) => ({ lon, lat, kmh: 0, t: i }));
+			const viaFlyBy = await buildFlyByState(fixes, [], fakeFetch);
+			const direct = await buildCorridorState(planned, 0, fakeFetch);
+			expect(direct.corridor!.routeKm).toBeCloseTo(viaFlyBy.corridor!.routeKm, 6);
+			expect(direct.corridor!.grid.nCols).toBe(viaFlyBy.corridor!.grid.nCols);
+			expect(direct.sections.length).toBe(viaFlyBy.sections.length);
+		});
+
+		it('raises the speed axis to hold a cursor faster than the history', async () => {
+			// The stub puts every cell's mass in the 100-102 km/h bucket.
+			const slow = await buildCorridorState(planned, 0, fakeFetch);
+			const fast = await buildCorridorState(planned, 160, fakeFetch);
+			expect(fast.corridor!.topKmh).toBeGreaterThan(slow.corridor!.topKmh);
+			expect(fast.corridor!.topKmh).toBeGreaterThanOrEqual(160);
+		});
+
+		it('refuses geometry too short to have shape', async () => {
+			const s = await buildCorridorState(line(4, 20), 0, fakeFetch);
+			expect(s.error).toBe('not enough track yet');
+			expect(s.corridor).toBeNull();
+		});
+
+		it('surfaces the endpoint error instead of drawing', async () => {
+			const failing = (async () => ({
+				ok: false,
+				status: 400,
+				json: async () => ({ error: 'Route too short' })
+			})) as unknown as typeof fetch;
+			const s = await buildCorridorState(planned, 0, failing);
+			expect(s.error).toBe('Route too short');
+			expect(s.corridor).toBeNull();
+		});
 	});
 });

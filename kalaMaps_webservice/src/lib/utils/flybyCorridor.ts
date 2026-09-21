@@ -216,20 +216,24 @@ interface RouteStatsSpeed {
 }
 
 /**
- * One rebuild: trail ++ prediction → route-stats → corridor, strip and sections.
+ * Price an arbitrary polyline: coords → route-stats → corridor, strip, sections.
  *
- * `predictedPath` is future_path.js's segments in order; pass an empty array and
- * the corridor is the trail alone, which is what a stationary device has.
+ * Nothing below this line knows where the geometry came from. The fly-by passes
+ * trail ++ prediction, but a planned route and a replayed track are the same kind
+ * of input, so a cursor other than a live device reuses this rather than the
+ * wrapper below. The returned state carries no cursor: `positionKm` is 0 and
+ * `trail` empty until a caller places one.
+ *
+ * `floorKmh` raises the top of the speed axis, so a corridor whose history is all
+ * slow still has room for a cursor moving faster than any of it.
  */
-export async function buildFlyByState(
-	trail: Fix[],
-	predictedPath: [number, number][],
+export async function buildCorridorState(
+	rawCoords: [number, number][],
+	floorKmh = 0,
 	fetchImpl: typeof fetch = fetch
 ): Promise<FlyByState> {
 	const state = emptyState();
-	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
-	const ahead = usablePrediction(trailCoords, predictedPath);
-	const coords = decimate([...trailCoords, ...ahead]);
+	const coords = decimate(rawCoords);
 	if (coords.length < 2) {
 		state.error = 'not enough track yet';
 		return state;
@@ -256,13 +260,31 @@ export async function buildFlyByState(
 		return state;
 	}
 
-	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
-	const corridor = buildCorridor(stats.positions, stats.edges, routeKm, undefined, maxKmh);
+	const corridor = buildCorridor(stats.positions, stats.edges, routeKm, undefined, floorKmh);
 	state.corridor = corridor;
 	state.strip = bakeStrip(corridor);
 	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM);
 	state.cellsMatched = stats.cells_matched;
 	state.cellsTotal = stats.cells_total;
+	return state;
+}
+
+/**
+ * One rebuild: trail ++ prediction → a corridor with the device on it.
+ *
+ * `predictedPath` is future_path.js's segments in order; pass an empty array and
+ * the corridor is the trail alone, which is what a stationary device has.
+ */
+export async function buildFlyByState(
+	trail: Fix[],
+	predictedPath: [number, number][],
+	fetchImpl: typeof fetch = fetch
+): Promise<FlyByState> {
+	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
+	const ahead = usablePrediction(trailCoords, predictedPath);
+	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
+	const state = await buildCorridorState([...trailCoords, ...ahead], maxKmh, fetchImpl);
+	if (!state.corridor) return state;
 
 	// The device sits where the trail ends, which is where the prediction begins.
 	const trailCum = cumulativeM(trailCoords);
