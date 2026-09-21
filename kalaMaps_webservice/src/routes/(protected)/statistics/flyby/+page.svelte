@@ -20,9 +20,10 @@
 		buildFlyByState,
 		emptyState,
 		haversineM,
+		rebuildReason,
 		snapForward,
 		trimTrail,
-		REFRESH_M,
+		OFF_CORRIDOR_M,
 		type Fix
 	} from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
@@ -38,6 +39,7 @@
 	let snapIdx = 0;
 	let offRouteM = 0;
 	let lastFixT = 0;
+	let lastForcedT = 0;
 
 	$: positions = $LiveData.positions;
 	// The socket names a device only in a `devices` frame, which Traccar sends on a
@@ -85,13 +87,24 @@
 		const moved = lastBuiltAt
 			? haversineM(lastBuiltAt.lon, lastBuiltAt.lat, fix.lon, fix.lat)
 			: Infinity;
-		if (!building && (state.corridor === null || moved >= REFRESH_M)) {
+		const snap = state.corridor
+			? snapForward(state.coords, state.cumM, fix.lon, fix.lat, snapIdx)
+			: null;
+		const reason = rebuildReason({
+			hasCorridor: state.corridor !== null,
+			movedM: moved,
+			offM: snap?.offM ?? null,
+			sinceForcedMs: t - lastForcedT
+		});
+
+		if (!building && reason) {
+			if (reason === 'off-corridor') lastForcedT = t;
+			offRouteM = snap?.offM ?? 0;
 			void rebuild(fix);
-		} else if (state.corridor) {
-			const s = snapForward(state.coords, state.cumM, fix.lon, fix.lat, snapIdx);
-			snapIdx = s.idx;
-			offRouteM = s.offM;
-			state = { ...state, positionKm: s.km, speedKmh: fix.kmh };
+		} else if (snap) {
+			snapIdx = snap.idx;
+			offRouteM = snap.offM;
+			state = { ...state, positionKm: snap.km, speedKmh: fix.kmh };
 		}
 	}
 
@@ -181,7 +194,9 @@
 			{:else if state.corridor}
 				<span>{state.cellsMatched} / {state.cellsTotal} cells have history</span>
 				<span>· corridor {state.corridor.routeKm.toFixed(1)} km</span>
-				{#if offRouteM > 60}<span class="err">· {offRouteM.toFixed(0)} m off corridor</span>{/if}
+				{#if offRouteM > OFF_CORRIDOR_M}<span class="err"
+						>· {offRouteM.toFixed(0)} m off corridor, rebuilding it</span
+					>{/if}
 				{#if building}<span>· rebuilding</span>{/if}
 			{:else}
 				<span>waiting for fixes…</span>

@@ -3,9 +3,13 @@ import {
 	cumulativeM,
 	decimate,
 	haversineM,
+	rebuildReason,
 	snapForward,
 	trimTrail,
 	buildFlyByState,
+	OFF_CORRIDOR_COOLDOWN_MS,
+	OFF_CORRIDOR_M,
+	REFRESH_M,
 	type Fix
 } from '$lib/utils/flybyCorridor';
 
@@ -18,6 +22,46 @@ function line(n: number, stepM = 20, lon0 = 7.4, lat0 = 47.19): [number, number]
 	const dLon = stepM / (111320 * Math.cos((lat0 * Math.PI) / 180));
 	return Array.from({ length: n }, (_, i) => [lon0 + i * dLon, lat0] as [number, number]);
 }
+
+describe('rebuildReason', () => {
+	const base = { hasCorridor: true, movedM: 0, offM: 5, sinceForcedMs: 60_000 };
+
+	it('builds the first corridor before anything has moved', () => {
+		expect(rebuildReason({ ...base, hasCorridor: false })).toBe('first');
+	});
+
+	it('rebuilds on movement', () => {
+		expect(rebuildReason({ ...base, movedM: REFRESH_M })).toBe('moved');
+		expect(rebuildReason({ ...base, movedM: REFRESH_M - 1 })).toBeNull();
+	});
+
+	it('rebuilds when the snap says this is the wrong road', () => {
+		// Replayed on a recorded journey the snap is p50 9 m, p90 16-20 m, so past
+		// OFF_CORRIDOR_M the corridor ahead is a prediction that forked away.
+		expect(rebuildReason({ ...base, offM: OFF_CORRIDOR_M + 1 })).toBe('off-corridor');
+		expect(rebuildReason({ ...base, offM: OFF_CORRIDOR_M })).toBeNull();
+		expect(rebuildReason({ ...base, offM: 20 })).toBeNull();
+	});
+
+	it('will not force a second rebuild inside the cooldown', () => {
+		// A device genuinely nowhere near a corridor stays off it after a rebuild;
+		// without this it would post one every fix.
+		expect(
+			rebuildReason({ ...base, offM: 500, sinceForcedMs: OFF_CORRIDOR_COOLDOWN_MS - 1 })
+		).toBeNull();
+		expect(rebuildReason({ ...base, offM: 500, sinceForcedMs: OFF_CORRIDOR_COOLDOWN_MS })).toBe(
+			'off-corridor'
+		);
+	});
+
+	it('lets movement through even inside the cooldown', () => {
+		expect(rebuildReason({ ...base, movedM: 300, offM: 500, sinceForcedMs: 0 })).toBe('moved');
+	});
+
+	it('says nothing when there is no snap to judge', () => {
+		expect(rebuildReason({ ...base, offM: null })).toBeNull();
+	});
+});
 
 describe('haversineM', () => {
 	it('measures a known short hop', () => {

@@ -23,6 +23,41 @@ import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 const EARTH_R = 6_371_000;
 /** Movement that triggers a rebuild of the corridor. */
 export const REFRESH_M = 250;
+/**
+ * Snap distance past which the corridor is taken to be the wrong road.
+ *
+ * Replaying a recorded 82 km journey through this loop, the snap sits at p50
+ * 9 m and p90 16-20 m, so anything past ~60 m is not GPS scatter: it is the
+ * predicted path having committed to another branch, or a straight chord across
+ * a fix gap. Snapping onto it anyway pins the marker at the point where the two
+ * diverge, and it then stalls while the speed readout keeps moving.
+ */
+export const OFF_CORRIDOR_M = 60;
+/** Least time between two rebuilds forced by the snap, so a device that is
+ * genuinely nowhere near any corridor cannot rebuild on every fix. */
+export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
+
+export type RebuildReason = 'first' | 'moved' | 'off-corridor';
+
+/**
+ * Whether this fix should rebuild the corridor, and what asked for it.
+ *
+ * Movement is the usual trigger. The snap is the second one: the corridor ahead
+ * of the device is a prediction, and a prediction that took the other branch at
+ * a fork is not a corridor the device is on at all.
+ */
+export function rebuildReason(o: {
+	hasCorridor: boolean;
+	movedM: number;
+	offM: number | null;
+	sinceForcedMs: number;
+}): RebuildReason | null {
+	if (!o.hasCorridor) return 'first';
+	if (o.movedM >= REFRESH_M) return 'moved';
+	if (o.offM != null && o.offM > OFF_CORRIDOR_M && o.sinceForcedMs >= OFF_CORRIDOR_COOLDOWN_MS)
+		return 'off-corridor';
+	return null;
+}
 /** How much of the device's own past to keep on the chart. */
 export const TRAIL_KM = 6;
 /** Minimum spacing of the coords posted: finer than this buys no extra cells. */
