@@ -9,6 +9,7 @@ import {
 	trimTrail,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
+	MIN_CORRIDOR_KM,
 	OFF_CORRIDOR_M,
 	REFRESH_M,
 	type Fix
@@ -226,6 +227,23 @@ describe('buildFlyByState', () => {
 		const s = await buildFlyByState([], [], fakeFetch);
 		expect(s.error).toBe('not enough track yet');
 		expect(s.corridor).toBeNull();
+	});
+
+	it('refuses one too short to have shape', async () => {
+		// A device on foot: columnCountAt floors at one column, so this would
+		// otherwise draw a single cell's distribution across the whole canvas.
+		const crawl: Fix[] = line(4, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 4, t: i }));
+		const s = await buildFlyByState(crawl, [], fakeFetch);
+		expect(s.error).toBe('not enough track yet');
+		expect(s.corridor).toBeNull();
+	});
+
+	it('draws one just past the floor', async () => {
+		const walked: Fix[] = line(12, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 4, t: i }));
+		const s = await buildFlyByState(walked, [], fakeFetch);
+		expect(s.error).toBeNull();
+		expect(s.corridor!.routeKm).toBeGreaterThanOrEqual(MIN_CORRIDOR_KM);
+		expect(s.corridor!.grid.nCols).toBeGreaterThanOrEqual(10);
 	});
 
 	it('surfaces the endpoint error instead of drawing', async () => {

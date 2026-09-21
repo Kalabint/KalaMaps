@@ -73,6 +73,15 @@ export function rebuildReason(o: {
 export const TRAIL_KM = 6;
 /** Minimum spacing of the coords posted: finer than this buys no extra cells. */
 export const COORD_STEP_M = 15;
+/**
+ * Shortest corridor worth drawing, km.
+ *
+ * columnCountAt floors at one column, so a device that has barely moved yields a
+ * single column stretched across the whole canvas: one cell's distribution drawn
+ * as if it were a route. Ten columns at DEFAULT_COL_M is the point where the
+ * chart starts carrying shape rather than one colour per speed band.
+ */
+export const MIN_CORRIDOR_KM = 0.2;
 
 export interface Fix {
 	lon: number;
@@ -242,8 +251,8 @@ export async function buildFlyByState(
 	state.coords = coords;
 	state.cumM = cum;
 	const routeKm = cum[cum.length - 1] / 1000;
-	if (!(routeKm > 0)) {
-		state.error = 'corridor has no length';
+	if (!(routeKm >= MIN_CORRIDOR_KM)) {
+		state.error = 'not enough track yet';
 		return state;
 	}
 
