@@ -31,7 +31,10 @@
 
 	export let data: { authorizedDevices?: FrontendDevice[] };
 
-	let mode: 'section' | 'follow' | 'whole' = 'section';
+	// Follow is the pinned one: the device holds the middle and the corridor moves
+	// under it. Section frames the stretch being travelled instead, which reads
+	// better standing still than in motion.
+	let mode: 'section' | 'follow' | 'whole' = 'follow';
 	let state = emptyState();
 	let building = false;
 	let fixes: Fix[] = [];

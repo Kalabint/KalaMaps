@@ -165,10 +165,16 @@ describe('windowFor', () => {
 		{ c0: 1385, c1: 3920, km0: 27.7, km1: 78.4, vmax: 139, kind: 'fast' }
 	];
 
-	it('anchors the position with more route ahead than behind', () => {
+	it('anchors the position where it is told to', () => {
 		const [a, b] = windowFor(40, 'follow', sections, 82.4, 4, 0.35);
 		expect(40 - a).toBeCloseTo(1.4, 6);
 		expect(b - 40).toBeCloseTo(2.6, 6);
+	});
+
+	it('puts the device in the middle by default', () => {
+		const [a, b] = windowFor(40, 'follow', sections, 82.4, 4);
+		expect(40 - a).toBeCloseTo(2, 6);
+		expect(b - 40).toBeCloseTo(2, 6);
 	});
 
 	it('fits a section shorter than the cap whole, with padding', () => {
@@ -205,19 +211,23 @@ describe('windowFor', () => {
 		expect(windowFor(40, 'whole', sections, 82.4)).toEqual([0, 82.4]);
 	});
 
-	it('keeps the follow window inside the corridor at either end', () => {
-		// Live the corridor is the trail plus one prediction horizon, so both ends
-		// are reachable within minutes of starting.
-		const [a0, b0] = windowFor(0.4, 'follow', sections, 82.4, 4, 0.35);
-		expect(a0).toBe(0);
-		expect(b0).toBeCloseTo(4, 6);
-		const [a1, b1] = windowFor(82.2, 'follow', sections, 82.4, 4, 0.35);
-		expect(b1).toBeCloseTo(82.4, 6);
-		expect(a1).toBeCloseTo(78.4, 6);
+	it('holds the anchor at either end of the corridor rather than clamping', () => {
+		// Live the corridor is the trail plus one prediction horizon, so its far end
+		// is inside the window for most of a journey. Clamping there would slide the
+		// marker off its anchor and the view would ratchet; the window runs past the
+		// end instead and the part with no corridor behind it draws blank.
+		const [a0, b0] = windowFor(0.4, 'follow', sections, 82.4, 4);
+		expect(a0).toBeCloseTo(-1.6, 6);
+		expect(b0).toBeCloseTo(2.4, 6);
+		const [a1, b1] = windowFor(82.2, 'follow', sections, 82.4, 4);
+		expect(a1).toBeCloseTo(80.2, 6);
+		expect(b1).toBeCloseTo(84.2, 6);
 	});
 
-	it('shows the whole corridor while it is shorter than the span', () => {
-		expect(windowFor(0.8, 'follow', [], 1.5, 4, 0.35)).toEqual([0, 1.5]);
+	it('keeps the anchor even when the corridor is shorter than the span', () => {
+		const [a, b] = windowFor(0.8, 'follow', [], 1.5, 4);
+		expect(0.8 - a).toBeCloseTo(2, 6);
+		expect(b - 0.8).toBeCloseTo(2, 6);
 	});
 });
 

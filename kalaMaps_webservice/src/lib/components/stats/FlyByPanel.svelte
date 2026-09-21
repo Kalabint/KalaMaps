@@ -36,7 +36,10 @@
 	const MT = 40;
 	const MB = 26;
 	const BAND_H = 22;
-	const ANCHOR = 0.35;
+	/** Where `now` sits across the plot. 0.5 = the middle. */
+	const ANCHOR = 0.5;
+	/** How hard `shownKm` is pulled onto the last fix, per second. */
+	const CONVERGE = 2.5;
 
 	let wrap: HTMLDivElement | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -47,6 +50,9 @@
 	let km1 = 1;
 	let settled = false;
 	let hoverKm: number | null = null;
+	/** Where the marker is drawn: `positionKm` carried forward between fixes. */
+	let shownKm = 0;
+	let lastCorridor: Corridor | null = null;
 
 	$: routeKm = corridor?.routeKm ?? 0;
 	$: topKmh = corridor?.topKmh ?? 1;
@@ -56,16 +62,36 @@
 		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
 	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
 
-	// A new corridor (or a mode change) lands on its window instead of easing in
-	// from whatever the previous one was showing.
-	$: if (corridor && mode) settled = false;
+	// A rebuild re-measures the device against a corridor that starts somewhere
+	// else, so positionKm moves while the device does not: the trail is re-trimmed
+	// to TRAIL_KM every time, which drops the number back by the distance just
+	// travelled. Easing across that seam would animate a move that never happened,
+	// so re-baseline onto it. The window is anchored on the marker, so the road
+	// under it does not shift.
+	$: if (corridor !== lastCorridor) {
+		lastCorridor = corridor;
+		shownKm = positionKm;
+		settled = false;
+	}
+	// A mode change lands on its window instead of easing in from the previous one.
+	$: if (mode) settled = false;
 
 	function frame(ts: number) {
 		raf = requestAnimationFrame(frame);
 		const dt = last ? Math.min(0.25, (ts - last) / 1000) : 0;
 		last = ts;
 		if (!corridor) return;
-		const [t0, t1] = windowFor(positionKm, mode, sections, routeKm, followSpanKm, ANCHOR);
+
+		// Fixes land at 1 Hz, which is 11 m of car and 24 m of rail per step
+		// (measured over moving fixes on a phone and a car). Drawing only what
+		// has landed ratchets the marker at that rate. Carry it forward at the last
+		// known speed instead and pull it onto each fix as it arrives, so the strip
+		// scrolls at frame rate. At a standstill speedKmh is 0 and this is just the
+		// convergence, so a stopped device does not creep.
+		shownKm += ((speedKmh / 3.6) * dt) / 1000;
+		shownKm = lerp(shownKm, positionKm, Math.min(1, dt * CONVERGE));
+
+		const [t0, t1] = windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
 		const u = settled ? Math.min(1, dt * 6) : 1;
 		km0 = lerp(km0, t0, u);
 		km1 = lerp(km1, t1, u);
@@ -109,12 +135,12 @@
 			}
 		}
 
-		const nx = Math.max(px, Math.min(px + pw, X(positionKm)));
+		const nx = Math.max(px, Math.min(px + pw, X(shownKm)));
 		ctx.fillStyle = 'rgba(10,10,12,0.42)';
 		ctx.fillRect(px, py, nx - px, ph);
 
 		// Section band: the one being travelled is lit, its neighbours are stubs.
-		const here = sectionAtKm(sections, positionKm);
+		const here = sectionAtKm(sections, shownKm);
 		const bandY = py - BAND_H - 6;
 		sections.forEach((s, i) => {
 			if (s.km1 <= km0 || s.km0 >= km1) return;
@@ -126,7 +152,7 @@
 			if (cur) {
 				// Progress through the section, not through its visible part: a long
 				// section is clipped by the window and the two differ.
-				const frac = Math.max(0, Math.min(1, (positionKm - s.km0) / Math.max(s.km1 - s.km0, 1e-6)));
+				const frac = Math.max(0, Math.min(1, (shownKm - s.km0) / Math.max(s.km1 - s.km0, 1e-6)));
 				ctx!.fillStyle = 'rgba(74,144,226,0.55)';
 				ctx!.fillRect(x0, bandY + BAND_H - 3, (x1 - x0) * frac, 3);
 			}
@@ -216,7 +242,7 @@
 		ctx.beginPath();
 		let drawn = false;
 		for (const p of trail) {
-			if (p.km < km0 - 0.2 || p.km > positionKm) continue;
+			if (p.km < km0 - 0.2 || p.km > shownKm) continue;
 			const x = X(p.km);
 			const y = Y(p.kmh);
 			if (!drawn) {
@@ -224,12 +250,12 @@
 				drawn = true;
 			} else ctx.lineTo(x, y);
 		}
-		if (drawn) ctx.lineTo(X(positionKm), Y(speedKmh));
+		if (drawn) ctx.lineTo(X(shownKm), Y(speedKmh));
 		ctx.stroke();
 
 		ctx.fillStyle = '#fff';
 		ctx.beginPath();
-		ctx.arc(X(positionKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
+		ctx.arc(X(shownKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
 		ctx.fill();
 		ctx.strokeStyle = 'rgba(0,0,0,.8)';
 		ctx.lineWidth = 1.2;

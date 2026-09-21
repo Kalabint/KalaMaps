@@ -318,11 +318,17 @@ function slide(km: number, spanKm: number, anchor: number, routeKm: number): [nu
 /**
  * The window the fly-by draws, in km along the corridor.
  *
- * `follow` is a fixed span anchored so more route is ahead than behind, the nav
- * convention. `section` sizes the window to the section being travelled, and when
- * that section is longer than `maxSpanKm` it scrolls inside it and clamps at the
- * boundaries with a peek, so the stop being braked for appears before it is
- * reached but the section still reads as the unit.
+ * `follow` pins the device at `anchor` and moves the corridor underneath it,
+ * which is the whole point of a fly-by: what scrolls is the road, not the marker.
+ * It deliberately does NOT clamp to the corridor. Live the corridor ends about
+ * one prediction horizon ahead of the device, so a clamp would push the marker
+ * off its anchor for most of a journey and the view would ratchet between the
+ * pinned and the clamped case; running past the end draws blank instead, which is
+ * the honest picture of having no prediction there. `section` sizes the window to
+ * the section being travelled, and when that section is longer than `maxSpanKm`
+ * it scrolls inside it and clamps at the boundaries with a peek, so the stop
+ * being braked for appears before it is reached but the section still reads as
+ * the unit.
  */
 export function windowFor(
 	km: number,
@@ -330,11 +336,11 @@ export function windowFor(
 	sections: Section[],
 	routeKm: number,
 	spanKm = 4,
-	anchor = 0.35,
+	anchor = 0.5,
 	maxSpanKm = 6
 ): [number, number] {
 	if (mode === 'whole') return [0, routeKm];
-	if (mode === 'follow') return slide(km, spanKm, anchor, routeKm);
+	if (mode === 'follow') return [km - spanKm * anchor, km + spanKm * (1 - anchor)];
 	const s = sectionAtKm(sections, km);
 	if (!s) return slide(km, spanKm, anchor, routeKm);
 	const len = s.km1 - s.km0;
