@@ -1,0 +1,171 @@
+import { describe, it, expect } from 'vitest';
+import {
+	cumulativeM,
+	decimate,
+	haversineM,
+	snapForward,
+	trimTrail,
+	buildFlyByState,
+	type Fix
+} from '$lib/utils/flybyCorridor';
+
+// The corridor is [where the device has been] ++ [where it is going], so these
+// cover the joins: cumulative distance, the forward snap that a doubling-back
+// route would otherwise break, and the trail window.
+
+/** A line of points heading east at roughly `stepM` spacing. */
+function line(n: number, stepM = 20, lon0 = 7.4, lat0 = 47.19): [number, number][] {
+	const dLon = stepM / (111320 * Math.cos((lat0 * Math.PI) / 180));
+	return Array.from({ length: n }, (_, i) => [lon0 + i * dLon, lat0] as [number, number]);
+}
+
+describe('haversineM', () => {
+	it('measures a known short hop', () => {
+		// 0.001 degrees of latitude is ~111 m anywhere.
+		expect(haversineM(7.4, 47.19, 7.4, 47.380)).toBeCloseTo(111, 0);
+	});
+});
+
+describe('cumulativeM', () => {
+	it('starts at zero and accumulates', () => {
+		const c = cumulativeM(line(4, 25));
+		expect(c[0]).toBe(0);
+		expect(c[3]).toBeCloseTo(75, 0);
+	});
+});
+
+describe('decimate', () => {
+	it('thins to the step while keeping both ends', () => {
+		const pts = line(101, 5); // 500 m at 5 m spacing
+		const d = decimate(pts, 15);
+		expect(d[0]).toEqual(pts[0]);
+		expect(d[d.length - 1]).toEqual(pts[pts.length - 1]);
+		expect(d.length).toBeLessThan(pts.length / 2);
+		// Every kept pair except the final one is at least a step apart, and no
+		// pair is more than two steps: nothing is dropped that carried distance.
+		for (let i = 1; i < d.length - 1; i++) {
+			const gap = haversineM(d[i - 1][0], d[i - 1][1], d[i][0], d[i][1]);
+			expect(gap).toBeGreaterThanOrEqual(15);
+			expect(gap).toBeLessThanOrEqual(30);
+		}
+	});
+
+	it('leaves a two-point line alone', () => {
+		const pts = line(2, 5);
+		expect(decimate(pts, 15)).toEqual(pts);
+	});
+});
+
+describe('snapForward', () => {
+	const coords = line(200, 20);
+	const cum = cumulativeM(coords);
+
+	it('finds the position on the corridor', () => {
+		const s = snapForward(coords, cum, coords[50][0], coords[50][1], 0);
+		expect(s.idx).toBe(50);
+		expect(s.km).toBeCloseTo(1.0, 2);
+		expect(s.offM).toBeLessThan(1);
+	});
+
+	it('does not jump back to an earlier pass of the same place', () => {
+		// A corridor that returns to its own start: naive nearest would snap home.
+		const there = line(100, 20);
+		const back = there.slice().reverse();
+		const loop = [...there, ...back];
+		const loopCum = cumulativeM(loop);
+		const atStartAgain = loop[loop.length - 1];
+		const s = snapForward(loop, loopCum, atStartAgain[0], atStartAgain[1], 150);
+		expect(s.idx).toBeGreaterThan(150);
+		expect(s.km).toBeGreaterThan(3);
+	});
+
+	it('reports how far off the corridor the fix is', () => {
+		const s = snapForward(coords, cum, coords[10][0], coords[10][1] + 0.002, 0);
+		expect(s.offM).toBeGreaterThan(150);
+	});
+});
+
+describe('trimTrail', () => {
+	const fixes: Fix[] = line(500, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 100, t: i }));
+
+	it('keeps only the last trail window', () => {
+		const t = trimTrail(fixes, 2); // 2 km of a 10 km track
+		const km = cumulativeM(t.map((f) => [f.lon, f.lat]));
+		expect(km[km.length - 1] / 1000).toBeLessThanOrEqual(2.05);
+		expect(km[km.length - 1] / 1000).toBeGreaterThan(1.9);
+		expect(t[t.length - 1]).toEqual(fixes[fixes.length - 1]);
+	});
+
+	it('keeps everything when the track is shorter than the window', () => {
+		expect(trimTrail(fixes.slice(0, 5), 6).length).toBe(5);
+	});
+});
+
+describe('buildFlyByState', () => {
+	const trail: Fix[] = line(100, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 90 + i * 0.1, t: i }));
+	const ahead = line(100, 20, 7.4 + 0.0265, 47.19); // continues past the trail
+
+	/** One route-stats position per 40 m, all mass in the 100-102 km/h bucket. */
+	function stubStats(routeKm: number) {
+		const edges = Array.from({ length: 96 }, (_, k) => k * 2);
+		const cdf = edges.map((_, k) => (k <= 50 ? 0 : 1));
+		const positions = Array.from({ length: Math.round((routeKm * 1000) / 40) }, (_, i) => ({
+			pos: i,
+			cum_km: (i * 40) / 1000,
+			n: 120,
+			t: 360,
+			cdf
+		}));
+		return { mode: 'speed', edges, cells_total: positions.length, cells_matched: positions.length, positions };
+	}
+
+	const fakeFetch = (async (_url: string, init?: RequestInit) => {
+		const body = JSON.parse(String(init?.body ?? '{}'));
+		const coords: [number, number][] = body.coords;
+		const cum = cumulativeM(coords);
+		return {
+			ok: true,
+			json: async () => stubStats(cum[cum.length - 1] / 1000)
+		};
+	}) as unknown as typeof fetch;
+
+	it('puts the device at the junction of trail and prediction', async () => {
+		const s = await buildFlyByState(trail, ahead, fakeFetch);
+		expect(s.error).toBeNull();
+		expect(s.corridor).not.toBeNull();
+		// The trail is 99 hops of 20 m.
+		expect(s.positionKm).toBeCloseTo(1.98, 2);
+		expect(s.predictionFromKm).toBeCloseTo(s.positionKm, 6);
+		expect(s.corridor!.routeKm).toBeGreaterThan(s.positionKm);
+	});
+
+	it('reports no prediction when there is none', async () => {
+		const s = await buildFlyByState(trail, [], fakeFetch);
+		expect(s.predictionFromKm).toBeNull();
+	});
+
+	it('carries the trail as distance-along and speed', async () => {
+		const s = await buildFlyByState(trail, ahead, fakeFetch);
+		expect(s.trail.length).toBe(trail.length);
+		expect(s.trail[0].km).toBe(0);
+		expect(s.trail[s.trail.length - 1].km).toBeCloseTo(s.positionKm, 6);
+		expect(s.speedKmh).toBeCloseTo(trail[trail.length - 1].kmh, 6);
+	});
+
+	it('refuses a corridor with nothing in it', async () => {
+		const s = await buildFlyByState([], [], fakeFetch);
+		expect(s.error).toBe('not enough track yet');
+		expect(s.corridor).toBeNull();
+	});
+
+	it('surfaces the endpoint error instead of drawing', async () => {
+		const failing = (async () => ({
+			ok: false,
+			status: 400,
+			json: async () => ({ error: 'Route too short' })
+		})) as unknown as typeof fetch;
+		const s = await buildFlyByState(trail, ahead, failing);
+		expect(s.error).toBe('Route too short');
+		expect(s.corridor).toBeNull();
+	});
+});

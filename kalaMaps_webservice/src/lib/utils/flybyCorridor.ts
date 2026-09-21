@@ -1,0 +1,202 @@
+/**
+ * Assembles the corridor the fly-by flies, for a device that is simply moving.
+ *
+ * The x-axis is distance along [where the device has been] ++ [where predict-path
+ * says it is going], so the device sits exactly at the junction and needs no
+ * planned route. Both halves are priced by one /api/route-stats call, the same
+ * endpoint the route-analysis page uses.
+ *
+ * Rebuild is gated on movement, not on a timer: REFRESH_M of travel is one POST,
+ * which at motorway speed is a request every few seconds and at a standstill is
+ * none at all. Between rebuilds the position advances along the corridor that is
+ * already loaded, by snapping forward from the previous index.
+ */
+import {
+	bakeStrip,
+	buildCorridor,
+	sectionsFromProfile,
+	type Corridor,
+	type Section
+} from '$lib/components/stats/flyby';
+import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+
+const EARTH_R = 6_371_000;
+/** Movement that triggers a rebuild of the corridor. */
+export const REFRESH_M = 250;
+/** How much of the device's own past to keep on the chart. */
+export const TRAIL_KM = 6;
+/** Minimum spacing of the coords posted: finer than this buys no extra cells. */
+export const COORD_STEP_M = 15;
+
+export interface Fix {
+	lon: number;
+	lat: number;
+	kmh: number;
+	t: number;
+}
+
+export interface FlyByState {
+	corridor: Corridor | null;
+	strip: HTMLCanvasElement | null;
+	sections: Section[];
+	positionKm: number;
+	speedKmh: number;
+	trail: { km: number; kmh: number }[];
+	predictionFromKm: number | null;
+	cellsMatched: number;
+	cellsTotal: number;
+	error: string | null;
+	/** The posted geometry and its cumulative metres, for snapping later fixes onto it. */
+	coords: [number, number][];
+	cumM: number[];
+}
+
+export function emptyState(): FlyByState {
+	return {
+		corridor: null,
+		strip: null,
+		sections: [],
+		positionKm: 0,
+		speedKmh: 0,
+		trail: [],
+		predictionFromKm: null,
+		cellsMatched: 0,
+		cellsTotal: 0,
+		error: null,
+		coords: [],
+		cumM: []
+	};
+}
+
+export function haversineM(lon1: number, lat1: number, lon2: number, lat2: number): number {
+	const p = Math.PI / 180;
+	const a =
+		Math.sin(((lat2 - lat1) * p) / 2) ** 2 +
+		Math.cos(lat1 * p) * Math.cos(lat2 * p) * Math.sin(((lon2 - lon1) * p) / 2) ** 2;
+	return 2 * EARTH_R * Math.asin(Math.sqrt(a));
+}
+
+/** Cumulative metres along a coords list, same length as the list. */
+export function cumulativeM(coords: [number, number][]): number[] {
+	const out = new Array<number>(coords.length).fill(0);
+	for (let i = 1; i < coords.length; i++)
+		out[i] =
+			out[i - 1] + haversineM(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+	return out;
+}
+
+/**
+ * Nearest point of the corridor to a position, searched forward from `fromIdx`.
+ *
+ * Scanning the whole corridor picks the wrong end of a route that doubles back on
+ * itself, and the position then jumps between the two passes. Travel is forward,
+ * so the search is too, with a small backward allowance for GPS scatter.
+ */
+export function snapForward(
+	coords: [number, number][],
+	cumM: number[],
+	lon: number,
+	lat: number,
+	fromIdx: number,
+	backTolerance = 12
+): { idx: number; km: number; offM: number } {
+	const start = Math.max(0, fromIdx - backTolerance);
+	let best = start;
+	let bestD = Infinity;
+	for (let i = start; i < coords.length; i++) {
+		const d = haversineM(coords[i][0], coords[i][1], lon, lat);
+		if (d < bestD) {
+			bestD = d;
+			best = i;
+		}
+	}
+	return { idx: best, km: cumM[best] / 1000, offM: bestD };
+}
+
+/** Drop coords closer together than `stepM`, keeping the first and the last. */
+export function decimate(coords: [number, number][], stepM = COORD_STEP_M): [number, number][] {
+	if (coords.length < 3) return coords.slice();
+	const out: [number, number][] = [coords[0]];
+	for (let i = 1; i < coords.length - 1; i++) {
+		const last = out[out.length - 1];
+		if (haversineM(last[0], last[1], coords[i][0], coords[i][1]) >= stepM) out.push(coords[i]);
+	}
+	out.push(coords[coords.length - 1]);
+	return out;
+}
+
+/** The most recent TRAIL_KM of fixes, oldest first. */
+export function trimTrail(fixes: Fix[], trailKm = TRAIL_KM): Fix[] {
+	let run = 0;
+	for (let i = fixes.length - 1; i > 0; i--) {
+		run += haversineM(fixes[i - 1].lon, fixes[i - 1].lat, fixes[i].lon, fixes[i].lat);
+		if (run > trailKm * 1000) return fixes.slice(i);
+	}
+	return fixes.slice();
+}
+
+interface RouteStatsSpeed {
+	mode: 'speed';
+	edges: number[];
+	cells_total: number;
+	cells_matched: number;
+	positions: SpeedPositionRow[];
+}
+
+/**
+ * One rebuild: trail ++ prediction → route-stats → corridor, strip and sections.
+ *
+ * `predictedPath` is future_path.js's segments in order; pass an empty array and
+ * the corridor is the trail alone, which is what a stationary device has.
+ */
+export async function buildFlyByState(
+	trail: Fix[],
+	predictedPath: [number, number][],
+	fetchImpl: typeof fetch = fetch
+): Promise<FlyByState> {
+	const state = emptyState();
+	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
+	const coords = decimate([...trailCoords, ...predictedPath]);
+	if (coords.length < 2) {
+		state.error = 'not enough track yet';
+		return state;
+	}
+
+	const res = await fetchImpl('/api/route-stats', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ coords, mode: 'speed' })
+	});
+	const payload: unknown = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		state.error = (payload as { error?: string }).error ?? `HTTP ${res.status}`;
+		return state;
+	}
+	const stats = payload as RouteStatsSpeed;
+
+	const cum = cumulativeM(coords);
+	state.coords = coords;
+	state.cumM = cum;
+	const routeKm = cum[cum.length - 1] / 1000;
+	if (!(routeKm > 0)) {
+		state.error = 'corridor has no length';
+		return state;
+	}
+
+	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
+	const corridor = buildCorridor(stats.positions, stats.edges, routeKm, undefined, maxKmh);
+	state.corridor = corridor;
+	state.strip = bakeStrip(corridor);
+	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM);
+	state.cellsMatched = stats.cells_matched;
+	state.cellsTotal = stats.cells_total;
+
+	// The device sits where the trail ends, which is where the prediction begins.
+	const trailCum = cumulativeM(trailCoords);
+	const posKm = trailCoords.length ? trailCum[trailCum.length - 1] / 1000 : 0;
+	state.positionKm = posKm;
+	state.predictionFromKm = predictedPath.length ? posKm : null;
+	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
+	state.trail = trail.map((f, i) => ({ km: trailCum[i] / 1000, kmh: f.kmh }));
+	return state;
+}

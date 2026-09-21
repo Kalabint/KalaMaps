@@ -1,0 +1,359 @@
+<script lang="ts">
+	/**
+	 * The route-analysis corridor as a window that moves with the device.
+	 *
+	 * Draws a slice of the baked strip per frame (one drawImage of a source rect),
+	 * with the corridor's p50 as a spine, the device's own recent speed over it, and
+	 * a band naming the section being travelled. The window eases toward its target
+	 * rather than snapping, so a section boundary reads as a camera move.
+	 *
+	 * Nothing is drawn ahead of the marker from the device's own run: live, that
+	 * data does not exist yet. Ahead is history (p50) and, when the caller supplies
+	 * one, the predicted path's corridor, which starts at `predictionFromKm`.
+	 */
+	import { onMount, onDestroy } from 'svelte';
+	import { sectionAtKm, windowFor, type Corridor, type Section } from '$lib/components/stats/flyby';
+
+	export let corridor: Corridor | null = null;
+	export let strip: HTMLCanvasElement | null = null;
+	export let sections: Section[] = [];
+	/** Live position as distance along the corridor, km. */
+	export let positionKm = 0;
+	export let speedKmh = 0;
+	/** The device's own recent fixes: distance along the corridor and speed. */
+	export let trail: { km: number; kmh: number }[] = [];
+	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
+	export let predictionFromKm: number | null = null;
+	export let mode: 'follow' | 'section' | 'whole' = 'section';
+	export let followSpanKm = 4;
+	export let height = 260;
+
+	const ML = 46;
+	const MR = 14;
+	const MT = 40;
+	const MB = 26;
+	const BAND_H = 22;
+	const ANCHOR = 0.35;
+
+	let wrap: HTMLDivElement | null = null;
+	let canvas: HTMLCanvasElement | null = null;
+	let ctx: CanvasRenderingContext2D | null = null;
+	let raf = 0;
+	let last = 0;
+	let km0 = 0;
+	let km1 = 1;
+	let settled = false;
+	let hoverKm: number | null = null;
+
+	$: routeKm = corridor?.routeKm ?? 0;
+	$: topKmh = corridor?.topKmh ?? 1;
+	$: colM = corridor?.colM ?? 20;
+
+	const colOf = (km: number) =>
+		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
+	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
+
+	// A new corridor (or a mode change) lands on its window instead of easing in
+	// from whatever the previous one was showing.
+	$: if (corridor && mode) settled = false;
+
+	function frame(ts: number) {
+		raf = requestAnimationFrame(frame);
+		const dt = last ? Math.min(0.25, (ts - last) / 1000) : 0;
+		last = ts;
+		if (!corridor) return;
+		const [t0, t1] = windowFor(positionKm, mode, sections, routeKm, followSpanKm, ANCHOR);
+		const u = settled ? Math.min(1, dt * 6) : 1;
+		km0 = lerp(km0, t0, u);
+		km1 = lerp(km1, t1, u);
+		settled = true;
+		draw();
+	}
+
+	function draw() {
+		if (!canvas || !ctx || !wrap || !corridor) return;
+		const dpr = window.devicePixelRatio || 1;
+		const cssW = wrap.clientWidth || 300;
+		const cssH = height;
+		if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+			canvas.width = Math.round(cssW * dpr);
+			canvas.height = Math.round(cssH * dpr);
+		}
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+		const px = ML;
+		const py = MT;
+		const pw = Math.max(20, cssW - ML - MR);
+		const ph = Math.max(20, cssH - MT - MB);
+		const span = km1 - km0 || 1;
+		const X = (km: number) => px + ((km - km0) / span) * pw;
+		const Y = (v: number) => py + ph * (1 - v / topKmh);
+
+		ctx.fillStyle = '#1e1e1e';
+		ctx.fillRect(0, 0, cssW, cssH);
+
+		if (strip) {
+			const c0 = (km0 / routeKm) * corridor.grid.nCols;
+			const c1 = (km1 / routeKm) * corridor.grid.nCols;
+			const sx = Math.max(0, c0);
+			const sw = Math.min(corridor.grid.nCols, c1) - sx;
+			if (sw > 0) {
+				const dx = px + ((sx - c0) / (c1 - c0)) * pw;
+				const dw = (sw / (c1 - c0)) * pw;
+				ctx.imageSmoothingEnabled = dw < sw;
+				ctx.drawImage(strip, sx, 0, sw, corridor.grid.nRows, dx, py, dw, ph);
+				ctx.imageSmoothingEnabled = true;
+			}
+		}
+
+		const nx = Math.max(px, Math.min(px + pw, X(positionKm)));
+		ctx.fillStyle = 'rgba(10,10,12,0.42)';
+		ctx.fillRect(px, py, nx - px, ph);
+
+		// Section band: the one being travelled is lit, its neighbours are stubs.
+		const here = sectionAtKm(sections, positionKm);
+		const bandY = py - BAND_H - 6;
+		sections.forEach((s, i) => {
+			if (s.km1 <= km0 || s.km0 >= km1) return;
+			const x0 = Math.max(px, X(s.km0));
+			const x1 = Math.min(px + pw, X(s.km1));
+			const cur = here != null && s.c0 === here.c0;
+			ctx!.fillStyle = cur ? 'rgba(74,144,226,0.30)' : 'rgba(120,130,145,0.16)';
+			ctx!.fillRect(x0, bandY, x1 - x0, BAND_H);
+			if (cur) {
+				// Progress through the section, not through its visible part: a long
+				// section is clipped by the window and the two differ.
+				const frac = Math.max(0, Math.min(1, (positionKm - s.km0) / Math.max(s.km1 - s.km0, 1e-6)));
+				ctx!.fillStyle = 'rgba(74,144,226,0.55)';
+				ctx!.fillRect(x0, bandY + BAND_H - 3, (x1 - x0) * frac, 3);
+			}
+			ctx!.strokeStyle = cur ? 'rgba(74,144,226,0.9)' : 'rgba(120,130,145,0.35)';
+			ctx!.lineWidth = 1;
+			ctx!.strokeRect(x0 + 0.5, bandY + 0.5, x1 - x0 - 1, BAND_H - 1);
+			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · ${s.kind} ${s.vmax}`;
+			ctx!.font = cur ? '600 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
+			ctx!.fillStyle = cur ? '#cfe3fb' : '#8a93a1';
+			ctx!.textAlign = 'center';
+			ctx!.textBaseline = 'middle';
+			if (x1 - x0 > ctx!.measureText(label).width + 14)
+				ctx!.fillText(label, (x0 + x1) / 2, bandY + BAND_H / 2);
+			else if (x1 - x0 > 30) ctx!.fillText(String(i + 1), (x0 + x1) / 2, bandY + BAND_H / 2);
+		});
+
+		ctx.font = '11px system-ui, sans-serif';
+		for (const s of sections) {
+			for (const k of [s.km0, s.km1]) {
+				if (k <= km0 || k >= km1) continue;
+				ctx.strokeStyle = 'rgba(240,166,64,0.55)';
+				ctx.lineWidth = 1;
+				ctx.setLineDash([4, 4]);
+				ctx.beginPath();
+				ctx.moveTo(X(k), py);
+				ctx.lineTo(X(k), py + ph);
+				ctx.stroke();
+				ctx.setLineDash([]);
+				ctx.fillStyle = 'rgba(240,166,64,0.9)';
+				ctx.textAlign = 'left';
+				ctx.textBaseline = 'top';
+				ctx.fillText(`${k.toFixed(1)} km`, X(k) + 4, py + 3);
+			}
+		}
+
+		// The corridor's own p50: the spine your line is read against. Broken where
+		// there is no history rather than bridged across the hole.
+		ctx.strokeStyle = 'rgba(127,212,232,0.75)';
+		ctx.lineWidth = 1.3;
+		ctx.setLineDash([4, 3]);
+		ctx.beginPath();
+		let started = false;
+		for (let c = colOf(km0); c <= colOf(km1); c++) {
+			if (corridor.stats.n[c] === 0) {
+				started = false;
+				continue;
+			}
+			const x = X(((c + 0.5) * colM) / 1000);
+			const y = Y(corridor.stats.p50[c]);
+			if (!started) {
+				ctx.moveTo(x, y);
+				started = true;
+			} else ctx.lineTo(x, y);
+		}
+		ctx.stroke();
+		ctx.setLineDash([]);
+
+		if (predictionFromKm != null && predictionFromKm > km0 && predictionFromKm < km1) {
+			ctx.strokeStyle = 'rgba(240,166,64,0.75)';
+			ctx.lineWidth = 1.2;
+			ctx.setLineDash([2, 4]);
+			ctx.beginPath();
+			ctx.moveTo(X(predictionFromKm), py);
+			ctx.lineTo(X(predictionFromKm), py + ph);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.fillStyle = 'rgba(240,166,64,0.9)';
+			ctx.textAlign = 'left';
+			ctx.textBaseline = 'bottom';
+			ctx.fillText('predicted from here', X(predictionFromKm) + 4, py + ph - 6);
+		}
+
+		ctx.strokeStyle = '#fff';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		let drawn = false;
+		for (const p of trail) {
+			if (p.km < km0 - 0.2 || p.km > positionKm) continue;
+			const x = X(p.km);
+			const y = Y(p.kmh);
+			if (!drawn) {
+				ctx.moveTo(x, y);
+				drawn = true;
+			} else ctx.lineTo(x, y);
+		}
+		if (drawn) ctx.lineTo(X(positionKm), Y(speedKmh));
+		ctx.stroke();
+
+		ctx.fillStyle = '#fff';
+		ctx.beginPath();
+		ctx.arc(X(positionKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(0,0,0,.8)';
+		ctx.lineWidth = 1.2;
+		ctx.stroke();
+
+		ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+		ctx.lineWidth = 1;
+		ctx.beginPath();
+		ctx.moveTo(nx, py);
+		ctx.lineTo(nx, py + ph);
+		ctx.stroke();
+
+		if (hoverKm != null && hoverKm > km0 && hoverKm < km1) {
+			ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+			ctx.setLineDash([2, 3]);
+			ctx.beginPath();
+			ctx.moveTo(X(hoverKm), py);
+			ctx.lineTo(X(hoverKm), py + ph);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+
+		ctx.strokeStyle = '#555';
+		ctx.fillStyle = '#9e9e9e';
+		ctx.lineWidth = 1;
+		ctx.font = '10px system-ui, sans-serif';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'top';
+		const step =
+			span > 30 ? 10 : span > 12 ? 5 : span > 6 ? 2 : span > 2.5 ? 1 : span > 1 ? 0.5 : 0.2;
+		for (let k = Math.ceil(km0 / step) * step; k < km1; k += step) {
+			const x = X(k);
+			ctx.beginPath();
+			ctx.moveTo(x, py + ph);
+			ctx.lineTo(x, py + ph + 3);
+			ctx.stroke();
+			ctx.fillText(step < 1 ? k.toFixed(1) : String(Math.round(k)), x, py + ph + 5);
+		}
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+		for (let v = 0; v <= topKmh; v += 40) {
+			const y = Y(v);
+			ctx.beginPath();
+			ctx.moveTo(px - 3, y);
+			ctx.lineTo(px, y);
+			ctx.stroke();
+			ctx.fillText(String(v), px - 5, y);
+		}
+		ctx.save();
+		ctx.translate(12, py + ph / 2);
+		ctx.rotate(-Math.PI / 2);
+		ctx.textAlign = 'center';
+		ctx.fillText('km/h', 0, 0);
+		ctx.restore();
+	}
+
+	function onMove(e: PointerEvent) {
+		if (!canvas || !corridor) return;
+		const r = canvas.getBoundingClientRect();
+		const pw = r.width - ML - MR;
+		const u = (e.clientX - r.left - ML) / pw;
+		hoverKm = u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
+	}
+
+	onMount(() => {
+		if (!canvas) return;
+		ctx = canvas.getContext('2d');
+		raf = requestAnimationFrame(frame);
+	});
+	onDestroy(() => {
+		if (raf) cancelAnimationFrame(raf);
+	});
+
+	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
+</script>
+
+<div class="flyby" bind:this={wrap}>
+	<canvas
+		bind:this={canvas}
+		style="height: {height}px"
+		on:pointermove={onMove}
+		on:pointerleave={() => (hoverKm = null)}
+	></canvas>
+	{#if hoverKm != null && hoverCol != null && corridor}
+		<div class="tip">
+			<b>{hoverKm.toFixed(2)} km</b>
+			{#if corridor.stats.n[hoverCol] > 0}
+				<span class="k">p10/p50/p90</span>
+				<b
+					>{corridor.stats.p10[hoverCol].toFixed(0)} / {corridor.stats.p50[hoverCol].toFixed(0)} / {corridor.stats.p90[
+						hoverCol
+					].toFixed(0)}</b
+				>
+				km/h
+				<span class="k">· n</span> <b>{corridor.stats.n[hoverCol].toLocaleString()}</b>
+			{:else}
+				<span class="k">no traversal history at this position</span>
+			{/if}
+		</div>
+	{/if}
+	{#if !corridor}
+		<p class="hint">No corridor yet: follow a device, or plan a route.</p>
+	{/if}
+</div>
+
+<style>
+	.flyby {
+		position: relative;
+		width: 100%;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		border-radius: 4px;
+		background: #1e1e1e;
+	}
+	.tip {
+		position: absolute;
+		left: 52px;
+		bottom: 34px;
+		pointer-events: none;
+		background: rgba(8, 8, 10, 0.94);
+		border: 1px solid #3a3a3a;
+		border-radius: 4px;
+		padding: 4px 8px;
+		font-size: 11.5px;
+		white-space: nowrap;
+	}
+	.tip .k {
+		color: #666;
+	}
+	.hint {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		margin: 0;
+		color: #888;
+		font-size: 12px;
+	}
+</style>

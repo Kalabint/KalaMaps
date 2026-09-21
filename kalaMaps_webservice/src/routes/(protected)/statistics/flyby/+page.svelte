@@ -1,0 +1,310 @@
+<script lang="ts">
+	/**
+	 * Fly-by: the route-analysis corridor, windowed on a device that is moving.
+	 *
+	 * No planned route is needed. The corridor is the device's own recent track
+	 * joined to /api/predict-path's forward integration, priced by one
+	 * /api/route-stats call and rebuilt every REFRESH_M of movement. Between
+	 * rebuilds the marker advances by snapping each fix onto the corridor already
+	 * loaded, so the chart moves at fix rate while the network work stays rare.
+	 */
+	import { onMount, onDestroy } from 'svelte';
+	import { browser } from '$app/environment';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
+	import { percentileOfSpeed } from '$lib/components/stats/flyby';
+	import { LiveData, followDevice, futurePathData } from '$lib/stores/shared';
+	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
+	import { updateFuturePath } from '$lib/utils/future_path.js';
+	import {
+		buildFlyByState,
+		emptyState,
+		haversineM,
+		snapForward,
+		trimTrail,
+		REFRESH_M,
+		type Fix
+	} from '$lib/utils/flybyCorridor';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
+
+	let mode: 'section' | 'follow' | 'whole' = 'section';
+	let state = emptyState();
+	let building = false;
+	let fixes: Fix[] = [];
+	let lastBuiltAt: Fix | null = null;
+	let snapIdx = 0;
+	let offRouteM = 0;
+	let lastFixT = 0;
+
+	$: positions = $LiveData.positions;
+	$: deviceIds = Object.keys(positions)
+		.map(Number)
+		.sort((a, b) => a - b);
+	$: if (browser && $followDevice === null && deviceIds.length) followDevice.set(deviceIds[0]);
+
+	// Each live tick: remember the fix, keep the prediction warm, then either
+	// advance along the corridor or rebuild it.
+	$: if (browser && $LiveData && $followDevice !== null) onTick($followDevice);
+
+	function onTick(deviceId: number) {
+		const p = positions[deviceId];
+		if (!p || p.longitude == null || p.latitude == null) return;
+		const t = p.fixTime ? Date.parse(p.fixTime) : Date.now();
+		if (t === lastFixT) return;
+		lastFixT = t;
+
+		const fix: Fix = {
+			lon: p.longitude,
+			lat: p.latitude,
+			kmh: (p.speed ?? 0) * KNOTS_TO_KMH,
+			t
+		};
+		fixes = trimTrail([...fixes, fix]);
+
+		updateFuturePath({
+			longitude: p.longitude,
+			latitude: p.latitude,
+			course: p.course,
+			speed: p.speed
+		});
+
+		const moved = lastBuiltAt
+			? haversineM(lastBuiltAt.lon, lastBuiltAt.lat, fix.lon, fix.lat)
+			: Infinity;
+		if (!building && (state.corridor === null || moved >= REFRESH_M)) {
+			void rebuild(fix);
+		} else if (state.corridor) {
+			const s = snapForward(state.coords, state.cumM, fix.lon, fix.lat, snapIdx);
+			snapIdx = s.idx;
+			offRouteM = s.offM;
+			state = { ...state, positionKm: s.km, speedKmh: fix.kmh };
+		}
+	}
+
+	async function rebuild(fix: Fix) {
+		building = true;
+		try {
+			// future_path.js stores segments as [from, to] pairs; the path is their
+			// starts plus the final end.
+			const segs = $futurePathData;
+			const ahead: [number, number][] = segs.length
+				? [
+						...segs.map((s) => [s.path[0][0], s.path[0][1]] as [number, number]),
+						[segs[segs.length - 1].path[1][0], segs[segs.length - 1].path[1][1]] as [number, number]
+					]
+				: [];
+			const next = await buildFlyByState(trimTrail(fixes), ahead);
+			if (next.corridor || next.error) {
+				state = next;
+				lastBuiltAt = fix;
+				snapIdx = Math.max(0, next.coords.length - ahead.length - 1);
+			}
+		} finally {
+			building = false;
+		}
+	}
+
+	$: col = state.corridor
+		? Math.max(
+				0,
+				Math.min(
+					state.corridor.grid.nCols - 1,
+					Math.floor((state.positionKm * 1000) / state.corridor.colM)
+				)
+			)
+		: 0;
+	$: hasHistory = state.corridor ? state.corridor.stats.n[col] > 0 : false;
+	$: p50Here = state.corridor && hasHistory ? state.corridor.stats.p50[col] : null;
+	// Rank against the corridor from p10/p50/p90 rather than the CDF: the response
+	// is not kept once the strip is baked, and three points place a speed well
+	// enough to say faster or slower than usual.
+	$: rank =
+		state.corridor && hasHistory
+			? percentileOfSpeed(
+					[0, 0.1, 0.5, 0.9, 1],
+					[
+						0,
+						state.corridor.stats.p10[col],
+						state.corridor.stats.p50[col],
+						state.corridor.stats.p90[col],
+						state.corridor.topKmh
+					],
+					state.speedKmh
+				)
+			: null;
+
+	onMount(() => {
+		openTRCWebSocket();
+	});
+	onDestroy(() => {
+		if (browser) followDevice.set(null);
+	});
+</script>
+
+<svelte:head>
+	<title>KalaMaps - Statistics · Fly-by</title>
+</svelte:head>
+
+<div class="page">
+	<div class="bar">
+		<div class="group">
+			<span class="lbl">Device</span>
+			<select bind:value={$followDevice}>
+				{#each deviceIds as id (id)}
+					<option value={id}>{$LiveData.devices?.[id]?.name ?? `device ${id}`}</option>
+				{/each}
+			</select>
+		</div>
+		<div class="group">
+			<span class="lbl">Window</span>
+			<button class:active={mode === 'section'} on:click={() => (mode = 'section')}>Section</button>
+			<button class:active={mode === 'follow'} on:click={() => (mode = 'follow')}>Follow</button>
+			<button class:active={mode === 'whole'} on:click={() => (mode = 'whole')}>Whole</button>
+		</div>
+		<div class="group muted">
+			{#if state.error}
+				<span class="err">{state.error}</span>
+			{:else if state.corridor}
+				<span>{state.cellsMatched} / {state.cellsTotal} cells have history</span>
+				<span>· corridor {state.corridor.routeKm.toFixed(1)} km</span>
+				{#if offRouteM > 60}<span class="err">· {offRouteM.toFixed(0)} m off corridor</span>{/if}
+				{#if building}<span>· rebuilding</span>{/if}
+			{:else}
+				<span>waiting for fixes…</span>
+			{/if}
+		</div>
+	</div>
+
+	<FlyByPanel
+		corridor={state.corridor}
+		strip={state.strip}
+		sections={state.sections}
+		positionKm={state.positionKm}
+		speedKmh={state.speedKmh}
+		trail={state.trail}
+		predictionFromKm={state.predictionFromKm}
+		{mode}
+		height={300}
+	/>
+
+	<div class="readout">
+		<div class="ro">
+			<span class="k">Speed</span><span class="v"
+				>{Math.round(state.speedKmh)} <small>km/h</small></span
+			>
+		</div>
+		<div class="ro">
+			<span class="k">vs corridor</span>
+			<span class="v">
+				{#if rank != null && p50Here != null}
+					p{Math.round(rank * 100)} <small>· p50 {Math.round(p50Here)}</small>
+				{:else}
+					<small>no history here</small>
+				{/if}
+			</span>
+		</div>
+		<div class="ro">
+			<span class="k">Sections</span><span class="v">{state.sections.length}</span>
+		</div>
+		<div class="ro">
+			<span class="k">Ahead</span>
+			<span class="v">
+				{#if state.predictionFromKm != null && state.corridor}
+					{(state.corridor.routeKm - state.predictionFromKm).toFixed(1)}
+					<small>km predicted</small>
+				{:else}
+					<small>track only</small>
+				{/if}
+			</span>
+		</div>
+	</div>
+
+	<div class="nav">
+		<BottomMenu />
+	</div>
+</div>
+
+<style>
+	.page {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding: 10px;
+		height: 100%;
+		background: #161616;
+		color: #ddd;
+		font:
+			13px/1.45 system-ui,
+			sans-serif;
+	}
+	.bar {
+		display: flex;
+		gap: 14px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+	.group {
+		display: flex;
+		gap: 4px;
+		align-items: center;
+	}
+	.lbl {
+		color: #666;
+		font-size: 11px;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.muted {
+		color: #888;
+		font-size: 12px;
+		gap: 6px;
+	}
+	.err {
+		color: #f87171;
+	}
+	button,
+	select {
+		background: #2a2a2a;
+		color: #ccc;
+		border: 1px solid #444;
+		border-radius: 4px;
+		padding: 4px 9px;
+		font-size: 12px;
+		cursor: pointer;
+		font-family: inherit;
+	}
+	button.active {
+		background: #4a90e2;
+		border-color: #4a90e2;
+		color: #fff;
+	}
+	.readout {
+		display: flex;
+		gap: 18px;
+		background: #1e1e1e;
+		border-radius: 5px;
+		padding: 8px 12px;
+	}
+	.ro {
+		display: flex;
+		flex-direction: column;
+		min-width: 90px;
+	}
+	.ro .k {
+		color: #666;
+		font-size: 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+	}
+	.ro .v {
+		font-size: 16px;
+		font-variant-numeric: tabular-nums;
+	}
+	.ro .v small {
+		font-size: 11px;
+		color: #888;
+	}
+	.nav {
+		margin-top: auto;
+	}
+</style>

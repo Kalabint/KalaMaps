@@ -1,0 +1,358 @@
+// Pure transforms for the fly-by: the same corridor route-analysis draws whole,
+// prepared so a window of it can be drawn per frame. No DOM here except the strip
+// bake, which needs a canvas to hand back; the maths is testable without one.
+//
+// Resolution is fixed in metres per column here, not capped at a column count as
+// in buildSpeedGrid: a window zoomed to 1 km needs columns finer than the whole
+// route divided by MAX_COLUMNS. Bucket masses, unit-max normalization and the
+// nearest-position mapping (−1 for a gap) come from routeChart unchanged.
+
+import {
+	GAP_FACTOR,
+	mapColumnsToPositions,
+	normalizeToUnitMax,
+	speedBucketMasses,
+	type Grid,
+	type SpeedPositionRow
+} from './routeChart';
+import { turboColor } from '$lib/utils/colormap';
+
+/** Metres of route per grid column. res-12 cells are ~19 m across. */
+export const DEFAULT_COL_M = 20;
+/** Guard against a pathological route/resolution pair building a huge canvas. */
+export const MAX_STRIP_COLUMNS = 20000;
+
+export interface ColumnStats {
+	/** Speed at the 10th/50th/90th percentile of the column's distribution, km/h. */
+	p10: Float32Array;
+	p50: Float32Array;
+	p90: Float32Array;
+	/** Fixes behind the column's distribution; 0 = no history, drawn as a gap. */
+	n: Int32Array;
+}
+
+export interface Corridor {
+	grid: Grid;
+	stats: ColumnStats;
+	colM: number;
+	routeKm: number;
+	/** Top of the speed axis this grid's rows span, km/h. */
+	topKmh: number;
+}
+
+export function columnCountAt(routeKm: number, colM: number): number {
+	return Math.max(1, Math.min(MAX_STRIP_COLUMNS, Math.round((routeKm * 1000) / colM)));
+}
+
+/** Speed at quantile q of a monotone CDF sampled at `edges`, by linear interpolation. */
+export function speedAtQuantile(cdf: number[], edges: number[], q: number): number {
+	const last = cdf[cdf.length - 1];
+	if (!(last > 0)) return 0;
+	const target = q * last;
+	for (let k = 1; k < cdf.length; k++) {
+		if (cdf[k] >= target) {
+			const span = cdf[k] - cdf[k - 1];
+			const f = span > 0 ? (target - cdf[k - 1]) / span : 0;
+			return edges[k - 1] + (edges[k] - edges[k - 1]) * f;
+		}
+	}
+	return edges[edges.length - 1];
+}
+
+/** Where a speed falls in the column's own distribution, 0..1; null with no history. */
+export function percentileOfSpeed(cdf: number[], edges: number[], kmh: number): number | null {
+	const last = cdf[cdf.length - 1];
+	if (!(last > 0)) return null;
+	if (kmh <= edges[0]) return 0;
+	for (let k = 1; k < edges.length; k++) {
+		if (kmh <= edges[k]) {
+			const f = (kmh - edges[k - 1]) / (edges[k] - edges[k - 1]);
+			return (cdf[k - 1] + (cdf[k] - cdf[k - 1]) * f) / last;
+		}
+	}
+	return 1;
+}
+
+/**
+ * mode=speed response → a corridor at a fixed metres-per-column resolution.
+ *
+ * Rows are cropped to the top of the traffic (p99.5 of the per-column p90, floored
+ * by `floorKmh` so the device's own fastest moment stays on the axis). Keeping the
+ * full 0..190 axis spends a third of the chart on buckets nothing ever occupied.
+ */
+export function buildCorridor(
+	positions: SpeedPositionRow[],
+	edges: number[],
+	routeKm: number,
+	colM: number = DEFAULT_COL_M,
+	floorKmh = 0
+): Corridor {
+	const nCols = columnCountAt(routeKm, colM);
+	const nRowsFull = edges.length - 1;
+	const cumKm = positions.map((p) => p.cum_km);
+	const maxGapKm = (routeKm / nCols) * GAP_FACTOR;
+	const colToPos = mapColumnsToPositions(cumKm, routeKm, nCols, maxGapKm);
+
+	const stats: ColumnStats = {
+		p10: new Float32Array(nCols),
+		p50: new Float32Array(nCols),
+		p90: new Float32Array(nCols),
+		n: new Int32Array(nCols)
+	};
+	const masses = new Map<number, Float64Array>();
+	const quants = new Map<number, [number, number, number]>();
+	for (let c = 0; c < nCols; c++) {
+		const p = colToPos[c];
+		if (p < 0) continue;
+		if (!masses.has(p)) {
+			masses.set(p, normalizeToUnitMax(speedBucketMasses(positions[p].cdf, edges)));
+			quants.set(p, [
+				speedAtQuantile(positions[p].cdf, edges, 0.1),
+				speedAtQuantile(positions[p].cdf, edges, 0.5),
+				speedAtQuantile(positions[p].cdf, edges, 0.9)
+			]);
+		}
+		const q = quants.get(p)!;
+		stats.p10[c] = q[0];
+		stats.p50[c] = q[1];
+		stats.p90[c] = q[2];
+		stats.n[c] = positions[p].n;
+	}
+
+	let hi = floorKmh;
+	const seen: number[] = [];
+	for (let c = 0; c < nCols; c++) if (stats.p90[c] > 0) seen.push(stats.p90[c]);
+	if (seen.length) {
+		seen.sort((a, b) => a - b);
+		hi = Math.max(hi, seen[Math.min(seen.length - 1, Math.floor(seen.length * 0.995))]);
+	}
+	// The axis stops at the smallest edge at or above the traffic top, so the last
+	// row is the bucket that target falls inside and not the one after it.
+	const target = hi * 1.06;
+	let topRow = nRowsFull - 1;
+	for (let k = 1; k < edges.length; k++) {
+		if (edges[k] >= target) {
+			topRow = Math.min(nRowsFull - 1, k - 1);
+			break;
+		}
+	}
+	topRow = Math.max(3, topRow);
+	const nRows = topRow + 1;
+
+	const values = new Float32Array(nRows * nCols);
+	for (let c = 0; c < nCols; c++) {
+		const p = colToPos[c];
+		if (p < 0) continue;
+		const col = masses.get(p)!;
+		for (let r = 0; r < nRows; r++) values[r * nCols + c] = col[r];
+	}
+
+	return {
+		grid: { values, nCols, nRows },
+		stats,
+		colM,
+		routeKm,
+		topKmh: edges[Math.min(topRow + 1, edges.length - 1)]
+	};
+}
+
+/**
+ * Corridor → an offscreen strip, turbo applied once. A frame is then one
+ * drawImage of a source rect rather than per-frame ImageData work, which is what
+ * keeps the fly-by smooth while the window eases.
+ *
+ * Row 0 of the grid is 0 km/h and row 0 of the image is the top, so the rows are
+ * emitted upside down. Empty columns take the panel background, not a colour, so
+ * a corridor with no history stays a hole.
+ */
+export function bakeStrip(
+	corridor: Corridor,
+	background: [number, number, number] = [30, 30, 30]
+): HTMLCanvasElement {
+	const { values, nCols, nRows } = corridor.grid;
+	const canvas = document.createElement('canvas');
+	canvas.width = nCols;
+	canvas.height = nRows;
+	const ctx = canvas.getContext('2d');
+	if (!ctx) return canvas;
+	const img = ctx.createImageData(nCols, nRows);
+	for (let r = 0; r < nRows; r++) {
+		const py = nRows - 1 - r;
+		for (let c = 0; c < nCols; c++) {
+			const v = values[r * nCols + c];
+			const o = (py * nCols + c) * 4;
+			if (v > 0) {
+				const [cr, cg, cb] = turboColor(v);
+				img.data[o] = cr;
+				img.data[o + 1] = cg;
+				img.data[o + 2] = cb;
+			} else {
+				img.data[o] = background[0];
+				img.data[o + 1] = background[1];
+				img.data[o + 2] = background[2];
+			}
+			img.data[o + 3] = 255;
+		}
+	}
+	ctx.putImageData(img, 0, 0);
+	return canvas;
+}
+
+export interface Section {
+	/** Column range, half-open. */
+	c0: number;
+	c1: number;
+	km0: number;
+	km1: number;
+	/** Fastest smoothed p50 inside the section, km/h. */
+	vmax: number;
+	kind: 'fast' | 'mid' | 'slow';
+}
+
+export interface SectionOptions {
+	slowKmh?: number;
+	minSlowM?: number;
+	minSectionM?: number;
+	smoothM?: number;
+}
+
+/**
+ * Sections from the corridor's own history: the spans between its slowdowns.
+ *
+ * With a planned route these are OSRM's steps, turn to turn. Without one there is
+ * no step list, and the corridor still has structure: stations, junctions and
+ * stops show up as runs where the historical p50 drops. Derived from history and
+ * not from the run in progress, so a late journey does not move its own sections.
+ *
+ * NO HISTORY IS NOT SLOW. Columns with n = 0 carry no distribution, so their p50
+ * reads 0; counting those as slow turns a GPS-less tunnel into a station. They are
+ * excluded from the smoothing window and from the threshold, leaving the hole to
+ * be drawn as a hole.
+ */
+export function sectionsFromProfile(
+	p50: ArrayLike<number>,
+	n: ArrayLike<number>,
+	colM: number,
+	opts: SectionOptions = {}
+): Section[] {
+	const slowKmh = opts.slowKmh ?? 35;
+	const minSlowM = opts.minSlowM ?? 120;
+	const minSectionM = opts.minSectionM ?? 900;
+	const smoothM = opts.smoothM ?? 200;
+	const len = p50.length;
+	if (len === 0) return [];
+
+	const half = Math.max(1, Math.round(smoothM / colM / 2));
+	const sm = new Float64Array(len);
+	const known = new Float64Array(len);
+	for (let i = 0; i < len; i++) {
+		let sum = 0;
+		let cnt = 0;
+		for (let j = Math.max(0, i - half); j <= Math.min(len - 1, i + half); j++) {
+			if (n[j] > 0) {
+				sum += p50[j];
+				cnt++;
+			}
+		}
+		sm[i] = cnt > 0 ? sum / cnt : 0;
+		known[i] = cnt;
+	}
+
+	const bounds: number[] = [0];
+	for (let i = 0; i < len; ) {
+		if (known[i] > 0 && sm[i] < slowKmh) {
+			let j = i;
+			while (j < len && known[j] > 0 && sm[j] < slowKmh) j++;
+			if ((j - i) * colM >= minSlowM) bounds.push(Math.floor((i + j) / 2));
+			i = j;
+		} else i++;
+	}
+	bounds.push(len);
+
+	const kept = [bounds[0]];
+	for (let k = 1; k < bounds.length; k++) {
+		const b = bounds[k];
+		if ((b - kept[kept.length - 1]) * colM >= minSectionM || k === bounds.length - 1) kept.push(b);
+	}
+
+	const out: Section[] = [];
+	for (let k = 0; k + 1 < kept.length; k++) {
+		const c0 = kept[k];
+		const c1 = kept[k + 1];
+		if (c1 <= c0) continue;
+		let vmax = 0;
+		for (let i = c0; i < c1; i++) if (sm[i] > vmax) vmax = sm[i];
+		out.push({
+			c0,
+			c1,
+			km0: (c0 * colM) / 1000,
+			km1: (c1 * colM) / 1000,
+			vmax: Math.round(vmax),
+			kind: vmax >= 90 ? 'fast' : vmax >= 45 ? 'mid' : 'slow'
+		});
+	}
+	return out;
+}
+
+export function sectionAtKm(sections: Section[], km: number): Section | null {
+	if (!sections.length) return null;
+	for (const s of sections) if (km >= s.km0 && km < s.km1) return s;
+	return km < sections[0].km0 ? sections[0] : sections[sections.length - 1];
+}
+
+/**
+ * A span of `spanKm` holding `km` at `anchor`, kept inside the corridor.
+ *
+ * The corridor is short at the start of a journey and again after a stop (it is
+ * the trail plus one prediction horizon), so an unclamped span spends most of the
+ * canvas on nothing. Shorter than the span, the whole corridor is the window.
+ */
+function slide(km: number, spanKm: number, anchor: number, routeKm: number): [number, number] {
+	if (routeKm <= spanKm) return [0, routeKm];
+	let k0 = km - spanKm * anchor;
+	if (k0 < 0) k0 = 0;
+	if (k0 + spanKm > routeKm) k0 = routeKm - spanKm;
+	return [k0, k0 + spanKm];
+}
+
+/**
+ * The window the fly-by draws, in km along the corridor.
+ *
+ * `follow` is a fixed span anchored so more route is ahead than behind, the nav
+ * convention. `section` sizes the window to the section being travelled, and when
+ * that section is longer than `maxSpanKm` it scrolls inside it and clamps at the
+ * boundaries with a peek, so the stop being braked for appears before it is
+ * reached but the section still reads as the unit.
+ */
+export function windowFor(
+	km: number,
+	mode: 'follow' | 'section' | 'whole',
+	sections: Section[],
+	routeKm: number,
+	spanKm = 4,
+	anchor = 0.35,
+	maxSpanKm = 6
+): [number, number] {
+	if (mode === 'whole') return [0, routeKm];
+	if (mode === 'follow') return slide(km, spanKm, anchor, routeKm);
+	const s = sectionAtKm(sections, km);
+	if (!s) return slide(km, spanKm, anchor, routeKm);
+	const len = s.km1 - s.km0;
+	if (len <= maxSpanKm) {
+		const pad = Math.max(0.05 * len, 0.08);
+		return [s.km0 - pad, s.km1 + pad];
+	}
+	const span = maxSpanKm;
+	const peek = span * 0.18;
+	let k0 = km - span * anchor;
+	let k1 = k0 + span;
+	if (k0 < s.km0 - peek) {
+		k0 = s.km0 - peek;
+		k1 = k0 + span;
+	}
+	if (k1 > s.km1 + peek) {
+		k1 = s.km1 + peek;
+		k0 = k1 - span;
+	}
+	return [k0, k1];
+}
