@@ -26,6 +26,9 @@
 		type Fix
 	} from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import type { FrontendDevice } from '../../layout-helpers';
+
+	export let data: { authorizedDevices?: FrontendDevice[] };
 
 	let mode: 'section' | 'follow' | 'whole' = 'section';
 	let state = emptyState();
@@ -37,10 +40,21 @@
 	let lastFixT = 0;
 
 	$: positions = $LiveData.positions;
-	$: deviceIds = Object.keys(positions)
-		.map(Number)
-		.sort((a, b) => a - b);
-	$: if (browser && $followDevice === null && deviceIds.length) followDevice.set(deviceIds[0]);
+	// The socket names a device only in a `devices` frame, which Traccar sends on a
+	// status change, so most ids never arrive with one and would read as "device N"
+	// for the whole session. km_devices has them all, and the (protected) layout has
+	// already fetched the ones this user may see.
+	$: known = new Map((data.authorizedDevices ?? []).map((d) => [d.id, d.name]));
+	$: names = new Map(
+		Object.keys(positions)
+			.map(Number)
+			.map((id) => [id, known.get(id) ?? $LiveData.devices?.[id]?.name ?? `device ${id}`])
+	);
+	$: deviceIds = [...names.keys()].sort((a, b) => names.get(a)!.localeCompare(names.get(b)!));
+	// Lowest id, not the first row: the list is ordered by name and that order
+	// depends on which devices have reported so far.
+	$: if (browser && $followDevice === null && deviceIds.length)
+		followDevice.set(Math.min(...deviceIds));
 
 	// Each live tick: remember the fix, keep the prediction warm, then either
 	// advance along the corridor or rebuild it.
@@ -151,7 +165,7 @@
 			<span class="lbl">Device</span>
 			<select bind:value={$followDevice}>
 				{#each deviceIds as id (id)}
-					<option value={id}>{$LiveData.devices?.[id]?.name ?? `device ${id}`}</option>
+					<option value={id}>{names.get(id)}</option>
 				{/each}
 			</select>
 		</div>
