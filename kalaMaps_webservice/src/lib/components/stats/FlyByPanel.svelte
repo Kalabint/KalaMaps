@@ -27,6 +27,9 @@
 	export let mode: 'follow' | 'section' | 'whole' = 'section';
 	export let followSpanKm = 4;
 	export let height = 260;
+	/** Take the height of the slot instead of `height`: on a phone the fixed
+	    box leaves most of the screen empty. */
+	export let fill = false;
 
 	const ML = 46;
 	const MR = 14;
@@ -74,7 +77,7 @@
 		if (!canvas || !ctx || !wrap || !corridor) return;
 		const dpr = window.devicePixelRatio || 1;
 		const cssW = wrap.clientWidth || 300;
-		const cssH = height;
+		const cssH = (fill && wrap.clientHeight) || height;
 		if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
 			canvas.width = Math.round(cssW * dpr);
 			canvas.height = Math.round(cssH * dpr);
@@ -130,7 +133,9 @@
 			ctx!.strokeStyle = cur ? 'rgba(74,144,226,0.9)' : 'rgba(120,130,145,0.35)';
 			ctx!.lineWidth = 1;
 			ctx!.strokeRect(x0 + 0.5, bandY + 0.5, x1 - x0 - 1, BAND_H - 1);
-			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · ${s.kind} ${s.vmax}`;
+			// "mid 50" needed explaining; the speed is the corridor's history for this
+			// stretch, not anything the device did.
+			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · usually ${s.vmax} km/h`;
 			ctx!.font = cur ? '600 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
 			ctx!.fillStyle = cur ? '#cfe3fb' : '#8a93a1';
 			ctx!.textAlign = 'center';
@@ -301,10 +306,10 @@
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
 </script>
 
-<div class="flyby" bind:this={wrap}>
+<div class="flyby" class:fill bind:this={wrap}>
 	<canvas
 		bind:this={canvas}
-		style="height: {height}px"
+		style={fill ? '' : `height: ${height}px`}
 		on:pointermove={onMove}
 		on:pointerleave={() => (hoverKm = null)}
 	></canvas>
@@ -326,7 +331,7 @@
 		</div>
 	{/if}
 	{#if !corridor}
-		<p class="hint">No corridor yet: follow a device, or plan a route.</p>
+		<p class="hint">No corridor yet: the device has to move before there is one.</p>
 	{/if}
 </div>
 
@@ -334,6 +339,13 @@
 	.flyby {
 		position: relative;
 		width: 100%;
+	}
+	.flyby.fill {
+		flex: 1;
+		min-height: 0;
+	}
+	.flyby.fill canvas {
+		height: 100%;
 	}
 	canvas {
 		display: block;

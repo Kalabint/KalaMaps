@@ -231,7 +231,7 @@
 		trail={state.trail}
 		predictionFromKm={state.predictionFromKm}
 		{mode}
-		height={300}
+		fill
 	/>
 
 	<div class="readout">
@@ -267,7 +267,7 @@
 	</div>
 
 	<div class="nav">
-		<BottomMenu />
+		<BottomMenu anchored />
 	</div>
 </div>
 
@@ -325,9 +325,12 @@
 		border-color: #4a90e2;
 		color: #fff;
 	}
+	/* Four columns have to fit a phone: 412 CSS px leaves 368 inside the padding,
+	   so the old 90 px minimum plus 18 px gaps pushed Ahead 24 px off-screen. */
 	.readout {
 		display: flex;
-		gap: 18px;
+		flex-wrap: wrap;
+		gap: 10px;
 		background: #1e1e1e;
 		border-radius: 5px;
 		padding: 8px 12px;
@@ -335,7 +338,7 @@
 	.ro {
 		display: flex;
 		flex-direction: column;
-		min-width: 90px;
+		min-width: 80px;
 	}
 	.ro .k {
 		color: #666;
