@@ -15,7 +15,7 @@
 	import { percentileOfSpeed } from '$lib/components/stats/flyby';
 	import { LiveData, followDevice, futurePathData } from '$lib/stores/shared';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { updateFuturePath } from '$lib/utils/future_path.js';
+	import { clearFuturePath, updateFuturePath } from '$lib/utils/future_path.js';
 	import {
 		buildFlyByState,
 		emptyState,
@@ -40,6 +40,7 @@
 	let offRouteM = 0;
 	let lastFixT = 0;
 	let lastForcedT = 0;
+	let shownDevice: number | null = null;
 
 	$: positions = $LiveData.positions;
 	// The socket names a device only in a `devices` frame, which Traccar sends on a
@@ -58,9 +59,26 @@
 	$: if (browser && $followDevice === null && deviceIds.length)
 		followDevice.set(Math.min(...deviceIds));
 
+	// Everything on this page is about one device: the trail, the corridor it was
+	// priced from, the snap index into it and the shared prediction store. Picking
+	// another device invalidates all of it at once.
+	$: if (browser && $followDevice !== shownDevice) reset($followDevice);
+
 	// Each live tick: remember the fix, keep the prediction warm, then either
 	// advance along the corridor or rebuild it.
 	$: if (browser && $LiveData && $followDevice !== null) onTick($followDevice);
+
+	function reset(id: number | null) {
+		shownDevice = id;
+		fixes = [];
+		lastBuiltAt = null;
+		snapIdx = 0;
+		offRouteM = 0;
+		lastFixT = 0;
+		lastForcedT = 0;
+		state = emptyState();
+		clearFuturePath();
+	}
 
 	function onTick(deviceId: number) {
 		const p = positions[deviceId];

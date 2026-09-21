@@ -5,6 +5,7 @@ import {
 	haversineM,
 	rebuildReason,
 	snapForward,
+	usablePrediction,
 	trimTrail,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
@@ -22,6 +23,31 @@ function line(n: number, stepM = 20, lon0 = 7.4, lat0 = 47.19): [number, number]
 	const dLon = stepM / (111320 * Math.cos((lat0 * Math.PI) / 180));
 	return Array.from({ length: n }, (_, i) => [lon0 + i * dLon, lat0] as [number, number]);
 }
+
+describe('usablePrediction', () => {
+	const trail = line(5);
+
+	it('keeps a prediction that starts where the device is', () => {
+		const ahead = line(10, 20, 7.4 + 4 * (20 / (111320 * Math.cos((47.19 * Math.PI) / 180))));
+		expect(usablePrediction(trail, ahead)).toHaveLength(10);
+	});
+
+	it('disowns one belonging to somewhere else entirely', () => {
+		// futurePathData carries no device, so switching device in the picker leaves
+		// the other device's forward path in the store. Joined to this trail it
+		// would make the corridor a chord across everything in between.
+		expect(usablePrediction(trail, line(10, 20, 8.5, 47.4))).toEqual([]);
+	});
+
+	it('passes an empty prediction through', () => {
+		expect(usablePrediction(trail, [])).toEqual([]);
+	});
+
+	it('has nothing to judge against without a trail', () => {
+		const ahead = line(3);
+		expect(usablePrediction([], ahead)).toEqual(ahead);
+	});
+});
 
 describe('rebuildReason', () => {
 	const base = { hasCorridor: true, movedM: 0, offM: 5, sinceForcedMs: 60_000 };

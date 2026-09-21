@@ -37,6 +37,17 @@ export const OFF_CORRIDOR_M = 60;
  * genuinely nowhere near any corridor cannot rebuild on every fix. */
 export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
 
+/**
+ * How far the predicted path may start from the device before it is disowned.
+ *
+ * `futurePathData` is one global store with no device on it, so whatever was
+ * predicted last is what a rebuild reads: switch device in the picker and the
+ * corridor becomes a chord from here to the other device's forward path. Legally
+ * the gap is at most `future_path.js`'s MIN_MOVE_M (50 m) of throttle plus one
+ * REFRESH_M of travel, so 500 m never fires in normal running.
+ */
+export const MAX_PREDICTION_GAP_M = 500;
+
 export type RebuildReason = 'first' | 'moved' | 'off-corridor';
 
 /**
@@ -160,6 +171,23 @@ export function decimate(coords: [number, number][], stepM = COORD_STEP_M): [num
 	return out;
 }
 
+/**
+ * The predicted path, or nothing if it does not start where the device is.
+ *
+ * A prediction belonging to another device, or one left over from before a jump,
+ * would otherwise be joined to the trail and the corridor would count a chord
+ * across everything in between as route.
+ */
+export function usablePrediction(
+	trail: [number, number][],
+	predicted: [number, number][]
+): [number, number][] {
+	if (!predicted.length || !trail.length) return predicted.length ? predicted : [];
+	const here = trail[trail.length - 1];
+	const start = predicted[0];
+	return haversineM(here[0], here[1], start[0], start[1]) <= MAX_PREDICTION_GAP_M ? predicted : [];
+}
+
 /** The most recent TRAIL_KM of fixes, oldest first. */
 export function trimTrail(fixes: Fix[], trailKm = TRAIL_KM): Fix[] {
 	let run = 0;
@@ -191,7 +219,8 @@ export async function buildFlyByState(
 ): Promise<FlyByState> {
 	const state = emptyState();
 	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
-	const coords = decimate([...trailCoords, ...predictedPath]);
+	const ahead = usablePrediction(trailCoords, predictedPath);
+	const coords = decimate([...trailCoords, ...ahead]);
 	if (coords.length < 2) {
 		state.error = 'not enough track yet';
 		return state;
@@ -230,7 +259,7 @@ export async function buildFlyByState(
 	const trailCum = cumulativeM(trailCoords);
 	const posKm = trailCoords.length ? trailCum[trailCum.length - 1] / 1000 : 0;
 	state.positionKm = posKm;
-	state.predictionFromKm = predictedPath.length ? posKm : null;
+	state.predictionFromKm = ahead.length ? posKm : null;
 	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
 	state.trail = trail.map((f, i) => ({ km: trailCum[i] / 1000, kmh: f.kmh }));
 	return state;
