@@ -27,6 +27,17 @@
 	 * every network hiccup a position error.
 	 */
 	export let positionT = 0;
+	/**
+	 * How far the corridor's zero moved at the last rebuild, km.
+	 *
+	 * The caller measures one fix against both the old corridor and the new one,
+	 * so this is the coordinate change with the device's real travel already taken
+	 * out. Deriving it here instead, as the difference between the new position
+	 * and the last one buffered, folded in the 250 m of travel that triggered the
+	 * rebuild and the round trip that served it, and erasing that made the jump
+	 * worse rather than better: 3.25 px became 5.94 px on the same replay.
+	 */
+	export let rebaseKm = 0;
 	export let speedKmh = 0;
 	/** The device's own recent fixes: distance along the corridor and speed. */
 	export let trail: { km: number; kmh: number }[] = [];
@@ -113,13 +124,13 @@
 
 	function push(km: number, t: number): void {
 		// A rebuild re-measures the device against a corridor that starts somewhere
-		// else. The device did not move, so shift the buffer by the same amount
-		// rather than letting the change read as travel.
+		// else. Move everything already buffered into the new coordinates by the
+		// caller's measured offset, so the change of frame is invisible and the
+		// travel that happened during the rebuild still plays out as travel.
 		if (corridor !== lastCorridor) {
-			const shift = cur ? km - cur.km : 0;
-			if (prev) prev = { ...prev, km: prev.km + shift };
-			if (cur) cur = { ...cur, km: cur.km + shift };
-			shownKm += shift;
+			if (prev) prev = { ...prev, km: prev.km + rebaseKm };
+			if (cur) cur = { ...cur, km: cur.km + rebaseKm };
+			shownKm += rebaseKm;
 			lastCorridor = corridor;
 			settled = false;
 			if (!t || t === cur?.t) return; // re-baseline only, no new fix
@@ -374,13 +385,22 @@
 		}
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		for (let v = 0; v <= topKmh; v += 40) {
+		// Ticks every `step`, and then the top of the axis whatever it is. The plain
+		// loop stopped below topKmh unless topKmh happened to be a multiple of the
+		// step, so the number the whole strip is scaled against was the one number
+		// never written down. A regular tick within half a step of the top is
+		// dropped instead of drawn on top of it.
+		const vStep = topKmh > 200 ? 50 : topKmh > 100 ? 20 : topKmh > 40 ? 10 : topKmh > 12 ? 5 : 2;
+		const ticks: number[] = [];
+		for (let v = 0; v <= topKmh - vStep * 0.5; v += vStep) ticks.push(v);
+		ticks.push(topKmh);
+		for (const v of ticks) {
 			const y = Y(v);
 			ctx.beginPath();
 			ctx.moveTo(px - 3, y);
 			ctx.lineTo(px, y);
 			ctx.stroke();
-			ctx.fillText(String(v), px - 5, y);
+			ctx.fillText(String(Math.round(v)), px - 5, y);
 		}
 		ctx.save();
 		ctx.translate(12, py + ph / 2);

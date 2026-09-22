@@ -45,6 +45,10 @@
 	// The DEVICE's timestamp for whatever positionKm currently holds. The panel
 	// interpolates on this, not on when the frame arrived here.
 	let positionT = 0;
+	// How far the corridor's own zero moved at the last rebuild, km. The device's
+	// distance-along jumps by this much for standing still, so the panel subtracts
+	// it rather than animating it. Everything left over is real travel.
+	let rebaseKm = 0;
 	let lastForcedT = 0;
 	let shownDevice: number | null = null;
 
@@ -82,6 +86,7 @@
 		offRouteM = 0;
 		lastFixT = 0;
 		positionT = 0;
+		rebaseKm = 0;
 		lastForcedT = 0;
 		state = emptyState();
 		clearFuturePath();
@@ -125,7 +130,7 @@
 		if (!building && reason) {
 			if (reason === 'off-corridor') lastForcedT = t;
 			offRouteM = snap?.offM ?? 0;
-			void rebuild(fix);
+			void rebuild(fix, snap?.km ?? null);
 		} else if (snap) {
 			snapIdx = snap.idx;
 			offRouteM = snap.offM;
@@ -134,7 +139,7 @@
 		}
 	}
 
-	async function rebuild(fix: Fix) {
+	async function rebuild(fix: Fix, wasKm: number | null) {
 		building = true;
 		try {
 			// future_path.js stores segments as [from, to] pairs; the path is their
@@ -148,13 +153,31 @@
 				: [];
 			const next = await buildFlyByState(trimTrail(fixes), ahead);
 			if (next.corridor || next.error) {
+				// Ticks keep arriving while the build is in flight, so the fix that
+				// triggered it is no longer the newest one. Stamping with the trigger
+				// sent positionT BACKWARDS past what the panel had already buffered,
+				// which tripped its out-of-order guard and hard-placed the marker on
+				// every rebuild: the jump went 3.25 px -> 11.81 px as that guard was
+				// added. Measure the newest fix instead, on both corridors, so the
+				// stamp only ever moves forward.
+				const latest = fixes[fixes.length - 1] ?? fix;
+				const before =
+					state.corridor && latest !== fix
+						? snapForward(state.coords, state.cumM, latest.lon, latest.lat, snapIdx).km
+						: wasKm;
 				state = next;
-				positionT = fix.t;
+				if (next.corridor) {
+					const after = snapForward(next.coords, next.cumM, latest.lon, latest.lat, 0);
+					// One device, one instant, two coordinate systems: the difference is
+					// the change of frame with the real travel already excluded.
+					rebaseKm = before != null ? after.km - before : 0;
+					next.positionKm = after.km;
+					snapIdx = after.idx;
+					positionT = latest.t;
+				} else {
+					rebaseKm = 0;
+				}
 				lastBuiltAt = fix;
-				// The builder thins the trail and the prediction separately so the
-				// junction survives as an index; deriving it from the ahead length here
-				// was off by however many points the thinning merged across it.
-				snapIdx = next.positionIdx;
 			}
 		} finally {
 			building = false;
@@ -240,6 +263,7 @@
 		sections={state.sections}
 		positionKm={state.positionKm}
 		{positionT}
+		{rebaseKm}
 		speedKmh={state.speedKmh}
 		trail={state.trail}
 		predictionFromKm={state.predictionFromKm}
