@@ -38,8 +38,10 @@
 	const BAND_H = 22;
 	/** Where `now` sits across the plot. 0.5 = the middle. */
 	const ANCHOR = 0.5;
-	/** How hard `shownKm` is pulled onto the last fix, per second. */
-	const CONVERGE = 2.5;
+	/** Bounds on the sampling lag, ms. Below the first the buffer runs dry between
+	    fixes; above the second the marker is too far behind to be useful. */
+	const LAG_MIN_MS = 400;
+	const LAG_MAX_MS = 3000;
 
 	let wrap: HTMLDivElement | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -50,9 +52,15 @@
 	let km1 = 1;
 	let settled = false;
 	let hoverKm: number | null = null;
-	/** Where the marker is drawn: `positionKm` carried forward between fixes. */
+	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
 	let shownKm = 0;
 	let lastCorridor: Corridor | null = null;
+	/** The two most recent positions and when they arrived, oldest first. */
+	let prev: { t: number; km: number } | null = null;
+	let cur: { t: number; km: number } | null = null;
+	/** Observed spacing of the last few fixes, ms; the lag follows it. */
+	let gaps: number[] = [];
+	let lagMs = 1000;
 
 	$: routeKm = corridor?.routeKm ?? 0;
 	$: topKmh = corridor?.topKmh ?? 1;
@@ -62,17 +70,43 @@
 		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
 	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
 
-	// A rebuild re-measures the device against a corridor that starts somewhere
-	// else, so positionKm moves while the device does not: the trail is re-trimmed
-	// to TRAIL_KM every time, which drops the number back by the distance just
-	// travelled. Easing across that seam would animate a move that never happened,
-	// so re-baseline onto it. The window is anchored on the marker, so the road
-	// under it does not shift.
-	$: if (corridor !== lastCorridor) {
-		lastCorridor = corridor;
-		shownKm = positionKm;
-		settled = false;
+	// Each new position joins a two-deep buffer with the time it arrived. The
+	// marker is not placed on it: it is placed where the buffer says the device was
+	// one fix interval ago, which is always BETWEEN two known positions.
+	//
+	// The previous version carried the marker forward at the last known speed and
+	// pulled it onto each fix as that fix landed. Pulling is proportional to the
+	// error, so it is hardest right after a fix and weakest just before the next
+	// one: a 90 s capture of a car at 123 km/h had 67% of each second's travel
+	// happening in its first half, a 2:1 speed swing once a second. followEngine.ts
+	// states the rule this broke, in its own header: the camera never chases raw
+	// fixes, it samples a buffer behind them, so it interpolates and never
+	// extrapolates.
+	$: if (positionKm !== cur?.km || corridor !== lastCorridor) push(positionKm);
+
+	function push(km: number): void {
+		const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		// A rebuild re-measures the device against a corridor that starts somewhere
+		// else. The device did not move, so shift the buffer by the same amount
+		// rather than letting the change read as travel.
+		if (corridor !== lastCorridor) {
+			const shift = cur ? km - cur.km : 0;
+			if (prev) prev = { ...prev, km: prev.km + shift };
+			if (cur) cur = { ...cur, km: cur.km + shift };
+			shownKm += shift;
+			lastCorridor = corridor;
+			settled = false;
+			if (cur && cur.km === km) return; // no new fix, only a re-baseline
+		}
+		if (cur) {
+			gaps = [...gaps.slice(-4), t - cur.t];
+			const sorted = [...gaps].sort((a, b) => a - b);
+			lagMs = Math.max(LAG_MIN_MS, Math.min(LAG_MAX_MS, sorted[sorted.length >> 1]));
+		}
+		prev = cur;
+		cur = { t, km };
 	}
+
 	// A mode change lands on its window instead of easing in from the previous one.
 	$: if (mode) settled = false;
 
@@ -82,14 +116,17 @@
 		last = ts;
 		if (!corridor) return;
 
-		// Fixes land at 1 Hz, which is 11 m of car and 24 m of rail per step
-		// (measured over moving fixes on a phone and a car). Drawing only what
-		// has landed ratchets the marker at that rate. Carry it forward at the last
-		// known speed instead and pull it onto each fix as it arrives, so the strip
-		// scrolls at frame rate. At a standstill speedKmh is 0 and this is just the
-		// convergence, so a stopped device does not creep.
-		shownKm += ((speedKmh / 3.6) * dt) / 1000;
-		shownKm = lerp(shownKm, positionKm, Math.min(1, dt * CONVERGE));
+		// Sample the buffer one interval back. Inside [prev, cur] that is a straight
+		// line, so the strip travels at a constant rate between fixes; past cur it
+		// clamps, so a stream that stops comes to rest on the last position instead
+		// of running on.
+		const sampleAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - lagMs;
+		if (prev && cur && cur.t > prev.t) {
+			const u = Math.max(0, Math.min(1, (sampleAt - prev.t) / (cur.t - prev.t)));
+			shownKm = lerp(prev.km, cur.km, u);
+		} else if (cur) {
+			shownKm = cur.km;
+		}
 
 		const [t0, t1] = windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
 		const u = settled ? Math.min(1, dt * 6) : 1;

@@ -95,6 +95,11 @@ export interface FlyByState {
 	strip: HTMLCanvasElement | null;
 	sections: Section[];
 	positionKm: number;
+	/**
+	 * Index into `coords` of the device, so later fixes snap forward from the same
+	 * point the position was read at rather than from a guess about it.
+	 */
+	positionIdx: number;
 	speedKmh: number;
 	trail: { km: number; kmh: number }[];
 	predictionFromKm: number | null;
@@ -112,6 +117,7 @@ export function emptyState(): FlyByState {
 		strip: null,
 		sections: [],
 		positionKm: 0,
+		positionIdx: 0,
 		speedKmh: 0,
 		trail: [],
 		predictionFromKm: null,
@@ -230,10 +236,11 @@ interface RouteStatsSpeed {
 export async function buildCorridorState(
 	rawCoords: [number, number][],
 	floorKmh = 0,
-	fetchImpl: typeof fetch = fetch
+	fetchImpl: typeof fetch = fetch,
+	alreadyDecimated = false
 ): Promise<FlyByState> {
 	const state = emptyState();
-	const coords = decimate(rawCoords);
+	const coords = alreadyDecimated ? rawCoords.slice() : decimate(rawCoords);
 	if (coords.length < 2) {
 		state.error = 'not enough track yet';
 		return state;
@@ -283,15 +290,33 @@ export async function buildFlyByState(
 	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
 	const ahead = usablePrediction(trailCoords, predictedPath);
 	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
-	const state = await buildCorridorState([...trailCoords, ...ahead], maxKmh, fetchImpl);
+
+	// Thin the two halves separately so the device keeps an index of its own in
+	// the result. Thinning the concatenation merges points across the junction,
+	// which leaves the device's distance-along and the array it is snapped onto
+	// measured two different ways: on rebuild the position then moves by the
+	// difference, which showed up as a 7.1 px jump every 10 s in a 90 s replay
+	// against 0.19 px on an ordinary frame.
+	// Thin the trail from the device backwards, not from its far end forwards.
+	// trimTrail cuts the far end at whichever fix crosses TRAIL_KM, so that end
+	// moves every rebuild; anchoring the thinning there shifts the whole 15 m grid
+	// under the device and its distance-along changes by up to COORD_STEP_M for no
+	// movement. Anchored at the device instead, the points near it are the same
+	// ones before and after, and only the far end churns.
+	const dTrail = decimate([...trailCoords].reverse()).reverse();
+	const dAhead = ahead.length ? decimate(ahead) : [];
+	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true);
 	if (!state.corridor) return state;
 
 	// The device sits where the trail ends, which is where the prediction begins.
-	const trailCum = cumulativeM(trailCoords);
-	const posKm = trailCoords.length ? trailCum[trailCum.length - 1] / 1000 : 0;
-	state.positionKm = posKm;
-	state.predictionFromKm = ahead.length ? posKm : null;
+	// Read off the same cumulative array that snapForward reads, so a rebuild does
+	// not change how the position is measured, only what it is measured against.
+	const idx = Math.max(0, dTrail.length - 1);
+	state.positionIdx = idx;
+	state.positionKm = state.cumM[idx] / 1000;
+	state.predictionFromKm = dAhead.length ? state.positionKm : null;
 	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
+	const trailCum = cumulativeM(trailCoords);
 	state.trail = trail.map((f, i) => ({ km: trailCum[i] / 1000, kmh: f.kmh }));
 	return state;
 }

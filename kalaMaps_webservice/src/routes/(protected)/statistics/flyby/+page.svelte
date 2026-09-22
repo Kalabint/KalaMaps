@@ -145,7 +145,10 @@
 			if (next.corridor || next.error) {
 				state = next;
 				lastBuiltAt = fix;
-				snapIdx = Math.max(0, next.coords.length - ahead.length - 1);
+				// The builder thins the trail and the prediction separately so the
+				// junction survives as an index; deriving it from the ahead length here
+				// was off by however many points the thinning merged across it.
+				snapIdx = next.positionIdx;
 			}
 		} finally {
 			building = false;
