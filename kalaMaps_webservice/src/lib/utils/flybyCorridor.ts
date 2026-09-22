@@ -82,15 +82,6 @@ export const COORD_STEP_M = 15;
  * chart starts carrying shape rather than one colour per speed band.
  */
 export const MIN_CORRIDOR_KM = 0.2;
-/**
- * Granularity of the speed axis top, km/h.
- *
- * The axis is floored by the fastest fix in the trail, and the trail is
- * re-trimmed every rebuild, so the raw maximum wobbles as fixes fall off the far
- * end. Rounding up to a step means the axis only moves when the device genuinely
- * enters a new speed band, not once per rebuild.
- */
-export const AXIS_STEP_KMH = 20;
 
 export interface Fix {
 	lon: number;
@@ -298,13 +289,7 @@ export async function buildFlyByState(
 ): Promise<FlyByState> {
 	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
 	const ahead = usablePrediction(trailCoords, predictedPath);
-	// Quantised, because this sets the top of the speed axis and the trail it is
-	// taken from is re-trimmed on every rebuild. When the fastest fix in the window
-	// falls off the far end the raw maximum drops, topKmh drops a bucket with it,
-	// and every row of the strip moves for no reason the device did anything.
-	// AXIS_STEP_KMH holds still across the wobble.
-	const maxKmh =
-		Math.ceil(trail.reduce((m, f) => Math.max(m, f.kmh), 0) / AXIS_STEP_KMH) * AXIS_STEP_KMH;
+	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
 
 	// Thin the two halves separately so the device keeps an index of its own in
 	// the result. Thinning the concatenation merges points across the junction,
