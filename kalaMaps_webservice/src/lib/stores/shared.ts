@@ -100,5 +100,10 @@ export const routeEndpoints = writable<{ start: [number, number]; end: [number, 
 // Wall-clock timestamp (Date.now()) when the current route was activated
 export const routeActivatedAt = writable<number | null>(null);
 
+// Message from the last failed route request; null while a route is in hand.
+// Set alongside the routeInfo/routeLayerData reset, so it is non-null exactly
+// when the planner cleared the route rather than drawing one.
+export const routingError = writable<string | null>(null);
+
 // Future path prediction segments from /api/predict-path
 export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]>([]);
