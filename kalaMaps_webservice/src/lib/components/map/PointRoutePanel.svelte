@@ -6,6 +6,7 @@
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
 	import { deviceData } from '$lib/stores/shared';
+	import { deviceRefKey } from '$lib/deviceRef';
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -29,6 +30,19 @@
 	$: deviceName = stats ? ($deviceData?.[stats.deviceId]?.name ?? `Device ${stats.deviceId}`) : '';
 	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
 
+	// This panel already resolved which trip it is: device, server and the exact
+	// [from, to] that /extent returned. Those are the three things trip-replay
+	// needs to load one, so the link carries them rather than dropping the user on
+	// the device-and-date pickers to find the same trip again by hand.
+	$: replayHref = stats
+		? '/trip-replay?' +
+			new URLSearchParams({
+				device: deviceRefKey({ serverId: stats.serverId, deviceId: stats.deviceId }),
+				from: new Date(stats.from).toISOString(),
+				to: new Date(stats.to).toISOString()
+			})
+		: '';
+
 	// Drag-to-move. null = docked bottom-right (the CSS default); once dragged the
 	// panel is positioned absolutely and KEEPS that spot across trips, so moving it
 	// off something you wanted to see is a one-time action, not per click.
@@ -48,8 +62,9 @@
 	}
 
 	function onGrab(e: PointerEvent): void {
-		// Let the close button be a button.
-		if ((e.target as HTMLElement).closest('button')) return;
+		// Let the controls in the header be controls: a drag started on the replay
+		// link or the close button would swallow the click.
+		if ((e.target as HTMLElement).closest('button, a')) return;
 		if (!panel) return;
 		const r = panel.getBoundingClientRect();
 		grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
@@ -95,6 +110,16 @@
 		>
 			<span class="material-icons">route</span>
 			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
+			{#if stats}
+				<a
+					class="pr-act"
+					href={replayHref}
+					title="Replay this trip"
+					aria-label="Open this trip in replay"
+				>
+					<span class="material-icons">play_circle</span>
+				</a>
+			{/if}
 			<button class="pr-close" aria-label="Clear route" on:click={clearPointRoute}>
 				<span class="material-icons">close</span>
 			</button>
@@ -171,13 +196,21 @@
 		white-space: nowrap;
 	}
 
-	.pr-close {
+	.pr-close,
+	.pr-act {
 		background: none;
 		border: none;
 		color: #aaa;
 		cursor: pointer;
 		padding: 0;
 		display: flex;
+	}
+	.pr-act {
+		text-decoration: none;
+		margin-right: 6px;
+	}
+	.pr-act:hover {
+		color: #4a90e2;
 	}
 
 	.pr-close:hover {
