@@ -42,6 +42,9 @@
 	let snapIdx = 0;
 	let offRouteM = 0;
 	let lastFixT = 0;
+	// The DEVICE's timestamp for whatever positionKm currently holds. The panel
+	// interpolates on this, not on when the frame arrived here.
+	let positionT = 0;
 	let lastForcedT = 0;
 	let shownDevice: number | null = null;
 
@@ -78,6 +81,7 @@
 		snapIdx = 0;
 		offRouteM = 0;
 		lastFixT = 0;
+		positionT = 0;
 		lastForcedT = 0;
 		state = emptyState();
 		clearFuturePath();
@@ -125,6 +129,7 @@
 		} else if (snap) {
 			snapIdx = snap.idx;
 			offRouteM = snap.offM;
+			positionT = t;
 			state = { ...state, positionKm: snap.km, speedKmh: fix.kmh };
 		}
 	}
@@ -144,6 +149,7 @@
 			const next = await buildFlyByState(trimTrail(fixes), ahead);
 			if (next.corridor || next.error) {
 				state = next;
+				positionT = fix.t;
 				lastBuiltAt = fix;
 				// The builder thins the trail and the prediction separately so the
 				// junction survives as an index; deriving it from the ahead length here
@@ -233,6 +239,7 @@
 		strip={state.strip}
 		sections={state.sections}
 		positionKm={state.positionKm}
+		{positionT}
 		speedKmh={state.speedKmh}
 		trail={state.trail}
 		predictionFromKm={state.predictionFromKm}

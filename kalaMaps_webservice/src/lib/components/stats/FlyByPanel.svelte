@@ -19,6 +19,14 @@
 	export let sections: Section[] = [];
 	/** Live position as distance along the corridor, km. */
 	export let positionKm = 0;
+	/**
+	 * The DEVICE's own timestamp for `positionKm`, epoch ms, from the fix.
+	 *
+	 * Not the arrival time. Arrival carries the relay, the socket and the store
+	 * update on top of the device's own interval, and interpolating on it makes
+	 * every network hiccup a position error.
+	 */
+	export let positionT = 0;
 	export let speedKmh = 0;
 	/** The device's own recent fixes: distance along the corridor and speed. */
 	export let trail: { km: number; kmh: number }[] = [];
@@ -42,6 +50,17 @@
 	    fixes; above the second the marker is too far behind to be useful. */
 	const LAG_MIN_MS = 400;
 	const LAG_MAX_MS = 3000;
+	/**
+	 * Longest interval still treated as one continuous move, ms.
+	 *
+	 * 1 Hz is the median, not the distribution: over moving fixes on
+	 * a phone and a car, p99 is 1-2 s but p999 is 34-133 s and the worst is 592 s,
+	 * with 0.5-0.7% of intervals over 5 s. Spreading a gap like that evenly would
+	 * crawl the marker at a fraction of real speed for its whole length, so past
+	 * this the gap is a cut, not a move, and the marker is placed rather than
+	 * animated.
+	 */
+	const GAP_MAX_MS = 5000;
 
 	let wrap: HTMLDivElement | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -55,9 +74,17 @@
 	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
 	let shownKm = 0;
 	let lastCorridor: Corridor | null = null;
-	/** The two most recent positions and when they arrived, oldest first. */
+	/** The two most recent positions on the DEVICE's clock, oldest first. */
 	let prev: { t: number; km: number } | null = null;
 	let cur: { t: number; km: number } | null = null;
+	/**
+	 * The one place the device clock and the frame clock are tied together: the
+	 * rAF timestamp of the first frame drawn after `cur` arrived. Device time is
+	 * then `cur.t + (ts - curFrameTs)`, advanced by rAF's own stamp and nothing
+	 * else, so scheduling jitter cannot move the marker. -1 until the next frame
+	 * claims it.
+	 */
+	let curFrameTs = -1;
 	/** Observed spacing of the last few fixes, ms; the lag follows it. */
 	let gaps: number[] = [];
 	let lagMs = 1000;
@@ -82,10 +109,9 @@
 	// states the rule this broke, in its own header: the camera never chases raw
 	// fixes, it samples a buffer behind them, so it interpolates and never
 	// extrapolates.
-	$: if (positionKm !== cur?.km || corridor !== lastCorridor) push(positionKm);
+	$: if (positionT !== cur?.t || corridor !== lastCorridor) push(positionKm, positionT);
 
-	function push(km: number): void {
-		const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	function push(km: number, t: number): void {
 		// A rebuild re-measures the device against a corridor that starts somewhere
 		// else. The device did not move, so shift the buffer by the same amount
 		// rather than letting the change read as travel.
@@ -96,15 +122,27 @@
 			shownKm += shift;
 			lastCorridor = corridor;
 			settled = false;
-			if (cur && cur.km === km) return; // no new fix, only a re-baseline
+			if (!t || t === cur?.t) return; // re-baseline only, no new fix
 		}
+		if (!t) return;
 		if (cur) {
-			gaps = [...gaps.slice(-4), t - cur.t];
+			const gap = t - cur.t;
+			// A cut, not a move: place the marker and start a fresh pair, so the
+			// interpolation never has to cross it.
+			if (gap <= 0 || gap > GAP_MAX_MS) {
+				prev = null;
+				cur = { t, km };
+				curFrameTs = -1;
+				shownKm = km;
+				return;
+			}
+			gaps = [...gaps.slice(-4), gap];
 			const sorted = [...gaps].sort((a, b) => a - b);
 			lagMs = Math.max(LAG_MIN_MS, Math.min(LAG_MAX_MS, sorted[sorted.length >> 1]));
 		}
 		prev = cur;
 		cur = { t, km };
+		curFrameTs = -1;
 	}
 
 	// A mode change lands on its window instead of easing in from the previous one.
@@ -116,13 +154,16 @@
 		last = ts;
 		if (!corridor) return;
 
-		// Sample the buffer one interval back. Inside [prev, cur] that is a straight
-		// line, so the strip travels at a constant rate between fixes; past cur it
-		// clamps, so a stream that stops comes to rest on the last position instead
-		// of running on.
-		const sampleAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - lagMs;
+		// One clock. The device's own fix time, carried forward by rAF's stamp for
+		// this frame, then read one interval back. Both ends of the interpolation
+		// are now on the same timebase: the previous version stamped arrivals with
+		// performance.now() at microtask time and sampled with performance.now()
+		// again at callback time, so a long task or a dropped frame landed straight
+		// on the marker as position error.
+		if (cur && curFrameTs < 0) curFrameTs = ts;
 		if (prev && cur && cur.t > prev.t) {
-			const u = Math.max(0, Math.min(1, (sampleAt - prev.t) / (cur.t - prev.t)));
+			const deviceNow = cur.t + (ts - curFrameTs);
+			const u = Math.max(0, Math.min(1, (deviceNow - lagMs - prev.t) / (cur.t - prev.t)));
 			shownKm = lerp(prev.km, cur.km, u);
 		} else if (cur) {
 			shownKm = cur.km;
