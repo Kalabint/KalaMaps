@@ -131,4 +131,19 @@
 		overflow-y: auto;
 		padding: 12px 16px;
 	}
+
+	/* DatePanel is .side-panel: absolute, 300px wide, top 10px, radius 4px,
+	   shadow. DevicePanel is bg-neutral-800 shadow-sm. Docked here they fill the
+	   column and let it paint the surface. Direct children only: trip-replay
+	   nests DatePanel in its own scroller. Not .scrollable: sizes to content. */
+	.panel-container:not(.scrollable) > :global(.side-panel),
+	.panel-container:not(.scrollable) > :global(.device-panel) {
+		position: static;
+		flex: 1 1 auto;
+		min-height: 0;
+		width: 100%;
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+	}
 </style>

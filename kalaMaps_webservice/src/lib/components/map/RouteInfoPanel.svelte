@@ -20,22 +20,43 @@
 	let dragStartY = 0;
 	let panelEl: HTMLDivElement;
 
+	/** Movement past this is a drag, so the chip's restore-click does not fire. */
+	const DRAG_SLOP_PX = 4;
+	let dragMoved = false;
+
 	function onPointerDown(e: PointerEvent) {
 		if ((e.target as HTMLElement).closest('button')) return;
 		dragging = true;
+		dragMoved = false;
 		dragStartX = e.clientX - x;
 		dragStartY = e.clientY - y;
-		panelEl.setPointerCapture(e.pointerId);
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 
 	function onPointerMove(e: PointerEvent) {
 		if (!dragging) return;
-		x = e.clientX - dragStartX;
-		y = e.clientY - dragStartY;
+		const nx = e.clientX - dragStartX;
+		const ny = e.clientY - dragStartY;
+		if (Math.abs(nx - x) + Math.abs(ny - y) > 0) dragMoved ||= true;
+		x = nx;
+		y = ny;
 	}
 
 	function onPointerUp(_e: PointerEvent) {
 		dragging = false;
+	}
+
+	/** The chip both moves and restores; a drag must not count as the restore tap. */
+	function onChipPointerDown(e: PointerEvent) {
+		chipDownX = e.clientX;
+		chipDownY = e.clientY;
+		onPointerDown(e);
+	}
+	let chipDownX = 0;
+	let chipDownY = 0;
+	function onChipClick(e: MouseEvent) {
+		if (Math.abs(e.clientX - chipDownX) + Math.abs(e.clientY - chipDownY) > DRAG_SLOP_PX) return;
+		panelMinimized = false;
 	}
 
 	// ── Settings collapse ─────────────────────────────────────────────────────
@@ -118,8 +139,12 @@
 	{#if panelMinimized}
 		<div
 			class="route-chip"
+			class:dragging
 			style="left:{x}px; top:{y}px"
-			on:click={() => (panelMinimized = false)}
+			on:pointerdown={onChipPointerDown}
+			on:pointermove={onPointerMove}
+			on:pointerup={onPointerUp}
+			on:click={onChipClick}
 			on:keydown={(e) => {
 				if (e.key === 'Enter' || e.key === ' ') panelMinimized = false;
 			}}
@@ -349,7 +374,8 @@
 		touch-action: none;
 	}
 
-	.route-panel.dragging {
+	.route-panel.dragging,
+	.route-chip.dragging {
 		cursor: grabbing;
 		box-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
 	}

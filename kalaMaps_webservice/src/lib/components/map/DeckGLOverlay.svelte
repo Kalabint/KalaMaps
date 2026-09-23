@@ -20,6 +20,14 @@
 	// layer constructors; precise typing fights the dynamic factory below.
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	export let layerConfigs: any[] = [];
+	// Does this page currently consume a pick? Picking is not free and not only a
+	// hover cost: deck runs a SYNCHRONOUS readPixels inside its pointerdown handler,
+	// and mjolnir only emits the `click` this component dispatches when pointerdown
+	// and pointerup land inside 250 ms of each other (Tap `time`), measured on the
+	// clock at handler-run time. A page that hands every layer to the picker while
+	// nothing listens therefore loses map clicks, not just frames. Set false while
+	// no featureClick/hover consumer is armed.
+	export let picking = true;
 
 	// --- Internal State ---
 	let deckOverlay: MapboxOverlay | null = null;
@@ -44,9 +52,9 @@
 	const dispatch = createEventDispatcher();
 
 	// --- Reactive Layer Generation ---
-	// This block runs whenever layerConfigs (or the userMoving picking gate) changes
+	// This block runs whenever layerConfigs (or either picking gate) changes
 	$: {
-		const suppressPicking = userMoving;
+		const suppressPicking = userMoving || !picking;
 		const newLayers = layerConfigs
 			// .filter(config => config.visible ?? true) // Visibility should be handled by Deck.gl layer prop
 			.map((config) => createLayer(config, suppressPicking)) // Create layer instances
@@ -78,6 +86,11 @@
 		// Common props extracted from config, with defaults
 		const commonProps = {
 			id: config.id,
+			// Top-level `data`, not just config.props.data. The guard below reads
+			// commonProps.data, so a layer carrying its data at the top level was
+			// dropped before its constructor ever saw it: PathLayer survived only
+			// because its case spreads `config` as well.
+			data: config.data,
 			visible: config.visible ?? true,
 			pickable: config.pickable ?? true,
 			autoHighlight: config.autoHighlight ?? true,
@@ -106,8 +119,10 @@
 				config.type === 'MVTLayer' ||
 				config.type === 'H3HexagonLayer')
 		) {
-			if (config.visible === true) {
-				// Only warn if layer expected to be visible
+			// Warn unless the layer was switched off on purpose. The old condition was
+			// `visible === true`, so a config that simply omitted `visible` was
+			// dropped in silence, which is how the route cursor marker went missing.
+			if (config.visible !== false) {
 				console.warn(`DeckGLOverlay: Layer '${config.id}' of type '${config.type}' has no data.`);
 			}
 			return null;
@@ -124,13 +139,20 @@
 				return new ScatterplotLayer({
 					...config,
 					...commonProps,
-					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: ScatterEntry) => d.position),
-					getRadius: commonProps.getRadius ?? ((d: ScatterEntry) => d.size ?? 5),
+					// config.props first, then the top level, then the default. PathLayer
+					// spreads `...config` LAST, so a config written with its styling at the
+					// top level works there; here the lines below used to overwrite it with
+					// the default, which is how an 11 px marker rendered at 2 px.
+					getPosition:
+						commonProps.getPosition ?? config.getPosition ?? ((d: ScatterEntry) => d.position),
+					getRadius:
+						commonProps.getRadius ?? config.getRadius ?? ((d: ScatterEntry) => d.size ?? 5),
 					getFillColor:
-						commonProps.getFillColor ?? ((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
-					radiusMinPixels: commonProps.radiusMinPixels ?? 2,
-					radiusMaxPixels: commonProps.radiusMaxPixels ?? 5,
+						commonProps.getFillColor ??
+						config.getFillColor ??
+						((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
+					radiusMinPixels: commonProps.radiusMinPixels ?? config.radiusMinPixels ?? 2,
+					radiusMaxPixels: commonProps.radiusMaxPixels ?? config.radiusMaxPixels ?? 5,
 					...pickOverride
 				});
 

@@ -4,7 +4,8 @@
 
 	const dispatch = createEventDispatcher();
 
-	export let leftIcon = 'map';
+	/** The left button opens the device list; heatmap and travel-time rebind toggleDevices and pass their own icon. */
+	export let leftIcon = 'groups';
 	export let rightIcon = 'schedule';
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let routing: boolean | null = null;
