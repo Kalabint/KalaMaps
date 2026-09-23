@@ -121,6 +121,11 @@ function extractLatLonPerDevice() {
 		const deviceId = position.deviceId;
 		const deviceIdStr = String(deviceId);
 
+		// deviceData is seeded from the map page's visible-device list, so a device
+		// hidden there (e.g. disabled + hideDisabledDevices) gets no live marker
+		// even if the relay still carries a cached position for it.
+		if (!currentDeviceData?.[deviceId]) return;
+
 		const deviceEntry: IconEntry = {
 			coordinates: [position.longitude, position.latitude],
 			icon: 'marker',

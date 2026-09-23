@@ -3,6 +3,7 @@
 	import { browser } from '$app/environment';
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { showDisabledDevices } from '$lib/stores/ui';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
@@ -21,6 +22,8 @@
 	export let serverNames: Record<string, string> = {};
 	/** The viewer's own UI preferences; the rows read the device-row keys off it. */
 	export let prefs: UserPrefs = USER_PREFS_DEFAULTS;
+	/** How many devices the hideDisabledDevices pref can hide; >0 renders the override. */
+	export let disabledCount = 0;
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
@@ -238,6 +241,14 @@
 		</div>
 	</div>
 	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14">
+		{#if disabledCount > 0}
+			<!-- Session-only peek past the hideDisabledDevices pref; the pref itself
+			     lives in /settings/preferences and stays untouched. -->
+			<label class="show-disabled">
+				<span>Show all devices ({disabledCount} disabled)</span>
+				<input type="checkbox" bind:checked={$showDisabledDevices} />
+			</label>
+		{/if}
 		{#each groups as group (group.serverId)}
 			<div class="server-header">{group.label}</div>
 			{#each group.devices as device, i (device.uniqueId ?? `${group.serverId}:${i}`)}
@@ -428,6 +439,24 @@
 		color: #9ca3af;
 		background-color: #161616;
 		border-bottom: 1px solid #2a2a2a;
+	}
+
+	.show-disabled {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 8px;
+		padding: 6px 12px;
+		font-size: 12px;
+		color: #9ca3af;
+		background-color: #161616;
+		border-bottom: 1px solid #2a2a2a;
+		cursor: pointer;
+		user-select: none;
+	}
+
+	.show-disabled input {
+		accent-color: #2563eb;
 	}
 
 	/* Scrollbar: the shared .km-scroll class in app.css (on the element). */

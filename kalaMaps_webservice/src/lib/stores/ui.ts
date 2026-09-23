@@ -40,6 +40,13 @@ export const pointRouteMode = writable(false);
 /** Whether the fuposta speed-statistics HUD is shown on the map. */
 export const fupostaVisible = writable(true);
 
+/**
+ * Session-only override of the hideDisabledDevices preference — the device
+ * panel's "Show all devices" checkbox. Deliberately not persisted: the pref is
+ * the default view, this is a peek.
+ */
+export const showDisabledDevices = writable(false);
+
 /** Active OSRM routing profile. */
 export const routeProfile = writable<'car' | 'bike' | 'foot'>('car');
 
