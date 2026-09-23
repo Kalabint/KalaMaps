@@ -83,6 +83,7 @@ export const routeInfo = writable<
 		duration: number; // OSRM duration in seconds
 		distance: number; // OSRM distance in metres
 		coords: number[][]; // full route geometry [lon, lat, z]
+		speed_kmh: number[]; // OSRM speed per segment, coords[i] -> coords[i + 1]
 		eta_s: number | null | undefined;
 		eta_min_s: number | null;
 		eta_max_s: number | null;

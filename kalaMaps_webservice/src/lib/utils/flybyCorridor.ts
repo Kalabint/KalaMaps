@@ -174,16 +174,27 @@ export function snapForward(
 	return { idx: best, km: cumM[best] / 1000, offM: bestD };
 }
 
+/**
+ * Indices of the coords that survive thinning at `stepM`, first and last kept.
+ *
+ * Indices rather than points, because a caller thinning a recorded track has a
+ * timestamp and a speed per fix to carry along, and re-deriving which ones
+ * survived by matching coordinates back is how the two lists drift apart.
+ */
+export function decimateIdx(coords: [number, number][], stepM = COORD_STEP_M): number[] {
+	if (coords.length < 3) return coords.map((_, i) => i);
+	const out = [0];
+	for (let i = 1; i < coords.length - 1; i++) {
+		const last = coords[out[out.length - 1]];
+		if (haversineM(last[0], last[1], coords[i][0], coords[i][1]) >= stepM) out.push(i);
+	}
+	out.push(coords.length - 1);
+	return out;
+}
+
 /** Drop coords closer together than `stepM`, keeping the first and the last. */
 export function decimate(coords: [number, number][], stepM = COORD_STEP_M): [number, number][] {
-	if (coords.length < 3) return coords.slice();
-	const out: [number, number][] = [coords[0]];
-	for (let i = 1; i < coords.length - 1; i++) {
-		const last = out[out.length - 1];
-		if (haversineM(last[0], last[1], coords[i][0], coords[i][1]) >= stepM) out.push(coords[i]);
-	}
-	out.push(coords[coords.length - 1]);
-	return out;
+	return decimateIdx(coords, stepM).map((i) => coords[i]);
 }
 
 /**
@@ -269,7 +280,7 @@ export async function buildCorridorState(
 
 	const corridor = buildCorridor(stats.positions, stats.edges, routeKm, undefined, floorKmh);
 	state.corridor = corridor;
-	state.strip = bakeStrip(corridor);
+	state.strip = bakeStrip(corridor.grid);
 	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM);
 	state.cellsMatched = stats.cells_matched;
 	state.cellsTotal = stats.cells_total;

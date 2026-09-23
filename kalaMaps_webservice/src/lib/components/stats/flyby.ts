@@ -157,19 +157,23 @@ export function buildCorridor(
 }
 
 /**
- * Corridor → an offscreen strip, turbo applied once. A frame is then one
- * drawImage of a source rect rather than per-frame ImageData work, which is what
- * keeps the fly-by smooth while the window eases.
+ * Grid → an offscreen strip, turbo applied once. A frame is then one drawImage
+ * of a source rect rather than per-frame ImageData work, which is what keeps the
+ * fly-by smooth while the window eases.
+ *
+ * Takes a Grid rather than a Corridor so the fold mode, which has no speed
+ * statistics to carry, bakes through the same function. route-analysis used to
+ * inline this same loop.
  *
  * Row 0 of the grid is 0 km/h and row 0 of the image is the top, so the rows are
  * emitted upside down. Empty columns take the panel background, not a colour, so
  * a corridor with no history stays a hole.
  */
 export function bakeStrip(
-	corridor: Corridor,
+	grid: Grid,
 	background: [number, number, number] = [30, 30, 30]
 ): HTMLCanvasElement {
-	const { values, nCols, nRows } = corridor.grid;
+	const { values, nCols, nRows } = grid;
 	const canvas = document.createElement('canvas');
 	canvas.width = nCols;
 	canvas.height = nRows;

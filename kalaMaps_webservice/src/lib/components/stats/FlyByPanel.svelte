@@ -17,11 +17,19 @@
 	export let corridor: Corridor | null = null;
 	export let strip: HTMLCanvasElement | null = null;
 	export let sections: Section[] = [];
-	/** Live position as distance along the corridor, km. */
-	export let positionKm = 0;
+	/**
+	 * Live position as distance along the corridor, km, or null for no cursor.
+	 *
+	 * A planned route has no device on it: there is nothing to pin, nothing to
+	 * shade behind and no section being travelled. Null draws the corridor alone,
+	 * which is what route-analysis wants from the same component.
+	 */
+	export let positionKm: number | null = 0;
 	export let speedKmh = 0;
 	/** The device's own recent fixes: distance along the corridor and speed. */
 	export let trail: { km: number; kmh: number }[] = [];
+	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
+	export let gapSpeed: { km: number; kmh: number }[] = [];
 	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
 	export let predictionFromKm: number | null = null;
 	export let mode: 'follow' | 'section' | 'whole' = 'section';
@@ -51,7 +59,8 @@
 	let km0 = 0;
 	let km1 = 1;
 	let settled = false;
-	let hoverKm: number | null = null;
+	/** Bindable: the parent links it to the map marker (route-analysis does). */
+	export let hoverKm: number | null = null;
 	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
 	let shownKm = 0;
 	let lastCorridor: Corridor | null = null;
@@ -70,6 +79,20 @@
 		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
 	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
 
+	/** gapSpeed at a distance: the entry whose km is nearest, or null past its ends. */
+	function gapSpeedAt(km: number): number | null {
+		const g = gapSpeed;
+		if (!g.length || km < g[0].km - 0.05 || km > g[g.length - 1].km + 0.05) return null;
+		let lo = 0;
+		let hi = g.length - 1;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if (g[mid].km <= km) lo = mid;
+			else hi = mid;
+		}
+		return Math.abs(g[lo].km - km) <= Math.abs(g[hi].km - km) ? g[lo].kmh : g[hi].kmh;
+	}
+
 	// Each new position joins a two-deep buffer with the time it arrived. The
 	// marker is not placed on it: it is placed where the buffer says the device was
 	// one fix interval ago, which is always BETWEEN two known positions.
@@ -82,7 +105,8 @@
 	// states the rule this broke, in its own header: the camera never chases raw
 	// fixes, it samples a buffer behind them, so it interpolates and never
 	// extrapolates.
-	$: if (positionKm !== cur?.km || corridor !== lastCorridor) push(positionKm);
+	$: if (positionKm != null && (positionKm !== cur?.km || corridor !== lastCorridor))
+		push(positionKm);
 
 	function push(km: number): void {
 		const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -172,12 +196,16 @@
 			}
 		}
 
+		const hasCursor = positionKm != null;
 		const nx = Math.max(px, Math.min(px + pw, X(shownKm)));
-		ctx.fillStyle = 'rgba(10,10,12,0.42)';
-		ctx.fillRect(px, py, nx - px, ph);
+		if (hasCursor) {
+			ctx.fillStyle = 'rgba(10,10,12,0.42)';
+			ctx.fillRect(px, py, nx - px, ph);
+		}
 
 		// Section band: the one being travelled is lit, its neighbours are stubs.
-		const here = sectionAtKm(sections, shownKm);
+		// With no cursor nothing is being travelled, so none of them is lit.
+		const here = hasCursor ? sectionAtKm(sections, shownKm) : null;
 		const bandY = py - BAND_H - 6;
 		sections.forEach((s, i) => {
 			if (s.km1 <= km0 || s.km0 >= km1) return;
@@ -247,6 +275,26 @@
 			} else ctx.lineTo(x, y);
 		}
 		ctx.stroke();
+
+		// The holes in the spine, filled from gapSpeed where it has a value.
+		if (gapSpeed.length) {
+			ctx.strokeStyle = 'rgba(240,161,58,0.8)';
+			ctx.beginPath();
+			let on = false;
+			for (let c = colOf(km0); c <= colOf(km1); c++) {
+				const km = ((c + 0.5) * colM) / 1000;
+				const kmh = corridor.stats.n[c] === 0 ? gapSpeedAt(km) : null;
+				if (kmh == null) {
+					on = false;
+					continue;
+				}
+				if (!on) {
+					ctx.moveTo(X(km), Y(kmh));
+					on = true;
+				} else ctx.lineTo(X(km), Y(kmh));
+			}
+			ctx.stroke();
+		}
 		ctx.setLineDash([]);
 
 		if (predictionFromKm != null && predictionFromKm > km0 && predictionFromKm < km1) {
@@ -278,8 +326,10 @@
 		ctx.lineWidth = 2;
 		ctx.beginPath();
 		let drawn = false;
+		// No cursor: a recorded run is all behind us, so all of it is drawn.
+		const trailEndKm = hasCursor ? shownKm : Infinity;
 		for (const p of trail) {
-			if (p.km < km0 - 0.2 || p.km > shownKm) continue;
+			if (p.km < km0 - 0.2 || p.km > trailEndKm) continue;
 			const x = X(p.km);
 			const y = Y(p.kmh);
 			if (!drawn) {
@@ -287,23 +337,25 @@
 				drawn = true;
 			} else ctx.lineTo(x, y);
 		}
-		if (drawn) ctx.lineTo(X(shownKm), Y(speedKmh));
+		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(speedKmh));
 		ctx.stroke();
 
-		ctx.fillStyle = '#fff';
-		ctx.beginPath();
-		ctx.arc(X(shownKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
-		ctx.fill();
-		ctx.strokeStyle = 'rgba(0,0,0,.8)';
-		ctx.lineWidth = 1.2;
-		ctx.stroke();
+		if (hasCursor) {
+			ctx.fillStyle = '#fff';
+			ctx.beginPath();
+			ctx.arc(X(shownKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.strokeStyle = 'rgba(0,0,0,.8)';
+			ctx.lineWidth = 1.2;
+			ctx.stroke();
 
-		ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-		ctx.lineWidth = 1;
-		ctx.beginPath();
-		ctx.moveTo(nx, py);
-		ctx.lineTo(nx, py + ph);
-		ctx.stroke();
+			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(nx, py);
+			ctx.lineTo(nx, py + ph);
+			ctx.stroke();
+		}
 
 		if (hoverKm != null && hoverKm > km0 && hoverKm < km1) {
 			ctx.strokeStyle = 'rgba(255,255,255,0.35)';
@@ -333,23 +385,44 @@
 		}
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		// Ticks spaced by the range, and then the top of the axis whatever it is.
-		// The old loop ran v += 40 while v <= topKmh, so it stopped below the top
-		// unless topKmh happened to be a multiple of 40: the number the whole strip
-		// is scaled against was the one number never written on it. A regular tick
-		// landing within half a step of the top is dropped rather than overdrawn.
-		const vStep = topKmh > 200 ? 50 : topKmh > 100 ? 20 : topKmh > 40 ? 10 : topKmh > 12 ? 5 : 2;
-		const ticks: number[] = [];
-		for (let v = 0; v <= topKmh - vStep * 0.5; v += vStep) ticks.push(v);
-		ticks.push(topKmh);
-		for (const v of ticks) {
-			const y = Y(v);
+		// The axis carries the two ends and the two speeds actually drawn on the
+		// chart, and nothing else. A ruler of evenly spaced numbers says the same
+		// thing at every height; these say where the white line is and where the red
+		// spine is, which is the comparison the whole chart exists to make. Each is
+		// drawn in its own colour so the number and the line it belongs to match.
+		// Which column the red mark reads: the device when there is one, otherwise
+		// wherever the pointer is. On a planned route that makes the axis answer
+		// "what does this corridor usually do here" as you move along it.
+		const refKm = hasCursor ? shownKm : hoverKm;
+		const hereCol = refKm != null ? colOf(refKm) : null;
+		const hereP50 =
+			hereCol != null && corridor.stats.n[hereCol] > 0 ? corridor.stats.p50[hereCol] : null;
+		const marks: { v: number; c: string; w: boolean }[] = [
+			{ v: 0, c: '#6b7280', w: false },
+			{ v: topKmh, c: '#6b7280', w: false }
+		];
+		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
+		if (speedKmh > 0) marks.push({ v: speedKmh, c: '#ffffff', w: true });
+
+		// Nearest end wins a collision: 0 and topKmh are the scale and must stay.
+		const MIN_GAP = 13;
+		const placedY: number[] = [];
+		for (const m of marks) {
+			const y = Y(m.v);
+			if (placedY.some((d) => Math.abs(d - y) < MIN_GAP)) continue;
+			placedY.push(y);
+			ctx.strokeStyle = m.c;
+			ctx.fillStyle = m.c;
 			ctx.beginPath();
-			ctx.moveTo(px - 3, y);
+			ctx.moveTo(px - (m.w ? 5 : 3), y);
 			ctx.lineTo(px, y);
 			ctx.stroke();
-			ctx.fillText(String(Math.round(v)), px - 5, y);
+			ctx.font = m.w ? '600 10px system-ui, sans-serif' : '10px system-ui, sans-serif';
+			ctx.fillText(String(Math.round(m.v)), px - 6, y);
 		}
+		ctx.font = '10px system-ui, sans-serif';
+		ctx.strokeStyle = '#3a3a3a';
+		ctx.fillStyle = '#7a7a7a';
 		ctx.save();
 		ctx.translate(12, py + ph / 2);
 		ctx.rotate(-Math.PI / 2);

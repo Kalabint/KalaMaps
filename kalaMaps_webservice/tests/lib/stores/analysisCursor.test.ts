@@ -1,0 +1,42 @@
+import { describe, it, expect } from 'vitest';
+import { get } from 'svelte/store';
+import { analysisCursor, driveCursor, releaseCursor, kmAtTs } from '$lib/stores/analysisCursor';
+
+const TL = [
+	{ ts: 1000, km: 0 },
+	{ ts: 2000, km: 1 },
+	{ ts: 4000, km: 2 }
+];
+
+describe('kmAtTs', () => {
+	it('interpolates between the two fixes the time falls between', () => {
+		expect(kmAtTs(TL, 1500)).toBeCloseTo(0.5, 10);
+		expect(kmAtTs(TL, 3000)).toBeCloseTo(1.5, 10);
+	});
+
+	it('lands exactly on a fix', () => {
+		expect(kmAtTs(TL, 2000)).toBe(1);
+	});
+
+	it('clamps to the ends rather than extrapolating', () => {
+		expect(kmAtTs(TL, 0)).toBe(0);
+		expect(kmAtTs(TL, 9_999_999)).toBe(2);
+	});
+
+	it('is null on an empty timeline', () => {
+		expect(kmAtTs([], 1500)).toBeNull();
+	});
+
+	it('handles two fixes sharing a timestamp', () => {
+		expect(kmAtTs([{ ts: 5, km: 3 }, { ts: 5, km: 4 }], 5)).toBe(3);
+	});
+});
+
+describe('analysisCursor', () => {
+	it('carries the device with the time, and releases to null', () => {
+		driveCursor(41, 1700000000000);
+		expect(get(analysisCursor)).toEqual({ deviceId: 41, ts: 1700000000000 });
+		releaseCursor();
+		expect(get(analysisCursor)).toBeNull();
+	});
+});

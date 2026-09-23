@@ -13,7 +13,8 @@ import {
 } from '$lib/stores/shared';
 
 /**
- * @typedef {{ duration: number, distance: number, geometry: { coordinates: number[][] } }} OsrmRoute
+ * @typedef {{ duration: number, distance: number, geometry: { coordinates: number[][] },
+ *   legs: { annotation?: { speed?: number[] } }[] }} OsrmRoute
  */
 
 /**
@@ -80,7 +81,7 @@ export async function queryOSRMRoute(start, end, alternatives = 0) {
 	if (!base) throw new Error('Routing is not configured: set PUBLIC_OSRM_BASE_URL.');
 	const osrmUrl =
 		`${base.replace(/\/$/, '')}/routed-${profile}/route/v1/${profile}/` +
-		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson`;
+		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson&annotations=speed`;
 	const response = await fetch(osrmUrl);
 	/** @type {{ routes?: OsrmRoute[], message?: string }} */
 	const data = await response.json();
@@ -140,6 +141,8 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 			duration: route.duration,
 			distance: route.distance,
 			coords: route.geometry.coordinates.map((c) => [...c, zOffset]),
+			// annotation.speed is m/s per coordinate pair; legs concatenate to coords.length - 1.
+			speed_kmh: route.legs.flatMap((l) => l.annotation?.speed ?? []).map((v) => v * 3.6),
 			eta_s: null,
 			eta_min_s: null,
 			eta_max_s: null,
