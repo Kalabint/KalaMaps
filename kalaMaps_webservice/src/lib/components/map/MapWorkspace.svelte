@@ -1,0 +1,479 @@
+<script lang="ts">
+	/**
+	 * The map surface every map page is a mode of.
+	 *
+	 * /map, /trip-replay and /statistics/route-analysis are one workspace: the
+	 * same maplibre canvas, the same deck overlay, the same device list, the same
+	 * route planner. Built three times they diverge, and the divergence is not
+	 * cosmetic: picking was left armed on one page and not another, which cost
+	 * that page its map clicks entirely, and the routing toggle was written twice
+	 * with two different sets of side effects.
+	 *
+	 * What a page still owns is what it is FOR: its deck layers, its own overlay
+	 * furniture and its own side panel. Everything else is here.
+	 *
+	 * Panels are stacked in one slot, device > date > the page's own, because the
+	 * sidebar is one column: opening the device list over an analysis panel is a
+	 * replacement, not a second column.
+	 */
+	import type { Snippet } from 'svelte';
+	import MapShell from '$lib/components/map/MapShell.svelte';
+	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
+	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import TopBar from '$lib/components/TopBar.svelte';
+	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import SearchPopup from '$lib/components/SearchPopup.svelte';
+	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
+	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { searchQuery, filterDevices } from '$lib/stores/search';
+	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
+	import { clearPointRoute, selectPointRoute } from '$lib/stores/pointRoute';
+	import {
+		buildTrackPointsConfig,
+		getColorForSpeed,
+		pointRouteTarget,
+		trackPointsUrl,
+		DENSITY_FACTOR
+	} from '$lib/utils/trackPoints';
+	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
+	import { pointRoutePath } from '$lib/stores/pointRoute';
+	import { browser } from '$app/environment';
+	import {
+		followDevice,
+		routeLayerData,
+		futurePathData,
+		scatterplot_data,
+		iconLayer_data,
+		type ScatterEntry,
+		type IconEntry
+	} from '$lib/stores/shared';
+	import { LiveData, type TraccarPosition } from '$lib/stores/shared';
+	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
+	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
+	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { handleMapClick } from '$lib/utils/osrm_router.js';
+	import { get } from 'svelte/store';
+	import { onMount } from 'svelte';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+
+	type MapLike = maplibregl.Map;
+
+	let {
+		devices = [],
+		serverNames = {},
+		prefs = USER_PREFS_DEFAULTS,
+		disabledCount = 0,
+		t_start = $bindable(),
+		t_end = $bindable(),
+		initialViewState,
+		layerConfigs = [],
+		layers = {},
+		picking = undefined,
+		panelTitle = null,
+		scrollablePanel = false,
+		statsMenuHref = null,
+		statsMenuOpen = $bindable(false),
+		onmapready = undefined,
+		onfeatureclick = undefined,
+		overlayExtras = undefined,
+		panelContent = undefined
+	}: {
+		devices?: {
+			serverId: string;
+			deviceId?: number;
+			id?: number;
+			name?: string;
+			uniqueId?: string;
+			disabled?: boolean;
+		}[];
+		serverNames?: Record<string, string>;
+		/** The viewer's own UI preferences, relayed to DevicePanel for the row keys. */
+		prefs?: UserPrefs;
+		/** Devices the hideDisabledDevices pref can hide; >0 shows the panel's override. */
+		disabledCount?: number;
+		t_start: Date;
+		t_end: Date;
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		initialViewState?: any;
+		/** Only what is this page's own. Everything shared is a group below. */
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		layerConfigs?: any[];
+		/**
+		 * Which shared layer groups to mount. Every one reads a shared store, so a
+		 * page declares what it wants rather than rebuilding the config. Omitted
+		 * means the whole map: this component IS the map surface.
+		 *
+		 * tracks 'auto' draws the point cloud while point-route mode is on or a
+		 * device is followed, which is when there is a reason to look at it.
+		 */
+		layers?: {
+			tracks?: 'always' | 'auto' | 'off';
+			pointRoute?: boolean;
+			plannedRoute?: boolean;
+			prediction?: boolean;
+			live?: boolean;
+		};
+		/**
+		 * Whether deck should pick. Undefined means "only while point-route mode is
+		 * on", which is the only thing the shared layers are picked for; a page with
+		 * its own pickable layers passes true. Leaving it on costs the page its map
+		 * clicks: deck reads pixels synchronously inside pointerdown and a slow read
+		 * outruns the 250 ms tap window.
+		 */
+		picking?: boolean;
+		/** Heading shown above the page's own panel content. */
+		panelTitle?: string | null;
+		scrollablePanel?: boolean;
+		/** Renders the statistics tool sheet over the bottom menu when set. */
+		statsMenuHref?: string | null;
+		statsMenuOpen?: boolean;
+		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
+		onmapready?: (map: MapLike, container: HTMLDivElement) => (() => void) | void;
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		onfeatureclick?: (e: any) => void;
+		overlayExtras?: Snippet<[MapLike | null]>;
+		panelContent?: Snippet;
+	} = $props();
+
+	let devicePanelOpen = $state(false);
+	let datePanelOpen = $state(false);
+	let isInitialized = $state(false);
+	let isMobileView = $state(false);
+
+	// The page's own panel counts as content, so a page that has one starts open.
+	let panelOpen = $derived(devicePanelOpen || datePanelOpen || panelContent !== undefined);
+	let filteredDevices = $derived(filterDevices(devices, $searchQuery));
+	let showSearchPopup = $derived(
+		$searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0
+	);
+	let pick = $derived(picking ?? $pointRouteMode);
+	// scrollablePanel describes the PAGE's panel. DevicePanel and DatePanel scroll
+	// themselves and dock flush, so the column drops its 12px 16px padding and its
+	// own scroll while one of them is up.
+	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !datePanelOpen);
+
+	// ── Shared layer groups ──────────────────────────────────────────────────────
+	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
+	let trackUrl = $derived(
+		trackPointsUrl(baseUrl, $selectedDevices, t_start, t_end, DENSITY_FACTOR)
+	);
+	let g = $derived({
+		tracks: layers.tracks ?? 'always',
+		pointRoute: layers.pointRoute ?? true,
+		plannedRoute: layers.plannedRoute ?? true,
+		prediction: layers.prediction ?? true,
+		live: layers.live ?? true
+	});
+	let tracksVisible = $derived(
+		g.tracks === 'always' || (g.tracks === 'auto' && ($pointRouteMode || $followDevice !== null))
+	);
+
+	let allLayers = $derived([
+		buildTrackPointsConfig({
+			url: trackUrl,
+			keys: $selectedDeviceKeys,
+			visible: tracksVisible
+		}),
+		...(g.live
+			? [
+					{
+						id: 'live-track-scatterplot-layer',
+						type: 'ScatterplotLayer',
+						pickable: false,
+						props: {
+							data: $scatterplot_data,
+							getPosition: (d: ScatterEntry) => d.position,
+							getRadius: (d: ScatterEntry) => d.size ?? 1,
+							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
+							radiusMinPixels: 2
+						}
+					},
+					{
+						id: 'live-devices-icon-layer',
+						type: 'IconLayer',
+						pickable: true,
+						props: {
+							data: $iconLayer_data,
+							iconAtlas:
+								'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
+							iconMapping: {
+								marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
+							},
+							getPosition: (d: IconEntry) => d.coordinates,
+							getIcon: (d: IconEntry) => d.icon ?? 'marker',
+							getSize: (d: IconEntry) => d.size ?? 20,
+							getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
+							// Metres, so the marker keeps its ground footprint on zoom; the
+							// pixel clamps stop it vanishing out and swallowing the map in.
+							sizeUnits: 'meters',
+							sizeScale: 15,
+							sizeMinPixels: 30,
+							sizeMaxPixels: 75
+						}
+					}
+				]
+			: []),
+		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
+		...(g.prediction
+			? $futurePathData.map((seg, i) => ({
+					id: `future-path-${i}`,
+					type: 'PathLayer',
+					data: [{ path: seg.path }],
+					getPath: (d: { path: number[][] }) => d.path,
+					// getColorForSpeed, not speedColorKmh: it takes KNOTS and multiplies by
+					// 1.85, so a km/h value here reads 1.85x too fast. Lifted unchanged
+					// from map/+page.svelte rather than corrected inside a refactor.
+					getColor: getColorForSpeed(seg.speed_kmh),
+					widthMinPixels: 3,
+					widthMaxPixels: 6,
+					widthScale: 3,
+					opacity: 0.6,
+					capRounded: true,
+					jointRounded: true,
+					depthTest: false
+				}))
+			: []),
+		...(g.pointRoute && $pointRoutePath.length > 1
+			? // No chord gate: the trip is loaded at full detail, so there are no
+				// coarse-LOD chords to suppress.
+				trackLineLayers({
+					idPrefix: 'point-route',
+					casingPath: $pointRoutePath.map((pt) => [pt.lng, pt.lat]),
+					segments: buildTrackSegments($pointRoutePath)
+				})
+			: []),
+		...layerConfigs
+	]);
+
+	// ── Live follow session ──────────────────────────────────────────────────────
+	// The camera that flies to a followed device is the ViewportManager's, fed from
+	// the Traccar relay. Both belong to the `live` group: a page that asks for the
+	// live layers is asking to follow a device, and without the feed there are no
+	// fixes to push, which is why clicking a device did nothing off /map.
+	let viewportManager: ViewportManager | null = null;
+
+	function pushFix(p: TraccarPosition | undefined): void {
+		// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
+		// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
+		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
+		viewportManager?.pushFix({
+			ts: Date.now(),
+			lat: p.latitude,
+			lng: p.longitude,
+			course: typeof p.course === 'number' && Number.isFinite(p.course) ? p.course : undefined,
+			// Traccar reports knots; the VM buffer is km/h.
+			speed: typeof p.speed === 'number' && Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
+		});
+	}
+
+	$effect(() => {
+		if (!browser || !g.live || !$LiveData) return;
+		processData();
+		const id = $followDevice;
+		if (id === null) return;
+		const p = $LiveData.positions?.[id];
+		if (p?.longitude != null && p?.latitude != null) {
+			updateFuturePath({
+				longitude: p.longitude,
+				latitude: p.latitude,
+				course: p.course,
+				speed: p.speed
+			});
+		}
+		pushFix(p);
+	});
+
+	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
+		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
+		const pageCleanup = onmapready?.(m, container);
+		return () => {
+			pageCleanup?.();
+			viewportManager?.destroy();
+			viewportManager = null;
+		};
+	}
+
+	/**
+	 * A track point picks the trip it belongs to; anything else is the page's.
+	 *
+	 * Identified by the feature, not by layer id: MVTLayer reports the pick
+	 * against its SUB-layer, whose id carries the tile coordinates.
+	 */
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	function onDeckFeatureClick(e: any) {
+		if ($pointRouteMode) {
+			const target = pointRouteTarget(e?.detail?.feature, $selectedDeviceKeys);
+			if (target) {
+				void selectPointRoute(target.deviceId, target.serverId, target.ts);
+				return;
+			}
+		}
+		onfeatureclick?.(e);
+	}
+
+	function handleSetAll() {
+		selectedDevices.setAll(
+			devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+		);
+	}
+
+	function handleSetNone() {
+		selectedDevices.clear();
+	}
+
+	onMount(() => {
+		// Only a surface that always draws the cloud wants every device selected.
+		// 'auto' starts empty: the list and the tiles are there, nothing is drawn
+		// until a device is picked.
+		if (g.tracks === 'always') {
+			selectedDevices.seedOnce(
+				devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+			);
+		}
+		// Row detail (status/battery/the configurable field) for the shared
+		// DevicePanel: a load-time snapshot the WS then patches.
+		loadDeviceDetails();
+		if (g.live) {
+			openTRCWebSocket();
+			followDevice.subscribe(() => clearFuturePath());
+			// The recent window the map is otherwise blind to: newer than the MVT
+			// tiles, older than the first WS frame. Best-effort, trail only.
+			fetch('/api/live-bridge')
+				.then((res) => (res.ok ? res.json() : { positions: [] }))
+				.then((bridge) => seedTrail(bridge.positions ?? []))
+				.catch(() => {});
+		}
+		const mq = window.matchMedia('(max-width: 1023px)');
+		const update = () => {
+			const wasMobile = isMobileView;
+			isMobileView = mq.matches;
+			if (!isInitialized || (wasMobile !== isMobileView && !isInitialized)) {
+				// A page with its own panel opens on that, not on the device list.
+				devicePanelOpen = !isMobileView && panelContent === undefined;
+				isInitialized = true;
+			}
+		};
+		update();
+		mq.addEventListener('change', update);
+		return () => mq.removeEventListener('change', update);
+	});
+</script>
+
+<MapShell {initialViewState} onmapready={handleMapReady}>
+	{#snippet overlay(m)}
+		{#if m}
+			<DeckGLOverlay
+				map={m}
+				layerConfigs={allLayers}
+				picking={pick}
+				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
+				on:featureClick={onDeckFeatureClick}
+			/>
+			<RouteEndpointMarkers map={m} />
+		{/if}
+		<RouteInfoPanel />
+		{@render overlayExtras?.(m)}
+	{/snippet}
+
+	<SidebarLayout {panelOpen} scrollablePanel={columnScrolls}>
+		{#snippet header()}
+			<TopBar
+				routing={$routingMode}
+				pointRoute={$pointRouteMode}
+				fuposta={$followDevice !== null ? $fupostaVisible : null}
+				on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
+				on:togglePointRoute={() => {
+					const entering = !get(pointRouteMode);
+					pointRouteMode.set(entering);
+					// Both modes consume the map click; routing yields.
+					if (entering) {
+						routingMode.set(false);
+						devicePanelOpen = false;
+						datePanelOpen = false;
+					} else {
+						clearPointRoute();
+					}
+				}}
+				on:toggleRouting={() => {
+					const entering = !get(routingMode);
+					routingMode.update((mode: boolean) => !mode);
+					if (entering) {
+						pointRouteMode.set(false);
+						clearPointRoute();
+						devicePanelOpen = false;
+						datePanelOpen = false;
+					}
+				}}
+				on:toggleDevices={() => {
+					devicePanelOpen = !devicePanelOpen;
+					if (devicePanelOpen) datePanelOpen = false;
+				}}
+				on:toggleDates={() => {
+					datePanelOpen = !datePanelOpen;
+					if (datePanelOpen) devicePanelOpen = false;
+				}}
+			/>
+		{/snippet}
+
+		{#snippet panel()}
+			{#if devicePanelOpen}
+				<DevicePanel
+					devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
+					{serverNames}
+					{prefs}
+					{disabledCount}
+					on:close={() => (devicePanelOpen = false)}
+					on:setAll={handleSetAll}
+					on:setNone={handleSetNone}
+				/>
+			{:else if datePanelOpen}
+				<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
+			{:else if panelContent}
+				{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
+				{@render panelContent()}
+			{/if}
+		{/snippet}
+
+		{#snippet extras()}
+			<SearchPopup
+				devices={filteredDevices}
+				visible={showSearchPopup}
+				on:switchToDevicePanel={() => {
+					devicePanelOpen = true;
+					datePanelOpen = false;
+				}}
+			/>
+		{/snippet}
+
+		{#snippet bottom()}
+			<BottomMenu
+				on:toggleDates={() => {
+					datePanelOpen = !datePanelOpen;
+					if (datePanelOpen) devicePanelOpen = false;
+				}}
+			/>
+			{#if statsMenuHref && statsMenuOpen}
+				<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
+			{/if}
+		{/snippet}
+	</SidebarLayout>
+</MapShell>
+
+<style>
+	.panel-title {
+		font-size: 0.8em;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: #888;
+		margin-bottom: 10px;
+	}
+</style>

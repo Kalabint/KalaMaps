@@ -34,6 +34,21 @@ export function turboColor(t: number, alpha = 200): [number, number, number, num
 	];
 }
 
+/** The km/h a full-scale Turbo hue means. Every speed-coloured surface shares it. */
+export const SPEED_SCALE_KMH = 200;
+
+/**
+ * Turbo for a speed already in km/h, over the SAME 0..200 range that
+ * trackPoints' getColorForSpeed normalises its knots to. Both scales have to
+ * agree: the trip line is drawn directly over the speed-coloured point cloud,
+ * and a hue that means 90 km/h in the line and 140 in the points underneath is
+ * worse than no colour at all. Fixed range, not the trip's own max: a per-trip
+ * max would recolour the line against a cloud that never moves.
+ */
+export function speedColorKmh(kmh: number, alpha = 255): [number, number, number, number] {
+	return turboColor(kmh / SPEED_SCALE_KMH, alpha);
+}
+
 /** turboColor as a CSS hex string (for non-deck consumers, e.g. gauge sectors). */
 export function turboHex(t: number): string {
 	const [r, g, b] = turboColor(t);
