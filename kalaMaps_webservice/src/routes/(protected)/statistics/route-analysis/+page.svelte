@@ -173,7 +173,7 @@
 	};
 	let hour: number | null = null; // speed mode only; null = all-time
 	let smooth = true; // speed mode: POC's gaussian display smoothing (masked)
-	let foldSmooth = false; // folds: the same smoothing, circular in time, off by default
+	let foldSmooth = true; // folds: the same smoothing, circular in time
 	let hoverKm: number | null = null; // chart hover -> map marker + chart guide
 	let stats: RouteStatsResponse | null = null;
 	let statsLoading = false;

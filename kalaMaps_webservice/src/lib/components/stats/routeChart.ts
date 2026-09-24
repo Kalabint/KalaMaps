@@ -130,9 +130,9 @@ function buildGrid(
  * the mask the prototype didn't need): a column with no mass at all — a data gap —
  * neither donates nor receives, so gaps stay honest instead of smearing. The
  * kernel is renormalized over the surviving taps, so mass doesn't fade at gap
- * edges. Folds are smoothed only on request (off by default): 15 s bins are the
- * resolution the binsweep chose, and blurring the minute axis eats the Takt
- * peaks. wrapRows makes the value axis circular, for a clock face.
+ * edges. Folds have their own toggle: 15 s bins are the resolution a bin sweep
+ * chose, and blurring the minute axis softens the Takt peaks. wrapRows makes the
+ * value axis circular, for a clock face.
  */
 export function gaussianSmoothMasked(
 	grid: Grid,
