@@ -21,6 +21,7 @@
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
+	import { urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -92,11 +93,9 @@
 	 * API would reject a foreign id anyway, but selecting one would leave the
 	 * picker naming a device this user cannot see.
 	 */
+	const tripUrl = urlSlice('trip');
 	function linkedTrip(): { key: string; from: Date; to: Date } | null {
-		const q = get(page).url.searchParams;
-		const key = q.get('device');
-		const from = q.get('from');
-		const to = q.get('to');
+		const { device: key, from, to } = tripUrl.read(get(page).url);
 		if (!key || !from || !to) return null;
 		const ref = parseDeviceRefKey(key);
 		if (!ref || !data.devices.some((d) => d.serverId === ref.serverId && d.id === ref.deviceId))
@@ -200,6 +199,12 @@
 		try {
 			const pos = await loader.loadOverview(tStart, tEnd);
 			if (pos === null) return; // superseded by a newer load
+			// The loaded window is the page's link: reopen, send, or open in route analysis.
+			tripUrl.write({
+				device: selectedDeviceKey,
+				from: tStart.toISOString(),
+				to: tEnd.toISOString()
+			});
 			currentIndex = 0;
 			playheadTs = pos[0]?.ts ?? 0;
 			clock.seek(playheadTs);
