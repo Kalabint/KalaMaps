@@ -397,8 +397,10 @@
 		ctx.font = '10px system-ui, sans-serif';
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'top';
+		// The finest step that keeps labels TICK_MIN_PX apart at this plot width.
 		const step =
-			span > 30 ? 10 : span > 12 ? 5 : span > 6 ? 2 : span > 2.5 ? 1 : span > 1 ? 0.5 : 0.2;
+			TICK_STEPS_KM.find((st) => (st / span) * pw >= TICK_MIN_PX) ??
+			TICK_STEPS_KM[TICK_STEPS_KM.length - 1];
 		for (let k = Math.ceil(km0 / step) * step; k < km1; k += step) {
 			const x = X(k);
 			ctx.beginPath();
@@ -476,6 +478,8 @@
 	// corridor again. With a cursor the window follows the device, so the wheel
 	// scales the followed span instead.
 	const MIN_SPAN_KM = 0.2;
+	const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+	const TICK_MIN_PX = 44;
 	let view: [number, number] | null = null;
 	let drag: { x: number; k0: number; k1: number } | null = null;
 	// A new route drops the zoom; a corridor rebuilt for the same route (each
