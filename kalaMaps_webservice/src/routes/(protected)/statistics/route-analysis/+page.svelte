@@ -816,7 +816,7 @@
 				class="range"
 				class:open={dateOpen}
 				title="Choose the dates"
-				on:click={() => ($isMobile ? (dateOpen = !dateOpen) : undefined)}>{rangeLabel}</button
+				on:click={() => (dateOpen = !dateOpen)}>{rangeLabel}</button
 			>
 		{/if}
 		<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>

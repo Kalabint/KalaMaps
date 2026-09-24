@@ -11,6 +11,8 @@
 	import StatsRail from './StatsRail.svelte';
 
 	const RAIL_W = 280;
+	const RAIL_MINI_W = 56;
+	const MINI_KEY = 'km_stats_rail_mini';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;
 
@@ -39,7 +41,7 @@
 		rail?: Snippet;
 		/** False when the page shows its rail content elsewhere on a phone. */
 		mobileRail?: boolean;
-		/** Phone: the tune button that opens the rail extras; false when the page opens them itself (moreOpen). */
+		/** Phone or collapsed rail: the tune button that opens the rail extras under the bar; false when the page opens them itself (moreOpen). */
 		moreButton?: boolean;
 		moreOpen?: boolean;
 		menuOpen?: boolean;
@@ -50,15 +52,23 @@
 	} = $props();
 
 	let filtersH = $state(0);
-	let showMore = $derived(isMobile && mobileRail && rail !== undefined);
+	let mini = $state(false);
+	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
+
+	function toggleMini() {
+		mini = !mini;
+		localStorage.setItem(MINI_KEY, mini ? '1' : '0');
+	}
+	let showMore = $derived((isMobile || mini) && mobileRail && rail !== undefined);
 
 	$effect(() => {
 		insetTop = filtersH;
-		insetLeft = isMobile ? 0 : RAIL_W;
+		insetLeft = railW;
 		insetBottom = isMobile ? MOBILE_MENU_H : 0;
 	});
 
 	onMount(() => {
+		mini = localStorage.getItem(MINI_KEY) === '1';
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
 		update();
@@ -67,7 +77,7 @@
 	});
 </script>
 
-<div class="sf-filters" style:left="{isMobile ? 0 : RAIL_W}px" bind:clientHeight={filtersH}>
+<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
 	{#if isMobile && summary && !filtersOpen}
 		<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
 			<span class="sf-summary-text">{@render summary()}</span>
@@ -90,7 +100,9 @@
 		</div>
 	{/if}
 	{#if showMore && moreOpen}
-		<div class="sf-more-body km-scroll">{@render rail?.()}</div>
+		<div class="sf-more-body km-scroll" style:max-width={isMobile ? undefined : `${RAIL_W}px`}>
+			{@render rail?.()}
+		</div>
 	{/if}
 </div>
 
@@ -100,13 +112,13 @@
 		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
 	{/if}
 {:else}
-	<div class="sf-rail" style:width="{RAIL_W}px">
+	<div class="sf-rail" style:width="{railW}px">
 		<div class="sf-rail-body km-scroll">
-			<StatsRail {current}>
+			<StatsRail {current} {mini} onToggle={toggleMini}>
 				{#if rail}{@render rail()}{/if}
 			</StatsRail>
 		</div>
-		<BottomMenu anchored />
+		{#if !mini}<BottomMenu anchored />{/if}
 	</div>
 {/if}
 
