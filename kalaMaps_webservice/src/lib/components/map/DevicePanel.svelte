@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { createEventDispatcher, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
+	import { deviceCss } from '$lib/utils/deviceColor';
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
@@ -24,6 +25,8 @@
 	export let prefs: UserPrefs = USER_PREFS_DEFAULTS;
 	/** How many devices the hideDisabledDevices pref can hide; >0 renders the override. */
 	export let disabledCount = 0;
+	/** Each row shows its device's track colour (deviceColor) beside the name. */
+	export let colorDots = false;
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
@@ -280,6 +283,10 @@
 						/>
 						<div class="min-w-0 flex-1">
 							<div class="device-name text-sm font-medium text-white truncate">
+								{#if colorDots}<span
+										class="color-dot"
+										style:background={deviceCss(getDeviceRef(device))}
+									></span>{/if}
 								{device.name ?? `Device ${deviceId}`}
 							</div>
 							<!-- Identifier left, status right. Letting the status follow the identifier
@@ -371,6 +378,14 @@
 </div>
 
 <style>
+	.color-dot {
+		display: inline-block;
+		width: 10px;
+		height: 10px;
+		margin-right: 6px;
+		border-radius: 50%;
+		vertical-align: 0;
+	}
 	/* Base button styles */
 	.device-item {
 		position: relative;

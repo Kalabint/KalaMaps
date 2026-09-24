@@ -10,6 +10,7 @@ import { DataFilterExtension } from '@deck.gl/extensions';
 import { formatISO, isValid } from 'date-fns';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
+import { deviceRgb } from '$lib/utils/deviceColor';
 
 /** Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors. */
 export interface MvtFeature {
@@ -90,14 +91,27 @@ export function trackPointsUrl(
  */
 export const DENSITY_FACTOR = 0.1;
 
+/** speed: turbo by speed. device: each device's fixed colour; device-dim: that colour 75 % grey, alpha 60. */
+export type TrackColor = 'speed' | 'device' | 'device-dim';
+
 export function buildTrackPointsConfig(opts: {
 	url: string;
 	keys: Set<string>;
 	visible: boolean;
+	color?: TrackColor;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
-	const { url, keys, visible } = opts;
+	const { url, keys, visible, color = 'speed' } = opts;
 	const selected = (f: MvtFeature) => mvtFeatureSelected(f, keys);
+	const dim = color === 'device-dim';
+	const colorOf = (f: MvtFeature): [number, number, number, number] => {
+		if (color === 'speed') return getColorForSpeed(f?.properties?.speed);
+		const p = f?.properties;
+		const [r, g, b] = deviceRgb({ serverId: String(p?.server_id), deviceId: Number(p?.deviceid) });
+		if (!dim) return [r, g, b, 204];
+		const m = (v: number) => Math.round(v * 0.25 + 136 * 0.75);
+		return [m(r), m(g), m(b), 60];
+	};
 	return {
 		id: 'device-tracks-mvt',
 		type: 'MVTLayer',
@@ -107,10 +121,8 @@ export function buildTrackPointsConfig(opts: {
 			binary: true,
 			pointType: 'circle',
 			filled: true,
-			getFillColor: (f: MvtFeature) =>
-				selected(f) ? getColorForSpeed(f?.properties?.speed) : [0, 0, 0, 0],
-			getLineColor: (f: MvtFeature) =>
-				selected(f) ? getColorForSpeed(f?.properties?.speed) : [0, 0, 0, 0],
+			getFillColor: (f: MvtFeature) => (selected(f) ? colorOf(f) : [0, 0, 0, 0]),
+			getLineColor: (f: MvtFeature) => (selected(f) ? colorOf(f) : [0, 0, 0, 0]),
 			getLineWidth: (f: MvtFeature) => (selected(f) ? 3 : 0),
 			lineWidthMinPixels: 1,
 			getFilterValue: (f: MvtFeature) => (selected(f) ? 1 : 0),
@@ -119,8 +131,8 @@ export function buildTrackPointsConfig(opts: {
 		},
 		extensions: [new DataFilterExtension({ filterSize: 1 })],
 		updateTriggers: {
-			getFillColor: [keys],
-			getLineColor: [keys],
+			getFillColor: [keys, color],
+			getLineColor: [keys, color],
 			getLineWidth: [keys],
 			getFilterValue: [keys],
 			data: [url]

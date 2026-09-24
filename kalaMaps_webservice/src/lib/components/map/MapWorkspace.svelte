@@ -38,7 +38,8 @@
 		buildTrackPointsConfig,
 		pointRouteTarget,
 		trackPointsUrl,
-		DENSITY_FACTOR
+		DENSITY_FACTOR,
+		type TrackColor
 	} from '$lib/utils/trackPoints';
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
@@ -100,7 +101,8 @@
 		filterSummary = undefined,
 		statsPanel = undefined,
 		filtersOpen = $bindable(true),
-		trackDevices = undefined
+		trackDevices = undefined,
+		trackColor = 'speed'
 	}: {
 		devices?: {
 			serverId: string;
@@ -173,6 +175,8 @@
 		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
+		/** The track cloud's colouring (buildTrackPointsConfig). */
+		trackColor?: TrackColor;
 	} = $props();
 
 	let devicePanelOpen = $state(false);
@@ -245,7 +249,8 @@
 		buildTrackPointsConfig({
 			url: trackUrl,
 			keys: trackKeys,
-			visible: tracksVisible
+			visible: tracksVisible,
+			color: trackColor
 		}),
 		...(g.live
 			? [
