@@ -188,16 +188,39 @@
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		if (strip) {
-			const c0 = (km0 / routeKm) * corridor.grid.nCols;
-			const c1 = (km1 / routeKm) * corridor.grid.nCols;
-			const sx = Math.max(0, c0);
-			const sw = Math.min(corridor.grid.nCols, c1) - sx;
-			if (sw > 0) {
-				const dx = px + ((sx - c0) / (c1 - c0)) * pw;
-				const dw = (sw / (c1 - c0)) * pw;
-				ctx.imageSmoothingEnabled = dw < sw;
-				ctx.drawImage(strip, sx, 0, sw, corridor.grid.nRows, dx, py, dw, ph);
-				ctx.imageSmoothingEnabled = true;
+			// Columns sit on a fixed km lattice, so a sliding or panned window must
+			// not resample them at a new phase each frame. Magnified, whole source
+			// columns are drawn at their own km edges; minified, the window's start is
+			// read at a whole-pixel step of km.
+			const n = corridor.grid.nCols;
+			const colKm = routeKm / n;
+			const pxPerCol = pw / (span / colKm);
+			let s0: number;
+			let s1: number;
+			let k0: number;
+			let k1: number;
+			if (pxPerCol >= 1) {
+				s0 = Math.max(0, Math.floor(km0 / colKm));
+				s1 = Math.min(n, Math.ceil(km1 / colKm));
+				k0 = s0 * colKm;
+				k1 = s1 * colKm;
+			} else {
+				const kmPerPx = span / pw;
+				k0 = Math.round(km0 / kmPerPx) * kmPerPx;
+				k1 = k0 + span;
+				s0 = Math.max(0, k0 / colKm);
+				s1 = Math.min(n, k1 / colKm);
+				k0 = s0 * colKm;
+				k1 = s1 * colKm;
+			}
+			if (s1 > s0) {
+				ctx.save();
+				ctx.beginPath();
+				ctx.rect(px, py, pw, ph);
+				ctx.clip();
+				ctx.imageSmoothingEnabled = pxPerCol < 1;
+				ctx.drawImage(strip, s0, 0, s1 - s0, corridor.grid.nRows, X(k0), py, X(k1) - X(k0), ph);
+				ctx.restore();
 			}
 		}
 
