@@ -32,7 +32,7 @@
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
-	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -47,6 +47,9 @@
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import { selectedDevices } from '$lib/stores/devices';
+	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import {
 		bakeStrip,
 		buildCorridor,
@@ -82,17 +85,20 @@
 	}
 	export let data: PageData;
 
-	// ── The device list, the same one the map sidebar shows ──────────────────────
-	// MapWorkspace renders it; this page only supplies the list. Its row click
-	// writes followDevice, which is what the live source reads, so picking a
-	// device here and picking one on the map are the same act. Filtering matches
+	// ── The device list, the map sidebar's DevicePanel ────────────────────────────
+	// Its checkbox toggles a device's tracks (the shared selectedDevices), its row
+	// click follows the device (followDevice, the live source). Filtering matches
 	// the map page's, because the pref is about the viewer, not about the page.
-	// The dates belong to the workspace's date panel.
-	let t_start: Date = new Date(new Date().getFullYear() - 1, 0, 1);
-	let t_end: Date = new Date();
+	// The track range applies as it changes; default the last 12 months.
+	const now = new Date();
+	let t_start: Date = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+	let t_end: Date = now;
 	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
 	$: visibleDevices = (data.authorizedDevices ?? []).filter(
 		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
+	);
+	$: setDeviceOrder(
+		(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
 	);
 	$: disabledCount = hideDisabledPref
 		? (data.authorizedDevices ?? []).filter((d) => d.disabled).length
@@ -143,80 +149,24 @@
 	//   live     the followed device, corridor windowed on it (the fly-by).
 	type SourceKind = 'trip' | 'live' | 'planned';
 
-	// ── Selection: the filter bar ────────────────────────────────────────────────
-	// Pick first, then Show. A device shows its points over the period and a click
-	// on one loads that trip; 'live' follows the device instead. A route is
-	// planned by clicking start and end, so it has nothing to Show.
-	// Device mode: live (follow it now) or a date range, picked in the app's
-	// DatePanel, which opens under the bar from the range itself, and applied on
-	// Show. Default: the last 12 months.
-	let live = false;
-	let dateOpen = false;
-	let rangeBtn: HTMLButtonElement | undefined;
-	let datePop: HTMLDivElement | undefined;
-	/** DatePanel width; the popover's left edge follows the range, kept inside the bar. */
-	const DATE_POP_W = 300;
-	let datePopLeft = 0;
-
-	function toggleDate() {
-		dateOpen = !dateOpen;
-		if (!dateOpen || !rangeBtn) return;
-		const barW = (rangeBtn.offsetParent as HTMLElement | null)?.clientWidth ?? DATE_POP_W;
-		datePopLeft = Math.max(8, Math.min(rangeBtn.offsetLeft, barW - DATE_POP_W - 8));
-	}
-
-	function closeDateOutside(e: PointerEvent) {
-		const t = e.target as Node;
-		if (!dateOpen || datePop?.contains(t) || rangeBtn?.contains(t)) return;
-		// DateInput's calendar is fixed-positioned but lives inside the panel.
-		if ((t as HTMLElement).closest?.('.date-picker-calendar-container, .picker')) return;
-		dateOpen = false;
-	}
-	let dEnd = new Date();
-	let dStart = new Date(dEnd.getFullYear() - 1, dEnd.getMonth(), dEnd.getDate());
 	let src: 'device' | 'route' = 'device';
-	let devKey = '';
-	let applied: { devKey: string; live: boolean; from: number; to: number } | null = null;
-	// Phone: the bar folds to one line once a selection is shown.
+	// Phone: the controls fold to one line once something is shown.
 	let filtersOpen = true;
-	$: appliedRef = applied ? parseDeviceRefKey(applied.devKey) : null;
-	$: trackDevices = appliedRef && applied && !applied.live ? [appliedRef as DeviceRef] : [];
-	$: dirty =
-		!applied ||
-		applied.devKey !== devKey ||
-		applied.live !== live ||
-		(!live && (applied.from !== dStart.getTime() || applied.to !== dEnd.getTime()));
 	/** dd.mm.yyyy, local. */
 	function day(d: Date): string {
 		const p = (n: number) => String(n).padStart(2, '0');
 		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
 	}
-	$: rangeLabel = `${day(dStart)} – ${day(dEnd)}`;
 
-	function show(write = true): void {
-		const ref = parseDeviceRefKey(devKey);
-		if (!ref) return;
-		if (applied?.devKey !== devKey) clearPointRoute();
-		applied = { devKey, live, from: dStart.getTime(), to: dEnd.getTime() };
-		filtersOpen = false;
-		if (live) {
-			pointRouteMode.set(false);
-			followDevice.set(ref.deviceId);
-		} else {
-			followDevice.set(null);
-			t_start = new Date(dStart);
-			t_end = new Date(dEnd);
-			pointRouteMode.set(true);
-		}
-		if (write) writeUrl();
+	function selectAll(): void {
+		selectedDevices.setAll(visibleDevices.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
 	}
 
 	function setSrc(next: 'device' | 'route', write = true): void {
 		src = next;
 		routingMode.set(next === 'route');
-		if (next === 'route' || !applied?.live) followDevice.set(null);
-		if (next === 'route') pointRouteMode.set(false);
-		else if (applied && !applied.live) pointRouteMode.set(true);
+		if (next === 'route') followDevice.set(null);
+		pointRouteMode.set(next === 'device');
 		if (write) writeUrl();
 	}
 
@@ -227,15 +177,10 @@
 	function writeUrl(): void {
 		if (!mounted) return;
 		const t = src === 'device' ? get(pointRouteStats) : null;
-		// A loaded trip names its device; `dev` is read back from it.
 		analysisUrl.write({
 			src,
-			dev: t ? null : applied?.devKey,
-			period: !applied
-				? null
-				: applied.live
-					? 'live'
-					: `${new Date(applied.from).toISOString()}/${new Date(applied.to).toISOString()}`
+			dev: null,
+			period: `${t_start.toISOString()}/${t_end.toISOString()}`
 		});
 		tripUrl.write({
 			device: t ? deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId }) : null,
@@ -245,6 +190,16 @@
 	}
 	// A loaded trip is part of the link, so it can be sent and reopened.
 	$: if ($pointRouteStats !== undefined) writeUrl();
+	$: if (t_start && t_end) writeUrl();
+
+	// One source at a time: following a device drops the trip, picking a trip
+	// drops the follow.
+	let prevFollow: number | null = null;
+	$: {
+		if ($followDevice !== null && $followDevice !== prevFollow && mounted) clearPointRoute();
+		prevFollow = $followDevice;
+	}
+	$: if ($pointRouteStats && get(followDevice) !== null) followDevice.set(null);
 
 	const fly = createFlyBy();
 	const flyStatus = fly.status;
@@ -294,14 +249,13 @@
 			? $routeInfo.length > 0
 				? 'planned'
 				: null
-			: applied?.live
-				? $followDevice !== null
+			: tripCoords
+				? 'trip'
+				: $followDevice !== null
 					? 'live'
 					: null
-				: tripCoords
-					? 'trip'
-					: null
 	) as SourceKind | null;
+	$: if ($isMobile && source) filtersOpen = false;
 
 	let seenEndpointKey = '';
 	$: seenEndpointKey = $routeEndpoints
@@ -573,24 +527,15 @@
 		// else can claim the source.
 		const q = analysisUrl.read(get(page).url);
 		const linked = linkedTrip();
-		const urlDev = linked ? deviceRefKey(linked) : q.dev;
-		if (q.period === 'live') live = true;
-		else if (q.period) {
+		if (q.period) {
 			const [a, b] = q.period.split('/').map((v) => new Date(v));
 			if (a && b && !isNaN(a.getTime()) && !isNaN(b.getTime())) {
-				dStart = a;
-				dEnd = b;
+				t_start = a;
+				t_end = b;
 			}
 		}
-		if (urlDev && parseDeviceRefKey(urlDev)) {
-			devKey = urlDev;
-			show(false);
-		} else if (visibleDevices.length) {
-			devKey = deviceRefKey({
-				serverId: visibleDevices[0].serverId,
-				deviceId: visibleDevices[0].id
-			});
-		}
+		// The linked trip's device draws its tracks, so the trip sits among them.
+		if (linked) selectedDevices.toggle(linked, true);
 		setSrc(q.src === 'route' ? 'route' : 'device', false);
 		if (linked) void selectPointRoute(linked.deviceId, linked.serverId, linked.atS);
 		mounted = true;
@@ -603,8 +548,7 @@
 		resizeObs?.disconnect();
 		abort?.abort();
 		fly.destroy();
-		// followDevice is left as the page left it: set by 'Now (live)', cleared by
-		// any other selection.
+		// followDevice is left as the page left it: the device list's follow.
 		if (browser) {
 			routingMode.set(false);
 			pointRouteMode.set(false);
@@ -786,11 +730,6 @@
 	<title>KalaMaps - Statistics · Route analysis</title>
 </svelte:head>
 
-<svelte:window
-	on:pointerdown={closeDateOutside}
-	on:keydown={(e) => e.key === 'Escape' && (dateOpen = false)}
-/>
-
 <MapWorkspace
 	devices={visibleDevices}
 	serverNames={data.serverNames ?? {}}
@@ -801,78 +740,27 @@
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
 	layers={{ tracks: 'auto', plannedRoute: src === 'route' }}
-	{trackDevices}
+	trackColor={source === 'trip' ? 'device-dim' : 'device'}
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
 	dock={source ? chartDock : undefined}
-	filters={filterBar}
+	filters={controlPanel}
 	statsPanel={controlPanel}
-	filterSummary={src === 'device' && applied ? filterSummary : undefined}
+	filterSummary={src === 'device' ? filterSummary : undefined}
 	bind:filtersOpen
 />
 
-{#snippet filterBar()}
-	<div class="seg">
-		<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
-			>Device</button
-		>
-		<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
-			>Route</button
-		>
-	</div>
-	{#if src === 'device'}
-		<label class="fld">
-			<select bind:value={devKey} aria-label="Device">
-				{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-					<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
-				{/each}
-			</select>
-		</label>
-		<div class="seg">
-			<button class="btn" class:active={live} on:click={() => (live = true)}>Live</button>
-			<button class="btn" class:active={!live} on:click={() => (live = false)}>Date</button>
-		</div>
-		{#if !live}
-			<button
-				class="range"
-				class:open={dateOpen}
-				title="Choose the dates"
-				bind:this={rangeBtn}
-				on:click={toggleDate}>{rangeLabel}</button
-			>
-			{#if dateOpen}
-				<div class="date-pop" style:left="{datePopLeft}px" bind:this={datePop}>
-					<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
-				</div>
-			{/if}
-		{/if}
-		<button
-			class="btn show"
-			disabled={!dirty || !devKey}
-			on:click={() => ((dateOpen = false), show())}>Show</button
-		>
-		{#if applied && !applied.live && !trip}
-			<span class="fhint">Click a point of the track to analyse its trip.</span>
-		{/if}
-	{:else if !$routeInfo.length}
-		<span class="fhint">Click the map to set the start, then the end.</span>
-	{/if}
-{/snippet}
-
 {#snippet filterSummary()}
-	{visibleDevices.find(
-		(d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === applied?.devKey
-	)?.name ?? ''} · {applied?.live
-		? 'Now (live)'
-		: applied
-			? `${day(new Date(applied.from))} – ${day(new Date(applied.to))}`
-			: ''}
+	{source === 'live'
+		? `${liveLabel} · live`
+		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${day(t_start)} – ${day(t_end)}`}
 {/snippet}
 
 {#snippet controlPanel()}
 	<div class="cp">
-		{#if src === 'device'}<PointRoutePanel devices={visibleDevices} inline />{/if}
+		<!-- Phone: the trip card rides in the band. -->
+		{#if src === 'device' && !$isMobile}<PointRoutePanel devices={visibleDevices} inline />{/if}
 		<div class="seg">
 			<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
 				>Device</button
@@ -882,25 +770,24 @@
 			>
 		</div>
 		{#if src === 'device'}
-			<label class="fld">
-				<span>Device</span>
-				<select bind:value={devKey}>
-					{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-						<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
-					{/each}
-				</select>
-			</label>
-			<div class="seg">
-				<button class="btn" class:active={live} on:click={() => (live = true)}>Live</button>
-				<button class="btn" class:active={!live} on:click={() => (live = false)}>Date</button>
+			{#if !source}
+				<span class="fhint"
+					>Tick devices to draw their tracks, then click a track for its trip. Click a device to
+					follow it live.</span
+				>
+			{/if}
+			<div class="cp-devices">
+				<DevicePanel
+					devices={visibleDevices}
+					serverNames={data.serverNames ?? {}}
+					prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+					{disabledCount}
+					colorDots
+					on:setAll={selectAll}
+					on:setNone={() => selectedDevices.clear()}
+				/>
 			</div>
-			{#if !live}
-				<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
-			{/if}
-			<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
-			{#if applied && !applied.live && !trip}
-				<span class="fhint">Click a point of the track to analyse its trip.</span>
-			{/if}
+			<DatePanel bind:t_start bind:t_end inline />
 		{:else if !$routeInfo.length}
 			<span class="fhint">Click the map to set the start, then the end.</span>
 		{/if}
@@ -1061,39 +948,15 @@
 {/snippet}
 
 <style>
-	/* ── Filter bar (StatsFrame) ── */
+	/* ── Controls (StatsFrame panel; the filter bar on a phone) ── */
 	.seg .btn,
 	.dock-bar .btn {
 		flex: 0 0 auto;
 		padding: 6px 14px;
 	}
-	.range {
-		box-sizing: border-box;
-		height: 32px;
-		padding: 0 2px;
-		background: none;
-		border: none;
-		border-bottom: 1px dashed #666;
-		font-size: 13px;
-		color: #ddd;
-		cursor: pointer;
-	}
-	.range:hover,
-	.range.open {
-		color: #fff;
-		border-bottom-color: #4a90e2;
-	}
-	.date-pop {
-		position: absolute;
-		top: calc(100% + 4px);
-		width: min(300px, calc(100% - 16px));
-		max-height: calc(100vh - 140px);
-		overflow-y: auto;
-		border-radius: 4px;
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-	}
 	.cp {
 		display: flex;
+		flex: 1 1 100%;
 		flex-direction: column;
 		gap: 12px;
 		padding: 14px;
@@ -1101,27 +964,27 @@
 	.cp .seg .btn {
 		flex: 1 1 0;
 	}
-	.cp .fld select {
-		width: 100%;
-	}
-	.cp .show {
-		position: sticky;
-		bottom: 0;
-		z-index: 20;
-		box-shadow: 0 6px 0 6px #1e1e1e;
-	}
 	.cp .fhint {
 		padding: 0;
 	}
-	.btn.show {
-		flex: 0 0 auto;
-		padding: 6px 26px;
-		font-weight: 600;
+	.cp-devices {
+		max-height: 45vh;
+		overflow-y: auto;
+		border: 1px solid #374151;
+		border-radius: 4px;
 	}
-	.btn.show:not(:disabled) {
-		background: #4a90e2;
-		border-color: #4a90e2;
-		color: #fff;
+	.cp-devices :global(.device-list-container) {
+		padding-bottom: 0;
+	}
+	@media (max-width: 1023px) {
+		.cp {
+			padding: 0;
+			max-height: 60vh;
+			overflow-y: auto;
+		}
+		.cp-devices {
+			max-height: 30vh;
+		}
 	}
 	/* ── Chart band (MapWorkspace dock) ── */
 	.dock-bar {
