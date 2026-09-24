@@ -642,7 +642,7 @@
 				</div>
 
 				<div class="date-panel-wrap">
-					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
+					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} inline />
 				</div>
 
 				<button
@@ -853,12 +853,6 @@
 	.date-panel-wrap {
 		position: relative;
 		margin-bottom: 10px;
-	}
-	.date-panel-wrap :global(.date-panel) {
-		position: static !important;
-		width: 100% !important;
-		box-shadow: none !important;
-		border-radius: 4px !important;
 	}
 
 	.load-btn {

@@ -46,6 +46,7 @@
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
+	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import {
 		bakeStrip,
 		buildCorridor,
@@ -146,45 +147,55 @@
 	// Pick first, then Show. A device shows its points over the period and a click
 	// on one loads that trip; 'live' follows the device instead. A route is
 	// planned by clicking start and end, so it has nothing to Show.
-	type Period = 'live' | '1m' | '3m' | '12m' | 'all';
-	const PERIODS: { id: Period; label: string }[] = [
-		{ id: 'live', label: 'Now (live)' },
-		{ id: '1m', label: 'Last month' },
-		{ id: '3m', label: 'Last 3 months' },
-		{ id: '12m', label: 'Last 12 months' },
-		{ id: 'all', label: 'All time' }
-	];
+	// Period: 'Now (live)' or a date range picked in the app's DatePanel (draft
+	// until Show). Default: the last 12 months.
+	let live = false;
+	let dEnd = new Date();
+	let dStart = new Date(dEnd.getFullYear() - 1, dEnd.getMonth(), dEnd.getDate());
+	let dateOpen = false;
 	let src: 'device' | 'route' = 'device';
 	let devKey = '';
-	let period: Period = '12m';
-	let applied: { devKey: string; period: Period } | null = null;
+	let applied: { devKey: string; live: boolean; from: number; to: number } | null = null;
 	// Phone: the bar folds to one line once a selection is shown.
 	let filtersOpen = true;
 	$: appliedRef = applied ? parseDeviceRefKey(applied.devKey) : null;
-	$: trackDevices = appliedRef && applied?.period !== 'live' ? [appliedRef as DeviceRef] : [];
-	$: dirty = !applied || applied.devKey !== devKey || applied.period !== period;
-
-	function periodStart(p: Period, now: Date): Date {
-		const d = new Date(now);
-		if (p === 'all') return new Date(2010, 0, 1);
-		d.setMonth(d.getMonth() - (p === '1m' ? 1 : p === '3m' ? 3 : 12));
-		return d;
+	$: trackDevices = appliedRef && applied && !applied.live ? [appliedRef as DeviceRef] : [];
+	$: dirty =
+		!applied ||
+		applied.devKey !== devKey ||
+		applied.live !== live ||
+		(!live && (applied.from !== dStart.getTime() || applied.to !== dEnd.getTime()));
+	// Editing the range leaves live mode; the key skips the first run and URL restores.
+	let rangeKey = '';
+	$: {
+		const k = `${dStart.getTime()}|${dEnd.getTime()}`;
+		if (k !== rangeKey) {
+			if (rangeKey) live = false;
+			rangeKey = k;
+		}
 	}
+
+	/** dd.mm.yyyy, local. */
+	function day(d: Date): string {
+		const p = (n: number) => String(n).padStart(2, '0');
+		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
+	}
+	$: periodLabel = live ? 'Now (live)' : `${day(dStart)} – ${day(dEnd)}`;
 
 	function show(write = true): void {
 		const ref = parseDeviceRefKey(devKey);
 		if (!ref) return;
 		if (applied?.devKey !== devKey) clearPointRoute();
-		applied = { devKey, period };
+		applied = { devKey, live, from: dStart.getTime(), to: dEnd.getTime() };
 		filtersOpen = false;
-		if (period === 'live') {
+		dateOpen = false;
+		if (live) {
 			pointRouteMode.set(false);
 			followDevice.set(ref.deviceId);
 		} else {
 			followDevice.set(null);
-			const now = new Date();
-			t_start = periodStart(period, now);
-			t_end = now;
+			t_start = new Date(dStart);
+			t_end = new Date(dEnd);
 			pointRouteMode.set(true);
 		}
 		if (write) writeUrl();
@@ -193,9 +204,9 @@
 	function setSrc(next: 'device' | 'route', write = true): void {
 		src = next;
 		routingMode.set(next === 'route');
-		if (next === 'route' || applied?.period !== 'live') followDevice.set(null);
+		if (next === 'route' || !applied?.live) followDevice.set(null);
 		if (next === 'route') pointRouteMode.set(false);
-		else if (applied && applied.period !== 'live') pointRouteMode.set(true);
+		else if (applied && !applied.live) pointRouteMode.set(true);
 		if (write) writeUrl();
 	}
 
@@ -207,7 +218,15 @@
 		if (!mounted) return;
 		const t = src === 'device' ? get(pointRouteStats) : null;
 		// A loaded trip names its device; `dev` is read back from it.
-		analysisUrl.write({ src, dev: t ? null : applied?.devKey, period: applied?.period });
+		analysisUrl.write({
+			src,
+			dev: t ? null : applied?.devKey,
+			period: !applied
+				? null
+				: applied.live
+					? 'live'
+					: `${new Date(applied.from).toISOString()}/${new Date(applied.to).toISOString()}`
+		});
 		tripUrl.write({
 			device: t ? deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId }) : null,
 			from: t ? new Date(t.from).toISOString() : null,
@@ -265,7 +284,7 @@
 			? $routeInfo.length > 0
 				? 'planned'
 				: null
-			: applied?.period === 'live'
+			: applied?.live
 				? $followDevice !== null
 					? 'live'
 					: null
@@ -545,8 +564,15 @@
 		const q = analysisUrl.read(get(page).url);
 		const linked = linkedTrip();
 		const urlDev = linked ? deviceRefKey(linked) : q.dev;
-		const urlPeriod = q.period as Period | null;
-		if (urlPeriod && PERIODS.some((p) => p.id === urlPeriod)) period = urlPeriod;
+		if (q.period === 'live') live = true;
+		else if (q.period) {
+			const [a, b] = q.period.split('/').map((v) => new Date(v));
+			if (a && b && !isNaN(a.getTime()) && !isNaN(b.getTime())) {
+				dStart = a;
+				dEnd = b;
+				rangeKey = `${a.getTime()}|${b.getTime()}`;
+			}
+		}
 		if (urlDev && parseDeviceRefKey(urlDev)) {
 			devKey = urlDev;
 			show(false);
@@ -790,16 +816,27 @@
 				{/each}
 			</select>
 		</label>
-		<label class="fld">
+		<div class="fld period">
 			<span>Period</span>
-			<select bind:value={period}>
-				{#each PERIODS as p (p.id)}
-					<option value={p.id}>{p.label}</option>
-				{/each}
-			</select>
-		</label>
+			<button class="period-btn" aria-expanded={dateOpen} on:click={() => (dateOpen = !dateOpen)}
+				>{periodLabel}<span class="material-icons">expand_more</span></button
+			>
+			{#if dateOpen}
+				<div class="period-pop km-scroll">
+					<button
+						class="btn live-btn"
+						class:active={live}
+						on:click={() => {
+							live = true;
+							dateOpen = false;
+						}}>Now (live)</button
+					>
+					<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
+				</div>
+			{/if}
+		</div>
 		<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
-		{#if applied && applied.period !== 'live' && !trip}
+		{#if applied && !applied.live && !trip}
 			<span class="fhint">Click a point of the track to analyse its trip.</span>
 		{/if}
 	{:else if !$routeInfo.length}
@@ -810,7 +847,11 @@
 {#snippet filterSummary()}
 	{visibleDevices.find(
 		(d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === applied?.devKey
-	)?.name ?? ''} · {PERIODS.find((p) => p.id === applied?.period)?.label ?? ''}
+	)?.name ?? ''} · {applied?.live
+		? 'Now (live)'
+		: applied
+			? `${day(new Date(applied.from))} – ${day(new Date(applied.to))}`
+			: ''}
 {/snippet}
 
 {#snippet railContent()}
@@ -978,6 +1019,47 @@
 	.dock-bar .btn {
 		flex: 0 0 auto;
 		padding: 6px 14px;
+	}
+	.period {
+		position: relative;
+	}
+	.period-btn {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		min-width: 190px;
+		padding: 6px 8px;
+		background: #2a2a2a;
+		color: #eee;
+		border: 1px solid #444;
+		border-radius: 4px;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.period-btn .material-icons {
+		font-size: 18px;
+		color: #aaa;
+	}
+	.period-pop {
+		position: absolute;
+		top: calc(100% + 6px);
+		left: 0;
+		z-index: 1100;
+		width: 340px;
+		max-width: calc(100vw - 28px);
+		max-height: 70vh;
+		overflow-y: auto;
+		padding: 8px;
+		background: #1e1e1e;
+		border: 1px solid #374151;
+		border-radius: 6px;
+		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+	}
+	.live-btn {
+		width: 100%;
+		margin-bottom: 8px;
+		padding: 7px 0;
 	}
 	.btn.show {
 		flex: 0 0 auto;

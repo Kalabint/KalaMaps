@@ -25,8 +25,15 @@
 		t_end = $bindable(),
 		// Public API: Sidebar binds onclose; DatePanel has no close control wired yet.
 		// eslint-disable-next-line @typescript-eslint/no-unused-vars
-		onclose = () => {}
-	}: { t_start: Date; t_end: Date; onclose?: () => void } = $props();
+		onclose = () => {},
+		inline = false
+	}: {
+		t_start: Date;
+		t_end: Date;
+		onclose?: () => void;
+		/** In a container's flow (a popover, a form) instead of floating: full width, no shadow. */
+		inline?: boolean;
+	} = $props();
 
 	// Local $state variables — DateInput binds to these, not directly to the
 	// $bindable() props. This avoids Svelte 5 runes/legacy interop issues where
@@ -154,7 +161,10 @@
 	}
 </script>
 
-<div class="side-panel date-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm">
+<div
+	class="side-panel date-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm"
+	class:inline
+>
 	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
 		Date Selector
 	</h3>
@@ -368,6 +378,12 @@
 		width: 300px;
 		background: #2a2a2a;
 	}
+	.date-panel.inline {
+		position: static;
+		width: 100%;
+		max-height: none;
+		box-shadow: none;
+	}
 
 	.date-inputs {
 		display: flex;
@@ -434,6 +450,10 @@
 	.panel-controls button {
 		flex: 1 1 0%;
 		min-width: 35px;
+	}
+	.inline .panel-controls button {
+		flex: 1 1 auto;
+		white-space: nowrap;
 	}
 
 	/* Date inputs dark background */
