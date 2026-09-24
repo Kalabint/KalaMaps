@@ -47,6 +47,7 @@
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import { endOfToday, endOfYesterday, startOfToday, startOfYesterday, subDays } from 'date-fns';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import { selectedDevices } from '$lib/stores/devices';
@@ -206,6 +207,27 @@
 		const p = (n: number) => String(n).padStart(2, '0');
 		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
 	}
+
+	// Dates: one line of presets and the range; the range opens the full DatePanel.
+	let datesOpen = false;
+	const DATE_PRESETS: { key: string; label: string; range: () => [Date, Date] }[] = [
+		{ key: 'today', label: 'Today', range: () => [startOfToday(), endOfToday()] },
+		{ key: 'yesterday', label: 'Yesterday', range: () => [startOfYesterday(), endOfYesterday()] },
+		{ key: '7d', label: '7 days', range: () => [subDays(new Date(), 7), new Date()] },
+		{ key: '30d', label: 'Month', range: () => [subDays(new Date(), 30), new Date()] },
+		{ key: 'all', label: 'All', range: () => [new Date(2010, 0, 1), new Date()] }
+	];
+	let preset: { key: string; from: number; to: number } | null = null;
+	function applyPreset(p: (typeof DATE_PRESETS)[number]): void {
+		const [a, b] = p.range();
+		t_start = a;
+		t_end = b;
+		preset = { key: p.key, from: a.getTime(), to: b.getTime() };
+	}
+	$: activePreset =
+		preset && preset.from === t_start.getTime() && preset.to === t_end.getTime()
+			? preset.key
+			: null;
 
 	/** The rows DevicePanel shows, which its search narrows. */
 	function selectAll(e: CustomEvent<DeviceRef[]>): void {
@@ -857,7 +879,11 @@
 	<div class="cp">
 		<div class="cp-head">
 			<!-- Phone: the trip card rides in the band. -->
-			{#if src === 'device' && !$isMobile}<PointRoutePanel devices={visibleDevices} inline />{/if}
+			{#if src === 'device' && !$isMobile}<PointRoutePanel
+					devices={visibleDevices}
+					inline
+					expandable
+				/>{/if}
 			<div class="seg">
 				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
 					>Device</button
@@ -888,7 +914,28 @@
 				on:setAll={selectAll}
 				on:setNone={() => selectedDevices.clear()}
 			/>
-			<DatePanel bind:t_start bind:t_end />
+			<div class="cp-dates">
+				<button
+					class="cp-range"
+					class:open={datesOpen}
+					title={datesOpen ? 'Close the date selector' : 'Exact dates and shifting'}
+					on:click={() => (datesOpen = !datesOpen)}
+				>
+					<span class="material-icons">date_range</span>
+					{day(t_start)} – {day(t_end)}
+					<span class="material-icons">{datesOpen ? 'expand_less' : 'expand_more'}</span>
+				</button>
+				{#if !datesOpen}
+					<div class="cp-presets">
+						{#each DATE_PRESETS as p (p.key)}
+							<button class:active={activePreset === p.key} on:click={() => applyPreset(p)}
+								>{p.label}</button
+							>
+						{/each}
+					</div>
+				{/if}
+			</div>
+			{#if datesOpen}<DatePanel bind:t_start bind:t_end />{/if}
 		{/if}
 	</div>
 {/snippet}
@@ -1092,6 +1139,56 @@
 	/* One line between modules, the frame's divider colour. */
 	.cp > :global(.device-panel) {
 		border-top: 2px solid #525252;
+	}
+	.cp-dates {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-top: 1px solid #525252;
+	}
+	.cp-range {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0;
+		background: none;
+		border: none;
+		color: #eee;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.cp-range .material-icons {
+		font-size: 18px;
+		color: #999;
+	}
+	.cp-range .material-icons:last-child {
+		margin-left: auto;
+	}
+	.cp-range:hover,
+	.cp-range:hover .material-icons {
+		color: #fff;
+	}
+	.cp-presets {
+		display: flex;
+		gap: 6px;
+	}
+	.cp-presets button {
+		flex: 1 1 auto;
+		padding: 4px 6px;
+		background: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		color: #fff;
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.cp-presets button:hover {
+		background: #404040;
+	}
+	.cp-presets button.active {
+		background: rgba(255, 255, 255, 0.2);
 	}
 	.cp .seg .btn {
 		flex: 1 1 0;

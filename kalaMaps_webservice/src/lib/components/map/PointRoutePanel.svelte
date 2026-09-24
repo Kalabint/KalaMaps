@@ -14,6 +14,10 @@
 	export let inline = false;
 	/** Header and one line of totals only; implies inline. */
 	export let compact = false;
+	/** Compact until the header's expand button opens the full grid. */
+	export let expandable = false;
+	let detail = false;
+	$: short = compact || (expandable && !detail);
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -108,7 +112,7 @@
 		class="pr-panel"
 		class:pr-floating={pos !== null}
 		class:pr-inline={inline || compact}
-		class:pr-compact={compact}
+		class:pr-compact={short}
 		bind:this={panel}
 		style={pos ? `left:${pos.x}px; top:${pos.y}px;` : ''}
 	>
@@ -133,6 +137,16 @@
 					<span class="material-icons">play_circle</span>
 				</a>
 			{/if}
+			{#if expandable && stats}
+				<button
+					class="pr-act"
+					title={detail ? 'Fewer details' : 'All details'}
+					aria-label={detail ? 'Fewer details' : 'All details'}
+					on:click={() => (detail = !detail)}
+				>
+					<span class="material-icons">{detail ? 'expand_less' : 'expand_more'}</span>
+				</button>
+			{/if}
 			<button class="pr-close" aria-label="Clear route" on:click={clearPointRoute}>
 				<span class="material-icons">close</span>
 			</button>
@@ -141,7 +155,7 @@
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if stats}
-			{#if compact}
+			{#if short}
 				<div class="pr-line">
 					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max
 					{stats.maxKmh.toFixed(0)} km/h
@@ -161,9 +175,22 @@
 					<div><span>Points</span><strong>{stats.points}</strong></div>
 				</div>
 			{/if}
-			{#each warnings as w (w)}
-				<div class="pr-warn"><span class="material-icons">warning_amber</span>{w}</div>
-			{/each}
+			{#if expandable && !detail && warnings.length}
+				<button
+					class="pr-warn pr-warn-sum"
+					title={warnings.join('\n')}
+					on:click={() => (detail = true)}
+				>
+					<span class="material-icons">warning_amber</span>{warnings.length} data-quality warning{warnings.length ===
+					1
+						? ''
+						: 's'}
+				</button>
+			{:else}
+				{#each warnings as w (w)}
+					<div class="pr-warn"><span class="material-icons">warning_amber</span>{w}</div>
+				{/each}
+			{/if}
 		{/if}
 	</div>
 {/if}
@@ -180,6 +207,13 @@
 		margin-top: 6px;
 		font-size: 12px;
 		color: #f0b429;
+	}
+	.pr-warn-sum {
+		padding: 0;
+		background: none;
+		border: none;
+		cursor: pointer;
+		text-align: left;
 	}
 	.pr-warn .material-icons {
 		font-size: 16px;
