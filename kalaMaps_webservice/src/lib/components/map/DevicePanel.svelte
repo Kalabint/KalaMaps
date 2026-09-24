@@ -47,6 +47,17 @@
 					(d.name ?? '').toLowerCase().includes(q) || (d.uniqueId ?? '').toLowerCase().includes(q)
 			)
 		: devices;
+	// Coverage-off devices have no checkbox to tick, so the master leaves them out.
+	$: tickable = shown.filter((d) => !d.disabled);
+	$: shownKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));
+	$: nShownOn = [...shownKeys].filter((k) => $selectedDeviceKeys.has(k)).length;
+	$: allShown = tickable.length > 0 && nShownOn === tickable.length;
+	$: someShown = nShownOn > 0;
+	/** Ticks every device shown, or unticks them all when they already are; hidden ones keep their state. */
+	function toggleShown(): void {
+		const keep = $selectedDevices.filter((r) => !shownKeys.has(deviceRefKey(r)));
+		dispatch('setAll', allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);
+	}
 	$: groups = [...groupByServer(shown).entries()]
 		.map(([serverId, devs]) => ({
 			serverId,
@@ -238,29 +249,23 @@
 		></div>
 		{#if searchable}
 			<div class="device-controls search-row bg-[#1e1e1e] border-b border-[#2a2a2a]">
-				<span class="material-icons">search</span>
+				<input
+					type="checkbox"
+					class="form-checkbox h-5 w-5 shrink-0 rounded"
+					checked={allShown}
+					indeterminate={someShown && !allShown}
+					disabled={tickable.length === 0}
+					title={allShown ? 'Untick the devices shown' : 'Tick the devices shown'}
+					aria-label="Tick or untick all devices shown"
+					on:change={toggleShown}
+				/>
 				<input
 					type="search"
 					placeholder="Search devices"
 					bind:value={query}
 					aria-label="Search devices"
 				/>
-				<button
-					title={q ? 'Select the matching devices' : 'Select all devices'}
-					aria-label="Select all"
-					on:click={selectAllDevices}
-					disabled={shown.length === 0}
-				>
-					<span class="material-icons">done_all</span>
-				</button>
-				<button
-					title="Clear the selection"
-					aria-label="Clear all"
-					on:click={deselectAllDevices}
-					disabled={devices.length === 0}
-				>
-					<span class="material-icons">remove_done</span>
-				</button>
+				<span class="material-icons">search</span>
 			</div>
 		{:else}
 			<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
@@ -428,15 +433,15 @@
 	.search-row {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 0 6px 0 10px;
+		gap: 8px;
+		padding: 0 12px;
 		height: 37px;
 	}
 	.search-row > .material-icons {
 		font-size: 18px;
 		color: #888;
 	}
-	.search-row input {
+	.search-row input[type='search'] {
 		flex: 1 1 auto;
 		min-width: 0;
 		padding: 4px 6px;
@@ -445,26 +450,6 @@
 		color: #fff;
 		font-size: 13px;
 		outline: none;
-	}
-	.search-row button {
-		display: flex;
-		padding: 5px;
-		background: none;
-		border: none;
-		border-radius: 4px;
-		color: #ccc;
-		cursor: pointer;
-	}
-	.search-row button:hover:not(:disabled) {
-		background: #3a3a3a;
-		color: #fff;
-	}
-	.search-row button:disabled {
-		opacity: 0.4;
-		cursor: default;
-	}
-	.search-row button .material-icons {
-		font-size: 20px;
 	}
 	.color-dot {
 		display: inline-block;
