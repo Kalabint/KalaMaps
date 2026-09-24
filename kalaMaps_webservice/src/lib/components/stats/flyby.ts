@@ -19,6 +19,10 @@ import { turboColor } from '$lib/utils/colormap';
 
 /** Metres of route per grid column. res-12 cells are ~19 m across. */
 export const DEFAULT_COL_M = 20;
+/** fuposta's SPEED_EDGES (bp_route_stats.py): 2 km/h buckets, 0-190. */
+export const SPEED_EDGES: number[] = Array.from({ length: 96 }, (_, k) => k * 2);
+/** Share of a column's peak bucket that counts as traffic when cropping the axis. */
+export const OCCUPIED_MASS = 0.02;
 /** Guard against a pathological route/resolution pair building a huge canvas. */
 export const MAX_STRIP_COLUMNS = 20000;
 
@@ -76,9 +80,9 @@ export function percentileOfSpeed(cdf: number[], edges: number[], kmh: number): 
 /**
  * mode=speed response → a corridor at a fixed metres-per-column resolution.
  *
- * Rows are cropped to the top of the traffic (p99.5 of the per-column p90, floored
- * by `floorKmh` so the device's own fastest moment stays on the axis). Keeping the
- * full 0..190 axis spends a third of the chart on buckets nothing ever occupied.
+ * Rows are cropped to the top of the traffic: the higher of p99.5 of the per-column
+ * p90 and the highest bucket any column fills to OCCUPIED_MASS of its peak, floored
+ * by `floorKmh` so the device's own fastest moment stays on the axis.
  */
 export function buildCorridor(
 	positions: SpeedPositionRow[],
@@ -126,6 +130,12 @@ export function buildCorridor(
 		seen.sort((a, b) => a - b);
 		hi = Math.max(hi, seen[Math.min(seen.length - 1, Math.floor(seen.length * 0.995))]);
 	}
+	for (const col of masses.values())
+		for (let r = col.length - 1; r >= 0; r--)
+			if (col[r] >= OCCUPIED_MASS) {
+				hi = Math.max(hi, edges[r + 1]);
+				break;
+			}
 	// The axis stops at the smallest edge at or above the traffic top, so the last
 	// row is the bucket that target falls inside and not the one after it.
 	const target = hi * 1.06;
@@ -150,7 +160,9 @@ export function buildCorridor(
 	return {
 		grid: { values, nCols, nRows },
 		stats,
-		colM,
+		// The width the columns really have: past MAX_STRIP_COLUMNS they are wider
+		// than asked, and every km -> column lookup reads this.
+		colM: (routeKm * 1000) / nCols,
 		routeKm,
 		topKmh: edges[Math.min(topRow + 1, edges.length - 1)]
 	};

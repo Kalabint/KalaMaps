@@ -8,6 +8,7 @@ import {
 	speedAtQuantile,
 	windowFor,
 	DEFAULT_COL_M,
+	MAX_STRIP_COLUMNS,
 	type Section
 } from '$lib/components/stats/flyby';
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
@@ -73,6 +74,13 @@ describe('buildCorridor', () => {
 		const c = buildCorridor(positions, EDGES, 1.0, 20);
 		expect(c.grid.nCols).toBe(50);
 		expect(c.colM).toBe(20);
+	});
+
+	it('reports the real column width once the column cap is reached', () => {
+		// 500 km at 20 m would be 25,000 columns; the cap makes them wider.
+		const c = buildCorridor(positions, EDGES, 500, 20);
+		expect(c.grid.nCols).toBe(MAX_STRIP_COLUMNS);
+		expect(c.colM * c.grid.nCols).toBeCloseTo(500_000, 6);
 	});
 
 	it('crops the speed axis to the traffic', () => {
