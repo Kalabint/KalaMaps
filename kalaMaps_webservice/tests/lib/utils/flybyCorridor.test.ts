@@ -224,6 +224,22 @@ describe('buildFlyByState', () => {
 		expect(s.speedKmh).toBeCloseTo(trail[trail.length - 1].kmh, 6);
 	});
 
+	it('measures the trail on the corridor, not on the raw fixes', async () => {
+		// 5 m steps with 4 m of alternating lateral scatter: raw length far over the 15 m thinned one.
+		const jitter: Fix[] = Array.from({ length: 400 }, (_, i) => ({
+			lon: 7.4 + i * 0.0000658,
+			lat: 47.19 + (i % 2 ? 0.000036 : 0),
+			kmh: 50,
+			t: i
+		}));
+		const rawKm = cumulativeM(jitter.map((f) => [f.lon, f.lat]))[jitter.length - 1] / 1000;
+		const s = await buildFlyByState(jitter, [], fakeFetch);
+		expect(rawKm - s.positionKm).toBeGreaterThan(0.3);
+		expect(s.trail[s.trail.length - 1].km).toBeCloseTo(s.positionKm, 6);
+		for (let i = 1; i < s.trail.length; i++)
+			expect(s.trail[i].km).toBeGreaterThanOrEqual(s.trail[i - 1].km);
+	});
+
 	it('refuses a corridor with nothing in it', async () => {
 		const s = await buildFlyByState([], [], fakeFetch);
 		expect(s.error).toBe('not enough track yet');

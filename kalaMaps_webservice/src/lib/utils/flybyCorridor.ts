@@ -327,7 +327,13 @@ export async function buildFlyByState(
 	state.positionKm = state.cumM[idx] / 1000;
 	state.predictionFromKm = dAhead.length ? state.positionKm : null;
 	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
-	const trailCum = cumulativeM(trailCoords);
-	state.trail = trail.map((f, i) => ({ km: trailCum[i] / 1000, kmh: f.kmh }));
+	// Trail km on the corridor's own cumM, the scale of the columns and the cursor.
+	const behind = state.coords.slice(0, idx + 1);
+	let from = 0;
+	state.trail = trail.map((f) => {
+		const s = snapForward(behind, state.cumM, f.lon, f.lat, from);
+		from = s.idx;
+		return { km: s.km, kmh: f.kmh };
+	});
 	return state;
 }
