@@ -448,11 +448,8 @@
 	}
 
 	.panel-controls button {
-		flex: 1 1 0%;
-		min-width: 35px;
-	}
-	.inline .panel-controls button {
 		flex: 1 1 auto;
+		min-width: 35px;
 		white-space: nowrap;
 	}
 

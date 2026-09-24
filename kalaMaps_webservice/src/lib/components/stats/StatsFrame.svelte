@@ -12,7 +12,8 @@
 
 	const RAIL_W = 280;
 	const RAIL_MINI_W = 56;
-	const PANEL_W = 300;
+	/** The map sidebar's desktop width (SidebarLayout). */
+	const PANEL_W = 400;
 	const MINI_KEY = 'km_stats_rail_mini';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;

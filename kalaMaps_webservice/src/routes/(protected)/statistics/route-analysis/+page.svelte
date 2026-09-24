@@ -759,37 +759,38 @@
 
 {#snippet controlPanel()}
 	<div class="cp">
-		<!-- Phone: the trip card rides in the band. -->
-		{#if src === 'device' && !$isMobile}<PointRoutePanel devices={visibleDevices} inline />{/if}
-		<div class="seg">
-			<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
-				>Device</button
-			>
-			<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
-				>Route</button
-			>
-		</div>
-		{#if src === 'device'}
-			{#if !source}
+		<div class="cp-head">
+			<!-- Phone: the trip card rides in the band. -->
+			{#if src === 'device' && !$isMobile}<PointRoutePanel devices={visibleDevices} inline />{/if}
+			<div class="seg">
+				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
+					>Device</button
+				>
+				<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
+					>Route</button
+				>
+			</div>
+			{#if src === 'device' && !source}
 				<span class="fhint"
 					>Tick devices to draw their tracks, then click a track for its trip. Click a device to
 					follow it live.</span
 				>
+			{:else if src === 'route' && !$routeInfo.length}
+				<span class="fhint">Click the map to set the start, then the end.</span>
 			{/if}
-			<div class="cp-devices">
-				<DevicePanel
-					devices={visibleDevices}
-					serverNames={data.serverNames ?? {}}
-					prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
-					{disabledCount}
-					colorDots
-					on:setAll={selectAll}
-					on:setNone={() => selectedDevices.clear()}
-				/>
-			</div>
-			<DatePanel bind:t_start bind:t_end inline />
-		{:else if !$routeInfo.length}
-			<span class="fhint">Click the map to set the start, then the end.</span>
+		</div>
+		<!-- Docked edge to edge, as in the map sidebar. -->
+		{#if src === 'device'}
+			<DevicePanel
+				devices={visibleDevices}
+				serverNames={data.serverNames ?? {}}
+				prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+				{disabledCount}
+				colorDots
+				on:setAll={selectAll}
+				on:setNone={() => selectedDevices.clear()}
+			/>
+			<DatePanel bind:t_start bind:t_end />
 		{/if}
 	</div>
 {/snippet}
@@ -958,6 +959,11 @@
 		display: flex;
 		flex: 1 1 100%;
 		flex-direction: column;
+		height: 100%;
+	}
+	.cp-head {
+		display: flex;
+		flex-direction: column;
 		gap: 12px;
 		padding: 14px;
 	}
@@ -967,22 +973,40 @@
 	.cp .fhint {
 		padding: 0;
 	}
-	.cp-devices {
-		max-height: 45vh;
-		overflow-y: auto;
-		border: 1px solid #374151;
-		border-radius: 4px;
+	.cp > :global(.device-panel) {
+		flex: 1 1 0;
+		min-height: 220px;
+		height: auto;
+		background: transparent;
+		box-shadow: none;
 	}
-	.cp-devices :global(.device-list-container) {
+	.cp > :global(.device-panel) :global(.device-list-container) {
 		padding-bottom: 0;
+	}
+	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
+	.cp > :global(.side-panel) {
+		position: static;
+		flex: 0 0 auto;
+		width: 100%;
+		max-height: none;
+		overflow: visible;
+		border-width: 1px 0 0;
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
 	}
 	@media (max-width: 1023px) {
 		.cp {
-			padding: 0;
+			height: auto;
 			max-height: 60vh;
 			overflow-y: auto;
 		}
-		.cp-devices {
+		.cp-head {
+			padding: 0 0 10px;
+		}
+		.cp > :global(.device-panel) {
+			flex: 0 0 auto;
+			min-height: 0;
 			max-height: 30vh;
 		}
 	}
