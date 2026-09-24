@@ -822,8 +822,7 @@
 	</div>
 	{#if src === 'device'}
 		<label class="fld">
-			<span>Device</span>
-			<select bind:value={devKey}>
+			<select bind:value={devKey} aria-label="Device">
 				{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
 					<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
 				{/each}
@@ -1038,7 +1037,9 @@
 		padding: 6px 14px;
 	}
 	.range {
-		padding: 6px 2px 7px;
+		box-sizing: border-box;
+		height: 32px;
+		padding: 0 2px;
 		background: none;
 		border: none;
 		border-bottom: 1px dashed #666;
@@ -1062,7 +1063,7 @@
 	}
 	.btn.show {
 		flex: 0 0 auto;
-		padding: 7px 26px;
+		padding: 6px 26px;
 		font-weight: 600;
 	}
 	.btn.show:not(:disabled) {
