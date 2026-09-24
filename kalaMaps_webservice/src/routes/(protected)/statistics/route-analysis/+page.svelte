@@ -234,6 +234,11 @@
 		selectedDevices.setAll(e.detail);
 	}
 
+	// Route mode is always picking: RouteInfoPanel's clear (the bin) turns
+	// routingMode off, which on the map ends routing but here would leave the map
+	// deaf to the next start and end.
+	$: if (mounted && src === 'route' && !$routingMode) routingMode.set(true);
+
 	function setSrc(next: 'device' | 'route', write = true): void {
 		src = next;
 		routingMode.set(next === 'route');
