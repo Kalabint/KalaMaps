@@ -125,6 +125,8 @@
 	const HOURS = Array.from({ length: 24 }, (_, i) => i);
 	const CHART_ML = 40; // chart plot margins, shared by drawChart and the hover map
 	const CHART_MR = 8;
+	const CHART_MT = 6;
+	const CHART_MB = 30;
 
 	let mode: 'speed' | 'fold' = 'speed';
 	let fold: FoldKind = 'hour';
@@ -456,6 +458,40 @@
 			? pointAtKm(activeCoords, activeCum, hoverKm)
 			: null;
 
+	/** Fold chart: pointer height as a fraction of the value axis, 0 = bottom. */
+	let hoverFoldY: number | null = null;
+	function chartYFromEvent(e: PointerEvent): number | null {
+		if (!chartCanvas) return null;
+		const rect = chartCanvas.getBoundingClientRect();
+		const w = (e.clientY - rect.top - CHART_MT) / (rect.height - CHART_MT - CHART_MB);
+		return w < 0 || w > 1 ? null : 1 - w;
+	}
+	const hhmm = (s: number) =>
+		`${String(Math.floor(s / 3600) % 24).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}`;
+	const mmss = (s: number) =>
+		`${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+	/** The fold cell under the pointer: its time span, weight and share of that position's traffic. */
+	$: foldCell = (() => {
+		if (!stats || stats.mode !== 'fold' || hoverKm === null || hoverFoldY === null) return null;
+		const { positions, n_bins, bin_s } = stats;
+		if (!positions.length || !route) return null;
+		let best = positions[0];
+		for (const p of positions)
+			if (Math.abs(p.cum_km - hoverKm) < Math.abs(best.cum_km - hoverKm)) best = p;
+		const near = Math.abs(best.cum_km - hoverKm) <= Math.max(0.1, route.distanceKm / 600);
+		const bin = Math.min(n_bins - 1, Math.floor(hoverFoldY * n_bins));
+		const s0 = bin * bin_s;
+		const kind = stats.fold ?? 'hour';
+		const when =
+			kind === 'week'
+				? `${WEEKDAYS[Math.floor(bin / 24)]} ${hhmm((bin % 24) * 3600)}–${hhmm(((bin % 24) + 1) * 3600)}`
+				: kind === 'day'
+					? `${hhmm(s0)}–${hhmm(s0 + bin_s)}`
+					: `min ${mmss(s0)}–${mmss(s0 + bin_s)}`;
+		const w = near ? (best.bins[String(bin)] ?? 0) : 0;
+		return { when, w, share: near && best.w > 0 ? w / best.w : 0, near };
+	})();
+
 	function chartKmFromEvent(e: PointerEvent): number | null {
 		if (!chartCanvas || !route) return null;
 		const rect = chartCanvas.getBoundingClientRect();
@@ -565,7 +601,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, hoverKm);
+		(smooth, hoverKm, hoverFoldY);
 		drawChart();
 	}
 
@@ -618,8 +654,8 @@
 		// Thin hand-drawn axis margins around the heatmap plot area.
 		const mL = CHART_ML;
 		const mR = CHART_MR;
-		const mT = 6;
-		const mB = 30;
+		const mT = CHART_MT;
+		const mB = CHART_MB;
 		const plotW = Math.max(10, cssW - mL - mR);
 		const plotH = cssH - mT - mB;
 
@@ -690,6 +726,15 @@
 			ctx.moveTo(gx, mT);
 			ctx.lineTo(gx, mT + plotH);
 			ctx.stroke();
+			if (hoverFoldY !== null) {
+				const gy = mT + plotH * (1 - hoverFoldY);
+				ctx.setLineDash([2, 3]);
+				ctx.beginPath();
+				ctx.moveTo(mL, gy);
+				ctx.lineTo(mL + plotW, gy);
+				ctx.stroke();
+				ctx.setLineDash([]);
+			}
 			ctx.fillStyle = '#fff';
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
@@ -818,7 +863,7 @@
 					>Route</button
 				>
 			</div>
-			{#if src === 'device' && !source}
+			{#if src === 'device'}
 				<span class="fhint"
 					>Tick devices to draw their tracks, then click a track for its trip. Click a device to
 					follow it live.</span
@@ -874,9 +919,24 @@
 			<canvas
 				bind:this={chartCanvas}
 				class="chart-canvas"
-				on:pointermove={(e) => (hoverKm = chartKmFromEvent(e))}
-				on:pointerleave={() => (hoverKm = null)}
+				on:pointermove={(e) => ((hoverKm = chartKmFromEvent(e)), (hoverFoldY = chartYFromEvent(e)))}
+				on:pointerleave={() => ((hoverKm = null), (hoverFoldY = null))}
 			></canvas>
+			{#if foldCell && hoverKm !== null}
+				<div class="fold-tip">
+					<b>{hoverKm.toFixed(2)} km</b>
+					<span class="k">·</span>
+					<b>{foldCell.when}</b>
+					{#if foldCell.near}
+						<span class="k">·</span> <b>{Math.round(foldCell.w).toLocaleString()}</b>
+						{Math.round(foldCell.w) === 1 ? 'fix' : 'fixes'}
+						<span class="k">(</span><b>{(foldCell.share * 100).toFixed(1)} %</b>
+						<span class="k">of this position)</span>
+					{:else}
+						<span class="k">· no traffic history at this position</span>
+					{/if}
+				</div>
+			{/if}
 		</div>
 	{/if}
 {/snippet}
@@ -1019,7 +1079,7 @@
 	}
 	/* One line between modules, the frame's divider colour. */
 	.cp > :global(.device-panel) {
-		border-top: 1px solid #525252;
+		border-top: 2px solid #525252;
 	}
 	.cp .seg .btn {
 		flex: 1 1 0;
@@ -1145,7 +1205,23 @@
 
 	/* ── Chart ── */
 	.chart-wrap {
+		position: relative;
 		width: 100%;
+	}
+	.fold-tip {
+		position: absolute;
+		left: 44px;
+		bottom: 34px;
+		pointer-events: none;
+		background: rgba(8, 8, 10, 0.94);
+		border: 1px solid #3a3a3a;
+		border-radius: 4px;
+		padding: 4px 8px;
+		font-size: 11.5px;
+		white-space: nowrap;
+	}
+	.fold-tip .k {
+		color: #666;
 	}
 	.chart-canvas {
 		display: block;

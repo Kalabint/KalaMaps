@@ -33,6 +33,8 @@ export interface ColumnStats {
 	p90: Float32Array;
 	/** Fixes behind the column's distribution; 0 = no history, drawn as a gap. */
 	n: Int32Array;
+	/** The column's CDF at the corridor's edges (shared with its position); null = no history. */
+	cdf?: (number[] | null)[];
 }
 
 export interface Corridor {
@@ -42,6 +44,8 @@ export interface Corridor {
 	routeKm: number;
 	/** Top of the speed axis this grid's rows span, km/h. */
 	topKmh: number;
+	/** Speed edges the column CDFs are sampled at, km/h. */
+	edges?: number[];
 }
 
 export function columnCountAt(routeKm: number, colM: number): number {
@@ -101,7 +105,8 @@ export function buildCorridor(
 		p10: new Float32Array(nCols),
 		p50: new Float32Array(nCols),
 		p90: new Float32Array(nCols),
-		n: new Int32Array(nCols)
+		n: new Int32Array(nCols),
+		cdf: new Array<number[] | null>(nCols).fill(null)
 	};
 	const masses = new Map<number, Float64Array>();
 	const quants = new Map<number, [number, number, number]>();
@@ -121,6 +126,7 @@ export function buildCorridor(
 		stats.p50[c] = q[1];
 		stats.p90[c] = q[2];
 		stats.n[c] = positions[p].n;
+		stats.cdf![c] = positions[p].cdf;
 	}
 
 	let hi = floorKmh;
@@ -164,7 +170,8 @@ export function buildCorridor(
 		// than asked, and every km -> column lookup reads this.
 		colM: (routeKm * 1000) / nCols,
 		routeKm,
-		topKmh: edges[Math.min(topRow + 1, edges.length - 1)]
+		topKmh: edges[Math.min(topRow + 1, edges.length - 1)],
+		edges
 	};
 }
 

@@ -17,7 +17,7 @@ export interface FoldPositionRow {
 	pos: number;
 	cum_km: number;
 	w: number;
-	/** Sparse { "binIdx": weight } over the 240 × 15 s minute-of-hour clock face. */
+	/** Sparse { "binIdx": weight } over the fold's n_bins (hour 240 × 15 s, day 96 × 15 min, week 168 × 1 h). */
 	bins: Record<string, number>;
 }
 

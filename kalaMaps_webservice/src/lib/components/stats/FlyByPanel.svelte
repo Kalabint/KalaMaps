@@ -12,7 +12,13 @@
 	 * one, the predicted path's corridor, which starts at `predictionFromKm`.
 	 */
 	import { onMount, onDestroy } from 'svelte';
-	import { sectionAtKm, windowFor, type Corridor, type Section } from '$lib/components/stats/flyby';
+	import {
+		percentileOfSpeed,
+		sectionAtKm,
+		windowFor,
+		type Corridor,
+		type Section
+	} from '$lib/components/stats/flyby';
 
 	export let corridor: Corridor | null = null;
 	export let strip: HTMLCanvasElement | null = null;
@@ -410,6 +416,12 @@
 			ctx.moveTo(X(hoverKm), py);
 			ctx.lineTo(X(hoverKm), py + ph);
 			ctx.stroke();
+			if (hoverV != null) {
+				ctx.beginPath();
+				ctx.moveTo(px, Y(hoverV));
+				ctx.lineTo(px + pw, Y(hoverV));
+				ctx.stroke();
+			}
 			ctx.setLineDash([]);
 			if (hoverKmh != null) speedDot(hoverKm, hoverKmh);
 		}
@@ -494,6 +506,8 @@
 		}
 		const u = (e.clientX - r.left - ML) / pw;
 		hoverKm = u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
+		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
+		hoverV = w < 0 || w > 1 ? null : topKmh * (1 - w);
 	}
 
 	// ── Zoom and pan ─────────────────────────────────────────────────────────
@@ -552,6 +566,24 @@
 	});
 
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
+	/** Speed under the pointer, km/h. */
+	let hoverV: number | null = null;
+	/** The cell under the pointer: the share of the column slower than hoverV and in its 2 km/h bucket. */
+	$: hoverCell = (() => {
+		const cdf = hoverCol != null ? corridor?.stats.cdf?.[hoverCol] : null;
+		const edges = corridor?.edges;
+		if (hoverV == null || !cdf || !edges) return null;
+		const last = cdf[cdf.length - 1];
+		let k = 0;
+		while (k < edges.length - 2 && edges[k + 1] <= hoverV) k++;
+		return {
+			kmh: hoverV,
+			slower: percentileOfSpeed(cdf, edges, hoverV),
+			lo: edges[k],
+			hi: edges[k + 1],
+			share: last > 0 ? (cdf[k + 1] - cdf[k]) / last : 0
+		};
+	})();
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailKmhAt(trail, hoverKm) : null;
 
@@ -577,7 +609,7 @@
 		class:zoomed={view !== null}
 		class:dragging={drag !== null}
 		on:pointermove={onMove}
-		on:pointerleave={() => (hoverKm = null)}
+		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
 		on:pointerdown={onDown}
 		on:pointerup={() => (drag = null)}
 		on:pointercancel={() => (drag = null)}
@@ -599,6 +631,12 @@
 				>
 				km/h
 				<span class="k">· n</span> <b>{corridor.stats.n[hoverCol].toLocaleString()}</b>
+				{#if hoverCell}
+					<span class="k">· at</span> <b>{hoverCell.kmh.toFixed(0)}</b> km/h:
+					<b>{Math.round((hoverCell.slower ?? 0) * 100)} %</b> slower,
+					<b>{(hoverCell.share * 100).toFixed(1)} %</b>
+					<span class="k">in {hoverCell.lo}–{hoverCell.hi}</span>
+				{/if}
 			{:else}
 				<span class="k">no traversal history at this position</span>
 			{/if}
