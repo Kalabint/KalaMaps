@@ -807,7 +807,7 @@
 	statsBusy={source !== null}
 	dock={source ? chartDock : undefined}
 	filters={filterBar}
-	overlayExtras={tripCard}
+	statsPanel={controlPanel}
 	filterSummary={src === 'device' && applied ? filterSummary : undefined}
 	bind:filtersOpen
 />
@@ -870,11 +870,41 @@
 			: ''}
 {/snippet}
 
-{#snippet tripCard()}
-	<!-- Phone: the trip card rides in the band. -->
-	{#if src === 'device' && !$isMobile}
-		<PointRoutePanel devices={visibleDevices} />
-	{/if}
+{#snippet controlPanel()}
+	<div class="cp">
+		{#if src === 'device'}<PointRoutePanel devices={visibleDevices} inline />{/if}
+		<div class="seg">
+			<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
+				>Device</button
+			>
+			<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
+				>Route</button
+			>
+		</div>
+		{#if src === 'device'}
+			<label class="fld">
+				<span>Device</span>
+				<select bind:value={devKey}>
+					{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
+						<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
+					{/each}
+				</select>
+			</label>
+			<div class="seg">
+				<button class="btn" class:active={live} on:click={() => (live = true)}>Live</button>
+				<button class="btn" class:active={!live} on:click={() => (live = false)}>Date</button>
+			</div>
+			{#if !live}
+				<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
+			{/if}
+			<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
+			{#if applied && !applied.live && !trip}
+				<span class="fhint">Click a point of the track to analyse its trip.</span>
+			{/if}
+		{:else if !$routeInfo.length}
+			<span class="fhint">Click the map to set the start, then the end.</span>
+		{/if}
+	</div>
 {/snippet}
 
 {#snippet charts(inDock: boolean)}
@@ -1061,6 +1091,27 @@
 		overflow-y: auto;
 		border-radius: 4px;
 		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+	}
+	.cp {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 14px;
+	}
+	.cp .seg .btn {
+		flex: 1 1 0;
+	}
+	.cp .fld select {
+		width: 100%;
+	}
+	.cp .show {
+		position: sticky;
+		bottom: 0;
+		z-index: 20;
+		box-shadow: 0 6px 0 6px #1e1e1e;
+	}
+	.cp .fhint {
+		padding: 0;
 	}
 	.btn.show {
 		flex: 0 0 auto;

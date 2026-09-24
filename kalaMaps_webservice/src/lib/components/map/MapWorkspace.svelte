@@ -98,6 +98,7 @@
 		dock = undefined,
 		filters = undefined,
 		filterSummary = undefined,
+		statsPanel = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined
 	}: {
@@ -167,6 +168,8 @@
 		filters?: Snippet;
 		/** StatsFrame's summary and filtersOpen. */
 		filterSummary?: Snippet;
+		/** StatsFrame's panel. */
+		statsPanel?: Snippet;
 		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
@@ -459,6 +462,7 @@
 			current={statsMenuHref}
 			{filters}
 			summary={filterSummary}
+			panel={statsPanel}
 			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}
 			busy={statsBusy}

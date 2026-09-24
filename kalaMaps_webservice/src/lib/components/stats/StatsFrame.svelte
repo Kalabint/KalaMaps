@@ -12,6 +12,7 @@
 
 	const RAIL_W = 280;
 	const RAIL_MINI_W = 56;
+	const PANEL_W = 300;
 	const MINI_KEY = 'km_stats_rail_mini';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;
@@ -19,6 +20,7 @@
 	let {
 		current,
 		filters,
+		panel = undefined,
 		summary = undefined,
 		filtersOpen = $bindable(true),
 		busy = false,
@@ -31,6 +33,8 @@
 		/** The open tool's href (STATS_TOOLS). */
 		current: string;
 		filters: Snippet;
+		/** Desktop: the page's controls and results in a column right of the rail, in place of the filter bar. */
+		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
 		filtersOpen?: boolean;
@@ -46,6 +50,7 @@
 	let filtersH = $state(0);
 	let mini = $state(false);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
+	let hasPanel = $derived(!isMobile && panel !== undefined);
 
 	function toggleMini() {
 		mini = !mini;
@@ -53,8 +58,8 @@
 	}
 
 	$effect(() => {
-		insetTop = filtersH;
-		insetLeft = railW;
+		insetTop = hasPanel ? 0 : filtersH;
+		insetLeft = railW + (hasPanel ? PANEL_W : 0);
 		insetBottom = isMobile ? MOBILE_MENU_H : 0;
 	});
 
@@ -74,18 +79,24 @@
 	});
 </script>
 
-<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
-	{#if isMobile && summary && !filtersOpen}
-		<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
-			<span class="sf-summary-text">{@render summary()}</span>
-			<span class="material-icons">edit</span>
-		</button>
-	{:else}
-		<div class="sf-bar">
-			{@render filters()}
-		</div>
-	{/if}
-</div>
+{#if hasPanel}
+	<div class="sf-panel km-scroll" style:left="{railW}px" style:width="{PANEL_W}px">
+		{@render panel?.()}
+	</div>
+{:else}
+	<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
+		{#if isMobile && summary && !filtersOpen}
+			<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
+				<span class="sf-summary-text">{@render summary()}</span>
+				<span class="material-icons">edit</span>
+			</button>
+		{:else}
+			<div class="sf-bar">
+				{@render filters()}
+			</div>
+		{/if}
+	</div>
+{/if}
 
 {#if isMobile}
 	<BottomMenu />
@@ -142,6 +153,16 @@
 		font-size: 18px;
 		color: #aaa;
 	}
+	.sf-panel {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		z-index: 1000;
+		overflow-y: auto;
+		background: #1e1e1e;
+		border-right: 1px solid #374151;
+		color: #eee;
+	}
 	.sf-rail {
 		position: absolute;
 		top: 0;
@@ -161,18 +182,18 @@
 	}
 
 	/* Filter bar fields, shared by every statistics page. */
-	.sf-bar :global(.seg) {
+	:is(.sf-bar, .sf-panel) :global(.seg) {
 		display: flex;
 		gap: 4px;
 	}
-	.sf-bar :global(.fld) {
+	:is(.sf-bar, .sf-panel) :global(.fld) {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 		font-size: 11px;
 		color: #999;
 	}
-	.sf-bar :global(.fld select) {
+	:is(.sf-bar, .sf-panel) :global(.fld select) {
 		min-width: 190px;
 		padding: 6px 8px;
 		background: #2a2a2a;
@@ -181,12 +202,12 @@
 		border-radius: 4px;
 		font-size: 13px;
 	}
-	.sf-bar :global(.fld input[type='range']) {
+	:is(.sf-bar, .sf-panel) :global(.fld input[type='range']) {
 		min-width: 160px;
 		accent-color: #4a90e2;
 		cursor: pointer;
 	}
-	.sf-bar :global(.fhint) {
+	:is(.sf-bar, .sf-panel) :global(.fhint) {
 		font-size: 12px;
 		color: #aaa;
 		padding-bottom: 7px;
