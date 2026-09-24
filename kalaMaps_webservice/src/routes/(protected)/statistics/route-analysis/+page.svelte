@@ -158,6 +158,8 @@
 	let devKey = '';
 	let period: Period = '12m';
 	let applied: { devKey: string; period: Period } | null = null;
+	// Phone: the bar folds to one line once a selection is shown.
+	let filtersOpen = true;
 	$: appliedRef = applied ? parseDeviceRefKey(applied.devKey) : null;
 	$: trackDevices = appliedRef && applied?.period !== 'live' ? [appliedRef as DeviceRef] : [];
 	$: dirty = !applied || applied.devKey !== devKey || applied.period !== period;
@@ -174,6 +176,7 @@
 		if (!ref) return;
 		if (applied?.devKey !== devKey) clearPointRoute();
 		applied = { devKey, period };
+		filtersOpen = false;
 		if (period === 'live') {
 			pointRouteMode.set(false);
 			followDevice.set(ref.deviceId);
@@ -765,6 +768,8 @@
 	filters={filterBar}
 	rail={railContent}
 	mobileRail={false}
+	filterSummary={src === 'device' && applied ? filterSummary : undefined}
+	bind:filtersOpen
 />
 
 {#snippet filterBar()}
@@ -800,6 +805,12 @@
 	{:else if !$routeInfo.length}
 		<span class="fhint">Click the map to set the start, then the end.</span>
 	{/if}
+{/snippet}
+
+{#snippet filterSummary()}
+	{visibleDevices.find(
+		(d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === applied?.devKey
+	)?.name ?? ''} · {PERIODS.find((p) => p.id === applied?.period)?.label ?? ''}
 {/snippet}
 
 {#snippet railContent()}
@@ -850,7 +861,7 @@
 	{#if $isMobile && src === 'device'}
 		<PointRoutePanel devices={visibleDevices} compact />
 	{/if}
-	<div class="dock-bar">
+	<div class="dock-bar" class:compact={$isMobile}>
 		{#if !($isMobile && src === 'device' && $pointRouteStats)}
 			<span class="dock-title"
 				>{sourceLabel}{route ? ` · ${route.distanceKm.toFixed(1)} km` : ''}</span
@@ -863,14 +874,15 @@
 					class="btn"
 					class:active={mode === 'speed'}
 					on:click={() => (mode = 'speed')}
-					title="Speed distribution per position along the route">Speed × distance</button
+					title="Speed distribution per position along the route"
+					>{$isMobile ? 'Speed' : 'Speed × distance'}</button
 				>
 				<button
 					class="btn"
 					class:active={mode === 'fold'}
 					on:click={() => (mode = 'fold')}
 					title="When within the hour traffic passes each position (15 s bins)"
-					>Minute-of-hour</button
+					>{$isMobile ? 'Minute' : 'Minute-of-hour'}</button
 				>
 			</div>
 			{#if mode === 'speed'}
@@ -885,7 +897,7 @@
 					class:active={smooth}
 					on:click={() => (smooth = !smooth)}
 					title="Gaussian display smoothing (data gaps stay unsmoothed)"
-					>Smooth {smooth ? 'on' : 'off'}</button
+					>{$isMobile ? 'Smooth' : `Smooth ${smooth ? 'on' : 'off'}`}</button
 				>
 			{/if}
 		{/if}
@@ -984,6 +996,17 @@
 		align-items: center;
 		gap: 8px 12px;
 		margin-bottom: 6px;
+	}
+	.dock-bar.compact {
+		gap: 6px 8px;
+	}
+	.dock-bar.compact .btn {
+		padding: 4px 8px;
+		font-size: 11px;
+	}
+	.dock-bar.compact .dock-status {
+		min-width: 0;
+		font-size: 11px;
 	}
 	.dock-bar .hour-select {
 		width: auto;

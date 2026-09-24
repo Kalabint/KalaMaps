@@ -17,6 +17,8 @@
 	let {
 		current,
 		filters,
+		summary = undefined,
+		filtersOpen = $bindable(true),
 		rail = undefined,
 		mobileRail = true,
 		menuOpen = $bindable(false),
@@ -28,6 +30,9 @@
 		/** The open tool's href (STATS_TOOLS). */
 		current: string;
 		filters: Snippet;
+		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
+		summary?: Snippet;
+		filtersOpen?: boolean;
 		/** Under the tool list on desktop; behind the filter bar's toggle on a phone. */
 		rail?: Snippet;
 		/** False when the page shows its rail content elsewhere on a phone. */
@@ -59,20 +64,27 @@
 </script>
 
 <div class="sf-filters" style:left="{isMobile ? 0 : RAIL_W}px" bind:clientHeight={filtersH}>
-	<div class="sf-bar">
-		{@render filters()}
-		{#if showMore}
-			<button
-				class="sf-more"
-				class:active={moreOpen}
-				title={moreOpen ? 'Hide options' : 'More options'}
-				aria-label={moreOpen ? 'Hide options' : 'More options'}
-				onclick={() => (moreOpen = !moreOpen)}
-			>
-				<span class="material-icons">tune</span>
-			</button>
-		{/if}
-	</div>
+	{#if isMobile && summary && !filtersOpen}
+		<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
+			<span class="sf-summary-text">{@render summary()}</span>
+			<span class="material-icons">edit</span>
+		</button>
+	{:else}
+		<div class="sf-bar">
+			{@render filters()}
+			{#if showMore}
+				<button
+					class="sf-more"
+					class:active={moreOpen}
+					title={moreOpen ? 'Hide options' : 'More options'}
+					aria-label={moreOpen ? 'Hide options' : 'More options'}
+					onclick={() => (moreOpen = !moreOpen)}
+				>
+					<span class="material-icons">tune</span>
+				</button>
+			{/if}
+		</div>
+	{/if}
 	{#if showMore && moreOpen}
 		<div class="sf-more-body km-scroll">{@render rail?.()}</div>
 	{/if}
@@ -110,6 +122,30 @@
 		align-items: flex-end;
 		gap: 10px 14px;
 		padding: 10px 14px;
+	}
+	.sf-summary {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		width: 100%;
+		padding: 10px 14px;
+		background: none;
+		border: none;
+		color: #eee;
+		font-size: 14px;
+		text-align: left;
+		cursor: pointer;
+	}
+	.sf-summary-text {
+		flex: 1 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.sf-summary .material-icons {
+		font-size: 18px;
+		color: #aaa;
 	}
 	.sf-more {
 		margin-left: auto;

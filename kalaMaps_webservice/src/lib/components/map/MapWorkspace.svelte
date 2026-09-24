@@ -98,6 +98,8 @@
 		filters = undefined,
 		rail = undefined,
 		mobileRail = true,
+		filterSummary = undefined,
+		filtersOpen = $bindable(true),
 		trackDevices = undefined
 	}: {
 		devices?: {
@@ -163,8 +165,10 @@
 		 */
 		filters?: Snippet;
 		rail?: Snippet;
-		/** StatsFrame's mobileRail. */
+		/** StatsFrame's mobileRail, summary and filtersOpen. */
 		mobileRail?: boolean;
+		filterSummary?: Snippet;
+		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
 	} = $props();
@@ -457,6 +461,8 @@
 			{filters}
 			{rail}
 			{mobileRail}
+			summary={filterSummary}
+			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
