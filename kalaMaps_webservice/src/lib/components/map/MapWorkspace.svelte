@@ -98,6 +98,8 @@
 		filters = undefined,
 		rail = undefined,
 		mobileRail = true,
+		moreButton = true,
+		moreOpen = $bindable(false),
 		filterSummary = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined
@@ -165,8 +167,10 @@
 		 */
 		filters?: Snippet;
 		rail?: Snippet;
-		/** StatsFrame's mobileRail, summary and filtersOpen. */
+		/** StatsFrame's mobileRail, moreButton, moreOpen, summary and filtersOpen. */
 		mobileRail?: boolean;
+		moreButton?: boolean;
+		moreOpen?: boolean;
 		filterSummary?: Snippet;
 		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
@@ -461,6 +465,8 @@
 			{filters}
 			{rail}
 			{mobileRail}
+			{moreButton}
+			bind:moreOpen
 			summary={filterSummary}
 			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}

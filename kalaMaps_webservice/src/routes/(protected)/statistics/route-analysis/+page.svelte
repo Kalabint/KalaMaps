@@ -147,12 +147,13 @@
 	// Pick first, then Show. A device shows its points over the period and a click
 	// on one loads that trip; 'live' follows the device instead. A route is
 	// planned by clicking start and end, so it has nothing to Show.
-	// Period: 'Now (live)' or a date range picked in the app's DatePanel (draft
-	// until Show). Default: the last 12 months.
+	// Device mode: live (follow it now) or a date range, picked in the app's
+	// DatePanel in the rail and applied on Show. Default: the last 12 months.
 	let live = false;
+	// Phone: the date selector opens under the bar from the range itself.
+	let dateOpen = false;
 	let dEnd = new Date();
 	let dStart = new Date(dEnd.getFullYear() - 1, dEnd.getMonth(), dEnd.getDate());
-	let dateOpen = false;
 	let src: 'device' | 'route' = 'device';
 	let devKey = '';
 	let applied: { devKey: string; live: boolean; from: number; to: number } | null = null;
@@ -165,22 +166,12 @@
 		applied.devKey !== devKey ||
 		applied.live !== live ||
 		(!live && (applied.from !== dStart.getTime() || applied.to !== dEnd.getTime()));
-	// Editing the range leaves live mode; the key skips the first run and URL restores.
-	let rangeKey = '';
-	$: {
-		const k = `${dStart.getTime()}|${dEnd.getTime()}`;
-		if (k !== rangeKey) {
-			if (rangeKey) live = false;
-			rangeKey = k;
-		}
-	}
-
 	/** dd.mm.yyyy, local. */
 	function day(d: Date): string {
 		const p = (n: number) => String(n).padStart(2, '0');
 		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
 	}
-	$: periodLabel = live ? 'Now (live)' : `${day(dStart)} – ${day(dEnd)}`;
+	$: rangeLabel = `${day(dStart)} – ${day(dEnd)}`;
 
 	function show(write = true): void {
 		const ref = parseDeviceRefKey(devKey);
@@ -188,7 +179,6 @@
 		if (applied?.devKey !== devKey) clearPointRoute();
 		applied = { devKey, live, from: dStart.getTime(), to: dEnd.getTime() };
 		filtersOpen = false;
-		dateOpen = false;
 		if (live) {
 			pointRouteMode.set(false);
 			followDevice.set(ref.deviceId);
@@ -570,7 +560,6 @@
 			if (a && b && !isNaN(a.getTime()) && !isNaN(b.getTime())) {
 				dStart = a;
 				dEnd = b;
-				rangeKey = `${a.getTime()}|${b.getTime()}`;
 			}
 		}
 		if (urlDev && parseDeviceRefKey(urlDev)) {
@@ -793,7 +782,9 @@
 	dock={source ? chartDock : undefined}
 	filters={filterBar}
 	rail={railContent}
-	mobileRail={false}
+	mobileRail={src === 'device' && !live}
+	moreButton={false}
+	bind:moreOpen={dateOpen}
 	filterSummary={src === 'device' && applied ? filterSummary : undefined}
 	bind:filtersOpen
 />
@@ -816,25 +807,18 @@
 				{/each}
 			</select>
 		</label>
-		<div class="fld period">
-			<span>Period</span>
-			<button class="period-btn" aria-expanded={dateOpen} on:click={() => (dateOpen = !dateOpen)}
-				>{periodLabel}<span class="material-icons">expand_more</span></button
-			>
-			{#if dateOpen}
-				<div class="period-pop km-scroll">
-					<button
-						class="btn live-btn"
-						class:active={live}
-						on:click={() => {
-							live = true;
-							dateOpen = false;
-						}}>Now (live)</button
-					>
-					<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
-				</div>
-			{/if}
+		<div class="seg">
+			<button class="btn" class:active={live} on:click={() => (live = true)}>Live</button>
+			<button class="btn" class:active={!live} on:click={() => (live = false)}>Date</button>
 		</div>
+		{#if !live}
+			<button
+				class="range"
+				class:open={dateOpen}
+				title="Choose the dates"
+				on:click={() => ($isMobile ? (dateOpen = !dateOpen) : undefined)}>{rangeLabel}</button
+			>
+		{/if}
 		<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
 		{#if applied && !applied.live && !trip}
 			<span class="fhint">Click a point of the track to analyse its trip.</span>
@@ -855,7 +839,11 @@
 {/snippet}
 
 {#snippet railContent()}
-	{#if src === 'device' && $pointRouteStats}
+	{#if src === 'device' && !live}
+		<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
+	{/if}
+	<!-- Phone: the trip card rides in the band. -->
+	{#if src === 'device' && $pointRouteStats && !$isMobile}
 		<PointRoutePanel devices={visibleDevices} inline />
 	{/if}
 {/snippet}
@@ -1020,46 +1008,19 @@
 		flex: 0 0 auto;
 		padding: 6px 14px;
 	}
-	.period {
-		position: relative;
-	}
-	.period-btn {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 6px;
-		min-width: 190px;
-		padding: 6px 8px;
-		background: #2a2a2a;
-		color: #eee;
-		border: 1px solid #444;
-		border-radius: 4px;
+	.range {
+		padding: 6px 2px 7px;
+		background: none;
+		border: none;
+		border-bottom: 1px dashed #666;
 		font-size: 13px;
+		color: #ddd;
 		cursor: pointer;
 	}
-	.period-btn .material-icons {
-		font-size: 18px;
-		color: #aaa;
-	}
-	.period-pop {
-		position: absolute;
-		top: calc(100% + 6px);
-		left: 0;
-		z-index: 1100;
-		width: 340px;
-		max-width: calc(100vw - 28px);
-		max-height: 70vh;
-		overflow-y: auto;
-		padding: 8px;
-		background: #1e1e1e;
-		border: 1px solid #374151;
-		border-radius: 6px;
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-	}
-	.live-btn {
-		width: 100%;
-		margin-bottom: 8px;
-		padding: 7px 0;
+	.range:hover,
+	.range.open {
+		color: #fff;
+		border-bottom-color: #4a90e2;
 	}
 	.btn.show {
 		flex: 0 0 auto;

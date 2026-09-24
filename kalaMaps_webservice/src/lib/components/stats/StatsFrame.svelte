@@ -21,6 +21,8 @@
 		filtersOpen = $bindable(true),
 		rail = undefined,
 		mobileRail = true,
+		moreButton = true,
+		moreOpen = $bindable(false),
 		menuOpen = $bindable(false),
 		isMobile = $bindable(false),
 		insetTop = $bindable(0),
@@ -37,6 +39,9 @@
 		rail?: Snippet;
 		/** False when the page shows its rail content elsewhere on a phone. */
 		mobileRail?: boolean;
+		/** Phone: the tune button that opens the rail extras; false when the page opens them itself (moreOpen). */
+		moreButton?: boolean;
+		moreOpen?: boolean;
 		menuOpen?: boolean;
 		isMobile?: boolean;
 		insetTop?: number;
@@ -45,7 +50,6 @@
 	} = $props();
 
 	let filtersH = $state(0);
-	let moreOpen = $state(false);
 	let showMore = $derived(isMobile && mobileRail && rail !== undefined);
 
 	$effect(() => {
@@ -72,7 +76,7 @@
 	{:else}
 		<div class="sf-bar">
 			{@render filters()}
-			{#if showMore}
+			{#if showMore && moreButton}
 				<button
 					class="sf-more"
 					class:active={moreOpen}
