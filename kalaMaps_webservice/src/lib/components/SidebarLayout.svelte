@@ -7,7 +7,8 @@
 		header,
 		panel,
 		extras,
-		bottom
+		bottom,
+		insetBottom = 0
 	}: {
 		panelOpen?: boolean;
 		scrollablePanel?: boolean;
@@ -15,10 +16,18 @@
 		panel?: Snippet;
 		extras?: Snippet;
 		bottom?: Snippet;
+		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
+		insetBottom?: number;
 	} = $props();
 </script>
 
-<div class="sidebar ui-container" class:panel-open={panelOpen} style="--bar-max: 500px">
+<div
+	class="sidebar ui-container"
+	class:panel-open={panelOpen}
+	style="--bar-max: 500px"
+	style:bottom={insetBottom ? `${insetBottom + 10}px` : undefined}
+	style:height={insetBottom ? `calc(100vh - ${insetBottom + 40}px)` : undefined}
+>
 	<div class="sidebar-header">
 		{@render header()}
 	</div>

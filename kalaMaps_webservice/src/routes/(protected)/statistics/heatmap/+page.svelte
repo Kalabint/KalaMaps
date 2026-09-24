@@ -647,7 +647,9 @@
 		{#snippet header()}
 			<TopBar
 				leftIcon="bar_chart"
+				leftTitle="Statistics tools"
 				rightIcon="tune"
+				rightTitle="Thresholds"
 				on:toggleDevices={toggleStats}
 				on:toggleDates={toggleThresholds}
 			/>

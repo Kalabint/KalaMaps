@@ -29,12 +29,12 @@
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
 	import { clearPointRoute, selectPointRoute } from '$lib/stores/pointRoute';
 	import {
 		buildTrackPointsConfig,
-		getColorForSpeed,
 		pointRouteTarget,
 		trackPointsUrl,
 		DENSITY_FACTOR
@@ -47,12 +47,19 @@
 		followDevice,
 		routeLayerData,
 		futurePathData,
+		liveBridge,
 		scatterplot_data,
 		iconLayer_data,
 		type ScatterEntry,
 		type IconEntry
 	} from '$lib/stores/shared';
-	import { LiveData, type TraccarPosition } from '$lib/stores/shared';
+	import {
+		LiveData,
+		deviceData,
+		type TraccarPosition,
+		type TraccarDevice
+	} from '$lib/stores/shared';
+	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
@@ -85,7 +92,11 @@
 		onmapready = undefined,
 		onfeatureclick = undefined,
 		overlayExtras = undefined,
-		panelContent = undefined
+		panelContent = undefined,
+		dock = undefined,
+		filters = undefined,
+		rail = undefined,
+		trackDevices = undefined
 	}: {
 		devices?: {
 			serverId: string;
@@ -142,15 +153,55 @@
 		onfeatureclick?: (e: any) => void;
 		overlayExtras?: Snippet<[MapLike | null]>;
 		panelContent?: Snippet;
+		/** Docked under the map, which resizes to the space above it. */
+		dock?: Snippet;
+		/**
+		 * A filter bar over the map in place of the top bar and sidebar (the
+		 * statistics layout); `rail` is the column left of it, desktop only.
+		 */
+		filters?: Snippet;
+		rail?: Snippet;
+		/** The devices the track cloud draws, instead of the shared selection. */
+		trackDevices?: DeviceRef[];
 	} = $props();
 
 	let devicePanelOpen = $state(false);
 	let datePanelOpen = $state(false);
 	let isInitialized = $state(false);
 	let isMobileView = $state(false);
+	let viewportH = $state(800);
+	// A full-width band. Desktop: 36% of the height, 260-420 px, and the sidebar
+	// column shortens above it. Mobile: 34%, sitting on the 56 px BottomMenu.
+	let framed = $derived(filters !== undefined);
+	let dockH = $derived(
+		isMobileView
+			? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
+			: Math.min(420, Math.max(260, Math.round(viewportH * 0.36)))
+	);
+	const RAIL_W = 280;
+	let filtersH = $state(0);
+	let railW = $derived(framed && !isMobileView ? RAIL_W : 0);
+	let mapInsetBottom = $derived(
+		dock ? dockH + (isMobileView ? 56 : 0) : framed && isMobileView ? 56 : 0
+	);
+
+	// deviceData names the devices this surface was given: the live layer skips ids
+	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
+	$effect(() => {
+		const names: Record<number, TraccarDevice> = {};
+		for (const d of devices) {
+			const id = (d.id ?? d.deviceId) as number;
+			names[id] = { id, name: d.name };
+		}
+		deviceData.set(names);
+	});
 
 	// The page's own panel counts as content, so a page that has one starts open.
 	let panelOpen = $derived(devicePanelOpen || datePanelOpen || panelContent !== undefined);
+	// Mobile: a page panel covers the map, so the trip card goes into it.
+	let cardInPanel = $derived(
+		isMobileView && panelContent !== undefined && !devicePanelOpen && !datePanelOpen
+	);
 	let filteredDevices = $derived(filterDevices(devices, $searchQuery));
 	let showSearchPopup = $derived(
 		$searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0
@@ -164,7 +215,7 @@
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
 	let trackUrl = $derived(
-		trackPointsUrl(baseUrl, $selectedDevices, t_start, t_end, DENSITY_FACTOR)
+		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
 	);
 	let g = $derived({
 		tracks: layers.tracks ?? 'always',
@@ -177,10 +228,13 @@
 		g.tracks === 'always' || (g.tracks === 'auto' && ($pointRouteMode || $followDevice !== null))
 	);
 
+	let trackKeys = $derived(
+		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
+	);
 	let allLayers = $derived([
 		buildTrackPointsConfig({
 			url: trackUrl,
-			keys: $selectedDeviceKeys,
+			keys: trackKeys,
 			visible: tracksVisible
 		}),
 		...(g.live
@@ -223,24 +277,21 @@
 				]
 			: []),
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction
-			? $futurePathData.map((seg, i) => ({
-					id: `future-path-${i}`,
-					type: 'PathLayer',
-					data: [{ path: seg.path }],
-					getPath: (d: { path: number[][] }) => d.path,
-					// getColorForSpeed, not speedColorKmh: it takes KNOTS and multiplies by
-					// 1.85, so a km/h value here reads 1.85x too fast. Lifted unchanged
-					// from map/+page.svelte rather than corrected inside a refactor.
-					getColor: getColorForSpeed(seg.speed_kmh),
-					widthMinPixels: 3,
-					widthMaxPixels: 6,
-					widthScale: 3,
-					opacity: 0.6,
-					capRounded: true,
-					jointRounded: true,
-					depthTest: false
-				}))
+		...(g.prediction && $futurePathData.length
+			? trackLineLayers({
+					idPrefix: 'future-path',
+					casingPath: [
+						...$futurePathData.map((seg) => seg.path[0]),
+						$futurePathData[$futurePathData.length - 1].path[1]
+					],
+					segments: $futurePathData.map((seg, i) => ({
+						idx: i,
+						path: seg.path,
+						speed: seg.speed_kmh
+					})),
+					// Translucent: a forecast, drawn like the track it continues.
+					extra: { opacity: 0.6 }
+				})
 			: []),
 		...(g.pointRoute && $pointRoutePath.length > 1
 			? // No chord gate: the trip is loaded at full detail, so there are no
@@ -311,7 +362,7 @@
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	function onDeckFeatureClick(e: any) {
 		if ($pointRouteMode) {
-			const target = pointRouteTarget(e?.detail?.feature, $selectedDeviceKeys);
+			const target = pointRouteTarget(e?.detail?.feature, trackKeys);
 			if (target) {
 				void selectPointRoute(target.deviceId, target.serverId, target.ts);
 				return;
@@ -349,7 +400,10 @@
 			// tiles, older than the first WS frame. Best-effort, trail only.
 			fetch('/api/live-bridge')
 				.then((res) => (res.ok ? res.json() : { positions: [] }))
-				.then((bridge) => seedTrail(bridge.positions ?? []))
+				.then((bridge) => {
+					liveBridge.set(bridge.positions ?? []);
+					seedTrail(bridge.positions ?? []);
+				})
 				.catch(() => {});
 		}
 		const mq = window.matchMedia('(max-width: 1023px)');
@@ -368,7 +422,15 @@
 	});
 </script>
 
-<MapShell {initialViewState} onmapready={handleMapReady}>
+<svelte:window bind:innerHeight={viewportH} />
+
+<MapShell
+	{initialViewState}
+	onmapready={handleMapReady}
+	insetBottom={mapInsetBottom}
+	insetTop={framed ? filtersH : 0}
+	insetLeft={railW}
+>
 	{#snippet overlay(m)}
 		{#if m}
 			<DeckGLOverlay
@@ -378,97 +440,164 @@
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 				on:featureClick={onDeckFeatureClick}
 			/>
-			<RouteEndpointMarkers map={m} />
+			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
 		{/if}
-		<RouteInfoPanel />
+		{#if g.plannedRoute}<RouteInfoPanel />{/if}
+		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
-	<SidebarLayout {panelOpen} scrollablePanel={columnScrolls}>
-		{#snippet header()}
-			<TopBar
-				routing={$routingMode}
-				pointRoute={$pointRouteMode}
-				fuposta={$followDevice !== null ? $fupostaVisible : null}
-				on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
-				on:togglePointRoute={() => {
-					const entering = !get(pointRouteMode);
-					pointRouteMode.set(entering);
-					// Both modes consume the map click; routing yields.
-					if (entering) {
-						routingMode.set(false);
-						devicePanelOpen = false;
-						datePanelOpen = false;
-					} else {
-						clearPointRoute();
-					}
-				}}
-				on:toggleRouting={() => {
-					const entering = !get(routingMode);
-					routingMode.update((mode: boolean) => !mode);
-					if (entering) {
-						pointRouteMode.set(false);
-						clearPointRoute();
-						devicePanelOpen = false;
-						datePanelOpen = false;
-					}
-				}}
-				on:toggleDevices={() => {
-					devicePanelOpen = !devicePanelOpen;
-					if (devicePanelOpen) datePanelOpen = false;
-				}}
-				on:toggleDates={() => {
-					datePanelOpen = !datePanelOpen;
-					if (datePanelOpen) devicePanelOpen = false;
-				}}
-			/>
-		{/snippet}
-
-		{#snippet panel()}
-			{#if devicePanelOpen}
-				<DevicePanel
-					devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
-					{serverNames}
-					{prefs}
-					{disabledCount}
-					on:close={() => (devicePanelOpen = false)}
-					on:setAll={handleSetAll}
-					on:setNone={handleSetNone}
-				/>
-			{:else if datePanelOpen}
-				<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
-			{:else if panelContent}
-				{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
-				{@render panelContent()}
-			{/if}
-		{/snippet}
-
-		{#snippet extras()}
-			<SearchPopup
-				devices={filteredDevices}
-				visible={showSearchPopup}
-				on:switchToDevicePanel={() => {
-					devicePanelOpen = true;
-					datePanelOpen = false;
-				}}
-			/>
-		{/snippet}
-
-		{#snippet bottom()}
-			<BottomMenu
-				on:toggleDates={() => {
-					datePanelOpen = !datePanelOpen;
-					if (datePanelOpen) devicePanelOpen = false;
-				}}
-			/>
+	{#if framed}
+		<div class="rw-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
+			{@render filters?.()}
+		</div>
+		{#if railW}
+			<div class="rw-rail" style:width="{railW}px">
+				<div class="rw-rail-body km-scroll">{@render rail?.()}</div>
+				<BottomMenu anchored />
+			</div>
+		{:else}
+			<BottomMenu />
+			<!-- Desktop has the rail's tool list; the sheet is the phone's. -->
 			{#if statsMenuHref && statsMenuOpen}
 				<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
 			{/if}
-		{/snippet}
-	</SidebarLayout>
+		{/if}
+	{:else}
+		<SidebarLayout
+			{panelOpen}
+			scrollablePanel={columnScrolls}
+			insetBottom={dock && !isMobileView ? dockH : 0}
+		>
+			{#snippet header()}
+				<TopBar
+					devicesOpen={devicePanelOpen}
+					routing={$routingMode}
+					fuposta={$followDevice !== null ? $fupostaVisible : null}
+					on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
+					on:toggleRouting={() => {
+						const entering = !get(routingMode);
+						routingMode.update((mode: boolean) => !mode);
+						if (entering) {
+							pointRouteMode.set(false);
+							clearPointRoute();
+							devicePanelOpen = false;
+							datePanelOpen = false;
+						}
+					}}
+					on:toggleDevices={() => {
+						devicePanelOpen = !devicePanelOpen;
+						if (devicePanelOpen) datePanelOpen = false;
+					}}
+					on:toggleDates={() => {
+						datePanelOpen = !datePanelOpen;
+						if (datePanelOpen) devicePanelOpen = false;
+					}}
+				/>
+			{/snippet}
+
+			{#snippet panel()}
+				{#if devicePanelOpen}
+					<DevicePanel
+						devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
+						{serverNames}
+						{prefs}
+						{disabledCount}
+						on:close={() => (devicePanelOpen = false)}
+						on:setAll={handleSetAll}
+						on:setNone={handleSetNone}
+					/>
+				{:else if datePanelOpen}
+					<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
+				{:else if panelContent}
+					{#if g.pointRoute && cardInPanel}<PointRoutePanel {devices} inline />{/if}
+					{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
+					{@render panelContent()}
+				{/if}
+			{/snippet}
+
+			{#snippet extras()}
+				<SearchPopup
+					devices={filteredDevices}
+					visible={showSearchPopup}
+					on:switchToDevicePanel={() => {
+						devicePanelOpen = true;
+						datePanelOpen = false;
+					}}
+				/>
+			{/snippet}
+
+			{#snippet bottom()}
+				<BottomMenu
+					on:toggleDates={() => {
+						datePanelOpen = !datePanelOpen;
+						if (datePanelOpen) devicePanelOpen = false;
+					}}
+				/>
+				{#if statsMenuHref && statsMenuOpen}
+					<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
+				{/if}
+			{/snippet}
+		</SidebarLayout>
+	{/if}
+
+	{#if dock}
+		<div
+			class="map-dock"
+			class:mobile={isMobileView}
+			style:height="{dockH}px"
+			style:left="{railW}px"
+		>
+			{@render dock()}
+		</div>
+	{/if}
 </MapShell>
 
 <style>
+	.map-dock {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 900;
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		padding: 8px 10px;
+		box-sizing: border-box;
+		background: #161616;
+		border-top: 1px solid #333;
+		color: #eee;
+	}
+	.map-dock.mobile {
+		bottom: 56px;
+	}
+	.rw-filters {
+		position: absolute;
+		top: 0;
+		right: 0;
+		z-index: 1000;
+		background: #1e1e1e;
+		border-bottom: 1px solid #333;
+		color: #eee;
+	}
+	.rw-rail {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 1000;
+		display: flex;
+		flex-direction: column;
+		background: #141414;
+		border-right: 1px solid #333;
+		color: #eee;
+	}
+	.rw-rail-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+	}
 	.panel-title {
 		font-size: 0.8em;
 		text-transform: uppercase;

@@ -5,8 +5,14 @@
 		pointRouteError,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
-	import { deviceData } from '$lib/stores/shared';
 	import { deviceRefKey } from '$lib/deviceRef';
+
+	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
+	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
+	/** In a panel's flow instead of floating over the map: no corner, no drag. */
+	export let inline = false;
+	/** Header and one line of totals only; implies inline. */
+	export let compact = false;
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -27,7 +33,10 @@
 	}
 
 	$: stats = $pointRouteStats;
-	$: deviceName = stats ? ($deviceData?.[stats.deviceId]?.name ?? `Device ${stats.deviceId}`) : '';
+	$: deviceName = stats
+		? (devices.find((d) => d.serverId === stats.serverId && (d.id ?? d.deviceId) === stats.deviceId)
+				?.name ?? `Device ${stats.deviceId}`)
+		: '';
 	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
 
 	// This panel already resolved which trip it is: device, server and the exact
@@ -64,7 +73,7 @@
 	function onGrab(e: PointerEvent): void {
 		// Let the controls in the header be controls: a drag started on the replay
 		// link or the close button would swallow the click.
-		if ((e.target as HTMLElement).closest('button, a')) return;
+		if (inline || compact || (e.target as HTMLElement).closest('button, a')) return;
 		if (!panel) return;
 		const r = panel.getBoundingClientRect();
 		grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
@@ -96,6 +105,8 @@
 	<div
 		class="pr-panel"
 		class:pr-floating={pos !== null}
+		class:pr-inline={inline || compact}
+		class:pr-compact={compact}
 		bind:this={panel}
 		style={pos ? `left:${pos.x}px; top:${pos.y}px;` : ''}
 	>
@@ -128,28 +139,45 @@
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if stats}
-			<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
-			<div class="pr-grid">
-				<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
-				<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
-				<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
-				<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
-				<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
-				<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
-				<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
-				<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
+			{#if compact}
+				<div class="pr-line">
+					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max
+					{stats.maxKmh.toFixed(0)} km/h
+				</div>
+			{:else}
+				<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
+				<div class="pr-grid">
+					<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
+					<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
+					<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
+					<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
+					<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
+					<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
+					<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
+					<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
 				     count, which is a property of the current zoom once the track is LOD'd. -->
-				<div><span>Points</span><strong>{stats.points}</strong></div>
-			</div>
+					<div><span>Points</span><strong>{stats.points}</strong></div>
+				</div>
+			{/if}
 		{/if}
 	</div>
 {/if}
 
 <style>
+	.pr-compact {
+		margin-bottom: 6px;
+		padding: 6px 10px;
+	}
+	.pr-line {
+		font-size: 12px;
+		color: #ddd;
+	}
+	/* Top-right under the zoom/compass controls: bottom-right belongs to the
+	   gauges (VehicleGauges, z 500), which drew over this card. */
 	.pr-panel {
 		position: absolute;
 		right: 12px;
-		bottom: 12px;
+		top: 110px;
 		z-index: 5;
 		width: 280px;
 		padding: 10px 12px 12px;
@@ -160,11 +188,21 @@
 		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
 	}
 
-	/* Dropped position wins over the docked corner; right/bottom must be released
-	   or the panel would be pinned by four edges at once and stretch. */
+	/* Dropped position wins over the docked corner; right must be released or
+	   the panel would be pinned by both side edges and stretch. */
 	.pr-panel.pr-floating {
 		right: auto;
-		bottom: auto;
+	}
+	@media (max-width: 1023px) {
+		.pr-panel:not(.pr-floating) {
+			top: 166px;
+		}
+	}
+	.pr-panel.pr-inline {
+		position: static;
+		width: auto;
+		margin-bottom: 14px;
+		box-shadow: none;
 	}
 
 	.pr-head {

@@ -213,7 +213,8 @@
 		{#snippet header()}
 			<TopBar
 				leftIcon="directions_car"
-				rightIcon="tune"
+				leftTitle="Travel-time settings"
+				rightIcon={null}
 				on:toggleDevices={() => {
 					panelOpen = !panelOpen;
 				}}

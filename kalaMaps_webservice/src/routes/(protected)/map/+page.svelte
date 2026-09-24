@@ -1,6 +1,5 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 
 	import { get } from 'svelte/store';
@@ -8,19 +7,17 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import { browser } from '$app/environment';
-	import { getColorForSpeed } from '$lib/utils/trackPoints';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
 	import { destroyPointRoute } from '$lib/stores/pointRoute';
-	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 
 	import { subYears } from 'date-fns';
 
 	// *** Live Data Imports ***
-	import { deviceData, followDevice, type TraccarDevice } from '$lib/stores/shared';
+	import { followDevice } from '$lib/stores/shared';
 	import type { SessionUser } from '$lib/types';
 
 	import { selectedDevices } from '$lib/stores/devices';
@@ -56,31 +53,15 @@
 		? (data.authorizedDevices ?? []).filter((d) => d.disabled).length
 		: 0;
 
-	// The mount block seeds deviceData/selection once, so the override must sync
-	// the stores itself: entries appear when peeking (markers need a name entry)
-	// and disappear again on re-hide, along with any selection they picked up.
+	// deviceData follows visibleDevices inside MapWorkspace; a re-hide also has to
+	// drop the selection the peek picked up.
 	let prevShowDisabled = false;
 	$: if (browser && $showDisabledDevices !== prevShowDisabled) {
 		prevShowDisabled = $showDisabledDevices;
-		const disabledDevs = (data.authorizedDevices ?? []).filter((d) => d.disabled);
-		if ($showDisabledDevices) {
-			deviceData.update((m) => {
-				for (const d of disabledDevs) if (!m[d.id]) m[d.id] = { id: d.id, name: d.name };
-				return { ...m };
-			});
-		} else if (hideDisabledPref) {
-			deviceData.update((m) => {
-				for (const d of disabledDevs) delete m[d.id];
-				return { ...m };
-			});
-			for (const d of disabledDevs)
+		if (!$showDisabledDevices && hideDisabledPref) {
+			for (const d of (data.authorizedDevices ?? []).filter((d) => d.disabled))
 				selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, false);
 		}
-	}
-
-	// Speed color for future path segments
-	function _speedColor(speed_kmh: number): [number, number, number, number] {
-		return getColorForSpeed(speed_kmh);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
@@ -114,16 +95,6 @@
 	let map: maplibregl.Map | null = null;
 
 	// Every layer /map draws is a MapWorkspace group; it declares none of its own.
-
-	// The live follow session (relay socket, ViewportManager, future path, trail
-	// seed) is MapWorkspace's `live` group. Only the name map is ours: the live
-	// layers key off deviceData, which is built from this page's authorized list.
-	onMount(() => {
-		const devs = visibleDevices;
-		const names: Record<number, TraccarDevice> = {};
-		for (const d of devs) names[d.id] = { id: d.id, name: d.name };
-		deviceData.set(names);
-	});
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
@@ -195,6 +166,7 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
+	layers={{ pointRoute: false }}
 	onmapready={setupMap}
 >
 	{#snippet overlayExtras(m)}
@@ -205,7 +177,6 @@
 		{#if $fupostaVisible}
 			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
 		{/if}
-		<PointRoutePanel />
 		<RouteEtaOverlay />
 	{/snippet}
 </MapWorkspace>
