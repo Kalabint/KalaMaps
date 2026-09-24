@@ -67,8 +67,11 @@
 		cells_matched: number;
 		positions: SpeedPositionRow[];
 	}
+	/** hour: minute of the hour; day: local time of day; week: local hour of the week. */
+	type FoldKind = 'hour' | 'day' | 'week';
 	interface FoldResponse {
 		mode: 'fold';
+		fold?: FoldKind;
 		bin_s: number;
 		n_bins: number;
 		min_kmh: number;
@@ -124,6 +127,48 @@
 	const CHART_MR = 8;
 
 	let mode: 'speed' | 'fold' = 'speed';
+	let fold: FoldKind = 'hour';
+	// Folds on the local clock (day, week) ask in the browser's zone.
+	const TZ = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+	const FOLD_BUTTONS: { fold: FoldKind; label: string; short: string; title: string }[] = [
+		{
+			fold: 'hour',
+			label: 'Minute-of-hour',
+			short: 'Minute',
+			title: 'When within the hour traffic passes each position (15 s bins)'
+		},
+		{
+			fold: 'day',
+			label: '24h',
+			short: '24h',
+			title: 'When in the day traffic passes each position, local time (15 min bins)'
+		},
+		{
+			fold: 'week',
+			label: 'Week',
+			short: 'Week',
+			title: 'When in the week traffic passes each position, local time (1 h bins)'
+		}
+	];
+	const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+	/** The fold chart's y axis: domain top, labelled ticks, title. */
+	const FOLD_AXIS: Record<FoldKind, { max: number; ticks: [number, string][]; title: string }> = {
+		hour: {
+			max: 60,
+			ticks: [0, 15, 30, 45, 60].map((v) => [v, String(v)]),
+			title: 'min of hour'
+		},
+		day: {
+			max: 24,
+			ticks: [0, 6, 12, 18, 24].map((v) => [v, `${String(v).padStart(2, '0')}:00`]),
+			title: 'time of day'
+		},
+		week: {
+			max: 7,
+			ticks: WEEKDAYS.map((d, i) => [i + 0.5, d]),
+			title: 'day of week'
+		}
+	};
 	let hour: number | null = null; // speed mode only; null = all-time
 	let smooth = true; // speed mode: POC's gaussian display smoothing (masked)
 	let hoverKm: number | null = null; // chart hover -> map marker + chart guide
@@ -342,7 +387,7 @@
 	let progress: { done: number; total: number } | null = null;
 
 	function statsKey(): string {
-		return mode === 'speed' ? `speed:${hour ?? 'all'}` : 'fold';
+		return mode === 'speed' ? `speed:${hour ?? 'all'}` : `fold:${fold}`;
 	}
 
 	async function requestStats(): Promise<void> {
@@ -363,8 +408,9 @@
 		statsError = null;
 		const reqRouteKey = routeKey;
 		try {
-			const params: { mode: string; hour?: number } = { mode };
+			const params: { mode: string; hour?: number; fold?: FoldKind; tz?: string } = { mode };
 			if (mode === 'speed' && hour !== null) params.hour = hour;
+			if (mode === 'fold') Object.assign(params, { fold, tz: TZ });
 			abort = new AbortController();
 			const live = () => reqRouteKey === routeKey && statsKey() === key;
 			const payload = await fetchRouteStatsChunked(route.coords, activeCum!, params, {
@@ -398,7 +444,7 @@
 	$: if (browser && route && source !== 'live') {
 		// Touch reactive deps so Svelte re-runs this block when they change.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(mode, hour);
+		(mode, hour, fold);
 		requestStats();
 	}
 
@@ -590,8 +636,9 @@
 		ctx.drawImage(off, mL, mT, plotW, plotH);
 		ctx.imageSmoothingEnabled = true;
 
-		// Axes: ~5 ticks each (d3-scale for the tick math only).
-		const yMax = 60;
+		// Axes: ~5 ticks on x (d3-scale for the tick math only), the fold's own on y.
+		const axis = FOLD_AXIS[stats.fold ?? 'hour'];
+		const yMax = axis.max;
 		const x = scaleLinear()
 			.domain([0, routeKm])
 			.range([mL, mL + plotW]);
@@ -619,20 +666,20 @@
 		ctx.font = '10px sans-serif';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		for (const t of y.ticks(5)) {
+		for (const [t, label] of axis.ticks) {
 			const py = y(t);
 			ctx.beginPath();
 			ctx.moveTo(mL - 3, py);
 			ctx.lineTo(mL, py);
 			ctx.stroke();
-			ctx.fillText(String(t), mL - 5, py);
+			ctx.fillText(label, mL - 5, py);
 		}
 		ctx.save();
 		ctx.translate(10, mT + plotH / 2);
 		ctx.rotate(-Math.PI / 2);
 		ctx.font = '11px sans-serif';
 		ctx.textAlign = 'center';
-		ctx.fillText('min of hour', 0, 0);
+		ctx.fillText(axis.title, 0, 0);
 		ctx.restore();
 
 		// Hover guide: vertical line + km label at the hovered distance.
@@ -855,13 +902,14 @@
 					title="Speed distribution per position along the route"
 					>{$isMobile ? 'Speed' : 'Speed × distance'}</button
 				>
-				<button
-					class="btn"
-					class:active={mode === 'fold'}
-					on:click={() => (mode = 'fold')}
-					title="When within the hour traffic passes each position (15 s bins)"
-					>{$isMobile ? 'Minute' : 'Minute-of-hour'}</button
-				>
+				{#each FOLD_BUTTONS as b (b.fold)}
+					<button
+						class="btn"
+						class:active={mode === 'fold' && fold === b.fold}
+						on:click={() => ((mode = 'fold'), (fold = b.fold))}
+						title={b.title}>{$isMobile ? b.short : b.label}</button
+					>
+				{/each}
 			</div>
 			{#if mode === 'speed'}
 				<select class="hour-select" bind:value={hour} title="Hour filter">
