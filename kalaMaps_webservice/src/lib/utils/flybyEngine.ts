@@ -18,6 +18,7 @@ import {
 	buildFlyByState,
 	emptyState,
 	haversineM,
+	OFF_CORRIDOR_M,
 	rebuildReason,
 	snapForward,
 	trimTrail,
@@ -47,6 +48,14 @@ export interface FlyByEngine extends Readable<FlyByState> {
 	tick(p: LivePosition | null | undefined): void;
 	/** Drop trail, corridor, snap index and prediction. Use when the device changes. */
 	reset(): void;
+	/**
+	 * Fixes from before this engine started (live-bridge's last 10 min), oldest
+	 * first. Only those older than the first live fix are kept, and the corridor
+	 * is rebuilt on them at once: a parked device sends no tick to wait for.
+	 */
+	seed(history: LivePosition[]): void;
+	/** Stop following the prediction store. */
+	destroy(): void;
 	status: Readable<FlyByStatus>;
 }
 
@@ -101,6 +110,49 @@ export function createFlyBy(): FlyByEngine {
 		}
 	}
 
+	function toFix(p: LivePosition): Fix {
+		return {
+			lon: p.longitude as number,
+			lat: p.latitude as number,
+			kmh: (p.speed ?? 0) * KNOTS_TO_KMH,
+			t: p.fixTime ? Date.parse(p.fixTime) : Date.now()
+		};
+	}
+
+	function seed(history: LivePosition[]): void {
+		const first = fixes.length ? fixes[0].t : Infinity;
+		const older = history
+			.filter((p) => p.longitude != null && p.latitude != null)
+			.map(toFix)
+			.filter((f) => f.t < first);
+		if (!older.length) return;
+		fixes = trimTrail([...older, ...fixes]);
+		if (!building) void rebuild(fixes[fixes.length - 1]);
+	}
+
+	// A new prediction that leaves the corridor ahead of the device means the
+	// chart is priced on a road the map no longer predicts: rebuild on it now
+	// rather than after REFRESH_M of travel.
+	const unsubPrediction = futurePathData.subscribe((segs) => {
+		const cur = get(state);
+		if (building || !cur.corridor || !segs.length || !fixes.length) return;
+		const ahead = cur.coords.slice(snapIdx);
+		if (ahead.length < 2) return;
+		const aheadM = cur.cumM[cur.cumM.length - 1] - cur.cumM[snapIdx];
+		let run = 0;
+		for (const seg of segs) {
+			const [a, b] = seg.path;
+			run += haversineM(a[0], a[1], b[0], b[1]);
+			if (run > aheadM) break;
+			let near = Infinity;
+			for (const c of ahead) near = Math.min(near, haversineM(c[0], c[1], b[0], b[1]));
+			if (near > OFF_CORRIDOR_M) {
+				void rebuild(fixes[fixes.length - 1]);
+				return;
+			}
+		}
+	});
+
 	function tick(p: LivePosition | null | undefined): void {
 		if (!p || p.longitude == null || p.latitude == null) return;
 		const t = p.fixTime ? Date.parse(p.fixTime) : Date.now();
@@ -141,9 +193,21 @@ export function createFlyBy(): FlyByEngine {
 		} else if (snap) {
 			snapIdx = snap.idx;
 			status.update((s) => ({ ...s, offRouteM: snap.offM }));
-			state.update((s) => ({ ...s, positionKm: snap.km, speedKmh: fix.kmh }));
+			state.update((s) => ({
+				...s,
+				positionKm: snap.km,
+				speedKmh: fix.kmh,
+				trail: [...s.trail, { km: snap.km, kmh: fix.kmh }]
+			}));
 		}
 	}
 
-	return { subscribe: state.subscribe, status: { subscribe: status.subscribe }, tick, reset };
+	return {
+		subscribe: state.subscribe,
+		status: { subscribe: status.subscribe },
+		tick,
+		reset,
+		seed,
+		destroy: unsubPrediction
+	};
 }

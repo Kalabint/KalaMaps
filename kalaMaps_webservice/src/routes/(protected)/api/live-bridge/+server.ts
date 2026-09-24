@@ -35,6 +35,8 @@ interface BridgePosition {
 	latitude: number;
 	longitude: number;
 	fixTime: string;
+	/** knots, as Traccar sends it */
+	speed: number;
 }
 
 export async function GET(event: RequestEvent) {
@@ -70,7 +72,8 @@ export async function GET(event: RequestEvent) {
 			deviceId: p.deviceId,
 			latitude: p.latitude,
 			longitude: p.longitude,
-			fixTime: p.fixTime
+			fixTime: p.fixTime,
+			speed: p.speed ?? 0
 		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
 	return json({ positions });

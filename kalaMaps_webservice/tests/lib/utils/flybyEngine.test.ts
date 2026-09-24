@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { futurePathData } from '$lib/stores/shared';
 import { cumulativeM, emptyState, type FlyByState } from '$lib/utils/flybyCorridor';
 import type { Corridor } from '$lib/components/stats/flyby';
 
@@ -17,7 +18,15 @@ vi.mock('$lib/utils/future_path.js', () => ({
 	clearFuturePath: vi.fn()
 }));
 
-const { createFlyBy } = await import('$lib/utils/flybyEngine');
+const { createFlyBy: create } = await import('$lib/utils/flybyEngine');
+
+// Every engine follows the one global prediction store; destroy each after its test.
+const engines: ReturnType<typeof create>[] = [];
+function createFlyBy() {
+	const e = create();
+	engines.push(e);
+	return e;
+}
 
 /** A due-east line at 47 N; 0.001 deg of longitude is ~75.9 m here. */
 const COORDS: [number, number][] = Array.from(
@@ -39,6 +48,11 @@ function fix(lon: number, tSec: number, kmh = 50) {
 }
 
 describe('createFlyBy', () => {
+	afterEach(() => {
+		while (engines.length) engines.pop()!.destroy();
+		futurePathData.set([]);
+	});
+
 	beforeEach(() => {
 		buildFlyByState.mockReset();
 		buildFlyByState.mockResolvedValue(builtState());
@@ -72,6 +86,7 @@ describe('createFlyBy', () => {
 		expect(s.positionKm).toBeGreaterThan(0.1);
 		expect(s.positionKm).toBeLessThan(0.2);
 		expect(s.speedKmh).toBeCloseTo(80, 5);
+		expect(s.trail[s.trail.length - 1]).toEqual({ km: s.positionKm, kmh: 80 });
 		expect(get(fly.status).offRouteM).toBeLessThan(1);
 	});
 
@@ -99,5 +114,27 @@ describe('createFlyBy', () => {
 		fly.tick(null);
 		fly.tick({ longitude: null, latitude: 47 });
 		expect(buildFlyByState).not.toHaveBeenCalled();
+	});
+
+	it('rebuilds at once on seeded history, older fixes only', async () => {
+		const fly = createFlyBy();
+		fly.tick(fix(8.01, 1000));
+		await vi.waitFor(() => expect(get(fly).corridor).not.toBeNull());
+		fly.seed([fix(8.0, 900), fix(8.005, 950), fix(8.02, 2000)]);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		const trail = buildFlyByState.mock.calls[1][0] as { t: number }[];
+		expect(trail.map((f) => f.t)).toEqual([900_000, 950_000, 1_000_000]);
+	});
+
+	it('rebuilds when a new prediction leaves the corridor ahead, not when it stays on it', async () => {
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		await vi.waitFor(() => expect(get(fly).corridor).not.toBeNull());
+		// Along the corridor: no rebuild.
+		futurePathData.set([{ path: [[8.0, 47], [8.002, 47]], speed_kmh: 50 }]);
+		expect(buildFlyByState).toHaveBeenCalledTimes(1);
+		// ~110 m north of it: rebuild.
+		futurePathData.set([{ path: [[8.0, 47], [8.002, 47.001]], speed_kmh: 50 }]);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
 	});
 });
