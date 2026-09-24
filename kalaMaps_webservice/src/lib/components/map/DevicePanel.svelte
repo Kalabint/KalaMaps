@@ -27,6 +27,9 @@
 	export let disabledCount = 0;
 	/** Each row shows its device's track colour (deviceColor) beside the name. */
 	export let colorDots = false;
+	/** A name filter in the Select All / Clear All row; select all then takes the matches. */
+	export let searchable = false;
+	let query = '';
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
@@ -37,7 +40,14 @@
 
 	type Dev = (typeof devices)[number];
 	// Devices grouped under their server, each group sorted under its display label.
-	$: groups = [...groupByServer(devices).entries()]
+	$: q = searchable ? query.trim().toLowerCase() : '';
+	$: shown = q
+		? devices.filter(
+				(d) =>
+					(d.name ?? '').toLowerCase().includes(q) || (d.uniqueId ?? '').toLowerCase().includes(q)
+			)
+		: devices;
+	$: groups = [...groupByServer(shown).entries()]
 		.map(([serverId, devs]) => ({
 			serverId,
 			label: serverNames[serverId] || serverId,
@@ -52,14 +62,15 @@
 
 	// Select-all / clear span the whole device list, so they stay dispatched to the
 	// parent (which holds the unfiltered list); per-device toggles hit the store directly.
+	// setAll carries the rows on show, which a search narrows.
 	const dispatch = createEventDispatcher<{
 		close: void;
-		setAll: void;
+		setAll: DeviceRef[];
 		setNone: void;
 	}>();
 
 	function selectAllDevices() {
-		dispatch('setAll');
+		dispatch('setAll', shown.map(getDeviceRef));
 	}
 
 	function deselectAllDevices() {
@@ -225,23 +236,51 @@
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"
 		></div>
-		<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
-			<button
-				class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed relative"
-				on:click={selectAllDevices}
-				disabled={devices.length === 0}
-			>
-				Select All
-			</button>
-			<div class="absolute left-1/2 top-0 bottom-0 w-px bg-[#374151]"></div>
-			<button
-				class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed"
-				on:click={deselectAllDevices}
-				disabled={devices.length === 0}
-			>
-				Clear All
-			</button>
-		</div>
+		{#if searchable}
+			<div class="device-controls search-row bg-[#1e1e1e] border-b border-[#2a2a2a]">
+				<span class="material-icons">search</span>
+				<input
+					type="search"
+					placeholder="Search devices"
+					bind:value={query}
+					aria-label="Search devices"
+				/>
+				<button
+					title={q ? 'Select the matching devices' : 'Select all devices'}
+					aria-label="Select all"
+					on:click={selectAllDevices}
+					disabled={shown.length === 0}
+				>
+					<span class="material-icons">done_all</span>
+				</button>
+				<button
+					title="Clear the selection"
+					aria-label="Clear all"
+					on:click={deselectAllDevices}
+					disabled={devices.length === 0}
+				>
+					<span class="material-icons">remove_done</span>
+				</button>
+			</div>
+		{:else}
+			<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
+				<button
+					class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed relative"
+					on:click={selectAllDevices}
+					disabled={devices.length === 0}
+				>
+					Select All
+				</button>
+				<div class="absolute left-1/2 top-0 bottom-0 w-px bg-[#374151]"></div>
+				<button
+					class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed"
+					on:click={deselectAllDevices}
+					disabled={devices.length === 0}
+				>
+					Clear All
+				</button>
+			</div>
+		{/if}
 	</div>
 	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14">
 		{#if disabledCount > 0}
@@ -251,6 +290,9 @@
 				<span>Show all devices ({disabledCount} disabled)</span>
 				<input type="checkbox" bind:checked={$showDisabledDevices} />
 			</label>
+		{/if}
+		{#if searchable && q && shown.length === 0}
+			<p class="no-match">No device matches “{query.trim()}”.</p>
 		{/if}
 		{#each groups as group (group.serverId)}
 			<div class="server-header">{group.label}</div>
@@ -378,6 +420,52 @@
 </div>
 
 <style>
+	.no-match {
+		padding: 10px 12px;
+		font-size: 12px;
+		color: #888;
+	}
+	.search-row {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0 6px 0 10px;
+		height: 37px;
+	}
+	.search-row > .material-icons {
+		font-size: 18px;
+		color: #888;
+	}
+	.search-row input {
+		flex: 1 1 auto;
+		min-width: 0;
+		padding: 4px 6px;
+		background: transparent;
+		border: none;
+		color: #fff;
+		font-size: 13px;
+		outline: none;
+	}
+	.search-row button {
+		display: flex;
+		padding: 5px;
+		background: none;
+		border: none;
+		border-radius: 4px;
+		color: #ccc;
+		cursor: pointer;
+	}
+	.search-row button:hover:not(:disabled) {
+		background: #3a3a3a;
+		color: #fff;
+	}
+	.search-row button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+	.search-row button .material-icons {
+		font-size: 20px;
+	}
 	.color-dot {
 		display: inline-block;
 		width: 10px;

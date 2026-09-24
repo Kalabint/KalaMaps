@@ -32,7 +32,7 @@
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -207,8 +207,9 @@
 		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
 	}
 
-	function selectAll(): void {
-		selectedDevices.setAll(visibleDevices.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
+	/** The rows DevicePanel shows, which its search narrows. */
+	function selectAll(e: CustomEvent<DeviceRef[]>): void {
+		selectedDevices.setAll(e.detail);
 	}
 
 	function setSrc(next: 'device' | 'route', write = true): void {
@@ -883,6 +884,7 @@
 				prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
 				{disabledCount}
 				colorDots
+				searchable
 				on:setAll={selectAll}
 				on:setNone={() => selectedDevices.clear()}
 			/>
