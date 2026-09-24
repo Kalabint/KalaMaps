@@ -41,6 +41,7 @@
 	import {
 		buildFoldGrid,
 		gaussianSmoothMasked,
+		tipPlacement,
 		type SpeedPositionRow,
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
@@ -521,6 +522,17 @@
 		return { when, w, share: near && best.w > 0 ? w / best.w : 0, near };
 	})();
 
+	let chartPtr = { x: 0, y: 0, w: 0, h: 0 };
+	let foldTipW = 0;
+	let foldTipH = 0;
+	$: foldTipAt = tipPlacement(chartPtr.x, chartPtr.y, foldTipW, foldTipH, chartPtr.w, chartPtr.h);
+	function onChartMove(e: PointerEvent) {
+		hoverKm = chartKmFromEvent(e);
+		hoverFoldY = chartYFromEvent(e);
+		const r = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
+		chartPtr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+	}
+
 	function chartKmFromEvent(e: PointerEvent): number | null {
 		if (!chartCanvas || !route) return null;
 		const rect = chartCanvas.getBoundingClientRect();
@@ -998,11 +1010,17 @@
 			<canvas
 				bind:this={chartCanvas}
 				class="chart-canvas"
-				on:pointermove={(e) => ((hoverKm = chartKmFromEvent(e)), (hoverFoldY = chartYFromEvent(e)))}
+				on:pointermove={onChartMove}
 				on:pointerleave={() => ((hoverKm = null), (hoverFoldY = null))}
 			></canvas>
 			{#if foldCell && hoverKm !== null}
-				<div class="fold-tip">
+				<div
+					class="fold-tip"
+					style:left="{foldTipAt.left}px"
+					style:top="{foldTipAt.top}px"
+					bind:offsetWidth={foldTipW}
+					bind:offsetHeight={foldTipH}
+				>
 					<b>{hoverKm.toFixed(2)} km</b>
 					<span class="k">·</span>
 					<b>{foldCell.when}</b>
@@ -1346,8 +1364,6 @@
 	}
 	.fold-tip {
 		position: absolute;
-		left: 44px;
-		bottom: 34px;
 		pointer-events: none;
 		background: rgba(8, 8, 10, 0.94);
 		border: 1px solid #3a3a3a;

@@ -19,6 +19,7 @@
 		type Corridor,
 		type Section
 	} from '$lib/components/stats/flyby';
+	import { tipPlacement } from '$lib/components/stats/routeChart';
 
 	export let corridor: Corridor | null = null;
 	export let strip: HTMLCanvasElement | null = null;
@@ -504,6 +505,7 @@
 			hoverKm = null;
 			return;
 		}
+		ptr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
 		const u = (e.clientX - r.left - ML) / pw;
 		hoverKm = u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
@@ -568,6 +570,10 @@
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
 	/** Speed under the pointer, km/h. */
 	let hoverV: number | null = null;
+	let ptr = { x: 0, y: 0, w: 0, h: 0 };
+	let tipW = 0;
+	let tipH = 0;
+	$: tipAt = tipPlacement(ptr.x, ptr.y, tipW, tipH, ptr.w, ptr.h);
 	/** The cell under the pointer: the share of the column slower than hoverV and in its 2 km/h bucket. */
 	$: hoverCell = (() => {
 		const cdf = hoverCol != null ? corridor?.stats.cdf?.[hoverCol] : null;
@@ -617,7 +623,13 @@
 		on:dblclick={() => (view = null)}
 	></canvas>
 	{#if hoverKm != null && hoverCol != null && corridor}
-		<div class="tip">
+		<div
+			class="tip"
+			style:left="{tipAt.left}px"
+			style:top="{tipAt.top}px"
+			bind:offsetWidth={tipW}
+			bind:offsetHeight={tipH}
+		>
 			<b>{hoverKm.toFixed(2)} km</b>
 			{#if hoverKmh != null}
 				<span class="k">trip</span> <b>{hoverKmh.toFixed(0)}</b> km/h ·
@@ -673,8 +685,6 @@
 	}
 	.tip {
 		position: absolute;
-		left: 52px;
-		bottom: 34px;
 		pointer-events: none;
 		background: rgba(8, 8, 10, 0.94);
 		border: 1px solid #3a3a3a;
