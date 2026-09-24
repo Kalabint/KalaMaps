@@ -910,6 +910,7 @@
 					devices={visibleDevices}
 					inline
 					expandable
+					expanded
 				/>{/if}
 			<div class="seg">
 				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}

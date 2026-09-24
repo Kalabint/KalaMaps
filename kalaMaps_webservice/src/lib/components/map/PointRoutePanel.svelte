@@ -14,9 +14,11 @@
 	export let inline = false;
 	/** Header and one line of totals only; implies inline. */
 	export let compact = false;
-	/** Compact until the header's expand button opens the full grid. */
+	/** The header's expand button toggles between the full grid and one line. */
 	export let expandable = false;
-	let detail = false;
+	/** Expandable only: start with the full grid. */
+	export let expanded = false;
+	let detail = expanded;
 	$: short = compact || (expandable && !detail);
 
 	/** h:mm:ss of a measured span — never a forecast. */
