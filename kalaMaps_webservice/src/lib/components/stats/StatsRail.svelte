@@ -1,19 +1,16 @@
 <script lang="ts">
 	import '$lib/styles/nav-rail.css';
-	import type { Snippet } from 'svelte';
 	import { STATS_TOOLS } from './tools';
 
 	let {
 		current,
 		mini = false,
-		onToggle = undefined,
-		children
+		onToggle = undefined
 	}: {
 		current: string;
 		/** Icons only; the head keeps just the expand button. */
 		mini?: boolean;
 		onToggle?: () => void;
-		children?: Snippet;
 	} = $props();
 </script>
 
@@ -29,7 +26,8 @@
 			aria-label={mini ? 'Show the menu' : 'Hide the menu'}
 			onclick={onToggle}
 		>
-			<span class="material-icons">{mini ? 'chevron_right' : 'chevron_left'}</span>
+			<!-- menu / menu_open: the navigation drawer's icon; chevrons belong to the panel handle. -->
+			<span class="material-icons">{mini ? 'menu' : 'menu_open'}</span>
 		</button>
 	{/if}
 </div>
@@ -41,9 +39,6 @@
 		</a>
 	{/each}
 </nav>
-{#if children && !mini}
-	<div class="rail-extra">{@render children()}</div>
-{/if}
 
 <style>
 	.tools {
@@ -52,8 +47,5 @@
 	}
 	.tools.mini {
 		padding: 8px 6px;
-	}
-	.rail-extra {
-		padding: 10px;
 	}
 </style>

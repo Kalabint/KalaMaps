@@ -205,12 +205,24 @@
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} />
 		{/if}
+		{#if cells.length > 0}
+			<div
+				class="map-legend"
+				title="H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no data = wall."
+			>
+				<div class="section-label">Travel time</div>
+				<div class="legend-bar"></div>
+				<div class="legend-labels">
+					<span>0 min</span>
+					<span>{maxMinutes} min</span>
+				</div>
+			</div>
+		{/if}
 	{/snippet}
 
 	<StatsFrame
 		current={TOOL.href}
 		filters={filterBar}
-		rail={railContent}
 		bind:menuOpen
 		bind:insetTop
 		bind:insetLeft
@@ -241,27 +253,17 @@
 	{/if}
 {/snippet}
 
-{#snippet railContent()}
-	{#if cells.length > 0}
-		<div class="control-section">
-			<div class="section-label">Travel time</div>
-			<div class="legend-bar"></div>
-			<div class="legend-labels">
-				<span>0 min</span>
-				<span>{maxMinutes} min</span>
-			</div>
-		</div>
-	{/if}
-	<p class="note">
-		H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no data
-		= wall.
-	</p>
-{/snippet}
-
 <style>
 	/* ── Controls ── */
-	.control-section {
-		margin-bottom: 14px;
+	.map-legend {
+		position: absolute;
+		left: 10px;
+		bottom: 10px;
+		z-index: 1100;
+		width: 200px;
+		padding: 6px 8px;
+		background: rgba(30, 30, 30, 0.85);
+		border-radius: 4px;
 	}
 
 	.section-label {
@@ -335,13 +337,5 @@
 		font-size: 10px;
 		color: #888;
 		margin-top: 2px;
-	}
-
-	/* ── Footer note ── */
-	.note {
-		font-size: 10px;
-		color: #555;
-		line-height: 1.5;
-		margin: 8px 0 0;
 	}
 </style>

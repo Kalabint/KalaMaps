@@ -96,10 +96,6 @@
 		panelContent = undefined,
 		dock = undefined,
 		filters = undefined,
-		rail = undefined,
-		mobileRail = true,
-		moreButton = true,
-		moreOpen = $bindable(false),
 		filterSummary = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined
@@ -163,14 +159,10 @@
 		dock?: Snippet;
 		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
-		 * statistics layout, StatsFrame); `rail` goes under its tool list.
+		 * statistics layout, StatsFrame).
 		 */
 		filters?: Snippet;
-		rail?: Snippet;
-		/** StatsFrame's mobileRail, moreButton, moreOpen, summary and filtersOpen. */
-		mobileRail?: boolean;
-		moreButton?: boolean;
-		moreOpen?: boolean;
+		/** StatsFrame's summary and filtersOpen. */
 		filterSummary?: Snippet;
 		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
@@ -463,10 +455,6 @@
 		<StatsFrame
 			current={statsMenuHref}
 			{filters}
-			{rail}
-			{mobileRail}
-			{moreButton}
-			bind:moreOpen
 			summary={filterSummary}
 			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}

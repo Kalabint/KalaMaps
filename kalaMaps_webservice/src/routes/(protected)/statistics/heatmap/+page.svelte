@@ -612,6 +612,18 @@
 				on:featureClick={onCellClick}
 			/>
 		{/if}
+		<div class="map-legend">
+			<div
+				class="legend-bar"
+				style="background: linear-gradient(to right,
+		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+			></div>
+			<div class="legend-labels">
+				<span>{legendMin}</span>
+				<span>{legendMax}</span>
+			</div>
+		</div>
 		<div class="inspector-stack">
 			{#if pinnedCell}
 				<CellInspectorCard
@@ -631,7 +643,6 @@
 	<StatsFrame
 		current={TOOL.href}
 		filters={filterBar}
-		rail={railContent}
 		bind:menuOpen
 		bind:insetTop
 		bind:insetLeft
@@ -764,16 +775,10 @@
 		</div>
 	</div>
 
-	{#if prefetchingCount > 0}
-		<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
-	{/if}
-{/snippet}
-
-{#snippet railContent()}
 	<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
-	<div class="control-section">
+	<div class="fld band-fld">
+		<span>Speed band</span>
 		<div class="floor-row">
-			<span class="section-label">Speed ≥</span>
 			<input
 				type="range"
 				min="0"
@@ -787,10 +792,9 @@
 				}}
 				title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
 			/>
-			<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+			<span class="value-label">≥ {floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
 		</div>
 		<div class="floor-row">
-			<span class="section-label">Speed ≤</span>
 			<input
 				type="range"
 				min="0"
@@ -804,14 +808,14 @@
 				}}
 				title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
 			/>
-			<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
+			<span class="value-label">≤ {ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
 		</div>
 	</div>
 
-	<div class="control-section">
-		{#if $colorMode === 'brake' || $colorMode === 'accel'}
+	{#if $colorMode === 'brake' || $colorMode === 'accel'}
+		<div class="fld band-fld">
+			<span>|a| ≥</span>
 			<div class="floor-row">
-				<span class="section-label">|a| ≥</span>
 				<input
 					type="range"
 					min="0.5"
@@ -823,29 +827,21 @@
 				/>
 				<span class="value-label">{threshInput} m/s²</span>
 			</div>
-		{/if}
-	</div>
-	<!-- Extrusion -->
-	<label class="control-row">
-		<input type="checkbox" bind:checked={$extruded} />
-		<span>3D extrusion</span>
-	</label>
+		</div>
+	{/if}
 
-	<!-- Legend -->
-	<div class="control-section">
-		<div class="legend">
-			<div
-				class="legend-bar"
-				style="background: linear-gradient(to right,
-		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-			></div>
-			<div class="legend-labels">
-				<span>{legendMin}</span>
-				<span>{legendMax}</span>
-			</div>
+	<div class="fld">
+		<span>View</span>
+		<div class="btn-group">
+			<button class="btn" class:active={$extruded} on:click={() => extruded.set(!$extruded)}
+				>3D</button
+			>
 		</div>
 	</div>
+
+	{#if prefetchingCount > 0}
+		<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
+	{/if}
 {/snippet}
 
 <style>
@@ -872,21 +868,6 @@
 	}
 
 	/* ── Controls ── */
-	.control-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 8px;
-		cursor: pointer;
-	}
-	.control-row input[type='checkbox'] {
-		accent-color: #4a90e2;
-	}
-
-	.control-section {
-		margin-bottom: 10px;
-	}
-
 	.section-label {
 		font-size: 0.85em;
 		color: #aaa;
@@ -913,17 +894,18 @@
 		align-items: center;
 		gap: 8px;
 	}
-	.floor-row .section-label {
-		margin-bottom: 0;
-		white-space: nowrap;
-	}
 	.floor-row input[type='range'] {
 		flex: 1;
 		min-width: 0;
 	}
+	.band-fld .floor-row input[type='range'] {
+		width: 130px;
+		min-width: 0;
+		flex: none;
+	}
 	.floor-row .value-label {
-		min-width: 52px;
-		text-align: right;
+		min-width: 70px;
+		text-align: left;
 		font-size: 0.85em;
 	}
 
@@ -1059,8 +1041,16 @@
 		background: #333;
 	}
 
-	.legend {
-		margin-top: 4px;
+	.map-legend {
+		position: absolute;
+		left: 10px;
+		bottom: 10px;
+		z-index: 1100;
+		width: 200px;
+		padding: 6px 8px;
+		background: rgba(30, 30, 30, 0.85);
+		border-radius: 4px;
+		pointer-events: none;
 	}
 	.legend-bar {
 		height: 10px;

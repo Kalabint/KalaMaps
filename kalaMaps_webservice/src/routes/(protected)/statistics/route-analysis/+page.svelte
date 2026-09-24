@@ -148,10 +148,30 @@
 	// on one loads that trip; 'live' follows the device instead. A route is
 	// planned by clicking start and end, so it has nothing to Show.
 	// Device mode: live (follow it now) or a date range, picked in the app's
-	// DatePanel in the rail and applied on Show. Default: the last 12 months.
+	// DatePanel, which opens under the bar from the range itself, and applied on
+	// Show. Default: the last 12 months.
 	let live = false;
-	// Phone: the date selector opens under the bar from the range itself.
 	let dateOpen = false;
+	let rangeBtn: HTMLButtonElement | undefined;
+	let datePop: HTMLDivElement | undefined;
+	/** DatePanel width; the popover's left edge follows the range, kept inside the bar. */
+	const DATE_POP_W = 300;
+	let datePopLeft = 0;
+
+	function toggleDate() {
+		dateOpen = !dateOpen;
+		if (!dateOpen || !rangeBtn) return;
+		const barW = (rangeBtn.offsetParent as HTMLElement | null)?.clientWidth ?? DATE_POP_W;
+		datePopLeft = Math.max(8, Math.min(rangeBtn.offsetLeft, barW - DATE_POP_W - 8));
+	}
+
+	function closeDateOutside(e: PointerEvent) {
+		const t = e.target as Node;
+		if (!dateOpen || datePop?.contains(t) || rangeBtn?.contains(t)) return;
+		// DateInput's calendar is fixed-positioned but lives inside the panel.
+		if ((t as HTMLElement).closest?.('.date-picker-calendar-container, .picker')) return;
+		dateOpen = false;
+	}
 	let dEnd = new Date();
 	let dStart = new Date(dEnd.getFullYear() - 1, dEnd.getMonth(), dEnd.getDate());
 	let src: 'device' | 'route' = 'device';
@@ -766,6 +786,11 @@
 	<title>KalaMaps - Statistics · Route analysis</title>
 </svelte:head>
 
+<svelte:window
+	on:pointerdown={closeDateOutside}
+	on:keydown={(e) => e.key === 'Escape' && (dateOpen = false)}
+/>
+
 <MapWorkspace
 	devices={visibleDevices}
 	serverNames={data.serverNames ?? {}}
@@ -781,10 +806,7 @@
 	bind:statsMenuOpen={menuOpen}
 	dock={source ? chartDock : undefined}
 	filters={filterBar}
-	rail={railContent}
-	mobileRail={src === 'device' && !live}
-	moreButton={false}
-	bind:moreOpen={dateOpen}
+	overlayExtras={tripCard}
 	filterSummary={src === 'device' && applied ? filterSummary : undefined}
 	bind:filtersOpen
 />
@@ -816,10 +838,20 @@
 				class="range"
 				class:open={dateOpen}
 				title="Choose the dates"
-				on:click={() => (dateOpen = !dateOpen)}>{rangeLabel}</button
+				bind:this={rangeBtn}
+				on:click={toggleDate}>{rangeLabel}</button
 			>
+			{#if dateOpen}
+				<div class="date-pop" style:left="{datePopLeft}px" bind:this={datePop}>
+					<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
+				</div>
+			{/if}
 		{/if}
-		<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
+		<button
+			class="btn show"
+			disabled={!dirty || !devKey}
+			on:click={() => ((dateOpen = false), show())}>Show</button
+		>
 		{#if applied && !applied.live && !trip}
 			<span class="fhint">Click a point of the track to analyse its trip.</span>
 		{/if}
@@ -838,13 +870,10 @@
 			: ''}
 {/snippet}
 
-{#snippet railContent()}
-	{#if src === 'device' && !live}
-		<DatePanel bind:t_start={dStart} bind:t_end={dEnd} inline />
-	{/if}
+{#snippet tripCard()}
 	<!-- Phone: the trip card rides in the band. -->
-	{#if src === 'device' && $pointRouteStats && !$isMobile}
-		<PointRoutePanel devices={visibleDevices} inline />
+	{#if src === 'device' && !$isMobile}
+		<PointRoutePanel devices={visibleDevices} />
 	{/if}
 {/snippet}
 
@@ -1021,6 +1050,15 @@
 	.range.open {
 		color: #fff;
 		border-bottom-color: #4a90e2;
+	}
+	.date-pop {
+		position: absolute;
+		top: calc(100% + 4px);
+		width: min(300px, calc(100% - 16px));
+		max-height: calc(100vh - 140px);
+		overflow-y: auto;
+		border-radius: 4px;
+		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
 	}
 	.btn.show {
 		flex: 0 0 auto;
