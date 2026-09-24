@@ -15,6 +15,7 @@
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
 	const MINI_KEY = 'km_stats_rail_mini';
+	const PANEL_HIDDEN_KEY = 'km_stats_panel_hidden';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;
 
@@ -52,20 +53,28 @@
 	let mini = $state(false);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
 	let hasPanel = $derived(!isMobile && panel !== undefined);
+	let panelHidden = $state(false);
+	let panelW = $derived(hasPanel && !panelHidden ? PANEL_W : 0);
 
 	function toggleMini() {
 		mini = !mini;
 		localStorage.setItem(MINI_KEY, mini ? '1' : '0');
 	}
 
+	function togglePanel() {
+		panelHidden = !panelHidden;
+		localStorage.setItem(PANEL_HIDDEN_KEY, panelHidden ? '1' : '0');
+	}
+
 	$effect(() => {
 		insetTop = hasPanel ? 0 : filtersH;
-		insetLeft = railW + (hasPanel ? PANEL_W : 0);
+		insetLeft = railW + panelW;
 		insetBottom = isMobile ? MOBILE_MENU_H : 0;
 	});
 
 	onMount(() => {
 		mini = localStorage.getItem(MINI_KEY) === '1';
+		panelHidden = localStorage.getItem(PANEL_HIDDEN_KEY) === '1';
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
 		update();
@@ -81,9 +90,24 @@
 </script>
 
 {#if hasPanel}
-	<div class="sf-panel km-scroll" style:left="{railW}px" style:width="{PANEL_W}px">
+	<!-- Hidden, not unmounted: the panel keeps its search, scroll and open parts. -->
+	<div
+		class="sf-panel km-scroll"
+		style:left="{railW}px"
+		style:width="{PANEL_W}px"
+		style:display={panelHidden ? 'none' : undefined}
+	>
 		{@render panel?.()}
 	</div>
+	<button
+		class="sf-panel-handle"
+		style:left="{railW + panelW}px"
+		title={panelHidden ? 'Show the panel' : 'Hide the panel'}
+		aria-label={panelHidden ? 'Show the panel' : 'Hide the panel'}
+		onclick={togglePanel}
+	>
+		<span class="material-icons">{panelHidden ? 'chevron_right' : 'chevron_left'}</span>
+	</button>
 {:else}
 	<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
 		{#if isMobile && summary && !filtersOpen}
@@ -163,6 +187,32 @@
 		background: #1e1e1e;
 		border-right: 1px solid #525252;
 		color: #eee;
+	}
+	/* Tab on the panel's outer edge, over the map (Google Maps' side-panel handle). */
+	.sf-panel-handle {
+		position: absolute;
+		top: 50%;
+		z-index: 1001;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 22px;
+		height: 48px;
+		margin-top: -24px;
+		padding: 0;
+		background: #1e1e1e;
+		border: 1px solid #525252;
+		border-left: none;
+		border-radius: 0 6px 6px 0;
+		color: #ccc;
+		cursor: pointer;
+	}
+	.sf-panel-handle:hover {
+		color: #fff;
+		background: #2a2a2a;
+	}
+	.sf-panel-handle .material-icons {
+		font-size: 20px;
 	}
 	.sf-rail {
 		position: absolute;
