@@ -10,6 +10,9 @@
 		{ id: 'foot', label: 'Walk', icon: 'directions_walk' }
 	];
 
+	/** In a container's flow (the statistics panel): no drag, no minimise, no floating chrome. */
+	export let inline = false;
+
 	const ROUTE_COLORS = ['rgb(255,50,50)', 'rgb(100,50,255)', 'rgb(50,255,50)', 'rgb(255,255,100)'];
 
 	// ── Drag state ────────────────────────────────────────────────────────────
@@ -25,7 +28,7 @@
 	let dragMoved = false;
 
 	function onPointerDown(e: PointerEvent) {
-		if ((e.target as HTMLElement).closest('button')) return;
+		if (inline || (e.target as HTMLElement).closest('button')) return;
 		dragging = true;
 		dragMoved = false;
 		dragStartX = e.clientX - x;
@@ -136,7 +139,7 @@
 
 {#if visible}
 	<!-- ── Minimized restore chip ──────────────────────────────────────────── -->
-	{#if panelMinimized}
+	{#if panelMinimized && !inline}
 		<div
 			class="route-chip"
 			class:dragging
@@ -169,7 +172,8 @@
 		<div
 			class="route-panel"
 			class:dragging
-			style="left:{x}px; top:{y}px"
+			class:inline
+			style={inline ? undefined : `left:${x}px; top:${y}px`}
 			bind:this={panelEl}
 			on:pointerdown={onPointerDown}
 			on:pointermove={onPointerMove}
@@ -179,7 +183,7 @@
 		>
 			<!-- Header / drag handle -->
 			<div class="panel-header">
-				<span class="drag-hint material-icons">drag_indicator</span>
+				{#if !inline}<span class="drag-hint material-icons">drag_indicator</span>{/if}
 				<span class="header-label">Route</span>
 
 				<!-- Compact profile + alt indicator when collapsed -->
@@ -208,6 +212,7 @@
 
 				<!-- Minimize (hide panel, keep route) -->
 				<button
+					hidden={inline}
 					class="minimize-btn"
 					on:click={() => (panelMinimized = true)}
 					aria-label="Minimize panel"
@@ -372,6 +377,20 @@
 		user-select: none;
 		cursor: grab;
 		touch-action: none;
+	}
+
+	.route-panel.inline {
+		position: static;
+		min-width: 0;
+		max-width: none;
+		padding: 0;
+		background: transparent;
+		backdrop-filter: none;
+		border: none;
+		border-radius: 0;
+		box-shadow: none;
+		cursor: default;
+		touch-action: auto;
 	}
 
 	.route-panel.dragging,

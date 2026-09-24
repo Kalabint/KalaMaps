@@ -48,6 +48,7 @@
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import { selectedDevices } from '$lib/stores/devices';
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import {
@@ -740,7 +741,7 @@
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
 	layers={{ tracks: 'auto', plannedRoute: src === 'route' }}
-	trackColor={source === 'trip' ? 'device-dim' : 'device'}
+	trackColor="device"
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
@@ -778,6 +779,7 @@
 			{:else if src === 'route' && !$routeInfo.length}
 				<span class="fhint">Click the map to set the start, then the end.</span>
 			{/if}
+			{#if src === 'route' && !$isMobile}<RouteInfoPanel inline />{/if}
 		</div>
 		<!-- Docked edge to edge, as in the map sidebar. -->
 		{#if src === 'device'}
@@ -967,6 +969,10 @@
 		gap: 12px;
 		padding: 14px;
 	}
+	/* One line between modules, the frame's divider colour. */
+	.cp > :global(.device-panel) {
+		border-top: 1px solid #525252;
+	}
 	.cp .seg .btn {
 		flex: 1 1 0;
 	}
@@ -990,7 +996,8 @@
 		width: 100%;
 		max-height: none;
 		overflow: visible;
-		border-width: 1px 0 0;
+		border: none;
+		border-top: 1px solid #525252;
 		border-radius: 0;
 		background: transparent;
 		box-shadow: none;

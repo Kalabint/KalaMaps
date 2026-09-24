@@ -91,8 +91,8 @@ export function trackPointsUrl(
  */
 export const DENSITY_FACTOR = 0.1;
 
-/** speed: turbo by speed. device: each device's fixed colour; device-dim: that colour 75 % grey, alpha 60. */
-export type TrackColor = 'speed' | 'device' | 'device-dim';
+/** speed: turbo by speed; device: each device's fixed colour (deviceColor). */
+export type TrackColor = 'speed' | 'device';
 
 export function buildTrackPointsConfig(opts: {
 	url: string;
@@ -103,14 +103,10 @@ export function buildTrackPointsConfig(opts: {
 }): any {
 	const { url, keys, visible, color = 'speed' } = opts;
 	const selected = (f: MvtFeature) => mvtFeatureSelected(f, keys);
-	const dim = color === 'device-dim';
 	const colorOf = (f: MvtFeature): [number, number, number, number] => {
 		if (color === 'speed') return getColorForSpeed(f?.properties?.speed);
 		const p = f?.properties;
-		const [r, g, b] = deviceRgb({ serverId: String(p?.server_id), deviceId: Number(p?.deviceid) });
-		if (!dim) return [r, g, b, 204];
-		const m = (v: number) => Math.round(v * 0.25 + 136 * 0.75);
-		return [m(r), m(g), m(b), 60];
+		return [...deviceRgb({ serverId: String(p?.server_id), deviceId: Number(p?.deviceid) }), 204];
 	};
 	return {
 		id: 'device-tracks-mvt',

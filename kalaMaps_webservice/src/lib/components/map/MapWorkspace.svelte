@@ -457,7 +457,8 @@
 			/>
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
 		{/if}
-		{#if g.plannedRoute}<RouteInfoPanel />{/if}
+		<!-- Desktop statistics: the page's panel docks the route card. -->
+		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
