@@ -21,8 +21,9 @@ KNOTS_TO_KMH = 1.852
 MAX_FOLD_CELLS = 8000
 MAX_SPEED_CELLS = 20000
 
-# Minute-of-hour fold from km_pruned over the route's cells: fold happens on the RAW
-# fixtimes (fold-at-build — a stored hour bin cannot be folded after the fact).
+# Fold from km_pruned over the route's cells: fold happens on the RAW fixtimes
+# (fold-at-build — a stored hour bin cannot be folded after the fact), so every
+# clock face below reads the same rows and none depends on the h3 ingest mode.
 # Weight = skipped_points + 1: km_pruned is decimated, and each kept row represents
 # exactly that many source fixes (their times collapse onto the kept row's fixtime —
 # a <= keepalive-interval smear, acceptable at 15 s bins for corridor peaks).
@@ -31,18 +32,37 @@ SQL_FOLD = """
 WITH route_cells(pos, cell, bearing, cum_km) AS (VALUES {values})
 SELECT rc.pos,
        MIN(rc.cum_km) AS cum_km,
-       ((EXTRACT(EPOCH FROM p.fixtime)::bigint %% 3600) / {bin_s})::int AS bin,
+       ({bin_expr})::int AS bin,
        SUM(COALESCE(p.skipped_points, 0) + 1)::float8 AS w
 FROM   route_cells rc
 JOIN   km_pruned p
            ON ST_Intersects(
                 p.geom,
                 ST_SetSRID(h3_cell_to_boundary((rc.cell)::h3index)::geometry, 4326))
-WHERE  p.speed >= %s
+WHERE  p.speed >= %(min_speed)s
   AND  p.course IS NOT NULL
   AND  cos(radians(p.course - rc.bearing)) > 0
 GROUP  BY rc.pos, bin
 """
+
+
+# km_pruned.fixtime is UTC (timestamp without time zone); day and week fold on the
+# caller's local clock. Minute-of-hour needs no zone.
+_LOCAL = "((p.fixtime AT TIME ZONE 'UTC') AT TIME ZONE %(tz)s)"
+# kind -> (bin seconds, bins, SQL bin expression)
+FOLDS = {
+    "hour": (
+        FOLD_BIN_S,
+        3600 // FOLD_BIN_S,
+        f"(EXTRACT(EPOCH FROM p.fixtime)::bigint %% 3600) / {FOLD_BIN_S}",
+    ),
+    "day": (900, 96, f"EXTRACT(EPOCH FROM {_LOCAL}::time)::int / 900"),
+    "week": (
+        3600,
+        168,
+        f"(EXTRACT(ISODOW FROM {_LOCAL})::int - 1) * 24 + EXTRACT(HOUR FROM {_LOCAL})::int",
+    ),
+}
 
 
 # Speed x distance: merge the per-hour x per-direction tdigests of each cell
@@ -240,6 +260,10 @@ def route_stats():
     hour, err = parse_hour(body)
     if err:
         return err
+    fold = body.get("fold", "hour")
+    if fold not in FOLDS:
+        return jsonify({"error": "fold must be 'hour', 'day' or 'week'"}), 400
+    tz = str(body.get("tz") or "UTC")
 
     cells, err = unroll_capped(coords, mode)
     if err:
@@ -288,11 +312,16 @@ def route_stats():
         f"({pos}::int, {cell}::bigint, {b:.1f}::float8, {km / 1000.0:.4f}::float8)"
         for pos, cell, _da, _db, b, km in cells
     )
-    sql = SQL_FOLD.format(values=values, bin_s=FOLD_BIN_S)
+    bin_s, n_bins, bin_expr = FOLDS[fold]
+    sql = SQL_FOLD.format(values=values, bin_expr=bin_expr)
     with get_conn() as conn:
         cur = conn.cursor()
         try:
-            cur.execute(sql, [FOLD_MIN_KMH / KNOTS_TO_KMH])
+            if fold != "hour":
+                cur.execute("SELECT 1 FROM pg_timezone_names WHERE name = %s", [tz])
+                if cur.fetchone() is None:
+                    return jsonify({"error": f"unknown time zone {tz!r}"}), 400
+            cur.execute(sql, {"min_speed": FOLD_MIN_KMH / KNOTS_TO_KMH, "tz": tz})
             rows = cur.fetchall()
         finally:
             cur.close()
@@ -305,8 +334,10 @@ def route_stats():
     return jsonify(
         {
             "mode": "fold",
-            "bin_s": FOLD_BIN_S,
-            "n_bins": 3600 // FOLD_BIN_S,
+            "fold": fold,
+            "tz": tz if fold != "hour" else None,
+            "bin_s": bin_s,
+            "n_bins": n_bins,
             "min_kmh": FOLD_MIN_KMH,
             "cells_total": len(cells),
             "cells_matched": len(positions),
