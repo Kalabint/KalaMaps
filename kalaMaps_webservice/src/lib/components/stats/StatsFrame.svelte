@@ -21,6 +21,7 @@
 		filters,
 		summary = undefined,
 		filtersOpen = $bindable(true),
+		busy = false,
 		menuOpen = $bindable(false),
 		isMobile = $bindable(false),
 		insetTop = $bindable(0),
@@ -33,6 +34,8 @@
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
 		filtersOpen?: boolean;
+		/** A result is on screen; the rail collapses to its icons when this turns true. */
+		busy?: boolean;
 		menuOpen?: boolean;
 		isMobile?: boolean;
 		insetTop?: number;
@@ -62,6 +65,12 @@
 		update();
 		mq.addEventListener('change', update);
 		return () => mq.removeEventListener('change', update);
+	});
+
+	let wasBusy = false;
+	$effect(() => {
+		if (busy && !wasBusy) mini = true;
+		wasBusy = busy;
 	});
 </script>
 

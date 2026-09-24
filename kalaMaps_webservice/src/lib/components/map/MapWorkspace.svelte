@@ -90,6 +90,7 @@
 		scrollablePanel = false,
 		statsMenuHref = null,
 		statsMenuOpen = $bindable(false),
+		statsBusy = false,
 		onmapready = undefined,
 		onfeatureclick = undefined,
 		overlayExtras = undefined,
@@ -149,6 +150,8 @@
 		/** Renders the statistics tool sheet over the bottom menu when set. */
 		statsMenuHref?: string | null;
 		statsMenuOpen?: boolean;
+		/** StatsFrame's busy. */
+		statsBusy?: boolean;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
 		onmapready?: (map: MapLike, container: HTMLDivElement) => (() => void) | void;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -458,6 +461,7 @@
 			summary={filterSummary}
 			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}
+			busy={statsBusy}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
 		/>

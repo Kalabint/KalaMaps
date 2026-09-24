@@ -643,6 +643,7 @@
 	<StatsFrame
 		current={TOOL.href}
 		filters={filterBar}
+		busy={pinnedCell !== null}
 		bind:menuOpen
 		bind:insetTop
 		bind:insetLeft

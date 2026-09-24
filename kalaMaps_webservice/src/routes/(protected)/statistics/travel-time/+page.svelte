@@ -223,6 +223,7 @@
 	<StatsFrame
 		current={TOOL.href}
 		filters={filterBar}
+		busy={origin !== null}
 		bind:menuOpen
 		bind:insetTop
 		bind:insetLeft
