@@ -37,6 +37,13 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 		new maplibregl.AttributionControl({ compact: isMobile, customAttribution: dataCredit }),
 		'bottom-right'
 	);
+	// maplibre opens the compact pill expanded until the first drag.
+	if (isMobile)
+		map.once('idle', () =>
+			container
+				.querySelector('.maplibregl-ctrl-attrib')
+				?.classList.remove('maplibregl-compact-show')
+		);
 
 	return map;
 }
