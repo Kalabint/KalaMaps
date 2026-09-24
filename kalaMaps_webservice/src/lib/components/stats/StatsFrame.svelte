@@ -1,0 +1,184 @@
+<!--
+  The statistics layout (Traccar-Reports style), placed inside a MapShell: a
+  filter bar over the map, a rail left of it with the tool list and the page's
+  own extras (desktop), the bottom menu and, on a phone, the tool sheet. The
+  map insets it needs come back through the bindable props.
+-->
+<script lang="ts">
+	import { onMount, type Snippet } from 'svelte';
+	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import StatsMenuSheet from './StatsMenuSheet.svelte';
+	import StatsRail from './StatsRail.svelte';
+
+	const RAIL_W = 280;
+	/** BottomMenu's height on a phone, where it floats over the map. */
+	const MOBILE_MENU_H = 56;
+
+	let {
+		current,
+		filters,
+		rail = undefined,
+		mobileRail = true,
+		menuOpen = $bindable(false),
+		isMobile = $bindable(false),
+		insetTop = $bindable(0),
+		insetLeft = $bindable(0),
+		insetBottom = $bindable(0)
+	}: {
+		/** The open tool's href (STATS_TOOLS). */
+		current: string;
+		filters: Snippet;
+		/** Under the tool list on desktop; behind the filter bar's toggle on a phone. */
+		rail?: Snippet;
+		/** False when the page shows its rail content elsewhere on a phone. */
+		mobileRail?: boolean;
+		menuOpen?: boolean;
+		isMobile?: boolean;
+		insetTop?: number;
+		insetLeft?: number;
+		insetBottom?: number;
+	} = $props();
+
+	let filtersH = $state(0);
+	let moreOpen = $state(false);
+	let showMore = $derived(isMobile && mobileRail && rail !== undefined);
+
+	$effect(() => {
+		insetTop = filtersH;
+		insetLeft = isMobile ? 0 : RAIL_W;
+		insetBottom = isMobile ? MOBILE_MENU_H : 0;
+	});
+
+	onMount(() => {
+		const mq = window.matchMedia('(max-width: 1023px)');
+		const update = () => (isMobile = mq.matches);
+		update();
+		mq.addEventListener('change', update);
+		return () => mq.removeEventListener('change', update);
+	});
+</script>
+
+<div class="sf-filters" style:left="{isMobile ? 0 : RAIL_W}px" bind:clientHeight={filtersH}>
+	<div class="sf-bar">
+		{@render filters()}
+		{#if showMore}
+			<button
+				class="sf-more"
+				class:active={moreOpen}
+				title={moreOpen ? 'Hide options' : 'More options'}
+				aria-label={moreOpen ? 'Hide options' : 'More options'}
+				onclick={() => (moreOpen = !moreOpen)}
+			>
+				<span class="material-icons">tune</span>
+			</button>
+		{/if}
+	</div>
+	{#if showMore && moreOpen}
+		<div class="sf-more-body km-scroll">{@render rail?.()}</div>
+	{/if}
+</div>
+
+{#if isMobile}
+	<BottomMenu />
+	{#if menuOpen}
+		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
+	{/if}
+{:else}
+	<div class="sf-rail" style:width="{RAIL_W}px">
+		<div class="sf-rail-body km-scroll">
+			<StatsRail {current}>
+				{#if rail}{@render rail()}{/if}
+			</StatsRail>
+		</div>
+		<BottomMenu anchored />
+	</div>
+{/if}
+
+<style>
+	.sf-filters {
+		position: absolute;
+		top: 0;
+		right: 0;
+		z-index: 1000;
+		background: #1e1e1e;
+		border-bottom: 1px solid #333;
+		color: #eee;
+	}
+	.sf-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 10px 14px;
+		padding: 10px 14px;
+	}
+	.sf-more {
+		margin-left: auto;
+		display: flex;
+		padding: 6px;
+		background: #2a2a2a;
+		color: #ccc;
+		border: 1px solid #444;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+	.sf-more.active {
+		background: #4a90e2;
+		border-color: #4a90e2;
+		color: #fff;
+	}
+	.sf-more-body {
+		max-height: 45vh;
+		overflow-y: auto;
+		padding: 4px 14px 12px;
+		border-top: 1px solid #2a2a2a;
+	}
+	.sf-rail {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 1000;
+		display: flex;
+		flex-direction: column;
+		background: #141414;
+		border-right: 1px solid #333;
+		color: #eee;
+	}
+	.sf-rail-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+	}
+
+	/* Filter bar fields, shared by every statistics page. */
+	.sf-bar :global(.seg) {
+		display: flex;
+		gap: 4px;
+	}
+	.sf-bar :global(.fld) {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 11px;
+		color: #999;
+	}
+	.sf-bar :global(.fld select) {
+		min-width: 190px;
+		padding: 6px 8px;
+		background: #2a2a2a;
+		color: #eee;
+		border: 1px solid #444;
+		border-radius: 4px;
+		font-size: 13px;
+	}
+	.sf-bar :global(.fld input[type='range']) {
+		min-width: 160px;
+		accent-color: #4a90e2;
+		cursor: pointer;
+	}
+	.sf-bar :global(.fhint) {
+		font-size: 12px;
+		color: #aaa;
+		padding-bottom: 7px;
+	}
+</style>

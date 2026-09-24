@@ -28,6 +28,7 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
+	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
@@ -96,6 +97,7 @@
 		dock = undefined,
 		filters = undefined,
 		rail = undefined,
+		mobileRail = true,
 		trackDevices = undefined
 	}: {
 		devices?: {
@@ -157,10 +159,12 @@
 		dock?: Snippet;
 		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
-		 * statistics layout); `rail` is the column left of it, desktop only.
+		 * statistics layout, StatsFrame); `rail` goes under its tool list.
 		 */
 		filters?: Snippet;
 		rail?: Snippet;
+		/** StatsFrame's mobileRail. */
+		mobileRail?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
 	} = $props();
@@ -178,9 +182,9 @@
 			? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
 			: Math.min(420, Math.max(260, Math.round(viewportH * 0.36)))
 	);
-	const RAIL_W = 280;
-	let filtersH = $state(0);
-	let railW = $derived(framed && !isMobileView ? RAIL_W : 0);
+	let frameTop = $state(0);
+	let frameLeft = $state(0);
+	let railW = $derived(framed ? frameLeft : 0);
 	let mapInsetBottom = $derived(
 		dock ? dockH + (isMobileView ? 56 : 0) : framed && isMobileView ? 56 : 0
 	);
@@ -428,7 +432,7 @@
 	{initialViewState}
 	onmapready={handleMapReady}
 	insetBottom={mapInsetBottom}
-	insetTop={framed ? filtersH : 0}
+	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
 >
 	{#snippet overlay(m)}
@@ -447,22 +451,16 @@
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
-	{#if framed}
-		<div class="rw-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
-			{@render filters?.()}
-		</div>
-		{#if railW}
-			<div class="rw-rail" style:width="{railW}px">
-				<div class="rw-rail-body km-scroll">{@render rail?.()}</div>
-				<BottomMenu anchored />
-			</div>
-		{:else}
-			<BottomMenu />
-			<!-- Desktop has the rail's tool list; the sheet is the phone's. -->
-			{#if statsMenuHref && statsMenuOpen}
-				<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
-			{/if}
-		{/if}
+	{#if framed && filters && statsMenuHref}
+		<StatsFrame
+			current={statsMenuHref}
+			{filters}
+			{rail}
+			{mobileRail}
+			bind:menuOpen={statsMenuOpen}
+			bind:insetTop={frameTop}
+			bind:insetLeft={frameLeft}
+		/>
 	{:else}
 		<SidebarLayout
 			{panelOpen}
@@ -571,32 +569,6 @@
 	}
 	.map-dock.mobile {
 		bottom: 56px;
-	}
-	.rw-filters {
-		position: absolute;
-		top: 0;
-		right: 0;
-		z-index: 1000;
-		background: #1e1e1e;
-		border-bottom: 1px solid #333;
-		color: #eee;
-	}
-	.rw-rail {
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		z-index: 1000;
-		display: flex;
-		flex-direction: column;
-		background: #141414;
-		border-right: 1px solid #333;
-		color: #eee;
-	}
-	.rw-rail-body {
-		flex: 1 1 auto;
-		min-height: 0;
-		overflow-y: auto;
 	}
 	.panel-title {
 		font-size: 0.8em;

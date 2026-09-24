@@ -15,10 +15,7 @@
 	import { PrefetchManager, buildTileUrls } from '$lib/utils/h3Prefetch';
 	import { currentDeckTiles } from '$lib/utils/tileCache';
 	import type { SessionUser } from '$lib/types';
-	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import TopBar from '$lib/components/TopBar.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
-	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
+	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import {
 		STATS_TOOLS,
 		lastStatsTool,
@@ -97,9 +94,9 @@
 	$: if ($collapseMode === 'day' && $selectedTimeBin > 23)
 		selectedTimeBin.set($selectedTimeBin % 24);
 
-	// ── Panel / pane state ───────────────────────────────────────────────────
-	let statsOpen = true;
-	let thresholdsOpen = false;
+	let insetTop = 0;
+	let insetLeft = 0;
+	let insetBottom = 0;
 
 	// ── Tool menu (the statistics landing IS this menu) ──────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/heatmap')!;
@@ -113,20 +110,8 @@
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
 		menuOpen = !menuOpen;
-		if (menuOpen) statsOpen = true;
 		statsMenuRequest.set(0);
 	}
-	$: panelOpen = statsOpen || thresholdsOpen;
-
-	function toggleStats() {
-		statsOpen = !statsOpen;
-		if (statsOpen) thresholdsOpen = false;
-	}
-	function toggleThresholds() {
-		thresholdsOpen = !thresholdsOpen;
-		if (thresholdsOpen) statsOpen = false;
-	}
-
 	// ── Play ─────────────────────────────────────────────────────────────────
 	let playing = false;
 	let playInterval: ReturnType<typeof setInterval> | null = null;
@@ -617,7 +602,7 @@
 	<title>KalaMaps - Statistics · Traffic map</title>
 </svelte:head>
 
-<MapShell {initialViewState} onmapready={setupMap}>
+<MapShell {initialViewState} onmapready={setupMap} {insetTop} {insetLeft} {insetBottom}>
 	{#snippet overlay(m)}
 		{#if m}
 			<DeckGLOverlay
@@ -643,247 +628,225 @@
 		</div>
 	{/snippet}
 
-	<SidebarLayout {panelOpen} scrollablePanel>
-		{#snippet header()}
-			<TopBar
-				leftIcon="bar_chart"
-				leftTitle="Statistics tools"
-				rightIcon="tune"
-				rightTitle="Thresholds"
-				on:toggleDevices={toggleStats}
-				on:toggleDates={toggleThresholds}
-			/>
-			{#if prefetchingCount > 0}
-				<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
+	<StatsFrame
+		current={TOOL.href}
+		filters={filterBar}
+		rail={railContent}
+		bind:menuOpen
+		bind:insetTop
+		bind:insetLeft
+		bind:insetBottom
+	/>
+</MapShell>
+
+{#snippet filterBar()}
+	<!-- Collapse mode. Week (exact hour-of-week) exists only in heavy ingest
+	     mode — light mode has no day-of-week dimension and the API would
+	     silently serve the same hour-of-day data for all 7 days. -->
+	<div class="fld">
+		<span>Aggregate</span>
+		<div class="btn-group">
+			{#if data.h3Mode === 'heavy'}
+				<button
+					class="btn"
+					class:active={$collapseMode === 'none'}
+					on:click={() => collapseMode.set('none')}
+					title="Hour of day per day of week">Week</button
+				>
 			{/if}
-		{/snippet}
+			<button
+				class="btn"
+				class:active={$collapseMode === 'day'}
+				on:click={() => collapseMode.set('day')}
+				title="Average across all days per hour">24h avg</button
+			>
+			<button
+				class="btn"
+				class:active={$collapseMode === 'all'}
+				on:click={() => collapseMode.set('all')}
+				title="All time — total aggregate">All</button
+			>
+		</div>
+	</div>
 
-		{#snippet panel()}
-			{#if thresholdsOpen}
-				<div class="placeholder-pane">
-					<span class="material-icons" style="font-size:40px;color:#444">tune</span>
-					<p>Threshold settings coming soon</p>
-				</div>
-			{:else}
-				<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
-				<div class="control-section">
-					<div class="floor-row">
-						<span class="section-label">Speed ≥</span>
-						<input
-							type="range"
-							min="0"
-							max="200"
-							step="1"
-							bind:value={floorInput}
-							on:change={() => {
-								if (floorInput > ceilInput) ceilInput = floorInput;
-								speedFloor.set(floorInput);
-								speedCeil.set(ceilInput);
-							}}
-							title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
-						/>
-						<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
-					</div>
-					<div class="floor-row">
-						<span class="section-label">Speed ≤</span>
-						<input
-							type="range"
-							min="0"
-							max="200"
-							step="1"
-							bind:value={ceilInput}
-							on:change={() => {
-								if (ceilInput < floorInput) floorInput = ceilInput;
-								speedFloor.set(floorInput);
-								speedCeil.set(ceilInput);
-							}}
-							title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
-						/>
-						<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
-					</div>
-				</div>
-
-				<!-- Collapse mode. Week (exact hour-of-week) exists only in heavy ingest
-				     mode — light mode has no day-of-week dimension and the API would
-				     silently serve the same hour-of-day data for all 7 days. -->
-				<div class="control-section">
-					<div class="btn-group">
-						{#if data.h3Mode === 'heavy'}
-							<button
-								class="btn"
-								class:active={$collapseMode === 'none'}
-								on:click={() => collapseMode.set('none')}
-								title="Hour of day per day of week">Week</button
-							>
-						{/if}
-						<button
-							class="btn"
-							class:active={$collapseMode === 'day'}
-							on:click={() => collapseMode.set('day')}
-							title="Average across all days per hour">24h avg</button
-						>
-						<button
-							class="btn"
-							class:active={$collapseMode === 'all'}
-							on:click={() => collapseMode.set('all')}
-							title="All time — total aggregate">All</button
-						>
-					</div>
-				</div>
-
-				<!-- Time controls (hidden in 'all' mode) -->
-				{#if $collapseMode !== 'all'}
-					<div class="control-section">
-						<!-- Row: label + play button -->
-						<div class="time-row">
-							<span class="section-label">
-								{#if $collapseMode === 'none'}
-									<span class="value-label">{DAYS[selectedDay]}</span>
-									<span style="color:#aaa"> · </span>
-									<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
-								{:else}
-									<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span>
-									<span style="color:#777; font-size:0.85em"> avg</span>
-								{/if}
-							</span>
-							<button
-								class="play-btn"
-								class:playing
-								on:click={togglePlay}
-								title={playing ? 'Pause' : 'Play'}
-							>
-								{#if playing}⏸{:else}▶{/if}
-							</button>
-						</div>
-
-						<!-- Week mode: day slider -->
-						{#if $collapseMode === 'none'}
-							<div class="slider-wrap" style="margin-bottom:4px">
-								<canvas
-									width={208}
-									height={14}
-									class="track-canvas day-track-canvas"
-									style="opacity:0"
-								></canvas>
-								<input type="range" min="0" max="6" bind:value={selectedDay} class="track-input" />
-							</div>
-							<div class="day-tick-row">
-								{#each DAYS as _d, i (i)}
-									<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
-								{/each}
-							</div>
-						{/if}
-
-						<!-- Hour slider with cache progress canvas underneath -->
-						<div class="slider-wrap">
-							<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"
-							></canvas>
-							{#if $collapseMode === 'none'}
-								<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
-							{:else}
-								<input
-									type="range"
-									min="0"
-									max="23"
-									bind:value={$selectedTimeBin}
-									class="track-input"
-								/>
-							{/if}
-						</div>
-						<div class="cache-label">
-							{#if $collapseMode === 'none'}
-								{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
-							{:else}
-								{loadedCount} / 24 bins cached
-							{/if}
-						</div>
-					</div>
-				{/if}
-
-				<!-- Color mode -->
-				<div class="control-section">
-					<div class="section-label">Color</div>
-					<div class="btn-group">
-						<button
-							class="btn"
-							class:active={$colorMode === 'speed'}
-							on:click={() => colorMode.set('speed')}>Speed P50</button
-						>
-						<button
-							class="btn"
-							class:active={$colorMode === 'spread'}
-							on:click={() => colorMode.set('spread')}
-							title="P90−P50: speed inconsistency">Spread</button
-						>
-						<button
-							class="btn"
-							class:active={$colorMode === 'density'}
-							on:click={() => colorMode.set('density')}>Density</button
-						>
-						<button
-							class="btn"
-							class:active={$colorMode === 'brake'}
-							on:click={() => colorMode.set('brake')}
-							title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
-							>Braking</button
-						>
-						<button
-							class="btn"
-							class:active={$colorMode === 'accel'}
-							on:click={() => colorMode.set('accel')}
-							title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
-							>Accel</button
-						>
-					</div>
-					{#if $colorMode === 'brake' || $colorMode === 'accel'}
-						<div class="floor-row">
-							<span class="section-label">|a| ≥</span>
-							<input
-								type="range"
-								min="0.5"
-								max="10"
-								step="0.5"
-								bind:value={threshInput}
-								on:change={() => accelThresh.set(threshInput)}
-								title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
-							/>
-							<span class="value-label">{threshInput} m/s²</span>
-						</div>
+	<!-- Time controls (hidden in 'all' mode) -->
+	{#if $collapseMode !== 'all'}
+		<div class="fld time-fld">
+			<!-- Row: label + play button -->
+			<div class="time-row">
+				<span class="section-label">
+					{#if $collapseMode === 'none'}
+						<span class="value-label">{DAYS[selectedDay]}</span>
+						<span style="color:#aaa"> · </span>
+						<span class="value-label">{String(hourBin).padStart(2, '0')}:00</span>
+					{:else}
+						<span class="value-label">{String($selectedTimeBin).padStart(2, '0')}:00</span>
+						<span style="color:#777; font-size:0.85em"> avg</span>
 					{/if}
+				</span>
+				<button
+					class="play-btn"
+					class:playing
+					on:click={togglePlay}
+					title={playing ? 'Pause' : 'Play'}
+				>
+					{#if playing}⏸{:else}▶{/if}
+				</button>
+			</div>
+
+			<!-- Week mode: day slider -->
+			{#if $collapseMode === 'none'}
+				<div class="slider-wrap" style="margin-bottom:4px">
+					<canvas width={208} height={14} class="track-canvas day-track-canvas" style="opacity:0"
+					></canvas>
+					<input type="range" min="0" max="6" bind:value={selectedDay} class="track-input" />
 				</div>
+				<div class="day-tick-row">
+					{#each DAYS as _d, i (i)}
+						<span class="day-tick" class:active={selectedDay === i}>{DAY_KEYS[i]}</span>
+					{/each}
+				</div>
+			{/if}
 
-				<!-- Extrusion -->
-				<label class="control-row">
-					<input type="checkbox" bind:checked={$extruded} />
-					<span>3D extrusion</span>
-				</label>
+			<!-- Hour slider with cache progress canvas underneath -->
+			<div class="slider-wrap">
+				<canvas bind:this={progressCanvas} width={208} height={14} class="track-canvas"></canvas>
+				{#if $collapseMode === 'none'}
+					<input type="range" min="0" max="23" bind:value={hourBin} class="track-input" />
+				{:else}
+					<input type="range" min="0" max="23" bind:value={$selectedTimeBin} class="track-input" />
+				{/if}
+			</div>
+			<div class="cache-label">
+				{#if $collapseMode === 'none'}
+					{loadedCount} / 7 days cached at {String(hourBin).padStart(2, '0')}:00
+				{:else}
+					{loadedCount} / 24 bins cached
+				{/if}
+			</div>
+		</div>
+	{/if}
 
-				<!-- Legend -->
-				<div class="control-section">
-					<div class="legend">
-						<div
-							class="legend-bar"
-							style="background: linear-gradient(to right,
+	<!-- Color mode -->
+	<div class="fld">
+		<span>Color</span>
+		<div class="btn-group">
+			<button
+				class="btn"
+				class:active={$colorMode === 'speed'}
+				on:click={() => colorMode.set('speed')}>Speed P50</button
+			>
+			<button
+				class="btn"
+				class:active={$colorMode === 'spread'}
+				on:click={() => colorMode.set('spread')}
+				title="P90−P50: speed inconsistency">Spread</button
+			>
+			<button
+				class="btn"
+				class:active={$colorMode === 'density'}
+				on:click={() => colorMode.set('density')}>Density</button
+			>
+			<button
+				class="btn"
+				class:active={$colorMode === 'brake'}
+				on:click={() => colorMode.set('brake')}
+				title="Share of driving time decelerating harder than 2.5 m/s² — junction/roundabout detector"
+				>Braking</button
+			>
+			<button
+				class="btn"
+				class:active={$colorMode === 'accel'}
+				on:click={() => colorMode.set('accel')}
+				title="Share of driving time accelerating harder than the threshold — the symmetric twin of Braking"
+				>Accel</button
+			>
+		</div>
+	</div>
+
+	{#if prefetchingCount > 0}
+		<span class="prefetch-dot" title="{prefetchingCount} tiles loading"></span>
+	{/if}
+{/snippet}
+
+{#snippet railContent()}
+	<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
+	<div class="control-section">
+		<div class="floor-row">
+			<span class="section-label">Speed ≥</span>
+			<input
+				type="range"
+				min="0"
+				max="200"
+				step="1"
+				bind:value={floorInput}
+				on:change={() => {
+					if (floorInput > ceilInput) ceilInput = floorInput;
+					speedFloor.set(floorInput);
+					speedCeil.set(ceilInput);
+				}}
+				title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
+			/>
+			<span class="value-label">{floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+		</div>
+		<div class="floor-row">
+			<span class="section-label">Speed ≤</span>
+			<input
+				type="range"
+				min="0"
+				max="200"
+				step="1"
+				bind:value={ceilInput}
+				on:change={() => {
+					if (ceilInput < floorInput) floorInput = ceilInput;
+					speedFloor.set(floorInput);
+					speedCeil.set(ceilInput);
+				}}
+				title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
+			/>
+			<span class="value-label">{ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
+		</div>
+	</div>
+
+	<div class="control-section">
+		{#if $colorMode === 'brake' || $colorMode === 'accel'}
+			<div class="floor-row">
+				<span class="section-label">|a| ≥</span>
+				<input
+					type="range"
+					min="0.5"
+					max="10"
+					step="0.5"
+					bind:value={threshInput}
+					on:change={() => accelThresh.set(threshInput)}
+					title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
+				/>
+				<span class="value-label">{threshInput} m/s²</span>
+			</div>
+		{/if}
+	</div>
+	<!-- Extrusion -->
+	<label class="control-row">
+		<input type="checkbox" bind:checked={$extruded} />
+		<span>3D extrusion</span>
+	</label>
+
+	<!-- Legend -->
+	<div class="control-section">
+		<div class="legend">
+			<div
+				class="legend-bar"
+				style="background: linear-gradient(to right,
 		              rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
 		              rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-						></div>
-						<div class="legend-labels">
-							<span>{legendMin}</span>
-							<span>{legendMax}</span>
-						</div>
-					</div>
-				</div>
-			{/if}
-		{/snippet}
-
-		{#snippet bottom()}
-			<BottomMenu />
-			{#if menuOpen}
-				<StatsMenuSheet current={TOOL.href} on:close={() => (menuOpen = false)} />
-			{/if}
-		{/snippet}
-	</SidebarLayout>
-</MapShell>
+			></div>
+			<div class="legend-labels">
+				<span>{legendMin}</span>
+				<span>{legendMax}</span>
+			</div>
+		</div>
+	</div>
+{/snippet}
 
 <style>
 	.prefetch-dot {
@@ -906,19 +869,6 @@
 		50% {
 			opacity: 0.25;
 		}
-	}
-
-	.placeholder-pane {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 12px;
-		height: 100%;
-		color: #555;
-		font-size: 13px;
-		padding: 32px 16px;
-		text-align: center;
 	}
 
 	/* ── Controls ── */
@@ -1089,8 +1039,9 @@
 		gap: 4px;
 	}
 	.btn {
-		flex: 1;
-		padding: 4px 0;
+		flex: 0 0 auto;
+		padding: 6px 10px;
+		white-space: nowrap;
 		background: #2a2a2a;
 		color: #ccc;
 		border: 1px solid #444;

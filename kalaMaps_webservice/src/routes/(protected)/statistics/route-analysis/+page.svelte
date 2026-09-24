@@ -45,7 +45,6 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
-	import StatsRail from '$lib/components/stats/StatsRail.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import {
 		bakeStrip,
@@ -765,51 +764,48 @@
 	dock={source ? chartDock : undefined}
 	filters={filterBar}
 	rail={railContent}
+	mobileRail={false}
 />
 
 {#snippet filterBar()}
-	<div class="fbar">
-		<div class="seg">
-			<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
-				>Device</button
-			>
-			<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
-				>Route</button
-			>
-		</div>
-		{#if src === 'device'}
-			<label class="fld">
-				<span>Device</span>
-				<select bind:value={devKey}>
-					{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-						<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
-					{/each}
-				</select>
-			</label>
-			<label class="fld">
-				<span>Period</span>
-				<select bind:value={period}>
-					{#each PERIODS as p (p.id)}
-						<option value={p.id}>{p.label}</option>
-					{/each}
-				</select>
-			</label>
-			<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
-			{#if applied && applied.period !== 'live' && !trip}
-				<span class="fhint">Click a point of the track to analyse its trip.</span>
-			{/if}
-		{:else if !$routeInfo.length}
-			<span class="fhint">Click the map to set the start, then the end.</span>
-		{/if}
+	<div class="seg">
+		<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
+			>Device</button
+		>
+		<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
+			>Route</button
+		>
 	</div>
+	{#if src === 'device'}
+		<label class="fld">
+			<span>Device</span>
+			<select bind:value={devKey}>
+				{#each visibleDevices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
+					<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}>{d.name}</option>
+				{/each}
+			</select>
+		</label>
+		<label class="fld">
+			<span>Period</span>
+			<select bind:value={period}>
+				{#each PERIODS as p (p.id)}
+					<option value={p.id}>{p.label}</option>
+				{/each}
+			</select>
+		</label>
+		<button class="btn show" disabled={!dirty || !devKey} on:click={() => show()}>Show</button>
+		{#if applied && applied.period !== 'live' && !trip}
+			<span class="fhint">Click a point of the track to analyse its trip.</span>
+		{/if}
+	{:else if !$routeInfo.length}
+		<span class="fhint">Click the map to set the start, then the end.</span>
+	{/if}
 {/snippet}
 
 {#snippet railContent()}
-	<StatsRail current={TOOL.href}>
-		{#if src === 'device' && $pointRouteStats}
-			<PointRoutePanel devices={visibleDevices} inline />
-		{/if}
-	</StatsRail>
+	{#if src === 'device' && $pointRouteStats}
+		<PointRoutePanel devices={visibleDevices} inline />
+	{/if}
 {/snippet}
 
 {#snippet charts(inDock: boolean)}
@@ -965,41 +961,14 @@
 {/snippet}
 
 <style>
-	/* ── Filter bar (MapWorkspace filters) ── */
-	.fbar {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 10px 14px;
-		padding: 10px 14px;
-	}
-	.seg {
-		display: flex;
-		gap: 4px;
-	}
-	.fbar .btn,
+	/* ── Filter bar (StatsFrame) ── */
+	.seg .btn,
 	.dock-bar .btn {
 		flex: 0 0 auto;
 		padding: 6px 14px;
 	}
-	.fld {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		font-size: 11px;
-		color: #999;
-	}
-	.fld select {
-		min-width: 190px;
-		padding: 6px 8px;
-		background: #2a2a2a;
-		color: #eee;
-		border: 1px solid #444;
-		border-radius: 4px;
-		font-size: 13px;
-	}
 	.btn.show {
-		align-self: flex-end;
+		flex: 0 0 auto;
 		padding: 7px 26px;
 		font-weight: 600;
 	}
@@ -1008,13 +977,6 @@
 		border-color: #4a90e2;
 		color: #fff;
 	}
-	.fhint {
-		align-self: flex-end;
-		font-size: 12px;
-		color: #aaa;
-		padding-bottom: 7px;
-	}
-
 	/* ── Chart band (MapWorkspace dock) ── */
 	.dock-bar {
 		display: flex;
