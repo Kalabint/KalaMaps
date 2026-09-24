@@ -187,12 +187,45 @@
 	// A full-width band. Desktop: 36% of the height, 260-420 px, and the sidebar
 	// column shortens above it. Mobile: 34%, sitting on the 56 px BottomMenu.
 	let framed = $derived(filters !== undefined);
-	let dockH = $derived(
+	let frameTop = $state(0);
+	// Dragging the band's top edge overrides that; both keep 120 px of band and of
+	// map. Stored in localStorage km_dock_h; a double-click on the edge resets it.
+	const DOCK_H_KEY = 'km_dock_h';
+	const DOCK_MIN_H = 120;
+	const MAP_MIN_H = 120;
+	let dockUserH = $state<number | null>(null);
+	let dockDefaultH = $derived(
 		isMobileView
 			? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
 			: Math.min(420, Math.max(260, Math.round(viewportH * 0.36)))
 	);
-	let frameTop = $state(0);
+	let dockH = $derived(
+		dockUserH === null
+			? dockDefaultH
+			: Math.round(
+					Math.min(
+						viewportH - frameTop - MAP_MIN_H - (isMobileView ? 56 : 0),
+						Math.max(DOCK_MIN_H, dockUserH)
+					)
+				)
+	);
+	let dockDrag = $state<{ y: number; h: number } | null>(null);
+	function dockGrab(e: PointerEvent) {
+		dockDrag = { y: e.clientY, h: dockH };
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+	}
+	function dockMove(e: PointerEvent) {
+		if (dockDrag) dockUserH = dockDrag.h + (dockDrag.y - e.clientY);
+	}
+	function dockDrop() {
+		if (!dockDrag) return;
+		dockDrag = null;
+		localStorage.setItem(DOCK_H_KEY, String(dockH));
+	}
+	function dockReset() {
+		dockUserH = null;
+		localStorage.removeItem(DOCK_H_KEY);
+	}
 	let frameLeft = $state(0);
 	let railW = $derived(framed ? frameLeft : 0);
 	let mapInsetBottom = $derived(
@@ -397,6 +430,8 @@
 	}
 
 	onMount(() => {
+		const storedDockH = Number(localStorage.getItem(DOCK_H_KEY));
+		if (storedDockH > 0) dockUserH = storedDockH;
 		// Only a surface that always draws the cloud wants every device selected.
 		// 'auto' starts empty: the list and the tiles are there, nothing is drawn
 		// until a device is picked.
@@ -560,12 +595,51 @@
 			style:height="{dockH}px"
 			style:left="{railW}px"
 		>
+			<div
+				class="dock-resize"
+				class:dragging={dockDrag !== null}
+				role="separator"
+				aria-orientation="horizontal"
+				aria-label="Drag to resize the chart and the map"
+				title="Drag to resize; double-click to reset"
+				onpointerdown={dockGrab}
+				onpointermove={dockMove}
+				onpointerup={dockDrop}
+				onpointercancel={dockDrop}
+				ondblclick={dockReset}
+			></div>
 			{@render dock()}
 		</div>
 	{/if}
 </MapShell>
 
 <style>
+	/* The band's top edge: an 8 px grab strip with a grip in the middle. */
+	.dock-resize {
+		position: absolute;
+		top: -4px;
+		left: 0;
+		right: 0;
+		height: 8px;
+		z-index: 2;
+		cursor: ns-resize;
+		touch-action: none;
+	}
+	.dock-resize::after {
+		content: '';
+		position: absolute;
+		left: 50%;
+		top: 2px;
+		width: 40px;
+		height: 4px;
+		margin-left: -20px;
+		border-radius: 2px;
+		background: #666;
+	}
+	.dock-resize:hover::after,
+	.dock-resize.dragging::after {
+		background: #4a90e2;
+	}
 	.map-dock {
 		position: absolute;
 		left: 0;
