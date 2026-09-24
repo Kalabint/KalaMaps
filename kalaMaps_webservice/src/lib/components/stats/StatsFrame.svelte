@@ -113,7 +113,7 @@
 		right: 0;
 		z-index: 1000;
 		background: #1e1e1e;
-		border-bottom: 1px solid #333;
+		border-bottom: 1px solid #374151;
 		color: #eee;
 	}
 	.sf-bar {
@@ -176,8 +176,8 @@
 		z-index: 1000;
 		display: flex;
 		flex-direction: column;
-		background: #141414;
-		border-right: 1px solid #333;
+		background: #1e1e1e;
+		border-right: 1px solid #374151;
 		color: #eee;
 	}
 	.sf-rail-body {
