@@ -61,6 +61,8 @@
 	let settled = false;
 	/** Bindable: the parent links it to the map marker (route-analysis does). */
 	export let hoverKm: number | null = null;
+	/** Identity of the route on screen; the zoom resets only when it changes. */
+	export let routeKey = '';
 	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
 	let shownKm = 0;
 	let lastCorridor: Corridor | null = null;
@@ -152,7 +154,10 @@
 			shownKm = cur.km;
 		}
 
-		const [t0, t1] = windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
+		const [t0, t1] =
+			view && mode === 'whole'
+				? view
+				: windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
 		const u = settled ? Math.min(1, dt * 6) : 1;
 		km0 = lerp(km0, t0, u);
 		km1 = lerp(km1, t1, u);
@@ -349,6 +354,19 @@
 			ctx.lineWidth = 1.2;
 			ctx.stroke();
 
+			// The device's own speed beside the dot, on a backing so the heatmap under it cannot hide it.
+			const label = `${Math.round(speedKmh)} km/h`;
+			ctx.font = '600 12px system-ui, sans-serif';
+			const lw = ctx.measureText(label).width + 8;
+			const lx = X(shownKm) + 8 + lw > px + pw ? X(shownKm) - 8 - lw : X(shownKm) + 8;
+			const ly = Math.max(py, Math.min(py + ph - 16, Y(speedKmh) - 8));
+			ctx.fillStyle = 'rgba(20,20,20,0.8)';
+			ctx.fillRect(lx, ly, lw, 16);
+			ctx.fillStyle = '#fff';
+			ctx.textAlign = 'left';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(label, lx + 4, ly + 8);
+
 			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
 			ctx.lineWidth = 1;
 			ctx.beginPath();
@@ -401,10 +419,11 @@
 			{ v: 0, c: '#6b7280', w: false },
 			{ v: topKmh, c: '#6b7280', w: false }
 		];
-		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
+		// The device's speed before the corridor's p50: on a collision it is the one kept.
 		if (speedKmh > 0) marks.push({ v: speedKmh, c: '#ffffff', w: true });
+		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
 
-		// Nearest end wins a collision: 0 and topKmh are the scale and must stay.
+		// Earlier in the list wins a collision: 0 and topKmh are the scale and must stay.
 		const MIN_GAP = 13;
 		const placedY: number[] = [];
 		for (const m of marks) {
@@ -435,8 +454,58 @@
 		if (!canvas || !corridor) return;
 		const r = canvas.getBoundingClientRect();
 		const pw = r.width - ML - MR;
+		if (drag) {
+			const dkm = -((e.clientX - drag.x) / pw) * (drag.k1 - drag.k0);
+			view = clampView(drag.k0 + dkm, drag.k1 + dkm);
+			hoverKm = null;
+			return;
+		}
 		const u = (e.clientX - r.left - ML) / pw;
 		hoverKm = u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
+	}
+
+	// ── Zoom and pan ─────────────────────────────────────────────────────────
+	// Wheel zooms around the pointer, drag pans, double-click shows the whole
+	// corridor again. With a cursor the window follows the device, so the wheel
+	// scales the followed span instead.
+	const MIN_SPAN_KM = 0.2;
+	let view: [number, number] | null = null;
+	let drag: { x: number; k0: number; k1: number } | null = null;
+	// A new route drops the zoom; a corridor rebuilt for the same route (each
+	// route-stats chunk arriving) keeps it.
+	$: if (routeKey !== lastRouteKey) {
+		lastRouteKey = routeKey;
+		view = null;
+	}
+	let lastRouteKey = '';
+
+	function clampView(k0: number, k1: number): [number, number] | null {
+		const span = k1 - k0;
+		if (span >= routeKm) return null;
+		const a = Math.max(0, Math.min(routeKm - span, k0));
+		return [a, a + span];
+	}
+
+	function onWheel(e: WheelEvent) {
+		if (!canvas || !corridor || routeKm <= 0) return;
+		e.preventDefault();
+		const f = Math.exp(e.deltaY * 0.0015);
+		if (positionKm != null) {
+			followSpanKm = Math.max(MIN_SPAN_KM, Math.min(routeKm, followSpanKm * f));
+			return;
+		}
+		const r = canvas.getBoundingClientRect();
+		const u = Math.max(0, Math.min(1, (e.clientX - r.left - ML) / (r.width - ML - MR)));
+		const [a, b] = view ?? [km0, km1];
+		const at = a + u * (b - a);
+		const span = Math.max(MIN_SPAN_KM, Math.min(routeKm, (b - a) * f));
+		view = clampView(at - u * span, at - u * span + span);
+	}
+
+	function onDown(e: PointerEvent) {
+		if (!view || positionKm != null) return;
+		drag = { x: e.clientX, k0: view[0], k1: view[1] };
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 
 	onMount(() => {
@@ -455,8 +524,15 @@
 	<canvas
 		bind:this={canvas}
 		style={fill ? '' : `height: ${height}px`}
+		class:zoomed={view !== null}
+		class:dragging={drag !== null}
 		on:pointermove={onMove}
 		on:pointerleave={() => (hoverKm = null)}
+		on:pointerdown={onDown}
+		on:pointerup={() => (drag = null)}
+		on:pointercancel={() => (drag = null)}
+		on:wheel|nonpassive={onWheel}
+		on:dblclick={() => (view = null)}
 	></canvas>
 	{#if hoverKm != null && hoverCol != null && corridor}
 		<div class="tip">
@@ -491,6 +567,12 @@
 	}
 	.flyby.fill canvas {
 		height: 100%;
+	}
+	canvas.zoomed {
+		cursor: grab;
+	}
+	canvas.dragging {
+		cursor: grabbing;
 	}
 	canvas {
 		display: block;
