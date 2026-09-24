@@ -27,6 +27,7 @@ import type { TrackPoint } from '$lib/utils/follow/trackLod';
  */
 
 export type { TrackPoint };
+import type { TripQuality } from '$lib/utils/tripQuality';
 
 export type PointRouteStats = {
 	deviceId: number;
@@ -42,6 +43,8 @@ export type PointRouteStats = {
 	avgMovingKmh: number;
 	maxKmh: number;
 	points: number;
+	/** Raw-fix quality of the same window; null when too few fixes. */
+	quality: TripQuality | null;
 };
 
 export const pointRoutePath = writable<TrackPoint[]>([]);
@@ -114,7 +117,8 @@ export async function selectPointRoute(
 		if (!extentRes.ok) throw new Error(`trip-extent ${extentRes.status}`);
 		const meta: {
 			extent: { from: string; to: string } | null;
-			stats: Omit<PointRouteStats, 'deviceId' | 'serverId' | 'from' | 'to'> | null;
+			stats: Omit<PointRouteStats, 'deviceId' | 'serverId' | 'from' | 'to' | 'quality'> | null;
+			quality: PointRouteStats['quality'];
 		} = await extentRes.json();
 		if (!meta.extent || !meta.stats) {
 			clearPointRoute();
@@ -136,7 +140,7 @@ export async function selectPointRoute(
 		if (!trackRes.ok) throw new Error(`trip-replay ${trackRes.status}`);
 		const body: { positions?: TrackPoint[] } = await trackRes.json();
 
-		pointRouteStats.set({ deviceId, serverId, from, to, ...meta.stats });
+		pointRouteStats.set({ deviceId, serverId, from, to, ...meta.stats, quality: meta.quality });
 		pointRoutePath.set(body.positions ?? []);
 	} catch (e) {
 		// An abort is a newer click superseding this one — leave its state alone.

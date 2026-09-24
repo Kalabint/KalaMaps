@@ -6,6 +6,7 @@
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
 	import { deviceRefKey } from '$lib/deviceRef';
+	import { qualityWarnings } from '$lib/utils/tripQuality';
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
 	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
@@ -38,6 +39,7 @@
 				?.name ?? `Device ${stats.deviceId}`)
 		: '';
 	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
+	$: warnings = qualityWarnings(stats?.quality);
 
 	// This panel already resolved which trip it is: device, server and the exact
 	// [from, to] that /extent returned. Those are the three things trip-replay
@@ -159,6 +161,9 @@
 					<div><span>Points</span><strong>{stats.points}</strong></div>
 				</div>
 			{/if}
+			{#each warnings as w (w)}
+				<div class="pr-warn"><span class="material-icons">warning_amber</span>{w}</div>
+			{/each}
 		{/if}
 	</div>
 {/if}
@@ -167,6 +172,17 @@
 	.pr-compact {
 		margin-bottom: 6px;
 		padding: 6px 10px;
+	}
+	.pr-warn {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+		margin-top: 6px;
+		font-size: 12px;
+		color: #f0b429;
+	}
+	.pr-warn .material-icons {
+		font-size: 16px;
 	}
 	.pr-line {
 		font-size: 12px;
