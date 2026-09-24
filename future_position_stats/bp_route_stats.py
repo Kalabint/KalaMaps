@@ -2,7 +2,7 @@ import h3
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
-from stats import H3_RES, N_FLOOR
+from stats import H3_RES, N_FLOOR, T4
 
 bp_route_stats = Blueprint("bp_route_stats", __name__)
 
@@ -76,6 +76,31 @@ SELECT cell, dbin_a, dbin_b, n, t,
 FROM   agg
 """
 
+# Below N_FLOOR in its own cell, a position is read from its six ring-1
+# neighbours in the same direction pair: /api/query's grid_disk tiers 5 and 6
+# (stats.py), floor T4.
+SQL_NEIGHBOUR_STATS = """
+WITH want(cell, member, dbin_a, dbin_b) AS (VALUES {values}),
+agg AS (
+    SELECT w.cell, w.dbin_a, w.dbin_b,
+           SUM(s.n)::bigint  AS n,
+           SUM(s.t)          AS t,
+           tdigest(s.t_digest_state) AS td
+    FROM   want w
+    JOIN   km_h3_agg s
+               ON  s.h3_index      = w.member
+               AND s.direction_bin IN (w.dbin_a, w.dbin_b)
+               {hour_clause}
+    WHERE  s.t_digest_state IS NOT NULL
+    GROUP  BY w.cell, w.dbin_a, w.dbin_b
+    HAVING SUM(s.n) >= {n_floor}
+)
+SELECT cell, dbin_a, dbin_b, n, t,
+       (SELECT tdigest_percentile_of(td2, %s::double precision[])
+          FROM (VALUES (td)) v(td2)) AS cdf
+FROM   agg
+"""
+
 
 def cell_key(cell, dbin_a, dbin_b):
     """The cache key. Direction is part of it: the JOIN above filters on
@@ -113,8 +138,10 @@ def cell_speed_stats(keys, hour=None):
 
     The single database half of this module: /route-stats, /cell-stats and
     anything else needing a distribution goes through here, so the t-digest merge
-    and the N_FLOOR cut are written once. Keys absent from the result are short,
-    which is an answer in itself and worth caching.
+    and the N_FLOOR cut are written once. A key short in its own cell is read
+    from its neighbours (SQL_NEIGHBOUR_STATS) and comes back with pooled=True.
+    Keys absent from the result are short in both, which is an answer in itself
+    and worth caching.
     """
     if not keys:
         return {}
@@ -131,6 +158,19 @@ def cell_speed_stats(keys, hour=None):
             cur.execute(sql, params)
             for c, a, b, n, t, cdf in cur.fetchall():
                 out[cell_key(c, a, b)] = {"n": n, "t": t, "cdf": cdf}
+            short = [k for k in keys if cell_key(*k) not in out]
+            if short:
+                values = ",\n    ".join(
+                    f"({cell}::bigint, {m}::bigint, {da}::smallint, {db}::smallint)"
+                    for cell, da, db in short
+                    for m in h3_utils.neighbor_ints(format(cell, "x"))
+                )
+                cur.execute(
+                    SQL_NEIGHBOUR_STATS.format(values=values, hour_clause=hour_clause, n_floor=T4),
+                    params,
+                )
+                for c, a, b, n, t, cdf in cur.fetchall():
+                    out[cell_key(c, a, b)] = {"n": n, "t": t, "cdf": cdf, "pooled": True}
         finally:
             cur.close()
     return out
