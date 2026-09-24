@@ -596,7 +596,29 @@
 					.map((kmh, i) => ({ km: (activeCum[i] + activeCum[i + 1]) / 2, kmh }))
 			: [];
 	$: hasCursor = cursorKm != null;
-	$: sourceLabel = source === 'live' ? liveLabel : source ? SOURCE_NAME[source] : '';
+	/** Band header, right: whose data and when. */
+	$: sourceInfo =
+		source === 'live'
+			? `${liveLabel} · live`
+			: source === 'trip' && $pointRouteStats
+				? `${
+						visibleDevices.find(
+							(d) => d.serverId === $pointRouteStats.serverId && d.id === $pointRouteStats.deviceId
+						)?.name ?? `Device ${$pointRouteStats.deviceId}`
+					} · ${tripWhen($pointRouteStats.from, $pointRouteStats.to)}`
+				: source === 'planned'
+					? 'Planned route'
+					: '';
+	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
+	function tripWhen(from: number, to: number): string {
+		const a = new Date(from);
+		const b = new Date(to);
+		const p = (n: number) => String(n).padStart(2, '0');
+		const hm = (d: Date) => `${p(d.getHours())}:${p(d.getMinutes())}`;
+		return day(a) === day(b)
+			? `${day(a)} ${hm(a)}–${hm(b)}`
+			: `${day(a)} ${hm(a)} – ${day(b)} ${hm(b)}`;
+	}
 	// Sections name the stretch a cursor is on; with nothing travelling the
 	// corridor they are unlabelled lines, so they are not drawn.
 	$: panelMode = hasCursor ? windowMode : 'whole';
@@ -1003,11 +1025,6 @@
 		<PointRoutePanel devices={visibleDevices} compact />
 	{/if}
 	<div class="dock-bar" class:compact={$isMobile}>
-		{#if !($isMobile && src === 'device' && $pointRouteStats)}
-			<span class="dock-title"
-				>{sourceLabel}{route ? ` · ${route.distanceKm.toFixed(1)} km` : ''}</span
-			>
-		{/if}
 		{#if source !== 'live'}
 			<!-- The live corridor is priced by the fly-by's own rebuild, speed mode only. -->
 			<div class="btn-group">
@@ -1080,7 +1097,7 @@
 				{:else if $fly.corridor}
 					<div class="status-ok">
 						<span>{$fly.cellsMatched} of {$fly.cellsTotal} cells have data</span>
-						<span class="muted">{$fly.corridor.routeKm.toFixed(1)} km</span>
+						<span>{$fly.corridor.routeKm.toFixed(1)} km</span>
 						{#if $flyStatus.offRouteM > OFF_CORRIDOR_M}
 							<span class="status-error"
 								>{$flyStatus.offRouteM.toFixed(0)} m off corridor, rebuilding it</span
@@ -1113,11 +1130,14 @@
 				<div class="status-ok">
 					<span>{stats.cells_matched} of {stats.cells_total} cells have data</span>
 					{#if route}
-						<span class="muted">{route.distanceKm.toFixed(1)} km</span>
+						<span>{route.distanceKm.toFixed(1)} km</span>
 					{/if}
 				</div>
 			{/if}
 		</div>
+		{#if sourceInfo && !($isMobile && src === 'device' && $pointRouteStats)}
+			<span class="dock-source">{sourceInfo}</span>
+		{/if}
 	</div>
 	{@render charts(true)}
 {/snippet}
@@ -1261,9 +1281,10 @@
 	.dock-bar .hour-select {
 		width: auto;
 	}
-	.dock-title {
+	.dock-source {
 		font-size: 12px;
-		color: #aaa;
+		color: #ccc;
+		white-space: nowrap;
 	}
 	.dock-status {
 		margin-left: auto;
