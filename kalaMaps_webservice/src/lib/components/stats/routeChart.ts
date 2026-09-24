@@ -130,10 +130,16 @@ function buildGrid(
  * the mask the prototype didn't need): a column with no mass at all — a data gap —
  * neither donates nor receives, so gaps stay honest instead of smearing. The
  * kernel is renormalized over the surviving taps, so mass doesn't fade at gap
- * edges. Fold mode is deliberately NOT smoothed: 15 s bins are the resolution
- * the binsweep chose, and blurring the minute axis eats the Takt peaks.
+ * edges. Folds are smoothed only on request (off by default): 15 s bins are the
+ * resolution the binsweep chose, and blurring the minute axis eats the Takt
+ * peaks. wrapRows makes the value axis circular, for a clock face.
  */
-export function gaussianSmoothMasked(grid: Grid, sigmaRow: number, sigmaCol: number): Grid {
+export function gaussianSmoothMasked(
+	grid: Grid,
+	sigmaRow: number,
+	sigmaCol: number,
+	wrapRows = false
+): Grid {
 	const { nCols, nRows } = grid;
 	const kernel = (sigma: number): Float64Array => {
 		const radius = Math.max(1, Math.ceil(3 * sigma));
@@ -182,8 +188,9 @@ export function gaussianSmoothMasked(grid: Grid, sigmaRow: number, sigmaCol: num
 			let acc = 0;
 			let wsum = 0;
 			for (let i = -rr; i <= rr; i++) {
-				const rrow = r + i;
-				if (rrow < 0 || rrow >= nRows) continue;
+				let rrow = r + i;
+				if (wrapRows) rrow = (rrow + nRows) % nRows;
+				else if (rrow < 0 || rrow >= nRows) continue;
 				const w = kr[i + rr];
 				acc += w * mid[rrow * nCols + c];
 				wsum += w;

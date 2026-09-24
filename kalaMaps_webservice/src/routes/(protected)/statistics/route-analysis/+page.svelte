@@ -173,6 +173,7 @@
 	};
 	let hour: number | null = null; // speed mode only; null = all-time
 	let smooth = true; // speed mode: POC's gaussian display smoothing (masked)
+	let foldSmooth = false; // folds: the same smoothing, circular in time, off by default
 	let hoverKm: number | null = null; // chart hover -> map marker + chart guide
 	let stats: RouteStatsResponse | null = null;
 	let statsLoading = false;
@@ -601,7 +602,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, hoverKm, hoverFoldY);
+		(smooth, foldSmooth, hoverKm, hoverFoldY);
 		drawChart();
 	}
 
@@ -663,9 +664,10 @@
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		const routeKm = route.distanceKm;
-		// Fold stays raw: the POC only smoothed the speed grid. The bake (row flip,
-		// turbo, background for an empty bin) is bakeStrip, shared with the fly-by.
-		const grid = buildFoldGrid(stats.positions, stats.n_bins, routeKm);
+		// The bake (row flip, turbo, background for an empty bin) is bakeStrip,
+		// shared with the fly-by. The hover tip reads the raw bins either way.
+		const raw = buildFoldGrid(stats.positions, stats.n_bins, routeKm);
+		const grid = foldSmooth ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
 		const off = bakeStrip(grid);
 		// Upscaling: crisp cell blocks; downscaling: average so rows aren't dropped.
 		ctx.imageSmoothingEnabled = plotW < grid.nCols || plotH < grid.nRows;
@@ -984,6 +986,14 @@
 					on:click={() => (smooth = !smooth)}
 					title="Gaussian display smoothing (data gaps stay unsmoothed)"
 					>{$isMobile ? 'Smooth' : `Smooth ${smooth ? 'on' : 'off'}`}</button
+				>
+			{:else}
+				<button
+					class="btn"
+					class:active={foldSmooth}
+					on:click={() => (foldSmooth = !foldSmooth)}
+					title="Gaussian display smoothing over one bin, wrapping around the clock (data gaps stay unsmoothed)"
+					>{$isMobile ? 'Smooth' : `Smooth ${foldSmooth ? 'on' : 'off'}`}</button
 				>
 			{/if}
 		{/if}

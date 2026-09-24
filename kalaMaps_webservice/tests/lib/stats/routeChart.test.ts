@@ -172,4 +172,14 @@ describe('gaussianSmoothMasked', () => {
 		expect(out.values[0 * 5 + 0]).toBeCloseTo(out.values[2 * 5 + 0], 6);
 		expect(out.values[0 * 5 + 0]).toBeLessThan(out.values[1 * 5 + 0]);
 	});
+
+	it('wrapRows carries mass across the top/bottom edge, as on a clock face', () => {
+		// 1 col × 6 rows, mass in the last row only.
+		const g: Grid = { values: new Float32Array([0, 0, 0, 0, 0, 1]), nCols: 1, nRows: 6 };
+		const open = gaussianSmoothMasked(g, 1, 1);
+		const wrapped = gaussianSmoothMasked(g, 1, 1, true);
+		expect(open.values[0]).toBe(0);
+		expect(wrapped.values[0]).toBeGreaterThan(0);
+		expect(wrapped.values[0]).toBeCloseTo(wrapped.values[4], 6);
+	});
 });
