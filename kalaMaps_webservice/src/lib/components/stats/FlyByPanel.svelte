@@ -345,27 +345,32 @@
 		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(speedKmh));
 		ctx.stroke();
 
-		if (hasCursor) {
-			ctx.fillStyle = '#fff';
-			ctx.beginPath();
-			ctx.arc(X(shownKm), Y(speedKmh), 4.5, 0, Math.PI * 2);
-			ctx.fill();
-			ctx.strokeStyle = 'rgba(0,0,0,.8)';
-			ctx.lineWidth = 1.2;
-			ctx.stroke();
+		// The device's own speed as a dot and, beside it on a backing so the heatmap
+		// cannot hide it, a label.
+		const g = ctx;
+		const speedDot = (km: number, kmh: number) => {
+			g.fillStyle = '#fff';
+			g.beginPath();
+			g.arc(X(km), Y(kmh), 4.5, 0, Math.PI * 2);
+			g.fill();
+			g.strokeStyle = 'rgba(0,0,0,.8)';
+			g.lineWidth = 1.2;
+			g.stroke();
+			const label = `${Math.round(kmh)} km/h`;
+			g.font = '600 12px system-ui, sans-serif';
+			const lw = g.measureText(label).width + 8;
+			const lx = X(km) + 8 + lw > px + pw ? X(km) - 8 - lw : X(km) + 8;
+			const ly = Math.max(py, Math.min(py + ph - 16, Y(kmh) - 8));
+			g.fillStyle = 'rgba(20,20,20,0.8)';
+			g.fillRect(lx, ly, lw, 16);
+			g.fillStyle = '#fff';
+			g.textAlign = 'left';
+			g.textBaseline = 'middle';
+			g.fillText(label, lx + 4, ly + 8);
+		};
 
-			// The device's own speed beside the dot, on a backing so the heatmap under it cannot hide it.
-			const label = `${Math.round(speedKmh)} km/h`;
-			ctx.font = '600 12px system-ui, sans-serif';
-			const lw = ctx.measureText(label).width + 8;
-			const lx = X(shownKm) + 8 + lw > px + pw ? X(shownKm) - 8 - lw : X(shownKm) + 8;
-			const ly = Math.max(py, Math.min(py + ph - 16, Y(speedKmh) - 8));
-			ctx.fillStyle = 'rgba(20,20,20,0.8)';
-			ctx.fillRect(lx, ly, lw, 16);
-			ctx.fillStyle = '#fff';
-			ctx.textAlign = 'left';
-			ctx.textBaseline = 'middle';
-			ctx.fillText(label, lx + 4, ly + 8);
+		if (hasCursor) {
+			speedDot(shownKm, speedKmh);
 
 			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
 			ctx.lineWidth = 1;
@@ -383,6 +388,7 @@
 			ctx.lineTo(X(hoverKm), py + ph);
 			ctx.stroke();
 			ctx.setLineDash([]);
+			if (hoverKmh != null) speedDot(hoverKm, hoverKmh);
 		}
 
 		ctx.strokeStyle = '#555';
@@ -420,7 +426,8 @@
 			{ v: topKmh, c: '#6b7280', w: false }
 		];
 		// The device's speed before the corridor's p50: on a collision it is the one kept.
-		if (speedKmh > 0) marks.push({ v: speedKmh, c: '#ffffff', w: true });
+		const ownKmh = hasCursor ? speedKmh : (hoverKmh ?? 0);
+		if (ownKmh > 0) marks.push({ v: ownKmh, c: '#ffffff', w: true });
 		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
 
 		// Earlier in the list wins a collision: 0 and topKmh are the scale and must stay.
@@ -518,6 +525,22 @@
 	});
 
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
+	// Without a cursor the whole trail is drawn, so the pointer reads it too.
+	$: hoverKmh = positionKm == null && hoverKm != null ? trailKmhAt(trail, hoverKm) : null;
+
+	/** Trail speed at `km`, linear between the two fixes around it; null off its ends. */
+	function trailKmhAt(t: { km: number; kmh: number }[], km: number): number | null {
+		if (t.length < 2 || km < t[0].km || km > t[t.length - 1].km) return null;
+		let lo = 0;
+		let hi = t.length - 1;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if (t[mid].km <= km) lo = mid;
+			else hi = mid;
+		}
+		const d = t[hi].km - t[lo].km;
+		return d > 0 ? t[lo].kmh + ((km - t[lo].km) / d) * (t[hi].kmh - t[lo].kmh) : t[lo].kmh;
+	}
 </script>
 
 <div class="flyby" class:fill bind:this={wrap}>
@@ -537,6 +560,9 @@
 	{#if hoverKm != null && hoverCol != null && corridor}
 		<div class="tip">
 			<b>{hoverKm.toFixed(2)} km</b>
+			{#if hoverKmh != null}
+				<span class="k">trip</span> <b>{hoverKmh.toFixed(0)}</b> km/h ·
+			{/if}
 			{#if corridor.stats.n[hoverCol] > 0}
 				<span class="k">p10/p50/p90</span>
 				<b
