@@ -657,7 +657,7 @@
 			bind:offsetWidth={tipW}
 			bind:offsetHeight={tipH}
 		>
-			{#if hoverKmh != null}<b>{hoverKmh.toFixed(0)} km/h</b> ·{/if}
+			{#if hoverV != null}<b>{hoverV.toFixed(0)} km/h</b> ·{/if}
 			{#if hoverTs != null}<b>{new Date(hoverTs).toLocaleTimeString('en-GB')}</b> ·{/if}
 			{hoverKm.toFixed(2)} km
 			<span class="k"
