@@ -45,8 +45,11 @@
 	/** Take the height of the slot instead of `height`: on a phone the fixed
 	    box leaves most of the screen empty. */
 	export let fill = false;
-	/** A click (not a drag) on the plot, at this km. */
-	export let onpick: ((km: number) => void) | null = null;
+	/**
+	 * Press and drag on the plot: the km under the pointer, `start` on the press.
+	 * With it set, a plain drag scrubs and Shift+drag pans a zoomed chart.
+	 */
+	export let onpick: ((km: number, start: boolean) => void) | null = null;
 
 	const ML = 46;
 	const MR = 14;
@@ -508,7 +511,8 @@
 			return;
 		}
 		ptr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
-		hoverKm = kmAt(e);
+		hoverKm = kmAt(e, scrubbing);
+		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
 		hoverV = w < 0 || w > 1 ? null : topKmh * (1 - w);
 	}
@@ -553,29 +557,26 @@
 		view = clampView(at - u * span, at - u * span + span);
 	}
 
-	/** Pointer travel under which a press counts as a click, px. */
-	const CLICK_SLOP_PX = 4;
-	let press: { x: number; y: number } | null = null;
+	let scrubbing = false;
 
-	function onUp(e: PointerEvent) {
-		drag = null;
-		const p = press;
-		press = null;
-		if (!p || !onpick || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return;
-		const km = kmAt(e);
-		if (km != null) onpick(km);
-	}
-
-	/** The km under a pointer event, null outside the plot. */
-	function kmAt(e: PointerEvent): number | null {
+	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
+	function kmAt(e: PointerEvent, clamp = false): number | null {
 		if (!canvas) return null;
 		const r = canvas.getBoundingClientRect();
-		const u = (e.clientX - r.left - ML) / (r.width - ML - MR);
+		let u = (e.clientX - r.left - ML) / (r.width - ML - MR);
+		if (clamp) u = Math.max(0, Math.min(1, u));
 		return u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
 	}
 
 	function onDown(e: PointerEvent) {
-		press = { x: e.clientX, y: e.clientY };
+		if (onpick && !e.shiftKey) {
+			const km = kmAt(e);
+			if (km == null) return;
+			scrubbing = true;
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+			onpick(km, true);
+			return;
+		}
 		if (!view || positionKm != null) return;
 		drag = { x: e.clientX, k0: view[0], k1: view[1] };
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -640,8 +641,8 @@
 		on:pointermove={onMove}
 		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
 		on:pointerdown={onDown}
-		on:pointerup={onUp}
-		on:pointercancel={() => ((drag = null), (press = null))}
+		on:pointerup={() => ((drag = null), (scrubbing = false))}
+		on:pointercancel={() => ((drag = null), (scrubbing = false))}
 		on:wheel|nonpassive={onWheel}
 		on:dblclick={() => (view = null)}
 	></canvas>
@@ -702,6 +703,7 @@
 	}
 	canvas {
 		display: block;
+		touch-action: none;
 		width: 100%;
 		border-radius: 4px;
 		background: #1e1e1e;

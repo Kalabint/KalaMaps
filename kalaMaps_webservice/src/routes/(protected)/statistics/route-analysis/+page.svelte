@@ -530,17 +530,20 @@
 	let foldTipH = 0;
 	$: foldTipAt = tipPlacement(chartPtr.x, chartPtr.y, foldTipW, foldTipH, chartPtr.w, chartPtr.h);
 	function onChartMove(e: PointerEvent) {
-		hoverKm = chartKmFromEvent(e);
+		hoverKm = chartKmFromEvent(e, foldScrub);
+		if (foldScrub && hoverKm !== null) pickKm(hoverKm, false);
 		hoverFoldY = chartYFromEvent(e);
 		const r = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
 		chartPtr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
 	}
 
-	function chartKmFromEvent(e: MouseEvent): number | null {
+	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
+	function chartKmFromEvent(e: PointerEvent, clamp = false): number | null {
 		if (!chartCanvas || !route) return null;
 		const rect = chartCanvas.getBoundingClientRect();
 		const plotW = rect.width - CHART_ML - CHART_MR;
-		const px = e.clientX - rect.left - CHART_ML;
+		let px = e.clientX - rect.left - CHART_ML;
+		if (clamp) px = Math.max(0, Math.min(plotW, px));
 		if (plotW <= 0 || px < 0 || px > plotW) return null;
 		return (px / plotW) * route.distanceKm;
 	}
@@ -594,31 +597,30 @@
 				? kmAtTs(trip.timeline, $analysisCursor.ts)
 				: null
 			: null;
-	$: cursorKm =
-		source === 'live' ? ($fly.corridor ? $fly.positionKm : null) : (drivenKm ?? pickedKm);
+	$: cursorKm = source === 'live' ? ($fly.corridor ? $fly.positionKm : null) : (drivenKm ?? null);
 	$: cursorKmh =
 		source === 'live'
 			? $fly.speedKmh
-			: cursorKm == null
-				? 0
-				: source === 'trip' && trip
-					? speedAtKm(trip.trail, cursorKm)
-					: panelGapSpeed.length
-						? speedAtKm(panelGapSpeed, cursorKm)
-						: 0;
+			: drivenKm != null && trip
+				? speedAtKm(trip.trail, drivenKm)
+				: 0;
 
-	// ── Chart click: the cursor goes there and the map follows it ────────────────
+	// ── Press or drag on a chart: the map follows that point ─────────────────────
 	// Same camera session as a followed device (ViewportManager): eased recenter,
-	// gesture yield and resume, heading rotation when the map is tilted.
+	// gesture yield and resume, heading rotation when the map is tilted. The chart
+	// itself does not move.
 	let viewport: ViewportManager | null = null;
 	let pickedKm: number | null = null;
 	let pickFollow = false;
-	/** Half the path span the heading at the cursor is taken over, km. */
+	/** Half the path span the heading at the point is taken over, km. */
 	const HEADING_SPAN_KM = 0.03;
+	/** The map marker and the camera target: the chart cursor, else the picked point. */
+	$: markerKm = cursorKm ?? pickedKm;
 
-	function pickKm(km: number) {
+	function pickKm(km: number, start: boolean) {
 		if (source === 'live' || !activeCoords) return;
 		pickedKm = km;
+		if (!start) return;
 		pickFollow = true;
 		viewport?.beginFollow(pickTarget);
 	}
@@ -631,17 +633,25 @@
 	}
 
 	function pickTarget(): FollowSample | null {
-		if (cursorKm == null || !activeCoords || !activeCum) return null;
-		const [lng, lat] = pointAtKm(activeCoords, activeCum, cursorKm);
-		const a = pointAtKm(activeCoords, activeCum, cursorKm - HEADING_SPAN_KM);
-		const b = pointAtKm(activeCoords, activeCum, cursorKm + HEADING_SPAN_KM);
+		const km = markerKm;
+		if (km == null || !activeCoords || !activeCum) return null;
+		const [lng, lat] = pointAtKm(activeCoords, activeCum, km);
+		const a = pointAtKm(activeCoords, activeCum, km - HEADING_SPAN_KM);
+		const b = pointAtKm(activeCoords, activeCum, km + HEADING_SPAN_KM);
 		return {
 			latitude: lat,
 			longitude: lng,
 			course: bearingBetween(a[1], a[0], b[1], b[0]),
-			speed: cursorKmh
+			speed:
+				source === 'trip' && trip
+					? speedAtKm(trip.trail, km)
+					: panelGapSpeed.length
+						? speedAtKm(panelGapSpeed, km)
+						: 0
 		};
 	}
+
+	let foldScrub = false;
 	$: panelTrail = source === 'live' ? $fly.trail : source === 'trip' && trip ? trip.trail : [];
 	// Planned route: OSRM's speed per segment, placed at the segment's midpoint km.
 	// activeCoords is routeInfo[0].coords, so segment i spans activeCum[i]..[i + 1].
@@ -708,7 +718,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, cursorKm);
+		(smooth, foldSmooth, hoverKm, hoverFoldY);
 		drawChart();
 	}
 
@@ -826,33 +836,23 @@
 		ctx.fillText(axis.title, 0, 0);
 		ctx.restore();
 
-		// Cursor: solid, as on the speed chart.
-		if (cursorKm != null) {
-			const cx = x(Math.min(cursorKm, routeKm));
-			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-			ctx.beginPath();
-			ctx.moveTo(cx, mT);
-			ctx.lineTo(cx, mT + plotH);
-			ctx.stroke();
-		}
-
-		// Hover guide: dashed lines + km label at the hovered distance.
+		// Hover guide: vertical line + km label at the hovered distance.
 		if (hoverKm !== null) {
 			const gx = x(Math.min(hoverKm, routeKm));
-			ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-			ctx.setLineDash([2, 3]);
+			ctx.strokeStyle = 'rgba(255,255,255,0.85)';
 			ctx.beginPath();
 			ctx.moveTo(gx, mT);
 			ctx.lineTo(gx, mT + plotH);
 			ctx.stroke();
 			if (hoverFoldY !== null) {
 				const gy = mT + plotH * (1 - hoverFoldY);
+				ctx.setLineDash([2, 3]);
 				ctx.beginPath();
 				ctx.moveTo(mL, gy);
 				ctx.lineTo(mL + plotW, gy);
 				ctx.stroke();
+				ctx.setLineDash([]);
 			}
-			ctx.setLineDash([]);
 			ctx.fillStyle = '#fff';
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
@@ -870,8 +870,8 @@
 	// engine holds and nothing else has, and the two cursors. The cursors are the
 	// point of the page, tying a place in the chart to a place on the map.
 	$: cursorPoint =
-		activeCoords && activeCum && cursorKm != null
-			? pointAtKm(activeCoords, activeCum, cursorKm)
+		activeCoords && activeCum && markerKm != null
+			? pointAtKm(activeCoords, activeCum, markerKm)
 			: null;
 	// The trip line's own vertices sit at z=1, so a marker at ground level loses
 	// the depth test to it whatever the layer order says.
@@ -1067,10 +1067,15 @@
 				bind:this={chartCanvas}
 				class="chart-canvas"
 				on:pointermove={onChartMove}
-				on:click={(e) => {
+				on:pointerdown={(e) => {
 					const km = chartKmFromEvent(e);
-					if (km !== null) pickKm(km);
+					if (km === null) return;
+					foldScrub = true;
+					e.currentTarget.setPointerCapture(e.pointerId);
+					pickKm(km, true);
 				}}
+				on:pointerup={() => (foldScrub = false)}
+				on:pointercancel={() => (foldScrub = false)}
 				on:pointerleave={() => ((hoverKm = null), (hoverFoldY = null))}
 			></canvas>
 			{#if foldCell && hoverKm !== null}
@@ -1437,6 +1442,7 @@
 	}
 	.chart-canvas {
 		display: block;
+		touch-action: none;
 		width: 100%;
 		height: 100%;
 		border-radius: 4px;
