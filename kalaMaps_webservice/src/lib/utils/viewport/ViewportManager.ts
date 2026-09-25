@@ -74,8 +74,9 @@ export interface ViewportManagerOptions {
  * - /map's session is driven by the followDevice store (subscription below).
  *
  * Disengage is two-tier, uniform for all consumers: a casual gesture
- * (pan/drag/rotate/zoom) yields and follow auto-resumes 2 s after it ends
- * (deliberate); a double-click disengages permanently until re-engaged.
+ * (pan/drag/rotate/zoom) yields and follow auto-resumes 2 s after it ends,
+ * except a transient session, which ends with the gesture; a double-click
+ * disengages permanently until re-engaged.
  *
  * Engaging and resuming both run an eased recenter that re-aims at the live target
  * every frame (so it converges even when the target is moving at 60x playback), and
@@ -96,6 +97,7 @@ export class ViewportManager {
 	private pendingUrlSync: Partial<ViewState> | null = null;
 	private resumeFollowTimeout: ReturnType<typeof setTimeout> | null = null;
 	private lastInteractionEndMs = 0;
+	private transientFollow = false;
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
@@ -172,11 +174,16 @@ export class ViewportManager {
 	 * only (still engage-once). Playback needs it: the configured floor is tuned
 	 * for a live feed at real speed and is far too tight once the ×-chip multiplies
 	 * the ground speed.
+	 *
+	 * `transient`: engages without the post-gesture cooldown and ends when a map
+	 * gesture ends, instead of resuming.
 	 */
-	public beginFollow(source?: FollowSource, engageZoomMin?: number): void {
+	public beginFollow(source?: FollowSource, engageZoomMin?: number, transient = false): void {
 		this.endFollow();
 		this.followSource = source ?? null;
 		this.followActive = true;
+		this.transientFollow = transient;
+		if (transient) this.lastInteractionEndMs = 0;
 		this.state = ViewportState.FOLLOWING;
 		this.pendingEngageZoom = engageZoomMin ?? this.opts.engageZoomMin;
 		this.followRaf = requestAnimationFrame(this.followTick);
@@ -191,6 +198,7 @@ export class ViewportManager {
 		const wasActive = this.followActive;
 		this.followActive = false;
 		this.followSource = null;
+		this.transientFollow = false;
 		this.storeDriven = false;
 		this.engine.reset();
 		this.resetFollowSmoothing();
@@ -553,6 +561,7 @@ export class ViewportManager {
 		console.log('[ViewportManager] user interaction ended');
 		this.lastInteractionEndMs = Date.now();
 		this.state = ViewportState.IDLE;
+		if (this.transientFollow) this.endFollow();
 
 		if (this.resumeFollowTimeout) {
 			clearTimeout(this.resumeFollowTimeout);

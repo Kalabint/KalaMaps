@@ -622,7 +622,7 @@
 		pickedKm = km;
 		if (!start) return;
 		pickFollow = true;
-		viewport?.beginFollow(pickTarget);
+		viewport?.beginFollow(pickTarget, undefined, true);
 	}
 
 	function dropPick() {
