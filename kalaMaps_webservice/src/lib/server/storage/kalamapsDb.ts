@@ -412,13 +412,16 @@ export async function resolvePrunedTier(
  */
 export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	text: string,
-	params?: unknown[]
+	params?: unknown[],
+	/** jit: false sets `jit = off` for this query only. */
+	opts: { jit?: boolean } = {}
 ): Promise<pg.QueryResult<R>> {
 	const pool = await getAppPool();
 	const client = await pool.connect();
 	try {
 		await client.query('BEGIN');
 		await client.query("SET LOCAL statement_timeout = '30s'");
+		if (opts.jit === false) await client.query('SET LOCAL jit = off');
 		// work_mem is no longer bumped per-query. It's a role-level default
 		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
 		// dedup sort inherits a budget large enough not to spill — and so does every

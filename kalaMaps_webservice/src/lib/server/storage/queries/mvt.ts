@@ -20,7 +20,8 @@ import { mvtConfig } from '$lib/server/config';
  *   $6 t_start, $7 t_end  timestamptz
  *   $8 tolerance       float (snap grid size, pre-computed = distance_m × factor)
  *
- * Returns one row: { mvt, count_before_thinning, count_after_thinning }.
+ * Returns one row: { mvt }. Each CTE is referenced once, so the planner inlines them
+ * all into one pipeline; run it with JIT off (kmQueryLong `jit: false`).
  */
 export function buildPrunedMvtQuery(level: number): string {
 	// level originates from a DB smallint via resolvePrunedTier; assert it is a
@@ -39,6 +40,7 @@ export function buildPrunedMvtQuery(level: number): string {
             SELECT
                 p.server_id,
                 p.deviceid,
+                p.id,
                 p.geom,
                 extract(epoch from p.fixtime)::integer AS "timestamp",
                 p.speed::float,
@@ -58,7 +60,7 @@ export function buildPrunedMvtQuery(level: number): string {
         ),
         ranked AS (
             SELECT *,
-                ROW_NUMBER() OVER (PARTITION BY server_id, deviceid, snapped_geom ORDER BY "timestamp" DESC) AS rn
+                ROW_NUMBER() OVER (PARTITION BY server_id, deviceid, snapped_geom ORDER BY "timestamp" DESC, id DESC) AS rn
             FROM snapped
         ),
         filtered AS (
@@ -81,8 +83,6 @@ export function buildPrunedMvtQuery(level: number): string {
             FROM filtered, bounds
         )
         SELECT
-            (SELECT ST_AsMVT(mvt_geom.*, 'base_features', ${mvtConfig.extent}) FROM mvt_geom) AS mvt,
-            (SELECT count(*) FROM transformed)::integer AS count_before_thinning,
-            (SELECT count(*) FROM filtered)::integer AS count_after_thinning;
+            (SELECT ST_AsMVT(mvt_geom.*, 'base_features', ${mvtConfig.extent}) FROM mvt_geom) AS mvt;
     `;
 }

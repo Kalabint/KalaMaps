@@ -74,32 +74,22 @@ export async function GET(event: RequestEvent) {
 		// Tile(D1) u Tile(D2). Each device needs its own budget share and its own literal
 		// d_log2 (a UNION branch per device keeps the per-tier partial GiST matching).
 		// Not built yet.
-		const result = await kmQueryLong(buildPrunedMvtQuery(level), [
-			z,
-			x,
-			y,
-			serverIds,
-			deviceIds,
-			t_start.toISOString(),
-			t_end.toISOString(),
-			tolerance
-		]);
+		const result = await kmQueryLong(
+			buildPrunedMvtQuery(level),
+			[z, x, y, serverIds, deviceIds, t_start.toISOString(), t_end.toISOString(), tolerance],
+			{ jit: false }
+		);
 
 		if (result.rows.length === 0) {
-			logger.warn('MVT query returned no rows, expected one row with counts/mvt.');
+			logger.warn('MVT query returned no rows, expected one row with mvt.');
 			return new Response(null, { status: 204 });
 		}
 
 		const row = result.rows[0];
 		const mvtData = row.mvt;
-		const countBefore = row.count_before_thinning || 0;
-		const countAfter = row.count_after_thinning || 0;
 
-		logger.info('Thinning results:', {
+		logger.info('MVT tile:', {
 			tile: { z, x, y },
-			countBefore,
-			countAfter,
-			thinnedCount: countBefore - countAfter,
 			source: SOURCE_TABLE,
 			lodUsed: level,
 			servers: [...new Set(serverIds)],
