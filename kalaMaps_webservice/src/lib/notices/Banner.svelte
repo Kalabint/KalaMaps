@@ -1,9 +1,17 @@
 <script lang="ts">
-	import { activeNotice } from './store';
+	import { activeNotice, type AppNotice } from './store';
+
+	/** Hidden by a double-click until it is raised again (a raise is a new object). */
+	let hidden: AppNotice | null = null;
 </script>
 
-{#if $activeNotice}
-	<div class="notice-banner {$activeNotice.severity}" role="alert">
+{#if $activeNotice && $activeNotice !== hidden}
+	<div
+		class="notice-banner {$activeNotice.severity}"
+		role="alert"
+		title="Double-click to hide"
+		on:dblclick={() => (hidden = $activeNotice)}
+	>
 		<span class="message">{$activeNotice.message}</span>
 		{#if $activeNotice.action}
 			<a class="action" href={$activeNotice.action.href} data-sveltekit-reload>
