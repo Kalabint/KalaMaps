@@ -1,7 +1,9 @@
 <!-- Trip Replay page -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { beforeNavigate } from '$app/navigation';
+	import { page } from '$app/stores';
 	import maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -19,6 +21,7 @@
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
+	import { urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
@@ -73,12 +76,45 @@
 		}
 	}
 
+	// ── Linked trip ───────────────────────────────────────────────────────────
+	/**
+	 * A trip picked on the map page (PointRoutePanel) links here carrying the
+	 * three things loadAll needs, so it opens instead of the user hunting for it
+	 * again in the device and date pickers.
+	 *
+	 * Resolved at init, not in onMount: DatePanel copies t_start/t_end into its own
+	 * $state when it is created, which happens before the parent's onMount, and its
+	 * $effect pushes that copy straight back. Setting the dates afterwards loaded
+	 * the right trip but left the pickers reading today, so a second Load Trip
+	 * fetched a different window than the one on screen.
+	 *
+	 * Read through $page rather than window.location so the server render and the
+	 * hydrated client agree. The device is checked against the authorized list: the
+	 * API would reject a foreign id anyway, but selecting one would leave the
+	 * picker naming a device this user cannot see.
+	 */
+	const tripUrl = urlSlice('trip');
+	function linkedTrip(): { key: string; from: Date; to: Date } | null {
+		const { device: key, from, to } = tripUrl.read(get(page).url);
+		if (!key || !from || !to) return null;
+		const ref = parseDeviceRefKey(key);
+		if (!ref || !data.devices.some((d) => d.serverId === ref.serverId && d.id === ref.deviceId))
+			return null;
+		const t0 = new Date(from);
+		const t1 = new Date(to);
+		if (isNaN(t0.getTime()) || isNaN(t1.getTime()) || t1 <= t0) return null;
+		return { key, from: t0, to: t1 };
+	}
+	const linked = linkedTrip();
+
 	// ── Device / date selection ───────────────────────────────────────────────
 	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
 	// two servers stays distinct; the API gets ?server= plus the numeric id.
-	let selectedDeviceKey: string | null = data.devices[0]
-		? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
-		: null;
+	let selectedDeviceKey: string | null =
+		linked?.key ??
+		(data.devices[0]
+			? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
+			: null);
 
 	// Devices grouped under their server, for the dropdown's <optgroup>s.
 	$: deviceGroups = [...groupDevicesByServer(data.devices).entries()]
@@ -91,8 +127,9 @@
 	}
 
 	const _today = new Date();
-	let tStart: Date = new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
-	let tEnd: Date = new Date();
+	let tStart: Date =
+		linked?.from ?? new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
+	let tEnd: Date = linked?.to ?? new Date();
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
@@ -162,6 +199,12 @@
 		try {
 			const pos = await loader.loadOverview(tStart, tEnd);
 			if (pos === null) return; // superseded by a newer load
+			// The loaded window is the page's link: reopen, send, or open in route analysis.
+			tripUrl.write({
+				device: selectedDeviceKey,
+				from: tStart.toISOString(),
+				to: tEnd.toISOString()
+			});
 			currentIndex = 0;
 			playheadTs = pos[0]?.ts ?? 0;
 			clock.seek(playheadTs);
@@ -174,6 +217,12 @@
 			loading = false;
 		}
 	}
+
+	// The device and the window are already set from the link at init; the load is
+	// the one part that has to wait for the map and the loader to exist.
+	onMount(() => {
+		if (linked) void loadAll();
+	});
 
 	function mapZoom(): number {
 		return map?.getZoom() ?? 14;
@@ -593,7 +642,7 @@
 				</div>
 
 				<div class="date-panel-wrap">
-					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} />
+					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} inline />
 				</div>
 
 				<button
@@ -804,12 +853,6 @@
 	.date-panel-wrap {
 		position: relative;
 		margin-bottom: 10px;
-	}
-	.date-panel-wrap :global(.date-panel) {
-		position: static !important;
-		width: 100% !important;
-		box-shadow: none !important;
-		border-radius: 4px !important;
 	}
 
 	.load-btn {

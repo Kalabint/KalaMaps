@@ -27,7 +27,7 @@ export const STATS_TOOLS: StatsTool[] = [
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',
-		desc: 'Speed and timing along a route'
+		desc: 'Speed heatmap along a route'
 	}
 ];
 

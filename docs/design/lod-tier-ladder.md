@@ -1,4 +1,4 @@
-# LOD tier ladder — threshold-keyed, one tier per zoom
+# LOD tier ladder: threshold-keyed, one tier per zoom
 
 Owner of: `km_tiers`, `km_pruned.d_log2`/`t_log2`, the per-tier partial GiST
 indexes, and the zoom→tier pick. Supersedes the 9-tier pyramid, which was seeded
@@ -8,8 +8,9 @@ in three places (`pruner/schema.sql`, `pruner/pruner.py`, `kalamapsDb.ts`).
 
 **1. Levels 0 and 1 each spanned a run of zooms; levels 2–5 spanned one.**
 Level 1 (1024 m) served z5–z8, so across z8→z6 the bbox grew 16× while the
-threshold stayed put. Warm, 12-tile viewport over Zurich, large pruned
-corpus (`bench_viewport`, each combination run twice, first discarded):
+threshold stayed put. Warm, 12-tile viewport over Zurich, 714.5 M-row synthetic
+corpus (worldwide OSM geometry loaded into `km_pruned`)
+(`bench_viewport`, each combination run twice, first discarded):
 
 | z | tier | viewport ms | worst tile ms | features |
 |---|---|---|---|---|
@@ -20,11 +21,11 @@ corpus (`bench_viewport`, each combination run twice, first discarded):
 | 6 | 1 (1024 m) | **121,200** | 25,777 | 823,194 |
 
 Serving those two zooms from level 0 instead measures 1,198 ms (z7) and
-2,313 ms (z6) — the scan is the cost, not the geometry. At z6 the 1024 m tier is
+2,313 ms (z6); the scan is the cost, not the geometry. At z6 the 1024 m tier is
 0.84 screen px, and the worst tile sits 4 s under the 30 s `statement_timeout`.
 
 **2. `d_level` named a rank.** Inserting a tier renumbered every finer one,
-invalidating all nine `WHERE d_level <= N` partial-index predicates — a full
+invalidating all nine `WHERE d_level <= N` partial-index predicates, a full
 rebuild, though `assign_levels` only recomputes the coarse end.
 
 ## The ladder
@@ -50,7 +51,7 @@ already followed. Key is `log2(distance_m)`, so **coarse is the high number**.
 
 Stored as the exponent, not the metres: `smallint` does not hold 32768.
 
-The subset property inverts with the key — `{d_log2 >= L} ⊆ {d_log2 >= L-1}` —
+The subset property inverts with the key (`{d_log2 >= L} ⊆ {d_log2 >= L-1}`)
 so the MVT predicate, the partial-index predicates, the `queryLodTrack`
 step-down (now counting *up*) and `_smoketest.py`'s assertion all flip together.
 
@@ -58,7 +59,7 @@ step-down (now counting *up*) and `_smoketest.py`'s assertion all flip together.
 
 `assign_levels` runs the dither chain finest→coarsest, each tier decimating the
 previous survivor set, so inserting above 1024 m leaves every set at 1024 m and
-finer bit-identical. Only the insertion point and above are recomputed —
+finer bit-identical. Only the insertion point and above are recomputed
 in `km_pruned`.
 
 | | rank-keyed | threshold-keyed |
@@ -71,8 +72,8 @@ Removal is symmetric: drop that tier's index, remap its rows to the next finer
 value, rebuild only the coarser ones.
 
 **The cheapness is one-directional.** Extending *finer* than the current finest
-needs no rename — the key just continues down (2 = 4 m, 1 = 2 m, and `smallint`
-reaches −32768 for sub-metre) — but it is a full reprune. The chain starts every
+needs no rename; the key just continues down (2 = 4 m, 1 = 2 m, and `smallint`
+reaches −32768 for sub-metre), but it is a full reprune. The chain starts every
 point at the finest tier and decimates upward, so a new bottom step feeds every
 coarser step a different input. Measured on a 4,000-fix synthetic run at 5 m
 spacing, adding a 4 m tier moved **2,918 of 4,000 points** and shifted every
@@ -83,14 +84,16 @@ Reported `accuracy` in `km_pruned` is median 5.0 m, p90 19.0 m (2 % sample), so 
 ## `t_log2` carries the *distance* key
 
 The time ladder repeats 64 min across five tiers, so `log2(time_min)` is not
-unique and cannot identify one. `t_log2` therefore holds the tier's `log2_m` —
+unique and cannot identify one. `t_log2` therefore holds the tier's `log2_m`,
 which tier's cadence a dwell bead satisfies, not a time value.
 
 ## Migration
 
 `pruner/migrations/2026-08-05_tier_log2.sql` renames, remaps and rebuilds the
-indexes. It does **not** insert the four coarse tiers, and it does not reprune;
-8192 m covers z0–7 in the meantime — the measured fallback above.
+indexes. It does **not** insert the four coarse tiers and does not reprune;
+`pruner/reprune_coarse_tiers.py` does both, in one pass, and has been run
+(c171d56). `km_tiers` now carries the full 13-tier ladder above and
+every tier holds rows.
 
 **A `km_tiers` row is a promise that the tier holds rows.** Two readers break on
 an empty one, in opposite directions:
@@ -101,7 +104,7 @@ an empty one, in opposite directions:
   bracket ceiling, so it requires `min_zoom` to ascend. Parking an empty tier at
   a high `min_zoom` to dodge the first problem scrambles the bracket table;
   `zoomBracket` then returns 0 for every zoom and `LodTrackLoader.requestVisible`
-  early-returns, **silently disabling viewport refinement** — the track stays at
+  early-returns, **silently disabling viewport refinement**: the track stays at
   its coarse skeleton and no error is raised anywhere.
 
 So the tiers are inserted **with** the reprune that fills them, never before.

@@ -1,5 +1,6 @@
 import type { Handle, RequestEvent } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
+import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
 import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
 import { startDevicePoller } from '$lib/server/devicePoller';
@@ -52,7 +53,7 @@ function unauthorized(): Response {
 	});
 }
 
-export const handle: Handle = async ({ event, resolve }) => {
+const auth: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
 
 	if (isPublicRoute(url.pathname)) {
@@ -101,3 +102,35 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	return resolve(event);
 };
+
+/** Content types gzipped on the way out; binary and streamed types pass untouched. */
+const COMPRESSIBLE =
+	/^(application\/(json|javascript|xml|geo\+json)|text\/(?!event-stream)|image\/svg\+xml)/;
+/** Bytes below which gzip is skipped, when the length is known. */
+const MIN_GZIP_BYTES = 1024;
+
+const gzip: Handle = async ({ event, resolve }) => {
+	const res = await resolve(event);
+	const type = res.headers.get('content-type') ?? '';
+	const length = Number(res.headers.get('content-length') ?? Infinity);
+	if (
+		!res.body ||
+		event.request.method === 'HEAD' ||
+		res.headers.has('content-encoding') ||
+		!COMPRESSIBLE.test(type) ||
+		length < MIN_GZIP_BYTES ||
+		!/\bgzip\b/.test(event.request.headers.get('accept-encoding') ?? '')
+	)
+		return res;
+	const headers = new Headers(res.headers);
+	headers.set('content-encoding', 'gzip');
+	headers.delete('content-length');
+	headers.append('vary', 'Accept-Encoding');
+	return new Response(res.body.pipeThrough(new CompressionStream('gzip')), {
+		status: res.status,
+		statusText: res.statusText,
+		headers
+	});
+};
+
+export const handle = sequence(gzip, auth);

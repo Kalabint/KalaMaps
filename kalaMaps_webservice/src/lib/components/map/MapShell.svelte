@@ -17,7 +17,10 @@
 		initialViewState,
 		onmapready,
 		overlay,
-		children
+		children,
+		insetBottom = 0,
+		insetTop = 0,
+		insetLeft = 0
 	}: {
 		initialViewState: ViewInit;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -26,6 +29,11 @@
 		overlay?: Snippet<[maplibregl.Map | null]>;
 		/** Rendered outside the map container (sidebar, panels). */
 		children?: Snippet;
+		/** Pixels kept free below the map for a docked panel; the map resizes to what is left. */
+		insetBottom?: number;
+		/** Pixels kept free above and left of the map for a filter bar and a tool rail. */
+		insetTop?: number;
+		insetLeft?: number;
 	} = $props();
 
 	let mapContainer: HTMLDivElement;
@@ -50,8 +58,18 @@
 	});
 </script>
 
-<div class="page-container">
-	<div class="map-container" bind:this={mapContainer}>
+<div
+	class="page-container"
+	class:docked={insetBottom > 0}
+	class:framed={insetTop > 0 || insetLeft > 0}
+>
+	<div
+		class="map-container"
+		style:bottom="{insetBottom}px"
+		style:top="{insetTop}px"
+		style:left="{insetLeft}px"
+		bind:this={mapContainer}
+	>
 		{#if overlay}
 			{@render overlay(map)}
 		{/if}
@@ -75,6 +93,9 @@
 		position: absolute;
 		inset: 0;
 	}
+	.page-container.docked {
+		background: #111;
+	}
 
 	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the
 	   maplibre control containers clear of them. */
@@ -87,6 +108,21 @@
 		.map-container :global(.maplibregl-ctrl-bottom-right) {
 			bottom: 56px;
 		}
+		/* Docked: the map ends above the dock, clear of the BottomMenu. */
+		.docked .map-container :global(.maplibregl-ctrl-bottom-left),
+		.docked .map-container :global(.maplibregl-ctrl-bottom-right) {
+			bottom: 0;
+		}
+	}
+
+	/* Framed: the filter bar and the rail sit outside the map, so nothing overlaps its controls. */
+	.framed .map-container :global(.maplibregl-ctrl-top-left),
+	.framed .map-container :global(.maplibregl-ctrl-top-right) {
+		top: 0;
+	}
+	.framed .map-container :global(.maplibregl-ctrl-bottom-left) {
+		left: 0;
+		bottom: 0;
 	}
 
 	/* ≥1024px the scale lives bottom-left (mapInit) — clear of the floating

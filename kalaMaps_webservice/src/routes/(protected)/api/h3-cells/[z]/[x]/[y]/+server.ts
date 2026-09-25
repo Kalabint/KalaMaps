@@ -94,6 +94,11 @@ export async function GET(event: RequestEvent) {
 	const threshParam = parseFloat(url.searchParams.get('accel_thresh') ?? '2.5');
 	const accelThresh = Number.isFinite(threshParam) ? Math.max(0.5, Math.min(15, threshParam)) : 2.5;
 
+	// Density floor (fix count per cell). Cells thinner than this are single-pass noise at
+	// any zoom, so they are dropped HERE — never shipped to the browser to be filtered there.
+	const minNParam = parseInt(url.searchParams.get('min_n') ?? '5');
+	const minN = Number.isFinite(minNParam) ? Math.max(1, Math.min(1000, minNParam)) : 5;
+
 	if (collapse !== 'all') {
 		const maxBin = collapse === 'day' ? 23 : 167;
 		if (isNaN(timeBin) || timeBin < 0 || timeBin > maxBin)
@@ -286,7 +291,7 @@ export async function GET(event: RequestEvent) {
       (SELECT tdigest_percentile(t_d, 0.5) FROM (VALUES (td)) v(t_d))::float AS p50,
       (SELECT tdigest_percentile(t_d, 0.9) FROM (VALUES (td)) v(t_d))::float AS p90
     FROM ${fromCte}
-    WHERE n > 0
+    WHERE n >= ${minN}
   `;
 
 	const cacheControl = collapse === 'all' ? 'public, max-age=3600' : 'public, max-age=300';

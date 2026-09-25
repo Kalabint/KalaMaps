@@ -9,11 +9,11 @@ nav_order: 11
 What the on-map "future path" line is: a walk forward along the historical flow field held in
 `km_h3_agg`. Two modules, split so the algorithm can be run offline against the same data:
 
-- `future_position_stats/path_integrator.py` — the walk. Pure geometry plus a field accessor;
+- `future_position_stats/path_integrator.py`: the walk. Pure geometry plus a field accessor;
   no DB, no Flask.
-- `future_position_stats/flow_field.py` — the `km_h3_agg` read layer: res-12 directional flow
+- `future_position_stats/flow_field.py`: the `km_h3_agg` read layer: res-12 directional flow
   loaded in res-8 tiles, cached in-process.
-- `future_position_stats/bp_predict_path.py` — HTTP shape only.
+- `future_position_stats/bp_predict_path.py`: HTTP shape only.
 
 The numbers behind every choice are given below.
 
@@ -80,7 +80,7 @@ speed (time-aware, for pace).
 
 **A res-11 fallback tier was measured and rejected.** It cut the give-up rate but doubled the
 off-field rate and worsened p90 error: a res-11 flow vector averages 7 res-12 cells and steers a
-side street onto its neighbour — the highway-snap that alignment exists to prevent.
+side street onto its neighbour, the highway-snap that alignment exists to prevent.
 
 ## Speed: when the aggregate can be trusted
 
@@ -94,13 +94,13 @@ binned by `t/n` (dwell seconds per fix, n=3425 cells):
 
 Above `MAX_S_PER_FIX = 2.0` the field reports no pace and the walk holds its current speed, rather
 than being told a road is a car park. The same bias affects the `t_digest` percentiles, which are
-weighted the same way — so a higher percentile is not a fix for it.
+weighted the same way, so a higher percentile is not a fix for it.
 
 ## Read cost
 
 `km_h3_agg` is not clustered by cell, so an all-hours res-8 tile load scatters its heap reads:
 ~190 ms warm for a 7-tile disk, against ~32 ms for a 3-hour window. Tiles are therefore cached
-process-wide with a generous TTL — a steering field minutes stale is indistinguishable from fresh.
+process-wide with a generous TTL; a steering field minutes stale is indistinguishable from fresh.
 The client re-polls every 50 m of device movement along the same road, so one device driving costs
 one load, not one per poll. Measured end-to-end: ~640 ms on the first request into a new area,
 6–10 ms once its tiles are cached.
@@ -110,7 +110,7 @@ Empty tiles are cached too; without that, a probe off the road network re-querie
 ## Not chosen
 
 **OSRM forward-projection.** Snapping tracks to the road graph was already tested and rejected,
-and a road graph carries no time-of-day or behaviour signal — which is the
+and a road graph carries no time-of-day or behaviour signal, which is the
 only thing this data has that a router does not.
 
 **H3-token sequence prediction (a language model over cell sequences).** Ruled out.
@@ -120,7 +120,7 @@ only thing this data has that a router does not.
 Branch probabilities. The output is still one deterministic path; at a fork the honest answer is a
 weighted tree. This was previously scoped as needing a new transition aggregate, which was wrong:
 `modes()` already returns the candidate set, so the branches are the top-k modes at a cell where
-two score comparably, weighted by score share. No new table is required to emit them — a
+two score comparably, weighted by score share. No new table is required to emit them; a
 transition table would only upgrade the weights from relative plausibility to measured frequency.
 Emitting them needs a response-shape change (`paths[]` with weights) and PathLayer opacity keyed
 to weight.

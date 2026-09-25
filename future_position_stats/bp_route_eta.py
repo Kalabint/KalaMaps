@@ -4,10 +4,14 @@ import h3
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
-from speed_lookup import _gap_fill
+from speed_lookup import MAX_FILL_RUN, _gap_fill
 from stats import H3_RES, N_FLOOR
 
 bp_route_eta = Blueprint("bp_route_eta", __name__)
+
+# Floor on every priced cell speed, km/h. km_h3_agg's per-cell mean is time-weighted, so a
+# cell a device stood still in reports its dwell. A ~15 m cell costs at most 10.8 s here.
+MIN_TRAVERSAL_KMH = 5.0
 
 # Reads the live device/server-blind km_h3_agg directly (no matviews). Exact-cell reads
 # at res12 — each cell is at most 24×12=288 rows, so the GROUP BYs are cheap.
@@ -159,17 +163,28 @@ def route_eta():
         if speed_kmh is not None:
             cells_matched += 1
 
-    def _fill(vals, fallback):
-        result = _gap_fill(vals)
-        if fallback is not None:
-            result = [v if v is not None else fallback for v in result]
-        return result
-
-    speeds = _fill([db_results.get(c, {}).get("speed_kmh") for c in ordered_cells], osrm_speed_kmh)
     dists = [cell_dist[c] for c in ordered_cells]
+    matched = [db_results.get(c, {}).get("speed_kmh") for c in ordered_cells]
 
-    if all(s is None for s in speeds):
+    if all(s is None for s in matched):
         return jsonify({"error": "No historical speed data for this route"}), 404
+
+    # Priced in this order: the cell's own history, an interpolated hole of up to
+    # MAX_FILL_RUN cells, then the fallback: OSRM's average when the caller supplies it,
+    # else the distance-weighted mean of the matched cells.
+    fallback_kmh = osrm_speed_kmh
+    if fallback_kmh is None:
+        num = sum(d * s for d, s in zip(dists, matched) if s is not None)
+        den = sum(d for d, s in zip(dists, matched) if s is not None)
+        fallback_kmh = num / den if den else None
+
+    speeds = _gap_fill(matched, max_run=MAX_FILL_RUN)
+    cells_filled = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
+    if fallback_kmh is not None:
+        speeds = [v if v is not None else fallback_kmh for v in speeds]
+    cells_fallback = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
+    cells_fallback -= cells_filled
+    speeds = [max(s, MIN_TRAVERSAL_KMH) if s is not None else None for s in speeds]
 
     eta_s = 0.0
     w_speed_sum = 0.0
@@ -240,7 +255,7 @@ def route_eta():
         if speeds[i] is not None:
             cell_speed_map[c] = speeds[i]
 
-    fallback_speed = osrm_speed_kmh or p50_speed or 0.0
+    fallback_speed = max(fallback_kmh or p50_speed or 0.0, MIN_TRAVERSAL_KMH)
     eta_profile = [0.0] * len(coords)
     for i in range(len(seg_dist_full) - 1, -1, -1):
         d = seg_dist_full[i]
@@ -259,7 +274,18 @@ def route_eta():
             "p50_speed_kmh": round(p50_speed, 1),
             "cells_total": total_cells,
             "cells_matched": cells_matched,
+            "cells_interpolated": cells_filled,
+            "cells_fallback": cells_fallback,
             "confidence": round(cells_matched / total_cells, 3) if total_cells else 0,
+            # Share of the route's distance on cells with their own history, 0..1.
+            "coverage_dist": (
+                round(
+                    sum(d for d, s in zip(dists, matched) if s is not None) / sum(dists),
+                    3,
+                )
+                if sum(dists)
+                else 0
+            ),
             "eta_profile": [round(x, 1) for x in eta_profile],
         }
     )

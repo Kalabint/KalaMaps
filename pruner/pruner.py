@@ -135,7 +135,7 @@ SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
 
 # (log2_m, distance_m, time_min, min_zoom). Keyed by the threshold's exponent so
 # a tier can be added without renumbering the others — docs/design/lod-tier-ladder.md.
-# One tier per zoom z3..z12, each sized at ~3.4 screen px on 512 px tiles.
+# One tier per zoom z4..z12, each sized at ~3.4 screen px on 512 px tiles.
 TIER_SEED = [
     (15, 32768, 8192, 0),
     (14, 16384, 4096, 4),

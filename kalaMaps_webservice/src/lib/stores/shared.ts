@@ -83,6 +83,7 @@ export const routeInfo = writable<
 		duration: number; // OSRM duration in seconds
 		distance: number; // OSRM distance in metres
 		coords: number[][]; // full route geometry [lon, lat, z]
+		speed_kmh: number[]; // OSRM speed per segment, coords[i] -> coords[i + 1]
 		eta_s: number | null | undefined;
 		eta_min_s: number | null;
 		eta_max_s: number | null;
@@ -100,5 +101,15 @@ export const routeEndpoints = writable<{ start: [number, number]; end: [number, 
 // Wall-clock timestamp (Date.now()) when the current route was activated
 export const routeActivatedAt = writable<number | null>(null);
 
+// Message from the last failed route request; null while a route is in hand.
+// Set alongside the routeInfo/routeLayerData reset, so it is non-null exactly
+// when the planner cleared the route rather than drawing one.
+export const routingError = writable<string | null>(null);
+
 // Future path prediction segments from /api/predict-path
 export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]>([]);
+
+/** /api/live-bridge's last answer: every visible device's fixes of the last 10 min. */
+export const liveBridge = writable<
+	{ deviceId: number; longitude: number; latitude: number; fixTime: string; speed?: number }[]
+>([]);

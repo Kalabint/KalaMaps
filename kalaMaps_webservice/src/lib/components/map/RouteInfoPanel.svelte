@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { routeLayerData, routeInfo, routeActivatedAt, routeEndpoints } from '$lib/stores/shared';
+	import {
+		routeLayerData,
+		routeInfo,
+		routeActivatedAt,
+		routeEndpoints,
+		routePoints
+	} from '$lib/stores/shared';
 	import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 	import { fmtDuration, fmtDistance, fmtBounds } from '$lib/utils/route_eta.js';
 	import { rerouteWithCurrentSettings, reverseRoute } from '$lib/utils/osrm_router.js';
@@ -9,6 +15,9 @@
 		{ id: 'bike', label: 'Bike', icon: 'pedal_bike' },
 		{ id: 'foot', label: 'Walk', icon: 'directions_walk' }
 	];
+
+	/** In a container's flow (the statistics panel): no drag, no minimise, no floating chrome. */
+	export let inline = false;
 
 	const ROUTE_COLORS = ['rgb(255,50,50)', 'rgb(100,50,255)', 'rgb(50,255,50)', 'rgb(255,255,100)'];
 
@@ -20,22 +29,43 @@
 	let dragStartY = 0;
 	let panelEl: HTMLDivElement;
 
+	/** Movement past this is a drag, so the chip's restore-click does not fire. */
+	const DRAG_SLOP_PX = 4;
+	let dragMoved = false;
+
 	function onPointerDown(e: PointerEvent) {
-		if ((e.target as HTMLElement).closest('button')) return;
+		if (inline || (e.target as HTMLElement).closest('button')) return;
 		dragging = true;
+		dragMoved = false;
 		dragStartX = e.clientX - x;
 		dragStartY = e.clientY - y;
-		panelEl.setPointerCapture(e.pointerId);
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 
 	function onPointerMove(e: PointerEvent) {
 		if (!dragging) return;
-		x = e.clientX - dragStartX;
-		y = e.clientY - dragStartY;
+		const nx = e.clientX - dragStartX;
+		const ny = e.clientY - dragStartY;
+		if (Math.abs(nx - x) + Math.abs(ny - y) > 0) dragMoved ||= true;
+		x = nx;
+		y = ny;
 	}
 
 	function onPointerUp(_e: PointerEvent) {
 		dragging = false;
+	}
+
+	/** The chip both moves and restores; a drag must not count as the restore tap. */
+	function onChipPointerDown(e: PointerEvent) {
+		chipDownX = e.clientX;
+		chipDownY = e.clientY;
+		onPointerDown(e);
+	}
+	let chipDownX = 0;
+	let chipDownY = 0;
+	function onChipClick(e: MouseEvent) {
+		if (Math.abs(e.clientX - chipDownX) + Math.abs(e.clientY - chipDownY) > DRAG_SLOP_PX) return;
+		panelMinimized = false;
 	}
 
 	// ── Settings collapse ─────────────────────────────────────────────────────
@@ -96,6 +126,7 @@
 		routeInfo.set([]);
 		routeActivatedAt.set(null);
 		routeEndpoints.set(null);
+		routePoints.set([]); // also drop a pending first-press pin
 		routingMode.set(false);
 		editingEndpoint.set(null);
 		settingsOpen = true;
@@ -115,11 +146,15 @@
 
 {#if visible}
 	<!-- ── Minimized restore chip ──────────────────────────────────────────── -->
-	{#if panelMinimized}
+	{#if panelMinimized && !inline}
 		<div
 			class="route-chip"
+			class:dragging
 			style="left:{x}px; top:{y}px"
-			on:click={() => (panelMinimized = false)}
+			on:pointerdown={onChipPointerDown}
+			on:pointermove={onPointerMove}
+			on:pointerup={onPointerUp}
+			on:click={onChipClick}
 			on:keydown={(e) => {
 				if (e.key === 'Enter' || e.key === ' ') panelMinimized = false;
 			}}
@@ -144,7 +179,8 @@
 		<div
 			class="route-panel"
 			class:dragging
-			style="left:{x}px; top:{y}px"
+			class:inline
+			style={inline ? undefined : `left:${x}px; top:${y}px`}
 			bind:this={panelEl}
 			on:pointerdown={onPointerDown}
 			on:pointermove={onPointerMove}
@@ -154,7 +190,7 @@
 		>
 			<!-- Header / drag handle -->
 			<div class="panel-header">
-				<span class="drag-hint material-icons">drag_indicator</span>
+				{#if !inline}<span class="drag-hint material-icons">drag_indicator</span>{/if}
 				<span class="header-label">Route</span>
 
 				<!-- Compact profile + alt indicator when collapsed -->
@@ -183,6 +219,7 @@
 
 				<!-- Minimize (hide panel, keep route) -->
 				<button
+					hidden={inline}
 					class="minimize-btn"
 					on:click={() => (panelMinimized = true)}
 					aria-label="Minimize panel"
@@ -349,7 +386,22 @@
 		touch-action: none;
 	}
 
-	.route-panel.dragging {
+	.route-panel.inline {
+		position: static;
+		min-width: 0;
+		max-width: none;
+		padding: 0;
+		background: transparent;
+		backdrop-filter: none;
+		border: none;
+		border-radius: 0;
+		box-shadow: none;
+		cursor: default;
+		touch-action: auto;
+	}
+
+	.route-panel.dragging,
+	.route-chip.dragging {
 		cursor: grabbing;
 		box-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
 	}

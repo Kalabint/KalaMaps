@@ -1,4 +1,4 @@
-import { websocket_connection_lost } from '$lib/stores/shared';
+import { routingError, websocket_connection_lost } from '$lib/stores/shared';
 import { raiseNotice, clearNotice } from './store';
 
 /**
@@ -9,11 +9,12 @@ import { raiseNotice, clearNotice } from './store';
  *    untouched (never rewritten, retried or swallowed). One wrap covers every
  *    caller of the global, including deck.gl/loaders.gl tile fetches, so no
  *    call-site anywhere needs to know this module exists;
- *  - subscribes to the live-WS state store.
+ *  - subscribes to the live-WS and routing state stores.
  *
- * Two signals by design (see docs/design/identity-and-access.md):
+ * Three signals by design (see docs/design/identity-and-access.md):
  *  - same-origin /api 401  → session expired  (blocking, re-login CTA)
  *  - live WS closed        → connection issue (degraded, auto-clears on open)
+ *  - routing request threw → planner offline  (degraded, auto-clears on a route)
  */
 
 const INSTALLED_FLAG = '__kmNoticesInstalled';
@@ -80,6 +81,16 @@ export function installNotices(): void {
 			});
 		} else {
 			clearNotice('ws-connection');
+		}
+	});
+
+	// Degraded, not blocking: the planner is one capability and everything else
+	// still works without it. Clears on the next route that comes back.
+	routingError.subscribe((err) => {
+		if (err) {
+			raiseNotice({ id: 'routing', severity: 'degraded', message: err });
+		} else {
+			clearNotice('routing');
 		}
 	});
 }

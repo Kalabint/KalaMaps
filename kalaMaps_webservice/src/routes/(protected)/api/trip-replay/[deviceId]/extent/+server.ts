@@ -2,6 +2,7 @@ import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { resolveTripExtent, queryTripStats } from '$lib/server/storage/kalamapsDb';
 import { authorizeDevices } from '$lib/server/security/permissions';
+import { queryTripQuality } from '$lib/server/storage/tripQuality';
 
 /** Widest silence still counted as part of one trip, in seconds. */
 const MAX_GAP_S = 6 * 3600;
@@ -46,7 +47,10 @@ export async function GET(event: RequestEvent) {
 
 	// Totals come back with the extent, not from the drawn track: the track is
 	// LOD'd by zoom, so anything measured off it would change as the camera moves.
-	const stats = await queryTripStats(match.serverId, deviceId, extent.from, extent.to);
+	const [stats, quality] = await Promise.all([
+		queryTripStats(match.serverId, deviceId, extent.from, extent.to),
+		queryTripQuality(match.serverId, deviceId, extent.from, extent.to)
+	]);
 
 	return json({
 		extent: {
@@ -57,6 +61,7 @@ export async function GET(event: RequestEvent) {
 			// treats it as exact.
 			truncated: extent.truncated
 		},
-		stats
+		stats,
+		quality
 	});
 }

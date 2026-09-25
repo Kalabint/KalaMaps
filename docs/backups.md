@@ -7,16 +7,16 @@ nav_order: 10
 
 The tooling lives in `backup_tool/`:
 
-- `backup_tool/backup.env` — all configuration, no secrets (the DB password is inherited from the container's own `POSTGRES_PASSWORD` at runtime).
-- `backup_tool/backup_script.sh` runs **inside** the PostGIS container — the actual `pg_dump` / `pg_restore`.
+- `backup_tool/backup.env`: all configuration, no secrets (the DB password is inherited from the container's own `POSTGRES_PASSWORD` at runtime).
+- `backup_tool/backup_script.sh` runs **inside** the PostGIS container: the actual `pg_dump` / `pg_restore`.
 - `backup_tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
 
 ## What gets backed up
 
 `pg_dump -Fc` (custom format, `-Z0` piped through pigz/gzip) on `kalamaps_db`. Table **data** matching `EXCLUDE_PATTERN` (`km_h3%`, resolved case-insensitively against `pg_tables` at backup time) is excluded; the schemas stay in the dump so a restore boots clean.
 
-- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats` — rebuilt from `km_pruned` by the fuposta ingestor.
-- **Kept (core)**: `km_positions` — the raw archive; Traccar is NOT part of this stack, so there is no re-pull source — `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
+- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats`: rebuilt from `km_pruned` by the fuposta ingestor.
+- **Kept (core)**: `km_positions` (the raw archive; Traccar is NOT part of this stack, so there is no re-pull source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
 
 The dump is gzip-verified, chmod 600 (it carries password hashes and service tokens), and chowned back to the invoking host user.
 
@@ -30,13 +30,13 @@ Writes `backup/kalamaps_db_<timestamp>.sql.gz` (the host `./backup` dir is mount
 
 ## Restore
 
-Pass a backup filename — the script switches to restore mode (`pg_restore --clean --if-exists`):
+Pass a backup filename; the script switches to restore mode (`pg_restore --clean --if-exists`):
 
 ```bash
 backup_tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz
 ```
 
-The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) for the duration — `pg_restore --clean` cannot DROP tables the workers hold connections on — and restarts them after.
+The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) for the duration (`pg_restore --clean` cannot DROP tables the workers hold connections on) and restarts them after.
 
 **Restore contract (automated in the script):** the dump keeps `system_cursors` data but not the `km_h3_*` data those cursors describe. After a successful restore the script therefore deletes the `worker_name='h3'` cursor rows (empty aggregates + no cursors = the fuposta loop re-ingests everything from `km_pruned`; same end state as a `fuposta.rebuild` job) and marks any `km_jobs` row restored as `running` as `failed` (a stale running job would block the rebuild queue forever).
 
@@ -58,4 +58,4 @@ First argument (`$1`): omitted = backup; a filename = restore it.
 
 ## Automating
 
-Schedule `backup_tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for a real off-box copy.
+Schedule `backup_tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for an off-box copy.

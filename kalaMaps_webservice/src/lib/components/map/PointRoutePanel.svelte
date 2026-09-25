@@ -5,7 +5,21 @@
 		pointRouteError,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
-	import { deviceData } from '$lib/stores/shared';
+	import { deviceRefKey } from '$lib/deviceRef';
+	import { qualityWarnings } from '$lib/utils/tripQuality';
+
+	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
+	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
+	/** In a panel's flow instead of floating over the map: no corner, no drag. */
+	export let inline = false;
+	/** Header and one line of totals only; implies inline. */
+	export let compact = false;
+	/** The header's expand button toggles between the full grid and one line. */
+	export let expandable = false;
+	/** Expandable only: start with the full grid. */
+	export let expanded = false;
+	let detail = expanded;
+	$: short = compact || (expandable && !detail);
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -26,8 +40,25 @@
 	}
 
 	$: stats = $pointRouteStats;
-	$: deviceName = stats ? ($deviceData?.[stats.deviceId]?.name ?? `Device ${stats.deviceId}`) : '';
+	$: deviceName = stats
+		? (devices.find((d) => d.serverId === stats.serverId && (d.id ?? d.deviceId) === stats.deviceId)
+				?.name ?? `Device ${stats.deviceId}`)
+		: '';
 	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
+	$: warnings = qualityWarnings(stats?.quality);
+
+	// This panel already resolved which trip it is: device, server and the exact
+	// [from, to] that /extent returned. Those are the three things trip-replay
+	// needs to load one, so the link carries them rather than dropping the user on
+	// the device-and-date pickers to find the same trip again by hand.
+	$: replayHref = stats
+		? '/trip-replay?' +
+			new URLSearchParams({
+				device: deviceRefKey({ serverId: stats.serverId, deviceId: stats.deviceId }),
+				from: new Date(stats.from).toISOString(),
+				to: new Date(stats.to).toISOString()
+			})
+		: '';
 
 	// Drag-to-move. null = docked bottom-right (the CSS default); once dragged the
 	// panel is positioned absolutely and KEEPS that spot across trips, so moving it
@@ -48,8 +79,9 @@
 	}
 
 	function onGrab(e: PointerEvent): void {
-		// Let the close button be a button.
-		if ((e.target as HTMLElement).closest('button')) return;
+		// Let the controls in the header be controls: a drag started on the replay
+		// link or the close button would swallow the click.
+		if (inline || compact || (e.target as HTMLElement).closest('button, a')) return;
 		if (!panel) return;
 		const r = panel.getBoundingClientRect();
 		grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
@@ -81,6 +113,8 @@
 	<div
 		class="pr-panel"
 		class:pr-floating={pos !== null}
+		class:pr-inline={inline || compact}
+		class:pr-compact={short}
 		bind:this={panel}
 		style={pos ? `left:${pos.x}px; top:${pos.y}px;` : ''}
 	>
@@ -95,6 +129,26 @@
 		>
 			<span class="material-icons">route</span>
 			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
+			{#if stats}
+				<a
+					class="pr-act"
+					href={replayHref}
+					title="Replay this trip"
+					aria-label="Open this trip in replay"
+				>
+					<span class="material-icons">play_circle</span>
+				</a>
+			{/if}
+			{#if expandable && stats}
+				<button
+					class="pr-act"
+					title={detail ? 'Fewer details' : 'All details'}
+					aria-label={detail ? 'Fewer details' : 'All details'}
+					on:click={() => (detail = !detail)}
+				>
+					<span class="material-icons">{detail ? 'expand_less' : 'expand_more'}</span>
+				</button>
+			{/if}
 			<button class="pr-close" aria-label="Clear route" on:click={clearPointRoute}>
 				<span class="material-icons">close</span>
 			</button>
@@ -103,28 +157,79 @@
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if stats}
-			<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
-			<div class="pr-grid">
-				<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
-				<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
-				<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
-				<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
-				<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
-				<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
-				<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
-				<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
+			{#if short}
+				<div class="pr-line">
+					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max
+					{stats.maxKmh.toFixed(0)} km/h
+				</div>
+			{:else}
+				<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
+				<div class="pr-grid">
+					<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
+					<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
+					<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
+					<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
+					<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
+					<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
+					<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
+					<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
 				     count, which is a property of the current zoom once the track is LOD'd. -->
-				<div><span>Points</span><strong>{stats.points}</strong></div>
-			</div>
+					<div><span>Points</span><strong>{stats.points}</strong></div>
+				</div>
+			{/if}
+			{#if expandable && !detail && warnings.length}
+				<button
+					class="pr-warn pr-warn-sum"
+					title={warnings.join('\n')}
+					on:click={() => (detail = true)}
+				>
+					<span class="material-icons">warning_amber</span>{warnings.length} data-quality warning{warnings.length ===
+					1
+						? ''
+						: 's'}
+				</button>
+			{:else}
+				{#each warnings as w (w)}
+					<div class="pr-warn"><span class="material-icons">warning_amber</span>{w}</div>
+				{/each}
+			{/if}
 		{/if}
 	</div>
 {/if}
 
 <style>
+	.pr-compact {
+		margin-bottom: 6px;
+		padding: 6px 10px;
+	}
+	.pr-warn {
+		display: flex;
+		align-items: flex-start;
+		gap: 6px;
+		margin-top: 6px;
+		font-size: 12px;
+		color: #f0b429;
+	}
+	.pr-warn-sum {
+		padding: 0;
+		background: none;
+		border: none;
+		cursor: pointer;
+		text-align: left;
+	}
+	.pr-warn .material-icons {
+		font-size: 16px;
+	}
+	.pr-line {
+		font-size: 12px;
+		color: #ddd;
+	}
+	/* Top-right under the zoom/compass controls: bottom-right belongs to the
+	   gauges (VehicleGauges, z 500), which drew over this card. */
 	.pr-panel {
 		position: absolute;
 		right: 12px;
-		bottom: 12px;
+		top: 110px;
 		z-index: 5;
 		width: 280px;
 		padding: 10px 12px 12px;
@@ -135,11 +240,21 @@
 		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
 	}
 
-	/* Dropped position wins over the docked corner; right/bottom must be released
-	   or the panel would be pinned by four edges at once and stretch. */
+	/* Dropped position wins over the docked corner; right must be released or
+	   the panel would be pinned by both side edges and stretch. */
 	.pr-panel.pr-floating {
 		right: auto;
-		bottom: auto;
+	}
+	@media (max-width: 1023px) {
+		.pr-panel:not(.pr-floating) {
+			top: 166px;
+		}
+	}
+	.pr-panel.pr-inline {
+		position: static;
+		width: auto;
+		margin-bottom: 14px;
+		box-shadow: none;
 	}
 
 	.pr-head {
@@ -171,13 +286,21 @@
 		white-space: nowrap;
 	}
 
-	.pr-close {
+	.pr-close,
+	.pr-act {
 		background: none;
 		border: none;
 		color: #aaa;
 		cursor: pointer;
 		padding: 0;
 		display: flex;
+	}
+	.pr-act {
+		text-decoration: none;
+		margin-right: 6px;
+	}
+	.pr-act:hover {
+		color: #4a90e2;
 	}
 
 	.pr-close:hover {

@@ -1,6 +1,9 @@
 import { browser } from '$app/environment';
 import { get } from 'svelte/store';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
+import { urlSlice } from '$lib/utils/urlState';
+
+const cameraUrl = urlSlice('camera');
 
 // Configuration for URL updates
 const CONFIG = {
@@ -33,15 +36,18 @@ export function cancelPendingUrlUpdate(): void {
 export function flushViewStateToUrl(viewState: ViewState): void {
 	if (!browser) return;
 	cancelPendingUrlUpdate();
-	const params = new URLSearchParams();
-	CONFIG.urlParams.forEach((param) => {
-		const value = viewState[param];
-		if (typeof value === 'number') {
-			params.set(param, value.toString());
-		}
-	});
-	window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+	cameraUrl.write(cameraPatch(viewState));
 	lastViewState = { ...viewState };
+}
+
+/** The camera's keys only; the rest of the query belongs to the page. */
+function cameraPatch(viewState: ViewState): Record<string, string | null> {
+	const patch: Record<string, string | null> = {};
+	for (const param of CONFIG.urlParams) {
+		const value = viewState[param];
+		patch[param] = typeof value === 'number' ? value.toString() : null;
+	}
+	return patch;
 }
 
 function hasSignificantChange(newState: ViewState, oldState: ViewState): boolean {
@@ -57,17 +63,7 @@ export function updateURL(viewState: ViewState): void {
 	if (debounceTimer) clearTimeout(debounceTimer);
 	debounceTimer = setTimeout(() => {
 		if (!lastViewState || hasSignificantChange(viewState, lastViewState)) {
-			const params = new URLSearchParams();
-
-			CONFIG.urlParams.forEach((param) => {
-				const value = viewState[param];
-				if (typeof value === 'number') {
-					params.set(param, value.toString());
-				}
-			});
-
-			window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
-
+			cameraUrl.write(cameraPatch(viewState));
 			lastViewState = { ...viewState };
 		}
 	}, CONFIG.debounceDelay);
@@ -77,11 +73,11 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 	if (!browser) return defaultState;
 
 	try {
-		const params = new URLSearchParams(window.location.search);
+		const camera = cameraUrl.read();
 		const urlState: Partial<ViewState> = {};
 
 		CONFIG.urlParams.forEach((param) => {
-			const value = params.get(param);
+			const value = camera[param];
 			if (value !== null) {
 				const numValue = parseFloat(value);
 				if (!isNaN(numValue)) {
@@ -118,48 +114,4 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 		console.warn('Error parsing URL parameters:', error);
 		return defaultState;
 	}
-}
-
-// ── Page loader utility ──────────────────────────────────────────────────────
-
-export interface ViewStateParams {
-	initialViewState: {
-		longitude: number;
-		latitude: number;
-		zoom: number;
-		pitch: number;
-		bearing: number;
-	};
-	timeRange: { start: string | null; end: string | null };
-	deviceIds: string[];
-	view: string;
-	lon: number;
-	lat: number;
-	zoom: number;
-	pitch: number;
-	bearing: number;
-}
-
-export function parseViewStateParams(url: URL): ViewStateParams {
-	const lon = parseFloat(url.searchParams.get('lon') ?? '0');
-	const lat = parseFloat(url.searchParams.get('lat') ?? '0');
-	const zoom = parseFloat(url.searchParams.get('zoom') ?? '10');
-	const pitch = parseFloat(url.searchParams.get('pitch') ?? '0');
-	const bearing = parseFloat(url.searchParams.get('bearing') ?? '0');
-	const t_start = url.searchParams.get('t_start');
-	const t_end = url.searchParams.get('t_end');
-	const device_ids = url.searchParams.get('device_ids')?.split(',') ?? [];
-	const view = url.searchParams.get('view') ?? 'default';
-
-	return {
-		initialViewState: { longitude: lon, latitude: lat, zoom, pitch, bearing },
-		timeRange: { start: t_start, end: t_end },
-		deviceIds: device_ids,
-		view,
-		lon,
-		lat,
-		zoom,
-		pitch,
-		bearing
-	};
 }

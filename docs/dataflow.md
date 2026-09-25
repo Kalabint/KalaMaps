@@ -15,27 +15,27 @@ Traccar server(s) ── /api/positions, paged per device
    │                                             cursor: km_loader_state
    │  is_spike = false rows only
    ▼
-[pruner · kalamaps_pruner] ──► km_pruned      every kept point tagged d_level / t_level (tiers: km_tiers)
+[pruner · kalamaps_pruner] ──► km_pruned      every kept point tagged d_log2 / t_log2 (tiers: km_tiers)
    │                                             cursor: km_pruner_state
    ├──► /api/v1/mvt          ──► DeckGL MVTLayer
    ├──► /api/trip-replay     ──► replay scrubber
    │
    └──► [h3 ingestor · kalamaps_fuposta] ──► km_h3_agg  (+ km_h3_stats fine head in heavy mode)
              │  cursor: system_cursors (worker 'h3')       │
-             │  upserts the coarse rollups itself, per chunk — no cron, no matviews
+             │  upserts the coarse rollups itself, per chunk, no cron, no matviews
              ├──► km_h3_agg_all · km_h3_agg_by_dir
              ├──► /api/h3-cells ──► DeckGL H3HexagonLayer
              └──► fuposta API: /api/reachability · /api/route-eta · /api/predict-path
                                /api/route-stats · /api/query (proxied as /api/fuposta)
 ```
 
-Everything downstream hangs off `km_pruned`: the H3 statistics are aggregated from the pruner output, so a change to the pruning algorithm affects the track tiles **and** the H3 branch. (Auth is deliberately out of scope here — see [Authentication](index.md#authentication) for the OIDC flow.)
+Everything downstream hangs off `km_pruned`: the H3 statistics are aggregated from the pruner output, so a change to the pruning algorithm affects the track tiles **and** the H3 branch. (Auth is deliberately out of scope here, see [Authentication](index.md#authentication) for the OIDC flow.)
 
 The three writers, one compose service each:
 
-- **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim** — speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
-- **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned` — a 1:1 copy of the *kept* rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_level` (coarsest distance tier survived, 0 = coarsest .. 8 = finest) and `t_level` (coarsest time cadence a dwell bead satisfies, NULL otherwise). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
-- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) in id order in 50k chunks, round-robin over devices with `km_devices.h3_enabled` — the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor — this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
+- **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim**, speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
+- **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned`, a 1:1 copy of the *kept* rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_log2` (coarsest distance tier survived, keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest) and `t_log2` (NULL unless the point is a dwell bead; it holds the `log2_m` of the tier whose time cadence the bead satisfies, not a time value). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
+- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) in id order in 50k chunks, round-robin over devices with `km_devices.h3_enabled`; the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor, this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
 
 All services heartbeat into `km_workers` and claim maintenance jobs from `km_jobs` (`FOR UPDATE SKIP LOCKED`); runtime tunables are `km_settings` overrides.
 
@@ -45,8 +45,8 @@ KalaMaps serves spatial data through two independent endpoints, both auth-gated 
 
 | Endpoint | Path | Format | Purpose |
 |----------|------|--------|---------|
-| MVT | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks — rendered by DeckGL MVTLayer |
-| H3 Cells | `/api/h3-cells/[z]/[x]/[y]` | JSON | H3 speed/density statistics — rendered by DeckGL H3HexagonLayer |
+| MVT | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks, rendered by DeckGL MVTLayer |
+| H3 Cells | `/api/h3-cells/[z]/[x]/[y]` | JSON | H3 speed/density statistics, rendered by DeckGL H3HexagonLayer |
 
 Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalamapsDb.ts` (max 30 connections; `kmQueryLong` raises the statement timeout to 30 s for heavy tiles).
 
@@ -67,7 +67,7 @@ Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalam
 | `density_factor` | 1.0 | Multiplies snap-to-grid tolerance; increase to thin dense tiles |
 | `device_ids` | all authorised | CSV of `serverId:deviceId` tokens, intersected with the authorised list |
 
-**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set — device N on server A never matches device N on server B. A bare `deviceId` token (no server prefix) is accepted for backward compatibility but expands to *every* authorised server carrying that id.
+**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A bare `deviceId` token (no server prefix) is accepted for backward compatibility but expands to *every* authorised server carrying that id.
 
 **Layer structure:** a single layer `base_features`:
 
@@ -80,29 +80,36 @@ Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalam
 | `speed` | float, **knots** (verbatim; clients convert via `KNOTS_TO_KMH`, `src/lib/shared/units.ts`) | `speed` |
 | `direction` | float | `course` |
 
-**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime — a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default 9-tier seed:
+**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default 13-tier ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
 
-| Zoom | LOD level | Prune distance / snap grid |
-|------|-----------|----------------------------|
-| 0–4 | 0 | 8192 m |
-| 5–8 | 1 | 1024 m |
-| 9 | 2 | 512 m |
-| 10 | 3 | 256 m |
-| 11 | 4 | 128 m |
-| 12–13 | 5 | 64 m |
-| 14–17 | 6 | 32 m |
-| 18 | 7 | 16 m |
-| 19+ | 8 | 8 m |
+| Zoom | Tier (`log2_m`) | Prune distance / snap grid |
+|------|-----------------|----------------------------|
+| 0–3 | 15 | 32768 m |
+| 4 | 14 | 16384 m |
+| 5 | 13 | 8192 m |
+| 6 | 12 | 4096 m |
+| 7 | 11 | 2048 m |
+| 8 | 10 | 1024 m |
+| 9 | 9 | 512 m |
+| 10 | 8 | 256 m |
+| 11 | 7 | 128 m |
+| 12–13 | 6 | 64 m |
+| 14–17 | 5 | 32 m |
+| 18 | 4 | 16 m |
+| 19+ | 3 | 8 m |
 
-There is no raw-table bypass: every zoom reads `km_pruned` (`d_level <= 8` is the whole table).
+Coarse is the **high** number: the key is `log2(distance_m)`, so a tier's set
+grows as the key falls (`{d_log2 >= L} ⊆ {d_log2 >= L-1}`).
+
+There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the whole table).
 
 **Thinning pipeline** (`src/lib/server/storage/queries/mvt.ts`):
 
 1. Device filter: `(server_id, deviceid) IN` unnested pair set
 2. Time filter: `fixtime BETWEEN t_start AND t_end`
-3. LOD filter: `d_level <= level` — the level is inlined as an integer **literal** so the planner matches the partial GiST indexes `km_pruned_geom_lodN (geom) WHERE d_level <= N` (a bind parameter would not). `t_level` keepalive beads are deliberately *not* OR-ed in; that would defeat partial-index matching for a rounding-error fraction of rows.
+3. LOD filter: `d_log2 >= level`; the level is inlined as an integer **literal** so the planner matches the partial GiST indexes `km_pruned_geom_dN (geom) WHERE d_log2 >= N` (a bind parameter would not). `t_log2` keepalive beads are deliberately *not* OR-ed in; that would defeat partial-index matching for a rounding-error fraction of rows.
 4. Spatial filter: `ST_Intersects(geom, tile_bbox)`
-5. Snap to grid: `ST_SnapToGrid(geom_3857, tolerance)` — tolerance = tier `distance_m` × `density_factor`, min 1
+5. Snap to grid: `ST_SnapToGrid(geom_3857, tolerance)`, tolerance = tier `distance_m` × `density_factor`, min 1
 6. Deduplicate per `(server_id, deviceid, snapped_geom)`, keeping the newest point
 7. `ST_AsMVT` with `mvtConfig` extent/buffer/clip (`src/lib/server/config/index.ts`) → protobuf
 
@@ -114,9 +121,9 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_level <= 8` is th
 
 **Path:** `GET /api/h3-cells/{z}/{x}/{y}`
 
-**Auth:** Session check only — by design not device-gated: the H3 tables are device/server-blind aggregates (a device's contribution cannot even be subtracted; tdigests don't subtract).
+**Auth:** Session check only, by design not device-gated: the H3 tables are device/server-blind aggregates (a device's contribution cannot even be subtracted; tdigests don't subtract).
 
-**Modes:** `km_settings` key `fuposta.h3_mode` (default `light`, cached 5 s). Heavy additionally maintains the fine head `km_h3_stats` (168-bin hour-of-week, per device); in light mode `collapse=none` silently degrades to `day` — the exact week-hour view is heavy-only.
+**Modes:** `km_settings` key `fuposta.h3_mode` (default `light`, cached 5 s). Heavy additionally maintains the fine head `km_h3_stats` (168-bin hour-of-week, per device); in light mode `collapse=none` silently degrades to `day`; the exact week-hour view is heavy-only.
 
 **Query parameters:**
 
@@ -129,7 +136,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_level <= 8` is th
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |
 | `accel_thresh` | 2.5 | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares |
 
-**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the fix count (sufficiency gate); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry — DeckGL derives cell boundaries client-side from the `h3_index`.
+**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the fix count (sufficiency gate); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
 
 **Data source selection:**
 
@@ -141,7 +148,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_level <= 8` is th
 | `day` | any | any | `km_h3_agg` with the hour filter (expression indexes cover res 8/10) |
 | `none` (heavy) | any | any | `km_h3_stats` with the `time_bin` filter |
 
-Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space — an extra `::bigint` cast is a different expression and forfeits the expression indexes (this caused tile statement timeouts).
+Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes (this was a tile statement-timeout).
 
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise. An untileable viewport (`h3_polygon_to_cells` domain error at extreme zooms) returns `200 []`, not a 500.
 
@@ -149,15 +156,15 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 ## H3 Cell Directions Endpoint
 
-**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12` — all 12 direction bins for ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
+**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12`, all 12 direction bins for ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
 
-Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`) — other resolutions 400. Response: `[{direction_bin, n, t, mean_speed}]` (time-weighted km/h; bins with no data are absent). The bin bearings are NOT uniform 30° — the client re-derives the ingestor's per-cell 6-edge + 6-vertex scheme (`cellBinCenters` in `src/lib/components/stats/cellInspector.ts`, a port of `h3_utils.cell_bin_centers` pinned against Python reference values in its test) and width-normalizes dwell before drawing petals. `max-age=300`.
+Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`); other resolutions 400. Response: `[{direction_bin, n, t, mean_speed}]` (time-weighted km/h; bins with no data are absent). The bin bearings are NOT uniform 30°, the client re-derives the ingestor's per-cell 6-edge + 6-vertex scheme (`cellBinCenters` in `src/lib/components/stats/cellInspector.ts`, a port of `h3_utils.cell_bin_centers` pinned against Python reference values in its test) and width-normalizes dwell before drawing petals. `max-age=300`.
 
 ---
 
 ## Reachability / Route ETA / Predict Path / Route Stats
 
-Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py` — per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated.
+Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated.
 
 ### Reachability
 
@@ -165,10 +172,10 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 **Algorithm:**
 
-- Dijkstra flood fill on H3 resolution-10 cells (cap 100 000 cells; neighbour speed lookups batched 200 per query)
+- Dijkstra flood fill on H3 resolution-10 cells (cap 100 000 cells). One cell is popped and finalised per iteration; on a frontier cache miss the speed lookups for the neighbours of the next `_PREFETCH_HORIZON` (200) heap entries are warmed in the same round trip. Peeking amortises the query the way a batch would without breaking Dijkstra's invariant: the earlier code popped 200 cells *before* expanding any of them, which finalised cells 2..200 at costs no cheaper neighbour had relaxed yet and returned 59-70% less area with times inflated by a median of 11 to 19 min on a 30-60 min budget ([benchmark](design/reachability-flood-bench.html))
 - Speed per cell from `km_h3_agg_all` at `resolution = 10` (gate `n ≥ 5`): `speed = sum_speed / t`, `cv² = m2·t / sum_speed²` (`speed_lookup.py`)
-- Directional refinement from `km_h3_agg_by_dir` at resolution 10 (gate `n ≥ 3` per bin): the primary + secondary bearing bins are combined time-weighted (Σ`sum_speed` / Σ`t`) to handle courses near bin boundaries
-- Jensen's inequality correction: `effective_speed = speed / (1 + cv²)`, cv² capped at 2.0 — E[t] ≥ dist/E[v], the penalty grows with speed variance
+- Directional refinement from `km_h3_agg_by_dir` at resolution 10 (gate `n ≥ 3` per bin): the primary + secondary bearing bins are combined time-weighted (Σ`sum_speed` / Σ`t`) to handle courses near bin boundaries. The query pins all twelve `direction_bin` values explicitly so the `(resolution, direction_bin, cell)` PK can drive a ScalarArrayOp; left unconstrained, that middle column makes PG17 walk the whole `resolution = 10` subtree and this one lookup becomes 94% of the flood
+- Jensen's inequality correction: `effective_speed = speed / (1 + cv²)`, cv² capped at 2.0, E[t] ≥ dist/E[v]; the penalty grows with speed variance
 - Sparse-cell fallback: an r10 cell that was touched (`n ≥ 1`) but misses the gate borrows its r8 parent's mean from `km_h3_agg_all` at `resolution = 8` (gate `n ≥ 50`, cv² = 0). Cells with no r10 observations at all are walls.
 
 **Response:** `{origin_cell, max_minutes, cell_count, elapsed_ms, cells: [{h3_index, minutes}]}`.
@@ -183,10 +190,10 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 ### Route Stats
 
-**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point — consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells (`cum_km`).
+**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point; consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells (`cum_km`).
 
-- **`mode=speed`** — speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`.
-- **`mode=fold`** — minute-of-hour occupancy straight from `km_pruned` (fold-at-build: a stored hour bin cannot be folded after the fact): rows join per cell via `ST_Intersects` with the cell boundary polygon, moving-only (≥ 5 km/h), course within ±90° of the route bearing at that cell, fixtime folded onto the 3600 s clock face in 15 s bins (240). Weight = `skipped_points + 1`: `km_pruned` is decimated and each kept row stands for that many source fixes — their times collapse onto the kept fixtime, a ≤ keepalive-interval smear, acceptable at 15 s bins. Response: `{bin_s, n_bins, min_kmh, cells_total, cells_matched, positions: [{pos, cum_km, w, bins}]}`.
+- **`mode=speed`**: speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`.
+- **`mode=fold`**: minute-of-hour occupancy straight from `km_pruned` (fold-at-build: a stored hour bin cannot be folded after the fact): rows join per cell via `ST_Intersects` with the cell boundary polygon, moving-only (≥ 5 km/h), course within ±90° of the route bearing at that cell, fixtime folded onto the 3600 s clock face in 15 s bins (240). Weight = `skipped_points + 1`: `km_pruned` is decimated and each kept row stands for that many source fixes, their times collapse onto the kept fixtime, a ≤ keepalive-interval smear, acceptable at 15 s bins. Response: `{bin_s, n_bins, min_kmh, cells_total, cells_matched, positions: [{pos, cum_km, w, bins}]}`.
 
 Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 km route at fold), over-cap → 400. They bound one request's index-probe count (measured on `km_pruned`: 2576 fold cells → 668 ms, 3029 speed cells → 482 ms), not a known cliff.
 
@@ -196,11 +203,11 @@ Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 
 
 **Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=&server=`
 
-**Auth:** Session + device authorisation (403 if the device is not in the caller's authorised list). Optional `?server=` qualifies the device; without it the first authorised server carrying that id is used — deterministic, and never merges two servers' trajectories into one trip.
+**Auth:** Session + device authorisation (403 if the device is not in the caller's authorised list). Optional `?server=` qualifies the device; without it the first authorised server carrying that id is used, deterministic, and never merges two servers' trajectories into one trip.
 
-Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_level <= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). Two extras over the MVT query:
+Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_log2 >= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). Two extras over the MVT query:
 
-- the range's true **first and last fixes are always included** regardless of LOD — at coarse levels the actual trip endpoints usually carry a high `d_level` and would be dropped, starting the overview/playhead mid-trip;
+- the range's true **first and last fixes are always included** regardless of LOD; at coarse levels the real trip endpoints usually carry a low `d_log2` (they survived only the fine tiers) and would be dropped, starting the overview/playhead mid-trip;
 - `(0, 0)` positions are excluded.
 
 **Response:** JSON `{ metadata: { layer, detail, pointCount }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer.
@@ -211,7 +218,7 @@ Returns ordered positions for one device over a time window, used by the replay 
 
 ## Database Tables
 
-All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-position — `server_id` is the `km_connections` slug, because Traccar ids are unique only within one server.
+All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-position; `server_id` is the `km_connections` slug, because Traccar ids are unique only within one server.
 
 ### Positions (loader / pruner)
 
@@ -219,7 +226,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 |-------|-------|----------|
 | `km_positions` | loader | Raw rolling copy of Traccar positions, verbatim units (knots, naive-UTC fixtime); `is_spike` despike verdict, spikes retained for audit (`loader/schema.sql`) |
 | `km_loader_state` | loader | Per-(server, device) cursors: despiked edge, backfill front, earliest-history probe |
-| `km_pruned` | pruner | Kept rows 1:1 + `geom`, `d_level`/`t_level`, `skipped_points` (input fixes each keep represents — feeds the loader's reap gate); partial GiST indexes `km_pruned_geom_lod0..7`, full-table GiST for LOD 8 (`pruner/schema.sql`) |
+| `km_pruned` | pruner | Kept rows 1:1 + `geom`, `d_log2`/`t_log2`, `skipped_points` (input fixes each keep represents, feeds the loader's reap gate); partial GiST indexes `km_pruned_geom_d4..d15` (+ covering `_c` variants on d6/d7/d8/d10/d12), full-table GiST for the 8 m tier (`pruner/schema.sql`) |
 | `km_pruner_state` | pruner | Per-(server, device) resume cursor + carried state |
 
 ### Control plane (webservice)
@@ -227,8 +234,8 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | Table | Contents |
 |-------|----------|
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
-| `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window) — the loader reconciles actual raw depth toward it, it is not a passive cap |
-| `km_tiers` | The LOD pyramid (lod_level, distance_m, time_min, min_zoom) — read by pruner and MVT/trip-replay zoom resolution |
+| `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
+| `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom), 13 tiers: read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |
 | `km_workers` | Worker liveness heartbeats (the System page reads these) |
@@ -241,10 +248,10 @@ Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cel
 
 | Table | Grain |
 |-------|-------|
-| `km_h3_agg` | Device/server-blind: (h3_index@res12, hour_of_day, direction_bin) — always maintained, the common consumer table |
-| `km_h3_agg_all` | Rollup Σ over hour + direction, per (resolution ∈ {2,4,6,8,10}, parent cell) — low-zoom tiles + reachability |
-| `km_h3_agg_by_dir` | Rollup Σ over hour, direction kept, resolution 10 only — directional speed reads |
+| `km_h3_agg` | Device/server-blind: (h3_index@res12, hour_of_day, direction_bin), always maintained, the common consumer table |
+| `km_h3_agg_all` | Rollup Σ over hour + direction, per (resolution ∈ {2,4,6,8,10}, parent cell): low-zoom tiles + reachability |
+| `km_h3_agg_by_dir` | Rollup Σ over hour, direction kept, resolution 10 only: directional speed reads |
 | `km_h3_stats` | Heavy mode only: fine head per (server_id, h3_index, time_bin 0–167, direction_bin, device_id) |
 | `system_cursors` | Per-(worker, server, device) ingest cursor; worker `h3` holds the last processed `km_pruned` id |
 
-The rollups are upserted incrementally inside the same transaction as each ingest chunk (`km_h3_ingest_chunk`), so low zoom stays as fresh as street zoom; `km_h3_build_prerolls()` exists only for cold starts and post-rebuild refresh. Because the agg tables are additive and device-blind, removing a device requires the `fuposta.rebuild` job (wipe + re-ingest from `km_pruned`) — contributions cannot be subtracted.
+The rollups are upserted incrementally inside the same transaction as each ingest chunk (`km_h3_ingest_chunk`), so low zoom stays as fresh as street zoom; `km_h3_build_prerolls()` exists only for cold starts and post-rebuild refresh. Because the agg tables are additive and device-blind, removing a device requires the `fuposta.rebuild` job (wipe + re-ingest from `km_pruned`), contributions cannot be subtracted.

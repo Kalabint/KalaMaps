@@ -7,7 +7,8 @@
 		header,
 		panel,
 		extras,
-		bottom
+		bottom,
+		insetBottom = 0
 	}: {
 		panelOpen?: boolean;
 		scrollablePanel?: boolean;
@@ -15,10 +16,18 @@
 		panel?: Snippet;
 		extras?: Snippet;
 		bottom?: Snippet;
+		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
+		insetBottom?: number;
 	} = $props();
 </script>
 
-<div class="sidebar ui-container" class:panel-open={panelOpen} style="--bar-max: 500px">
+<div
+	class="sidebar ui-container"
+	class:panel-open={panelOpen}
+	style="--bar-max: 500px"
+	style:bottom={insetBottom ? `${insetBottom + 10}px` : undefined}
+	style:height={insetBottom ? `calc(100vh - ${insetBottom + 40}px)` : undefined}
+>
 	<div class="sidebar-header">
 		{@render header()}
 	</div>
@@ -130,5 +139,20 @@
 	.panel-container.scrollable {
 		overflow-y: auto;
 		padding: 12px 16px;
+	}
+
+	/* DatePanel is .side-panel: absolute, 300px wide, top 10px, radius 4px,
+	   shadow. DevicePanel is bg-neutral-800 shadow-sm. Docked here they fill the
+	   column and let it paint the surface. Direct children only: trip-replay
+	   nests DatePanel in its own scroller. Not .scrollable: sizes to content. */
+	.panel-container:not(.scrollable) > :global(.side-panel),
+	.panel-container:not(.scrollable) > :global(.device-panel) {
+		position: static;
+		flex: 1 1 auto;
+		min-height: 0;
+		width: 100%;
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
 	}
 </style>

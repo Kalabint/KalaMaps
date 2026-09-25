@@ -4,8 +4,14 @@
 
 	const dispatch = createEventDispatcher();
 
-	export let leftIcon = 'map';
-	export let rightIcon = 'schedule';
+	/** The left button opens the device list; heatmap and travel-time rebind toggleDevices and pass their own icon. */
+	export let leftIcon = 'groups';
+	export let leftTitle = 'Devices';
+	/** The device list is open: the button shows the map icon. */
+	export let devicesOpen = false;
+	/** null hides the button; heatmap passes its own icon and title. */
+	export let rightIcon: string | null = 'schedule';
+	export let rightTitle = 'Time range';
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let routing: boolean | null = null;
 	/** null hides the button; boolean renders it with active state (map only) */
@@ -26,24 +32,13 @@
 
 <div class="top-bar" class:mobile={isMobileView}>
 	<button
-		class="icon-button left"
+		class="icon-button"
 		aria-label="Toggle devices"
+		title={devicesOpen ? 'Close device list' : leftTitle}
 		on:click={() => dispatch('toggleDevices')}
 	>
-		<span class="material-icons">{leftIcon}</span>
+		<span class="material-icons">{devicesOpen ? 'map' : leftIcon}</span>
 	</button>
-
-	{#if pointRoute !== null}
-		<button
-			class="icon-button"
-			class:active={pointRoute}
-			aria-label="Toggle point route"
-			title="Click a track point to show only its trip"
-			on:click={() => dispatch('togglePointRoute')}
-		>
-			<span class="material-icons">route</span>
-		</button>
-	{/if}
 
 	<div class="search-container">
 		{#if $$slots.center}
@@ -59,11 +54,24 @@
 		{/if}
 	</div>
 
+	{#if pointRoute !== null}
+		<button
+			class="icon-button"
+			class:active={pointRoute}
+			aria-label="Toggle point route"
+			title="Click a track point to show only its trip"
+			on:click={() => dispatch('togglePointRoute')}
+		>
+			<span class="material-icons">route</span>
+		</button>
+	{/if}
+
 	{#if routing !== null}
 		<button
 			class="icon-button"
 			class:active={routing}
 			aria-label="Toggle routing"
+			title="Plan a route"
 			on:click={() => dispatch('toggleRouting')}
 		>
 			<span class="material-icons">directions</span>
@@ -75,19 +83,23 @@
 			class="icon-button"
 			class:active={fuposta}
 			aria-label="Toggle speed statistics"
+			title="Speed statistics"
 			on:click={() => dispatch('toggleFuposta')}
 		>
 			<span class="material-icons">query_stats</span>
 		</button>
 	{/if}
 
-	<button
-		class="icon-button right"
-		aria-label="Toggle dates"
-		on:click={() => dispatch('toggleDates')}
-	>
-		<span class="material-icons">{rightIcon}</span>
-	</button>
+	{#if rightIcon !== null}
+		<button
+			class="icon-button"
+			aria-label="Toggle dates"
+			title={rightTitle}
+			on:click={() => dispatch('toggleDates')}
+		>
+			<span class="material-icons">{rightIcon}</span>
+		</button>
+	{/if}
 </div>
 
 <style>

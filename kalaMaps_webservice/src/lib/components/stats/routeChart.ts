@@ -17,7 +17,7 @@ export interface FoldPositionRow {
 	pos: number;
 	cum_km: number;
 	w: number;
-	/** Sparse { "binIdx": weight } over the 240 × 15 s minute-of-hour clock face. */
+	/** Sparse { "binIdx": weight } over the fold's n_bins (hour 240 × 15 s, day 96 × 15 min, week 168 × 1 h). */
 	bins: Record<string, number>;
 }
 
@@ -130,10 +130,16 @@ function buildGrid(
  * the mask the prototype didn't need): a column with no mass at all — a data gap —
  * neither donates nor receives, so gaps stay honest instead of smearing. The
  * kernel is renormalized over the surviving taps, so mass doesn't fade at gap
- * edges. Fold mode is deliberately NOT smoothed: 15 s bins are the resolution
- * the binsweep chose, and blurring the minute axis eats the Takt peaks.
+ * edges. Folds have their own toggle: 15 s bins are the resolution a bin sweep
+ * chose, and blurring the minute axis softens the Takt peaks. wrapRows makes the
+ * value axis circular, for a clock face.
  */
-export function gaussianSmoothMasked(grid: Grid, sigmaRow: number, sigmaCol: number): Grid {
+export function gaussianSmoothMasked(
+	grid: Grid,
+	sigmaRow: number,
+	sigmaCol: number,
+	wrapRows = false
+): Grid {
 	const { nCols, nRows } = grid;
 	const kernel = (sigma: number): Float64Array => {
 		const radius = Math.max(1, Math.ceil(3 * sigma));
@@ -182,8 +188,9 @@ export function gaussianSmoothMasked(grid: Grid, sigmaRow: number, sigmaCol: num
 			let acc = 0;
 			let wsum = 0;
 			for (let i = -rr; i <= rr; i++) {
-				const rrow = r + i;
-				if (rrow < 0 || rrow >= nRows) continue;
+				let rrow = r + i;
+				if (wrapRows) rrow = (rrow + nRows) % nRows;
+				else if (rrow < 0 || rrow >= nRows) continue;
 				const w = kr[i + rr];
 				acc += w * mid[rrow * nCols + c];
 				wsum += w;
@@ -219,4 +226,27 @@ export function buildFoldGrid(positions: FoldPositionRow[], nBins: number, route
 		routeKm,
 		(i) => normalizeToUnitMax(foldBinWeights(positions[i].bins, nBins))
 	);
+}
+
+/**
+ * Top-left of a hover tip of size tw x th inside a W x H box, pointer at (x, y):
+ * gap px right of and above the pointer, flipped left / below at the box's edges.
+ */
+export function tipPlacement(
+	x: number,
+	y: number,
+	tw: number,
+	th: number,
+	W: number,
+	H: number,
+	gap = 12
+): { left: number; top: number } {
+	let left = x + gap;
+	if (left + tw > W) left = x - gap - tw;
+	let top = y - gap - th;
+	if (top < 0) top = y + gap;
+	return {
+		left: Math.max(0, Math.min(left, W - tw)),
+		top: Math.max(0, Math.min(top, H - th))
+	};
 }

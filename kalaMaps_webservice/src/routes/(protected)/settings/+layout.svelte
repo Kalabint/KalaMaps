@@ -68,10 +68,9 @@
 <div class="settings-shell">
 	<div class="settings-layout">
 		<header class="settings-mhead">
-			<a class="ibtn" href="/map" title="Back to map"
-				><span class="material-icons">arrow_back</span></a
-			>
-			<span class="title">Settings</span>
+			<!-- Leading slot = navigation (drawer), Material convention and the
+			     thumb-reachable corner; the map exit sits trailing as a labelled
+			     destination icon rather than an ambiguous back arrow. -->
 			<button
 				class="ibtn"
 				type="button"
@@ -81,6 +80,8 @@
 			>
 				<span class="material-icons">menu</span>
 			</button>
+			<span class="title">Settings</span>
+			<a class="ibtn" href="/map" title="Back to map"><span class="material-icons">map</span></a>
 		</header>
 
 		<button
@@ -94,9 +95,7 @@
 
 		<aside class="settings-sb" class:open={menuOpen}>
 			<div class="sb-head">
-				<a class="ibtn" href="/map" title="Back to map"
-					><span class="material-icons">arrow_back</span></a
-				>
+				<a class="ibtn" href="/map" title="Back to map"><span class="material-icons">map</span></a>
 				<span class="title">Settings</span>
 			</div>
 			<div class="sb-list">

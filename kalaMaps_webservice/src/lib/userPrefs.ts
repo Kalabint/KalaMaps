@@ -28,13 +28,18 @@ export interface UserPrefs {
 	deviceSecondary: DeviceSecondaryField;
 	/** Whether the numeric charge (percent, or volts on a vehicle) sits under the battery icon. */
 	deviceBatteryText: boolean;
+	/** Hide devices disabled in Traccar from the map sidebar and the live layer. */
+	hideDisabledDevices: boolean;
 }
 
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
 	deviceSecondary: 'uniqueId',
-	deviceBatteryText: true
+	deviceBatteryText: true,
+	// Hidden by default: a disabled device is administrative noise in
+	// the day-to-day view. The pref exists for the moments it is not.
+	hideDisabledDevices: true
 };
 
 /** True for a value this build still knows. */
@@ -50,7 +55,8 @@ export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
  */
 export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is UserPrefs[K] } = {
 	deviceSecondary: isDeviceSecondaryField,
-	deviceBatteryText: (v): v is boolean => typeof v === 'boolean'
+	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
+	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean'
 };
 
 export const USER_PREFS_KEYS = Object.keys(USER_PREFS_GUARDS) as (keyof UserPrefs)[];

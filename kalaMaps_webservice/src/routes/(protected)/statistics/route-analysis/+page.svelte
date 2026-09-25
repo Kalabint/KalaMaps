@@ -1,34 +1,66 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
+	import { get } from 'svelte/store';
+	import { page } from '$app/stores';
 	import { scaleLinear } from 'd3-scale';
-	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
-	import MapShell from '$lib/components/map/MapShell.svelte';
-	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
-	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
-	import TopBar from '$lib/components/TopBar.svelte';
-	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import {
 		STATS_TOOLS,
 		lastStatsTool,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
-	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import { turboColor } from '$lib/utils/colormap';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { handleMapClick } from '$lib/utils/osrm_router.js';
-	import { routingMode } from '$lib/stores/ui';
-	import { routeLayerData, routeInfo, routeEndpoints } from '$lib/stores/shared';
-	import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
+	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
+	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
+	import { urlSlice } from '$lib/utils/urlState';
 	import {
-		buildSpeedGrid,
+		LiveData,
+		followDevice,
+		liveBridge,
+		routeInfo,
+		routeEndpoints
+	} from '$lib/stores/shared';
+	import {
+		clearPointRoute,
+		pointRoutePath,
+		pointRouteStats,
+		selectPointRoute
+	} from '$lib/stores/pointRoute';
+	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
+	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
+	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
+	import type { FrontendDevice } from '../../layout-helpers';
+	import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
+	import { bearingBetween, type FollowSample } from '$lib/utils/follow/followEngine';
+	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
+	import {
 		buildFoldGrid,
 		gaussianSmoothMasked,
+		tipPlacement,
 		type SpeedPositionRow,
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
+	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
+	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
+	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import { endOfToday, endOfYesterday, startOfToday, startOfYesterday, subDays } from 'date-fns';
+	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
+	import { selectedDevices } from '$lib/stores/devices';
+	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import {
+		bakeStrip,
+		buildCorridor,
+		sectionsFromProfile,
+		SPEED_EDGES
+	} from '$lib/components/stats/flyby';
 	import type { SessionUser } from '$lib/types';
 
 	interface SpeedResponse {
@@ -39,8 +71,11 @@
 		cells_matched: number;
 		positions: SpeedPositionRow[];
 	}
+	/** hour: minute of the hour; day: local time of day; week: local hour of the week. */
+	type FoldKind = 'hour' | 'day' | 'week';
 	interface FoldResponse {
 		mode: 'fold';
+		fold?: FoldKind;
 		bin_s: number;
 		n_bins: number;
 		min_kmh: number;
@@ -53,8 +88,29 @@
 	interface PageData {
 		user: SessionUser;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		authorizedDevices?: FrontendDevice[];
+		serverNames?: Record<string, string>;
 	}
 	export let data: PageData;
+
+	// ── The device list, the map sidebar's DevicePanel ────────────────────────────
+	// Its checkbox toggles a device's tracks (the shared selectedDevices), its row
+	// click follows the device (followDevice, the live source). Filtering matches
+	// the map page's, because the pref is about the viewer, not about the page.
+	// The track range applies as it changes; default the last 12 months.
+	const now = new Date();
+	let t_start: Date = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+	let t_end: Date = now;
+	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
+	$: visibleDevices = (data.authorizedDevices ?? []).filter(
+		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
+	);
+	$: setDeviceOrder(
+		(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
+	);
+	$: disabledCount = hideDisabledPref
+		? (data.authorizedDevices ?? []).filter((d) => d.disabled).length
+		: 0;
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
@@ -62,14 +118,10 @@
 	if (browser) {
 		menuOpen = lastStatsTool() === null;
 		rememberStatsTool(TOOL.href);
-		// This page IS the route tool - planning on by default, no extra tap. Off
-		// again on leave: a still-armed planner would hijack plain map-page clicks.
-		routingMode.set(true);
 	}
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
 		menuOpen = !menuOpen;
-		if (menuOpen) panelOpen = true;
 		statsMenuRequest.set(0);
 	}
 
@@ -77,15 +129,59 @@
 	const HOURS = Array.from({ length: 24 }, (_, i) => i);
 	const CHART_ML = 40; // chart plot margins, shared by drawChart and the hover map
 	const CHART_MR = 8;
+	const CHART_MT = 6;
+	const CHART_MB = 30;
 
 	let mode: 'speed' | 'fold' = 'speed';
+	let fold: FoldKind = 'hour';
+	// Folds on the local clock (day, week) ask in the browser's zone.
+	const TZ = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+	const FOLD_BUTTONS: { fold: FoldKind; label: string; short: string; title: string }[] = [
+		{
+			fold: 'hour',
+			label: 'Minute-of-hour',
+			short: 'Minute',
+			title: 'When within the hour traffic passes each position (15 s bins)'
+		},
+		{
+			fold: 'day',
+			label: '24h',
+			short: '24h',
+			title: 'When in the day traffic passes each position, local time (15 min bins)'
+		},
+		{
+			fold: 'week',
+			label: 'Week',
+			short: 'Week',
+			title: 'When in the week traffic passes each position, local time (1 h bins)'
+		}
+	];
+	const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+	/** The fold chart's y axis: domain top, labelled ticks, title. */
+	const FOLD_AXIS: Record<FoldKind, { max: number; ticks: [number, string][]; title: string }> = {
+		hour: {
+			max: 60,
+			ticks: [0, 15, 30, 45, 60].map((v) => [v, String(v)]),
+			title: 'min of hour'
+		},
+		day: {
+			max: 24,
+			ticks: [0, 6, 12, 18, 24].map((v) => [v, `${String(v).padStart(2, '0')}:00`]),
+			title: 'time of day'
+		},
+		week: {
+			max: 7,
+			ticks: WEEKDAYS.map((d, i) => [i + 0.5, d]),
+			title: 'day of week'
+		}
+	};
 	let hour: number | null = null; // speed mode only; null = all-time
 	let smooth = true; // speed mode: POC's gaussian display smoothing (masked)
+	let foldSmooth = true; // folds: the same smoothing, circular in time
 	let hoverKm: number | null = null; // chart hover -> map marker + chart guide
 	let stats: RouteStatsResponse | null = null;
 	let statsLoading = false;
 	let statsError: string | null = null;
-	let panelOpen = true;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
 	// Same camera-continuity rule as travel-time: last in-session view wins over
@@ -98,45 +194,241 @@
 		bearing: 0
 	});
 
-	// ── Route: the MAP PAGE's planner, shared stores and all ─────────────────────
-	// Clicks go through osrm_router.handleMapClick gated by the TopBar routing
-	// toggle; the route (and its opaque map styling) lives in routeLayerData /
-	// routeInfo / routeEndpoints, so a route planned here IS the map page's route
-	// (and vice versa), and RouteInfoPanel provides clear / reset / endpoint edit
-	// / profile switching — one planner, two consumers.
-	$: route =
-		$routeInfo.length > 0
-			? {
-					// routeInfo coords carry the render z-offset; the stats API wants [lon, lat]
-					coords: $routeInfo[0].coords.map((c) => [c[0], c[1]] as [number, number]),
-					distanceKm: $routeInfo[0].distance / 1000
-				}
+	// ── Where the corridor comes from ────────────────────────────────────────────
+	//   planned  the map page's planner and its stores (routeLayerData / routeInfo /
+	//            routeEndpoints); RouteInfoPanel edits it.
+	//   trip     a recorded trip: a clicked point of the shown device, or
+	//            ?device=&from=&to= as trip-replay's link emits.
+	//   live     the followed device, corridor windowed on it (the fly-by).
+	type SourceKind = 'trip' | 'live' | 'planned';
+
+	let src: 'device' | 'route' = 'device';
+	// Phone: the controls fold to one line once something is shown.
+	let filtersOpen = true;
+	/** dd.mm.yyyy, local. */
+	function day(d: Date): string {
+		const p = (n: number) => String(n).padStart(2, '0');
+		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
+	}
+
+	// Dates: one line of presets and the range; the range opens the full DatePanel.
+	let datesOpen = false;
+	const DATE_PRESETS: { key: string; label: string; range: () => [Date, Date] }[] = [
+		{ key: 'today', label: 'Today', range: () => [startOfToday(), endOfToday()] },
+		{ key: 'yesterday', label: 'Yesterday', range: () => [startOfYesterday(), endOfYesterday()] },
+		{ key: '7d', label: '7 days', range: () => [subDays(new Date(), 7), new Date()] },
+		{ key: '30d', label: 'Month', range: () => [subDays(new Date(), 30), new Date()] },
+		{ key: 'all', label: 'All', range: () => [new Date(2010, 0, 1), new Date()] }
+	];
+	let preset: { key: string; from: number; to: number } | null = null;
+	function applyPreset(p: (typeof DATE_PRESETS)[number]): void {
+		const [a, b] = p.range();
+		t_start = a;
+		t_end = b;
+		preset = { key: p.key, from: a.getTime(), to: b.getTime() };
+	}
+	$: activePreset =
+		preset && preset.from === t_start.getTime() && preset.to === t_end.getTime()
+			? preset.key
 			: null;
 
-	// A new route (endpoints changed) invalidates the per-mode stats cache.
+	/** The rows DevicePanel shows, which its search narrows. */
+	function selectAll(e: CustomEvent<DeviceRef[]>): void {
+		selectedDevices.setAll(e.detail);
+	}
+
+	// Route mode is always picking: RouteInfoPanel's clear (the bin) turns
+	// routingMode off, which on the map ends routing but here would leave the map
+	// deaf to the next start and end.
+	$: if (mounted && src === 'route' && !$routingMode) routingMode.set(true);
+
+	function setSrc(next: 'device' | 'route', write = true): void {
+		src = next;
+		routingMode.set(next === 'route');
+		if (next === 'route') followDevice.set(null);
+		pointRouteMode.set(next === 'device');
+		if (write) writeUrl();
+	}
+
+	const analysisUrl = urlSlice('analysis');
+	const tripUrl = urlSlice('trip');
+	// Until mount has read the link, writing would erase it.
+	let mounted = false;
+	function writeUrl(): void {
+		if (!mounted) return;
+		const t = src === 'device' ? get(pointRouteStats) : null;
+		analysisUrl.write({
+			src,
+			dev: null,
+			period: `${t_start.toISOString()}/${t_end.toISOString()}`
+		});
+		tripUrl.write({
+			device: t ? deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId }) : null,
+			from: t ? new Date(t.from).toISOString() : null,
+			to: t ? new Date(t.to).toISOString() : null
+		});
+	}
+	// A loaded trip is part of the link, so it can be sent and reopened.
+	$: if ($pointRouteStats !== undefined) writeUrl();
+	$: if (t_start && t_end) writeUrl();
+
+	// One source at a time: following a device drops the trip, picking a trip
+	// drops the follow.
+	let prevFollow: number | null = null;
+	$: {
+		if ($followDevice !== null && $followDevice !== prevFollow && mounted) clearPointRoute();
+		prevFollow = $followDevice;
+	}
+	$: if ($pointRouteStats && get(followDevice) !== null) followDevice.set(null);
+
+	const fly = createFlyBy();
+	const flyStatus = fly.status;
+	let flyDevice: number | null = null;
+	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
+	// the stretch it is on. A source with no cursor can only be Whole.
+	let windowMode: 'section' | 'follow' | 'whole' = 'follow';
+
+	const SOURCE_NAME: Record<SourceKind, string> = {
+		trip: 'Trip',
+		live: 'Device',
+		planned: 'Route'
+	};
+	// The socket names a device only in a `devices` frame, which Traccar sends on a
+	// status change, so most ids never arrive with one; the (protected) layout has
+	// already fetched the names this user may see.
+	$: liveLabel =
+		($followDevice !== null
+			? (data.authorizedDevices?.find((d) => d.id === $followDevice)?.name ??
+				$LiveData.devices?.[$followDevice]?.name)
+			: null) ?? SOURCE_NAME.live;
+
+	// A trip thinned once, into the three views of it this page needs: the geometry
+	// to price and draw, the time->distance map a driven cursor needs, and the
+	// speed trace to lay over the corridor. One thinning, so they cannot disagree.
+	$: trip =
+		$pointRoutePath.length > 1
+			? (() => {
+					const pts = $pointRoutePath;
+					const all = pts.map((p) => [p.lng, p.lat] as [number, number]);
+					// Finer than COORD_STEP_M buys no extra cells, and a full-detail trip
+					// is thousands of fixes: a payload for nothing.
+					const keep = decimateIdx(all);
+					const coords = keep.map((i) => all[i]);
+					const cum = cumulativeKm(coords);
+					return {
+						coords,
+						cum,
+						timeline: keep.map((i, k) => ({ ts: pts[i].ts, km: cum[k] })),
+						trail: keep.map((i, k) => ({ km: cum[k], kmh: pts[i].speed }))
+					};
+				})()
+			: null;
+	$: tripCoords = trip?.coords ?? null;
+	$: source = (
+		src === 'route'
+			? $routeInfo.length > 0
+				? 'planned'
+				: null
+			: tripCoords
+				? 'trip'
+				: $followDevice !== null
+					? 'live'
+					: null
+	) as SourceKind | null;
+	$: if ($isMobile && source) filtersOpen = false;
+
+	let seenEndpointKey = '';
+	$: seenEndpointKey = $routeEndpoints
+		? `${$routeEndpoints.start.join(',')}|${$routeEndpoints.end.join(',')}`
+		: '';
+
+	// The live source is the only one that needs feeding; the other two are stores
+	// that already hold their whole answer.
+	$: if (browser && source === 'live' && $followDevice !== flyDevice) {
+		flyDevice = $followDevice;
+		fly.reset();
+		seeded = false;
+	}
+	// The same 10 min of history the map's live dots start from, once it is here.
+	let seeded = false;
+	$: if (browser && source === 'live' && !seeded && flyDevice !== null && $liveBridge.length) {
+		seeded = true;
+		fly.seed($liveBridge.filter((p) => p.deviceId === flyDevice));
+	}
+	$: if (browser && source === 'live' && $LiveData && $followDevice !== null)
+		fly.tick($LiveData.positions[$followDevice]);
+
+	// The geometry under the chart, whichever source produced it. One array, so
+	// the stats request, the map path and the chart-cursor marker cannot disagree.
+	$: activeCoords =
+		source === 'planned'
+			? // routeInfo coords carry the render z-offset; the stats API wants [lon, lat]
+				$routeInfo[0].coords.map((c) => [c[0], c[1]] as [number, number])
+			: source === 'trip'
+				? tripCoords
+				: source === 'live'
+					? $fly.coords.length > 1
+						? $fly.coords
+						: null
+					: null;
+	$: activeCum =
+		source === 'trip' && trip ? trip.cum : activeCoords ? cumulativeKm(activeCoords) : null;
+	$: route =
+		activeCoords && activeCum
+			? { coords: activeCoords, distanceKm: activeCum[activeCum.length - 1] }
+			: null;
+
+	// A new corridor invalidates the per-mode stats cache. The live source keeps
+	// its own corridor (flybyEngine prices it on every rebuild), so it never goes
+	// through the cache at all.
 	let routeKey = '';
 	$: {
-		const k = $routeEndpoints
-			? `${$routeEndpoints.start.join(',')}|${$routeEndpoints.end.join(',')}`
-			: '';
+		const k =
+			source === 'planned'
+				? `planned:${seenEndpointKey}`
+				: source === 'trip' && $pointRouteStats
+					? `trip:${$pointRouteStats.deviceId}:${$pointRouteStats.from}:${$pointRouteStats.to}`
+					: '';
 		if (k !== routeKey) {
 			routeKey = k;
+			dropPick();
+			abort?.abort();
 			stats = null;
 			statsError = null;
 			statsCache.clear();
 		}
 	}
 
+	// ── A trip named in the URL ──────────────────────────────────────────────────
+	// Same three parameters trip-replay's deep link uses, so one link opens either
+	// page. /extent resolves the trip around a timestamp rather than a window, so
+	// the midpoint is what is asked for: a window spanning several trips analyses
+	// the one in the middle of it.
+	function linkedTrip(): { deviceId: number; serverId: string; atS: number } | null {
+		const { device: key, from, to } = tripUrl.read(get(page).url);
+		if (!key || !from || !to) return null;
+		const ref = parseDeviceRefKey(key);
+		if (!ref) return null;
+		const t0 = Date.parse(from);
+		const t1 = Date.parse(to);
+		if (isNaN(t0) || isNaN(t1) || t1 <= t0) return null;
+		return { deviceId: ref.deviceId, serverId: ref.serverId, atS: Math.round((t0 + t1) / 2000) };
+	}
+
 	// ── Stats fetch (cached per mode/hour; single request in flight) ─────────────
 	const statsCache = new Map<string, RouteStatsResponse>();
 	let inflight = false;
+	let abort: AbortController | null = null;
+	let progress: { done: number; total: number } | null = null;
 
 	function statsKey(): string {
-		return mode === 'speed' ? `speed:${hour ?? 'all'}` : 'fold';
+		return mode === 'speed' ? `speed:${hour ?? 'all'}` : `fold:${fold}`;
 	}
 
 	async function requestStats(): Promise<void> {
-		if (!route) return;
+		// The live source prices its own corridor on each rebuild; asking again here
+		// would be a second /api/route-stats for the same geometry every 250 m.
+		if (!route || source === 'live') return;
 		const key = statsKey();
 		const cached = statsCache.get(key);
 		if (cached) {
@@ -151,60 +443,266 @@
 		statsError = null;
 		const reqRouteKey = routeKey;
 		try {
-			const body: { coords: [number, number][]; mode: string; hour?: number } = {
-				coords: route.coords,
-				mode
-			};
-			if (mode === 'speed' && hour !== null) body.hour = hour;
-			const res = await fetch('/api/route-stats', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(body)
+			const params: { mode: string; hour?: number; fold?: FoldKind; tz?: string } = { mode };
+			if (mode === 'speed' && hour !== null) params.hour = hour;
+			if (mode === 'fold') Object.assign(params, { fold, tz: TZ });
+			abort = new AbortController();
+			const live = () => reqRouteKey === routeKey && statsKey() === key;
+			const payload = await fetchRouteStatsChunked(route.coords, activeCum!, params, {
+				signal: abort.signal,
+				onProgress: (done, total, merged) => {
+					if (!live()) return;
+					progress = { done, total };
+					if (merged) stats = merged as unknown as RouteStatsResponse;
+				}
 			});
-			const payload: unknown = await res.json().catch(() => ({}));
-			if (!res.ok) {
-				throw new Error((payload as { error?: string }).error ?? `HTTP ${res.status}`);
-			}
 			if (reqRouteKey === routeKey) {
-				statsCache.set(key, payload as RouteStatsResponse);
-				if (statsKey() === key) stats = payload as RouteStatsResponse;
+				statsCache.set(key, payload as unknown as RouteStatsResponse);
+				if (statsKey() === key) stats = payload as unknown as RouteStatsResponse;
 			}
 		} catch (e) {
-			if (reqRouteKey === routeKey && statsKey() === key) {
+			if (e instanceof DOMException && e.name === 'AbortError') {
+				// A newer route replaced this one; its own request takes over.
+			} else if (reqRouteKey === routeKey && statsKey() === key) {
 				statsError = e instanceof Error ? e.message : String(e);
 				stats = null;
 			}
 		} finally {
 			inflight = false;
 			statsLoading = false;
+			progress = null;
 		}
 		// Mode/hour or the route itself moved while in flight — go again.
 		if (reqRouteKey !== routeKey || statsKey() !== key) requestStats();
 	}
 
-	$: if (browser && route) {
+	$: if (browser && route && source !== 'live') {
 		// Touch reactive deps so Svelte re-runs this block when they change.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(mode, hour);
+		(mode, hour, fold);
 		requestStats();
 	}
 
 	// Chart <-> map linking: hovering the chart at a distance shows that point on
-	// the route (routeGeometry.ts owns the interpolation math).
-	$: routeCum = route ? cumulativeKm(route.coords) : null;
+	// the geometry the chart was built from, whichever source that was
+	// (routeGeometry.ts owns the interpolation math).
 	$: hoverPoint =
-		route && routeCum && hoverKm !== null ? pointAtKm(route.coords, routeCum, hoverKm) : null;
+		activeCoords && activeCum && hoverKm !== null
+			? pointAtKm(activeCoords, activeCum, hoverKm)
+			: null;
 
-	function chartKmFromEvent(e: PointerEvent): number | null {
+	/** Fold chart: pointer height as a fraction of the value axis, 0 = bottom. */
+	let hoverFoldY: number | null = null;
+	function chartYFromEvent(e: PointerEvent): number | null {
+		if (!chartCanvas) return null;
+		const rect = chartCanvas.getBoundingClientRect();
+		const w = (e.clientY - rect.top - CHART_MT) / (rect.height - CHART_MT - CHART_MB);
+		return w < 0 || w > 1 ? null : 1 - w;
+	}
+	const hhmm = (s: number) =>
+		`${String(Math.floor(s / 3600) % 24).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}`;
+	const mmss = (s: number) =>
+		`${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+	/** The fold cell under the pointer: its time span, weight and share of that position's traffic. */
+	$: foldCell = (() => {
+		if (!stats || stats.mode !== 'fold' || hoverKm === null || hoverFoldY === null) return null;
+		const { positions, n_bins, bin_s } = stats;
+		if (!positions.length || !route) return null;
+		let best = positions[0];
+		for (const p of positions)
+			if (Math.abs(p.cum_km - hoverKm) < Math.abs(best.cum_km - hoverKm)) best = p;
+		const near = Math.abs(best.cum_km - hoverKm) <= Math.max(0.1, route.distanceKm / 600);
+		const bin = Math.min(n_bins - 1, Math.floor(hoverFoldY * n_bins));
+		const s0 = bin * bin_s;
+		const kind = stats.fold ?? 'hour';
+		const when =
+			kind === 'week'
+				? `${WEEKDAYS[Math.floor(bin / 24)]} ${hhmm((bin % 24) * 3600)}–${hhmm(((bin % 24) + 1) * 3600)}`
+				: kind === 'day'
+					? `${hhmm(s0)}–${hhmm(s0 + bin_s)}`
+					: `min ${mmss(s0)}–${mmss(s0 + bin_s)}`;
+		const w = near ? (best.bins[String(bin)] ?? 0) : 0;
+		return { when, w, share: near && best.w > 0 ? w / best.w : 0, near };
+	})();
+
+	let chartPtr = { x: 0, y: 0, w: 0, h: 0 };
+	let foldTipW = 0;
+	let foldTipH = 0;
+	$: foldTipAt = tipPlacement(chartPtr.x, chartPtr.y, foldTipW, foldTipH, chartPtr.w, chartPtr.h);
+	function onChartMove(e: PointerEvent) {
+		hoverKm = chartKmFromEvent(e, foldScrub);
+		if (foldScrub && hoverKm !== null) pickKm(hoverKm, false);
+		hoverFoldY = chartYFromEvent(e);
+		const r = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
+		chartPtr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+	}
+
+	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
+	function chartKmFromEvent(e: PointerEvent, clamp = false): number | null {
 		if (!chartCanvas || !route) return null;
 		const rect = chartCanvas.getBoundingClientRect();
 		const plotW = rect.width - CHART_ML - CHART_MR;
-		const px = e.clientX - rect.left - CHART_ML;
+		let px = e.clientX - rect.left - CHART_ML;
+		if (clamp) px = Math.max(0, Math.min(plotW, px));
 		if (plotW <= 0 || px < 0 || px > plotW) return null;
 		return (px / plotW) * route.distanceKm;
 	}
 
-	// ── Chart (canvas heatmap; all math in routeChart.ts) ────────────────────────
+	// ── Speed mode: the fly-by's own renderer ────────────────────────────────────
+	// This page and the fly-by drew the same picture from the same payload with two
+	// copies of one ImageData loop. FlyByPanel IS this chart, so the copy here is
+	// gone and the source is the only thing that separates the two views: a device
+	// brings a cursor, a trail and a window that moves with it, a planned route or
+	// a recorded trip brings the whole corridor at once.
+	// The trip's own line needs no history: until route-stats answers, the
+	// corridor is empty and the chart already draws the trip on it.
+	$: tripTopKmh =
+		source === 'trip' && trip ? trip.trail.reduce((m, p) => Math.max(m, p.kmh), 0) : 0;
+	$: speedStats = stats && stats.mode === 'speed' ? stats : null;
+	$: corridor =
+		source === 'live'
+			? $fly.corridor
+			: route && mode === 'speed'
+				? buildCorridor(
+						speedStats?.positions ?? [],
+						speedStats?.edges ?? SPEED_EDGES,
+						route.distanceKm,
+						undefined,
+						tripTopKmh
+					)
+				: null;
+	// The smoothing toggle applies to the corridor's grid, at the POC's sigmas.
+	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
+	// is a slightly tighter blur in metres than it was; the shape is unchanged.
+	// The live corridor arrives already baked, strip and all.
+	$: strip =
+		source === 'live'
+			? $fly.strip
+			: corridor
+				? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
+				: null;
+	$: sections =
+		source === 'live'
+			? $fly.sections
+			: corridor
+				? sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM)
+				: [];
+	// The cursor: a live device carries its own, a recorded trip takes one from
+	// whoever is driving playback (analysisCursor, by timestamp), and otherwise
+	// there is none and the window can only be the whole corridor (windowFor
+	// returns [0, routeKm] for `whole`).
+	$: drivenKm =
+		source === 'trip' && trip && $analysisCursor && $pointRouteStats
+			? $analysisCursor.deviceId === $pointRouteStats.deviceId
+				? kmAtTs(trip.timeline, $analysisCursor.ts)
+				: null
+			: null;
+	$: cursorKm = source === 'live' ? ($fly.corridor ? $fly.positionKm : null) : (drivenKm ?? null);
+	$: cursorKmh =
+		source === 'live'
+			? $fly.speedKmh
+			: drivenKm != null && trip
+				? speedAtKm(trip.trail, drivenKm)
+				: 0;
+
+	// ── Press or drag on a chart: the map follows that point ─────────────────────
+	// Same camera session as a followed device (ViewportManager): eased recenter,
+	// gesture yield and resume, heading rotation when the map is tilted. The chart
+	// itself does not move.
+	let viewport: ViewportManager | null = null;
+	let pickedKm: number | null = null;
+	let pickFollow = false;
+	/** Half the path span the heading at the point is taken over, km. */
+	const HEADING_SPAN_KM = 0.03;
+	/** The map marker and the camera target: the chart cursor, else the picked point. */
+	$: markerKm = cursorKm ?? pickedKm;
+
+	function pickKm(km: number, start: boolean) {
+		if (source === 'live' || !activeCoords) return;
+		pickedKm = km;
+		if (!start) return;
+		pickFollow = true;
+		viewport?.beginFollow(pickTarget);
+	}
+
+	function dropPick() {
+		pickedKm = null;
+		// A device follow owns the camera now; it is not this session's to end.
+		if (pickFollow && get(followDevice) === null) viewport?.endFollow();
+		pickFollow = false;
+	}
+
+	function pickTarget(): FollowSample | null {
+		const km = markerKm;
+		if (km == null || !activeCoords || !activeCum) return null;
+		const [lng, lat] = pointAtKm(activeCoords, activeCum, km);
+		const a = pointAtKm(activeCoords, activeCum, km - HEADING_SPAN_KM);
+		const b = pointAtKm(activeCoords, activeCum, km + HEADING_SPAN_KM);
+		return {
+			latitude: lat,
+			longitude: lng,
+			course: bearingBetween(a[1], a[0], b[1], b[0]),
+			speed:
+				source === 'trip' && trip
+					? speedAtKm(trip.trail, km)
+					: panelGapSpeed.length
+						? speedAtKm(panelGapSpeed, km)
+						: 0
+		};
+	}
+
+	let foldScrub = false;
+	$: panelTrail = source === 'live' ? $fly.trail : source === 'trip' && trip ? trip.trail : [];
+	// Planned route: OSRM's speed per segment, placed at the segment's midpoint km.
+	// activeCoords is routeInfo[0].coords, so segment i spans activeCum[i]..[i + 1].
+	$: panelGapSpeed =
+		source === 'planned' && activeCum && $routeInfo[0]?.speed_kmh?.length
+			? $routeInfo[0].speed_kmh
+					.slice(0, activeCum.length - 1)
+					.map((kmh, i) => ({ km: (activeCum[i] + activeCum[i + 1]) / 2, kmh }))
+			: [];
+	$: hasCursor = cursorKm != null;
+	/** Band header, right: whose data and when. */
+	$: sourceInfo =
+		source === 'live'
+			? `${liveLabel} · live`
+			: source === 'trip' && $pointRouteStats
+				? `${
+						visibleDevices.find(
+							(d) => d.serverId === $pointRouteStats.serverId && d.id === $pointRouteStats.deviceId
+						)?.name ?? `Device ${$pointRouteStats.deviceId}`
+					} · ${tripWhen($pointRouteStats.from, $pointRouteStats.to)}`
+				: source === 'planned'
+					? 'Planned route'
+					: '';
+	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
+	function tripWhen(from: number, to: number): string {
+		const a = new Date(from);
+		const b = new Date(to);
+		const p = (n: number) => String(n).padStart(2, '0');
+		const hm = (d: Date) => `${p(d.getHours())}:${p(d.getMinutes())}`;
+		return day(a) === day(b)
+			? `${day(a)} ${hm(a)}–${hm(b)}`
+			: `${day(a)} ${hm(a)} – ${day(b)} ${hm(b)}`;
+	}
+	// Sections name the stretch a cursor is on; with nothing travelling the
+	// corridor they are unlabelled lines, so they are not drawn.
+	$: panelMode = hasCursor ? windowMode : 'whole';
+	$: speedChart = !!corridor && (source === 'live' || mode === 'speed');
+	$: foldChart = !speedChart && !!stats && stats.mode === 'fold';
+
+	/** The trip's own speed at a distance, for the readout beside the cursor. */
+	function speedAtKm(trail: { km: number; kmh: number }[], km: number): number {
+		if (!trail.length) return 0;
+		let best = trail[0];
+		for (const p of trail) {
+			if (p.km > km) break;
+			best = p;
+		}
+		return best.kmh;
+	}
+
+	// ── Fold mode chart (canvas heatmap; all math in routeChart.ts) ──────────────
 	let chartWrap: HTMLDivElement | null = null;
 	let chartCanvas: HTMLCanvasElement | null = null;
 	let resizeObs: ResizeObserver | null = null;
@@ -220,22 +718,51 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, hoverKm);
+		(smooth, foldSmooth, hoverKm, hoverFoldY);
 		drawChart();
 	}
 
+	onMount(() => {
+		// A trip named in the URL is a deliberate arrival: load it before anything
+		// else can claim the source.
+		const q = analysisUrl.read(get(page).url);
+		const linked = linkedTrip();
+		if (q.period) {
+			const [a, b] = q.period.split('/').map((v) => new Date(v));
+			if (a && b && !isNaN(a.getTime()) && !isNaN(b.getTime())) {
+				t_start = a;
+				t_end = b;
+			}
+		}
+		// The linked trip's device draws its tracks, so the trip sits among them.
+		if (linked) selectedDevices.toggle(linked, true);
+		setSrc(q.src === 'route' ? 'route' : 'device', false);
+		if (linked) void selectPointRoute(linked.deviceId, linked.serverId, linked.atS);
+		mounted = true;
+		writeUrl();
+		// The live source reads $LiveData, which is only fed while the socket is up.
+		openTRCWebSocket();
+	});
+
 	onDestroy(() => {
 		resizeObs?.disconnect();
-		if (browser) routingMode.set(false);
+		abort?.abort();
+		fly.destroy();
+		// followDevice is left as the page left it: the device list's follow.
+		if (browser) {
+			routingMode.set(false);
+			pointRouteMode.set(false);
+		}
 	});
 
 	function drawChart() {
-		if (!chartCanvas || !chartWrap || !stats || !route) return;
+		// Fold only. Speed goes through FlyByPanel above.
+		if (!chartCanvas || !chartWrap || !stats || stats.mode !== 'fold' || !route) return;
 		const ctx = chartCanvas.getContext('2d');
 		if (!ctx) return;
 
 		const cssW = chartWrap.clientWidth || 300;
-		const cssH = 260;
+		const cssH = chartWrap.clientHeight || 260;
 		const dpr = window.devicePixelRatio || 1;
 		chartCanvas.width = Math.round(cssW * dpr);
 		chartCanvas.height = Math.round(cssH * dpr);
@@ -244,8 +771,8 @@
 		// Thin hand-drawn axis margins around the heatmap plot area.
 		const mL = CHART_ML;
 		const mR = CHART_MR;
-		const mT = 6;
-		const mB = 30;
+		const mT = CHART_MT;
+		const mB = CHART_MB;
 		const plotW = Math.max(10, cssW - mL - mR);
 		const plotH = cssH - mT - mB;
 
@@ -253,45 +780,19 @@
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		const routeKm = route.distanceKm;
-		const raw =
-			stats.mode === 'speed'
-				? buildSpeedGrid(stats.positions, stats.edges, routeKm)
-				: buildFoldGrid(stats.positions, stats.n_bins, routeKm);
-		// POC blur σ: 0.5 speed buckets × 1.0 distance columns; fold stays raw.
-		const grid = stats.mode === 'speed' && smooth ? gaussianSmoothMasked(raw, 0.5, 1.0) : raw;
-
-		// Grid → ImageData (grid row 0 = chart bottom), scaled into the plot rect.
-		const img = ctx.createImageData(grid.nCols, grid.nRows);
-		for (let r = 0; r < grid.nRows; r++) {
-			const py = grid.nRows - 1 - r;
-			for (let c = 0; c < grid.nCols; c++) {
-				const v = grid.values[r * grid.nCols + c];
-				const o = (py * grid.nCols + c) * 4;
-				if (v > 0) {
-					const [cr, cg, cb] = turboColor(v);
-					img.data[o] = cr;
-					img.data[o + 1] = cg;
-					img.data[o + 2] = cb;
-				} else {
-					// Empty bin or unmatched column: background — honest data gap.
-					img.data[o] = 30;
-					img.data[o + 1] = 30;
-					img.data[o + 2] = 30;
-				}
-				img.data[o + 3] = 255;
-			}
-		}
-		const off = document.createElement('canvas');
-		off.width = grid.nCols;
-		off.height = grid.nRows;
-		off.getContext('2d')?.putImageData(img, 0, 0);
+		// The bake (row flip, turbo, background for an empty bin) is bakeStrip,
+		// shared with the fly-by. The hover tip reads the raw bins either way.
+		const raw = buildFoldGrid(stats.positions, stats.n_bins, routeKm);
+		const grid = foldSmooth ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
+		const off = bakeStrip(grid);
 		// Upscaling: crisp cell blocks; downscaling: average so rows aren't dropped.
 		ctx.imageSmoothingEnabled = plotW < grid.nCols || plotH < grid.nRows;
 		ctx.drawImage(off, mL, mT, plotW, plotH);
 		ctx.imageSmoothingEnabled = true;
 
-		// Axes: ~5 ticks each (d3-scale for the tick math only).
-		const yMax = stats.mode === 'speed' ? stats.edges[stats.edges.length - 1] : 60;
+		// Axes: ~5 ticks on x (d3-scale for the tick math only), the fold's own on y.
+		const axis = FOLD_AXIS[stats.fold ?? 'hour'];
+		const yMax = axis.max;
 		const x = scaleLinear()
 			.domain([0, routeKm])
 			.range([mL, mL + plotW]);
@@ -319,20 +820,20 @@
 		ctx.font = '10px sans-serif';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		for (const t of y.ticks(5)) {
+		for (const [t, label] of axis.ticks) {
 			const py = y(t);
 			ctx.beginPath();
 			ctx.moveTo(mL - 3, py);
 			ctx.lineTo(mL, py);
 			ctx.stroke();
-			ctx.fillText(String(t), mL - 5, py);
+			ctx.fillText(label, mL - 5, py);
 		}
 		ctx.save();
 		ctx.translate(10, mT + plotH / 2);
 		ctx.rotate(-Math.PI / 2);
 		ctx.font = '11px sans-serif';
 		ctx.textAlign = 'center';
-		ctx.fillText(stats.mode === 'speed' ? 'km/h' : 'min of hour', 0, 0);
+		ctx.fillText(axis.title, 0, 0);
 		ctx.restore();
 
 		// Hover guide: vertical line + km label at the hovered distance.
@@ -343,6 +844,15 @@
 			ctx.moveTo(gx, mT);
 			ctx.lineTo(gx, mT + plotH);
 			ctx.stroke();
+			if (hoverFoldY !== null) {
+				const gy = mT + plotH * (1 - hoverFoldY);
+				ctx.setLineDash([2, 3]);
+				ctx.beginPath();
+				ctx.moveTo(mL, gy);
+				ctx.lineTo(mL + plotW, gy);
+				ctx.stroke();
+				ctx.setLineDash([]);
+			}
 			ctx.fillStyle = '#fff';
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
@@ -351,22 +861,75 @@
 		}
 	}
 
-	// ── DeckGL layer config: the map page's own route layers (opaque styling) ────
+	// ── DeckGL layers ────────────────────────────────────────────────────────────
+	// The planned route and the trip are MapWorkspace groups: both come from the
+	// same stores /map draws them from ($routeLayerData, $pointRoutePath), so this
+	// page declares them instead of drawing a second, flatter copy.
+	//
+	// What IS this page's own: the live fly-by corridor, which is geometry the
+	// engine holds and nothing else has, and the two cursors. The cursors are the
+	// point of the page, tying a place in the chart to a place on the map.
+	$: cursorPoint =
+		activeCoords && activeCum && markerKm != null
+			? pointAtKm(activeCoords, activeCum, markerKm)
+			: null;
+	// The trip line's own vertices sit at z=1, so a marker at ground level loses
+	// the depth test to it whatever the layer order says.
+	const MARKER_Z = 2;
 	$: deckLayerConfigs = [
-		...$routeLayerData.map((layerConfig) => ({ ...layerConfig, type: 'PathLayer' })),
+		// The live trail in the track line's own speed colours, up to the device.
+		// The part ahead is the map's prediction layer.
+		...(source === 'live' && activeCoords && $fly.corridor
+			? (() => {
+					// Up to the cursor, not to where the corridor was built: fixes since
+					// then snap forward along it.
+					const upTo = $fly.positionKm * 1000;
+					const behind = activeCoords.filter((_, i) => $fly.cumM[i] <= upTo);
+					if (behind.length < 2) return [];
+					return trackLineLayers({
+						idPrefix: 'flyby-trail',
+						casingPath: behind.map((c) => [c[0], c[1]]),
+						segments: behind.slice(1).map((c, i) => ({
+							idx: i,
+							path: [behind[i], c] as number[][],
+							speed: speedAtKm($fly.trail, $fly.cumM[i + 1] / 1000)
+						}))
+					});
+				})()
+			: []),
+		...(cursorPoint
+			? [
+					{
+						id: 'route-cursor-marker',
+						type: 'ScatterplotLayer',
+						data: [{ position: [cursorPoint[0], cursorPoint[1], MARKER_Z] }],
+						getPosition: (d: { position: [number, number, number] }) => d.position,
+						// Amber, not the old [255,70,70]: that was the live path's own
+						// [255,80,80]. 13 px radius against a path capped at 10 px wide.
+						getFillColor: [255, 196, 0, 255],
+						getLineColor: [20, 20, 20, 255],
+						lineWidthMinPixels: 3,
+						stroked: true,
+						radiusMinPixels: 13,
+						radiusMaxPixels: 13,
+						pickable: false
+					}
+				]
+			: []),
 		...(hoverPoint
 			? [
 					{
 						id: 'route-hover-marker',
 						type: 'ScatterplotLayer',
-						data: [{ position: hoverPoint }],
-						getPosition: (d: { position: [number, number] }) => d.position,
+						data: [{ position: [hoverPoint[0], hoverPoint[1], MARKER_Z] }],
+						getPosition: (d: { position: [number, number, number] }) => d.position,
 						getFillColor: [255, 255, 255, 255],
-						getLineColor: [30, 30, 30, 255],
-						lineWidthMinPixels: 2,
+						getLineColor: [20, 20, 20, 255],
+						lineWidthMinPixels: 3,
 						stroked: true,
-						radiusMinPixels: 7,
-						radiusMaxPixels: 7,
+						// Under the driven cursor's 13 so both read when they coincide.
+						radiusMinPixels: 11,
+						radiusMaxPixels: 11,
 						pickable: false
 					}
 				]
@@ -378,135 +941,447 @@
 	<title>KalaMaps - Statistics · Route analysis</title>
 </svelte:head>
 
-<MapShell {initialViewState}>
-	{#snippet overlay(map)}
-		{#if map}
-			<DeckGLOverlay
-				{map}
-				layerConfigs={deckLayerConfigs}
-				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
-			/>
-			<RouteEndpointMarkers {map} />
-		{/if}
-		<RouteInfoPanel />
-	{/snippet}
+<MapWorkspace
+	devices={visibleDevices}
+	serverNames={data.serverNames ?? {}}
+	prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+	{disabledCount}
+	bind:t_start
+	bind:t_end
+	{initialViewState}
+	layerConfigs={deckLayerConfigs}
+	layers={{ tracks: 'auto', plannedRoute: src === 'route' }}
+	trackColor="device"
+	statsMenuHref={TOOL.href}
+	bind:statsMenuOpen={menuOpen}
+	statsBusy={source !== null}
+	dock={source ? chartDock : undefined}
+	filters={controlPanel}
+	statsPanel={controlPanel}
+	filterSummary={src === 'device' ? filterSummary : undefined}
+	bind:filtersOpen
+	bind:viewport
+/>
 
-	<SidebarLayout {panelOpen} scrollablePanel>
-		{#snippet header()}
-			<TopBar
-				leftIcon="route"
-				rightIcon="tune"
-				routing={$routingMode}
-				on:toggleRouting={() => routingMode.update((m) => !m)}
-				on:toggleDevices={() => {
-					panelOpen = !panelOpen;
-				}}
-			/>
-		{/snippet}
+{#snippet filterSummary()}
+	{source === 'live'
+		? `${liveLabel} · live`
+		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${day(t_start)} – ${day(t_end)}`}
+{/snippet}
 
-		{#snippet panel()}
-			{#if !route}
-				<p class="hint">
-					{$routingMode
-						? 'Click the map to set start, then end.'
-						: 'Enable routing in the top bar (route icon), then click start and end.'}
-				</p>
-			{/if}
-
-			<div class="control-section">
-				<div class="section-label">Mode</div>
-				<div class="btn-group">
-					<button
-						class="btn"
-						class:active={mode === 'speed'}
-						on:click={() => (mode = 'speed')}
-						title="Speed distribution per position along the route">Speed × distance</button
-					>
-					<button
-						class="btn"
-						class:active={mode === 'fold'}
-						on:click={() => (mode = 'fold')}
-						title="When within the hour traffic passes each position (15 s bins)"
-						>Minute-of-hour</button
-					>
-				</div>
+{#snippet controlPanel()}
+	<div class="cp">
+		<div class="cp-head">
+			<!-- Phone: the trip card rides in the band. -->
+			{#if src === 'device' && !$isMobile}<PointRoutePanel
+					devices={visibleDevices}
+					inline
+					expandable
+					expanded
+				/>{/if}
+			<div class="seg">
+				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
+					>Device</button
+				>
+				<button class="btn" class:active={src === 'route'} on:click={() => setSrc('route')}
+					>Route</button
+				>
 			</div>
-
-			{#if mode === 'speed'}
-				<div class="control-section">
-					<div class="section-label">Hour filter</div>
-					<select class="hour-select" bind:value={hour}>
-						<option value={null}>All hours</option>
-						{#each HOURS as h (h)}
-							<option value={h}>{String(h).padStart(2, '0')}:00</option>
+			{#if src === 'device'}
+				<span class="fhint"
+					>Tick devices to draw their tracks, then click a track for its trip. Click a device to
+					follow it live.</span
+				>
+			{:else if src === 'route' && !$routeInfo.length}
+				<span class="fhint">Click the map to set the start, then the end.</span>
+			{/if}
+			{#if src === 'route' && !$isMobile}<RouteInfoPanel inline />{/if}
+		</div>
+		<!-- Docked edge to edge, as in the map sidebar. -->
+		{#if src === 'device'}
+			<DevicePanel
+				devices={visibleDevices}
+				serverNames={data.serverNames ?? {}}
+				prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+				{disabledCount}
+				colorDots
+				searchable
+				on:setAll={selectAll}
+				on:setNone={() => selectedDevices.clear()}
+			/>
+			<div class="cp-dates">
+				<button
+					class="cp-range"
+					class:open={datesOpen}
+					title={datesOpen ? 'Close the date selector' : 'Exact dates and shifting'}
+					on:click={() => (datesOpen = !datesOpen)}
+				>
+					<span class="material-icons">date_range</span>
+					{day(t_start)} – {day(t_end)}
+					<span class="material-icons">{datesOpen ? 'expand_less' : 'expand_more'}</span>
+				</button>
+				{#if !datesOpen}
+					<div class="cp-presets">
+						{#each DATE_PRESETS as p (p.key)}
+							<button class:active={activePreset === p.key} on:click={() => applyPreset(p)}
+								>{p.label}</button
+							>
 						{/each}
-					</select>
-				</div>
-				<div class="control-section">
-					<div class="btn-group">
-						<button
-							class="btn"
-							class:active={smooth}
-							on:click={() => (smooth = !smooth)}
-							title="Gaussian display smoothing (data gaps stay unsmoothed)"
-							>Smooth {smooth ? 'on' : 'off'}</button
-						>
-					</div>
-				</div>
-			{/if}
-
-			{#if stats}
-				<div class="control-section">
-					<div class="chart-wrap" bind:this={chartWrap}>
-						<canvas
-							bind:this={chartCanvas}
-							class="chart-canvas"
-							on:pointermove={(e) => (hoverKm = chartKmFromEvent(e))}
-							on:pointerleave={() => (hoverKm = null)}
-						></canvas>
-					</div>
-				</div>
-			{/if}
-
-			<div class="control-section">
-				{#if statsLoading}
-					<div class="status-row">
-						<span class="spinner"></span>
-						<span class="status-text">Computing…</span>
-					</div>
-				{:else if statsError}
-					<div class="status-error">{statsError}</div>
-				{:else if stats}
-					<div class="status-ok">
-						<span>{stats.cells_matched} of {stats.cells_total} cells have data</span>
-						{#if route}
-							<span class="muted">{route.distanceKm.toFixed(1)} km</span>
-						{/if}
 					</div>
 				{/if}
 			</div>
-		{/snippet}
-		{#snippet bottom()}
-			<BottomMenu />
-			{#if menuOpen}
-				<StatsMenuSheet current={TOOL.href} on:close={() => (menuOpen = false)} />
+			{#if datesOpen}<DatePanel bind:t_start bind:t_end />{/if}
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet charts(inDock: boolean)}
+	{#if speedChart}
+		<!-- positionKm null: nothing is on this corridor, so no marker, no shading
+		     and no section lit. bind:hoverKm keeps the map marker linked to the chart. -->
+		<div class:dock-chart={inDock}>
+			<FlyByPanel
+				{corridor}
+				{strip}
+				sections={hasCursor ? sections : []}
+				positionKm={cursorKm}
+				speedKmh={cursorKmh}
+				trail={panelTrail}
+				gapSpeed={panelGapSpeed}
+				predictionFromKm={source === 'live' ? $fly.predictionFromKm : null}
+				mode={panelMode}
+				bind:hoverKm
+				fill={inDock}
+				{routeKey}
+				onpick={pickKm}
+			/>
+		</div>
+	{:else if foldChart}
+		<div
+			class="chart-wrap"
+			class:dock-chart={inDock}
+			style:height={inDock ? undefined : '260px'}
+			bind:this={chartWrap}
+		>
+			<canvas
+				bind:this={chartCanvas}
+				class="chart-canvas"
+				on:pointermove={onChartMove}
+				on:pointerdown={(e) => {
+					const km = chartKmFromEvent(e);
+					if (km === null) return;
+					foldScrub = true;
+					e.currentTarget.setPointerCapture(e.pointerId);
+					pickKm(km, true);
+				}}
+				on:pointerup={() => (foldScrub = false)}
+				on:pointercancel={() => (foldScrub = false)}
+				on:pointerleave={() => ((hoverKm = null), (hoverFoldY = null))}
+			></canvas>
+			{#if foldCell && hoverKm !== null}
+				<div
+					class="fold-tip"
+					style:left="{foldTipAt.left}px"
+					style:top="{foldTipAt.top}px"
+					bind:offsetWidth={foldTipW}
+					bind:offsetHeight={foldTipH}
+				>
+					<b>{hoverKm.toFixed(2)} km</b>
+					<span class="k">·</span>
+					<b>{foldCell.when}</b>
+					{#if foldCell.near}
+						<span class="k">·</span> <b>{Math.round(foldCell.w).toLocaleString()}</b>
+						{Math.round(foldCell.w) === 1 ? 'fix' : 'fixes'}
+						<span class="k">(</span><b>{(foldCell.share * 100).toFixed(1)} %</b>
+						<span class="k">of this position)</span>
+					{:else}
+						<span class="k">· no traffic history at this position</span>
+					{/if}
+				</div>
 			{/if}
-		{/snippet}
-	</SidebarLayout>
-</MapShell>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet chartDock()}
+	<!-- Mobile has no rail: the trip rides in the band. -->
+	{#if $isMobile && src === 'device'}
+		<PointRoutePanel devices={visibleDevices} compact />
+	{/if}
+	<div class="dock-bar" class:compact={$isMobile}>
+		{#if source !== 'live'}
+			<!-- The live corridor is priced by the fly-by's own rebuild, speed mode only. -->
+			<div class="btn-group">
+				<button
+					class="btn"
+					class:active={mode === 'speed'}
+					on:click={() => (mode = 'speed')}
+					title="Speed distribution per position along the route"
+					>{$isMobile ? 'Speed' : 'Speed × distance'}</button
+				>
+				{#each FOLD_BUTTONS as b (b.fold)}
+					<button
+						class="btn"
+						class:active={mode === 'fold' && fold === b.fold}
+						on:click={() => ((mode = 'fold'), (fold = b.fold))}
+						title={b.title}>{$isMobile ? b.short : b.label}</button
+					>
+				{/each}
+			</div>
+			{#if mode === 'speed'}
+				<select class="hour-select" bind:value={hour} title="Hour filter">
+					<option value={null}>All hours</option>
+					{#each HOURS as h (h)}
+						<option value={h}>{String(h).padStart(2, '0')}:00</option>
+					{/each}
+				</select>
+				<button
+					class="btn"
+					class:active={smooth}
+					on:click={() => (smooth = !smooth)}
+					title="Gaussian display smoothing (data gaps stay unsmoothed)"
+					>{$isMobile ? 'Smooth' : `Smooth ${smooth ? 'on' : 'off'}`}</button
+				>
+			{:else}
+				<button
+					class="btn"
+					class:active={foldSmooth}
+					on:click={() => (foldSmooth = !foldSmooth)}
+					title="Gaussian display smoothing over one bin, wrapping around the clock (data gaps stay unsmoothed)"
+					>{$isMobile ? 'Smooth' : `Smooth ${foldSmooth ? 'on' : 'off'}`}</button
+				>
+			{/if}
+		{/if}
+		{#if hasCursor}
+			<div class="btn-group">
+				<button
+					class="btn"
+					class:active={windowMode === 'section'}
+					on:click={() => (windowMode = 'section')}
+					title="Frame the stretch the device is on">Section</button
+				>
+				<button
+					class="btn"
+					class:active={windowMode === 'follow'}
+					on:click={() => (windowMode = 'follow')}
+					title="Pin the device mid-chart and move the corridor under it">Follow</button
+				>
+				<button
+					class="btn"
+					class:active={windowMode === 'whole'}
+					on:click={() => (windowMode = 'whole')}
+					title="The whole corridor at once">Whole</button
+				>
+			</div>
+		{/if}
+		<div class="dock-status">
+			{#if source === 'live'}
+				{#if $fly.error}
+					<div class="status-error">{$fly.error}</div>
+				{:else if $fly.corridor}
+					<div class="status-ok">
+						<span>{$fly.cellsMatched} of {$fly.cellsTotal} cells have data</span>
+						<span>{$fly.corridor.routeKm.toFixed(1)} km</span>
+						{#if $flyStatus.offRouteM > OFF_CORRIDOR_M}
+							<span class="status-error"
+								>{$flyStatus.offRouteM.toFixed(0)} m off corridor, rebuilding it</span
+							>
+						{:else if $flyStatus.building}
+							<span class="muted">rebuilding</span>
+						{/if}
+					</div>
+				{:else}
+					<div class="status-row">
+						<span class="spinner"></span>
+						<span class="status-text">Waiting for fixes…</span>
+					</div>
+				{/if}
+			{:else if statsLoading}
+				<div class="status-row">
+					<span class="status-text"
+						>Loading {progress ? `${progress.done} of ${progress.total}` : ''}</span
+					>
+					<div class="bar">
+						<div
+							class="bar-fill"
+							style:width="{progress ? (100 * progress.done) / progress.total : 0}%"
+						></div>
+					</div>
+				</div>
+			{:else if statsError}
+				<div class="status-error">{statsError}</div>
+			{:else if stats}
+				<div class="status-ok">
+					<span>{stats.cells_matched} of {stats.cells_total} cells have data</span>
+					{#if route}
+						<span>{route.distanceKm.toFixed(1)} km</span>
+					{/if}
+				</div>
+			{/if}
+		</div>
+		{#if sourceInfo && !($isMobile && src === 'device' && $pointRouteStats)}
+			<span class="dock-source">{sourceInfo}</span>
+		{/if}
+	</div>
+	{@render charts(true)}
+{/snippet}
 
 <style>
-	/* ── Controls ── */
-	.control-section {
-		margin-bottom: 14px;
+	/* ── Controls (StatsFrame panel; the filter bar on a phone) ── */
+	.seg .btn,
+	.dock-bar .btn {
+		flex: 0 0 auto;
+		padding: 6px 14px;
+	}
+	.cp {
+		display: flex;
+		flex: 1 1 100%;
+		flex-direction: column;
+		height: 100%;
+	}
+	.cp-head {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 14px;
+	}
+	/* One line between modules, the frame's divider colour. */
+	.cp > :global(.device-panel) {
+		border-top: 2px solid #525252;
+	}
+	.cp-dates {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-top: 1px solid #525252;
+	}
+	.cp-range {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0;
+		background: none;
+		border: none;
+		color: #eee;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.cp-range .material-icons {
+		font-size: 18px;
+		color: #999;
+	}
+	.cp-range .material-icons:last-child {
+		margin-left: auto;
+	}
+	.cp-range:hover,
+	.cp-range:hover .material-icons {
+		color: #fff;
+	}
+	.cp-presets {
+		display: flex;
+		gap: 6px;
+	}
+	.cp-presets button {
+		flex: 1 1 auto;
+		padding: 4px 6px;
+		background: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		color: #fff;
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.cp-presets button:hover {
+		background: #404040;
+	}
+	.cp-presets button.active {
+		background: rgba(255, 255, 255, 0.2);
+	}
+	.cp .seg .btn {
+		flex: 1 1 0;
+	}
+	.cp .fhint {
+		padding: 0;
+	}
+	.cp > :global(.device-panel) {
+		flex: 1 1 0;
+		min-height: 220px;
+		height: auto;
+		background: transparent;
+		box-shadow: none;
+	}
+	.cp > :global(.device-panel) :global(.device-list-container) {
+		padding-bottom: 0;
+	}
+	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
+	.cp > :global(.side-panel) {
+		position: static;
+		flex: 0 0 auto;
+		width: 100%;
+		max-height: none;
+		overflow: visible;
+		border: none;
+		border-top: 1px solid #525252;
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+	}
+	@media (max-width: 1023px) {
+		.cp {
+			height: auto;
+			max-height: 60vh;
+			overflow-y: auto;
+		}
+		.cp-head {
+			padding: 0 0 10px;
+		}
+		.cp > :global(.device-panel) {
+			flex: 0 0 auto;
+			min-height: 0;
+			max-height: 30vh;
+		}
+	}
+	/* ── Chart band (MapWorkspace dock) ── */
+	.dock-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		margin-bottom: 6px;
+	}
+	.dock-bar.compact {
+		gap: 6px 8px;
+	}
+	.dock-bar.compact .btn {
+		padding: 4px 8px;
+		font-size: 11px;
+	}
+	.dock-bar.compact .dock-status {
+		min-width: 0;
+		font-size: 11px;
+	}
+	.dock-bar .hour-select {
+		width: auto;
+	}
+	.dock-source {
+		font-size: 12px;
+		color: #ccc;
+		white-space: nowrap;
+	}
+	.dock-status {
+		margin-left: auto;
+		min-width: 220px;
+	}
+	.dock-chart {
+		flex: 1 1 auto;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
 	}
 
-	.section-label {
-		font-size: 0.85em;
-		color: #aaa;
-		margin-bottom: 6px;
-		display: block;
-	}
+	/* ── Controls ── */
 
 	.btn-group {
 		display: flex;
@@ -547,21 +1422,29 @@
 		cursor: pointer;
 	}
 
-	.hint {
-		font-size: 12px;
-		color: #888;
-		margin: 0 0 14px;
-		line-height: 1.5;
-	}
-
 	/* ── Chart ── */
 	.chart-wrap {
+		position: relative;
 		width: 100%;
+	}
+	.fold-tip {
+		position: absolute;
+		pointer-events: none;
+		background: rgba(8, 8, 10, 0.94);
+		border: 1px solid #3a3a3a;
+		border-radius: 4px;
+		padding: 4px 8px;
+		font-size: 11.5px;
+		white-space: nowrap;
+	}
+	.fold-tip .k {
+		color: #666;
 	}
 	.chart-canvas {
 		display: block;
+		touch-action: none;
 		width: 100%;
-		height: 260px;
+		height: 100%;
 		border-radius: 4px;
 		background: #1e1e1e;
 	}
@@ -589,6 +1472,19 @@
 		}
 	}
 
+	.bar {
+		flex: 1 1 auto;
+		height: 6px;
+		min-width: 120px;
+		background: #2a2a2a;
+		border-radius: 3px;
+		overflow: hidden;
+	}
+	.bar-fill {
+		height: 100%;
+		background: #4a90e2;
+		transition: width 0.2s;
+	}
 	.status-ok {
 		display: flex;
 		justify-content: space-between;

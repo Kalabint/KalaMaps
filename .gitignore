@@ -22,6 +22,7 @@ postgis/trc_logs/*
 
 # Local test cookie files
 **/tests/**/cookie*.txt
+.hammer_password
 
 # Secrets and temporary files
 .env.secrets
@@ -56,3 +57,9 @@ docker-compose.override.yml
 # out of this repo.
 
 # Raw tc_positions exports for debugging.
+
+# Test corpus; regenerate, never track.
+
+# Benchmark outputs and database dumps.
+bench/
+backup/

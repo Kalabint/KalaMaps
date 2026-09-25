@@ -1,3 +1,6 @@
+# Runtime is python:3.9 (Dockerfile): `int | None` in a signature raises at def time there.
+from __future__ import annotations
+
 import h3
 
 # Gates are on n (fix count, unchanged across the n+t weighting rework). Means and cv²
@@ -31,10 +34,13 @@ WHERE  resolution = 8
   AND  sum_speed / NULLIF(t, 0) <= %s
 """
 
+# The by_dir PK is (resolution, direction_bin, cell). PG17 has no btree skip scan; listing
+# all 12 bins lets the index drive on all three columns.
 _SQL_FILL_DIR_R10 = """
 SELECT direction_bin, cell, n, sum_speed, t
 FROM   km_h3_agg_by_dir
 WHERE  resolution = 10
+  AND  direction_bin = ANY(ARRAY[0,1,2,3,4,5,6,7,8,9,10,11]::smallint[])
   AND  cell = ANY(%s)
   AND  n >= %s
   AND  sum_speed > 0
@@ -50,20 +56,36 @@ WHERE  resolution = 10
 """
 
 
-def _gap_fill(values: list) -> list:
+# Longest run of missing route cells _gap_fill interpolates across. Route cells are deduped
+# res-12 cells, about 40 m of road each.
+MAX_FILL_RUN = 25
+
+
+def _gap_fill(values: list, max_run: int | None = None) -> list:
+    """Linear-interpolate runs of None that sit between two known values.
+
+    Runs longer than ``max_run`` are left None for the caller's own fallback, as are
+    leading and trailing runs. Both endpoints are read from ``values``, so a run is a
+    straight line between its neighbours.
+    """
     result = list(values)
-    for i, v in enumerate(result):
-        if v is None:
-            prev = next((result[j] for j in range(i - 1, -1, -1) if result[j] is not None), None)
-            nxt = next(
-                (result[j] for j in range(i + 1, len(result)) if result[j] is not None), None
-            )
-            if prev is not None and nxt is not None:
-                result[i] = (prev + nxt) / 2
-            elif prev is not None:
-                result[i] = prev
-            elif nxt is not None:
-                result[i] = nxt
+    n = len(result)
+    i = 0
+    while i < n:
+        if result[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and values[j] is None:
+            j += 1
+        prev = values[i - 1] if i > 0 else None
+        nxt = values[j] if j < n else None
+        run = j - i
+        if prev is not None and nxt is not None and (max_run is None or run <= max_run):
+            step = (nxt - prev) / (run + 1)
+            for k in range(run):
+                result[i + k] = prev + step * (k + 1)
+        i = j
     return result
 
 

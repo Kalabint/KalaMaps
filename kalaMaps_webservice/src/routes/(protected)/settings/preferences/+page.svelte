@@ -64,6 +64,27 @@
 
 		<div class="set-row">
 			<div class="set-info">
+				<div class="keyline"><span class="kkey">Hide disabled devices</span></div>
+				<div class="desc">
+					Leave devices disabled in Traccar out of the sidebar list and the live map layer. Off
+					shows them like any other device.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<label class="toggle">
+					<input
+						type="checkbox"
+						checked={data.prefs.hideDisabledDevices}
+						disabled={busy}
+						on:change={(e) => save({ hideDisabledDevices: e.currentTarget.checked })}
+					/>
+					<span class="track"></span><span class="thumb"></span>
+				</label>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
 				<div class="keyline"><span class="kkey">Charge reading</span></div>
 				<div class="desc">
 					Show the number under the battery icon — percent for a phone, supply voltage for a
@@ -98,5 +119,13 @@
 
 	.pref-select:disabled {
 		opacity: 0.6;
+	}
+
+	/* The native options popup does NOT inherit the control's translucent
+	   backdrop — it renders on the UA default (white), which turned the light
+	   text invisible. Options must carry their own solid colours. */
+	.pref-select option {
+		background: #1e1e1e;
+		color: #eee;
 	}
 </style>

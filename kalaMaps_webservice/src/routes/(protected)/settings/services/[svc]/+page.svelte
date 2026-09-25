@@ -506,7 +506,7 @@
 				<span class="rhs">
 					<button
 						class="reset-link"
-						title="Restore the bootstrap-seeded 9-tier pyramid"
+						title="Restore the bootstrap-seeded 13-tier ladder"
 						on:click={resetTiers}
 					>
 						<span class="material-icons">restart_alt</span>Reset to default
@@ -578,8 +578,8 @@
 				<span>
 					Add or remove tiers freely — replace-all save validates unique lod/min_zoom and monotonic
 					distance/time. The pruner picks up the new pyramid at its next run start (snapshot rule),
-					and the MVT endpoint maps zoom→lod from it. Reset to default restores the seeded 9-tier
-					pyramid.
+					and the MVT endpoint maps zoom→tier from it. Reset to default restores the seeded 13-tier
+					ladder.
 				</span>
 			</div>
 			{#if tiersDirty}

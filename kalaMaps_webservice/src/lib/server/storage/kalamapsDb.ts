@@ -306,9 +306,9 @@ async function bootstrap(): Promise<pg.Pool> {
 		// requests queue, never overwhelm Postgres). Sized for ~5 browsers each
 		// painting a viewport (~15 tiles): 30 slots ≈ 6 per browser vs 1 at the old
 		// max=5. Bounded by the shared cluster budget (max_connections=100, ~3
-		// reserved, Traccar JDBC holds ~20), not RAM (30 × 128 MB work_mem ≈ 3.8 GB
-		// of total memory) and not directly cores — geometry-bound heavy tiles are
-		// CPU-bound past ~12 anyway; the headroom keeps light/empty tiles from
+		// reserved, Traccar JDBC holds ~20), not RAM (30 × 128 MB work_mem ≈ 3.8 GB)
+		// and not directly core count — geometry-bound heavy tiles are CPU-bound
+		// past roughly one per core; the headroom keeps light/empty tiles from
 		// queuing behind them.
 		max: 30,
 		idleTimeoutMillis: dbConfig.idleTimeoutMillis,
@@ -412,18 +412,21 @@ export async function resolvePrunedTier(
  */
 export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	text: string,
-	params?: unknown[]
+	params?: unknown[],
+	/** jit: false sets `jit = off` for this query only. */
+	opts: { jit?: boolean } = {}
 ): Promise<pg.QueryResult<R>> {
 	const pool = await getAppPool();
 	const client = await pool.connect();
 	try {
 		await client.query('BEGIN');
 		await client.query("SET LOCAL statement_timeout = '30s'");
+		if (opts.jit === false) await client.query('SET LOCAL jit = off');
 		// work_mem is no longer bumped per-query. It's a role-level default
 		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
 		// dedup sort inherits a budget large enough not to spill — and so does every
-		// other read path, instead of whack-a-mole SET LOCAL per slow query. The
-		// pool caps concurrency at 30, so the allocation is bounded.
+		// other read path, instead of whack-a-mole SET LOCAL per slow query. The pool
+		// caps concurrency at 30, so the total allocation stays bounded.
 		const r = await client.query<R>(text, params);
 		await client.query('COMMIT');
 		return r;
@@ -991,7 +994,7 @@ export async function queryLiveTail(
 	);
 	const prunedFront = frontRes.rows[0]?.front ?? null;
 
-	// Leg A — pruned beads across (afterTs, prunedFront], NO d_level filter so
+	// Leg A — pruned beads across (afterTs, prunedFront], NO d_log2 filter so
 	// the dwell fine-tier beads (dropped by the coarse LOD) are included. DESC
 	// LIMIT keeps the NEWEST rows if the ceiling is ever hit, then re-sort ASC.
 	let legA: LodTrackPoint[] = [];

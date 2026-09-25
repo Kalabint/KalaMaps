@@ -7,12 +7,14 @@ import {
 	routeInfo,
 	routeActivatedAt,
 	routeEndpoints,
+	routingError,
 	LiveData,
 	followDevice
 } from '$lib/stores/shared';
 
 /**
- * @typedef {{ duration: number, distance: number, geometry: { coordinates: number[][] } }} OsrmRoute
+ * @typedef {{ duration: number, distance: number, geometry: { coordinates: number[][] },
+ *   legs: { annotation?: { speed?: number[] } }[] }} OsrmRoute
  */
 
 /**
@@ -74,21 +76,12 @@ export function handleMapClick(info, _event) {
  */
 export async function queryOSRMRoute(start, end, alternatives = 0) {
 	const profile = get(routeProfile);
-	// No default server. The public demo instances (routing.openstreetmap.de,
-	// router.project-osrm.org) are volunteer-funded and their usage policy excludes
-	// production and bulk automated use, so a shipped default would point every
-	// clone's traffic at them. Set PUBLIC_OSRM_BASE_URL to your own OSRM, or add an
-	// OSRM service to docker-compose.yml.
+	// Profiles car, bike, foot, each at <base>/routed-<profile>/route/v1/<profile>/
 	const base = env.PUBLIC_OSRM_BASE_URL;
-	if (!base)
-		throw new Error(
-			'Routing is not configured: PUBLIC_OSRM_BASE_URL is unset. Point it at an OSRM ' +
-				'instance you run (e.g. http://osrm:5000). There is deliberately no default — ' +
-				'the public OSRM demo servers do not permit this kind of use.'
-		);
+	if (!base) throw new Error('Routing is not configured: set PUBLIC_OSRM_BASE_URL.');
 	const osrmUrl =
 		`${base.replace(/\/$/, '')}/routed-${profile}/route/v1/${profile}/` +
-		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson`;
+		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson&annotations=speed`;
 	const response = await fetch(osrmUrl);
 	/** @type {{ routes?: OsrmRoute[], message?: string }} */
 	const data = await response.json();
@@ -148,6 +141,8 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 			duration: route.duration,
 			distance: route.distance,
 			coords: route.geometry.coordinates.map((c) => [...c, zOffset]),
+			// annotation.speed is m/s per coordinate pair; legs concatenate to coords.length - 1.
+			speed_kmh: route.legs.flatMap((l) => l.annotation?.speed ?? []).map((v) => v * 3.6),
 			eta_s: null,
 			eta_min_s: null,
 			eta_max_s: null,
@@ -159,6 +154,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		routeLayerData.set(routeLayers);
 		routeInfo.set(initialInfo);
 		routeActivatedAt.set(Date.now());
+		routingError.set(null);
 
 		// Fire ETA request for the primary route (async — updates routeInfo[0] when done)
 		if (routes.length > 0) {
@@ -170,6 +166,7 @@ export async function queryOSRMAndDisplayRoute(start, end) {
 		routeInfo.set([]);
 		routeEndpoints.set(null);
 		routeActivatedAt.set(null);
+		routingError.set(err instanceof Error ? err.message : String(err));
 	}
 }
 

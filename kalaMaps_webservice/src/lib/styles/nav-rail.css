@@ -1,0 +1,145 @@
+/* Navigation rail of the design system kit: head row with
+   the map exit and title, grouped nav items. Settings and statistics use it. */
+
+.sb-head {
+	height: 56px;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	padding: 0 12px;
+	border-bottom: 1px solid var(--km-divider, #374151);
+	gap: 4px;
+}
+.sb-head .ibtn {
+	background: transparent;
+	border: none;
+	cursor: pointer;
+	width: 36px;
+	height: 36px;
+	border-radius: var(--km-r-sm, 4px);
+	color: var(--km-text, #eee);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	text-decoration: none;
+}
+.sb-head .ibtn:hover {
+	background: var(--km-surface-raised, #3a3a3a);
+	color: var(--km-text-strong, #fff);
+}
+.sb-head .ibtn .material-icons {
+	font-size: 22px;
+}
+.sb-head .title {
+	flex: 1;
+	font-size: 17px;
+	font-weight: 600;
+	color: var(--km-text-strong, #fff);
+	padding-left: 4px;
+}
+.sb-list {
+	flex: 1;
+	overflow-y: auto;
+	padding: 8px 8px 16px;
+}
+.sb-group + .sb-group {
+	border-top: 1px solid var(--km-divider-soft, #333);
+	padding-top: 8px;
+	margin-top: 8px;
+}
+.sb-grouplabel {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 9.5px;
+	font-weight: 700;
+	letter-spacing: 1.1px;
+	text-transform: uppercase;
+	color: var(--km-text-dim, #999);
+	padding: 8px 12px 6px;
+}
+.sb-grouplabel .material-icons {
+	font-size: 13px;
+	color: var(--km-text-dim, #999);
+}
+.nav-item {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 10px 12px;
+	color: var(--km-text, #eee);
+	text-decoration: none;
+	cursor: pointer;
+	border-radius: var(--km-r-sm, 4px);
+	font-size: 14px;
+	transition:
+		background var(--km-dur-fast, 0.2s),
+		color var(--km-dur-fast, 0.2s);
+}
+.nav-item + .nav-item {
+	margin-top: 1px;
+}
+.nav-item:hover {
+	background: var(--km-surface-raised, #3a3a3a);
+	color: var(--km-text-strong, #fff);
+}
+.nav-item.active {
+	background: var(--km-surface-raised, #3a3a3a);
+	color: var(--km-text-strong, #fff);
+	font-weight: 500;
+}
+.nav-item .material-icons {
+	font-size: 20px;
+	color: var(--km-text-muted, #9e9e9e);
+	flex-shrink: 0;
+}
+.nav-item.active .material-icons {
+	color: var(--km-accent, #3b82f6);
+}
+.nav-item .label {
+	flex: 1;
+	min-width: 0;
+}
+.nav-item .badge {
+	font-size: 10px;
+	font-weight: 600;
+	letter-spacing: 0.4px;
+	text-transform: uppercase;
+	padding: 2px 7px;
+	border-radius: 10px;
+}
+.nav-item .badge.run {
+	color: #7fb4ff;
+	background: rgba(59, 130, 246, 0.16);
+}
+.nav-item .badge.dead {
+	color: var(--km-danger, #ff6b6b);
+	background: rgba(255, 107, 107, 0.14);
+}
+.nav-item .navdot {
+	width: 20px;
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	flex-shrink: 0;
+}
+.nav-item .navdot .sdot {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+}
+.sdot.alive {
+	background: #4cc46a;
+}
+.sdot.behind {
+	background: #e0922f;
+}
+.sdot.dead {
+	background: var(--km-danger, #ff6b6b);
+}
+.sdot.unknown {
+	background: var(--km-text-dim, #999);
+}
+.nav-item.active .navdot .sdot {
+	box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+}

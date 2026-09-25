@@ -38,8 +38,17 @@ const sameRef = (a: DeviceRef, b: DeviceRef) =>
  */
 function createSelection() {
 	const { subscribe, set, update } = writable<DeviceRef[]>([]);
+	// Nothing persists this store, so every page load starts empty and the track
+	// tiles get no device_ids. The first map surface to mount fills it; a later
+	// one leaves a selection the user cleared alone.
+	let seeded = false;
 	return {
 		subscribe,
+		seedOnce: (refs: DeviceRef[]) => {
+			if (seeded || refs.length === 0) return;
+			seeded = true;
+			set(refs);
+		},
 		setAll: (refs: DeviceRef[]) => set(refs),
 		clear: () => set([]),
 		toggle: (ref: DeviceRef, on?: boolean) =>

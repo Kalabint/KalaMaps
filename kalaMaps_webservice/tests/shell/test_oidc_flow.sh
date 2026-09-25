@@ -256,7 +256,7 @@ echo ""
 
 # Test 7: URL parameter preservation
 echo "7. Testing URL parameter preservation..."
-PARAM_TEST=$(curl -s -i "${KALAMAPS_URL}/map?longitude=8.54&latitude=47.378&zoom=6" 2>&1)
+PARAM_TEST=$(curl -s -i "${KALAMAPS_URL}/map?longitude=8.5417&latitude=47.3769&zoom=6" 2>&1)
 REDIRECT_LOC=$(echo "$PARAM_TEST" | grep -i "location:" | sed 's/location: //' | tr -d '\r')
 
 if echo "$REDIRECT_LOC" | grep -q "longitude"; then

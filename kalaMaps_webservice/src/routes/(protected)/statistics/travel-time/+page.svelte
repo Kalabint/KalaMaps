@@ -4,16 +4,13 @@
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
-	import TopBar from '$lib/components/TopBar.svelte';
-	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
+	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import {
 		STATS_TOOLS,
 		lastStatsTool,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
-	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import { turboColor } from '$lib/utils/colormap';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import type { SessionUser } from '$lib/types';
@@ -39,7 +36,6 @@
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
 	$: if (browser && $statsMenuRequest > 0) {
 		menuOpen = !menuOpen;
-		if (menuOpen) panelOpen = true;
 		statsMenuRequest.set(0);
 	}
 
@@ -50,7 +46,9 @@
 	let loading = false;
 	let fetchError: string | null = null;
 	let resultStats: { cell_count: number; elapsed_ms: number } | null = null;
-	let panelOpen = true;
+	let insetTop = 0;
+	let insetLeft = 0;
+	let insetBottom = 0;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
 	// Same camera-continuity rule as map/heatmap: last in-session view wins over
@@ -202,82 +200,71 @@
 	<title>KalaMaps - Statistics · Travel time</title>
 </svelte:head>
 
-<MapShell {initialViewState} onmapready={setupMap}>
+<MapShell {initialViewState} onmapready={setupMap} {insetTop} {insetLeft} {insetBottom}>
 	{#snippet overlay(map)}
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} />
 		{/if}
+		{#if cells.length > 0}
+			<div
+				class="map-legend"
+				title="H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no data = wall."
+			>
+				<div class="section-label">Travel time</div>
+				<div class="legend-bar"></div>
+				<div class="legend-labels">
+					<span>0 min</span>
+					<span>{maxMinutes} min</span>
+				</div>
+			</div>
+		{/if}
 	{/snippet}
 
-	<SidebarLayout {panelOpen} scrollablePanel>
-		{#snippet header()}
-			<TopBar
-				leftIcon="directions_car"
-				rightIcon="tune"
-				on:toggleDevices={() => {
-					panelOpen = !panelOpen;
-				}}
-			/>
-		{/snippet}
-
-		{#snippet panel()}
-			{#if !origin}
-				<p class="hint">Click anywhere on the map to calculate reachable area.</p>
-			{/if}
-
-			<div class="control-section">
-				<div class="section-label">Time budget: <strong>{maxMinutes} min</strong></div>
-				<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} class="slider" />
-				<div class="slider-ticks">
-					<span>5</span><span>30</span><span>60</span>
-				</div>
-			</div>
-
-			<div class="control-section">
-				{#if loading}
-					<div class="status-row">
-						<span class="spinner"></span>
-						<span class="status-text">Computing…</span>
-					</div>
-				{:else if fetchError}
-					<div class="status-error">{fetchError}</div>
-				{:else if resultStats}
-					<div class="status-ok">
-						<span>{resultStats.cell_count} cells</span>
-						<span class="muted">{resultStats.elapsed_ms} ms</span>
-					</div>
-				{/if}
-			</div>
-
-			{#if cells.length > 0}
-				<div class="control-section">
-					<div class="section-label">Travel time</div>
-					<div class="legend-bar"></div>
-					<div class="legend-labels">
-						<span>0 min</span>
-						<span>{maxMinutes} min</span>
-					</div>
-				</div>
-			{/if}
-
-			<p class="note">
-				H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data — no
-				data = wall.
-			</p>
-		{/snippet}
-		{#snippet bottom()}
-			<BottomMenu />
-			{#if menuOpen}
-				<StatsMenuSheet current={TOOL.href} on:close={() => (menuOpen = false)} />
-			{/if}
-		{/snippet}
-	</SidebarLayout>
+	<StatsFrame
+		current={TOOL.href}
+		filters={filterBar}
+		busy={origin !== null}
+		bind:menuOpen
+		bind:insetTop
+		bind:insetLeft
+		bind:insetBottom
+	/>
 </MapShell>
+
+{#snippet filterBar()}
+	<label class="fld">
+		<span>Time budget: <strong>{maxMinutes} min</strong></span>
+		<input type="range" min="5" max="60" step="5" bind:value={maxMinutes} />
+	</label>
+	{#if loading}
+		<div class="status-row">
+			<span class="spinner"></span>
+			<span class="status-text">Computing…</span>
+		</div>
+	{:else if fetchError}
+		<div class="status-error">{fetchError}</div>
+	{:else if resultStats}
+		<div class="status-ok">
+			<span>{resultStats.cell_count} cells</span>
+			<span class="muted">{resultStats.elapsed_ms} ms</span>
+		</div>
+	{/if}
+	{#if !origin}
+		<span class="fhint">Click anywhere on the map to calculate the reachable area.</span>
+	{/if}
+{/snippet}
 
 <style>
 	/* ── Controls ── */
-	.control-section {
-		margin-bottom: 14px;
+	.map-legend {
+		position: absolute;
+		left: 10px;
+		bottom: 10px;
+		z-index: 1100;
+		width: 200px;
+		padding: 6px 8px;
+		background: rgba(30, 30, 30, 0.85);
+		border-radius: 4px;
 	}
 
 	.section-label {
@@ -286,33 +273,13 @@
 		margin-bottom: 6px;
 		display: block;
 	}
-	.section-label strong {
+	.fld strong {
 		color: #eee;
-	}
-
-	.slider {
-		width: 100%;
-		accent-color: #4a90e2;
-		cursor: pointer;
-	}
-
-	.slider-ticks {
-		display: flex;
-		justify-content: space-between;
-		font-size: 10px;
-		color: #666;
-		margin-top: 2px;
-	}
-
-	.hint {
-		font-size: 12px;
-		color: #888;
-		margin: 0 0 14px;
-		line-height: 1.5;
 	}
 
 	/* ── Status ── */
 	.status-row {
+		padding-bottom: 7px;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -336,7 +303,8 @@
 
 	.status-ok {
 		display: flex;
-		justify-content: space-between;
+		gap: 10px;
+		padding-bottom: 7px;
 		font-size: 12px;
 		color: #ccc;
 	}
@@ -345,6 +313,7 @@
 	}
 
 	.status-error {
+		padding-bottom: 7px;
 		font-size: 12px;
 		color: #f87171;
 	}
@@ -369,13 +338,5 @@
 		font-size: 10px;
 		color: #888;
 		margin-top: 2px;
-	}
-
-	/* ── Footer note ── */
-	.note {
-		font-size: 10px;
-		color: #555;
-		line-height: 1.5;
-		margin: 8px 0 0;
 	}
 </style>

@@ -1,0 +1,734 @@
+<script lang="ts">
+	/**
+	 * The route-analysis corridor as a window that moves with the device.
+	 *
+	 * Draws a slice of the baked strip per frame (one drawImage of a source rect),
+	 * with the corridor's p50 as a spine, the device's own recent speed over it, and
+	 * a band naming the section being travelled. The window eases toward its target
+	 * rather than snapping, so a section boundary reads as a camera move.
+	 *
+	 * Nothing is drawn ahead of the marker from the device's own run: live, that
+	 * data does not exist yet. Ahead is history (p50) and, when the caller supplies
+	 * one, the predicted path's corridor, which starts at `predictionFromKm`.
+	 */
+	import { onMount, onDestroy } from 'svelte';
+	import {
+		percentileOfSpeed,
+		sectionAtKm,
+		windowFor,
+		type Corridor,
+		type Section
+	} from '$lib/components/stats/flyby';
+	import { tipPlacement } from '$lib/components/stats/routeChart';
+
+	export let corridor: Corridor | null = null;
+	export let strip: HTMLCanvasElement | null = null;
+	export let sections: Section[] = [];
+	/**
+	 * Live position as distance along the corridor, km, or null for no cursor.
+	 *
+	 * A planned route has no device on it: there is nothing to pin, nothing to
+	 * shade behind and no section being travelled. Null draws the corridor alone,
+	 * which is what route-analysis wants from the same component.
+	 */
+	export let positionKm: number | null = 0;
+	export let speedKmh = 0;
+	/** The device's own recent fixes: distance along the corridor and speed. */
+	export let trail: { km: number; kmh: number }[] = [];
+	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
+	export let gapSpeed: { km: number; kmh: number }[] = [];
+	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
+	export let predictionFromKm: number | null = null;
+	export let mode: 'follow' | 'section' | 'whole' = 'section';
+	export let followSpanKm = 4;
+	export let height = 260;
+	/** Take the height of the slot instead of `height`: on a phone the fixed
+	    box leaves most of the screen empty. */
+	export let fill = false;
+	/**
+	 * Press and drag on the plot: the km under the pointer, `start` on the press.
+	 * With it set, a plain drag scrubs and Shift+drag pans a zoomed chart.
+	 */
+	export let onpick: ((km: number, start: boolean) => void) | null = null;
+
+	const ML = 46;
+	const MR = 14;
+	const MT = 40;
+	const MB = 26;
+	const BAND_H = 22;
+	/** Where `now` sits across the plot. 0.5 = the middle. */
+	const ANCHOR = 0.5;
+	/** Bounds on the sampling lag, ms. Below the first the buffer runs dry between
+	    fixes; above the second the marker is too far behind to be useful. */
+	const LAG_MIN_MS = 400;
+	const LAG_MAX_MS = 3000;
+
+	let wrap: HTMLDivElement | null = null;
+	let canvas: HTMLCanvasElement | null = null;
+	let ctx: CanvasRenderingContext2D | null = null;
+	let raf = 0;
+	let last = 0;
+	let km0 = 0;
+	let km1 = 1;
+	let settled = false;
+	/** Bindable: the parent links it to the map marker (route-analysis does). */
+	export let hoverKm: number | null = null;
+	/** Identity of the route on screen; the zoom resets only when it changes. */
+	export let routeKey = '';
+	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
+	let shownKm = 0;
+	let lastCorridor: Corridor | null = null;
+	/** The two most recent positions and when they arrived, oldest first. */
+	let prev: { t: number; km: number } | null = null;
+	let cur: { t: number; km: number } | null = null;
+	/** Observed spacing of the last few fixes, ms; the lag follows it. */
+	let gaps: number[] = [];
+	let lagMs = 1000;
+
+	$: routeKm = corridor?.routeKm ?? 0;
+	$: topKmh = corridor?.topKmh ?? 1;
+	$: colM = corridor?.colM ?? 20;
+
+	const colOf = (km: number) =>
+		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
+	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
+
+	/** gapSpeed at a distance: the entry whose km is nearest, or null past its ends. */
+	function gapSpeedAt(km: number): number | null {
+		const g = gapSpeed;
+		if (!g.length || km < g[0].km - 0.05 || km > g[g.length - 1].km + 0.05) return null;
+		let lo = 0;
+		let hi = g.length - 1;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if (g[mid].km <= km) lo = mid;
+			else hi = mid;
+		}
+		return Math.abs(g[lo].km - km) <= Math.abs(g[hi].km - km) ? g[lo].kmh : g[hi].kmh;
+	}
+
+	// Each new position joins a two-deep buffer with the time it arrived. The
+	// marker is not placed on it: it is placed where the buffer says the device was
+	// one fix interval ago, which is always BETWEEN two known positions.
+	//
+	// The previous version carried the marker forward at the last known speed and
+	// pulled it onto each fix as that fix landed. Pulling is proportional to the
+	// error, so it is hardest right after a fix and weakest just before the next
+	// one: a 90 s capture of a car at 123 km/h had 67% of each second's travel
+	// happening in its first half, a 2:1 speed swing once a second. followEngine.ts
+	// states the rule this broke, in its own header: the camera never chases raw
+	// fixes, it samples a buffer behind them, so it interpolates and never
+	// extrapolates.
+	$: if (positionKm != null && (positionKm !== cur?.km || corridor !== lastCorridor))
+		push(positionKm);
+
+	function push(km: number): void {
+		const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		// A rebuild re-measures the device against a corridor that starts somewhere
+		// else. The device did not move, so shift the buffer by the same amount
+		// rather than letting the change read as travel.
+		if (corridor !== lastCorridor) {
+			const shift = cur ? km - cur.km : 0;
+			if (prev) prev = { ...prev, km: prev.km + shift };
+			if (cur) cur = { ...cur, km: cur.km + shift };
+			shownKm += shift;
+			lastCorridor = corridor;
+			settled = false;
+			if (cur && cur.km === km) return; // no new fix, only a re-baseline
+		}
+		if (cur) {
+			gaps = [...gaps.slice(-4), t - cur.t];
+			const sorted = [...gaps].sort((a, b) => a - b);
+			lagMs = Math.max(LAG_MIN_MS, Math.min(LAG_MAX_MS, sorted[sorted.length >> 1]));
+		}
+		prev = cur;
+		cur = { t, km };
+	}
+
+	// A mode change lands on its window instead of easing in from the previous one.
+	$: if (mode) settled = false;
+
+	function frame(ts: number) {
+		raf = requestAnimationFrame(frame);
+		const dt = last ? Math.min(0.25, (ts - last) / 1000) : 0;
+		last = ts;
+		if (!corridor) return;
+
+		// Sample the buffer one interval back. Inside [prev, cur] that is a straight
+		// line, so the strip travels at a constant rate between fixes; past cur it
+		// clamps, so a stream that stops comes to rest on the last position instead
+		// of running on.
+		const sampleAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - lagMs;
+		if (prev && cur && cur.t > prev.t) {
+			const u = Math.max(0, Math.min(1, (sampleAt - prev.t) / (cur.t - prev.t)));
+			shownKm = lerp(prev.km, cur.km, u);
+		} else if (cur) {
+			shownKm = cur.km;
+		}
+
+		const [t0, t1] =
+			view && mode === 'whole'
+				? view
+				: windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
+		const u = settled ? Math.min(1, dt * 6) : 1;
+		km0 = lerp(km0, t0, u);
+		km1 = lerp(km1, t1, u);
+		settled = true;
+		draw();
+	}
+
+	function draw() {
+		if (!canvas || !ctx || !wrap || !corridor) return;
+		const dpr = window.devicePixelRatio || 1;
+		const cssW = wrap.clientWidth || 300;
+		const cssH = (fill && wrap.clientHeight) || height;
+		if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+			canvas.width = Math.round(cssW * dpr);
+			canvas.height = Math.round(cssH * dpr);
+		}
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+		const px = ML;
+		const py = MT;
+		const pw = Math.max(20, cssW - ML - MR);
+		const ph = Math.max(20, cssH - MT - MB);
+		const span = km1 - km0 || 1;
+		const X = (km: number) => px + ((km - km0) / span) * pw;
+		const Y = (v: number) => py + ph * (1 - v / topKmh);
+
+		ctx.fillStyle = '#1e1e1e';
+		ctx.fillRect(0, 0, cssW, cssH);
+
+		if (strip) {
+			// Columns sit on a fixed km lattice, so a sliding or panned window must
+			// not resample them at a new phase each frame. Magnified, whole source
+			// columns are drawn at their own km edges; minified, the window's start is
+			// read at a whole-pixel step of km.
+			const n = corridor.grid.nCols;
+			const colKm = routeKm / n;
+			const pxPerCol = pw / (span / colKm);
+			let s0: number;
+			let s1: number;
+			let k0: number;
+			let k1: number;
+			if (pxPerCol >= 1) {
+				s0 = Math.max(0, Math.floor(km0 / colKm));
+				s1 = Math.min(n, Math.ceil(km1 / colKm));
+				k0 = s0 * colKm;
+				k1 = s1 * colKm;
+			} else {
+				const kmPerPx = span / pw;
+				k0 = Math.round(km0 / kmPerPx) * kmPerPx;
+				k1 = k0 + span;
+				s0 = Math.max(0, k0 / colKm);
+				s1 = Math.min(n, k1 / colKm);
+				k0 = s0 * colKm;
+				k1 = s1 * colKm;
+			}
+			if (s1 > s0) {
+				ctx.save();
+				ctx.beginPath();
+				ctx.rect(px, py, pw, ph);
+				ctx.clip();
+				ctx.imageSmoothingEnabled = pxPerCol < 1;
+				ctx.drawImage(strip, s0, 0, s1 - s0, corridor.grid.nRows, X(k0), py, X(k1) - X(k0), ph);
+				ctx.restore();
+			}
+		}
+
+		const hasCursor = positionKm != null;
+		const nx = Math.max(px, Math.min(px + pw, X(shownKm)));
+		if (hasCursor) {
+			ctx.fillStyle = 'rgba(10,10,12,0.42)';
+			ctx.fillRect(px, py, nx - px, ph);
+		}
+
+		// Section band: the one being travelled is lit, its neighbours are stubs.
+		// With no cursor nothing is being travelled, so none of them is lit.
+		const here = hasCursor ? sectionAtKm(sections, shownKm) : null;
+		const bandY = py - BAND_H - 6;
+		sections.forEach((s, i) => {
+			if (s.km1 <= km0 || s.km0 >= km1) return;
+			const x0 = Math.max(px, X(s.km0));
+			const x1 = Math.min(px + pw, X(s.km1));
+			const cur = here != null && s.c0 === here.c0;
+			ctx!.fillStyle = cur ? 'rgba(74,144,226,0.30)' : 'rgba(120,130,145,0.16)';
+			ctx!.fillRect(x0, bandY, x1 - x0, BAND_H);
+			if (cur) {
+				// Progress through the section, not through its visible part: a long
+				// section is clipped by the window and the two differ.
+				const frac = Math.max(0, Math.min(1, (shownKm - s.km0) / Math.max(s.km1 - s.km0, 1e-6)));
+				ctx!.fillStyle = 'rgba(74,144,226,0.55)';
+				ctx!.fillRect(x0, bandY + BAND_H - 3, (x1 - x0) * frac, 3);
+			}
+			ctx!.strokeStyle = cur ? 'rgba(74,144,226,0.9)' : 'rgba(120,130,145,0.35)';
+			ctx!.lineWidth = 1;
+			ctx!.strokeRect(x0 + 0.5, bandY + 0.5, x1 - x0 - 1, BAND_H - 1);
+			// "mid 50" needed explaining; the speed is the corridor's history for this
+			// stretch, not anything the device did.
+			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · usually ${s.vmax} km/h`;
+			ctx!.font = cur ? '600 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
+			ctx!.fillStyle = cur ? '#cfe3fb' : '#8a93a1';
+			ctx!.textAlign = 'center';
+			ctx!.textBaseline = 'middle';
+			if (x1 - x0 > ctx!.measureText(label).width + 14)
+				ctx!.fillText(label, (x0 + x1) / 2, bandY + BAND_H / 2);
+			else if (x1 - x0 > 30) ctx!.fillText(String(i + 1), (x0 + x1) / 2, bandY + BAND_H / 2);
+		});
+
+		ctx.font = '11px system-ui, sans-serif';
+		for (const s of sections) {
+			for (const k of [s.km0, s.km1]) {
+				if (k <= km0 || k >= km1) continue;
+				ctx.strokeStyle = 'rgba(240,166,64,0.55)';
+				ctx.lineWidth = 1;
+				ctx.setLineDash([4, 4]);
+				ctx.beginPath();
+				ctx.moveTo(X(k), py);
+				ctx.lineTo(X(k), py + ph);
+				ctx.stroke();
+				ctx.setLineDash([]);
+				ctx.fillStyle = 'rgba(240,166,64,0.9)';
+				ctx.textAlign = 'left';
+				ctx.textBaseline = 'top';
+				ctx.fillText(`${k.toFixed(1)} km`, X(k) + 4, py + 3);
+			}
+		}
+
+		// The corridor's own p50: the spine your line is read against. Broken where
+		// there is no history rather than bridged across the hole.
+		ctx.strokeStyle = 'rgba(127,212,232,0.75)';
+		ctx.lineWidth = 1.3;
+		ctx.setLineDash([4, 3]);
+		ctx.beginPath();
+		let started = false;
+		for (let c = colOf(km0); c <= colOf(km1); c++) {
+			if (corridor.stats.n[c] === 0) {
+				started = false;
+				continue;
+			}
+			const x = X(((c + 0.5) * colM) / 1000);
+			const y = Y(corridor.stats.p50[c]);
+			if (!started) {
+				ctx.moveTo(x, y);
+				started = true;
+			} else ctx.lineTo(x, y);
+		}
+		ctx.stroke();
+
+		// The holes in the spine, filled from gapSpeed where it has a value.
+		if (gapSpeed.length) {
+			ctx.strokeStyle = 'rgba(240,161,58,0.8)';
+			ctx.beginPath();
+			let on = false;
+			for (let c = colOf(km0); c <= colOf(km1); c++) {
+				const km = ((c + 0.5) * colM) / 1000;
+				const kmh = corridor.stats.n[c] === 0 ? gapSpeedAt(km) : null;
+				if (kmh == null) {
+					on = false;
+					continue;
+				}
+				if (!on) {
+					ctx.moveTo(X(km), Y(kmh));
+					on = true;
+				} else ctx.lineTo(X(km), Y(kmh));
+			}
+			ctx.stroke();
+		}
+		ctx.setLineDash([]);
+
+		if (predictionFromKm != null && predictionFromKm > km0 && predictionFromKm < km1) {
+			ctx.strokeStyle = 'rgba(240,166,64,0.75)';
+			ctx.lineWidth = 1.2;
+			ctx.setLineDash([2, 4]);
+			ctx.beginPath();
+			ctx.moveTo(X(predictionFromKm), py);
+			ctx.lineTo(X(predictionFromKm), py + ph);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			// The strip underneath is at its busiest right here, so the label needs a
+			// plate to be legible, and the other side of the line when it would run
+			// off the end of the plot.
+			const text = 'predicted from here';
+			ctx.textBaseline = 'bottom';
+			const tw = ctx.measureText(text).width;
+			const left = X(predictionFromKm) + 4;
+			const tx = left + tw > px + pw ? X(predictionFromKm) - 4 - tw : left;
+			const ty = py + ph - 6;
+			ctx.fillStyle = 'rgba(20,20,20,0.72)';
+			ctx.fillRect(tx - 3, ty - 11, tw + 6, 14);
+			ctx.fillStyle = 'rgba(240,166,64,0.95)';
+			ctx.textAlign = 'left';
+			ctx.fillText(text, tx, ty);
+		}
+
+		ctx.strokeStyle = '#fff';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		let drawn = false;
+		// No cursor: a recorded run is all behind us, so all of it is drawn.
+		const trailEndKm = hasCursor ? shownKm : Infinity;
+		for (const p of trail) {
+			if (p.km < km0 - 0.2 || p.km > trailEndKm) continue;
+			const x = X(p.km);
+			const y = Y(p.kmh);
+			if (!drawn) {
+				ctx.moveTo(x, y);
+				drawn = true;
+			} else ctx.lineTo(x, y);
+		}
+		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(speedKmh));
+		ctx.stroke();
+
+		// The device's own speed as a dot and, beside it on a backing so the heatmap
+		// cannot hide it, a label.
+		const g = ctx;
+		const speedDot = (km: number, kmh: number) => {
+			g.fillStyle = '#fff';
+			g.beginPath();
+			g.arc(X(km), Y(kmh), 4.5, 0, Math.PI * 2);
+			g.fill();
+			g.strokeStyle = 'rgba(0,0,0,.8)';
+			g.lineWidth = 1.2;
+			g.stroke();
+			const label = `${Math.round(kmh)} km/h`;
+			g.font = '600 12px system-ui, sans-serif';
+			const lw = g.measureText(label).width + 8;
+			const lx = X(km) + 8 + lw > px + pw ? X(km) - 8 - lw : X(km) + 8;
+			const ly = Math.max(py, Math.min(py + ph - 16, Y(kmh) - 8));
+			g.fillStyle = 'rgba(20,20,20,0.8)';
+			g.fillRect(lx, ly, lw, 16);
+			g.fillStyle = '#fff';
+			g.textAlign = 'left';
+			g.textBaseline = 'middle';
+			g.fillText(label, lx + 4, ly + 8);
+		};
+
+		if (hasCursor) {
+			speedDot(shownKm, speedKmh);
+
+			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(nx, py);
+			ctx.lineTo(nx, py + ph);
+			ctx.stroke();
+		}
+
+		if (hoverKm != null && hoverKm > km0 && hoverKm < km1) {
+			ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+			ctx.setLineDash([2, 3]);
+			ctx.beginPath();
+			ctx.moveTo(X(hoverKm), py);
+			ctx.lineTo(X(hoverKm), py + ph);
+			ctx.stroke();
+			if (hoverV != null) {
+				ctx.beginPath();
+				ctx.moveTo(px, Y(hoverV));
+				ctx.lineTo(px + pw, Y(hoverV));
+				ctx.stroke();
+			}
+			ctx.setLineDash([]);
+			if (hoverKmh != null) speedDot(hoverKm, hoverKmh);
+		}
+
+		ctx.strokeStyle = '#555';
+		ctx.fillStyle = '#9e9e9e';
+		ctx.lineWidth = 1;
+		ctx.font = '10px system-ui, sans-serif';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'top';
+		// The finest step that keeps labels TICK_MIN_PX apart at this plot width.
+		const step =
+			TICK_STEPS_KM.find((st) => (st / span) * pw >= TICK_MIN_PX) ??
+			TICK_STEPS_KM[TICK_STEPS_KM.length - 1];
+		for (let k = Math.ceil(km0 / step) * step; k < km1; k += step) {
+			const x = X(k);
+			ctx.beginPath();
+			ctx.moveTo(x, py + ph);
+			ctx.lineTo(x, py + ph + 3);
+			ctx.stroke();
+			ctx.fillText(step < 1 ? k.toFixed(1) : String(Math.round(k)), x, py + ph + 5);
+		}
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+		// The axis carries the two ends and the two speeds actually drawn on the
+		// chart, and nothing else. A ruler of evenly spaced numbers says the same
+		// thing at every height; these say where the white line is and where the red
+		// spine is, which is the comparison the whole chart exists to make. Each is
+		// drawn in its own colour so the number and the line it belongs to match.
+		// Which column the red mark reads: the device when there is one, otherwise
+		// wherever the pointer is. On a planned route that makes the axis answer
+		// "what does this corridor usually do here" as you move along it.
+		const refKm = hasCursor ? shownKm : hoverKm;
+		const hereCol = refKm != null ? colOf(refKm) : null;
+		const hereP50 =
+			hereCol != null && corridor.stats.n[hereCol] > 0 ? corridor.stats.p50[hereCol] : null;
+		const marks: { v: number; c: string; w: boolean }[] = [
+			{ v: 0, c: '#6b7280', w: false },
+			{ v: topKmh, c: '#6b7280', w: false }
+		];
+		// The device's speed before the corridor's p50: on a collision it is the one kept.
+		const ownKmh = hasCursor ? speedKmh : (hoverKmh ?? 0);
+		if (ownKmh > 0) marks.push({ v: ownKmh, c: '#ffffff', w: true });
+		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
+
+		// Earlier in the list wins a collision: 0 and topKmh are the scale and must stay.
+		const MIN_GAP = 13;
+		const placedY: number[] = [];
+		for (const m of marks) {
+			const y = Y(m.v);
+			if (placedY.some((d) => Math.abs(d - y) < MIN_GAP)) continue;
+			placedY.push(y);
+			ctx.strokeStyle = m.c;
+			ctx.fillStyle = m.c;
+			ctx.beginPath();
+			ctx.moveTo(px - (m.w ? 5 : 3), y);
+			ctx.lineTo(px, y);
+			ctx.stroke();
+			ctx.font = m.w ? '600 10px system-ui, sans-serif' : '10px system-ui, sans-serif';
+			ctx.fillText(String(Math.round(m.v)), px - 6, y);
+		}
+		ctx.font = '10px system-ui, sans-serif';
+		ctx.strokeStyle = '#3a3a3a';
+		ctx.fillStyle = '#7a7a7a';
+		ctx.save();
+		ctx.translate(12, py + ph / 2);
+		ctx.rotate(-Math.PI / 2);
+		ctx.textAlign = 'center';
+		ctx.fillText('km/h', 0, 0);
+		ctx.restore();
+	}
+
+	function onMove(e: PointerEvent) {
+		if (!canvas || !corridor) return;
+		const r = canvas.getBoundingClientRect();
+		const pw = r.width - ML - MR;
+		if (drag) {
+			const dkm = -((e.clientX - drag.x) / pw) * (drag.k1 - drag.k0);
+			view = clampView(drag.k0 + dkm, drag.k1 + dkm);
+			hoverKm = null;
+			return;
+		}
+		ptr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+		hoverKm = kmAt(e, scrubbing);
+		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
+		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
+		hoverV = w < 0 || w > 1 ? null : topKmh * (1 - w);
+	}
+
+	// ── Zoom and pan ─────────────────────────────────────────────────────────
+	// Wheel zooms around the pointer, drag pans, double-click shows the whole
+	// corridor again. With a cursor the window follows the device, so the wheel
+	// scales the followed span instead.
+	const MIN_SPAN_KM = 0.2;
+	const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+	const TICK_MIN_PX = 44;
+	let view: [number, number] | null = null;
+	let drag: { x: number; k0: number; k1: number } | null = null;
+	// A new route drops the zoom; a corridor rebuilt for the same route (each
+	// route-stats chunk arriving) keeps it.
+	$: if (routeKey !== lastRouteKey) {
+		lastRouteKey = routeKey;
+		view = null;
+	}
+	let lastRouteKey = '';
+
+	function clampView(k0: number, k1: number): [number, number] | null {
+		const span = k1 - k0;
+		if (span >= routeKm) return null;
+		const a = Math.max(0, Math.min(routeKm - span, k0));
+		return [a, a + span];
+	}
+
+	function onWheel(e: WheelEvent) {
+		if (!canvas || !corridor || routeKm <= 0) return;
+		e.preventDefault();
+		const f = Math.exp(e.deltaY * 0.0015);
+		if (positionKm != null) {
+			followSpanKm = Math.max(MIN_SPAN_KM, Math.min(routeKm, followSpanKm * f));
+			return;
+		}
+		const r = canvas.getBoundingClientRect();
+		const u = Math.max(0, Math.min(1, (e.clientX - r.left - ML) / (r.width - ML - MR)));
+		const [a, b] = view ?? [km0, km1];
+		const at = a + u * (b - a);
+		const span = Math.max(MIN_SPAN_KM, Math.min(routeKm, (b - a) * f));
+		view = clampView(at - u * span, at - u * span + span);
+	}
+
+	let scrubbing = false;
+
+	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
+	function kmAt(e: PointerEvent, clamp = false): number | null {
+		if (!canvas) return null;
+		const r = canvas.getBoundingClientRect();
+		let u = (e.clientX - r.left - ML) / (r.width - ML - MR);
+		if (clamp) u = Math.max(0, Math.min(1, u));
+		return u < 0 || u > 1 ? null : km0 + u * (km1 - km0);
+	}
+
+	function onDown(e: PointerEvent) {
+		if (onpick && !e.shiftKey) {
+			const km = kmAt(e);
+			if (km == null) return;
+			scrubbing = true;
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+			onpick(km, true);
+			return;
+		}
+		if (!view || positionKm != null) return;
+		drag = { x: e.clientX, k0: view[0], k1: view[1] };
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+	}
+
+	onMount(() => {
+		if (!canvas) return;
+		ctx = canvas.getContext('2d');
+		raf = requestAnimationFrame(frame);
+	});
+	onDestroy(() => {
+		if (raf) cancelAnimationFrame(raf);
+	});
+
+	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
+	/** Speed under the pointer, km/h. */
+	let hoverV: number | null = null;
+	let ptr = { x: 0, y: 0, w: 0, h: 0 };
+	let tipW = 0;
+	let tipH = 0;
+	$: tipAt = tipPlacement(ptr.x, ptr.y, tipW, tipH, ptr.w, ptr.h);
+	/** The cell under the pointer: the share of the column slower than hoverV and in its 2 km/h bucket. */
+	$: hoverCell = (() => {
+		const cdf = hoverCol != null ? corridor?.stats.cdf?.[hoverCol] : null;
+		const edges = corridor?.edges;
+		if (hoverV == null || !cdf || !edges) return null;
+		const last = cdf[cdf.length - 1];
+		let k = 0;
+		while (k < edges.length - 2 && edges[k + 1] <= hoverV) k++;
+		return {
+			kmh: hoverV,
+			slower: percentileOfSpeed(cdf, edges, hoverV),
+			lo: edges[k],
+			hi: edges[k + 1],
+			share: last > 0 ? (cdf[k + 1] - cdf[k]) / last : 0
+		};
+	})();
+	// Without a cursor the whole trail is drawn, so the pointer reads it too.
+	$: hoverKmh = positionKm == null && hoverKm != null ? trailKmhAt(trail, hoverKm) : null;
+
+	/** Trail speed at `km`, linear between the two fixes around it; null off its ends. */
+	function trailKmhAt(t: { km: number; kmh: number }[], km: number): number | null {
+		if (t.length < 2 || km < t[0].km || km > t[t.length - 1].km) return null;
+		let lo = 0;
+		let hi = t.length - 1;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if (t[mid].km <= km) lo = mid;
+			else hi = mid;
+		}
+		const d = t[hi].km - t[lo].km;
+		return d > 0 ? t[lo].kmh + ((km - t[lo].km) / d) * (t[hi].kmh - t[lo].kmh) : t[lo].kmh;
+	}
+</script>
+
+<div class="flyby" class:fill bind:this={wrap}>
+	<canvas
+		bind:this={canvas}
+		style={fill ? '' : `height: ${height}px`}
+		class:zoomed={view !== null}
+		class:dragging={drag !== null}
+		on:pointermove={onMove}
+		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
+		on:pointerdown={onDown}
+		on:pointerup={() => ((drag = null), (scrubbing = false))}
+		on:pointercancel={() => ((drag = null), (scrubbing = false))}
+		on:wheel|nonpassive={onWheel}
+		on:dblclick={() => (view = null)}
+	></canvas>
+	{#if hoverKm != null && hoverCol != null && corridor}
+		<div
+			class="tip"
+			style:left="{tipAt.left}px"
+			style:top="{tipAt.top}px"
+			bind:offsetWidth={tipW}
+			bind:offsetHeight={tipH}
+		>
+			<b>{hoverKm.toFixed(2)} km</b>
+			{#if hoverKmh != null}
+				<span class="k">trip</span> <b>{hoverKmh.toFixed(0)}</b> km/h ·
+			{/if}
+			{#if corridor.stats.n[hoverCol] > 0}
+				<span class="k">p10/p50/p90</span>
+				<b
+					>{corridor.stats.p10[hoverCol].toFixed(0)} / {corridor.stats.p50[hoverCol].toFixed(0)} / {corridor.stats.p90[
+						hoverCol
+					].toFixed(0)}</b
+				>
+				km/h
+				<span class="k">· n</span> <b>{corridor.stats.n[hoverCol].toLocaleString()}</b>
+				{#if hoverCell}
+					<span class="k">· at</span> <b>{hoverCell.kmh.toFixed(0)}</b> km/h:
+					<b>{Math.round((hoverCell.slower ?? 0) * 100)} %</b> slower,
+					<b>{(hoverCell.share * 100).toFixed(1)} %</b>
+					<span class="k">in {hoverCell.lo}–{hoverCell.hi}</span>
+				{/if}
+			{:else}
+				<span class="k">no traversal history at this position</span>
+			{/if}
+		</div>
+	{/if}
+	{#if !corridor}
+		<p class="hint">No corridor yet: the device has to move before there is one.</p>
+	{/if}
+</div>
+
+<style>
+	.flyby {
+		position: relative;
+		width: 100%;
+	}
+	.flyby.fill {
+		flex: 1;
+		min-height: 0;
+	}
+	.flyby.fill canvas {
+		height: 100%;
+	}
+	canvas.zoomed {
+		cursor: grab;
+	}
+	canvas.dragging {
+		cursor: grabbing;
+	}
+	canvas {
+		display: block;
+		touch-action: none;
+		width: 100%;
+		border-radius: 4px;
+		background: #1e1e1e;
+	}
+	.tip {
+		position: absolute;
+		pointer-events: none;
+		background: rgba(8, 8, 10, 0.94);
+		border: 1px solid #3a3a3a;
+		border-radius: 4px;
+		padding: 4px 8px;
+		font-size: 11.5px;
+		white-space: nowrap;
+	}
+	.tip .k {
+		color: #666;
+	}
+	.hint {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		margin: 0;
+		color: #888;
+		font-size: 12px;
+	}
+</style>

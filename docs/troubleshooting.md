@@ -9,7 +9,7 @@ nav_order: 7
 
 **Cause:** `NODE_ENV=production` over HTTP. Production mode marks cookies `Secure`, so the state cookie is not sent back on the OIDC callback.
 
-**Fix:** Set `NODE_ENV=development` in the root `.env` and restart the webservice — see the [environment rule](deployment.md#environment).
+**Fix:** Set `NODE_ENV=development` in the root `.env` and restart the webservice; see the [environment rule](deployment.md#environment).
 
 ```bash
 docker compose restart kalamaps_webservice
@@ -30,16 +30,16 @@ OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
 
 **Possible causes:**
 
-1. **`km_pruned` is empty** — the loader and pruner services fill it continuously;
+1. **`km_pruned` is empty**: the loader and pruner services fill it continuously;
    on a fresh install they first have to work through the position backlog. Check
    their progress:
    ```bash
    docker compose logs --tail 20 kalamaps_loader kalamaps_pruner
    ```
 
-2. **Time window** — the default time window is 14 days. If all data is older, extend the range in the date panel (or via `t_start` in the URL).
+2. **Time window**: the default time window is 14 days. If all data is older, extend the range in the date panel (or via `t_start` in the URL).
 
-3. **Device authorisation** — verify the logged-in user owns the device in Traccar.
+3. **Device authorisation**: verify the logged-in user owns the device in Traccar.
 
 ## PostGIS init errors / missing tables
 
@@ -49,7 +49,7 @@ Reset the database (destroys all data):
 docker compose down && rm -rf postgis/data && docker compose up -d
 ```
 
-This destroys `kalamaps_db` — including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both.
+This destroys `kalamaps_db`, including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both.
 
 ## Connection refused from webservice to PostGIS or Traccar
 
@@ -66,7 +66,7 @@ The fuposta service's ingestor may not have processed data yet. Check its logs:
 docker compose logs kalamaps_fuposta
 ```
 
-H3 stats are built from `km_pruned` — if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run it processes the full backlog before stats appear — check its logs for progress.
+H3 stats are built from `km_pruned`: if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run it processes the full backlog before stats appear; check its logs for progress.
 
 ## Webservice won't start after config change
 
