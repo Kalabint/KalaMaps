@@ -12,14 +12,10 @@
 	 * one, the predicted path's corridor, which starts at `predictionFromKm`.
 	 */
 	import { onMount, onDestroy } from 'svelte';
-	import {
-		percentileOfSpeed,
-		sectionAtKm,
-		windowFor,
-		type Corridor,
-		type Section
-	} from '$lib/components/stats/flyby';
+	import { sectionAtKm, windowFor, type Corridor, type Section } from '$lib/components/stats/flyby';
 	import { tipPlacement } from '$lib/components/stats/routeChart';
+
+	type TrailPoint = { km: number; kmh: number; ts?: number };
 
 	export let corridor: Corridor | null = null;
 	export let strip: HTMLCanvasElement | null = null;
@@ -33,8 +29,8 @@
 	 */
 	export let positionKm: number | null = 0;
 	export let speedKmh = 0;
-	/** The device's own recent fixes: distance along the corridor and speed. */
-	export let trail: { km: number; kmh: number }[] = [];
+	/** The device's own fixes: distance along the corridor, speed and, for a trip, epoch ms. */
+	export let trail: TrailPoint[] = [];
 	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
 	export let gapSpeed: { km: number; kmh: number }[] = [];
 	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
@@ -295,26 +291,32 @@
 			}
 		}
 
-		// The corridor's own p50: the spine your line is read against. Broken where
-		// there is no history rather than bridged across the hole.
-		ctx.strokeStyle = 'rgba(127,212,232,0.75)';
-		ctx.lineWidth = 1.3;
-		ctx.setLineDash([4, 3]);
-		ctx.beginPath();
-		let started = false;
-		for (let c = colOf(km0); c <= colOf(km1); c++) {
-			if (corridor.stats.n[c] === 0) {
-				started = false;
-				continue;
+		// The corridor's p10 / p90 (faint) and p50, broken where there is no history.
+		const spines: [Float32Array, string, number, number[]][] = [
+			[corridor.stats.p10, 'rgba(127,212,232,0.3)', 1, [2, 4]],
+			[corridor.stats.p90, 'rgba(127,212,232,0.3)', 1, [2, 4]],
+			[corridor.stats.p50, 'rgba(127,212,232,0.75)', 1.3, [4, 3]]
+		];
+		for (const [q, style, width, dash] of spines) {
+			ctx.strokeStyle = style;
+			ctx.lineWidth = width;
+			ctx.setLineDash(dash);
+			ctx.beginPath();
+			let started = false;
+			for (let c = colOf(km0); c <= colOf(km1); c++) {
+				if (corridor.stats.n[c] === 0) {
+					started = false;
+					continue;
+				}
+				const x = X(((c + 0.5) * colM) / 1000);
+				const y = Y(q[c]);
+				if (!started) {
+					ctx.moveTo(x, y);
+					started = true;
+				} else ctx.lineTo(x, y);
 			}
-			const x = X(((c + 0.5) * colM) / 1000);
-			const y = Y(corridor.stats.p50[c]);
-			if (!started) {
-				ctx.moveTo(x, y);
-				started = true;
-			} else ctx.lineTo(x, y);
+			ctx.stroke();
 		}
-		ctx.stroke();
 
 		// The holes in the spine, filled from gapSpeed where it has a value.
 		if (gapSpeed.length) {
@@ -598,27 +600,12 @@
 	let tipW = 0;
 	let tipH = 0;
 	$: tipAt = tipPlacement(ptr.x, ptr.y, tipW, tipH, ptr.w, ptr.h);
-	/** The cell under the pointer: the share of the column slower than hoverV and in its 2 km/h bucket. */
-	$: hoverCell = (() => {
-		const cdf = hoverCol != null ? corridor?.stats.cdf?.[hoverCol] : null;
-		const edges = corridor?.edges;
-		if (hoverV == null || !cdf || !edges) return null;
-		const last = cdf[cdf.length - 1];
-		let k = 0;
-		while (k < edges.length - 2 && edges[k + 1] <= hoverV) k++;
-		return {
-			kmh: hoverV,
-			slower: percentileOfSpeed(cdf, edges, hoverV),
-			lo: edges[k],
-			hi: edges[k + 1],
-			share: last > 0 ? (cdf[k + 1] - cdf[k]) / last : 0
-		};
-	})();
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
-	$: hoverKmh = positionKm == null && hoverKm != null ? trailKmhAt(trail, hoverKm) : null;
+	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
+	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
 
-	/** Trail speed at `km`, linear between the two fixes around it; null off its ends. */
-	function trailKmhAt(t: { km: number; kmh: number }[], km: number): number | null {
+	/** Trail value at `km`, linear between the two fixes around it; null off its ends or without the field. */
+	function trailAt(t: TrailPoint[], km: number, key: 'kmh' | 'ts'): number | null {
 		if (t.length < 2 || km < t[0].km || km > t[t.length - 1].km) return null;
 		let lo = 0;
 		let hi = t.length - 1;
@@ -627,8 +614,11 @@
 			if (t[mid].km <= km) lo = mid;
 			else hi = mid;
 		}
+		const a = t[lo][key];
+		const b = t[hi][key];
+		if (a == null || b == null) return null;
 		const d = t[hi].km - t[lo].km;
-		return d > 0 ? t[lo].kmh + ((km - t[lo].km) / d) * (t[hi].kmh - t[lo].kmh) : t[lo].kmh;
+		return d > 0 ? a + ((km - t[lo].km) / d) * (b - a) : a;
 	}
 </script>
 
@@ -654,28 +644,14 @@
 			bind:offsetWidth={tipW}
 			bind:offsetHeight={tipH}
 		>
-			<b>{hoverKm.toFixed(2)} km</b>
-			{#if hoverKmh != null}
-				<span class="k">trip</span> <b>{hoverKmh.toFixed(0)}</b> km/h ·
-			{/if}
-			{#if corridor.stats.n[hoverCol] > 0}
-				<span class="k">p10/p50/p90</span>
-				<b
-					>{corridor.stats.p10[hoverCol].toFixed(0)} / {corridor.stats.p50[hoverCol].toFixed(0)} / {corridor.stats.p90[
-						hoverCol
-					].toFixed(0)}</b
-				>
-				km/h
-				<span class="k">· n</span> <b>{corridor.stats.n[hoverCol].toLocaleString()}</b>
-				{#if hoverCell}
-					<span class="k">· at</span> <b>{hoverCell.kmh.toFixed(0)}</b> km/h:
-					<b>{Math.round((hoverCell.slower ?? 0) * 100)} %</b> slower,
-					<b>{(hoverCell.share * 100).toFixed(1)} %</b>
-					<span class="k">in {hoverCell.lo}–{hoverCell.hi}</span>
-				{/if}
-			{:else}
-				<span class="k">no traversal history at this position</span>
-			{/if}
+			{#if hoverKmh != null}<b>{hoverKmh.toFixed(0)} km/h</b> ·{/if}
+			{#if hoverTs != null}<b>{new Date(hoverTs).toLocaleTimeString('en-GB')}</b> ·{/if}
+			{hoverKm.toFixed(2)} km
+			<span class="k"
+				>· {corridor.stats.n[hoverCol] > 0
+					? `n ${corridor.stats.n[hoverCol].toLocaleString()}`
+					: 'no history'}</span
+			>
 		</div>
 	{/if}
 	{#if !corridor}

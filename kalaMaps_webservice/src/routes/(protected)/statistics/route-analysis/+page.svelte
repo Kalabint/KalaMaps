@@ -319,7 +319,7 @@
 						coords,
 						cum,
 						timeline: keep.map((i, k) => ({ ts: pts[i].ts, km: cum[k] })),
-						trail: keep.map((i, k) => ({ km: cum[k], kmh: pts[i].speed }))
+						trail: keep.map((i, k) => ({ km: cum[k], kmh: pts[i].speed, ts: pts[i].ts }))
 					};
 				})()
 			: null;

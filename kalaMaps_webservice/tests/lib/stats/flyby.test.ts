@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
 	buildCorridor,
 	columnCountAt,
-	percentileOfSpeed,
 	sectionAtKm,
 	sectionsFromProfile,
 	speedAtQuantile,
@@ -46,24 +45,6 @@ describe('speedAtQuantile', () => {
 
 	it('returns 0 for a column with no distribution', () => {
 		expect(speedAtQuantile([0, 0, 0, 0, 0, 0], EDGES, 0.5)).toBe(0);
-	});
-});
-
-describe('percentileOfSpeed', () => {
-	const cdf = [0, 0, 0.5, 1, 1, 1];
-
-	it('places a speed inside the distribution', () => {
-		expect(percentileOfSpeed(cdf, EDGES, 40)).toBeCloseTo(0.5, 6);
-		expect(percentileOfSpeed(cdf, EDGES, 30)).toBeCloseTo(0.25, 6);
-	});
-
-	it('clamps outside it', () => {
-		expect(percentileOfSpeed(cdf, EDGES, 0)).toBe(0);
-		expect(percentileOfSpeed(cdf, EDGES, 200)).toBe(1);
-	});
-
-	it('is null where there is no history to rank against', () => {
-		expect(percentileOfSpeed([0, 0, 0, 0, 0, 0], EDGES, 50)).toBeNull();
 	});
 });
 
