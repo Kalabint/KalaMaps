@@ -9,7 +9,7 @@ import {
 	buildFoldGrid,
 	MAX_COLUMNS,
 	gaussianSmoothMasked,
-	tipPlacement,
+	tipLeft,
 	type Grid
 } from '$lib/components/stats/routeChart';
 
@@ -185,14 +185,15 @@ describe('gaussianSmoothMasked', () => {
 	});
 });
 
-describe('tipPlacement', () => {
-	it('sits right of and above the pointer', () => {
-		expect(tipPlacement(100, 100, 200, 24, 900, 300)).toEqual({ left: 112, top: 64 });
+describe('tipLeft', () => {
+	it('centres the tip on the pointer', () => {
+		expect(tipLeft(400, 200, 900)).toBe(300);
 	});
-	it('flips left at the right edge and below at the top edge', () => {
-		expect(tipPlacement(800, 20, 200, 24, 900, 300)).toEqual({ left: 588, top: 32 });
+	it('stops at both edges', () => {
+		expect(tipLeft(50, 200, 900)).toBe(0);
+		expect(tipLeft(880, 200, 900)).toBe(700);
 	});
-	it('stays inside a box narrower than the tip', () => {
-		expect(tipPlacement(150, 100, 480, 24, 360, 300).left).toBe(0);
+	it('starts at 0 in a box narrower than the tip', () => {
+		expect(tipLeft(150, 480, 360)).toBe(0);
 	});
 });

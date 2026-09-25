@@ -33,8 +33,6 @@ export interface ColumnStats {
 	p90: Float32Array;
 	/** Fixes behind the column's distribution; 0 = no history, drawn as a gap. */
 	n: Int32Array;
-	/** The column's CDF at the corridor's edges (shared with its position); null = no history. */
-	cdf?: (number[] | null)[];
 }
 
 export interface Corridor {
@@ -67,20 +65,6 @@ export function speedAtQuantile(cdf: number[], edges: number[], q: number): numb
 	return edges[edges.length - 1];
 }
 
-/** Where a speed falls in the column's own distribution, 0..1; null with no history. */
-export function percentileOfSpeed(cdf: number[], edges: number[], kmh: number): number | null {
-	const last = cdf[cdf.length - 1];
-	if (!(last > 0)) return null;
-	if (kmh <= edges[0]) return 0;
-	for (let k = 1; k < edges.length; k++) {
-		if (kmh <= edges[k]) {
-			const f = (kmh - edges[k - 1]) / (edges[k] - edges[k - 1]);
-			return (cdf[k - 1] + (cdf[k] - cdf[k - 1]) * f) / last;
-		}
-	}
-	return 1;
-}
-
 /**
  * mode=speed response → a corridor at a fixed metres-per-column resolution.
  *
@@ -105,8 +89,7 @@ export function buildCorridor(
 		p10: new Float32Array(nCols),
 		p50: new Float32Array(nCols),
 		p90: new Float32Array(nCols),
-		n: new Int32Array(nCols),
-		cdf: new Array<number[] | null>(nCols).fill(null)
+		n: new Int32Array(nCols)
 	};
 	const masses = new Map<number, Float64Array>();
 	const quants = new Map<number, [number, number, number]>();
@@ -126,7 +109,6 @@ export function buildCorridor(
 		stats.p50[c] = q[1];
 		stats.p90[c] = q[2];
 		stats.n[c] = positions[p].n;
-		stats.cdf![c] = positions[p].cdf;
 	}
 
 	let hi = floorKmh;
