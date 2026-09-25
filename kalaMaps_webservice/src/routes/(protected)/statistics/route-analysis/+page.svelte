@@ -43,7 +43,7 @@
 	import {
 		buildFoldGrid,
 		gaussianSmoothMasked,
-		tipPlacement,
+		tipLeft,
 		type SpeedPositionRow,
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
@@ -525,16 +525,19 @@
 		return { when, w, share: near && best.w > 0 ? w / best.w : 0, near };
 	})();
 
-	let chartPtr = { x: 0, y: 0, w: 0, h: 0 };
+	let chartPtr = { x: 0, w: 0, h: 0 };
 	let foldTipW = 0;
 	let foldTipH = 0;
-	$: foldTipAt = tipPlacement(chartPtr.x, chartPtr.y, foldTipW, foldTipH, chartPtr.w, chartPtr.h);
+	$: foldTipAt = {
+		left: tipLeft(chartPtr.x, foldTipW, chartPtr.w),
+		top: chartPtr.h - CHART_MB + (CHART_MB - foldTipH) / 2
+	};
 	function onChartMove(e: PointerEvent) {
 		hoverKm = chartKmFromEvent(e, foldScrub);
 		if (foldScrub && hoverKm !== null) pickKm(hoverKm, false);
 		hoverFoldY = chartYFromEvent(e);
 		const r = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
-		chartPtr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+		chartPtr = { x: e.clientX - r.left, w: r.width, h: r.height };
 	}
 
 	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */

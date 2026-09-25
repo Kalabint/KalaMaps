@@ -228,25 +228,7 @@ export function buildFoldGrid(positions: FoldPositionRow[], nBins: number, route
 	);
 }
 
-/**
- * Top-left of a hover tip of size tw x th inside a W x H box, pointer at (x, y):
- * gap px right of and above the pointer, flipped left / below at the box's edges.
- */
-export function tipPlacement(
-	x: number,
-	y: number,
-	tw: number,
-	th: number,
-	W: number,
-	H: number,
-	gap = 12
-): { left: number; top: number } {
-	let left = x + gap;
-	if (left + tw > W) left = x - gap - tw;
-	let top = y - gap - th;
-	if (top < 0) top = y + gap;
-	return {
-		left: Math.max(0, Math.min(left, W - tw)),
-		top: Math.max(0, Math.min(top, H - th))
-	};
+/** Left edge of a hover tip of width tw centred on pointer x, kept inside [0, W]. */
+export function tipLeft(x: number, tw: number, W: number): number {
+	return Math.max(0, Math.min(W - tw, x - tw / 2));
 }

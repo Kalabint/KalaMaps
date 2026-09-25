@@ -13,7 +13,7 @@
 	 */
 	import { onMount, onDestroy } from 'svelte';
 	import { sectionAtKm, windowFor, type Corridor, type Section } from '$lib/components/stats/flyby';
-	import { tipPlacement } from '$lib/components/stats/routeChart';
+	import { tipLeft } from '$lib/components/stats/routeChart';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
 
@@ -512,7 +512,7 @@
 			hoverKm = null;
 			return;
 		}
-		ptr = { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height };
+		ptr = { x: e.clientX - r.left, w: r.width };
 		hoverKm = kmAt(e, scrubbing);
 		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
@@ -609,10 +609,10 @@
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
 	/** Speed under the pointer, km/h. */
 	let hoverV: number | null = null;
-	let ptr = { x: 0, y: 0, w: 0, h: 0 };
+	let ptr = { x: 0, w: 0 };
 	let tipW = 0;
 	let tipH = 0;
-	$: tipAt = tipPlacement(ptr.x, ptr.y, tipW, tipH, ptr.w, ptr.h);
+	$: tipAt = { left: tipLeft(ptr.x, tipW, ptr.w), top: (MT - tipH) / 2 };
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
 	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
