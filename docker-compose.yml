@@ -66,8 +66,14 @@ services:
     env_file:
       - path: .env
         required: false
+    # Same defaults as postgis/webservice.
     environment:
       - KM_DB=kalamaps_db
+      - POSTGRES_HOST=${POSTGRES_HOST:-kalamaps_postgis}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me_db_password}
+      - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
     networks:
       - kalamaps_network
     restart: unless-stopped
