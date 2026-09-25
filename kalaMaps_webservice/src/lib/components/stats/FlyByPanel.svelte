@@ -546,6 +546,19 @@
 	function onWheel(e: WheelEvent) {
 		if (!canvas || !corridor || routeKm <= 0) return;
 		e.preventDefault();
+		const px = e.deltaMode === 1 ? 16 : 1;
+		const dx = e.shiftKey
+			? e.deltaX || e.deltaY
+			: Math.abs(e.deltaX) > Math.abs(e.deltaY)
+				? e.deltaX
+				: 0;
+		if (dx) {
+			if (!view || positionKm != null) return;
+			const w = canvas.getBoundingClientRect().width - ML - MR;
+			const dkm = ((dx * px) / w) * (view[1] - view[0]);
+			view = clampView(view[0] + dkm, view[1] + dkm);
+			return;
+		}
 		const f = Math.exp(e.deltaY * 0.0015);
 		if (positionKm != null) {
 			followSpanKm = Math.max(MIN_SPAN_KM, Math.min(routeKm, followSpanKm * f));
