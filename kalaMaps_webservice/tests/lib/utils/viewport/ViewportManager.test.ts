@@ -107,4 +107,25 @@ describe('ViewportManager Priority System', () => {
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
 		expect(mockMap.easeTo).not.toHaveBeenCalled();
 	});
+
+	it('ends a transient follow with the next map gesture; a plain one stays', () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		const active = () => (viewportManager as unknown as { followActive: boolean }).followActive;
+
+		viewportManager.beginFollow(() => null, undefined, true);
+		viewportManager.userInteractionStarted();
+		viewportManager.userInteractionEnded();
+		expect(active()).toBe(false);
+
+		viewportManager.beginFollow(() => null);
+		viewportManager.userInteractionStarted();
+		viewportManager.userInteractionEnded();
+		vi.advanceTimersByTime(2500);
+		expect(active()).toBe(true);
+
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
 });
