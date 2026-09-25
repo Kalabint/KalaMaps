@@ -37,7 +37,6 @@ future_position_stats/cert.pem
 future_position_stats/key.pem
 postgres-data/*
 postgis/data17*
-AGENTS.md
 
 # MkDocs build output and venv
 
