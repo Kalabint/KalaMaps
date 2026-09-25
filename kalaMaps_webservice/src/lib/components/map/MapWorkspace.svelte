@@ -92,6 +92,7 @@
 		statsMenuHref = null,
 		statsMenuOpen = $bindable(false),
 		statsBusy = false,
+		viewport = $bindable(null),
 		onmapready = undefined,
 		onfeatureclick = undefined,
 		overlayExtras = undefined,
@@ -155,6 +156,8 @@
 		statsMenuOpen?: boolean;
 		/** StatsFrame's busy. */
 		statsBusy?: boolean;
+		/** The live group's camera (follow sessions); null until the map is ready. */
+		viewport?: ViewportManager | null;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
 		onmapready?: (map: MapLike, container: HTMLDivElement) => (() => void) | void;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -393,11 +396,13 @@
 
 	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
 		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
+		viewport = viewportManager;
 		const pageCleanup = onmapready?.(m, container);
 		return () => {
 			pageCleanup?.();
 			viewportManager?.destroy();
 			viewportManager = null;
+			viewport = null;
 		};
 	}
 
