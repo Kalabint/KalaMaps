@@ -852,12 +852,14 @@ export async function resolveTripExtent(
 			WHERE server_id = $1 AND deviceid = $2
 			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 		)
-		SELECT
+		SELECT b.*,
+		       (SELECT max(fixtime) FROM w WHERE b.next_start IS NULL OR fixtime < b.next_start) AS run_end
+		FROM (SELECT
 			-- a row whose preceding gap exceeds the threshold STARTS a run
 			(SELECT max(fixtime) FROM w WHERE fixtime <= $5::timestamptz AND gap > $6 * interval '1s') AS run_start,
 			(SELECT min(fixtime) FROM w WHERE fixtime >  $5::timestamptz AND gap > $6 * interval '1s') AS next_start,
 			(SELECT min(fixtime) FROM w) AS win_first,
-			(SELECT max(fixtime) FROM w) AS win_last`;
+			(SELECT max(fixtime) FROM w) AS win_last) b`;
 
 	for (let i = 0; i < EXTENT_SPAN_STEPS_H.length; i++) {
 		const halfMs = EXTENT_SPAN_STEPS_H[i] * 3600_000;
@@ -868,6 +870,7 @@ export async function resolveTripExtent(
 			next_start: Date | null;
 			win_first: Date | null;
 			win_last: Date | null;
+			run_end: Date | null;
 		}>(sql, [serverId, deviceId, lo.toISOString(), hi.toISOString(), at.toISOString(), gapS]);
 		const row = r.rows[0];
 		if (!row?.win_first || !row.win_last) return null;
@@ -884,10 +887,9 @@ export async function resolveTripExtent(
 		const last = i === EXTENT_SPAN_STEPS_H.length - 1;
 		if (!last && !(startResolved && endResolved)) continue;
 
-		// next_start is the first fix of the NEXT run, so this run ends before it.
 		return {
 			from: row.run_start ? new Date(row.run_start) : winFirst,
-			to: row.next_start ? new Date(new Date(row.next_start).getTime() - 1) : winLast,
+			to: row.run_end ? new Date(row.run_end) : winLast,
 			truncated: !startResolved || !endResolved
 		};
 	}
