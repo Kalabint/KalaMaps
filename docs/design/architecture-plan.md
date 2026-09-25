@@ -97,7 +97,7 @@ The authoritative table roster (owners, roles: the lean set) lives in
 
 ```
 Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-windowed buffer)
-                                          └─▶ kalamaps_pruner ─▶ km_pruned ─┬─▶ MVT map (d/t_level ≤ zoom→level)
+                                          └─▶ kalamaps_pruner ─▶ km_pruned ─┬─▶ MVT map (d_log2 ≥ zoom→tier)
                                                                             ├─▶ h3 ingestor (fuposta) ─▶ km_h3_agg (+ km_h3_stats heavy)
                                                                             └─▶ trip analytics (side branch, not wired) ─▶ staypoints/triplegs/…
 ```
@@ -124,7 +124,7 @@ available, go ahead"). Rationale and protocol: the
   unconditional keepalive bead. Retroactive onset flush → M1 = 0.
 - **Chained nested LOD levels**: each tier decimates the tier below →
   subset property (coarse ⊆ fine) → zoom fades points, never swaps. One table
-  (`km_pruned`) + the two `d_level`/`t_level` axes, not 9 tables.
+  (`km_pruned`) + the two `d_log2`/`t_log2` axes, not 9 tables.
 - **Seeded dither**: pick seeded from the anchor point id → breaks the
   point-render aliasing fixed-distance causes, stays deterministic + path-
   independent.
@@ -140,12 +140,12 @@ available, go ahead"). Rationale and protocol: the
    idempotent pattern and coexists; it owns only its
    own tables, never drops the DB.
 2. `kalamaps_loader` lands `km_positions`; `kalamaps_pruner` builds `km_pruned`.
-   **DONE**: both services are built; `km_pruned` (one table + `d_level`/`t_level`,
-   with the zoom→LOD pyramid in `km_tiers`) replaced the 9 legacy distance×time LOD
+   **DONE**: both services are built; `km_pruned` (one table + `d_log2`/`t_log2`,
+   with the zoom→tier ladder in `km_tiers`) replaced the 9 legacy distance×time LOD
    tables, which are gone.
 3. Validate: visual compare at overview zoom (the real acceptance test for the
    points-only goal) + assert batch ≡ incremental.
-4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`d/t_level` on
+4. MVT endpoint repoints: `config.ts` zoom→table becomes zoom→`d_log2` on
    `km_pruned`. **DONE**; `km_pruned` is the tile source (the
    `KM_MVT_SOURCE=legacy` revert toggle has since been removed; MVT reads
    `km_pruned` only); level + snap tolerance from `km_tiers`.
@@ -165,7 +165,7 @@ available, go ahead"). Rationale and protocol: the
 ## Superseded drafts
 
 The [service contracts](contracts.html) (control + data plane in one doc:
-ownership map, DDL, loader demand protocol, d/t_level semantics; coordination is
+ownership map, DDL, loader demand protocol, d/t_log2 semantics; coordination is
 poll-only, the LISTEN/NOTIFY design was never built) supersede the
 `points_schema.sql` draft and the standalone decoupling
 evaluation. The workspace/next-steps notes that stood here are all

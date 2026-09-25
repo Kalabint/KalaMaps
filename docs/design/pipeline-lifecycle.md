@@ -94,8 +94,8 @@ is regenerable, segmentation output persists. Only the raw buffer rolls.
 > the all-levels-safety rationale binds any future consumer of `km_pruned`.
 
 **Decision: segmentation's input is `km_pruned`, reading ALL rows for the device
-regardless of `d_level`/`t_level`.** It does not use the map's zoom selector
-(`d_level <= L`); it reads the entire retained point set for the
+regardless of `d_log2`/`t_log2`.** It does not use the map's zoom selector
+(`d_log2 >= L`); it reads the entire retained point set for the
 device, every row the pruner kept.
 
 Rationale and why this is safe:

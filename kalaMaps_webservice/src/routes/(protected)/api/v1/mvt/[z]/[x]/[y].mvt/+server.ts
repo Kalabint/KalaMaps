@@ -72,7 +72,7 @@ export async function GET(event: RequestEvent) {
 		// The fix is per-device depth, which the query already permits: dedup PARTITIONs BY
 		// (server_id, deviceid), so per-device results compose EXACTLY — Tile(D1 u D2) =
 		// Tile(D1) u Tile(D2). Each device needs its own budget share and its own literal
-		// d_level (a UNION branch per device keeps the per-level partial GiST matching).
+		// d_log2 (a UNION branch per device keeps the per-tier partial GiST matching).
 		// Not built yet.
 		const result = await kmQueryLong(buildPrunedMvtQuery(level), [
 			z,

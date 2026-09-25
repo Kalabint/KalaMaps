@@ -99,7 +99,7 @@ The **authoritative table roster** (owners, readers, roles: the lean set) lives 
 [Loader & Control Plane](loader-control-plane.html). This doc stays authoritative
 only for the tables whose DDL/semantics it defines below: `km_settings`,
 `km_tiers`, `km_jobs`, `km_workers`, and the pruner pair
-`km_pruned`/`km_pruner_state` (d/t_level semantics).
+`km_pruned`/`km_pruner_state` (d/t_log2 semantics).
 
 Regenerable vs precious shifts with the loader: `km_positions` is
 **regenerable** (refetchable from Traccar while Traccar holds the history);
@@ -157,10 +157,10 @@ to freeze), and all trip-analytics keys (side branch).
 
 ```sql
 CREATE TABLE IF NOT EXISTS km_tiers (
-    lod_level   int PRIMARY KEY,
+    log2_m      int PRIMARY KEY,        -- log2(distance_m); coarse is the HIGH number
     distance_m  numeric NOT NULL,
     time_min    numeric NOT NULL,
-    min_zoom    int NOT NULL,             -- MVT: first zoom this level serves
+    min_zoom    int NOT NULL,             -- MVT: first zoom this tier serves
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 ```
@@ -168,9 +168,11 @@ CREATE TABLE IF NOT EXISTS km_tiers (
 Structured multi-row config stays relational instead of a jsonb blob in
 km_settings: the pruner joins/iterates it, the MVT endpoint maps zoom→level
 from it (replaces the static `kalamapsLayerConfig` rebuild-to-change array).
-The same 9 rows serve both point axes (`d_level`/`t_level` below). Snapshot
-rule applies. Seeded with the current 9-tier pyramid (webservice today; the
-pruner takes the seed over when it ships).
+The same 13 rows serve both point axes (`d_log2`/`t_log2` below). Snapshot
+rule applies. Webservice (`kalamapsDb.ts` `TIER_SEED`) and pruner
+(`pruner.py` `TIER_SEED`) each seed the identical 13-tier ladder if the table is
+empty, so whichever bootstraps first wins and the other is a no-op. Ladder
+values and the keying rationale: [LOD tier ladder](lod-tier-ladder.html).
 
 ### km_jobs: control plane / queue
 
@@ -368,67 +370,75 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     altitude    double precision,                      -- verbatim
     accuracy    double precision,                      -- verbatim
     attributes  text,                                  -- verbatim (incl. motion flag)
-    d_level     smallint NOT NULL,   -- coarsest DISTANCE tier survived (0 = coarsest .. 8 = finest)
-    t_level     smallint,            -- coarsest TIME cadence a dwell bead satisfies (NULL otherwise)
-    PRIMARY KEY (deviceid, id)
+    d_log2      smallint NOT NULL,   -- coarsest DISTANCE tier survived (15 = coarsest .. 3 = finest)
+    t_log2      smallint,            -- log2_m of the tier whose TIME cadence a dwell bead
+                                     -- satisfies (NULL otherwise); NOT a time value
+    skipped_points integer,          -- input fixes this keep represents
+    PRIMARY KEY (server_id, deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (deviceid, d_level, fixtime);
-CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (deviceid, t_level, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_log2, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (server_id, deviceid, t_log2, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_fix_idx  ON km_pruned (server_id, deviceid, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
--- Per-LOD partial GiST indexes: the single-table analogue of the 9 physical LOD
--- tables. Each holds only the rows at/coarser than its level, so a low-zoom tile
--- (whose envelope makes the plain geom index non-selective) scans a small slice.
--- The MVT query inlines `d_level <= N` as a LITERAL so these can be matched
--- (see below). lod8 = whole table, served by km_pruned_geom_idx.
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod0 ON km_pruned USING GIST (geom) WHERE d_level <= 0;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod1 ON km_pruned USING GIST (geom) WHERE d_level <= 1;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod2 ON km_pruned USING GIST (geom) WHERE d_level <= 2;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod3 ON km_pruned USING GIST (geom) WHERE d_level <= 3;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod4 ON km_pruned USING GIST (geom) WHERE d_level <= 4;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod5 ON km_pruned USING GIST (geom) WHERE d_level <= 5;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod6 ON km_pruned USING GIST (geom) WHERE d_level <= 6;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_lod7 ON km_pruned USING GIST (geom) WHERE d_level <= 7;
+-- Per-tier partial GiST indexes: the single-table analogue of the 9 legacy
+-- physical LOD tables. Each holds only the rows at/coarser than its tier, so a
+-- low-zoom tile (whose envelope makes the plain geom index non-selective) scans a
+-- small slice. The MVT query inlines `d_log2 >= N` as a LITERAL so these can be
+-- matched (see below). The 8 m tier (log2_m 3) is the whole table, already served
+-- by km_pruned_geom_idx, so it gets no partial index.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d15 ON km_pruned USING GIST (geom) WHERE d_log2 >= 15;
+--  ... d14, d13, d12, d11, d10, d9, d8, d7, d6, d5 ...
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d4  ON km_pruned USING GIST (geom) WHERE d_log2 >= 4;
+-- Covering variants (geom, deviceid, fixtime) on the tiers the trip-replay bbox
+-- step-down hits hardest: d12_c, d10_c, d8_c, d7_c, d6_c.
+-- Full list: pruner/schema.sql.
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (
-    deviceid           integer PRIMARY KEY,
+    server_id          text NOT NULL DEFAULT 'traccar',
+    deviceid           bigint NOT NULL,
     last_processed_id  bigint NOT NULL DEFAULT 0,   -- source high-water mark
     state              jsonb  NOT NULL DEFAULT '{}',-- two-state machine across runs
-    updated_at         timestamptz NOT NULL DEFAULT now()
+    backfill_at        timestamp without time zone,
+    updated_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (server_id, deviceid)
 );
 ```
 
-### d_level / t_level semantics (binding)
+### d_log2 / t_log2 semantics (binding)
 
 **The whole 9-table LOD pyramid folds into this one table.** Each legacy
 `kalaMaps_<D>m_<T>min` table was a (distance, time) pair; the two columns keep
 those axes separate per point instead of overloading one `lod_level`:
 
-- `d_level`: the coarsest tier whose chained **distance** decimation the
+- `d_log2`: the coarsest tier whose chained **distance** decimation the
   point survives (subset chain: each tier decimates the next finer one,
-  so a point at level k exists at every finer level).
-- `t_level`: the coarsest tier whose **time** cadence (`time_min`) the point
-  satisfies as a dwell keepalive, same chained construction on the time axis;
-  `NULL` when it serves no cadence (no sentinel values).
+  so a point at tier k exists at every finer tier).
+- `t_log2`: the `log2_m` of the coarsest tier whose **time** cadence
+  (`time_min`) the point satisfies as a dwell keepalive, same chained
+  construction on the time axis; `NULL` when it serves no cadence (no sentinel
+  values). It carries the *distance* key because `log2(time_min)` repeats across
+  five tiers and so cannot identify one — see
+  [LOD tier ladder](lod-tier-ladder.html).
 
-Numbering matches the built `km_tiers` seed: **0 = coarsest**
-(8192 m / 2048 min), **8 = finest** (8 m / 64 min); both columns index the
-same 9 `km_tiers` rows. Tier membership is a range check, so the MVT query is:
+Keyed by threshold, not rank: **15 = coarsest** (32768 m / 8192 min),
+**3 = finest** (8 m / 64 min); both columns index the same 13 `km_tiers` rows.
+Tier membership is a range check, so the MVT query is:
 
 ```sql
--- level(zoom) = max lod_level whose min_zoom <= zoom, resolved in JS (cached
--- km_tiers) and INLINED as an integer literal; a partial index only matches a
--- literal, not a bind param.
-WHERE deviceid = ANY(:scope)
-  AND d_level <= <level>          -- literal; matches km_pruned_geom_lodN
+-- tier(zoom) = finest log2_m whose min_zoom <= zoom (finest = LOWEST key),
+-- resolved in JS (cached km_tiers) and INLINED as an integer literal; a partial
+-- index only matches a literal, not a bind param.
+WHERE (server_id, deviceid) IN :scope
+  AND d_log2 >= <tier>            -- literal; matches km_pruned_geom_dN
   AND geom && :bbox
 ```
 
-Zoom in → `level` rises → points fade IN, never swap. **The `t_level` axis is
-NOT OR-ed into the map query.** Tested against the legacy 9-table path, the
+Zoom in → the tier key **falls** → the qualifying set grows → points fade IN,
+never swap. **The `t_log2` axis is NOT OR-ed into the map query.** Tested against the legacy 9-table path, the
 keepalive beads are a rounding-error fraction (~0.02% of rows) and at their
 zoom levels are already covered by nearby movement points; OR-ing a second
 column in defeats partial-index matching and forced a full-table scan (z7 over
-full history: ~7 s → ~0.55 s once dropped). `t_level` / `km_pruned_t_idx`
+full history: ~7 s → ~0.55 s once dropped). `t_log2` / `km_pruned_t_idx`
 remain for any future time-cadence-only consumer, but the map does not use
 them.
 
@@ -459,8 +469,7 @@ viewport ≈ 75 simultaneous requests): 30 slots ≈ 6 per browser, vs the old
 `max: 5` that starved a single viewport (one slot per browser → a 5 s
 staircase; with the bump, 75 requests finish in ~1.8 s). The cap is bounded by
 the cluster's connection budget (`max_connections=100`, ~3 reserved), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
-holds ~20), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
-by the CPU core count; geometry-bound heavy tiles are CPU-bound past ~12 concurrent,
+by core count; geometry-bound heavy tiles are CPU-bound past ~12 concurrent,
 so the extra slots exist to keep light/empty tiles from queuing behind the
 heavy ones, not to speed the heavy ones. Going higher only oversubscribes the
 cores and erodes the budget other clients need.
@@ -489,7 +498,7 @@ Every tick (`pruner.tick_seconds`, default 60):
    `LOOKBACK` context and forward context up to now, but **commit only points
    older than the 300 s horizon** (the loader has already resolved spikes up to
    `despiked_id`), the committed band **delete-and-replaced** (DELETE the band,
-   INSERT the kept source rows **verbatim** + d/t_level) in one transaction, so
+   INSERT the kept source rows **verbatim** + d/t_log2) in one transaction, so
    a re-run never orphans rows. This is stable and deterministic-given-the-
    window, but **not yet strictly O(new) / batch ≡ incremental** for the LOD
    chain; the persisted-machine-state refinement is the documented next
