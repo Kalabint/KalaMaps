@@ -46,24 +46,33 @@ export function buildTrackSegments(
 	maxSegLenDeg = Infinity
 ): TrackSegment[] {
 	if (positions.length < 2) return [];
-	const maxSq = maxSegLenDeg === Infinity ? Infinity : maxSegLenDeg * maxSegLenDeg;
 	const out: TrackSegment[] = [];
 	for (let i = 0; i < positions.length - 1; i++) {
-		const p = positions[i];
-		const q = positions[i + 1];
-		const dLng = q.lng - p.lng;
-		const dLat = q.lat - p.lat;
-		if (dLng * dLng + dLat * dLat > maxSq) continue;
-		out.push({
-			idx: i,
-			path: [
-				[p.lng, p.lat],
-				[q.lng, q.lat]
-			],
-			speed: p.speed
-		});
+		if (!chordGated(positions[i], positions[i + 1], maxSegLenDeg))
+			out.push(trackSegment(positions, i));
 	}
 	return out;
+}
+
+/** True when the chord gate drops the segment p→q. */
+export function chordGated(p: TrackPoint, q: TrackPoint, maxSegLenDeg: number): boolean {
+	const dLng = q.lng - p.lng;
+	const dLat = q.lat - p.lat;
+	return dLng * dLng + dLat * dLat > maxSegLenDeg * maxSegLenDeg;
+}
+
+/** Segment positions[i]..positions[i + 1]. */
+export function trackSegment(positions: TrackPoint[], i: number): TrackSegment {
+	const p = positions[i];
+	const q = positions[i + 1];
+	return {
+		idx: i,
+		path: [
+			[p.lng, p.lat],
+			[q.lng, q.lat]
+		],
+		speed: p.speed
+	};
 }
 
 /**
