@@ -5,6 +5,7 @@
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
+	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice } from '$lib/utils/pulseWindow';
 	import { runsForTrips, type TripRun } from '$lib/utils/tripRuns';
@@ -73,7 +74,12 @@
 	let todayLabel = $state<string | null>(null);
 	let rows = $state<DeviceRow[]>([]);
 	/** device key -> { name, serverId, serverName } for the picker and the list. */
-	let devices = $state(new Map<string, { name: string; serverId: string; serverName: string }>());
+	let devices = $state(
+		new Map<
+			string,
+			{ name: string; serverId: string; serverName: string; lastFixMs: number | null }
+		>()
+	);
 	let selected = $state<string | null>(null);
 	let todayTrips = $state<Trip[]>([]);
 	/** Trip geometry for the map, keyed by the trip's start instant. */
@@ -171,7 +177,7 @@
 	}
 
 	/**
-	 * Per-device week figures for the list, sorted by distance.
+	 * Per-device window figures for the list.
 	 *
 	 * Scoped to the devices the PICKER offers. /api/pulse is asked for every
 	 * authorized device and still returns rows for the disabled ones, so without
@@ -180,10 +186,16 @@
 	 * id-1 collision bug — under names the dropdown refuses to show. The header
 	 * counts the same set, so the two agree by construction.
 	 *
-	 * NO filter on activity. An earlier version kept only devices with distance
-	 * or an active day, which silently dropped most devices while
-	 * the header counted them all. A device missing from the list is
-	 * indistinguishable from one that does not exist.
+	 * NO filter on activity, because these are devices that merely did not
+	 * move this week: some devices hold many
+	 * archived rows and are simply idle over a 7-day window. A version that
+	 * filtered to devices with distance dropped most of them while the header still
+	 * counted them all. Hiding them answers a question nobody asked ("which moved?",
+	 * already answered by the list order) and destroys the one question this
+	 * list is FOR: which device went quiet, and since when.
+	 *
+	 * So idle devices stay, ranked below the movers, and carry the fact that
+	 * matters — when they were last heard — rather than a bare dash.
 	 */
 	const deviceTotals = $derived(
 		rows
@@ -208,14 +220,34 @@
 					label: isNameUnique(r.key) ? '' : ` · ${devices.get(r.key)?.serverName ?? ''}`,
 					km,
 					active,
-					// A device with no data in the window at all, and one silent
-					// for days, are different states and are marked differently:
-					// "no data" is what the 0 km is, "silent" is what a gap is.
-					silent: r.lastFixMs !== null && Date.now() - r.lastFixMs > 2 * 86_400_000
+					/** Moved in the window, or not. Drives the section split. */
+					live: km > 0 || active > 0,
+					/**
+					 * When this device was last heard, epoch ms. The WINDOW's last fix
+					 * when it reported in the window, else the archive-wide one from
+					 * km_devices.last_fixtime. A device that has not moved for a month
+					 * has no in-window fix at all, so without the fallback its row
+					 * could only say "no data" — true, and useless, when the one
+					 * fact worth having is the date it stopped.
+					 */
+					lastFixMs: r.lastFixMs ?? devices.get(r.key)?.lastFixMs ?? null
 				};
 			})
-			.sort((a, b) => b.km - a.km || a.name.localeCompare(b.name))
+			.sort(
+				(a, b) =>
+					// Movers first, then by distance, then by how recently they were
+					// heard (an idle device's recency is its only ranking signal),
+					// then by name so the order is stable between loads.
+					Number(b.live) - Number(a.live) ||
+					b.km - a.km ||
+					(b.lastFixMs ?? 0) - (a.lastFixMs ?? 0) ||
+					a.name.localeCompare(b.name)
+			)
 	);
+
+	/** Devices that moved in the window, and those that did not. */
+	const movers = $derived(deviceTotals.filter((d) => d.live));
+	const quietDevices = $derived(deviceTotals.filter((d) => !d.live));
 
 	onMount(async () => {
 		try {
@@ -224,9 +256,13 @@
 			// device whose data then comes back 403. Server display names come from
 			// the layout payload, as on /trip-replay.
 			const res = await fetch(`/api/devices`);
-			const list: { serverId: string; id: number; name: string; disabled?: boolean }[] = res.ok
-				? await res.json()
-				: [];
+			const list: {
+				serverId: string;
+				id: number;
+				name: string;
+				disabled?: boolean;
+				lastFixtime?: string | null;
+			}[] = res.ok ? await res.json() : [];
 			// A DISABLED device is off. Excluded here, once, so it cannot reach the
 			// picker, the per-device list, or the default. (the test devices
 			// are disabled, and one of them was the id-1 collision
@@ -239,7 +275,11 @@
 						{
 							name: d.name,
 							serverId: d.serverId,
-							serverName: data.serverNames?.[d.serverId] ?? d.serverId
+							serverName: data.serverNames?.[d.serverId] ?? d.serverId,
+							// Archive-wide last fix, from km_devices.last_fixtime. A device
+							// idle all week still has one; the window query cannot
+							// supply it, and deriving it from km_pruned costs 1.14 s.
+							lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
 						}
 					])
 			);
@@ -415,8 +455,9 @@
 	// ── Formatting ───────────────────────────────────────────────────────────
 	// Reused rather than rewritten: fmtDistance/fmtDuration are the app's
 	// existing distance and duration formatters (route_eta.js, used by
-	// RouteInfoPanel and RouteEtaOverlay). A second copy would drift from them
-	// and render the same quantity two ways across pages.
+	// RouteInfoPanel and RouteEtaOverlay), and ago() is the settings pages'
+	// relative-time helper — the same silence reads the same way everywhere. A
+	// second copy would drift from them and render one quantity two ways.
 	function clockAt(ms: number): string {
 		return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 	}
@@ -680,26 +721,45 @@
 		{/if}
 
 		<!-- Every device the session can see, so the list and the header count
-		     agree. With 24 devices this is long: it stays a scrollable list
-		     rather than becoming tabs, because the common task is spotting the
-		     one that went quiet, which needs them all on screen at once. -->
-		{#if deviceTotals.length > 1}
+		     agree, split by whether it moved. Idle devices are not hidden: with
+		     22 selectable and 6 movers, hiding the other 16 would hide the answer
+		     to the only question this section exists for — which device went
+		     quiet, and since when. Their row carries the last-fix date instead of
+		     a distance, which is the fact an idle device actually has. -->
+		{#if movers.length > 0}
 			<div class="sub">
-				all {deviceTotals.length} devices · last {windowDays} full days
+				{movers.length} moved · last {windowDays} full days
 			</div>
-			<div class="pr scroll">
-				{#each deviceTotals as d (d.key)}
+			<div class="pr">
+				{#each movers as d (d.key)}
 					<div class="pr-row" class:active={d.key === selected}>
 						<button class="pr-name as-btn" onclick={() => pickDevice(d.key)}>
 							{d.name}{d.label}
-							{#if d.silent}<span class="quiet-tag" title="no report for days">silent</span>{/if}
 						</button>
 						<span class="pr-age" title="days with movement">{d.active}/{windowDays} d</span>
-						<!-- A device with no data in the window is NOT a device that
-						     covered 0 m: it reported nothing, which is a different
-						     claim. A dash says that without a sentence. -->
-						<span class="pr-rate" class:none={d.km === 0 && d.active === 0}>
-							{d.km === 0 && d.active === 0 ? '—' : fmtDistance(d.km * 1000)}
+						<span class="pr-rate">{fmtDistance(d.km * 1000)}</span>
+					</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if quietDevices.length > 0}
+			<div class="sub">
+				{quietDevices.length} idle
+				<span class="sub-note">no movement in the last {windowDays} days</span>
+			</div>
+			<div class="pr scroll">
+				{#each quietDevices as d (d.key)}
+					<div class="pr-row idle" class:active={d.key === selected}>
+						<button class="pr-name as-btn" onclick={() => pickDevice(d.key)}>
+							{d.name}{d.label}
+						</button>
+						<!-- For an idle device the useful fact is when it was last
+						     heard, not a distance it never covered. A device with
+						     no rows at all in the window is a different case and
+						     says so. -->
+						<span class="pr-age" class:none={!d.lastFixMs}>
+							{d.lastFixMs ? `last seen ${ago(new Date(d.lastFixMs).toISOString())}` : 'no data'}
 						</span>
 					</div>
 				{/each}
@@ -843,6 +903,22 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 	}
+	/* An idle row carries no distance, so it is dimmed to sit behind the
+	   movers without disappearing. */
+	.pr-row.idle {
+		background: #232323;
+	}
+	.pr-row.idle .pr-name {
+		color: #bbb;
+	}
+	.pr-age.none {
+		color: #777;
+	}
+	.sub-note {
+		color: #777;
+		font-weight: 400;
+		margin-left: 6px;
+	}
 	.pr-row {
 		display: flex;
 		align-items: center;
@@ -901,17 +977,6 @@
 		color: #fff;
 		text-decoration: underline;
 	}
-	.quiet-tag {
-		margin-left: 6px;
-		padding: 1px 5px;
-		border: 1px solid #555;
-		border-radius: 3px;
-		color: #888;
-		font-size: 9.5px;
-		text-transform: uppercase;
-		letter-spacing: 0.4px;
-		vertical-align: 1px;
-	}
 	.pr-age {
 		color: #9e9e9e;
 		font-size: 11.5px;
@@ -920,13 +985,6 @@
 		color: #fff;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
-	}
-	/* No reports in the window, as opposed to a reported 0. */
-	.pr-rate.none {
-		color: #777;
-		font-weight: 400;
-		min-width: 56px;
-		text-align: right;
 	}
 	.status-row {
 		display: flex;

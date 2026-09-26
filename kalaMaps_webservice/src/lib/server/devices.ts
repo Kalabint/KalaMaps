@@ -8,6 +8,17 @@ export interface KmDevice {
 	id: number;
 	name: string;
 	disabled: boolean;
+	/**
+	 * Last fix the loader recorded for this device, ISO string; null when it has
+	 * never reported. The ARCHIVE-WIDE instant, not the last fix inside any query
+	 * window — a device idle for a week still has one, and that date is the whole
+	 * answer to "why is this device quiet".
+	 *
+	 * Read from km_devices.last_fixtime, which the loader maintains. Deriving it
+	 * from km_pruned instead costs a full grouped scan: measured 1.14 s over many
+	 * rows, against this page's 810 ms window query.
+	 */
+	lastFixtime: string | null;
 }
 
 // Coverage is the device's demand: now-all (full
@@ -27,6 +38,7 @@ interface DeviceRow {
 	disabled: boolean;
 	h3_enabled?: boolean;
 	coverage_days?: number | null;
+	last_fixtime?: string | Date | null;
 }
 
 function rowToDevice(row: DeviceRow): KmDevice {
@@ -34,20 +46,27 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		serverId: row.server_id,
 		id: parseInt(row.device_id),
 		name: row.name,
-		disabled: row.disabled
+		disabled: row.disabled,
+		lastFixtime:
+			row.last_fixtime === null || row.last_fixtime === undefined
+				? null
+				: (row.last_fixtime instanceof Date
+						? row.last_fixtime
+						: new Date(row.last_fixtime)
+					).toISOString()
 	};
 }
 
 export async function listDevices(): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT server_id, device_id, name, disabled FROM km_devices ORDER BY server_id, device_id'
+		'SELECT server_id, device_id, name, disabled, last_fixtime FROM km_devices ORDER BY server_id, device_id'
 	);
 	return r.rows.map(rowToDevice);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		`SELECT m.server_id, m.device_id, m.name, m.disabled
+		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime
 		 FROM km_devices m
 		 JOIN km_device_access a
 		   ON a.server_id = m.server_id AND a.device_id = m.device_id
