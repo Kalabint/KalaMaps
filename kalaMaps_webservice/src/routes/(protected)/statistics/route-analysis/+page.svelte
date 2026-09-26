@@ -262,8 +262,18 @@
 			dev: null,
 			period: `${t_start.toISOString()}/${t_end.toISOString()}`
 		});
+		// A trip window, and the device it belongs to. The device is written
+		// SEPARATELY and never as null: `device` is the app-wide device
+		// selection (urlState.ts), shared with trip-replay and the statistics
+		// hub, and clearing it whenever no trip happened to be loaded wiped a
+		// device the user had chosen — so arriving on any other page lost it.
+		// With no trip, only from/to are touched, and they are cleared as a pair.
+		if (t) {
+			tripUrl.write({
+				device: deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId })
+			});
+		}
 		tripUrl.write({
-			device: t ? deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId }) : null,
 			from: t ? new Date(t.from).toISOString() : null,
 			to: t ? new Date(t.to).toISOString() : null
 		});

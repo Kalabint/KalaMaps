@@ -12,6 +12,12 @@ export interface StatsTool {
 
 export const STATS_TOOLS: StatsTool[] = [
 	{
+		href: '/statistics',
+		icon: 'timeline',
+		name: 'Pulse',
+		desc: 'Overview'
+	},
+	{
 		href: '/statistics/heatmap',
 		icon: 'grid_on',
 		name: 'Traffic map',
