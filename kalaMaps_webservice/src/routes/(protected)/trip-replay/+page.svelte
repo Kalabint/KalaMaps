@@ -188,7 +188,12 @@
 				basePositions = base;
 				maxSpeed = maxSpeedOf(base);
 			}
-			snapToTimestamp(playheadTs);
+			if (pos.length) {
+				playheadTs = Math.min(Math.max(playheadTs, pos[0].ts), pos[pos.length - 1].ts);
+				clock.seek(playheadTs);
+				currentIndex = clock.currentIndex;
+				interpPos = interpolate(currentIndex, playheadTs);
+			}
 		}
 	});
 
@@ -312,7 +317,7 @@
 
 	function startPlay() {
 		if (positions.length < 2) return;
-		clock.play(positions[currentIndex].ts);
+		clock.play(playheadTs);
 		playing = clock.playing;
 	}
 
