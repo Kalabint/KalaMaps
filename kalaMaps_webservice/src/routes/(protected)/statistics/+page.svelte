@@ -170,9 +170,26 @@
 		return n < 2;
 	}
 
-	/** Per-device week figures for the list, sorted by distance. */
+	/**
+	 * Per-device week figures for the list, sorted by distance.
+	 *
+	 * Scoped to the devices the PICKER offers. /api/pulse is asked for every
+	 * authorized device and still returns rows for the disabled ones, so without
+	 * this filter the list showed a test device
+	 * and an import device — the same two phantom devices behind the old
+	 * id-1 collision bug — under names the dropdown refuses to show. The header
+	 * counts the same set, so the two agree by construction.
+	 *
+	 * NO filter on activity. An earlier version kept only devices with distance
+	 * or an active day, which silently dropped most devices while
+	 * the header counted them all. A device missing from the list is
+	 * indistinguishable from one that does not exist.
+	 */
 	const deviceTotals = $derived(
 		rows
+			// A device can be selected but absent from `rows` only if the grant
+			// changed mid-session; the picker is the authority on what exists.
+			.filter((r) => devices.has(r.key))
 			.map((r) => {
 				const byDay = new Map(r.byDay.map((c) => [c.day, c]));
 				const km =
@@ -191,14 +208,13 @@
 					label: isNameUnique(r.key) ? '' : ` · ${devices.get(r.key)?.serverName ?? ''}`,
 					km,
 					active,
-					// A device silent for days still belongs in the list — that is
-					// usually WHY you open this page — but it is marked, so a
-					// missing figure is not read as a stationary one.
-					quiet: r.lastFixMs !== null && Date.now() - r.lastFixMs > 2 * 86_400_000
+					// A device with no data in the window at all, and one silent
+					// for days, are different states and are marked differently:
+					// "no data" is what the 0 km is, "silent" is what a gap is.
+					silent: r.lastFixMs !== null && Date.now() - r.lastFixMs > 2 * 86_400_000
 				};
 			})
-			.filter((d) => d.km > 0 || d.active > 0)
-			.sort((a, b) => b.km - a.km)
+			.sort((a, b) => b.km - a.km || a.name.localeCompare(b.name))
 	);
 
 	onMount(async () => {
@@ -533,13 +549,20 @@
 	<div class="pulse">
 		<div class="status-row">
 			{#if loading}
-				<span class="spinner"></span><span class="status-text">Reading the last 7 days…</span>
+				<span class="spinner"></span><span class="status-text"
+					>Reading the last {days.length || 7}
+					days…</span
+				>
 			{:else if error}
 				<span class="status-error">{error}</span>
 			{:else}
+				<!-- The count is the devices this session can see, and the span is
+				     the labels the API actually returned — both derived, because
+				     a hardcoded "7" here disagreed with the tiles' own window
+				     whenever the API returned a shorter label list. -->
 				<span class="status-text">
-					{rows.length}
-					{rows.length === 1 ? 'device' : 'devices'} · last 7 days · {tz}
+					{devices.size}
+					{devices.size === 1 ? 'device' : 'devices'} · last {days.length} days · {tz}
 				</span>
 			{/if}
 		</div>
@@ -596,17 +619,17 @@
 				<div class="tile">
 					<div class="t-label">distance</div>
 					<div class="t-value">{fmtDistance(totals.weekKm * 1000)}</div>
-					<div class="t-sub">last {windowDays} days</div>
+					<div class="t-sub">last {windowDays} full days</div>
 				</div>
 				<div class="tile">
 					<div class="t-label">days with movement</div>
 					<div class="t-value">{totals.daysActive} / {windowDays}</div>
-					<div class="t-sub">days so far this week</div>
+					<div class="t-sub">last {windowDays} full days</div>
 				</div>
 			</div>
 
 			<div class="sub">daily distance · last {days.length} days</div>
-			<div class="chart" role="img" aria-label="Daily distance for the last 7 days">
+			<div class="chart" role="img" aria-label="Daily distance for the last {days.length} days">
 				<div class="bars">
 					{#each chart as cell, i (days[i])}
 						<div class="bar-group">
@@ -656,19 +679,28 @@
 			{/if}
 		{/if}
 
-		<!-- The window is short, so the other devices are worth listing: this is
-		     how you find the device that has been quiet. -->
+		<!-- Every device the session can see, so the list and the header count
+		     agree. With 24 devices this is long: it stays a scrollable list
+		     rather than becoming tabs, because the common task is spotting the
+		     one that went quiet, which needs them all on screen at once. -->
 		{#if deviceTotals.length > 1}
-			<div class="sub">other devices · last {windowDays} days</div>
-			<div class="pr">
+			<div class="sub">
+				all {deviceTotals.length} devices · last {windowDays} full days
+			</div>
+			<div class="pr scroll">
 				{#each deviceTotals as d (d.key)}
 					<div class="pr-row" class:active={d.key === selected}>
 						<button class="pr-name as-btn" onclick={() => pickDevice(d.key)}>
 							{d.name}{d.label}
-							{#if d.quiet}<span class="quiet-tag" title="no recent reports">silent</span>{/if}
+							{#if d.silent}<span class="quiet-tag" title="no report for days">silent</span>{/if}
 						</button>
 						<span class="pr-age" title="days with movement">{d.active}/{windowDays} d</span>
-						<span class="pr-rate">{fmtDistance(d.km * 1000)}</span>
+						<!-- A device with no data in the window is NOT a device that
+						     covered 0 m: it reported nothing, which is a different
+						     claim. A dash says that without a sentence. -->
+						<span class="pr-rate" class:none={d.km === 0 && d.active === 0}>
+							{d.km === 0 && d.active === 0 ? '—' : fmtDistance(d.km * 1000)}
+						</span>
 					</div>
 				{/each}
 			</div>
@@ -804,6 +836,13 @@
 		flex-direction: column;
 		gap: 2px;
 	}
+	/* The device list is every device, so it can run long. Cap it and scroll,
+	   rather than let one page push the trips off the bottom. */
+	.pr.scroll {
+		max-height: 320px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
 	.pr-row {
 		display: flex;
 		align-items: center;
@@ -881,6 +920,11 @@
 		color: #fff;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
+	}
+	/* No reports in the window, as opposed to a reported 0. */
+	.pr-rate.none {
+		color: #777;
+		font-weight: 400;
 		min-width: 56px;
 		text-align: right;
 	}
