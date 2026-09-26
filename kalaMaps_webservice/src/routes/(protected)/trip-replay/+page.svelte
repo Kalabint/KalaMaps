@@ -17,6 +17,8 @@
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
 		buildTrackSegments,
+		chordGated,
+		trackSegment,
 		nearestEndpointIndex,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
@@ -399,6 +401,12 @@
 	// allocation at 60 fps over a whole corridor — the play-mode lag and OOM.
 	let maxSegLenDeg = Infinity;
 	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg);
+	// The segment under the playhead, drawn even when the chord gate drops it.
+	$: gatedCurrent =
+		currentIndex + 1 < positions.length &&
+		chordGated(positions[currentIndex], positions[currentIndex + 1], maxSegLenDeg)
+			? [trackSegment(positions, currentIndex)]
+			: [];
 
 	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
 
@@ -408,6 +416,21 @@
 	$: barStartTs = positions.length ? positions[0].ts : tStart.getTime();
 	$: barEndTs = positions.length ? positions[positions.length - 1].ts : tEnd.getTime();
 
+	// isPast read live from currentIndex here (not baked into the segment), re-run
+	// by the getColor updateTrigger without a rebuild.
+	const routeProps = {
+		getPath: (d: TrackSegment) => d.path,
+		getColor: (d: TrackSegment) => {
+			const [r, g, b] = turboColor(d.speed / maxSpeed);
+			return d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
+		},
+		getWidth: 3,
+		widthMinPixels: 2,
+		widthMaxPixels: 24,
+		capRounded: true,
+		jointRounded: true
+	};
+
 	$: deckLayerConfigs =
 		positions.length < 2
 			? []
@@ -416,21 +439,14 @@
 						id: 'full-route',
 						type: 'PathLayer',
 						visible: true,
-						props: {
-							data: pathSegments,
-							getPath: (d: TrackSegment) => d.path,
-							// isPast read live from currentIndex here (not baked into the
-							// segment), re-run by the updateTrigger below without a rebuild.
-							getColor: (d: TrackSegment) => {
-								const [r, g, b] = turboColor(d.speed / maxSpeed);
-								return d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
-							},
-							getWidth: 3,
-							widthMinPixels: 2,
-							widthMaxPixels: 24,
-							capRounded: true,
-							jointRounded: true
-						},
+						props: { ...routeProps, data: pathSegments },
+						updateTriggers: { getColor: [currentIndex, maxSpeed] }
+					},
+					{
+						id: 'current-segment',
+						type: 'PathLayer',
+						visible: gatedCurrent.length > 0,
+						props: { ...routeProps, data: gatedCurrent },
 						updateTriggers: { getColor: [currentIndex, maxSpeed] }
 					},
 					{
