@@ -12,12 +12,6 @@
 const GAP_MIN_MS = 60 * 1000;
 const GAP_MAX_WALL_MS = 15 * 1000;
 
-// Camera lag behind the playhead in PATH TIME (so at speedMult=10 the camera is
-// 80 ms wall-clock behind; at 1× it is 800 ms). Makes the chase-cam trail the
-// actual path slightly — turns lag, bearing changes lag, no whip-around.
-// Consumers sample `interpolateFix(positions, playheadTs - CAM_LAG_PATH_MS)`.
-export const CAM_LAG_PATH_MS = 800;
-
 export interface PlayableFix {
 	ts: number;
 }

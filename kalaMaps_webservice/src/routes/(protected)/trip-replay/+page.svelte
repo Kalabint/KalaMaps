@@ -13,7 +13,7 @@
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
-	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
+	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
 		buildTrackSegments,
@@ -361,7 +361,7 @@
 	function enableFollow() {
 		followMode = true;
 		viewportManager?.beginFollow(() =>
-			positions.length ? interpolateFix(positions, clock.playheadTs - CAM_LAG_PATH_MS) : null
+			positions.length ? interpolateFix(positions, clock.playheadTs) : null
 		);
 	}
 
