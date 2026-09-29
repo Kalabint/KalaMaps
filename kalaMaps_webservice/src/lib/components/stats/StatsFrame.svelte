@@ -53,21 +53,9 @@
 	let filtersH = $state(0);
 	let mini = $state(false);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
-	/**
-	 * A page that supplies BOTH `panel` and `filters` (MapWorkspace's control
-	 * panel, doubling as the mobile filter bar) keeps the existing mobile
-	 * behaviour: the panel is desktop-only and `filters`+`summary` cover the
-	 * phone. A page with ONLY `panel` — a hub with no map underneath, e.g.
-	 * Pulse — has no fallback to drop into, so its panel must render on mobile
-	 * too or the page is just the bottom nav over nothing. Previously
-	 * `!isMobile` suppressed it unconditionally; Pulse was the one page whose
-	 * entire content is `panel`, so it alone went blank at 390px.
-	 */
-	let hasPanel = $derived(panel !== undefined && (!isMobile || filters === undefined));
-	/** True when the panel is standing in for the whole phone screen (no rail, no side handle). */
-	let panelFullScreen = $derived(hasPanel && isMobile);
+	let hasPanel = $derived(!isMobile && panel !== undefined);
 	let panelHidden = $state(false);
-	let panelW = $derived(hasPanel && !isMobile && !panelHidden ? PANEL_W : 0);
+	let panelW = $derived(hasPanel && !panelHidden ? PANEL_W : 0);
 
 	function toggleMini() {
 		mini = !mini;
@@ -81,9 +69,7 @@
 
 	$effect(() => {
 		insetTop = hasPanel ? 0 : filtersH;
-		// Full-screen mobile panel has no rail beside it; the fixed BottomMenu
-		// sits below it rather than to its side.
-		insetLeft = panelFullScreen ? 0 : railW + panelW;
+		insetLeft = railW + panelW;
 		insetBottom = isMobile ? MOBILE_MENU_H : 0;
 	});
 
@@ -104,14 +90,7 @@
 	});
 </script>
 
-{#if hasPanel && panelFullScreen}
-	<!-- Phone, panel-only page: the panel IS the screen. No rail offset, no
-	     hide handle (there is nothing beside it to reveal), and its own
-	     bottom padding clears the fixed BottomMenu below. -->
-	<div class="sf-panel sf-panel-full km-scroll">
-		{@render panel?.()}
-	</div>
-{:else if hasPanel}
+{#if hasPanel}
 	<!-- Hidden, not unmounted: the panel keeps its search, scroll and open parts. -->
 	<div
 		class="sf-panel km-scroll"
@@ -209,15 +188,6 @@
 		background: #1e1e1e;
 		border-right: 1px solid #525252;
 		color: #eee;
-	}
-	/* Phone, panel-only page: full width, no side border, and padding-bottom
-	   clearing the fixed BottomMenu (56px) so the last row isn't hidden under it. */
-	.sf-panel-full {
-		left: 0;
-		right: 0;
-		width: auto;
-		border-right: none;
-		padding-bottom: 56px;
 	}
 	/* Tab on the panel's outer edge, over the map (Google Maps' side-panel handle). */
 	.sf-panel-handle {
