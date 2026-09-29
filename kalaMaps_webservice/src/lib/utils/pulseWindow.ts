@@ -158,3 +158,27 @@ export function defaultPulseDevice<T extends PulseCandidate>(rows: T[]): T | nul
 		(a, b) => consistency(b) - consistency(a) || a.ageH - b.ageH || b.km - a.km
 	)[0];
 }
+
+/**
+ * Per-device figures for the All devices list: every row the picker offers,
+ * with or without movement. `spark` is metres per day label, today included.
+ */
+export function fleetFigures(
+	rows: { key: string; byDay: { day: string; distanceM: number }[] }[],
+	days: readonly string[],
+	today: string | null,
+	selectable: ReadonlySet<string>
+): { key: string; spark: number[]; km: number; todayKm: number }[] {
+	return rows
+		.filter((r) => selectable.has(r.key))
+		.map((r) => {
+			const by = new Map(r.byDay.map((c) => [c.day, c.distanceM]));
+			const spark = days.map((d) => by.get(d) ?? 0);
+			return {
+				key: r.key,
+				spark,
+				km: spark.reduce((a, m) => a + m, 0) / 1000,
+				todayKm: today ? (by.get(today) ?? 0) / 1000 : 0
+			};
+		});
+}

@@ -9,7 +9,7 @@
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
-	import { defaultPulseDevice } from '$lib/utils/pulseWindow';
+	import { defaultPulseDevice, fleetFigures } from '$lib/utils/pulseWindow';
 	import { clockAt, dayLabel, longDay, whenLabel } from '$lib/utils/dateLabels';
 	import { SPEED_BANDS, speedBandColor } from '$lib/utils/speedBands';
 	import {
@@ -344,23 +344,17 @@
 	const fleetRows = $derived.by(() => {
 		const nameCount = new Map<string, number>();
 		for (const d of devices.values()) nameCount.set(d.name, (nameCount.get(d.name) ?? 0) + 1);
-		return fleet
-			.filter((r) => devices.has(r.key))
-			.map((r) => {
-				const by = new Map(r.byDay.map((c) => [c.day, c]));
-				const spark = fleetDays.map((d) => by.get(d)?.distanceM ?? 0);
-				const km = spark.reduce((a, m) => a + m, 0) / 1000;
-				const d = devices.get(r.key)!;
+		const lastFix = new Map(fleet.map((r) => [r.key, r.lastFixMs]));
+		return fleetFigures(fleet, fleetDays, todayLabel, new Set(devices.keys()))
+			.map((f) => {
+				const d = devices.get(f.key)!;
 				return {
-					key: r.key,
+					...f,
 					name: d.name,
 					server: (nameCount.get(d.name) ?? 0) > 1 ? d.serverName : '',
-					spark,
-					sparkMax: Math.max(1, ...spark),
-					todayKm: todayLabel ? (by.get(todayLabel)?.distanceM ?? 0) / 1000 : 0,
-					km,
-					live: km > 0,
-					lastFixMs: r.lastFixMs ?? d.lastFixMs
+					sparkMax: Math.max(1, ...f.spark),
+					live: f.km > 0,
+					lastFixMs: lastFix.get(f.key) ?? d.lastFixMs
 				};
 			})
 			.sort(

@@ -9,8 +9,8 @@ import { groupByDeviceKey } from '$lib/utils/pulseWindow';
  * `cf008b929030:1` are two different devices that share the number 1. The pulse
  * API's first version matched per-device result rows back to devices on
  * `deviceId` alone, and every id-1 device therefore showed every server's id-1
- * activity: a device with zero rows displayed 195.5 km over 6 days for a dataset with
- * ZERO rows, which was really the Traccar phone's kilometres.
+ * activity: a device with ZERO rows displayed hundreds of km over 6 days, which
+ * were another server's device 1.
  *
  * These assertions pin the rule the join must follow. They are cheap and they
  * are about the identity, not the arithmetic, so nothing about a future refactor
