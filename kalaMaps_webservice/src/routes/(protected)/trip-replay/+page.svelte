@@ -12,7 +12,7 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
-	import { smoothedFix, PLAYBACK_SMOOTH_WALL_MS } from '$lib/utils/follow/followEngine';
+	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
@@ -325,8 +325,7 @@
 		const t = Math.min(1, (ts - a.ts) / (b.ts - a.ts));
 		return {
 			ts,
-			lat: a.lat + (b.lat - a.lat) * t,
-			lng: a.lng + (b.lng - a.lng) * t,
+			...splinePoint(positions, idx, ts),
 			speed: a.speed + (b.speed - a.speed) * t,
 			course: a.course,
 			alt: a.alt + (b.alt - a.alt) * t
@@ -352,16 +351,15 @@
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	// The ViewportManager owns the whole follow path (per-frame loop, heading
 	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage).
-	// This page only hands it a target source: smoothedFix around the playhead.
+	// This page only hands it a target source: splineFix at the playhead, the
+	// marker's own position.
 	let followMode = false;
 	let viewportManager: ViewportManager | null = null;
 
 	function enableFollow() {
 		followMode = true;
 		viewportManager?.beginFollow(() =>
-			positions.length
-				? smoothedFix(positions, clock.playheadTs, PLAYBACK_SMOOTH_WALL_MS * clock.speedMult)
-				: null
+			positions.length ? splineFix(positions, clock.playheadTs) : null
 		);
 	}
 

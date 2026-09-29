@@ -126,45 +126,68 @@ function floorIndex(samples: FollowFix[], ts: number): number {
 	return lo;
 }
 
-/** Half-window of smoothedFix in wall-clock ms; callers scale it by the playback rate. */
-export const PLAYBACK_SMOOTH_WALL_MS = 500;
+/**
+ * Velocity at fix i in degrees per ms (lat, lng): the central difference over its
+ * neighbours, capped at the slower adjacent segment's mean speed, so a
+ * segment's curve stays near its chord and a stop is reached at zero speed.
+ */
+function fixVelocity(s: FollowFix[], i: number): [number, number] {
+	const a = s[Math.max(0, i - 1)],
+		b = s[Math.min(s.length - 1, i + 1)];
+	const dt = b.ts - a.ts;
+	if (dt <= 0) return [0, 0];
+	const kx = Math.cos((s[i].lat * Math.PI) / 180);
+	const vLat = (b.lat - a.lat) / dt,
+		vLng = (b.lng - a.lng) / dt;
+	let cap = Infinity;
+	for (let k = Math.max(0, i - 1); k <= Math.min(s.length - 2, i); k++) {
+		const p = s[k],
+			q = s[k + 1],
+			d = q.ts - p.ts;
+		cap = Math.min(cap, d > 0 ? Math.hypot(q.lat - p.lat, (q.lng - p.lng) * kx) / d : 0);
+	}
+	const speed = Math.hypot(vLat, vLng * kx);
+	const f = speed > cap ? cap / speed : 1;
+	return [vLat * f, vLng * f];
+}
 
 /**
- * Camera target over a known track: the mean track position over
- * [ts − halfMs, ts + halfMs], with course and speed at ts. The window is centred,
- * so on a straight at constant speed the result is the position at ts; at a corner
- * it lies inside the path's convex hull over the window. Before the first and after
- * the last fix the end positions hold.
+ * Position at ts on a C1 curve through the fixes: a cubic Hermite per segment in
+ * time with fixVelocity at both ends. Passes through every fix at its timestamp;
+ * `i` is the segment start fix, clamped to the segment's ends outside it.
  */
-export function smoothedFix(samples: FollowFix[], ts: number, halfMs: number): FollowSample | null {
+export function splinePoint(
+	samples: FollowFix[],
+	i: number,
+	ts: number
+): { lat: number; lng: number } {
+	const p = samples[i],
+		q = samples[i + 1];
+	if (!q || ts <= p.ts || q.ts <= p.ts) return { lat: p.lat, lng: p.lng };
+	if (ts >= q.ts) return { lat: q.lat, lng: q.lng };
+	const dt = q.ts - p.ts;
+	const u = (ts - p.ts) / dt,
+		u2 = u * u,
+		u3 = u2 * u;
+	const h00 = 2 * u3 - 3 * u2 + 1,
+		h10 = u3 - 2 * u2 + u,
+		h01 = -2 * u3 + 3 * u2,
+		h11 = u3 - u2;
+	const [aLat, aLng] = fixVelocity(samples, i);
+	const [bLat, bLng] = fixVelocity(samples, i + 1);
+	return {
+		lat: h00 * p.lat + h10 * dt * aLat + h01 * q.lat + h11 * dt * bLat,
+		lng: h00 * p.lng + h10 * dt * aLng + h01 * q.lng + h11 * dt * bLng
+	};
+}
+
+/** interpolateFix with the position from splinePoint. */
+export function splineFix(samples: FollowFix[], ts: number): FollowSample | null {
 	const at = interpolateFix(samples, ts);
 	const n = samples.length;
-	if (!at || n < 2 || !(halfMs > 0)) return at;
-	const a = ts - halfMs,
-		b = ts + halfMs;
-	const first = samples[0],
-		last = samples[n - 1];
-	let lat = 0,
-		lng = 0;
-	const hold = (p: FollowFix, d: number) => {
-		if (d > 0) {
-			lat += p.lat * d;
-			lng += p.lng * d;
-		}
-	};
-	hold(first, Math.min(b, first.ts) - a);
-	hold(last, b - Math.max(a, last.ts));
-	for (let i = a > first.ts ? floorIndex(samples, a) : 0; i < n - 1 && samples[i].ts < b; i++) {
-		const p = samples[i],
-			q = samples[i + 1];
-		const s0 = Math.max(a, p.ts),
-			s1 = Math.min(b, q.ts);
-		if (s1 <= s0) continue;
-		const t = ((s0 + s1) / 2 - p.ts) / (q.ts - p.ts);
-		lat += (p.lat + (q.lat - p.lat) * t) * (s1 - s0);
-		lng += (p.lng + (q.lng - p.lng) * t) * (s1 - s0);
-	}
-	return { ...at, latitude: lat / (b - a), longitude: lng / (b - a) };
+	if (!at || n < 2 || ts <= samples[0].ts || ts >= samples[n - 1].ts) return at;
+	const { lat, lng } = splinePoint(samples, floorIndex(samples, ts), ts);
+	return { ...at, latitude: lat, longitude: lng };
 }
 
 export class FollowEngine {
