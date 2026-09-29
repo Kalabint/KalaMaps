@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeUserPrefs, USER_PREFS_GUARDS } from '$lib/userPrefs';
+import { normalizeUserPrefs, prefsFromTraccarUser, USER_PREFS_GUARDS } from '$lib/userPrefs';
 
 describe('mainDevice pref', () => {
 	it('accepts a device key or null, rejects anything else', () => {
@@ -15,5 +15,51 @@ describe('mainDevice pref', () => {
 		expect(normalizeUserPrefs({}).mainDevice).toBeNull();
 		expect(normalizeUserPrefs({ mainDevice: 'osm:4' }).mainDevice).toBe('osm:4');
 		expect(normalizeUserPrefs({ mainDevice: 'junk' }).mainDevice).toBeNull();
+	});
+});
+
+describe('mapDefault pref', () => {
+	it('accepts a view or null, rejects out-of-range or partial values', () => {
+		const ok = USER_PREFS_GUARDS.mapDefault;
+		expect(ok({ latitude: 46.95, longitude: 7.45, zoom: 13 })).toBe(true);
+		expect(ok({ latitude: 46.95, longitude: 7.45, zoom: null })).toBe(true);
+		expect(ok(null)).toBe(true);
+		expect(ok({ latitude: 91, longitude: 7.45, zoom: 13 })).toBe(false);
+		expect(ok({ latitude: 46.95, longitude: 7.45, zoom: 0 })).toBe(false);
+		expect(ok({ latitude: 46.95, longitude: 7.45 })).toBe(false);
+		expect(ok('46.95,7.45')).toBe(false);
+	});
+
+	it('defaults to null', () => {
+		expect(normalizeUserPrefs({}).mapDefault).toBeNull();
+		expect(normalizeUserPrefs({ mapDefault: { latitude: 1 } }).mapDefault).toBeNull();
+	});
+});
+
+describe('prefsFromTraccarUser', () => {
+	it('copies the Traccar location, zoom 0 falling back to the km zoom', () => {
+		expect(prefsFromTraccarUser({ latitude: 46.95, longitude: 7.45, zoom: 13 })).toEqual({
+			mapDefault: { latitude: 46.95, longitude: 7.45, zoom: 13 }
+		});
+		expect(prefsFromTraccarUser({ latitude: 46.95, longitude: 7.45, zoom: 0 })).toEqual({
+			mapDefault: { latitude: 46.95, longitude: 7.45, zoom: null }
+		});
+	});
+
+	it('clears mapDefault when Traccar has no location (0,0) or no fields', () => {
+		expect(prefsFromTraccarUser({ latitude: 0, longitude: 0, zoom: 0 })).toEqual({
+			mapDefault: null
+		});
+		expect(prefsFromTraccarUser({})).toEqual({ mapDefault: null });
+	});
+
+	it('copies deviceSecondary only when km can show that field', () => {
+		const at = (deviceSecondary: unknown) =>
+			prefsFromTraccarUser({ attributes: { deviceSecondary } }).deviceSecondary;
+		expect(at('model')).toBe('model');
+		expect(at('uniqueId')).toBe('uniqueId');
+		expect(at('motion')).toBeUndefined();
+		expect(at('')).toBeUndefined();
+		expect(prefsFromTraccarUser({}).deviceSecondary).toBeUndefined();
 	});
 });

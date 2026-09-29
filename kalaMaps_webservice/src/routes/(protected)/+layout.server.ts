@@ -15,13 +15,18 @@ export const load = async (event: RequestEvent) => {
 	// serverId -> display name (km_connections.name), for grouping devices by server.
 	const servers = await serverNames();
 
-	// Map defaults are km-owned settings (registry default = the seed; admins
-	// override via System settings). URL params / stored view state win over them.
-	const mapDefaults = {
-		latitude: (await getEffectiveSetting('webservice.map_center_lat')) as number,
-		longitude: (await getEffectiveSetting('webservice.map_center_lon')) as number,
-		zoom: (await getEffectiveSetting('webservice.map_zoom')) as number
-	};
+	// Map defaults: the user's home view (synced from Traccar, see prefsFromTraccarUser),
+	// else the km-owned settings (registry default = the seed; admins override via
+	// System settings). URL params / stored view state win over both.
+	const home = user.prefs.mapDefault;
+	const zoom = (await getEffectiveSetting('webservice.map_zoom')) as number;
+	const mapDefaults = home
+		? { latitude: home.latitude, longitude: home.longitude, zoom: home.zoom ?? zoom }
+		: {
+				latitude: (await getEffectiveSetting('webservice.map_center_lat')) as number,
+				longitude: (await getEffectiveSetting('webservice.map_center_lon')) as number,
+				zoom
+			};
 
 	return { user, authorizedDevices, serverNames: servers, mapDefaults };
 };

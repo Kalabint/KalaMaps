@@ -8,6 +8,8 @@ import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server
 import { upsertOidcUser } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { importDevicesForUser } from '$lib/server/devices';
+import { setUserPrefs } from '$lib/server/userPrefs';
+import { prefsFromTraccarUser } from '$lib/userPrefs';
 import { audit } from '$lib/server/security/audit';
 
 export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
@@ -141,8 +143,8 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		// from and under the login-provenance connection: the IdP row's REST base
 		// and server_id (env fallback keeps the transitional 'traccar' identity).
 		// Best-effort: a failure here must not block the login.
+		const restApiBase = oidc.restApiBase ?? traccarConfig.apiUrl;
 		try {
-			const restApiBase = oidc.restApiBase ?? traccarConfig.apiUrl;
 			const serverId = oidc.serverId ?? 'traccar';
 			const devicesResponse = await fetch(`${restApiBase}/devices`, {
 				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
@@ -172,10 +174,28 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			});
 		}
 
+		// Prefs from the user's Traccar record (userinfo carries only sub/name/email).
+		// Best-effort, like the device import.
+		try {
+			const userResponse = await fetch(`${restApiBase}/users/${profile.sub}`, {
+				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+			});
+			if (userResponse.ok) {
+				await setUserPrefs(user.id, prefsFromTraccarUser(await userResponse.json()));
+			} else {
+				logger.warn('OIDC login: prefs sync failed', { status: userResponse.status });
+			}
+		} catch (prefsErr) {
+			logger.warn('OIDC login: prefs sync error', {
+				message: prefsErr instanceof Error ? prefsErr.message : String(prefsErr)
+			});
+		}
+
 		// The KalaMaps session is the sole identity. The Traccar access token is used
-		// here only to import the user's devices (above) and is then discarded — the
-		// live WS relay authenticates upstream with the connection's service token and
-		// filters the feed km-side, so no per-user Traccar credential is persisted.
+		// here only to import the user's devices and prefs (above) and is then
+		// discarded; the live WS relay authenticates upstream with the connection's
+		// service token and filters the feed km-side, so no per-user Traccar
+		// credential is persisted.
 		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
 			provider: 'oidc'
 		});

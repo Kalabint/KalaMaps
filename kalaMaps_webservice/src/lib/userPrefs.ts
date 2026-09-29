@@ -34,6 +34,29 @@ export interface UserPrefs {
 	hideDisabledDevices: boolean;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
+	/** Home map view, copied from the user's Traccar record on OIDC login and on
+	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
+	mapDefault: MapView | null;
+}
+
+export interface MapView {
+	latitude: number;
+	longitude: number;
+	/** null = the KalaMaps-wide zoom (Traccar stores 0 when unset). */
+	zoom: number | null;
+}
+
+function isMapView(v: unknown): v is MapView {
+	const o = v as Record<string, unknown> | null;
+	return (
+		typeof o === 'object' &&
+		o !== null &&
+		Number.isFinite(o.latitude) &&
+		Math.abs(o.latitude as number) <= 90 &&
+		Number.isFinite(o.longitude) &&
+		Math.abs(o.longitude as number) <= 180 &&
+		(o.zoom === null || (Number.isFinite(o.zoom) && (o.zoom as number) > 0))
+	);
 }
 
 export const USER_PREFS_DEFAULTS: UserPrefs = {
@@ -44,7 +67,8 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// Hidden by default: a disabled device is administrative noise in
 	// the day-to-day view. The pref exists for the moments it is not.
 	hideDisabledDevices: true,
-	mainDevice: null
+	mainDevice: null,
+	mapDefault: null
 };
 
 /** True for a value this build still knows. */
@@ -63,7 +87,8 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
 	mainDevice: (v): v is string | null =>
-		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null)
+		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
+	mapDefault: (v): v is MapView | null => v === null || isMapView(v)
 };
 
 export const USER_PREFS_KEYS = Object.keys(USER_PREFS_GUARDS) as (keyof UserPrefs)[];
@@ -80,4 +105,25 @@ export function normalizeUserPrefs(raw: unknown): UserPrefs {
 		if (USER_PREFS_GUARDS[k](o[k])) Object.assign(out, { [k]: o[k] });
 	}
 	return out;
+}
+
+/**
+ * The prefs a Traccar user record (/api/users) carries, as a patch for
+ * setUserPrefs. Traccar wins: its unset location (0,0) clears mapDefault
+ * instead of keeping a stale copy. deviceSecondary is copied only when Traccar
+ * holds a field this build can show; unset or unknown leaves the km value.
+ */
+export function prefsFromTraccarUser(u: {
+	latitude?: unknown;
+	longitude?: unknown;
+	zoom?: unknown;
+	attributes?: Record<string, unknown>;
+}): Partial<UserPrefs> {
+	const zoom = Number.isFinite(u.zoom) && (u.zoom as number) > 0 ? u.zoom : null;
+	const view = { latitude: u.latitude, longitude: u.longitude, zoom };
+	const unset = u.latitude === 0 && u.longitude === 0;
+	const patch: Partial<UserPrefs> = { mapDefault: !unset && isMapView(view) ? view : null };
+	const secondary = u.attributes?.deviceSecondary;
+	if (isDeviceSecondaryField(secondary)) patch.deviceSecondary = secondary;
+	return patch;
 }

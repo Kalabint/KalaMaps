@@ -1,5 +1,7 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from './devices';
+import { setUserPrefs } from './userPrefs';
+import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
 
 // The admin user list is identity + access only; UI prefs are the user's own
@@ -267,7 +269,15 @@ export async function syncServerUsers(
 		}
 		throw new Error(`Traccar /users failed: ${resp.status} ${resp.statusText}`);
 	}
-	const body = (await resp.json()) as { id?: number; name?: string; email?: string }[];
+	const body = (await resp.json()) as {
+		id?: number;
+		name?: string;
+		email?: string;
+		latitude?: number;
+		longitude?: number;
+		zoom?: number;
+		attributes?: Record<string, unknown>;
+	}[];
 	const roster = (Array.isArray(body) ? body : []).filter(
 		(u) => u && typeof u.id === 'number' && u.id !== serviceAccountId
 	);
@@ -309,6 +319,9 @@ export async function syncServerUsers(
 			}
 			throw err;
 		}
+
+		// Same prefs the OIDC login copies; the roster already carries them.
+		await setUserPrefs(kmUserId, prefsFromTraccarUser(u));
 
 		try {
 			const dResp = await fetch(`${base}/devices?userId=${traccarId}`, { headers });
