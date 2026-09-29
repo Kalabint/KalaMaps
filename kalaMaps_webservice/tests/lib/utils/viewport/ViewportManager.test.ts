@@ -146,6 +146,21 @@ describe('ViewportManager Priority System', () => {
 		vi.useRealTimers();
 	});
 
+	it('the focus offset turns with the bearing set in the same frame', () => {
+		const aimAt = (
+			viewportManager as unknown as {
+				aimAt: (t: object, b?: number) => { lng: number; lat: number };
+			}
+		).aimAt.bind(viewportManager);
+		(viewportManager as unknown as { focusYNow: number }).focusYNow = 2 / 3;
+		const target = { latitude: 0, longitude: 0, speed: 0 };
+		// camera bearing 0: offset 0.05 north; the frame turns to 90: offset 0.05 east
+		expect(aimAt(target).lat).toBeCloseTo(0.05, 9);
+		const turned = aimAt(target, 90);
+		expect(turned.lng).toBeCloseTo(0.05, 9);
+		expect(turned.lat).toBeCloseTo(0, 9);
+	});
+
 	it('ends a transient follow with the next map gesture; a plain one stays', () => {
 		vi.useFakeTimers();
 		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));

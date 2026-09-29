@@ -327,7 +327,7 @@ export class ViewportManager {
 			: this.focusYNow +
 				(focus - this.focusYNow) *
 					(1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S));
-		const aim = this.aimAt(target);
+		const aim = this.aimAt(target, bearing);
 
 		let snapZoom: number | undefined;
 		if (resuming) snapZoom = this.openRecenter(aim, now);
@@ -353,16 +353,24 @@ export class ViewportManager {
 	/**
 	 * Camera centre that puts the target at focusYNow of the canvas height. The offset
 	 * is the ground vector between the canvas centre and that height in the current
-	 * camera, so it follows pitch, zoom and bearing.
+	 * camera, rotated to `bearing` when this frame sets one, so it follows pitch, zoom
+	 * and bearing.
 	 */
-	private aimAt(target: FollowSample): { lng: number; lat: number } {
+	private aimAt(target: FollowSample, bearing?: number): { lng: number; lat: number } {
 		const aim = { lng: target.longitude, lat: target.latitude };
 		if (Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
 		const { clientWidth: w, clientHeight: h } = this.map.getCanvas();
 		if (!w || !h) return aim;
 		const c = this.map.unproject([w / 2, h / 2]);
 		const f = this.map.unproject([w / 2, h * this.focusYNow]);
-		return { lng: aim.lng + c.lng - f.lng, lat: aim.lat + c.lat - f.lat };
+		const k = Math.cos((aim.lat * Math.PI) / 180);
+		let e = (c.lng - f.lng) * k,
+			n = c.lat - f.lat;
+		if (bearing !== undefined) {
+			const d = ((bearing - this.map.getBearing()) * Math.PI) / 180;
+			[e, n] = [e * Math.cos(d) + n * Math.sin(d), n * Math.cos(d) - e * Math.sin(d)];
+		}
+		return { lng: aim.lng + e / k, lat: aim.lat + n };
 	}
 
 	/**
