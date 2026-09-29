@@ -7,17 +7,15 @@
  * live edge. Nothing may depend on an ad-hoc analysis table; the aggregate is
  * computed here.
  *
- * WHY THE NUMBERS ARE TRUSTWORTHY DESPITE DECIMATION. km_pruned is a decimated
- * pyramid, so nothing here may be derived from a chord sum over surviving
- * points — that is the LOD-dependent error queryTripStats documents (10 km vs
- * 1410 km for the same month at two tiers). Instead:
+ * DECIMATION. km_pruned is a decimated pyramid: derive nothing from one TIER's
+ * surviving points, which is the LOD-dependent error queryWindowDistanceKm
+ * documents (10 km vs 1410 km for the same month at two tiers). Instead:
  *
- *   DISTANCE  from Traccar's own cumulative `totalDistance` odometer, carried on
- *             every row (measured: 100% of rows over an 8-day window). Its
- *             per-row delta is the vehicle's own reckoning, so it is
- *             zoom-independent by construction. This is the same source and
- *             precedence queryWindowDistanceKm uses, extended to many days.
- *   MOVING    summed over fix gaps, so it too is decimation-independent: fewer
+ *   DISTANCE  the chord sum over EVERY row, i.e. all tiers: the pruner's
+ *             full-detail track, the same figure queryWindowDistanceKm and
+ *             queryTripStats report. Not Traccar's `totalDistance` (see
+ *             queryWindowDistanceKm for why).
+ *   MOVING   summed over fix gaps, so it too is decimation-independent: fewer
  *             surviving points splits one long gap into several short ones
  *             whose Δt still sums to the same total.
  *
@@ -40,8 +38,8 @@
  *      for a page whose job is to say how many times you went somewhere.
  *
  * COST. One window query over km_pruned's (server_id, deviceid, fixtime) index:
- * 7 days over all devices measured 806 ms, 8 days 1.5 s. That is why the
- * page ships a 7-day window rather than 30; a longer horizon needs a maintained
+ * 7 days across several devices measured 336-384 ms (PULSE_DAYS_SQL). The page ships a
+ * 7-day window rather than 30; a longer horizon needs a maintained
  * day rollup, which is a pipeline change, not a query change. Day buckets are
  * computed in the CALLER's timezone, so the DB's own zone is irrelevant.
  */
@@ -59,11 +57,11 @@ const MOVING_KMH = 3;
 /**
  * A run only counts as a trip if it MOVED. Two floors, either of which is
  * enough, because the pruned representation loses whichever signal is sparser:
- *  - 250 m of odometer: catches a slow crawl (walking pace) whose fixes are
+ *  - 250 m of distance: catches a slow crawl (walking pace) whose fixes are
  *    decimated, where max speed is low but ground was covered.
  *  - 10 km/h: catches a short hop of a few seconds between fixes, where a
- *    single coarse sample carries the whole distance and the odometer delta may
- *    be attributed to a neighbouring run. Not a speed claim — a liveness test.
+ *    single coarse sample carries the whole distance and the segment may be
+ *    attributed to a neighbouring run. Not a speed claim; a liveness test.
  */
 const MIN_TRIP_M = 250;
 const MIN_TRIP_KMH = 10;
@@ -71,7 +69,7 @@ const MIN_TRIP_KMH = 10;
 export interface PulseDay {
 	/** Local calendar day (YYYY-MM-DD) in the caller's timezone. */
 	day: string;
-	/** Odometer-derived distance, metres. 0 when the device did not report movement. */
+	/** Track distance, metres: the chord sum of the day's segments. */
 	distanceM: number;
 	/** Seconds above MOVING_KMH, summed over gaps shorter than TRIP_GAP_S. */
 	movingS: number;
@@ -96,28 +94,27 @@ export interface PulseTrip {
 
 /**
  * The `base`+`seq` prefix shared by both queries. `seq` adds the previous row's
- * fixtime/odometer/day per device — all three are needed for a delta to be
+ * fixtime/position/day per device — all three are needed for a segment to be
  * attributed to the day it actually happened on rather than the day the row
  * lands in. Kept in one string so the two queries cannot drift apart.
  */
 export const SEQ_CTE = `
 	WITH base AS (
-		SELECT server_id, deviceid, fixtime,
+		SELECT server_id, deviceid, fixtime, geom,
 		       (fixtime AT TIME ZONE $1)::date AS day,
-		       NULLIF(attributes::json->>'totalDistance', '')::float8 AS odo,
 		       COALESCE(speed, 0)::float * 1.852 AS kmh
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
 		  AND fixtime >= $4::timestamptz
 		  AND fixtime < $5::timestamptz
-		  -- (0,0) is a null-island placeholder, never a valid fix; counted by
-		  -- nobody and would break the odometer delta's sign.
+		  -- (0,0) is a null-island placeholder, never a real fix; a segment to
+		  -- it would add thousands of km.
 		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 	), seq AS (
 		SELECT b.*,
 		       lag(fixtime) OVER w AS prev_ft,
-		       lag(odo)      OVER w AS prev_odo,
+		       lag(geom)     OVER w AS prev_geom,
 		       lag(day)      OVER w AS prev_day,
 		       -- A row whose preceding gap exceeds the threshold STARTS a run.
 		       CASE WHEN fixtime - lag(fixtime) OVER w > make_interval(secs => $6)
@@ -125,7 +122,7 @@ export const SEQ_CTE = `
 		FROM base b
 		-- Partitioned by the COMPOSITE key, not the bare number: two servers may
 		-- each carry a device 1, and a lag computed across that boundary would
-		-- pair one server's last fix with the other's first — an odometer delta
+		-- pair one server's last fix with the other's first: a segment
 		-- spanning two vehicles.
 		WINDOW w AS (PARTITION BY server_id, deviceid ORDER BY fixtime)
 	)`;
@@ -157,7 +154,7 @@ export const PULSE_DAYS_SQL = `
 		       -- against the day it began, matching queryPulseTrips's own
 		       -- per-day scope (today's trips = trips STARTING today).
 		       min(day) AS trip_day,
-		       sum(GREATEST(odo - prev_odo, 0)) FILTER (WHERE prev_odo IS NOT NULL) AS m,
+		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
 		       max(kmh) AS max_kmh
 		FROM tripped
 		GROUP BY server_id, deviceid, trip_no
@@ -173,7 +170,7 @@ export const PULSE_DAYS_SQL = `
 	       -- to_char, not a raw date: node-postgres hands back a JS Date in the
 	       -- SESSION zone, which would silently re-shift the bucket.
 	       to_char(COALESCE(s.prev_day, s.day), 'YYYY-MM-DD') AS day,
-	       sum(GREATEST(s.odo - s.prev_odo, 0)) FILTER (WHERE s.prev_odo IS NOT NULL)::float8 AS distance_m,
+	       sum(ST_DistanceSphere(s.geom, s.prev_geom))::float8 AS distance_m,
 	       -- float8, NOT int: 13% of fixtimes carry sub-second precision, so this
 	       -- sum lands on a fraction and an int cast would truncate it (and
 	       -- round every value down). Rounded to whole seconds in JS.
@@ -207,7 +204,7 @@ export const PULSE_TRIPS_SQL = `
 		SELECT trip_no,
 		       min(fixtime) AS started_at,
 		       max(fixtime) AS ended_at,
-		       sum(GREATEST(odo - prev_odo, 0)) FILTER (WHERE prev_odo IS NOT NULL) AS m,
+		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
 		       max(kmh) AS max_kmh
 		FROM tripped
 		GROUP BY trip_no
@@ -223,13 +220,13 @@ export const PULSE_TRIPS_SQL = `
 	WHERE m >= $7 OR max_kmh >= $8
 	ORDER BY started_at`;
 
-/** Odometer distance per $7-second bucket, keyed by the bucket of the segment's first fix. */
+/** Track distance per $7-second bucket, keyed by the bucket of the segment's first fix. */
 export const PULSE_SERIES_SQL = `
 	${SEQ_CTE}
 	SELECT (floor(extract(epoch FROM prev_ft) / $7) * $7 * 1000)::float8 AS t,
-	       sum(odo - prev_odo)::float8 AS m
+	       sum(ST_DistanceSphere(geom, prev_geom))::float8 AS m
 	FROM seq
-	WHERE prev_odo IS NOT NULL AND odo > prev_odo
+	WHERE prev_geom IS NOT NULL
 	GROUP BY 1
 	ORDER BY 1`;
 
@@ -238,11 +235,11 @@ const SERIES_BUCKET_S = 5 * 60;
 /**
  * Per-device, per-day totals across the window.
  *
- * Day attribution is by the SEGMENT, not the row: the odometer delta between
+ * Day attribution is by the SEGMENT, not the row: the distance between
  * two fixes belongs to the day of the EARLIER fix, hence COALESCE(prev_day,
  * day) — bucketing by the current row would push a late-evening trip's last
  * stretch into tomorrow. The first row of a device has no predecessor, so its
- * delta is excluded rather than counted against a null.
+ * segment is excluded rather than counted against a null.
  */
 export async function queryPulseDays(
 	timeZone: string,

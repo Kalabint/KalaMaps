@@ -125,8 +125,8 @@ export async function GET(event: RequestEvent) {
 			}
 		}
 
-		// Odometer distance (Traccar totalDistance) for the loaded window — LOD-
-		// independent, so the client shows a stable trip distance instead of a
+		// Full-detail track distance (queryWindowDistanceKm) for the loaded window:
+		// LOD-independent, so the client shows a stable trip distance instead of a
 		// haversine sum that shrinks as the track is thinned. Computed ONLY for the
 		// coarse overview/tail load (no bbox, coarse zoom); a bbox/inner refine skips
 		// it, so viewport moves never pay this DB round-trip. The client reads it off
