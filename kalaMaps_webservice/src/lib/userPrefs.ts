@@ -8,6 +8,8 @@
  * preference is one entry here plus its consumer.
  */
 
+import { parseDeviceRefKey } from '$lib/deviceRef';
+
 /**
  * The field shown on the SECOND line of a map sidebar device row, before the
  * status. Values are Traccar device fields (the /api/devices payload) — the
@@ -30,6 +32,8 @@ export interface UserPrefs {
 	deviceBatteryText: boolean;
 	/** Hide devices disabled in Traccar from the map sidebar and the live layer. */
 	hideDisabledDevices: boolean;
+	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
+	mainDevice: string | null;
 }
 
 export const USER_PREFS_DEFAULTS: UserPrefs = {
@@ -39,7 +43,8 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	deviceBatteryText: true,
 	// Hidden by default: a disabled device is administrative noise in
 	// the day-to-day view. The pref exists for the moments it is not.
-	hideDisabledDevices: true
+	hideDisabledDevices: true,
+	mainDevice: null
 };
 
 /** True for a value this build still knows. */
@@ -56,7 +61,9 @@ export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
 export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is UserPrefs[K] } = {
 	deviceSecondary: isDeviceSecondaryField,
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
-	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean'
+	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
+	mainDevice: (v): v is string | null =>
+		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null)
 };
 
 export const USER_PREFS_KEYS = Object.keys(USER_PREFS_GUARDS) as (keyof UserPrefs)[];
