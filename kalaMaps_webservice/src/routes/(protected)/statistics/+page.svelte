@@ -407,6 +407,11 @@
 				>
 			</div>
 			{#if tab === 'personal'}
+				<div class="seg" role="group" aria-label="Range">
+					{#each RANGES as n (n)}
+						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
+					{/each}
+				</div>
 				<div class="picker">
 					<select
 						value={selected ?? ''}
@@ -434,11 +439,6 @@
 							<span class="material-icons">{mainDevice === selected ? 'star' : 'star_border'}</span>
 						</button>
 					{/if}
-				</div>
-				<div class="seg" role="group" aria-label="Range">
-					{#each RANGES as n (n)}
-						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
-					{/each}
 				</div>
 			{/if}
 			<div class="status">

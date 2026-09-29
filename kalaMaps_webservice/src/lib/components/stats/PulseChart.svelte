@@ -34,7 +34,7 @@
 	const H = 230;
 	const ML = 34;
 	const MR = 52;
-	const MT = 18;
+	const MT = 22;
 	const MB = 22;
 
 	let W = $state(640);
@@ -43,12 +43,13 @@
 	const typical = $derived(others.length >= 2 ? medianCurve(others) : []);
 	const endKm = $derived(curve.length ? curve[curve.length - 1][1] : 0);
 	const endH = $derived(curve.length ? curve[curve.length - 1][0] : 0);
+	/** Fitted to the chosen day and the median; taller days are clipped at the top. */
 	const yMax = $derived.by(() => {
-		let m = Math.max(endKm, 1);
-		for (const c of others) m = Math.max(m, c[c.length - 1][1]);
+		const m = Math.max(endKm, typical.length ? typical[typical.length - 1][1] : 0, 1) * 1.1;
 		const step = niceStep(m);
-		return Math.ceil((m * 1.05) / step) * step;
+		return Math.ceil(m / step) * step;
 	});
+	const clipped = $derived(others.filter((c) => c[c.length - 1][1] > yMax).length);
 	const yTicks = $derived.by(() => {
 		const step = niceStep(yMax);
 		const out: number[] = [];
@@ -110,6 +111,9 @@
 		onpointerleave={() => (hoverH = null)}
 	>
 		<defs>
+			<clipPath id="pc-clip">
+				<rect x={ML} y={MT - 1} width={W - ML - MR} height={H - MT - MB + 2} />
+			</clipPath>
 			<linearGradient id="pc-fill" x1="0" y1="0" x2="0" y2="1">
 				<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35" />
 				<stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
@@ -127,7 +131,12 @@
 				>
 			{/if}
 		{/each}
-		<text class="tick unit" x={ML - 6} y={MT - 6} text-anchor="end">km</text>
+		<text class="tick" x={ML - 6} y={MT - 10} text-anchor="end">km</text>
+		{#if clipped}
+			<text class="tick" x={W - MR} y={MT - 10} text-anchor="end"
+				>{clipped} {clipped === 1 ? 'day' : 'days'} above the scale</text
+			>
+		{/if}
 
 		{#if highlight}
 			{@const a = px(Math.max(0, (highlight.startedAt - dayStartMs) / 3_600_000))}
@@ -135,12 +144,14 @@
 			<rect class="hl" x={a} y={MT} width={Math.max(2, b - a)} height={H - MT - MB} />
 		{/if}
 
-		{#each others as c, i (i)}
-			<path class="other" d={pathOf(c)} />
-		{/each}
-		{#if typical.length}
-			<path class="typical" d={pathOf(typical)} />
-		{/if}
+		<g clip-path="url(#pc-clip)">
+			{#each others as c, i (i)}
+				<path class="other" d={pathOf(c)} />
+			{/each}
+			{#if typical.length}
+				<path class="typical" d={pathOf(typical)} />
+			{/if}
+		</g>
 		{#if curve.length}
 			<path
 				class="area"
@@ -260,6 +271,13 @@
 			transform: scale(3.2);
 			opacity: 0;
 		}
+	}
+	.trip,
+	.total {
+		paint-order: stroke;
+		stroke: #1c2230;
+		stroke-width: 3px;
+		stroke-linejoin: round;
 	}
 	.trip {
 		fill: #bfdbfe;
