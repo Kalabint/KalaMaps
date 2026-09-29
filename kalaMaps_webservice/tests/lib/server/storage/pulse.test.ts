@@ -1,13 +1,27 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// queryPulseCellDiscovery reaches kalamaps_db only through kmQueryLong. The
+// set-diff arithmetic runs in Postgres (NOT IN against a unioned array), so a
+// mock cannot exercise it — instead this asserts the WIRING: the window
+// boundaries (today / week / prior week) it computes and hands to SQL as
+// params, mirroring devices.test.ts's kmQuery mock pattern.
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQueryLong: vi.fn()
+}));
+
+import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import {
 	isoDate,
 	nextLocalDay,
 	zonedMidnight,
 	pulseDayLabels,
+	queryPulseCellDiscovery,
 	SEQ_CTE,
 	PULSE_DAYS_SQL,
 	PULSE_TRIPS_SQL
 } from '$lib/server/storage/pulse';
+
+const kmQueryLongMock = vi.mocked(kmQueryLong);
 
 // The timezone helpers decide where "today" starts and ends. A wrong answer is
 // invisible in the aggregate (the numbers still sum correctly) but shifts a
@@ -156,7 +170,10 @@ describe('pulse SQL parameter numbering', () => {
 	});
 
 	it.each([
-		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 7],
+		// PULSE_DAYS_SQL now folds a trip count in (the `trips` field pulse.ts
+		// declares must actually be populated), so it shares MIN_TRIP_M/MIN_TRIP_KMH
+		// with PULSE_TRIPS_SQL's own movement gate — $8/$9 here, $7/$8 there.
+		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 9],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
@@ -181,5 +198,42 @@ describe('pulse SQL parameter numbering', () => {
 		// duration_s must stay derived from the same two columns, or the two
 		// figures can disagree on the same row.
 		expect(PULSE_TRIPS_SQL).toMatch(/EXTRACT\(EPOCH FROM \(ended_at - started_at\)\)/);
+	});
+});
+
+describe('queryPulseCellDiscovery', () => {
+	beforeEach(() => {
+		kmQueryLongMock.mockReset();
+		kmQueryLongMock.mockResolvedValue({
+			rows: [{ new_today: '3', new_this_week: '12', new_last_week: '9', total_ever: '406' }],
+			rowCount: 1
+		} as never);
+	});
+
+	it('queries the composite identity, never deviceId alone', async () => {
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[0]).toBe('cf008b929030');
+		expect(params?.[1]).toBe(30);
+	});
+
+	it('derives the week and prior-week boundaries as 7-day windows ending on today', async () => {
+		// 2026-09-26 minus 6 days = 2026-09-20 (this week), minus 7 more = 2026-09-13.
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[2]).toBe('2026-09-26'); // today
+		expect(params?.[3]).toBe('2026-09-20'); // week start
+		expect(params?.[4]).toBe('2026-09-13'); // prior week start
+	});
+
+	it('maps the row through to the typed result, coercing string counts', async () => {
+		const r = await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		expect(r).toEqual({ newToday: 3, newThisWeek: 12, newLastWeek: 9, totalEver: 406 });
+	});
+
+	it('defaults to zero when the device has no rows at all', async () => {
+		kmQueryLongMock.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
+		const r = await queryPulseCellDiscovery('cf008b929030', 999, 'Europe/Zurich', '2026-09-26');
+		expect(r).toEqual({ newToday: 0, newThisWeek: 0, newLastWeek: 0, totalEver: 0 });
 	});
 });

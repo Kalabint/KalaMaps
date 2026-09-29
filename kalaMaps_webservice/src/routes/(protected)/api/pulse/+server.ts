@@ -5,6 +5,8 @@ import { parseDeviceRefKey, deviceRefKey, type DeviceRef } from '$lib/deviceRef'
 import {
 	queryPulseDays,
 	queryPulseTrips,
+	queryPulseCellDiscovery,
+	queryPulseSpeedBands,
 	pulseDayLabels,
 	zonedMidnight,
 	isoDate
@@ -104,14 +106,24 @@ export async function GET(event: RequestEvent) {
 	// cannot match on deviceId alone.
 	const byKey = groupByDeviceKey(deviceDays);
 
-	// Trips for the selected device only — a per-trip list for one day is a
-	// small result, and the page shows it for one device. Every device would
-	// multiply the queries for a list nobody reads.
+	// Trips + cell discovery for the selected device only — both are per-device
+	// detail (a per-trip list, a cell-union set-diff) that the page shows for
+	// ONE device at a time. Every device would multiply these queries for
+	// numbers nobody reads; the per-day rollup above already covers every
+	// device for the tiles/chart/list.
 	const primary = deviceParam ? scope[0] : null;
 	let today: { day: string; trips: Awaited<ReturnType<typeof queryPulseTrips>> } | null = null;
+	let cellDiscovery: Awaited<ReturnType<typeof queryPulseCellDiscovery>> | null = null;
+	let speedBands: Awaited<ReturnType<typeof queryPulseSpeedBands>> | null = null;
 	if (primary) {
-		const trips = await queryPulseTrips(timeZone, primary.serverId, primary.deviceId, todayLabel);
+		const [trips, cells, bands] = await Promise.all([
+			queryPulseTrips(timeZone, primary.serverId, primary.deviceId, todayLabel),
+			queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel),
+			queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
+		]);
 		today = { day: todayLabel, trips };
+		cellDiscovery = cells;
+		speedBands = bands;
 	}
 
 	return json({
@@ -126,7 +138,9 @@ export async function GET(event: RequestEvent) {
 			deviceId: d.deviceId,
 			byDay: byKey.get(deviceRefKey(d)) ?? []
 		})),
-		deviceTrips: today
+		deviceTrips: today,
+		cellDiscovery,
+		speedBands
 	});
 }
 

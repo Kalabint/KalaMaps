@@ -8,12 +8,8 @@
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice } from '$lib/utils/pulseWindow';
-	import { runsForTrips, type TripRun } from '$lib/utils/tripRuns';
-	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
-	import { trackLineLayers } from '$lib/utils/trackLine';
-	import { speedColorKmh } from '$lib/utils/colormap';
-	import type { TrackPoint } from '$lib/utils/follow/trackLod';
-	import TripMap from '$lib/components/map/TripMap.svelte';
+	import { clockAt, dayLabel, longDay, whenLabel } from '$lib/utils/dateLabels';
+	import { SPEED_BANDS, speedBandColor } from '$lib/utils/speedBands';
 	import { page } from '$app/stores';
 
 	/** Only `serverNames` is read: serverId -> display name, for the picker's groups. */
@@ -44,12 +40,20 @@
 		}
 	});
 
+	// ── Personal / General ───────────────────────────────────────────────────
+	// The page's own split: Personal answers "how am I doing" for one device,
+	// General answers "how are my devices doing" across the fleet. Forcing both
+	// jobs onto a single device-centric view (the previous shape) is what made
+	// the page a destination instead of the "starter base" it is meant to be.
+	let tab = $state<'personal' | 'general'>('personal');
+
 	// ── Data ─────────────────────────────────────────────────────────────────
 	interface DayCell {
 		day: string;
 		distanceM: number;
 		movingS: number;
 		rows: number;
+		trips: number;
 		/** Epoch ms of this cell's last fix, or null. */
 		lastFixMs: number | null;
 	}
@@ -67,6 +71,16 @@
 		byDay: DayCell[];
 		lastFixMs: number | null;
 	}
+	interface CellDiscovery {
+		newToday: number;
+		newThisWeek: number;
+		newLastWeek: number;
+		totalEver: number;
+	}
+	interface SpeedBandRow {
+		label: string;
+		seconds: number;
+	}
 
 	let loading = $state(true);
 	let error = $state<string | null>(null);
@@ -82,10 +96,8 @@
 	);
 	let selected = $state<string | null>(null);
 	let todayTrips = $state<Trip[]>([]);
-	/** Trip geometry for the map, keyed by the trip's start instant. */
-	let tripRuns = $state(new Map<number, TripRun>());
-	/** The trip the map highlights; null = show every trip. */
-	let activeTrip = $state<number | null>(null);
+	let cellDiscovery = $state<CellDiscovery | null>(null);
+	let speedBands = $state<SpeedBandRow[]>([]);
 
 	// The browser's zone, so "today" is the user's today. The server defaults to
 	// its own but the page always sends this.
@@ -155,15 +167,14 @@
 	const totals = $derived.by(() => {
 		const cells = chart.filter((c): c is DayCell => c !== null);
 		const closed = cells.filter((c) => c.day !== todayLabel);
-		const movingToday = cells.find((c) => c.day === todayLabel)?.movingS ?? 0;
-		const distToday = cells.find((c) => c.day === todayLabel)?.distanceM ?? 0;
+		const today = cells.find((c) => c.day === todayLabel);
 		return {
-			todayKm: distToday / 1000,
-			todayMovingS: movingToday,
+			todayKm: (today?.distanceM ?? 0) / 1000,
+			todayMovingS: today?.movingS ?? 0,
+			todayTripsCount: today?.trips ?? 0,
 			weekKm: closed.reduce((a, c) => a + c.distanceM, 0) / 1000,
 			daysActive: closed.filter((c) => c.distanceM > 0).length,
-			weekMovingS: closed.reduce((a, c) => a + c.movingS, 0),
-			peakKm: cells.reduce((a, c) => Math.max(a, c.distanceM), 0) / 1000
+			weekTrips: closed.reduce((a, c) => a + c.trips, 0)
 		};
 	});
 
@@ -177,7 +188,7 @@
 	}
 
 	/**
-	 * Per-device window figures for the list.
+	 * Per-device window figures for the General tab.
 	 *
 	 * Scoped to the devices the PICKER offers. /api/pulse is asked for every
 	 * authorized device and still returns rows for the disabled ones, so without
@@ -193,24 +204,17 @@
 	 * counted them all. Hiding them answers a question nobody asked ("which moved?",
 	 * already answered by the list order) and destroys the one question this
 	 * list is FOR: which device went quiet, and since when.
-	 *
-	 * So idle devices stay, ranked below the movers, and carry the fact that
-	 * matters — when they were last heard — rather than a bare dash.
 	 */
 	const deviceTotals = $derived(
 		rows
-			// A device can be selected but absent from `rows` only if the grant
-			// changed mid-session; the picker is the authority on what exists.
 			.filter((r) => devices.has(r.key))
 			.map((r) => {
 				const byDay = new Map(r.byDay.map((c) => [c.day, c]));
-				const km =
-					days
-						.filter((d) => d !== todayLabel)
-						.reduce((a, d) => a + (byDay.get(d)?.distanceM ?? 0), 0) / 1000;
-				const active = days.filter(
-					(d) => d !== todayLabel && (byDay.get(d)?.distanceM ?? 0) > 0
-				).length;
+				const todayCell = todayLabel ? byDay.get(todayLabel) : undefined;
+				const closedDays = days.filter((d) => d !== todayLabel);
+				const km = closedDays.reduce((a, d) => a + (byDay.get(d)?.distanceM ?? 0), 0) / 1000;
+				const active = closedDays.filter((d) => (byDay.get(d)?.distanceM ?? 0) > 0).length;
+				const weekTrips = closedDays.reduce((a, d) => a + (byDay.get(d)?.trips ?? 0), 0);
 				return {
 					key: r.key,
 					name: devices.get(r.key)?.name ?? `Device ${r.deviceId}`,
@@ -218,26 +222,18 @@
 					// rows are tellable apart, but only when the name is not already
 					// unique — the common single-server case stays uncluttered.
 					label: isNameUnique(r.key) ? '' : ` · ${devices.get(r.key)?.serverName ?? ''}`,
+					todayKm: (todayCell?.distanceM ?? 0) / 1000,
+					todayTrips: todayCell?.trips ?? 0,
 					km,
 					active,
+					weekTrips,
 					/** Moved in the window, or not. Drives the section split. */
-					live: km > 0 || active > 0,
-					/**
-					 * When this device was last heard, epoch ms. The WINDOW's last fix
-					 * when it reported in the window, else the archive-wide one from
-					 * km_devices.last_fixtime. A device that has not moved for a month
-					 * has no in-window fix at all, so without the fallback its row
-					 * could only say "no data" — true, and useless, when the one
-					 * fact worth having is the date it stopped.
-					 */
+					live: km > 0 || active > 0 || (todayCell?.distanceM ?? 0) > 0,
 					lastFixMs: r.lastFixMs ?? devices.get(r.key)?.lastFixMs ?? null
 				};
 			})
 			.sort(
 				(a, b) =>
-					// Movers first, then by distance, then by how recently they were
-					// heard (an idle device's recency is its only ranking signal),
-					// then by name so the order is stable between loads.
 					Number(b.live) - Number(a.live) ||
 					b.km - a.km ||
 					(b.lastFixMs ?? 0) - (a.lastFixMs ?? 0) ||
@@ -328,21 +324,17 @@
 				return { ...d, lastFixMs: last > 0 ? last : null };
 			});
 			todayTrips = body.deviceTrips?.trips ?? [];
+			cellDiscovery = body.cellDiscovery ?? null;
+			speedBands = body.speedBands ?? [];
 			// Default the selection so the chart is never blank on first paint.
 			// Fires only when nothing valid is selected — a device named in the URL,
 			// or one the user just picked, is kept.
 			if (!selected || !rows.some((r) => r.key === selected)) {
 				selected = defaultPulseDevice(ranked)?.key ?? null;
 				// The response was scoped to the PREVIOUS selection (or to every
-				// device), so it carries no trips for this one: ask again.
-				if (selected) todayTrips = (await fetchTrips(selected)) ?? [];
+				// device), so it carries no per-device detail for this one: ask again.
+				if (selected) await loadPrimaryDetail(selected);
 			}
-			// Geometry for the map. Previously this only happened on a device
-			// CHANGE, so the first paint — a device named in the link, or the
-			// default one — fetched trips but never fetched a track, and the map
-			// stayed empty until you picked something else. Every path out of
-			// load() ends here, so there is no branch that forgets.
-			await loadTripRuns(todayTrips);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -370,66 +362,25 @@
 			})
 	);
 
-	/** Trips for one device today; null on failure, so the caller keeps its list. */
-	async function fetchTrips(key: string): Promise<Trip[] | null> {
+	/** Trips + cell discovery + speed bands for one device; the /api/pulse call
+	 * scoped to `device` returns all three per-device details in one response. */
+	async function loadPrimaryDetail(key: string): Promise<void> {
 		try {
 			const qs = new URLSearchParams({ tz, days: '7', device: key });
 			const res = await fetch(`/api/pulse?${qs}`);
-			if (!res.ok) return null;
+			if (!res.ok) return;
 			const body = await res.json();
-			return body.deviceTrips?.trips ?? [];
+			todayTrips = body.deviceTrips?.trips ?? [];
+			cellDiscovery = body.cellDiscovery ?? null;
+			speedBands = body.speedBands ?? [];
 		} catch {
-			return null;
+			/* the day rollup already on screen degrades gracefully without these */
 		}
-	}
-
-	async function loadTrips() {
-		todayTrips = (await fetchTrips(selected ?? '')) ?? [];
-		void loadTripRuns(todayTrips);
 	}
 
 	function pickDevice(key: string) {
 		selected = key;
-		activeTrip = null;
-		void loadTrips();
-	}
-
-	/** Geometry for the trips just loaded, via the existing LOD track endpoint. */
-	async function loadTripRuns(trips: Trip[]) {
-		if (!selected || trips.length === 0) {
-			tripRuns = new Map();
-			return;
-		}
-		const ref = parseRef(selected);
-		if (!ref) {
-			tripRuns = new Map();
-			return;
-		}
-		// One fetch for the whole day, at an overview zoom, then split. A request
-		// per trip would be N round-trips for the same rows the LOD query reads
-		// in one pass; the split is free and reuses the same gap rule as the SQL.
-		const from = new Date(trips[0].startedAt);
-		const to = new Date(trips[trips.length - 1].endedAt);
-		const qs = new URLSearchParams({
-			server: ref.serverId,
-			from: from.toISOString(),
-			to: to.toISOString(),
-			zoom: String(TILE_ZOOM)
-		});
-		let positions: TrackPoint[] = [];
-		try {
-			const res = await fetch(`/api/trip-replay/${ref.deviceId}?${qs}`);
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			positions = (await res.json()).positions ?? [];
-		} catch {
-			// A map that cannot load leaves the list intact — it is the primary
-			// view, so a geometry failure degrades rather than replaces it.
-			tripRuns = new Map();
-			return;
-		}
-		const m = new Map<number, TripRun>();
-		for (const { trip, run } of runsForTrips(positions, trips)) m.set(trip.startedAt, run);
-		tripRuns = m;
+		void loadPrimaryDetail(key);
 	}
 
 	/**
@@ -452,39 +403,6 @@
 		return `/trip-replay?${p}`;
 	}
 
-	// ── Formatting ───────────────────────────────────────────────────────────
-	// Reused rather than rewritten: fmtDistance/fmtDuration are the app's
-	// existing distance and duration formatters (route_eta.js, used by
-	// RouteInfoPanel and RouteEtaOverlay), and ago() is the settings pages'
-	// relative-time helper — the same silence reads the same way everywhere. A
-	// second copy would drift from them and render one quantity two ways.
-	function clockAt(ms: number): string {
-		return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-	}
-	/** "today 15:32" / "22 Sep 13:32" — the day matters once it is not today. */
-	function when(ms: number): string {
-		const at = new Date(ms);
-		const sameDay = isoLocal(at) === (todayLabel ?? '');
-		return sameDay
-			? `today ${clockAt(ms)}`
-			: `${at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${clockAt(ms)}`;
-	}
-	function isoLocal(at: Date): string {
-		const p = (n: number) => String(n).padStart(2, '0');
-		return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
-	}
-	function dayLabel(day: string): string {
-		const d = new Date(`${day}T12:00:00`);
-		return d.toLocaleDateString(undefined, { weekday: 'short' });
-	}
-	function longDay(day: string): string {
-		return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
-			weekday: 'long',
-			day: 'numeric',
-			month: 'long'
-		});
-	}
-
 	/** Bar height as a percentage of the window peak, floored so a nonzero day shows. */
 	function barPct(m: number, peak: number): number {
 		if (m <= 0) return 0;
@@ -492,92 +410,22 @@
 	}
 	const peak = $derived(Math.max(1000, ...chart.filter((c) => c !== null).map((c) => c.distanceM)));
 
-	// ── The day's tracks on a map ────────────────────────────────────────────
-	/**
-	 * Zoom for the day's geometry fetch.
-	 *
-	 * This was 9 (an overview), which is wrong: the LOD query answered a
-	 * 13.5-hour window with 27 points, so a 22-minute trip arrived as 6 points
-	 * and the split below could not tell a trip from a gap in the sampling. At 14
-	 * the same window returns 577 points and every trip splits cleanly.
-	 *
-	 * A trip is a bounded, small window, so the fine tier is affordable here —
-	 * the same reasoning pointRoute.ts records for loading one clicked trip.
-	 * The endpoint still steps the tier down if a day exceeds its row cap, so a
-	 * very long day degrades to coarser geometry rather than to a huge response.
-	 */
-	const TILE_ZOOM = 14;
-
-	/** The parsed device key, or null when the selection is not a full key. */
-	function parseRef(key: string): { serverId: string; deviceId: number } | null {
-		const i = key.indexOf(':');
-		if (i < 0) return null;
-		return { serverId: key.slice(0, i), deviceId: Number(key.slice(i + 1)) };
+	/** Speed-band bars: each segment's share of the window's total moving time. */
+	const bandTotal = $derived(
+		Math.max(
+			1,
+			speedBands.reduce((a, b) => a + b.seconds, 0)
+		)
+	);
+	function bandPct(seconds: number): number {
+		return Math.round((seconds / bandTotal) * 1000) / 10;
 	}
-
-	/** Every trip's path, in trip order. One entry per trip that has geometry. */
-	const drawnTrips = $derived(
-		todayTrips
-			.map((t) => ({ trip: t, run: tripRuns.get(t.startedAt) }))
-			.filter((x) => x.run && x.run.points.length > 1)
-	);
-
-	/**
-	 * deck.gl config for the tracks, reusing trackLineLayers (the app's shared
-	 * casing+core path renderer) and buildTrackSegments (the shared gap-aware
-	 * segment splitter). Each trip is its own PathLayer so one can be
-	 * highlighted without restyling the rest; no per-segment colouring is needed
-	 * here, so the layers are uniform rather than speed-coloured — the map's job
-	 * here is shape, not speed, and a black core reads as "track" at any zoom.
-	 */
-	const tripLayers = $derived(
-		drawnTrips.flatMap(({ trip, run }) => {
-			const dim = activeTrip !== null && activeTrip !== trip.startedAt;
-			const colour: [number, number, number, number] = dim ? [130, 130, 130, 90] : [0, 0, 0, 210];
-			return trackLineLayers({
-				idPrefix: `pulse-trip-${trip.startedAt}`,
-				casingPath: run!.points.map((p) => [p.lng, p.lat]),
-				segments: buildTrackSegments(run!.points),
-				getColor: () => colour
-			});
-		})
-	);
-
-	/** Start/end dots per trip, so a very short trip is still visible as a mark. */
-	const endpointLayers = $derived(
-		drawnTrips.flatMap(({ trip, run }) => {
-			const dim = activeTrip !== null && activeTrip !== trip.startedAt;
-			const colour: [number, number, number, number] = dim
-				? [130, 130, 130, 90]
-				: speedColorKmh(trip.maxKmh);
-			return [
-				{
-					type: 'ScatterplotLayer',
-					id: `pulse-ends-${trip.startedAt}`,
-					pickable: false,
-					visible: true,
-					data: [
-						{ position: [run!.points[0].lng, run!.points[0].lat] },
-						{
-							position: [
-								run!.points[run!.points.length - 1].lng,
-								run!.points[run!.points.length - 1].lat
-							]
-						}
-					],
-					getPosition: (d: { position: [number, number] }) => d.position,
-					getFillColor: colour,
-					getRadius: 45,
-					radiusUnits: 'meters',
-					strokeColor: [255, 255, 255, 220],
-					lineWidthMinPixels: 1
-				}
-			];
-		})
-	);
-
-	/** Everything the map draws: the paths, then the dots on top. */
-	const deckConfigs = $derived([...tripLayers, ...endpointLayers]);
+	function bandColorCss(label: string): string {
+		const band = SPEED_BANDS.find((b) => b.label === label);
+		if (!band) return '#3b82f6';
+		const [r, g, b] = speedBandColor(band);
+		return `rgb(${r}, ${g}, ${b})`;
+	}
 </script>
 
 <svelte:head>
@@ -597,173 +445,260 @@
 			{:else if error}
 				<span class="status-error">{error}</span>
 			{:else}
-				<!-- The count is the devices this session can see, and the span is
-				     the labels the API actually returned — both derived, because
-				     a hardcoded "7" here disagreed with the tiles' own window
-				     whenever the API returned a shorter label list. -->
 				<span class="status-text">
 					{devices.size}
 					{devices.size === 1 ? 'device' : 'devices'} · last {days.length} days · {tz}
 				</span>
 			{/if}
 		</div>
-		<!-- Subject: which device. Device is the only subject dimension the
-		     schema has — there is no ownership relation, so there is no "yours". -->
-		<label class="fld">
-			<span>Device</span>
-			<select
-				class="select"
-				value={selected ?? ''}
-				onchange={(e) => pickDevice(e.currentTarget.value)}
+
+		<div class="tabbar" role="tablist">
+			<button
+				class="tab"
+				class:on={tab === 'personal'}
+				role="tab"
+				aria-selected={tab === 'personal'}
+				onclick={() => (tab = 'personal')}>Personal</button
 			>
-				<option value="" disabled>Select a device</option>
-				{#each deviceGroups as g (g.label)}
-					<optgroup label={g.label}>
-						{#each g.devices as d (d.key)}
-							<option value={d.key}>{d.name}</option>
-						{/each}
-					</optgroup>
-				{/each}
-			</select>
-		</label>
+			<button
+				class="tab"
+				class:on={tab === 'general'}
+				role="tab"
+				aria-selected={tab === 'general'}
+				onclick={() => (tab = 'general')}>General</button
+			>
+		</div>
 
-		{#if !selected}
-			<p class="hint">Pick a device to see its activity.</p>
-		{:else}
-			<!-- Today. Partial by construction: the day is not over, so the figures
-			     are "so far" and are excluded from every average below.
+		{#if tab === 'personal'}
+			<!-- Subject: which device. Device is the only subject dimension the
+			     schema has — there is no ownership relation, so there is no "yours". -->
+			<label class="fld">
+				<span>Device</span>
+				<select
+					class="select"
+					value={selected ?? ''}
+					onchange={(e) => pickDevice(e.currentTarget.value)}
+				>
+					<option value="" disabled>Select a device</option>
+					{#each deviceGroups as g (g.label)}
+						<optgroup label={g.label}>
+							{#each g.devices as d (d.key)}
+								<option value={d.key}>{d.name}</option>
+							{/each}
+						</optgroup>
+					{/each}
+				</select>
+			</label>
 
-			     A silent device reports its silence as a dash and a date, not as
-			     prose: "no data for 4d · this device has not reported recently"
-			     was a lead sentence explaining an absence before the page had said
-			     anything. The last-fix date is the fact; it is already on the right
-			     of the header, and the dash below says the rest. -->
-			<div class="sub">today · {todayLabel ? longDay(todayLabel) : ''}</div>
-			<div class="hero" class:quiet={staleness.stale}>
-				<div class="hero-head">
-					<span>distance travelled</span>
-					{#if staleness.lastMs}
-						<span>last fix {when(staleness.lastMs)}</span>
+			{#if !selected}
+				<p class="hint">Pick a device to see its activity.</p>
+			{:else}
+				<!-- Today. Partial by construction: the day is not over, so the
+				     figures are "so far" and are excluded from every average below.
+
+				     A silent device reports its silence as a dash and a date, not as
+				     prose — the last-fix date is the fact; the dash says the rest. -->
+				<div class="sub">today · {todayLabel ? longDay(todayLabel) : ''}</div>
+				<div class="hero" class:quiet={staleness.stale}>
+					<div class="hero-head">
+						<span>distance travelled</span>
+						{#if staleness.lastMs}
+							<span>last fix {whenLabel(staleness.lastMs, todayLabel)}</span>
+						{/if}
+					</div>
+					{#if staleness.stale}
+						<div class="hero-number stale">—</div>
+					{:else}
+						<div class="hero-number">{fmtDistance(totals.todayKm * 1000)}</div>
+						<div class="hero-sub">
+							so far · {totals.todayTripsCount}
+							{totals.todayTripsCount === 1 ? 'trip' : 'trips'}
+						</div>
 					{/if}
 				</div>
-				{#if staleness.stale}
-					<div class="hero-number stale">—</div>
-				{:else}
-					<div class="hero-number">{fmtDistance(totals.todayKm * 1000)}</div>
-					<div class="hero-sub">
-						so far · {fmtDuration(totals.todayMovingS)} moving
+
+				<div class="tile-row">
+					<div class="tile">
+						<div class="t-label">moving</div>
+						<div class="t-value">{fmtDuration(totals.todayMovingS)}</div>
+						<div class="t-sub">today</div>
+					</div>
+					<div class="tile">
+						<div class="t-label">trips</div>
+						<div class="t-value">{totals.todayTripsCount}</div>
+						<div class="t-sub">today</div>
+					</div>
+					{#if cellDiscovery}
+						<div class="tile gamify">
+							<div class="t-label">new cells</div>
+							<div class="t-value">{cellDiscovery.newToday}</div>
+							<div class="t-sub">
+								{cellDiscovery.newLastWeek} last week
+							</div>
+						</div>
+					{/if}
+				</div>
+
+				<div class="sub">this week · so far</div>
+				<div class="tile-row">
+					<div class="tile">
+						<div class="t-label">distance</div>
+						<div class="t-value">{fmtDistance(totals.weekKm * 1000)}</div>
+						<div class="t-sub">last {windowDays} full days</div>
+					</div>
+					<div class="tile">
+						<div class="t-label">days with movement</div>
+						<div class="t-value">{totals.daysActive} / {windowDays}</div>
+						<div class="t-sub">last {windowDays} full days</div>
+					</div>
+					<div class="tile">
+						<div class="t-label">trips</div>
+						<div class="t-value">{totals.weekTrips}</div>
+						<div class="t-sub">last {windowDays} full days</div>
+					</div>
+				</div>
+
+				{#if cellDiscovery}
+					<div class="sub">
+						cells explored this week
+						<span class="sub-note">{cellDiscovery.totalEver} ever</span>
+					</div>
+					<div class="gamify-row">
+						<div class="gamify-num">{cellDiscovery.newThisWeek}</div>
+						<div class="gamify-cmp">
+							{#if cellDiscovery.newThisWeek > cellDiscovery.newLastWeek}
+								<span class="up">▲ up from {cellDiscovery.newLastWeek} last week</span>
+							{:else if cellDiscovery.newThisWeek < cellDiscovery.newLastWeek}
+								<span class="down">▼ down from {cellDiscovery.newLastWeek} last week</span>
+							{:else}
+								<span class="flat">same as last week ({cellDiscovery.newLastWeek})</span>
+							{/if}
+						</div>
 					</div>
 				{/if}
-			</div>
 
-			<div class="tiles">
-				<div class="tile">
-					<div class="t-label">distance</div>
-					<div class="t-value">{fmtDistance(totals.weekKm * 1000)}</div>
-					<div class="t-sub">last {windowDays} full days</div>
+				<div class="sub">daily distance · last {days.length} days</div>
+				<div class="chart" role="img" aria-label="Daily distance for the last {days.length} days">
+					<div class="bars">
+						{#each chart as cell, i (days[i])}
+							<div class="bar-group">
+								<div
+									class="bar"
+									class:empty={!cell || cell.distanceM === 0}
+									class:today={days[i] === todayLabel}
+									style:height="{barPct(cell?.distanceM ?? 0, peak)}%"
+									title="{days[i]}: {fmtDistance(cell?.distanceM ?? 0)}"
+								></div>
+							</div>
+						{/each}
+					</div>
+					<div class="axis">
+						{#each days as d (d)}
+							<span class:today={d === todayLabel}>{dayLabel(d)}</span>
+						{/each}
+					</div>
 				</div>
-				<div class="tile">
-					<div class="t-label">days with movement</div>
-					<div class="t-value">{totals.daysActive} / {windowDays}</div>
-					<div class="t-sub">last {windowDays} full days</div>
-				</div>
-			</div>
 
-			<div class="sub">daily distance · last {days.length} days</div>
-			<div class="chart" role="img" aria-label="Daily distance for the last {days.length} days">
-				<div class="bars">
-					{#each chart as cell, i (days[i])}
-						<div class="bar-group">
-							<div
-								class="bar"
-								class:empty={!cell || cell.distanceM === 0}
-								class:today={days[i] === todayLabel}
-								style:height="{barPct(cell?.distanceM ?? 0, peak)}%"
-								title="{days[i]}: {fmtDistance(cell?.distanceM ?? 0)}"
-							></div>
-						</div>
-					{/each}
-				</div>
-				<div class="axis">
-					{#each days as d (d)}
-						<span class:today={d === todayLabel}>{dayLabel(d)}</span>
-					{/each}
-				</div>
-			</div>
+				{#if speedBands.length > 0 && bandTotal > 0}
+					<div class="sub">time at speed · last {days.length} days · km/h</div>
+					<div class="bandbar">
+						{#each speedBands as b (b.label)}
+							{#if b.seconds > 0}
+								<div
+									class="band-seg"
+									style:width="{bandPct(b.seconds)}%"
+									style:background={bandColorCss(b.label)}
+									title="{b.label} km/h — {fmtDuration(b.seconds)}"
+								></div>
+							{/if}
+						{/each}
+					</div>
+					<div class="band-legend">
+						{#each speedBands as b (b.label)}
+							<span class="band-key">
+								<i style:background={bandColorCss(b.label)}></i>{b.label}
+							</span>
+						{/each}
+					</div>
+				{/if}
 
-			<!-- The day's trips, on the map and as a list. The list alone hides
-			     everything the numbers cannot say: a 5 km loop and a 5 km
-			     motorway run look identical until you see their shape. -->
-			<div class="sub">today's trips</div>
-			{#if todayTrips.length === 0}
-				<p class="hint">No trips yet today.</p>
-			{:else}
-				<TripMap tracks={drawnTrips.map((d) => d.run!.points)} layerConfigs={deckConfigs} />
-				<div class="pr">
-					{#each todayTrips as t (t.startedAt)}
-						<div
-							class="pr-row trip-row"
-							class:on={activeTrip === t.startedAt}
-							role="group"
-							onmouseenter={() => (activeTrip = t.startedAt)}
-							onmouseleave={() => (activeTrip = null)}
-						>
-							<a class="pr-name trip-link" href={replayHref(t)} title="Open in replay">
+				<!-- Today's trips: a plain list, each linking into /trip-replay for
+				     the map view. Dropped the on-page map panel and its geometry
+				     fetch — the most expensive, most specialised thing on a page
+				     whose job is an overview, and shape already has a home one tap
+				     away. -->
+				<div class="sub">today's trips</div>
+				{#if todayTrips.length === 0}
+					<p class="hint">No trips yet today.</p>
+				{:else}
+					<div class="pr">
+						{#each todayTrips as t (t.startedAt)}
+							<a class="pr-row trip-row" href={replayHref(t)} title="Open in replay">
 								<span class="pr-name">{clockAt(t.startedAt)}</span>
 								<span class="pr-age">{fmtDuration(t.durationS)}</span>
 								<span class="pr-rate">{fmtDistance(t.distanceM)}</span>
 								<span class="material-icons go">chevron_right</span>
 							</a>
-						</div>
+						{/each}
+					</div>
+				{/if}
+			{/if}
+		{:else}
+			<!-- General: how the fleet is doing, split by device — the SAME
+			     activity window as Personal, just not funnelled through one
+			     device's selection. -->
+			<div class="sub">today · {todayLabel ? longDay(todayLabel) : ''} · by device</div>
+			<div class="pr">
+				<div class="pr-row pr-head">
+					<span class="pr-name">device</span>
+					<span class="pr-age">trips</span>
+					<span class="pr-rate">km</span>
+				</div>
+				{#each movers as d (d.key)}
+					<button class="pr-row as-row" onclick={() => pickDevice(d.key)}>
+						<span class="pr-name">{d.name}{d.label}</span>
+						<span class="pr-age">{d.todayTrips}</span>
+						<span class="pr-rate">{fmtDistance(d.todayKm * 1000)}</span>
+					</button>
+				{/each}
+			</div>
+
+			<div class="sub">
+				this week · last {windowDays} full days · by device
+			</div>
+			<div class="pr">
+				<div class="pr-row pr-head">
+					<span class="pr-name">device</span>
+					<span class="pr-age">days · trips</span>
+					<span class="pr-rate">km</span>
+				</div>
+				{#each movers as d (d.key)}
+					<button class="pr-row as-row" onclick={() => pickDevice(d.key)}>
+						<span class="pr-name">{d.name}{d.label}</span>
+						<span class="pr-age">{d.active} · {d.weekTrips}</span>
+						<span class="pr-rate">{fmtDistance(d.km * 1000)}</span>
+					</button>
+				{/each}
+			</div>
+
+			{#if quietDevices.length > 0}
+				<div class="sub">
+					{quietDevices.length} idle
+					<span class="sub-note">no movement in the last {windowDays} days</span>
+				</div>
+				<div class="pr scroll">
+					{#each quietDevices as d (d.key)}
+						<button class="pr-row idle as-row" onclick={() => pickDevice(d.key)}>
+							<span class="pr-name">{d.name}{d.label}</span>
+							<!-- For an idle device the useful fact is when it was last
+							     heard, not a distance it never covered. -->
+							<span class="pr-age" class:none={!d.lastFixMs}>
+								{d.lastFixMs ? `last seen ${ago(new Date(d.lastFixMs).toISOString())}` : 'no data'}
+							</span>
+						</button>
 					{/each}
 				</div>
 			{/if}
-		{/if}
-
-		<!-- Every device the session can see, so the list and the header count
-		     agree, split by whether it moved. Idle devices are not hidden: with
-		     22 selectable and 6 movers, hiding the other 16 would hide the answer
-		     to the only question this section exists for — which device went
-		     quiet, and since when. Their row carries the last-fix date instead of
-		     a distance, which is the fact an idle device actually has. -->
-		{#if movers.length > 0}
-			<div class="sub">
-				{movers.length} moved · last {windowDays} full days
-			</div>
-			<div class="pr">
-				{#each movers as d (d.key)}
-					<div class="pr-row" class:active={d.key === selected}>
-						<button class="pr-name as-btn" onclick={() => pickDevice(d.key)}>
-							{d.name}{d.label}
-						</button>
-						<span class="pr-age" title="days with movement">{d.active}/{windowDays} d</span>
-						<span class="pr-rate">{fmtDistance(d.km * 1000)}</span>
-					</div>
-				{/each}
-			</div>
-		{/if}
-
-		{#if quietDevices.length > 0}
-			<div class="sub">
-				{quietDevices.length} idle
-				<span class="sub-note">no movement in the last {windowDays} days</span>
-			</div>
-			<div class="pr scroll">
-				{#each quietDevices as d (d.key)}
-					<div class="pr-row idle" class:active={d.key === selected}>
-						<button class="pr-name as-btn" onclick={() => pickDevice(d.key)}>
-							{d.name}{d.label}
-						</button>
-						<!-- For an idle device the useful fact is when it was last
-						     heard, not a distance it never covered. A device with
-						     no rows at all in the window is a different case and
-						     says so. -->
-						<span class="pr-age" class:none={!d.lastFixMs}>
-							{d.lastFixMs ? `last seen ${ago(new Date(d.lastFixMs).toISOString())}` : 'no data'}
-						</span>
-					</div>
-				{/each}
-			</div>
 		{/if}
 	</div>
 {/snippet}
@@ -774,6 +709,27 @@
 		flex-direction: column;
 		gap: 10px;
 		padding: 12px 14px 20px;
+	}
+	.tabbar {
+		display: flex;
+		gap: 6px;
+		border-bottom: 1px solid #444;
+		margin-bottom: 4px;
+	}
+	.tab {
+		flex: 1;
+		background: none;
+		border: none;
+		border-bottom: 2px solid transparent;
+		color: #9e9e9e;
+		font-size: 13px;
+		font-weight: 600;
+		padding: 8px 4px;
+		cursor: pointer;
+	}
+	.tab.on {
+		color: #fff;
+		border-bottom-color: #3b82f6;
 	}
 	.sub {
 		color: #9e9e9e;
@@ -819,7 +775,7 @@
 		color: #9e9e9e;
 		font-size: 11px;
 	}
-	.tiles {
+	.tile-row {
 		display: flex;
 		gap: 10px;
 	}
@@ -830,6 +786,9 @@
 		padding: 10px 12px;
 		flex: 1;
 		min-width: 0;
+	}
+	.tile.gamify {
+		border-color: #3b82f6;
 	}
 	.t-label {
 		color: #9e9e9e;
@@ -845,6 +804,33 @@
 		color: #9e9e9e;
 		font-size: 11px;
 		margin-top: 3px;
+	}
+	.gamify-row {
+		display: flex;
+		align-items: baseline;
+		gap: 10px;
+		background: #1e2a1e;
+		border: 1px solid #2c5e38;
+		border-radius: 6px;
+		padding: 10px 12px;
+	}
+	.gamify-num {
+		color: #fff;
+		font-size: 26px;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+	.gamify-cmp {
+		font-size: 12px;
+	}
+	.gamify-cmp .up {
+		color: #4ade80;
+	}
+	.gamify-cmp .down {
+		color: #f87171;
+	}
+	.gamify-cmp .flat {
+		color: #9e9e9e;
 	}
 	.chart {
 		background: #1e1e1e;
@@ -891,6 +877,36 @@
 		color: #fff;
 		font-weight: 600;
 	}
+	.bandbar {
+		display: flex;
+		height: 14px;
+		border-radius: 4px;
+		overflow: hidden;
+		background: #1e1e1e;
+		border: 1px solid #444;
+	}
+	.band-seg {
+		height: 100%;
+	}
+	.band-legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		margin-top: 4px;
+		font-size: 11px;
+		color: #9e9e9e;
+	}
+	.band-key {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.band-key i {
+		width: 9px;
+		height: 9px;
+		border-radius: 2px;
+		display: inline-block;
+	}
 	.pr {
 		display: flex;
 		flex-direction: column;
@@ -905,9 +921,6 @@
 	}
 	/* An idle row carries no distance, so it is dimmed to sit behind the
 	   movers without disappearing. */
-	.pr-row.idle {
-		background: #232323;
-	}
 	.pr-row.idle .pr-name {
 		color: #bbb;
 	}
@@ -929,32 +942,41 @@
 		border-radius: 6px;
 		font-size: 12.5px;
 	}
-	.pr-row.active {
+	.pr-row.pr-head {
+		background: none;
+		border: none;
+		padding: 2px 10px;
+		color: #9e9e9e;
+		font-size: 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.5px;
+	}
+	.pr-row.pr-head .pr-rate {
+		color: #9e9e9e;
+		font-weight: 400;
+	}
+	.pr-row.as-row {
+		width: 100%;
+		text-align: left;
+		font: inherit;
+		cursor: pointer;
+	}
+	.pr-row.as-row:hover {
 		border-color: #3b82f6;
 	}
-	/* A trip is a link into replay, so it reads as one. The row is the hover
-	   target (it highlights the matching track), the anchor fills it. */
+	/* A trip is a link into replay, so it reads as one. */
 	.trip-row {
-		padding: 0;
-		overflow: hidden;
-	}
-	.trip-row.on {
-		border-color: #3b82f6;
-	}
-	.trip-link {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex: 1;
-		padding: 7px 10px;
 		text-decoration: none;
 		color: inherit;
 	}
-	.trip-link .go {
+	.trip-row:hover {
+		border-color: #3b82f6;
+	}
+	.trip-row .go {
 		font-size: 16px;
 		color: #666;
 	}
-	.trip-link:hover .go {
+	.trip-row:hover .go {
 		color: #3b82f6;
 	}
 	.pr-name {
@@ -966,17 +988,6 @@
 		text-overflow: ellipsis;
 		text-align: left;
 	}
-	.as-btn {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		cursor: pointer;
-	}
-	.as-btn:hover {
-		color: #fff;
-		text-decoration: underline;
-	}
 	.pr-age {
 		color: #9e9e9e;
 		font-size: 11.5px;
@@ -985,6 +996,8 @@
 		color: #fff;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
+		min-width: 50px;
+		text-align: right;
 	}
 	.status-row {
 		display: flex;

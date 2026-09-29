@@ -47,7 +47,8 @@
  */
 
 import { kmQueryLong } from './kalamapsDb';
-import { nextLocalDay } from '$lib/utils/pulseWindow';
+import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
+import { SPEED_BANDS } from '$lib/utils/speedBands';
 
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
 const TRIP_GAP_S = 15 * 60;
@@ -161,28 +162,60 @@ export const SEQ_CTE = `
  */
 export const PULSE_DAYS_SQL = `
 	${SEQ_CTE}
-	SELECT server_id,
-	       deviceid,
+	, tripped AS (
+		-- Trip numbering, same rule PULSE_TRIPS_SQL uses (a gap starts a run).
+		-- Kept HERE too, not just there: the day rollup needs a per-day trip
+		-- COUNT, and a trip's movement gate can only be evaluated once the
+		-- whole run's distance/speed is aggregated, so this cannot be a plain
+		-- per-row filter on seq -- a trip is a run, not a row.
+		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
+		FROM seq s
+	), trip_agg AS (
+		SELECT server_id, deviceid, trip_no,
+		       -- The day the trip STARTED, in the caller's zone — a trip counts
+		       -- against the day it began, matching queryPulseTrips's own
+		       -- per-day scope (today's trips = trips STARTING today).
+		       min(day) AS trip_day,
+		       sum(GREATEST(odo - prev_odo, 0)) FILTER (WHERE prev_odo IS NOT NULL) AS m,
+		       max(kmh) AS max_kmh
+		FROM tripped
+		GROUP BY server_id, deviceid, trip_no
+	), trip_counts AS (
+		SELECT server_id, deviceid, trip_day AS day, count(*)::int AS trips
+		FROM trip_agg
+		-- Same movement gate as PULSE_TRIPS_SQL: a dwell bead is not a trip.
+		WHERE m >= $8 OR max_kmh >= $9
+		GROUP BY server_id, deviceid, trip_day
+	)
+	SELECT s.server_id,
+	       s.deviceid,
 	       -- to_char, not a raw date: node-postgres hands back a JS Date in the
 	       -- SESSION zone, which would silently re-shift the bucket.
-	       to_char(COALESCE(prev_day, day), 'YYYY-MM-DD') AS day,
-	       sum(GREATEST(odo - prev_odo, 0)) FILTER (WHERE prev_odo IS NOT NULL)::float8 AS distance_m,
+	       to_char(COALESCE(s.prev_day, s.day), 'YYYY-MM-DD') AS day,
+	       sum(GREATEST(s.odo - s.prev_odo, 0)) FILTER (WHERE s.prev_odo IS NOT NULL)::float8 AS distance_m,
 	       -- float8, NOT int: 13% of fixtimes carry sub-second precision, so this
 	       -- sum lands on a fraction and an int cast would truncate it (and
 	       -- round every value down). Rounded to whole seconds in JS.
-	       (sum(EXTRACT(EPOCH FROM (fixtime - prev_ft)))
-	         FILTER (WHERE prev_ft IS NOT NULL
-	                   AND fixtime - prev_ft < make_interval(secs => $6)
-	                   AND kmh >= $7))::float8 AS moving_s,
+	       (sum(EXTRACT(EPOCH FROM (s.fixtime - s.prev_ft)))
+	         FILTER (WHERE s.prev_ft IS NOT NULL
+	                   AND s.fixtime - s.prev_ft < make_interval(secs => $6)
+	                   AND s.kmh >= $7))::float8 AS moving_s,
 	       count(*)::int AS rows,
-	       (extract(epoch FROM max(fixtime)) * 1000)::float8 AS last_fix_ms
-	FROM seq
+	       (extract(epoch FROM max(s.fixtime)) * 1000)::float8 AS last_fix_ms,
+	       -- Trip count for this exact (server, device, day) if any trip started
+	       -- on it, else 0 — a day with rows but no qualifying trip (only dwell
+	       -- beads) must read 0, not be absent from the join.
+	       coalesce(max(tc.trips), 0) AS trips
+	FROM seq s
+	LEFT JOIN trip_counts tc
+	  ON tc.server_id = s.server_id AND tc.deviceid = s.deviceid
+	 AND tc.day = COALESCE(s.prev_day, s.day)
 	-- GROUP BY carries server_id: a device_id is unique only within a server,
 	-- so grouping on the number alone would merge two servers' device 1 into
 	-- one row. Selecting it also lets the caller re-key on the composite
 	-- identity instead of guessing which rows belong to which device.
-	GROUP BY server_id, deviceid, COALESCE(prev_day, day)
-	ORDER BY server_id, deviceid, COALESCE(prev_day, day)`;
+	GROUP BY s.server_id, s.deviceid, COALESCE(s.prev_day, s.day)
+	ORDER BY s.server_id, s.deviceid, COALESCE(s.prev_day, s.day)`;
 
 export const PULSE_TRIPS_SQL = `
 	${SEQ_CTE}
@@ -233,6 +266,8 @@ export async function queryPulseDays(
 		movingS: number;
 		rows: number;
 		lastFixMs: number | null;
+		/** Movement-gated trips STARTING on this day (see MIN_TRIP_M). */
+		trips: number;
 	}[]
 > {
 	const r = await kmQueryLong<{
@@ -243,6 +278,7 @@ export async function queryPulseDays(
 		moving_s: number;
 		rows: number;
 		last_fix_ms: number;
+		trips: number;
 	}>(PULSE_DAYS_SQL, [
 		timeZone,
 		serverId,
@@ -250,7 +286,9 @@ export async function queryPulseDays(
 		from.toISOString(),
 		to.toISOString(),
 		TRIP_GAP_S,
-		MOVING_KMH
+		MOVING_KMH,
+		MIN_TRIP_M,
+		MIN_TRIP_KMH
 	]);
 	return r.rows.map((row) => ({
 		serverId: String(row.server_id),
@@ -264,7 +302,8 @@ export async function queryPulseDays(
 		// rounding here is at least consistent and exact at the millisecond.
 		movingS: Math.round(Number(row.moving_s ?? 0)),
 		rows: Number(row.rows),
-		lastFixMs: row.last_fix_ms === null ? null : Number(row.last_fix_ms)
+		lastFixMs: row.last_fix_ms === null ? null : Number(row.last_fix_ms),
+		trips: Number(row.trips ?? 0)
 	}));
 }
 
@@ -312,6 +351,131 @@ export async function queryPulseTrips(
 		distanceM: Math.round(Number(row.distance_m)),
 		maxKmh: Math.round(Number(row.max_kmh))
 	}));
+}
+
+/**
+ * Time-at-speed over the window, one device, bucketed into SPEED_BANDS
+ * (lib/utils/speedBands.ts — the SAME boundaries the tile renders, so the
+ * bars on screen sum exactly what this returns).
+ *
+ * Reuses SEQ_CTE's `kmh` and gap columns rather than a new scan: each band's
+ * seconds is the same moving-time sum PULSE_DAYS_SQL's `moving_s` column
+ * already computes, just filtered into 5 buckets instead of 1. The MOVING_KMH
+ * floor and TRIP_GAP_S cap both apply here too — a stopped device's dwell
+ * beads must not inflate the 0-10 band, and a decimation gap must not be
+ * counted as time spent at whatever speed the two fixes happened to report.
+ */
+export async function queryPulseSpeedBands(
+	timeZone: string,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<{ label: string; seconds: number }[]> {
+	const sql = `
+		${SEQ_CTE}
+		SELECT ${SPEED_BANDS.map(
+			(b, i) => `
+		(sum(EXTRACT(EPOCH FROM (fixtime - prev_ft)))
+		  FILTER (WHERE prev_ft IS NOT NULL
+		            AND fixtime - prev_ft < make_interval(secs => $6)
+		            AND kmh >= $7
+		            AND kmh >= ${b.minKmh} AND kmh < ${Number.isFinite(b.maxKmh) ? b.maxKmh : '1e9'}))::float8 AS band_${i}`
+		).join(',\n\t\t')}
+		FROM seq`;
+	const r = await kmQueryLong<Record<string, number | null>>(sql, [
+		timeZone,
+		serverId,
+		[deviceId],
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		MOVING_KMH
+	]);
+	const row = r.rows[0] ?? {};
+	return SPEED_BANDS.map((b, i) => ({
+		label: b.label,
+		seconds: Math.round(Number(row[`band_${i}`] ?? 0))
+	}));
+}
+
+export interface PulseCellDiscovery {
+	/** Distinct cells first logged on `day` (today, in the caller's zone). */
+	newToday: number;
+	/** Distinct cells first logged in [weekStart, day]. */
+	newThisWeek: number;
+	/** The same count for the PRIOR 7-day window — the gamify comparison. */
+	newLastWeek: number;
+	/** Distinct cells ever logged for this device, as of the end of `day`. */
+	totalEver: number;
+}
+
+/**
+ * "Cells explored" for the Pulse hero tile — a set-diff against the union of
+ * prior days' arrays, computed here at READ time rather than stored.
+ *
+ * WHY NOT A STORED COLUMN. This is the same call the original design (see
+ * cell_discovery.sql's header) made and measured: the arrays
+ * in km_device_hour_cells are already small, so unioning them all and
+ * diffing is cheap: 137 ms over the full history in the original benchmark,
+ * 36.9 ms for one device's day here. A stored "new_cells" column would need updating
+ * retroactively whenever an EARLIER day's chunk lands out of order (the
+ * ingestor's cursor can process any device's backlog at any pace), which a
+ * read-time diff never has to worry about.
+ *
+ * `km_device_hour_cells` is maintained by `future_position_stats`'s
+ * cell_discovery worker (cell_discovery.sql), a SIBLING to the h3 ingestor —
+ * not this webservice. This is a plain read against a table another service
+ * owns, the same relationship pulse.ts already has with km_pruned itself.
+ */
+export async function queryPulseCellDiscovery(
+	serverId: string,
+	deviceId: number,
+	timeZone: string,
+	today: string
+): Promise<PulseCellDiscovery> {
+	const weekStart = zonedMidnight(timeZone, today) ? shiftDay(timeZone, today, -6) : today;
+	const prevWeekStart = shiftDay(timeZone, weekStart, -7);
+	const r = await kmQueryLong<{
+		new_today: string;
+		new_this_week: string;
+		new_last_week: string;
+		total_ever: string;
+	}>(
+		`
+		WITH before_today AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $3
+		), before_week AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $4
+		), before_prev_week AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $5
+		), today_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day = $3
+		), week_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day >= $4 AND day <= $3
+		), prev_week_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day >= $5 AND day < $4
+		)
+		SELECT
+			(SELECT count(*) FROM today_cells t WHERE t.c NOT IN (SELECT c FROM before_today)) AS new_today,
+			(SELECT count(*) FROM week_cells w WHERE w.c NOT IN (SELECT c FROM before_week)) AS new_this_week,
+			(SELECT count(*) FROM prev_week_cells p WHERE p.c NOT IN (SELECT c FROM before_prev_week)) AS new_last_week,
+			(SELECT count(*) FROM before_today) + (SELECT count(*) FROM today_cells) AS total_ever`,
+		[serverId, deviceId, today, weekStart, prevWeekStart]
+	);
+	const row = r.rows[0];
+	return {
+		newToday: Number(row?.new_today ?? 0),
+		newThisWeek: Number(row?.new_this_week ?? 0),
+		newLastWeek: Number(row?.new_last_week ?? 0),
+		totalEver: Number(row?.total_ever ?? 0)
+	};
 }
 
 /** YYYY-MM-DD of an instant, as seen in `timeZone`. */
