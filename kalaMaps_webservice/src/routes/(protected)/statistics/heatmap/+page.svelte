@@ -1045,8 +1045,8 @@
 	.map-legend {
 		position: absolute;
 		left: 10px;
-		bottom: 10px;
-		z-index: 1100;
+		bottom: 36px;
+		z-index: 2;
 		width: 200px;
 		padding: 6px 8px;
 		background: rgba(30, 30, 30, 0.85);
@@ -1077,7 +1077,7 @@
 		position: absolute;
 		top: 8px;
 		right: 52px;
-		z-index: 1100;
+		z-index: 3;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
