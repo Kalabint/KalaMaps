@@ -406,7 +406,7 @@
 						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
 					{/each}
 				</div>
-				<div class="picker">
+				<div class="device-picker">
 					<select
 						value={selected ?? ''}
 						onchange={(e) => pickDevice(e.currentTarget.value)}
@@ -825,12 +825,12 @@
 		background: #3b82f6;
 		color: #fff;
 	}
-	.picker {
+	.device-picker {
 		display: flex;
 		align-items: center;
 		gap: 2px;
 	}
-	.picker select {
+	.device-picker select {
 		min-width: 200px;
 		max-width: 60vw;
 		padding: 7px 8px;
@@ -839,6 +839,34 @@
 		border: 1px solid #3a3a3a;
 		border-radius: 8px;
 		font-size: 13px;
+	}
+	@media (max-width: 600px) {
+		.top {
+			display: grid;
+			grid-template-columns: auto auto 1fr;
+			gap: 8px;
+		}
+		.device-picker {
+			grid-column: 1 / -1;
+		}
+		.device-picker select {
+			flex: 1;
+			min-width: 0;
+			max-width: none;
+		}
+		.status {
+			grid-row: 1;
+			grid-column: 3;
+			justify-self: end;
+		}
+		.hero-tiles {
+			display: grid;
+			grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
+			width: 100%;
+		}
+		.mini {
+			min-width: 0;
+		}
 	}
 	.star {
 		display: flex;
