@@ -152,42 +152,67 @@ function fixVelocity(s: FollowFix[], i: number): [number, number] {
 }
 
 /**
- * Position at ts on a C1 curve through the fixes: a cubic Hermite per segment in
- * time with fixVelocity at both ends. Passes through every fix at its timestamp;
- * `i` is the segment start fix, clamped to the segment's ends outside it.
+ * Cubic Hermite in time on segment i at ts, with fixVelocity at both ends: position
+ * and its derivative per unit segment fraction. Null outside [samples[i].ts,
+ * samples[i + 1].ts) or on a zero-length segment.
+ */
+function hermite(
+	samples: FollowFix[],
+	i: number,
+	ts: number
+): { lat: number; lng: number; vLat: number; vLng: number } | null {
+	const p = samples[i],
+		q = samples[i + 1];
+	if (!q || q.ts <= p.ts || ts < p.ts || ts >= q.ts) return null;
+	const dt = q.ts - p.ts;
+	const u = (ts - p.ts) / dt,
+		u2 = u * u,
+		u3 = u2 * u;
+	const [aLat, aLng] = fixVelocity(samples, i);
+	const [bLat, bLng] = fixVelocity(samples, i + 1);
+	const w = [2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, -2 * u3 + 3 * u2, u3 - u2];
+	const d = [6 * u2 - 6 * u, 3 * u2 - 4 * u + 1, -6 * u2 + 6 * u, 3 * u2 - 2 * u];
+	const mix = (h: number[], x0: number, m0: number, x1: number, m1: number) =>
+		h[0] * x0 + h[1] * dt * m0 + h[2] * x1 + h[3] * dt * m1;
+	return {
+		lat: mix(w, p.lat, aLat, q.lat, bLat),
+		lng: mix(w, p.lng, aLng, q.lng, bLng),
+		vLat: mix(d, p.lat, aLat, q.lat, bLat),
+		vLng: mix(d, p.lng, aLng, q.lng, bLng)
+	};
+}
+
+/**
+ * Position at ts on a C1 curve through the fixes (see hermite). Passes through every
+ * fix at its timestamp; `i` is the segment start fix, clamped to the segment's ends
+ * outside it.
  */
 export function splinePoint(
 	samples: FollowFix[],
 	i: number,
 	ts: number
 ): { lat: number; lng: number } {
+	const h = hermite(samples, i, ts);
+	if (h) return { lat: h.lat, lng: h.lng };
 	const p = samples[i],
 		q = samples[i + 1];
-	if (!q || ts <= p.ts || q.ts <= p.ts) return { lat: p.lat, lng: p.lng };
-	if (ts >= q.ts) return { lat: q.lat, lng: q.lng };
-	const dt = q.ts - p.ts;
-	const u = (ts - p.ts) / dt,
-		u2 = u * u,
-		u3 = u2 * u;
-	const h00 = 2 * u3 - 3 * u2 + 1,
-		h10 = u3 - 2 * u2 + u,
-		h01 = -2 * u3 + 3 * u2,
-		h11 = u3 - u2;
-	const [aLat, aLng] = fixVelocity(samples, i);
-	const [bLat, bLng] = fixVelocity(samples, i + 1);
-	return {
-		lat: h00 * p.lat + h10 * dt * aLat + h01 * q.lat + h11 * dt * bLat,
-		lng: h00 * p.lng + h10 * dt * aLng + h01 * q.lng + h11 * dt * bLng
-	};
+	return q && ts >= q.ts ? { lat: q.lat, lng: q.lng } : { lat: p.lat, lng: p.lng };
 }
 
-/** interpolateFix with the position from splinePoint. */
+/** interpolateFix with position and course from the spline: course is the curve's
+ *  direction of motion, the fix course only where the curve is at rest. */
 export function splineFix(samples: FollowFix[], ts: number): FollowSample | null {
 	const at = interpolateFix(samples, ts);
 	const n = samples.length;
 	if (!at || n < 2 || ts <= samples[0].ts || ts >= samples[n - 1].ts) return at;
-	const { lat, lng } = splinePoint(samples, floorIndex(samples, ts), ts);
-	return { ...at, latitude: lat, longitude: lng };
+	const h = hermite(samples, floorIndex(samples, ts), ts);
+	if (!h) return at;
+	return {
+		...at,
+		latitude: h.lat,
+		longitude: h.lng,
+		course: bearingBetween(h.lat, h.lng, h.lat + h.vLat, h.lng + h.vLng) ?? at.course
+	};
 }
 
 export class FollowEngine {

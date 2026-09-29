@@ -51,6 +51,18 @@ describe('splineFix', () => {
 		expect(at(stop, 2000)[0] - at(stop, 1999)[0]).toBeLessThan(1e-8);
 	});
 
+	it('course is the direction of motion, not the fix course', () => {
+		const reversed = corner.map((f) => ({ ...f, course: 270 }));
+		expect(splineFix(reversed, 4300)!.course).toBeCloseTo(90, 6);
+		expect(splineFix(reversed, 15300)!.course).toBeCloseTo(0, 6);
+		expect(splineFix(reversed, 10000)!.course).toBeCloseTo(45, 6);
+	});
+
+	it('at rest the fix course holds', () => {
+		const still: FollowFix[] = [0, 1000, 2000, 3000].map((ts) => ({ ts, lat: 0, lng: 0, course: 123 }));
+		expect(splineFix(still, 1500)!.course).toBe(123);
+	});
+
 	it('outside the track the ends hold', () => {
 		expect(at(corner, -5000)).toEqual([0, 0]);
 		expect(at(corner, 60000)).toEqual([0.01, 0.01]);
