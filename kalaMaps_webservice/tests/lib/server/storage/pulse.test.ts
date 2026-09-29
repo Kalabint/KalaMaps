@@ -18,7 +18,8 @@ import {
 	queryPulseCellDiscovery,
 	SEQ_CTE,
 	PULSE_DAYS_SQL,
-	PULSE_TRIPS_SQL
+	PULSE_TRIPS_SQL,
+	PULSE_SERIES_SQL
 } from '$lib/server/storage/pulse';
 
 const kmQueryLongMock = vi.mocked(kmQueryLong);
@@ -174,7 +175,8 @@ describe('pulse SQL parameter numbering', () => {
 		// declares must actually be populated), so it shares MIN_TRIP_M/MIN_TRIP_KMH
 		// with PULSE_TRIPS_SQL's own movement gate — $8/$9 here, $7/$8 there.
 		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 9],
-		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8]
+		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
@@ -184,7 +186,7 @@ describe('pulse SQL parameter numbering', () => {
 	it('leaves the shared CTE intact in both statements, byte for byte', () => {
 		// The tails must not re-derive the CTE: a second, edited copy is how
 		// the two queries would drift apart silently.
-		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL]) {
+		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
 			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
 		}
 	});

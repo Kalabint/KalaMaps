@@ -5,6 +5,7 @@ import { parseDeviceRefKey, deviceRefKey, type DeviceRef } from '$lib/deviceRef'
 import {
 	queryPulseDays,
 	queryPulseTrips,
+	queryPulseSeries,
 	queryPulseCellDiscovery,
 	queryPulseSpeedBands,
 	pulseDayLabels,
@@ -96,35 +97,34 @@ export async function GET(event: RequestEvent) {
 		byServer.set(d.serverId, list);
 	}
 
-	const results = await Promise.all(
-		[...byServer].map(([serverId, ids]) => queryPulseDays(timeZone, serverId, ids, from, to))
-	);
+	// Per-device detail only for a single requested device.
+	const primary = deviceParam ? scope[0] : null;
+	const detailP = primary
+		? Promise.all([
+				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
+				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
+				queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to),
+				queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
+			]).then(([trips, series, speedBands, cellDiscovery]) => ({
+				trips,
+				series,
+				speedBands,
+				cellDiscovery
+			}))
+		: Promise.resolve(null);
+
+	const [results, detail] = await Promise.all([
+		Promise.all(
+			[...byServer].map(([serverId, ids]) => queryPulseDays(timeZone, serverId, ids, from, to))
+		),
+		detailP
+	]);
 	const deviceDays = results.flat();
 
 	// Re-key the per-device rows onto the COMPOSITE identity before handing them
 	// out — groupByDeviceKey's docstring is the explanation for why this join
 	// cannot match on deviceId alone.
 	const byKey = groupByDeviceKey(deviceDays);
-
-	// Trips + cell discovery for the selected device only — both are per-device
-	// detail (a per-trip list, a cell-union set-diff) that the page shows for
-	// ONE device at a time. Every device would multiply these queries for
-	// numbers nobody reads; the per-day rollup above already covers every
-	// device for the tiles/chart/list.
-	const primary = deviceParam ? scope[0] : null;
-	let today: { day: string; trips: Awaited<ReturnType<typeof queryPulseTrips>> } | null = null;
-	let cellDiscovery: Awaited<ReturnType<typeof queryPulseCellDiscovery>> | null = null;
-	let speedBands: Awaited<ReturnType<typeof queryPulseSpeedBands>> | null = null;
-	if (primary) {
-		const [trips, cells, bands] = await Promise.all([
-			queryPulseTrips(timeZone, primary.serverId, primary.deviceId, todayLabel),
-			queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel),
-			queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
-		]);
-		today = { day: todayLabel, trips };
-		cellDiscovery = cells;
-		speedBands = bands;
-	}
 
 	return json({
 		tz: timeZone,
@@ -138,9 +138,7 @@ export async function GET(event: RequestEvent) {
 			deviceId: d.deviceId,
 			byDay: byKey.get(deviceRefKey(d)) ?? []
 		})),
-		deviceTrips: today,
-		cellDiscovery,
-		speedBands
+		detail
 	});
 }
 

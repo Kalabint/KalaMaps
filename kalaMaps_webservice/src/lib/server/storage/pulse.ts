@@ -82,35 +82,16 @@ export interface PulseDay {
 }
 
 export interface PulseTrip {
-	/** 1-based, in time order within the day. */
-	number: number;
+	/** Local day (YYYY-MM-DD) the trip started on. */
+	day: string;
 	/** Start instant, epoch ms. */
 	startedAt: number;
-	/**
-	 * End instant, epoch ms. Half-open with startedAt: the window the trip
-	 * occupies, and the exact fetch window for the map's geometry.
-	 */
+	/** Last fix of the run, epoch ms. */
 	endedAt: number;
 	/** Wall-clock span, seconds. */
 	durationS: number;
 	distanceM: number;
 	maxKmh: number;
-}
-
-export interface PulseDeviceDay extends PulseDay {
-	/** Epoch ms of the device's last fix inside the window; null when it has none. */
-	lastFixMs: number | null;
-	trips: number;
-	/** Today's trips, movement-gated, earliest first. Empty for past days. */
-	todayTrips: PulseTrip[];
-}
-
-export interface PulseSummary {
-	deviceId: number;
-	days: PulseDay[];
-	/** Per-day trip detail for TODAY only, keyed by local day string. */
-	today: { day: string; trips: PulseTrip[] } | null;
-	lastFixMs: number | null;
 }
 
 /**
@@ -231,7 +212,8 @@ export const PULSE_TRIPS_SQL = `
 		FROM tripped
 		GROUP BY trip_no
 	)
-	SELECT (extract(epoch FROM started_at) * 1000)::float8 AS started_at,
+	SELECT to_char((started_at AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
+	       (extract(epoch FROM started_at) * 1000)::float8 AS started_at,
 	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
 	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
 	       GREATEST(m, 0)::float8 AS distance_m,
@@ -240,6 +222,18 @@ export const PULSE_TRIPS_SQL = `
 	-- Movement gate. Without it a dwell bead is a "trip" (see the header).
 	WHERE m >= $7 OR max_kmh >= $8
 	ORDER BY started_at`;
+
+/** Odometer distance per $7-second bucket, keyed by the bucket of the segment's first fix. */
+export const PULSE_SERIES_SQL = `
+	${SEQ_CTE}
+	SELECT (floor(extract(epoch FROM prev_ft) / $7) * $7 * 1000)::float8 AS t,
+	       sum(odo - prev_odo)::float8 AS m
+	FROM seq
+	WHERE prev_odo IS NOT NULL AND odo > prev_odo
+	GROUP BY 1
+	ORDER BY 1`;
+
+const SERIES_BUCKET_S = 5 * 60;
 
 /**
  * Per-device, per-day totals across the window.
@@ -307,27 +301,16 @@ export async function queryPulseDays(
 	}));
 }
 
-/**
- * Movement-gated trips for ONE device on ONE local day.
- *
- * Separate from queryPulseDays because it returns per-trip detail for a
- * single device-day (a bounded, small result the page lists), where the daily
- * rollup above returns one row per device-day for every device at once. The
- * page calls this once, for the selected device, for today.
- */
+/** Movement-gated trips for one device in [from, to), earliest first. */
 export async function queryPulseTrips(
 	timeZone: string,
 	serverId: string,
 	deviceId: number,
-	day: string
+	from: Date,
+	to: Date
 ): Promise<PulseTrip[]> {
-	// The day's local bounds, resolved in the caller's zone and handed to
-	// Postgres as absolute instants. `day` is validated, never interpolated raw.
-	const from = zonedMidnight(timeZone, day);
-	const to = from ? zonedMidnight(timeZone, nextLocalDay(timeZone, day)) : null;
-	if (!from || !to) return [];
-
 	const r = await kmQueryLong<{
+		day: string;
 		started_at: number;
 		ended_at: number;
 		duration_s: number;
@@ -343,14 +326,34 @@ export async function queryPulseTrips(
 		MIN_TRIP_M,
 		MIN_TRIP_KMH
 	]);
-	return r.rows.map((row, i) => ({
-		number: i + 1,
+	return r.rows.map((row) => ({
+		day: String(row.day),
 		startedAt: Math.round(Number(row.started_at)),
 		endedAt: Math.round(Number(row.ended_at)),
 		durationS: Math.round(Number(row.duration_s)),
 		distanceM: Math.round(Number(row.distance_m)),
 		maxKmh: Math.round(Number(row.max_kmh))
 	}));
+}
+
+/** [bucket start epoch ms, metres] for one device in [from, to), SERIES_BUCKET_S buckets. */
+export async function queryPulseSeries(
+	timeZone: string,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<[number, number][]> {
+	const r = await kmQueryLong<{ t: number; m: number }>(PULSE_SERIES_SQL, [
+		timeZone,
+		serverId,
+		[deviceId],
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		SERIES_BUCKET_S
+	]);
+	return r.rows.map((row) => [Number(row.t), Math.round(Number(row.m))]);
 }
 
 /**
