@@ -181,4 +181,28 @@ describe('ViewportManager Priority System', () => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 	});
+
+	it('followNow drives the camera from the source in the calling frame', () => {
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		const jumpTo = vi.fn();
+		(mockMap as unknown as { jumpTo: typeof jumpTo }).jumpTo = jumpTo;
+		(mockMap as unknown as { getCanvas: () => object }).getCanvas = () => ({ clientHeight: 300 });
+		vi.useFakeTimers();
+		let ts = 0;
+		viewportManager.beginFollow(() => ({ latitude: 0, longitude: ts * 1e-6, speed: 0 }));
+		for (let i = 0; i < 30; i++) {
+			viewportManager.followNow();
+			vi.advanceTimersByTime(100);
+		}
+		ts = 1000;
+		viewportManager.followNow();
+		expect(jumpTo.mock.calls.at(-1)![0].center[0]).toBeCloseTo(0.001, 9);
+		viewportManager.endFollow();
+		const n = jumpTo.mock.calls.length;
+		viewportManager.followNow();
+		expect(jumpTo.mock.calls.length).toBe(n);
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
 });

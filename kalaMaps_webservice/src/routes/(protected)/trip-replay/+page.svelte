@@ -284,6 +284,7 @@
 			// Each crossed point is a genuine fix — lets the VM measure the input
 			// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
+			if (followMode) viewportManager?.followNow();
 			loader.maybeAdvance(ts, mapZoom());
 		},
 		onEnd: () => {

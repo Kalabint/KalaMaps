@@ -259,11 +259,21 @@ export class ViewportManager {
 			return;
 		}
 		this.followRaf = requestAnimationFrame(this.followTick);
+		this.followNow();
+	};
+
+	/**
+	 * Run one follow frame now. A playback page calls it from its clock's frame
+	 * callback, so the camera and the marker are set from the same playhead in the
+	 * same callback, whatever order the animation-frame callbacks run in.
+	 */
+	public followNow(): void {
+		if (!this.followActive) return;
 		const target =
 			(this.followSource ? this.followSource() : null) ??
 			this.engine.sampleAt(Date.now() - this.engine.lagMs);
 		if (target) this.followFrame(target);
-	};
+	}
 
 	/**
 	 * One follow frame: yield to the user, honor the post-gesture cooldown, then
