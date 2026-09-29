@@ -101,14 +101,7 @@ export function interpolateFix(samples: FollowFix[], ts: number): FollowSample |
 		};
 	}
 
-	// Binary search: largest lo with samples[lo].ts <= ts.
-	let lo = 0,
-		hi = n - 1;
-	while (lo + 1 < hi) {
-		const mid = (lo + hi) >> 1;
-		if (samples[mid].ts <= ts) lo = mid;
-		else hi = mid;
-	}
+	const lo = floorIndex(samples, ts);
 	const a = samples[lo],
 		b = samples[lo + 1];
 	const span = b.ts - a.ts;
@@ -119,6 +112,59 @@ export function interpolateFix(samples: FollowFix[], ts: number): FollowSample |
 		course: resolveCourse(a, b, t),
 		speed: (a.speed ?? 0) + ((b.speed ?? 0) - (a.speed ?? 0)) * t
 	};
+}
+
+/** Largest i in [0, n - 2] with samples[i].ts <= ts; ts >= samples[0].ts. */
+function floorIndex(samples: FollowFix[], ts: number): number {
+	let lo = 0,
+		hi = samples.length - 1;
+	while (lo + 1 < hi) {
+		const mid = (lo + hi) >> 1;
+		if (samples[mid].ts <= ts) lo = mid;
+		else hi = mid;
+	}
+	return lo;
+}
+
+/** Half-window of smoothedFix in wall-clock ms; callers scale it by the playback rate. */
+export const PLAYBACK_SMOOTH_WALL_MS = 500;
+
+/**
+ * Camera target over a known track: the mean track position over
+ * [ts − halfMs, ts + halfMs], with course and speed at ts. The window is centred,
+ * so on a straight at constant speed the result is the position at ts; at a corner
+ * it lies inside the path's convex hull over the window. Before the first and after
+ * the last fix the end positions hold.
+ */
+export function smoothedFix(samples: FollowFix[], ts: number, halfMs: number): FollowSample | null {
+	const at = interpolateFix(samples, ts);
+	const n = samples.length;
+	if (!at || n < 2 || !(halfMs > 0)) return at;
+	const a = ts - halfMs,
+		b = ts + halfMs;
+	const first = samples[0],
+		last = samples[n - 1];
+	let lat = 0,
+		lng = 0;
+	const hold = (p: FollowFix, d: number) => {
+		if (d > 0) {
+			lat += p.lat * d;
+			lng += p.lng * d;
+		}
+	};
+	hold(first, Math.min(b, first.ts) - a);
+	hold(last, b - Math.max(a, last.ts));
+	for (let i = a > first.ts ? floorIndex(samples, a) : 0; i < n - 1 && samples[i].ts < b; i++) {
+		const p = samples[i],
+			q = samples[i + 1];
+		const s0 = Math.max(a, p.ts),
+			s1 = Math.min(b, q.ts);
+		if (s1 <= s0) continue;
+		const t = ((s0 + s1) / 2 - p.ts) / (q.ts - p.ts);
+		lat += (p.lat + (q.lat - p.lat) * t) * (s1 - s0);
+		lng += (p.lng + (q.lng - p.lng) * t) * (s1 - s0);
+	}
+	return { ...at, latitude: lat / (b - a), longitude: lng / (b - a) };
 }
 
 export class FollowEngine {
@@ -148,7 +194,7 @@ export class FollowEngine {
 		while (this.buf.length > 2 && this.buf[0].ts < cutoff) this.buf.shift();
 	}
 
-	/** Recommended trailing lag for the live clock (ms). Replay uses its own path-time lag. */
+	/** Recommended trailing lag for the live clock (ms). */
 	get lagMs(): number {
 		return clamp(
 			this.dtEmaMs * FollowEngine.LAG_K,

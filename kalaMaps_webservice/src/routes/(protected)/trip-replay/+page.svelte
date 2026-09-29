@@ -12,7 +12,7 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
-	import { interpolateFix } from '$lib/utils/follow/followEngine';
+	import { smoothedFix, PLAYBACK_SMOOTH_WALL_MS } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
@@ -352,16 +352,16 @@
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	// The ViewportManager owns the whole follow path (per-frame loop, heading
 	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage).
-	// This page only hands it a target source: the shared interpolator sampled
-	// at (playhead - lag), so the camera trails the path — turns lag, bearing
-	// changes lag, no whip-around. Same source shape as /tripshare's play mode.
+	// This page only hands it a target source: smoothedFix around the playhead.
 	let followMode = false;
 	let viewportManager: ViewportManager | null = null;
 
 	function enableFollow() {
 		followMode = true;
 		viewportManager?.beginFollow(() =>
-			positions.length ? interpolateFix(positions, clock.playheadTs) : null
+			positions.length
+				? smoothedFix(positions, clock.playheadTs, PLAYBACK_SMOOTH_WALL_MS * clock.speedMult)
+				: null
 		);
 	}
 
