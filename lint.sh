@@ -17,5 +17,10 @@ if [ ! -x "$RUFF" ]; then
 	echo "      create the tooling venv: python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt" >&2
 	exit 1
 fi
+# Tracked files only: untracked scratch scripts in these dirs are not part of any
+# commit and must not block one. --force-exclude keeps ruff.toml excludes honoured
+# for explicitly passed paths.
 PY_DIRS=(loader pruner future_position_stats)
-(cd "$ROOT" && "$RUFF" check "${PY_DIRS[@]}" && "$RUFF" format --check "${PY_DIRS[@]}")
+mapfile -t PY_FILES < <(cd "$ROOT" && git ls-files -- "${PY_DIRS[@]/%//*.py}")
+(cd "$ROOT" && "$RUFF" check --force-exclude "${PY_FILES[@]}" &&
+	"$RUFF" format --check --force-exclude "${PY_FILES[@]}")
