@@ -38,6 +38,10 @@ class MockMap {
 	getZoom = vi.fn(() => 10);
 	getPitch = vi.fn(() => 0);
 	getBearing = vi.fn(() => 0);
+	jumpTo = vi.fn();
+	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
+	// 1 px = 0.001°, screen y grows southward
+	unproject = vi.fn(([x, y]: [number, number]) => ({ lng: x * 0.001, lat: -y * 0.001 }));
 
 	on(event: string, handler: () => void) {
 		if (!this.listeners[event]) this.listeners[event] = [];
@@ -106,6 +110,40 @@ describe('ViewportManager Priority System', () => {
 		viewportManager.goTo({ longitude: 1, latitude: 1 }, ViewportPriority.DEVICE_FOLLOW);
 		viewportManager.goTo({ longitude: 2, latitude: 2 }, ViewportPriority.USER_INTERACTION);
 		expect(mockMap.easeTo).not.toHaveBeenCalled();
+	});
+
+	it('setFollowFocus puts the target at that height when tilted: the centre moves by the ground offset', () => {
+		vi.useFakeTimers();
+		const frame = (viewportManager as unknown as { followFrame: (t: object) => void }).followFrame.bind(
+			viewportManager
+		);
+		const target = { latitude: 0, longitude: 0, speed: 0 };
+		const lastCenter = () => mockMap.jumpTo.mock.calls.at(-1)![0].center;
+
+		viewportManager.setFollowFocus(2 / 3);
+		for (let i = 0; i < 30; i++) {
+			frame(target);
+			vi.advanceTimersByTime(100);
+		}
+		// flat map: centred
+		expect(lastCenter()[1]).toBeCloseTo(0, 9);
+
+		mockMap.getPitch.mockReturnValue(60);
+		for (let i = 0; i < 60; i++) {
+			frame(target);
+			vi.advanceTimersByTime(100);
+		}
+		// canvas centre y 150 → lat -0.15; 2/3 height y 200 → lat -0.2; aim = target + 0.05 north
+		expect(lastCenter()[0]).toBeCloseTo(0, 9);
+		expect(lastCenter()[1]).toBeCloseTo(0.05, 6);
+
+		viewportManager.setFollowFocus(0.5);
+		for (let i = 0; i < 40; i++) {
+			frame(target);
+			vi.advanceTimersByTime(100);
+		}
+		expect(lastCenter()[1]).toBeCloseTo(0, 3);
+		vi.useRealTimers();
 	});
 
 	it('ends a transient follow with the next map gesture; a plain one stays', () => {

@@ -354,6 +354,8 @@
 		viewportManager?.endFollow();
 	}
 
+	$: viewportManager?.setFollowFocus(playing ? 2 / 3 : 0.5);
+
 	// ── Reactive stats ────────────────────────────────────────────────────────
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
