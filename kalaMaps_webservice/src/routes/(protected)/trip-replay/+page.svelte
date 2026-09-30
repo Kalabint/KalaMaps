@@ -112,8 +112,24 @@
 	// ── Device / date selection ───────────────────────────────────────────────
 	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
 	// two servers stays distinct; the API gets ?server= plus the numeric id.
+	//
+	// `linked` carries a device AND a window. `linkedDevice` is the device alone,
+	// for a link that names a device with no trip window (what the statistics hub
+	// writes). Without this fallback such a link arrived here and silently
+	// selected devices[0] instead — the shared selection was in the URL and
+	// ignored.
+	const linkedDevice = (() => {
+		const key = tripUrl.read(get(page).url).device;
+		if (!key) return null;
+		const ref = parseDeviceRefKey(key);
+		if (!ref || !data.devices.some((d) => d.serverId === ref.serverId && d.id === ref.deviceId))
+			return null;
+		return key;
+	})();
+
 	let selectedDeviceKey: string | null =
 		linked?.key ??
+		linkedDevice ??
 		(data.devices[0]
 			? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
 			: null);
