@@ -29,14 +29,7 @@
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
-	import type maplibregl from 'maplibre-gl';
-	import {
-		LodTrackLoader,
-		zoomBracket,
-		type TrackPoint,
-		type ZoomBracketRange
-	} from '$lib/utils/follow/trackLod';
-	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
+	import { createTripDetail, markerAt, spliceRange, type LayerTier } from '$lib/utils/tripRefine';
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
@@ -101,7 +94,7 @@
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		authorizedDevices?: FrontendDevice[];
 		serverNames?: Record<string, string>;
-		layerConfig: (ZoomBracketRange & { layerName: string })[];
+		layerConfig: LayerTier[];
 	}
 	export let data: PageData;
 
@@ -498,12 +491,9 @@
 	}
 
 	// Chart <-> map linking: hovering the chart at a distance shows that point on
-	// the geometry the chart was built from, whichever source that was
-	// (routeGeometry.ts owns the interpolation math).
+	// the map; on a trip, on the drawn line at the time of that km (markerAt).
 	$: hoverPoint =
-		activeCoords && activeCum && hoverKm !== null
-			? pointAtKm(activeCoords, activeCum, hoverKm)
-			: null;
+		hoverKm !== null ? markerAt(hoverKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
 
 	/** Fold chart: pointer height as a fraction of the value axis, 0 = bottom. */
 	let hoverFoldY: number | null = null;
@@ -581,7 +571,9 @@
 			? $fly.corridor
 			: route && mode === 'speed'
 				? buildCorridor(
-						speedStats?.positions ?? [],
+						speedStats && source === 'trip' && $tripChart
+							? spliceRange(speedStats.positions, $tripChart.positions, (p) => p.cum_km)
+							: (speedStats?.positions ?? []),
 						speedStats?.edges ?? SPEED_EDGES,
 						route.distanceKm,
 						undefined,
@@ -652,7 +644,9 @@
 	function pickTarget(): FollowSample | null {
 		const km = markerKm;
 		if (km == null || !activeCoords || !activeCum) return null;
-		const [lng, lat] = pointAtKm(activeCoords, activeCum, km);
+		const [lng, lat] =
+			markerAt(km, markerTrip, drawnTrip, activeCoords, activeCum) ??
+			pointAtKm(activeCoords, activeCum, km);
 		const a = pointAtKm(activeCoords, activeCum, km - HEADING_SPAN_KM);
 		const b = pointAtKm(activeCoords, activeCum, km + HEADING_SPAN_KM);
 		return {
@@ -661,7 +655,7 @@
 			course: bearingBetween(a[1], a[0], b[1], b[0]),
 			speed:
 				source === 'trip' && trip
-					? speedAtKm(trip.trail, km)
+					? speedAtKm(panelTrail, km)
 					: panelGapSpeed.length
 						? speedAtKm(panelGapSpeed, km)
 						: 0
@@ -669,7 +663,14 @@
 	}
 
 	let foldScrub = false;
-	$: panelTrail = source === 'live' ? $fly.trail : source === 'trip' && trip ? trip.trail : [];
+	$: panelTrail =
+		source === 'live'
+			? $fly.trail
+			: source === 'trip' && trip
+				? $tripChart
+					? spliceRange(trip.trail, $tripChart.trail, (p) => p.km)
+					: trip.trail
+				: [];
 	// Planned route: OSRM's speed per segment, placed at the segment's midpoint km.
 	// activeCoords is routeInfo[0].coords, so segment i spans activeCum[i]..[i + 1].
 	$: panelGapSpeed =
@@ -774,7 +775,7 @@
 		resizeObs?.disconnect();
 		abort?.abort();
 		fly.destroy();
-		lineLoader.destroy();
+		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
 		if (browser) {
 			routingMode.set(false);
@@ -936,90 +937,31 @@
 		}
 	}
 
-	// ── The trip line, refined to the view ───────────────────────────────────────
-	// A trip over the window row cap loads stepped down (pointRouteStats.detail).
-	// Zoomed in past that tier, trip-replay's loader, seeded with the loaded trip,
-	// refines what the map shows and MapWorkspace draws its merged line; the chart
-	// keeps the loaded geometry.
-	let map: maplibregl.Map | null = null;
-	/** Loader output once a viewport patch is merged in; null while it is the loaded trip alone. */
-	let refinedLine: TrackPoint[] | null = null;
-	let tripLine: TrackPoint[] | null = null;
-	let lineKey = '';
-	const finestDetail = data.layerConfig[data.layerConfig.length - 1]?.layerName ?? '';
-	const lineLoader = new LodTrackLoader({
-		layerConfig: data.layerConfig,
-		fetchWindow: async (from, to, zoom, signal, bbox) => {
-			const s = get(pointRouteStats);
-			if (!s) throw new Error('No trip');
-			const qs = new URLSearchParams({
-				from: from.toISOString(),
-				to: to.toISOString(),
-				zoom: String(zoom)
-			});
-			if (s.serverId) qs.set('server', s.serverId);
-			if (bbox) qs.set('bbox', `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`);
-			const res = await fetch(`/api/trip-replay/${s.deviceId}?${qs}`, { signal });
-			if (!res.ok) throw new Error(await res.text());
-			const body = await res.json();
-			return { positions: body.positions, detail: body.metadata.detail };
-		},
-		onData: (pos, _detail, base) => {
-			if (!lineKey) return;
-			refinedLine = pos === base ? null : pos;
-			showLine();
-		}
-	});
-
-	/** The map's zoom draws a finer tier than the trip loaded at ("32m" vs "128m"). */
-	function finerThanLoaded(): boolean {
-		const s = get(pointRouteStats);
-		if (!map || !lineKey || !s) return false;
-		const lc = data.layerConfig;
-		const b = zoomBracket(lc, Math.round(map.getZoom()));
-		return parseFloat(b < lc.length ? lc[b].layerName : finestDetail) < parseFloat(s.detail);
-	}
-
-	function showLine(): void {
-		tripLine = finerThanLoaded() ? refinedLine : null;
-	}
-
-	function refineLine(): void {
-		showLine();
-		if (!map || !finerThanLoaded()) return;
-		const b = map.getBounds();
-		lineLoader.requestVisible(
-			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-			map.getZoom()
-		);
-	}
-	const lineRefine = createBurstDebounce(refineLine);
-	const onMoveEnd = () => lineRefine.schedule();
-
-	$: lineTarget =
-		source === 'trip' && $pointRouteStats?.detail && $pointRouteStats.detail !== finestDetail
-			? `${$pointRouteStats.serverId}:${$pointRouteStats.deviceId}:${$pointRouteStats.from}:${$pointRouteStats.to}`
-			: '';
-	$: if (lineTarget !== lineKey) resetLine(lineTarget, $pointRoutePath);
-	function resetLine(key: string, loaded: TrackPoint[]): void {
-		lineKey = key;
-		refinedLine = null;
-		tripLine = null;
-		const s = get(pointRouteStats);
-		if (!key || !s) return;
-		lineLoader.seedOverview(loaded, s.detail, new Date(s.from - 1000), new Date(s.to + 1000));
-		refineLine();
-	}
-
-	function onMapReady(m: maplibregl.Map): () => void {
-		map = m;
-		m.on('moveend', onMoveEnd);
-		return () => {
-			lineRefine.cancel();
-			m.off('moveend', onMoveEnd);
-			map = null;
-		};
-	}
+	// ── A trip loaded stepped down: map line and chart refined (tripRefine.ts) ────
+	const tripDetail = createTripDetail(data.layerConfig);
+	const tripLine = tripDetail.line;
+	const tripChart = tripDetail.chart;
+	$: tripDetail.setTrip(
+		source === 'trip' && trip && $pointRouteStats
+			? {
+					serverId: $pointRouteStats.serverId,
+					deviceId: $pointRouteStats.deviceId,
+					from: $pointRouteStats.from,
+					to: $pointRouteStats.to,
+					detail: $pointRouteStats.detail,
+					loaded: $pointRoutePath,
+					timeline: trip.timeline
+				}
+			: null
+	);
+	/** FlyByPanel's zoom window, axis km; null = the whole route. */
+	let chartView: [number, number] | null = null;
+	$: tripDetail.setChartView(
+		source === 'trip' && mode === 'speed' ? chartView : null,
+		hour !== null ? { mode: 'speed', hour } : { mode: 'speed' }
+	);
+	$: drawnTrip = $tripLine ?? $pointRoutePath;
+	$: markerTrip = source === 'trip' && trip ? trip : null;
 
 	// ── DeckGL layers ────────────────────────────────────────────────────────────
 	// The planned route and the trip are MapWorkspace groups: both come from the
@@ -1030,9 +972,7 @@
 	// engine holds and nothing else has, and the two cursors. The cursors are the
 	// point of the page, tying a place in the chart to a place on the map.
 	$: cursorPoint =
-		activeCoords && activeCum && markerKm != null
-			? pointAtKm(activeCoords, activeCum, markerKm)
-			: null;
+		markerKm != null ? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, up to the device.
 		// The part ahead is the map's prediction layer.
@@ -1083,8 +1023,8 @@
 	filterSummary={src === 'device' ? filterSummary : undefined}
 	bind:filtersOpen
 	bind:viewport
-	onmapready={onMapReady}
-	pointRouteLine={tripLine}
+	onmapready={tripDetail.attachMap}
+	pointRouteLine={$tripLine}
 />
 
 {#snippet filterSummary()}
@@ -1154,6 +1094,7 @@
 				predictionFromKm={source === 'live' ? $fly.predictionFromKm : null}
 				mode={panelMode}
 				bind:hoverKm
+				bind:view={chartView}
 				fill={inDock}
 				{routeKey}
 				onpick={pickKm}
