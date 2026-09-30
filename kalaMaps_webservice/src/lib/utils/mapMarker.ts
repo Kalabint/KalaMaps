@@ -7,10 +7,12 @@
  * hover: white; its 11 px sit under the cursor's 13 so both read when they coincide.
  * cursor: amber, not the old [255,70,70], which was the live path's own [255,80,80];
  * 13 px against a path capped at 10 px wide.
+ * point: a clicked fix on the track, small and thin-ringed.
  */
 const STYLES = {
-	hover: { fill: [255, 255, 255, 255], px: 11 },
-	cursor: { fill: [255, 196, 0, 255], px: 13 }
+	hover: { fill: [255, 255, 255, 255], px: 11, ring: 3 },
+	cursor: { fill: [255, 196, 0, 255], px: 13, ring: 3 },
+	point: { fill: [255, 255, 255, 255], px: 6, ring: 1.5 }
 } as const;
 
 /** The track line's own vertices sit at z=1; a marker at ground level loses the depth test to it. */
@@ -29,7 +31,7 @@ export function markerLayer(
 		getPosition: (d: { position: [number, number, number] }) => d.position,
 		getFillColor: s.fill,
 		getLineColor: [20, 20, 20, 255],
-		lineWidthMinPixels: 3,
+		lineWidthMinPixels: s.ring,
 		stroked: true,
 		radiusMinPixels: s.px,
 		radiusMaxPixels: s.px,

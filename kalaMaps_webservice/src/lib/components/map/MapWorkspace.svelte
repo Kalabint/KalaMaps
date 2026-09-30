@@ -39,9 +39,10 @@
 		selectPointRoute,
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
-	import { chainFrom, tilePoints } from '$lib/utils/tileTrail';
+	import { tilePoints, tileTrip } from '$lib/utils/tileTrail';
 	import {
 		pulse,
+		pulseLine,
 		ringAt,
 		startPulse,
 		stopPulse,
@@ -378,7 +379,7 @@
 		if (!p.trips.length) {
 			const r = ringAt(p.time);
 			return [
-				markerLayer('point-route-clicked', p.at, 'hover'),
+				markerLayer('point-route-clicked', p.at, 'point'),
 				{
 					id: 'point-route-pulse-ring',
 					type: 'ScatterplotLayer',
@@ -413,10 +414,20 @@
 		return [
 			trips('point-route-pulse-casing', [0, 0, 0], 8),
 			trips('point-route-pulse', [255, 255, 255], 4),
-			markerLayer('point-route-clicked', p.at, 'hover')
+			markerLayer('point-route-clicked', p.at, 'point')
 		];
 	});
-	let deckLayers = $derived([...allLayers, ...pulseLayer]);
+	// The part of the trip the particles have passed, from the tiles, until the track replaces it.
+	let pulseLineLayers = $derived(
+		$pulseLine
+			? trackLineLayers({
+					idPrefix: 'point-route-pending',
+					casingPath: $pulseLine.map((pt) => [pt.lng, pt.lat]),
+					segments: buildTrackSegments($pulseLine)
+				})
+			: []
+	);
+	let deckLayers = $derived([...allLayers, ...pulseLineLayers, ...pulseLayer]);
 	$effect(() => {
 		if (!$pointRouteLoading) stopPulse();
 	});
@@ -483,19 +494,19 @@
 		if ($pointRouteMode) {
 			const target = pointRouteTarget(e?.detail?.feature, trackKeys);
 			if (target) {
-				// Pulse along what the loaded tiles hold of the trip until its track is drawn.
-				const { back, fwd } = chainFrom(
+				// Particles along what the loaded tiles hold of the trip until its track is drawn.
+				const { track, c } = tileTrip(
 					tilePoints(
 						e?.detail?.layer?.state?.tileset?.selectedTiles ?? [],
 						target.deviceId,
 						target.serverId
 					),
-					target.ts,
-					TRIP_GAP_S
+					target.ts * 1000,
+					TRIP_GAP_S * 1000
 				);
 				const at = e?.detail?.coordinate;
-				if (back.length) startPulse(back[0], [back, fwd]);
-				else if (at) startPulse([at[0], at[1]], []);
+				if (track.length) startPulse([track[c].lng, track[c].lat], track, c);
+				else if (at) startPulse([at[0], at[1]], [], 0);
 				void selectPointRoute(target.deviceId, target.serverId, target.ts);
 				return;
 			}

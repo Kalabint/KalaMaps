@@ -3,16 +3,18 @@
  * clicked fix: the part of the trip the tiles already hold, read without a request.
  *
  * Reads deck's binary MVT tile content (loaders.gl, `coordinates: 'local'`: x/y
- * in 0..1 across the tile, y down). The tile keeps one point per device per snap
- * cell, the latest pass, so an older trip on a road driven since has holes here.
+ * in 0..1 across the tile, y down; speed in knots as km_pruned stores it). The
+ * tile keeps one point per device per snap cell, the latest pass, so an older
+ * trip on a road driven since has holes here.
  */
+
+import type { TrackPoint } from '$lib/utils/follow/trackLod';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 
 export interface BinaryTile {
 	index: { x: number; y: number; z: number };
 	content: unknown;
 }
-
-export type TilePoint = { ts: number; at: [number, number] };
 
 interface BinaryColumn {
 	value: ArrayLike<number>;
@@ -32,21 +34,32 @@ function lngLat(x: number, y: number, t: BinaryTile['index']): [number, number] 
 	return [lng, lat];
 }
 
-/** The device's points across `tiles`, ascending by ts (epoch s), one per ts. */
-export function tilePoints(tiles: BinaryTile[], deviceId: number, serverId: string): TilePoint[] {
-	const out: TilePoint[] = [];
+/** The device's points across `tiles`, ascending by ts, one per ts. */
+export function tilePoints(tiles: BinaryTile[], deviceId: number, serverId: string): TrackPoint[] {
+	const out: TrackPoint[] = [];
 	for (const tile of tiles) {
 		const pts = (tile.content as { points?: BinaryPoints } | null)?.points;
-		const dev = pts?.numericProps.deviceid?.value;
-		const ts = pts?.numericProps.timestamp?.value;
+		const num = pts?.numericProps;
+		const dev = num?.deviceid?.value;
+		const ts = num?.timestamp?.value;
 		if (!pts || !dev || !ts) continue;
+		const speed = num.speed?.value;
+		const dir = num.direction?.value;
 		const pos = pts.positions.value;
 		const size = pts.positions.size;
 		const fid = pts.featureIds.value;
 		for (let i = 0; i < dev.length; i++) {
 			if (dev[i] !== deviceId) continue;
 			if (serverId && String(pts.properties[fid[i]]?.server_id ?? '') !== serverId) continue;
-			out.push({ ts: ts[i], at: lngLat(pos[i * size], pos[i * size + 1], tile.index) });
+			const [lng, lat] = lngLat(pos[i * size], pos[i * size + 1], tile.index);
+			out.push({
+				ts: ts[i] * 1000,
+				lat,
+				lng,
+				speed: (speed?.[i] ?? 0) * KNOTS_TO_KMH,
+				course: dir?.[i] ?? 0,
+				alt: 0
+			});
 		}
 	}
 	out.sort((a, b) => a.ts - b.ts);
@@ -55,27 +68,21 @@ export function tilePoints(tiles: BinaryTile[], deviceId: number, serverId: stri
 }
 
 /**
- * From the point nearest `ts`: the points back and forward in time while
- * neighbours are at most `gapS` apart. Both lists start at that point.
+ * From the point nearest `ts` (epoch ms): the run of points whose neighbours are
+ * at most `gapMs` apart, and that point's index in it.
  */
-export function chainFrom(
-	pts: TilePoint[],
+export function tileTrip(
+	pts: TrackPoint[],
 	ts: number,
-	gapS: number
-): { back: [number, number][]; fwd: [number, number][] } {
-	if (!pts.length) return { back: [], fwd: [] };
+	gapMs: number
+): { track: TrackPoint[]; c: number } {
+	if (!pts.length) return { track: [], c: 0 };
 	let c = 0;
 	for (let i = 1; i < pts.length; i++)
 		if (Math.abs(pts[i].ts - ts) < Math.abs(pts[c].ts - ts)) c = i;
 	let lo = c;
 	let hi = c;
-	while (lo > 0 && pts[lo].ts - pts[lo - 1].ts <= gapS) lo--;
-	while (hi < pts.length - 1 && pts[hi + 1].ts - pts[hi].ts <= gapS) hi++;
-	return {
-		back: pts
-			.slice(lo, c + 1)
-			.reverse()
-			.map((p) => p.at),
-		fwd: pts.slice(c, hi + 1).map((p) => p.at)
-	};
+	while (lo > 0 && pts[lo].ts - pts[lo - 1].ts <= gapMs) lo--;
+	while (hi < pts.length - 1 && pts[hi + 1].ts - pts[hi].ts <= gapMs) hi++;
+	return { track: pts.slice(lo, hi + 1), c: c - lo };
 }
