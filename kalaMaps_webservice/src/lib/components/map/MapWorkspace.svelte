@@ -42,13 +42,15 @@
 	import { tilePoints, tileTrip } from '$lib/utils/tileTrail';
 	import {
 		pulse,
-		pulseLine,
 		ringAt,
 		startPulse,
 		stopPulse,
 		TRAIL_MS,
+		RUN_MS,
+		type PulseSegment,
 		type PulseTrip
 	} from '$lib/utils/clickPulse';
+	import { speedColorKmh } from '$lib/utils/colormap';
 	import {
 		buildTrackPointsConfig,
 		pointRouteTarget,
@@ -56,7 +58,7 @@
 		DENSITY_FACTOR,
 		type TrackColor
 	} from '$lib/utils/trackPoints';
-	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { CASING_COLOR, CASING_WIDTH, CORE_WIDTH, trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath } from '$lib/stores/pointRoute';
@@ -417,16 +419,42 @@
 			markerLayer('point-route-clicked', p.at, 'point')
 		];
 	});
-	// The part of the trip the particles have passed, from the tiles, until the track replaces it.
-	let pulseLineLayers = $derived(
-		$pulseLine
-			? trackLineLayers({
-					idPrefix: 'point-route-pending',
-					casingPath: $pulseLine.map((pt) => [pt.lng, pt.lat]),
-					segments: buildTrackSegments($pulseLine)
-				})
-			: []
-	);
+	// The part of the trip the particles have passed, from the tiles, until the track
+	// replaces it: trackLine's casing and core, revealed by time (data fixed per click).
+	let pulseLineLayers = $derived.by(() => {
+		const p = $pulse;
+		if (!p || !p.core.length) return [];
+		const reveal = {
+			type: 'TripsLayer',
+			pickable: false,
+			currentTime: p.reveal,
+			trailLength: RUN_MS,
+			fadeTrail: false,
+			capRounded: true,
+			jointRounded: true,
+			widthUnits: 'pixels'
+		};
+		return [
+			{
+				...reveal,
+				id: 'point-route-pending-casing',
+				data: p.trips,
+				getPath: (d: PulseTrip) => d.path,
+				getTimestamps: (d: PulseTrip) => d.timestamps,
+				getColor: CASING_COLOR,
+				getWidth: CASING_WIDTH
+			},
+			{
+				...reveal,
+				id: 'point-route-pending-core',
+				data: p.core,
+				getPath: (d: PulseSegment) => d.path,
+				getTimestamps: (d: PulseSegment) => d.timestamps,
+				getColor: (d: PulseSegment) => speedColorKmh(d.speed),
+				getWidth: CORE_WIDTH
+			}
+		];
+	});
 	let deckLayers = $derived([...allLayers, ...pulseLineLayers, ...pulseLayer]);
 	$effect(() => {
 		if (!$pointRouteLoading) stopPulse();

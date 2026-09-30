@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { tilePoints, tileTrip, type BinaryTile } from '$lib/utils/tileTrail';
-import { particleTrip, revealedAt, ringAt, RUN_MS } from '$lib/utils/clickPulse';
+import { particleTrip, pulsePaths, ringAt, RUN_MS } from '$lib/utils/clickPulse';
 import type { TrackPoint } from '$lib/utils/follow/trackLod';
 
 /** A binary MVT point table (loaders.gl shape) for one tile. */
@@ -85,19 +85,35 @@ describe('particleTrip', () => {
 	});
 });
 
-describe('revealedAt', () => {
-	// Click at index 2; forward reaches index 3 at 100 ms, 4 at 200 ms; back reaches 1 at 100, 0 at 200.
-	const track = [T(0, 0), T(1, 1), T(2, 2), T(3, 3), T(4, 4)];
-	const times = [0, 100, 200];
+describe('pulsePaths', () => {
+	const track = [T(0, 7), T(1, 7.01), T(2, 7.02), T(3, 7.03), T(4, 7.04)].map((p, i) => ({
+		...p,
+		speed: 10 * i
+	}));
 
-	it('grows both ways from the click, ends at the particle heads', () => {
-		expect(revealedAt(track, 2, times, times, 0).map((p) => p.lng)).toEqual([2, 2, 2]);
-		expect(revealedAt(track, 2, times, times, 150).map((p) => p.lng)).toEqual([0.5, 1, 2, 3, 3.5]);
-		expect(revealedAt(track, 2, times, times, 200).map((p) => p.lng)).toEqual([0, 1, 2, 3, 4]);
+	it('runs the particles both ways from the click and orients each segment outward', () => {
+		const { trips, core } = pulsePaths(track, 2);
+		expect(trips.map((t) => t.path.map((q) => q[0]))).toEqual([
+			[7.02, 7.01, 7],
+			[7.02, 7.03, 7.04]
+		]);
+		expect(core.map((s) => s.path.map((q) => q[0]))).toEqual([
+			[7.01, 7],
+			[7.02, 7.01],
+			[7.02, 7.03],
+			[7.03, 7.04]
+		]);
+		// Each segment's near end is reached first; the ends match the particle times.
+		for (const s of core) expect(s.timestamps[0]).toBeLessThan(s.timestamps[1]);
+		expect(core[1].timestamps[0]).toBe(0);
+		expect(core[3].timestamps[1]).toBeCloseTo(RUN_MS);
+		expect(core.map((s) => s.speed)).toEqual([0, 10, 20, 30]);
 	});
 
-	it('handles a click at the end of the run', () => {
-		expect(revealedAt(track, 4, times, [0], 150).map((p) => p.lng)).toEqual([2.5, 3, 4]);
+	it('has one particle when the click is at an end of the track', () => {
+		const { trips, core } = pulsePaths(track, 0);
+		expect(trips).toHaveLength(1);
+		expect(core).toHaveLength(4);
 	});
 });
 
