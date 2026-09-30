@@ -232,3 +232,15 @@ export function buildFoldGrid(positions: FoldPositionRow[], nBins: number, route
 export function tipLeft(x: number, tw: number, W: number): number {
 	return Math.max(0, Math.min(W - tw, x - tw / 2));
 }
+
+/**
+ * An instant on a fold's y axis, binned the way bp_route_stats.FOLDS bins it:
+ * minutes of the UTC-epoch hour (hour), local hours (day), local days from
+ * Monday 00:00 (week).
+ */
+export function foldAt(t: number, kind: 'hour' | 'day' | 'week'): number {
+	if (kind === 'hour') return ((t / 1000) % 3600) / 60;
+	const d = new Date(t);
+	const h = d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+	return kind === 'day' ? h : ((d.getDay() + 6) % 7) + h / 24;
+}

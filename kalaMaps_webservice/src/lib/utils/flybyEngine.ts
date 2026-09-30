@@ -197,7 +197,7 @@ export function createFlyBy(): FlyByEngine {
 				...s,
 				positionKm: snap.km,
 				speedKmh: fix.kmh,
-				trail: [...s.trail, { km: snap.km, kmh: fix.kmh }]
+				trail: [...s.trail, { km: snap.km, kmh: fix.kmh, t: fix.t }]
 			}));
 		}
 	}

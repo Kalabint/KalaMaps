@@ -42,6 +42,7 @@
 	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
 	import {
 		buildFoldGrid,
+		foldAt,
 		gaussianSmoothMasked,
 		tipLeft,
 		type SpeedPositionRow,
@@ -392,18 +393,28 @@
 	// its own corridor (flybyEngine prices it on every rebuild), so it never goes
 	// through the cache at all.
 	let routeKey = '';
+	let liveCoords: [number, number][] | null = null;
+	let liveGen = 0;
+	$: if (source === 'live' && $fly.coords !== liveCoords) {
+		liveCoords = $fly.coords;
+		liveGen += 1;
+	}
 	$: {
 		const k =
 			source === 'planned'
 				? `planned:${seenEndpointKey}`
 				: source === 'trip' && $pointRouteStats
 					? `trip:${$pointRouteStats.deviceId}:${$pointRouteStats.from}:${$pointRouteStats.to}`
-					: '';
+					: source === 'live'
+						? `live:${liveGen}`
+						: '';
 		if (k !== routeKey) {
+			const rebuilt = k.startsWith('live:') && routeKey.startsWith('live:');
 			routeKey = k;
 			dropPick();
 			abort?.abort();
-			stats = null;
+			// A live rebuild keeps the previous fold on screen until its own arrives.
+			if (!rebuilt) stats = null;
 			statsError = null;
 			statsCache.clear();
 		}
@@ -435,15 +446,20 @@
 		return mode === 'speed' ? `speed:${hour ?? 'all'}` : `fold:${fold}`;
 	}
 
+	/** Route length the shown stats were computed on; the live corridor moves under them. */
+	let statsKm = 0;
+
 	async function requestStats(): Promise<void> {
-		// The live source prices its own corridor on each rebuild; asking again here
-		// would be a second /api/route-stats for the same geometry every 250 m.
-		if (!route || source === 'live') return;
+		// The live source prices its own speed corridor on each rebuild; only a fold
+		// is asked for here.
+		if (!route || (source === 'live' && mode !== 'fold')) return;
 		const key = statsKey();
+		const reqKm = route.distanceKm;
 		const cached = statsCache.get(key);
 		if (cached) {
 			// Mode/hour switch back onto already-fetched params: instant.
 			stats = cached;
+			statsKm = reqKm;
 			statsError = null;
 			return;
 		}
@@ -463,12 +479,18 @@
 				onProgress: (done, total, merged) => {
 					if (!live()) return;
 					progress = { done, total };
-					if (merged) stats = merged as unknown as RouteStatsResponse;
+					if (merged) {
+						stats = merged as unknown as RouteStatsResponse;
+						statsKm = reqKm;
+					}
 				}
 			});
 			if (reqRouteKey === routeKey) {
 				statsCache.set(key, payload as unknown as RouteStatsResponse);
-				if (statsKey() === key) stats = payload as unknown as RouteStatsResponse;
+				if (statsKey() === key) {
+					stats = payload as unknown as RouteStatsResponse;
+					statsKm = reqKm;
+				}
 			}
 		} catch (e) {
 			if (e instanceof DOMException && e.name === 'AbortError') {
@@ -486,7 +508,7 @@
 		if (reqRouteKey !== routeKey || statsKey() !== key) requestStats();
 	}
 
-	$: if (browser && route && source !== 'live') {
+	$: if (browser && route && (source !== 'live' || mode === 'fold')) {
 		// Touch reactive deps so Svelte re-runs this block when they change.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
 		(mode, hour, fold);
@@ -701,7 +723,7 @@
 	// Sections name the stretch a cursor is on; with nothing travelling the
 	// corridor they are unlabelled lines, so they are not drawn.
 	$: panelMode = hasCursor ? windowMode : 'whole';
-	$: speedChart = !!corridor && (source === 'live' || mode === 'speed');
+	$: speedChart = !!corridor && mode === 'speed';
 	$: foldChart = !speedChart && !!stats && stats.mode === 'fold';
 
 	/** The trip's own speed at a distance, for the readout beside the cursor. */
@@ -731,7 +753,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY);
+		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs);
 		drawChart();
 	}
 
@@ -757,7 +779,11 @@
 		openTRCWebSocket();
 	});
 
+	let clockMs = Date.now();
+	const clockTimer = browser ? setInterval(() => (clockMs = Date.now()), 5000) : null;
+
 	onDestroy(() => {
+		if (clockTimer) clearInterval(clockTimer);
 		resizeObs?.disconnect();
 		abort?.abort();
 		fly.destroy();
@@ -792,7 +818,7 @@
 		ctx.fillStyle = '#1e1e1e';
 		ctx.fillRect(0, 0, cssW, cssH);
 
-		const routeKm = route.distanceKm;
+		const routeKm = statsKm || route.distanceKm;
 		// The bake (row flip, turbo, background for an empty bin) is bakeStrip,
 		// shared with the fly-by. The hover tip reads the raw bins either way.
 		const raw = buildFoldGrid(stats.positions, stats.n_bins, routeKm);
@@ -848,6 +874,54 @@
 		ctx.textAlign = 'center';
 		ctx.fillText(axis.title, 0, 0);
 		ctx.restore();
+
+		if (source === 'live' && $fly.corridor) {
+			const kind = stats.fold ?? 'hour';
+			ctx.save();
+			ctx.beginPath();
+			ctx.rect(mL, mT, plotW, plotH);
+			ctx.clip();
+			// The device's own trail at its fix times; a wrap of the fold breaks the line.
+			const pts = $fly.trail.map((p) => [x(p.km), y(foldAt(p.t, kind))] as const);
+			for (const [w, c] of [
+				[4, 'rgba(0,0,0,0.7)'],
+				[2, '#fff']
+			] as const) {
+				ctx.lineWidth = w;
+				ctx.strokeStyle = c;
+				ctx.beginPath();
+				pts.forEach(([px, py], i) => {
+					if (i && Math.abs(py - pts[i - 1][1]) < plotH / 2) ctx.lineTo(px, py);
+					else ctx.moveTo(px, py);
+				});
+				ctx.stroke();
+			}
+			const ny = y(foldAt(clockMs, kind));
+			ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+			ctx.lineWidth = 1;
+			ctx.setLineDash([4, 4]);
+			ctx.beginPath();
+			ctx.moveTo(mL, ny);
+			ctx.lineTo(mL + plotW, ny);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			const nx = x(Math.min($fly.positionKm, routeKm));
+			ctx.fillStyle = '#fff';
+			ctx.strokeStyle = '#000';
+			ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.arc(nx, ny, 5, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.stroke();
+			ctx.restore();
+			const d = new Date(clockMs);
+			const label = `now ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+			ctx.font = '10px sans-serif';
+			ctx.fillStyle = '#fff';
+			ctx.textAlign = 'right';
+			ctx.textBaseline = ny - mT < 14 ? 'top' : 'bottom';
+			ctx.fillText(label, mL + plotW - 4, ny + (ny - mT < 14 ? 3 : -3));
+		}
 
 		// Hover guide: vertical line + km label at the hovered distance.
 		if (hoverKm !== null) {
@@ -1122,50 +1196,48 @@
 		<PointRoutePanel devices={visibleDevices} compact />
 	{/if}
 	<div class="dock-bar" class:compact={$isMobile}>
-		{#if source !== 'live'}
-			<!-- The live corridor is priced by the fly-by's own rebuild, speed mode only. -->
-			<div class="btn-group">
+		<div class="btn-group">
+			<button
+				class="btn"
+				class:active={mode === 'speed'}
+				on:click={() => (mode = 'speed')}
+				title="Speed distribution per position along the route"
+				>{$isMobile ? 'Speed' : 'Speed × distance'}</button
+			>
+			{#each FOLD_BUTTONS as b (b.fold)}
 				<button
 					class="btn"
-					class:active={mode === 'speed'}
-					on:click={() => (mode = 'speed')}
-					title="Speed distribution per position along the route"
-					>{$isMobile ? 'Speed' : 'Speed × distance'}</button
+					class:active={mode === 'fold' && fold === b.fold}
+					on:click={() => ((mode = 'fold'), (fold = b.fold))}
+					title={b.title}>{$isMobile ? b.short : b.label}</button
 				>
-				{#each FOLD_BUTTONS as b (b.fold)}
-					<button
-						class="btn"
-						class:active={mode === 'fold' && fold === b.fold}
-						on:click={() => ((mode = 'fold'), (fold = b.fold))}
-						title={b.title}>{$isMobile ? b.short : b.label}</button
-					>
+			{/each}
+		</div>
+		{#if mode === 'speed' && source !== 'live'}
+			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
+			<select class="hour-select" bind:value={hour} title="Hour filter">
+				<option value={null}>All hours</option>
+				{#each HOURS as h (h)}
+					<option value={h}>{String(h).padStart(2, '0')}:00</option>
 				{/each}
-			</div>
-			{#if mode === 'speed'}
-				<select class="hour-select" bind:value={hour} title="Hour filter">
-					<option value={null}>All hours</option>
-					{#each HOURS as h (h)}
-						<option value={h}>{String(h).padStart(2, '0')}:00</option>
-					{/each}
-				</select>
-				<button
-					class="btn"
-					class:active={smooth}
-					on:click={() => (smooth = !smooth)}
-					title="Gaussian display smoothing (data gaps stay unsmoothed)"
-					>{$isMobile ? 'Smooth' : `Smooth ${smooth ? 'on' : 'off'}`}</button
-				>
-			{:else}
-				<button
-					class="btn"
-					class:active={foldSmooth}
-					on:click={() => (foldSmooth = !foldSmooth)}
-					title="Gaussian display smoothing over one bin, wrapping around the clock (data gaps stay unsmoothed)"
-					>{$isMobile ? 'Smooth' : `Smooth ${foldSmooth ? 'on' : 'off'}`}</button
-				>
-			{/if}
+			</select>
+			<button
+				class="btn"
+				class:active={smooth}
+				on:click={() => (smooth = !smooth)}
+				title="Gaussian display smoothing (data gaps stay unsmoothed)"
+				>{$isMobile ? 'Smooth' : `Smooth ${smooth ? 'on' : 'off'}`}</button
+			>
+		{:else if mode === 'fold'}
+			<button
+				class="btn"
+				class:active={foldSmooth}
+				on:click={() => (foldSmooth = !foldSmooth)}
+				title="Gaussian display smoothing over one bin, wrapping around the clock (data gaps stay unsmoothed)"
+				>{$isMobile ? 'Smooth' : `Smooth ${foldSmooth ? 'on' : 'off'}`}</button
+			>
 		{/if}
-		{#if hasCursor}
+		{#if hasCursor && speedChart}
 			<div class="btn-group">
 				<button
 					class="btn"
@@ -1201,6 +1273,9 @@
 							>
 						{:else if $flyStatus.building}
 							<span class="muted">rebuilding</span>
+						{/if}
+						{#if mode === 'fold' && statsLoading}
+							<span class="muted">loading the fold</span>
 						{/if}
 					</div>
 				{:else}
