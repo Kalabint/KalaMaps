@@ -15,6 +15,7 @@ import { speedColorKmh } from '$lib/utils/colormap';
  * 5.5) leaves 0.25 px and no outline.
  */
 export const CASING_WIDTH = 8;
+export const CASING_COLOR: [number, number, number, number] = [0, 0, 0, 235];
 export const CORE_WIDTH = 5;
 
 /** No history is not slow: a column with n = 0 carries no distribution. */
@@ -62,7 +63,7 @@ export function trackLineLayers(opts: {
 			id: `${idPrefix}-casing`,
 			data: [{ path: casingPath }],
 			getPath: (d: { path: number[][] }) => d.path,
-			getColor: [0, 0, 0, 235],
+			getColor: CASING_COLOR,
 			getWidth: CASING_WIDTH
 		},
 		{

@@ -30,6 +30,7 @@
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { markerLayer } from '$lib/utils/mapMarker';
 	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
 	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
@@ -960,9 +961,6 @@
 		activeCoords && activeCum && markerKm != null
 			? pointAtKm(activeCoords, activeCum, markerKm)
 			: null;
-	// The trip line's own vertices sit at z=1, so a marker at ground level loses
-	// the depth test to it whatever the layer order says.
-	const MARKER_Z = 2;
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, up to the device.
 		// The part ahead is the map's prediction layer.
@@ -984,43 +982,8 @@
 					});
 				})()
 			: []),
-		...(cursorPoint
-			? [
-					{
-						id: 'route-cursor-marker',
-						type: 'ScatterplotLayer',
-						data: [{ position: [cursorPoint[0], cursorPoint[1], MARKER_Z] }],
-						getPosition: (d: { position: [number, number, number] }) => d.position,
-						// Amber, not the old [255,70,70]: that was the live path's own
-						// [255,80,80]. 13 px radius against a path capped at 10 px wide.
-						getFillColor: [255, 196, 0, 255],
-						getLineColor: [20, 20, 20, 255],
-						lineWidthMinPixels: 3,
-						stroked: true,
-						radiusMinPixels: 13,
-						radiusMaxPixels: 13,
-						pickable: false
-					}
-				]
-			: []),
-		...(hoverPoint
-			? [
-					{
-						id: 'route-hover-marker',
-						type: 'ScatterplotLayer',
-						data: [{ position: [hoverPoint[0], hoverPoint[1], MARKER_Z] }],
-						getPosition: (d: { position: [number, number, number] }) => d.position,
-						getFillColor: [255, 255, 255, 255],
-						getLineColor: [20, 20, 20, 255],
-						lineWidthMinPixels: 3,
-						stroked: true,
-						// Under the driven cursor's 13 so both read when they coincide.
-						radiusMinPixels: 11,
-						radiusMaxPixels: 11,
-						pickable: false
-					}
-				]
-			: [])
+		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
+		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];
 </script>
 
