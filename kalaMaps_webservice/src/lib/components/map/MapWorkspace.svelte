@@ -40,7 +40,14 @@
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
 	import { chainFrom, tilePoints } from '$lib/utils/tileTrail';
-	import { pulseDots, startPulse, stopPulse, type PulseDot } from '$lib/utils/clickPulse';
+	import {
+		pulse,
+		ringAt,
+		startPulse,
+		stopPulse,
+		TRAIL_MS,
+		type PulseTrip
+	} from '$lib/utils/clickPulse';
 	import {
 		buildTrackPointsConfig,
 		pointRouteTarget,
@@ -362,25 +369,50 @@
 			: []),
 		...layerConfigs
 	]);
-	let pulseLayer = $derived(
-		$pulseDots.length
-			? [
-					{
-						id: 'point-route-pulse',
-						type: 'ScatterplotLayer',
-						pickable: false,
-						data: $pulseDots,
-						getPosition: (d: PulseDot) => d.position,
-						getFillColor: (d: PulseDot) => [255, 255, 255, Math.round(255 * d.alpha)],
-						getLineColor: (d: PulseDot) => [20, 20, 20, Math.round(220 * d.alpha)],
-						stroked: true,
-						lineWidthMinPixels: 2,
-						radiusMinPixels: 5,
-						radiusMaxPixels: 5
-					}
-				]
-			: []
-	);
+	// Flow particles out from a clicked point while its trip loads (clickPulse.ts):
+	// white over a black casing, so it reads on the light basemap and on a track.
+	let pulseLayer = $derived.by(() => {
+		const p = $pulse;
+		if (!p) return [];
+		if (!p.trips.length) {
+			const r = ringAt(p.time);
+			return [
+				{
+					id: 'point-route-pulse-ring',
+					type: 'ScatterplotLayer',
+					pickable: false,
+					data: [p.at],
+					getPosition: (d: [number, number]) => d,
+					filled: false,
+					stroked: true,
+					getLineColor: [255, 255, 255, Math.round(255 * r.alpha)],
+					lineWidthMinPixels: 3,
+					radiusMinPixels: r.px,
+					radiusMaxPixels: r.px,
+					updateTriggers: { getLineColor: [r.alpha] }
+				}
+			];
+		}
+		const trips = (id: string, color: number[], width: number) => ({
+			id,
+			type: 'TripsLayer',
+			pickable: false,
+			data: p.trips,
+			getPath: (d: PulseTrip) => d.path,
+			getTimestamps: (d: PulseTrip) => d.timestamps,
+			getColor: color,
+			currentTime: p.time,
+			trailLength: TRAIL_MS,
+			fadeTrail: true,
+			widthMinPixels: width,
+			capRounded: true,
+			jointRounded: true
+		});
+		return [
+			trips('point-route-pulse-casing', [0, 0, 0], 8),
+			trips('point-route-pulse', [255, 255, 255], 4)
+		];
+	});
 	let deckLayers = $derived([...allLayers, ...pulseLayer]);
 	$effect(() => {
 		if (!$pointRouteLoading) stopPulse();
@@ -459,7 +491,8 @@
 					TRIP_GAP_S
 				);
 				const at = e?.detail?.coordinate;
-				startPulse(back.length ? [back, fwd] : at ? [[[at[0], at[1]]]] : []);
+				if (back.length) startPulse(back[0], [back, fwd]);
+				else if (at) startPulse([at[0], at[1]], []);
 				void selectPointRoute(target.deviceId, target.serverId, target.ts);
 				return;
 			}

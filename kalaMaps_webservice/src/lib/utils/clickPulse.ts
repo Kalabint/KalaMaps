@@ -1,44 +1,54 @@
 /**
- * Pulses running outward from a clicked point along the paths the map already
- * has, while what was clicked loads: a dot per path every EMIT_MS, each taking
- * RUN_MS to reach the path's end and fading on the way.
+ * Flow particles running outward from a clicked point along the paths the map
+ * already has, while what was clicked loads: one particle per path (TripsLayer:
+ * a head with a fading tail), easing out over RUN_MS, then again. Without a path
+ * a ring grows from the point instead.
  */
 
 import { writable, type Readable } from 'svelte/store';
-import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
+import { cumulativeKm } from '$lib/utils/routeGeometry';
 
-export const EMIT_MS = 450;
-export const RUN_MS = 1300;
+export const RUN_MS = 1800;
+/** Tail length, in ms of the run. */
+export const TRAIL_MS = 700;
+/** One run, the tail running out, and a breath before the next. */
+export const CYCLE_MS = RUN_MS + TRAIL_MS + 300;
+const RING_PX = 22;
 
-export type PulseDot = { position: [number, number]; alpha: number };
-type Path = { coords: [number, number][]; cum: Float64Array };
+export type PulseTrip = { path: [number, number][]; timestamps: number[] };
+export type Pulse = { trips: PulseTrip[]; at: [number, number]; time: number };
 
-/** The dots at `t` ms after the start. A single-point path pulses in place. */
-export function pulseDotsAt(paths: Path[], t: number): PulseDot[] {
-	const out: PulseDot[] = [];
-	for (let k = Math.max(0, Math.floor((t - RUN_MS) / EMIT_MS) + 1); k * EMIT_MS <= t; k++) {
-		const u = (t - k * EMIT_MS) / RUN_MS;
-		for (const p of paths)
-			out.push({ position: pointAtKm(p.coords, p.cum, u * p.cum[p.cum.length - 1]), alpha: 1 - u });
-	}
-	return out;
+/** Vertex times along `coords`, ease-out: the particle leaves fast and settles at the end. */
+export function particleTrip(coords: [number, number][]): PulseTrip {
+	const cum = cumulativeKm(coords);
+	const total = cum[cum.length - 1];
+	return {
+		path: coords,
+		timestamps: Array.from(cum, (km) => (total > 0 ? RUN_MS * (1 - Math.sqrt(1 - km / total)) : 0))
+	};
 }
 
-const dots = writable<PulseDot[]>([]);
-export const pulseDots: Readable<PulseDot[]> = { subscribe: dots.subscribe };
+/** The fallback ring at cycle time `time`: radius in px and opacity. */
+export function ringAt(time: number): { px: number; alpha: number } {
+	const u = Math.min(1, time / RUN_MS);
+	return { px: 4 + (RING_PX - 4) * (1 - (1 - u) ** 2), alpha: 1 - u };
+}
+
+const state = writable<Pulse | null>(null);
+export const pulse: Readable<Pulse | null> = { subscribe: state.subscribe };
 
 let raf = 0;
 
-/** Pulse from the paths' shared first point along each; replaces a running pulse. */
-export function startPulse(paths: [number, number][][]): void {
+/**
+ * Particles from `at` along each path (each starting at `at`); replaces a
+ * running pulse. Paths under two points leave the ring.
+ */
+export function startPulse(at: [number, number], paths: [number, number][][]): void {
 	stopPulse();
-	const ps = paths
-		.filter((c) => c.length > 0)
-		.map((coords) => ({ coords, cum: cumulativeKm(coords) }));
-	if (!ps.length) return;
+	const trips = paths.filter((c) => c.length > 1).map(particleTrip);
 	const start = performance.now();
 	const frame = () => {
-		dots.set(pulseDotsAt(ps, performance.now() - start));
+		state.set({ trips, at, time: (performance.now() - start) % CYCLE_MS });
 		raf = requestAnimationFrame(frame);
 	};
 	frame();
@@ -47,5 +57,5 @@ export function startPulse(paths: [number, number][][]): void {
 export function stopPulse(): void {
 	if (raf) cancelAnimationFrame(raf);
 	raf = 0;
-	dots.set([]);
+	state.set(null);
 }

@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { chainFrom, tilePoints, type BinaryTile, type TilePoint } from '$lib/utils/tileTrail';
-import { pulseDotsAt, EMIT_MS, RUN_MS } from '$lib/utils/clickPulse';
-import { cumulativeKm } from '$lib/utils/routeGeometry';
+import { particleTrip, ringAt, RUN_MS } from '$lib/utils/clickPulse';
 
 /** A binary MVT point table (loaders.gl shape) for one tile. */
 function tile(
@@ -59,27 +58,26 @@ describe('chainFrom', () => {
 	});
 });
 
-describe('pulseDotsAt', () => {
-	const path = (coords: [number, number][]) => ({ coords, cum: cumulativeKm(coords) });
-	const line = path([
-		[7, 47],
-		[7.1, 47]
-	]);
-
-	it('emits a dot per path every EMIT_MS, each running out over RUN_MS and fading', () => {
-		expect(pulseDotsAt([line], 0)).toEqual([{ position: [7, 47], alpha: 1 }]);
-		const mid = pulseDotsAt([line], RUN_MS / 2);
-		const first = mid[0];
-		expect(first.position[0]).toBeCloseTo(7.05, 3);
-		expect(first.alpha).toBeCloseTo(0.5);
-		expect(mid).toHaveLength(Math.floor(RUN_MS / 2 / EMIT_MS) + 1);
-		// Past RUN_MS the first pulse is gone.
-		expect(pulseDotsAt([line], RUN_MS + 1).every((d) => d.alpha < 1)).toBe(true);
-		expect(pulseDotsAt([line], RUN_MS + 1).length).toBe(Math.floor(RUN_MS / EMIT_MS));
+describe('particleTrip', () => {
+	it('times the vertices ease-out over RUN_MS: fast away from the click, slow at the end', () => {
+		const t = particleTrip([
+			[7, 47],
+			[7.05, 47],
+			[7.1, 47]
+		]).timestamps;
+		expect(t[0]).toBe(0);
+		expect(t[2]).toBeCloseTo(RUN_MS);
+		// Half the distance is reached after 1 - sqrt(0.5) = 29% of the run.
+		expect(t[1] / RUN_MS).toBeCloseTo(1 - Math.SQRT1_2, 3);
 	});
+});
 
-	it('pulses a single point in place', () => {
-		const dots = pulseDotsAt([path([[7, 47]])], RUN_MS / 2);
-		expect(dots.every((d) => d.position[0] === 7 && d.position[1] === 47)).toBe(true);
+describe('ringAt', () => {
+	it('grows and fades over the run, then stays gone', () => {
+		expect(ringAt(0)).toEqual({ px: 4, alpha: 1 });
+		const mid = ringAt(RUN_MS / 2);
+		expect(mid.px).toBeGreaterThan(4);
+		expect(mid.alpha).toBeCloseTo(0.5);
+		expect(ringAt(RUN_MS + 100).alpha).toBe(0);
 	});
 });

@@ -3,7 +3,7 @@
 	import type maplibregl from 'maplibre-gl';
 	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
-	import { MVTLayer, TileLayer, H3HexagonLayer } from '@deck.gl/geo-layers';
+	import { MVTLayer, TileLayer, H3HexagonLayer, TripsLayer } from '@deck.gl/geo-layers';
 	// Import specific layer types we need
 	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
@@ -178,6 +178,9 @@
 
 			case 'PathLayer':
 				return new PathLayer({ ...commonProps, ...config, ...pickOverride });
+
+			case 'TripsLayer':
+				return new TripsLayer({ ...commonProps, ...config, ...pickOverride });
 
 			// TileLayer wrapping H3HexagonLayer — server returns [{h3_index, n, p50, mean_speed}] JSON,
 			// DeckGL computes hex boundaries client-side (no PostGIS geometry needed).
