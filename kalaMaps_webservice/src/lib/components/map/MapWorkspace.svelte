@@ -33,7 +33,14 @@
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
-	import { clearPointRoute, selectPointRoute } from '$lib/stores/pointRoute';
+	import {
+		clearPointRoute,
+		pointRouteLoading,
+		selectPointRoute,
+		TRIP_GAP_S
+	} from '$lib/stores/pointRoute';
+	import { chainFrom, tilePoints } from '$lib/utils/tileTrail';
+	import { pulseDots, startPulse, stopPulse, type PulseDot } from '$lib/utils/clickPulse';
 	import {
 		buildTrackPointsConfig,
 		pointRouteTarget,
@@ -355,6 +362,30 @@
 			: []),
 		...layerConfigs
 	]);
+	let pulseLayer = $derived(
+		$pulseDots.length
+			? [
+					{
+						id: 'point-route-pulse',
+						type: 'ScatterplotLayer',
+						pickable: false,
+						data: $pulseDots,
+						getPosition: (d: PulseDot) => d.position,
+						getFillColor: (d: PulseDot) => [255, 255, 255, Math.round(255 * d.alpha)],
+						getLineColor: (d: PulseDot) => [20, 20, 20, Math.round(220 * d.alpha)],
+						stroked: true,
+						lineWidthMinPixels: 2,
+						radiusMinPixels: 5,
+						radiusMaxPixels: 5
+					}
+				]
+			: []
+	);
+	let deckLayers = $derived([...allLayers, ...pulseLayer]);
+	$effect(() => {
+		if (!$pointRouteLoading) stopPulse();
+	});
+	$effect(() => stopPulse);
 
 	// ── Live follow session ──────────────────────────────────────────────────────
 	// The camera that flies to a followed device is the ViewportManager's, fed from
@@ -417,6 +448,18 @@
 		if ($pointRouteMode) {
 			const target = pointRouteTarget(e?.detail?.feature, trackKeys);
 			if (target) {
+				// Pulse along what the loaded tiles hold of the trip until its track is drawn.
+				const { back, fwd } = chainFrom(
+					tilePoints(
+						e?.detail?.layer?.state?.tileset?.selectedTiles ?? [],
+						target.deviceId,
+						target.serverId
+					),
+					target.ts,
+					TRIP_GAP_S
+				);
+				const at = e?.detail?.coordinate;
+				startPulse(back.length ? [back, fwd] : at ? [[[at[0], at[1]]]] : []);
 				void selectPointRoute(target.deviceId, target.serverId, target.ts);
 				return;
 			}
@@ -490,7 +533,7 @@
 		{#if m}
 			<DeckGLOverlay
 				map={m}
-				layerConfigs={allLayers}
+				layerConfigs={deckLayers}
 				picking={pick}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 				on:featureClick={onDeckFeatureClick}

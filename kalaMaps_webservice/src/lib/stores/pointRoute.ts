@@ -53,7 +53,7 @@ export const pointRouteLoading = writable(false);
 export const pointRouteError = writable<string | null>(null);
 
 /** A gap this long ends a trip (a stop, not a pause at a light). */
-const TRIP_GAP_S = 15 * 60;
+export const TRIP_GAP_S = 15 * 60;
 /**
  * "Finest tier, whatever the ladder is" — resolvePrunedTier picks the finest
  * tier whose min_zoom <= zoom, so this tracks a re-tiering without an edit here.
