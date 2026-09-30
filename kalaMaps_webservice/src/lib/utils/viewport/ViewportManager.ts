@@ -32,6 +32,9 @@ const WHEEL_YIELD_MS = 250;
 // the wrong move — it would pan across half the world, and at high playback speed
 // the target outruns the pan anyway. Snap instead.
 const SNAP_VIEWPORTS = 1.5;
+// Time constant (s) of the eased change when setFollowFocus moves the target's
+// screen height.
+const FOCUS_EASE_S = 0.4;
 
 enum ViewportState {
 	IDLE,
@@ -101,6 +104,8 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
+	private focusY = 0.5; // target's screen height while following, fraction of the canvas from the top
+	private focusYNow = 0.5; // applied value, eased toward focusY
 
 	// ── Follow session ──────────────────────────────────────────────────────
 	private engine = new FollowEngine(); // live buffer for pushFix-fed sessions
@@ -187,6 +192,12 @@ export class ViewportManager {
 		this.state = ViewportState.FOLLOWING;
 		this.pendingEngageZoom = engageZoomMin ?? this.opts.engageZoomMin;
 		this.followRaf = requestAnimationFrame(this.followTick);
+	}
+
+	/** Screen height, as a fraction of the canvas from the top, where the follow target sits
+	 *  while the map is pitched past TILT_ROTATION_THRESHOLD; 0.5 below it. */
+	public setFollowFocus(y: number): void {
+		this.focusY = y;
 	}
 
 	/** End the follow session: stop the loop, drop buffers, release transitions. */
@@ -310,10 +321,18 @@ export class ViewportManager {
 
 		// Engage/resume: ease onto the target — unless it is off-leash, in which case
 		// snap (recenter stays closed and the tight follow below lands on it directly).
-		let snapZoom: number | undefined;
-		if (resuming) snapZoom = this.openRecenter(target, now);
+		const focus = pitch > TILT_ROTATION_THRESHOLD ? this.focusY : 0.5;
+		this.focusYNow = resuming
+			? focus
+			: this.focusYNow +
+				(focus - this.focusYNow) *
+					(1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S));
+		const aim = this.aimAt(target, bearing);
 
-		const frame = this.recenter.step({ lng: target.longitude, lat: target.latitude }, now);
+		let snapZoom: number | undefined;
+		if (resuming) snapZoom = this.openRecenter(aim, now);
+
+		const frame = this.recenter.step(aim, now);
 		this.driveFollow(
 			frame
 				? {
@@ -323,12 +342,35 @@ export class ViewportManager {
 						...(bearing !== undefined ? { bearing } : {})
 					}
 				: {
-						longitude: target.longitude,
-						latitude: target.latitude,
+						longitude: aim.lng,
+						latitude: aim.lat,
 						...(bearing !== undefined ? { bearing } : {}),
 						...(snapZoom !== undefined ? { zoom: snapZoom } : {})
 					}
 		);
+	}
+
+	/**
+	 * Camera centre that puts the target at focusYNow of the canvas height. The offset
+	 * is the ground vector between the canvas centre and that height in the current
+	 * camera, rotated to `bearing` when this frame sets one, so it follows pitch, zoom
+	 * and bearing.
+	 */
+	private aimAt(target: FollowSample, bearing?: number): { lng: number; lat: number } {
+		const aim = { lng: target.longitude, lat: target.latitude };
+		if (Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
+		const { clientWidth: w, clientHeight: h } = this.map.getCanvas();
+		if (!w || !h) return aim;
+		const c = this.map.unproject([w / 2, h / 2]);
+		const f = this.map.unproject([w / 2, h * this.focusYNow]);
+		const k = Math.cos((aim.lat * Math.PI) / 180);
+		let e = (c.lng - f.lng) * k,
+			n = c.lat - f.lat;
+		if (bearing !== undefined) {
+			const d = ((bearing - this.map.getBearing()) * Math.PI) / 180;
+			[e, n] = [e * Math.cos(d) + n * Math.sin(d), n * Math.cos(d) - e * Math.sin(d)];
+		}
+		return { lng: aim.lng + e / k, lat: aim.lat + n };
 	}
 
 	/**
@@ -339,7 +381,7 @@ export class ViewportManager {
 	 * the store zoom is only written by deliberate changes (initial/user), so it stays
 	 * the stable zoom to return to across rapid device switches.
 	 */
-	private openRecenter(target: FollowSample, now: number): number | undefined {
+	private openRecenter(dest: { lng: number; lat: number }, now: number): number | undefined {
 		let targetZoom = (get(viewStateStore) as ViewState).zoom;
 		// Engage-once zoom floor (per-consumer option): applied on the session's first
 		// recenter only — gesture resumes keep the user's chosen zoom.
@@ -355,8 +397,6 @@ export class ViewportManager {
 			zoom: this.map.getZoom(),
 			heightPx: this.map.getCanvas().clientHeight || 600
 		};
-		const dest = { lng: target.longitude, lat: target.latitude };
-
 		if (isOffLeash(camera, dest, SNAP_VIEWPORTS)) {
 			this.recenter.cancel();
 			return targetZoom;
