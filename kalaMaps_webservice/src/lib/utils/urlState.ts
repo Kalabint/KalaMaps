@@ -13,7 +13,17 @@ import { replaceState } from '$app/navigation';
 export const URL_KEYS = {
 	/** Map camera, every map page. */
 	camera: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
-	/** One recorded trip: route-analysis and trip-replay read and write the same three. */
+	/**
+	 * One recorded trip, and the DEVICE SELECTION with it: route-analysis,
+	 * trip-replay and the statistics hub all read and write `device` here, so
+	 * one selection is shared by every page that has a device subject. `from`/`to`
+	 * are the trip window and are written only by the two pages that load one.
+	 *
+	 * `device` must NOT be cleared as a side effect of dropping a trip: doing so
+	 * made a device chosen on one page vanish from the URL on the next, so
+	 * arriving anywhere else lost the selection. A page that has no device writes
+	 * neither key; the value is the deviceRefKey token everywhere.
+	 */
 	trip: ['device', 'from', 'to'],
 	/** Route-analysis's filter bar. */
 	analysis: ['src', 'dev', 'period']

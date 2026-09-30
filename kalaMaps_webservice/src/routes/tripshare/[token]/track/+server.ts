@@ -142,10 +142,10 @@ export async function GET(event: RequestEvent) {
 		logger.debug(
 			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${zoom})`
 		);
-		// Trip distance for the WHOLE share window (not this LOD sub-request) from the
-		// odometer, so the client shows one stable, accurate figure instead of a haversine
-		// sum over the loaded points that shrinks as you zoom out. Same value on every
-		// response for a fixed window; grows with `now` for a live one. ~4 ms, best-effort:
+		// Trip distance for the WHOLE share window (not this LOD sub-request) as the
+		// full-detail track sum, so the client shows one stable figure instead of a
+		// haversine sum over the loaded points that shrinks as you zoom out. Same value on
+		// every response for a fixed window; grows with `now` for a live one. Best-effort:
 		// a failure here must not fail the track load.
 		let distanceKm: number | null = null;
 		try {

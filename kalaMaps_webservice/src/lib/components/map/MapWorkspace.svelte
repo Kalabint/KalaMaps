@@ -33,7 +33,24 @@
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { searchQuery, filterDevices } from '$lib/stores/search';
 	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
-	import { clearPointRoute, selectPointRoute } from '$lib/stores/pointRoute';
+	import {
+		clearPointRoute,
+		pointRouteLoading,
+		selectPointRoute,
+		TRIP_GAP_S
+	} from '$lib/stores/pointRoute';
+	import { tilePoints, tileTrip } from '$lib/utils/tileTrail';
+	import {
+		pulse,
+		ringAt,
+		startPulse,
+		stopPulse,
+		TRAIL_MS,
+		RUN_MS,
+		type PulseSegment,
+		type PulseTrip
+	} from '$lib/utils/clickPulse';
+	import { speedColorKmh } from '$lib/utils/colormap';
 	import {
 		buildTrackPointsConfig,
 		pointRouteTarget,
@@ -41,7 +58,8 @@
 		DENSITY_FACTOR,
 		type TrackColor
 	} from '$lib/utils/trackPoints';
-	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { CASING_COLOR, CASING_WIDTH, CORE_WIDTH, trackLineLayers } from '$lib/utils/trackLine';
+	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath } from '$lib/stores/pointRoute';
 	import { browser } from '$app/environment';
@@ -355,6 +373,93 @@
 			: []),
 		...layerConfigs
 	]);
+	// Flow particles out from a clicked point while its trip loads (clickPulse.ts):
+	// white over a black casing, so it reads on the light basemap and on a track.
+	let pulseLayer = $derived.by(() => {
+		const p = $pulse;
+		if (!p) return [];
+		if (!p.trips.length) {
+			const r = ringAt(p.time);
+			return [
+				markerLayer('point-route-clicked', p.at, 'point'),
+				{
+					id: 'point-route-pulse-ring',
+					type: 'ScatterplotLayer',
+					pickable: false,
+					data: [p.at],
+					getPosition: (d: [number, number]) => d,
+					filled: false,
+					stroked: true,
+					getLineColor: [255, 255, 255, Math.round(255 * r.alpha)],
+					lineWidthMinPixels: 3,
+					radiusMinPixels: r.px,
+					radiusMaxPixels: r.px,
+					updateTriggers: { getLineColor: [r.alpha] }
+				}
+			];
+		}
+		const trips = (id: string, color: number[], width: number) => ({
+			id,
+			type: 'TripsLayer',
+			pickable: false,
+			data: p.trips,
+			getPath: (d: PulseTrip) => d.path,
+			getTimestamps: (d: PulseTrip) => d.timestamps,
+			getColor: color,
+			currentTime: p.time,
+			trailLength: TRAIL_MS,
+			fadeTrail: true,
+			widthMinPixels: width,
+			capRounded: true,
+			jointRounded: true
+		});
+		return [
+			trips('point-route-pulse-casing', [0, 0, 0], 8),
+			trips('point-route-pulse', [255, 255, 255], 4),
+			markerLayer('point-route-clicked', p.at, 'point')
+		];
+	});
+	// The part of the trip the particles have passed, from the tiles, until the track
+	// replaces it: trackLine's casing and core, revealed by time (data fixed per click).
+	let pulseLineLayers = $derived.by(() => {
+		const p = $pulse;
+		if (!p || !p.core.length) return [];
+		const reveal = {
+			type: 'TripsLayer',
+			pickable: false,
+			currentTime: p.reveal,
+			trailLength: RUN_MS,
+			fadeTrail: false,
+			capRounded: true,
+			jointRounded: true,
+			widthUnits: 'pixels'
+		};
+		return [
+			{
+				...reveal,
+				id: 'point-route-pending-casing',
+				data: p.trips,
+				getPath: (d: PulseTrip) => d.path,
+				getTimestamps: (d: PulseTrip) => d.timestamps,
+				getColor: CASING_COLOR,
+				getWidth: CASING_WIDTH
+			},
+			{
+				...reveal,
+				id: 'point-route-pending-core',
+				data: p.core,
+				getPath: (d: PulseSegment) => d.path,
+				getTimestamps: (d: PulseSegment) => d.timestamps,
+				getColor: (d: PulseSegment) => speedColorKmh(d.speed),
+				getWidth: CORE_WIDTH
+			}
+		];
+	});
+	let deckLayers = $derived([...allLayers, ...pulseLineLayers, ...pulseLayer]);
+	$effect(() => {
+		if (!$pointRouteLoading) stopPulse();
+	});
+	$effect(() => stopPulse);
 
 	// ── Live follow session ──────────────────────────────────────────────────────
 	// The camera that flies to a followed device is the ViewportManager's, fed from
@@ -417,6 +522,19 @@
 		if ($pointRouteMode) {
 			const target = pointRouteTarget(e?.detail?.feature, trackKeys);
 			if (target) {
+				// Particles along what the loaded tiles hold of the trip until its track is drawn.
+				const { track, c } = tileTrip(
+					tilePoints(
+						e?.detail?.layer?.state?.tileset?.selectedTiles ?? [],
+						target.deviceId,
+						target.serverId
+					),
+					target.ts * 1000,
+					TRIP_GAP_S * 1000
+				);
+				const at = e?.detail?.coordinate;
+				if (track.length) startPulse([track[c].lng, track[c].lat], track, c);
+				else if (at) startPulse([at[0], at[1]], [], 0);
 				void selectPointRoute(target.deviceId, target.serverId, target.ts);
 				return;
 			}
@@ -490,7 +608,7 @@
 		{#if m}
 			<DeckGLOverlay
 				map={m}
-				layerConfigs={allLayers}
+				layerConfigs={deckLayers}
 				picking={pick}
 				on:click={(e) => handleMapClick(e.detail.info, e.detail.event)}
 				on:featureClick={onDeckFeatureClick}

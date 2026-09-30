@@ -13,13 +13,19 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 vi.mock('$lib/server/devices', () => ({
 	importDevicesForUser: vi.fn()
 }));
+// Same for the prefs write; the Traccar->prefs mapping is covered by userPrefs.test.ts.
+vi.mock('$lib/server/userPrefs', () => ({
+	setUserPrefs: vi.fn()
+}));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from '$lib/server/devices';
+import { setUserPrefs } from '$lib/server/userPrefs';
 import { syncServerUsers } from '../../../src/lib/server/users';
 
 const kmQueryMock = vi.mocked(kmQuery);
 const importMock = vi.mocked(importDevicesForUser);
+const prefsMock = vi.mocked(setUserPrefs);
 
 function flat(sql: string): string {
 	return sql.replace(/\s+/g, ' ').trim();
@@ -62,6 +68,7 @@ function stubTraccar(opts: {
 beforeEach(() => {
 	kmQueryMock.mockReset();
 	importMock.mockReset();
+	prefsMock.mockReset();
 	kmQueryMock.mockResolvedValue({ rowCount: 1, rows: [{ id: '10', created: true }] } as never);
 	importMock.mockResolvedValue(undefined as never);
 });
@@ -155,6 +162,28 @@ describe('syncServerUsers (roster provisioning)', () => {
 		expect(r.users).toBe(1);
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 		expect((paramsOf(0) as unknown[])[6]).toBe('7'); // oidc_sub of the real user only
+	});
+
+	it('writes each provisioned user the prefs their roster entry carries', async () => {
+		stubTraccar({
+			users: res([
+				{
+					id: 7,
+					name: 'Bob',
+					latitude: 46.95,
+					longitude: 7.45,
+					zoom: 13,
+					attributes: { deviceSecondary: 'model' }
+				}
+			])
+		});
+
+		await syncServerUsers('srv1', 'http://t/api', 'tok', 'https://idp', false);
+
+		expect(prefsMock).toHaveBeenCalledWith(10, {
+			mapDefault: { latitude: 46.95, longitude: 7.45, zoom: 13 },
+			deviceSecondary: 'model'
+		});
 	});
 
 	it('imports grants per user; a failed device fetch counts a grantError without aborting', async () => {

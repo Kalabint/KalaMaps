@@ -1,0 +1,241 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// queryPulseCellDiscovery reaches kalamaps_db only through kmQueryLong. The
+// set-diff arithmetic runs in Postgres (NOT IN against a unioned array), so a
+// mock cannot exercise it — instead this asserts the WIRING: the window
+// boundaries (today / week / prior week) it computes and hands to SQL as
+// params, mirroring devices.test.ts's kmQuery mock pattern.
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQueryLong: vi.fn()
+}));
+
+import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
+import {
+	isoDate,
+	nextLocalDay,
+	zonedMidnight,
+	pulseDayLabels,
+	queryPulseCellDiscovery,
+	SEQ_CTE,
+	PULSE_DAYS_SQL,
+	PULSE_TRIPS_SQL,
+	PULSE_SERIES_SQL
+} from '$lib/server/storage/pulse';
+
+const kmQueryLongMock = vi.mocked(kmQueryLong);
+
+// The timezone helpers decide where "today" starts and ends. A wrong answer is
+// invisible in the aggregate (the numbers still sum correctly) but shifts a
+// whole day of activity across the midnight boundary, so they are pinned here
+// against known DST transitions rather than trusted.
+
+const ZRH = 'Europe/Zurich';
+const NY = 'America/New_York';
+const KATH = 'Asia/Kathmandu'; // UTC+05:45, a 45-minute offset
+const UTC = 'UTC';
+
+describe('isoDate', () => {
+	it('reports the calendar date as seen in the zone, not the UTC one', () => {
+		// 23:30 UTC is already the next day in Zurich (UTC+2 in summer).
+		const at = new Date('2026-09-26T23:30:00Z');
+		expect(isoDate(UTC, at)).toBe('2026-09-26');
+		expect(isoDate(ZRH, at)).toBe('2026-09-27');
+		// New York is UTC-4, so the same instant is still the previous day there.
+		expect(isoDate(NY, at)).toBe('2026-09-26');
+	});
+
+	it('handles a zone with a non-hour offset', () => {
+		// Kathmandu is UTC+05:45, so the local day flips at 18:15Z, not on the
+		// hour — a zone whose boundary no whole-hour offset can express.
+		expect(isoDate(KATH, new Date('2026-09-26T18:10:00Z'))).toBe('2026-09-26');
+		expect(isoDate(KATH, new Date('2026-09-26T18:20:00Z'))).toBe('2026-09-27');
+	});
+});
+
+describe('nextLocalDay', () => {
+	it('advances the calendar by one, across a month and a year boundary', () => {
+		expect(nextLocalDay(ZRH, '2026-09-26')).toBe('2026-09-27');
+		expect(nextLocalDay(ZRH, '2026-09-30')).toBe('2026-10-01');
+		expect(nextLocalDay(ZRH, '2026-12-31')).toBe('2027-01-01');
+		expect(nextLocalDay(ZRH, '2028-02-28')).toBe('2028-02-29'); // leap year
+	});
+
+	it('advances one day across a DST transition, never zero and never two', () => {
+		// Zurich springs forward 2026-03-29 and falls back 2026-10-25.
+		expect(nextLocalDay(ZRH, '2026-03-28')).toBe('2026-03-29');
+		expect(nextLocalDay(ZRH, '2026-03-29')).toBe('2026-03-30');
+		expect(nextLocalDay(ZRH, '2026-10-24')).toBe('2026-10-25');
+		expect(nextLocalDay(ZRH, '2026-10-25')).toBe('2026-10-26');
+	});
+});
+
+describe('zonedMidnight', () => {
+	it('is the instant local midnight in the zone', () => {
+		const m = zonedMidnight(ZRH, '2026-09-26')!;
+		expect(m.toISOString()).toBe('2026-09-25T22:00:00.000Z'); // CEST = UTC+2
+		expect(isoDate(ZRH, m)).toBe('2026-09-26');
+		// One minute before local midnight is still the day before.
+		expect(isoDate(ZRH, new Date(m.getTime() - 60_000))).toBe('2026-09-25');
+	});
+
+	it('is UTC midnight in a UTC zone', () => {
+		expect(zonedMidnight(UTC, '2026-09-26')!.toISOString()).toBe('2026-09-26T00:00:00.000Z');
+	});
+
+	it('handles a 45-minute offset', () => {
+		expect(zonedMidnight(KATH, '2026-09-26')!.toISOString()).toBe('2026-09-25T18:15:00.000Z');
+	});
+
+	it('handles a negative half-hour offset', () => {
+		expect(zonedMidnight('Asia/Kolkata', '2026-09-26')!.toISOString()).toBe(
+			'2026-09-25T18:30:00.000Z'
+		);
+		expect(zonedMidnight('America/St_Johns', '2026-09-26')!.toISOString()).toBe(
+			'2026-09-26T02:30:00.000Z'
+		);
+	});
+
+	it('lands on the correct offset either side of a DST transition', () => {
+		// Zurich is UTC+2 before 2026-10-25 and UTC+1 after it.
+		expect(zonedMidnight(ZRH, '2026-10-24')!.toISOString()).toBe('2026-10-23T22:00:00.000Z');
+		expect(zonedMidnight(ZRH, '2026-10-25')!.toISOString()).toBe('2026-10-24T22:00:00.000Z');
+		expect(zonedMidnight(ZRH, '2026-10-26')!.toISOString()).toBe('2026-10-25T23:00:00.000Z');
+		// And on the spring-forward day. Zurich's 2026 transition is at 02:00
+		// local, so 2026-03-29 has no 00:00-02:00 local and its midnight is
+		// still 23:00Z on the 28th.
+		expect(zonedMidnight(ZRH, '2026-03-28')!.toISOString()).toBe('2026-03-27T23:00:00.000Z');
+		expect(zonedMidnight(ZRH, '2026-03-29')!.toISOString()).toBe('2026-03-28T23:00:00.000Z');
+		expect(zonedMidnight(ZRH, '2026-03-30')!.toISOString()).toBe('2026-03-29T22:00:00.000Z');
+	});
+
+	it('rejects a malformed label rather than guessing', () => {
+		expect(zonedMidnight(ZRH, 'not-a-date')).toBeNull();
+		expect(zonedMidnight(ZRH, '2026-9-6')).toBeNull();
+		expect(zonedMidnight(ZRH, '')).toBeNull();
+	});
+});
+
+describe('pulseDayLabels', () => {
+	it('spans exactly the days the window covers, inclusive of both ends', () => {
+		const from = zonedMidnight(ZRH, '2026-09-20')!;
+		const to = zonedMidnight(ZRH, '2026-09-27')!;
+		expect(pulseDayLabels(ZRH, from, to)).toEqual([
+			'2026-09-20',
+			'2026-09-21',
+			'2026-09-22',
+			'2026-09-23',
+			'2026-09-24',
+			'2026-09-25',
+			'2026-09-26'
+		]);
+	});
+
+	it('includes a single day when the window is one day wide', () => {
+		const d = zonedMidnight(ZRH, '2026-09-26')!;
+		expect(pulseDayLabels(ZRH, d, zonedMidnight(ZRH, '2026-09-27')!)).toEqual(['2026-09-26']);
+	});
+
+	it('stays contiguous across a DST transition', () => {
+		const from = zonedMidnight(ZRH, '2026-10-23')!;
+		const to = zonedMidnight(ZRH, '2026-10-27')!;
+		const labels = pulseDayLabels(ZRH, from, to);
+		expect(labels).toEqual(['2026-10-23', '2026-10-24', '2026-10-25', '2026-10-26']);
+		// Each consecutive pair must be exactly one calendar day.
+		for (let i = 1; i < labels.length; i++) {
+			expect(nextLocalDay(ZRH, labels[i - 1])).toBe(labels[i]);
+		}
+	});
+
+	it('stays contiguous across a spring-forward transition', () => {
+		const from = zonedMidnight(ZRH, '2026-03-28')!;
+		const to = zonedMidnight(ZRH, '2026-03-31')!;
+		const labels = pulseDayLabels(ZRH, from, to);
+		expect(labels).toEqual(['2026-03-28', '2026-03-29', '2026-03-30']);
+	});
+});
+
+// Postgres binds and type-checks the parameter list across the WHOLE statement,
+// so a gap in the numbering is a RUNTIME failure, not a compile one: the page
+// 500s with "could not determine data type of parameter $n" and only for the
+// query with the gap. Both statements embed the same SEQ_CTE and share $1-$6,
+// so each tail must continue the run without skipping. This is the one that
+// actually broke: queryPulseTrips passed MOVING_KMH as $7 while using $8/$9.
+describe('pulse SQL parameter numbering', () => {
+	/** Every $n referenced, as integers. */
+	function params(sql: string): number[] {
+		return [...sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1]));
+	}
+
+	it('references $1-$6 and no higher, so the shared CTE is the only owner', () => {
+		expect([...new Set(params(SEQ_CTE))].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+	});
+
+	it.each([
+		// PULSE_DAYS_SQL now folds a trip count in (the `trips` field pulse.ts
+		// declares must actually be populated), so it shares MIN_TRIP_M/MIN_TRIP_KMH
+		// with PULSE_TRIPS_SQL's own movement gate — $8/$9 here, $7/$8 there.
+		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 9],
+		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7]
+	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
+		const used = [...new Set(params(sql))].sort((a, b) => a - b);
+		// Contiguous from 1: a missing $n is exactly the 500 above.
+		expect(used).toEqual(Array.from({ length: expectedMax }, (_, i) => i + 1));
+	});
+
+	it('leaves the shared CTE intact in both statements, byte for byte', () => {
+		// The tails must not re-derive the CTE: a second, edited copy is how
+		// the two queries would drift apart silently.
+		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
+			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
+		}
+	});
+
+	it('returns each trip\'s own end instant, not a duration the client re-adds', () => {
+		// The map fetches geometry for [startedAt, endedAt], so this is a real
+		// output column, not something to reconstruct from startedAt+durationS.
+		// Re-adding the duration would drift by however long the last gap ran
+		// (a trip can END hours before the day does).
+		expect(PULSE_TRIPS_SQL).toMatch(/extract\(epoch FROM ended_at\)\s*\*\s*1000\)\s*::float8 AS ended_at/);
+		// duration_s must stay derived from the same two columns, or the two
+		// figures can disagree on the same row.
+		expect(PULSE_TRIPS_SQL).toMatch(/EXTRACT\(EPOCH FROM \(ended_at - started_at\)\)/);
+	});
+});
+
+describe('queryPulseCellDiscovery', () => {
+	beforeEach(() => {
+		kmQueryLongMock.mockReset();
+		kmQueryLongMock.mockResolvedValue({
+			rows: [{ new_today: '3', new_this_week: '12', new_last_week: '9', total_ever: '406' }],
+			rowCount: 1
+		} as never);
+	});
+
+	it('queries the composite identity, never deviceId alone', async () => {
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[0]).toBe('cf008b929030');
+		expect(params?.[1]).toBe(30);
+	});
+
+	it('derives the week and prior-week boundaries as 7-day windows ending on today', async () => {
+		// 2026-09-26 minus 6 days = 2026-09-20 (this week), minus 7 more = 2026-09-13.
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[2]).toBe('2026-09-26'); // today
+		expect(params?.[3]).toBe('2026-09-20'); // week start
+		expect(params?.[4]).toBe('2026-09-13'); // prior week start
+	});
+
+	it('maps the row through to the typed result, coercing string counts', async () => {
+		const r = await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
+		expect(r).toEqual({ newToday: 3, newThisWeek: 12, newLastWeek: 9, totalEver: 406 });
+	});
+
+	it('defaults to zero when the device has no rows at all', async () => {
+		kmQueryLongMock.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
+		const r = await queryPulseCellDiscovery('cf008b929030', 999, 'Europe/Zurich', '2026-09-26');
+		expect(r).toEqual({ newToday: 0, newThisWeek: 0, newLastWeek: 0, totalEver: 0 });
+	});
+});

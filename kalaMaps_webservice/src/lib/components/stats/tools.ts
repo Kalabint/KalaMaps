@@ -12,6 +12,12 @@ export interface StatsTool {
 
 export const STATS_TOOLS: StatsTool[] = [
 	{
+		href: '/statistics',
+		icon: 'timeline',
+		name: 'Pulse',
+		desc: 'Overview'
+	},
+	{
 		href: '/statistics/heatmap',
 		icon: 'grid_on',
 		name: 'Traffic map',
@@ -28,6 +34,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'route',
 		name: 'Route analysis',
 		desc: 'Speed heatmap along a route'
+	},
+	{
+		href: '/statistics/fog',
+		icon: 'cloud',
+		name: 'Fog of war',
+		desc: 'Where your tracks have been'
 	}
 ];
 

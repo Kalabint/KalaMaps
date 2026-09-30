@@ -44,8 +44,9 @@ All identity data lives in `kalamaps_db` (see the
 
 **Login paths.** Local: username/password form action on `/`. OIDC: the
 callback provisions `km_users` by `(issuer, sub)`, imports the user's own
-Traccar device list into `km_devices` + `km_device_access`, then **discards**
-the Traccar access token (used only for that import). No Traccar token is
+Traccar device list into `km_devices` + `km_device_access` and their prefs
+(see Synced from Traccar), then **discards** the Traccar access token (used
+only for those imports). No Traccar token is
 persisted anywhere. Every request validates the `km_session` cookie against
 the DB; Traccar can be down or absent. (Superseded / isolation
 step 10: the old model kept the Traccar token as a data-plane cookie for the
@@ -66,6 +67,16 @@ their source):
   accounts arrive `disabled`, an admin enables them under Users (pending
   count badges the sidebar). The whitelist is `km_users` itself, no parallel
   list. Returning logins never modify `disabled`, so admin decisions stick.
+
+**Synced from Traccar** (every OIDC login and every connection Sync; Traccar
+wins): name, email, device grants, the home map view (`latitude`/`longitude`/
+`zoom` into `prefs.mapDefault`; Traccar's 0,0 clears it, pages fall back to
+the `webservice.map_*` settings) and `deviceSecondary` when KalaMaps can show
+that field. An OIDC user's KalaMaps edit of a synced pref is overwritten at
+their next login. Never synced: `is_admin` and `disabled`; an IdP must not
+promote an account without a KalaMaps admin knowing.
+Local accounts sync nothing. They are the way in when OIDC is off, so a
+person who uses both has two accounts.
 
 ## Access control
 

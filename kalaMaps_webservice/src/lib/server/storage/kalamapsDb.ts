@@ -682,22 +682,23 @@ export async function queryLodTrack(
 }
 
 /**
- * Trip distance for a window, in km, from Traccar's cumulative `totalDistance`
- * odometer (stored in the attributes JSON) — the delta between the first and last
- * reading in [from, to].
+ * Trip distance for a window, in km: the chord sum over EVERY km_pruned row in
+ * [from, to], i.e. full detail across all tiers. The same figure queryTripStats
+ * reports and Pulse sums per day.
  *
- * This exists because summing point-to-point distance is LOD-dependent: the pruner
- * thins points by zoom tier, cutting corners, so a client-side haversine sum over the
- * loaded points shrinks the more it is zoomed out (measured 10 km vs 1410 km for the
- * same month at two LOD levels). The odometer is a monotonic counter Traccar computed
- * over the FULL raw track before pruning, so its delta is both zoom-independent AND more
- * accurate than any surviving-point sum. Two index-ordered LIMIT 1 reads (~2 ms even
- * over a full-history window), not a scan.
+ * Summing a TIER is LOD-dependent: the pruner thins points per zoom tier, so a
+ * client-side sum over the loaded points shrinks the more it is zoomed out
+ * (measured 10 km vs 1410 km for the same month at two LOD levels). Summing all
+ * rows is not: it is the pruner's own full-detail track, already despiked and
+ * dejittered.
  *
- * Returns null when the window has no odometer readings, or when the counter went
- * BACKWARDS between the endpoints (a device swap / odometer reset) — the delta would be
- * meaningless, so the caller falls back to its point-based estimate rather than show a
- * wrong number.
+ * Not Traccar's `totalDistance`: that counter is the raw chord sum of every
+ * stored fix, so it counts GPS jitter, restarts from 0 when Traccar has no
+ * cached last position, and multiplies on a device whose replayed log
+ * interleaves with the live stream.
+ *
+ * Returns null for fewer than two rows; the caller then falls back to its
+ * point-based estimate.
  */
 export async function queryWindowDistanceKm(
 	serverId: string,
@@ -705,25 +706,21 @@ export async function queryWindowDistanceKm(
 	from: Date,
 	to: Date
 ): Promise<number | null> {
-	// LIKE-prefilter so the index scan skips rows without the key before the JSON parse.
-	const endpoint = (order: 'ASC' | 'DESC') => `
-		SELECT (attributes::json->>'totalDistance')::float8 AS odo
-		FROM km_pruned
-		WHERE server_id = $1 AND deviceid = $2
-		  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-		  AND attributes LIKE '%totalDistance%'
-		ORDER BY fixtime ${order}
-		LIMIT 1`;
-	const args = [serverId, deviceId, from.toISOString(), to.toISOString()];
-	const [first, last] = await Promise.all([
-		kmQuery<{ odo: number }>(endpoint('ASC'), args),
-		kmQuery<{ odo: number }>(endpoint('DESC'), args)
-	]);
-	const a = first.rows[0]?.odo;
-	const b = last.rows[0]?.odo;
-	if (a == null || b == null) return null;
-	const km = (b - a) / 1000;
-	return km >= 0 ? km : null; // negative ⇒ odometer reset in-window ⇒ untrustworthy
+	const r = await kmQueryLong<{ points: number; distance_m: number | null }>(
+		`
+		SELECT count(*)::int AS points, sum(ST_DistanceSphere(geom, prev_geom)) AS distance_m
+		FROM (
+			SELECT geom, lag(geom) OVER (ORDER BY fixtime) AS prev_geom
+			FROM km_pruned
+			WHERE server_id = $1 AND deviceid = $2
+			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		) s`,
+		[serverId, deviceId, from.toISOString(), to.toISOString()]
+	);
+	const row = r.rows[0];
+	if (!row || row.points < 2) return null;
+	return (row.distance_m ?? 0) / 1000;
 }
 
 /**
@@ -755,8 +752,6 @@ const EXTENT_SPAN_STEPS_H = [6, 24, 72];
 export interface TripStats {
 	points: number;
 	distanceKm: number;
-	/** 'odometer' = Traccar totalDistance delta; 'geometry' = full-detail path sum. */
-	distanceSource: 'odometer' | 'geometry';
 	durationS: number;
 	movingS: number;
 	maxKmh: number;
@@ -814,22 +809,14 @@ export async function queryTripStats(
 	const row = r.rows[0];
 	if (!row || row.points < 2) return null;
 
-	// Distance prefers the vehicle's OWN odometer (Traccar totalDistance delta),
-	// same source and same precedence /trip-replay and /tripshare already use — it
-	// is measured by the vehicle rather than inferred from GPS, so it neither
-	// inflates on fix noise nor deflates on chord-cutting through curves. The
-	// geometry sum is the fallback for a device that reports no odometer, and it
-	// is taken at FULL detail, unlike the coarse-base fallback those two pages
-	// compute client-side.
-	const odometerKm = await queryWindowDistanceKm(serverId, deviceId, from, to);
-	const geometryKm = (row.distance_m ?? 0) / 1000;
-	const distanceKm = odometerKm ?? geometryKm;
+	// Same full-detail chord sum as queryWindowDistanceKm (see there for why not
+	// Traccar's totalDistance), computed in this scan rather than a second one.
+	const distanceKm = (row.distance_m ?? 0) / 1000;
 	const durationS = row.duration_s ?? 0;
 	const movingS = row.moving_s ?? 0;
 	return {
 		points: row.points,
 		distanceKm,
-		distanceSource: odometerKm === null ? 'geometry' : 'odometer',
 		durationS,
 		movingS,
 		maxKmh: row.max_kmh ?? 0,

@@ -21,7 +21,7 @@
 
 	let {
 		current,
-		filters,
+		filters = undefined,
 		panel = undefined,
 		summary = undefined,
 		filtersOpen = $bindable(true),
@@ -34,7 +34,8 @@
 	}: {
 		/** The open tool's href (STATS_TOOLS). */
 		current: string;
-		filters: Snippet;
+		/** Filter bar over the map. Omitted on a hub page that has no selection yet. */
+		filters?: Snippet;
 		/** Desktop: the page's controls and results in a column right of the rail, in place of the filter bar. */
 		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
@@ -108,7 +109,7 @@
 	>
 		<span class="material-icons">{panelHidden ? 'chevron_right' : 'chevron_left'}</span>
 	</button>
-{:else}
+{:else if filters}
 	<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
 		{#if isMobile && summary && !filtersOpen}
 			<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>

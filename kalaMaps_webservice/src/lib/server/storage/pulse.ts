@@ -1,0 +1,563 @@
+/**
+ * Pulse — the per-device activity summary behind /statistics (the statistics
+ * hub). Reads km_pruned directly, one bounded window per request.
+ *
+ * WHY km_pruned AND NOT A DAY ROLLUP. A day rollup would have to be a
+ * maintained pipeline table, and no service writes one; km_pruned runs to the
+ * live edge. Nothing may depend on an ad-hoc analysis table; the aggregate is
+ * computed here.
+ *
+ * DECIMATION. km_pruned is a decimated pyramid: derive nothing from one TIER's
+ * surviving points, which is the LOD-dependent error queryWindowDistanceKm
+ * documents (10 km vs 1410 km for the same month at two tiers). Instead:
+ *
+ *   DISTANCE  the chord sum over EVERY row, i.e. all tiers: the pruner's
+ *             full-detail track, the same figure queryWindowDistanceKm and
+ *             queryTripStats report. Not Traccar's `totalDistance` (see
+ *             queryWindowDistanceKm for why).
+ *   MOVING   summed over fix gaps, so it too is decimation-independent: fewer
+ *             surviving points splits one long gap into several short ones
+ *             whose Δt still sums to the same total.
+ *
+ * THE TWO ARTEFACTS THAT DECIMATION DOES INTRODUCE, both handled here:
+ *   1. DWELL BEADS. A stopped device emits an unconditional keepalive bead per
+ *      t_log2 cadence (docs/design/contracts.md, the two-state machine),
+ *      so a day of parking yields ~1 row per cadence interval rather than
+ *      thousands. A naive 15-minute gap rule over beads counts EACH BEAD AS A
+ *      TRIP: a car's day showed 24 runs of which 17 were single beads at
+ *      0 km. A trip here must MOVE (see MIN_TRIP_M / MIN_TRIP_KMH) or it is not
+ *      a trip. Note this is the opposite of a "data looks thin" problem — thin
+ *      pruned rows over a stationary device are the pruner working correctly.
+ *   2. CADENCE GAPS. Decimation can stretch a real inter-fix gap past the trip
+ *      threshold, splitting one trip in two. Measured over 4 days: 15 min
+ *      yields 14 runs on a phone and 42 on a car, against 12 and 35 at
+ *      30 min. The gap rule is therefore TRIP_GAP_S = 15 min, the value
+ *      pointRoute.ts and the /extent walk already use, and the residual
+ *      split-one-trip effect is accepted rather than tuned away — a longer rule
+ *      would merge genuine short stops into one trip, which is the worse error
+ *      for a page whose job is to say how many times you went somewhere.
+ *
+ * COST. One window query over km_pruned's (server_id, deviceid, fixtime) index:
+ * 7 days across several devices measured 336-384 ms (PULSE_DAYS_SQL). The page ships a
+ * 7-day window rather than 30; a longer horizon needs a maintained
+ * day rollup, which is a pipeline change, not a query change. Day buckets are
+ * computed in the CALLER's timezone, so the DB's own zone is irrelevant.
+ */
+
+import { kmQueryLong } from './kalamapsDb';
+import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
+import { SPEED_BANDS } from '$lib/utils/speedBands';
+
+/** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
+const TRIP_GAP_S = 15 * 60;
+
+/** Speed at/above which a fix counts as moving. Matches queryTripStats. */
+const MOVING_KMH = 3;
+
+/**
+ * A run only counts as a trip if it MOVED. Two floors, either of which is
+ * enough, because the pruned representation loses whichever signal is sparser:
+ *  - 250 m of distance: catches a slow crawl (walking pace) whose fixes are
+ *    decimated, where max speed is low but ground was covered.
+ *  - 10 km/h: catches a short hop of a few seconds between fixes, where a
+ *    single coarse sample carries the whole distance and the segment may be
+ *    attributed to a neighbouring run. Not a speed claim; a liveness test.
+ */
+const MIN_TRIP_M = 250;
+const MIN_TRIP_KMH = 10;
+
+export interface PulseDay {
+	/** Local calendar day (YYYY-MM-DD) in the caller's timezone. */
+	day: string;
+	/** Track distance, metres: the chord sum of the day's segments. */
+	distanceM: number;
+	/** Seconds above MOVING_KMH, summed over gaps shorter than TRIP_GAP_S. */
+	movingS: number;
+	/** Movement-gated trips (see MIN_TRIP_M). Excludes dwell beads. */
+	trips: number;
+	/** Pruned rows behind the day — the honesty figure behind a thin day. */
+	rows: number;
+}
+
+export interface PulseTrip {
+	/** Local day (YYYY-MM-DD) the trip started on. */
+	day: string;
+	/** Start instant, epoch ms. */
+	startedAt: number;
+	/** Last fix of the run, epoch ms. */
+	endedAt: number;
+	/** Wall-clock span, seconds. */
+	durationS: number;
+	distanceM: number;
+	maxKmh: number;
+}
+
+/**
+ * The `base`+`seq` prefix shared by both queries. `seq` adds the previous row's
+ * fixtime/position/day per device — all three are needed for a segment to be
+ * attributed to the day it actually happened on rather than the day the row
+ * lands in. Kept in one string so the two queries cannot drift apart.
+ */
+export const SEQ_CTE = `
+	WITH base AS (
+		SELECT server_id, deviceid, fixtime, geom,
+		       (fixtime AT TIME ZONE $1)::date AS day,
+		       COALESCE(speed, 0)::float * 1.852 AS kmh
+		FROM km_pruned
+		WHERE server_id = $2
+		  AND deviceid = ANY($3::bigint[])
+		  AND fixtime >= $4::timestamptz
+		  AND fixtime < $5::timestamptz
+		  -- (0,0) is a null-island placeholder, never a real fix; a segment to
+		  -- it would add thousands of km.
+		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+	), seq AS (
+		SELECT b.*,
+		       lag(fixtime) OVER w AS prev_ft,
+		       lag(geom)     OVER w AS prev_geom,
+		       lag(day)      OVER w AS prev_day,
+		       -- A row whose preceding gap exceeds the threshold STARTS a run.
+		       CASE WHEN fixtime - lag(fixtime) OVER w > make_interval(secs => $6)
+		            THEN 1 ELSE 0 END AS is_start
+		FROM base b
+		-- Partitioned by the COMPOSITE key, not the bare number: two servers may
+		-- each carry a device 1, and a lag computed across that boundary would
+		-- pair one server's last fix with the other's first: a segment
+		-- spanning two vehicles.
+		WINDOW w AS (PARTITION BY server_id, deviceid ORDER BY fixtime)
+	)`;
+
+/**
+ * The two statement bodies, exported so a test can assert the shared CTE and
+ * each query's own tail agree on PARAMETER NUMBERING.
+ *
+ * This is a real hazard, not a hypothetical one. Both statements embed the same
+ * SEQ_CTE and therefore share $1-$6, but Postgres binds and type-checks the
+ * parameter list across the WHOLE statement. A gap in the numbering fails at
+ * RUNTIME with "could not determine data type of parameter $n" — a 500 on the
+ * page, and only for whichever query has the gap. Both tails below therefore
+ * take their first own parameter as $7.
+ */
+export const PULSE_DAYS_SQL = `
+	${SEQ_CTE}
+	, tripped AS (
+		-- Trip numbering, same rule PULSE_TRIPS_SQL uses (a gap starts a run).
+		-- Kept HERE too, not just there: the day rollup needs a per-day trip
+		-- COUNT, and a trip's movement gate can only be evaluated once the
+		-- whole run's distance/speed is aggregated, so this cannot be a plain
+		-- per-row filter on seq -- a trip is a run, not a row.
+		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
+		FROM seq s
+	), trip_agg AS (
+		SELECT server_id, deviceid, trip_no,
+		       -- The day the trip STARTED, in the caller's zone — a trip counts
+		       -- against the day it began, matching queryPulseTrips's own
+		       -- per-day scope (today's trips = trips STARTING today).
+		       min(day) AS trip_day,
+		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
+		       max(kmh) AS max_kmh
+		FROM tripped
+		GROUP BY server_id, deviceid, trip_no
+	), trip_counts AS (
+		SELECT server_id, deviceid, trip_day AS day, count(*)::int AS trips
+		FROM trip_agg
+		-- Same movement gate as PULSE_TRIPS_SQL: a dwell bead is not a trip.
+		WHERE m >= $8 OR max_kmh >= $9
+		GROUP BY server_id, deviceid, trip_day
+	)
+	SELECT s.server_id,
+	       s.deviceid,
+	       -- to_char, not a raw date: node-postgres hands back a JS Date in the
+	       -- SESSION zone, which would silently re-shift the bucket.
+	       to_char(COALESCE(s.prev_day, s.day), 'YYYY-MM-DD') AS day,
+	       sum(ST_DistanceSphere(s.geom, s.prev_geom))::float8 AS distance_m,
+	       -- float8, NOT int: 13% of fixtimes carry sub-second precision, so this
+	       -- sum lands on a fraction and an int cast would truncate it (and
+	       -- round every value down). Rounded to whole seconds in JS.
+	       (sum(EXTRACT(EPOCH FROM (s.fixtime - s.prev_ft)))
+	         FILTER (WHERE s.prev_ft IS NOT NULL
+	                   AND s.fixtime - s.prev_ft < make_interval(secs => $6)
+	                   AND s.kmh >= $7))::float8 AS moving_s,
+	       count(*)::int AS rows,
+	       (extract(epoch FROM max(s.fixtime)) * 1000)::float8 AS last_fix_ms,
+	       -- Trip count for this exact (server, device, day) if any trip started
+	       -- on it, else 0 — a day with rows but no qualifying trip (only dwell
+	       -- beads) must read 0, not be absent from the join.
+	       coalesce(max(tc.trips), 0) AS trips
+	FROM seq s
+	LEFT JOIN trip_counts tc
+	  ON tc.server_id = s.server_id AND tc.deviceid = s.deviceid
+	 AND tc.day = COALESCE(s.prev_day, s.day)
+	-- GROUP BY carries server_id: a device_id is unique only within a server,
+	-- so grouping on the number alone would merge two servers' device 1 into
+	-- one row. Selecting it also lets the caller re-key on the composite
+	-- identity instead of guessing which rows belong to which device.
+	GROUP BY s.server_id, s.deviceid, COALESCE(s.prev_day, s.day)
+	ORDER BY s.server_id, s.deviceid, COALESCE(s.prev_day, s.day)`;
+
+export const PULSE_TRIPS_SQL = `
+	${SEQ_CTE}
+	, tripped AS (
+		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
+		FROM seq s
+	), agg AS (
+		SELECT trip_no,
+		       min(fixtime) AS started_at,
+		       max(fixtime) AS ended_at,
+		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
+		       max(kmh) AS max_kmh
+		FROM tripped
+		GROUP BY trip_no
+	)
+	SELECT to_char((started_at AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
+	       (extract(epoch FROM started_at) * 1000)::float8 AS started_at,
+	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
+	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
+	       GREATEST(m, 0)::float8 AS distance_m,
+	       max_kmh::float8
+	FROM agg
+	-- Movement gate. Without it a dwell bead is a "trip" (see the header).
+	WHERE m >= $7 OR max_kmh >= $8
+	ORDER BY started_at`;
+
+/** Track distance per $7-second bucket, keyed by the bucket of the segment's first fix. */
+export const PULSE_SERIES_SQL = `
+	${SEQ_CTE}
+	SELECT (floor(extract(epoch FROM prev_ft) / $7) * $7 * 1000)::float8 AS t,
+	       sum(ST_DistanceSphere(geom, prev_geom))::float8 AS m
+	FROM seq
+	WHERE prev_geom IS NOT NULL
+	GROUP BY 1
+	ORDER BY 1`;
+
+const SERIES_BUCKET_S = 5 * 60;
+
+/**
+ * Per-device, per-day totals across the window.
+ *
+ * Day attribution is by the SEGMENT, not the row: the distance between
+ * two fixes belongs to the day of the EARLIER fix, hence COALESCE(prev_day,
+ * day) — bucketing by the current row would push a late-evening trip's last
+ * stretch into tomorrow. The first row of a device has no predecessor, so its
+ * segment is excluded rather than counted against a null.
+ */
+export async function queryPulseDays(
+	timeZone: string,
+	serverId: string,
+	deviceIds: number[],
+	from: Date,
+	to: Date
+): Promise<
+	{
+		/** The composite identity, as stored — NOT the caller's label for it. */
+		serverId: string;
+		deviceId: number;
+		day: string;
+		distanceM: number;
+		movingS: number;
+		rows: number;
+		lastFixMs: number | null;
+		/** Movement-gated trips STARTING on this day (see MIN_TRIP_M). */
+		trips: number;
+	}[]
+> {
+	const r = await kmQueryLong<{
+		server_id: string;
+		deviceid: string;
+		day: string;
+		distance_m: string;
+		moving_s: number;
+		rows: number;
+		last_fix_ms: number;
+		trips: number;
+	}>(PULSE_DAYS_SQL, [
+		timeZone,
+		serverId,
+		deviceIds,
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		MOVING_KMH,
+		MIN_TRIP_M,
+		MIN_TRIP_KMH
+	]);
+	return r.rows.map((row) => ({
+		serverId: String(row.server_id),
+		deviceId: Number(row.deviceid),
+		day: String(row.day),
+		distanceM: Math.round(Number(row.distance_m ?? 0)),
+		// ROUND to a whole second, not truncate. 13% of km_pruned fixtimes carry
+		// sub-second precision (measured: 226 of 1725 rows on one device over one
+		// day), so a gap sum lands on a fraction — 4000.01 s. Casting that to int
+		// in SQL truncated it to 4000 and made the rounding direction arbitrary;
+		// rounding here is at least consistent and exact at the millisecond.
+		movingS: Math.round(Number(row.moving_s ?? 0)),
+		rows: Number(row.rows),
+		lastFixMs: row.last_fix_ms === null ? null : Number(row.last_fix_ms),
+		trips: Number(row.trips ?? 0)
+	}));
+}
+
+/** Movement-gated trips for one device in [from, to), earliest first. */
+export async function queryPulseTrips(
+	timeZone: string,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<PulseTrip[]> {
+	const r = await kmQueryLong<{
+		day: string;
+		started_at: number;
+		ended_at: number;
+		duration_s: number;
+		distance_m: number;
+		max_kmh: number;
+	}>(PULSE_TRIPS_SQL, [
+		timeZone,
+		serverId,
+		[deviceId],
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		MIN_TRIP_M,
+		MIN_TRIP_KMH
+	]);
+	return r.rows.map((row) => ({
+		day: String(row.day),
+		startedAt: Math.round(Number(row.started_at)),
+		endedAt: Math.round(Number(row.ended_at)),
+		durationS: Math.round(Number(row.duration_s)),
+		distanceM: Math.round(Number(row.distance_m)),
+		maxKmh: Math.round(Number(row.max_kmh))
+	}));
+}
+
+/** [bucket start epoch ms, metres] for one device in [from, to), SERIES_BUCKET_S buckets. */
+export async function queryPulseSeries(
+	timeZone: string,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<[number, number][]> {
+	const r = await kmQueryLong<{ t: number; m: number }>(PULSE_SERIES_SQL, [
+		timeZone,
+		serverId,
+		[deviceId],
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		SERIES_BUCKET_S
+	]);
+	return r.rows.map((row) => [Number(row.t), Math.round(Number(row.m))]);
+}
+
+/**
+ * Time-at-speed over the window, one device, bucketed into SPEED_BANDS
+ * (lib/utils/speedBands.ts — the SAME boundaries the tile renders, so the
+ * bars on screen sum exactly what this returns).
+ *
+ * Reuses SEQ_CTE's `kmh` and gap columns rather than a new scan: each band's
+ * seconds is the same moving-time sum PULSE_DAYS_SQL's `moving_s` column
+ * already computes, just filtered into 5 buckets instead of 1. The MOVING_KMH
+ * floor and TRIP_GAP_S cap both apply here too — a stopped device's dwell
+ * beads must not inflate the 0-10 band, and a decimation gap must not be
+ * counted as time spent at whatever speed the two fixes happened to report.
+ */
+export async function queryPulseSpeedBands(
+	timeZone: string,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<{ label: string; seconds: number }[]> {
+	const sql = `
+		${SEQ_CTE}
+		SELECT ${SPEED_BANDS.map(
+			(b, i) => `
+		(sum(EXTRACT(EPOCH FROM (fixtime - prev_ft)))
+		  FILTER (WHERE prev_ft IS NOT NULL
+		            AND fixtime - prev_ft < make_interval(secs => $6)
+		            AND kmh >= $7
+		            AND kmh >= ${b.minKmh} AND kmh < ${Number.isFinite(b.maxKmh) ? b.maxKmh : '1e9'}))::float8 AS band_${i}`
+		).join(',\n\t\t')}
+		FROM seq`;
+	const r = await kmQueryLong<Record<string, number | null>>(sql, [
+		timeZone,
+		serverId,
+		[deviceId],
+		from.toISOString(),
+		to.toISOString(),
+		TRIP_GAP_S,
+		MOVING_KMH
+	]);
+	const row = r.rows[0] ?? {};
+	return SPEED_BANDS.map((b, i) => ({
+		label: b.label,
+		seconds: Math.round(Number(row[`band_${i}`] ?? 0))
+	}));
+}
+
+export interface PulseCellDiscovery {
+	/** Distinct cells first logged on `day` (today, in the caller's zone). */
+	newToday: number;
+	/** Distinct cells first logged in [weekStart, day]. */
+	newThisWeek: number;
+	/** The same count for the PRIOR 7-day window — the gamify comparison. */
+	newLastWeek: number;
+	/** Distinct cells ever logged for this device, as of the end of `day`. */
+	totalEver: number;
+}
+
+/**
+ * "Cells explored" for the Pulse hero tile — a set-diff against the union of
+ * prior days' arrays, computed here at READ time rather than stored.
+ *
+ * WHY NOT A STORED COLUMN. This is the same call the original design (see
+ * cell_discovery.sql's header) made and measured: the arrays
+ * in km_device_hour_cells are already small, so unioning them all and
+ * diffing is cheap: 137 ms over the full history in the original benchmark,
+ * 36.9 ms for one device's day here. A stored "new_cells" column would need updating
+ * retroactively whenever an EARLIER day's chunk lands out of order (the
+ * ingestor's cursor can process any device's backlog at any pace), which a
+ * read-time diff never has to worry about.
+ *
+ * `km_device_hour_cells` is maintained by `future_position_stats`'s
+ * cell_discovery worker (cell_discovery.sql), a SIBLING to the h3 ingestor —
+ * not this webservice. This is a plain read against a table another service
+ * owns, the same relationship pulse.ts already has with km_pruned itself.
+ */
+export async function queryPulseCellDiscovery(
+	serverId: string,
+	deviceId: number,
+	timeZone: string,
+	today: string
+): Promise<PulseCellDiscovery> {
+	const weekStart = zonedMidnight(timeZone, today) ? shiftDay(timeZone, today, -6) : today;
+	const prevWeekStart = shiftDay(timeZone, weekStart, -7);
+	const r = await kmQueryLong<{
+		new_today: string;
+		new_this_week: string;
+		new_last_week: string;
+		total_ever: string;
+	}>(
+		`
+		WITH before_today AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $3
+		), before_week AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $4
+		), before_prev_week AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day < $5
+		), today_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day = $3
+		), week_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day >= $4 AND day <= $3
+		), prev_week_cells AS (
+			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
+			WHERE server_id = $1 AND deviceid = $2 AND day >= $5 AND day < $4
+		)
+		SELECT
+			(SELECT count(*) FROM today_cells t WHERE t.c NOT IN (SELECT c FROM before_today)) AS new_today,
+			(SELECT count(*) FROM week_cells w WHERE w.c NOT IN (SELECT c FROM before_week)) AS new_this_week,
+			(SELECT count(*) FROM prev_week_cells p WHERE p.c NOT IN (SELECT c FROM before_prev_week)) AS new_last_week,
+			(SELECT count(*) FROM before_today) + (SELECT count(*) FROM today_cells) AS total_ever`,
+		[serverId, deviceId, today, weekStart, prevWeekStart]
+	);
+	const row = r.rows[0];
+	return {
+		newToday: Number(row?.new_today ?? 0),
+		newThisWeek: Number(row?.new_this_week ?? 0),
+		newLastWeek: Number(row?.new_last_week ?? 0),
+		totalEver: Number(row?.total_ever ?? 0)
+	};
+}
+
+/** YYYY-MM-DD of an instant, as seen in `timeZone`. */
+export function isoDate(timeZone: string, at: Date): string {
+	return new Intl.DateTimeFormat('en-CA', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit'
+	}).format(at);
+}
+
+/**
+ * Epoch ms of local midnight for `YYYY-MM-DD` in `timeZone`, or null when the
+ * label is malformed or the zone cannot name that date.
+ *
+ * Resolved with Intl rather than a tz database on the server. The search is for
+ * a FIXED POINT: the instant whose own rendering in the zone is exactly
+ * 00:00 on `day`. Each pass reads the guess back, compares it with the target,
+ * and shifts by the difference; a pass that agrees returns immediately.
+ *
+ * The naive version of this — shift once, return — is WRONG and fails by whole
+ * hours: the first guess (`day`T00:00Z) renders in Zurich as 02:00 local, the
+ * correction lands correctly on 22:00Z the day before, and re-applying the
+ * same shift then walks it two hours further back every pass. Converging on the
+ * agreement test is what makes the second pass a no-op instead of a new error.
+ */
+export function zonedMidnight(timeZone: string, day: string): Date | null {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+	const target = Date.parse(`${day}T00:00:00Z`);
+	if (isNaN(target)) return null;
+	const fmt = new Intl.DateTimeFormat('en-CA', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		hour12: false
+	});
+	let guess = target;
+	for (let i = 0; i < 4; i++) {
+		const parts = fmt.formatToParts(new Date(guess));
+		const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+		// en-CA renders midnight as hour 24 in some ICU versions; %24 normalises it.
+		const shown = Date.UTC(
+			get('year'),
+			get('month') - 1,
+			get('day'),
+			get('hour') % 24,
+			get('minute')
+		);
+		if (shown === target) return new Date(guess);
+		const shifted = guess - (shown - target);
+		if (shifted === guess) break; // no progress; give up rather than spin
+		guess = shifted;
+	}
+	return null;
+}
+
+/**
+ * The local day labels covering [from, to) in `timeZone`, oldest first. The
+ * page's x-axis: EVERY label appears, including days with no data, so an absent
+ * day reads as an absent day rather than quietly shortening the series.
+ */
+export function pulseDayLabels(timeZone: string, from: Date, to: Date): string[] {
+	const labels: string[] = [];
+	let cursor = zonedMidnight(timeZone, isoDate(timeZone, from));
+	if (!cursor) return labels;
+	const end = zonedMidnight(timeZone, isoDate(timeZone, new Date(to.getTime() - 1)));
+	for (let guard = 0; guard < 400 && cursor; guard++) {
+		const label = isoDate(timeZone, cursor);
+		labels.push(label);
+		if (end && cursor.getTime() >= end.getTime()) break;
+		// Advance to the next local MIDNIGHT, not +24 h: a DST transition makes a
+		// local day 23 or 25 hours long, and a fixed stride would then repeat or
+		// skip a day twice a year.
+		const next = nextLocalDay(timeZone, label);
+		if (next === label) break; // no progress; stop rather than spin
+		cursor = zonedMidnight(timeZone, next);
+	}
+	return labels;
+}
+
+export { nextLocalDay };

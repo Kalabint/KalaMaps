@@ -74,7 +74,10 @@ _SQL_FILES = [  # applied in order at startup; all idempotent
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
     "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
+    "cell_discovery.sql",  # km_device_hour_cells + its own cursor/chunk fn (Pulse "explored")
 ]
+
+CELL_DISCOVERY_WORKER_NAME = "cell_discovery"  # system_cursors key — matches cell_discovery.sql
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
 
@@ -152,12 +155,12 @@ def get_device_ids(conn) -> list:
     return ids
 
 
-def get_cursors(conn) -> dict:
-    """{(server_id, device_id) -> last_pos_id} for worker 'h3' (presence for reconcile)."""
+def get_cursors(conn, worker_name: str = WORKER_NAME) -> dict:
+    """{(server_id, device_id) -> last_pos_id} for a worker (presence for reconcile)."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT server_id, device_id, last_pos_id FROM system_cursors WHERE worker_name = %s",
-            (WORKER_NAME,),
+            (worker_name,),
         )
         out = {(str(s), int(d)): int(p) for s, d, p in cur.fetchall()}
     conn.commit()
@@ -394,6 +397,27 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
     return stale
 
 
+def reconcile_cell_discovery_dropped(conn, cursors: dict, desired: set):
+    """cell_discovery's own purge, mirroring reconcile_dropped above but for
+    km_device_hour_cells: that table IS per-device (unlike km_h3_agg), so a
+    dropped device's rows are deleted outright rather than needing a rebuild —
+    there is no device-blind aggregate downstream of it to leave residue in."""
+    stale = set(cursors) - desired
+    for server_id, dev in stale:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM km_device_hour_cells WHERE server_id = %s AND deviceid = %s",
+                (server_id, dev),
+            )
+            cur.execute(
+                "DELETE FROM system_cursors WHERE worker_name = %s AND server_id = %s AND device_id = %s",
+                (CELL_DISCOVERY_WORKER_NAME, server_id, dev),
+            )
+        conn.commit()
+        log.warning(f"server={server_id} dev={dev} left the h3 set — cell_discovery rows deleted")
+    return stale
+
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 
@@ -416,6 +440,8 @@ def main():
 
     cursors = get_cursors(conn)
     log.info(f"Resuming {len(cursors)} per-(server,device) cursor(s)")
+    cd_cursors = get_cursors(conn, worker_name=CELL_DISCOVERY_WORKER_NAME)
+    log.info(f"Resuming {len(cd_cursors)} cell_discovery cursor(s)")
 
     chunks_done = 0
     rows_seen = 0
@@ -430,6 +456,8 @@ def main():
                 devices = get_device_ids(conn)
                 for key in reconcile_dropped(conn, cursors, set(devices), current_mode):
                     cursors.pop(key, None)
+                for key in reconcile_cell_discovery_dropped(conn, cd_cursors, set(devices)):
+                    cd_cursors.pop(key, None)
                 settings = snapshot_settings(conn)
                 if settings["h3_mode"] != current_mode:
                     do_mode_switch(conn, current_mode, settings["h3_mode"])
@@ -463,17 +491,41 @@ def main():
                 conn.commit()
                 prev = cursors.get((server_id, device_id), 0)
                 cursors[(server_id, device_id)] = int(new_cursor)
-                if groups == 0 and int(new_cursor) == prev:
-                    continue
+                h3_did_work = not (groups == 0 and int(new_cursor) == prev)
+                if h3_did_work:
+                    did_work = True
+                    chunks_done += 1
+                    rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
+                    log.info(
+                        f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
+                        f"groups={groups:6d} | cursor={prev}..{new_cursor} "
+                        f"| {(time.perf_counter() - t0) * 1000:.0f}ms | mode={current_mode}"
+                    )
 
-                did_work = True
-                chunks_done += 1
-                rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
-                log.info(
-                    f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
-                    f"groups={groups:6d} | cursor={prev}..{new_cursor} "
-                    f"| {(time.perf_counter() - t0) * 1000:.0f}ms | mode={current_mode}"
-                )
+                # Cell-discovery: same chunk size, own cursor, own function —
+                # walked right after the h3 chunk for this device so the two
+                # stay roughly in step, but each is independently resumable
+                # and neither call depends on the other's outcome. Crucially,
+                # this must run EVEN WHEN h3 had nothing to do: h3 has been
+                # live far longer, so on any established install every device
+                # is already caught up on h3 and the `continue` above (now
+                # gone) would have meant cell_discovery's own backlog — full
+                # history, on first deploy — could never be walked.
+                cd_prev = cd_cursors.get((server_id, device_id), 0)
+                with conn.cursor() as cd_cur:
+                    cd_cur.execute(
+                        "SELECT groups_upserted, new_cursor FROM km_cell_discovery_chunk(%s, %s, %s)",
+                        (server_id, device_id, CHUNK_SIZE),
+                    )
+                    cd_groups, cd_new_cursor = cd_cur.fetchone()
+                conn.commit()
+                cd_cursors[(server_id, device_id)] = int(cd_new_cursor)
+                if cd_groups or int(cd_new_cursor) != cd_prev:
+                    did_work = True
+                    log.info(
+                        f"server={server_id} dev={device_id} cell_discovery | "
+                        f"hour-groups={cd_groups} | cursor={cd_prev}..{cd_new_cursor}"
+                    )
 
             if not did_work:
                 log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
