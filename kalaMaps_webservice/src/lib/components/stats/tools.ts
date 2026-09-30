@@ -34,6 +34,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'route',
 		name: 'Route analysis',
 		desc: 'Speed heatmap along a route'
+	},
+	{
+		href: '/statistics/fog',
+		icon: 'cloud',
+		name: 'Fog of war',
+		desc: 'Where your tracks have been'
 	}
 ];
 
