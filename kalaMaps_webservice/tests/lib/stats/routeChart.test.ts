@@ -10,6 +10,7 @@ import {
 	MAX_COLUMNS,
 	gaussianSmoothMasked,
 	tipLeft,
+	foldAt,
 	type Grid
 } from '$lib/components/stats/routeChart';
 
@@ -195,5 +196,17 @@ describe('tipLeft', () => {
 	});
 	it('starts at 0 in a box narrower than the tip', () => {
 		expect(tipLeft(150, 480, 360)).toBe(0);
+	});
+});
+
+describe('foldAt', () => {
+	it('puts an instant where the server bins it', () => {
+		// hour: minutes of the UTC-epoch hour, the server's epoch % 3600.
+		expect(foldAt((5 * 3600 + 90) * 1000, 'hour')).toBeCloseTo(1.5);
+		// day and week: local clock; 2026-09-30 is a Wednesday (ISO day 3).
+		const wed = new Date(2026, 8, 30, 14, 30).getTime();
+		expect(foldAt(wed, 'day')).toBeCloseTo(14.5);
+		expect(foldAt(wed, 'week')).toBeCloseTo(2 + 14.5 / 24);
+		expect(foldAt(new Date(2026, 9, 4, 23, 0).getTime(), 'week')).toBeCloseTo(6 + 23 / 24);
 	});
 });
