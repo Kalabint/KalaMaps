@@ -49,8 +49,9 @@
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
-	import DatePanel from '$lib/components/map/DatePanel.svelte';
-	import { endOfToday, endOfYesterday, startOfToday, startOfYesterday, subDays } from 'date-fns';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
+	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import { selectedDevices } from '$lib/stores/devices';
@@ -205,33 +206,6 @@
 	let src: 'device' | 'route' = 'device';
 	// Phone: the controls fold to one line once something is shown.
 	let filtersOpen = true;
-	/** dd.mm.yyyy, local. */
-	function day(d: Date): string {
-		const p = (n: number) => String(n).padStart(2, '0');
-		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
-	}
-
-	// Dates: one line of presets and the range; the range opens the full DatePanel.
-	let datesOpen = false;
-	const DATE_PRESETS: { key: string; label: string; range: () => [Date, Date] }[] = [
-		{ key: 'today', label: 'Today', range: () => [startOfToday(), endOfToday()] },
-		{ key: 'yesterday', label: 'Yesterday', range: () => [startOfYesterday(), endOfYesterday()] },
-		{ key: '7d', label: '7 days', range: () => [subDays(new Date(), 7), new Date()] },
-		{ key: '30d', label: 'Month', range: () => [subDays(new Date(), 30), new Date()] },
-		{ key: 'all', label: 'All', range: () => [new Date(2010, 0, 1), new Date()] }
-	];
-	let preset: { key: string; from: number; to: number } | null = null;
-	function applyPreset(p: (typeof DATE_PRESETS)[number]): void {
-		const [a, b] = p.range();
-		t_start = a;
-		t_end = b;
-		preset = { key: p.key, from: a.getTime(), to: b.getTime() };
-	}
-	$: activePreset =
-		preset && preset.from === t_start.getTime() && preset.to === t_end.getTime()
-			? preset.key
-			: null;
-
 	/** The rows DevicePanel shows, which its search narrows. */
 	function selectAll(e: CustomEvent<DeviceRef[]>): void {
 		selectedDevices.setAll(e.detail);
@@ -684,9 +658,9 @@
 		const b = new Date(to);
 		const p = (n: number) => String(n).padStart(2, '0');
 		const hm = (d: Date) => `${p(d.getHours())}:${p(d.getMinutes())}`;
-		return day(a) === day(b)
-			? `${day(a)} ${hm(a)}–${hm(b)}`
-			: `${day(a)} ${hm(a)} – ${day(b)} ${hm(b)}`;
+		return dayLabel(a) === dayLabel(b)
+			? `${dayLabel(a)} ${hm(a)}–${hm(b)}`
+			: `${dayLabel(a)} ${hm(a)} – ${dayLabel(b)} ${hm(b)}`;
 	}
 	// Sections name the stretch a cursor is on; with nothing travelling the
 	// corridor they are unlabelled lines, so they are not drawn.
@@ -969,11 +943,11 @@
 {#snippet filterSummary()}
 	{source === 'live'
 		? `${liveLabel} · live`
-		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${day(t_start)} – ${day(t_end)}`}
+		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${dayLabel(t_start)} – ${dayLabel(t_end)}`}
 {/snippet}
 
 {#snippet controlPanel()}
-	<div class="cp">
+	<StatsPanel>
 		<div class="cp-head">
 			<!-- Phone: the trip card rides in the band. -->
 			{#if src === 'device' && !$isMobile}<PointRoutePanel
@@ -1012,30 +986,9 @@
 				on:setAll={selectAll}
 				on:setNone={() => selectedDevices.clear()}
 			/>
-			<div class="cp-dates">
-				<button
-					class="cp-range"
-					class:open={datesOpen}
-					title={datesOpen ? 'Close the date selector' : 'Exact dates and shifting'}
-					on:click={() => (datesOpen = !datesOpen)}
-				>
-					<span class="material-icons">date_range</span>
-					{day(t_start)} – {day(t_end)}
-					<span class="material-icons">{datesOpen ? 'expand_less' : 'expand_more'}</span>
-				</button>
-				{#if !datesOpen}
-					<div class="cp-presets">
-						{#each DATE_PRESETS as p (p.key)}
-							<button class:active={activePreset === p.key} on:click={() => applyPreset(p)}
-								>{p.label}</button
-							>
-						{/each}
-					</div>
-				{/if}
-			</div>
-			{#if datesOpen}<DatePanel bind:t_start bind:t_end />{/if}
+			<TrackRange bind:t_start bind:t_end />
 		{/if}
-	</div>
+	</StatsPanel>
 {/snippet}
 
 {#snippet charts(inDock: boolean)}
@@ -1236,114 +1189,21 @@
 		flex: 0 0 auto;
 		padding: 6px 14px;
 	}
-	.cp {
-		display: flex;
-		flex: 1 1 100%;
-		flex-direction: column;
-		height: 100%;
-	}
 	.cp-head {
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
 		padding: 14px;
 	}
-	/* One line between modules, the frame's divider colour. */
-	.cp > :global(.device-panel) {
-		border-top: 2px solid #525252;
-	}
-	.cp-dates {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		padding: 10px 14px;
-		border-top: 1px solid #525252;
-	}
-	.cp-range {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 0;
-		background: none;
-		border: none;
-		color: #eee;
-		font-size: 13px;
-		cursor: pointer;
-	}
-	.cp-range .material-icons {
-		font-size: 18px;
-		color: #999;
-	}
-	.cp-range .material-icons:last-child {
-		margin-left: auto;
-	}
-	.cp-range:hover,
-	.cp-range:hover .material-icons {
-		color: #fff;
-	}
-	.cp-presets {
-		display: flex;
-		gap: 6px;
-	}
-	.cp-presets button {
-		flex: 1 1 auto;
-		padding: 4px 6px;
-		background: transparent;
-		border: 1px solid #737373;
-		border-radius: 4px;
-		color: #fff;
-		font-size: 12px;
-		white-space: nowrap;
-		cursor: pointer;
-	}
-	.cp-presets button:hover {
-		background: #404040;
-	}
-	.cp-presets button.active {
-		background: rgba(255, 255, 255, 0.2);
-	}
-	.cp .seg .btn {
+	.cp-head .seg .btn {
 		flex: 1 1 0;
 	}
-	.cp .fhint {
+	.cp-head .fhint {
 		padding: 0;
-	}
-	.cp > :global(.device-panel) {
-		flex: 1 1 0;
-		min-height: 220px;
-		height: auto;
-		background: transparent;
-		box-shadow: none;
-	}
-	.cp > :global(.device-panel) :global(.device-list-container) {
-		padding-bottom: 0;
-	}
-	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
-	.cp > :global(.side-panel) {
-		position: static;
-		flex: 0 0 auto;
-		width: 100%;
-		max-height: none;
-		overflow: visible;
-		border: none;
-		border-top: 1px solid #525252;
-		border-radius: 0;
-		background: transparent;
-		box-shadow: none;
 	}
 	@media (max-width: 1023px) {
-		.cp {
-			height: auto;
-			max-height: 60vh;
-			overflow-y: auto;
-		}
 		.cp-head {
 			padding: 0 0 10px;
-		}
-		.cp > :global(.device-panel) {
-			flex: 0 0 auto;
-			min-height: 0;
-			max-height: 30vh;
 		}
 	}
 	/* ── Chart band (MapWorkspace dock) ── */
