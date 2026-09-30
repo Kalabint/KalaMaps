@@ -56,6 +56,7 @@
 		type TrackColor
 	} from '$lib/utils/trackPoints';
 	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath } from '$lib/stores/pointRoute';
 	import { browser } from '$app/environment';
@@ -377,6 +378,7 @@
 		if (!p.trips.length) {
 			const r = ringAt(p.time);
 			return [
+				markerLayer('point-route-clicked', p.at, 'hover'),
 				{
 					id: 'point-route-pulse-ring',
 					type: 'ScatterplotLayer',
@@ -410,7 +412,8 @@
 		});
 		return [
 			trips('point-route-pulse-casing', [0, 0, 0], 8),
-			trips('point-route-pulse', [255, 255, 255], 4)
+			trips('point-route-pulse', [255, 255, 255], 4),
+			markerLayer('point-route-clicked', p.at, 'hover')
 		];
 	});
 	let deckLayers = $derived([...allLayers, ...pulseLayer]);
