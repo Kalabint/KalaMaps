@@ -1059,13 +1059,6 @@
 {#snippet controlPanel()}
 	<div class="cp">
 		<div class="cp-head">
-			<!-- Phone: the trip card rides in the band. -->
-			{#if src === 'device' && !$isMobile}<PointRoutePanel
-					devices={visibleDevices}
-					inline
-					expandable
-					expanded
-				/>{/if}
 			<div class="seg">
 				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
 					>Device</button
@@ -1082,6 +1075,13 @@
 			{:else if src === 'route' && !$routeInfo.length}
 				<span class="fhint">Click the map to set the start, then the end.</span>
 			{/if}
+			<!-- Phone: the trip card rides in the band. -->
+			{#if src === 'device' && !$isMobile}<PointRoutePanel
+					devices={visibleDevices}
+					inline
+					expandable
+					expanded
+				/>{/if}
 			{#if src === 'route' && !$isMobile}<RouteInfoPanel inline />{/if}
 		</div>
 		<!-- Docked edge to edge, as in the map sidebar. -->
