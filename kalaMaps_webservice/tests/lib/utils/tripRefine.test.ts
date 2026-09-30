@@ -1,11 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-	markerAt,
-	pointAtTs,
-	positionsOnAxis,
-	spliceRange,
-	tsAtKm
-} from '$lib/utils/tripRefine';
+import { markerAt, positionsOnAxis, spliceRange, tripViews } from '$lib/utils/tripRefine';
 import type { TrackPoint } from '$lib/utils/follow/trackLod';
 
 const T = (ts: number, lng: number, lat = 47): TrackPoint => ({
@@ -23,27 +17,6 @@ const timeline = [
 	{ ts: 100_000, km: 1 },
 	{ ts: 200_000, km: 3 }
 ];
-
-describe('tsAtKm', () => {
-	it('inverts the timeline, linear between entries, clamped', () => {
-		expect(tsAtKm(timeline, 0.5)).toBe(50_000);
-		expect(tsAtKm(timeline, 2)).toBe(150_000);
-		expect(tsAtKm(timeline, -1)).toBe(0);
-		expect(tsAtKm(timeline, 9)).toBe(200_000);
-		expect(tsAtKm([], 1)).toBeNull();
-	});
-});
-
-describe('pointAtTs', () => {
-	it('interpolates by time and clamps to the ends', () => {
-		const track = [T(0, 7), T(10_000, 8), T(20_000, 8, 48)];
-		expect(pointAtTs(track, 5_000)).toEqual([7.5, 47]);
-		expect(pointAtTs(track, 15_000)).toEqual([8, 47.5]);
-		expect(pointAtTs(track, -5)).toEqual([7, 47]);
-		expect(pointAtTs(track, 99_999)).toEqual([8, 48]);
-		expect(pointAtTs([], 1)).toBeNull();
-	});
-});
 
 describe('spliceRange', () => {
 	it('replaces the base items inside the fine range', () => {
@@ -72,12 +45,27 @@ describe('positionsOnAxis', () => {
 				{ cum_km: 2, n: 2 },
 				{ cum_km: 4, n: 3 }
 			],
-			[0, 4],
-			[100_000, 200_000],
+			[
+				{ ts: 100_000, km: 0 },
+				{ ts: 200_000, km: 4 }
+			],
 			timeline
 		);
 		expect(out.map((p) => p.cum_km)).toEqual([1, 2, 3]);
 		expect(out.map((p) => p.n)).toEqual([1, 2, 3]);
+	});
+});
+
+describe('tripViews', () => {
+	it('thins once: geometry, timeline and trace share the kept fixes', () => {
+		// 0.0001 deg lng ~ 7.6 m at 47 N: every other fix is under COORD_STEP_M (15 m).
+		const pts = Array.from({ length: 11 }, (_, i) => T(i * 1000, 7 + i * 0.0001));
+		const v = tripViews(pts);
+		expect(v.coords.length).toBe(v.timeline.length);
+		expect(v.trail.map((p) => p.ts)).toEqual(v.timeline.map((p) => p.ts));
+		expect(v.timeline[0]).toEqual({ ts: 0, km: 0 });
+		expect(v.timeline[v.timeline.length - 1].ts).toBe(10_000);
+		expect(v.coords.length).toBeLessThan(pts.length);
 	});
 });
 

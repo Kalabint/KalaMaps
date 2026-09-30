@@ -29,10 +29,16 @@
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
-	import { createTripDetail, markerAt, spliceRange, type LayerTier } from '$lib/utils/tripRefine';
+	import {
+		createTripDetail,
+		markerAt,
+		spliceRange,
+		tripViews,
+		type LayerTier
+	} from '$lib/utils/tripRefine';
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
-	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
+	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
 	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
@@ -288,27 +294,8 @@
 				$LiveData.devices?.[$followDevice]?.name)
 			: null) ?? SOURCE_NAME.live;
 
-	// A trip thinned once, into the three views of it this page needs: the geometry
-	// to price and draw, the time->distance map a driven cursor needs, and the
-	// speed trace to lay over the corridor. One thinning, so they cannot disagree.
-	$: trip =
-		$pointRoutePath.length > 1
-			? (() => {
-					const pts = $pointRoutePath;
-					const all = pts.map((p) => [p.lng, p.lat] as [number, number]);
-					// Finer than COORD_STEP_M buys no extra cells, and a full-detail trip
-					// is thousands of fixes: a payload for nothing.
-					const keep = decimateIdx(all);
-					const coords = keep.map((i) => all[i]);
-					const cum = cumulativeKm(coords);
-					return {
-						coords,
-						cum,
-						timeline: keep.map((i, k) => ({ ts: pts[i].ts, km: cum[k] })),
-						trail: keep.map((i, k) => ({ km: cum[k], kmh: pts[i].speed, ts: pts[i].ts }))
-					};
-				})()
-			: null;
+	// A trip thinned once (tripViews), so geometry, timeline and trace cannot disagree.
+	$: trip = $pointRoutePath.length > 1 ? tripViews($pointRoutePath) : null;
 	$: tripCoords = trip?.coords ?? null;
 	$: source = (
 		src === 'route'
@@ -424,6 +411,18 @@
 	/** Route length the shown stats were computed on; the live corridor moves under them. */
 	let statsKm = 0;
 
+	/** /api/route-stats params for a chart mode. */
+	function statsParams(
+		m: typeof mode,
+		h: number | null,
+		f: FoldKind
+	): { mode: string; hour?: number; fold?: FoldKind; tz?: string } {
+		const params: { mode: string; hour?: number; fold?: FoldKind; tz?: string } = { mode: m };
+		if (m === 'speed' && h !== null) params.hour = h;
+		if (m === 'fold') Object.assign(params, { fold: f, tz: TZ });
+		return params;
+	}
+
 	async function requestStats(): Promise<void> {
 		// The live source prices its own speed corridor on each rebuild; only a fold
 		// is asked for here.
@@ -444,9 +443,7 @@
 		statsError = null;
 		const reqRouteKey = routeKey;
 		try {
-			const params: { mode: string; hour?: number; fold?: FoldKind; tz?: string } = { mode };
-			if (mode === 'speed' && hour !== null) params.hour = hour;
-			if (mode === 'fold') Object.assign(params, { fold, tz: TZ });
+			const params = statsParams(mode, hour, fold);
 			abort = new AbortController();
 			const live = () => reqRouteKey === routeKey && statsKey() === key;
 			const payload = await fetchRouteStatsChunked(route.coords, activeCum!, params, {
@@ -958,7 +955,7 @@
 	let chartView: [number, number] | null = null;
 	$: tripDetail.setChartView(
 		source === 'trip' && mode === 'speed' ? chartView : null,
-		hour !== null ? { mode: 'speed', hour } : { mode: 'speed' }
+		statsParams('speed', hour, fold)
 	);
 	$: drawnTrip = $tripLine ?? $pointRoutePath;
 	$: markerTrip = source === 'trip' && trip ? trip : null;

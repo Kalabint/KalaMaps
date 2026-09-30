@@ -15,6 +15,7 @@
 	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 	import {
 		buildTrackSegments,
 		chordGated,
@@ -183,7 +184,7 @@
 			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
 			if (!ref) throw new Error('No device selected');
 			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
+				tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
 				{ credentials: 'include', signal }
 			);
 			if (!res.ok) throw new Error(await res.text());

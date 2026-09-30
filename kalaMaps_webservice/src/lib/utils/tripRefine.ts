@@ -19,7 +19,9 @@ import {
 	type ZoomBracketRange
 } from '$lib/utils/follow/trackLod';
 import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
-import { kmAtTs } from '$lib/stores/analysisCursor';
+import { kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
+import { interpolateFix } from '$lib/utils/follow/followEngine';
+import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 import { decimateIdx } from '$lib/utils/flybyCorridor';
 import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
 import { fetchRouteStatsChunked, type StatsPayload } from '$lib/utils/routeStatsChunked';
@@ -27,42 +29,22 @@ import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 
 type Timeline = { ts: number; km: number }[];
 
-/** Epoch ms at `km` on a timeline ascending in both; clamped to its ends. */
-export function tsAtKm(timeline: Timeline, km: number): number | null {
-	if (!timeline.length) return null;
-	if (km <= timeline[0].km) return timeline[0].ts;
-	const last = timeline[timeline.length - 1];
-	if (km >= last.km) return last.ts;
-	let lo = 0;
-	let hi = timeline.length - 1;
-	while (hi - lo > 1) {
-		const mid = (lo + hi) >> 1;
-		if (timeline[mid].km <= km) lo = mid;
-		else hi = mid;
-	}
-	const a = timeline[lo];
-	const b = timeline[hi];
-	const span = b.km - a.km;
-	return span > 0 ? a.ts + ((km - a.km) / span) * (b.ts - a.ts) : a.ts;
-}
-
-/** [lng, lat] at `ts` on a time-ordered track, linear between fixes; clamped to its ends. */
-export function pointAtTs(track: TrackPoint[], ts: number): [number, number] | null {
-	if (!track.length) return null;
-	if (ts <= track[0].ts) return [track[0].lng, track[0].lat];
-	const last = track[track.length - 1];
-	if (ts >= last.ts) return [last.lng, last.lat];
-	let lo = 0;
-	let hi = track.length - 1;
-	while (hi - lo > 1) {
-		const mid = (lo + hi) >> 1;
-		if (track[mid].ts <= ts) lo = mid;
-		else hi = mid;
-	}
-	const a = track[lo];
-	const b = track[hi];
-	const u = b.ts > a.ts ? (ts - a.ts) / (b.ts - a.ts) : 0;
-	return [a.lng + u * (b.lng - a.lng), a.lat + u * (b.lat - a.lat)];
+/**
+ * A track thinned once into the views route analysis needs: the geometry to
+ * price and draw, the time->distance timeline, and the speed trace. Finer than
+ * COORD_STEP_M buys no extra cells.
+ */
+export function tripViews(pts: TrackPoint[]) {
+	const all = pts.map((p) => [p.lng, p.lat] as [number, number]);
+	const keep = decimateIdx(all);
+	const coords = keep.map((i) => all[i]);
+	const cum = cumulativeKm(coords);
+	return {
+		coords,
+		cum,
+		timeline: keep.map((i, k) => ({ ts: pts[i].ts, km: cum[k] })),
+		trail: keep.map((i, k) => ({ km: cum[k], kmh: pts[i].speed, ts: pts[i].ts }))
+	};
 }
 
 /**
@@ -78,18 +60,16 @@ export function spliceRange<T>(base: T[], fine: T[], at: (t: T) => number): T[] 
 
 /**
  * Move `cum_km` of stats positions priced on a stretch onto the chart's axis:
- * stretch km -> time (the stretch's own cum/ts) -> axis km (the timeline).
+ * stretch km -> time (the stretch's timeline) -> axis km (the trip's timeline).
  */
 export function positionsOnAxis<P extends { cum_km: number }>(
 	positions: P[],
-	stretchCum: ArrayLike<number>,
-	stretchTs: number[],
-	timeline: Timeline
+	stretch: Timeline,
+	axis: Timeline
 ): P[] {
-	const line = stretchTs.map((ts, i) => ({ km: stretchCum[i], ts }));
 	return positions.map((p) => {
-		const ts = tsAtKm(line, p.cum_km);
-		const km = ts === null ? null : kmAtTs(timeline, ts);
+		const ts = tsAtKm(stretch, p.cum_km);
+		const km = ts === null ? null : kmAtTs(axis, ts);
 		return km === null ? p : { ...p, cum_km: km };
 	});
 }
@@ -107,7 +87,8 @@ export function markerAt(
 ): [number, number] | null {
 	if (trip && drawn.length) {
 		const ts = tsAtKm(trip.timeline, km);
-		return ts === null ? null : pointAtTs(drawn, ts);
+		const at = ts === null ? null : interpolateFix(drawn, ts);
+		return at && [at.longitude, at.latitude];
 	}
 	return coords && cum ? pointAtKm(coords, cum, km) : null;
 }
@@ -145,14 +126,10 @@ async function fetchTrack(
 	signal: AbortSignal,
 	bbox?: Rect
 ): Promise<TrackBody> {
-	const qs = new URLSearchParams({
-		from: from.toISOString(),
-		to: to.toISOString(),
-		zoom: String(zoom)
-	});
-	if (t.serverId) qs.set('server', t.serverId);
-	if (bbox) qs.set('bbox', `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`);
-	const res = await fetch(`/api/trip-replay/${t.deviceId}?${qs}`, { signal });
+	const res = await fetch(
+		tripReplayUrl(t.deviceId, t.serverId, '', trackParams(from, to, zoom, bbox)),
+		{ signal }
+	);
 	if (!res.ok) throw new Error(await res.text());
 	return res.json();
 }
@@ -243,30 +220,18 @@ export function createTripDetail(layerConfig: LayerTier[]) {
 			);
 			const pts = body.positions;
 			if (pts.length < 2) return;
-			const all = pts.map((p) => [p.lng, p.lat] as [number, number]);
-			const keep = decimateIdx(all);
-			const coords = keep.map((i) => all[i]);
-			const cum = cumulativeKm(coords);
+			const stretch = tripViews(pts);
 			const payload = await fetchRouteStatsChunked<
 				SpeedPositionRow,
 				StatsPayload<SpeedPositionRow>
-			>(coords, cum, params, { signal: ctl.signal });
+			>(stretch.coords, stretch.cum, params, { signal: ctl.signal });
 			if (chartCtl !== ctl || trip !== t) return;
 			chart.set({
 				view,
 				paramsKey,
 				detail: body.metadata.detail,
-				trail: pts.map((p) => ({
-					km: kmAtTs(t.timeline, p.ts) ?? view[0],
-					kmh: p.speed,
-					ts: p.ts
-				})),
-				positions: positionsOnAxis(
-					payload.positions,
-					cum,
-					keep.map((i) => pts[i].ts),
-					t.timeline
-				)
+				trail: stretch.trail.map((p) => ({ ...p, km: kmAtTs(t.timeline, p.ts) ?? p.km })),
+				positions: positionsOnAxis(payload.positions, stretch.timeline, t.timeline)
 			});
 		} catch {
 			/* aborted or failed: the chart keeps the loaded trip */
