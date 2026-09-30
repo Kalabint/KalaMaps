@@ -93,9 +93,13 @@
 		activePreset = 'yesterday';
 	}
 
-	// All-time preset
+	// DateInput defaults min to (currentYear - 20), which creeps forward a year at a time.
+	// Pinned here; the all-time preset uses the same floor.
+	const DATE_FLOOR = new Date(1980, 0, 1);
+
+	// All-time preset (DATE_FLOOR to now)
 	function setAll() {
-		setDates(new Date(2010, 0, 1), new Date());
+		setDates(DATE_FLOOR, new Date());
 		activePreset = 'all';
 	}
 
@@ -213,6 +217,7 @@
 				timePrecision="minute"
 				format="yyyy-MM-dd HH:mm"
 				placeholder="Start date/time"
+				min={DATE_FLOOR}
 				dynamicPositioning={true}
 			/>
 		</label>
@@ -223,6 +228,7 @@
 				timePrecision="minute"
 				format="yyyy-MM-dd HH:mm"
 				placeholder="End date/time"
+				min={DATE_FLOOR}
 				dynamicPositioning={true}
 			/>
 		</label>
