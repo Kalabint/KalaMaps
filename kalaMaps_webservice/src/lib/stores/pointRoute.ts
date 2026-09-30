@@ -45,6 +45,8 @@ export type PointRouteStats = {
 	points: number;
 	/** Raw-fix quality of the same window; null when too few fixes. */
 	quality: TripQuality | null;
+	/** LOD tier the track came back at, e.g. "8m"; coarser than the finest when over the row cap. */
+	detail: string;
 };
 
 export const pointRoutePath = writable<TrackPoint[]>([]);
@@ -138,9 +140,18 @@ export async function selectPointRoute(
 			{ cache: 'no-store', signal: ctl.signal }
 		);
 		if (!trackRes.ok) throw new Error(`trip-replay ${trackRes.status}`);
-		const body: { positions?: TrackPoint[] } = await trackRes.json();
+		const body: { positions?: TrackPoint[]; metadata?: { detail?: string } } =
+			await trackRes.json();
 
-		pointRouteStats.set({ deviceId, serverId, from, to, ...meta.stats, quality: meta.quality });
+		pointRouteStats.set({
+			deviceId,
+			serverId,
+			from,
+			to,
+			...meta.stats,
+			quality: meta.quality,
+			detail: body.metadata?.detail ?? ''
+		});
 		pointRoutePath.set(body.positions ?? []);
 	} catch (e) {
 		// An abort is a newer click superseding this one — leave its state alone.

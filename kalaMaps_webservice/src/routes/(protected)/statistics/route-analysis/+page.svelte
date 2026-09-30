@@ -29,6 +29,14 @@
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import type maplibregl from 'maplibre-gl';
+	import {
+		LodTrackLoader,
+		zoomBracket,
+		type TrackPoint,
+		type ZoomBracketRange
+	} from '$lib/utils/follow/trackLod';
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { decimateIdx, OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
@@ -93,6 +101,7 @@
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		authorizedDevices?: FrontendDevice[];
 		serverNames?: Record<string, string>;
+		layerConfig: (ZoomBracketRange & { layerName: string })[];
 	}
 	export let data: PageData;
 
@@ -765,6 +774,7 @@
 		resizeObs?.disconnect();
 		abort?.abort();
 		fly.destroy();
+		lineLoader.destroy();
 		// followDevice is left as the page left it: the device list's follow.
 		if (browser) {
 			routingMode.set(false);
@@ -926,6 +936,94 @@
 		}
 	}
 
+	// ── The trip line, refined to the view ───────────────────────────────────────
+	// A trip over the window row cap loads stepped down (pointRouteStats.detail).
+	// Zoomed in past that tier, trip-replay's loader refines what the map shows and
+	// MapWorkspace draws its merged line; the chart keeps the stepped-down geometry.
+	let map: maplibregl.Map | null = null;
+	/** Loader output once a viewport patch is merged in; null while it is the skeleton alone. */
+	let refinedLine: TrackPoint[] | null = null;
+	let tripLine: TrackPoint[] | null = null;
+	let lineKey = '';
+	const finestDetail = data.layerConfig[data.layerConfig.length - 1]?.layerName ?? '';
+	const lineLoader = new LodTrackLoader({
+		layerConfig: data.layerConfig,
+		fetchWindow: async (from, to, zoom, signal, bbox) => {
+			const s = get(pointRouteStats);
+			if (!s) throw new Error('No trip');
+			const qs = new URLSearchParams({
+				from: from.toISOString(),
+				to: to.toISOString(),
+				zoom: String(zoom)
+			});
+			if (s.serverId) qs.set('server', s.serverId);
+			if (bbox) qs.set('bbox', `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`);
+			const res = await fetch(`/api/trip-replay/${s.deviceId}?${qs}`, { signal });
+			if (!res.ok) throw new Error(await res.text());
+			const body = await res.json();
+			return { positions: body.positions, detail: body.metadata.detail };
+		},
+		onData: (pos, _detail, base) => {
+			if (!lineKey) return;
+			refinedLine = pos === base ? null : pos;
+			showLine();
+		}
+	});
+
+	/** The map's zoom draws a finer tier than the trip loaded at ("32m" vs "128m"). */
+	function finerThanLoaded(): boolean {
+		const s = get(pointRouteStats);
+		if (!map || !lineKey || !s) return false;
+		const lc = data.layerConfig;
+		const b = zoomBracket(lc, Math.round(map.getZoom()));
+		return parseFloat(b < lc.length ? lc[b].layerName : finestDetail) < parseFloat(s.detail);
+	}
+
+	function showLine(): void {
+		tripLine = finerThanLoaded() ? refinedLine : null;
+	}
+
+	function refineLine(): void {
+		showLine();
+		if (!map || !finerThanLoaded()) return;
+		const b = map.getBounds();
+		lineLoader.requestVisible(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			map.getZoom()
+		);
+	}
+	const lineRefine = createBurstDebounce(refineLine);
+	const onMoveEnd = () => lineRefine.schedule();
+
+	$: lineTarget =
+		source === 'trip' && $pointRouteStats?.detail && $pointRouteStats.detail !== finestDetail
+			? `${$pointRouteStats.serverId}:${$pointRouteStats.deviceId}:${$pointRouteStats.from}:${$pointRouteStats.to}`
+			: '';
+	$: if (lineTarget !== lineKey) resetLine(lineTarget);
+	function resetLine(key: string): void {
+		lineKey = key;
+		refinedLine = null;
+		tripLine = null;
+		const s = get(pointRouteStats);
+		if (!key || !s) return;
+		lineLoader
+			.loadOverview(new Date(s.from - 1000), new Date(s.to + 1000))
+			.then((pos) => {
+				if (pos && lineKey === key) refineLine();
+			})
+			.catch(() => {});
+	}
+
+	function onMapReady(m: maplibregl.Map): () => void {
+		map = m;
+		m.on('moveend', onMoveEnd);
+		return () => {
+			lineRefine.cancel();
+			m.off('moveend', onMoveEnd);
+			map = null;
+		};
+	}
+
 	// ── DeckGL layers ────────────────────────────────────────────────────────────
 	// The planned route and the trip are MapWorkspace groups: both come from the
 	// same stores /map draws them from ($routeLayerData, $pointRoutePath), so this
@@ -988,6 +1086,8 @@
 	filterSummary={src === 'device' ? filterSummary : undefined}
 	bind:filtersOpen
 	bind:viewport
+	onmapready={onMapReady}
+	pointRouteLine={tripLine}
 />
 
 {#snippet filterSummary()}
