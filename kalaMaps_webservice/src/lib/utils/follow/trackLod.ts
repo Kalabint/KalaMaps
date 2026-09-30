@@ -319,16 +319,7 @@ export class LodTrackLoader {
 	 * any previously loaded track is kept.
 	 */
 	async loadOverview(tStart: Date, tEnd: Date | null): Promise<TrackPoint[] | null> {
-		this.tStartMs = tStart.getTime();
-		this.tEndMs = tEnd ? tEnd.getTime() : null;
-		this.overviewCtl?.abort();
-		// A new window invalidates every in-flight inner/viewport/tail fetch
-		// (generation bump — see the field) and aborts them so a doomed response
-		// stops downloading.
-		this.generation++;
-		this.innerCtl?.abort();
-		this.viewportCtl?.abort();
-		this.tailCtl?.abort();
+		this.beginWindow(tStart, tEnd);
 		const ctl = new AbortController();
 		this.overviewCtl = ctl;
 		try {
@@ -347,21 +338,52 @@ export class LodTrackLoader {
 				this.tEndMs === null
 					? this.current.filter((p) => p.ts > (lastPos ? lastPos.ts : -Infinity))
 					: [];
-			this.coarse = [...res.positions, ...kept];
-			this.current = this.coarse;
-			// A fresh skeleton invalidates every overlay — they were keyed to the old.
-			this.viewportPatches = [];
-			this.playheadPatch = null;
-			this.detail = res.detail;
-			this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
-			this.innerFromTs = 0;
-			this.innerToTs = 0;
-			this.emit();
+			this.adoptSkeleton([...res.positions, ...kept], res.detail, lastPos);
 			return this.current;
 		} catch (e) {
 			if (e instanceof Error && e.name === 'AbortError') return null;
 			throw e;
 		}
+	}
+
+	/**
+	 * Use an already-loaded track as the skeleton for [tStart, tEnd] instead of
+	 * fetching the COARSE_ZOOM overview; viewport patches then refine it.
+	 */
+	seedOverview(positions: TrackPoint[], detail: string, tStart: Date, tEnd: Date): void {
+		this.beginWindow(tStart, tEnd);
+		this.overviewCtl = null;
+		this.adoptSkeleton(positions, detail, positions[positions.length - 1]);
+	}
+
+	private beginWindow(tStart: Date, tEnd: Date | null): void {
+		this.tStartMs = tStart.getTime();
+		this.tEndMs = tEnd ? tEnd.getTime() : null;
+		this.overviewCtl?.abort();
+		// A new window invalidates every in-flight inner/viewport/tail fetch
+		// (generation bump, see the field) and aborts them so a doomed response
+		// stops downloading.
+		this.generation++;
+		this.innerCtl?.abort();
+		this.viewportCtl?.abort();
+		this.tailCtl?.abort();
+	}
+
+	private adoptSkeleton(
+		positions: TrackPoint[],
+		detail: string,
+		lastPos: TrackPoint | undefined
+	): void {
+		this.coarse = positions;
+		this.current = this.coarse;
+		// A fresh skeleton invalidates every overlay: they were keyed to the old.
+		this.viewportPatches = [];
+		this.playheadPatch = null;
+		this.detail = detail;
+		this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
+		this.innerFromTs = 0;
+		this.innerToTs = 0;
+		this.emit();
 	}
 
 	/**

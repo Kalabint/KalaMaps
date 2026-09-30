@@ -522,3 +522,47 @@ describe('topUpTail', () => {
 		expect(out).toContain(100_200_000); // healed tail beyond the island
 	});
 });
+
+describe('seedOverview', () => {
+	const seed = Array.from({ length: 21 }, (_, i) => P(i * 10_000_000));
+
+	it('takes the given track as the skeleton without fetching, and patches refine it', async () => {
+		const fine = [P(15_000_000), P(15_060_000), P(15_120_000)];
+		const { loader, calls, latest, base } = makeLoader(() => fine);
+		loader.seedOverview(seed, '128m', new Date(0), new Date(200_000_000));
+		expect(calls).toHaveLength(0);
+		expect(latest()).toBe(seed);
+		expect(base()).toBe(seed);
+
+		loader.requestVisible(rectAt(0), 15);
+		await flush();
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({ from: 0, to: 200_000_000 });
+		expect(ts(latest())).toEqual(expect.arrayContaining([...ts(fine), 0, 200_000_000]));
+		expect(base()).toBe(seed);
+	});
+
+	it('drops a viewport response started before the seed', async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((r) => (release = r));
+		const late = [P(15_000_000)];
+		const calls: Call[] = [];
+		let latest: TrackPoint[] = [];
+		const loader = new LodTrackLoader({
+			layerConfig: LC,
+			fetchWindow: async (from, to, zoom, _signal, bbox) => {
+				calls.push({ from: from.getTime(), to: to.getTime(), zoom, bbox });
+				if (bbox) await gate;
+				return { positions: bbox ? late : seed, detail: '' };
+			},
+			onData: (p) => (latest = p)
+		});
+		await loader.loadOverview(new Date(0), new Date(200_000_000));
+		loader.requestVisible(rectAt(0), 15);
+		const other = [P(1), P(2)];
+		loader.seedOverview(other, '128m', new Date(0), new Date(10));
+		release();
+		await flush();
+		expect(latest).toBe(other);
+	});
+});

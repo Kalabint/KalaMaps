@@ -938,10 +938,11 @@
 
 	// ── The trip line, refined to the view ───────────────────────────────────────
 	// A trip over the window row cap loads stepped down (pointRouteStats.detail).
-	// Zoomed in past that tier, trip-replay's loader refines what the map shows and
-	// MapWorkspace draws its merged line; the chart keeps the stepped-down geometry.
+	// Zoomed in past that tier, trip-replay's loader, seeded with the loaded trip,
+	// refines what the map shows and MapWorkspace draws its merged line; the chart
+	// keeps the loaded geometry.
 	let map: maplibregl.Map | null = null;
-	/** Loader output once a viewport patch is merged in; null while it is the skeleton alone. */
+	/** Loader output once a viewport patch is merged in; null while it is the loaded trip alone. */
 	let refinedLine: TrackPoint[] | null = null;
 	let tripLine: TrackPoint[] | null = null;
 	let lineKey = '';
@@ -999,19 +1000,15 @@
 		source === 'trip' && $pointRouteStats?.detail && $pointRouteStats.detail !== finestDetail
 			? `${$pointRouteStats.serverId}:${$pointRouteStats.deviceId}:${$pointRouteStats.from}:${$pointRouteStats.to}`
 			: '';
-	$: if (lineTarget !== lineKey) resetLine(lineTarget);
-	function resetLine(key: string): void {
+	$: if (lineTarget !== lineKey) resetLine(lineTarget, $pointRoutePath);
+	function resetLine(key: string, loaded: TrackPoint[]): void {
 		lineKey = key;
 		refinedLine = null;
 		tripLine = null;
 		const s = get(pointRouteStats);
 		if (!key || !s) return;
-		lineLoader
-			.loadOverview(new Date(s.from - 1000), new Date(s.to + 1000))
-			.then((pos) => {
-				if (pos && lineKey === key) refineLine();
-			})
-			.catch(() => {});
+		lineLoader.seedOverview(loaded, s.detail, new Date(s.from - 1000), new Date(s.to + 1000));
+		refineLine();
 	}
 
 	function onMapReady(m: maplibregl.Map): () => void {
