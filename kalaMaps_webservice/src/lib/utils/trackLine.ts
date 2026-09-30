@@ -26,7 +26,6 @@ const SHARED = {
 	pickable: false,
 	capRounded: true,
 	jointRounded: true,
-	depthTest: false,
 	// PIXELS, not PathLayer's default of metres. A metre-width line keeps
 	// widening once the zoom makes 1 m exceed widthMinPixels, so both the casing
 	// and its margin grew on zoom-in. An outline marks the line; it is not a

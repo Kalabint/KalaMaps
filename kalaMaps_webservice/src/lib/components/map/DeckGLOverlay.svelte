@@ -10,6 +10,8 @@
 	import { MapboxOverlay } from '@deck.gl/mapbox';
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
+
+	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
 	import { tileParseCache, recordDeckTile } from '$lib/utils/tileCache';
 
 	// --- Props ---
@@ -107,9 +109,13 @@
 			// Pass through any other props defined in the config
 			...config.props, // Allows passing arbitrary props like data, accessors, etc.
 			extensions: config.extensions ?? [],
-			updateTriggers: config.updateTriggers ?? {},
-			depthTest: config.depthTest ?? false
+			updateTriggers: config.updateTriggers ?? {}
 		};
+		// Interleaved deck layers get depthWriteEnabled and depthCompare 'less-equal'
+		// (@deck.gl/mapbox deck-utils); flat layers draw in layer order instead.
+		// `depthTest: true`, or an extruded layer, keeps the depth test.
+		const keepDepth = config.depthTest ?? Boolean(commonProps.extruded);
+		commonProps.parameters = { ...(keepDepth ? {} : FLAT_PARAMETERS), ...commonProps.parameters };
 
 		// Ensure data exists for layers that require it
 		if (
@@ -225,6 +231,7 @@
 					autoHighlight: suppressPicking ? false : (commonProps.autoHighlight ?? true),
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
+					parameters: commonProps.parameters,
 					onClick: commonProps.onClick,
 					// props are deck.gl TileLayer sub-layer props, spread into the H3 layer.
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
