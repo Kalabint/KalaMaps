@@ -308,13 +308,19 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
+	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
+	// updateState whether or not it is visible, so a hidden cloud still loaded.
 	let allLayers = $derived([
-		buildTrackPointsConfig({
-			url: trackUrl,
-			keys: trackKeys,
-			visible: tracksVisible,
-			color: trackColor
-		}),
+		...(g.tracks === 'off'
+			? []
+			: [
+					buildTrackPointsConfig({
+						url: trackUrl,
+						keys: trackKeys,
+						visible: tracksVisible,
+						color: trackColor
+					})
+				]),
 		...(g.live
 			? [
 					{
