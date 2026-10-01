@@ -38,7 +38,7 @@
 		type HeatGrid,
 		type HeatSettings
 	} from '$lib/utils/heatGrid';
-	import { RAMPS, boxBlur, colorize, type Ramp } from '$lib/utils/heatColor';
+	import { RAMPS, blurFrac, colorize, type Ramp } from '$lib/utils/heatColor';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -112,7 +112,7 @@
 		/** Darkening over the basemap, 0..1. */
 		dim: number;
 	};
-	const DEFAULTS: Settings = { ...HEAT_DEFAULTS, stepPx: 4, kernel: 0, ramp: 'hot', dim: 0.75 };
+	const DEFAULTS: Settings = { ...HEAT_DEFAULTS, stepPx: 4, kernel: 1.5, ramp: 'hot', dim: 0.75 };
 	const TUNING_KEY = 'km_trackheat_tuning';
 	function loadTuning(): Settings {
 		try {
@@ -358,8 +358,7 @@
 		const seq = ++paintSeq;
 		const shownTierM = tierM;
 		const final = shownPass === 'final';
-		const k = Math.round(s.kernel);
-		const src = k > 0 ? boxBlur(counts, g.w, g.h, k) : counts;
+		const src = blurFrac(counts, g.w, g.h, s.kernel);
 		const out = colorize(src, g.w, g.h, s.ramp);
 		if (!final && keep?.grid && keep.tierM < shownTierM) clearFootprint(out.rgba, g, keep.grid);
 		hot = { pixels: out.pixels, maxCount: out.maxCount };
@@ -517,7 +516,7 @@
 			<div class="lh-title">Raster</div>
 			{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
 			{@render slider('step px', 'stepPx', 1, 16, 1)}
-			{@render slider('kernel px', 'kernel', 0, 10, 1)}
+			{@render slider('kernel px', 'kernel', 0, 10, 0.5)}
 			<label>
 				<span>ramp</span>
 				<select bind:value={s.ramp}>

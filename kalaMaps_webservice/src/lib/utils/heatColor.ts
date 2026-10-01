@@ -67,6 +67,19 @@ export function boxBlur(src: Float32Array, w: number, h: number, r: number): Flo
 	return out;
 }
 
+/** Box blur of a fractional radius: the linear mix of the two integer radii around it. */
+export function blurFrac(src: Float32Array, w: number, h: number, r: number): Float32Array {
+	if (r <= 0) return src;
+	const lo = Math.floor(r);
+	const f = r - lo;
+	const a = lo > 0 ? boxBlur(src, w, h, lo) : src;
+	if (f === 0) return a;
+	const b = boxBlur(src, w, h, lo + 1);
+	const out = new Float32Array(src.length);
+	for (let i = 0; i < out.length; i++) out[i] = a[i] * (1 - f) + b[i] * f;
+	return out;
+}
+
 /**
  * Value = CDF of the nonzero counts (histogram equalization), mid-rank so ties
  * at very low heat do not quantize to zero; zero heat stays transparent.
