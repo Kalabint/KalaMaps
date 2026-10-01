@@ -3,11 +3,14 @@
   preloadImages.js): a white circle with the category's icon, tinted by the
   connection status, and the name above. DOM markers, so they sit over the
   deck.gl canvas and need no picking. A click follows the device; a click on
-  the followed one stops following.
+  the followed one stops following. Below GROUP_MAX_ZOOM, markers within
+  GROUP_PX of each other show as one circle with their count (markerGroups.ts);
+  a click on it zooms to them. The followed device is never grouped.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
+	import { groupPoints } from '$lib/utils/markerGroups';
 	import {
 		deviceCategories,
 		followDevice,
@@ -16,7 +19,16 @@
 		type IconEntry
 	} from '$lib/stores/shared';
 
-	let { map }: { map: maplibregl.Map | null } = $props();
+	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+
+	let {
+		map,
+		viewport = null
+	}: {
+		map: maplibregl.Map | null;
+		/** Moves the camera for a group's click (no raw map camera calls). */
+		viewport?: ViewportManager | null;
+	} = $props();
 
 	/** Traccar's category -> icon (mapIcons, mapIconKey), as Material Icons ligatures. */
 	const ICONS: Record<string, string> = {
@@ -57,6 +69,92 @@
 	}
 	const shown = new Map<number, Shown>();
 
+	const GROUP_PX = 40;
+	const GROUP_MAX_ZOOM = 17;
+	/** Group markers by their sorted member ids. */
+	const groups = new Map<string, { marker: maplibregl.Marker; root: HTMLDivElement }>();
+	let followedId: number | null = null;
+
+	function groupMarker(key: string, m: maplibregl.Map) {
+		const root = document.createElement('div');
+		root.className = 'ldm ldm-group';
+		const dot = document.createElement('span');
+		dot.className = 'ldm-dot';
+		root.append(dot);
+		for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick'])
+			root.addEventListener(type, (ev) => ev.stopPropagation());
+		root.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			const b = new maplibregl.LngLatBounds();
+			for (const id of key.split(',')) {
+				const s = shown.get(Number(id));
+				if (s) b.extend(s.marker.getLngLat());
+			}
+			if (b.isEmpty()) return;
+			const [sw, ne] = b.toArray() as [[number, number], [number, number]];
+			viewport?.fitBounds([sw, ne], { padding: 80, maxZoom: GROUP_MAX_ZOOM });
+		});
+		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
+			.setLngLat([0, 0])
+			.addTo(m);
+		return { marker, root };
+	}
+
+	/** Hide grouped device markers and place one marker per group of two or more. */
+	function layout(m: maplibregl.Map): void {
+		const points = [...shown].map(([id, s]) => ({ id, ...m.project(s.marker.getLngLat()) }));
+		const sets =
+			m.getZoom() >= GROUP_MAX_ZOOM
+				? points.map((p) => [p.id])
+				: groupPoints(points, GROUP_PX, new Set(followedId === null ? [] : [followedId]));
+		const live = new Set<string>();
+		for (const ids of sets) {
+			for (const id of ids) {
+				const s = shown.get(id);
+				if (s) s.root.style.display = ids.length > 1 ? 'none' : '';
+			}
+			if (ids.length < 2) continue;
+			const key = ids.join(',');
+			live.add(key);
+			const g = groups.get(key) ?? groupMarker(key, m);
+			groups.set(key, g);
+			let lng = 0;
+			let lat = 0;
+			for (const id of ids) {
+				const p = shown.get(id)!.marker.getLngLat();
+				lng += p.lng / ids.length;
+				lat += p.lat / ids.length;
+			}
+			g.marker.setLngLat([lng, lat]);
+			(g.root.firstChild as HTMLElement).textContent = String(ids.length);
+			g.root.title = ids.map((id) => shown.get(id)!.name.textContent).join('\n');
+		}
+		for (const [key, g] of groups) {
+			if (live.has(key)) continue;
+			g.marker.remove();
+			groups.delete(key);
+		}
+	}
+
+	// Zoom, rotation and pitch change screen distances; a pan does not.
+	$effect(() => {
+		const m = map;
+		if (!m) return;
+		let frame = 0;
+		const schedule = () => {
+			if (!frame) frame = requestAnimationFrame(() => ((frame = 0), layout(m)));
+		};
+		m.on('zoom', schedule);
+		m.on('rotate', schedule);
+		m.on('pitch', schedule);
+		return () => {
+			cancelAnimationFrame(frame);
+			m.off('zoom', schedule);
+			m.off('rotate', schedule);
+			m.off('pitch', schedule);
+		};
+	});
+
 	function create(e: IconEntry, m: maplibregl.Map): Shown {
 		const root = document.createElement('div');
 		root.className = 'ldm';
@@ -88,6 +186,7 @@
 		const status = $LiveData.devices;
 		const categories = $deviceCategories;
 		const followed = $followDevice;
+		followedId = followed;
 		const seen = new Set<number>();
 		for (const e of entries) {
 			seen.add(e.deviceId);
@@ -108,11 +207,14 @@
 			s.marker.remove();
 			shown.delete(id);
 		}
+		layout(m);
 	});
 
 	onDestroy(() => {
 		for (const s of shown.values()) s.marker.remove();
+		for (const g of groups.values()) g.marker.remove();
 		shown.clear();
+		groups.clear();
 	});
 </script>
 
@@ -138,6 +240,14 @@
 		box-shadow:
 			0 0 0 3px #3b82f6,
 			0 1px 3px rgba(0, 0, 0, 0.45);
+	}
+	:global(.ldm-group .ldm-dot) {
+		width: 34px;
+		height: 34px;
+		font:
+			700 13px system-ui,
+			sans-serif;
+		color: #333;
 	}
 	:global(.ldm-icon) {
 		font-size: 18px;

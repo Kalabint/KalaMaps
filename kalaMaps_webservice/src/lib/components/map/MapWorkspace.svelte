@@ -592,7 +592,7 @@
 				on:featureClick={onDeckFeatureClick}
 			/>
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
-			{#if g.live}<LiveDeviceMarkers map={m} />{/if}
+			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
