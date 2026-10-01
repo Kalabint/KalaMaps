@@ -1,6 +1,8 @@
 /**
- * /statistics/heat: line counts for the view's window of the global grid, as
- * raw little-endian uint16, deflated. One query reads every requested device at
+ * /statistics/heat: line counts for one window of the global grid, as
+ * little-endian uint16, deflated (zlib). Sent without Content-Encoding so the
+ * client keeps the compressed bytes in its cache and inflates when it composes:
+ * a 512 px block is 11-60 KB deflated against 512 KB raw. One query reads every requested device at
  * the tier the page chose, lib/server/trackHeat.ts filters, jitters and
  * rasterizes, and the client blurs, normalizes and colours. One window per
  * view, not tiles: every window reads its own margin of one maximum step.
@@ -147,8 +149,7 @@ export async function GET(event: RequestEvent) {
 	return new Response(new Uint8Array(deflateSync(Buffer.from(counts.buffer))), {
 		headers: {
 			'Content-Type': 'application/octet-stream',
-			'Content-Encoding': 'deflate',
-			'Cache-Control': 'private, max-age=60',
+			'Cache-Control': 'private, max-age=3600',
 			'X-Heat-Stats': JSON.stringify({
 				...stats,
 				rows: nRows,

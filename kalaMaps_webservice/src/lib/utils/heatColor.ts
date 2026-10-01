@@ -80,47 +80,59 @@ export function blurFrac(src: Float32Array, w: number, h: number, r: number): Fl
 	return out;
 }
 
+/** CDF bins per line count: blurred counts are fractional, 1/16 of a line apart is one bin. */
+const BINS_PER_LINE = 16;
+
 /**
  * Value = CDF of the nonzero counts (histogram equalization), mid-rank so ties
- * at very low heat do not quantize to zero; zero heat stays transparent.
+ * at very low heat do not quantize to zero; zero heat stays transparent. A
+ * histogram over 1/16-line bins, two passes over the raster: a sort and a
+ * binary search per value took 856 ms on 6.55 MP.
  */
 export function colorize(
 	counts: Float32Array,
 	w: number,
 	h: number,
-	ramp: Ramp
+	ramp: Ramp,
+	/** The CDF is built over this window only and applied to the whole raster; default all of it. */
+	rect: { x0: number; y0: number; w: number; h: number } = { x0: 0, y0: 0, w, h }
 ): { rgba: Uint8ClampedArray<ArrayBuffer>; pixels: number; maxCount: number } {
+	let maxBin = 0;
+	for (let i = 0; i < counts.length; i++) {
+		const b = Math.round(counts[i] * BINS_PER_LINE);
+		if (b > maxBin) maxBin = b;
+	}
+	const hist = new Uint32Array(maxBin + 1);
 	let n = 0;
-	for (let i = 0; i < counts.length; i++) if (counts[i] > 0) n++;
-	const vals = new Float32Array(n);
-	for (let i = 0, k = 0; i < counts.length; i++) if (counts[i] > 0) vals[k++] = counts[i];
-	vals.sort();
-	const rank = (v: number, inclusive: boolean) => {
-		let lo = 0;
-		let hi = n;
-		while (lo < hi) {
-			const m = (lo + hi) >> 1;
-			if (vals[m] < v || (inclusive && vals[m] === v)) lo = m + 1;
-			else hi = m;
+	for (let y = Math.max(0, rect.y0); y < Math.min(h, rect.y0 + rect.h); y++) {
+		for (let x = Math.max(0, rect.x0); x < Math.min(w, rect.x0 + rect.w); x++) {
+			const v = counts[y * w + x];
+			if (v > 0) {
+				hist[Math.round(v * BINS_PER_LINE)]++;
+				n++;
+			}
 		}
-		return lo;
-	};
-	const cdf = new Map<number, number>();
+	}
+	// Each bin's mid-rank quantile as a colormap entry; bins empty inside the
+	// window still get the quantile where they fall, so the outside maps too.
+	const entry = new Uint16Array(maxBin + 1);
+	let below = 0;
+	for (let b = 0; b <= maxBin; b++) {
+		const q = n ? (below + hist[b] / 2) / n : 1;
+		entry[b] = Math.min(255, Math.round(q * 255)) * 4;
+		below += hist[b];
+	}
 	const lut = LUT[ramp];
 	const rgba = new Uint8ClampedArray(w * h * 4);
+	let pixels = 0;
 	for (let i = 0; i < counts.length; i++) {
-		const v = counts[i];
-		if (v <= 0) continue;
-		let q = cdf.get(v);
-		if (q === undefined) {
-			q = (rank(v, false) + rank(v, true)) / 2 / n;
-			cdf.set(v, q);
-		}
-		const c = Math.min(255, Math.round(q * 255)) * 4;
+		if (counts[i] <= 0) continue;
+		pixels++;
+		const c = entry[Math.round(counts[i] * BINS_PER_LINE)];
 		rgba[i * 4] = lut[c];
 		rgba[i * 4 + 1] = lut[c + 1];
 		rgba[i * 4 + 2] = lut[c + 2];
 		rgba[i * 4 + 3] = lut[c + 3];
 	}
-	return { rgba, pixels: n, maxCount: n ? vals[n - 1] : 0 };
+	return { rgba, pixels, maxCount: maxBin / BINS_PER_LINE };
 }
