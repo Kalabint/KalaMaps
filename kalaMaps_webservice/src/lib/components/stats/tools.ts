@@ -18,18 +18,6 @@ export const STATS_TOOLS: StatsTool[] = [
 		desc: 'Overview'
 	},
 	{
-		href: '/statistics/heatmap',
-		icon: 'grid_on',
-		name: 'Traffic map',
-		desc: 'Speed & occupancy by cell'
-	},
-	{
-		href: '/statistics/travel-time',
-		icon: 'water_drop',
-		name: 'Travel-time',
-		desc: 'Reachability flood from a point'
-	},
-	{
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',
@@ -40,6 +28,18 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'cloud',
 		name: 'Fog of war',
 		desc: 'Where your tracks have been'
+	},
+	{
+		href: '/statistics/heatmap',
+		icon: 'grid_on',
+		name: 'Traffic map',
+		desc: 'Speed & occupancy by cell'
+	},
+	{
+		href: '/statistics/travel-time',
+		icon: 'water_drop',
+		name: 'Travel-time',
+		desc: 'Reachability flood from a point'
 	}
 ];
 
