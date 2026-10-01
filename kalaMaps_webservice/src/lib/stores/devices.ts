@@ -1,5 +1,5 @@
-import { writable, derived } from 'svelte/store';
-import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { writable, derived, get } from 'svelte/store';
+import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 
 export interface Device {
 	// (serverId, deviceId) is the identity; serverId is optional only for the
@@ -62,6 +62,24 @@ function createSelection() {
 }
 
 export const selectedDevices = createSelection();
+
+/**
+ * Selects the first of `keys` (deviceRefKey tokens, in order of priority) that
+ * names one of `devices`, and returns the restore of the selection it replaced.
+ * None of them does: the selection is left as it is and the restore does nothing.
+ */
+export function selectStartDevice(
+	keys: (string | null | undefined)[],
+	devices: DeviceRef[]
+): () => void {
+	const ref = keys
+		.map((k) => (k ? parseDeviceRefKey(k) : null))
+		.find((r) => r && devices.some((d) => sameRef(d, r)));
+	if (!ref) return () => {};
+	const before = get(selectedDevices);
+	selectedDevices.setAll([ref]);
+	return () => selectedDevices.setAll(before);
+}
 
 /** Composite-key set for O(1) membership on hot paths (the deck.gl filter). */
 export const selectedDeviceKeys = derived(

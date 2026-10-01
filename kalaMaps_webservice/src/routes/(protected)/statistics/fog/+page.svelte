@@ -1,5 +1,9 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
+	import { page } from '$app/stores';
+	import { urlSlice } from '$lib/utils/urlState';
 	import type maplibregl from 'maplibre-gl';
 	import {
 		STATS_TOOLS,
@@ -12,7 +16,7 @@
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
-	import { selectedDevices } from '$lib/stores/devices';
+	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -49,6 +53,14 @@
 	function selectAll(e: CustomEvent<DeviceRef[]>): void {
 		selectedDevices.setAll(e.detail);
 	}
+	// Opens on the URL's device, else the main device (Pulse's star); leaving
+	// puts the previous selection back.
+	onMount(() =>
+		selectStartDevice(
+			[urlSlice('trip').read(get(page).url).device, data.user?.prefs?.mainDevice],
+			(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
+		)
+	);
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/fog')!;
