@@ -94,6 +94,12 @@ export const DENSITY_FACTOR = 0.1;
 /** speed: turbo by speed; device: each device's fixed colour (deviceColor). */
 export type TrackColor = 'speed' | 'device';
 
+interface DeviceStyle {
+	on: boolean;
+	rgba: [number, number, number, number];
+}
+const HIDDEN: [number, number, number, number] = [0, 0, 0, 0];
+
 export function buildTrackPointsConfig(opts: {
 	url: string;
 	keys: Set<string>;
@@ -102,11 +108,26 @@ export function buildTrackPointsConfig(opts: {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
 	const { url, keys, visible, color = 'speed' } = opts;
-	const selected = (f: MvtFeature) => mvtFeatureSelected(f, keys);
-	const colorOf = (f: MvtFeature): [number, number, number, number] => {
-		if (color === 'speed') return getColorForSpeed(f?.properties?.speed);
+	// Deck calls each accessor once per point; selection and device colour are
+	// per device, so they are computed once per (server_id, deviceid) here.
+	const devices = new Map<string | undefined, Map<number | undefined, DeviceStyle>>();
+	const styleOf = (f: MvtFeature): DeviceStyle => {
 		const p = f?.properties;
-		return [...deviceRgb({ serverId: String(p?.server_id), deviceId: Number(p?.deviceid) }), 204];
+		let byId = devices.get(p?.server_id);
+		if (!byId) devices.set(p?.server_id, (byId = new Map()));
+		let st = byId.get(p?.deviceid);
+		if (!st) {
+			const on = mvtFeatureSelected(f, keys);
+			const ref = { serverId: String(p?.server_id), deviceId: Number(p?.deviceid) };
+			st = { on, rgba: on ? [...deviceRgb(ref), 204] : HIDDEN };
+			byId.set(p?.deviceid, st);
+		}
+		return st;
+	};
+	const colorOf = (f: MvtFeature): [number, number, number, number] => {
+		const st = styleOf(f);
+		if (!st.on) return HIDDEN;
+		return color === 'speed' ? getColorForSpeed(f?.properties?.speed) : st.rgba;
 	};
 	return {
 		id: 'device-tracks-mvt',
@@ -117,11 +138,12 @@ export function buildTrackPointsConfig(opts: {
 			binary: true,
 			pointType: 'circle',
 			filled: true,
-			getFillColor: (f: MvtFeature) => (selected(f) ? colorOf(f) : [0, 0, 0, 0]),
-			getLineColor: (f: MvtFeature) => (selected(f) ? colorOf(f) : [0, 0, 0, 0]),
-			getLineWidth: (f: MvtFeature) => (selected(f) ? 3 : 0),
+			getFillColor: colorOf,
+			getLineColor: colorOf,
+			// A constant: unselected points are filtered out and transparent.
+			getLineWidth: 3,
 			lineWidthMinPixels: 1,
-			getFilterValue: (f: MvtFeature) => (selected(f) ? 1 : 0),
+			getFilterValue: (f: MvtFeature) => (styleOf(f).on ? 1 : 0),
 			filterRange: [1, 1],
 			pointRadiusMinPixels: 2
 		},
@@ -129,7 +151,6 @@ export function buildTrackPointsConfig(opts: {
 		updateTriggers: {
 			getFillColor: [keys, color],
 			getLineColor: [keys, color],
-			getLineWidth: [keys],
 			getFilterValue: [keys],
 			data: [url]
 		},
