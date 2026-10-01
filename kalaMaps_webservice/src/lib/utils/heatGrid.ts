@@ -1,0 +1,99 @@
+/**
+ * What /statistics/heat and /api/heat share: the server-side tuning and the
+ * global Web Mercator pixel grid the heat tiles sit on.
+ */
+
+/** The filter and jitter settings /api/heat applies; everything after the raster is client-side. */
+export interface HeatSettings {
+	/**
+	 * A step with a longer time gap (s) ends the activity. The served tier's
+	 * spacing is added at 1 m/s: a pruned step of D m takes D/v, so a fixed
+	 * 30 s would cut every walk at the coarse tiers.
+	 */
+	maxGapS: number;
+	/** A step implying more than this (km/h) ends the activity. */
+	maxKmh: number;
+	/**
+	 * A step longer than this many spacings ends the activity. The spacing is
+	 * the served tier's, floored at one raw ~1 Hz second at max km/h (69 m at
+	 * 250): at the 8 m tier a 33 m motorway step is a genuine fix-to-fix step.
+	 */
+	stepX: number;
+	/** Time-averaged velocity (m/s) below which the track counts as stopped. */
+	stopMs: number;
+	/** Window (s) the stop velocity is averaged over. */
+	stopWinS: number;
+	/** Distance (m) from the stop point the track must reach to resume. */
+	stopR: number;
+	/** Offset sigma in metres (published: 2). */
+	jitterM: number;
+}
+
+export const HEAT_DEFAULTS: HeatSettings = {
+	maxGapS: 30,
+	maxKmh: 250,
+	stepX: 4,
+	stopMs: 0.5,
+	stopWinS: 60,
+	stopR: 30,
+	jitterM: 2
+};
+
+/** MapLibre z15 (512 px tiles) = z16 at 256 px tiles, the method's finest raster. */
+export const Z_MAX = 15;
+export const EARTH_M = 40_075_016.686;
+
+/** A window onto the world pixel grid at zoom zr; x0/y0/w/h are whole pixels. */
+export interface HeatGrid {
+	zr: number;
+	x0: number;
+	y0: number;
+	w: number;
+	h: number;
+}
+
+/** Web Mercator on the unit square, x east, y south. */
+export function merc(lng: number, lat: number): [number, number] {
+	const sn = Math.sin((lat * Math.PI) / 180);
+	return [(lng + 180) / 360, 0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)];
+}
+
+export function unmerc(x: number, y: number): [number, number] {
+	return [x * 360 - 180, (180 / Math.PI) * Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))];
+}
+
+export function worldPx(zr: number): number {
+	return 512 * 2 ** zr;
+}
+
+/** The smallest whole-pixel grid window at zr covering the given lng/lat corners. */
+export function gridFromCorners(corners: [number, number][], zr: number): HeatGrid {
+	const world = worldPx(zr);
+	const xs = corners.map(([lng, lat]) => merc(lng, lat)[0] * world);
+	const ys = corners.map(([lng, lat]) => merc(lng, lat)[1] * world);
+	const x0 = Math.floor(Math.min(...xs));
+	const y0 = Math.floor(Math.min(...ys));
+	return {
+		zr,
+		x0,
+		y0,
+		w: Math.max(1, Math.ceil(Math.max(...xs)) - x0),
+		h: Math.max(1, Math.ceil(Math.max(...ys)) - y0)
+	};
+}
+
+/** Image-source corners: top-left, top-right, bottom-right, bottom-left. */
+export function gridCorners(
+	g: HeatGrid
+): [[number, number], [number, number], [number, number], [number, number]] {
+	const world = worldPx(g.zr);
+	const at = (x: number, y: number) => unmerc(x / world, y / world);
+	return [at(g.x0, g.y0), at(g.x0 + g.w, g.y0), at(g.x0 + g.w, g.y0 + g.h), at(g.x0, g.y0 + g.h)];
+}
+
+/** Metres per raster pixel at the grid's centre. */
+export function gridMpp(g: HeatGrid): number {
+	const world = worldPx(g.zr);
+	const lat = unmerc(0, (g.y0 + g.h / 2) / world)[1];
+	return (EARTH_M * Math.cos((lat * Math.PI) / 180)) / world;
+}

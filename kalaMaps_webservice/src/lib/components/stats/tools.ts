@@ -30,6 +30,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		desc: 'Where your tracks have been'
 	},
 	{
+		href: '/statistics/heat',
+		icon: 'local_fire_department',
+		name: 'Heatmap',
+		desc: 'Where your tracks go most'
+	},
+	{
 		href: '/statistics/heatmap',
 		icon: 'grid_on',
 		name: 'Traffic map',
