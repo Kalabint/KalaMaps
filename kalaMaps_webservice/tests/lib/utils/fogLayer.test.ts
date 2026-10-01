@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { FOG_DEFAULTS, fogPaint } from '$lib/utils/fogLayer';
+import { FOG_DEFAULTS, fogPaint, veilBackdrop, veilPaint } from '$lib/utils/fogLayer';
 import { dayLabel } from '$lib/utils/dayLabel';
 
 describe('fogPaint', () => {
@@ -27,6 +27,20 @@ describe('fogPaint', () => {
 	it('interpolates the radius stops exponentially by zoom', () => {
 		const r = fogPaint({ ...FOG_DEFAULTS, radius: [[4, 3], [16, 30]] })['heatmap-radius'];
 		expect(r).toEqual(['interpolate', ['exponential', 2], ['zoom'], 4, 3, 16, 30]);
+	});
+});
+
+describe('veil', () => {
+	it('paints the zero-density colour at the veil opacity', () => {
+		expect(veilPaint({ ...FOG_DEFAULTS, veil: 0.6 })).toEqual({
+			'background-color': 'rgb(12, 14, 22)',
+			'background-opacity': 0.6
+		});
+	});
+
+	it('composites the veil over the basemap background for the map container', () => {
+		expect(veilBackdrop({ ...FOG_DEFAULTS, veil: 0.75 })).toBe('rgb(71, 72, 77)');
+		expect(veilBackdrop({ ...FOG_DEFAULTS, veil: 0 })).toBe('rgb(248, 244, 240)');
 	});
 });
 

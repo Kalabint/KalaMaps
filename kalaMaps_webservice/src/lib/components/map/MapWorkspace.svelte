@@ -110,6 +110,7 @@
 		statsMenuHref = null,
 		statsMenuOpen = $bindable(false),
 		statsBusy = false,
+		mapBackground,
 		viewport = $bindable(null),
 		onmapready = undefined,
 		onfeatureclick = undefined,
@@ -174,6 +175,8 @@
 		statsMenuOpen?: boolean;
 		/** StatsFrame's busy. */
 		statsBusy?: boolean;
+		/** MapShell's background. */
+		mapBackground?: string;
 		/** The live group's camera (follow sessions); null until the map is ready. */
 		viewport?: ViewportManager | null;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -603,6 +606,7 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
+	background={mapBackground}
 >
 	{#snippet overlay(m)}
 		{#if m}

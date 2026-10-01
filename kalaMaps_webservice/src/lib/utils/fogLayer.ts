@@ -26,29 +26,20 @@ export const FOG_DEFAULTS: FogSettings = {
 	clearAt: 0.15
 };
 
-const VEIL_RGB = '12, 14, 22';
+const VEIL = [12, 14, 22];
+const VEIL_RGB = VEIL.join(', ');
+/** The basemap's background colour (liberty, MAP_STYLE_URL): #f8f4f0. */
+const BASEMAP_BG = [248, 244, 240];
 
-/** The Web Mercator world, for the veil while no fog layer is drawn. */
-export const FOG_WORLD: GeoJSON.Feature<GeoJSON.Polygon> = {
-	type: 'Feature',
-	properties: {},
-	geometry: {
-		type: 'Polygon',
-		coordinates: [
-			[
-				[-180, -85.0511],
-				[180, -85.0511],
-				[180, 85.0511],
-				[-180, 85.0511],
-				[-180, -85.0511]
-			]
-		]
-	}
-};
-
-/** Fill paint of that veil: the heatmap's zero-density colour. */
+/** Paint of the veil `background` layer: the heatmap's zero-density colour. */
 export function veilPaint(s: FogSettings): Record<string, unknown> {
-	return { 'fill-color': `rgb(${VEIL_RGB})`, 'fill-opacity': s.veil, 'fill-antialias': false };
+	return { 'background-color': `rgb(${VEIL_RGB})`, 'background-opacity': s.veil };
+}
+
+/** The veil over the basemap background, as a CSS colour. */
+export function veilBackdrop(s: FogSettings): string {
+	const c = VEIL.map((v, i) => Math.round(v * s.veil + BASEMAP_BG[i] * (1 - s.veil)));
+	return `rgb(${c.join(', ')})`;
 }
 
 export function fogPaint(s: FogSettings): Record<string, unknown> {

@@ -19,8 +19,8 @@
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
 	import {
 		FOG_DEFAULTS,
-		FOG_WORLD,
 		fogPaint,
+		veilBackdrop,
 		veilPaint,
 		type FogSettings
 	} from '$lib/utils/fogLayer';
@@ -81,7 +81,8 @@
 	// ── The fog: a MapLibre heatmap over the track tiles (fogLayer.ts) ───────────
 	/** The track tiles' MVT layer (queries/mvt.ts). */
 	const SOURCE_LAYER = 'base_features';
-	/** Full veil while no heatmap is shown: before the first tiles, and without devices. */
+	/** Full veil while no heatmap is shown: before the first tiles, and without devices.
+	 * A background layer has no source, so it draws with the style's first frame. */
 	const VEIL = 'fog-veil';
 	const TUNING_KEY = 'km_fog_tuning';
 
@@ -101,12 +102,10 @@
 	let fog: SourceSwap | null = null;
 	function onMapReady(m: maplibregl.Map): () => void {
 		const ready = () => {
-			m.addSource(VEIL, { type: 'geojson', data: FOG_WORLD });
 			m.addLayer({
 				id: VEIL,
-				type: 'fill',
-				source: VEIL,
-				paint: veilPaint(settings) as maplibregl.FillLayerSpecification['paint']
+				type: 'background',
+				paint: veilPaint(settings) as maplibregl.BackgroundLayerSpecification['paint']
 			});
 			fog = createSourceSwap(m, {
 				id: 'fog',
@@ -152,6 +151,7 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
+	mapBackground={veilBackdrop(settings)}
 	layers={{
 		tracks: 'off',
 		live: false,
