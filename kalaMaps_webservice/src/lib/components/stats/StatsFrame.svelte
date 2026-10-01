@@ -8,10 +8,14 @@
 	import { onMount, type Snippet } from 'svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import StatsMenuSheet from './StatsMenuSheet.svelte';
-	import StatsRail from './StatsRail.svelte';
+	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
+	import { STATS_TOOLS } from './tools';
 
-	const RAIL_W = 280;
-	const RAIL_MINI_W = 56;
+	const TOOL_GROUPS = [
+		{
+			items: STATS_TOOLS.map((t) => ({ href: t.href, icon: t.icon, label: t.name, title: t.desc }))
+		}
+	];
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
 	const MINI_KEY = 'km_stats_rail_mini';
@@ -142,7 +146,13 @@
 {:else}
 	<div class="sf-rail" style:width="{railW}px">
 		<div class="sf-rail-body km-scroll">
-			<StatsRail {current} {mini} onToggle={toggleMini} />
+			<NavRail
+				title="Statistics"
+				groups={TOOL_GROUPS}
+				active={(href) => href === current}
+				{mini}
+				onToggle={toggleMini}
+			/>
 		</div>
 		{#if !mini}<BottomMenu anchored />{/if}
 	</div>
