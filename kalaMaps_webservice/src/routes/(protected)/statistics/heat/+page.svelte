@@ -34,6 +34,7 @@
 		gridCorners,
 		gridFromCorners,
 		gridMpp,
+		worldPx,
 		type HeatGrid,
 		type HeatSettings
 	} from '$lib/utils/heatGrid';
@@ -137,12 +138,13 @@
 		stopped: number;
 	}
 	const SRC = 'trackheat';
+	/** The previous view's final image, above SRC while the new view is still a preview. */
+	const KEEP = 'trackheat-keep';
 	const DIM = 'trackheat-dim';
 	const EMPTY_PNG =
-		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
 	let map: maplibregl.Map | null = null;
 	let canvas: HTMLCanvasElement | null = null;
-	let loading = false;
 	let srv: ServerStats | null = null;
 	let fetchMs = 0;
 	let paintMs = 0;
@@ -152,7 +154,16 @@
 	/** The last line counts and the grid window they cover; kernel and ramp repaint from them. */
 	let counts: Float32Array | null = null;
 	let countsGrid: HeatGrid | null = null;
-	let shownUrl: string | null = null;
+	interface Shown {
+		/** A blob URL this page owns, or null for the empty placeholder. */
+		url: string | null;
+		grid: HeatGrid | null;
+		tierM: number;
+		final: boolean;
+	}
+	/** What SRC shows, and the image KEEP holds (it owns its URL). */
+	let base: Shown | null = null;
+	let keep: Shown | null = null;
 	let abort: AbortController | null = null;
 
 	/** The view on the global grid at device pixels, capped at Z_MAX. */
@@ -179,25 +190,89 @@
 		return fits[0] ?? [...data.tiers].sort((a, c) => a.distanceM - c.distanceM)[0];
 	}
 
-	function show(url: string, g: HeatGrid | null): void {
-		const src = map?.getSource(SRC) as maplibregl.ImageSource | undefined;
-		if (!src || !map) return;
-		const b = map.getBounds();
-		src.updateImage({
-			url,
-			coordinates: g
-				? gridCorners(g)
-				: [
-						[b.getWest(), b.getNorth()],
-						[b.getEast(), b.getNorth()],
-						[b.getEast(), b.getSouth()],
-						[b.getWest(), b.getSouth()]
-					]
-		});
-		if (shownUrl) URL.revokeObjectURL(shownUrl);
-		shownUrl = url.startsWith('blob:') ? url : null;
+	function cornersOf(
+		g: HeatGrid | null
+	): [[number, number], [number, number], [number, number], [number, number]] {
+		if (g) return gridCorners(g);
+		const b = map!.getBounds();
+		return [
+			[b.getWest(), b.getNorth()],
+			[b.getEast(), b.getNorth()],
+			[b.getEast(), b.getSouth()],
+			[b.getWest(), b.getSouth()]
+		];
 	}
 
+	function revoke(url: string | null): void {
+		if (url && url !== base?.url && url !== keep?.url) URL.revokeObjectURL(url);
+	}
+
+	function dropKeep(): void {
+		if (!keep) return;
+		const url = keep.url;
+		keep = null;
+		revoke(url);
+		if (map?.getLayer(KEEP)) map.setLayoutProperty(KEEP, 'visibility', 'none');
+	}
+
+	/**
+	 * A new view starts: the last final image stays on screen in its own layer,
+	 * above the coarse preview that fills the rest, until this view's final lands.
+	 * Not on a zoom-out: the old image shrinks to a box of thin lines inside the
+	 * coarse heat, so the preview replaces everything as before.
+	 */
+	function holdLastFinal(zr: number): void {
+		if (!map || !base?.final || !base.url || !base.grid || zr < base.grid.zr) {
+			dropKeep();
+			return;
+		}
+		dropKeep();
+		keep = base;
+		(map.getSource(KEEP) as maplibregl.ImageSource).updateImage({
+			url: keep.url!,
+			coordinates: cornersOf(keep.grid)
+		});
+	}
+
+	function show(url: string, g: HeatGrid | null, tierM: number, final: boolean): void {
+		const src = map?.getSource(SRC) as maplibregl.ImageSource | undefined;
+		if (!src || !map) return;
+		src.updateImage({ url, coordinates: cornersOf(g) });
+		const old = base?.url ?? null;
+		base = { url: url.startsWith('blob:') ? url : null, grid: g, tierM, final };
+		revoke(old);
+		// The held image only covers a coarser preview; this view's final replaces it.
+		if (final || !g) dropKeep();
+		else if (keep)
+			map.setLayoutProperty(KEEP, 'visibility', keep.tierM < tierM ? 'visible' : 'none');
+	}
+
+	/** The preview pass reads this many tiers coarser: 1/16 the fixes, back in ~0.2-0.3 s. */
+	const PREVIEW_STEPS = 4;
+	let progress: { done: number; total: number } | null = null;
+	/** Which pass the shown image is from. */
+	let shownPass: 'preview' | 'final' | null = null;
+
+	async function fetchCounts(
+		q: URLSearchParams,
+		tier: PageData['tiers'][number],
+		signal: AbortSignal
+	): Promise<{ counts: Float32Array; stats: ServerStats }> {
+		q.set('tier', String(tier.log2M));
+		const r = await fetch(`/api/heat?${q}`, { credentials: 'include', signal });
+		if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+		// Content-Encoding: deflate, so the browser has already inflated it.
+		const buf = await r.arrayBuffer();
+		return {
+			counts: Float32Array.from(new Uint16Array(buf)),
+			stats: JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null')
+		};
+	}
+
+	/**
+	 * Two passes fired together, as route analysis shows its stats chunk by chunk:
+	 * a coarse tier paints first, the view's own tier replaces it.
+	 */
 	async function refresh(): Promise<void> {
 		if (!map) return;
 		abort?.abort();
@@ -206,11 +281,19 @@
 		if (devices.length === 0) {
 			srv = null;
 			counts = null;
-			show(EMPTY_PNG, null);
+			progress = null;
+			shownPass = null;
+			show(EMPTY_PNG, null, 0, false);
 			return;
 		}
 		const g = viewGrid(map);
+		holdLastFinal(g.zr);
 		const tier = pickTier(gridMpp(g));
+		const coarsest = Math.max(...data.tiers.map((t) => t.log2M));
+		const preview = data.tiers.find(
+			(t) => t.log2M === Math.min(tier.log2M + PREVIEW_STEPS, coarsest)
+		);
+		const passes = preview && preview.log2M !== tier.log2M ? [preview, tier] : [tier];
 		const q = new URLSearchParams({
 			device_ids: encodeDeviceRefs(devices),
 			t_start: t_start.toISOString(),
@@ -219,30 +302,52 @@
 			x0: String(g.x0),
 			y0: String(g.y0),
 			w: String(g.w),
-			h: String(g.h),
-			tier: String(tier.log2M)
+			h: String(g.h)
 		});
 		for (const k of Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]) q.set(k, String(s[k]));
-		loading = true;
+		progress = { done: 0, total: passes.length };
+		let finalShown = false;
 		const t0 = performance.now();
 		try {
-			const r = await fetch(`/api/heat?${q}`, { credentials: 'include', signal: ctrl.signal });
-			if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-			// Content-Encoding: deflate, so the browser has already inflated it.
-			const buf = await r.arrayBuffer();
-			if (ctrl.signal.aborted) return;
-			srv = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
-			fetchMs = Math.round(performance.now() - t0);
-			counts = Float32Array.from(new Uint16Array(buf));
-			countsGrid = g;
-			tierM = tier.distanceM;
-			mpp = gridMpp(g);
-			paint();
+			await Promise.all(
+				passes.map(async (pt, i) => {
+					const isFinal = i === passes.length - 1;
+					const got = await fetchCounts(new URLSearchParams(q), pt, ctrl.signal);
+					if (ctrl.signal.aborted) return;
+					progress = { done: (progress?.done ?? 0) + 1, total: passes.length };
+					if (!isFinal && finalShown) return;
+					finalShown ||= isFinal;
+					srv = got.stats;
+					fetchMs = Math.round(performance.now() - t0);
+					counts = got.counts;
+					countsGrid = g;
+					tierM = pt.distanceM;
+					mpp = gridMpp(g);
+					shownPass = isFinal ? 'final' : 'preview';
+					paint();
+				})
+			);
 		} catch (e) {
 			if (!(e instanceof DOMException && e.name === 'AbortError')) console.error('heat', e);
 		} finally {
-			if (abort === ctrl) loading = false;
+			if (abort === ctrl) progress = null;
 		}
+	}
+
+	let paintSeq = 0;
+
+	/**
+	 * Clears a preview where the held finer image sits: that image is partly
+	 * transparent, and the coarse heat under it showed through.
+	 */
+	function clearFootprint(rgba: Uint8ClampedArray, g: HeatGrid, k: HeatGrid): void {
+		const sc = worldPx(g.zr) / worldPx(k.zr);
+		const x0 = Math.max(0, Math.round(k.x0 * sc - g.x0));
+		const x1 = Math.min(g.w, Math.round((k.x0 + k.w) * sc - g.x0));
+		const y0 = Math.max(0, Math.round(k.y0 * sc - g.y0));
+		const y1 = Math.min(g.h, Math.round((k.y0 + k.h) * sc - g.y0));
+		if (x1 <= x0) return;
+		for (let y = y0; y < y1; y++) rgba.fill(0, (y * g.w + x0) * 4, (y * g.w + x1) * 4);
 	}
 
 	/** Blur, normalize and colour the last counts; arguments are the reactive dependencies. */
@@ -250,16 +355,21 @@
 		const g = countsGrid;
 		if (!map || !canvas || !counts || !g) return;
 		const t0 = performance.now();
+		const seq = ++paintSeq;
+		const shownTierM = tierM;
+		const final = shownPass === 'final';
 		const k = Math.round(s.kernel);
 		const src = k > 0 ? boxBlur(counts, g.w, g.h, k) : counts;
 		const out = colorize(src, g.w, g.h, s.ramp);
+		if (!final && keep?.grid && keep.tierM < shownTierM) clearFootprint(out.rgba, g, keep.grid);
 		hot = { pixels: out.pixels, maxCount: out.maxCount };
 		canvas.width = g.w;
 		canvas.height = g.h;
 		canvas.getContext('2d')!.putImageData(new ImageData(out.rgba, g.w, g.h), 0, 0);
 		canvas.toBlob((b) => {
-			if (!b || g !== countsGrid) return;
-			show(URL.createObjectURL(b), g);
+			// toBlob is async: a preview finishing its encode late must not cover the final.
+			if (!b || seq !== paintSeq) return;
+			show(URL.createObjectURL(b), g, shownTierM, final);
 			paintMs = Math.round(performance.now() - t0);
 		});
 	}
@@ -274,6 +384,8 @@
 
 	function onMapReady(m: maplibregl.Map): () => void {
 		const ready = () => {
+			// First: cornersOf(null) below reads the map's bounds.
+			map = m;
 			canvas = document.createElement('canvas');
 			m.addLayer({
 				id: DIM,
@@ -297,7 +409,14 @@
 				source: SRC,
 				paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
 			});
-			map = m;
+			m.addSource(KEEP, { type: 'image', url: EMPTY_PNG, coordinates: cornersOf(null) });
+			m.addLayer({
+				id: KEEP,
+				type: 'raster',
+				source: KEEP,
+				layout: { visibility: 'none' },
+				paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+			});
 			m.on('moveend', onMoveEnd);
 			schedule();
 		};
@@ -308,7 +427,8 @@
 			m.off('moveend', onMoveEnd);
 			if (timer) clearTimeout(timer);
 			abort?.abort();
-			if (shownUrl) URL.revokeObjectURL(shownUrl);
+			for (const u of [base?.url, keep?.url]) if (u) URL.revokeObjectURL(u);
+			base = keep = null;
 			map = null;
 			canvas = null;
 		};
@@ -379,7 +499,15 @@
 		/>
 		<TrackRange bind:t_start bind:t_end />
 		<div class="lh">
-			<div class="lh-title">Filter {loading ? '· loading' : ''}</div>
+			{#if progress}
+				<div class="status-row">
+					<span class="status-text">Loading {progress.done} of {progress.total}</span>
+					<div class="bar">
+						<div class="bar-fill" style:width="{(100 * progress.done) / progress.total}%"></div>
+					</div>
+				</div>
+			{/if}
+			<div class="lh-title">Filter</div>
 			{@render slider('gap s', 'maxGapS', 5, 600, 5)}
 			{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
 			{@render slider('max step x', 'stepX', 1, 20, 1)}
@@ -407,7 +535,8 @@
 			</div>
 			{#if srv}
 				<div class="lh-stat">
-					fetch {fetchMs} ms (db {srv.dbMs} · decode {srv.decodeMs} · raster {srv.rasterMs}) · paint
+					{shownPass === 'preview' ? 'preview' : 'final'} · fetch {fetchMs} ms (db {srv.dbMs} · decode
+					{srv.decodeMs} · raster {srv.rasterMs}) · paint
 					{paintMs} ms
 				</div>
 				<div class="lh-stat">
@@ -474,6 +603,26 @@
 		color: #fff;
 		font-size: 12px;
 		cursor: pointer;
+	}
+	.status-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 12px;
+		color: #aaa;
+	}
+	.bar {
+		flex: 1 1 auto;
+		height: 6px;
+		min-width: 120px;
+		background: #2a2a2a;
+		border-radius: 3px;
+		overflow: hidden;
+	}
+	.bar-fill {
+		height: 100%;
+		background: #4a90e2;
+		transition: width 0.2s;
 	}
 	.lh-stat {
 		color: #aaa;
