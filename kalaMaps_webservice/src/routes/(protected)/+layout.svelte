@@ -21,7 +21,10 @@
 
 <style>
 	.app-layout {
+		/* dvh: the visible viewport height; 100vh is the height with the browser
+		   toolbars hidden. 100vh is the fallback. */
 		height: 100vh;
+		height: 100dvh;
 		width: 100vw;
 		position: relative;
 		overflow: hidden; /* Prevents scrollbars from the layout itself */
