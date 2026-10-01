@@ -7,6 +7,8 @@ export interface TraccarDevice {
 	id: number;
 	positionId?: number;
 	name?: string;
+	/** Traccar's device category (car, person, ...): the live marker's icon. */
+	category?: string | null;
 	/** online | offline | unknown — pushed whenever Traccar flips a connection. */
 	status?: string;
 	lastUpdate?: string | null;
@@ -70,6 +72,9 @@ export interface IconEntry {
 	timestamp: string | undefined;
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
+
+/** Traccar's category per device id, read once with /api/live-bridge; the socket's device updates carry it too. */
+export const deviceCategories = writable<Record<number, string>>({});
 
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
 export const routeLayerData = writable<Record<string, unknown>[]>([]);
