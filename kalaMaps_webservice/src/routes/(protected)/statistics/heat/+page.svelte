@@ -38,7 +38,7 @@
 		type HeatGrid,
 		type HeatSettings
 	} from '$lib/utils/heatGrid';
-	import { RAMPS, blurFrac, colorize, type Ramp } from '$lib/utils/heatColor';
+	import { blurFrac, colorize, type Ramp } from '$lib/utils/heatColor';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -113,18 +113,9 @@
 		dim: number;
 	};
 	const DEFAULTS: Settings = { ...HEAT_DEFAULTS, stepPx: 4, kernel: 1.5, ramp: 'hot', dim: 0.75 };
-	const TUNING_KEY = 'km_trackheat_tuning';
-	function loadTuning(): Settings {
-		try {
-			const saved = JSON.parse(localStorage.getItem(TUNING_KEY) ?? 'null');
-			const s = saved ? { ...DEFAULTS, ...saved } : { ...DEFAULTS };
-			return RAMPS.includes(s.ramp) ? s : { ...s, ramp: DEFAULTS.ramp };
-		} catch {
-			return { ...DEFAULTS };
-		}
-	}
-	let s: Settings = browser ? loadTuning() : { ...DEFAULTS };
-	$: if (browser) localStorage.setItem(TUNING_KEY, JSON.stringify(s));
+	// The tuning menu is not shown, so no saved tuning is read: one hidden in
+	// localStorage would apply with no way to see or reset it.
+	const s: Settings = { ...DEFAULTS };
 
 	// ── Fetch and paint ──────────────────────────────────────────────────────────
 	interface ServerStats {
@@ -473,14 +464,6 @@
 	{`${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${dayLabel(t_start)} – ${dayLabel(t_end)}`}
 {/snippet}
 
-{#snippet slider(label: string, key: keyof Settings, min: number, max: number, step: number)}
-	<label>
-		<span>{label}</span>
-		<input type="range" {min} {max} {step} bind:value={s[key]} />
-		<b>{s[key]}</b>
-	</label>
-{/snippet}
-
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="heat-head">
@@ -506,32 +489,6 @@
 					</div>
 				</div>
 			{/if}
-			<div class="lh-title">Filter</div>
-			{@render slider('gap s', 'maxGapS', 5, 600, 5)}
-			{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
-			{@render slider('max step x', 'stepX', 1, 20, 1)}
-			{@render slider('stop m/s', 'stopMs', 0, 3, 0.1)}
-			{@render slider('stop win s', 'stopWinS', 10, 600, 10)}
-			{@render slider('stop r m', 'stopR', 0, 200, 5)}
-			<div class="lh-title">Raster</div>
-			{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
-			{@render slider('step px', 'stepPx', 1, 16, 1)}
-			{@render slider('kernel px', 'kernel', 0, 10, 0.5)}
-			<label>
-				<span>ramp</span>
-				<select bind:value={s.ramp}>
-					{#each RAMPS as r (r)}
-						<option value={r}>{r}</option>
-					{/each}
-				</select>
-				<b></b>
-			</label>
-			{@render slider('dim', 'dim', 0, 1, 0.05)}
-			<div class="lh-actions">
-				<button onclick={() => navigator.clipboard.writeText(JSON.stringify(s))}>Copy values</button
-				>
-				<button onclick={() => (s = { ...DEFAULTS })}>Reset</button>
-			</div>
 			{#if srv}
 				<div class="lh-stat">
 					{shownPass === 'preview' ? 'preview' : 'final'} · fetch {fetchMs} ms (db {srv.dbMs} · decode
@@ -569,39 +526,6 @@
 		border-top: 1px solid #525252;
 		color: #ddd;
 		font-size: 12px;
-	}
-	.lh-title {
-		color: #999;
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-	label {
-		display: grid;
-		grid-template-columns: 70px 1fr 48px;
-		align-items: center;
-		gap: 8px;
-	}
-	b {
-		color: #fff;
-		font-weight: 600;
-		text-align: right;
-		font-variant-numeric: tabular-nums;
-	}
-	.lh-actions {
-		display: flex;
-		gap: 6px;
-		margin-top: 4px;
-	}
-	.lh-actions button {
-		flex: 1 1 0;
-		padding: 4px 6px;
-		background: transparent;
-		border: 1px solid #737373;
-		border-radius: 4px;
-		color: #fff;
-		font-size: 12px;
-		cursor: pointer;
 	}
 	.status-row {
 		display: flex;
