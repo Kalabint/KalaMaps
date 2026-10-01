@@ -8,7 +8,13 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
-	import { followDevice, iconLayer_data, LiveData, type IconEntry } from '$lib/stores/shared';
+	import {
+		deviceCategories,
+		followDevice,
+		iconLayer_data,
+		LiveData,
+		type IconEntry
+	} from '$lib/stores/shared';
 
 	let { map }: { map: maplibregl.Map | null } = $props();
 
@@ -80,6 +86,7 @@
 		if (!m) return;
 		const entries = $iconLayer_data;
 		const status = $LiveData.devices;
+		const categories = $deviceCategories;
 		const followed = $followDevice;
 		const seen = new Set<number>();
 		for (const e of entries) {
@@ -89,7 +96,8 @@
 			s.marker.setLngLat(e.coordinates as [number, number]);
 			const label = e.name ?? String(e.deviceId);
 			if (s.name.textContent !== label) s.name.textContent = label;
-			const glyph = ICONS[e.category] ?? DEFAULT_ICON;
+			const category = status?.[e.deviceId]?.category ?? categories[e.deviceId] ?? e.category;
+			const glyph = ICONS[category ?? ''] ?? DEFAULT_ICON;
 			if (s.icon.textContent !== glyph) s.icon.textContent = glyph;
 			s.icon.style.color = STATUS[status?.[e.deviceId]?.status ?? ''] ?? NEUTRAL;
 			s.root.classList.toggle('followed', followed === e.deviceId);
@@ -109,8 +117,11 @@
 </script>
 
 <style>
+	/* No position here: maplibre's .maplibregl-marker is absolute, and the name
+	   is placed against it. z-index: the map canvas is z-index 1 in this
+	   container (deck-widget-container), which drew it over the markers. */
 	:global(.ldm) {
-		position: relative;
+		z-index: 2;
 		cursor: pointer;
 	}
 	:global(.ldm-dot) {

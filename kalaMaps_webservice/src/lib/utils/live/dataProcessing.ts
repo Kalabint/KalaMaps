@@ -132,7 +132,7 @@ function extractLatLonPerDevice() {
 			size: 20,
 			color: [0, 128, 0, 255],
 			deviceId: deviceId,
-			category: currentDeviceData?.[deviceId]?.category ?? 'default',
+			category: 'default',
 			name: undefined,
 			timestamp: position.fixTime
 		};

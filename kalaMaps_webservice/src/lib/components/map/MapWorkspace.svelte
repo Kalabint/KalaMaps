@@ -69,6 +69,7 @@
 		routeLayerData,
 		futurePathData,
 		liveBridge,
+		deviceCategories,
 		scatterplot_data,
 		type ScatterEntry
 	} from '$lib/stores/shared';
@@ -129,7 +130,6 @@
 			name?: string;
 			uniqueId?: string;
 			disabled?: boolean;
-			category?: string | null;
 		}[];
 		serverNames?: Record<string, string>;
 		/** The viewer's own UI preferences, relayed to DevicePanel for the row keys. */
@@ -259,7 +259,7 @@
 		const names: Record<number, TraccarDevice> = {};
 		for (const d of devices) {
 			const id = (d.id ?? d.deviceId) as number;
-			names[id] = { id, name: d.name, category: d.category };
+			names[id] = { id, name: d.name };
 		}
 		deviceData.set(names);
 	});
@@ -552,6 +552,7 @@
 				.then((res) => (res.ok ? res.json() : { positions: [] }))
 				.then((bridge) => {
 					liveBridge.set(bridge.positions ?? []);
+					deviceCategories.set(bridge.categories ?? {});
 					seedTrail(bridge.positions ?? []);
 				})
 				.catch(() => {});

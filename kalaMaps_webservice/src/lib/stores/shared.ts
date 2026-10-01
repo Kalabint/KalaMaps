@@ -73,6 +73,9 @@ export interface IconEntry {
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
 
+/** Traccar's category per device id, read once with /api/live-bridge; the socket's device updates carry it too. */
+export const deviceCategories = writable<Record<number, string>>({});
+
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
 export const routeLayerData = writable<Record<string, unknown>[]>([]);
 
