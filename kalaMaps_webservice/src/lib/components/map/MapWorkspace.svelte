@@ -20,6 +20,7 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
+	import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
@@ -69,9 +70,7 @@
 		futurePathData,
 		liveBridge,
 		scatterplot_data,
-		iconLayer_data,
-		type ScatterEntry,
-		type IconEntry
+		type ScatterEntry
 	} from '$lib/stores/shared';
 	import {
 		LiveData,
@@ -130,6 +129,7 @@
 			name?: string;
 			uniqueId?: string;
 			disabled?: boolean;
+			category?: string | null;
 		}[];
 		serverNames?: Record<string, string>;
 		/** The viewer's own UI preferences, relayed to DevicePanel for the row keys. */
@@ -259,7 +259,7 @@
 		const names: Record<number, TraccarDevice> = {};
 		for (const d of devices) {
 			const id = (d.id ?? d.deviceId) as number;
-			names[id] = { id, name: d.name };
+			names[id] = { id, name: d.name, category: d.category };
 		}
 		deviceData.set(names);
 	});
@@ -318,29 +318,6 @@
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
 							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
 							radiusMinPixels: 2
-						}
-					},
-					{
-						id: 'live-devices-icon-layer',
-						type: 'IconLayer',
-						pickable: true,
-						props: {
-							data: $iconLayer_data,
-							iconAtlas:
-								'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
-							iconMapping: {
-								marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
-							},
-							getPosition: (d: IconEntry) => d.coordinates,
-							getIcon: (d: IconEntry) => d.icon ?? 'marker',
-							getSize: (d: IconEntry) => d.size ?? 20,
-							getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
-							// Metres, so the marker keeps its ground footprint on zoom; the
-							// pixel clamps stop it vanishing out and swallowing the map in.
-							sizeUnits: 'meters',
-							sizeScale: 15,
-							sizeMinPixels: 30,
-							sizeMaxPixels: 75
 						}
 					}
 				]
@@ -614,6 +591,7 @@
 				on:featureClick={onDeckFeatureClick}
 			/>
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
+			{#if g.live}<LiveDeviceMarkers map={m} />{/if}
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}

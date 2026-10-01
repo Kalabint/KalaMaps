@@ -7,6 +7,8 @@ export interface TraccarDevice {
 	id: number;
 	positionId?: number;
 	name?: string;
+	/** Traccar's device category (car, person, ...): the live marker's icon. */
+	category?: string | null;
 	/** online | offline | unknown — pushed whenever Traccar flips a connection. */
 	status?: string;
 	lastUpdate?: string | null;
