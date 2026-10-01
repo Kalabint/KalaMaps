@@ -4,6 +4,7 @@
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { statsMenuRequest } from '$lib/components/stats/tools';
+	import { settingsMenuRequest } from '$lib/stores/ui';
 
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
@@ -55,6 +56,11 @@
 		// redirect back here — open the tool selection instead.
 		if (item.id === 'statistics' && currentPath.startsWith('/statistics')) {
 			statsMenuRequest.update((n) => n + 1);
+			return;
+		}
+		// Same for settings: the page list instead of a redirect to the first page.
+		if (item.id === 'settings' && currentPath.startsWith('/settings')) {
+			settingsMenuRequest.update((n) => n + 1);
 			return;
 		}
 		if (item.action) {

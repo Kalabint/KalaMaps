@@ -55,15 +55,19 @@
 	font-size: 0.9em;
 }
 
-/* ===== Sidebar ===== */
-.settings-sb {
-	width: 240px;
+/* ===== Rail (NavRail, as in statistics) ===== */
+.settings-rail {
 	flex-shrink: 0;
 	background: var(--km-surface-sunk);
 	border-right: 1px solid var(--km-divider);
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
+}
+.settings-rail-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
 }
 /* ===== Main content ===== */
 .settings-main {
@@ -1125,18 +1129,9 @@
 
 /* ===== Mobile (≤1023px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
 
-/* Mobile-only chrome, hidden on desktop so ≥1024px stays pixel-identical */
-.settings-mhead,
-.sb-backdrop {
+/* Phone-only chrome: the bottom bar and the page list sheet above it. */
+.settings-phone-menu {
 	display: none;
-}
-
-@media (min-width: 1024px) {
-	/* Desktop settings keeps its full-height frame — no bottom menu.
-	   3-class selector so it outranks the component's scoped display:flex. */
-	.settings-shell .bottom-menu.anchored {
-		display: none;
-	}
 }
 
 @media (max-width: 1023px) {
@@ -1144,87 +1139,17 @@
 		flex-direction: column;
 	}
 	.settings-main {
-		/* keep the scroll inside main — header and bottom menu stay put */
+		/* keep the scroll inside main; the bottom bar stays put */
 		min-height: 0;
 	}
-	.settings-shell .bottom-menu.anchored {
-		flex-shrink: 0;
+	.settings-rail {
+		display: none;
 	}
-
-	/* Header row: back arrow / title / drawer trigger */
-	.settings-mhead {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		height: 56px;
-		flex-shrink: 0;
-		padding: 0 8px;
-		background: var(--km-surface-sunk);
-		border-bottom: 1px solid var(--km-divider);
-	}
-	.settings-mhead .ibtn {
-		background: transparent;
-		border: none;
-		cursor: pointer;
-		width: 40px;
-		height: 40px;
-		border-radius: var(--km-r-sm);
-		color: var(--km-text);
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		text-decoration: none;
-	}
-	.settings-mhead .ibtn .material-icons {
-		font-size: 22px;
-	}
-	.settings-mhead .title {
-		flex: 1;
-		font-size: 17px;
-		font-weight: 600;
-		color: var(--km-text-strong);
-		padding-left: 4px;
-	}
-
-	/* The sidebar becomes a slide-in overlay drawer (same markup) */
-	.settings-sb {
-		position: fixed;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		z-index: 210; /* above the anchored bottom menu (100) */
-		width: 280px;
-		max-width: 84vw;
-		box-shadow: 4px 0 18px rgba(0, 0, 0, 0.35);
-		transform: translateX(-100%);
-		/* visibility keeps the closed drawer unfocusable; delaying it on close
-		   lets the slide-out transition stay visible */
-		visibility: hidden;
-		transition:
-			transform var(--km-dur-fast) ease,
-			visibility 0s var(--km-dur-fast);
-	}
-	.settings-sb.open {
-		transform: none;
-		visibility: visible;
-		transition: transform var(--km-dur-fast) ease;
-	}
-	.sb-backdrop {
+	/* Positioned so MenuSheet (bottom: 56px) sits flush on the bar. */
+	.settings-phone-menu {
 		display: block;
-		position: fixed;
-		inset: 0;
-		z-index: 205;
-		border: none;
-		padding: 0;
-		margin: 0;
-		background: rgba(0, 0, 0, 0.45);
-		opacity: 0;
-		pointer-events: none;
-		transition: opacity var(--km-dur-fast) ease;
-	}
-	.sb-backdrop.open {
-		opacity: 1;
-		pointer-events: auto;
+		position: relative;
+		flex-shrink: 0;
 	}
 
 	/* Content density */

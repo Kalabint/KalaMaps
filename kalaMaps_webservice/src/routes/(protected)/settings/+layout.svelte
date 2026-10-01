@@ -4,17 +4,31 @@
 	import { afterNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import MenuSheet from '$lib/components/MenuSheet.svelte';
+	import NavRail, { RAIL_MINI_W, RAIL_W, type NavRailGroup } from '$lib/components/NavRail.svelte';
+	import { settingsMenuRequest } from '$lib/stores/ui';
+	import type { SettingsNavGroup } from '$lib/settingsNav';
 
 	export let data;
 
-	// Mobile (≤1023px) drawer state — the sidebar markup below doubles as the
-	// overlay drawer; settings.css switches presentation at the app breakpoint.
+	// Desktop: the rail, collapsible to its icons as in statistics. Phone
+	// (max-width 1023px, settings.css): the bottom bar, whose Settings item opens
+	// the page list as a sheet (settingsMenuRequest).
+	const MINI_KEY = 'km_settings_rail_mini';
+	let mini = false;
+	function toggleMini() {
+		mini = !mini;
+		localStorage.setItem(MINI_KEY, mini ? '1' : '0');
+	}
 	let menuOpen = false;
 	function closeMenu() {
 		menuOpen = false;
 	}
-	// Safety net for navigations that bypass the nav items (browser back/forward):
-	// the drawer must never stay open over a new page.
+	$: if ($settingsMenuRequest > 0) {
+		menuOpen = !menuOpen;
+		settingsMenuRequest.set(0);
+	}
+	// Covers navigations that bypass the list (browser back/forward).
 	afterNavigate(closeMenu);
 
 	// Which items appear is decided by the gater (server load, data.nav) — see
@@ -38,6 +52,7 @@
 		}
 	}
 	onMount(() => {
+		mini = localStorage.getItem(MINI_KEY) === '1';
 		if (!data.isAdmin) return;
 		refreshWorkers();
 		const id = setInterval(refreshWorkers, 5000);
@@ -63,76 +78,45 @@
 		if (badge === 'disabledUsers') return data.sidebar.disabledUsers;
 		return 0;
 	}
+
+	// The gater's items with their live decorations; workers and deadWorkers are
+	// arguments so the list follows them.
+	function railGroups(nav: SettingsNavGroup[], ..._live: unknown[]): NavRailGroup[] {
+		return nav.map((g) => ({
+			label: g.label,
+			icon: g.icon,
+			items: g.items.map((it) => ({
+				href: it.href,
+				label: it.label,
+				icon: it.icon,
+				dot: it.icon ? undefined : workerDot(it.worker),
+				badge: badgeCount(it.badge)
+			}))
+		}));
+	}
+	$: groups = railGroups(data.nav, workers, deadWorkers);
 </script>
 
 <div class="settings-shell">
 	<div class="settings-layout">
-		<header class="settings-mhead">
-			<!-- Leading slot = navigation (drawer), Material convention and the
-			     thumb-reachable corner; the map exit sits trailing as a labelled
-			     destination icon rather than an ambiguous back arrow. -->
-			<button
-				class="ibtn"
-				type="button"
-				aria-label="Open settings menu"
-				aria-expanded={menuOpen}
-				on:click={() => (menuOpen = true)}
-			>
-				<span class="material-icons">menu</span>
-			</button>
-			<span class="title">Settings</span>
-			<a class="ibtn" href="/map" title="Back to map"><span class="material-icons">map</span></a>
-		</header>
-
-		<button
-			class="sb-backdrop"
-			class:open={menuOpen}
-			type="button"
-			tabindex="-1"
-			aria-label="Close settings menu"
-			on:click={closeMenu}
-		></button>
-
-		<aside class="settings-sb" class:open={menuOpen}>
-			<div class="sb-head">
-				<a class="ibtn" href="/map" title="Back to map"><span class="material-icons">map</span></a>
-				<span class="title">Settings</span>
+		<aside class="settings-rail" style:width="{mini ? RAIL_MINI_W : RAIL_W}px">
+			<div class="settings-rail-body km-scroll">
+				<NavRail title="Settings" {groups} active={isActive} {mini} onToggle={toggleMini} />
 			</div>
-			<div class="sb-list">
-				{#each data.nav as group (group.label ?? 'main')}
-					<div class="sb-group">
-						{#if group.label}
-							<div class="sb-grouplabel">
-								{#if group.icon}<span class="material-icons">{group.icon}</span>{/if}{group.label}
-							</div>
-						{/if}
-						{#each group.items as item (item.href)}
-							<a
-								class="nav-item"
-								href={item.href}
-								class:active={isActive(item.href)}
-								on:click={closeMenu}
-							>
-								{#if item.icon}
-									<span class="material-icons">{item.icon}</span>
-								{:else}
-									<span class="navdot"><span class="sdot {workerDot(item.worker)}"></span></span>
-								{/if}
-								<span class="label">{item.label}</span>
-								{#if item.badge && badgeCount(item.badge) > 0}
-									<span class="badge dead">{badgeCount(item.badge)}</span>
-								{/if}
-							</a>
-						{/each}
-					</div>
-				{/each}
-			</div>
+			{#if !mini}<BottomMenu anchored />{/if}
 		</aside>
 
 		<main class="settings-main">
 			<slot />
 		</main>
 	</div>
-	<!-- Mobile only — hidden ≥1024px via settings.css so desktop settings keeps the full-height frame (kit frames). -->
-	<BottomMenu anchored />
+	<!-- Phone only (settings.css): the bottom bar and, above it, the page list. -->
+	<div class="settings-phone-menu">
+		{#if menuOpen}
+			<MenuSheet onclose={closeMenu}>
+				<NavRail title="Settings" {groups} active={isActive} head={false} onnavigate={closeMenu} />
+			</MenuSheet>
+		{/if}
+		<BottomMenu anchored />
+	</div>
 </div>
