@@ -979,7 +979,7 @@
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
-	dock={source ? chartDock : undefined}
+	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
 	filters={controlPanel}
 	statsPanel={controlPanel}
 	filterSummary={src === 'device' ? filterSummary : undefined}
