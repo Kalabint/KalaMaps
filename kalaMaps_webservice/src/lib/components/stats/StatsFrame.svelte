@@ -120,6 +120,16 @@
 			<div class="sf-bar">
 				{@render filters()}
 			</div>
+			{#if isMobile && summary}
+				<button
+					class="sf-collapse"
+					title="Hide the selection"
+					aria-label="Hide the selection"
+					onclick={() => (filtersOpen = false)}
+				>
+					<span class="material-icons">expand_less</span>
+				</button>
+			{/if}
 		{/if}
 	</div>
 {/if}
@@ -174,6 +184,17 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.sf-collapse {
+		display: flex;
+		justify-content: center;
+		width: 100%;
+		padding: 2px 0;
+		background: none;
+		border: none;
+		border-top: 1px solid #333;
+		color: #aaa;
+		cursor: pointer;
 	}
 	.sf-summary .material-icons {
 		font-size: 18px;
