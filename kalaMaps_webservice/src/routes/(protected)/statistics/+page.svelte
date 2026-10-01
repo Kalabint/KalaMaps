@@ -36,7 +36,8 @@
 
 	const pulseUrl = urlSlice('trip');
 	const linked = pulseUrl.read($page.url).device;
-	let deviceChecked = false;
+	// State: the URL effect below has to run again once it turns true.
+	let deviceChecked = $state(false);
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics')!;
 	let menuOpen = $state(false);
