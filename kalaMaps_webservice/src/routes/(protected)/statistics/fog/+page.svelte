@@ -1,5 +1,10 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
+	import { page } from '$app/stores';
+	import { formatPeriod, parsePeriod, urlSlice } from '$lib/utils/urlState';
+	import { deviceRefKey } from '$lib/deviceRef';
 	import type maplibregl from 'maplibre-gl';
 	import {
 		STATS_TOOLS,
@@ -12,12 +17,19 @@
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
-	import { selectedDevices } from '$lib/stores/devices';
+	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
-	import { FOG_DEFAULTS, fogPaint, type FogSettings } from '$lib/utils/fogLayer';
+	import {
+		FOG_DEFAULTS,
+		fogPaint,
+		veilBackdrop,
+		veilPaint,
+		type FogSettings
+	} from '$lib/utils/fogLayer';
+	import { createSourceSwap, type SourceSwap } from '$lib/utils/sourceSwap';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceRef } from '$lib/deviceRef';
@@ -33,9 +45,13 @@
 	export let data: PageData;
 
 	// ── Devices and range, as route analysis ─────────────────────────────────────
+	const tripUrl = urlSlice('trip');
+	const rangeUrl = urlSlice('range');
 	const now = new Date();
-	let t_start: Date = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
-	let t_end: Date = now;
+	const linkedPeriod = parsePeriod(rangeUrl.read(get(page).url).period);
+	let t_start: Date =
+		linkedPeriod?.[0] ?? new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+	let t_end: Date = linkedPeriod?.[1] ?? now;
 	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
 	$: visibleDevices = (data.authorizedDevices ?? []).filter(
 		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
@@ -49,6 +65,22 @@
 	function selectAll(e: CustomEvent<DeviceRef[]>): void {
 		selectedDevices.setAll(e.detail);
 	}
+	// Opens on the URL's device, else the main device (Pulse's star); leaving
+	// puts the previous selection back.
+	let mounted = false;
+	onMount(() => {
+		const restore = selectStartDevice(
+			[tripUrl.read(get(page).url).device, data.user?.prefs?.mainDevice],
+			(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
+		);
+		mounted = true;
+		return restore;
+	});
+	// The range always; `device` only for a single ticked device, since it names
+	// one, and never cleared (urlState.ts).
+	$: if (mounted) rangeUrl.write({ period: formatPeriod(t_start, t_end) });
+	$: if (mounted && $selectedDevices.length === 1)
+		tripUrl.write({ device: deviceRefKey($selectedDevices[0]) });
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/fog')!;
@@ -72,10 +104,11 @@
 	});
 
 	// ── The fog: a MapLibre heatmap over the track tiles (fogLayer.ts) ───────────
-	const SOURCE = 'fog-tracks';
-	const LAYER = 'fog';
 	/** The track tiles' MVT layer (queries/mvt.ts). */
 	const SOURCE_LAYER = 'base_features';
+	/** Full veil while no heatmap is shown: before the first tiles, and without devices.
+	 * A background layer has no source, so it draws with the style's first frame. */
+	const VEIL = 'fog-veil';
 	const TUNING_KEY = 'km_fog_tuning';
 
 	function loadTuning(): FogSettings {
@@ -89,14 +122,32 @@
 	let settings: FogSettings = browser ? loadTuning() : FOG_DEFAULTS;
 	$: if (browser) localStorage.setItem(TUNING_KEY, JSON.stringify(settings));
 
-	/** Set once the style has loaded, so sources and layers can be added. */
+	/** Set on style.load, before any basemap tile draws; 'load' fires after a complete render. */
 	let map: maplibregl.Map | null = null;
+	let fog: SourceSwap | null = null;
 	function onMapReady(m: maplibregl.Map): () => void {
-		const ready = () => (map = m);
+		const ready = () => {
+			m.addLayer({
+				id: VEIL,
+				type: 'background',
+				paint: veilPaint(settings) as maplibregl.BackgroundLayerSpecification['paint']
+			});
+			fog = createSourceSwap(m, {
+				id: 'fog',
+				layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
+				paint: fogPaint(settings),
+				opacity: 'heatmap-opacity',
+				maxzoom: 19,
+				onshown: (shown) => m.setLayoutProperty(VEIL, 'visibility', shown ? 'none' : 'visible')
+			});
+			map = m;
+		};
 		if (m.isStyleLoaded()) ready();
-		else m.once('load', ready);
+		else m.once('style.load', ready);
 		return () => {
-			m.off('load', ready);
+			m.off('style.load', ready);
+			fog?.destroy();
+			fog = null;
 			map = null;
 		};
 	}
@@ -110,31 +161,10 @@
 				DENSITY_FACTOR
 			)
 		: '';
-	$: syncSource(map, tiles);
-	$: if (map?.getLayer(LAYER))
-		for (const [k, v] of Object.entries(fogPaint(settings))) map.setPaintProperty(LAYER, k, v);
-
-	/** No devices: no source, so no veil either (a heatmap without tiles draws nothing). */
-	function syncSource(m: maplibregl.Map | null, url: string): void {
-		if (!m) return;
-		const src = m.getSource(SOURCE) as maplibregl.VectorTileSource | undefined;
-		if (!url) {
-			if (m.getLayer(LAYER)) m.removeLayer(LAYER);
-			if (src) m.removeSource(SOURCE);
-			return;
-		}
-		if (src) {
-			src.setTiles([url]);
-			return;
-		}
-		m.addSource(SOURCE, { type: 'vector', tiles: [url], minzoom: 0, maxzoom: 19 });
-		m.addLayer({
-			id: LAYER,
-			type: 'heatmap',
-			source: SOURCE,
-			'source-layer': SOURCE_LAYER,
-			paint: fogPaint(settings) as maplibregl.HeatmapLayerSpecification['paint']
-		});
+	$: fog?.set(tiles);
+	$: if (map) {
+		fog?.paint(fogPaint(settings));
+		for (const [k, v] of Object.entries(veilPaint(settings))) map.setPaintProperty(VEIL, k, v);
 	}
 </script>
 
@@ -146,7 +176,14 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ tracks: 'off' }}
+	mapBackground={veilBackdrop(settings)}
+	layers={{
+		tracks: 'off',
+		live: false,
+		pointRoute: false,
+		plannedRoute: false,
+		prediction: false
+	}}
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
 	filters={controlPanel}

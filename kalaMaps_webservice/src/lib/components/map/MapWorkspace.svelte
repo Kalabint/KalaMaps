@@ -20,6 +20,7 @@
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
+	import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
@@ -68,10 +69,9 @@
 		routeLayerData,
 		futurePathData,
 		liveBridge,
+		deviceCategories,
 		scatterplot_data,
-		iconLayer_data,
-		type ScatterEntry,
-		type IconEntry
+		type ScatterEntry
 	} from '$lib/stores/shared';
 	import {
 		LiveData,
@@ -81,6 +81,8 @@
 	} from '$lib/stores/shared';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { viewStateStore } from '$lib/stores/viewState';
+	import { updateURL } from '$lib/utils/viewStateUrl';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
@@ -110,6 +112,7 @@
 		statsMenuHref = null,
 		statsMenuOpen = $bindable(false),
 		statsBusy = false,
+		mapBackground,
 		viewport = $bindable(null),
 		onmapready = undefined,
 		onfeatureclick = undefined,
@@ -174,6 +177,8 @@
 		statsMenuOpen?: boolean;
 		/** StatsFrame's busy. */
 		statsBusy?: boolean;
+		/** MapShell's background. */
+		mapBackground?: string;
 		/** The live group's camera (follow sessions); null until the map is ready. */
 		viewport?: ViewportManager | null;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -318,29 +323,6 @@
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
 							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
 							radiusMinPixels: 2
-						}
-					},
-					{
-						id: 'live-devices-icon-layer',
-						type: 'IconLayer',
-						pickable: true,
-						props: {
-							data: $iconLayer_data,
-							iconAtlas:
-								'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
-							iconMapping: {
-								marker: { x: 0, y: 0, width: 128, height: 128, mask: true, anchorY: 128 }
-							},
-							getPosition: (d: IconEntry) => d.coordinates,
-							getIcon: (d: IconEntry) => d.icon ?? 'marker',
-							getSize: (d: IconEntry) => d.size ?? 20,
-							getColor: (d: IconEntry) => d.color ?? [0, 128, 0, 255],
-							// Metres, so the marker keeps its ground footprint on zoom; the
-							// pixel clamps stop it vanishing out and swallowing the map in.
-							sizeUnits: 'meters',
-							sizeScale: 15,
-							sizeMinPixels: 30,
-							sizeMaxPixels: 75
 						}
 					}
 				]
@@ -502,8 +484,25 @@
 	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
 		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
 		viewport = viewportManager;
+		// Without the live group there is no ViewportManager to keep the camera:
+		// each settled move goes to viewStateStore and the URL here instead.
+		const keepCamera = () => {
+			const c = m.getCenter();
+			const v = {
+				...get(viewStateStore),
+				longitude: c.lng,
+				latitude: c.lat,
+				zoom: m.getZoom(),
+				pitch: m.getPitch(),
+				bearing: m.getBearing()
+			};
+			viewStateStore.set(v);
+			updateURL(v);
+		};
+		if (!g.live) m.on('moveend', keepCamera);
 		const pageCleanup = onmapready?.(m, container);
 		return () => {
+			m.off('moveend', keepCamera);
 			pageCleanup?.();
 			viewportManager?.destroy();
 			viewportManager = null;
@@ -575,6 +574,7 @@
 				.then((res) => (res.ok ? res.json() : { positions: [] }))
 				.then((bridge) => {
 					liveBridge.set(bridge.positions ?? []);
+					deviceCategories.set(bridge.categories ?? {});
 					seedTrail(bridge.positions ?? []);
 				})
 				.catch(() => {});
@@ -603,6 +603,7 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
+	background={mapBackground}
 >
 	{#snippet overlay(m)}
 		{#if m}
@@ -614,6 +615,7 @@
 				on:featureClick={onDeckFeatureClick}
 			/>
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
+			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}

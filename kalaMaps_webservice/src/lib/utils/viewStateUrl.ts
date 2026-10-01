@@ -41,7 +41,7 @@ export function flushViewStateToUrl(viewState: ViewState): void {
 }
 
 /** The camera's keys only; the rest of the query belongs to the page. */
-function cameraPatch(viewState: ViewState): Record<string, string | null> {
+export function cameraPatch(viewState: ViewState): Record<string, string | null> {
 	const patch: Record<string, string | null> = {};
 	for (const param of CONFIG.urlParams) {
 		const value = viewState[param];

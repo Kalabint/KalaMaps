@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { carryQuery } from '$lib/utils/urlCarry';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 	import { installNotices } from '$lib/notices/install';
 	import Banner from '$lib/notices/Banner.svelte';
@@ -12,6 +14,18 @@
 	onMount(() => {
 		installNotices();
 	});
+
+	// A link without a query to a page that reads `device` and the camera gets
+	// them from here (urlCarry.ts): the menus link bare paths.
+	beforeNavigate((nav) => {
+		const to = nav.to?.url;
+		if (!to || nav.willUnload || nav.type === 'popstate' || to.search) return;
+		if (to.origin !== window.location.origin) return;
+		const q = carryQuery(to.pathname, new URL(window.location.href));
+		if (!q.size) return;
+		nav.cancel();
+		void goto(`${to.pathname}?${q}${to.hash}`);
+	});
 </script>
 
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
@@ -21,7 +35,10 @@
 
 <style>
 	.app-layout {
+		/* dvh: the visible viewport height; 100vh is the height with the browser
+		   toolbars hidden. 100vh is the fallback. */
 		height: 100vh;
+		height: 100dvh;
 		width: 100vw;
 		position: relative;
 		overflow: hidden; /* Prevents scrollbars from the layout itself */

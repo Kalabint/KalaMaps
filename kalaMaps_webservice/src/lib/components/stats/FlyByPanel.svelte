@@ -2,7 +2,8 @@
 	/**
 	 * The route-analysis corridor as a window that moves with the device.
 	 *
-	 * Draws a slice of the baked strip per frame (one drawImage of a source rect),
+	 * Draws a slice of the baked strip (one drawImage of a source rect) when an
+	 * input changes and on every frame while the marker or the window is moving,
 	 * with the corridor's p50 as a spine, the device's own recent speed over it, and
 	 * a band naming the section being travelled. The window eases toward its target
 	 * rather than snapping, so a section boundary reads as a camera move.
@@ -144,20 +145,33 @@
 	// A mode change lands on its window instead of easing in from the previous one.
 	$: if (mode) settled = false;
 
+	/** Window ends within this share of the span of their target count as there. */
+	const SETTLE = 1e-4;
+
+	/** Schedules a frame; the arguments are the inputs it was called for. */
+	function wake(..._inputs: unknown[]): void {
+		if (!raf && ctx) raf = requestAnimationFrame(frame);
+	}
+
 	function frame(ts: number) {
-		raf = requestAnimationFrame(frame);
+		raf = 0;
 		const dt = last ? Math.min(0.25, (ts - last) / 1000) : 0;
 		last = ts;
-		if (!corridor) return;
+		if (!corridor) {
+			last = 0;
+			return;
+		}
 
 		// Sample the buffer one interval back. Inside [prev, cur] that is a straight
 		// line, so the strip travels at a constant rate between fixes; past cur it
 		// clamps, so a stream that stops comes to rest on the last position instead
 		// of running on.
 		const sampleAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - lagMs;
+		let moving = false;
 		if (prev && cur && cur.t > prev.t) {
 			const u = Math.max(0, Math.min(1, (sampleAt - prev.t) / (cur.t - prev.t)));
 			shownKm = lerp(prev.km, cur.km, u);
+			moving = u < 1;
 		} else if (cur) {
 			shownKm = cur.km;
 		}
@@ -170,7 +184,12 @@
 		km0 = lerp(km0, t0, u);
 		km1 = lerp(km1, t1, u);
 		settled = true;
+		const eps = Math.abs(t1 - t0) * SETTLE || 1e-6;
+		const easing = Math.abs(km0 - t0) > eps || Math.abs(km1 - t1) > eps;
+		if (!easing) [km0, km1] = [t0, t1];
 		draw();
+		if (moving || easing) raf = requestAnimationFrame(frame);
+		else last = 0;
 	}
 
 	function draw() {
@@ -303,7 +322,7 @@
 			ctx.setLineDash(dash);
 			ctx.beginPath();
 			let started = false;
-			for (let c = colOf(km0); c <= colOf(km1); c++) {
+			for (let c = colOf(km0), c1 = colOf(km1); c <= c1; c++) {
 				if (corridor.stats.n[c] === 0) {
 					started = false;
 					continue;
@@ -323,7 +342,7 @@
 			ctx.strokeStyle = 'rgba(240,161,58,0.8)';
 			ctx.beginPath();
 			let on = false;
-			for (let c = colOf(km0); c <= colOf(km1); c++) {
+			for (let c = colOf(km0), c1 = colOf(km1); c <= c1; c++) {
 				const km = ((c + 0.5) * colM) / 1000;
 				const kmh = corridor.stats.n[c] === 0 ? gapSpeedAt(km) : null;
 				if (kmh == null) {
@@ -597,13 +616,17 @@
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 
+	let resize: ResizeObserver | null = null;
 	onMount(() => {
 		if (!canvas) return;
 		ctx = canvas.getContext('2d');
-		raf = requestAnimationFrame(frame);
+		resize = new ResizeObserver(() => wake());
+		if (wrap) resize.observe(wrap);
+		wake();
 	});
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf);
+		resize?.disconnect();
 	});
 
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
@@ -616,6 +639,24 @@
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
 	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
+	$: wake(
+		corridor,
+		strip,
+		sections,
+		positionKm,
+		speedKmh,
+		trail,
+		gapSpeed,
+		predictionFromKm,
+		mode,
+		followSpanKm,
+		height,
+		fill,
+		hoverKm,
+		hoverV,
+		hoverKmh,
+		view
+	);
 
 	/** Trail value at `km`, linear between the two fixes around it; null off its ends or without the field. */
 	function trailAt(t: TrailPoint[], km: number, key: 'kmh' | 'ts'): number | null {

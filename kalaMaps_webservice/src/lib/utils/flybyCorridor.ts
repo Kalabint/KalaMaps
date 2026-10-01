@@ -199,11 +199,20 @@ export function decimate(coords: [number, number][], stepM = COORD_STEP_M): [num
 }
 
 /**
- * The predicted path, or nothing if it does not start where the device is.
+ * The predicted path from the device onward, or nothing if it does not start
+ * where the device is.
  *
  * A prediction belonging to another device, or one left over from before a jump,
  * would otherwise be joined to the trail and the corridor would count a chord
  * across everything in between as route.
+ *
+ * The prediction is computed from a position up to MIN_MOVE_M + REFRESH_M behind
+ * the device, so its first points lie behind it. Joined as they are, the
+ * corridor runs back to them and forward again; route-stats keeps only history
+ * within 90 degrees of the route's bearing (bp_route_stats.py), so the backward
+ * leg matched nothing and the chart had an empty strip from the join on. The
+ * path is cut at the device's projection onto it: the first vertex kept is the
+ * first one not behind the device.
  */
 export function usablePrediction(
 	trail: [number, number][],
@@ -212,7 +221,36 @@ export function usablePrediction(
 	if (!predicted.length || !trail.length) return predicted.length ? predicted : [];
 	const here = trail[trail.length - 1];
 	const start = predicted[0];
-	return haversineM(here[0], here[1], start[0], start[1]) <= MAX_PREDICTION_GAP_M ? predicted : [];
+	if (haversineM(here[0], here[1], start[0], start[1]) > MAX_PREDICTION_GAP_M) return [];
+	return predicted.slice(firstAhead(here, predicted));
+}
+
+/**
+ * Index of the first vertex of `path` at or past the projection of `p` onto it
+ * (the nearest segment; the earliest on a tie), in a local plane around `p`.
+ * `path.length` when `p` lies beyond the path's end.
+ */
+export function firstAhead(p: [number, number], path: [number, number][]): number {
+	if (path.length < 2) return 0;
+	const kx = Math.cos((p[1] * Math.PI) / 180);
+	const xy = (q: [number, number]) => [(q[0] - p[0]) * kx, q[1] - p[1]];
+	let best = Infinity;
+	let first = 0;
+	for (let i = 0; i < path.length - 1; i++) {
+		const [ax, ay] = xy(path[i]);
+		const [bx, by] = xy(path[i + 1]);
+		const dx = bx - ax;
+		const dy = by - ay;
+		const len2 = dx * dx + dy * dy;
+		const raw = len2 > 0 ? -(ax * dx + ay * dy) / len2 : 0;
+		const t = Math.max(0, Math.min(1, raw));
+		const d2 = (ax + t * dx) ** 2 + (ay + t * dy) ** 2;
+		if (d2 < best) {
+			best = d2;
+			first = raw <= 0 ? i : raw <= 1 ? i + 1 : i + 2;
+		}
+	}
+	return first;
 }
 
 /** The most recent TRAIL_KM of fixes, oldest first. */

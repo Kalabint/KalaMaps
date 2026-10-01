@@ -20,7 +20,8 @@
 		children,
 		insetBottom = 0,
 		insetTop = 0,
-		insetLeft = 0
+		insetLeft = 0,
+		background
 	}: {
 		initialViewState: ViewInit;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -34,6 +35,9 @@
 		/** Pixels kept free above and left of the map for a filter bar and a tool rail. */
 		insetTop?: number;
 		insetLeft?: number;
+		/** CSS background of the map container: shows where the canvas is transparent,
+		 * before the style draws and after a canvas resize. */
+		background?: string;
 	} = $props();
 
 	let mapContainer: HTMLDivElement;
@@ -68,6 +72,7 @@
 		style:bottom="{insetBottom}px"
 		style:top="{insetTop}px"
 		style:left="{insetLeft}px"
+		style:background
 		bind:this={mapContainer}
 	>
 		{#if overlay}

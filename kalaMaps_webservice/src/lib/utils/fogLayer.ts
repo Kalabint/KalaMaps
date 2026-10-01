@@ -26,7 +26,21 @@ export const FOG_DEFAULTS: FogSettings = {
 	clearAt: 0.15
 };
 
-const VEIL_RGB = '12, 14, 22';
+const VEIL = [12, 14, 22];
+const VEIL_RGB = VEIL.join(', ');
+/** The basemap's background colour (liberty, MAP_STYLE_URL): #f8f4f0. */
+const BASEMAP_BG = [248, 244, 240];
+
+/** Paint of the veil `background` layer: the heatmap's zero-density colour. */
+export function veilPaint(s: FogSettings): Record<string, unknown> {
+	return { 'background-color': `rgb(${VEIL_RGB})`, 'background-opacity': s.veil };
+}
+
+/** The veil over the basemap background, as a CSS colour. */
+export function veilBackdrop(s: FogSettings): string {
+	const c = VEIL.map((v, i) => Math.round(v * s.veil + BASEMAP_BG[i] * (1 - s.veil)));
+	return `rgb(${c.join(', ')})`;
+}
 
 export function fogPaint(s: FogSettings): Record<string, unknown> {
 	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);

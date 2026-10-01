@@ -6,6 +6,7 @@ import {
 	queryPulseDays,
 	queryPulseTrips,
 	queryPulseSeries,
+	queryPulseTail,
 	queryPulseCellDiscovery,
 	queryPulseSpeedBands,
 	pulseDayLabels,
@@ -104,12 +105,14 @@ export async function GET(event: RequestEvent) {
 				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
 				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
 				queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to),
-				queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
-			]).then(([trips, series, speedBands, cellDiscovery]) => ({
+				queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel),
+				queryPulseTail(primary.serverId, primary.deviceId)
+			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
 				trips,
 				series,
 				speedBands,
-				cellDiscovery
+				cellDiscovery,
+				tail
 			}))
 		: Promise.resolve(null);
 

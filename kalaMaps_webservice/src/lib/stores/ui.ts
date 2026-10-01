@@ -25,6 +25,9 @@ import { writable } from 'svelte/store';
  */
 export const isMobileSidebarOpen = writable(false);
 
+/** "Open the settings page list" request counter: the bottom bar's Settings item while on /settings. */
+export const settingsMenuRequest = writable(0);
+
 /**
  * A store to control whether OSRM routing mode is active.
  */

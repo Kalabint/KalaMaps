@@ -1,11 +1,15 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PulseChart from '$lib/components/stats/PulseChart.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
-	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { LiveData } from '$lib/stores/shared';
+	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
+	import { liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -32,7 +36,8 @@
 
 	const pulseUrl = urlSlice('trip');
 	const linked = pulseUrl.read($page.url).device;
-	let deviceChecked = false;
+	// State: the URL effect below has to run again once it turns true.
+	let deviceChecked = $state(false);
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics')!;
 	let menuOpen = $state(false);
@@ -72,6 +77,8 @@
 	interface Detail {
 		trips: Trip[];
 		series: [number, number][];
+		/** [epoch ms, lon, lat, km/h] from the last pruned row on. */
+		tail?: [number, number, number, number][];
 		speedBands: { label: string; seconds: number }[];
 		cellDiscovery: {
 			newToday: number;
@@ -147,6 +154,7 @@
 		if (!key) return;
 		const req = ++devReq;
 		devLoading = true;
+		liveFixes = [];
 		devError = null;
 		try {
 			const body = await fetchPulse(range, key);
@@ -156,6 +164,7 @@
 			const row = (body.devices ?? [])[0] as DeviceRow | undefined;
 			devRow = row ? { ...row, lastFixMs: lastFixOf(row.byDay) } : null;
 			detail = body.detail ?? null;
+			liveFixes = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
 			nowMs = Date.now();
 			if (!day || !devDays.includes(day)) day = todayLabel;
 		} catch (e) {
@@ -166,6 +175,7 @@
 	}
 
 	onMount(async () => {
+		openTRCWebSocket();
 		try {
 			const res = await fetch('/api/devices');
 			const list: {
@@ -271,7 +281,34 @@
 	const isToday = $derived(selDay === todayLabel);
 	const dayTrips = $derived((detail?.trips ?? []).filter((t) => t.day === selDay));
 
-	const curves = $derived(dayCurves(devDays, detail?.series ?? [], todayLabel ? nowMs : null));
+	// Live: the tail from the last pruned row, then every relay fix for the
+	// selected device. The relay feed is keyed by device id only (one Traccar
+	// source), so the server is not checked.
+	let liveFixes = $state<LiveFix[]>([]);
+	$effect(() => {
+		const ref = selected ? parseDeviceRefKey(selected) : null;
+		const p = ref ? $LiveData.positions?.[ref.deviceId] : undefined;
+		const t = p?.fixTime ? Date.parse(p.fixTime) : NaN;
+		if (!p || !Number.isFinite(t) || devLoading) return;
+		const last = untrack(() => liveFixes[liveFixes.length - 1]?.t ?? devRow?.lastFixMs ?? 0);
+		if (t <= last) return;
+		liveFixes.push({
+			t,
+			lon: p.longitude,
+			lat: p.latitude,
+			kmh: (p.speed ?? 0) * KNOTS_TO_KMH
+		});
+		nowMs = Date.now();
+	});
+	const liveExtra = $derived(liveSeries(liveFixes));
+	const series = $derived(mergeSeries(detail?.series ?? [], liveExtra));
+	const liveTodayM = $derived(
+		todayLabel
+			? liveExtra.reduce((a, [t, m]) => (t >= localMidnight(todayLabel!) ? a + m : a), 0)
+			: 0
+	);
+
+	const curves = $derived(dayCurves(devDays, series, todayLabel ? nowMs : null));
 	const selCurve = $derived(curves.get(selDay) ?? []);
 	const otherCurves = $derived(
 		devDays.filter((d) => d !== selDay && d !== todayLabel).map((d) => curves.get(d) ?? [])
@@ -285,7 +322,12 @@
 		return { delta: cumAt(selCurve, h) - cumAt(typical, h), typ: cumAt(typical, h) };
 	});
 
-	const lastFix = $derived(devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? null);
+	const lastFix = $derived(
+		Math.max(
+			devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0,
+			liveFixes[liveFixes.length - 1]?.t ?? 0
+		) || null
+	);
 	const stale = $derived(isToday && (lastFix ?? 0) < nowMs - 48 * 3_600_000);
 
 	const closedCells = $derived(
@@ -463,7 +505,9 @@
 								<div class="big quiet">–</div>
 							{:else}
 								<div class="big">
-									{fmtKm((selCell?.distanceM ?? 0) / 1000)}<span class="unit">km</span>
+									{fmtKm(((selCell?.distanceM ?? 0) + (isToday ? liveTodayM : 0)) / 1000)}<span
+										class="unit">km</span
+									>
 								</div>
 								{#if vsTypical}
 									<div

@@ -1,0 +1,125 @@
+import type maplibregl from 'maplibre-gl';
+
+type Paint = Record<string, unknown>;
+
+export type SwapMap = Pick<
+	maplibregl.Map,
+	| 'addSource'
+	| 'removeSource'
+	| 'getSource'
+	| 'addLayer'
+	| 'removeLayer'
+	| 'getLayer'
+	| 'setPaintProperty'
+	| 'isSourceLoaded'
+	| 'on'
+	| 'off'
+>;
+
+export interface SourceSwapOptions {
+	/** Prefix of the source and layer ids; each URL gets `${id}-${n}`. */
+	id: string;
+	/** The layer without id, source and paint. */
+	layer: { type: maplibregl.LayerSpecification['type']; 'source-layer'?: string };
+	paint: Paint;
+	/** The paint property that hides the incoming layer, e.g. 'heatmap-opacity'. */
+	opacity: string;
+	minzoom?: number;
+	maxzoom?: number;
+	/** Called when a layer starts or stops being shown. */
+	onshown?: (shown: boolean) => void;
+}
+
+export interface SourceSwap {
+	/** The tile URL to show; '' removes the layer. */
+	set(url: string): void;
+	paint(p: Paint): void;
+	destroy(): void;
+}
+
+interface Slot {
+	id: string;
+	url: string;
+}
+
+/**
+ * A vector tile layer whose URL changes, double-buffered. setTiles clears every
+ * tile at once (VectorTileSource.load -> clearTiles, maplibre 3.6), so the layer
+ * draws nothing until the new tiles arrive. Here each URL loads under a hidden
+ * layer, which replaces the shown one once its source has loaded.
+ */
+export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap {
+	let n = 0;
+	let shown: Slot | null = null;
+	let pending: Slot | null = null;
+	let paint = o.paint;
+
+	function add(url: string): Slot {
+		const s = { id: `${o.id}-${++n}`, url };
+		map.addSource(s.id, {
+			type: 'vector',
+			tiles: [url],
+			minzoom: o.minzoom ?? 0,
+			maxzoom: o.maxzoom ?? 22
+		});
+		map.addLayer({
+			...o.layer,
+			id: s.id,
+			source: s.id,
+			paint: {
+				...paint,
+				[`${o.opacity}-transition`]: { duration: 0 },
+				[o.opacity]: 0
+			}
+		} as maplibregl.LayerSpecification);
+		return s;
+	}
+
+	function drop(s: Slot | null): void {
+		if (!s) return;
+		if (map.getLayer(s.id)) map.removeLayer(s.id);
+		if (map.getSource(s.id)) map.removeSource(s.id);
+	}
+
+	function settle(): void {
+		if (!pending || !map.isSourceLoaded(pending.id)) return;
+		map.setPaintProperty(pending.id, o.opacity, paint[o.opacity] ?? 1);
+		drop(shown);
+		shown = pending;
+		pending = null;
+		o.onshown?.(true);
+	}
+	map.on('sourcedata', settle);
+	map.on('idle', settle);
+
+	return {
+		set(url) {
+			if (url === (pending ?? shown)?.url) return;
+			drop(pending);
+			pending = null;
+			if (url === shown?.url) return;
+			if (url) {
+				pending = add(url);
+			} else if (shown) {
+				drop(shown);
+				shown = null;
+				o.onshown?.(false);
+			}
+		},
+		paint(p) {
+			paint = p;
+			for (const s of [shown, pending]) {
+				if (!s) continue;
+				for (const [k, v] of Object.entries(p))
+					if (!(s === pending && k === o.opacity)) map.setPaintProperty(s.id, k, v);
+			}
+		},
+		destroy() {
+			map.off('sourcedata', settle);
+			map.off('idle', settle);
+			drop(pending);
+			drop(shown);
+			pending = shown = null;
+		}
+	};
+}

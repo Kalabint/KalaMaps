@@ -3,6 +3,7 @@ import {
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
 	allowedDeviceIds,
+	fetchTraccarCategories,
 	fetchTraccarWindow
 } from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
@@ -46,7 +47,7 @@ export async function GET(event: RequestEvent) {
 	const target =
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
-	if (!target) return json({ positions: [] });
+	if (!target) return json({ positions: [], categories: {} });
 
 	const to = new Date();
 	const from = new Date(to.getTime() - BRIDGE_WINDOW_MIN * 60_000);
@@ -54,6 +55,12 @@ export async function GET(event: RequestEvent) {
 	// Devices worth bridging = the viewer's set INTERSECT devices with a fix in
 	// the window (admins: all such devices on the server).
 	const allowed = await allowedDeviceIds(target.serverId, user.id, user.isAdmin);
+	// The live markers' icons: one /devices read, the viewer's devices only.
+	const categories = Object.fromEntries(
+		Object.entries(await fetchTraccarCategories(target)).filter(
+			([id]) => allowed === null || allowed.has(Number(id))
+		)
+	);
 	const r = await kmQuery<{ device_id: string }>(
 		`SELECT device_id FROM km_devices
 		 WHERE server_id = $1 AND last_fixtime >= $2
@@ -61,7 +68,7 @@ export async function GET(event: RequestEvent) {
 		allowed === null ? [target.serverId, from] : [target.serverId, from, [...allowed]]
 	);
 	const deviceIds = r.rows.map((row) => parseInt(row.device_id));
-	if (deviceIds.length === 0) return json({ positions: [] });
+	if (deviceIds.length === 0) return json({ positions: [], categories });
 
 	// Shared bounded-window Traccar fetch (batched fan-out, from/to-only bound —
 	// never a limit). Project to the four fields the trail seed needs, then one
@@ -76,5 +83,5 @@ export async function GET(event: RequestEvent) {
 			speed: p.speed ?? 0
 		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
-	return json({ positions });
+	return json({ positions, categories });
 }
