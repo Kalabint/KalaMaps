@@ -6,6 +6,7 @@ import {
 	rebuildReason,
 	snapForward,
 	usablePrediction,
+	firstAhead,
 	trimTrail,
 	buildCorridorState,
 	buildFlyByState,
@@ -39,6 +40,28 @@ describe('usablePrediction', () => {
 		// the other device's forward path in the store. Joined to this trail it
 		// would make the corridor a chord across everything in between.
 		expect(usablePrediction(trail, line(10, 20, 8.5, 47.4))).toEqual([]);
+	});
+
+	it('starts at the device when the prediction begins behind it', () => {
+		// Computed from a position 50 m back: vertices at 30, 50, 70, 90 ... m east,
+		// the device at 80 m. Joined as is, the corridor ran back 50 m and forward.
+		const m = 1 / (111320 * Math.cos((47.19 * Math.PI) / 180));
+		const ahead = line(10, 20, 7.4 + 30 * m);
+		const out = usablePrediction(trail, ahead);
+		expect(out).toEqual(ahead.slice(3));
+		expect(out[0][0]).toBeGreaterThan(trail[4][0]);
+	});
+
+	it('cuts at the nearest segment, whichever way the path bends', () => {
+		const path: [number, number][] = [
+			[7.4, 47.19],
+			[7.401, 47.19],
+			[7.401, 47.380],
+			[7.4, 47.380]
+		];
+		expect(firstAhead([7.4012, 47.3796], path)).toBe(2);
+		expect(firstAhead([7.3999, 47.19], path)).toBe(0);
+		expect(firstAhead([7.3995, 47.3802], path)).toBe(4);
 	});
 
 	it('passes an empty prediction through', () => {
