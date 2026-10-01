@@ -17,7 +17,14 @@
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
-	import { FOG_DEFAULTS, fogPaint, type FogSettings } from '$lib/utils/fogLayer';
+	import {
+		FOG_DEFAULTS,
+		FOG_WORLD,
+		fogPaint,
+		veilPaint,
+		type FogSettings
+	} from '$lib/utils/fogLayer';
+	import { createSourceSwap, type SourceSwap } from '$lib/utils/sourceSwap';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceRef } from '$lib/deviceRef';
@@ -72,10 +79,10 @@
 	});
 
 	// ── The fog: a MapLibre heatmap over the track tiles (fogLayer.ts) ───────────
-	const SOURCE = 'fog-tracks';
-	const LAYER = 'fog';
 	/** The track tiles' MVT layer (queries/mvt.ts). */
 	const SOURCE_LAYER = 'base_features';
+	/** Full veil while no heatmap is shown: before the first tiles, and without devices. */
+	const VEIL = 'fog-veil';
 	const TUNING_KEY = 'km_fog_tuning';
 
 	function loadTuning(): FogSettings {
@@ -89,14 +96,34 @@
 	let settings: FogSettings = browser ? loadTuning() : FOG_DEFAULTS;
 	$: if (browser) localStorage.setItem(TUNING_KEY, JSON.stringify(settings));
 
-	/** Set once the style has loaded, so sources and layers can be added. */
+	/** Set on style.load, before any basemap tile draws; 'load' fires after a complete render. */
 	let map: maplibregl.Map | null = null;
+	let fog: SourceSwap | null = null;
 	function onMapReady(m: maplibregl.Map): () => void {
-		const ready = () => (map = m);
+		const ready = () => {
+			m.addSource(VEIL, { type: 'geojson', data: FOG_WORLD });
+			m.addLayer({
+				id: VEIL,
+				type: 'fill',
+				source: VEIL,
+				paint: veilPaint(settings) as maplibregl.FillLayerSpecification['paint']
+			});
+			fog = createSourceSwap(m, {
+				id: 'fog',
+				layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
+				paint: fogPaint(settings),
+				opacity: 'heatmap-opacity',
+				maxzoom: 19,
+				onshown: (shown) => m.setLayoutProperty(VEIL, 'visibility', shown ? 'none' : 'visible')
+			});
+			map = m;
+		};
 		if (m.isStyleLoaded()) ready();
-		else m.once('load', ready);
+		else m.once('style.load', ready);
 		return () => {
-			m.off('load', ready);
+			m.off('style.load', ready);
+			fog?.destroy();
+			fog = null;
 			map = null;
 		};
 	}
@@ -110,31 +137,10 @@
 				DENSITY_FACTOR
 			)
 		: '';
-	$: syncSource(map, tiles);
-	$: if (map?.getLayer(LAYER))
-		for (const [k, v] of Object.entries(fogPaint(settings))) map.setPaintProperty(LAYER, k, v);
-
-	/** No devices: no source, so no veil either (a heatmap without tiles draws nothing). */
-	function syncSource(m: maplibregl.Map | null, url: string): void {
-		if (!m) return;
-		const src = m.getSource(SOURCE) as maplibregl.VectorTileSource | undefined;
-		if (!url) {
-			if (m.getLayer(LAYER)) m.removeLayer(LAYER);
-			if (src) m.removeSource(SOURCE);
-			return;
-		}
-		if (src) {
-			src.setTiles([url]);
-			return;
-		}
-		m.addSource(SOURCE, { type: 'vector', tiles: [url], minzoom: 0, maxzoom: 19 });
-		m.addLayer({
-			id: LAYER,
-			type: 'heatmap',
-			source: SOURCE,
-			'source-layer': SOURCE_LAYER,
-			paint: fogPaint(settings) as maplibregl.HeatmapLayerSpecification['paint']
-		});
+	$: fog?.set(tiles);
+	$: if (map) {
+		fog?.paint(fogPaint(settings));
+		for (const [k, v] of Object.entries(veilPaint(settings))) map.setPaintProperty(VEIL, k, v);
 	}
 </script>
 
@@ -146,7 +152,13 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ tracks: 'off' }}
+	layers={{
+		tracks: 'off',
+		live: false,
+		pointRoute: false,
+		plannedRoute: false,
+		prediction: false
+	}}
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
 	filters={controlPanel}

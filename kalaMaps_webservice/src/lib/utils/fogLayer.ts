@@ -28,6 +28,29 @@ export const FOG_DEFAULTS: FogSettings = {
 
 const VEIL_RGB = '12, 14, 22';
 
+/** The Web Mercator world, for the veil while no fog layer is drawn. */
+export const FOG_WORLD: GeoJSON.Feature<GeoJSON.Polygon> = {
+	type: 'Feature',
+	properties: {},
+	geometry: {
+		type: 'Polygon',
+		coordinates: [
+			[
+				[-180, -85.0511],
+				[180, -85.0511],
+				[180, 85.0511],
+				[-180, 85.0511],
+				[-180, -85.0511]
+			]
+		]
+	}
+};
+
+/** Fill paint of that veil: the heatmap's zero-density colour. */
+export function veilPaint(s: FogSettings): Record<string, unknown> {
+	return { 'fill-color': `rgb(${VEIL_RGB})`, 'fill-opacity': s.veil, 'fill-antialias': false };
+}
+
 export function fogPaint(s: FogSettings): Record<string, unknown> {
 	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);
 	return {
