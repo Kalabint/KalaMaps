@@ -1,0 +1,29 @@
+/**
+ * What a link between pages takes along: the URL's `device` and the in-session
+ * camera, for the pages that read them on arrival. A link that has its own
+ * query keeps it.
+ */
+import { get } from 'svelte/store';
+import { viewStateStore } from '$lib/stores/viewState';
+import { urlSlice } from '$lib/utils/urlState';
+import { cameraPatch } from '$lib/utils/viewStateUrl';
+
+/** Paths (and everything below them) that read `device` and the camera. */
+const CARRY_PATHS = ['/map', '/trip-replay', '/statistics'];
+
+export function carries(path: string): boolean {
+	return CARRY_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
+}
+
+/** The query to add to a link to `path`; empty for paths that read neither. */
+export function carryQuery(path: string, from: URL): URLSearchParams {
+	const q = new URLSearchParams();
+	if (!carries(path)) return q;
+	const { device } = urlSlice('trip').read(from);
+	if (device) q.set('device', device);
+	// 0/0 is viewStateStore's never-written value.
+	const v = get(viewStateStore);
+	if (v.longitude !== 0 || v.latitude !== 0)
+		for (const [k, val] of Object.entries(cameraPatch(v))) if (val != null) q.set(k, val);
+	return q;
+}

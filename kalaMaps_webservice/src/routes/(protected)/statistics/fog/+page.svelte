@@ -3,7 +3,8 @@
 	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
-	import { urlSlice } from '$lib/utils/urlState';
+	import { formatPeriod, parsePeriod, urlSlice } from '$lib/utils/urlState';
+	import { deviceRefKey } from '$lib/deviceRef';
 	import type maplibregl from 'maplibre-gl';
 	import {
 		STATS_TOOLS,
@@ -37,9 +38,13 @@
 	export let data: PageData;
 
 	// ── Devices and range, as route analysis ─────────────────────────────────────
+	const tripUrl = urlSlice('trip');
+	const rangeUrl = urlSlice('range');
 	const now = new Date();
-	let t_start: Date = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
-	let t_end: Date = now;
+	const linkedPeriod = parsePeriod(rangeUrl.read(get(page).url).period);
+	let t_start: Date =
+		linkedPeriod?.[0] ?? new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+	let t_end: Date = linkedPeriod?.[1] ?? now;
 	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
 	$: visibleDevices = (data.authorizedDevices ?? []).filter(
 		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
@@ -55,12 +60,20 @@
 	}
 	// Opens on the URL's device, else the main device (Pulse's star); leaving
 	// puts the previous selection back.
-	onMount(() =>
-		selectStartDevice(
-			[urlSlice('trip').read(get(page).url).device, data.user?.prefs?.mainDevice],
+	let mounted = false;
+	onMount(() => {
+		const restore = selectStartDevice(
+			[tripUrl.read(get(page).url).device, data.user?.prefs?.mainDevice],
 			(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
-		)
-	);
+		);
+		mounted = true;
+		return restore;
+	});
+	// The range always; `device` only for a single ticked device, since it names
+	// one, and never cleared (urlState.ts).
+	$: if (mounted) rangeUrl.write({ period: formatPeriod(t_start, t_end) });
+	$: if (mounted && $selectedDevices.length === 1)
+		tripUrl.write({ device: deviceRefKey($selectedDevices[0]) });
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/fog')!;

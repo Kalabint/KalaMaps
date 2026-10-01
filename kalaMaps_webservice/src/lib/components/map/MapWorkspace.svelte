@@ -81,6 +81,8 @@
 	} from '$lib/stores/shared';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { viewStateStore } from '$lib/stores/viewState';
+	import { updateURL } from '$lib/utils/viewStateUrl';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
@@ -502,8 +504,25 @@
 	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
 		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
 		viewport = viewportManager;
+		// Without the live group there is no ViewportManager to keep the camera:
+		// each settled move goes to viewStateStore and the URL here instead.
+		const keepCamera = () => {
+			const c = m.getCenter();
+			const v = {
+				...get(viewStateStore),
+				longitude: c.lng,
+				latitude: c.lat,
+				zoom: m.getZoom(),
+				pitch: m.getPitch(),
+				bearing: m.getBearing()
+			};
+			viewStateStore.set(v);
+			updateURL(v);
+		};
+		if (!g.live) m.on('moveend', keepCamera);
 		const pageCleanup = onmapready?.(m, container);
 		return () => {
+			m.off('moveend', keepCamera);
 			pageCleanup?.();
 			viewportManager?.destroy();
 			viewportManager = null;

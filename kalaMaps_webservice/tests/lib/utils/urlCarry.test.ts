@@ -1,0 +1,45 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { viewStateStore } from '$lib/stores/viewState';
+import { carryQuery } from '$lib/utils/urlCarry';
+import { formatPeriod, parsePeriod } from '$lib/utils/urlState';
+
+const from = new URL('http://h/statistics/route-analysis?device=s1%3A7&from=x&to=y&src=route');
+
+describe('carryQuery', () => {
+	beforeEach(() =>
+		viewStateStore.set({ longitude: 7.5, latitude: 47, zoom: 12, pitch: 0, bearing: 10 })
+	);
+
+	it('takes device and the camera to pages that read them, nothing else', () => {
+		for (const path of ['/map', '/trip-replay', '/statistics', '/statistics/fog']) {
+			expect(Object.fromEntries(carryQuery(path, from))).toEqual({
+				device: 's1:7',
+				longitude: '7.5',
+				latitude: '47',
+				zoom: '12',
+				pitch: '0',
+				bearing: '10'
+			});
+		}
+	});
+
+	it('adds nothing to other paths', () => {
+		for (const path of ['/settings', '/settings/devices', '/mapx', '/']) {
+			expect(carryQuery(path, from).size).toBe(0);
+		}
+	});
+
+	it('leaves out a camera that was never written and a device that is not there', () => {
+		viewStateStore.set({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 });
+		expect(carryQuery('/map', new URL('http://h/statistics')).size).toBe(0);
+	});
+});
+
+describe('period', () => {
+	it('round-trips and rejects anything that is not two dates', () => {
+		const a = new Date('2026-01-01T00:00:00Z');
+		const b = new Date('2026-02-01T00:00:00Z');
+		expect(parsePeriod(formatPeriod(a, b))).toEqual([a, b]);
+		for (const p of [null, '', '2026-01-01', 'x/y', '2026-01-01/x']) expect(parsePeriod(p)).toBe(null);
+	});
+});

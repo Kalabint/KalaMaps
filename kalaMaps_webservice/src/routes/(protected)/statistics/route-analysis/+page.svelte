@@ -13,7 +13,7 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
-	import { urlSlice } from '$lib/utils/urlState';
+	import { formatPeriod, parsePeriod, urlSlice } from '$lib/utils/urlState';
 	import {
 		LiveData,
 		followDevice,
@@ -227,17 +227,15 @@
 	}
 
 	const analysisUrl = urlSlice('analysis');
+	const rangeUrl = urlSlice('range');
 	const tripUrl = urlSlice('trip');
 	// Until mount has read the link, writing would erase it.
 	let mounted = false;
 	function writeUrl(): void {
 		if (!mounted) return;
 		const t = src === 'device' ? get(pointRouteStats) : null;
-		analysisUrl.write({
-			src,
-			dev: null,
-			period: `${t_start.toISOString()}/${t_end.toISOString()}`
-		});
+		analysisUrl.write({ src });
+		rangeUrl.write({ period: formatPeriod(t_start, t_end) });
 		// A trip window, and the device it belongs to. The device is written
 		// SEPARATELY and never as null: `device` is the app-wide device
 		// selection (urlState.ts), shared with trip-replay and the statistics
@@ -737,13 +735,8 @@
 		// else can claim the source.
 		const q = analysisUrl.read(get(page).url);
 		const linked = linkedTrip();
-		if (q.period) {
-			const [a, b] = q.period.split('/').map((v) => new Date(v));
-			if (a && b && !isNaN(a.getTime()) && !isNaN(b.getTime())) {
-				t_start = a;
-				t_end = b;
-			}
-		}
+		const period = parsePeriod(rangeUrl.read(get(page).url).period);
+		if (period) [t_start, t_end] = period;
 		// The linked trip's device draws its tracks, so the trip sits among them.
 		// Otherwise the page opens on the URL's device, else the main device.
 		if (linked) selectedDevices.toggle(linked, true);
