@@ -45,6 +45,7 @@
  */
 
 import { kmQueryLong } from './kalamapsDb';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
 
@@ -331,6 +332,48 @@ export async function queryPulseTrips(
 		distanceM: Math.round(Number(row.distance_m)),
 		maxKmh: Math.round(Number(row.max_kmh))
 	}));
+}
+
+/**
+ * The device's last km_pruned row, then every km_positions row after it that is
+ * not a spike: the stretch the pruner has not reached yet. Nothing when the
+ * last pruned row is older than $3 hours.
+ */
+export const PULSE_TAIL_SQL = `
+	WITH last AS (
+		SELECT fixtime, ST_X(geom) AS lon, ST_Y(geom) AS lat, speed
+		FROM km_pruned
+		WHERE server_id = $1 AND deviceid = $2
+		  AND fixtime > (now() AT TIME ZONE 'UTC') - make_interval(hours => $3)
+		ORDER BY fixtime DESC
+		LIMIT 1
+	)
+	SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t, lon, lat, speed FROM last
+	UNION ALL
+	SELECT (extract(epoch FROM p.fixtime) * 1000)::float8, p.lon, p.lat, p.speed
+	FROM km_positions p, last
+	WHERE p.server_id = $1 AND p.deviceid = $2 AND p.fixtime > last.fixtime
+	  AND p.is_spike IS NOT TRUE
+	ORDER BY 1`;
+
+/** How far back the tail's starting row may be, hours. */
+const TAIL_MAX_H = 2;
+
+/** [epoch ms, lon, lat, km/h] from the last pruned row on (PULSE_TAIL_SQL). */
+export async function queryPulseTail(
+	serverId: string,
+	deviceId: number
+): Promise<[number, number, number, number][]> {
+	const r = await kmQueryLong<{ t: number; lon: number; lat: number; speed: number | null }>(
+		PULSE_TAIL_SQL,
+		[serverId, deviceId, TAIL_MAX_H]
+	);
+	return r.rows.map((row) => [
+		Number(row.t),
+		Number(row.lon),
+		Number(row.lat),
+		Math.round((Number(row.speed) || 0) * KNOTS_TO_KMH * 10) / 10
+	]);
 }
 
 /** [bucket start epoch ms, metres] for one device in [from, to), SERIES_BUCKET_S buckets. */
