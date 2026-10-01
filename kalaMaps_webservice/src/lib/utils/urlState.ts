@@ -15,7 +15,8 @@ export const URL_KEYS = {
 	camera: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
 	/**
 	 * One recorded trip, and the DEVICE SELECTION with it: route-analysis,
-	 * trip-replay and the statistics hub all read and write `device` here, so
+	 * trip-replay, fog of war and the statistics hub all read and write `device`
+	 * here, and links between pages carry it (urlCarry.ts), so
 	 * one selection is shared by every page that has a device subject. `from`/`to`
 	 * are the trip window and are written only by the two pages that load one.
 	 *
@@ -25,8 +26,10 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
-	/** Route-analysis's filter bar. */
-	analysis: ['src', 'dev', 'period']
+	/** A page's date range, `start/end` as ISO times: route analysis, fog of war. */
+	range: ['period'],
+	/** Route-analysis's source: device or route. */
+	analysis: ['src']
 } as const;
 
 export type UrlOwner = keyof typeof URL_KEYS;
@@ -56,6 +59,16 @@ function apply(): void {
 		scheduled = true;
 		setTimeout(apply, 50);
 	}
+}
+
+/** `period` as written by the range slice; null when either end is not a date. */
+export function parsePeriod(period: string | null): [Date, Date] | null {
+	const [a, b] = (period ?? '').split('/').map((v) => new Date(v));
+	return a && b && !isNaN(a.getTime()) && !isNaN(b.getTime()) ? [a, b] : null;
+}
+
+export function formatPeriod(start: Date, end: Date): string {
+	return `${start.toISOString()}/${end.toISOString()}`;
 }
 
 export function urlSlice<O extends UrlOwner>(owner: O) {
