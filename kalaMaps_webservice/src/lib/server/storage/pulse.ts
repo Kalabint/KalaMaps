@@ -102,7 +102,7 @@ export interface PulseTrip {
 export const SEQ_CTE = `
 	WITH base AS (
 		SELECT server_id, deviceid, fixtime, geom,
-		       (fixtime AT TIME ZONE $1)::date AS day,
+		       ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day,
 		       COALESCE(speed, 0)::float * 1.852 AS kmh
 		FROM km_pruned
 		WHERE server_id = $2
@@ -210,7 +210,7 @@ export const PULSE_TRIPS_SQL = `
 		FROM tripped
 		GROUP BY trip_no
 	)
-	SELECT to_char((started_at AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
+	SELECT to_char(((started_at AT TIME ZONE 'UTC') AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
 	       (extract(epoch FROM started_at) * 1000)::float8 AS started_at,
 	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
 	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
