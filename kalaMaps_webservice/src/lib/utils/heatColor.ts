@@ -146,6 +146,60 @@ export function blurFrac(src: Float32Array, w: number, h: number, r: number): Fl
 const BINS_PER_LINE = 16;
 
 /**
+ * The CDF colormap in two steps, for tiles that share one mapping instead of
+ * each building its own: histogram the nonzero values of a processed raster,
+ * then turn the summed histogram into one colormap entry per bin.
+ */
+export function addToHist(hist: number[], counts: Float32Array): number {
+	let maxBin = 0;
+	for (let i = 0; i < counts.length; i++) {
+		const b = Math.round(counts[i] * BINS_PER_LINE);
+		if (b > maxBin) maxBin = b;
+	}
+	while (hist.length <= maxBin) hist.push(0);
+	let n = 0;
+	for (let i = 0; i < counts.length; i++) {
+		if (counts[i] > 0) {
+			hist[Math.round(counts[i] * BINS_PER_LINE)]++;
+			n++;
+		}
+	}
+	return n;
+}
+
+/** The mid-rank quantile of each bin as a colormap offset (colorize's entries). */
+export function entriesFromHist(hist: number[], n: number): Uint16Array {
+	const entry = new Uint16Array(hist.length);
+	let below = 0;
+	for (let b = 0; b < hist.length; b++) {
+		const q = n ? (below + hist[b] / 2) / n : 1;
+		entry[b] = Math.min(255, Math.round(q * 255)) * 4;
+		below += hist[b];
+	}
+	return entry;
+}
+
+/** Colours a raster with given entries; values above the entries' last bin take the last. */
+export function colorizeWith(
+	counts: Float32Array,
+	ramp: Ramp,
+	entry: Uint16Array
+): Uint8ClampedArray<ArrayBuffer> {
+	const lut = LUT[ramp];
+	const rgba = new Uint8ClampedArray(counts.length * 4);
+	const top = entry.length - 1;
+	for (let i = 0; i < counts.length; i++) {
+		if (counts[i] <= 0) continue;
+		const c = entry[Math.min(top, Math.round(counts[i] * BINS_PER_LINE))];
+		rgba[i * 4] = lut[c];
+		rgba[i * 4 + 1] = lut[c + 1];
+		rgba[i * 4 + 2] = lut[c + 2];
+		rgba[i * 4 + 3] = lut[c + 3];
+	}
+	return rgba;
+}
+
+/**
  * Value = CDF of the nonzero counts (histogram equalization), mid-rank so ties
  * at very low heat do not quantize to zero; zero heat stays transparent. A
  * histogram over 1/16-line bins, two passes over the raster: a sort and a

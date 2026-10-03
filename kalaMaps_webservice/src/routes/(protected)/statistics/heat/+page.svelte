@@ -1,16 +1,18 @@
 <script lang="ts">
 	/**
-	 * A track heatmap over one person's tracks. /api/heat filters and
-	 * rasterizes the view's window of the global pixel grid (lib/utils/heatGrid.ts)
-	 * into line counts; this page blurs, normalizes and colours them
-	 * (lib/utils/heatColor.ts) and places the image on that window.
+	 * A track heatmap over one person's tracks, drawn as a raster tile layer.
+	 * /api/heat filters and rasterizes a 512 px block of the global pixel grid
+	 * (lib/utils/heatGrid.ts) into line counts; a custom tile protocol builds
+	 * each map tile from its block and the 8 around it (blur, colour, shared
+	 * colormap: lib/utils/heatColor.ts, in the heatPaint worker), so the map
+	 * engine covers pan, tilt and zoom as it does for the basemap.
 	 */
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import { formatPeriod, parsePeriod, urlSlice } from '$lib/utils/urlState';
-	import type maplibregl from 'maplibre-gl';
+	import maplibregl from 'maplibre-gl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { FOG_DEFAULTS, veilBackdrop, veilPaint } from '$lib/utils/fogLayer';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
@@ -29,18 +31,9 @@
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
-	import {
-		HEAT_DEFAULTS,
-		Z_MAX,
-		gridCorners,
-		gridFromCorners,
-		gridMpp,
-		worldPx,
-		type HeatGrid,
-		type HeatSettings
-	} from '$lib/utils/heatGrid';
+	import { HEAT_DEFAULTS, Z_MAX, gridMpp, merc, type HeatSettings } from '$lib/utils/heatGrid';
 	import { RAMPS, type Ramp } from '$lib/utils/heatColor';
-	import type { PaintRequest, PaintResult } from '$lib/utils/heatPaint.worker';
+	import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -172,7 +165,7 @@
 	$: dimPaint = veilPaint({ ...FOG_DEFAULTS, veil: s.dim });
 	$: dimBackdrop = veilBackdrop({ ...FOG_DEFAULTS, veil: s.dim });
 
-	// ── Blocks, cache and paint ──────────────────────────────────────────────────
+	// ── Tiles, blocks and cache ──────────────────────────────────────────────────
 	interface ServerStats {
 		rows: number;
 		marginPx: number;
@@ -182,61 +175,80 @@
 	}
 	type Tier = PageData['tiers'][number];
 	const SRC = 'trackheat';
+	const PROTOCOL = 'trackheat';
 	const DIM = 'trackheat-dim';
 	/**
-	 * Block edge in raster pixels. Blocks sit on the global grid at whole raster
-	 * zooms, so a pan reuses them from the cache. 512 was the cheapest block
-	 * measured uncached (+20% wall at the hot spot against one window per view).
+	 * Block edge in raster pixels, and the map tile's size: block (zr, bx, by) is
+	 * the tile z=zr, x=bx, y=by of the standard grid. The map engine asks for the
+	 * tiles its frustum needs (pan, tilt, zoom) like for any other raster source;
+	 * a custom protocol builds each from its block and the 8 around it.
 	 */
 	const BLOCK = 512;
-	/** Blocks prefetched around the visible ones. */
-	const RING = 1;
-	/** The preview tier is this many tiers coarser: 1/16 the fixes. */
-	const PREVIEW_STEPS = 4;
 	/** A browser's connections per host. */
 	const CONCURRENCY = 6;
+	/** A failed block is asked for this often (not for a 4xx) before the tile fails. */
+	const FETCH_TRIES = 3;
 	/**
 	 * Bytes of deflated blocks kept. A 512 px block is 11-60 KB deflated (512 KB
 	 * raw), so this holds a few thousand: every area and zoom looked at in a
-	 * session. A coarse block is dropped once its full block lands.
+	 * session.
 	 */
 	const CACHE_BYTES = 96 * 1024 * 1024;
-	/** Paint what is there if the visible blocks' coarse set is not complete by then. */
-	const PARTIAL_PAINT_MS = 1000;
-	/**
-	 * The composite covers the ring too, so a pan reveals heat already drawn;
-	 * past this many pixels (dpr 2, or a wide screen) it falls back to the view's
-	 * blocks. 5 x 5 blocks of 512 = 6.55 MP paint in ~0.4 s.
-	 */
-	const MAX_COMPOSITE_PX = 8_000_000;
-	/** Planning while a pan is still under way, so blocks past the ring start loading. */
-	const MOVE_PLAN_MS = 300;
-	/** During a pan, a composite at most this often. */
-	const MOVE_PAINT_MS = 400;
+	/** A colormap built from fewer heat pixels than this is no distribution; tiles then use their own. */
+	const MIN_REF_PIXELS = 500;
+	/** Renders (a query with its tuning) remembered for tiles still being asked for. */
+	const KEEP_RENDERS = 12;
+	/** The 3 x 3 blocks a tile is made from, row-major, the centre fifth. */
+	const AROUND: [number, number][] = [
+		[-1, -1],
+		[0, -1],
+		[1, -1],
+		[-1, 0],
+		[0, 0],
+		[1, 0],
+		[-1, 1],
+		[0, 1],
+		[1, 1]
+	];
 
-	interface Plan {
-		g: HeatGrid;
-		/** The visible and ring blocks' window, what the composite covers. */
-		all: HeatGrid;
-		final: Tier;
-		preview: Tier;
-		visible: [number, number][];
-		ring: [number, number][];
-	}
-	interface Job {
-		key: string;
-		/** The query hash the block belongs to. */
+	/**
+	 * What tile URLs refer to: the data query and the tuning that shapes the
+	 * tiles, as they were when the render was made, so a tile is the same
+	 * whenever it is asked for.
+	 */
+	interface Render {
+		id: string;
+		q: URLSearchParams;
+		/** Hash of the data query: the block cache key. */
 		qh: string;
-		zr: number;
-		tier: Tier;
-		bx: number;
-		by: number;
-		/** A coarse first-impression block: kept in `previews`, never cached. */
-		preview: boolean;
+		stepPx: number[];
+		kernel: number[];
+		width: number[];
+		ramp: Ramp;
+		/** Per zoom, the colormap every tile of the zoom shares. */
+		refs: Map<number, Reference>;
 	}
+	interface Reference {
+		/** The block it was built around. */
+		cx: number;
+		cy: number;
+		entry: Promise<Uint16Array | null>;
+		/** Built from too little heat: tries again once the view is elsewhere. */
+		empty: boolean;
+	}
+	interface Fetch {
+		key: string;
+		url: string;
+		ctrl: AbortController;
+		/** Tiles waiting for it: it is cancelled when none is. */
+		waiters: number;
+		started: boolean;
+		promise: Promise<ArrayBuffer>;
+		resolve: (b: ArrayBuffer) => void;
+		reject: (e: unknown) => void;
+	}
+
 	let map: maplibregl.Map | null = null;
-	let canvas: HTMLCanvasElement | null = null;
-	let plan: Plan | null = null;
 	/**
 	 * Deflated line counts per block, keyed by query hash, zoom, tier and block;
 	 * Map order is least recently used first. Not cleared when devices or range
@@ -244,29 +256,26 @@
 	 */
 	const cache = new Map<string, ArrayBuffer>();
 	let cacheBytes = 0;
-	/** Coarse blocks for the first impression: dropped when the full block lands or the view leaves them. */
-	const previews = new Map<string, ArrayBuffer>();
-	/** The current query's hash. */
-	let qh = '';
-	const inflight = new Map<string, AbortController>();
-	let queue: Job[] = [];
+	const renders = new Map<string, Render>();
+	const fetches = new Map<string, Fetch>();
+	let fetchQueue: Fetch[] = [];
+	let active = 0;
 	let tally = { cached: 0, mb: 0, loading: 0, queued: 0 };
 	let last: ServerStats | null = null;
 	let lastMs = 0;
-	let paintMs = 0;
-	let hot = { pixels: 0, maxCount: 0 };
-	let progress: { done: number; total: number } | null = null;
+	let tileMs = 0;
+	let tiles = 0;
 
 	function count(): void {
 		tally = {
 			cached: cache.size,
 			mb: Math.round(cacheBytes / 1048576),
-			loading: inflight.size,
-			queued: queue.length
+			loading: active,
+			queued: fetchQueue.length
 		};
 	}
 
-	function blockKey(zr: number, tier: Tier, bx: number, by: number, hash = qh): string {
+	function blockKey(zr: number, tier: Tier, bx: number, by: number, hash: string): string {
 		return `${hash}|${zr}/${tier.log2M}/${bx}/${by}`;
 	}
 
@@ -300,12 +309,6 @@
 		while (cacheBytes > CACHE_BYTES && cache.size) cacheDrop(cache.keys().next().value!);
 	}
 
-	function abortAll(): void {
-		for (const c of inflight.values()) c.abort();
-		inflight.clear();
-		queue = [];
-	}
-
 	/** Devices, range and settings: everything a block depends on besides where it is. */
 	function baseQuery(): URLSearchParams | null {
 		const devices = get(selectedDevices);
@@ -328,9 +331,9 @@
 	}
 
 	/** Largest tier spacing <= the zoom's stepPx raster pixels; the finest tier if none fits. */
-	function pickTier(rasterMpp: number, zr: number): Tier {
+	function pickTier(rasterMpp: number, zr: number, stepPx: number[]): Tier {
 		// An emptied input is null and 0 picks nothing: either would fall to the finest tier at any zoom.
-		const tuned = at(s.stepPx, zr);
+		const tuned = at(stepPx, zr);
 		const step = tuned > 0 ? tuned : at(DEFAULTS.stepPx, zr);
 		const fits = data.tiers
 			.filter((t) => t.distanceM <= step * rasterMpp)
@@ -346,463 +349,425 @@
 		);
 	}
 
-	/** The window a composite covers: the view and its ring, or the view alone when that is too big. */
-	function compositeGrid(p: Plan): HeatGrid {
-		return p.all.w * p.all.h <= MAX_COMPOSITE_PX ? p.all : p.g;
+	/** The tier of the block at (bx, by) of zoom zr. */
+	function tierAt(r: Render, zr: number, bx: number, by: number): Tier {
+		const g = { zr, x0: bx * BLOCK, y0: by * BLOCK, w: BLOCK, h: BLOCK };
+		return pickTier(gridMpp(g), zr, r.stepPx);
 	}
 
-	function sameGrid(a: HeatGrid | null, b: HeatGrid): boolean {
-		return !!a && a.zr === b.zr && a.x0 === b.x0 && a.y0 === b.y0 && a.w === b.w && a.h === b.h;
-	}
+	// ── Block fetches ─────────────────────────────────────────────────────────────
+	const abortError = () => new DOMException('Aborted', 'AbortError');
+	const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
-	/** The view on the global grid at a whole raster zoom. */
-	function makePlan(m: maplibregl.Map): Plan {
-		const c = m.getCanvas();
-		const corners = [
-			[0, 0],
-			[c.clientWidth, 0],
-			[c.clientWidth, c.clientHeight],
-			[0, c.clientHeight]
-		].map(([x, y]) => {
-			const ll = m.unproject([x, y]);
-			return [ll.lng, ll.lat] as [number, number];
-		});
-		const zr = rasterZoom(m);
-		const g = gridFromCorners(corners, zr);
-		const final = pickTier(gridMpp(g), zr);
-		const coarsest = Math.max(...data.tiers.map((t) => t.log2M));
-		const preview =
-			data.tiers.find((t) => t.log2M === Math.min(final.log2M + PREVIEW_STEPS, coarsest)) ?? final;
-		const n = worldPx(zr) / BLOCK;
-		const bx0 = Math.floor(g.x0 / BLOCK);
-		const bx1 = Math.floor((g.x0 + g.w - 1) / BLOCK);
-		const by0 = Math.floor(g.y0 / BLOCK);
-		const by1 = Math.floor((g.y0 + g.h - 1) / BLOCK);
-		const visible: [number, number][] = [];
-		const ring: [number, number][] = [];
-		for (let by = by0 - RING; by <= by1 + RING; by++) {
-			for (let bx = bx0 - RING; bx <= bx1 + RING; bx++) {
-				if (bx < 0 || by < 0 || bx >= n || by >= n) continue;
-				(bx >= bx0 && bx <= bx1 && by >= by0 && by <= by1 ? visible : ring).push([bx, by]);
-			}
-		}
-		// Nearest to the view's centre first.
-		const cx = (g.x0 + g.w / 2) / BLOCK - 0.5;
-		const cy = (g.y0 + g.h / 2) / BLOCK - 0.5;
-		const near = (a: [number, number], b: [number, number]) =>
-			Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy);
-		const bxa = Math.max(0, bx0 - RING);
-		const bya = Math.max(0, by0 - RING);
-		const all: HeatGrid = {
-			zr,
-			x0: bxa * BLOCK,
-			y0: bya * BLOCK,
-			w: (Math.min(n - 1, bx1 + RING) - bxa + 1) * BLOCK,
-			h: (Math.min(n - 1, by1 + RING) - bya + 1) * BLOCK
-		};
-		return { g, all, final, preview, visible: visible.sort(near), ring: ring.sort(near) };
-	}
-
-	/**
-	 * Full-tier blocks one zoom out (the view and its ring) or one zoom in (the
-	 * view's central half, what a one-step zoom-in shows), lowest priority.
-	 */
-	function zoomJobs(
-		p: Plan,
-		dz: -1 | 1,
-		jobs: (zr: number, tier: Tier, list: [number, number][]) => Job[]
-	): Job[] {
-		const zr = p.g.zr + dz;
-		if (zr < 0 || zr > Z_MAX) return [];
-		const k = 2 ** dz;
-		const cx = (p.g.x0 + p.g.w / 2) * k;
-		const cy = (p.g.y0 + p.g.h / 2) * k;
-		// Zoom out: the view shrinks to half, plus one ring block. Zoom in: the central half at twice the pixels = one view.
-		const w = dz < 0 ? p.g.w * k + 2 * BLOCK : p.g.w;
-		const h = dz < 0 ? p.g.h * k + 2 * BLOCK : p.g.h;
-		const n = worldPx(zr) / BLOCK;
-		const list: [number, number][] = [];
-		for (
-			let by = Math.floor((cy - h / 2) / BLOCK);
-			by <= Math.floor((cy + h / 2 - 1) / BLOCK);
-			by++
-		) {
-			for (
-				let bx = Math.floor((cx - w / 2) / BLOCK);
-				bx <= Math.floor((cx + w / 2 - 1) / BLOCK);
-				bx++
-			) {
-				if (bx >= 0 && by >= 0 && bx < n && by < n) list.push([bx, by]);
-			}
-		}
-		// Metres per pixel halve per zoom step in.
-		const tier = pickTier(gridMpp(p.g) / k, zr);
-		return jobs(zr, tier, list);
-	}
-
-	/**
-	 * Coarse then full for the visible blocks, then the same for the ring; what
-	 * the new view does not need (a pan the other way, another zoom) is cancelled.
-	 */
-	function refresh(paintNow = true): void {
-		if (!map) return;
-		const q = baseQuery();
-		if (!q) {
-			abortAll();
-			plan = null;
-			progress = null;
-			last = null;
-			clearCanvas();
-			count();
-			return;
-		}
-		const hash = hashQuery(q.toString());
-		if (hash !== qh) {
-			abortAll();
-			qh = hash;
-		}
-		const p = (plan = makePlan(map));
-		const jobs = (zr: number, tier: Tier, list: [number, number][], preview = false): Job[] =>
-			list.map(([bx, by]) => ({ key: blockKey(zr, tier, bx, by), qh, zr, tier, bx, by, preview }));
-		// No coarse block where the full one is cached (precached zooms, a pan back), and none
-		// where both tiers are the same: its key would be the full block's.
-		const coarse = (list: [number, number][]) =>
-			p.preview.log2M === p.final.log2M
-				? []
-				: list.filter(([bx, by]) => !cache.has(blockKey(p.g.zr, p.final, bx, by)));
-		const order = [
-			...jobs(p.g.zr, p.preview, coarse(p.visible), true),
-			...jobs(p.g.zr, p.final, p.visible),
-			...jobs(p.g.zr, p.preview, coarse(p.ring), true),
-			...jobs(p.g.zr, p.final, p.ring),
-			// One zoom out (view and ring) and one in (the centre a zoom-in shows), full tier only.
-			...zoomJobs(p, -1, jobs),
-			...zoomJobs(p, 1, jobs)
-		];
-		const wanted = new Set(order.map((j) => j.key));
-		for (const k of previews.keys()) if (!wanted.has(k)) previews.delete(k);
-		for (const [key, c] of inflight) {
-			if (!wanted.has(key)) {
-				c.abort();
-				inflight.delete(key);
-			}
-		}
-		const seen = new Set<string>();
-		queue = order.filter((j) => {
-			if (seen.has(j.key) || cache.has(j.key) || previews.has(j.key) || inflight.has(j.key))
-				return false;
-			seen.add(j.key);
-			return true;
-		});
-		pump();
-		paintedStage = 0;
-		if (partialTimer) clearTimeout(partialTimer);
-		if (paintNow) {
-			partialTimer = setTimeout(() => {
-				if (paintedStage === 0) paint();
-			}, PARTIAL_PAINT_MS);
-			stagePaint();
-		} else if (!sameGrid(paintGrid, compositeGrid(p))) {
-			// Mid-move, a new zoom or block window is painted from the cache at once:
-			// no block lands for it when the zoom prefetch already holds it.
-			stagePaint();
-		}
-	}
-
-	/** 0 nothing, 1 every visible block at least coarse, 2 all visible full, 3 the ring full too. */
-	let paintedStage = 0;
-	let partialTimer: ReturnType<typeof setTimeout> | null = null;
-
-	/**
-	 * One paint per stage reached, not one per landing block: each composite
-	 * re-normalizes, and painting per block shifted the colours with every block.
-	 */
-	function stagePaint(): void {
-		const p = plan;
-		if (!p) return;
-		const has = (t: Tier, [bx, by]: [number, number]) => {
-			const k = blockKey(p.g.zr, t, bx, by);
-			return cache.has(k) || previews.has(k);
-		};
-		const coarse = p.visible.every((b) => has(p.final, b) || has(p.preview, b));
-		const full = p.visible.every((b) => has(p.final, b));
-		const stage = full ? (p.ring.every((b) => has(p.final, b)) ? 3 : 2) : coarse ? 1 : 0;
-		if (stage > paintedStage && paint()) paintedStage = stage;
-	}
-
-	function pump(): void {
-		const q = baseQuery();
-		while (q && inflight.size < CONCURRENCY && queue.length) {
-			const j = queue.shift()!;
-			if (cache.has(j.key) || previews.has(j.key) || inflight.has(j.key)) continue;
-			const ctrl = new AbortController();
-			inflight.set(j.key, ctrl);
-			const bq = new URLSearchParams(q);
-			bq.set('zr', String(j.zr));
-			bq.set('x0', String(j.bx * BLOCK));
-			bq.set('y0', String(j.by * BLOCK));
+	/** One block's deflated counts, from the cache or fetched (shared by every tile that needs it); null off the world. */
+	function getBlock(
+		r: Render,
+		zr: number,
+		tier: Tier,
+		bx: number,
+		by: number,
+		signal: AbortSignal
+	): Promise<ArrayBuffer | null> {
+		const n = 2 ** zr;
+		if (bx < 0 || by < 0 || bx >= n || by >= n) return Promise.resolve(null);
+		const key = blockKey(zr, tier, bx, by, r.qh);
+		const hit = cacheGet(key);
+		if (hit) return Promise.resolve(hit);
+		let f = fetches.get(key);
+		if (!f) {
+			const bq = new URLSearchParams(r.q);
+			bq.set('zr', String(zr));
+			bq.set('x0', String(bx * BLOCK));
+			bq.set('y0', String(by * BLOCK));
 			bq.set('w', String(BLOCK));
 			bq.set('h', String(BLOCK));
-			bq.set('tier', String(j.tier.log2M));
-			const t0 = performance.now();
-			fetch(`/api/heat?${bq}`, { credentials: 'include', signal: ctrl.signal })
-				.then(async (r) => {
-					if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-					// Deflated, no Content-Encoding: cached as it came, inflated in the worker.
-					const buf = await r.arrayBuffer();
-					if (ctrl.signal.aborted) return;
-					// A full block is kept even if the query moved on: it is valid for its own query hash.
-					if (j.preview) previews.set(j.key, buf);
-					else cachePut(j.key, buf);
-					const p = plan;
-					if (
-						p &&
-						j.zr === p.g.zr &&
-						j.tier.log2M === p.final.log2M &&
-						p.preview.log2M !== p.final.log2M
-					) {
-						previews.delete(blockKey(j.zr, p.preview, j.bx, j.by, j.qh));
-					}
-					last = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
-					lastMs = Math.round(performance.now() - t0);
-					stagePaint();
-				})
-				.catch((e) => {
-					if (!(e instanceof DOMException && e.name === 'AbortError'))
-						console.error('trackheat', e);
-				})
-				.finally(() => {
-					if (inflight.get(j.key) === ctrl) inflight.delete(j.key);
-					pump();
-					count();
-				});
+			bq.set('tier', String(tier.log2M));
+			let resolve!: (b: ArrayBuffer) => void;
+			let reject!: (e: unknown) => void;
+			const promise = new Promise<ArrayBuffer>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			promise.catch(() => {});
+			f = {
+				key,
+				url: `/api/heat?${bq}`,
+				ctrl: new AbortController(),
+				waiters: 0,
+				started: false,
+				promise,
+				resolve,
+				reject
+			};
+			fetches.set(key, f);
+			fetchQueue.push(f);
+			pumpFetches();
+		}
+		return waitFor(f, signal);
+	}
+
+	function waitFor(f: Fetch, signal: AbortSignal): Promise<ArrayBuffer> {
+		return new Promise((resolve, reject) => {
+			if (signal.aborted) return reject(abortError());
+			f.waiters++;
+			let released = false;
+			const release = () => {
+				if (released) return false;
+				released = true;
+				signal.removeEventListener('abort', onAbort);
+				f.waiters--;
+				return true;
+			};
+			const onAbort = () => {
+				if (!release()) return;
+				if (f.waiters <= 0) cancelFetch(f);
+				reject(abortError());
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			f.promise.then(
+				(v) => release() && resolve(v),
+				(e) => release() && reject(e)
+			);
+		});
+	}
+
+	function cancelFetch(f: Fetch): void {
+		if (f.started) {
+			f.ctrl.abort();
+			return;
+		}
+		fetchQueue = fetchQueue.filter((x) => x !== f);
+		fetches.delete(f.key);
+		f.reject(abortError());
+		count();
+	}
+
+	function pumpFetches(): void {
+		while (active < CONCURRENCY && fetchQueue.length) {
+			const f = fetchQueue.shift()!;
+			f.started = true;
+			active++;
+			runFetch(f).finally(() => {
+				active--;
+				fetches.delete(f.key);
+				pumpFetches();
+			});
 		}
 		count();
 	}
 
-	/**
-	 * The empty canvas's size. A canvas source's texture takes its min filter at
-	 * its first bind, LINEAR_MIPMAP_NEAREST if the size then is a square power of
-	 * two (1 x 1 is), and Texture.bind never resets it; the composite later grew
-	 * to an un-mipmapped 2560 x 2048 and sampled as opaque black. 2 x 1 is not
-	 * square, so the filter stays LINEAR (maplibre-gl 3.6.2 Texture.bind).
-	 */
-	const NOT_POT: [number, number] = [2, 1];
-
-	/** Uploads the canvas once: pause() runs prepare() while the source is playing. */
-	function upload(
-		coordinates: [[number, number], [number, number], [number, number], [number, number]]
-	): void {
-		const src = map?.getSource(SRC) as maplibregl.CanvasSource | undefined;
-		if (!src) return;
-		src.setCoordinates(coordinates);
-		src.play();
-		src.pause();
-	}
-
-	function clearCanvas(): void {
-		if (!map || !canvas) return;
-		canvas.width = NOT_POT[0];
-		canvas.height = NOT_POT[1];
-		canvas.getContext('2d')!.clearRect(0, 0, NOT_POT[0], NOT_POT[1]);
-		const b = map.getBounds();
-		upload([
-			[b.getWest(), b.getNorth()],
-			[b.getEast(), b.getNorth()],
-			[b.getEast(), b.getSouth()],
-			[b.getWest(), b.getSouth()]
-		]);
-	}
-
-	let worker: Worker | null = null;
-	let paintSeq = 0;
-	let painting = false;
-	/** A paint was asked for while one ran, or while the map moved. */
-	let paintAgain = false;
-	let paintStart = 0;
-	/** Composites shown since the page loaded. */
-	let paints = 0;
-
-	/**
-	 * The visible and ring blocks from the cache, full tier where present and
-	 * coarse elsewhere, blurred, normalized and coloured as one in the worker,
-	 * so block edges do not show and a pan reveals heat already drawn. During a
-	 * pan, at most one composite per MOVE_PAINT_MS. Returns whether a composite
-	 * was started or queued. Arguments are the reactive dependencies.
-	 */
-	function paint(..._deps: unknown[]): boolean {
-		const p = plan;
-		if (!map || !canvas || !worker || !p) return false;
-		if (painting) {
-			paintAgain = true;
-			return true;
-		}
-		const wait = MOVE_PAINT_MS - (performance.now() - paintStart);
-		if (map.isMoving() && wait > 0) {
-			if (!moveTimer) {
-				moveTimer = setTimeout(() => {
-					moveTimer = null;
-					paint();
-				}, wait);
+	async function runFetch(f: Fetch): Promise<void> {
+		const t0 = performance.now();
+		let err: unknown;
+		for (let attempt = 0; attempt < FETCH_TRIES; attempt++) {
+			try {
+				const r = await fetch(f.url, { credentials: 'include', signal: f.ctrl.signal });
+				if (!r.ok) {
+					const e = new Error(`${r.status} ${await r.text()}`);
+					if (r.status < 500) return f.reject(e);
+					throw e;
+				}
+				// Deflated, no Content-Encoding: cached as it came, inflated in the worker.
+				const buf = await r.arrayBuffer();
+				cachePut(f.key, buf);
+				last = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
+				lastMs = Math.round(performance.now() - t0);
+				return f.resolve(buf);
+			} catch (e) {
+				if (isAbort(e)) return f.reject(e);
+				err = e;
+				await new Promise((res) => setTimeout(res, 400 * 2 ** attempt));
+				if (f.ctrl.signal.aborted) return f.reject(abortError());
 			}
-			return true;
 		}
-		const g = compositeGrid(p);
-		const blocks: PaintRequest['blocks'] = [];
-		let finals = 0;
-		for (const [bx, by] of [...p.visible, ...p.ring]) {
-			const ox = bx * BLOCK - g.x0;
-			const oy = by * BLOCK - g.y0;
-			if (ox >= g.w || oy >= g.h || ox + BLOCK <= 0 || oy + BLOCK <= 0) continue;
-			const full = cacheGet(blockKey(g.zr, p.final, bx, by));
-			const data = full ?? previews.get(blockKey(g.zr, p.preview, bx, by));
-			if (!data) continue;
-			if (full && p.visible.some(([x, y]) => x === bx && y === by)) finals++;
-			blocks.push({ ox, oy, data });
-		}
-		progress = finals < p.visible.length ? { done: finals, total: p.visible.length } : null;
-		// Nothing for this view yet: the last image stays, stretched, until a block lands.
-		if (!blocks.length) return false;
-		painting = true;
-		paintAgain = false;
-		paintStart = performance.now();
-		const req: PaintRequest = {
-			id: ++paintSeq,
-			w: g.w,
-			h: g.h,
-			block: BLOCK,
-			blocks,
-			kernel: at(s.kernel, g.zr),
-			width: at(s.width, g.zr),
-			ramp: s.ramp,
-			// Colours from what is on screen: ring blocks landing do not shift them.
-			cdf: { x0: p.g.x0 - g.x0, y0: p.g.y0 - g.y0, w: p.g.w, h: p.g.h }
-		};
-		paintGrid = g;
-		// Blocks are copied, not transferred: the cache keeps them.
-		worker.postMessage(req);
-		return true;
+		console.error('trackheat', err);
+		f.reject(err);
 	}
 
-	let moveTimer: ReturnType<typeof setTimeout> | null = null;
+	// ── The worker ────────────────────────────────────────────────────────────────
+	type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
+	let worker: Worker | null = null;
+	let workerSeq = 0;
+	type WorkerAnswer = Exclude<WorkerResult, { error: string }>;
+	const workerWaits = new Map<
+		number,
+		{ resolve: (r: WorkerAnswer) => void; reject: (e: Error) => void }
+	>();
 
-	let paintGrid: HeatGrid | null = null;
+	function callWorker(req: NoId<WorkerRequest>): Promise<WorkerAnswer> {
+		return new Promise((resolve, reject) => {
+			if (!worker) return reject(new Error('heat worker gone'));
+			const id = ++workerSeq;
+			workerWaits.set(id, { resolve, reject });
+			worker.postMessage({ ...req, id } as WorkerRequest);
+		});
+	}
 
-	function onPainted(e: MessageEvent<PaintResult>): void {
-		painting = false;
-		const g = paintGrid;
-		if (map && canvas && g && e.data.id === paintSeq) {
-			hot = { pixels: e.data.pixels, maxCount: e.data.maxCount };
-			canvas.width = g.w;
-			canvas.height = g.h;
-			canvas.getContext('2d')!.drawImage(e.data.bitmap, 0, 0);
-			e.data.bitmap.close();
-			upload(gridCorners(g));
-			paintMs = Math.round(performance.now() - paintStart);
-			paints++;
+	function onWorkerMessage(e: MessageEvent<WorkerResult>): void {
+		const w = workerWaits.get(e.data.id);
+		if (!w) return;
+		workerWaits.delete(e.data.id);
+		if ('error' in e.data) w.reject(new Error(e.data.error));
+		else w.resolve(e.data);
+	}
+
+	function failWorker(why: string): void {
+		for (const w of workerWaits.values()) w.reject(new Error(why));
+		workerWaits.clear();
+	}
+
+	// ── Tiles ─────────────────────────────────────────────────────────────────────
+	/**
+	 * The colormap of a zoom, built once from the 3 x 3 blocks around where the
+	 * map is, shared by every tile of the zoom: a per-tile CDF would show every
+	 * tile edge, and one from the visible set would recolour the tiles already
+	 * drawn on every move. null while there is too little heat there.
+	 */
+	function referenceFor(r: Render, z: number): Promise<Uint16Array | null> {
+		if (!map) return Promise.resolve(null);
+		const c = map.getCenter();
+		const [mx, my] = merc(c.lng, c.lat);
+		const n = 2 ** z;
+		const cx = Math.min(n - 1, Math.max(0, Math.floor(mx * n)));
+		const cy = Math.min(n - 1, Math.max(0, Math.floor(my * n)));
+		let ref = r.refs.get(z);
+		if (!ref || (ref.empty && (ref.cx !== cx || ref.cy !== cy))) {
+			const made: Reference = {
+				cx,
+				cy,
+				empty: false,
+				entry: buildReference(r, z, cx, cy).then((entry) => {
+					if (!entry) made.empty = true;
+					return entry;
+				})
+			};
+			made.entry.catch(() => {
+				if (r.refs.get(z) === made) r.refs.delete(z);
+			});
+			ref = made;
+			r.refs.set(z, ref);
 		}
-		if (paintAgain) paint();
+		return ref.entry;
+	}
+
+	async function buildReference(
+		r: Render,
+		z: number,
+		cx: number,
+		cy: number
+	): Promise<Uint16Array | null> {
+		const tier = tierAt(r, z, cx, cy);
+		const ctrl = new AbortController();
+		const blocks = await Promise.all(
+			AROUND.map(([dx, dy]) => getBlock(r, z, tier, cx + dx, cy + dy, ctrl.signal))
+		);
+		const res = await callWorker({
+			type: 'ref',
+			blocks,
+			kernel: at(r.kernel, z),
+			width: at(r.width, z)
+		});
+		return res.type === 'ref' && res.n >= MIN_REF_PIXELS ? res.entry : null;
+	}
+
+	let emptyPng: Promise<ArrayBuffer> | null = null;
+	/** A 1 x 1 transparent tile, for a tile without heat. */
+	function emptyTile(): Promise<ArrayBuffer> {
+		emptyPng ??= new Promise<Blob>((res, rej) => {
+			const c = document.createElement('canvas');
+			c.width = c.height = 1;
+			c.toBlob((b) => (b ? res(b) : rej(new Error('no png'))), 'image/png');
+		}).then((b) => b.arrayBuffer());
+		return emptyPng.then((b) => b.slice(0));
+	}
+
+	/** The PNG of tile z/x/y of a render: its block and the 8 around it, coloured with the zoom's colormap. */
+	async function renderTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
+		const m = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)\?r=(\w+)$/.exec(url);
+		if (!m) throw new Error(`bad heat tile url ${url}`);
+		const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+		const r = renders.get(m[4]);
+		if (!r) throw new Error('heat render gone');
+		const tier = tierAt(r, z, x, y);
+		const blocks = await Promise.all(
+			AROUND.map(([dx, dy]) => getBlock(r, z, tier, x + dx, y + dy, signal))
+		);
+		const entry = await referenceFor(r, z);
+		if (signal.aborted) throw abortError();
+		const t0 = performance.now();
+		const res = await callWorker({
+			type: 'tile',
+			blocks,
+			kernel: at(r.kernel, z),
+			width: at(r.width, z),
+			ramp: r.ramp,
+			entry
+		});
+		tileMs = Math.round(performance.now() - t0);
+		tiles++;
+		if (res.type !== 'tile') throw new Error('bad heat worker answer');
+		return res.png ?? emptyTile();
+	}
+
+	/** The map's tile loader for trackheat://z/x/y?r=<render>. */
+	function loadTile(
+		params: maplibregl.RequestParameters,
+		callback: maplibregl.ResponseCallback<ArrayBuffer>
+	): maplibregl.Cancelable {
+		const ctrl = new AbortController();
+		renderTile(params.url, ctrl.signal).then(
+			(png) => !ctrl.signal.aborted && callback(null, png, null, null),
+			(e) => !ctrl.signal.aborted && callback(e instanceof Error ? e : new Error(String(e)))
+		);
+		return { cancel: () => ctrl.abort() };
+	}
+
+	// ── Showing a render ──────────────────────────────────────────────────────────
+	let currentRid = '';
+	/** The source on screen, and one being loaded to replace it. */
+	let shown: string | null = null;
+	let pending: string | null = null;
+	let srcSeq = 0;
+
+	function removeSource(id: string): void {
+		if (map?.getLayer(id)) map.removeLayer(id);
+		if (map?.getSource(id)) map.removeSource(id);
+	}
+
+	/**
+	 * A render is a new source beside the one shown, which goes once the new
+	 * one has its tiles: a changed setting does not blank the map meanwhile.
+	 */
+	function showRender(r: Render): void {
+		const m = map;
+		if (!m) return;
+		if (pending) removeSource(pending);
+		const sid = `${SRC}-${++srcSeq}`;
+		pending = sid;
+		m.addSource(sid, {
+			type: 'raster',
+			tiles: [`${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`],
+			// The tile is one raster pixel per device pixel at its zoom.
+			tileSize: BLOCK / (window.devicePixelRatio || 1),
+			minzoom: 0,
+			maxzoom: Z_MAX
+		});
+		m.addLayer({
+			id: sid,
+			type: 'raster',
+			source: sid,
+			paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+		});
+		let giveUp: ReturnType<typeof setTimeout>;
+		const finish = () => {
+			m.off('sourcedata', onData);
+			clearTimeout(giveUp);
+			if (pending !== sid) return;
+			if (shown) removeSource(shown);
+			shown = sid;
+			pending = null;
+		};
+		const onData = (e: maplibregl.MapSourceDataEvent) => {
+			if (e.sourceId === sid && m.isSourceLoaded(sid)) finish();
+		};
+		m.on('sourcedata', onData);
+		giveUp = setTimeout(finish, 20_000);
 	}
 
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	/** Arguments are the reactive dependencies only. */
-	function schedule(..._deps: unknown[]): void {
+	function scheduleRender(..._deps: unknown[]): void {
 		if (timer) clearTimeout(timer);
-		timer = setTimeout(refresh, 250);
+		timer = setTimeout(applyRender, 250);
 	}
-	// The refresh it schedules paints by stage, including a paint held during the move.
-	const onMoveEnd = () => {
-		if (map) mapZoom = map.getZoom();
-		schedule();
-	};
-	let movePlan: ReturnType<typeof setTimeout> | null = null;
-	/** The map's own zoom, shown next to the raster zoom it rounds to. */
-	let mapZoom: number | null = null;
-	const onMove = () => {
-		if (map) mapZoom = map.getZoom();
-		// A raster zoom change is planned on the move event that crosses it, not up to MOVE_PLAN_MS later.
-		if (map && plan && rasterZoom(map) !== plan.g.zr) {
-			if (movePlan) clearTimeout(movePlan);
-			movePlan = null;
-			refresh(false);
+
+	function applyRender(): void {
+		if (!map) return;
+		const q = baseQuery();
+		if (!q) {
+			currentRid = '';
+			if (pending) removeSource(pending);
+			if (shown) removeSource(shown);
+			pending = shown = null;
 			return;
 		}
-		if (!movePlan) {
-			movePlan = setTimeout(() => {
-				movePlan = null;
-				refresh(false);
-			}, MOVE_PLAN_MS);
+		const tuning = {
+			stepPx: [...s.stepPx],
+			kernel: [...s.kernel],
+			width: [...s.width],
+			ramp: s.ramp
+		};
+		const id = hashQuery(`${q}|${JSON.stringify(tuning)}`);
+		if (id === currentRid) return;
+		currentRid = id;
+		const r: Render = { id, q, qh: hashQuery(q.toString()), ...tuning, refs: new Map() };
+		renders.set(id, r);
+		for (const old of renders.keys()) {
+			if (renders.size <= KEEP_RENDERS) break;
+			if (old !== id) renders.delete(old);
 		}
+		showRender(r);
+	}
+
+	// The tiles follow the map by themselves: a move needs only the readouts.
+	let mapZoom: number | null = null;
+	/** The raster zoom on screen, for the table's current row. */
+	let rz: number | null = null;
+	const onMove = () => {
+		if (!map) return;
+		mapZoom = map.getZoom();
+		rz = rasterZoom(map);
 	};
 
 	function onMapReady(m: maplibregl.Map): () => void {
 		const ready = () => {
 			map = m;
-			mapZoom = m.getZoom();
-			canvas = document.createElement('canvas');
+			onMove();
 			worker = new Worker(new URL('../../../../lib/utils/heatPaint.worker.ts', import.meta.url), {
 				type: 'module'
 			});
-			worker.onmessage = onPainted;
+			worker.onmessage = onWorkerMessage;
+			worker.onerror = (ev) => failWorker(ev.message);
 			m.addLayer({
 				id: DIM,
 				type: 'background',
 				paint: dimPaint as maplibregl.BackgroundLayerSpecification['paint']
 			});
-			canvas.width = NOT_POT[0];
-			canvas.height = NOT_POT[1];
-			const b = m.getBounds();
-			const spec: maplibregl.CanvasSourceSpecification = {
-				type: 'canvas',
-				canvas,
-				animate: false,
-				coordinates: [
-					[b.getWest(), b.getNorth()],
-					[b.getEast(), b.getNorth()],
-					[b.getEast(), b.getSouth()],
-					[b.getWest(), b.getSouth()]
-				]
-			};
-			// Map.addSource is typed for style sources only; the source factory takes
-			// canvas specs too (maplibre-gl.d.ts, SourceClass: SourceSpecification | CanvasSourceSpecification).
-			m.addSource(SRC, spec as unknown as maplibregl.SourceSpecification);
-			m.addLayer({
-				id: SRC,
-				type: 'raster',
-				source: SRC,
-				paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-			});
-			m.on('moveend', onMoveEnd);
+			maplibregl.addProtocol(PROTOCOL, loadTile);
 			m.on('move', onMove);
-			schedule();
+			scheduleRender();
 		};
 		if (m.isStyleLoaded()) ready();
 		else m.once('style.load', ready);
 		return () => {
 			m.off('style.load', ready);
-			m.off('moveend', onMoveEnd);
 			m.off('move', onMove);
 			if (timer) clearTimeout(timer);
-			if (movePlan) clearTimeout(movePlan);
-			if (partialTimer) clearTimeout(partialTimer);
-			if (moveTimer) clearTimeout(moveTimer);
-			abortAll();
+			maplibregl.removeProtocol(PROTOCOL);
+			for (const f of fetches.values()) f.ctrl.abort();
+			fetches.clear();
+			fetchQueue = [];
+			active = 0;
+			failWorker('heat worker stopped');
 			worker?.terminate();
 			worker = null;
 			map = null;
-			canvas = null;
+			shown = pending = null;
+			currentRid = '';
 		};
 	}
 
 	$: if (map)
-		schedule(
+		scheduleRender(
 			$selectedDevices,
 			t_start,
 			t_end,
 			s.stepPx,
+			s.kernel,
+			s.width,
+			s.ramp,
 			...(Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]).map((k) => s[k])
 		);
-	$: if (map) paint(s.kernel, s.width, s.ramp);
 	$: if (map?.getLayer(DIM)) {
 		for (const [k, v] of Object.entries(dimPaint)) map.setPaintProperty(DIM, k, v);
 	}
@@ -868,12 +833,9 @@
 		/>
 		<TrackRange bind:t_start bind:t_end />
 		<div class="lh">
-			{#if progress}
+			{#if tally.loading + tally.queued > 0}
 				<div class="status-row">
-					<span class="status-text">Loading {progress.done} of {progress.total}</span>
-					<div class="bar">
-						<div class="bar-fill" style:width="{(100 * progress.done) / progress.total}%"></div>
-					</div>
+					<span class="status-text">Loading {tally.loading + tally.queued} blocks</span>
 				</div>
 			{/if}
 			<div class="lh-title">Filter</div>
@@ -896,7 +858,7 @@
 			</label>
 			{@render slider('dim', 'dim', 0, 1, 0.05)}
 			<div class="lh-title">
-				Per raster zoom (on screen: z{plan?.g.zr ?? '–'}{mapZoom === null
+				Per raster zoom (on screen: z{rz ?? '–'}{mapZoom === null
 					? ''
 					: ` · map zoom ${mapZoom.toFixed(2)}`})
 			</div>
@@ -906,7 +868,7 @@
 				<span class="zt-h" title="Box-blur radius">kernel px</span>
 				<span class="zt-h" title="A line is 2 x this + 1 px wide">half-width px</span>
 				{#each ANCHORS as zr, i (zr)}
-					<span class="zt-z" class:cur={plan?.g.zr === zr}>{zr}</span>
+					<span class="zt-z" class:cur={rz === zr}>{zr}</span>
 					<input type="number" min="0.1" max="16" step="0.1" bind:value={s.stepPx[i]} />
 					<input type="number" min="0" max="20" step="0.1" bind:value={s.kernel[i]} />
 					<input type="number" min="0" max="16" step="0.1" bind:value={s.width[i]} />
@@ -917,21 +879,15 @@
 				>
 				<button onclick={() => (s = structuredClone(DEFAULTS))}>Reset</button>
 			</div>
-			{#if plan}
-				<div class="lh-stat">
-					{plan.visible.length} blocks in view · {tally.cached} cached ({tally.mb} MB) · {tally.loading}
-					loading ·
-					{tally.queued} queued · tier {plan.final.distanceM} m, preview {plan.preview.distanceM} m ·
-					raster {gridMpp(plan.g).toFixed(2)} m/px
-				</div>
-			{/if}
+			<div class="lh-stat">
+				{tally.cached} blocks cached ({tally.mb} MB) · {tally.loading} loading · {tally.queued} queued
+				· {tiles} tiles, last {tileMs} ms
+			</div>
 			{#if last}
 				<div class="lh-stat">
 					last block {lastMs} ms (db {last.dbMs} · decode {last.decodeMs} · raster {last.rasterMs})
-					·
-					{last.rows.toLocaleString()} rows · margin {last.marginPx} px · paint {paintMs} ms ({paints}
-					so far) · max
-					{hot.maxCount.toFixed(1)} lines/px
+					· {last.rows.toLocaleString()}
+					rows · margin {last.marginPx} px
 				</div>
 			{/if}
 		</div>
@@ -1027,19 +983,6 @@
 		gap: 8px;
 		font-size: 12px;
 		color: #aaa;
-	}
-	.bar {
-		flex: 1 1 auto;
-		height: 6px;
-		min-width: 120px;
-		background: #2a2a2a;
-		border-radius: 3px;
-		overflow: hidden;
-	}
-	.bar-fill {
-		height: 100%;
-		background: #4a90e2;
-		transition: width 0.2s;
 	}
 	.lh-stat {
 		color: #aaa;
