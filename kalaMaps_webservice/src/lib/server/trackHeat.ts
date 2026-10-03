@@ -25,7 +25,7 @@
  * than z16 at 256 px tiles (lib/utils/heatGrid.ts), so a fix keeps its pixel across
  * views. The kernel is an addition (0 = as published).
  */
-import { merc, worldPx, type HeatGrid, type HeatSettings } from '$lib/utils/heatGrid';
+import { worldPx, type HeatGrid, type HeatSettings } from '$lib/utils/heatGrid';
 
 /** One fix: t in epoch seconds. */
 export interface Fix {
@@ -112,51 +112,51 @@ function gaussPair(rnd: () => number): [number, number] {
 
 // ── 3. Raster ────────────────────────────────────────────────────────────────
 
-/** Liang-Barsky clip of a segment to [0, w) x [0, h); null when outside; [4] is true when the end was cut. */
-function clip(
-	x0: number,
-	y0: number,
-	x1: number,
-	y1: number,
-	w: number,
-	h: number
-): [number, number, number, number, boolean] | null {
-	const dx = x1 - x0;
-	const dy = y1 - y0;
-	let t0 = 0;
-	let t1 = 1;
-	const edges: [number, number][] = [
-		[-dx, x0],
-		[dx, w - 1e-6 - x0],
-		[-dy, y0],
-		[dy, h - 1e-6 - y0]
-	];
-	for (const [p, q] of edges) {
-		if (p === 0) {
-			if (q < 0) return null;
-		} else {
-			const t = q / p;
-			if (p < 0) {
-				if (t > t1) return null;
-				if (t > t0) t0 = t;
-			} else {
-				if (t < t0) return null;
-				if (t < t1) t1 = t;
-			}
-		}
+/** The clipped segment's ends, x0 y0 x1 y1: written by clip(), read right after. */
+const SEG = new Float64Array(4);
+let T0 = 0;
+let T1 = 1;
+
+/** One Liang-Barsky edge test; narrows [T0, T1], false when the segment is outside. */
+function edge(p: number, q: number): boolean {
+	if (p === 0) return q >= 0;
+	const t = q / p;
+	if (p < 0) {
+		if (t > T1) return false;
+		if (t > T0) T0 = t;
+	} else {
+		if (t < T0) return false;
+		if (t < T1) T1 = t;
 	}
-	// t * dx can land an ulp outside the window, which would floor to a neighbouring row.
-	const X = (v: number) => Math.min(Math.max(v, 0), w - 1e-6);
-	const Y = (v: number) => Math.min(Math.max(v, 0), h - 1e-6);
-	return [X(x0 + t0 * dx), Y(y0 + t0 * dy), X(x0 + t1 * dx), Y(y0 + t1 * dy), t1 < 1];
+	return true;
 }
 
 /**
- * Bresenham, +1 per pixel; the end pixel is left to the next segment. Pixel i
+ * Liang-Barsky clip of a segment to [0, w) x [0, h), into SEG: 0 when outside,
+ * 1 inside, 2 inside with the end cut. No allocation: it runs once per segment.
+ */
+function clip(x0: number, y0: number, x1: number, y1: number, w: number, h: number): 0 | 1 | 2 {
+	const dx = x1 - x0;
+	const dy = y1 - y0;
+	T0 = 0;
+	T1 = 1;
+	if (!edge(-dx, x0) || !edge(dx, w - 1e-6 - x0) || !edge(-dy, y0) || !edge(dy, h - 1e-6 - y0)) {
+		return 0;
+	}
+	// t * dx can land an ulp outside the window, which would floor to a neighbouring row.
+	SEG[0] = Math.min(Math.max(x0 + T0 * dx, 0), w - 1e-6);
+	SEG[1] = Math.min(Math.max(y0 + T0 * dy, 0), h - 1e-6);
+	SEG[2] = Math.min(Math.max(x0 + T1 * dx, 0), w - 1e-6);
+	SEG[3] = Math.min(Math.max(y0 + T1 * dy, 0), h - 1e-6);
+	return T1 < 1 ? 2 : 1;
+}
+
+/**
+ * Bresenham, +1 per pixel up to 65535; the end pixel is left to the next segment. Pixel i
  * covers [i, i+1), so coordinates floor.
  */
 function line(
-	c: Uint32Array,
+	c: Uint16Array,
 	w: number,
 	x0: number,
 	y0: number,
@@ -175,10 +175,11 @@ function line(
 	let err = dx + dy;
 	for (;;) {
 		if (x === xe && y === ye) {
-			if (last) c[y * w + x] += 1;
+			if (last && c[y * w + x] !== 65535) c[y * w + x]++;
 			return;
 		}
-		c[y * w + x] += 1;
+		// Saturating: a uint16 would wrap past 65535.
+		if (c[y * w + x] !== 65535) c[y * w + x]++;
 		const e2 = 2 * err;
 		if (e2 >= dy) {
 			err += dy;
@@ -208,19 +209,17 @@ export function renderCounts(
 ): { counts: Uint16Array; stats: HeatStats } {
 	const world = worldPx(g.zr);
 	const { w, h } = g;
-	const acc = new Uint32Array(w * h);
+	const acc = new Uint16Array(w * h);
 	let nAct = 0;
 	let nPts = 0;
 	let nStop = 0;
 
-	// 2. One offset per UTC day, so it does not change with tier or viewport.
+	// 2. One offset per UTC day, so it does not change with tier or viewport. Fixes are
+	// in time order, so the day changes rarely: the last one is kept beside the map.
 	const offsets = new Map<number, [number, number]>();
-	const jitter = (t: number): [number, number] => {
-		const day = Math.floor(t / 86_400);
-		let o = offsets.get(day);
-		if (!o) offsets.set(day, (o = gaussPair(mulberry32(day))));
-		return o;
-	};
+	let day = NaN;
+	let jx = 0;
+	let jy = 0;
 
 	for (const pos of tracks) {
 		for (const act of activities(pos, s.maxGapS + servedM, s.maxKmh, maxStepM(s, servedM))) {
@@ -233,17 +232,23 @@ export function renderCounts(
 			let py = 0;
 			for (let i = 0; i < kept.length; i++) {
 				const k = kept[i];
-				const [gx, gy] = jitter(k.t);
-				const [mx, my] = merc(
-					k.lng + (gx * s.jitterM) / (M_PER_DEG * Math.cos((k.lat * Math.PI) / 180)),
-					k.lat + (gy * s.jitterM) / M_PER_DEG
-				);
-				const cx = mx * world - g.x0;
-				const cy = my * world - g.y0;
+				const d = Math.floor(k.t / 86_400);
+				if (d !== day) {
+					let o = offsets.get(d);
+					if (!o) offsets.set(d, (o = gaussPair(mulberry32(d))));
+					day = d;
+					jx = o[0];
+					jy = o[1];
+				}
+				// merc() inline (heatGrid.ts), without a tuple per fix.
+				const lng = k.lng + (jx * s.jitterM) / (M_PER_DEG * Math.cos((k.lat * Math.PI) / 180));
+				const sn = Math.sin(((k.lat + (jy * s.jitterM) / M_PER_DEG) * Math.PI) / 180);
+				const cx = ((lng + 180) / 360) * world - g.x0;
+				const cy = (0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)) * world - g.y0;
 				if (i > 0) {
-					const seg = clip(px, py, cx, cy, w, h);
+					const cut = clip(px, py, cx, cy, w, h);
 					// A segment cut at the window edge has no next segment here to draw its end pixel.
-					if (seg) line(acc, w, seg[0], seg[1], seg[2], seg[3], seg[4] || i === kept.length - 1);
+					if (cut) line(acc, w, SEG[0], SEG[1], SEG[2], SEG[3], cut === 2 || i === kept.length - 1);
 				}
 				px = cx;
 				py = cy;
@@ -251,9 +256,7 @@ export function renderCounts(
 		}
 	}
 
-	const counts = new Uint16Array(w * h);
-	for (let i = 0; i < acc.length; i++) counts[i] = Math.min(65535, acc[i]);
-	return { counts, stats: { activities: nAct, points: nPts, stopped: nStop } };
+	return { counts: acc, stats: { activities: nAct, points: nPts, stopped: nStop } };
 }
 
 /** The longest step `activities` keeps, m: also the read margin a tile needs. */
