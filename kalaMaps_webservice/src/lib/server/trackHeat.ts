@@ -112,7 +112,7 @@ function gaussPair(rnd: () => number): [number, number] {
 
 // ── 3. Raster ────────────────────────────────────────────────────────────────
 
-/** Liang-Barsky clip of a segment to [0, w) x [0, h); null when outside. */
+/** Liang-Barsky clip of a segment to [0, w) x [0, h); null when outside; [4] is true when the end was cut. */
 function clip(
 	x0: number,
 	y0: number,
@@ -120,7 +120,7 @@ function clip(
 	y1: number,
 	w: number,
 	h: number
-): [number, number, number, number] | null {
+): [number, number, number, number, boolean] | null {
 	const dx = x1 - x0;
 	const dy = y1 - y0;
 	let t0 = 0;
@@ -145,7 +145,10 @@ function clip(
 			}
 		}
 	}
-	return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+	// t * dx can land an ulp outside the window, which would floor to a neighbouring row.
+	const X = (v: number) => Math.min(Math.max(v, 0), w - 1e-6);
+	const Y = (v: number) => Math.min(Math.max(v, 0), h - 1e-6);
+	return [X(x0 + t0 * dx), Y(y0 + t0 * dy), X(x0 + t1 * dx), Y(y0 + t1 * dy), t1 < 1];
 }
 
 /**
@@ -239,7 +242,8 @@ export function renderCounts(
 				const cy = my * world - g.y0;
 				if (i > 0) {
 					const seg = clip(px, py, cx, cy, w, h);
-					if (seg) line(acc, w, seg[0], seg[1], seg[2], seg[3], i === kept.length - 1);
+					// A segment cut at the window edge has no next segment here to draw its end pixel.
+					if (seg) line(acc, w, seg[0], seg[1], seg[2], seg[3], seg[4] || i === kept.length - 1);
 				}
 				px = cx;
 				py = cy;

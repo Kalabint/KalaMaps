@@ -67,6 +67,68 @@ export function boxBlur(src: Float32Array, w: number, h: number, r: number): Flo
 	return out;
 }
 
+/**
+ * A pixel whose busiest neighbour is a single pass is one pass at most: two single
+ * tracks crossing would otherwise widen into a bright square. Busy roads and hotspots keep their peaks.
+ */
+export function capCrossings(src: Float32Array, w: number, h: number): Float32Array {
+	const out = new Float32Array(src);
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			if (src[y * w + x] <= 1) continue;
+			let m = 0;
+			for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+				for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+					if ((xx !== x || yy !== y) && src[yy * w + xx] > m) m = src[yy * w + xx];
+				}
+			}
+			if (m === 1) out[y * w + x] = 1;
+		}
+	}
+	return out;
+}
+
+/**
+ * Max filter of radius r (separable): a line becomes 2r+1 px wide and keeps its own
+ * count. A fractional r is the linear mix of the two whole radii around it, as blurFrac.
+ */
+export function dilate(src: Float32Array, w: number, h: number, r: number): Float32Array {
+	if (r <= 0) return src;
+	const lo = Math.floor(r);
+	const f = r - lo;
+	const a = lo > 0 ? maxFilter(src, w, h, lo) : src;
+	if (f === 0) return a;
+	const b = maxFilter(src, w, h, lo + 1);
+	const out = new Float32Array(src.length);
+	for (let i = 0; i < out.length; i++) out[i] = a[i] * (1 - f) + b[i] * f;
+	return out;
+}
+
+/** Max filter of a whole radius r >= 1. */
+function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
+	const tmp = new Float32Array(w * h);
+	const out = new Float32Array(w * h);
+	for (let y = 0; y < h; y++) {
+		const o = y * w;
+		for (let x = 0; x < w; x++) {
+			let m = 0;
+			for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++)
+				if (src[o + k] > m) m = src[o + k];
+			tmp[o + x] = m;
+		}
+	}
+	for (let y = 0; y < h; y++) {
+		const k0 = Math.max(0, y - r);
+		const k1 = Math.min(h - 1, y + r);
+		for (let x = 0; x < w; x++) {
+			let m = 0;
+			for (let k = k0; k <= k1; k++) if (tmp[k * w + x] > m) m = tmp[k * w + x];
+			out[y * w + x] = m;
+		}
+	}
+	return out;
+}
+
 /** Box blur of a fractional radius: the linear mix of the two integer radii around it. */
 export function blurFrac(src: Float32Array, w: number, h: number, r: number): Float32Array {
 	if (r <= 0) return src;

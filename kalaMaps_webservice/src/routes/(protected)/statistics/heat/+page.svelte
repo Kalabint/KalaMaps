@@ -39,7 +39,7 @@
 		type HeatGrid,
 		type HeatSettings
 	} from '$lib/utils/heatGrid';
-	import type { Ramp } from '$lib/utils/heatColor';
+	import { RAMPS, type Ramp } from '$lib/utils/heatColor';
 	import type { PaintRequest, PaintResult } from '$lib/utils/heatPaint.worker';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
@@ -106,25 +106,71 @@
 	// ── Tuning ───────────────────────────────────────────────────────────────────
 	/** HeatSettings go to /api/heat; the rest is applied here. */
 	type Settings = HeatSettings & {
-		/** Target fix spacing on the raster, px (default ~4 at z16); picks the tier. */
-		stepPx: number;
-		/** Box-blur radius on the count raster, px (default: 0). */
-		kernel: number;
+		/** Per anchor zoom (ANCHORS order; `at` gives the zooms between): target fix spacing on the raster, px (default ~4 at z16); picks the tier. */
+		stepPx: number[];
+		/** Per anchor zoom: box-blur radius on the count raster, px (default: 0). */
+		kernel: number[];
+		/** Per anchor zoom: line half-width on the count raster, px; a line is 2 * width + 1 px wide. */
+		width: number[];
 		ramp: Ramp;
 		/** Darkening over the basemap, 0..1. */
 		dim: number;
 	};
-	const DEFAULTS: Settings = { ...HEAT_DEFAULTS, stepPx: 4, kernel: 1.5, ramp: 'hot', dim: 0.75 };
-	// The tuning menu is not shown, so no saved tuning is read: one hidden in
-	// localStorage would apply with no way to see or reset it.
-	const s: Settings = { ...DEFAULTS };
+	/** The main raster zooms the per-zoom values are set at, finest first (z20 is the Z_MAX row). */
+	const ANCHORS = [20, 16, 13, 10, 6, 2].map((zr) => Math.min(zr, Z_MAX));
+	/** A per-anchor value at raster zoom zr: linear between the two anchors around it, the nearest anchor's beyond them. */
+	function at(values: number[], zr: number): number {
+		const lo = ANCHORS.findIndex((a) => a <= zr);
+		if (lo < 0) return values[ANCHORS.length - 1];
+		if (lo === 0) return values[0];
+		const t = (zr - ANCHORS[lo]) / (ANCHORS[lo - 1] - ANCHORS[lo]);
+		return values[lo] + t * (values[lo - 1] - values[lo]);
+	}
+	const DEFAULTS: Settings = {
+		...HEAT_DEFAULTS,
+		stepPx: ANCHORS.map(() => 4),
+		// Blur 1 px: half up to z6, full from z9, then doubling per zoom above z18 like the line width.
+		kernel: ANCHORS.map(
+			(zr) =>
+				Math.round(100 * Math.min(1, 0.5 + Math.max(0, zr - 6) / 6) * 2 ** Math.max(0, zr - 18)) /
+				100
+		),
+		// Above raster zoom 18 the width doubles per zoom, a fixed ground width (~0.6 m at lat 47).
+		width: ANCHORS.map((zr) => 2 ** Math.max(0, zr - 18)),
+		ramp: 'hot',
+		dim: 0.75
+	};
+	const TUNING_KEY = 'km_trackheat_tuning';
+	/** Saved tuning over the defaults, value by value: one of another shape (a pre-per-zoom scalar) keeps the default. */
+	function loadTuning(): Settings {
+		const out = structuredClone(DEFAULTS);
+		try {
+			const saved = JSON.parse(localStorage.getItem(TUNING_KEY) ?? 'null') ?? {};
+			const set = out as unknown as Record<string, unknown>;
+			for (const [k, d] of Object.entries(DEFAULTS)) {
+				const v = saved[k];
+				if (Array.isArray(d)) {
+					// Saved per anchor, or per raster zoom (index 0..Z_MAX) before the anchors: take the anchors' entries.
+					const per = Array.isArray(v) && v.length === Z_MAX + 1 ? ANCHORS.map((a) => v[a]) : v;
+					if (Array.isArray(per)) set[k] = d.map((x, i) => (Number.isFinite(per[i]) ? per[i] : x));
+				} else if (k === 'ramp') {
+					if (RAMPS.includes(v)) set[k] = v;
+				} else if (Number.isFinite(v)) set[k] = v;
+			}
+		} catch {
+			// Unreadable: the defaults.
+		}
+		return out;
+	}
+	let s: Settings = browser ? loadTuning() : structuredClone(DEFAULTS);
+	$: if (browser) localStorage.setItem(TUNING_KEY, JSON.stringify(s));
 	/**
 	 * The dim is the fog page's veil at s.dim, from the same helpers: the layer
 	 * paint, and the map container's background, which shows through the
 	 * transparent canvas until the style draws (the white flash, 9610d71).
 	 */
-	const dimPaint = veilPaint({ ...FOG_DEFAULTS, veil: s.dim });
-	const dimBackdrop = veilBackdrop({ ...FOG_DEFAULTS, veil: s.dim });
+	$: dimPaint = veilPaint({ ...FOG_DEFAULTS, veil: s.dim });
+	$: dimBackdrop = veilBackdrop({ ...FOG_DEFAULTS, veil: s.dim });
 
 	// ── Blocks, cache and paint ──────────────────────────────────────────────────
 	interface ServerStats {
@@ -185,6 +231,8 @@
 		tier: Tier;
 		bx: number;
 		by: number;
+		/** A coarse first-impression block: kept in `previews`, never cached. */
+		preview: boolean;
 	}
 	let map: maplibregl.Map | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -196,6 +244,8 @@
 	 */
 	const cache = new Map<string, ArrayBuffer>();
 	let cacheBytes = 0;
+	/** Coarse blocks for the first impression: dropped when the full block lands or the view leaves them. */
+	const previews = new Map<string, ArrayBuffer>();
 	/** The current query's hash. */
 	let qh = '';
 	const inflight = new Map<string, AbortController>();
@@ -277,15 +327,35 @@
 		return q;
 	}
 
-	/** Largest tier spacing <= stepPx raster pixels; the finest tier if none fits. */
-	function pickTier(rasterMpp: number): Tier {
+	/** Largest tier spacing <= the zoom's stepPx raster pixels; the finest tier if none fits. */
+	function pickTier(rasterMpp: number, zr: number): Tier {
+		// An emptied input is null and 0 picks nothing: either would fall to the finest tier at any zoom.
+		const tuned = at(s.stepPx, zr);
+		const step = tuned > 0 ? tuned : at(DEFAULTS.stepPx, zr);
 		const fits = data.tiers
-			.filter((t) => t.distanceM <= s.stepPx * rasterMpp)
+			.filter((t) => t.distanceM <= step * rasterMpp)
 			.sort((a, c) => c.distanceM - a.distanceM);
 		return fits[0] ?? [...data.tiers].sort((a, c) => a.distanceM - c.distanceM)[0];
 	}
 
-	/** The view on the global grid at a whole raster zoom: device pixels rounded, capped at Z_MAX. */
+	/** The map's whole raster zoom: device pixels rounded, capped at Z_MAX. */
+	function rasterZoom(m: maplibregl.Map): number {
+		return Math.max(
+			0,
+			Math.min(Math.round(m.getZoom() + Math.log2(window.devicePixelRatio || 1)), Z_MAX)
+		);
+	}
+
+	/** The window a composite covers: the view and its ring, or the view alone when that is too big. */
+	function compositeGrid(p: Plan): HeatGrid {
+		return p.all.w * p.all.h <= MAX_COMPOSITE_PX ? p.all : p.g;
+	}
+
+	function sameGrid(a: HeatGrid | null, b: HeatGrid): boolean {
+		return !!a && a.zr === b.zr && a.x0 === b.x0 && a.y0 === b.y0 && a.w === b.w && a.h === b.h;
+	}
+
+	/** The view on the global grid at a whole raster zoom. */
 	function makePlan(m: maplibregl.Map): Plan {
 		const c = m.getCanvas();
 		const corners = [
@@ -297,12 +367,9 @@
 			const ll = m.unproject([x, y]);
 			return [ll.lng, ll.lat] as [number, number];
 		});
-		const zr = Math.max(
-			0,
-			Math.min(Math.round(m.getZoom() + Math.log2(window.devicePixelRatio || 1)), Z_MAX)
-		);
+		const zr = rasterZoom(m);
 		const g = gridFromCorners(corners, zr);
-		const final = pickTier(gridMpp(g));
+		const final = pickTier(gridMpp(g), zr);
 		const coarsest = Math.max(...data.tiers.map((t) => t.log2M));
 		const preview =
 			data.tiers.find((t) => t.log2M === Math.min(final.log2M + PREVIEW_STEPS, coarsest)) ?? final;
@@ -369,7 +436,7 @@
 			}
 		}
 		// Metres per pixel halve per zoom step in.
-		const tier = pickTier(gridMpp(p.g) / k);
+		const tier = pickTier(gridMpp(p.g) / k, zr);
 		return jobs(zr, tier, list);
 	}
 
@@ -395,21 +462,25 @@
 			qh = hash;
 		}
 		const p = (plan = makePlan(map));
-		const jobs = (zr: number, tier: Tier, list: [number, number][]): Job[] =>
-			list.map(([bx, by]) => ({ key: blockKey(zr, tier, bx, by), qh, zr, tier, bx, by }));
-		// No coarse block where the full one is cached (precached zooms, a pan back).
+		const jobs = (zr: number, tier: Tier, list: [number, number][], preview = false): Job[] =>
+			list.map(([bx, by]) => ({ key: blockKey(zr, tier, bx, by), qh, zr, tier, bx, by, preview }));
+		// No coarse block where the full one is cached (precached zooms, a pan back), and none
+		// where both tiers are the same: its key would be the full block's.
 		const coarse = (list: [number, number][]) =>
-			list.filter(([bx, by]) => !cache.has(blockKey(p.g.zr, p.final, bx, by)));
+			p.preview.log2M === p.final.log2M
+				? []
+				: list.filter(([bx, by]) => !cache.has(blockKey(p.g.zr, p.final, bx, by)));
 		const order = [
-			...jobs(p.g.zr, p.preview, coarse(p.visible)),
+			...jobs(p.g.zr, p.preview, coarse(p.visible), true),
 			...jobs(p.g.zr, p.final, p.visible),
-			...jobs(p.g.zr, p.preview, coarse(p.ring)),
+			...jobs(p.g.zr, p.preview, coarse(p.ring), true),
 			...jobs(p.g.zr, p.final, p.ring),
 			// One zoom out (view and ring) and one in (the centre a zoom-in shows), full tier only.
 			...zoomJobs(p, -1, jobs),
 			...zoomJobs(p, 1, jobs)
 		];
 		const wanted = new Set(order.map((j) => j.key));
+		for (const k of previews.keys()) if (!wanted.has(k)) previews.delete(k);
 		for (const [key, c] of inflight) {
 			if (!wanted.has(key)) {
 				c.abort();
@@ -418,7 +489,8 @@
 		}
 		const seen = new Set<string>();
 		queue = order.filter((j) => {
-			if (seen.has(j.key) || cache.has(j.key) || inflight.has(j.key)) return false;
+			if (seen.has(j.key) || cache.has(j.key) || previews.has(j.key) || inflight.has(j.key))
+				return false;
 			seen.add(j.key);
 			return true;
 		});
@@ -429,6 +501,10 @@
 			partialTimer = setTimeout(() => {
 				if (paintedStage === 0) paint();
 			}, PARTIAL_PAINT_MS);
+			stagePaint();
+		} else if (!sameGrid(paintGrid, compositeGrid(p))) {
+			// Mid-move, a new zoom or block window is painted from the cache at once:
+			// no block lands for it when the zoom prefetch already holds it.
 			stagePaint();
 		}
 	}
@@ -444,7 +520,10 @@
 	function stagePaint(): void {
 		const p = plan;
 		if (!p) return;
-		const has = (t: Tier, [bx, by]: [number, number]) => cache.has(blockKey(p.g.zr, t, bx, by));
+		const has = (t: Tier, [bx, by]: [number, number]) => {
+			const k = blockKey(p.g.zr, t, bx, by);
+			return cache.has(k) || previews.has(k);
+		};
 		const coarse = p.visible.every((b) => has(p.final, b) || has(p.preview, b));
 		const full = p.visible.every((b) => has(p.final, b));
 		const stage = full ? (p.ring.every((b) => has(p.final, b)) ? 3 : 2) : coarse ? 1 : 0;
@@ -455,7 +534,7 @@
 		const q = baseQuery();
 		while (q && inflight.size < CONCURRENCY && queue.length) {
 			const j = queue.shift()!;
-			if (cache.has(j.key) || inflight.has(j.key)) continue;
+			if (cache.has(j.key) || previews.has(j.key) || inflight.has(j.key)) continue;
 			const ctrl = new AbortController();
 			inflight.set(j.key, ctrl);
 			const bq = new URLSearchParams(q);
@@ -472,8 +551,9 @@
 					// Deflated, no Content-Encoding: cached as it came, inflated in the worker.
 					const buf = await r.arrayBuffer();
 					if (ctrl.signal.aborted) return;
-					// Kept even if the query moved on: it is valid for its own query hash.
-					cachePut(j.key, buf);
+					// A full block is kept even if the query moved on: it is valid for its own query hash.
+					if (j.preview) previews.set(j.key, buf);
+					else cachePut(j.key, buf);
 					const p = plan;
 					if (
 						p &&
@@ -481,7 +561,7 @@
 						j.tier.log2M === p.final.log2M &&
 						p.preview.log2M !== p.final.log2M
 					) {
-						cacheDrop(blockKey(j.zr, p.preview, j.bx, j.by, j.qh));
+						previews.delete(blockKey(j.zr, p.preview, j.bx, j.by, j.qh));
 					}
 					last = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
 					lastMs = Math.round(performance.now() - t0);
@@ -567,7 +647,7 @@
 			}
 			return true;
 		}
-		const g = p.all.w * p.all.h <= MAX_COMPOSITE_PX ? p.all : p.g;
+		const g = compositeGrid(p);
 		const blocks: PaintRequest['blocks'] = [];
 		let finals = 0;
 		for (const [bx, by] of [...p.visible, ...p.ring]) {
@@ -575,7 +655,7 @@
 			const oy = by * BLOCK - g.y0;
 			if (ox >= g.w || oy >= g.h || ox + BLOCK <= 0 || oy + BLOCK <= 0) continue;
 			const full = cacheGet(blockKey(g.zr, p.final, bx, by));
-			const data = full ?? cacheGet(blockKey(g.zr, p.preview, bx, by));
+			const data = full ?? previews.get(blockKey(g.zr, p.preview, bx, by));
 			if (!data) continue;
 			if (full && p.visible.some(([x, y]) => x === bx && y === by)) finals++;
 			blocks.push({ ox, oy, data });
@@ -592,7 +672,8 @@
 			h: g.h,
 			block: BLOCK,
 			blocks,
-			kernel: s.kernel,
+			kernel: at(s.kernel, g.zr),
+			width: at(s.width, g.zr),
 			ramp: s.ramp,
 			// Colours from what is on screen: ring blocks landing do not shift them.
 			cdf: { x0: p.g.x0 - g.x0, y0: p.g.y0 - g.y0, w: p.g.w, h: p.g.h }
@@ -630,9 +711,22 @@
 		timer = setTimeout(refresh, 250);
 	}
 	// The refresh it schedules paints by stage, including a paint held during the move.
-	const onMoveEnd = () => schedule();
+	const onMoveEnd = () => {
+		if (map) mapZoom = map.getZoom();
+		schedule();
+	};
 	let movePlan: ReturnType<typeof setTimeout> | null = null;
+	/** The map's own zoom, shown next to the raster zoom it rounds to. */
+	let mapZoom: number | null = null;
 	const onMove = () => {
+		if (map) mapZoom = map.getZoom();
+		// A raster zoom change is planned on the move event that crosses it, not up to MOVE_PLAN_MS later.
+		if (map && plan && rasterZoom(map) !== plan.g.zr) {
+			if (movePlan) clearTimeout(movePlan);
+			movePlan = null;
+			refresh(false);
+			return;
+		}
 		if (!movePlan) {
 			movePlan = setTimeout(() => {
 				movePlan = null;
@@ -644,6 +738,7 @@
 	function onMapReady(m: maplibregl.Map): () => void {
 		const ready = () => {
 			map = m;
+			mapZoom = m.getZoom();
 			canvas = document.createElement('canvas');
 			worker = new Worker(new URL('../../../../lib/utils/heatPaint.worker.ts', import.meta.url), {
 				type: 'module'
@@ -699,8 +794,15 @@
 		};
 	}
 
-	$: if (map) schedule($selectedDevices, t_start, t_end);
-	$: if (map) paint(s.kernel, s.ramp);
+	$: if (map)
+		schedule(
+			$selectedDevices,
+			t_start,
+			t_end,
+			s.stepPx,
+			...(Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]).map((k) => s[k])
+		);
+	$: if (map) paint(s.kernel, s.width, s.ramp);
 	$: if (map?.getLayer(DIM)) {
 		for (const [k, v] of Object.entries(dimPaint)) map.setPaintProperty(DIM, k, v);
 	}
@@ -735,6 +837,20 @@
 	{`${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${dayLabel(t_start)} – ${dayLabel(t_end)}`}
 {/snippet}
 
+{#snippet slider(
+	label: string,
+	key: keyof HeatSettings | 'dim',
+	min: number,
+	max: number,
+	step: number
+)}
+	<label>
+		<span>{label}</span>
+		<input type="range" {min} {max} {step} bind:value={s[key]} />
+		<b>{s[key]}</b>
+	</label>
+{/snippet}
+
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="heat-head">
@@ -760,6 +876,47 @@
 					</div>
 				</div>
 			{/if}
+			<div class="lh-title">Filter</div>
+			{@render slider('gap s', 'maxGapS', 5, 600, 5)}
+			{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
+			{@render slider('max step x', 'stepX', 1, 20, 1)}
+			{@render slider('stop m/s', 'stopMs', 0, 3, 0.1)}
+			{@render slider('stop win s', 'stopWinS', 10, 600, 10)}
+			{@render slider('stop r m', 'stopR', 0, 200, 5)}
+			<div class="lh-title">Raster</div>
+			{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
+			<label>
+				<span>ramp</span>
+				<select bind:value={s.ramp}>
+					{#each RAMPS as r (r)}
+						<option value={r}>{r}</option>
+					{/each}
+				</select>
+				<b></b>
+			</label>
+			{@render slider('dim', 'dim', 0, 1, 0.05)}
+			<div class="lh-title">
+				Per raster zoom (on screen: z{plan?.g.zr ?? '–'}{mapZoom === null
+					? ''
+					: ` · map zoom ${mapZoom.toFixed(2)}`})
+			</div>
+			<div class="zt">
+				<span class="zt-h">z</span>
+				<span class="zt-h" title="Target fix spacing on the raster; picks the tier">step px</span>
+				<span class="zt-h" title="Box-blur radius">kernel px</span>
+				<span class="zt-h" title="A line is 2 x this + 1 px wide">half-width px</span>
+				{#each ANCHORS as zr, i (zr)}
+					<span class="zt-z" class:cur={plan?.g.zr === zr}>{zr}</span>
+					<input type="number" min="0.1" max="16" step="0.1" bind:value={s.stepPx[i]} />
+					<input type="number" min="0" max="20" step="0.1" bind:value={s.kernel[i]} />
+					<input type="number" min="0" max="16" step="0.1" bind:value={s.width[i]} />
+				{/each}
+			</div>
+			<div class="lh-actions">
+				<button onclick={() => navigator.clipboard.writeText(JSON.stringify(s))}>Copy values</button
+				>
+				<button onclick={() => (s = structuredClone(DEFAULTS))}>Reset</button>
+			</div>
 			{#if plan}
 				<div class="lh-stat">
 					{plan.visible.length} blocks in view · {tally.cached} cached ({tally.mb} MB) · {tally.loading}
@@ -801,6 +958,68 @@
 		border-top: 1px solid #525252;
 		color: #ddd;
 		font-size: 12px;
+	}
+	.lh-title {
+		color: #999;
+		font-size: 11px;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	label {
+		display: grid;
+		grid-template-columns: 70px 1fr 48px;
+		align-items: center;
+		gap: 8px;
+	}
+	b {
+		color: #fff;
+		font-weight: 600;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+	.zt {
+		display: grid;
+		grid-template-columns: 28px repeat(3, 1fr);
+		gap: 2px 6px;
+		align-items: center;
+		font-variant-numeric: tabular-nums;
+	}
+	.zt-h {
+		color: #999;
+		font-size: 11px;
+	}
+	.zt-z {
+		color: #999;
+		text-align: right;
+	}
+	.zt-z.cur {
+		color: #fff;
+		font-weight: 600;
+	}
+	.zt input {
+		width: 100%;
+		min-width: 0;
+		padding: 1px 4px;
+		background: #1f1f1f;
+		border: 1px solid #525252;
+		border-radius: 3px;
+		color: #fff;
+		font-size: 12px;
+	}
+	.lh-actions {
+		display: flex;
+		gap: 6px;
+		margin-top: 4px;
+	}
+	.lh-actions button {
+		flex: 1 1 0;
+		padding: 4px 6px;
+		background: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		color: #fff;
+		font-size: 12px;
+		cursor: pointer;
 	}
 	.status-row {
 		display: flex;

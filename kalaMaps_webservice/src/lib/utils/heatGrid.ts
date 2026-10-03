@@ -39,8 +39,8 @@ export const HEAT_DEFAULTS: HeatSettings = {
 	jitterM: 2
 };
 
-/** MapLibre z15 (512 px tiles) = z16 at 256 px tiles, the method's finest raster. */
-export const Z_MAX = 15;
+/** Finest raster zoom (512 px tiles): 0.1 m per pixel at lat 47. */
+export const Z_MAX = 19;
 export const EARTH_M = 40_075_016.686;
 
 /** A window onto the world pixel grid at zoom zr; x0/y0/w/h are whole pixels. */

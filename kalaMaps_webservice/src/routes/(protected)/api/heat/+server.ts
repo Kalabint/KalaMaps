@@ -82,8 +82,8 @@ export async function GET(event: RequestEvent) {
 	const [west, north] = unmerc((g.x0 - margin) / world, (g.y0 - margin) / world);
 	const [east, south] = unmerc((g.x0 + g.w + margin) / world, (g.y0 + g.h + margin) / world);
 
-	// One packed record per fix, 12 bytes big-endian: int4 epoch s, float4 lng,
-	// float4 lat (0.42 m at lat 47, under the 1.6 m finest pixel). One bytea per
+	// One packed record per fix, 12 bytes big-endian: int4 epoch s, int4 lng and
+	// lat in 1e-7 degrees (1.1 cm, under the 0.1 m finest pixel). One bytea per
 	// device and unordered; the time order is restored below on a numeric key.
 	const t0 = performance.now();
 	const rows = refs.length
@@ -93,8 +93,8 @@ export async function GET(event: RequestEvent) {
 					`
 			SELECT string_agg(
 			         int4send(EXTRACT(EPOCH FROM p.fixtime)::int4)
-			         || float4send(ST_X(p.geom)::float4)
-			         || float4send(ST_Y(p.geom)::float4), ''::bytea) AS packed
+			         || int4send((ST_X(p.geom) * 1e7)::int4)
+			         || int4send((ST_Y(p.geom) * 1e7)::int4), ''::bytea) AS packed
 			FROM km_pruned p
 			WHERE (p.server_id, p.deviceid) IN (
 			        SELECT s, d FROM unnest($1::text[], $2::int[]) AS pairs(s, d))
@@ -127,8 +127,8 @@ export async function GET(event: RequestEvent) {
 		nRows += n;
 		const at = (i: number): Fix => ({
 			t: dv.getInt32(i * 12),
-			lng: dv.getFloat32(i * 12 + 4),
-			lat: dv.getFloat32(i * 12 + 8)
+			lng: dv.getInt32(i * 12 + 4) / 1e7,
+			lat: dv.getInt32(i * 12 + 8) / 1e7
 		});
 		// key = t * 2^22 + i stays below 2^53 for t < 2^31 and i < 2^22, so one
 		// native numeric sort orders by time and still names the record.

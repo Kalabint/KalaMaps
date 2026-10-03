@@ -5,7 +5,7 @@
  * inline, a 6.55 MP composite (5 x 5 blocks) took ~0.4 s per landing block and
  * froze panning.
  */
-import { blurFrac, colorize, type Ramp } from './heatColor';
+import { blurFrac, capCrossings, colorize, dilate, type Ramp } from './heatColor';
 
 export interface PaintRequest {
 	id: number;
@@ -16,6 +16,8 @@ export interface PaintRequest {
 	/** Each block's deflated line counts (uint16 LE) and its offset in the composite. */
 	blocks: { ox: number; oy: number; data: ArrayBuffer }[];
 	kernel: number;
+	/** Line half-width, px: max filter before the blur. */
+	width: number;
 	ramp: Ramp;
 	/** The window the CDF is built over (the visible blocks), in composite pixels. */
 	cdf: { x0: number; y0: number; w: number; h: number };
@@ -34,7 +36,7 @@ async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
 }
 
 self.onmessage = async (e: MessageEvent<PaintRequest>) => {
-	const { id, w, h, block, blocks, kernel, ramp, cdf } = e.data;
+	const { id, w, h, block, blocks, kernel, width, ramp, cdf } = e.data;
 	const counts = new Float32Array(w * h);
 	const inflated = await Promise.all(blocks.map((b) => inflate(b.data)));
 	for (let k = 0; k < blocks.length; k++) {
@@ -47,7 +49,13 @@ self.onmessage = async (e: MessageEvent<PaintRequest>) => {
 			for (let x = x0; x < x1; x++) counts[y * w + x] = data[row + x];
 		}
 	}
-	const out = colorize(blurFrac(counts, w, h, kernel), w, h, ramp, cdf);
+	const out = colorize(
+		blurFrac(dilate(capCrossings(counts, w, h), w, h, width), w, h, kernel),
+		w,
+		h,
+		ramp,
+		cdf
+	);
 	const oc = new OffscreenCanvas(w, h);
 	oc.getContext('2d')!.putImageData(new ImageData(out.rgba, w, h), 0, 0);
 	const bitmap = oc.transferToImageBitmap();
