@@ -3,9 +3,10 @@
 	 * A track heatmap over one person's tracks, drawn as a raster tile layer.
 	 * /api/heat filters and rasterizes a 512 px block of the global pixel grid
 	 * (lib/utils/heatGrid.ts) into line counts; a custom tile protocol builds
-	 * each map tile from its block and the 8 around it (blur, colour, shared
-	 * colormap: lib/utils/heatColor.ts, in the heatPaint worker), so the map
-	 * engine covers pan, tilt and zoom as it does for the basemap.
+	 * each map tile from its block and the 8 around it (blur, colour: in the
+	 * heatPaint worker). Normalisation is the method's: a CDF per tile over the
+	 * 5 x 5 blocks around it, blended between the four nearest tile centres. The
+	 * map engine covers pan, tilt and zoom as it does for the basemap.
 	 */
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
@@ -31,8 +32,8 @@
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
-	import { HEAT_DEFAULTS, Z_MAX, gridMpp, merc, type HeatSettings } from '$lib/utils/heatGrid';
-	import { RAMPS, type Ramp } from '$lib/utils/heatColor';
+	import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
+	import { RAMPS, entriesFromHist, tileMargin, type Ramp } from '$lib/utils/heatColor';
 	import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
@@ -194,22 +195,27 @@
 	 * session.
 	 */
 	const CACHE_BYTES = 96 * 1024 * 1024;
-	/** A colormap built from fewer heat pixels than this is no distribution; tiles then use their own. */
-	const MIN_REF_PIXELS = 500;
 	/** Renders (a query with its tuning) remembered for tiles still being asked for. */
 	const KEEP_RENDERS = 12;
-	/** The 3 x 3 blocks a tile is made from, row-major, the centre fifth. */
-	const AROUND: [number, number][] = [
-		[-1, -1],
-		[0, -1],
-		[1, -1],
-		[-1, 0],
-		[0, 0],
-		[1, 0],
-		[-1, 1],
-		[0, 1],
-		[1, 1]
-	];
+	/** Offsets of the 3 x 3 around a block, row-major: the blocks a tile is made from, and the tiles it blends. */
+	const AROUND: [number, number][] = [-1, 0, 1].flatMap((dy) =>
+		[-1, 0, 1].map((dx): [number, number] => [dx, dy])
+	);
+	/**
+	 * The histograms come from a tier this many steps coarser than the tile's, which
+	 * loads several times faster. Measured on the hot spot, cold: first
+	 * heat 6.2-7.5 s at the tile's own tier, 4.0-4.5 s at 2 steps (the look within
+	 * a point), 5.0 s at 4 (heat share +2.7 points, whites +5.6 on a pan).
+	 */
+	const HIST_STEPS = 2;
+	/** The 5 x 5 blocks whose histograms make a tile's CDF (the method's neighbourhood, about 2.2 screens of 256 px tiles). */
+	const CDF_REACH = 2;
+	const NEIGHBOURHOOD: [number, number][] = Array.from({ length: 2 * CDF_REACH + 1 }, (_, j) =>
+		Array.from({ length: 2 * CDF_REACH + 1 }, (_, i): [number, number] => [
+			i - CDF_REACH,
+			j - CDF_REACH
+		])
+	).flat();
 
 	/**
 	 * What tile URLs refer to: the data query and the tuning that shapes the
@@ -225,16 +231,10 @@
 		kernel: number[];
 		width: number[];
 		ramp: Ramp;
-		/** Per zoom, the colormap every tile of the zoom shares. */
-		refs: Map<number, Reference>;
-	}
-	interface Reference {
-		/** The block it was built around. */
-		cx: number;
-		cy: number;
-		entry: Promise<Uint16Array | null>;
-		/** Built from too little heat: tries again once the view is elsewhere. */
-		empty: boolean;
+		/** Per block, the histogram of its processed counts (what its part in a CDF is). */
+		hists: Map<string, Promise<Uint32Array>>;
+		/** Per tile, its colormap: the CDF over the 5 x 5 blocks around it. */
+		maps: Map<string, Promise<Uint16Array>>;
 	}
 	interface Fetch {
 		key: string;
@@ -349,6 +349,12 @@
 		);
 	}
 
+	/** The tier the histograms of a tile of this tier are read at. */
+	function histTier(tier: Tier): Tier {
+		const coarsest = Math.max(...data.tiers.map((t) => t.log2M));
+		return data.tiers.find((t) => t.log2M === Math.min(tier.log2M + HIST_STEPS, coarsest)) ?? tier;
+	}
+
 	/** The tier of the block at (bx, by) of zoom zr. */
 	function tierAt(r: Render, zr: number, bx: number, by: number): Tier {
 		const g = { zr, x0: bx * BLOCK, y0: by * BLOCK, w: BLOCK, h: BLOCK };
@@ -359,28 +365,33 @@
 	const abortError = () => new DOMException('Aborted', 'AbortError');
 	const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
-	/** One block's deflated counts, from the cache or fetched (shared by every tile that needs it); null off the world. */
+	/**
+	 * One block's deflated counts, from the cache or fetched (shared by every tile
+	 * that needs it); null off the world. With a margin the window is that many
+	 * px bigger on every side: a tile's own read.
+	 */
 	function getBlock(
 		r: Render,
 		zr: number,
 		tier: Tier,
 		bx: number,
 		by: number,
-		signal: AbortSignal
+		signal: AbortSignal,
+		margin = 0
 	): Promise<ArrayBuffer | null> {
 		const n = 2 ** zr;
 		if (bx < 0 || by < 0 || bx >= n || by >= n) return Promise.resolve(null);
-		const key = blockKey(zr, tier, bx, by, r.qh);
+		const key = blockKey(zr, tier, bx, by, r.qh) + (margin ? `/m${margin}` : '');
 		const hit = cacheGet(key);
 		if (hit) return Promise.resolve(hit);
 		let f = fetches.get(key);
 		if (!f) {
 			const bq = new URLSearchParams(r.q);
 			bq.set('zr', String(zr));
-			bq.set('x0', String(bx * BLOCK));
-			bq.set('y0', String(by * BLOCK));
-			bq.set('w', String(BLOCK));
-			bq.set('h', String(BLOCK));
+			bq.set('x0', String(bx * BLOCK - margin));
+			bq.set('y0', String(by * BLOCK - margin));
+			bq.set('w', String(BLOCK + 2 * margin));
+			bq.set('h', String(BLOCK + 2 * margin));
 			bq.set('tier', String(tier.log2M));
 			let resolve!: (b: ArrayBuffer) => void;
 			let reject!: (e: unknown) => void;
@@ -486,9 +497,9 @@
 
 	// ── The worker ────────────────────────────────────────────────────────────────
 	type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
+	type WorkerAnswer = Exclude<WorkerResult, { error: string }>;
 	let worker: Worker | null = null;
 	let workerSeq = 0;
-	type WorkerAnswer = Exclude<WorkerResult, { error: string }>;
 	const workerWaits = new Map<
 		number,
 		{ resolve: (r: WorkerAnswer) => void; reject: (e: Error) => void }
@@ -518,56 +529,78 @@
 
 	// ── Tiles ─────────────────────────────────────────────────────────────────────
 	/**
-	 * The colormap of a zoom, built once from the 3 x 3 blocks around where the
-	 * map is, shared by every tile of the zoom: a per-tile CDF would show every
-	 * tile edge, and one from the visible set would recolour the tiles already
-	 * drawn on every move. null while there is too little heat there.
+	 * Shares one computation between the tiles that need it, as a promise kept in
+	 * `store`. A tile whose map goes away (cancelled) drops its promise for the
+	 * next one to make, instead of failing them.
 	 */
-	function referenceFor(r: Render, z: number): Promise<Uint16Array | null> {
-		if (!map) return Promise.resolve(null);
-		const c = map.getCenter();
-		const [mx, my] = merc(c.lng, c.lat);
-		const n = 2 ** z;
-		const cx = Math.min(n - 1, Math.max(0, Math.floor(mx * n)));
-		const cy = Math.min(n - 1, Math.max(0, Math.floor(my * n)));
-		let ref = r.refs.get(z);
-		if (!ref || (ref.empty && (ref.cx !== cx || ref.cy !== cy))) {
-			const made: Reference = {
-				cx,
-				cy,
-				empty: false,
-				entry: buildReference(r, z, cx, cy).then((entry) => {
-					if (!entry) made.empty = true;
-					return entry;
-				})
-			};
-			made.entry.catch(() => {
-				if (r.refs.get(z) === made) r.refs.delete(z);
-			});
-			ref = made;
-			r.refs.set(z, ref);
+	async function memo<T>(
+		store: Map<string, Promise<T>>,
+		key: string,
+		signal: AbortSignal,
+		make: () => Promise<T>
+	): Promise<T> {
+		for (;;) {
+			let p = store.get(key);
+			if (!p) {
+				p = make();
+				store.set(key, p);
+				p.catch(() => store.get(key) === p && store.delete(key));
+			}
+			try {
+				return await p;
+			} catch (e) {
+				if (signal.aborted) throw e;
+				if (!isAbort(e)) throw e;
+			}
 		}
-		return ref.entry;
 	}
 
-	async function buildReference(
+	/** A block's histogram of counts after the crossing cap and line width, once per block. */
+	function histFor(
 		r: Render,
 		z: number,
-		cx: number,
-		cy: number
-	): Promise<Uint16Array | null> {
-		const tier = tierAt(r, z, cx, cy);
-		const ctrl = new AbortController();
-		const blocks = await Promise.all(
-			AROUND.map(([dx, dy]) => getBlock(r, z, tier, cx + dx, cy + dy, ctrl.signal))
-		);
-		const res = await callWorker({
-			type: 'ref',
-			blocks,
-			kernel: at(r.kernel, z),
-			width: at(r.width, z)
+		tier: Tier,
+		bx: number,
+		by: number,
+		signal: AbortSignal
+	): Promise<Uint32Array> {
+		const coarse = histTier(tier);
+		return memo(r.hists, blockKey(z, coarse, bx, by, r.qh), signal, async () => {
+			const block = await getBlock(r, z, coarse, bx, by, signal);
+			const res = await callWorker({ type: 'hist', block, width: at(r.width, z) });
+			if (res.type !== 'hist') throw new Error('bad heat worker answer');
+			return res.hist;
 		});
-		return res.type === 'ref' && res.n >= MIN_REF_PIXELS ? res.entry : null;
+	}
+
+	/**
+	 * The colormap of tile (tx, ty): the CDF of the processed counts over the 5 x 5
+	 * blocks around it, as histogram equalisation (the method's normalisation, its
+	 * neighbourhood a little over a screen). It depends on those blocks only, so a
+	 * tile is the same whenever it is made.
+	 */
+	function mapFor(
+		r: Render,
+		z: number,
+		tier: Tier,
+		tx: number,
+		ty: number,
+		signal: AbortSignal
+	): Promise<Uint16Array> {
+		return memo(r.maps, `${z}/${tier.log2M}/${tx}/${ty}`, signal, async () => {
+			const hists = await Promise.all(
+				NEIGHBOURHOOD.map(([dx, dy]) => histFor(r, z, tier, tx + dx, ty + dy, signal))
+			);
+			const sum = new Array<number>(Math.max(0, ...hists.map((h) => h.length))).fill(0);
+			let n = 0;
+			for (const h of hists) {
+				for (let i = 0; i < h.length; i++) {
+					sum[i] += h[i];
+					n += h[i];
+				}
+			}
+			return entriesFromHist(sum, n);
+		});
 	}
 
 	let emptyPng: Promise<ArrayBuffer> | null = null;
@@ -581,7 +614,10 @@
 		return emptyPng.then((b) => b.slice(0));
 	}
 
-	/** The PNG of tile z/x/y of a render: its block and the 8 around it, coloured with the zoom's colormap. */
+	/**
+	 * The PNG of tile z/x/y of a render: its window with a margin (one read), and
+	 * the colormaps of the 9 tiles around to blend (their 7 x 7 blocks' histograms).
+	 */
 	async function renderTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
 		const m = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)\?r=(\w+)$/.exec(url);
 		if (!m) throw new Error(`bad heat tile url ${url}`);
@@ -589,19 +625,21 @@
 		const r = renders.get(m[4]);
 		if (!r) throw new Error('heat render gone');
 		const tier = tierAt(r, z, x, y);
-		const blocks = await Promise.all(
-			AROUND.map(([dx, dy]) => getBlock(r, z, tier, x + dx, y + dy, signal))
-		);
-		const entry = await referenceFor(r, z);
+		const kernel = at(r.kernel, z);
+		const width = at(r.width, z);
+		const [window, maps] = await Promise.all([
+			getBlock(r, z, tier, x, y, signal, tileMargin(kernel, width)),
+			Promise.all(AROUND.map(([dx, dy]) => mapFor(r, z, tier, x + dx, y + dy, signal)))
+		]);
 		if (signal.aborted) throw abortError();
 		const t0 = performance.now();
 		const res = await callWorker({
 			type: 'tile',
-			blocks,
-			kernel: at(r.kernel, z),
-			width: at(r.width, z),
-			ramp: r.ramp,
-			entry
+			window,
+			maps,
+			kernel,
+			width,
+			ramp: r.ramp
 		});
 		tileMs = Math.round(performance.now() - t0);
 		tiles++;
@@ -700,7 +738,14 @@
 		const id = hashQuery(`${q}|${JSON.stringify(tuning)}`);
 		if (id === currentRid) return;
 		currentRid = id;
-		const r: Render = { id, q, qh: hashQuery(q.toString()), ...tuning, refs: new Map() };
+		const r: Render = {
+			id,
+			q,
+			qh: hashQuery(q.toString()),
+			...tuning,
+			hists: new Map(),
+			maps: new Map()
+		};
 		renders.set(id, r);
 		for (const old of renders.keys()) {
 			if (renders.size <= KEEP_RENDERS) break;
@@ -832,12 +877,12 @@
 			on:setNone={() => selectedDevices.clear()}
 		/>
 		<TrackRange bind:t_start bind:t_end />
+		<!-- Every line here keeps its height: the device list above takes the free
+		     height, so a line coming, going or wrapping moved the whole panel. -->
 		<div class="lh">
-			{#if tally.loading + tally.queued > 0}
-				<div class="status-row">
-					<span class="status-text">Loading {tally.loading + tally.queued} blocks</span>
-				</div>
-			{/if}
+			<div class="status-row" class:idle={tally.loading + tally.queued === 0}>
+				<span class="status-text">Loading {tally.loading + tally.queued} blocks</span>
+			</div>
 			<div class="lh-title">Filter</div>
 			{@render slider('gap s', 'maxGapS', 5, 600, 5)}
 			{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
@@ -881,15 +926,16 @@
 			</div>
 			<div class="lh-stat">
 				{tally.cached} blocks cached ({tally.mb} MB) · {tally.loading} loading · {tally.queued} queued
-				· {tiles} tiles, last {tileMs} ms
 			</div>
-			{#if last}
-				<div class="lh-stat">
-					last block {lastMs} ms (db {last.dbMs} · decode {last.decodeMs} · raster {last.rasterMs})
-					· {last.rows.toLocaleString()}
-					rows · margin {last.marginPx} px
-				</div>
-			{/if}
+			<div class="lh-stat">{tiles} tiles, last {tileMs} ms</div>
+			<div class="lh-stat">
+				last block {last
+					? `${lastMs} ms (db ${last.dbMs} · decode ${last.decodeMs} · raster ${last.rasterMs})`
+					: '–'}
+			</div>
+			<div class="lh-stat">
+				{last ? `${last.rows.toLocaleString()} rows · margin ${last.marginPx} px` : '–'}
+			</div>
 		</div>
 	</StatsPanel>
 {/snippet}
@@ -984,8 +1030,14 @@
 		font-size: 12px;
 		color: #aaa;
 	}
+	.status-row.idle {
+		visibility: hidden;
+	}
 	.lh-stat {
 		color: #aaa;
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 </style>

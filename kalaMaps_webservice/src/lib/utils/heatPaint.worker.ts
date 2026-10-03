@@ -1,44 +1,44 @@
 /**
  * /statistics/heat: renders one map tile off the main thread. A tile is the
- * 512 px block of the same (z, x, y) on the global grid, processed together
- * with a margin from its 8 neighbours (capped crossings, line width, blur) so
- * tile edges do not show, then coloured with a colormap shared by every tile
- * of the zoom and encoded as a PNG for the map's tile loader. The colormap is
- * built from a reference set of blocks ('ref'), since a per-tile CDF would
- * show every tile edge.
+ * 512 px block of the same (z, x, y) on the global grid, read with a margin of
+ * a few pixels (capped crossings, line width, blur reach over the edge, so tile
+ * edges do not show). Colours come from the normalisation of the method
+ * (Robb 2017): each tile has its own CDF over the 5 x 5 blocks around it, and a
+ * pixel blends the maps of the four nearest tile centres. A block's part in
+ * those CDFs is its histogram ('hist'), computed once. Tiles are PNGs for the
+ * map's tile loader.
  */
 import {
 	addToHist,
+	blendEntries,
 	blurFrac,
 	capCrossings,
-	colorizeWith,
+	colorizeIndex,
 	dilate,
-	entriesFromHist,
+	tileMargin,
 	type Ramp
 } from './heatColor';
 
 /** Block edge in pixels; the tile size. */
 const B = 512;
 
-/** The 3 x 3 blocks around the centre, row-major (dy -1..1, dx -1..1): deflated uint16 counts or null. */
-type Blocks = (ArrayBuffer | null)[];
-
 export type WorkerRequest =
 	| {
 			type: 'tile';
 			id: number;
-			blocks: Blocks;
+			/** The tile's counts with a margin of tileMargin(kernel, width) px on every side (deflated uint16), null off the world. */
+			window: ArrayBuffer | null;
+			/** The colormaps of the 3 x 3 tiles around, row-major. */
+			maps: Uint16Array[];
 			kernel: number;
 			width: number;
 			ramp: Ramp;
-			/** The zoom's shared colormap; null = this tile's own. */
-			entry: Uint16Array | null;
 	  }
-	| { type: 'ref'; id: number; blocks: Blocks; kernel: number; width: number };
+	| { type: 'hist'; id: number; block: ArrayBuffer | null; width: number };
 
 export type WorkerResult =
 	| { id: number; type: 'tile'; png: ArrayBuffer | null }
-	| { id: number; type: 'ref'; entry: Uint16Array; n: number; maxCount: number }
+	| { id: number; type: 'hist'; hist: Uint32Array }
 	| { id: number; error: string };
 
 async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
@@ -46,83 +46,38 @@ async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
 	return new Uint16Array(await new Response(stream).arrayBuffer());
 }
 
-/** Margin the blur and line width reach into the neighbours. */
-function margin(kernel: number, width: number): number {
-	return Math.min(64, Math.ceil(width) + Math.ceil(kernel) + 1);
-}
-
-/** The centre block in a window with a margin m, the neighbours' counts around it. */
-function compose(blocks: (Uint16Array | null)[], m: number): Float32Array {
-	const W = B + 2 * m;
-	const out = new Float32Array(W * W);
-	for (let j = 0; j < 3; j++) {
-		for (let i = 0; i < 3; i++) {
-			const d = blocks[j * 3 + i];
-			if (!d) continue;
-			const ox = (i - 1) * B + m;
-			const oy = (j - 1) * B + m;
-			const x0 = Math.max(0, -ox);
-			const x1 = Math.min(B, W - ox);
-			for (let y = Math.max(0, -oy); y < Math.min(B, W - oy); y++) {
-				const row = (y + oy) * W + ox;
-				for (let x = x0; x < x1; x++) out[row + x] = d[y * B + x];
-			}
-		}
-	}
-	return out;
-}
-
-/** Capped, widened and blurred, cropped back to the centre block. */
-function process(blocks: (Uint16Array | null)[], kernel: number, width: number): Float32Array {
-	const m = margin(kernel, width);
-	const W = B + 2 * m;
-	const win = blurFrac(dilate(capCrossings(compose(blocks, m), W, W), W, W, width), W, W, kernel);
-	const out = new Float32Array(B * B);
-	for (let y = 0; y < B; y++) out.set(win.subarray((y + m) * W + m, (y + m) * W + m + B), y * B);
-	return out;
-}
-
-async function inflateAll(blocks: Blocks): Promise<(Uint16Array | null)[]> {
-	return Promise.all(blocks.map((b) => (b ? inflate(b) : null)));
-}
-
 async function tile(r: Extract<WorkerRequest, { type: 'tile' }>): Promise<WorkerResult> {
-	const blocks = await inflateAll(r.blocks);
-	const centre = blocks[4];
-	if (!centre || !centre.some((v) => v > 0)) return { id: r.id, type: 'tile', png: null };
-	const counts = process(blocks, r.kernel, r.width);
-	let entry = r.entry;
-	if (!entry) {
-		const hist: number[] = [];
-		entry = entriesFromHist(hist, addToHist(hist, counts));
-	}
+	if (!r.window) return { id: r.id, type: 'tile', png: null };
+	const m = tileMargin(r.kernel, r.width);
+	const W = B + 2 * m;
+	const win = Float32Array.from(await inflate(r.window));
+	if (win.length !== W * W) throw new Error(`window of ${win.length} counts, expected ${W * W}`);
+	if (!win.some((v) => v > 0)) return { id: r.id, type: 'tile', png: null };
+	const p = dilate(capCrossings(win, W, W), W, W, r.width);
+	const q = blurFrac(blendEntries(p, W, m, B, r.maps), W, W, r.kernel);
+	const crop = new Float32Array(B * B);
+	for (let y = 0; y < B; y++) crop.set(q.subarray((y + m) * W + m, (y + m) * W + m + B), y * B);
 	const oc = new OffscreenCanvas(B, B);
 	const ctx = oc.getContext('2d');
 	if (!ctx) throw new Error('no 2d context');
-	ctx.putImageData(new ImageData(colorizeWith(counts, r.ramp, entry), B, B), 0, 0);
+	ctx.putImageData(new ImageData(colorizeIndex(crop, r.ramp), B, B), 0, 0);
 	const png = await (await oc.convertToBlob({ type: 'image/png' })).arrayBuffer();
 	return { id: r.id, type: 'tile', png };
 }
 
-async function ref(r: Extract<WorkerRequest, { type: 'ref' }>): Promise<WorkerResult> {
-	const all = await inflateAll(r.blocks);
-	const hist: number[] = [];
-	let n = 0;
-	let maxCount = 0;
-	// Each block on its own: the margin of the others is not needed for a distribution.
-	for (const d of all) {
-		if (!d) continue;
-		const counts = process([null, null, null, null, d, null, null, null, null], r.kernel, r.width);
-		n += addToHist(hist, counts);
-		for (let i = 0; i < counts.length; i++) if (counts[i] > maxCount) maxCount = counts[i];
-	}
-	return { id: r.id, type: 'ref', entry: entriesFromHist(hist, n), n, maxCount };
+/** The histogram of a block's counts after the crossing cap and line width (before the blur), on its own. */
+async function hist(r: Extract<WorkerRequest, { type: 'hist' }>): Promise<WorkerResult> {
+	if (!r.block) return { id: r.id, type: 'hist', hist: new Uint32Array(0) };
+	const counts = Float32Array.from(await inflate(r.block));
+	const h: number[] = [];
+	addToHist(h, dilate(capCrossings(counts, B, B), B, B, r.width));
+	return { id: r.id, type: 'hist', hist: Uint32Array.from(h) };
 }
 
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
 	let result: WorkerResult;
 	try {
-		result = e.data.type === 'tile' ? await tile(e.data) : await ref(e.data);
+		result = e.data.type === 'tile' ? await tile(e.data) : await hist(e.data);
 	} catch (err) {
 		result = { id: e.data.id, error: err instanceof Error ? err.message : String(err) };
 	}

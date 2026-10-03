@@ -179,18 +179,58 @@ export function entriesFromHist(hist: number[], n: number): Uint16Array {
 	return entry;
 }
 
-/** Colours a raster with given entries; values above the entries' last bin take the last. */
-export function colorizeWith(
-	counts: Float32Array,
-	ramp: Ramp,
-	entry: Uint16Array
-): Uint8ClampedArray<ArrayBuffer> {
+/** Margin (px) the line width and blur reach around a tile: the tile's window is this much bigger on every side. */
+export function tileMargin(kernel: number, width: number): number {
+	return Math.min(64, Math.ceil(width) + Math.ceil(kernel) + 1);
+}
+
+/**
+ * A window of side W holds a B x B tile with margin m of processed counts p.
+ * Its value at each pixel is the bilinear blend, between the four nearest tile
+ * centres, of those tiles' colormap entries at the pixel's count: maps is the
+ * 3 x 3 tiles around, row-major, the tile's own at 4. Neighbouring tiles blend
+ * the same pair of maps at their shared edge, so there is no seam. Pixels
+ * without heat stay 0, the others at least 4 (the first colormap step).
+ */
+export function blendEntries(
+	p: Float32Array,
+	W: number,
+	m: number,
+	B: number,
+	maps: Uint16Array[]
+): Float32Array {
+	const out = new Float32Array(W * W);
+	const edge = 0.5 - 1e-9;
+	for (let y = 0; y < W; y++) {
+		const v = Math.max(-edge, Math.min(edge, (y - m + 0.5) / B - 0.5));
+		const sy = v < 0 ? -1 : 1;
+		const fy = Math.abs(v);
+		for (let x = 0; x < W; x++) {
+			const c = p[y * W + x];
+			if (c <= 0) continue;
+			const u = Math.max(-edge, Math.min(edge, (x - m + 0.5) / B - 0.5));
+			const sx = u < 0 ? -1 : 1;
+			const fx = Math.abs(u);
+			const bin = Math.round(c * BINS_PER_LINE);
+			const at = (map: Uint16Array) => map[Math.min(bin, map.length - 1)];
+			const val =
+				(1 - fx) * (1 - fy) * at(maps[4]) +
+				fx * (1 - fy) * at(maps[4 + sx]) +
+				(1 - fx) * fy * at(maps[4 + 3 * sy]) +
+				fx * fy * at(maps[4 + 3 * sy + sx]);
+			out[y * W + x] = Math.max(4, val);
+		}
+	}
+	return out;
+}
+
+/** Colours a field of colormap entries (0..1020; at most 0.5 is no heat). */
+export function colorizeIndex(q: Float32Array, ramp: Ramp): Uint8ClampedArray<ArrayBuffer> {
 	const lut = LUT[ramp];
-	const rgba = new Uint8ClampedArray(counts.length * 4);
-	const top = entry.length - 1;
-	for (let i = 0; i < counts.length; i++) {
-		if (counts[i] <= 0) continue;
-		const c = entry[Math.min(top, Math.round(counts[i] * BINS_PER_LINE))];
+	const rgba = new Uint8ClampedArray(q.length * 4);
+	for (let i = 0; i < q.length; i++) {
+		if (q[i] <= 0.5) continue;
+		const c = Math.min(1020, Math.round(q[i] / 4) * 4);
 		rgba[i * 4] = lut[c];
 		rgba[i * 4 + 1] = lut[c + 1];
 		rgba[i * 4 + 2] = lut[c + 2];
