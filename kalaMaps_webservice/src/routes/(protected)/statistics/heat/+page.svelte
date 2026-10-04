@@ -498,19 +498,24 @@
 	// ── The worker ────────────────────────────────────────────────────────────────
 	type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
 	type WorkerAnswer = Exclude<WorkerResult, { error: string }>;
-	let worker: Worker | null = null;
+	/** Histogram and tile jobs are independent: a few workers take them side by side. */
+	const POOL = browser ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+	let workers: { w: Worker; busy: number }[] = [];
 	let workerSeq = 0;
 	const workerWaits = new Map<
 		number,
-		{ resolve: (r: WorkerAnswer) => void; reject: (e: Error) => void }
+		{ resolve: (r: WorkerAnswer) => void; reject: (e: Error) => void; slot: { busy: number } }
 	>();
 
 	function callWorker(req: NoId<WorkerRequest>): Promise<WorkerAnswer> {
 		return new Promise((resolve, reject) => {
-			if (!worker) return reject(new Error('heat worker gone'));
+			if (!workers.length) return reject(new Error('heat worker gone'));
+			// The least busy worker: jobs differ in size, a round robin would queue behind a long one.
+			const slot = workers.reduce((a, b) => (b.busy < a.busy ? b : a));
 			const id = ++workerSeq;
-			workerWaits.set(id, { resolve, reject });
-			worker.postMessage({ ...req, id } as WorkerRequest);
+			slot.busy++;
+			workerWaits.set(id, { resolve, reject, slot });
+			slot.w.postMessage({ ...req, id } as WorkerRequest);
 		});
 	}
 
@@ -518,6 +523,7 @@
 		const w = workerWaits.get(e.data.id);
 		if (!w) return;
 		workerWaits.delete(e.data.id);
+		w.slot.busy--;
 		if ('error' in e.data) w.reject(new Error(e.data.error));
 		else w.resolve(e.data);
 	}
@@ -525,6 +531,7 @@
 	function failWorker(why: string): void {
 		for (const w of workerWaits.values()) w.reject(new Error(why));
 		workerWaits.clear();
+		for (const slot of workers) slot.busy = 0;
 	}
 
 	// ── Tiles ─────────────────────────────────────────────────────────────────────
@@ -774,11 +781,17 @@
 		const ready = () => {
 			map = m;
 			onMove();
-			worker = new Worker(new URL('../../../../lib/utils/heatPaint.worker.ts', import.meta.url), {
-				type: 'module'
+			workers = Array.from({ length: POOL }, () => {
+				const w = new Worker(
+					new URL('../../../../lib/utils/heatPaint.worker.ts', import.meta.url),
+					{
+						type: 'module'
+					}
+				);
+				w.onmessage = onWorkerMessage;
+				w.onerror = (ev) => failWorker(ev.message);
+				return { w, busy: 0 };
 			});
-			worker.onmessage = onWorkerMessage;
-			worker.onerror = (ev) => failWorker(ev.message);
 			m.addLayer({
 				id: DIM,
 				type: 'background',
@@ -800,8 +813,8 @@
 			fetchQueue = [];
 			active = 0;
 			failWorker('heat worker stopped');
-			worker?.terminate();
-			worker = null;
+			for (const { w } of workers) w.terminate();
+			workers = [];
 			map = null;
 			shown = pending = null;
 			currentRid = '';

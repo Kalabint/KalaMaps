@@ -98,32 +98,84 @@ export function dilate(src: Float32Array, w: number, h: number, r: number): Floa
 	const f = r - lo;
 	const a = lo > 0 ? maxFilter(src, w, h, lo) : src;
 	if (f === 0) return a;
-	const b = maxFilter(src, w, h, lo + 1);
+	// Radius lo + 1 is radius 1 over radius lo: squares add up.
+	const b = maxFilter(a, w, h, 1);
 	const out = new Float32Array(src.length);
 	for (let i = 0; i < out.length; i++) out[i] = a[i] * (1 - f) + b[i] * f;
 	return out;
 }
 
-/** Max filter of a whole radius r >= 1. */
+/**
+ * Max over [x - r, x + r] along one line of n values read from src at s0 + i * step,
+ * written the same way into out; outside the line counts as 0 (values are >= 0).
+ * Radius 1 directly; wider by van Herk / Gil-Werman, three compares per value at any
+ * radius: in blocks of 2r + 1 over the padded line, the window max is the block-suffix
+ * max at its start against the block-prefix max at its end.
+ */
+let PAD = new Float32Array(0);
+let PRE = new Float32Array(0);
+let SUF = new Float32Array(0);
+function maxLine(
+	src: Float32Array,
+	out: Float32Array,
+	s0: number,
+	step: number,
+	n: number,
+	r: number
+): void {
+	if (r === 1) {
+		let prev = 0;
+		let cur = src[s0];
+		for (let i = 0; i < n; i++) {
+			const next = i + 1 < n ? src[s0 + (i + 1) * step] : 0;
+			out[s0 + i * step] = Math.max(prev, cur, next);
+			prev = cur;
+			cur = next;
+		}
+		return;
+	}
+	const k = 2 * r + 1;
+	const len = n + 2 * r;
+	if (PAD.length < len + k) {
+		PAD = new Float32Array(len + k);
+		PRE = new Float32Array(len + k);
+		SUF = new Float32Array(len + k);
+	}
+	PAD.fill(0, 0, len + k);
+	for (let i = 0; i < n; i++) PAD[i + r] = src[s0 + i * step];
+	for (let b = 0; b < len; b += k) {
+		const e = Math.min(b + k, len + k);
+		let m = 0;
+		for (let i = b; i < e; i++) PRE[i] = m = PAD[i] > m ? PAD[i] : m;
+		m = 0;
+		for (let i = e - 1; i >= b; i--) SUF[i] = m = PAD[i] > m ? PAD[i] : m;
+	}
+	for (let x = 0; x < n; x++) {
+		const a = SUF[x];
+		const c = PRE[x + k - 1];
+		out[s0 + x * step] = a > c ? a : c;
+	}
+}
+
+/**
+ * Max filter of a whole radius r >= 1, separable. Columns go a row at a time up to
+ * radius 3, reading memory in order; wider, van Herk / Gil-Werman down each column.
+ */
 function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
 	const tmp = new Float32Array(w * h);
 	const out = new Float32Array(w * h);
-	for (let y = 0; y < h; y++) {
-		const o = y * w;
-		for (let x = 0; x < w; x++) {
-			let m = 0;
-			for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++)
-				if (src[o + k] > m) m = src[o + k];
-			tmp[o + x] = m;
-		}
+	for (let y = 0; y < h; y++) maxLine(src, tmp, y * w, 1, w, r);
+	if (r > 3) {
+		for (let x = 0; x < w; x++) maxLine(tmp, out, x, w, h, r);
+		return out;
 	}
 	for (let y = 0; y < h; y++) {
-		const k0 = Math.max(0, y - r);
+		const o = y * w;
 		const k1 = Math.min(h - 1, y + r);
-		for (let x = 0; x < w; x++) {
-			let m = 0;
-			for (let k = k0; k <= k1; k++) if (tmp[k * w + x] > m) m = tmp[k * w + x];
-			out[y * w + x] = m;
+		out.set(tmp.subarray(Math.max(0, y - r) * w, Math.max(0, y - r) * w + w), o);
+		for (let k = Math.max(0, y - r) + 1; k <= k1; k++) {
+			const t = k * w;
+			for (let x = 0; x < w; x++) if (tmp[t + x] > out[o + x]) out[o + x] = tmp[t + x];
 		}
 	}
 	return out;

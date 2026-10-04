@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addToHist, blendEntries, colorizeIndex, entriesFromHist } from '$lib/utils/heatColor';
+import { addToHist, blendEntries, colorizeIndex, dilate, entriesFromHist } from '$lib/utils/heatColor';
 
 /** A 3 x 3 set of colormaps, each flat at the given offset (0..1020). */
 const flat = (own: number, others: number): Uint16Array[] =>
@@ -46,5 +46,42 @@ describe('normalisation', () => {
 		const rgba = colorizeIndex(q, 'hot');
 		expect(rgba[3]).toBe(0);
 		expect(rgba[5 * 4 + 3]).toBeGreaterThan(0);
+	});
+});
+
+describe('dilate', () => {
+	/** The max over the clamped (2r+1)^2 square, per pixel. */
+	function naive(src: Float32Array, w: number, h: number, r: number): Float32Array {
+		const out = new Float32Array(w * h);
+		for (let y = 0; y < h; y++)
+			for (let x = 0; x < w; x++) {
+				let m = 0;
+				for (let yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++)
+					for (let xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++)
+						m = Math.max(m, src[yy * w + xx]);
+				out[y * w + x] = m;
+			}
+		return out;
+	}
+
+	it('matches the square max at whole and fractional radii, edges included', () => {
+		let seed = 7;
+		const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+		for (const [w, h] of [
+			[37, 23],
+			[5, 41],
+			[64, 64]
+		]) {
+			const src = new Float32Array(w * h);
+			for (let i = 0; i < src.length; i++) if (rnd() < 0.08) src[i] = Math.floor(rnd() * 9) + 1;
+			for (const r of [1, 2, 3, 5, 9, 1.5, 2.25]) {
+				const lo = Math.floor(r);
+				const f = r - lo;
+				const a = naive(src, w, h, lo);
+				const b = f ? naive(src, w, h, lo + 1) : a;
+				const want = f ? a.map((v, i) => v * (1 - f) + b[i] * f) : a;
+				expect(Array.from(dilate(src, w, h, r))).toEqual(Array.from(want));
+			}
+		}
 	});
 });
