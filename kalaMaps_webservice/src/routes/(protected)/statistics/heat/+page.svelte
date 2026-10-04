@@ -625,8 +625,15 @@
 	 * The PNG of tile z/x/y of a render: its window with a margin (one read), and
 	 * the colormaps of the 9 tiles around to blend (their 7 x 7 blocks' histograms).
 	 */
+	/**
+	 * The PNG of tile z/x/y of a render: its window with a margin (one read), and
+	 * the colormaps of the 9 tiles around to blend (their 7 x 7 blocks' histograms).
+	 * A preview (&p=1) is the tile's own histogram block, a coarser tier read for the
+	 * CDF anyway, coloured by its own counts: on screen while the full tile, started
+	 * here too, waits for its 49 blocks.
+	 */
 	async function renderTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
-		const m = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)\?r=(\w+)$/.exec(url);
+		const m = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)\?r=(\w+)(&p=1)?$/.exec(url);
 		if (!m) throw new Error(`bad heat tile url ${url}`);
 		const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
 		const r = renders.get(m[4]);
@@ -634,24 +641,53 @@
 		const tier = tierAt(r, z, x, y);
 		const kernel = at(r.kernel, z);
 		const width = at(r.width, z);
-		const [window, maps] = await Promise.all([
-			getBlock(r, z, tier, x, y, signal, tileMargin(kernel, width)),
-			Promise.all(AROUND.map(([dx, dy]) => mapFor(r, z, tier, x + dx, y + dy, signal)))
-		]);
-		if (signal.aborted) throw abortError();
-		const t0 = performance.now();
-		const res = await callWorker({
-			type: 'tile',
-			window,
-			maps,
-			kernel,
-			width,
-			ramp: r.ramp
-		});
-		tileMs = Math.round(performance.now() - t0);
-		tiles++;
+		let res: WorkerAnswer;
+		if (m[5]) {
+			startAhead(url.slice(0, -4));
+			const [block, hist] = await Promise.all([
+				getBlock(r, z, histTier(tier), x, y, signal),
+				histFor(r, z, tier, x, y, signal)
+			]);
+			if (signal.aborted) throw abortError();
+			const own = entriesFromHist(
+				Array.from(hist),
+				hist.reduce((a, b) => a + b, 0)
+			);
+			res = await callWorker({
+				type: 'tile',
+				window: block,
+				maps: AROUND.map(() => own),
+				kernel,
+				width,
+				ramp: r.ramp,
+				margin: 0
+			});
+		} else {
+			const [window, maps] = await Promise.all([
+				getBlock(r, z, tier, x, y, signal, tileMargin(kernel, width)),
+				Promise.all(AROUND.map(([dx, dy]) => mapFor(r, z, tier, x + dx, y + dy, signal)))
+			]);
+			if (signal.aborted) throw abortError();
+			const t0 = performance.now();
+			res = await callWorker({ type: 'tile', window, maps, kernel, width, ramp: r.ramp });
+			tileMs = Math.round(performance.now() - t0);
+			tiles++;
+		}
 		if (res.type !== 'tile') throw new Error('bad heat worker answer');
 		return res.png ?? emptyTile();
+	}
+
+	/** Full tiles begun when their preview was asked for, by URL, taken once by the map's request. */
+	const ahead = new Map<
+		string,
+		{ rid: string; png: Promise<ArrayBuffer>; ctrl: AbortController }
+	>();
+	function startAhead(url: string): void {
+		if (ahead.has(url)) return;
+		const ctrl = new AbortController();
+		const png = renderTile(url, ctrl.signal);
+		png.catch(() => {});
+		ahead.set(url, { rid: /[?&]r=(\w+)/.exec(url)?.[1] ?? '', png, ctrl });
 	}
 
 	/** Tile jobs under way, with the render each is for. */
@@ -662,9 +698,11 @@
 		params: maplibregl.RequestParameters,
 		callback: maplibregl.ResponseCallback<ArrayBuffer>
 	): maplibregl.Cancelable {
-		const job = { rid: /\?r=(\w+)$/.exec(params.url)?.[1] ?? '', ctrl: new AbortController() };
+		const job = { rid: /[?&]r=(\w+)/.exec(params.url)?.[1] ?? '', ctrl: new AbortController() };
 		tileJobs.add(job);
-		renderTile(params.url, job.ctrl.signal)
+		const pre = ahead.get(params.url);
+		ahead.delete(params.url);
+		(pre?.png ?? renderTile(params.url, job.ctrl.signal))
 			.then(
 				(png) => !job.ctrl.signal.aborted && callback(null, png, null, null),
 				(e) => !job.ctrl.signal.aborted && callback(e instanceof Error ? e : new Error(String(e)))
@@ -675,6 +713,8 @@
 
 	// ── Showing a render ──────────────────────────────────────────────────────────
 	let currentRid = '';
+	/** The handler that switches the source from previews to full tiles, for the render shown. */
+	let fullAfterPreview: (e: maplibregl.MapSourceDataEvent) => void = () => {};
 
 	function removeSource(): void {
 		if (map?.getLayer(SRC)) map.removeLayer(SRC);
@@ -692,10 +732,26 @@
 		const m = map;
 		if (!m) return;
 		for (const job of tileJobs) if (job.rid !== r.id) job.ctrl.abort();
-		const tiles = [`${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`];
-		const src = m.getSource(SRC) as maplibregl.RasterTileSource | undefined;
-		if (src) {
-			src.setTiles(tiles);
+		for (const [url, a] of ahead) {
+			if (a.rid === r.id) continue;
+			a.ctrl.abort();
+			ahead.delete(url);
+		}
+		// Previews first; once they are all in, the full tiles replace them in place.
+		const full = `${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`;
+		const replace = (url: string) =>
+			(m.getSource(SRC) as maplibregl.RasterTileSource).setTiles([url]);
+		const onData = (e: maplibregl.MapSourceDataEvent) => {
+			if (e.sourceId !== SRC || !e.tile || !m.isSourceLoaded(SRC) || currentRid !== r.id) return;
+			m.off('sourcedata', onData);
+			replace(full);
+		};
+		m.off('sourcedata', fullAfterPreview);
+		fullAfterPreview = onData;
+		m.on('sourcedata', onData);
+		const tiles = [`${full}&p=1`];
+		if (m.getSource(SRC)) {
+			replace(tiles[0]);
 			return;
 		}
 		m.addSource(SRC, {
@@ -710,6 +766,9 @@
 			id: SRC,
 			type: 'raster',
 			source: SRC,
+			// No fade: MapLibre starts a tile's fade from transparent on every load, a
+			// reload in place too, and when a zoom-out swaps child tiles for their parent,
+			// so any fade blinked tiles that were already drawn.
 			paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
 		});
 	}

@@ -33,6 +33,8 @@ export type WorkerRequest =
 			kernel: number;
 			width: number;
 			ramp: Ramp;
+			/** The window's margin when it is not tileMargin(kernel, width): 0 for a preview from a plain block. */
+			margin?: number;
 	  }
 	| { type: 'hist'; id: number; block: ArrayBuffer | null; width: number };
 
@@ -48,7 +50,7 @@ async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
 
 async function tile(r: Extract<WorkerRequest, { type: 'tile' }>): Promise<WorkerResult> {
 	if (!r.window) return { id: r.id, type: 'tile', png: null };
-	const m = tileMargin(r.kernel, r.width);
+	const m = r.margin ?? tileMargin(r.kernel, r.width);
 	const W = B + 2 * m;
 	const win = Float32Array.from(await inflate(r.window));
 	if (win.length !== W * W) throw new Error(`window of ${win.length} counts, expected ${W * W}`);
