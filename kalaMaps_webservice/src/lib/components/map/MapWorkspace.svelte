@@ -113,6 +113,7 @@
 		statsMenuOpen = $bindable(false),
 		statsBusy = false,
 		mapBackground,
+		buildings3d = true,
 		viewport = $bindable(null),
 		onmapready = undefined,
 		pointRouteLine = null,
@@ -180,6 +181,8 @@
 		statsBusy?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
+		/** MapShell's buildings3d. */
+		buildings3d?: boolean;
 		/** The live group's camera (follow sessions); null until the map is ready. */
 		viewport?: ViewportManager | null;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -612,6 +615,7 @@
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
 	background={mapBackground}
+	{buildings3d}
 >
 	{#snippet overlay(m)}
 		{#if m}

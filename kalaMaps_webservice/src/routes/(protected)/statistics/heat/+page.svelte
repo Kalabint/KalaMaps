@@ -948,6 +948,7 @@
 
 <MapWorkspace
 	devices={visibleDevices}
+	buildings3d={false}
 	serverNames={data.serverNames ?? {}}
 	prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
 	{disabledCount}

@@ -21,7 +21,8 @@
 		insetBottom = 0,
 		insetTop = 0,
 		insetLeft = 0,
-		background
+		background,
+		buildings3d = true
 	}: {
 		initialViewState: ViewInit;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -38,6 +39,9 @@
 		/** CSS background of the map container: shows where the canvas is transparent,
 		 * before the style draws and after a canvas resize. */
 		background?: string;
+		/** The basemap's extruded buildings (building-3d, from z14). Off where a
+		 * page's own layer would fight them for the same pixels. */
+		buildings3d?: boolean;
 	} = $props();
 
 	let mapContainer: HTMLDivElement;
@@ -48,6 +52,11 @@
 	onMount(() => {
 		const m = createKalaMap(mapContainer, initialViewState);
 		m.on('load', () => m.resize());
+		if (!buildings3d) {
+			m.on('style.load', () => {
+				if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', 'none');
+			});
+		}
 		// MapLibre skips the first size its ResizeObserver reports. The insets
 		// reach the container after the map is made, so that first report is the
 		// inset size, and the map kept the full-window size and centre until the
