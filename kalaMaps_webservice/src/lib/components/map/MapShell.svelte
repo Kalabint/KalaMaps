@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
@@ -83,6 +83,38 @@
 		mapReadyCleanup?.();
 		map?.remove();
 		map = null;
+	});
+
+	// A changed inset moves one edge of the map (a panel hidden, the rail
+	// folded, the dock dragged). The engine keeps the centre through the resize,
+	// which slides the whole picture by half the change; panning by that half
+	// keeps what is on screen where it was. The resize clears the canvas and
+	// draws the next frame, so the redraw on it skips one blank frame. Before
+	// the style has loaded nothing is drawn: the first layout keeps the initial
+	// camera centred. A camera already moving (a gesture, an animation) is left
+	// to it.
+	let styleLoaded = false;
+	let lastInset: [number, number, number] | null = null;
+	$effect(() => {
+		const inset: [number, number, number] = [insetTop, insetLeft, insetBottom];
+		const prev = lastInset;
+		lastInset = inset;
+		const m = map;
+		if (!m) return;
+		if (!styleLoaded) {
+			m.once('style.load', () => (styleLoaded = true));
+			return;
+		}
+		if (!prev || m.isMoving()) return;
+		const dx = (inset[1] - prev[1]) / 2;
+		const dy = (inset[0] - prev[0] - (inset[2] - prev[2])) / 2;
+		if (!dx && !dy) return;
+		// panBy fires the move events now: untracked, so what their handlers read
+		// does not become a dependency of this effect (see the observer in onMount).
+		untrack(() => {
+			m.panBy([dx, dy], { duration: 0 });
+			m.once('resize', () => m.redraw());
+		});
 	});
 </script>
 
