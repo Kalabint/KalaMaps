@@ -9,8 +9,9 @@
  *               spacings. Stopped points are dropped: once the time-averaged
  *               velocity over the window falls below the stop speed, following
  *               points are skipped until the track leaves the stop radius
- *   2. jitter   a 2 m normal offset against road-snapped GPS piling into
- *               one-pixel streets. The method draws it per activity; here it is per
+ *   2. jitter   a normal offset against road-snapped GPS piling into one-pixel
+ *               streets: 2 m in the method, 0 by default here, where nothing is
+ *               snapped. The method draws it per activity; here it is per
  *               UTC day, because an activity's first kept fix changes with tier
  *               and viewport and the offset moved on every zoom
  *   3. raster   each activity is drawn as a PATH (Bresenham between consecutive

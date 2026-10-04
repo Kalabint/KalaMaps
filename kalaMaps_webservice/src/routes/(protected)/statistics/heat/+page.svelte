@@ -123,15 +123,11 @@
 	const DEFAULTS: Settings = {
 		...HEAT_DEFAULTS,
 		stepPx: ANCHORS.map(() => 4),
-		// Blur 1 px: half up to z6, full from z9, then doubling per zoom above z18 like the line width.
-		kernel: ANCHORS.map(
-			(zr) =>
-				Math.round(100 * Math.min(1, 0.5 + Math.max(0, zr - 6) / 6) * 2 ** Math.max(0, zr - 18)) /
-				100
-		),
-		// Above raster zoom 18 the width doubles per zoom, a fixed ground width (~0.6 m at lat 47).
-		width: ANCHORS.map((zr) => 2 ** Math.max(0, zr - 18)),
-		ramp: 'hot',
+		// Set by eye on the map: wide and soft from z13 up, where the
+		// finest tier's fixes are 8 m apart, i.e. 1 px at z13 and 79 px at z19.
+		kernel: [10, 7.5, 5, 1, 0.5, 0.5],
+		width: [10, 7.5, 5, 1, 1, 1],
+		ramp: 'turbo',
 		dim: 0.75
 	};
 	const TUNING_KEY = 'km_trackheat_tuning';

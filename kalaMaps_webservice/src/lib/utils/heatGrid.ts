@@ -25,7 +25,7 @@ export interface HeatSettings {
 	stopWinS: number;
 	/** Distance (m) from the stop point the track must reach to resume. */
 	stopR: number;
-	/** Offset sigma in metres (published: 2). */
+	/** Offset sigma in metres (default: 2, against road-snapped GPS; ours is not snapped). */
 	jitterM: number;
 }
 
@@ -36,7 +36,7 @@ export const HEAT_DEFAULTS: HeatSettings = {
 	stopMs: 0.5,
 	stopWinS: 60,
 	stopR: 30,
-	jitterM: 2
+	jitterM: 0
 };
 
 /** Finest raster zoom (512 px tiles): 0.1 m per pixel at lat 47. */
