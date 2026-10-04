@@ -43,10 +43,24 @@
 	let mapContainer: HTMLDivElement;
 	let map = $state<maplibregl.Map | null>(null);
 	let mapReadyCleanup: (() => void) | null = null;
+	let firstSize: ResizeObserver | null = null;
 
 	onMount(() => {
 		const m = createKalaMap(mapContainer, initialViewState);
 		m.on('load', () => m.resize());
+		// MapLibre skips the first size its ResizeObserver reports. The insets
+		// reach the container after the map is made, so that first report is the
+		// inset size, and the map kept the full-window size and centre until the
+		// resize on 'load', which waits for every source (the heat tiles among
+		// them). This observer takes that first report. Not an $effect: resize()
+		// fires the move events, and every state their handlers read would become
+		// a dependency, resizing (and so ending a drag) on each move.
+		firstSize = new ResizeObserver(() => {
+			firstSize?.disconnect();
+			firstSize = null;
+			m.resize();
+		});
+		firstSize.observe(mapContainer);
 		map = m;
 		// Verification hook: headless checks (puppeteer) read camera
 		// state through this handle; nothing in the app itself uses it.
@@ -56,6 +70,7 @@
 	});
 
 	onDestroy(() => {
+		firstSize?.disconnect();
 		mapReadyCleanup?.();
 		map?.remove();
 		map = null;
