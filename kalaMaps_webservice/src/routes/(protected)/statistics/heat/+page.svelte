@@ -690,33 +690,88 @@
 		ahead.set(url, { rid: /[?&]r=(\w+)/.exec(url)?.[1] ?? '', png, ctrl });
 	}
 
-	/** Tile jobs under way, with the render each is for. */
-	const tileJobs = new Set<{ rid: string; ctrl: AbortController }>();
+	type TileJob = {
+		/** The tile the job answers with: the map's request, or the one it follows. */
+		url: string;
+		rid: string;
+		ctrl: AbortController;
+		/** The map cancelled the request itself and wants no answer. */
+		cancelled: boolean;
+	};
+	/** Tile jobs under way. */
+	const tileJobs = new Set<TileJob>();
 
-	/** The map's tile loader for trackheat://z/x/y?r=<render>. */
+	/**
+	 * The map's tile loader for trackheat://z/x/y?r=<render>. Every request the map
+	 * does not cancel itself gets an answer: MapLibre holds one of its 16 image
+	 * request slots until then, and with all 16 held no tile loads any more.
+	 */
 	function loadTile(
 		params: maplibregl.RequestParameters,
 		callback: maplibregl.ResponseCallback<ArrayBuffer>
 	): maplibregl.Cancelable {
-		const job = { rid: /[?&]r=(\w+)/.exec(params.url)?.[1] ?? '', ctrl: new AbortController() };
+		const job: TileJob = {
+			url: params.url,
+			rid: /[?&]r=(\w+)/.exec(params.url)?.[1] ?? '',
+			ctrl: new AbortController(),
+			cancelled: false
+		};
 		tileJobs.add(job);
 		const pre = ahead.get(params.url);
 		ahead.delete(params.url);
-		(pre?.png ?? renderTile(params.url, job.ctrl.signal))
-			.then(
-				(png) => !job.ctrl.signal.aborted && callback(null, png, null, null),
-				(e) => !job.ctrl.signal.aborted && callback(e instanceof Error ? e : new Error(String(e)))
-			)
-			.finally(() => tileJobs.delete(job));
-		return { cancel: () => job.ctrl.abort() };
+		settle(job, pre?.png ?? renderTile(params.url, job.ctrl.signal), callback);
+		return {
+			cancel: () => {
+				job.cancelled = true;
+				job.ctrl.abort();
+			}
+		};
+	}
+
+	/**
+	 * Answers the map once png settles, with the tile the source shows at that
+	 * address now: a job of an older render, or a preview once the full tiles are
+	 * in, follows that tile instead. The map reloads a tile without cancelling its
+	 * request under way, so an old picture landing after the new one would stay.
+	 */
+	function settle(
+		job: TileJob,
+		png: Promise<ArrayBuffer>,
+		callback: maplibregl.ResponseCallback<ArrayBuffer>
+	): void {
+		png
+			.catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+			.then((res) => {
+				if (job.cancelled) return void tileJobs.delete(job);
+				const want = shownUrl(job.url);
+				if (want && want !== job.url) {
+					job.url = want;
+					job.rid = currentRid;
+					startAhead(want);
+					return settle(job, ahead.get(want)!.png, callback);
+				}
+				tileJobs.delete(job);
+				if (res instanceof Error) callback(res);
+				else callback(null, res, null, null);
+			});
+	}
+
+	/** The source's tile URL at url's address now; null with no render shown. */
+	function shownUrl(url: string): string | null {
+		const a = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)/.exec(url);
+		if (!a || !map || !shownTiles) return null;
+		return shownTiles.replace('{z}', a[1]).replace('{x}', a[2]).replace('{y}', a[3]);
 	}
 
 	// ── Showing a render ──────────────────────────────────────────────────────────
 	let currentRid = '';
+	/** The source's tile URL template now: the shown render's previews or full tiles. */
+	let shownTiles = '';
 	/** The handler that switches the source from previews to full tiles, for the render shown. */
 	let fullAfterPreview: (e: maplibregl.MapSourceDataEvent) => void = () => {};
 
 	function removeSource(): void {
+		shownTiles = '';
 		if (map?.getLayer(SRC)) map.removeLayer(SRC);
 		if (map?.getSource(SRC)) map.removeSource(SRC);
 	}
@@ -725,12 +780,14 @@
 	 * One source; a new render is a new tile URL on it. The map reloads its tiles in
 	 * place, each keeping the old picture until its new one is drawn, so a new range
 	 * or setting replaces the heat tile by tile, with no gap and no old heat showing
-	 * through a new tile. Tiles of an older render still being drawn are cancelled:
-	 * landing after their replacement, they would put the old picture back.
+	 * through a new tile. Tiles of an older render still being drawn stop and answer
+	 * with the new render's tile: landing after their replacement, they would put
+	 * the old picture back.
 	 */
 	function showRender(r: Render): void {
 		const m = map;
 		if (!m) return;
+		// Stops their work; each still answers, with the new render's tile (settle).
 		for (const job of tileJobs) if (job.rid !== r.id) job.ctrl.abort();
 		for (const [url, a] of ahead) {
 			if (a.rid === r.id) continue;
@@ -739,8 +796,10 @@
 		}
 		// Previews first; once they are all in, the full tiles replace them in place.
 		const full = `${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`;
-		const replace = (url: string) =>
+		const replace = (url: string) => {
+			shownTiles = url;
 			(m.getSource(SRC) as maplibregl.RasterTileSource).setTiles([url]);
+		};
 		const onData = (e: maplibregl.MapSourceDataEvent) => {
 			if (e.sourceId !== SRC || !e.tile || !m.isSourceLoaded(SRC) || currentRid !== r.id) return;
 			m.off('sourcedata', onData);
@@ -754,6 +813,7 @@
 			replace(tiles[0]);
 			return;
 		}
+		shownTiles = tiles[0];
 		m.addSource(SRC, {
 			type: 'raster',
 			tiles,
@@ -870,6 +930,7 @@
 			for (const job of tileJobs) job.ctrl.abort();
 			map = null;
 			currentRid = '';
+			shownTiles = '';
 		};
 	}
 
