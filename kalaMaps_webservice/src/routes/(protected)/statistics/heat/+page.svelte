@@ -654,69 +654,64 @@
 		return res.png ?? emptyTile();
 	}
 
+	/** Tile jobs under way, with the render each is for. */
+	const tileJobs = new Set<{ rid: string; ctrl: AbortController }>();
+
 	/** The map's tile loader for trackheat://z/x/y?r=<render>. */
 	function loadTile(
 		params: maplibregl.RequestParameters,
 		callback: maplibregl.ResponseCallback<ArrayBuffer>
 	): maplibregl.Cancelable {
-		const ctrl = new AbortController();
-		renderTile(params.url, ctrl.signal).then(
-			(png) => !ctrl.signal.aborted && callback(null, png, null, null),
-			(e) => !ctrl.signal.aborted && callback(e instanceof Error ? e : new Error(String(e)))
-		);
-		return { cancel: () => ctrl.abort() };
+		const job = { rid: /\?r=(\w+)$/.exec(params.url)?.[1] ?? '', ctrl: new AbortController() };
+		tileJobs.add(job);
+		renderTile(params.url, job.ctrl.signal)
+			.then(
+				(png) => !job.ctrl.signal.aborted && callback(null, png, null, null),
+				(e) => !job.ctrl.signal.aborted && callback(e instanceof Error ? e : new Error(String(e)))
+			)
+			.finally(() => tileJobs.delete(job));
+		return { cancel: () => job.ctrl.abort() };
 	}
 
 	// ── Showing a render ──────────────────────────────────────────────────────────
 	let currentRid = '';
-	/** The source on screen, and one being loaded to replace it. */
-	let shown: string | null = null;
-	let pending: string | null = null;
-	let srcSeq = 0;
 
-	function removeSource(id: string): void {
-		if (map?.getLayer(id)) map.removeLayer(id);
-		if (map?.getSource(id)) map.removeSource(id);
+	function removeSource(): void {
+		if (map?.getLayer(SRC)) map.removeLayer(SRC);
+		if (map?.getSource(SRC)) map.removeSource(SRC);
 	}
 
 	/**
-	 * A render is a new source beside the one shown, which goes once the new
-	 * one has its tiles: a changed setting does not blank the map meanwhile.
+	 * One source; a new render is a new tile URL on it. The map reloads its tiles in
+	 * place, each keeping the old picture until its new one is drawn, so a new range
+	 * or setting replaces the heat tile by tile, with no gap and no old heat showing
+	 * through a new tile. Tiles of an older render still being drawn are cancelled:
+	 * landing after their replacement, they would put the old picture back.
 	 */
 	function showRender(r: Render): void {
 		const m = map;
 		if (!m) return;
-		if (pending) removeSource(pending);
-		const sid = `${SRC}-${++srcSeq}`;
-		pending = sid;
-		m.addSource(sid, {
+		for (const job of tileJobs) if (job.rid !== r.id) job.ctrl.abort();
+		const tiles = [`${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`];
+		const src = m.getSource(SRC) as maplibregl.RasterTileSource | undefined;
+		if (src) {
+			src.setTiles(tiles);
+			return;
+		}
+		m.addSource(SRC, {
 			type: 'raster',
-			tiles: [`${PROTOCOL}://{z}/{x}/{y}?r=${r.id}`],
+			tiles,
 			// The tile is one raster pixel per device pixel at its zoom.
 			tileSize: BLOCK / (window.devicePixelRatio || 1),
 			minzoom: 0,
 			maxzoom: Z_MAX
 		});
 		m.addLayer({
-			id: sid,
+			id: SRC,
 			type: 'raster',
-			source: sid,
+			source: SRC,
 			paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
 		});
-		let giveUp: ReturnType<typeof setTimeout>;
-		const finish = () => {
-			m.off('sourcedata', onData);
-			clearTimeout(giveUp);
-			if (pending !== sid) return;
-			if (shown) removeSource(shown);
-			shown = sid;
-			pending = null;
-		};
-		const onData = (e: maplibregl.MapSourceDataEvent) => {
-			if (e.sourceId === sid && m.isSourceLoaded(sid)) finish();
-		};
-		m.on('sourcedata', onData);
-		giveUp = setTimeout(finish, 20_000);
 	}
 
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -728,7 +723,7 @@
 	function scheduleRender(..._deps: unknown[]): void {
 		if (timer) clearTimeout(timer);
 		timer = null;
-		if (!shown && !pending) applyRender();
+		if (!map?.getSource(SRC)) applyRender();
 		else timer = setTimeout(applyRender, 250);
 	}
 
@@ -737,9 +732,7 @@
 		const q = baseQuery();
 		if (!q) {
 			currentRid = '';
-			if (pending) removeSource(pending);
-			if (shown) removeSource(shown);
-			pending = shown = null;
+			removeSource();
 			return;
 		}
 		const tuning = {
@@ -815,8 +808,8 @@
 			failWorker('heat worker stopped');
 			for (const { w } of workers) w.terminate();
 			workers = [];
+			for (const job of tileJobs) job.ctrl.abort();
 			map = null;
-			shown = pending = null;
 			currentRid = '';
 		};
 	}
