@@ -713,10 +713,16 @@
 	}
 
 	let timer: ReturnType<typeof setTimeout> | null = null;
-	/** Arguments are the reactive dependencies only. */
+	/**
+	 * Changes wait 250 ms so a dragged slider makes one render, not one per step;
+	 * the first render does not wait, nothing is on screen to keep. Arguments are
+	 * the reactive dependencies only.
+	 */
 	function scheduleRender(..._deps: unknown[]): void {
 		if (timer) clearTimeout(timer);
-		timer = setTimeout(applyRender, 250);
+		timer = null;
+		if (!shown && !pending) applyRender();
+		else timer = setTimeout(applyRender, 250);
 	}
 
 	function applyRender(): void {
