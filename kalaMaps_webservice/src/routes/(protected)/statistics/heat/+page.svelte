@@ -4,8 +4,8 @@
 	 * /api/heat filters and rasterizes a 512 px block of the global pixel grid
 	 * (lib/utils/heatGrid.ts) into line counts; a custom tile protocol builds
 	 * each map tile from its block and the 8 around it (blur, colour: in the
-	 * heatPaint worker). Normalisation is the method's: a CDF per tile over the
-	 * 5 x 5 blocks around it, blended between the four nearest tile centres. The
+	 * heatPaint worker). Normalisation: a log scale per tile up to the top count
+	 * of the 5 x 5 blocks around it, blended between the four nearest tile centres. The
 	 * map engine covers pan, tilt and zoom as it does for the basemap.
 	 */
 	import { onMount } from 'svelte';
@@ -204,12 +204,12 @@
 	 * a point), 5.0 s at 4 (heat share +2.7 points, whites +5.6 on a pan).
 	 */
 	const HIST_STEPS = 2;
-	/** The 5 x 5 blocks whose histograms make a tile's CDF (the method's neighbourhood, about 2.2 screens of 256 px tiles). */
-	const CDF_REACH = 2;
-	const NEIGHBOURHOOD: [number, number][] = Array.from({ length: 2 * CDF_REACH + 1 }, (_, j) =>
-		Array.from({ length: 2 * CDF_REACH + 1 }, (_, i): [number, number] => [
-			i - CDF_REACH,
-			j - CDF_REACH
+	/** The 5 x 5 blocks whose histograms make a tile's colour scale (the method's neighbourhood, about 2.2 screens of 256 px tiles). */
+	const SCALE_REACH = 2;
+	const NEIGHBOURHOOD: [number, number][] = Array.from({ length: 2 * SCALE_REACH + 1 }, (_, j) =>
+		Array.from({ length: 2 * SCALE_REACH + 1 }, (_, i): [number, number] => [
+			i - SCALE_REACH,
+			j - SCALE_REACH
 		])
 	).flat();
 
@@ -227,9 +227,9 @@
 		kernel: number[];
 		width: number[];
 		ramp: Ramp;
-		/** Per block, the histogram of its processed counts (what its part in a CDF is). */
+		/** Per block, the histogram of its processed counts (its part in a colour scale). */
 		hists: Map<string, Promise<Uint32Array>>;
-		/** Per tile, its colormap: the CDF over the 5 x 5 blocks around it. */
+		/** Per tile, its colormap: the log scale over the 5 x 5 blocks around it. */
 		maps: Map<string, Promise<Uint16Array>>;
 	}
 	interface Fetch {
@@ -577,9 +577,9 @@
 	}
 
 	/**
-	 * The colormap of tile (tx, ty): the CDF of the processed counts over the 5 x 5
-	 * blocks around it, as histogram equalisation (the method's normalisation, its
-	 * neighbourhood a little over a screen). It depends on those blocks only, so a
+	 * The colormap of tile (tx, ty): a log scale up to the top processed count of
+	 * the 5 x 5 blocks around it (the method's neighbourhood, a little over a
+	 * screen). It depends on those blocks only, so a
 	 * tile is the same whenever it is made.
 	 */
 	function mapFor(
@@ -625,7 +625,7 @@
 	 * The PNG of tile z/x/y of a render: its window with a margin (one read), and
 	 * the colormaps of the 9 tiles around to blend (their 7 x 7 blocks' histograms).
 	 * A preview (&p=1) is the tile's own histogram block, a coarser tier read for the
-	 * CDF anyway, coloured by its own counts: on screen while the full tile, started
+	 * colour scale anyway, coloured by its own counts: on screen while the full tile, started
 	 * here too, waits for its 49 blocks.
 	 */
 	async function renderTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {

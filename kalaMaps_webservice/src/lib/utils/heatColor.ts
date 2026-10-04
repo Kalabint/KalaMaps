@@ -1,8 +1,8 @@
 /**
  * /statistics/heat, client side: blur, normalize and colour the line-count
  * raster assembled from /api/heat tiles. It runs over the whole view, not per
- * tile: The method's CDF is a neighbourhood function, and a per-tile CDF would show
- * every tile edge.
+ * tile: the colour scale is a neighbourhood function, and a per-tile scale would
+ * show every tile edge.
  */
 import { turboColor } from '$lib/utils/colormap';
 
@@ -194,11 +194,11 @@ export function blurFrac(src: Float32Array, w: number, h: number, r: number): Fl
 	return out;
 }
 
-/** CDF bins per line count: blurred counts are fractional, 1/16 of a line apart is one bin. */
+/** Histogram bins per line count: blurred counts are fractional, 1/16 of a line apart is one bin. */
 const BINS_PER_LINE = 16;
 
 /**
- * The CDF colormap in two steps, for tiles that share one mapping instead of
+ * The colormap in two steps, for tiles that share one mapping instead of
  * each building its own: histogram the nonzero values of a processed raster,
  * then turn the summed histogram into one colormap entry per bin.
  */
@@ -219,14 +219,20 @@ export function addToHist(hist: number[], counts: Float32Array): number {
 	return n;
 }
 
-/** The mid-rank quantile of each bin as a colormap offset (colorize's entries). */
+/**
+ * Each bin's colormap offset on a log scale: log(1 + count) / log(1 + the
+ * neighbourhood's top count); n is the pixels the histogram holds. The method's
+ * CDF (a pixel's rank among its neighbourhood's) put most of the ramp between the
+ * few distinct low counts of a street: 1 and 2 passes read low, low, then HIGH.
+ */
 export function entriesFromHist(hist: number[], n: number): Uint16Array {
 	const entry = new Uint16Array(hist.length);
-	let below = 0;
+	let top = hist.length - 1;
+	while (top > 0 && !hist[top]) top--;
+	const den = Math.log1p(top / BINS_PER_LINE);
 	for (let b = 0; b < hist.length; b++) {
-		const q = n ? (below + hist[b] / 2) / n : 1;
+		const q = n && den > 0 ? Math.log1p(b / BINS_PER_LINE) / den : 1;
 		entry[b] = Math.min(255, Math.round(q * 255)) * 4;
-		below += hist[b];
 	}
 	return entry;
 }

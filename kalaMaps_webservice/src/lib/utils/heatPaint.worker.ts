@@ -2,10 +2,10 @@
  * /statistics/heat: renders one map tile off the main thread. A tile is the
  * 512 px block of the same (z, x, y) on the global grid, read with a margin of
  * a few pixels (capped crossings, line width, blur reach over the edge, so tile
- * edges do not show). Colours come from the normalisation of the method
- * (Robb 2017): each tile has its own CDF over the 5 x 5 blocks around it, and a
+ * edges do not show). Colours: each tile has its own log scale up to the top
+ * count of the 5 x 5 blocks around it (heatColor.ts entriesFromHist), and a
  * pixel blends the maps of the four nearest tile centres. A block's part in
- * those CDFs is its histogram ('hist'), computed once. Tiles are PNGs for the
+ * those scales is its histogram ('hist'), computed once. Tiles are PNGs for the
  * map's tile loader.
  */
 import {

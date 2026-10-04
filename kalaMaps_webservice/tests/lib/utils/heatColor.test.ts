@@ -6,16 +6,17 @@ const flat = (own: number, others: number): Uint16Array[] =>
 	Array.from({ length: 9 }, (_, i) => new Uint16Array(64).fill(i === 4 ? own : others));
 
 describe('normalisation', () => {
-	it('turns a histogram into mid-rank quantile entries', () => {
+	it('turns a histogram into log-scaled entries up to its top count', () => {
 		const counts = new Float32Array([1, 1, 2, 2, 3, 0]);
 		const hist: number[] = [];
 		const n = addToHist(hist, counts);
 		expect(n).toBe(5);
 		const entry = entriesFromHist(hist, n);
-		// bin 16 (count 1) holds 2 of 5 pixels, bin 32 holds 2, bin 48 holds 1
-		expect(entry[16]).toBe(Math.round(((0 + 1) / 5) * 255) * 4);
-		expect(entry[32]).toBe(Math.round(((2 + 1) / 5) * 255) * 4);
-		expect(entry[48]).toBe(Math.round(((4 + 0.5) / 5) * 255) * 4);
+		// bins of 1/16 line: count 1 is bin 16, 2 is 32, the top count 3 is 48
+		const at = (c: number) => Math.round((Math.log1p(c) / Math.log1p(3)) * 255) * 4;
+		expect(entry[16]).toBe(at(1));
+		expect(entry[32]).toBe(at(2));
+		expect(entry[48]).toBe(1020);
 	});
 
 	it('blends the four nearest tile maps bilinearly, so neighbouring tiles continue each other', () => {

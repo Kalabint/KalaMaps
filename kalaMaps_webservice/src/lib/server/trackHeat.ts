@@ -16,10 +16,10 @@
  *               and viewport and the offset moved on every zoom
  *   3. raster   each activity is drawn as a PATH (Bresenham between consecutive
  *               fixes) into a per-pixel line count
- *   4. normalize  value = CDF of the nonzero counts (histogram equalization),
- *               mid-rank so ties at very low heat do not quantize to zero. Exact
- *               CDF, so the method's biased sampling is not needed. The neighbourhood
- *               is the viewport, the scale they chose 5 tiles for
+ *   4. normalize  value = log(1 + count) / log(1 + the top count of the 5 x 5
+ *               blocks around the tile), not the method's CDF (histogram
+ *               equalization), which put most of the ramp between the few
+ *               distinct low counts (heatColor.ts entriesFromHist)
  *   5. colour   256-entry colormap, zero heat transparent
  *
  * The raster is a window onto one global Web Mercator pixel grid, never finer
