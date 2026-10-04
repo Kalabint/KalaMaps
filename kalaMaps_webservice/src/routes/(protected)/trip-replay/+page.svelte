@@ -12,9 +12,10 @@
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
-	import { interpolateFix } from '$lib/utils/follow/followEngine';
-	import { PlaybackClock, CAM_LAG_PATH_MS } from '$lib/utils/follow/playbackClock';
+	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
+	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 	import {
 		buildTrackSegments,
 		chordGated,
@@ -183,7 +184,7 @@
 			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
 			if (!ref) throw new Error('No device selected');
 			const res = await fetch(
-				`/api/trip-replay/${ref.deviceId}?server=${encodeURIComponent(ref.serverId)}&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
+				tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
 				{ credentials: 'include', signal }
 			);
 			if (!res.ok) throw new Error(await res.text());
@@ -284,6 +285,7 @@
 			// Each crossed point is a genuine fix — lets the VM measure the input
 			// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
+			if (followMode) viewportManager?.followNow();
 			loader.maybeAdvance(ts, mapZoom());
 		},
 		onEnd: () => {
@@ -325,8 +327,7 @@
 		const t = Math.min(1, (ts - a.ts) / (b.ts - a.ts));
 		return {
 			ts,
-			lat: a.lat + (b.lat - a.lat) * t,
-			lng: a.lng + (b.lng - a.lng) * t,
+			...splinePoint(positions, idx, ts),
 			speed: a.speed + (b.speed - a.speed) * t,
 			course: a.course,
 			alt: a.alt + (b.alt - a.alt) * t
@@ -352,16 +353,15 @@
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	// The ViewportManager owns the whole follow path (per-frame loop, heading
 	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage).
-	// This page only hands it a target source: the shared interpolator sampled
-	// at (playhead - lag), so the camera trails the path — turns lag, bearing
-	// changes lag, no whip-around. Same source shape as /tripshare's play mode.
+	// This page only hands it a target source: splineFix at the playhead, the
+	// marker's own position.
 	let followMode = false;
 	let viewportManager: ViewportManager | null = null;
 
 	function enableFollow() {
 		followMode = true;
 		viewportManager?.beginFollow(() =>
-			positions.length ? interpolateFix(positions, clock.playheadTs - CAM_LAG_PATH_MS) : null
+			positions.length ? splineFix(positions, clock.playheadTs) : null
 		);
 	}
 

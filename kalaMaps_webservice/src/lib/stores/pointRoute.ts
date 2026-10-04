@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import type { TrackPoint } from '$lib/utils/follow/trackLod';
+import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 
 /**
  * Point-route selection: the ONE trip a clicked track point belongs to.
@@ -45,6 +46,8 @@ export type PointRouteStats = {
 	points: number;
 	/** Raw-fix quality of the same window; null when too few fixes. */
 	quality: TripQuality | null;
+	/** LOD tier the track came back at, e.g. "8m"; coarser than the finest when over the row cap. */
+	detail: string;
 };
 
 export const pointRoutePath = writable<TrackPoint[]>([]);
@@ -62,22 +65,6 @@ const TRIP_ZOOM = 24;
 
 /** In-flight request; a second click aborts the first rather than racing it. */
 let inflight: AbortController | null = null;
-
-/**
- * `/api/trip-replay/<id>[<sub>]?<params>[&server=]` — one builder for the track
- * endpoint and its /extent sibling, so the optional ?server= cannot end up on the
- * wrong side of a subpath.
- */
-function apiUrl(
-	deviceId: number,
-	serverId: string,
-	sub: '' | '/extent',
-	params: Record<string, string>
-): string {
-	const qs = new URLSearchParams(params);
-	if (serverId) qs.set('server', serverId);
-	return `/api/trip-replay/${deviceId}${sub}?${qs}`;
-}
 
 export function destroyPointRoute(): void {
 	inflight?.abort();
@@ -108,7 +95,7 @@ export async function selectPointRoute(
 	pointRouteError.set(null);
 	try {
 		const extentRes = await fetch(
-			apiUrl(deviceId, serverId, '/extent', {
+			tripReplayUrl(deviceId, serverId, '/extent', {
 				at: new Date(atMs).toISOString(),
 				gap_s: String(TRIP_GAP_S)
 			}),
@@ -130,17 +117,27 @@ export async function selectPointRoute(
 		const to = Date.parse(meta.extent.to);
 		// Pad by a second so the boundary fixes fall inside the window.
 		const trackRes = await fetch(
-			apiUrl(deviceId, serverId, '', {
-				from: new Date(from - 1000).toISOString(),
-				to: new Date(to + 1000).toISOString(),
-				zoom: String(TRIP_ZOOM)
-			}),
+			tripReplayUrl(
+				deviceId,
+				serverId,
+				'',
+				trackParams(new Date(from - 1000), new Date(to + 1000), TRIP_ZOOM)
+			),
 			{ cache: 'no-store', signal: ctl.signal }
 		);
 		if (!trackRes.ok) throw new Error(`trip-replay ${trackRes.status}`);
-		const body: { positions?: TrackPoint[] } = await trackRes.json();
+		const body: { positions?: TrackPoint[]; metadata?: { detail?: string } } =
+			await trackRes.json();
 
-		pointRouteStats.set({ deviceId, serverId, from, to, ...meta.stats, quality: meta.quality });
+		pointRouteStats.set({
+			deviceId,
+			serverId,
+			from,
+			to,
+			...meta.stats,
+			quality: meta.quality,
+			detail: body.metadata?.detail ?? ''
+		});
 		pointRoutePath.set(body.positions ?? []);
 	} catch (e) {
 		// An abort is a newer click superseding this one — leave its state alone.

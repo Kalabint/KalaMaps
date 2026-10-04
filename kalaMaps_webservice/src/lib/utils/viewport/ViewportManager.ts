@@ -259,11 +259,21 @@ export class ViewportManager {
 			return;
 		}
 		this.followRaf = requestAnimationFrame(this.followTick);
+		this.followNow();
+	};
+
+	/**
+	 * Run one follow frame now. A playback page calls it from its clock's frame
+	 * callback, so the camera and the marker are set from the same playhead in the
+	 * same callback, whatever order the animation-frame callbacks run in.
+	 */
+	public followNow(): void {
+		if (!this.followActive) return;
 		const target =
 			(this.followSource ? this.followSource() : null) ??
 			this.engine.sampleAt(Date.now() - this.engine.lagMs);
 		if (target) this.followFrame(target);
-	};
+	}
 
 	/**
 	 * One follow frame: yield to the user, honor the post-gesture cooldown, then
@@ -285,6 +295,10 @@ export class ViewportManager {
 		// A wheel tick just landed: yield so the scroll-zoom handler isn't reset out from
 		// under itself by this frame's jumpTo (see lastWheelMs).
 		if (now - this.lastWheelMs < WHEEL_YIELD_MS) return;
+		// A scroll zoom runs on after its last wheel tick (its ease, then a 200 ms timer
+		// before zoomend). This frame's jumpTo would stop it short and fire zoomend after
+		// the recenter below has already read the stored zoom.
+		if (this.map.scrollZoom.isActive()) return;
 		if (now - this.lastInteractionEndMs < INTERACTION_COOLDOWN_MS) return;
 
 		// First follow frame after a gap = newly engaged (state was reset, so
@@ -595,6 +609,10 @@ export class ViewportManager {
 	}
 
 	public userInteractionEnded(): void {
+		// The camera a gesture leaves goes to viewStateStore in every state: a follow
+		// begun before the gesture ended (a chart press inside a scroll zoom's finish)
+		// has already left USER_INTERACTION, and its recenter reads the stored zoom.
+		const camera = this.commitCamera();
 		// Only leave interaction mode if we are in it — stray end events (e.g. the
 		// tail of a programmatic transition) must not reset a live state machine.
 		if (this.state !== ViewportState.USER_INTERACTION) return;
@@ -617,6 +635,19 @@ export class ViewportManager {
 		}, 2000);
 		this.currentPriority = null;
 
+		if (browser) {
+			updateURL(camera);
+		}
+
+		if (this.pendingUrlSync) {
+			const pending = this.pendingUrlSync;
+			this.pendingUrlSync = null;
+			this.goTo(pending, ViewportPriority.URL_SYNC);
+		}
+	}
+
+	/** Write the map's camera to viewStateStore and return it. */
+	private commitCamera(): ViewState {
 		const center = this.map.getCenter();
 		const finalViewState: ViewState = {
 			longitude: center.lng,
@@ -628,20 +659,10 @@ export class ViewportManager {
 
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(finalViewState);
-
-		if (browser) {
-			updateURL(finalViewState);
-		}
-
 		setTimeout(() => {
 			this.isUpdatingFromManager = false;
 		}, 50);
-
-		if (this.pendingUrlSync) {
-			const pending = this.pendingUrlSync;
-			this.pendingUrlSync = null;
-			this.goTo(pending, ViewportPriority.URL_SYNC);
-		}
+		return finalViewState;
 	}
 
 	private hasSignificantDrift(viewState: ViewState): boolean {

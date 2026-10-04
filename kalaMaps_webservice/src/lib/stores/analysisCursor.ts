@@ -28,26 +28,38 @@ export function releaseCursor(): void {
 	analysisCursor.set(null);
 }
 
+type Timeline = { ts: number; km: number }[];
+
+/** `y` at `at` on rows ascending in `x`, linear between rows; clamped to the ends, null if empty. */
+function interpOn(rows: Timeline, x: 'ts' | 'km', y: 'ts' | 'km', at: number): number | null {
+	if (!rows.length) return null;
+	if (at <= rows[0][x]) return rows[0][y];
+	const last = rows[rows.length - 1];
+	if (at >= last[x]) return last[y];
+	let lo = 0;
+	let hi = rows.length - 1;
+	while (hi - lo > 1) {
+		const mid = (lo + hi) >> 1;
+		if (rows[mid][x] <= at) lo = mid;
+		else hi = mid;
+	}
+	const a = rows[lo];
+	const b = rows[hi];
+	const span = b[x] - a[x];
+	return span > 0 ? a[y] + ((at - a[x]) / span) * (b[y] - a[y]) : a[y];
+}
+
 /**
  * Distance along the corridor at `ts`, interpolated between the two fixes it
  * falls between; clamped to the ends, null if the timeline is empty.
  *
  * The timeline must be sorted by ts, which a trip's fixes are.
  */
-export function kmAtTs(timeline: { ts: number; km: number }[], ts: number): number | null {
-	if (!timeline.length) return null;
-	if (ts <= timeline[0].ts) return timeline[0].km;
-	const last = timeline[timeline.length - 1];
-	if (ts >= last.ts) return last.km;
-	let lo = 0;
-	let hi = timeline.length - 1;
-	while (hi - lo > 1) {
-		const mid = (lo + hi) >> 1;
-		if (timeline[mid].ts <= ts) lo = mid;
-		else hi = mid;
-	}
-	const a = timeline[lo];
-	const b = timeline[hi];
-	const span = b.ts - a.ts;
-	return span > 0 ? a.km + ((ts - a.ts) / span) * (b.km - a.km) : a.km;
+export function kmAtTs(timeline: Timeline, ts: number): number | null {
+	return interpOn(timeline, 'ts', 'km', ts);
+}
+
+/** The inverse: time at distance `km`. The timeline must ascend in km too. */
+export function tsAtKm(timeline: Timeline, km: number): number | null {
+	return interpOn(timeline, 'km', 'ts', km);
 }

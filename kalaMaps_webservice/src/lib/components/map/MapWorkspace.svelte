@@ -62,7 +62,7 @@
 	import { CASING_COLOR, CASING_WIDTH, CORE_WIDTH, trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
-	import { pointRoutePath } from '$lib/stores/pointRoute';
+	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { browser } from '$app/environment';
 	import {
 		followDevice,
@@ -113,8 +113,10 @@
 		statsMenuOpen = $bindable(false),
 		statsBusy = false,
 		mapBackground,
+		buildings3d = true,
 		viewport = $bindable(null),
 		onmapready = undefined,
+		pointRouteLine = null,
 		onfeatureclick = undefined,
 		overlayExtras = undefined,
 		panelContent = undefined,
@@ -179,10 +181,14 @@
 		statsBusy?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
+		/** MapShell's buildings3d. */
+		buildings3d?: boolean;
 		/** The live group's camera (follow sessions); null until the map is ready. */
 		viewport?: ViewportManager | null;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
 		onmapready?: (map: MapLike, container: HTMLDivElement) => (() => void) | void;
+		/** Drawn in place of $pointRoutePath when set: the page's viewport-refined copy of the trip. */
+		pointRouteLine?: TrackPoint[] | null;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		onfeatureclick?: (e: any) => void;
 		overlayExtras?: Snippet<[MapLike | null]>;
@@ -304,13 +310,20 @@
 	let trackKeys = $derived(
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
+	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
+	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
+	// updateState whether or not it is visible, so a hidden cloud still loaded.
 	let allLayers = $derived([
-		buildTrackPointsConfig({
-			url: trackUrl,
-			keys: trackKeys,
-			visible: tracksVisible,
-			color: trackColor
-		}),
+		...(g.tracks === 'off'
+			? []
+			: [
+					buildTrackPointsConfig({
+						url: trackUrl,
+						keys: trackKeys,
+						visible: tracksVisible,
+						color: trackColor
+					})
+				]),
 		...(g.live
 			? [
 					{
@@ -344,13 +357,11 @@
 					extra: { opacity: 0.6 }
 				})
 			: []),
-		...(g.pointRoute && $pointRoutePath.length > 1
-			? // No chord gate: the trip is loaded at full detail, so there are no
-				// coarse-LOD chords to suppress.
-				trackLineLayers({
+		...(g.pointRoute && drawnPointRoute.length > 1
+			? trackLineLayers({
 					idPrefix: 'point-route',
-					casingPath: $pointRoutePath.map((pt) => [pt.lng, pt.lat]),
-					segments: buildTrackSegments($pointRoutePath)
+					casingPath: drawnPointRoute.map((pt) => [pt.lng, pt.lat]),
+					segments: buildTrackSegments(drawnPointRoute)
 				})
 			: []),
 		...layerConfigs
@@ -604,6 +615,7 @@
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
 	background={mapBackground}
+	{buildings3d}
 >
 	{#snippet overlay(m)}
 		{#if m}

@@ -545,7 +545,8 @@
 	const MIN_SPAN_KM = 0.2;
 	const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
 	const TICK_MIN_PX = 44;
-	let view: [number, number] | null = null;
+	/** The zoomed km window; null = the mode's own window. */
+	export let view: [number, number] | null = null;
 	let drag: { x: number; k0: number; k1: number } | null = null;
 	// A new route drops the zoom; a corridor rebuilt for the same route (each
 	// route-stats chunk arriving) keeps it.

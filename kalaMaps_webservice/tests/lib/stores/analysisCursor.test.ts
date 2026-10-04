@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { get } from 'svelte/store';
-import { analysisCursor, driveCursor, releaseCursor, kmAtTs } from '$lib/stores/analysisCursor';
+import {
+	analysisCursor,
+	driveCursor,
+	releaseCursor,
+	kmAtTs,
+	tsAtKm
+} from '$lib/stores/analysisCursor';
 
 const TL = [
 	{ ts: 1000, km: 0 },
@@ -29,6 +35,17 @@ describe('kmAtTs', () => {
 
 	it('handles two fixes sharing a timestamp', () => {
 		expect(kmAtTs([{ ts: 5, km: 3 }, { ts: 5, km: 4 }], 5)).toBe(3);
+	});
+});
+
+describe('tsAtKm', () => {
+	it('inverts kmAtTs, linear between fixes, clamped', () => {
+		expect(tsAtKm(TL, 0.5)).toBe(1500);
+		expect(tsAtKm(TL, 1.5)).toBe(3000);
+		expect(tsAtKm(TL, -1)).toBe(1000);
+		expect(tsAtKm(TL, 9)).toBe(4000);
+		expect(tsAtKm([], 1)).toBeNull();
+		for (const ts of [1200, 2500, 3900]) expect(tsAtKm(TL, kmAtTs(TL, ts)!)).toBeCloseTo(ts);
 	});
 });
 

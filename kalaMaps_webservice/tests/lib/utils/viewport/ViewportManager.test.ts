@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
+import { updateURL } from '$lib/utils/viewStateUrl';
 import type { Map } from '$lib/types/mapbox';
 
 vi.mock('$lib/stores/shared', () => ({
@@ -9,10 +10,15 @@ vi.mock('$lib/stores/shared', () => ({
 	deviceData: { subscribe: vi.fn() }
 }));
 
+// viewStateStore holds what was last set; `get` reads it.
+const store = vi.hoisted(() => ({
+	value: { longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 } as Record<string, number>
+}));
+
 vi.mock('$lib/stores/viewState', () => ({
 	viewStateStore: {
 		subscribe: vi.fn(),
-		set: vi.fn(),
+		set: vi.fn((v: Record<string, number>) => (store.value = v)),
 		update: vi.fn()
 	}
 }));
@@ -26,7 +32,7 @@ vi.mock('$app/environment', () => ({
 }));
 
 vi.mock('svelte/store', () => ({
-	get: vi.fn(() => ({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 }))
+	get: vi.fn(() => store.value)
 }));
 
 class MockMap {
@@ -39,6 +45,7 @@ class MockMap {
 	getPitch = vi.fn(() => 0);
 	getBearing = vi.fn(() => 0);
 	jumpTo = vi.fn();
+	scrollZoom = { isActive: vi.fn(() => false) };
 	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
 	// 1 px = 0.001°, screen y grows southward
 	unproject = vi.fn(([x, y]: [number, number]) => ({ lng: x * 0.001, lat: -y * 0.001 }));
@@ -178,6 +185,73 @@ describe('ViewportManager Priority System', () => {
 		vi.advanceTimersByTime(2500);
 		expect(active()).toBe(true);
 
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	it('followNow drives the camera from the source in the calling frame', () => {
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		const jumpTo = vi.fn();
+		(mockMap as unknown as { jumpTo: typeof jumpTo }).jumpTo = jumpTo;
+		(mockMap as unknown as { getCanvas: () => object }).getCanvas = () => ({ clientHeight: 300 });
+		vi.useFakeTimers();
+		let ts = 0;
+		viewportManager.beginFollow(() => ({ latitude: 0, longitude: ts * 1e-6, speed: 0 }));
+		for (let i = 0; i < 30; i++) {
+			viewportManager.followNow();
+			vi.advanceTimersByTime(100);
+		}
+		ts = 1000;
+		viewportManager.followNow();
+		expect(jumpTo.mock.calls.at(-1)![0].center[0]).toBeCloseTo(0.001, 9);
+		viewportManager.endFollow();
+		const n = jumpTo.mock.calls.length;
+		viewportManager.followNow();
+		expect(jumpTo.mock.calls.length).toBe(n);
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	// In route analysis the chart press came 159 ms after the last
+	// wheel tick, inside the scroll zoom's finish. The first follow frame's jumpTo
+	// stopped the zoom, userInteractionEnded returned early (state FOLLOWING), and the
+	// recenter eased back to the zoom from before the wheel.
+	it('a follow begun during a scroll zoom keeps the zoom the gesture ends on', () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		const frame = (viewportManager as unknown as { followFrame: (t: object) => void }).followFrame.bind(
+			viewportManager
+		);
+		const active = () => (viewportManager as unknown as { followActive: boolean }).followActive;
+		const target = { latitude: 0.001, longitude: 0.001, speed: 0 };
+
+		// Wheel zoom-out from 10 to 6, still finishing; then the chart press.
+		viewportManager.userInteractionStarted();
+		mockMap.getZoom.mockReturnValue(6);
+		mockMap.scrollZoom.isActive.mockReturnValue(true);
+		viewportManager.beginFollow(() => target, undefined, true);
+
+		frame(target);
+		expect(mockMap.jumpTo).not.toHaveBeenCalled();
+
+		// zoomend
+		mockMap.scrollZoom.isActive.mockReturnValue(false);
+		viewportManager.userInteractionEnded();
+		expect(store.value.zoom).toBe(6);
+		expect(updateURL).not.toHaveBeenCalled();
+		expect(active()).toBe(true);
+
+		for (let i = 0; i < 15; i++) {
+			frame(target);
+			vi.advanceTimersByTime(100);
+		}
+		const zooms = mockMap.jumpTo.mock.calls
+			.map(([o]) => (o as { zoom?: number }).zoom)
+			.filter((z): z is number => z !== undefined);
+		expect(zooms.length).toBeGreaterThan(0);
+		for (const z of zooms) expect(z).toBeCloseTo(6, 6);
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 	});

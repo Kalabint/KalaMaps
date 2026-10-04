@@ -413,15 +413,27 @@ export async function resolvePrunedTier(
 export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	text: string,
 	params?: unknown[],
-	/** jit: false sets `jit = off` for this query only. */
-	opts: { jit?: boolean } = {}
+	/**
+	 * jit: false sets `jit = off` for this query only. signal: an abort cancels the
+	 * running statement on the server (pg_cancel_backend) and rejects with an AbortError;
+	 * without it a client gone away left the query running to its end.
+	 */
+	opts: { jit?: boolean; signal?: AbortSignal } = {}
 ): Promise<pg.QueryResult<R>> {
+	const { signal } = opts;
+	if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 	const pool = await getAppPool();
 	const client = await pool.connect();
+	const pid = (client as unknown as { processID: number }).processID;
+	const cancel = () => {
+		pool.query('SELECT pg_cancel_backend($1)', [pid]).catch(() => {});
+	};
+	signal?.addEventListener('abort', cancel, { once: true });
 	try {
-		await client.query('BEGIN');
-		await client.query("SET LOCAL statement_timeout = '30s'");
-		if (opts.jit === false) await client.query('SET LOCAL jit = off');
+		// One round trip: a simple query may carry several statements.
+		await client.query(
+			`BEGIN; SET LOCAL statement_timeout = '30s'${opts.jit === false ? '; SET LOCAL jit = off' : ''}`
+		);
 		// work_mem is no longer bumped per-query. It's a role-level default
 		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
 		// dedup sort inherits a budget large enough not to spill — and so does every
@@ -432,8 +444,10 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 		return r;
 	} catch (e) {
 		await client.query('ROLLBACK').catch(() => {});
+		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 		throw e;
 	} finally {
+		signal?.removeEventListener('abort', cancel);
 		client.release();
 	}
 }

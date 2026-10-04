@@ -164,7 +164,7 @@ Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_
 
 ## Reachability / Route ETA / Predict Path / Route Stats
 
-Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated.
+Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, the two halves of route-stats (`route-cells`, `cell-stats`), plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated. Proxy errors: an upstream non-2xx JSON body passes through with its own status; an unreachable or non-JSON upstream → 502.
 
 ### Reachability
 
@@ -197,6 +197,27 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 km route at fold), over-cap → 400. They bound one request's index-probe count (measured on `km_pruned`: 2576 fold cells → 668 ms, 3029 speed cells → 482 ms), not a known cliff.
 
+### Route Cells
+
+**Path:** `POST /api/route-cells` with `{coords: [[lon,lat],…]}` → `bp_route_stats.py`. The geometry half of route-stats, no database read: the same `unroll_route` (same distinct-cell sequence, bridging and `cum_km`) and the same speed-mode cap (`MAX_SPEED_CELLS`).
+
+**Response:** `{cells_total, positions: [{pos, cum_km, key}]}`. `key` = `"<res-12 H3 index as decimal integer>:<dbin_a>:<dbin_b>"`, where the two direction bins are the primary + secondary bins for the route bearing in that cell; it is the key `cell-stats` takes.
+
+**Errors:** 400 for non-JSON, fewer than 2 coords, a route with no cells (every step under 0.1 m, `Route too short`) or over the cap.
+
+The split exists because a (cell, direction pair) answer does not depend on the route that asked for it: a client holds distributions by key, asks this on every rebuild, and fetches only the keys it lacks from `cell-stats`.
+
+### Cell Stats
+
+**Path:** `POST /api/cell-stats` with `{keys: ["cell:dbin_a:dbin_b", …], hour?}` → `bp_route_stats.py`. The distribution half of route-stats, no geometry: the merged `km_h3_agg` speed t-digest per key, summed over the two direction bins (`t_digest_state IS NULL` rows excluded). `hour` is an integer 0–23 slicing `hour_of_day` (UTC); omitted = all hours.
+
+**Response:** `{edges, n_floor, requested, matched, stats: {<key>: {n, t, cdf, pooled?}}}`. `edges` are the CDF probe points (2 km/h steps, same as route-stats speed mode); `cdf[i]` is the merged CDF at `edges[i]`; `n_floor` = 10.
+
+- A key below `n_floor` in its own cell is re-read from its six ring-1 neighbours (same direction pair, floor `T4` in `stats.py`) and returned with `pooled: true`.
+- A key short in both is **absent** from `stats`. That is the `n_floor` cut; it is an answer in itself and a client can cache it like a hit.
+
+**Errors:** 400 for non-JSON, `keys` not a non-empty array, more than `MAX_SPEED_CELLS` keys, a key that is not three integers joined by `:`, or `hour` outside 0–23.
+
 ---
 
 ## Trip Replay
@@ -213,6 +234,153 @@ Returns ordered positions for one device over a time window, used by the replay 
 **Response:** JSON `{ metadata: { layer, detail, pointCount }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer.
 
 **Caching:** `Cache-Control: private, max-age=60`
+
+### Extent
+
+**Path:** `GET /api/trip-replay/{deviceId}/extent?at=&gap_s=&server=`, the `[from, to]` of the trip containing an instant; the point-route click names an instant, not a window.
+
+**Auth:** Same path as the track endpoint above: session + `authorizeDevices()`, 401 when authorisation fails, 403 when the device is not granted, `?server=` qualifies the device the same way.
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `at` | required | ISO 8601 instant; missing or unparsable → 400 |
+| `gap_s` | 900 | Silence in seconds that ends a trip; integer 1–21600, else 400 |
+| `server` | first authorised server carrying the id | Disambiguates the device |
+
+**Algorithm:** walks out from `at` over `km_pruned` at full detail (every `d_log2`) to the first gap longer than `gap_s` on each side. Full detail is the point: a parked device emits only dwell beads (`t_log2`), so it reads as the silence it is, whereas resolving the extent from an LOD tier would depend on how much ground the device covered. The scan opens at ±6 h around `at` and widens to ±24 h, then ±72 h, only while a side is unresolved (`EXTENT_SPAN_STEPS_H`, `storage/kalamapsDb.ts`). If `at` itself falls in a silence the SQL returns the run that ended before it; the route does not guard or flag this.
+
+**Response:** `{extent: {from, to, truncated}, stats, quality}`, `from`/`to` ISO 8601. `truncated: true` = the run was still going at the edge of the widest scan, so `[from, to]` is a floor. No fixes within ±6 h of `at` → `{extent: null, stats: null}` (no `quality` key). The totals ride along with the extent because anything measured off the drawn track changes with the zoom.
+
+- `stats` = `{points, distanceKm, durationS, movingS, maxKmh, avgKmh, avgMovingKmh}` over `[from, to]` inclusive at full detail, or `null` below 2 fixes. Distance is the chord sum over every kept row; `movingS` sums the gap ending at each fix at ≥ 3 km/h (no gap cap); `avgMovingKmh` = distance / `movingS`. `(0, 0)` rows are excluded.
+- `quality` = `{fixes, gaps, gapS, gapShare, longestGapS, scatterP90M, offsetP50M, offsetP90M}` (`storage/tripQuality.ts`), or `null` below 2 fixes. A gap is a step of at least 30 s and 10× the trip's median step that also covers at least 200 m; `gapShare` is the share of chord distance inside gaps (0–1). `scatterP90M` = p90 distance (m) of a fix from the chord of its neighbours, over steps of at most 5 s (null when none qualify). `offsetP50M`/`offsetP90M` = lateral distance (m) from the centroid of other traversals within about 25 m heading within ±30°, over a strided sample (target 200) of fixes above 20 km/h, needing at least 10 corridor points (null where no corridor is known). The corridor is built from every device's `km_pruned` rows, not only the caller's grants; only the aggregate distances leave the server. Warning thresholds are client-side (`src/lib/utils/tripQuality.ts`).
+
+**Caching:** none set, unlike the track endpoint.
+
+---
+
+## Other Endpoints
+
+All session-gated in `src/hooks.server.ts`: a request under `/api/` without a valid session gets `401 {"error":"session_expired"}`. Beyond that, each entry names its own authorisation. The same file gzips JSON responses when the client accepts it; `application/octet-stream` (Heat) is left as is.
+
+### Heat
+
+**Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs `/statistics/heat`. Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). One window per view, not tiles: each window reads its own margin.
+
+**Auth:** Session + `authorizeDevices()`. Differs from MVT in how `device_ids` resolves: only `serverId:deviceId` tokens count, bare ids are dropped, tokens outside the grant are silently dropped, and an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". A non-empty value with no parseable token → 401 (not 400).
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `device_ids` | none | CSV of `serverId:deviceId` |
+| `t_start`, `t_end` | required | ISO 8601, inclusive; unparsable or `t_start > t_end` → 400 |
+| `tier` | required | Integer `log2_m` of a `km_tiers` row (unknown → 400); reads `km_pruned` with `d_log2 >= tier`, so the page chooses the LOD |
+| `zr` | required | Raster zoom, fractional (device pixels), 0 to `Z_MAX` (`src/lib/utils/heatGrid.ts`) |
+| `x0`, `y0`, `w`, `h` | required | Integer pixel window on the grid at `zr`; `w`, `h` ≥ 1 and `w·h` ≤ 4096² else 400 `grid out of range` |
+| `maxGapS`, `maxKmh`, `stepX`, `stopMs`, `stopWinS`, `stopR`, `jitterM` | `HEAT_DEFAULTS` | Filter and jitter overrides, numbers ≥ 0 (else 400); other params ignored |
+
+**Filter and raster** (`src/lib/server/trackHeat.ts`, defaults and semantics in `HEAT_DEFAULTS` / `HeatSettings`):
+
+- An activity ends at a step with a gap over `maxGapS` (30 s) **plus the tier spacing at 1 m/s**, an implied speed over `maxKmh` (250), or a length over `stepX` (4) spacings, spacing = max(tier `distance_m`, `maxKmh`/3.6 m). The tier terms exist because a pruned step of D m takes D/v: a fixed 30 s would cut every walk at the coarse tiers.
+- Stop filter: once the velocity averaged over `stopWinS` (60 s) falls below `stopMs` (0.5 m/s), later points within `stopR` (30 m) of the stop point are dropped.
+- Jitter: a normal offset of sigma `jitterM` (2 m), drawn **per UTC day** (seeded by the day number), not per activity: an activity's first kept fix changes with tier and viewport, which moved the offset on every zoom.
+- Each activity is drawn as a Bresenham path between consecutive fixes, +1 per pixel, clipped to the window, so neighbouring windows draw the same global pixels without overlap.
+- Read margin: a segment crossing the window can start and end up to one maximum step outside it, so the `km_pruned` read box is padded by `ceil(stepX · max(tier distance_m, maxKmh/3.6) / metres-per-pixel)` px. `(0, 0)` rows are excluded. Runs through `kmQueryLong` (30 s statement timeout).
+
+**Response:** `Content-Type: application/octet-stream`. Body = zlib-deflated (`deflateSync`) little-endian `uint16` array of `w·h` counts, row-major from `(x0, y0)`, saturating at 65535. No `Content-Encoding` header is sent, so the client caches the compressed bytes and inflates when it composes. `Cache-Control: private, max-age=3600`.
+
+**`X-Heat-Stats`:** JSON `{activities, points, stopped, rows, marginPx, dbMs, decodeMs, rasterMs}`: activities drawn, points kept, points dropped by the stop filter, fixes read from `km_pruned` (margin included), the read margin in px, then wall-clock ms for the database read, the unpack + per-device time sort, and filter + jitter + raster.
+
+### Pulse
+
+**Path:** `GET /api/pulse?tz=&server=&device=&days=`, the activity summary behind `/statistics`. Reads `km_pruned` directly, not a day rollup: `km_day_log_dev1` covers one device only and no service writes it.
+
+**Auth:** Session; does **not** use `authorizeDevices()` and takes no `device_ids`. Scope = the caller's grants (`getUserDeviceRefs`, admins `getAllDeviceRefs`), narrowed by `server` / `device`, never widened. `device` outside the scope → 403. No grants, or an empty scope after `server` → 200 with empty `days`/`devices` and null `from`/`to`/`today` (`tz` is then literally `UTC` in the no-grants case).
+
+| Param | Default | Description |
+|-------|---------|-------------|
+| `tz` | server's own zone | IANA zone the day buckets are cut on; the client sends the browser's zone. An unknown name falls back to `UTC` silently |
+| `server` | all | Restrict scope to one `server_id` |
+| `device` | all in scope | `serverId:deviceId`, or a bare id (matches that id on every in-scope server). Present → `detail` is filled, for the first match only |
+| `days` | 7 | Local days ending today, clamped 1–31 (a cost bound, not a display preference); non-numeric → 7 |
+
+**Window:** `from` = local midnight of (today − (`days` − 1)), `to` = local midnight of tomorrow, exclusive, so today is whole. Neither bound is a "now" instant.
+
+**Response:** `{tz, from, to, today, days, devices, detail}`. `from`/`to` ISO 8601, `today` and `days[]` are `YYYY-MM-DD` labels in `tz`, oldest first. `devices` = `[{key, serverId, deviceId, byDay}]`, `key` = `serverId:deviceId` (a device id is unique only within a server, so rows are keyed on the pair). `byDay` rows: `{serverId, deviceId, day, distanceM, movingS, trips, rows, lastFixMs}`. Days without rows are absent from `byDay` but present in `days`.
+
+| Field | Meaning |
+|-------|---------|
+| `distanceM` | Chord sum over **every** `km_pruned` row, all tiers (decimation-independent, same figure as trip stats). Includes the chord across a silence; `movingS` does not |
+| `movingS` | Seconds of fix gaps shorter than 15 min that end at a fix of ≥ 3 km/h |
+| `trips` | Runs split at gaps over 15 min, counted on their **start** day. A run counts only if it covers ≥ 250 m or reaches ≥ 10 km/h; otherwise a stopped device's dwell beads would each count as a trip |
+| `rows` | `km_pruned` rows behind the day |
+| `lastFixMs` | Epoch ms of the day's newest fix |
+
+A segment (chord between consecutive fixes) belongs to the day of its **earlier** fix, so a late-evening trip's last stretch is not pushed into the next day.
+
+**`detail`** (only with `device`, else `null`): `{trips, series, speedBands, cellDiscovery, tail}`.
+
+- `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. `distanceM` includes the chord from the previous run's last fix to the trip's first fix.
+- `series`: `[[bucket start epoch ms, metres]]`, 5-minute buckets keyed on the segment's first fix; empty buckets are absent.
+- `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band.
+- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta cell-discovery worker; this route only reads it). The week is today and the six days before it.
+- `tail`: `[[epoch ms, lon, lat, km/h]]`, the stretch the pruner has not reached: the device's last `km_pruned` row followed by every non-spike `km_positions` row after it. Empty when that last pruned row is older than 2 h (`TAIL_MAX_H`).
+
+**Gotcha, day labels:** `day` is computed as `(fixtime AT TIME ZONE tz)::date` (`src/lib/server/storage/pulse.ts:106`) on the naive-UTC `fixtime`, while `from`/`to` are true local midnights. For a naive timestamp `AT TIME ZONE` reads it as local time in `tz`, so a fix close to local midnight can land on a different date than `((fixtime AT TIME ZONE 'UTC') AT TIME ZONE tz)::date` gives; measured on a literal and on recent `km_pruned` rows with `Europe/Zurich`. `km_device_hour_cells.day` is a UTC date and is compared against the local `today` label.
+
+### Live Bridge
+
+**Path:** `GET /api/live-bridge`, no parameters. The recent positions the map is blind to on load: newer than the pruned/MVT layer, older than the first live WebSocket frame. Seeds the client's live trail.
+
+**Auth:** Session + device filter through `allowedDeviceIds` (`src/lib/shared/relayDb.ts`: `km_device_access` allow minus block; admins unfiltered), the same resolver and filter as the WebSocket relay; not `authorizeDevices()`. The upstream Traccar is the viewer's login provenance (the enabled `km_connections` row whose `oidc_issuer` matches), else the sole enabled connection with a service token; with several and no match there is no upstream and the answer is `{positions: [], categories: {}}`. The service token never leaves the server.
+
+**Data:** fixed 10-minute window ending now (`BRIDGE_WINDOW_MIN`). Devices = the viewer's set ∩ `km_devices.last_fixtime` inside the window. `last_fixtime` is Traccar's `lastUpdate`, refreshed by the device poller (`src/lib/server/devicePoller.ts`, cadence `DEVICE_POLL_MS`), so the filter lags the live edge by up to that interval. Positions come **straight from Traccar** (`/positions?deviceId=&from=&to=`, bounded by `from`/`to`, never `limit`; read in batches of 8 devices), not from `km_positions`/`km_pruned`, so a loader/pruner gap cannot blank the trail. No database writes.
+
+**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed}`, `fixTime` as Traccar sends it, `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
+
+### Device Details
+
+**Path:** `GET /api/devices/details`, no parameters. Load-time snapshot of the live state the map sidebar shows beside the name. The WebSocket relay carries only changes, so a device silent for the whole session would otherwise stay blank; the client store merges this snapshot with the WebSocket patches.
+
+**Auth:** Session + `allowedDeviceIds`, upstream resolved as for Live Bridge (admins see every device Traccar returns, not just `km_devices` rows). No upstream → `{serverId: null, devices: []}`. The answer is tagged with `serverId` and the client applies it only to that server's devices.
+
+**Data:** two upstream reads with the service token: `/devices` (the registry) and `/positions` **with no parameters**, which is Traccar's latest-position-per-device read: one row per device, no `limit`, no range.
+
+**Response:** `{serverId, devices: [{deviceId, status, lastUpdate, uniqueId, phone, model, contact, category, battery, charging, supplyVolts, ignition}]}`. `status` = Traccar's, `unknown` when absent; `lastUpdate` ISO 8601 or null (Traccar's receive clock); the descriptive fields are passed through verbatim or null. From the last position's attributes: `battery` = `batteryLevel` (percent), `charging` = `charge`, `supplyVolts` = `power` (volts; for a hardwired Teltonika/OBD tracker this is the lead battery, whereas its own `battery` attribute is the backup cell), `ignition`; each null when absent or of the wrong type. An upstream failure degrades to an empty read (logged), not an error status: `/devices` failing yields `devices: []`, `/positions` failing yields null battery fields. No `Cache-Control`.
+
+### Device Coverage
+
+**Path:** `PUT /api/devices/{id}/coverage` with `{serverId, mode}`, `mode` ∈ `all` | `window` | `disabled`. `{id}` is the Traccar device id, an integer (else 400); `serverId` (the `km_connections` slug, string, required, else 400) qualifies it. The API for the coverage demand; replaces editing `km_devices` by hand.
+
+**Auth:** Session + `requireAdmin` (403 `Admin only`).
+
+| `mode` | `km_devices` effect |
+|--------|---------------------|
+| `all` | `disabled = false`, `coverage_window = NULL` (full history; triggers a full-history backfill) |
+| `window` | `disabled = false`, `coverage_window` = `loader.coverage_window_days` days (default 180), baked in at set time; changing the setting later does not touch devices already set |
+| `disabled` | `disabled = true`; `coverage_window` is left as it was |
+
+**Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
+
+### User Preferences
+
+**Path:** `PUT /api/user/prefs` with a JSON object of preferences; no GET (prefs arrive on the session user, and `normalizeUserPrefs` repairs stored unknown or invalid values to defaults).
+
+**Auth:** Session only, self-service by design: the user id comes from the session, never the request, so there is no cross-user write to authorise.
+
+**Merge:** partial. Known keys in the body are validated and merged into `km_users.prefs` with jsonb `||`, so a page writes only the key it owns. The merge is top-level: `mapDefault` is replaced whole, not deep-merged. Unknown keys are ignored.
+
+| Key | Accepts | Default | Meaning |
+|-----|---------|---------|---------|
+| `deviceSecondary` | `none`, `uniqueId`, `phone`, `model`, `contact`, `category` | `uniqueId` | Field on the second line of a sidebar device row |
+| `deviceBatteryText` | boolean | `true` | Numeric charge under the battery icon |
+| `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |
+| `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
+| `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
+
+`USER_PREFS_GUARDS` in `src/lib/userPrefs.ts` is the single statement of what is valid: this endpoint rejects with it and renders repair with it.
+
+**Response:** 200 with the full normalised prefs object after the merge. 400: body not parseable JSON (`Body must be a JSON object of preferences`), a known key with an invalid value (`Invalid <key>: <value>`, first failing key in registry order), or no known key (`No known preference in body`). A truthy non-object JSON body (a number, a non-empty string, `true`) is not guarded: the key scan throws and the route answers 500.
+
+**Gotcha:** `mapDefault`, and `deviceSecondary` when Traccar holds a field this build can show, are rewritten from the user's Traccar record on OIDC login (`routes/auth/callback/+server.ts`) and on connection Sync (`lib/server/users.ts`); Traccar wins, so a PUT of those can be overwritten.
 
 ---
 

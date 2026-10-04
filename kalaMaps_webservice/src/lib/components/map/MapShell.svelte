@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
@@ -21,7 +21,8 @@
 		insetBottom = 0,
 		insetTop = 0,
 		insetLeft = 0,
-		background
+		background,
+		buildings3d = true
 	}: {
 		initialViewState: ViewInit;
 		/** Called once the map is ready. Return a cleanup fn that runs on destroy. */
@@ -38,15 +39,37 @@
 		/** CSS background of the map container: shows where the canvas is transparent,
 		 * before the style draws and after a canvas resize. */
 		background?: string;
+		/** The basemap's extruded buildings (building-3d, from z14). Off where a
+		 * page's own layer would fight them for the same pixels. */
+		buildings3d?: boolean;
 	} = $props();
 
 	let mapContainer: HTMLDivElement;
 	let map = $state<maplibregl.Map | null>(null);
 	let mapReadyCleanup: (() => void) | null = null;
+	let firstSize: ResizeObserver | null = null;
 
 	onMount(() => {
 		const m = createKalaMap(mapContainer, initialViewState);
 		m.on('load', () => m.resize());
+		if (!buildings3d) {
+			m.on('style.load', () => {
+				if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', 'none');
+			});
+		}
+		// MapLibre skips the first size its ResizeObserver reports. The insets
+		// reach the container after the map is made, so that first report is the
+		// inset size, and the map kept the full-window size and centre until the
+		// resize on 'load', which waits for every source (the heat tiles among
+		// them). This observer takes that first report. Not an $effect: resize()
+		// fires the move events, and every state their handlers read would become
+		// a dependency, resizing (and so ending a drag) on each move.
+		firstSize = new ResizeObserver(() => {
+			firstSize?.disconnect();
+			firstSize = null;
+			m.resize();
+		});
+		firstSize.observe(mapContainer);
 		map = m;
 		// Verification hook: headless checks (puppeteer) read camera
 		// state through this handle; nothing in the app itself uses it.
@@ -56,9 +79,42 @@
 	});
 
 	onDestroy(() => {
+		firstSize?.disconnect();
 		mapReadyCleanup?.();
 		map?.remove();
 		map = null;
+	});
+
+	// A changed inset moves one edge of the map (a panel hidden, the rail
+	// folded, the dock dragged). The engine keeps the centre through the resize,
+	// which slides the whole picture by half the change; panning by that half
+	// keeps what is on screen where it was. The resize clears the canvas and
+	// draws the next frame, so the redraw on it skips one blank frame. Before
+	// the style has loaded nothing is drawn: the first layout keeps the initial
+	// camera centred. A camera already moving (a gesture, an animation) is left
+	// to it.
+	let styleLoaded = false;
+	let lastInset: [number, number, number] | null = null;
+	$effect(() => {
+		const inset: [number, number, number] = [insetTop, insetLeft, insetBottom];
+		const prev = lastInset;
+		lastInset = inset;
+		const m = map;
+		if (!m) return;
+		if (!styleLoaded) {
+			m.once('style.load', () => (styleLoaded = true));
+			return;
+		}
+		if (!prev || m.isMoving()) return;
+		const dx = (inset[1] - prev[1]) / 2;
+		const dy = (inset[0] - prev[0] - (inset[2] - prev[2])) / 2;
+		if (!dx && !dy) return;
+		// panBy fires the move events now: untracked, so what their handlers read
+		// does not become a dependency of this effect (see the observer in onMount).
+		untrack(() => {
+			m.panBy([dx, dy], { duration: 0 });
+			m.once('resize', () => m.redraw());
+		});
 	});
 </script>
 

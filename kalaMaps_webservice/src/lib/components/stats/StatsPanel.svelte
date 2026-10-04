@@ -8,7 +8,8 @@
 	let { children }: { children: Snippet } = $props();
 </script>
 
-<div class="sp">{@render children()}</div>
+<!-- km-scroll (app.css): the shared scrollbar, for when this scrolls on a phone. -->
+<div class="sp km-scroll">{@render children()}</div>
 
 <style>
 	.sp {
