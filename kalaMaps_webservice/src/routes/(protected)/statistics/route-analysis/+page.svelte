@@ -1049,17 +1049,11 @@
 			{:else if src === 'route' && !$routeInfo.length}
 				<span class="fhint">Click the map to set the start, then the end.</span>
 			{/if}
-			<!-- Phone: the trip card rides in the band. -->
-			{#if src === 'device' && !$isMobile}<PointRoutePanel
-					devices={visibleDevices}
-					inline
-					expandable
-					expanded
-				/>{/if}
 			{#if src === 'route' && !$isMobile}<RouteInfoPanel inline />{/if}
 		</div>
-		<!-- Docked edge to edge, as in the map sidebar. -->
 		{#if src === 'device'}
+			<TrackRange bind:t_start bind:t_end />
+			<!-- Docked edge to edge, as in the map sidebar. -->
 			<DevicePanel
 				devices={visibleDevices}
 				serverNames={data.serverNames ?? {}}
@@ -1070,7 +1064,10 @@
 				on:setAll={selectAll}
 				on:setNone={() => selectedDevices.clear()}
 			/>
-			<TrackRange bind:t_start bind:t_end />
+			<!-- Phone: the trip card rides in the band. -->
+			{#if !$isMobile}<div class="cp-card">
+					<PointRoutePanel devices={visibleDevices} inline expandable expanded />
+				</div>{/if}
 		{/if}
 	</StatsPanel>
 {/snippet}
@@ -1286,6 +1283,14 @@
 	}
 	.cp-head .fhint {
 		padding: 0;
+	}
+	/* Under the device list; no height when there is no trip. */
+	.cp-card {
+		flex: none;
+		padding: 0 14px;
+	}
+	.cp-card > :global(.pr-panel) {
+		margin-top: 14px;
 	}
 	@media (max-width: 1023px) {
 		.cp-head {
