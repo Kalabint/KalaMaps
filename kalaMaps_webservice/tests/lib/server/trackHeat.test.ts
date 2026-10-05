@@ -6,23 +6,32 @@ import { HEAT_DEFAULTS } from '$lib/utils/heatGrid';
 const acts = (fixes: Fix[], servedM: number) =>
 	renderCounts([fixes], { zr: 10, x0: 0, y0: 0, w: 4, h: 4 }, HEAT_DEFAULTS, servedM).stats.activities;
 
-/** Fixes heading north from lat 47 at `ms` metres per step, `s` seconds apart. */
-function track(steps: [ms: number, s: number][]): Fix[] {
+/** Fixes from lat 47, each step `m` metres north (or `east` metres east), `s` seconds apart. */
+function track(steps: [m: number, s: number, east?: number][]): Fix[] {
 	const out: Fix[] = [{ t: 1_700_000_000, lng: 8, lat: 47 }];
-	for (const [m, s] of steps) {
+	for (const [m, s, east = 0] of steps) {
 		const p = out[out.length - 1];
-		out.push({ t: p.t + s, lng: 8, lat: p.lat + m / 111_320 });
+		out.push({ t: p.t + s, lng: p.lng + east / (111_320 * Math.cos((47 * Math.PI) / 180)), lat: p.lat + m / 111_320 });
 	}
 	return out;
 }
 const repeat = (n: number, step: [number, number]): [number, number][] => Array.from({ length: n }, () => step);
 
 describe('activities: the same rule at every tier', () => {
-	it('leaves a 60 s silence over 1 km open zoomed in and bridges it zoomed out', () => {
-		// 1 Hz at 20 m/s, a 60 s silence covering 1,000 m, then 1 Hz again (a tunnel)
-		const t = track([...repeat(30, [20, 1]), [1000, 60], ...repeat(30, [20, 1])]);
+	it('leaves a turning 60 s silence over 1 km open zoomed in and bridges it zoomed out', () => {
+		// 1 Hz north at 20 m/s, a 60 s silence 1,000 m east, then north again
+		const t = track([...repeat(30, [20, 1]), [0, 60, 1000], ...repeat(30, [20, 1])]);
 		expect(acts(t, 8)).toBe(2);
 		expect(acts(t, 512)).toBe(1);
+	});
+
+	it('connects a silence the motion carries straight across, zoomed in too', () => {
+		// 1 Hz at 10 m/s, a 60 s silence over 600 m on the same heading (a ferry)
+		expect(acts(track([...repeat(10, [10, 1]), [600, 60], ...repeat(10, [10, 1])]), 8)).toBe(1);
+	});
+
+	it('does not connect a silence the device stood still beside', () => {
+		expect(acts(track([...repeat(10, [0.2, 1]), [600, 60], ...repeat(10, [0.2, 1])]), 8)).toBe(2);
 	});
 
 	it('keeps a regular sparse logger: 600 m every 60 s', () => {
