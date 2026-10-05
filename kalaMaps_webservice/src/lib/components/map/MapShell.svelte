@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy, untrack } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
@@ -49,8 +49,10 @@
 	let mapReadyCleanup: (() => void) | null = null;
 	let firstSize: ResizeObserver | null = null;
 
-	onMount(() => {
-		const m = createKalaMap(mapContainer, initialViewState);
+	onMount(() => build(initialViewState));
+
+	function build(view: ViewInit): void {
+		const m = createKalaMap(mapContainer, view);
 		m.on('load', () => m.resize());
 		if (!buildings3d) {
 			m.on('style.load', () => {
@@ -74,9 +76,37 @@
 		// Verification hook: headless checks (puppeteer) read camera
 		// state through this handle; nothing in the app itself uses it.
 		(window as unknown as Record<string, unknown>).__kalaMap = m;
+		// A GPU process crash (a phone's browser in the background) loses the WebGL
+		// context. MapLibre 3.6.2 rebuilds its painter on the restore but not the
+		// tiles' buffers, and deck.gl not at all: the map stayed blank. The map is
+		// made again where it was, and every page sets itself up on it as on a load.
+		m.on('webglcontextrestored', () => void revive(m));
 		const result = onmapready?.(m, mapContainer);
 		if (typeof result === 'function') mapReadyCleanup = result;
-	});
+	}
+
+	async function revive(old: maplibregl.Map): Promise<void> {
+		if (map !== old) return;
+		const c = old.getCenter();
+		const view = {
+			longitude: c.lng,
+			latitude: c.lat,
+			zoom: old.getZoom(),
+			pitch: old.getPitch(),
+			bearing: old.getBearing()
+		};
+		// The overlays (deck.gl) leave while the old map still holds their controls.
+		map = null;
+		await tick();
+		firstSize?.disconnect();
+		firstSize = null;
+		mapReadyCleanup?.();
+		mapReadyCleanup = null;
+		old.remove();
+		styleLoaded = false;
+		lastInset = null;
+		build(view);
+	}
 
 	onDestroy(() => {
 		firstSize?.disconnect();
