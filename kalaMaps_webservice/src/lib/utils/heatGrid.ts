@@ -15,8 +15,9 @@ export interface HeatSettings {
 	maxKmh: number;
 	/**
 	 * A step longer than this many spacings ends the activity. The spacing is
-	 * the served tier's, floored at one raw ~1 Hz second at max km/h (69 m at
-	 * 250): at the 8 m tier a 33 m motorway step is a genuine fix-to-fix step.
+	 * the served tier's, floored at 69 m (one raw ~1 Hz second at 250 km/h): at
+	 * the 8 m tier a 33 m motorway step is a genuine fix-to-fix step. The floor is
+	 * fixed, not maxKmh's: tied to it, 130 km/h cut 200 m ferry steps.
 	 */
 	stepX: number;
 	/** Time-averaged velocity (m/s) below which the track counts as stopped. */

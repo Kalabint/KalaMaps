@@ -260,7 +260,10 @@ export function renderCounts(
 	return { counts: acc, stats: { activities: nAct, points: nPts, stopped: nStop } };
 }
 
+/** The spacing floor of the step limit, m: one raw ~1 Hz second at 250 km/h (HeatSettings.stepX). */
+const STEP_FLOOR_M = 250 / 3.6;
+
 /** The longest step `activities` keeps, m: also the read margin a tile needs. */
 export function maxStepM(s: HeatSettings, servedM: number): number {
-	return s.stepX * Math.max(servedM, s.maxKmh / 3.6);
+	return s.stepX * Math.max(servedM, STEP_FLOOR_M);
 }
