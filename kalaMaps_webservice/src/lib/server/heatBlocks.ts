@@ -36,9 +36,18 @@ type ReadStats = HeatStats & { rows: number; dbMs: number; decodeMs: number; ras
 
 const cache = blobCache({ mb: Number(process.env.HEAT_CACHE_MB ?? 128) });
 
-/** The read margin, px: a segment crossing the window can end one maximum step outside it. */
+/**
+ * The least read margin, m. A step crossing the window can end far outside it, and
+ * activities() judges a long step by the steps beside it: with only the tier's step
+ * limit (278 m at the finest), a ferry's 60 s steps of 500-650 m arrived alone in a
+ * zoom 17-19 block and were cut. Measured at Zurich HB, every device, all
+ * time, finest tier: a +-0.32 km box 18,061 rows in 46 ms, +-1.52 km 54,837 in 65 ms.
+ */
+const MIN_MARGIN_M = 1500;
+
+/** The read margin, px: the longest step drawn at the tier, and at least MIN_MARGIN_M. */
 export function heatMargin(q: HeatQuery): number {
-	return Math.ceil(maxStepM(q.s, q.tier.distanceM) / gridMpp(q.g));
+	return Math.ceil(Math.max(maxStepM(q.s, q.tier.distanceM), MIN_MARGIN_M) / gridMpp(q.g));
 }
 
 const SHORT_MS = 32 * 86_400_000;
