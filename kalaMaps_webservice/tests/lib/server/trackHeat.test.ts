@@ -52,9 +52,12 @@ describe('activities: the same rule at every tier', () => {
 		expect(acts(t, 8)).toBe(2);
 	});
 
-	it('does not carry a straight silence beyond 4 km', () => {
-		// 1 Hz at 30 m/s, a 200 s silence over 6 km on the same heading
-		expect(acts(track([...repeat(10, [30, 1]), [6000, 200], ...repeat(10, [30, 1])]), 8)).toBe(2);
+	it('carries a straight silence across further the further out', () => {
+		// 1 Hz at 30 m/s, a 100 s silence over 3 km on the same heading: 4 step limits
+		// are 1.1 km at the 8 m tier and 4.1 km at the 256 m tier
+		const t = track([...repeat(10, [30, 1]), [3000, 100], ...repeat(10, [30, 1])]);
+		expect(acts(t, 8)).toBe(2);
+		expect(acts(t, 256)).toBe(1);
 	});
 
 	it('does not draw a lone long step: two fixes 50 km apart, no cadence beside it', () => {

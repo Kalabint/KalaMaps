@@ -61,13 +61,12 @@ const turn = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
 /**
  * Does the motion carry straight across the step p[i-1] -> p[i] (d m, dt s)? The
  * steps before and after it agree on speed (x0.5..1.5) and heading (within 30
- * degrees), and it lasts at most 5 min and 4 km: a motorway tunnel's silence is
- * 151 s over 3.3 km, a ferry crossing's longest 271 s over 3.8 km. At 10 min and
- * 20 km, 1 Hz tracks around Zurich drew 520 chords over 1,436 km at z11, straight
- * across curved lines. A device standing on either side does not carry.
+ * degrees), it lasts at most 5 min (a tunnel's silence is 151 s, a
+ * ferry's longest 271 s) and spans at most bridgeM, which scales with the
+ * zoom. A device standing on either side does not carry.
  */
-function continues(p: Fix[], i: number, d: number, dt: number): boolean {
-	if (i < 2 || i + 1 >= p.length || dt > 300 || d > 4000) return false;
+function continues(p: Fix[], i: number, d: number, dt: number, bridgeM: number): boolean {
+	if (i < 2 || i + 1 >= p.length || dt > 300 || d > bridgeM) return false;
 	const [a, b, c, e] = [p[i - 2], p[i - 1], p[i], p[i + 1]];
 	const v = d / dt;
 	const vb = metres(a, b) / (b.t - a.t);
@@ -89,13 +88,19 @@ const CADENCE_MAX_S = 60;
  * time gap, so further out larger gaps close; longer is drawn only at the track's
  * cadence, no longer in time than maxGapS or 3 x the shorter step beside it when
  * that is a logger's cadence (CADENCE_MAX_S), not a gap of its own.
- * Anything else is a gap and stays open, no line across it at any zoom, unless the
- * motion carries straight across (continues): a ferry's or a tunnel's silence. The old fixed limits (30 s + the spacing at 1 m/s, stepX
+ * Anything else is a gap and stays open, unless the motion carries straight across
+ * (continues): a ferry's or a tunnel's silence, up to bridgeM. The old fixed limits (30 s + the spacing at 1 m/s, stepX
  * spacings) cut sparse loggers zoomed in and walks zoomed out: 24 % of 994 OSM
  * route pieces and 15 % of device-days vanished at some zoom.
  * A fix at the previous one's time is skipped, not a cut.
  */
-function activities(pos: Fix[], maxGapS: number, maxKmh: number, maxStepM: number): Fix[][] {
+function activities(
+	pos: Fix[],
+	maxGapS: number,
+	maxKmh: number,
+	maxStepM: number,
+	bridgeM: number
+): Fix[][] {
 	const p: Fix[] = [];
 	for (const f of pos) if (!p.length || f.t > p[p.length - 1].t) p.push(f);
 	const out: Fix[][] = [];
@@ -110,7 +115,10 @@ function activities(pos: Fix[], maxGapS: number, maxKmh: number, maxStepM: numbe
 				i + 1 < p.length ? p[i + 1].t - p[i].t : Infinity
 			);
 			const allowedS = cadence <= CADENCE_MAX_S ? Math.max(maxGapS, 3 * cadence) : maxGapS;
-			if ((d / dt) * 3.6 > maxKmh || (d > maxStepM && dt > allowedS && !continues(p, i, d, dt))) {
+			if (
+				(d / dt) * 3.6 > maxKmh ||
+				(d > maxStepM && dt > allowedS && !continues(p, i, d, dt, bridgeM))
+			) {
 				if (cur.length > 1) out.push(cur);
 				cur = [];
 			}
@@ -275,7 +283,8 @@ export function renderCounts(
 	let jy = 0;
 
 	for (const pos of tracks) {
-		for (const act of activities(pos, s.maxGapS, s.maxKmh, maxStepM(s, servedM))) {
+		const acts = activities(pos, s.maxGapS, s.maxKmh, maxStepM(s, servedM), bridgeM(s, servedM));
+		for (const act of acts) {
 			const kept = dropStops(act, s.stopMs, s.stopWinS, s.stopR);
 			nStop += act.length - kept.length;
 			if (kept.length < 2) continue;
@@ -315,7 +324,17 @@ export function renderCounts(
 /** The spacing floor of the step limit, m: one raw ~1 Hz second at 250 km/h (HeatSettings.stepX). */
 const STEP_FLOOR_M = 250 / 3.6;
 
-/** The longest step `activities` keeps, m: also the read margin a tile needs. */
+/** The longest step `activities` keeps whatever its time gap, m. */
 export function maxStepM(s: HeatSettings, servedM: number): number {
 	return s.stepX * Math.max(servedM, STEP_FLOOR_M);
+}
+
+/**
+ * The longest silence `continues` closes, m: 4 x maxStepM (about 16 px), so it grows
+ * on zoom-out and shrinks on zoom-in. Fixed in metres it drew chords across curved
+ * lines: at 20 km 520 of them over 1,436 km at z11 around Zurich, at 4 km still some
+ * at z13.
+ */
+export function bridgeM(s: HeatSettings, servedM: number): number {
+	return 4 * maxStepM(s, servedM);
 }

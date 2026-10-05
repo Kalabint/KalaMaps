@@ -16,7 +16,8 @@ export interface HeatSettings {
 	/**
 	 * A step up to this many spacings (about 4 px) is drawn whatever its time gap,
 	 * so further out larger gaps close; a longer one only at the track's cadence
-	 * (maxGapS). The spacing is the served tier's, floored at 69 m (one raw ~1 Hz
+	 * (maxGapS), or across a silence the motion carries straight over up to 4 times
+	 * this. The spacing is the served tier's, floored at 69 m (one raw ~1 Hz
 	 * second at 250 km/h): at the 8 m tier a 33 m motorway step is a real
 	 * fix-to-fix step. The floor is fixed, not maxKmh's: tied to it, 130 km/h cut
 	 * 200 m ferry steps.

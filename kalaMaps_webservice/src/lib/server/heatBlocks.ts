@@ -15,7 +15,7 @@ import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import type { Tier } from '$lib/server/tiers';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { gridMpp, unmerc, worldPx, type HeatGrid, type HeatSettings } from '$lib/utils/heatGrid';
-import { maxStepM, renderCounts, type Fix, type HeatStats } from '$lib/server/trackHeat';
+import { bridgeM, maxStepM, renderCounts, type Fix, type HeatStats } from '$lib/server/trackHeat';
 import { blobCache } from '$lib/server/cache/blobCache';
 import { FINAL_AFTER_MS } from '$lib/server/cache/historyChanges';
 
@@ -45,9 +45,13 @@ const cache = blobCache({ mb: Number(process.env.HEAT_CACHE_MB ?? 128) });
  */
 const MIN_MARGIN_M = 1500;
 
-/** The read margin, px: the longest step drawn at the tier, and at least MIN_MARGIN_M. */
+/**
+ * The read margin, px: the longest silence bridged at the tier and one step beside
+ * it, which judges it; at least MIN_MARGIN_M.
+ */
 export function heatMargin(q: HeatQuery): number {
-	return Math.ceil(Math.max(maxStepM(q.s, q.tier.distanceM), MIN_MARGIN_M) / gridMpp(q.g));
+	const m = bridgeM(q.s, q.tier.distanceM) + maxStepM(q.s, q.tier.distanceM);
+	return Math.ceil(Math.max(m, MIN_MARGIN_M) / gridMpp(q.g));
 }
 
 const SHORT_MS = 32 * 86_400_000;
