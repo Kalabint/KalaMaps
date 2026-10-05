@@ -3,10 +3,10 @@
  * "Building the Global Heatmap"), steps 1-3 server-side per tile; 4-5 run on
  * the client over the assembled view (lib/utils/heatColor.ts).
  *
- *   1. filter   an activity ends where the step gap exceeds `maxGapS`, the
- *               implied speed exceeds `maxKmh` (the H3 move gate, 30 s /
- *               250 km/h, ingestor.sql:43), or the step exceeds `stepX`
- *               spacings. Stopped points are dropped: once the time-averaged
+ *   1. filter   an activity ends at a jump (faster than `maxKmh`) or at a gap: a
+ *               step longer than `stepX` spacings off the track's cadence
+ *               (`maxGapS`). The same rule at every tier, so a line loses detail
+ *               on zoom-out but never vanishes (activities). Stopped points are dropped: once the time-averaged
  *               velocity over the window falls below the stop speed, following
  *               points are skipped until the track leaves the stop radius
  *   2. jitter   a normal offset against road-snapped GPS piling into one-pixel
@@ -50,20 +50,38 @@ function metres(a: Fix, b: Fix): number {
 
 // ── 1. Filter ────────────────────────────────────────────────────────────────
 
+/**
+ * A track's activities. Per step, the same at every tier: faster than maxKmh is a
+ * jump and cuts; up to maxStepM (stepX spacings, about 4 px) is drawn whatever its
+ * time gap, so further out larger gaps close; longer is drawn only at the track's
+ * cadence, no longer in time than maxGapS or 3 x the shorter step beside it.
+ * Anything else is a gap (a tunnel, tracking off) and stays open: no line across
+ * it at any zoom. The old fixed limits (30 s + the spacing at 1 m/s, stepX
+ * spacings) cut sparse loggers zoomed in and walks zoomed out: 24 % of 994 OSM
+ * route pieces and 15 % of device-days vanished at some zoom.
+ * A fix at the previous one's time is skipped, not a cut.
+ */
 function activities(pos: Fix[], maxGapS: number, maxKmh: number, maxStepM: number): Fix[][] {
+	const p: Fix[] = [];
+	for (const f of pos) if (!p.length || f.t > p[p.length - 1].t) p.push(f);
 	const out: Fix[][] = [];
 	let cur: Fix[] = [];
-	for (let i = 0; i < pos.length; i++) {
+	for (let i = 0; i < p.length; i++) {
 		if (i > 0) {
-			const dt = pos[i].t - pos[i - 1].t;
-			const d = metres(pos[i - 1], pos[i]);
-			const kmh = dt > 0 ? (d / dt) * 3.6 : Infinity;
-			if (dt > maxGapS || kmh > maxKmh || d > maxStepM) {
+			const dt = p[i].t - p[i - 1].t;
+			const d = metres(p[i - 1], p[i]);
+			// The track's cadence here: the shorter step beside this one, if any.
+			const cadence = Math.min(
+				i > 1 ? p[i - 1].t - p[i - 2].t : Infinity,
+				i + 1 < p.length ? p[i + 1].t - p[i].t : Infinity
+			);
+			const allowedS = Number.isFinite(cadence) ? Math.max(maxGapS, 3 * cadence) : maxGapS;
+			if ((d / dt) * 3.6 > maxKmh || (d > maxStepM && dt > allowedS)) {
 				if (cur.length > 1) out.push(cur);
 				cur = [];
 			}
 		}
-		cur.push(pos[i]);
+		cur.push(p[i]);
 	}
 	if (cur.length > 1) out.push(cur);
 	return out;
@@ -198,8 +216,8 @@ function line(
 /**
  * Line counts for one grid window (a tile). tracks: each device's fixes in time
  * order, read with enough margin that every segment crossing the window has
- * both ends; servedM: the tier spacing they were read at, which scales the gap
- * and step rules. Each segment is clipped to the window, so neighbouring tiles
+ * both ends; servedM: the tier spacing they were read at, which scales the
+ * size a gap is bridged at. Each segment is clipped to the window, so neighbouring tiles
  * draw the same global pixels without overlap.
  */
 export function renderCounts(
@@ -223,7 +241,7 @@ export function renderCounts(
 	let jy = 0;
 
 	for (const pos of tracks) {
-		for (const act of activities(pos, s.maxGapS + servedM, s.maxKmh, maxStepM(s, servedM))) {
+		for (const act of activities(pos, s.maxGapS, s.maxKmh, maxStepM(s, servedM))) {
 			const kept = dropStops(act, s.stopMs, s.stopWinS, s.stopR);
 			nStop += act.length - kept.length;
 			if (kept.length < 2) continue;
