@@ -61,12 +61,13 @@ const turn = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
 /**
  * Does the motion carry straight across the step p[i-1] -> p[i] (d m, dt s)? The
  * steps before and after it agree on speed (x0.5..1.5) and heading (within 30
- * degrees), and it lasts at most 10 min and 20 km (tunnels and the
- * ferry's silences sit far below; a consistent hour-long silence spans 44 km of
- * road that is not straight). A device standing on either side does not carry.
+ * degrees), and it lasts at most 5 min and 4 km: a motorway tunnel's silence is
+ * 151 s over 3.3 km, a ferry crossing's longest 271 s over 3.8 km. At 10 min and
+ * 20 km, 1 Hz tracks around Zurich drew 520 chords over 1,436 km at z11, straight
+ * across curved lines. A device standing on either side does not carry.
  */
 function continues(p: Fix[], i: number, d: number, dt: number): boolean {
-	if (i < 2 || i + 1 >= p.length || dt > 600 || d > 20_000) return false;
+	if (i < 2 || i + 1 >= p.length || dt > 300 || d > 4000) return false;
 	const [a, b, c, e] = [p[i - 2], p[i - 1], p[i], p[i + 1]];
 	const v = d / dt;
 	const vb = metres(a, b) / (b.t - a.t);
@@ -77,10 +78,17 @@ function continues(p: Fix[], i: number, d: number, dt: number): boolean {
 }
 
 /**
+ * The sparsest logger cadence, s: a ferry's and sparse OSM traces' 60 s.
+ * Uncapped, an 8 h gap beside a step let it span 82 min: 50 km chords.
+ */
+const CADENCE_MAX_S = 60;
+
+/**
  * A track's activities. Per step, the same at every tier: faster than maxKmh is a
  * jump and cuts; up to maxStepM (stepX spacings, about 4 px) is drawn whatever its
  * time gap, so further out larger gaps close; longer is drawn only at the track's
- * cadence, no longer in time than maxGapS or 3 x the shorter step beside it.
+ * cadence, no longer in time than maxGapS or 3 x the shorter step beside it when
+ * that is a logger's cadence (CADENCE_MAX_S), not a gap of its own.
  * Anything else is a gap and stays open, no line across it at any zoom, unless the
  * motion carries straight across (continues): a ferry's or a tunnel's silence. The old fixed limits (30 s + the spacing at 1 m/s, stepX
  * spacings) cut sparse loggers zoomed in and walks zoomed out: 24 % of 994 OSM
@@ -101,7 +109,7 @@ function activities(pos: Fix[], maxGapS: number, maxKmh: number, maxStepM: numbe
 				i > 1 ? p[i - 1].t - p[i - 2].t : Infinity,
 				i + 1 < p.length ? p[i + 1].t - p[i].t : Infinity
 			);
-			const allowedS = Number.isFinite(cadence) ? Math.max(maxGapS, 3 * cadence) : maxGapS;
+			const allowedS = cadence <= CADENCE_MAX_S ? Math.max(maxGapS, 3 * cadence) : maxGapS;
 			if ((d / dt) * 3.6 > maxKmh || (d > maxStepM && dt > allowedS && !continues(p, i, d, dt))) {
 				if (cur.length > 1) out.push(cur);
 				cur = [];

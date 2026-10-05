@@ -46,6 +46,17 @@ describe('activities: the same rule at every tier', () => {
 		expect(acts(track([...repeat(10, [20, 1]), [2000, 1], ...repeat(10, [20, 1])]), 512)).toBe(2);
 	});
 
+	it('does not take a gap beside a step for its cadence', () => {
+		// 1 Hz, standing through an 8 h gap, 6 km in 10 min, another 8 h gap: no cadence for the 6 km
+		const t = track([...repeat(10, [20, 1]), [0, 8 * 3600], [6000, 600], [0, 8 * 3600], ...repeat(10, [20, 1])]);
+		expect(acts(t, 8)).toBe(2);
+	});
+
+	it('does not carry a straight silence beyond 4 km', () => {
+		// 1 Hz at 30 m/s, a 200 s silence over 6 km on the same heading
+		expect(acts(track([...repeat(10, [30, 1]), [6000, 200], ...repeat(10, [30, 1])]), 8)).toBe(2);
+	});
+
 	it('does not draw a lone long step: two fixes 50 km apart, no cadence beside it', () => {
 		expect(acts(track([[50_000, 3600]]), 8)).toBe(0);
 	});
