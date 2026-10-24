@@ -136,7 +136,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |
 | `accel_thresh` | 2.5 | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares |
 
-**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the fix count (sufficiency gate); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
+**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the contribution count (sufficiency gate; not a fix count, see [n/t weighting](design/h3-light-heavy-mode.html)); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
 
 **Data source selection:**
 
@@ -412,7 +412,7 @@ Schema in `src/lib/server/storage/kalamapsDb.ts`, which also owns the auth table
 
 ### H3 statistics (ingestor)
 
-Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = fix count (the sufficiency gate), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells cap Δt at 300 s in the start cell. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
+Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell/gap segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells cap Δt at 300 s in the start cell. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
 
 | Table | Grain |
 |-------|-------|
