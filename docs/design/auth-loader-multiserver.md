@@ -6,7 +6,7 @@ nav_order: 5
 
 # Auth / Loader-Credential / Multi-Server-Keying decisions
 
-> **Status:** mostly BUILT, WS relay decoupled (step 10,
+> **Status (2026-07-10):** mostly BUILT, WS relay decoupled (step 10,
 > km_session + service token), loader reads `km_connections`, multi-server
 > keying committed. Step 9 (OIDC env→DB): the DB-read path is built and live
 > (`resolveOidcConfig` reads `km_connections` first); only the env fallback
@@ -20,8 +20,8 @@ nav_order: 5
 
 Consolidated decision record with reasoning and conclusions. Scope: identity &
 access, OIDC + per-server credential storage, the loader's Traccar credential,
-and `km_positions` multi-server keying. Everything is dev-stage and freely
-mutable; no shipped/frozen code or data constrains these choices.
+and `km_positions` multi-server keying. These choices were made at dev stage;
+the code now runs on prod, where live data constrains any change to them.
 
 Where a position was corrected mid-discussion, the correction is recorded on
 purpose: it documents which forks are closed and why, so they are not reopened
@@ -32,7 +32,7 @@ Status legend: **DECIDED** · **OPEN** (needs a call) · **DEFERRED**.
 Companion docs: [identity & access](identity-and-access.html),
 [service contracts](contracts.html).
 
-> **Two separate calls, don't conflate them:**
+> **2026-06-18, two separate calls, don't conflate them:**
 >
 > - **§2 config storage is COMMITTED, resolved into one `km_connections` table**
 >   (see **C6**, which supersedes C1–C2). Driver is the runtime-admin bootstrap
@@ -40,7 +40,7 @@ Companion docs: [identity & access](identity-and-access.html),
 >   connection in the UI, no `.env`), **not** multi-server. DONE (2026-07): the
 >   loader reads its Traccar creds from `km_connections` (api_url + service_token
 >   per enabled row), not `.env`.
-> - **§4 multi-server *keying* is now COMMITTED (reversed).** One
+> - **§4 multi-server *keying* is now COMMITTED (2026-06-19, reversed).** One
 >   Traccar today, but `server_id` is added to all four position/identity tables
 >   now, `km_positions`/`km_pruned` (greenfield) and `km_devices`/
 >   `km_device_access` (built, bundled with their rework). Done **fully**: real
@@ -146,7 +146,7 @@ Kept only as the reasoning trail for why each fork closed:
   built.** `service_token` and `oidc_client_secret` sit plaintext in
   `km_connections`. AES-256-GCM (single `KM_SECRET_KEY` in `.env`, shared with
   the loader, ~30 LOC) would stop a DB dump/replica/backup from being total
-  credential disclosure; on a single self-owned instance that is not worth the
+  credential disclosure; on a single self-hosted instance that is not worth the
   moving part yet. "Write-only via API" (GET never returns the secret) holds
   regardless of encryption.
 - **C4 (bust the discovery cache on config write) stands.** `getOidcDiscovery()`
@@ -157,7 +157,7 @@ Kept only as the reasoning trail for why each fork closed:
   refactor of the auth callback"; corrected by greenfield, no shipped callback
   existed, so it read from the DB (cached) from line one.
 
-### C6 · RESOLVED: one `km_connections` table, roles-by-column (supersedes C1–C2) · DECIDED
+### C6 · RESOLVED: one `km_connections` table, roles-by-column (supersedes C1–C2) · DECIDED 2026-06-18
 
 The C1–C5 arc above split the world by "credential family" (Traccar token vs
 OIDC-RP config) → two tables. That was the wrong axis, for two
@@ -323,7 +323,7 @@ km_device_access    grants carry (server_id, device_id)
 `X-Allowed-Devices` scope carries `(server_id, device_id)` pairs; the MVT
 `WHERE` matches pairs.
 
-**Adjacent flag (RESOLVED, isolation step 10).** The live-WebSocket
+**Adjacent flag (RESOLVED 2026-07-07, isolation step 10).** The live-WebSocket
 relay no longer forwards a per-user Traccar token. It authenticates the browser
 by `km_session`, resolves the upstream from the login-provenance `km_connections`
 row (the user's `oidc_issuer`), connects with that row's SERVICE token, and
