@@ -1,43 +1,32 @@
+<!--
+  A car's OBD figures for a range of days: latest readings, fuel, battery and
+  engine. Renders nothing for a device that sends no engine data, so the device
+  overview (Pulse) can carry it for every device.
+-->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import { browser } from '$app/environment';
-	import { page } from '$app/stores';
-	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
-	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
-	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
-	import { deviceRefKey } from '$lib/deviceRef';
-	import { urlSlice } from '$lib/utils/urlState';
 	import { nextLocalDay } from '$lib/utils/pulseWindow';
 	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { localMidnight, niceStep } from '$lib/utils/pulseCurves';
 	import type { VehicleData, VehicleDay } from '$lib/server/storage/vehicle';
 
-	let { data }: { data: { serverNames?: Record<string, string> } } = $props();
-
-	const vehicleUrl = urlSlice('trip');
-	const linked = vehicleUrl.read($page.url).device;
-	// State: the URL effect below has to run again once it turns true.
-	let deviceChecked = $state(false);
-
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/vehicle')!;
-	let menuOpen = $state(false);
-	if (browser) rememberStatsTool(TOOL.href);
-	$effect(() => {
-		if (browser && $statsMenuRequest > 0) {
-			menuOpen = !menuOpen;
-			statsMenuRequest.set(0);
-		}
-	});
-
-	let insetLeft = $state(0);
-	let insetBottom = $state(0);
+	let {
+		device,
+		from,
+		to,
+		today
+	}: {
+		/** deviceRefKey of the device. */
+		device: string;
+		/** First and last local day of the range, inclusive. */
+		from: string;
+		to: string;
+		today: string | null;
+	} = $props();
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const DAY_MS = 86_400_000;
-	/** The longest window /api/vehicle reads, days (MAX_WINDOW_D). */
-	const MAX_DAYS = 60;
-	const DEFAULT_DAYS = 30;
-	/** Volts below which a parked battery is flat enough to risk a no-start. */
 
 	type Tab = 'overview' | 'fuel' | 'battery' | 'engine';
 	const TABS: { key: Tab; text: string }[] = [
@@ -47,49 +36,19 @@
 		{ key: 'engine', text: 'Engine' }
 	];
 
-	let devices = $state(new Map<string, { name: string; serverName: string }>());
-	let selected = $state<string | null>(null);
 	let tab = $state<Tab>('overview');
-
-	let tl = $state<{ today: string; days: [string, number][] } | null>(null);
-	/** Inclusive local days picked on the timeline. */
-	let from = $state('');
-	let to = $state('');
 	let vehicle = $state<VehicleData | null>(null);
 	/** The days `vehicle` was read for. */
 	let shown = $state<{ from: string; to: string } | null>(null);
-	let loading = $state(false);
 	let error = $state<string | null>(null);
 
-	const dayBefore = (day: string, n: number) =>
-		new Date(Date.parse(`${day}T00:00:00Z`) - n * DAY_MS).toISOString().slice(0, 10);
-
-	const today = $derived(tl?.today ?? null);
-	const earliest = $derived(to ? dayBefore(to, MAX_DAYS - 1) : '');
-	const clamped = $derived(from !== '' && from < earliest);
-	const readFrom = $derived(clamped ? earliest : from);
-
-	let timelineReq = 0;
-	async function loadTimeline(key: string) {
-		const req = ++timelineReq;
-		try {
-			const res = await fetch(`/api/drives/timeline?${new URLSearchParams({ device: key, tz })}`);
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			const body = await res.json();
-			if (req !== timelineReq) return;
-			tl = { today: body.today, days: body.days };
-			to = body.today;
-			from = dayBefore(body.today, DEFAULT_DAYS - 1);
-		} catch (e) {
-			if (req === timelineReq) error = e instanceof Error ? e.message : String(e);
-		}
-	}
-
 	let vehicleReq = 0;
+	/** Device `vehicle` belongs to: another device's figures must not show while its own load. */
+	let vehicleOf: string | null = null;
 	async function loadVehicle(key: string, a: string, b: string) {
 		const req = ++vehicleReq;
-		loading = true;
 		error = null;
+		if (vehicleOf !== key) vehicle = null;
 		try {
 			const qs = new URLSearchParams({
 				device: key,
@@ -102,76 +61,19 @@
 			const body: VehicleData = await res.json();
 			if (req !== vehicleReq) return;
 			vehicle = body;
+			vehicleOf = key;
 			loadedAt = Date.now();
 			shown = { from: a, to: b };
 			picked = null;
 		} catch (e) {
 			if (req === vehicleReq) error = e instanceof Error ? e.message : String(e);
-		} finally {
-			if (req === vehicleReq) loading = false;
 		}
 	}
 
-	// A drag on the timeline moves the range on every pointer event: read once it settles.
 	$effect(() => {
-		const key = selected;
-		const [a, b] = [readFrom, to];
-		if (!tl || !key || !a || !b) return;
-		const timer = setTimeout(() => void loadVehicle(key, a, b), 250);
-		return () => clearTimeout(timer);
-	});
-
-	onMount(async () => {
-		try {
-			const res = await fetch('/api/devices');
-			const list: { serverId: string; id: number; name: string; disabled?: boolean }[] = res.ok
-				? await res.json()
-				: [];
-			devices = new Map(
-				list
-					.filter((d) => !d.disabled)
-					.map((d) => [
-						deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-						{ name: d.name, serverName: data.serverNames?.[d.serverId] ?? d.serverId }
-					])
-			);
-		} catch {
-			/* the picker stays empty */
-		}
-		selected =
-			linked && devices.has(linked)
-				? linked
-				: (deviceGroups.flatMap((g) => g.devices).find((d) => d.name.startsWith('FMC'))?.key ??
-					null);
-		deviceChecked = true;
-		if (selected) void loadTimeline(selected);
-	});
-
-	$effect(() => {
-		if (!deviceChecked) return;
-		vehicleUrl.write({ device: selected });
-	});
-
-	function pickDevice(key: string) {
-		selected = key;
-		tl = null;
-		vehicle = null;
-		shown = null;
-		error = null;
-		loading = false;
-		vehicleReq++;
-		void loadTimeline(key);
-	}
-
-	const deviceGroups = $derived.by(() => {
-		const m = new Map<string, { label: string; devices: { key: string; name: string }[] }>();
-		for (const [key, d] of devices) {
-			const g = m.get(d.serverName) ?? { label: d.serverName, devices: [] };
-			g.devices.push({ key, name: d.name });
-			m.set(d.serverName, g);
-		}
-		for (const g of m.values()) g.devices.sort((a, b) => a.name.localeCompare(b.name));
-		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
+		const [k, a, b] = [device, from, to];
+		if (!k || !a || !b) return;
+		untrack(() => void loadVehicle(k, a, b));
 	});
 
 	// Per-day series, one slot per local day of `shown`; a day without rows is null.
@@ -586,219 +488,155 @@
 	</div>
 {/snippet}
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
-
-<main class="vehicle km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
-	<div class="wrap">
-		<header class="top">
-			<div class="device-picker">
-				<select
-					value={selected ?? ''}
-					onchange={(e) => pickDevice(e.currentTarget.value)}
-					aria-label="Device"
+{#if vehicle?.obd}
+	<div class="vp">
+		<div class="seg" role="tablist" aria-label="Vehicle figures">
+			{#each TABS as t (t.key)}
+				<button
+					role="tab"
+					class:on={tab === t.key}
+					aria-selected={tab === t.key}
+					onclick={() => (tab = t.key)}>{t.text}</button
 				>
-					<option value="" disabled>Select a device</option>
-					{#each deviceGroups as g (g.label)}
-						<optgroup label={g.label}>
-							{#each g.devices as d (d.key)}
-								<option value={d.key}>{d.name}</option>
-							{/each}
-						</optgroup>
-					{/each}
-				</select>
+			{/each}
+		</div>
+
+		{#if tab === 'overview'}
+			<div class="card" role="tabpanel" aria-label="Overview">
+				{#if latest}
+					<div class="card-head">
+						<h3>Latest</h3>
+						{#if latest.canAt !== null}<span class="muted"
+								>engine data {whenLabel(latest.canAt, today)}</span
+							>{/if}
+					</div>
+				{/if}
+				<div class="tiles">
+					{#snippet age(at: number | null | undefined)}
+						{#if stale(at)}<small class="age">{whenLabel(at!, today)}</small>{/if}
+					{/snippet}
+					<div class="tile" style:--fresh={freshness(latest?.times.odo)}>
+						<span>odometer</span><b>{fmt(latest?.odo)}<small>km</small></b>
+						{@render age(latest?.times.odo)}
+					</div>
+					<div class="tile" style:--fresh={freshness(latest?.times.service)}>
+						<span>to next service</span><b>{fmt(latest?.service)}<small>km</small></b>
+						{@render age(latest?.times.service)}
+					</div>
+					<div class="tile" class:alert={faults} style:--fresh={freshness(latest?.times.dtc)}>
+						<span>fault codes</span><b>{fmt(latest?.dtc)}</b>
+						{#if latest?.milKm != null && latest.milKm > 0}<small
+								>warning lamp on for {fmt(latest.milKm)} km</small
+							>{/if}
+						{@render age(latest?.times.dtc)}
+					</div>
+					<div class="tile" style:--fresh={freshness(latest?.times.fuel)}>
+						<span>fuel</span>
+						{#if latest?.fuelL != null}
+							<b>{fmt(latest.fuelL, 1)}<small>L</small></b>
+							{#if latest.fuelPct !== null}<small>{fmt(latest.fuelPct)} %</small>{/if}
+						{:else}
+							<b>{fmt(latest?.fuelPct)}<small>{latest?.fuelPct == null ? '' : '%'}</small></b>
+						{/if}
+						{@render age(latest?.times.fuel)}
+					</div>
+					<div class="tile" style:--fresh={freshness(latest?.at)}>
+						<span>battery</span><b>{fmt(latest?.volts, 2)}<small>V</small></b>
+						{#if latest?.ignition != null}<small>{latest.ignition ? 'ignition on' : 'parked'}</small
+							>{/if}
+						{@render age(latest?.at)}
+					</div>
+					<div class="tile" style:--fresh={freshness(latest?.times.coolant)}>
+						<span>coolant</span><b>{fmt(latest?.coolant)}<small>°C</small></b>
+						{@render age(latest?.times.coolant)}
+					</div>
+					<div class="tile">
+						<span>driven</span><b>{fmt(driven)}<small>km</small></b>
+						{#if dayList.length}<small>{shortDay(0)} – {shortDay(dayList.length - 1)}</small>{/if}
+					</div>
+				</div>
 			</div>
-			<div class="status">
-				{#if loading}
-					<span class="spinner"></span>
-				{:else if error}
-					<span class="err">{error}</span>
+		{:else if tab === 'fuel'}
+			<div class="panel" role="tabpanel" aria-label="Fuel">
+				<div class="card">
+					{#if fuelChart}
+						{@render chart(fuelChart)}
+					{:else}
+						<p class="hint">No fuel data in this range.</p>
+					{/if}
+				</div>
+				{#if fills.length}
+					{@const dp = vehicle.unit === 'L' ? 1 : 0}
+					<div class="card">
+						<div class="card-head">
+							<h3>Refuels</h3>
+						</div>
+						<div class="scroll-x">
+							<table>
+								<thead>
+									<tr>
+										<th>When</th>
+										<th>Added</th>
+										<th class="opt">Level</th>
+										<th>Odometer</th>
+										{#if vehicle.unit === 'L'}<th
+												title="litres added over the km since the refuel before"
+												>L/100 km fill-to-fill</th
+											>{/if}
+									</tr>
+								</thead>
+								<tbody>
+									{#each fills as f (f.r.t)}
+										{@const approx = f.r.estimated ? '≈ ' : ''}
+										<tr
+											title={f.r.estimated ? 'level estimated from the per cent gauge' : undefined}
+										>
+											<td>{whenLabel(f.r.t, today)}</td>
+											<td>{approx}+{fmt(f.added, dp)} {vehicle.unit}</td>
+											<td class="opt">
+												{approx}{fmt(f.r.before, dp)} to {fmt(f.r.after, dp)}
+												{vehicle.unit}
+											</td>
+											<td>{f.r.odo === null ? '–' : `${fmt(f.r.odo)} km`}</td>
+											{#if vehicle.unit === 'L'}
+												<td>{f.per100 === null ? '–' : `${approx}${fmt(f.per100, 1)}`}</td>
+											{/if}
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				{:else if fuelChart}
+					<p class="hint">No refuel in this range.</p>
 				{/if}
 			</div>
-		</header>
-
-		{#if !selected}
-			<p class="hint">{deviceChecked ? 'Pick a device above.' : 'Reading your devices…'}</p>
-		{:else if tl}
-			<section class="card" aria-label="Range">
-				<DriveTimeline days={tl.days} today={tl.today} bind:from bind:to />
-				{#if clamped}
-					<p class="muted note">Showing the latest {MAX_DAYS} days.</p>
-				{/if}
-			</section>
-		{/if}
-
-		{#if vehicle && !vehicle.obd}
-			<p class="card hint">This device reports no engine data</p>
-		{:else if vehicle}
-			<div class="seg" role="tablist" aria-label="Vehicle figures">
-				{#each TABS as t (t.key)}
-					<button
-						role="tab"
-						class:on={tab === t.key}
-						aria-selected={tab === t.key}
-						onclick={() => (tab = t.key)}>{t.text}</button
-					>
+		{:else if tab === 'battery'}
+			<div class="card" role="tabpanel" aria-label="Battery">
+				{@render chart(batteryChart)}
+			</div>
+		{:else}
+			<div class="engine" role="tabpanel" aria-label="Engine">
+				{#each engineCharts as c (c.title)}
+					<section class="card">{@render chart(c)}</section>
 				{/each}
 			</div>
-
-			{#if tab === 'overview'}
-				<div class="card" role="tabpanel" aria-label="Overview">
-					{#if latest}
-						<div class="card-head">
-							<h3>Latest</h3>
-							<span class="muted">
-								last fix {whenLabel(latest.at, today)}
-								{#if latest.canAt !== null}· engine data {whenLabel(latest.canAt, today)}{/if}
-							</span>
-						</div>
-					{/if}
-					<div class="tiles">
-						{#snippet age(at: number | null | undefined)}
-							{#if stale(at)}<small class="age">{whenLabel(at!, today)}</small>{/if}
-						{/snippet}
-						<div class="tile" style:--fresh={freshness(latest?.times.odo)}>
-							<span>odometer</span><b>{fmt(latest?.odo)}<small>km</small></b>
-							{@render age(latest?.times.odo)}
-						</div>
-						<div class="tile" style:--fresh={freshness(latest?.times.service)}>
-							<span>to next service</span><b>{fmt(latest?.service)}<small>km</small></b>
-							{@render age(latest?.times.service)}
-						</div>
-						<div class="tile" class:alert={faults} style:--fresh={freshness(latest?.times.dtc)}>
-							<span>fault codes</span><b>{fmt(latest?.dtc)}</b>
-							{#if latest?.milKm != null && latest.milKm > 0}<small
-									>warning lamp on for {fmt(latest.milKm)} km</small
-								>{/if}
-							{@render age(latest?.times.dtc)}
-						</div>
-						<div class="tile" style:--fresh={freshness(latest?.times.fuel)}>
-							<span>fuel</span>
-							{#if latest?.fuelL != null}
-								<b>{fmt(latest.fuelL, 1)}<small>L</small></b>
-								{#if latest.fuelPct !== null}<small>{fmt(latest.fuelPct)} %</small>{/if}
-							{:else}
-								<b>{fmt(latest?.fuelPct)}<small>{latest?.fuelPct == null ? '' : '%'}</small></b>
-							{/if}
-							{@render age(latest?.times.fuel)}
-						</div>
-						<div class="tile" style:--fresh={freshness(latest?.at)}>
-							<span>battery</span><b>{fmt(latest?.volts, 2)}<small>V</small></b>
-							{#if latest?.ignition != null}<small
-									>{latest.ignition ? 'ignition on' : 'parked'}</small
-								>{/if}
-							{@render age(latest?.at)}
-						</div>
-						<div class="tile" style:--fresh={freshness(latest?.times.coolant)}>
-							<span>coolant</span><b>{fmt(latest?.coolant)}<small>°C</small></b>
-							{@render age(latest?.times.coolant)}
-						</div>
-						<div class="tile">
-							<span>driven</span><b>{fmt(driven)}<small>km</small></b>
-							{#if dayList.length}<small>{shortDay(0)} – {shortDay(dayList.length - 1)}</small>{/if}
-						</div>
-					</div>
-				</div>
-			{:else if tab === 'fuel'}
-				<div class="panel" role="tabpanel" aria-label="Fuel">
-					<div class="card">
-						{#if fuelChart}
-							{@render chart(fuelChart)}
-						{:else}
-							<p class="hint">No fuel data in this range.</p>
-						{/if}
-					</div>
-					{#if fills.length}
-						{@const dp = vehicle.unit === 'L' ? 1 : 0}
-						<div class="card">
-							<div class="card-head">
-								<h3>Refuels</h3>
-							</div>
-							<div class="scroll-x">
-								<table>
-									<thead>
-										<tr>
-											<th>When</th>
-											<th>Added</th>
-											<th class="opt">Level</th>
-											<th>Odometer</th>
-											{#if vehicle.unit === 'L'}<th
-													title="litres added over the km since the refuel before"
-													>L/100 km fill-to-fill</th
-												>{/if}
-										</tr>
-									</thead>
-									<tbody>
-										{#each fills as f (f.r.t)}
-											{@const approx = f.r.estimated ? '≈ ' : ''}
-											<tr
-												title={f.r.estimated
-													? 'level estimated from the per cent gauge'
-													: undefined}
-											>
-												<td>{whenLabel(f.r.t, today)}</td>
-												<td>{approx}+{fmt(f.added, dp)} {vehicle.unit}</td>
-												<td class="opt">
-													{approx}{fmt(f.r.before, dp)} to {fmt(f.r.after, dp)}
-													{vehicle.unit}
-												</td>
-												<td>{f.r.odo === null ? '–' : `${fmt(f.r.odo)} km`}</td>
-												{#if vehicle.unit === 'L'}
-													<td>{f.per100 === null ? '–' : `${approx}${fmt(f.per100, 1)}`}</td>
-												{/if}
-											</tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-						</div>
-					{:else if fuelChart}
-						<p class="hint">No refuel in this range.</p>
-					{/if}
-				</div>
-			{:else if tab === 'battery'}
-				<div class="card" role="tabpanel" aria-label="Battery">
-					{@render chart(batteryChart)}
-				</div>
-			{:else}
-				<div class="engine" role="tabpanel" aria-label="Engine">
-					{#each engineCharts as c (c.title)}
-						<section class="card">{@render chart(c)}</section>
-					{/each}
-				</div>
-			{/if}
 		{/if}
 	</div>
-</main>
+{:else if error && !vehicle}
+	<p class="hint">{error}</p>
+{/if}
 
 <style>
-	.vehicle {
-		position: absolute;
-		top: 0;
-		right: 0;
-		overflow-y: auto;
-		background: #181818;
-		color: #eee;
-	}
-	.wrap {
+	/* A full-width row of the overview grid it sits in. */
+	.vp {
+		grid-column: 1 / -1;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
-		max-width: 1100px;
-		margin: 0 auto;
-		padding: 14px 18px 28px;
-	}
-	@media (max-width: 900px) {
-		.wrap {
-			padding: 10px 10px 24px;
-		}
+		min-width: 0;
 	}
 
-	.top {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 10px 14px;
-	}
 	.seg {
 		display: flex;
 		align-self: flex-start;
@@ -823,52 +661,13 @@
 		background: #3b82f6;
 		color: #fff;
 	}
-	.device-picker select {
-		min-width: 200px;
-		max-width: 60vw;
-		padding: 7px 8px;
-		background: #232323;
-		color: #eee;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		font-size: 13px;
-	}
 	@media (max-width: 600px) {
-		.device-picker {
-			flex: 1;
-		}
-		.device-picker select {
-			width: 100%;
-			max-width: none;
-		}
 		.seg {
 			align-self: stretch;
 		}
 		.seg button {
 			flex: 1;
 			padding: 6px 4px;
-		}
-	}
-	.status {
-		margin-left: auto;
-		display: flex;
-		align-items: center;
-		font-size: 12px;
-	}
-	.err {
-		color: #f87171;
-	}
-	.spinner {
-		width: 14px;
-		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
-		border-radius: 50%;
-		animation: spin 0.7s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
 		}
 	}
 
@@ -898,9 +697,6 @@
 	.muted {
 		color: #8f8f8f;
 		font-size: 12.5px;
-	}
-	.note {
-		margin: 8px 0 0;
 	}
 	.hint {
 		margin: 4px 0;

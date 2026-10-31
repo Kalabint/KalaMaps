@@ -4,6 +4,7 @@
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PulseChart from '$lib/components/stats/PulseChart.svelte';
+	import VehiclePanel from '$lib/components/stats/VehiclePanel.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
@@ -91,7 +92,8 @@
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const RANGES = [7, 14, 30];
 
-	let tab = $state<'personal' | 'general'>('personal');
+	// A link that names a device opens it; otherwise the fleet, to pick from by activity.
+	let tab = $state<'personal' | 'general'>(linked ? 'personal' : 'general');
 	let range = $state(7);
 	let devices = $state(
 		new Map<
@@ -259,15 +261,19 @@
 		if (res.ok) mainDevice = next;
 	}
 
+	/** Per server, the most recently active device first. */
 	const deviceGroups = $derived.by(() => {
-		const m = new Map<string, { label: string; devices: { key: string; name: string }[] }>();
+		const m = new Map<
+			string,
+			{ label: string; devices: { key: string; name: string; lastFixMs: number | null }[] }
+		>();
 		for (const [key, d] of devices) {
 			const label = d.serverName || d.serverId;
 			const g = m.get(label) ?? { label, devices: [] };
-			g.devices.push({ key, name: d.name });
+			g.devices.push({ key, name: d.name, lastFixMs: d.lastFixMs });
 			m.set(label, g);
 		}
-		for (const g of m.values()) g.devices.sort((a, b) => a.name.localeCompare(b.name));
+		for (const g of m.values()) g.devices.sort((a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0));
 		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
 	});
 
@@ -458,7 +464,11 @@
 						{#each deviceGroups as g (g.label)}
 							<optgroup label={g.label}>
 								{#each g.devices as d (d.key)}
-									<option value={d.key}>{d.key === mainDevice ? '★ ' : ''}{d.name}</option>
+									<option value={d.key}
+										>{d.key === mainDevice ? '★ ' : ''}{d.name} · {d.lastFixMs === null
+											? 'no fix'
+											: ago(new Date(d.lastFixMs).toISOString())}</option
+									>
 								{/each}
 							</optgroup>
 						{/each}
@@ -554,6 +564,15 @@
 						<div class="chart-ph"></div>
 					{/if}
 				</section>
+
+				{#if devDays.length}
+					<VehiclePanel
+						device={selected}
+						from={devDays[0]}
+						to={devDays[devDays.length - 1]}
+						today={todayLabel}
+					/>
+				{/if}
 
 				<section class="card wide" aria-label="Distance per day">
 					<div class="card-head">
