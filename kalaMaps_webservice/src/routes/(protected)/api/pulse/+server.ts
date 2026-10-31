@@ -13,7 +13,13 @@ import {
 	zonedMidnight,
 	isoDate
 } from '$lib/server/storage/pulse';
-import { clampDays, groupByDeviceKey, shiftDay, nextLocalDay } from '$lib/utils/pulseWindow';
+import {
+	clampDays,
+	groupByDeviceKey,
+	shiftDay,
+	nextLocalDay,
+	sanitiseZone
+} from '$lib/utils/pulseWindow';
 
 /**
  * GET /api/pulse — the activity summary behind /statistics.
@@ -143,15 +149,4 @@ export async function GET(event: RequestEvent) {
 		})),
 		detail
 	});
-}
-
-/** An IANA zone name, or the server's own. A bad name would make Intl throw. */
-function sanitiseZone(raw: string | null): string {
-	if (!raw) return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-	try {
-		new Intl.DateTimeFormat('en-CA', { timeZone: raw });
-		return raw;
-	} catch {
-		return 'UTC';
-	}
 }

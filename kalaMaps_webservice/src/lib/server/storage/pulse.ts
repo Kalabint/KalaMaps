@@ -50,7 +50,7 @@ import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
 
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
-const TRIP_GAP_S = 15 * 60;
+export const TRIP_GAP_S = 15 * 60;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
 const MOVING_KMH = 3;

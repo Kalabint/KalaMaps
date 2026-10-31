@@ -182,3 +182,14 @@ export function fleetFigures(
 			};
 		});
 }
+
+/** An IANA zone name, or the server's own. A bad name would make Intl throw. */
+export function sanitiseZone(raw: string | null): string {
+	if (!raw) return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+	try {
+		new Intl.DateTimeFormat('en-CA', { timeZone: raw });
+		return raw;
+	} catch {
+		return 'UTC';
+	}
+}
