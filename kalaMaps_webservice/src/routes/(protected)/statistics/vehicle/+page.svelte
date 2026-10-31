@@ -38,7 +38,6 @@
 	const MAX_DAYS = 60;
 	const DEFAULT_DAYS = 30;
 	/** Volts below which a parked battery is flat enough to risk a no-start. */
-	const LOW_PARKED_V = 12;
 
 	type Tab = 'overview' | 'fuel' | 'battery' | 'engine';
 	const TABS: { key: Tab; text: string }[] = [
@@ -103,6 +102,7 @@
 			const body: VehicleData = await res.json();
 			if (req !== vehicleReq) return;
 			vehicle = body;
+			loadedAt = Date.now();
 			shown = { from: a, to: b };
 			picked = null;
 		} catch (e) {
@@ -209,6 +209,20 @@
 
 	// ── Overview ────────────────────────────────────────────────────────────
 	const latest = $derived(vehicle?.latest ?? null);
+
+	/** A reading is fresh this long; it fades towards STALE_OPACITY by STALE_MS (log time). */
+	const FRESH_MS = 10 * 60_000;
+	const STALE_MS = 24 * 3_600_000;
+	const STALE_OPACITY = 0.35;
+	/** When the page last loaded a window: the clock readings are aged against. */
+	let loadedAt = $state(Date.now());
+	function freshness(at: number | null | undefined): number {
+		if (at == null) return 1;
+		const k =
+			Math.log(Math.max(loadedAt - at, FRESH_MS) / FRESH_MS) / Math.log(STALE_MS / FRESH_MS);
+		return 1 - (1 - STALE_OPACITY) * Math.min(1, k);
+	}
+	const stale = (at: number | null | undefined) => at != null && loadedAt - at > FRESH_MS;
 	const faults = $derived(latest?.dtc != null && latest.dtc > 0);
 	const driven = $derived.by(() => {
 		const hi = present(col((d) => d.odoMax));
@@ -250,7 +264,6 @@
 		/** Fixed y bounds; an unset one is fitted to the data. */
 		min?: number;
 		max?: number;
-		ref?: { v: number; label: string };
 		/** Day indexes to mark with a vertical line. */
 		marks?: number[];
 		legend: { color: string; text: string }[];
@@ -275,7 +288,6 @@
 		for (const l of c.layers) {
 			for (const s of l.kind === 'range' ? [l.lo, l.hi] : [l.v]) vals.push(...present(s));
 		}
-		if (c.ref) vals.push(c.ref.v);
 		if (!vals.length) return null;
 		let lo = c.min ?? Math.min(...vals);
 		let hi = c.max ?? Math.max(...vals);
@@ -372,7 +384,7 @@
 
 	const batteryChart = $derived.by(
 		(): Chart => ({
-			title: '12 V battery',
+			title: 'Battery voltage',
 			unit: 'V',
 			layers: [
 				{
@@ -384,7 +396,6 @@
 				{ kind: 'line', v: col((d) => d.parkedMedian), color: COLORS.line },
 				{ kind: 'dots', v: col((d) => d.runningMax), color: COLORS.good }
 			],
-			ref: { v: LOW_PARKED_V, label: 'low when parked' },
 			legend: [
 				{ color: COLORS.band, text: 'parked min to max' },
 				{ color: COLORS.line, text: 'parked median' },
@@ -400,8 +411,6 @@
 			])
 		})
 	);
-	const parkedDays = $derived(present(col((d) => d.parkedMin)));
-	const lowDays = $derived(parkedDays.filter((v) => v < LOW_PARKED_V).length);
 
 	const engineCharts = $derived.by((): Chart[] => [
 		{
@@ -486,7 +495,9 @@
 					aria-label={c.title}
 					onpointerdown={(e) => (picked = dayAt(e))}
 					onpointermove={(e) => {
+						// A mouse reads the day under it; a finger picks while it is down.
 						if (e.pointerType === 'mouse') hover = dayAt(e);
+						else if (e.buttons) picked = dayAt(e);
 					}}
 					onpointerleave={() => (hover = null)}
 				>
@@ -513,19 +524,6 @@
 					{#each c.marks ?? [] as i (i)}
 						<line class="mark" x1={g.x(i)} x2={g.x(i)} y1={MT} y2={CH - MB} stroke={COLORS.warn} />
 					{/each}
-					{#if c.ref}
-						<line
-							class="ref"
-							x1={ML}
-							x2={g.width - MR}
-							y1={g.y(c.ref.v)}
-							y2={g.y(c.ref.v)}
-							stroke={COLORS.warn}
-						/>
-						<text class="ref-label" x={ML + 4} y={g.y(c.ref.v) + 11}
-							>{fmt(c.ref.v, 1)} {c.unit} {c.ref.label}</text
-						>
-					{/if}
 					{#each c.layers as l, li (li)}
 						{#if l.kind === 'range'}
 							{#each l.lo as lo, i (i)}
@@ -624,9 +622,7 @@
 			<section class="card" aria-label="Range">
 				<DriveTimeline days={tl.days} today={tl.today} bind:from bind:to />
 				{#if clamped}
-					<p class="muted note">
-						The server reads {MAX_DAYS} days at most: showing the latest {MAX_DAYS} days of the range.
-					</p>
+					<p class="muted note">Showing the latest {MAX_DAYS} days.</p>
 				{/if}
 			</section>
 		{/if}
@@ -657,19 +653,25 @@
 						</div>
 					{/if}
 					<div class="tiles">
-						<div class="tile">
+						{#snippet age(at: number | null | undefined)}
+							{#if stale(at)}<small class="age">{whenLabel(at!, today)}</small>{/if}
+						{/snippet}
+						<div class="tile" style:opacity={freshness(latest?.times.odo)}>
 							<span>odometer</span><b>{fmt(latest?.odo)}<small>km</small></b>
+							{@render age(latest?.times.odo)}
 						</div>
-						<div class="tile">
+						<div class="tile" style:opacity={freshness(latest?.times.service)}>
 							<span>to next service</span><b>{fmt(latest?.service)}<small>km</small></b>
+							{@render age(latest?.times.service)}
 						</div>
-						<div class="tile" class:alert={faults}>
+						<div class="tile" class:alert={faults} style:opacity={freshness(latest?.times.dtc)}>
 							<span>fault codes</span><b>{fmt(latest?.dtc)}</b>
 							{#if latest?.milKm != null && latest.milKm > 0}<small
 									>warning lamp on for {fmt(latest.milKm)} km</small
 								>{/if}
+							{@render age(latest?.times.dtc)}
 						</div>
-						<div class="tile">
+						<div class="tile" style:opacity={freshness(latest?.times.fuel)}>
 							<span>fuel</span>
 							{#if latest?.fuelL != null}
 								<b>{fmt(latest.fuelL, 1)}<small>L</small></b>
@@ -677,18 +679,22 @@
 							{:else}
 								<b>{fmt(latest?.fuelPct)}<small>{latest?.fuelPct == null ? '' : '%'}</small></b>
 							{/if}
+							{@render age(latest?.times.fuel)}
 						</div>
-						<div class="tile">
-							<span>12 V now</span><b>{fmt(latest?.volts, 2)}<small>V</small></b>
+						<div class="tile" style:opacity={freshness(latest?.at)}>
+							<span>battery</span><b>{fmt(latest?.volts, 2)}<small>V</small></b>
 							{#if latest?.ignition != null}<small
 									>{latest.ignition ? 'ignition on' : 'parked'}</small
 								>{/if}
+							{@render age(latest?.at)}
 						</div>
-						<div class="tile">
+						<div class="tile" style:opacity={freshness(latest?.times.coolant)}>
 							<span>coolant</span><b>{fmt(latest?.coolant)}<small>°C</small></b>
+							{@render age(latest?.times.coolant)}
 						</div>
 						<div class="tile">
-							<span>driven in range</span><b>{fmt(driven)}<small>km</small></b>
+							<span>driven</span><b>{fmt(driven)}<small>km</small></b>
+							{#if dayList.length}<small>{shortDay(0)} – {shortDay(dayList.length - 1)}</small>{/if}
 						</div>
 					</div>
 				</div>
@@ -706,11 +712,6 @@
 						<div class="card">
 							<div class="card-head">
 								<h3>Refuels</h3>
-								<span class="muted">
-									L/100 km is fill-to-fill: litres added over the km since the refuel before.
-									{#if fills.some((f) => f.r.estimated)}≈ marks a level estimated from the per cent
-										gauge.{/if}
-								</span>
 							</div>
 							<div class="scroll-x">
 								<table>
@@ -720,13 +721,20 @@
 											<th>Added</th>
 											<th class="opt">Level</th>
 											<th>Odometer</th>
-											{#if vehicle.unit === 'L'}<th>L/100 km</th>{/if}
+											{#if vehicle.unit === 'L'}<th
+													title="litres added over the km since the refuel before"
+													>L/100 km fill-to-fill</th
+												>{/if}
 										</tr>
 									</thead>
 									<tbody>
 										{#each fills as f (f.r.t)}
 											{@const approx = f.r.estimated ? '≈ ' : ''}
-											<tr>
+											<tr
+												title={f.r.estimated
+													? 'level estimated from the per cent gauge'
+													: undefined}
+											>
 												<td>{whenLabel(f.r.t, today)}</td>
 												<td>{approx}+{fmt(f.added, dp)} {vehicle.unit}</td>
 												<td class="opt">
@@ -750,12 +758,6 @@
 			{:else if tab === 'battery'}
 				<div class="card" role="tabpanel" aria-label="Battery">
 					{@render chart(batteryChart)}
-					{#if parkedDays.length}
-						<p class="muted note">
-							The parked battery dipped below {LOW_PARKED_V} V on {lowDays} of {parkedDays.length} days
-							with a parked reading.
-						</p>
-					{/if}
 				</div>
 			{:else}
 				<div class="engine" role="tabpanel" aria-label="Engine">
@@ -1012,18 +1014,6 @@
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
 		opacity: 0.8;
-	}
-	.ref {
-		stroke-width: 1;
-		stroke-dasharray: 5 4;
-	}
-	.ref-label {
-		fill: #f59e0b;
-		font-size: 10px;
-		paint-order: stroke;
-		stroke: #222;
-		stroke-width: 3px;
-		stroke-linejoin: round;
 	}
 	.series {
 		fill: none;

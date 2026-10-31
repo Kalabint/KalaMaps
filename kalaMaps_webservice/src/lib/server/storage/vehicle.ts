@@ -94,6 +94,8 @@ export interface VehicleLatest {
 	coolant: number | null;
 	oil: number | null;
 	ambient: number | null;
+	/** Epoch ms each of those channels last reported; null when it never did. */
+	times: Record<'odo' | 'service' | 'dtc' | 'fuel' | 'coolant' | 'oil' | 'ambient', number | null>;
 }
 
 export interface VehicleData {
@@ -138,6 +140,10 @@ const last = (col: string) =>
 	`(array_agg(${col} ORDER BY fixtime DESC) FILTER (WHERE ${col} IS NOT NULL))[1]`;
 
 const ms = (col: string) => `(EXTRACT(EPOCH FROM ${col}) * 1000)::float8`;
+
+/** fixtime (epoch ms) of the newest row where a column is not null. */
+const lastAt = (col: string) =>
+	`(array_agg(${ms('fixtime')} ORDER BY fixtime DESC) FILTER (WHERE ${col} IS NOT NULL))[1]`;
 
 /** $1 server, $2 device, $3 zone, [$4, $5) window. Every figure that is absent stays NULL. */
 const VEHICLE_SQL = `
@@ -230,7 +236,11 @@ const VEHICLE_SQL = `
 			       ${last('fuel_pct')} AS "fuelPct",
 			       ${last('coolant')} AS "coolant",
 			       ${last('oil')} AS "oil",
-			       ${last('ambient')} AS "ambient"
+			       ${last('ambient')} AS "ambient",
+			       json_build_object(
+			         'odo', ${lastAt('odo')}, 'service', ${lastAt('service')}, 'dtc', ${lastAt('dtc')},
+			         'fuel', ${lastAt('COALESCE(fuel_l, fuel_pct)')}, 'coolant', ${lastAt('coolant')},
+			         'oil', ${lastAt('oil')}, 'ambient', ${lastAt('ambient')}) AS "times"
 			FROM c
 		) q
 	)
