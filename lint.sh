@@ -11,8 +11,10 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 (cd "$ROOT/kalaMaps_webservice" && npm run lint && npm run check -- --fail-on-warnings)
 
 # 1b. viewport heights: on a phone `vh` counts the browser toolbars as page, so
-#     a panel sized in vh runs past the visible screen. Size in dvh; a vh line
-#     is allowed only as the fallback directly above its dvh twin.
+#     a panel sized in vh runs past the visible screen, and a page box sized in
+#     vh makes the document scroll. Size in dvh; a vh line is allowed only as
+#     the fallback directly above its dvh twin. Tailwind's *-screen heights and
+#     [..vh] values are vh with no fallback, so they always fail.
 VH_BAD=$(cd "$ROOT/kalaMaps_webservice" && git ls-files -z -- 'src/*.svelte' 'src/*.css' |
 	xargs -0 awk '
 		FNR == 1 && pend != "" { print pend }
@@ -23,6 +25,7 @@ VH_BAD=$(cd "$ROOT/kalaMaps_webservice" && git ls-files -z -- 'src/*.svelte' 'sr
 			if ($0 ~ /\*\//) inc = 0
 			if (pend != "") { if ($0 !~ /dvh/) print pend; pend = "" }
 			if (!c && $0 ~ /[0-9.]vh([^a-zA-Z]|$)/ && $0 !~ /^[[:space:]]*(\/\*|\/\/)/) pend = FILENAME ":" FNR ": " $0
+			if ($0 ~ /(^|[^-a-z])(min-|max-)?h-screen([^-a-z]|$)/) print FILENAME ":" FNR ": " $0
 		}
 		END { if (pend != "") print pend }')
 if [ -n "$VH_BAD" ]; then
