@@ -44,7 +44,17 @@
 		overflow: hidden; /* Prevents scrollbars from the layout itself */
 	}
 
+	/* The app never scrolls the page itself (.app-layout clips), so a scroll or
+	   swipe that reaches the end of an inner list must not move the page: on a
+	   phone that showed the browser's white canvas under the layout. Also turns
+	   off pull-to-refresh. The dark root covers whatever still peeks through. */
+	:global(html) {
+		overscroll-behavior: none;
+		background-color: #333;
+	}
+
 	:global(body) {
+		overscroll-behavior: none;
 		margin: 0;
 		font-family:
 			-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans',

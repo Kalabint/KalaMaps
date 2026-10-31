@@ -45,8 +45,13 @@
 		right: 0;
 		z-index: 1000; /* same layer as the bar's account popup, above map controls */
 		box-sizing: border-box;
+		/* dvh like .app-layout: on a phone 100vh counts the browser toolbars as
+		   page, so a long sheet ran past the top of the layout and did not scroll
+		   itself. contain: the end of the list does not scroll the page on. */
 		max-height: calc(100vh - 56px - 48px);
+		max-height: calc(100dvh - 56px - 48px);
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		padding: 12px 16px 6px;
 		background-color: #1e1e1e;
 		border: 1px solid #333;
