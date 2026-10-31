@@ -12,7 +12,22 @@
 
 import { kmQueryLong } from './kalamapsDb';
 import { TRIP_GAP_S } from './pulse';
-import { hasObd } from './drives';
+
+/**
+ * An OBD tracker: one of its newest OBD_PROBE_ROWS rows carries engine RPM
+ * (io36). Not the newest alone: a parked FMC003 sends heartbeat rows with no
+ * CAN data, so a car that is not driving would read as a phone.
+ */
+const OBD_PROBE_ROWS = 3000;
+export async function hasObd(serverId: string, deviceId: number): Promise<boolean> {
+	const r = await kmQueryLong<{ obd: boolean | null }>(
+		`SELECT bool_or(attributes LIKE '%"io36"%') AS obd FROM (
+		   SELECT attributes FROM km_pruned
+		   WHERE server_id = $1 AND deviceid = $2 ORDER BY fixtime DESC LIMIT ${OBD_PROBE_ROWS}) s`,
+		[serverId, deviceId]
+	);
+	return r.rows[0]?.obd === true;
+}
 
 /** Widest window one read may span, days. */
 export const MAX_WINDOW_D = 60;

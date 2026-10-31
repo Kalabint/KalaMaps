@@ -27,16 +27,7 @@ const EDGE_PAD_S = 6 * 3600;
  */
 const TIMELINE_TIER = 7;
 
-export interface DriveObd {
-	/**
-	 * Integral of io60 (L/h) over the drive's fix gaps; null without io60. Against
-	 * the tank level (io390) on one car's drives over 10 km: within
-	 * 1 L on the 176-240 km drives, up to 70 % off on drives under 25 km.
-	 */
-	fuelL: number | null;
-}
-
-export type Drive = PulseTrip & { cut: boolean; obd?: DriveObd };
+export type Drive = PulseTrip & { cut: boolean };
 
 /** Index-only scan of km_pruned_d_idx (server_id, deviceid, d_log2, fixtime). */
 const TIMELINE_SQL = `
@@ -78,69 +69,7 @@ export async function queryDrives(
 		.filter((t) => t.startedAt >= from.getTime() && t.startedAt < to.getTime())
 		.map((t) => ({ ...t, cut: t.endedAt > edge }))
 		.reverse();
-	if (drives.length === 0 || !(await hasObd(serverId, deviceId))) return drives;
-	const obd = await queryDriveObd(serverId, deviceId, drives);
-	return drives.map((d, i) => ({ ...d, obd: obd[i] }));
-}
-
-/**
- * An OBD tracker: one of its newest OBD_PROBE_ROWS rows carries engine RPM
- * (io36). Not the newest alone: a parked FMC003 sends heartbeat rows with no
- * CAN data, so a car that is not driving would read as a phone.
- */
-const OBD_PROBE_ROWS = 3000;
-export async function hasObd(serverId: string, deviceId: number): Promise<boolean> {
-	const r = await kmQueryLong<{ obd: boolean | null }>(
-		`SELECT bool_or(attributes LIKE '%"io36"%') AS obd FROM (
-		   SELECT attributes FROM km_pruned
-		   WHERE server_id = $1 AND deviceid = $2 ORDER BY fixtime DESC LIMIT ${OBD_PROBE_ROWS}) s`,
-		[serverId, deviceId]
-	);
-	return r.rows[0]?.obd === true;
-}
-
-/**
- * Fuel per drive, one index range per drive. io60 is L/h as sent (integer; the
- * FMC003 AVL table's 0.01 multiplier does not match the values these units
- * report: 1-6 at 860-1780 rpm).
- */
-const DRIVE_OBD_SQL = `
-	SELECT d.i::int AS i,
-	       sum((r.a->>'io60')::float8 * r.dt_s / 3600)
-	         FILTER (WHERE r.dt_s < ${TRIP_GAP_S})::float8 AS fuel_l,
-	       bool_or(r.a ? 'io60') AS has_rate
-	FROM unnest($3::timestamptz[], $4::timestamptz[]) WITH ORDINALITY AS d(s, e, i)
-	CROSS JOIN LATERAL (
-		SELECT attributes::jsonb AS a,
-		       EXTRACT(EPOCH FROM fixtime - lag(fixtime) OVER (ORDER BY fixtime)) AS dt_s
-		FROM km_pruned
-		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= d.s AND fixtime <= d.e
-	) r
-	GROUP BY d.i
-	ORDER BY d.i`;
-
-async function queryDriveObd(
-	serverId: string,
-	deviceId: number,
-	drives: Drive[]
-): Promise<(DriveObd | undefined)[]> {
-	const r = await kmQueryLong<{
-		i: number;
-		fuel_l: number | null;
-		has_rate: boolean | null;
-	}>(DRIVE_OBD_SQL, [
-		serverId,
-		deviceId,
-		drives.map((d) => new Date(d.startedAt).toISOString()),
-		drives.map((d) => new Date(d.endedAt).toISOString())
-	]);
-	const out: (DriveObd | undefined)[] = drives.map(() => undefined);
-	for (const row of r.rows) {
-		out[row.i - 1] = {
-			fuelL: row.has_rate && row.fuel_l !== null ? Math.round(row.fuel_l * 10) / 10 : null
-		};
-	}
-	return out;
+	return drives;
 }
 
 /** Engine channels a drive chart can draw, in display order. */

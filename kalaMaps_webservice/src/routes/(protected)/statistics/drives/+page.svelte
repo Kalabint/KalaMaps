@@ -29,7 +29,6 @@
 		distanceM: number;
 		maxKmh: number;
 		cut: boolean;
-		obd?: { fuelL: number | null };
 	}
 	interface Device {
 		name: string;
@@ -45,11 +44,6 @@
 	const FILL = 12;
 	const MAX_ROUNDS = 6;
 	const DAY_MS = 86_400_000;
-	/**
-	 * Shortest drive that gets an L/100 km: under it the fuel-rate integral is up to
-	 * 70 % off the tank level (DriveObd.fuelL).
-	 */
-	const PER100_MIN_M = 25_000;
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const tripUrl = urlSlice('trip');
@@ -69,7 +63,7 @@
 	let devices = $state(new Map<string, Device>());
 	let selected = $state<string | null>(null);
 
-	let timeline = $state<{ today: string; days: [string, number][]; obd: boolean } | null>(null);
+	let timeline = $state<{ today: string; days: [string, number][] } | null>(null);
 	let from = $state('');
 	let to = $state('');
 
@@ -332,12 +326,6 @@
 						<span>{fmtDuration(d.durationS)}</span>
 						<span class="km">{fmtDistance(d.distanceM)}</span>
 						<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
-						{#if d.obd?.fuelL != null}
-							<span class="obd">
-								≈ {d.obd.fuelL} L{#if d.distanceM >= PER100_MIN_M && d.obd.fuelL > 0}
-									· {((d.obd.fuelL / d.distanceM) * 100_000).toFixed(1)} L/100 km{/if}
-							</span>
-						{/if}
 					</button>
 					{#if open === d.startedAt}
 						<div class="detail">
@@ -459,7 +447,7 @@
 	}
 	.row {
 		display: grid;
-		grid-template-columns: 7.5em 5em 5.5em 1fr auto;
+		grid-template-columns: 7.5em 5em 5.5em 1fr;
 		align-items: baseline;
 		gap: 8px;
 		width: 100%;
@@ -480,11 +468,6 @@
 	.km {
 		font-weight: 600;
 		color: #fff;
-	}
-	.obd {
-		color: #f59e0b;
-		font-size: 12px;
-		white-space: nowrap;
 	}
 	.detail {
 		padding: 6px 6px 12px;
@@ -527,8 +510,7 @@
 			grid-template-columns: auto auto 1fr;
 			gap: 2px 10px;
 		}
-		.row .muted,
-		.row .obd {
+		.row .muted {
 			grid-column: 1 / -1;
 		}
 	}
