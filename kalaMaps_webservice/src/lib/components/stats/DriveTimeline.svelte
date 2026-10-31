@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { fullDate } from '$lib/utils/dateLabels';
 
 	let {
 		days,
@@ -28,12 +29,6 @@
 
 	const utc = (day: string) => Date.parse(`${day}T00:00:00Z`);
 	const label = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-	const fmt = (day: string) =>
-		new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
-			day: '2-digit',
-			month: '2-digit',
-			year: 'numeric'
-		});
 
 	/** Every day from the first active one to today. */
 	const all = $derived.by(() => {
@@ -157,7 +152,7 @@
 			{/each}
 		</div>
 		<span class="sel">
-			{from === to ? fmt(from) : `${fmt(from)} – ${fmt(to)}`}
+			{from === to ? fullDate(from) : `${fullDate(from)} – ${fullDate(to)}`}
 			<span class="muted">· {activeDays} active {activeDays === 1 ? 'day' : 'days'}</span>
 		</span>
 		{#if pending !== null}<span class="muted">tap another day to extend</span>{/if}

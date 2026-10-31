@@ -9,7 +9,7 @@
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { localMidnight } from '$lib/utils/pulseCurves';
-	import { clockAt, longDay } from '$lib/utils/dateLabels';
+	import { clockAt, fullDate, longDay } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 
 	let {
@@ -360,6 +360,8 @@
 			<div bind:this={sentinel} class="sentinel">
 				{#if loading}<span class="spinner"></span>{:else if !done && timeline}
 					<button class="more" onclick={() => loadMore()}>Load older drives</button>
+				{:else if done && drives.length}
+					<span class="muted">No more drives between {fullDate(from)} and {fullDate(to)}.</span>
 				{/if}
 			</div>
 		</section>

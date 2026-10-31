@@ -39,6 +39,15 @@ export function dayLabel(day: string): string {
 	return d.toLocaleDateString(undefined, { weekday: 'short' });
 }
 
+/** "26/09/2026" in the browser's locale: a day label with its year. */
+export function fullDate(day: string): string {
+	return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
+		day: '2-digit',
+		month: '2-digit',
+		year: 'numeric'
+	});
+}
+
 /** "Saturday 26 September" — the day heading above the hero. */
 export function longDay(day: string): string {
 	return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
