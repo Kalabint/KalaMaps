@@ -210,10 +210,10 @@
 	// ── Overview ────────────────────────────────────────────────────────────
 	const latest = $derived(vehicle?.latest ?? null);
 
-	/** A reading is fresh this long; it fades towards STALE_OPACITY by STALE_MS (log time). */
+	/** A reading is fresh this long; its value fades towards STALE_OPACITY by STALE_MS (log time). */
 	const FRESH_MS = 10 * 60_000;
 	const STALE_MS = 24 * 3_600_000;
-	const STALE_OPACITY = 0.35;
+	const STALE_OPACITY = 0.5;
 	/** When the page last loaded a window: the clock readings are aged against. */
 	let loadedAt = $state(Date.now());
 	function freshness(at: number | null | undefined): number {
@@ -656,22 +656,22 @@
 						{#snippet age(at: number | null | undefined)}
 							{#if stale(at)}<small class="age">{whenLabel(at!, today)}</small>{/if}
 						{/snippet}
-						<div class="tile" style:opacity={freshness(latest?.times.odo)}>
+						<div class="tile" style:--fresh={freshness(latest?.times.odo)}>
 							<span>odometer</span><b>{fmt(latest?.odo)}<small>km</small></b>
 							{@render age(latest?.times.odo)}
 						</div>
-						<div class="tile" style:opacity={freshness(latest?.times.service)}>
+						<div class="tile" style:--fresh={freshness(latest?.times.service)}>
 							<span>to next service</span><b>{fmt(latest?.service)}<small>km</small></b>
 							{@render age(latest?.times.service)}
 						</div>
-						<div class="tile" class:alert={faults} style:opacity={freshness(latest?.times.dtc)}>
+						<div class="tile" class:alert={faults} style:--fresh={freshness(latest?.times.dtc)}>
 							<span>fault codes</span><b>{fmt(latest?.dtc)}</b>
 							{#if latest?.milKm != null && latest.milKm > 0}<small
 									>warning lamp on for {fmt(latest.milKm)} km</small
 								>{/if}
 							{@render age(latest?.times.dtc)}
 						</div>
-						<div class="tile" style:opacity={freshness(latest?.times.fuel)}>
+						<div class="tile" style:--fresh={freshness(latest?.times.fuel)}>
 							<span>fuel</span>
 							{#if latest?.fuelL != null}
 								<b>{fmt(latest.fuelL, 1)}<small>L</small></b>
@@ -681,14 +681,14 @@
 							{/if}
 							{@render age(latest?.times.fuel)}
 						</div>
-						<div class="tile" style:opacity={freshness(latest?.at)}>
+						<div class="tile" style:--fresh={freshness(latest?.at)}>
 							<span>battery</span><b>{fmt(latest?.volts, 2)}<small>V</small></b>
 							{#if latest?.ignition != null}<small
 									>{latest.ignition ? 'ignition on' : 'parked'}</small
 								>{/if}
 							{@render age(latest?.at)}
 						</div>
-						<div class="tile" style:opacity={freshness(latest?.times.coolant)}>
+						<div class="tile" style:--fresh={freshness(latest?.times.coolant)}>
 							<span>coolant</span><b>{fmt(latest?.coolant)}<small>°C</small></b>
 							{@render age(latest?.times.coolant)}
 						</div>
@@ -889,15 +889,15 @@
 	}
 	h3 {
 		margin: 0;
-		color: #9e9e9e;
-		font-size: 11px;
+		color: #a8a8a8;
+		font-size: 12px;
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.6px;
 	}
 	.muted {
-		color: #777;
-		font-size: 11px;
+		color: #8f8f8f;
+		font-size: 12.5px;
 	}
 	.note {
 		margin: 8px 0 0;
@@ -915,8 +915,8 @@
 	}
 	.tiles {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-		gap: 8px;
+		grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+		gap: 12px;
 	}
 	@media (max-width: 600px) {
 		.tiles {
@@ -926,28 +926,38 @@
 	.tile {
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+		gap: 4px;
 		min-width: 0;
-		padding: 8px 10px;
-		background: #2a2a2a;
-		border-radius: 7px;
+		padding: 12px 14px;
+		background: #282828;
+		border: 1px solid #323232;
+		border-radius: 9px;
 	}
 	.tile span {
-		color: #9e9e9e;
-		font-size: 10.5px;
+		color: #b0b0b0;
+		font-size: 12.5px;
 	}
 	.tile b {
-		font-size: 20px;
+		color: #f2f2f2;
+		font-size: 24px;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
+	/* The reading fades with its age (--fresh); label and time stay readable. */
+	.tile > :not(span):not(.age) {
+		opacity: var(--fresh, 1);
+	}
 	.tile small {
-		color: #9e9e9e;
-		font-size: 11px;
+		color: #b0b0b0;
+		font-size: 12.5px;
 		font-weight: 400;
 	}
 	.tile b small {
 		margin-left: 4px;
+		font-size: 13px;
+	}
+	.tile .age {
+		color: #8f8f8f;
 		font-size: 12px;
 	}
 	.tile.alert b {
@@ -972,8 +982,8 @@
 		flex-wrap: wrap;
 		gap: 2px 12px;
 		min-height: 18px;
-		color: #9e9e9e;
-		font-size: 11.5px;
+		color: #a8a8a8;
+		font-size: 12.5px;
 		font-variant-numeric: tabular-nums;
 	}
 	.cap b {
@@ -1002,8 +1012,8 @@
 		stroke-width: 1;
 	}
 	.tick {
-		fill: #8a8a8a;
-		font-size: 10px;
+		fill: #9a9a9a;
+		font-size: 11px;
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
@@ -1032,8 +1042,8 @@
 	}
 	th {
 		padding: 0 10px 6px 0;
-		color: #8a8a8a;
-		font-size: 10.5px;
+		color: #9a9a9a;
+		font-size: 11.5px;
 		font-weight: 600;
 		text-align: left;
 		text-transform: uppercase;
