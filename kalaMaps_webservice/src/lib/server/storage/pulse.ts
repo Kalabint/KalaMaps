@@ -165,7 +165,9 @@ export const PULSE_DAYS_SQL = `
 		       -- per-day scope (today's trips = trips STARTING today).
 		       -- Its first row that is not a dwell bead, as PULSE_TRIPS_SQL's started_at.
 		       COALESCE(min(day) FILTER (WHERE t_log2 IS NULL), min(day)) AS trip_day,
-		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
+		       -- Not the first row's chord: it spans the silence that opened the
+		       -- run, back to the previous run's last fix.
+		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE is_start = 0) AS m,
 		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $10) AS max_kmh
 		FROM tripped
 		GROUP BY server_id, deviceid, trip_no
@@ -219,7 +221,9 @@ export const PULSE_TRIPS_SQL = `
 		       -- with speed 0 or none, which shrank real walks to 0 min.
 		       COALESCE(min(fixtime) FILTER (WHERE t_log2 IS NULL), min(fixtime)) AS started_at,
 		       COALESCE(max(fixtime) FILTER (WHERE t_log2 IS NULL), max(fixtime)) AS ended_at,
-		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
+		       -- Not the first row's chord: it spans the silence that opened the
+		       -- run, back to the previous run's last fix.
+		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE is_start = 0) AS m,
 		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $9) AS max_kmh
 		FROM tripped
 		GROUP BY trip_no
