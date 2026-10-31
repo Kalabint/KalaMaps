@@ -29,12 +29,7 @@
 		distanceM: number;
 		maxKmh: number;
 		cut: boolean;
-		obd?: {
-			maxRpm: number | null;
-			maxCoolantC: number | null;
-			fuelL: number | null;
-			ambientC: number | null;
-		};
+		obd?: { fuelL: number | null };
 	}
 	interface Device {
 		name: string;
@@ -50,6 +45,11 @@
 	const FILL = 12;
 	const MAX_ROUNDS = 6;
 	const DAY_MS = 86_400_000;
+	/**
+	 * Shortest drive that gets an L/100 km: under it the fuel-rate integral is up to
+	 * 70 % off the tank level (DriveObd.fuelL).
+	 */
+	const PER100_MIN_M = 25_000;
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const tripUrl = urlSlice('trip');
@@ -332,11 +332,10 @@
 						<span>{fmtDuration(d.durationS)}</span>
 						<span class="km">{fmtDistance(d.distanceM)}</span>
 						<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
-						{#if d.obd}
+						{#if d.obd?.fuelL != null}
 							<span class="obd">
-								{#if d.obd.maxRpm !== null}{d.obd.maxRpm} rpm{/if}
-								{#if d.obd.maxCoolantC !== null}· {d.obd.maxCoolantC} °C{/if}
-								{#if d.obd.fuelL !== null}· ≈ {d.obd.fuelL} L{/if}
+								≈ {d.obd.fuelL} L{#if d.distanceM >= PER100_MIN_M && d.obd.fuelL > 0}
+									· {((d.obd.fuelL / d.distanceM) * 100_000).toFixed(1)} L/100 km{/if}
 							</span>
 						{/if}
 					</button>

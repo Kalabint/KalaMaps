@@ -28,11 +28,12 @@ const EDGE_PAD_S = 6 * 3600;
 const TIMELINE_TIER = 7;
 
 export interface DriveObd {
-	maxRpm: number | null;
-	maxCoolantC: number | null;
-	/** Integral of io60 (L/h) over the drive's fix gaps; null without io60. */
+	/**
+	 * Integral of io60 (L/h) over the drive's fix gaps; null without io60. Against
+	 * the tank level (io390) on one car's drives over 10 km: within
+	 * 1 L on the 176-240 km drives, up to 70 % off on drives under 25 km.
+	 */
 	fuelL: number | null;
-	ambientC: number | null;
 }
 
 export type Drive = PulseTrip & { cut: boolean; obd?: DriveObd };
@@ -99,16 +100,12 @@ export async function hasObd(serverId: string, deviceId: number): Promise<boolea
 }
 
 /**
- * Engine figures per drive, one index range per drive. Raw Teltonika units
- * (FMC003 AVL table): io36 rpm, io32 and io53 °C, io60 L/h as sent (integer;
- * the table's 0.01 multiplier does not match the values these units report:
- * 1-6 at 860-1780 rpm).
+ * Fuel per drive, one index range per drive. io60 is L/h as sent (integer; the
+ * FMC003 AVL table's 0.01 multiplier does not match the values these units
+ * report: 1-6 at 860-1780 rpm).
  */
 const DRIVE_OBD_SQL = `
 	SELECT d.i::int AS i,
-	       max((r.a->>'io36')::int) AS max_rpm,
-	       max((r.a->>'io32')::int) AS max_coolant,
-	       avg((r.a->>'io53')::int)::float8 AS ambient,
 	       sum((r.a->>'io60')::float8 * r.dt_s / 3600)
 	         FILTER (WHERE r.dt_s < ${TRIP_GAP_S})::float8 AS fuel_l,
 	       bool_or(r.a ? 'io60') AS has_rate
@@ -129,9 +126,6 @@ async function queryDriveObd(
 ): Promise<(DriveObd | undefined)[]> {
 	const r = await kmQueryLong<{
 		i: number;
-		max_rpm: number | null;
-		max_coolant: number | null;
-		ambient: number | null;
 		fuel_l: number | null;
 		has_rate: boolean | null;
 	}>(DRIVE_OBD_SQL, [
@@ -143,10 +137,7 @@ async function queryDriveObd(
 	const out: (DriveObd | undefined)[] = drives.map(() => undefined);
 	for (const row of r.rows) {
 		out[row.i - 1] = {
-			maxRpm: row.max_rpm,
-			maxCoolantC: row.max_coolant,
-			fuelL: row.has_rate && row.fuel_l !== null ? Math.round(row.fuel_l * 10) / 10 : null,
-			ambientC: row.ambient === null ? null : Math.round(row.ambient)
+			fuelL: row.has_rate && row.fuel_l !== null ? Math.round(row.fuel_l * 10) / 10 : null
 		};
 	}
 	return out;
