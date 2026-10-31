@@ -33,12 +33,14 @@
 		.sp {
 			height: auto;
 			max-height: 60vh;
+			max-height: 60dvh;
 			overflow-y: auto;
 		}
 		.sp > :global(.device-panel) {
 			flex: 0 0 auto;
 			min-height: 0;
 			max-height: 30vh;
+			max-height: 30dvh;
 		}
 	}
 </style>

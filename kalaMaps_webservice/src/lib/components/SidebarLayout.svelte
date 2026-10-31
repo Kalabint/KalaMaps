@@ -26,7 +26,7 @@
 	class:panel-open={panelOpen}
 	style="--bar-max: 500px"
 	style:bottom={insetBottom ? `${insetBottom + 10}px` : undefined}
-	style:height={insetBottom ? `calc(100vh - ${insetBottom + 40}px)` : undefined}
+	style:height={insetBottom ? `calc(100dvh - ${insetBottom + 40}px)` : undefined}
 >
 	<div class="sidebar-header">
 		{@render header()}
@@ -87,6 +87,7 @@
 			top: 30px;
 			bottom: 30px;
 			height: calc(100vh - 60px);
+			height: calc(100dvh - 60px);
 			border-radius: 12px;
 			overflow: hidden;
 		}

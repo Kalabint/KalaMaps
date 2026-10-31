@@ -10,6 +10,27 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # 1+2. webservice
 (cd "$ROOT/kalaMaps_webservice" && npm run lint && npm run check -- --fail-on-warnings)
 
+# 1b. viewport heights: on a phone `vh` counts the browser toolbars as page, so
+#     a panel sized in vh runs past the visible screen. Size in dvh; a vh line
+#     is allowed only as the fallback directly above its dvh twin.
+VH_BAD=$(cd "$ROOT/kalaMaps_webservice" && git ls-files -z -- 'src/*.svelte' 'src/*.css' |
+	xargs -0 awk '
+		FNR == 1 && pend != "" { print pend }
+		FNR == 1 { pend = ""; inc = 0 }
+		{
+			c = inc
+			if ($0 ~ /\/\*/) inc = 1
+			if ($0 ~ /\*\//) inc = 0
+			if (pend != "") { if ($0 !~ /dvh/) print pend; pend = "" }
+			if (!c && $0 ~ /[0-9.]vh([^a-zA-Z]|$)/ && $0 !~ /^[[:space:]]*(\/\*|\/\/)/) pend = FILENAME ":" FNR ": " $0
+		}
+		END { if (pend != "") print pend }')
+if [ -n "$VH_BAD" ]; then
+	echo "lint: a vh height with no dvh line after it:" >&2
+	echo "$VH_BAD" >&2
+	exit 1
+fi
+
 # 2. python services
 RUFF="$ROOT/.venv/bin/ruff"
 if [ ! -x "$RUFF" ]; then

@@ -374,6 +374,7 @@
 		flex-direction: column;
 		font-size: 14px;
 		max-height: calc(100vh - 40px);
+		max-height: calc(100dvh - 40px);
 		overflow-y: auto;
 	}
 
