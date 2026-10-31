@@ -112,7 +112,7 @@ export const SEQ_CTE = `
 		SELECT server_id, deviceid, fixtime, geom,
 		       ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day,
 		       COALESCE(speed, 0)::float * 1.852 AS kmh,
-		       accuracy
+		       accuracy, t_log2
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
@@ -163,8 +163,8 @@ export const PULSE_DAYS_SQL = `
 		       -- The day the trip STARTED, in the caller's zone — a trip counts
 		       -- against the day it began, matching queryPulseTrips's own
 		       -- per-day scope (today's trips = trips STARTING today).
-		       -- Its first MOVING fix, as PULSE_TRIPS_SQL's started_at.
-		       COALESCE(min(day) FILTER (WHERE kmh >= $7), min(day)) AS trip_day,
+		       -- Its first row that is not a dwell bead, as PULSE_TRIPS_SQL's started_at.
+		       COALESCE(min(day) FILTER (WHERE t_log2 IS NULL), min(day)) AS trip_day,
 		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
 		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $10) AS max_kmh
 		FROM tripped
@@ -213,13 +213,14 @@ export const PULSE_TRIPS_SQL = `
 		FROM seq s
 	), agg AS (
 		SELECT trip_no,
-		       -- From the first to the last MOVING fix: a run opens on the bead
-		       -- of the stop before it whenever the silence after that bead is
-		       -- shorter than the trip gap. A run that never moves keeps its rows.
-		       COALESCE(min(fixtime) FILTER (WHERE kmh >= $9), min(fixtime)) AS started_at,
-		       COALESCE(max(fixtime) FILTER (WHERE kmh >= $9), max(fixtime)) AS ended_at,
+		       -- Without the dwell beads at either end (t_log2 set): a run opens on
+		       -- the bead of the stop before it whenever the silence after that bead
+		       -- is shorter than the trip gap. Not by reported speed: phones walk
+		       -- with speed 0 or none, which shrank real walks to 0 min.
+		       COALESCE(min(fixtime) FILTER (WHERE t_log2 IS NULL), min(fixtime)) AS started_at,
+		       COALESCE(max(fixtime) FILTER (WHERE t_log2 IS NULL), max(fixtime)) AS ended_at,
 		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
-		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $10) AS max_kmh
+		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $9) AS max_kmh
 		FROM tripped
 		GROUP BY trip_no
 	)
@@ -337,7 +338,6 @@ export async function queryPulseTrips(
 		TRIP_GAP_S,
 		MIN_TRIP_M,
 		MIN_TRIP_KMH,
-		MOVING_KMH,
 		SPEED_ACC_M
 	]);
 	return r.rows.map((row) => ({
