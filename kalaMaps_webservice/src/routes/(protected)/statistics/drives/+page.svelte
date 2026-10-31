@@ -77,6 +77,15 @@
 
 	let open = $state<number | null>(null);
 	let series = $state(new Map<number, Partial<Record<string, (number | null)[]>>>());
+	interface Compare {
+		n: number;
+		thisMin: number;
+		usualMin: number | null;
+		fasterThan: number;
+		paceKmh: number;
+	}
+	/** A drive against its own earlier passes of the route (/api/drives/compare). */
+	let compare = $state(new Map<number, Compare | null>());
 	let sentinel = $state<HTMLDivElement>();
 
 	/** A day label shifted by n days (label arithmetic, so DST cannot skew it). */
@@ -226,8 +235,12 @@
 			from: new Date(d.startedAt).toISOString(),
 			to: new Date(d.endedAt).toISOString()
 		});
-		const res = await fetch(`/api/drives/series?${qs}`);
+		const [res, cmp] = await Promise.all([
+			fetch(`/api/drives/series?${qs}`),
+			fetch(`/api/drives/compare?${qs}`)
+		]);
 		if (res.ok) series = new Map(series).set(d.startedAt, await res.json());
+		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 	}
 
 	function href(path: string, d: Drive): string {
@@ -333,6 +346,22 @@
 								<a href={href('/statistics/route-analysis', d)}>Route analysis</a>
 								<a href={href('/trip-replay', d)}>Replay</a>
 							</div>
+							{#if compare.has(d.startedAt)}
+								{@const c = compare.get(d.startedAt)}
+								<p
+									class="cmp"
+									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
+										'–'} km/h"
+								>
+									{#if c && c.n > 0}
+										{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
+										{c.usualMin}
+										min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
+									{:else}
+										No earlier pass of this route in this direction at this pace.
+									{/if}
+								</p>
+							{/if}
 							{#if series.has(d.startedAt)}
 								<DriveChart series={series.get(d.startedAt)!} />
 							{:else}
@@ -480,6 +509,11 @@
 	}
 	.links a {
 		color: #6ab0ff;
+	}
+	.cmp {
+		margin: 0 0 6px;
+		color: #c8c8c8;
+		font-size: 13px;
 	}
 	.sentinel {
 		display: flex;
