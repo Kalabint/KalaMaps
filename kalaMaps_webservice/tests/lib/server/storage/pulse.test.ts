@@ -173,9 +173,10 @@ describe('pulse SQL parameter numbering', () => {
 	it.each([
 		// PULSE_DAYS_SQL now folds a trip count in (the `trips` field pulse.ts
 		// declares must actually be populated), so it shares MIN_TRIP_M/MIN_TRIP_KMH
-		// with PULSE_TRIPS_SQL's own movement gate — $8/$9 here, $7/$8 there.
-		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 9],
-		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
+		// with PULSE_TRIPS_SQL's own movement gate — $8/$9 here, $7/$8 there —
+		// and SPEED_ACC_M, $10 in both; PULSE_TRIPS_SQL takes MOVING_KMH as $9.
+		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 10],
+		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 10],
 		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);

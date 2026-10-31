@@ -67,6 +67,14 @@ const MOVING_KMH = 3;
 const MIN_TRIP_M = 250;
 const MIN_TRIP_KMH = 10;
 
+/**
+ * Only a fix this accurate (metres) or better can pass MIN_TRIP_KMH or set a
+ * trip's max speed. A phone waking from a stop reports its first fixes at
+ * 30-45 m with single speed spikes past 20 km/h; those alone made a "trip" out
+ * of a parked bead. Trackers that report accuracy 0 or none always pass.
+ */
+const SPEED_ACC_M = 20;
+
 export interface PulseDay {
 	/** Local calendar day (YYYY-MM-DD) in the caller's timezone. */
 	day: string;
@@ -103,7 +111,8 @@ export const SEQ_CTE = `
 	WITH base AS (
 		SELECT server_id, deviceid, fixtime, geom,
 		       ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day,
-		       COALESCE(speed, 0)::float * 1.852 AS kmh
+		       COALESCE(speed, 0)::float * 1.852 AS kmh,
+		       accuracy
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
@@ -154,9 +163,10 @@ export const PULSE_DAYS_SQL = `
 		       -- The day the trip STARTED, in the caller's zone — a trip counts
 		       -- against the day it began, matching queryPulseTrips's own
 		       -- per-day scope (today's trips = trips STARTING today).
-		       min(day) AS trip_day,
+		       -- Its first MOVING fix, as PULSE_TRIPS_SQL's started_at.
+		       COALESCE(min(day) FILTER (WHERE kmh >= $7), min(day)) AS trip_day,
 		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
-		       max(kmh) AS max_kmh
+		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $10) AS max_kmh
 		FROM tripped
 		GROUP BY server_id, deviceid, trip_no
 	), trip_counts AS (
@@ -203,10 +213,13 @@ export const PULSE_TRIPS_SQL = `
 		FROM seq s
 	), agg AS (
 		SELECT trip_no,
-		       min(fixtime) AS started_at,
-		       max(fixtime) AS ended_at,
+		       -- From the first to the last MOVING fix: a run opens on the bead
+		       -- of the stop before it whenever the silence after that bead is
+		       -- shorter than the trip gap. A run that never moves keeps its rows.
+		       COALESCE(min(fixtime) FILTER (WHERE kmh >= $9), min(fixtime)) AS started_at,
+		       COALESCE(max(fixtime) FILTER (WHERE kmh >= $9), max(fixtime)) AS ended_at,
 		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
-		       max(kmh) AS max_kmh
+		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $10) AS max_kmh
 		FROM tripped
 		GROUP BY trip_no
 	)
@@ -215,7 +228,7 @@ export const PULSE_TRIPS_SQL = `
 	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
 	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
 	       GREATEST(m, 0)::float8 AS distance_m,
-	       max_kmh::float8
+	       COALESCE(max_kmh, 0)::float8 AS max_kmh
 	FROM agg
 	-- Movement gate. Without it a dwell bead is a "trip" (see the header).
 	WHERE m >= $7 OR max_kmh >= $8
@@ -280,7 +293,8 @@ export async function queryPulseDays(
 		TRIP_GAP_S,
 		MOVING_KMH,
 		MIN_TRIP_M,
-		MIN_TRIP_KMH
+		MIN_TRIP_KMH,
+		SPEED_ACC_M
 	]);
 	return r.rows.map((row) => ({
 		serverId: String(row.server_id),
@@ -322,7 +336,9 @@ export async function queryPulseTrips(
 		to.toISOString(),
 		TRIP_GAP_S,
 		MIN_TRIP_M,
-		MIN_TRIP_KMH
+		MIN_TRIP_KMH,
+		MOVING_KMH,
+		SPEED_ACC_M
 	]);
 	return r.rows.map((row) => ({
 		day: String(row.day),
