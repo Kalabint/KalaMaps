@@ -407,7 +407,10 @@
 				reject
 			};
 			fetches.set(key, f);
-			fetchQueue.push(f);
+			// A tile's own window (the one with a margin) is what shows: it goes ahead
+			// of the colour-scale blocks, which only settle the colours.
+			if (margin) fetchQueue.unshift(f);
+			else fetchQueue.push(f);
 			pumpFetches();
 		}
 		return waitFor(f, signal);
