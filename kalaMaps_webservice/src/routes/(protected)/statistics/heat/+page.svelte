@@ -946,6 +946,10 @@
 	}
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Statistics · Heatmap</title>
+</svelte:head>
+
 <MapWorkspace
 	devices={visibleDevices}
 	buildings3d={false}

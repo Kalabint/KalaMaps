@@ -168,6 +168,10 @@
 	}
 </script>
 
+<svelte:head>
+	<title>KalaMaps - Statistics · Fog of war</title>
+</svelte:head>
+
 <MapWorkspace
 	devices={visibleDevices}
 	buildings3d={false}
