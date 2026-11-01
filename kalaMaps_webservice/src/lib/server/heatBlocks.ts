@@ -107,7 +107,7 @@ async function readParts(
 			         || int4send((ST_Y(p.geom) * 1e7)::int4), ''::bytea) AS packed
 			FROM km_pruned p
 			WHERE (p.server_id, p.deviceid) IN (
-			        SELECT s, d FROM unnest($1::text[], $2::int[]) AS pairs(s, d))
+			        SELECT s, d FROM unnest($1::text[], $2::bigint[]) AS pairs(s, d))
 			  AND p.fixtime BETWEEN $3 AND $4
 			  AND p.d_log2 >= ${q.tier.log2M}
 			  AND NOT (ST_X(p.geom) = 0 AND ST_Y(p.geom) = 0)

@@ -48,7 +48,7 @@ export function buildPrunedMvtQuery(level: number): string {
                 ST_Transform(p.geom, 3857) AS geom_3857
             FROM km_pruned p, bounds
             WHERE (p.server_id, p.deviceid) IN (
-                    SELECT s, d FROM unnest($4::text[], $5::int[]) AS pairs(s, d)
+                    SELECT s, d FROM unnest($4::text[], $5::bigint[]) AS pairs(s, d)
                   )
               AND p.fixtime BETWEEN $6 AND $7
               AND p.d_log2 >= ${level}
