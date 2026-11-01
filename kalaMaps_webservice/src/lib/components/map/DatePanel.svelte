@@ -1,3 +1,11 @@
+<script lang="ts" module>
+	/**
+	 * Where "All" starts, in every range picker: one start, so the same range is
+	 * the same request and the same heat cache entry wherever it was picked.
+	 */
+	export const ALL_FROM = new Date(2010, 0, 1);
+</script>
+
 <script lang="ts">
 	import { DateInput } from 'date-picker-svelte';
 	import {
@@ -94,12 +102,10 @@
 	}
 
 	// DateInput defaults min to (currentYear - 20), which creeps forward a year at a time.
-	// Pinned here; the all-time preset uses the same floor.
 	const DATE_FLOOR = new Date(1980, 0, 1);
 
-	// All-time preset (DATE_FLOOR to now)
 	function setAll() {
-		setDates(DATE_FLOOR, new Date());
+		setDates(ALL_FROM, new Date());
 		activePreset = 'all';
 	}
 

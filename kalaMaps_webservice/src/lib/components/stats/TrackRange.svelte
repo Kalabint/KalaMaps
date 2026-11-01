@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { endOfToday, endOfYesterday, startOfToday, startOfYesterday, subDays } from 'date-fns';
-	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import DatePanel, { ALL_FROM } from '$lib/components/map/DatePanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 
 	let { t_start = $bindable(), t_end = $bindable() }: { t_start: Date; t_end: Date } = $props();
@@ -14,7 +14,7 @@
 		{ key: 'yesterday', label: 'Yesterday', range: () => [startOfYesterday(), endOfYesterday()] },
 		{ key: '7d', label: '7 days', range: () => [subDays(new Date(), 7), new Date()] },
 		{ key: '30d', label: 'Month', range: () => [subDays(new Date(), 30), new Date()] },
-		{ key: 'all', label: 'All', range: () => [new Date(2010, 0, 1), new Date()] }
+		{ key: 'all', label: 'All', range: () => [ALL_FROM, new Date()] }
 	];
 
 	let open = $state(false);
