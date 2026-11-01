@@ -506,31 +506,21 @@ export async function queryPulseCellDiscovery(
 		new_last_week: string;
 		total_ever: string;
 	}>(
+		// One pass: each cell's first day. NOT IN against the history list is
+		// hashed only while the list fits work_mem x2; past that Postgres rescans
+		// it once per cell, so the cost grows with cells x history.
 		`
-		WITH before_today AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $3
-		), before_week AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $4
-		), before_prev_week AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $5
-		), today_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day = $3
-		), week_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day >= $4 AND day <= $3
-		), prev_week_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day >= $5 AND day < $4
+		WITH first_seen AS (
+			SELECT c, min(day) AS first_day
+			FROM km_device_hour_cells, unnest(cells) AS c
+			WHERE server_id = $1 AND deviceid = $2 AND day <= $3::date
+			GROUP BY c
 		)
-		SELECT
-			(SELECT count(*) FROM today_cells t WHERE t.c NOT IN (SELECT c FROM before_today)) AS new_today,
-			(SELECT count(*) FROM week_cells w WHERE w.c NOT IN (SELECT c FROM before_week)) AS new_this_week,
-			(SELECT count(*) FROM prev_week_cells p WHERE p.c NOT IN (SELECT c FROM before_prev_week)) AS new_last_week,
-			(SELECT count(*) FROM before_today) + (SELECT count(*) FROM today_cells) AS total_ever`,
+		SELECT count(*) FILTER (WHERE first_day = $3::date) AS new_today,
+		       count(*) FILTER (WHERE first_day >= $4::date) AS new_this_week,
+		       count(*) FILTER (WHERE first_day >= $5::date AND first_day < $4::date) AS new_last_week,
+		       count(*) AS total_ever
+		FROM first_seen`,
 		[serverId, deviceId, today, weekStart, prevWeekStart]
 	);
 	const row = r.rows[0];
