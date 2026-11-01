@@ -22,7 +22,7 @@ const EDGE_PAD_S = 6 * 3600;
 /**
  * Tier the timeline counts. 7 = points the 128 m distance decimation kept, so a
  * day's count follows the ground covered and ignores dwell beads, while a trip
- * past Pulse's MIN_TRIP_M still leaves a point: the page skips days with none
+ * reaching Pulse's MIN_TRIP_EXTENT_M still leaves a point: the page skips days with none
  * when it pages back through a range. Activity for the strip, not a distance.
  */
 const TIMELINE_TIER = 7;
