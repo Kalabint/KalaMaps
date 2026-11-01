@@ -78,9 +78,10 @@
 	interface Detail {
 		trips: Trip[];
 		series: [number, number][];
-		/** [epoch ms, lon, lat, km/h] from the last pruned row on. */
-		tail?: [number, number, number, number][];
-		speedBands: { label: string; seconds: number }[];
+		/** [epoch ms, lon, lat, km/h] from the last pruned row on; null when it failed. */
+		tail?: [number, number, number, number][] | null;
+		/** null when that query failed: the card is left out. */
+		speedBands: { label: string; seconds: number }[] | null;
 		cellDiscovery: {
 			newToday: number;
 			newThisWeek: number;
@@ -511,7 +512,8 @@
 								{isToday ? 'today' : longDay(selDay)}
 								{#if lastFix}· last fix {whenLabel(lastFix, todayLabel)}{/if}
 							</div>
-							{#if stale}
+							{#if stale || (!selCell && !(isToday && liveTodayM > 0))}
+								<!-- No rows that day, or the read failed (the header names it): no figure, not 0. -->
 								<div class="big quiet">–</div>
 							{:else}
 								<div class="big">
@@ -535,13 +537,13 @@
 						</div>
 						<div class="hero-tiles">
 							<div class="mini">
-								<span>moving</span><b>{fmtDuration(selCell?.movingS ?? 0)}</b>
+								<span>moving</span><b>{selCell ? fmtDuration(selCell.movingS) : '–'}</b>
 							</div>
-							<div class="mini"><span>trips</span><b>{dayTrips.length}</b></div>
+							<div class="mini"><span>trips</span><b>{detail ? dayTrips.length : '–'}</b></div>
 							<div class="mini">
 								<span>top speed</span><b
-									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : 0}
-									<small>km/h</small></b
+									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : '–'}
+									{#if dayTrips.length}<small>km/h</small>{/if}</b
 								>
 							</div>
 							{#if isToday && detail?.cellDiscovery}
@@ -700,7 +702,7 @@
 						<section class="card">
 							<div class="card-head"><h3>time at speed · km/h</h3></div>
 							<div class="bandbar">
-								{#each detail.speedBands as b (b.label)}
+								{#each detail.speedBands ?? [] as b (b.label)}
 									{#if b.seconds > 0}
 										<div
 											style:width="{(b.seconds / bandTotal) * 100}%"
@@ -711,7 +713,7 @@
 								{/each}
 							</div>
 							<div class="legend">
-								{#each detail.speedBands as b (b.label)}
+								{#each detail.speedBands ?? [] as b (b.label)}
 									<span
 										><i style:background={bandCss(b.label)}></i>{b.label}
 										<small>{Math.round((b.seconds / bandTotal) * 100)}%</small></span
