@@ -51,6 +51,8 @@ services:
         required: false
     environment:
       - NODE_ENV=${NODE_ENV:-development}
+      # zlib (heat blocks) runs on libuv's pool, 4 threads by default.
+      - UV_THREADPOOL_SIZE=${UV_THREADPOOL_SIZE:-8}
       - POSTGRES_HOST=${POSTGRES_HOST:-kalamaps_postgis}
       - POSTGRES_PORT=${POSTGRES_PORT:-5432}
       - POSTGRES_USER=${POSTGRES_USER:-kalamaps_user}
