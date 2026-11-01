@@ -19,6 +19,7 @@
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import { ALL_FROM } from '$lib/components/map/DatePanel.svelte';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
@@ -51,7 +52,8 @@
 	const tripUrl = urlSlice('trip');
 	const rangeUrl = urlSlice('range');
 	const linkedPeriod = parsePeriod(rangeUrl.read(get(page).url).period);
-	let t_start: Date = linkedPeriod?.[0] ?? new Date(2017, 0, 1);
+	// All by default: the same start as the All preset, so both are one cache entry.
+	let t_start: Date = linkedPeriod?.[0] ?? ALL_FROM;
 	let t_end: Date = linkedPeriod?.[1] ?? new Date();
 	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
 	$: visibleDevices = (data.authorizedDevices ?? []).filter(
