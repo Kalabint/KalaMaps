@@ -26,7 +26,7 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
  *   fetched — offline/dead trackers cost nothing, admins included
  * - the shared helper runs the upstream reads in bounded batches, never one
  *   burst per fleet
- * - positions are projected to the four fields the trail needs (a raw Traccar
+ * - positions are projected to the few fields the map needs (a raw Traccar
  *   position carries an attributes blob ~5x the size)
  */
 const BRIDGE_WINDOW_MIN = 10;
@@ -38,6 +38,8 @@ interface BridgePosition {
 	fixTime: string;
 	/** knots, as Traccar sends it */
 	speed: number;
+	/** as Traccar sends it; absent when Traccar omits it */
+	altitude?: number;
 }
 
 export async function GET(event: RequestEvent) {
@@ -71,7 +73,7 @@ export async function GET(event: RequestEvent) {
 	if (deviceIds.length === 0) return json({ positions: [], categories });
 
 	// Shared bounded-window Traccar fetch (batched fan-out, from/to-only bound —
-	// never a limit). Project to the four fields the trail seed needs, then one
+	// never a limit). Project to the few fields the map needs, then one
 	// flat, time-ordered payload — the client seeds the trail from it.
 	const raw = await fetchTraccarWindow(target, deviceIds, from, to);
 	const positions: BridgePosition[] = raw
@@ -80,7 +82,8 @@ export async function GET(event: RequestEvent) {
 			latitude: p.latitude,
 			longitude: p.longitude,
 			fixTime: p.fixTime,
-			speed: p.speed ?? 0
+			speed: p.speed ?? 0,
+			altitude: p.altitude
 		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
 	return json({ positions, categories });

@@ -45,6 +45,7 @@ export function buildPrunedMvtQuery(level: number): string {
                 extract(epoch from p.fixtime)::integer AS "timestamp",
                 p.speed::float,
                 p.course::float AS direction,
+                p.altitude::float,
                 ST_Transform(p.geom, 3857) AS geom_3857
             FROM km_pruned p, bounds
             WHERE (p.server_id, p.deviceid) IN (
@@ -79,7 +80,8 @@ export function buildPrunedMvtQuery(level: number): string {
                 filtered.deviceid,
                 filtered."timestamp",
                 filtered.speed,
-                filtered.direction
+                filtered.direction,
+                filtered.altitude
             FROM filtered, bounds
         )
         SELECT

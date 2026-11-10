@@ -79,6 +79,7 @@ Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalam
 | `timestamp` | integer (epoch s) | `fixtime` |
 | `speed` | float, **knots** (verbatim; clients convert via `KNOTS_TO_KMH`, `src/lib/shared/units.ts`) | `speed` |
 | `direction` | float | `course` |
+| `altitude` | float, verbatim; absent on a feature whose fix has none | `altitude` |
 
 **Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default 13-tier ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
 
@@ -334,7 +335,7 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Data:** fixed 10-minute window ending now (`BRIDGE_WINDOW_MIN`). Devices = the viewer's set ∩ `km_devices.last_fixtime` inside the window. `last_fixtime` is Traccar's `lastUpdate`, refreshed by the device poller (`src/lib/server/devicePoller.ts`, cadence `DEVICE_POLL_MS`), so the filter lags the live edge by up to that interval. Positions come **straight from Traccar** (`/positions?deviceId=&from=&to=`, bounded by `from`/`to`, never `limit`; read in batches of 8 devices), not from `km_positions`/`km_pruned`, so a loader/pruner gap cannot blank the trail. No database writes.
 
-**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed}`, `fixTime` as Traccar sends it, `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
+**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed, altitude}`, `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
 
 ### Device Details
 
