@@ -79,6 +79,7 @@ Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalam
 | `timestamp` | integer (epoch s) | `fixtime` |
 | `speed` | float, **knots** (verbatim; clients convert via `KNOTS_TO_KMH`, `src/lib/shared/units.ts`) | `speed` |
 | `direction` | float | `course` |
+| `altitude` | float, verbatim; absent on a feature whose fix has none | `altitude` |
 
 **Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default 13-tier ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
 
@@ -136,7 +137,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |
 | `accel_thresh` | 2.5 | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares |
 
-**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the fix count (sufficiency gate); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
+**Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the contribution count (sufficiency gate; not a fix count, see [n/t weighting](design/h3-light-heavy-mode.html)); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
 
 **Data source selection:**
 
@@ -334,7 +335,7 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Data:** fixed 10-minute window ending now (`BRIDGE_WINDOW_MIN`). Devices = the viewer's set ∩ `km_devices.last_fixtime` inside the window. `last_fixtime` is Traccar's `lastUpdate`, refreshed by the device poller (`src/lib/server/devicePoller.ts`, cadence `DEVICE_POLL_MS`), so the filter lags the live edge by up to that interval. Positions come **straight from Traccar** (`/positions?deviceId=&from=&to=`, bounded by `from`/`to`, never `limit`; read in batches of 8 devices), not from `km_positions`/`km_pruned`, so a loader/pruner gap cannot blank the trail. No database writes.
 
-**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed}`, `fixTime` as Traccar sends it, `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
+**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed, altitude}`, `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
 
 ### Device Details
 
@@ -412,7 +413,7 @@ Schema in `src/lib/server/storage/kalamapsDb.ts`, which also owns the auth table
 
 ### H3 statistics (ingestor)
 
-Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = fix count (the sufficiency gate), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells cap Δt at 300 s in the start cell. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
+Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell/gap segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells cap Δt at 300 s in the start cell. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
 
 | Table | Grain |
 |-------|-------|

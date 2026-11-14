@@ -13,7 +13,13 @@ import {
 	zonedMidnight,
 	isoDate
 } from '$lib/server/storage/pulse';
-import { clampDays, groupByDeviceKey, shiftDay, nextLocalDay } from '$lib/utils/pulseWindow';
+import {
+	clampDays,
+	groupByDeviceKey,
+	shiftDay,
+	nextLocalDay,
+	sanitiseZone
+} from '$lib/utils/pulseWindow';
 
 /**
  * GET /api/pulse — the activity summary behind /statistics.
@@ -100,13 +106,26 @@ export async function GET(event: RequestEvent) {
 
 	// Per-device detail only for a single requested device.
 	const primary = deviceParam ? scope[0] : null;
+	// Speed bands, new cells and the live tail fail on their own: null, and the
+	// page leaves that card out. Trips and series are the page, so they fail it.
+	const part = <T>(name: string, p: Promise<T>): Promise<T | null> =>
+		p.catch((e) => {
+			logger.warn(`API /api/pulse [${reqId}] ${name} failed`, { error: String(e) });
+			return null;
+		});
 	const detailP = primary
 		? Promise.all([
 				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
 				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
-				queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to),
-				queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel),
-				queryPulseTail(primary.serverId, primary.deviceId)
+				part(
+					'speedBands',
+					queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
+				),
+				part(
+					'cellDiscovery',
+					queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
+				),
+				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
 			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
 				trips,
 				series,
@@ -143,15 +162,4 @@ export async function GET(event: RequestEvent) {
 		})),
 		detail
 	});
-}
-
-/** An IANA zone name, or the server's own. A bad name would make Intl throw. */
-function sanitiseZone(raw: string | null): string {
-	if (!raw) return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-	try {
-		new Intl.DateTimeFormat('en-CA', { timeZone: raw });
-		return raw;
-	} catch {
-		return 'UTC';
-	}
 }

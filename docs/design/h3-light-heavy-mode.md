@@ -109,9 +109,13 @@ are device-blind and tdigests don't subtract.
 
 Both modes store two weights per group:
 
-- **`n`** = fix count, the sufficiency gate. Every consumer threshold is
-  count-based (route-eta's `N_FLOOR`, speed-lookup's observation floors, the
-  map's `n < 30` density fallback).
+- **`n`** = contribution count, the sufficiency gate: one per move segment per
+  res-12 cell it crosses, plus one per dwell or gap segment in its start cell
+  (`count(*)` over `contrib` in `km_h3_agg_chunk`). It is **not** a fix count:
+  a move segment crossing four cells adds 4, and a `km_pruned` row counts once
+  however many source fixes it stands for (`skipped_points` is not read). Every
+  consumer threshold is count-based (route-eta's `N_FLOOR`, speed-lookup's
+  observation floors, the map's `n < 30` density fallback).
 - **`t`** = Σ Δt dwell seconds (FLOAT8). Δt is the forward per-fix gap,
   classified per segment: **move** (Δt ≤ 30 s, implied speed 5–250 km/h) is
   clipped through every res-12 cell it crosses, sharing Δt proportional to

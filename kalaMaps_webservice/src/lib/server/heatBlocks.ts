@@ -15,7 +15,7 @@ import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import type { Tier } from '$lib/server/tiers';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { gridMpp, unmerc, worldPx, type HeatGrid, type HeatSettings } from '$lib/utils/heatGrid';
-import { maxStepM, renderCounts, type Fix, type HeatStats } from '$lib/server/trackHeat';
+import { bridgeM, maxStepM, renderCounts, type Fix, type HeatStats } from '$lib/server/trackHeat';
 import { blobCache } from '$lib/server/cache/blobCache';
 import { FINAL_AFTER_MS } from '$lib/server/cache/historyChanges';
 
@@ -36,9 +36,22 @@ type ReadStats = HeatStats & { rows: number; dbMs: number; decodeMs: number; ras
 
 const cache = blobCache({ mb: Number(process.env.HEAT_CACHE_MB ?? 128) });
 
-/** The read margin, px: a segment crossing the window can end one maximum step outside it. */
+/**
+ * The least read margin, m. A step crossing the window can end far outside it, and
+ * activities() judges a long step by the steps beside it: with only the tier's step
+ * limit (278 m at the finest), a ferry's 60 s steps of 500-650 m arrived alone in a
+ * zoom 17-19 block and were cut. Measured at Zurich HB, every device, all
+ * time, finest tier: a +-0.32 km box 18,061 rows in 46 ms, +-1.52 km 54,837 in 65 ms.
+ */
+const MIN_MARGIN_M = 1500;
+
+/**
+ * The read margin, px: the longest silence bridged at the tier and one step beside
+ * it, which judges it; at least MIN_MARGIN_M.
+ */
 export function heatMargin(q: HeatQuery): number {
-	return Math.ceil(maxStepM(q.s, q.tier.distanceM) / gridMpp(q.g));
+	const m = bridgeM(q.s, q.tier.distanceM) + maxStepM(q.s, q.tier.distanceM);
+	return Math.ceil(Math.max(m, MIN_MARGIN_M) / gridMpp(q.g));
 }
 
 const SHORT_MS = 32 * 86_400_000;
@@ -94,7 +107,7 @@ async function readParts(
 			         || int4send((ST_Y(p.geom) * 1e7)::int4), ''::bytea) AS packed
 			FROM km_pruned p
 			WHERE (p.server_id, p.deviceid) IN (
-			        SELECT s, d FROM unnest($1::text[], $2::int[]) AS pairs(s, d))
+			        SELECT s, d FROM unnest($1::text[], $2::bigint[]) AS pairs(s, d))
 			  AND p.fixtime BETWEEN $3 AND $4
 			  AND p.d_log2 >= ${q.tier.log2M}
 			  AND NOT (ST_X(p.geom) = 0 AND ST_Y(p.geom) = 0)

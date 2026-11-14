@@ -18,6 +18,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		desc: 'Overview'
 	},
 	{
+		href: '/statistics/drives',
+		icon: 'directions_car',
+		name: 'Drives',
+		desc: 'Every trip, picked on a timeline'
+	},
+	{
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',

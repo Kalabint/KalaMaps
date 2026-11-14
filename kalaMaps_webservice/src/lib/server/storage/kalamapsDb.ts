@@ -425,15 +425,26 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	const pool = await getAppPool();
 	const client = await pool.connect();
 	const pid = (client as unknown as { processID: number }).processID;
+	// The cancel waits for a pool connection like any query. By the time it runs, this
+	// query may have ended and the backend be running another request's: cancel only
+	// while the backend still carries this transaction's name.
+	const tag = `kmq-${crypto.randomUUID()}`;
 	const cancel = () => {
-		pool.query('SELECT pg_cancel_backend($1)', [pid]).catch(() => {});
+		pool
+			.query(
+				'SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND application_name = $2',
+				[pid, tag]
+			)
+			.catch(() => {});
 	};
 	signal?.addEventListener('abort', cancel, { once: true });
 	try {
 		// One round trip: a simple query may carry several statements.
 		await client.query(
-			`BEGIN; SET LOCAL statement_timeout = '30s'${opts.jit === false ? '; SET LOCAL jit = off' : ''}`
+			`BEGIN; SET LOCAL statement_timeout = '30s'; SET LOCAL application_name = '${tag}'${opts.jit === false ? '; SET LOCAL jit = off' : ''}`
 		);
+		// An abort before the name was set found nothing to cancel.
+		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 		// work_mem is no longer bumped per-query. It's a role-level default
 		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
 		// dedup sort inherits a budget large enough not to spill — and so does every

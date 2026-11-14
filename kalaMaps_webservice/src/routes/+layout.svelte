@@ -2,7 +2,7 @@
 	import '../app.css';
 </script>
 
-<div class="min-h-screen bg-gray-100">
+<div class="min-h-dvh bg-gray-100">
 	<main>
 		<slot />
 	</main>

@@ -103,9 +103,12 @@ const auth: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-/** Content types gzipped on the way out; binary and streamed types pass untouched. */
+/**
+ * Content types gzipped on the way out; streamed types and already-compressed
+ * binaries pass untouched. Vector tiles are binary but repetitive protobuf.
+ */
 const COMPRESSIBLE =
-	/^(application\/(json|javascript|xml|geo\+json)|text\/(?!event-stream)|image\/svg\+xml)/;
+	/^(application\/(json|javascript|xml|geo\+json|x-protobuf)|text\/(?!event-stream)|image\/svg\+xml)/;
 /** Bytes below which gzip is skipped, when the length is known. */
 const MIN_GZIP_BYTES = 1024;
 

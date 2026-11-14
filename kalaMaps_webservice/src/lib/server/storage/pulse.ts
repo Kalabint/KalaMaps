@@ -25,8 +25,8 @@
  *      so a day of parking yields ~1 row per cadence interval rather than
  *      thousands. A naive 15-minute gap rule over beads counts EACH BEAD AS A
  *      TRIP: a car's day showed 24 runs of which 17 were single beads at
- *      0 km. A trip here must MOVE (see MIN_TRIP_M / MIN_TRIP_KMH) or it is not
- *      a trip. Note this is the opposite of a "data looks thin" problem — thin
+ *      0 km. A trip here must GO somewhere (see MIN_TRIP_EXTENT_M) or it is
+ *      not a trip. Note this is the opposite of a "data looks thin" problem — thin
  *      pruned rows over a stationary device are the pruner working correctly.
  *   2. CADENCE GAPS. Decimation can stretch a real inter-fix gap past the trip
  *      threshold, splitting one trip in two. Measured over 4 days: 15 min
@@ -50,22 +50,27 @@ import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
 
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
-const TRIP_GAP_S = 15 * 60;
+export const TRIP_GAP_S = 15 * 60;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
 const MOVING_KMH = 3;
 
 /**
- * A run only counts as a trip if it MOVED. Two floors, either of which is
- * enough, because the pruned representation loses whichever signal is sparser:
- *  - 250 m of distance: catches a slow crawl (walking pace) whose fixes are
- *    decimated, where max speed is low but ground was covered.
- *  - 10 km/h: catches a short hop of a few seconds between fixes, where a
- *    single coarse sample carries the whole distance and the segment may be
- *    attributed to a neighbouring run. Not a speed claim; a liveness test.
+ * A run only counts as a trip if one of its fixes lies this far from where it
+ * started (its first fix that is not a dwell bead). Path length and speed both
+ * fail at a fixed place: a phone indoors drifts 300-1,000 m of path in an hour
+ * without leaving a 50 m radius, and wakes with single speed spikes. Over 30
+ * days a phone had 69 of 130 such runs under 200 m from their start, around a
+ * dwell point, and 2 between 200 and 400 m.
  */
-const MIN_TRIP_M = 250;
-const MIN_TRIP_KMH = 10;
+const MIN_TRIP_EXTENT_M = 200;
+
+/**
+ * Only a fix this accurate (metres) or better can set a trip's max speed. A
+ * phone waking from a stop reports its first fixes at 30-45 m with single speed
+ * spikes past 20 km/h. Trackers that report accuracy 0 or none always pass.
+ */
+const SPEED_ACC_M = 20;
 
 export interface PulseDay {
 	/** Local calendar day (YYYY-MM-DD) in the caller's timezone. */
@@ -74,7 +79,7 @@ export interface PulseDay {
 	distanceM: number;
 	/** Seconds above MOVING_KMH, summed over gaps shorter than TRIP_GAP_S. */
 	movingS: number;
-	/** Movement-gated trips (see MIN_TRIP_M). Excludes dwell beads. */
+	/** Movement-gated trips (see MIN_TRIP_EXTENT_M). Excludes dwell beads. */
 	trips: number;
 	/** Pruned rows behind the day — the honesty figure behind a thin day. */
 	rows: number;
@@ -103,7 +108,8 @@ export const SEQ_CTE = `
 	WITH base AS (
 		SELECT server_id, deviceid, fixtime, geom,
 		       ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day,
-		       COALESCE(speed, 0)::float * 1.852 AS kmh
+		       COALESCE(speed, 0)::float * 1.852 AS kmh,
+		       accuracy, t_log2
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
@@ -149,21 +155,26 @@ export const PULSE_DAYS_SQL = `
 		-- per-row filter on seq -- a trip is a run, not a row.
 		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
 		FROM seq s
+	), anchored AS (
+		-- Where the trip starts: its first fix that is not a dwell bead.
+		SELECT t.*, first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
+		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0
+		FROM tripped t
 	), trip_agg AS (
 		SELECT server_id, deviceid, trip_no,
 		       -- The day the trip STARTED, in the caller's zone — a trip counts
 		       -- against the day it began, matching queryPulseTrips's own
 		       -- per-day scope (today's trips = trips STARTING today).
-		       min(day) AS trip_day,
-		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
-		       max(kmh) AS max_kmh
-		FROM tripped
+		       -- Its first row that is not a dwell bead, as PULSE_TRIPS_SQL's started_at.
+		       COALESCE(min(day) FILTER (WHERE t_log2 IS NULL), min(day)) AS trip_day,
+		       max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) AS extent_m
+		FROM anchored
 		GROUP BY server_id, deviceid, trip_no
 	), trip_counts AS (
 		SELECT server_id, deviceid, trip_day AS day, count(*)::int AS trips
 		FROM trip_agg
-		-- Same movement gate as PULSE_TRIPS_SQL: a dwell bead is not a trip.
-		WHERE m >= $8 OR max_kmh >= $9
+		-- Same gate as PULSE_TRIPS_SQL (MIN_TRIP_EXTENT_M).
+		WHERE extent_m >= $8
 		GROUP BY server_id, deviceid, trip_day
 	)
 	SELECT s.server_id,
@@ -201,13 +212,24 @@ export const PULSE_TRIPS_SQL = `
 	, tripped AS (
 		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
 		FROM seq s
+	), anchored AS (
+		SELECT t.*, first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
+		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0
+		FROM tripped t
 	), agg AS (
 		SELECT trip_no,
-		       min(fixtime) AS started_at,
-		       max(fixtime) AS ended_at,
-		       sum(ST_DistanceSphere(geom, prev_geom)) AS m,
-		       max(kmh) AS max_kmh
-		FROM tripped
+		       -- Without the dwell beads at either end (t_log2 set): a run opens on
+		       -- the bead of the stop before it whenever the silence after that bead
+		       -- is shorter than the trip gap. Not by reported speed: phones walk
+		       -- with speed 0 or none, which shrank real walks to 0 min.
+		       COALESCE(min(fixtime) FILTER (WHERE t_log2 IS NULL), min(fixtime)) AS started_at,
+		       COALESCE(max(fixtime) FILTER (WHERE t_log2 IS NULL), max(fixtime)) AS ended_at,
+		       -- Not the first row's chord: it spans the silence that opened the
+		       -- run, back to the previous run's last fix.
+		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE is_start = 0) AS m,
+		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $8) AS max_kmh,
+		       max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) AS extent_m
+		FROM anchored
 		GROUP BY trip_no
 	)
 	SELECT to_char(((started_at AT TIME ZONE 'UTC') AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
@@ -215,10 +237,10 @@ export const PULSE_TRIPS_SQL = `
 	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
 	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
 	       GREATEST(m, 0)::float8 AS distance_m,
-	       max_kmh::float8
+	       COALESCE(max_kmh, 0)::float8 AS max_kmh
 	FROM agg
-	-- Movement gate. Without it a dwell bead is a "trip" (see the header).
-	WHERE m >= $7 OR max_kmh >= $8
+	-- A trip goes somewhere (MIN_TRIP_EXTENT_M); a bead or a drifting phone does not.
+	WHERE extent_m >= $7
 	ORDER BY started_at`;
 
 /** Track distance per $7-second bucket, keyed by the bucket of the segment's first fix. */
@@ -258,7 +280,7 @@ export async function queryPulseDays(
 		movingS: number;
 		rows: number;
 		lastFixMs: number | null;
-		/** Movement-gated trips STARTING on this day (see MIN_TRIP_M). */
+		/** Movement-gated trips STARTING on this day (see MIN_TRIP_EXTENT_M). */
 		trips: number;
 	}[]
 > {
@@ -279,8 +301,7 @@ export async function queryPulseDays(
 		to.toISOString(),
 		TRIP_GAP_S,
 		MOVING_KMH,
-		MIN_TRIP_M,
-		MIN_TRIP_KMH
+		MIN_TRIP_EXTENT_M
 	]);
 	return r.rows.map((row) => ({
 		serverId: String(row.server_id),
@@ -321,8 +342,8 @@ export async function queryPulseTrips(
 		from.toISOString(),
 		to.toISOString(),
 		TRIP_GAP_S,
-		MIN_TRIP_M,
-		MIN_TRIP_KMH
+		MIN_TRIP_EXTENT_M,
+		SPEED_ACC_M
 	]);
 	return r.rows.map((row) => ({
 		day: String(row.day),
@@ -485,31 +506,21 @@ export async function queryPulseCellDiscovery(
 		new_last_week: string;
 		total_ever: string;
 	}>(
+		// One pass: each cell's first day. NOT IN against the history list is
+		// hashed only while the list fits work_mem x2; past that Postgres rescans
+		// it once per cell, so the cost grows with cells x history.
 		`
-		WITH before_today AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $3
-		), before_week AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $4
-		), before_prev_week AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day < $5
-		), today_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day = $3
-		), week_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day >= $4 AND day <= $3
-		), prev_week_cells AS (
-			SELECT DISTINCT unnest(cells) c FROM km_device_hour_cells
-			WHERE server_id = $1 AND deviceid = $2 AND day >= $5 AND day < $4
+		WITH first_seen AS (
+			SELECT c, min(day) AS first_day
+			FROM km_device_hour_cells, unnest(cells) AS c
+			WHERE server_id = $1 AND deviceid = $2 AND day <= $3::date
+			GROUP BY c
 		)
-		SELECT
-			(SELECT count(*) FROM today_cells t WHERE t.c NOT IN (SELECT c FROM before_today)) AS new_today,
-			(SELECT count(*) FROM week_cells w WHERE w.c NOT IN (SELECT c FROM before_week)) AS new_this_week,
-			(SELECT count(*) FROM prev_week_cells p WHERE p.c NOT IN (SELECT c FROM before_prev_week)) AS new_last_week,
-			(SELECT count(*) FROM before_today) + (SELECT count(*) FROM today_cells) AS total_ever`,
+		SELECT count(*) FILTER (WHERE first_day = $3::date) AS new_today,
+		       count(*) FILTER (WHERE first_day >= $4::date) AS new_this_week,
+		       count(*) FILTER (WHERE first_day >= $5::date AND first_day < $4::date) AS new_last_week,
+		       count(*) AS total_ever
+		FROM first_seen`,
 		[serverId, deviceId, today, weekStart, prevWeekStart]
 	);
 	const row = r.rows[0];

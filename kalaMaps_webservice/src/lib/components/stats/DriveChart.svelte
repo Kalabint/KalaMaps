@@ -1,0 +1,167 @@
+<!--
+  One drive as stacked rows on a shared time axis: speed, then each engine
+  channel the device sent. Every pruned row is drawn (no averaging); a fix gap
+  longer than GAP_MS (a stop's dwell beads, or no data) breaks the line.
+  Hovering reads all rows at that instant.
+-->
+<script lang="ts">
+	import { clockAt } from '$lib/utils/dateLabels';
+
+	type Col = (number | null)[];
+
+	let { series }: { series: Partial<Record<string, Col>> } = $props();
+
+	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
+		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: '#3b82f6' },
+		{ key: 'rpm', label: 'RPM', unit: 'rpm', color: '#f59e0b' },
+		{ key: 'coolant', label: 'Coolant', unit: '°C', color: '#ef4444' },
+		{ key: 'throttle', label: 'Throttle', unit: '%', color: '#a855f7' },
+		{ key: 'load', label: 'Engine load', unit: '%', color: '#14b8a6' },
+		{ key: 'fuelRate', label: 'Fuel rate', unit: 'L/h', color: '#22c55e' },
+		{ key: 'volts', label: '12 V', unit: 'V', color: '#eab308' }
+	];
+	const ROW_H = 58;
+	const ML = 6;
+	const MR = 6;
+	const GAP_MS = 120_000;
+
+	let W = $state(600);
+	let hover = $state<number | null>(null);
+
+	/** Fix times are never null (queryDriveSeries). */
+	const t = $derived((series.t ?? []) as number[]);
+	const t0 = $derived(t[0] ?? 0);
+	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
+	const x = (ms: number) => ML + ((ms - t0) / span) * (W - ML - MR);
+
+	const rows = $derived(
+		ROWS.flatMap((r) => {
+			const col = series[r.key];
+			if (!col) return [];
+			const vals = col.filter((v): v is number => v !== null);
+			if (!vals.length) return [];
+			const lo = Math.min(...vals);
+			const hi = Math.max(...vals);
+			return [{ ...r, col, lo, hi, d: path(col, lo, hi) }];
+		})
+	);
+
+	function path(col: Col, lo: number, hi: number): string {
+		const range = hi - lo || 1;
+		let d = '';
+		let prevT: number | null = null;
+		for (let i = 0; i < col.length; i++) {
+			const v = col[i];
+			if (v === null) {
+				prevT = null;
+				continue;
+			}
+			const y = 4 + (1 - (v - lo) / range) * (ROW_H - 22);
+			const cmd = prevT === null || t[i] - prevT > GAP_MS ? 'M' : 'L';
+			d += `${cmd}${x(t[i]).toFixed(1)},${y.toFixed(1)}`;
+			prevT = t[i];
+		}
+		return d;
+	}
+
+	function fmt(v: number | null | undefined, unit: string): string {
+		if (v === null || v === undefined) return '–';
+		const n = unit === 'V' ? v.toFixed(1) : Math.round(v).toString();
+		return `${n} ${unit}`;
+	}
+
+	function onMove(e: PointerEvent): void {
+		const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+		const ms = t0 + ((e.clientX - r.left - ML) / (W - ML - MR)) * span;
+		let lo = 0;
+		let hi = t.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (t[mid] < ms) lo = mid + 1;
+			else hi = mid;
+		}
+		hover = lo > 0 && ms - t[lo - 1] < t[lo] - ms ? lo - 1 : lo;
+	}
+</script>
+
+<div class="dc" bind:clientWidth={W}>
+	{#if t.length < 2}
+		<p class="muted">Not enough fixes to draw this drive.</p>
+	{:else}
+		<svg
+			width={W}
+			height={rows.length * ROW_H + 16}
+			role="img"
+			aria-label="Drive chart"
+			onpointermove={onMove}
+			onpointerleave={() => (hover = null)}
+		>
+			{#each rows as r, ri (r.key)}
+				<g transform="translate(0 {ri * ROW_H})">
+					<line class="base" x1={ML} x2={W - MR} y1={ROW_H - 18} y2={ROW_H - 18} />
+					<path d={r.d} stroke={r.color} />
+					<text class="lab" x={ML} y={ROW_H - 5}>
+						{r.label}
+						<tspan class="val">{hover === null ? '' : fmt(r.col[hover], r.unit)}</tspan>
+					</text>
+					<text class="rng" x={W - MR} y={ROW_H - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text
+					>
+				</g>
+			{/each}
+			{#if hover !== null}
+				<line class="cursor" x1={x(t[hover])} x2={x(t[hover])} y1="0" y2={rows.length * ROW_H} />
+			{/if}
+			<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
+			{#if hover !== null}
+				<text class="axis" x={x(t[hover])} y={rows.length * ROW_H + 12} text-anchor="middle"
+					>{clockAt(t[hover])}</text
+				>
+			{/if}
+			<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
+				>{clockAt(t0 + span)}</text
+			>
+		</svg>
+	{/if}
+</div>
+
+<style>
+	.dc {
+		width: 100%;
+	}
+	svg {
+		display: block;
+		touch-action: pan-y;
+	}
+	path {
+		fill: none;
+		stroke-width: 1.4;
+	}
+	.base {
+		stroke: #333;
+	}
+	.cursor {
+		stroke: #bbb;
+		stroke-dasharray: 2 3;
+	}
+	.lab {
+		fill: #9e9e9e;
+		font-size: 11px;
+	}
+	.val {
+		fill: #fff;
+		font-weight: 600;
+	}
+	.rng {
+		fill: #777;
+		font-size: 11px;
+		text-anchor: end;
+	}
+	.axis {
+		fill: #777;
+		font-size: 10px;
+	}
+	.muted {
+		color: #777;
+		font-size: 12px;
+	}
+</style>

@@ -22,6 +22,11 @@ interface Entry {
 }
 
 const IDLE_MS = 3 * 3_600_000;
+/**
+ * An entry older than this is refilled even if used: fixes that arrive late
+ * rewrite km_pruned's past without a job row, which historyChanges cannot see.
+ */
+const MAX_AGE_MS = 6 * 3_600_000;
 
 export function blobCache(opts: { mb: number }) {
 	const budget = opts.mb * 1024 * 1024;
@@ -58,6 +63,10 @@ export function blobCache(opts: { mb: number }) {
 			await historyChecked().catch(() => {});
 			const e = entries.get(key);
 			if (!e) return undefined;
+			if (Date.now() - e.filledAt > MAX_AGE_MS) {
+				drop(key, e);
+				return undefined;
+			}
 			entries.delete(key);
 			entries.set(key, { ...e, usedAt: Date.now() });
 			stats.hits++;

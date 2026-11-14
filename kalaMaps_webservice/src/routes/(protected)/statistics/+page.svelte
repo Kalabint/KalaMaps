@@ -4,6 +4,7 @@
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PulseChart from '$lib/components/stats/PulseChart.svelte';
+	import VehiclePanel from '$lib/components/stats/VehiclePanel.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
@@ -77,9 +78,10 @@
 	interface Detail {
 		trips: Trip[];
 		series: [number, number][];
-		/** [epoch ms, lon, lat, km/h] from the last pruned row on. */
-		tail?: [number, number, number, number][];
-		speedBands: { label: string; seconds: number }[];
+		/** [epoch ms, lon, lat, km/h] from the last pruned row on; null when it failed. */
+		tail?: [number, number, number, number][] | null;
+		/** null when that query failed: the card is left out. */
+		speedBands: { label: string; seconds: number }[] | null;
 		cellDiscovery: {
 			newToday: number;
 			newThisWeek: number;
@@ -91,7 +93,8 @@
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const RANGES = [7, 14, 30];
 
-	let tab = $state<'personal' | 'general'>('personal');
+	// A link that names a device opens it; otherwise the fleet, to pick from by activity.
+	let tab = $state<'personal' | 'general'>(linked ? 'personal' : 'general');
 	let range = $state(7);
 	let devices = $state(
 		new Map<
@@ -259,15 +262,19 @@
 		if (res.ok) mainDevice = next;
 	}
 
+	/** Per server, the most recently active device first. */
 	const deviceGroups = $derived.by(() => {
-		const m = new Map<string, { label: string; devices: { key: string; name: string }[] }>();
+		const m = new Map<
+			string,
+			{ label: string; devices: { key: string; name: string; lastFixMs: number | null }[] }
+		>();
 		for (const [key, d] of devices) {
 			const label = d.serverName || d.serverId;
 			const g = m.get(label) ?? { label, devices: [] };
-			g.devices.push({ key, name: d.name });
+			g.devices.push({ key, name: d.name, lastFixMs: d.lastFixMs });
 			m.set(label, g);
 		}
-		for (const g of m.values()) g.devices.sort((a, b) => a.name.localeCompare(b.name));
+		for (const g of m.values()) g.devices.sort((a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0));
 		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
 	});
 
@@ -458,7 +465,11 @@
 						{#each deviceGroups as g (g.label)}
 							<optgroup label={g.label}>
 								{#each g.devices as d (d.key)}
-									<option value={d.key}>{d.key === mainDevice ? '★ ' : ''}{d.name}</option>
+									<option value={d.key}
+										>{d.key === mainDevice ? '★ ' : ''}{d.name} · {d.lastFixMs === null
+											? 'no fix'
+											: ago(new Date(d.lastFixMs).toISOString())}</option
+									>
 								{/each}
 							</optgroup>
 						{/each}
@@ -501,7 +512,8 @@
 								{isToday ? 'today' : longDay(selDay)}
 								{#if lastFix}· last fix {whenLabel(lastFix, todayLabel)}{/if}
 							</div>
-							{#if stale}
+							{#if stale || (!selCell && !(isToday && liveTodayM > 0))}
+								<!-- No rows that day, or the read failed (the header names it): no figure, not 0. -->
 								<div class="big quiet">–</div>
 							{:else}
 								<div class="big">
@@ -525,13 +537,13 @@
 						</div>
 						<div class="hero-tiles">
 							<div class="mini">
-								<span>moving</span><b>{fmtDuration(selCell?.movingS ?? 0)}</b>
+								<span>moving</span><b>{selCell ? fmtDuration(selCell.movingS) : '–'}</b>
 							</div>
-							<div class="mini"><span>trips</span><b>{dayTrips.length}</b></div>
+							<div class="mini"><span>trips</span><b>{detail ? dayTrips.length : '–'}</b></div>
 							<div class="mini">
 								<span>top speed</span><b
-									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : 0}
-									<small>km/h</small></b
+									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : '–'}
+									{#if dayTrips.length}<small>km/h</small>{/if}</b
 								>
 							</div>
 							{#if isToday && detail?.cellDiscovery}
@@ -554,6 +566,15 @@
 						<div class="chart-ph"></div>
 					{/if}
 				</section>
+
+				{#if devDays.length}
+					<VehiclePanel
+						device={selected}
+						from={devDays[0]}
+						to={devDays[devDays.length - 1]}
+						today={todayLabel}
+					/>
+				{/if}
 
 				<section class="card wide" aria-label="Distance per day">
 					<div class="card-head">
@@ -681,7 +702,7 @@
 						<section class="card">
 							<div class="card-head"><h3>time at speed · km/h</h3></div>
 							<div class="bandbar">
-								{#each detail.speedBands as b (b.label)}
+								{#each detail.speedBands ?? [] as b (b.label)}
 									{#if b.seconds > 0}
 										<div
 											style:width="{(b.seconds / bandTotal) * 100}%"
@@ -692,7 +713,7 @@
 								{/each}
 							</div>
 							<div class="legend">
-								{#each detail.speedBands as b (b.label)}
+								{#each detail.speedBands ?? [] as b (b.label)}
 									<span
 										><i style:background={bandCss(b.label)}></i>{b.label}
 										<small>{Math.round((b.seconds / bandTotal) * 100)}%</small></span

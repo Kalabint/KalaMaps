@@ -113,7 +113,8 @@ Empty tiles are cached too; without that, a probe off the road network re-querie
 and a road graph carries no time-of-day or behaviour signal, which is the
 only thing this data has that a router does not.
 
-**H3-token sequence prediction (a language model over cell sequences).** Ruled out.
+**An LLM over H3-token sequences.** Ruled out. This does not cover non-LLM sequence models over
+cells, such as a cell transition table (see Open).
 
 ## Open
 

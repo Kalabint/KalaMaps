@@ -2,7 +2,7 @@ import { error, type RequestEvent } from '@sveltejs/kit';
 import type { SessionUser } from '$lib/types';
 import { logger, genReqId } from '$lib/logger';
 import { getAllDeviceRefs, getUserDeviceRefs } from '$lib/server/devices';
-import { deviceRefKey, parseDeviceRefs, type DeviceRef } from '$lib/deviceRef';
+import { deviceRefKey, parseDeviceRefKey, parseDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
 export interface AuthResult {
@@ -96,6 +96,14 @@ export async function requireDeviceAccess(
 		[user.id, serverId, deviceId]
 	);
 	if (access.rowCount === 0) throw error(403, 'No access to this device');
+}
+
+/** The `device` query param ("serverId:deviceId"), access-checked. */
+export async function requireDeviceParam(event: RequestEvent): Promise<DeviceRef> {
+	const ref = parseDeviceRefKey(event.url.searchParams.get('device') ?? '');
+	if (!ref) throw error(400, 'device must be serverId:deviceId');
+	await requireDeviceAccess(event.locals, ref.serverId, ref.deviceId);
+	return ref;
 }
 
 export function requireAdmin(locals: App.Locals): SessionUser {

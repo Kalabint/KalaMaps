@@ -105,7 +105,8 @@ export async function GET(event: RequestEvent) {
 			status: 200,
 			headers: {
 				'Content-Type': 'application/x-protobuf',
-				'Cache-Control': 'public, max-age=3600',
+				// private: the tile is a signed-in user's devices (heat uses the same).
+				'Cache-Control': 'private, max-age=3600',
 				'X-KalaMaps-Source': SOURCE_TABLE
 			}
 		});
