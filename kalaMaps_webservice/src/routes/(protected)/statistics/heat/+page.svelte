@@ -154,8 +154,12 @@
 		}
 		return out;
 	}
-	let s: Settings = browser ? loadTuning() : structuredClone(DEFAULTS);
-	$: if (browser) localStorage.setItem(TUNING_KEY, JSON.stringify(s));
+	// The tuning panel is dev-only (hidden in production), so per-user tuning only
+	// exists under `vite dev`. In production DEFAULTS are authoritative: don't read
+	// or write the saved tuning, so a browser's stale saved value can't override
+	// the baked-in settings.
+	let s: Settings = browser && import.meta.env.DEV ? loadTuning() : structuredClone(DEFAULTS);
+	$: if (browser && import.meta.env.DEV) localStorage.setItem(TUNING_KEY, JSON.stringify(s));
 	/**
 	 * The dim is the fog page's veil at s.dim, from the same helpers: the layer
 	 * paint, and the map container's background, which shows through the
@@ -1017,64 +1021,69 @@
 		<TrackRange bind:t_start bind:t_end />
 		<!-- Every line here keeps its height: the device list above takes the free
 		     height, so a line coming, going or wrapping moved the whole panel. -->
-		<div class="lh">
-			<div class="status-row" class:idle={tally.loading + tally.queued === 0}>
-				<span class="status-text">Loading {tally.loading + tally.queued} blocks</span>
-			</div>
-			<div class="lh-title">Filter</div>
-			{@render slider('gap s', 'maxGapS', 5, 600, 5)}
-			{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
-			{@render slider('max step x', 'stepX', 1, 20, 1)}
-			{@render slider('stop m/s', 'stopMs', 0, 3, 0.1)}
-			{@render slider('stop win s', 'stopWinS', 10, 600, 10)}
-			{@render slider('stop r m', 'stopR', 0, 200, 5)}
-			<div class="lh-title">Raster</div>
-			{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
-			<label>
-				<span>ramp</span>
-				<select bind:value={s.ramp}>
-					{#each RAMPS as r (r)}
-						<option value={r}>{r}</option>
+		<!-- The POC tuning/debug panel (filter, raster, per-zoom table, loading-queue
+		     + timing stats) is kept for `vite dev` only and stripped from production. -->
+		{#if import.meta.env.DEV}
+			<div class="lh">
+				<div class="status-row" class:idle={tally.loading + tally.queued === 0}>
+					<span class="status-text">Loading {tally.loading + tally.queued} blocks</span>
+				</div>
+				<div class="lh-title">Filter</div>
+				{@render slider('gap s', 'maxGapS', 5, 600, 5)}
+				{@render slider('max km/h', 'maxKmh', 20, 1000, 10)}
+				{@render slider('max step x', 'stepX', 1, 20, 1)}
+				{@render slider('stop m/s', 'stopMs', 0, 3, 0.1)}
+				{@render slider('stop win s', 'stopWinS', 10, 600, 10)}
+				{@render slider('stop r m', 'stopR', 0, 200, 5)}
+				<div class="lh-title">Raster</div>
+				{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
+				<label>
+					<span>ramp</span>
+					<select bind:value={s.ramp}>
+						{#each RAMPS as r (r)}
+							<option value={r}>{r}</option>
+						{/each}
+					</select>
+					<b></b>
+				</label>
+				{@render slider('dim', 'dim', 0, 1, 0.05)}
+				<div class="lh-title">
+					Per raster zoom (on screen: z{rz ?? '–'}{mapZoom === null
+						? ''
+						: ` · map zoom ${mapZoom.toFixed(2)}`})
+				</div>
+				<div class="zt">
+					<span class="zt-h">z</span>
+					<span class="zt-h" title="Target fix spacing on the raster; picks the tier">step px</span>
+					<span class="zt-h" title="Box-blur radius">kernel px</span>
+					<span class="zt-h" title="A line is 2 x this + 1 px wide">half-width px</span>
+					{#each ANCHORS as zr, i (zr)}
+						<span class="zt-z" class:cur={rz === zr}>{zr}</span>
+						<input type="number" min="0.1" max="16" step="0.1" bind:value={s.stepPx[i]} />
+						<input type="number" min="0" max="20" step="0.1" bind:value={s.kernel[i]} />
+						<input type="number" min="0" max="16" step="0.1" bind:value={s.width[i]} />
 					{/each}
-				</select>
-				<b></b>
-			</label>
-			{@render slider('dim', 'dim', 0, 1, 0.05)}
-			<div class="lh-title">
-				Per raster zoom (on screen: z{rz ?? '–'}{mapZoom === null
-					? ''
-					: ` · map zoom ${mapZoom.toFixed(2)}`})
+				</div>
+				<div class="lh-actions">
+					<button onclick={() => navigator.clipboard.writeText(JSON.stringify(s))}
+						>Copy values</button
+					>
+					<button onclick={() => (s = structuredClone(DEFAULTS))}>Reset</button>
+				</div>
+				<div class="lh-stat">
+					{tally.cached} blocks cached ({tally.mb} MB) · {tally.loading} loading · {tally.queued} queued
+				</div>
+				<div class="lh-stat">{tiles} tiles, last {tileMs} ms</div>
+				<div class="lh-stat">
+					last block {last
+						? `${lastMs} ms (db ${last.dbMs} · decode ${last.decodeMs} · raster ${last.rasterMs})`
+						: '–'}
+				</div>
+				<div class="lh-stat">
+					{last ? `${last.rows.toLocaleString()} rows · margin ${last.marginPx} px` : '–'}
+				</div>
 			</div>
-			<div class="zt">
-				<span class="zt-h">z</span>
-				<span class="zt-h" title="Target fix spacing on the raster; picks the tier">step px</span>
-				<span class="zt-h" title="Box-blur radius">kernel px</span>
-				<span class="zt-h" title="A line is 2 x this + 1 px wide">half-width px</span>
-				{#each ANCHORS as zr, i (zr)}
-					<span class="zt-z" class:cur={rz === zr}>{zr}</span>
-					<input type="number" min="0.1" max="16" step="0.1" bind:value={s.stepPx[i]} />
-					<input type="number" min="0" max="20" step="0.1" bind:value={s.kernel[i]} />
-					<input type="number" min="0" max="16" step="0.1" bind:value={s.width[i]} />
-				{/each}
-			</div>
-			<div class="lh-actions">
-				<button onclick={() => navigator.clipboard.writeText(JSON.stringify(s))}>Copy values</button
-				>
-				<button onclick={() => (s = structuredClone(DEFAULTS))}>Reset</button>
-			</div>
-			<div class="lh-stat">
-				{tally.cached} blocks cached ({tally.mb} MB) · {tally.loading} loading · {tally.queued} queued
-			</div>
-			<div class="lh-stat">{tiles} tiles, last {tileMs} ms</div>
-			<div class="lh-stat">
-				last block {last
-					? `${lastMs} ms (db ${last.dbMs} · decode ${last.decodeMs} · raster ${last.rasterMs})`
-					: '–'}
-			</div>
-			<div class="lh-stat">
-				{last ? `${last.rows.toLocaleString()} rows · margin ${last.marginPx} px` : '–'}
-			</div>
-		</div>
+		{/if}
 	</StatsPanel>
 {/snippet}
 
