@@ -2,6 +2,7 @@
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
 	import { confirmSubmit } from '$lib/utils/forms';
+	import { deviceRefKey } from '$lib/deviceRef';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -121,7 +122,7 @@
 					<span>Device</span>
 					<select name="deviceId" required>
 						<option value="" disabled selected>– select device –</option>
-						{#each data.devices as d (d.id)}
+						{#each data.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
 							<option value={d.id}>{d.name} (#{d.id})</option>
 						{/each}
 					</select>

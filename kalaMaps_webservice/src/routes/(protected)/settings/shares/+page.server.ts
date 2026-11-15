@@ -62,8 +62,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
-		// (id, name) for the create dropdown; ordered by (server, device_id)
-		devices: (await listDevices()).map((d) => ({ id: d.id, name: d.name }))
+		// (serverId, id, name) for the create dropdown; ordered by (server, device_id).
+		// device_id repeats across servers, so the page keys its rows on the pair.
+		devices: (await listDevices()).map((d) => ({ serverId: d.serverId, id: d.id, name: d.name }))
 	};
 };
 
