@@ -136,7 +136,8 @@
 
 		switch (config.type) {
 			case 'MVTLayer':
-				return new MVTLayer({ ...commonProps, ...config, ...pickOverride });
+				// layerClass: a config may swap in an MVTLayer subclass (the track cloud's tile fade).
+				return new (config.layerClass ?? MVTLayer)({ ...commonProps, ...config, ...pickOverride });
 
 			case 'H3HexagonLayer':
 				return new H3HexagonLayer({ ...commonProps, ...config, ...pickOverride });
