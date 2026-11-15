@@ -1,17 +1,29 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
+	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
+	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
+	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
-	import { destroyPointRoute } from '$lib/stores/pointRoute';
+	import {
+		clearPointRoute,
+		destroyPointRoute,
+		pointRouteError,
+		pointRouteLoading,
+		pointRoutePath,
+		pointRouteStats,
+		selectPointRoute
+	} from '$lib/stores/pointRoute';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 
 	import { subYears } from 'date-fns';
@@ -93,8 +105,46 @@
 	$viewStateStore = initialViewState;
 
 	let map: maplibregl.Map | null = null;
+	let viewport: ViewportManager | null = null;
 
 	// Every layer /map draws is a MapWorkspace group; it declares none of its own.
+
+	// ── A drive opened from a link (TripLinks) ────────────────────────────────
+	// The trip around the window's midpoint, as route analysis resolves it, framed
+	// once loaded: the drive was asked for, so its frame becomes the camera. The
+	// trip and its card are drawn only while a drive opened this way is up;
+	// closing the card drops it and its window from the URL (the device stays).
+	const tripUrl = urlSlice('trip');
+	const link = linkedTrip(get(page).url, data.authorizedDevices ?? []);
+	let driveOpen = false;
+	$: if (driveOpen && !$pointRouteStats && !$pointRouteLoading && !$pointRouteError) {
+		driveOpen = false;
+		tripUrl.write({ from: null, to: null });
+	}
+
+	onMount(() => {
+		const w = link?.window;
+		if (!link || !w) return;
+		// A follow would take the camera straight back from the frame.
+		followDevice.set(null);
+		selectedDevices.toggle(link.device, true);
+		clearPointRoute();
+		driveOpen = true;
+		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000)).then(
+			frameDrive
+		);
+	});
+
+	function frameDrive(): void {
+		const path = get(pointRoutePath);
+		if (path.length < 2 || !viewport) return;
+		const lngs = path.map((p) => p.lng);
+		const lats = path.map((p) => p.lat);
+		viewport.fitBounds([
+			[Math.min(...lngs), Math.min(...lats)],
+			[Math.max(...lngs), Math.max(...lats)]
+		]);
+	}
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
@@ -166,7 +216,8 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ pointRoute: false }}
+	layers={{ pointRoute: driveOpen }}
+	bind:viewport
 	onmapready={setupMap}
 >
 	{#snippet overlayExtras(m)}

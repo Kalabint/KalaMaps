@@ -1,0 +1,127 @@
+#!/usr/bin/env node
+// One drive, every page: Drives opens it from the URL, its links land on
+// /map, Replay and Route analysis on the same drive, and the card on /map links
+// back. Runs for the phone and a car, desktop viewport.
+// Usage: node tests/ui/drive_links.cjs [base]
+const ui = require('./harness.cjs');
+
+/** The open row's "08:12–09:27" label, or null. */
+const openRow = (page) =>
+	page.evaluate(() => document.querySelector('.row.open .when')?.textContent?.trim() ?? null);
+/** "08:12–09:27" for a drive, in the browser's locale, as the row writes it. */
+const rowLabel = (page, d) =>
+	page.evaluate((a, b) => {
+		const c = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		return `${c(a)}–${c(b)}`;
+	}, d.startedAt, d.endedAt);
+const query = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
+/** Click the link labelled `text` inside `scope` and wait for `path`. */
+async function follow(page, scope, text, path) {
+	const clicked = await page.evaluate(
+		(scope, text) => {
+			const a = [...document.querySelectorAll(`${scope} .trip-links a`)].find(
+				(e) => e.textContent.trim() === text
+			);
+			a?.click();
+			return !!a;
+		},
+		scope,
+		text
+	);
+	if (!clicked) throw new Error(`no "${text}" link in ${scope}`);
+	await page.waitForFunction((p) => location.pathname === p, { timeout: 30000 }, path);
+}
+
+ui.run(async ({ page, check, base }) => {
+	for (const id of ui.DEVICE_IDS) {
+		const d = await ui.newestDrive(page, id);
+		if (!check(!!d, `device ${id}: a drive of 24 h or less in its last active week`)) continue;
+		const label = await rowLabel(page, d.drive);
+		const iso = { from: new Date(d.drive.startedAt).toISOString(), to: new Date(d.drive.endedAt).toISOString() };
+		const tag = `device ${id} ${label}`;
+		try {
+			// The list opened on the drive.
+			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			check((await openRow(page)) === label, `${tag}: Drives with device, from, to shows the row open`);
+
+			// Map: the three keys, the card, the trip in view.
+			await follow(page, '.detail', 'Map', '/map');
+			const q = await query(page);
+			check(
+				q.device === d.key && q.from === iso.from && q.to === iso.to,
+				`${tag}: Map link lands on /map with device, from, to`
+			);
+			await page.waitForSelector('.pr-panel .pr-grid, .pr-panel .pr-line', { timeout: 30000 });
+			check(true, `${tag}: the trip card is shown`);
+			await ui.cameraSettled(page);
+			const ends = await ui.tripEnds(page, d);
+			if (check(!!ends, `${tag}: the trip resolves through /extent`)) {
+				const p = await ui.project(page, ends.first, ends.last);
+				const inside = ([x, y]) => x >= 0 && x <= p.w && y >= 0 && y <= p.h;
+				const side = await page.evaluate(
+					() => document.querySelector('.sidebar.panel-open')?.getBoundingClientRect().right ?? 0
+				);
+				check(
+					inside(p.a) && inside(p.b),
+					`${tag}: the trip's first and last point project inside the map`,
+					`first ${p.a.map(Math.round)}, last ${p.b.map(Math.round)}, map ${Math.round(p.w)}x${Math.round(p.h)}, open side panel to x ${Math.round(side)}`
+				);
+			}
+			const cardLinks = await page.evaluate(() =>
+				[...document.querySelectorAll('.pr-panel .trip-links a')].map((a) => a.textContent.trim())
+			);
+			check(
+				cardLinks.join(',') === 'Drives,Replay,Route analysis',
+				`${tag}: the card lists Drives, Replay, Route analysis and not Map`,
+				cardLinks.join(', ')
+			);
+
+			// Back to the list from the card.
+			await follow(page, '.pr-panel', 'Drives', '/statistics/drives');
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			check((await openRow(page)) === label, `${tag}: the card's Drives link opens the same row`);
+
+			await page.reload({ waitUntil: 'networkidle2' });
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			check((await openRow(page)) === label, `${tag}: a reload keeps the row open`);
+
+			await page.click('.row.open');
+			await ui.sleep(300);
+			const closed = await query(page);
+			check(
+				closed.device === d.key && !('from' in closed) && !('to' in closed),
+				`${tag}: closing the row drops from and to and keeps device`,
+				new URLSearchParams(closed).toString()
+			);
+
+			// Replay: exactly the row's window, loaded.
+			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			await follow(page, '.detail', 'Replay', '/trip-replay');
+			await page.waitForSelector('.stats-row', { timeout: 30000 });
+			const rq = await query(page);
+			check(
+				rq.device === d.key && rq.from === iso.from && rq.to === iso.to,
+				`${tag}: Replay loads the drive's window`,
+				`${rq.from} .. ${rq.to}`
+			);
+
+			// Route analysis: the trip around the drive's midpoint.
+			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			await follow(page, '.detail', 'Route analysis', '/statistics/route-analysis');
+			await page.waitForSelector('.pr-panel .trip-links', { timeout: 30000 });
+			await ui.sleep(300); // the page writes the trip it loaded into the URL a microtask later
+			const aq = await query(page);
+			const mid = (d.drive.startedAt + d.drive.endedAt) / 2;
+			check(
+				aq.device === d.key && Date.parse(aq.from) <= mid && mid <= Date.parse(aq.to),
+				`${tag}: Route analysis opens the trip holding the drive's midpoint`,
+				`${aq.from} .. ${aq.to}`
+			);
+		} catch (e) {
+			check(false, `${tag}: stopped`, e instanceof Error ? e.message : String(e));
+		}
+	}
+});

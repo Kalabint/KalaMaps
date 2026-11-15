@@ -24,12 +24,13 @@
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
-	import { urlSlice } from '$lib/utils/urlState';
+	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import TripLinks from '$lib/components/TripLinks.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import type { SessionUser } from '$lib/types';
@@ -92,48 +93,25 @@
 	 * fetched a different window than the one on screen.
 	 *
 	 * Read through $page rather than window.location so the server render and the
-	 * hydrated client agree. The device is checked against the authorized list: the
-	 * API would reject a foreign id anyway, but selecting one would leave the
-	 * picker naming a device this user cannot see.
+	 * hydrated client agree. linkedTrip checks the device against the authorized
+	 * list.
 	 */
 	const tripUrl = urlSlice('trip');
-	function linkedTrip(): { key: string; from: Date; to: Date } | null {
-		const { device: key, from, to } = tripUrl.read(get(page).url);
-		if (!key || !from || !to) return null;
-		const ref = parseDeviceRefKey(key);
-		if (!ref || !data.devices.some((d) => d.serverId === ref.serverId && d.id === ref.deviceId))
-			return null;
-		const t0 = new Date(from);
-		const t1 = new Date(to);
-		if (isNaN(t0.getTime()) || isNaN(t1.getTime()) || t1 <= t0) return null;
-		return { key, from: t0, to: t1 };
-	}
-	const linked = linkedTrip();
+	const link = linkedTrip(get(page).url, data.devices);
 
 	// ── Device / date selection ───────────────────────────────────────────────
 	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
 	// two servers stays distinct; the API gets ?server= plus the numeric id.
 	//
-	// `linked` carries a device AND a window. `linkedDevice` is the device alone,
-	// for a link that names a device with no trip window (what the statistics hub
-	// writes). Without this fallback such a link arrived here and silently
-	// selected devices[0] instead — the shared selection was in the URL and
+	// A link may name a device with no trip window (what the statistics hub
+	// writes). Without taking that device such a link arrived here and silently
+	// selected devices[0] instead: the shared selection was in the URL and
 	// ignored.
-	const linkedDevice = (() => {
-		const key = tripUrl.read(get(page).url).device;
-		if (!key) return null;
-		const ref = parseDeviceRefKey(key);
-		if (!ref || !data.devices.some((d) => d.serverId === ref.serverId && d.id === ref.deviceId))
-			return null;
-		return key;
-	})();
-
-	let selectedDeviceKey: string | null =
-		linked?.key ??
-		linkedDevice ??
-		(data.devices[0]
+	let selectedDeviceKey: string | null = link
+		? deviceRefKey(link.device)
+		: data.devices[0]
 			? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
-			: null);
+			: null;
 
 	// Devices grouped under their server, for the dropdown's <optgroup>s.
 	$: deviceGroups = [...groupDevicesByServer(data.devices).entries()]
@@ -146,9 +124,10 @@
 	}
 
 	const _today = new Date();
-	let tStart: Date =
-		linked?.from ?? new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
-	let tEnd: Date = linked?.to ?? new Date();
+	let tStart: Date = link?.window
+		? new Date(link.window.from)
+		: new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
+	let tEnd: Date = link?.window ? new Date(link.window.to) : new Date();
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
@@ -166,6 +145,8 @@
 	let loadError = '';
 	let maxSpeed = 1;
 	let detail = '';
+	/** The window on screen, for TripLinks: the pickers may have moved on since Load. */
+	let loaded: (DeviceRef & { from: number; to: number }) | null = null;
 
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 	let map: maplibregl.Map | null = null;
@@ -229,6 +210,8 @@
 				from: tStart.toISOString(),
 				to: tEnd.toISOString()
 			});
+			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+			loaded = ref ? { ...ref, from: tStart.getTime(), to: tEnd.getTime() } : null;
 			currentIndex = 0;
 			playheadTs = pos[0]?.ts ?? 0;
 			clock.seek(playheadTs);
@@ -245,7 +228,7 @@
 	// The device and the window are already set from the link at init; the load is
 	// the one part that has to wait for the map and the loader to exist.
 	onMount(() => {
-		if (linked) void loadAll();
+		if (link?.window) void loadAll();
 	});
 
 	function mapZoom(): number {
@@ -697,6 +680,7 @@
 				{/if}
 
 				{#if positions.length > 0}
+					{#if loaded}<TripLinks trip={loaded} />{/if}
 					<div class="stats-row">
 						<span class="stat"
 							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span

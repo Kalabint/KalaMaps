@@ -5,8 +5,8 @@
 		pointRouteError,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
-	import { deviceRefKey } from '$lib/deviceRef';
 	import { qualityWarnings } from '$lib/utils/tripQuality';
+	import TripLinks from '$lib/components/TripLinks.svelte';
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
 	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
@@ -47,19 +47,6 @@
 	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
 	$: warnings = qualityWarnings(stats?.quality);
 
-	// This panel already resolved which trip it is: device, server and the exact
-	// [from, to] that /extent returned. Those are the three things trip-replay
-	// needs to load one, so the link carries them rather than dropping the user on
-	// the device-and-date pickers to find the same trip again by hand.
-	$: replayHref = stats
-		? '/trip-replay?' +
-			new URLSearchParams({
-				device: deviceRefKey({ serverId: stats.serverId, deviceId: stats.deviceId }),
-				from: new Date(stats.from).toISOString(),
-				to: new Date(stats.to).toISOString()
-			})
-		: '';
-
 	// Drag-to-move. null = docked bottom-right (the CSS default); once dragged the
 	// panel is positioned absolutely and KEEPS that spot across trips, so moving it
 	// off something you wanted to see is a one-time action, not per click.
@@ -79,8 +66,8 @@
 	}
 
 	function onGrab(e: PointerEvent): void {
-		// Let the controls in the header be controls: a drag started on the replay
-		// link or the close button would swallow the click.
+		// Let the controls in the header be controls: a drag started on a button
+		// would swallow the click.
 		if (inline || compact || (e.target as HTMLElement).closest('button, a')) return;
 		if (!panel) return;
 		const r = panel.getBoundingClientRect();
@@ -129,16 +116,6 @@
 		>
 			<span class="material-icons">route</span>
 			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
-			{#if stats}
-				<a
-					class="pr-act"
-					href={replayHref}
-					title="Replay this trip"
-					aria-label="Open this trip in replay"
-				>
-					<span class="material-icons">play_circle</span>
-				</a>
-			{/if}
 			{#if expandable && stats}
 				<button
 					class="pr-act"
@@ -157,6 +134,7 @@
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if stats}
+			<TripLinks trip={stats} />
 			{#if short}
 				<div class="pr-line">
 					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max

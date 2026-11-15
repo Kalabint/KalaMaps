@@ -5,11 +5,12 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
 	import DriveChart from '$lib/components/stats/DriveChart.svelte';
+	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
-	import { deviceRefKey } from '$lib/deviceRef';
-	import { urlSlice } from '$lib/utils/urlState';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { linkedTrip, rowAt, tripHref, urlSlice } from '$lib/utils/urlState';
 	import { localMidnight } from '$lib/utils/pulseCurves';
-	import { clockAt, fullDate, longDay } from '$lib/utils/dateLabels';
+	import { clockAt, fullDate, isoLocal, longDay } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 
 	let {
@@ -47,7 +48,14 @@
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const tripUrl = urlSlice('trip');
-	const linked = tripUrl.read($page.url).device;
+	const arrival = $page.url;
+	/**
+	 * A drive named in the URL (a TripLinks link, or this page's own open row on a
+	 * reload), until its row is looked for. Its device's range ends on the local
+	 * day of its midpoint, and the row holding that midpoint opens once that
+	 * range's first load is in.
+	 */
+	let pending: { key: string; at: number } | null = null;
 
 	let menuOpen = $state(false);
 	let insetLeft = $state(0);
@@ -94,6 +102,7 @@
 	const activeDays = $derived(timeline?.days.map(([d]) => d) ?? []);
 
 	onMount(async () => {
+		let link: ReturnType<typeof linkedTrip> = null;
 		try {
 			const res = await fetch('/api/devices');
 			const list: {
@@ -103,33 +112,32 @@
 				disabled?: boolean;
 				lastFixtime?: string | null;
 			}[] = res.ok ? await res.json() : [];
+			const shown = list.filter((d) => !d.disabled);
+			link = linkedTrip(arrival, shown);
 			devices = new Map(
-				list
-					.filter((d) => !d.disabled)
-					.map((d) => [
-						deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-						{
-							name: d.name,
-							serverId: d.serverId,
-							serverName: data.serverNames?.[d.serverId] ?? d.serverId,
-							lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
-						}
-					])
+				shown.map((d) => [
+					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+					{
+						name: d.name,
+						serverId: d.serverId,
+						serverName: data.serverNames?.[d.serverId] ?? d.serverId,
+						lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
+					}
+				])
 			);
 		} catch (e) {
 			err = e instanceof Error ? e.message : String(e);
 		}
 		const main = data.user?.prefs?.mainDevice ?? null;
 		const newest = [...devices].sort((a, b) => (b[1].lastFixMs ?? 0) - (a[1].lastFixMs ?? 0))[0];
-		selected =
-			linked && devices.has(linked)
-				? linked
-				: main && devices.has(main)
-					? main
-					: (newest?.[0] ?? null);
+		const linked = link ? deviceRefKey(link.device) : null;
+		if (linked && link?.window) pending = { key: linked, at: link.window.at };
+		else tripUrl.write({ from: null, to: null });
+		selected = linked ?? (main && devices.has(main) ? main : (newest?.[0] ?? null));
 	});
 
-	// The device changed: its history, then a default range ending at its last active day.
+	// The device changed: its history, then a range ending at its last active day,
+	// or on the linked drive's day once.
 	$effect(() => {
 		const key = selected;
 		if (!key) return;
@@ -144,8 +152,9 @@
 				const tl = await res.json();
 				if (key !== selected) return;
 				const last = tl.days.length ? tl.days[tl.days.length - 1][0] : tl.today;
-				to = last;
-				from = shift(last, 1 - WINDOW_D);
+				const end = pending?.key === key ? isoLocal(new Date(pending.at)) : last;
+				to = end;
+				from = shift(end, 1 - WINDOW_D);
 				timeline = tl;
 			} catch (e) {
 				err = e instanceof Error ? e.message : String(e);
@@ -158,7 +167,7 @@
 		if (!timeline || !from || !to || !selected) return;
 		gen++;
 		drives = [];
-		open = null;
+		if (untrack(() => open) !== null) setOpen(null);
 		err = null;
 		cursor = localMidnight(shift(to, 1));
 		done = false;
@@ -208,9 +217,18 @@
 		} finally {
 			if (my === gen) loading = false;
 		}
+		// The linked drive, once the range it set has loaded: the row holding its
+		// midpoint, else the list stays closed and the URL says so.
+		const linkedRow = my === gen && pending?.key === selected ? rowAt(drives, pending.at) : null;
+		if (my === gen && pending) {
+			pending = null;
+			if (linkedRow) void toggle(linkedRow);
+			else tripUrl.write({ from: null, to: null });
+		}
 		// The observer only fires on a change: a list shorter than the screen
 		// leaves the sentinel in view, so keep filling while it is.
 		await tick();
+		if (linkedRow) document.querySelector('.row.open')?.scrollIntoView({ block: 'nearest' });
 		if (my === gen && !done && !err && sentinel) {
 			const r = sentinel.getBoundingClientRect();
 			if (r.top < window.innerHeight) void loadMore();
@@ -227,30 +245,28 @@
 		return () => io.disconnect();
 	});
 
-	async function toggle(d: Drive): Promise<void> {
-		open = open === d.startedAt ? null : d.startedAt;
-		if (open === null || series.has(d.startedAt) || !selected) return;
-		const qs = new URLSearchParams({
-			device: selected,
-			from: new Date(d.startedAt).toISOString(),
-			to: new Date(d.endedAt).toISOString()
+	/** The open row is the page's trip window in the URL: written on open, cleared as a pair. */
+	function setOpen(d: Drive | null): void {
+		open = d ? d.startedAt : null;
+		tripUrl.write({
+			from: d ? new Date(d.startedAt).toISOString() : null,
+			to: d ? new Date(d.endedAt).toISOString() : null
 		});
+	}
+
+	async function toggle(d: Drive): Promise<void> {
+		setOpen(open === d.startedAt ? null : d);
+		if (open === null || series.has(d.startedAt) || !selectedRef) return;
+		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
 		const [res, cmp] = await Promise.all([
-			fetch(`/api/drives/series?${qs}`),
-			fetch(`/api/drives/compare?${qs}`)
+			fetch(tripHref('/api/drives/series', t)),
+			fetch(tripHref('/api/drives/compare', t))
 		]);
 		if (res.ok) series = new Map(series).set(d.startedAt, await res.json());
 		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 	}
 
-	function href(path: string, d: Drive): string {
-		const p = new URLSearchParams({
-			device: selected ?? '',
-			from: new Date(d.startedAt).toISOString(),
-			to: new Date(d.endedAt).toISOString()
-		});
-		return `${path}?${p}`;
-	}
+	const selectedRef = $derived(selected ? parseDeviceRefKey(selected) : null);
 
 	const groups = $derived.by(() => {
 		const out: { day: string; drives: Drive[]; m: number; s: number }[] = [];
@@ -340,26 +356,26 @@
 						<span class="km">{fmtDistance(d.distanceM)}</span>
 						<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
 					</button>
-					{#if open === d.startedAt}
+					{#if open === d.startedAt && selectedRef}
+						{@const t = { ...selectedRef, from: d.startedAt, to: d.endedAt }}
 						<div class="detail">
-							<div class="links">
-								<a href={href('/statistics/route-analysis', d)}>Route analysis</a>
-								<a href={href('/trip-replay', d)}>Replay</a>
-							</div>
+							<TripLinks trip={t} />
 							{#if compare.has(d.startedAt)}
 								{@const c = compare.get(d.startedAt)}
-								<p
-									class="cmp"
-									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
-										'–'} km/h"
-								>
-									{#if c && c.n > 0}
-										{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
-										{c.usualMin}
-										min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
-									{:else}
-										No earlier pass of this route in this direction at this pace.
-									{/if}
+								<p class="cmp">
+									<a
+										href={tripHref('/statistics/route-analysis', t)}
+										title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
+											'–'} km/h"
+									>
+										{#if c && c.n > 0}
+											{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
+											{c.usualMin}
+											min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
+										{:else}
+											No earlier pass of this route in this direction at this pace.
+										{/if}
+									</a>
 								</p>
 							{/if}
 							{#if series.has(d.startedAt)}
@@ -501,19 +517,18 @@
 	.detail {
 		padding: 6px 6px 12px;
 	}
-	.links {
-		display: flex;
-		gap: 14px;
-		margin-bottom: 6px;
-		font-size: 13px;
-	}
-	.links a {
-		color: #6ab0ff;
-	}
 	.cmp {
 		margin: 0 0 6px;
-		color: #c8c8c8;
 		font-size: 13px;
+	}
+	.cmp a {
+		color: #c8c8c8;
+		text-decoration: underline dotted #777;
+		text-underline-offset: 3px;
+	}
+	.cmp a:hover {
+		color: #6ab0ff;
+		text-decoration-color: #6ab0ff;
 	}
 	.sentinel {
 		display: flex;

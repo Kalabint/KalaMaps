@@ -13,7 +13,7 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
-	import { formatPeriod, parsePeriod, urlSlice } from '$lib/utils/urlState';
+	import { formatPeriod, linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
 	import {
 		LiveData,
 		followDevice,
@@ -40,7 +40,7 @@
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
-	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -380,22 +380,6 @@
 			statsError = null;
 			statsCache.clear();
 		}
-	}
-
-	// ── A trip named in the URL ──────────────────────────────────────────────────
-	// Same three parameters trip-replay's deep link uses, so one link opens either
-	// page. /extent resolves the trip around a timestamp rather than a window, so
-	// the midpoint is what is asked for: a window spanning several trips analyses
-	// the one in the middle of it.
-	function linkedTrip(): { deviceId: number; serverId: string; atS: number } | null {
-		const { device: key, from, to } = tripUrl.read(get(page).url);
-		if (!key || !from || !to) return null;
-		const ref = parseDeviceRefKey(key);
-		if (!ref) return null;
-		const t0 = Date.parse(from);
-		const t1 = Date.parse(to);
-		if (isNaN(t0) || isNaN(t1) || t1 <= t0) return null;
-		return { deviceId: ref.deviceId, serverId: ref.serverId, atS: Math.round((t0 + t1) / 2000) };
 	}
 
 	// ── Stats fetch (cached per mode/hour; single request in flight) ─────────────
@@ -739,21 +723,27 @@
 
 	onMount(() => {
 		// A trip named in the URL is a deliberate arrival: load it before anything
-		// else can claim the source.
+		// else can claim the source. /extent resolves the trip around an instant, so
+		// a window spanning several trips analyses the one at its midpoint.
 		const q = analysisUrl.read(get(page).url);
-		const linked = linkedTrip();
+		const link = linkedTrip(get(page).url, data.authorizedDevices ?? []);
 		const period = parsePeriod(rangeUrl.read(get(page).url).period);
 		if (period) [t_start, t_end] = period;
 		// The linked trip's device draws its tracks, so the trip sits among them.
 		// Otherwise the page opens on the URL's device, else the main device.
-		if (linked) selectedDevices.toggle(linked, true);
+		if (link?.window) selectedDevices.toggle(link.device, true);
 		else
 			restoreSelection = selectStartDevice(
 				[tripUrl.read(get(page).url).device, data.user?.prefs?.mainDevice],
 				(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
 			);
 		setSrc(q.src === 'route' ? 'route' : 'device', false);
-		if (linked) void selectPointRoute(linked.deviceId, linked.serverId, linked.atS);
+		if (link?.window)
+			void selectPointRoute(
+				link.device.deviceId,
+				link.device.serverId,
+				Math.round(link.window.at / 1000)
+			);
 		mounted = true;
 		writeUrl();
 		// The live source reads $LiveData, which is only fed while the socket is up.

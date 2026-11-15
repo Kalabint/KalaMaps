@@ -9,16 +9,21 @@
  */
 import { browser } from '$app/environment';
 import { replaceState } from '$app/navigation';
+import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 export const URL_KEYS = {
 	/** Map camera, every map page. */
 	camera: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
 	/**
 	 * One recorded trip, and the DEVICE SELECTION with it: route-analysis,
-	 * trip-replay, fog of war and the statistics hub all read and write `device`
-	 * here, and links between pages carry it (urlCarry.ts), so
-	 * one selection is shared by every page that has a device subject. `from`/`to`
-	 * are the trip window and are written only by the two pages that load one.
+	 * trip-replay, drives, fog of war and the statistics hub all read and write
+	 * `device` here, and links between pages carry it (urlCarry.ts), so one
+	 * selection is shared by every page that has a device subject. `from`/`to`
+	 * are the trip window. Three pages write it: route-analysis and trip-replay
+	 * for the trip they loaded, drives for the row that is open. /map reads it
+	 * (a drive link, tripHref) and clears it when that drive's card is closed.
+	 * The two are written and cleared as a pair.
 	 *
 	 * `device` must NOT be cleared as a side effect of dropping a trip: doing so
 	 * made a device chosen on one page vanish from the URL on the next, so
@@ -69,6 +74,52 @@ export function parsePeriod(period: string | null): [Date, Date] | null {
 
 export function formatPeriod(start: Date, end: Date): string {
 	return `${start.toISOString()}/${end.toISOString()}`;
+}
+
+/** `path?device=&from=&to=`: one trip as the trip slice names it (the pages and /api/drives/*). */
+export function tripHref(
+	path: string,
+	trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>
+): string {
+	const q = new URLSearchParams({
+		device: deviceRefKey(trip),
+		from: new Date(trip.from).toISOString(),
+		to: new Date(trip.to).toISOString()
+	});
+	return `${path}?${q}`;
+}
+
+/**
+ * The trip slice of a URL, checked. `device` only when `devices` (the viewer's
+ * authorised list) holds it: a logged-in URL is a hint, and selecting a foreign
+ * id would leave a page naming a device this user cannot see. `window` only with
+ * that device and from < to. `at` is the window's midpoint, which is how a page
+ * finds its own trip in a window from another (route-analysis and /map resolve
+ * the trip around it, drives opens the row holding it): the three pages cut
+ * trips differently, so the windows never line up exactly.
+ */
+export function linkedTrip(
+	url: URL | undefined,
+	devices: readonly { serverId: string; id: number }[]
+): { device: DeviceRef; window: { from: number; to: number; at: number } | null } | null {
+	const { device: key, from, to } = urlSlice('trip').read(url);
+	const device = key ? parseDeviceRefKey(key) : null;
+	if (!device || !devices.some((d) => d.serverId === device.serverId && d.id === device.deviceId))
+		return null;
+	const t0 = Date.parse(from ?? '');
+	const t1 = Date.parse(to ?? '');
+	return {
+		device,
+		window: t1 > t0 ? { from: t0, to: t1, at: (t0 + t1) / 2 } : null
+	};
+}
+
+/** The row holding `at`, a linked window's midpoint (linkedTrip). */
+export function rowAt<R extends { startedAt: number; endedAt: number }>(
+	rows: readonly R[],
+	at: number
+): R | undefined {
+	return rows.find((r) => r.startedAt <= at && at <= r.endedAt);
 }
 
 export function urlSlice<O extends UrlOwner>(owner: O) {
