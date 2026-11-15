@@ -29,7 +29,7 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
 	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
@@ -87,7 +87,7 @@
 	 * three things loadAll needs, so it opens instead of the user hunting for it
 	 * again in the device and date pickers.
 	 *
-	 * Resolved at init, not in onMount: DatePanel copies t_start/t_end into its own
+	 * Resolved at init, not in onMount: TrackRange's DatePanel copies t_start/t_end into its own
 	 * $state when it is created, which happens before the parent's onMount, and its
 	 * $effect pushes that copy straight back. Setting the dates afterwards loaded
 	 * the right trip but left the pickers reading today, so a second Load Trip
@@ -129,7 +129,7 @@
 		? new Date(link.window.from)
 		: new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
 	let tEnd: Date = link?.window ? new Date(link.window.to) : new Date();
-	/** Bumped to recreate DatePanel, which reads its dates only when it is created. */
+	/** Bumped to recreate TrackRange (collapsed, showing the new window), whose DatePanel reads its dates only when it is created. */
 	let datesKey = 0;
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
@@ -683,6 +683,7 @@
 		{#snippet panel()}
 			<div class="panel-scroll km-scroll">
 				{#if loaded}<TripLinks trip={loaded} />{/if}
+				{#key datesKey}<TrackRange bind:t_start={tStart} bind:t_end={tEnd} />{/key}
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
 					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
@@ -705,12 +706,6 @@
 						focus={link?.window?.at ?? null}
 						onselect={pickDrive}
 					/>
-				</div>
-
-				<div class="date-panel-wrap">
-					{#key datesKey}
-						<DatePanel bind:t_start={tStart} bind:t_end={tEnd} inline />
-					{/key}
 				</div>
 
 				<button
@@ -922,11 +917,6 @@
 	.drive-scroll {
 		max-height: min(360px, 40dvh);
 		overflow-y: auto;
-		margin-bottom: 10px;
-	}
-
-	.date-panel-wrap {
-		position: relative;
 		margin-bottom: 10px;
 	}
 

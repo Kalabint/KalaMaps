@@ -186,6 +186,43 @@ ui.run(async ({ page, check, base }) => {
 					`${lq.from} .. ${lq.to}, ${pts} pts`
 				);
 				check((await openRow(page)) === label, `${tag}: the loaded drive's row is marked`);
+				// The range line names the drive's days; expanded, the pickers hold its exact minutes.
+				const want = await page.evaluate(
+					(a, b) => {
+						const f = (ms) => {
+							const x = new Date(ms);
+							return [
+								`${pad(x.getDate())}.${pad(x.getMonth() + 1)}.${x.getFullYear()}`,
+								`${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`
+							];
+						};
+						function pad(n) {
+							return String(n).padStart(2, '0');
+						}
+						const [da, ta] = f(a);
+						const [db, tb] = f(b);
+						document.querySelector('.tr-range')?.click();
+						return new Promise((res) =>
+							setTimeout(
+								() =>
+									res({
+										line: document.querySelector('.tr-range')?.textContent?.replace(/\s+/g, ' '),
+										days: `${da} – ${db}`,
+										inputs: [...document.querySelectorAll('.tr-panel input')].map((i) => i.value),
+										times: [ta, tb]
+									}),
+								300
+							)
+						);
+					},
+					d.drive.startedAt,
+					d.drive.endedAt
+				);
+				check(
+					want.line?.includes(want.days) && want.inputs[0] === want.times[0] && want.inputs[1] === want.times[1],
+					`${tag}: Replay's range line and pickers show the drive's window`,
+					`${want.line} | ${want.inputs.join(' .. ')}`
+				);
 				await framesWholeTrip(page, check, `${tag}: Replay from its list`, d);
 			}
 
