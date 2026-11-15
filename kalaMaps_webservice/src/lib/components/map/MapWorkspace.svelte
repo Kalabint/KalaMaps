@@ -1,3 +1,28 @@
+<script module lang="ts">
+	import type { Snippet } from 'svelte';
+
+	/**
+	 * One overlay a page offers over the map: what a page hands MapWorkspace for
+	 * itself (the props of the same names), under a name. `buildings3d: false`
+	 * turns the basemap's extruded buildings off while the tool is on; with
+	 * several backgrounds, the first enabled tool's wins.
+	 */
+	export type MapTool = {
+		/** Its token in the `layers` URL key. */
+		name: string;
+		label: string;
+		/** A Material icon name. */
+		icon: string;
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		layerConfigs?: any[];
+		onmapready?: (map: maplibregl.Map, container: HTMLDivElement) => (() => void) | void;
+		mapBackground?: string;
+		buildings3d?: boolean;
+		/** Shown under its row in the Layers panel while it is on. */
+		controls?: Snippet;
+	};
+</script>
+
 <script lang="ts">
 	/**
 	 * The map surface every map page is a mode of.
@@ -12,11 +37,20 @@
 	 * What a page still owns is what it is FOR: its deck layers, its own overlay
 	 * furniture and its own side panel. Everything else is here.
 	 *
-	 * Panels are stacked in one slot, device > date > the page's own, because the
-	 * sidebar is one column: opening the device list over an analysis panel is a
-	 * replacement, not a second column.
+	 * Panels are stacked in one slot, devices > layers > the page's own, because
+	 * the sidebar is one column: opening the device list over an analysis panel is
+	 * a replacement, not a second column. The device panel holds the date range.
+	 *
+	 * Tools: the overlays a page offers over this map (MapTool). The Layers panel
+	 * lists the track cloud and the page's tools, a toggle each, and the `layers`
+	 * URL key holds which are on (layerSet). An enabled tool is mounted as a page
+	 * is: its onmapready runs once the map is up, its cleanup when it is switched
+	 * off or the map goes. Order: deck draws in a style layer of its own, which
+	 * deck moves back to the end of the style on every style change
+	 * (resolveLayerGroups), so a MapLibre layer a tool adds stays below
+	 * `deck-layer-group-last`. A tool's deck layers sit above the track cloud and
+	 * below the shared groups, the live trail among them.
 	 */
-	import type { Snippet } from 'svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import RouteEndpointMarkers from '$lib/components/map/RouteEndpointMarkers.svelte';
@@ -25,15 +59,14 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
-	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import SearchPopup from '$lib/components/SearchPopup.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import { searchQuery, filterDevices } from '$lib/stores/search';
-	import { routingMode, fupostaVisible, pointRouteMode } from '$lib/stores/ui';
+	import { routingMode, fupostaVisible, pointRouteMode, setMapMode } from '$lib/stores/ui';
+	import { layerSet } from '$lib/utils/urlState';
 	import {
 		clearPointRoute,
 		pointRouteLoading,
@@ -91,7 +124,7 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { get } from 'svelte/store';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	type MapLike = maplibregl.Map;
@@ -126,7 +159,8 @@
 		statsPanel = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined,
-		trackColor = 'speed'
+		trackColor = 'speed',
+		tools = []
 	}: {
 		devices?: {
 			serverId: string;
@@ -155,6 +189,7 @@
 		 *
 		 * tracks 'auto' draws the point cloud while point-route mode is on or a
 		 * device is followed, which is when there is a reason to look at it.
+		 * Omitted, the Layers panel's Tracks row decides ('always' or 'off').
 		 */
 		layers?: {
 			tracks?: 'always' | 'auto' | 'off';
@@ -209,10 +244,12 @@
 		trackDevices?: DeviceRef[];
 		/** The track cloud's colouring (buildTrackPointsConfig). */
 		trackColor?: TrackColor;
+		/** The overlays the Layers panel offers, in its order; the `layers` URL key says which are on. */
+		tools?: MapTool[];
 	} = $props();
 
 	let devicePanelOpen = $state(false);
-	let datePanelOpen = $state(false);
+	let layersPanelOpen = $state(false);
 	let isInitialized = $state(false);
 	let isMobileView = $state(false);
 	let viewportH = $state(800);
@@ -276,20 +313,51 @@
 	});
 
 	// The page's own panel counts as content, so a page that has one starts open.
-	let panelOpen = $derived(devicePanelOpen || datePanelOpen || panelContent !== undefined);
+	let panelOpen = $derived(devicePanelOpen || layersPanelOpen || panelContent !== undefined);
 	// Mobile: a page panel covers the map, so the trip card goes into it.
 	let cardInPanel = $derived(
-		isMobileView && panelContent !== undefined && !devicePanelOpen && !datePanelOpen
-	);
-	let filteredDevices = $derived(filterDevices(devices, $searchQuery));
-	let showSearchPopup = $derived(
-		$searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0
+		isMobileView && panelContent !== undefined && !devicePanelOpen && !layersPanelOpen
 	);
 	let pick = $derived(picking ?? $pointRouteMode);
-	// scrollablePanel describes the PAGE's panel. DevicePanel and DatePanel scroll
-	// themselves and dock flush, so the column drops its 12px 16px padding and its
-	// own scroll while one of them is up.
-	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !datePanelOpen);
+	// scrollablePanel describes the PAGE's panel. The device and layer panels
+	// scroll themselves and dock flush, so the column drops its 12px 16px padding
+	// and its own scroll while one of them is up.
+	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !layersPanelOpen);
+
+	// ── What is switched on (the Layers panel, the `layers` URL key) ─────────────
+	/** The track cloud's row; on unless the URL says otherwise. */
+	const TRACKS = 'tracks';
+	const layerUrl = () => layerSet([TRACKS, ...tools.map((t) => t.name)], [TRACKS]);
+	let layersOn = $state(layerUrl().read());
+	function toggleLayer(name: string): void {
+		const next = new Set(layersOn);
+		if (!next.delete(name)) next.add(name);
+		layersOn = next;
+		layerUrl().write(next);
+	}
+	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
+
+	// Each enabled tool mounted once the map is up, keyed by name; its cleanup
+	// runs when it is switched off, and with the map's own (handleMapReady).
+	let mapUp = $state<{ m: MapLike; container: HTMLDivElement } | null>(null);
+	const mountedTools = new Map<string, (() => void) | void>();
+	function unmountTools(keep: ReadonlySet<string> = new Set()): void {
+		for (const [name, cleanup] of mountedTools) {
+			if (keep.has(name)) continue;
+			cleanup?.();
+			mountedTools.delete(name);
+		}
+	}
+	$effect(() => {
+		const up = mapUp;
+		const on = enabledTools;
+		untrack(() => {
+			unmountTools(new Set(on.map((t) => t.name)));
+			if (!up) return;
+			for (const t of on)
+				if (!mountedTools.has(t.name)) mountedTools.set(t.name, t.onmapready?.(up.m, up.container));
+		});
+	});
 
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
@@ -297,7 +365,7 @@
 		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
 	);
 	let g = $derived({
-		tracks: layers.tracks ?? 'always',
+		tracks: layers.tracks ?? (layersOn.has(TRACKS) ? 'always' : 'off'),
 		pointRoute: layers.pointRoute ?? true,
 		plannedRoute: layers.plannedRoute ?? true,
 		prediction: layers.prediction ?? true,
@@ -324,6 +392,7 @@
 						color: trackColor
 					})
 				]),
+		...enabledTools.flatMap((t) => t.layerConfigs ?? []),
 		...(g.live
 			? [
 					{
@@ -512,8 +581,12 @@
 		};
 		if (!g.live) m.on('moveend', keepCamera);
 		const pageCleanup = onmapready?.(m, container);
+		mapUp = { m, container };
 		return () => {
 			m.off('moveend', keepCamera);
+			// Now, not in the effect: the map is removed right after this returns.
+			unmountTools();
+			mapUp = null;
 			pageCleanup?.();
 			viewportManager?.destroy();
 			viewportManager = null;
@@ -552,10 +625,9 @@
 		onfeatureclick?.(e);
 	}
 
-	function handleSetAll() {
-		selectedDevices.setAll(
-			devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
-		);
+	/** The rows DevicePanel ticks: all, or those its search shows. */
+	function handleSetAll(e: CustomEvent<DeviceRef[]>) {
+		selectedDevices.setAll(e.detail);
 	}
 
 	function handleSetNone() {
@@ -567,8 +639,9 @@
 		if (storedDockH > 0) dockUserH = storedDockH;
 		// Only a surface that always draws the cloud wants every device selected.
 		// 'auto' starts empty: the list and the tiles are there, nothing is drawn
-		// until a device is picked.
-		if (g.tracks === 'always') {
+		// until a device is picked. Read off the prop, not the Tracks row: with the
+		// cloud switched off the overlays still draw the selection.
+		if ((layers.tracks ?? 'always') === 'always') {
 			selectedDevices.seedOnce(
 				devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
 			);
@@ -614,8 +687,8 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
-	background={mapBackground}
-	{buildings3d}
+	background={mapBackground ?? enabledTools.find((t) => t.mapBackground)?.mapBackground}
+	buildings3d={buildings3d && enabledTools.every((t) => t.buildings3d !== false)}
 >
 	{#snippet overlay(m)}
 		{#if m}
@@ -659,40 +732,52 @@
 					routing={$routingMode}
 					fuposta={$followDevice !== null ? $fupostaVisible : null}
 					on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
+					layersOpen={layersPanelOpen}
 					on:toggleRouting={() => {
 						const entering = !get(routingMode);
-						routingMode.update((mode: boolean) => !mode);
+						setMapMode(entering ? 'routing' : null);
 						if (entering) {
-							pointRouteMode.set(false);
 							clearPointRoute();
 							devicePanelOpen = false;
-							datePanelOpen = false;
+							layersPanelOpen = false;
 						}
 					}}
 					on:toggleDevices={() => {
 						devicePanelOpen = !devicePanelOpen;
-						if (devicePanelOpen) datePanelOpen = false;
+						if (devicePanelOpen) layersPanelOpen = false;
 					}}
-					on:toggleDates={() => {
-						datePanelOpen = !datePanelOpen;
-						if (datePanelOpen) devicePanelOpen = false;
+					on:toggleLayers={() => {
+						layersPanelOpen = !layersPanelOpen;
+						if (layersPanelOpen) devicePanelOpen = false;
 					}}
 				/>
 			{/snippet}
 
 			{#snippet panel()}
 				{#if devicePanelOpen}
+					<!-- Route analysis's form: the range above the list, docked edge to edge. -->
+					<TrackRange bind:t_start bind:t_end />
 					<DevicePanel
-						devices={$searchQuery.trim() !== '' ? filteredDevices : devices}
+						{devices}
 						{serverNames}
 						{prefs}
 						{disabledCount}
-						on:close={() => (devicePanelOpen = false)}
+						colorDots
+						searchable
 						on:setAll={handleSetAll}
 						on:setNone={handleSetNone}
 					/>
-				{:else if datePanelOpen}
-					<DatePanel bind:t_start bind:t_end onclose={() => (datePanelOpen = false)} />
+				{:else if layersPanelOpen}
+					<div class="layers-panel km-scroll">
+						<div class="lp-head">Overlays</div>
+						{@render layerRow(TRACKS, 'Tracks', 'scatter_plot')}
+						{#each tools as t (t.name)}
+							{@render layerRow(t.name, t.label, t.icon)}
+							{#if t.controls && layersOn.has(t.name)}
+								<div class="lp-ctl">{@render t.controls()}</div>
+							{/if}
+						{/each}
+					</div>
 				{:else if panelContent}
 					{#if g.pointRoute && cardInPanel}<PointRoutePanel {devices} inline />{/if}
 					{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
@@ -700,24 +785,8 @@
 				{/if}
 			{/snippet}
 
-			{#snippet extras()}
-				<SearchPopup
-					devices={filteredDevices}
-					visible={showSearchPopup}
-					on:switchToDevicePanel={() => {
-						devicePanelOpen = true;
-						datePanelOpen = false;
-					}}
-				/>
-			{/snippet}
-
 			{#snippet bottom()}
-				<BottomMenu
-					on:toggleDates={() => {
-						datePanelOpen = !datePanelOpen;
-						if (datePanelOpen) devicePanelOpen = false;
-					}}
-				/>
+				<BottomMenu />
 				{#if statsMenuHref && statsMenuOpen}
 					<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
 				{/if}
@@ -749,6 +818,19 @@
 		</div>
 	{/if}
 </MapShell>
+
+{#snippet layerRow(name: string, label: string, icon: string)}
+	<label class="lp-row" class:on={layersOn.has(name)} data-layer={name}>
+		<input
+			type="checkbox"
+			class="form-checkbox h-5 w-5 shrink-0 rounded"
+			checked={layersOn.has(name)}
+			onchange={() => toggleLayer(name)}
+		/>
+		<span class="material-icons">{icon}</span>
+		<span class="lp-name">{label}</span>
+	</label>
+{/snippet}
 
 <style>
 	/* The band's top edge: an 8 px grab strip with a grip in the middle. */
@@ -794,6 +876,57 @@
 	}
 	.map-dock.mobile {
 		bottom: 56px;
+	}
+	/* The Layers panel, as the mockup: a head, then a row per overlay with its
+	   controls under it while it is on. Scrolls itself, as DevicePanel does. */
+	.layers-panel {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+	}
+	.lp-head {
+		padding: 6px 12px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.4px;
+		text-transform: uppercase;
+		color: #9ca3af;
+		background: #161616;
+		border-bottom: 1px solid #2a2a2a;
+	}
+	.lp-row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 12px;
+		border-bottom: 1px solid #333;
+		cursor: pointer;
+		user-select: none;
+	}
+	.lp-row:hover {
+		background: rgba(255, 255, 255, 0.06);
+	}
+	.lp-row .material-icons {
+		font-size: 20px;
+		color: #9e9e9e;
+	}
+	.lp-name {
+		font-size: 14px;
+		font-weight: 500;
+		color: #e5e5e5;
+	}
+	.lp-row.on .material-icons {
+		color: #3b82f6;
+	}
+	.lp-row.on .lp-name {
+		color: #fff;
+	}
+	.lp-ctl {
+		padding: 8px 14px 12px 44px;
+		background: #181818;
+		border-bottom: 1px solid #333;
+		font-size: 12px;
+		color: #ddd;
 	}
 	.panel-title {
 		font-size: 0.8em;

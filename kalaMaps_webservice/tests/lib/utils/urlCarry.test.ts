@@ -29,6 +29,17 @@ describe('carryQuery', () => {
 		}
 	});
 
+	it('takes layers along as it stands, an empty value included', () => {
+		for (const [layers, path] of [
+			['fog,tracks', '/map'],
+			['', '/statistics/drives']
+		]) {
+			const q = carryQuery(path, new URL(`http://h/statistics?layers=${layers}`));
+			expect(q.get('layers')).toBe(layers);
+		}
+		expect(carryQuery('/settings', new URL('http://h/map?layers=fog')).size).toBe(0);
+	});
+
 	it('leaves out a camera that was never written and a device that is not there', () => {
 		viewStateStore.set({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 });
 		expect(carryQuery('/map', new URL('http://h/statistics')).size).toBe(0);

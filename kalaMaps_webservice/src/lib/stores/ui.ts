@@ -40,6 +40,14 @@ export const routingMode = writable(false);
  */
 export const pointRouteMode = writable(false);
 
+/** The modes that take the empty-map click; at most one is on. */
+const MAP_MODES = { routing: routingMode, pointRoute: pointRouteMode };
+
+/** Turns `mode` on and every other mode off; null turns them all off. */
+export function setMapMode(mode: keyof typeof MAP_MODES | null): void {
+	for (const [name, store] of Object.entries(MAP_MODES)) store.set(name === mode);
+}
+
 /** Whether the fuposta speed-statistics HUD is shown on the map. */
 export const fupostaVisible = writable(true);
 

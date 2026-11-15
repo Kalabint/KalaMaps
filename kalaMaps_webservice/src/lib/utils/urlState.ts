@@ -34,7 +34,9 @@ export const URL_KEYS = {
 	/** A page's date range, `start/end` as ISO times: route analysis, fog of war. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */
-	analysis: ['src']
+	analysis: ['src'],
+	/** What is switched on over /map: its Layers panel's names, read and written by layerSet. */
+	layers: ['layers']
 } as const;
 
 export type UrlOwner = keyof typeof URL_KEYS;
@@ -120,6 +122,26 @@ export function rowAt<R extends { startedAt: number; endedAt: number }>(
 	at: number
 ): R | undefined {
 	return rows.find((r) => r.startedAt <= at && at <= r.endedAt);
+}
+
+/**
+ * The `layers` key as a set of names, comma separated and sorted. A name not
+ * in `known` is dropped on read, so a tool that is gone leaves no trace. While
+ * the set is `fallback` (the page's default) the key is absent, which is why
+ * nothing on is written as an empty `layers=` when the default is not empty.
+ */
+export function layerSet(known: readonly string[], fallback: readonly string[]) {
+	const slice = urlSlice('layers');
+	return {
+		read(url?: URL): Set<string> {
+			const v = slice.read(url).layers;
+			return new Set(v === null ? fallback : v.split(',').filter((n) => known.includes(n)));
+		},
+		write(on: ReadonlySet<string>): void {
+			const isFallback = on.size === fallback.length && fallback.every((n) => on.has(n));
+			slice.write({ layers: isFallback ? null : [...on].sort().join(',') });
+		}
+	};
 }
 
 export function urlSlice<O extends UrlOwner>(owner: O) {

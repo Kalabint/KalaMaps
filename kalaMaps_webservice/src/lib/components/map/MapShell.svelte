@@ -54,11 +54,6 @@
 	function build(view: ViewInit): void {
 		const m = createKalaMap(mapContainer, view);
 		m.on('load', () => m.resize());
-		if (!buildings3d) {
-			m.on('style.load', () => {
-				if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', 'none');
-			});
-		}
 		// MapLibre skips the first size its ResizeObserver reports. The insets
 		// reach the container after the map is made, so that first report is the
 		// inset size, and the map kept the full-window size and centre until the
@@ -107,6 +102,24 @@
 		lastInset = null;
 		build(view);
 	}
+
+	// The extruded buildings follow the prop: on the style as it loads (a revived
+	// map loads it again) and whenever the prop changes, as when an overlay that
+	// asks for them off is switched on over /map.
+	$effect(() => {
+		const m = map;
+		const visibility = buildings3d ? 'visible' : 'none';
+		if (!m) return;
+		const apply = () => {
+			if (!m.getLayer('building-3d')) return;
+			// Unset reads as visible; writing it anyway would be a style change.
+			if ((m.getLayoutProperty('building-3d', 'visibility') ?? 'visible') !== visibility)
+				m.setLayoutProperty('building-3d', 'visibility', visibility);
+		};
+		apply();
+		m.on('style.load', apply);
+		return () => m.off('style.load', apply);
+	});
 
 	onDestroy(() => {
 		firstSize?.disconnect();
