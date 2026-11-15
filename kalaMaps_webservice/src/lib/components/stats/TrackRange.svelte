@@ -103,6 +103,11 @@
 	.tr-presets button.active {
 		background: rgba(255, 255, 255, 0.2);
 	}
+	/* Same rule as .tr-dates' top border: closes the expanded panel off from
+	   whatever sits below (the device list). */
+	.tr-panel {
+		border-bottom: 1px solid #525252;
+	}
 	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
 	.tr-panel > :global(.side-panel) {
 		position: static;
