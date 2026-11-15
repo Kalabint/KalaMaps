@@ -2,6 +2,12 @@
 	import { onMount } from 'svelte';
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
+	import {
+		MAP_CENTRE_KEYS,
+		MAP_CENTRE_DESCRIPTION,
+		formatLatLon,
+		parseLatLon
+	} from '$lib/utils/mapCentre';
 
 	export let data;
 
@@ -61,6 +67,42 @@
 		const r = await apiFetch(method, path, body);
 		busy = false;
 		errorMsg = r.message;
+		return r.ok;
+	}
+
+	// The map centre is two keys shown as one point; the other keys render one row each.
+	const centreKeys: string[] = Object.values(MAP_CENTRE_KEYS);
+	const keyPath = (k: string) => `/api/settings/${encodeURIComponent(k)}`;
+	$: rows = data.schema.filter((s: { key: string }) => !centreKeys.includes(s.key));
+	$: centreSchema = data.schema.filter((s: { key: string }) => centreKeys.includes(s.key));
+	$: centreOverridden = centreKeys.some((k) => !!overrideFor(k));
+	$: centreDefault = formatLatLon(
+		centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lat)?.default as number,
+		centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lon)?.default as number
+	);
+	$: centreText = formatLatLon(
+		effective(MAP_CENTRE_KEYS.lat) as number,
+		effective(MAP_CENTRE_KEYS.lon) as number
+	);
+
+	async function saveCentre(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const p = parseLatLon(input.value);
+		if ('error' in p) {
+			errorMsg = p.error;
+			return;
+		}
+		// Both keys or neither: if the second write fails, drop the first.
+		if (!(await api('PUT', keyPath(MAP_CENTRE_KEYS.lat), { value: p.lat }))) return;
+		if (!(await api('PUT', keyPath(MAP_CENTRE_KEYS.lon), { value: p.lon }))) {
+			const msg = errorMsg;
+			await api('DELETE', keyPath(MAP_CENTRE_KEYS.lat));
+			errorMsg = msg;
+		}
+	}
+	async function revertCentre() {
+		await api('DELETE', keyPath(MAP_CENTRE_KEYS.lat));
+		await api('DELETE', keyPath(MAP_CENTRE_KEYS.lon));
 	}
 
 	function fresh(iso: string | null): 'ok' | 'stale' | null {
@@ -87,7 +129,7 @@
 	<p class="ch-sub">
 		Read-only observation of the workers and tables — a worker is marked dead when now − last_seen
 		exceeds 3× its tick interval. Replaces the manual psql health checks.{#if data.isAdmin}
-			The editable webservice runtime setting is below.{/if}
+			The editable webservice runtime settings are below.{/if}
 	</p>
 
 	{#if errorMsg}
@@ -104,9 +146,39 @@
 					<h4>Webservice</h4>
 					<span class="src">km_settings · webservice.*</span>
 				</div>
-				<span class="rhs"><span>{data.schema.length} key · editable</span></span>
+				<span class="rhs"
+					><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
+				>
 			</div>
-			{#each data.schema as s (s.key)}
+			{#if centreSchema.length}
+				<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
+					<div class="set-info">
+						<div class="keyline">
+							<span class="kkey"><span class="ns">webservice.</span>map_center</span>
+							<span class="cbadge">webservice</span>
+						</div>
+						<div class="desc">{MAP_CENTRE_DESCRIPTION}</div>
+					</div>
+					<div class="set-ctl">
+						<input
+							class="paramctl"
+							style="width:200px"
+							value={centreText}
+							disabled={busy}
+							on:change={saveCentre}
+						/>
+						<span class="state">
+							{#if centreOverridden}
+								<span class="override">Override</span> ·
+								<button class="revert" on:click={revertCentre}>revert</button>
+							{:else}
+								Using default · <span class="mono">{centreDefault}</span>
+							{/if}
+						</span>
+					</div>
+				</div>
+			{/if}
+			{#each rows as s (s.key)}
 				{@const o = overrideFor(s.key)}
 				<div class="set-row" class:overridden={!!o}>
 					<div class="set-info">
