@@ -200,6 +200,26 @@ function panels(trip, name) {
 			checks: (page) => ui.replayPanel(page, name)
 		},
 		{
+			name: '/trip-replay panel, a drive clicked in the open list, playing',
+			url: `/trip-replay?${trip}`,
+			root: '.sidebar .panel-container',
+			open: async (page) => {
+				await wait(page, '.stats-row');
+				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
+				await click(page, '.device-panel .fold-line');
+				await click(page, '.drives-step .fold-line');
+				await wait(page, '.drive-list .row');
+				await click(page, '.drive-list .row');
+				await wait(page, '.dock .play-btn');
+				await sleep(1500);
+				await click(page, '.dock .play-btn');
+				await sleep(1500);
+				if (!(await page.$('.drives-step .fold-line[aria-expanded="true"]')))
+					throw new Error('the drive list folded after a drive click');
+			},
+			checks: (page) => ui.replayPanel(page, name)
+		},
+		{
 			name: '/trip-replay panel, date range open',
 			url: `/trip-replay?${trip}`,
 			root: '.sidebar .panel-container',

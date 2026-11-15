@@ -501,10 +501,14 @@ ui.run(async ({ page, check, base }) => {
 				);
 				check(
 					(await stepLine(page, '.drives-step'))?.includes(label),
-					`${tag}: the drives fold to the drive`,
+					`${tag}: the summary line shows the loaded drive`,
 					await stepLine(page, '.drives-step')
 				);
-				await openStep(page, '.drives-step');
+				check(
+					(await page.$eval('.drives-step .fold-line', (b) => b.getAttribute('aria-expanded'))) === 'true' &&
+						(await page.$$('.drive-list .row')).length > 0,
+					`${tag}: a drive click leaves the drive list open`
+				);
 				check((await openRow(page)) === label, `${tag}: the loaded drive's row is marked`);
 				const after = await page.evaluate(() => document.querySelectorAll('.drive-list .row').length);
 				check(

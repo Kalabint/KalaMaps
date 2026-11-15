@@ -121,7 +121,8 @@
 	// The device list is /map's DevicePanel over the shared selectedDevices. Its
 	// ticks select several, whose drives all list; a row click picks one device
 	// alone (onpick) and folds the list to its name. A drive loads for its own
-	// device; Load Trip loads the range and takes exactly one device.
+	// device and leaves the list open to pick the next; Load Trip loads the range,
+	// folds the list to "whole range" and takes exactly one device.
 	//
 	// The page opens on the link's device, else the main device, else the first;
 	// leaving puts back the selection it replaced, as Route analysis does. A
@@ -265,7 +266,7 @@
 
 	let loadCtl: AbortController | null = null;
 	/** Loads [from, to] of `ref`: Load Trip's TrackRange window (range), or a drive's. */
-	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean) {
+	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean, foldDrives = true) {
 		loadCtl?.abort();
 		const ctl = (loadCtl = new AbortController());
 		// The framing is asked for now: a camera the user moves while the trip loads is kept.
@@ -281,7 +282,8 @@
 			// The loaded window is the page's link: reopen, send, or open in route analysis.
 			tripUrl.write({ device: deviceRefKey(ref), from: from.toISOString(), to: to.toISOString() });
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
-			devicesOpen = drivesOpen = false;
+			devicesOpen = false;
+			if (foldDrives) drivesOpen = false;
 			tripFade = newFade();
 			loader.seedOverview(whole.positions, whole.detail, from, to);
 			const pos = whole.positions;
@@ -320,7 +322,7 @@
 
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
-		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false);
+		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false, false);
 	/** The drives step's line: what is loaded, and whose. */
 	$: loadedText = loaded
 		? `${
