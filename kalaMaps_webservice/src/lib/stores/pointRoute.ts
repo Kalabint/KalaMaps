@@ -174,11 +174,23 @@ export function createDriveFramer(): (
 	return (vm, stats, path) => {
 		if (done || !vm || !stats || path.length < 2) return;
 		done = true;
-		const lngs = path.map((p) => p.lng);
-		const lats = path.map((p) => p.lat);
-		vm.fitBoundsSettled([
-			[Math.min(...lngs), Math.min(...lats)],
-			[Math.max(...lngs), Math.max(...lats)]
-		]);
+		frameTrack(vm, path);
 	};
+}
+
+/**
+ * Fits the camera to a track's bounds once the canvas has settled, through the
+ * ViewportManager. `margin` widens the bounds by that share of their span on
+ * each side.
+ */
+export function frameTrack(vm: ViewportManager, path: TrackPoint[], margin = 0): void {
+	const lngs = path.map((p) => p.lng);
+	const lats = path.map((p) => p.lat);
+	const [w, e, s, n] = [Math.min(...lngs), Math.max(...lngs), Math.min(...lats), Math.max(...lats)];
+	const dx = (e - w) * margin;
+	const dy = (n - s) * margin;
+	vm.fitBoundsSettled([
+		[w - dx, s - dy],
+		[e + dx, n + dy]
+	]);
 }

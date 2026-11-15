@@ -14,7 +14,13 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, type Rect, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import {
+		COARSE_ZOOM,
+		LodTrackLoader,
+		type LodResult,
+		type Rect,
+		type TrackPoint
+	} from '$lib/utils/follow/trackLod';
 	import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 	import {
 		buildTrackSegments,
@@ -28,9 +34,19 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
-	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
+	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
+	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
+	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import { frameTrack } from '$lib/stores/pointRoute';
+	import { newFade, TileFadeExtension } from '$lib/utils/tileFade';
+	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
+	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
@@ -44,7 +60,7 @@
 	}
 	interface PageData {
 		user: SessionUser;
-		devices: { serverId: string; id: number; name: string }[];
+		devices: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		layerConfig: LayerConfig[];
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
@@ -101,36 +117,30 @@
 	const link = linkedTrip(get(page).url, data.devices);
 
 	// ── Device / date selection ───────────────────────────────────────────────
-	// The dropdown is keyed by the composite "serverId:deviceId" so the same id on
-	// two servers stays distinct; the API gets ?server= plus the numeric id.
+	// The device list is /map's DevicePanel over the shared selectedDevices, and
+	// Replay replays one device: a row click picks it alone (onpick), and a tick
+	// beside the picked one replaces it (the subscription in onMount). The device
+	// is the last one selected.
 	//
-	// A link may name a device with no trip window (what the statistics hub
-	// writes). Without taking that device such a link arrived here and silently
-	// selected devices[0] instead: the shared selection was in the URL and
-	// ignored.
-	let selectedDeviceKey: string | null = link
-		? deviceRefKey(link.device)
-		: data.devices[0]
-			? deviceRefKey({ serverId: data.devices[0].serverId, deviceId: data.devices[0].id })
-			: null;
-
-	// Devices grouped under their server, for the dropdown's <optgroup>s.
-	$: deviceGroups = [...groupDevicesByServer(data.devices).entries()]
-		.map(([serverId, devs]) => ({ label: data.serverNames?.[serverId] || serverId, devices: devs }))
-		.sort((a, b) => a.label.localeCompare(b.label));
-	function groupDevicesByServer(list: PageData['devices']): Map<string, PageData['devices']> {
-		const m = new Map<string, PageData['devices']>();
-		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
-		return m;
-	}
+	// The page opens on the link's device, else the main device, else the first;
+	// leaving puts back the selection it replaced, as Route analysis does. A
+	// link may name a device with no trip window (what the statistics hub writes):
+	// that device is still the one the page opens on.
+	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
+	$: visibleDevices = data.devices.filter(
+		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
+	);
+	$: setDeviceOrder(data.devices.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
+	$: disabledCount = hideDisabledPref ? data.devices.filter((d) => d.disabled).length : 0;
+	$: device = $selectedDevices.at(-1) ?? null;
+	$: selectedDeviceKey = device ? deviceRefKey(device) : null;
+	const pickDevice = (ref: DeviceRef) => selectedDevices.setAll([ref]);
 
 	const _today = new Date();
 	let tStart: Date = link?.window
 		? new Date(link.window.from)
 		: new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
 	let tEnd: Date = link?.window ? new Date(link.window.to) : new Date();
-	/** Bumped to recreate TrackRange (collapsed, showing the new window), whose DatePanel reads its dates only when it is created. */
-	let datesKey = 0;
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
@@ -160,36 +170,41 @@
 		return m;
 	}
 
-	/** One track window from the endpoint; the loader's fetchWindow and the fit's. */
+	/**
+	 * One track window of `ref` from the endpoint. distanceKm is the window's
+	 * odometer distance, which the endpoint sends only for a coarse full window.
+	 */
 	async function fetchTrack(
+		ref: DeviceRef,
 		from: Date,
 		to: Date,
 		zoom: number,
 		signal?: AbortSignal,
 		bbox?: Rect
-	): Promise<{ positions: Position[]; detail: string }> {
-		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
-		if (!ref) throw new Error('No device selected');
+	): Promise<LodResult & { distanceKm: number | null }> {
 		const res = await fetch(
 			tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
 			{ credentials: 'include', signal }
 		);
 		if (!res.ok) throw new Error(await res.text());
 		const body = await res.json();
-		// Odometer distance only from the full-window overview (from === tStart):
-		// the endpoint returns it just for the coarse overview/tail, and the tail's
-		// narrower figure would understate the trip.
-		if (typeof body.metadata?.distanceKm === 'number' && from.getTime() === tStart.getTime()) {
-			serverDistanceKm = body.metadata.distanceKm;
-		}
-		return { positions: body.positions, detail: body.metadata.detail };
+		const km = body.metadata?.distanceKm;
+		return {
+			positions: body.positions,
+			detail: body.metadata.detail,
+			distanceKm: typeof km === 'number' ? km : null
+		};
 	}
 
-	// Coarse overview + fine inner windows via the shared LOD loader (same
-	// machinery as /tripshare); this page only supplies its endpoint + sink.
+	// The loaded window as skeleton + fine inner windows via the shared LOD
+	// loader (same machinery as /tripshare); this page only supplies its endpoint
+	// + sink. Its fetches are the loaded trip's device, not the list's.
 	const loader = new LodTrackLoader({
 		layerConfig: data.layerConfig,
-		fetchWindow: fetchTrack,
+		fetchWindow: (from, to, zoom, signal, bbox) => {
+			if (!loaded) return Promise.reject(new Error('No trip loaded'));
+			return fetchTrack(loaded, from, to, zoom, signal, bbox);
+		},
 		onData: (pos, det, base) => {
 			positions = pos;
 			detail = det;
@@ -209,77 +224,88 @@
 		}
 	});
 
-	async function loadAll() {
+	/**
+	 * The whole window at FIT_ZOOM (32 m detail; the endpoint caps a window's rows
+	 * and steps coarser past that) is the skeleton: drawn at once, faded in, and
+	 * framed, then viewport patches refine it. The COARSE_ZOOM overview is only a
+	 * drive's first and last fix, metres apart on a round trip; it is still asked
+	 * for, for the odometer distance only it carries.
+	 */
+	const FIT_ZOOM = 14;
+	/** Framing margin, a share of the track's span on each side: the trip in its surroundings. */
+	const FRAME_MARGIN = 0.2;
+	/** The track layers' fade-in: the track cloud's tile fade, one Fade per loaded trip. */
+	const FADE_EXT = [new TileFadeExtension()];
+	let tripFade = newFade();
+
+	let loadCtl: AbortController | null = null;
+	/** Loads [from, to] of the selected device: Load Trip's TrackRange window, or a drive's. */
+	async function loadAll(from: Date, to: Date) {
+		// The store, not `device`: onMount's link load runs before the `$:` catches up.
+		const ref = get(selectedDevices).at(-1);
+		if (!ref) return;
+		loadCtl?.abort();
+		const ctl = (loadCtl = new AbortController());
 		loading = true;
 		loadError = '';
-		serverDistanceKm = null; // clear the old window's odometer until the overview returns
 		try {
-			const pos = await loader.loadOverview(tStart, tEnd);
-			if (pos === null) return; // superseded by a newer load
+			const [whole, coarse] = await Promise.all([
+				fetchTrack(ref, from, to, FIT_ZOOM, ctl.signal),
+				fetchTrack(ref, from, to, COARSE_ZOOM, ctl.signal)
+			]);
+			serverDistanceKm = coarse.distanceKm;
 			// The loaded window is the page's link: reopen, send, or open in route analysis.
-			tripUrl.write({
-				device: selectedDeviceKey,
-				from: tStart.toISOString(),
-				to: tEnd.toISOString()
-			});
-			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
-			loaded = ref ? { ...ref, from: tStart.getTime(), to: tEnd.getTime() } : null;
+			tripUrl.write({ device: deviceRefKey(ref), from: from.toISOString(), to: to.toISOString() });
+			loaded = { ...ref, from: from.getTime(), to: to.getTime() };
+			tripFade = newFade();
+			loader.seedOverview(whole.positions, whole.detail, from, to);
+			const pos = whole.positions;
 			currentIndex = 0;
 			playheadTs = pos[0]?.ts ?? 0;
 			clock.seek(playheadTs);
 			interpPos = pos[0] ?? null;
-			await fitMap();
-			if (pos.length > 0) loader.requestInner(playheadTs || tStart.getTime(), mapZoom());
+			// Through the VM (the single camera authority) so the store/URL stay in sync.
+			if (viewportManager && pos.length >= 2) frameTrack(viewportManager, pos, FRAME_MARGIN);
+			if (pos.length > 0) loader.requestInner(playheadTs, mapZoom());
 		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
 			loadError = e instanceof Error ? e.message : String(e);
 		} finally {
-			loading = false;
+			if (loadCtl === ctl) loading = false;
 		}
 	}
 
 	// The device and the window are already set from the link at init; the load is
 	// the one part that has to wait for the map and the loader to exist.
 	onMount(() => {
-		if (link?.window) void loadAll();
+		const restoreSelection = selectStartDevice(
+			[link ? deviceRefKey(link.device) : null, data.user?.prefs?.mainDevice, firstDeviceKey()],
+			data.devices.map((d) => ({ serverId: d.serverId, deviceId: d.id }))
+		);
+		// One device: a tick beside the picked one replaces it.
+		const unsubscribe = selectedDevices.subscribe((sel) => {
+			if (sel.length > 1) selectedDevices.setAll([sel[sel.length - 1]]);
+		});
+		// Row detail (last seen, battery) for the DevicePanel, as /map loads it.
+		void loadDeviceDetails();
+		if (link?.window) void loadAll(tStart, tEnd);
+		return () => {
+			unsubscribe();
+			restoreSelection();
+		};
 	});
+	function firstDeviceKey(): string | null {
+		const d = data.devices[0];
+		return d ? deviceRefKey({ serverId: d.serverId, deviceId: d.id }) : null;
+	}
 
 	/** A row of the drive list: its window, loaded as a link to it is. */
-	function pickDrive(d: Drive) {
-		tStart = new Date(d.startedAt);
-		tEnd = new Date(d.endedAt);
-		datesKey++;
-		void loadAll();
-	}
+	const pickDrive = (d: Drive) => void loadAll(new Date(d.startedAt), new Date(d.endedAt));
 	// The loaded window's row, while the list shows its device.
 	$: loadedRow = loaded && selectedDeviceKey === deviceRefKey(loaded) ? loaded.from : null;
 
 	function mapZoom(): number {
 		return map?.getZoom() ?? 14;
-	}
-
-	/**
-	 * The coarse overview (COARSE_ZOOM) is only a drive's first and last fix, which
-	 * sit a few metres apart on a round trip: fitting them zoomed onto the start.
-	 * FIT_ZOOM (32 m detail) keeps the track's shape for a bounds that covers it.
-	 */
-	const FIT_ZOOM = 14;
-	async function fitMap() {
-		let fit: Position[];
-		try {
-			fit = (await fetchTrack(tStart, tEnd, FIT_ZOOM)).positions;
-		} catch {
-			fit = positions; // the overview's own fixes: better than no fit
-		}
-		if (!map || fit.length < 2) return;
-		const lngs = fit.map((p) => p.lng);
-		const lats = fit.map((p) => p.lat);
-		// Fit through the VM (the single camera authority) so the store/URL stay in
-		// sync — a direct map.fitBounds left viewStateStore stale and follow snapped
-		// back to the page's initial zoom.
-		viewportManager?.fitBounds([
-			[Math.min(...lngs), Math.min(...lats)],
-			[Math.max(...lngs), Math.max(...lats)]
-		]);
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────
@@ -479,21 +505,25 @@
 						id: 'full-route',
 						type: 'PathLayer',
 						visible: true,
-						props: { ...routeProps, data: pathSegments },
+						extensions: FADE_EXT,
+						props: { ...routeProps, tileFade: tripFade, data: pathSegments },
 						updateTriggers: { getColor: [currentIndex, maxSpeed] }
 					},
 					{
 						id: 'current-segment',
 						type: 'PathLayer',
 						visible: gatedCurrent.length > 0,
-						props: { ...routeProps, data: gatedCurrent },
+						extensions: FADE_EXT,
+						props: { ...routeProps, tileFade: tripFade, data: gatedCurrent },
 						updateTriggers: { getColor: [currentIndex, maxSpeed] }
 					},
 					{
 						id: 'trail',
 						type: 'PathLayer',
 						visible: true,
+						extensions: FADE_EXT,
 						props: {
+							tileFade: tripFade,
 							// By idx, not a plain slice: the chord gate drops segments, so array
 							// position no longer equals the fix index trailStart/currentIndex are in.
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
@@ -516,7 +546,9 @@
 									id: 'current-pos',
 									type: 'ScatterplotLayer',
 									visible: true,
+									extensions: FADE_EXT,
 									props: {
+										tileFade: tripFade,
 										data: [currentPos],
 										getPosition: (d: Position) => [d.lng, d.lat],
 										getRadius: 8,
@@ -681,155 +713,163 @@
 		{/snippet}
 
 		{#snippet panel()}
-			<div class="panel-scroll km-scroll">
-				{#if loaded}<TripLinks trip={loaded} />{/if}
-				{#key datesKey}<TrackRange bind:t_start={tStart} bind:t_end={tEnd} />{/key}
-				<div class="control-section">
-					<label class="section-label" for="device-select">Device</label>
-					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
-						{#each deviceGroups as g (g.label)}
-							<optgroup label={g.label}>
-								{#each g.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-									<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
-										>{d.name}</option
-									>
-								{/each}
-							</optgroup>
-						{/each}
-					</select>
-				</div>
-
-				<div class="drive-scroll km-scroll">
-					<DriveList
-						device={selectedDeviceKey}
-						open={loadedRow}
-						focus={link?.window?.at ?? null}
-						onselect={pickDrive}
+			<!-- /map's and Route analysis's panel: the range above the device list. -->
+			<div class="column">
+				<StatsPanel>
+					{#if loaded}<div class="links"><TripLinks trip={loaded} /></div>{/if}
+					<TrackRange bind:t_start={tStart} bind:t_end={tEnd} />
+					<DevicePanel
+						devices={visibleDevices}
+						serverNames={data.serverNames ?? {}}
+						prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+						{disabledCount}
+						colorDots
+						searchable
+						onpick={pickDevice}
+						on:setAll={(e) => selectedDevices.setAll(e.detail)}
+						on:setNone={() => selectedDevices.clear()}
 					/>
-				</div>
-
-				<button
-					class="load-btn"
-					on:click={() => loadAll()}
-					disabled={loading || !selectedDeviceKey}
-				>
-					{#if loading}Loading…{:else}Load Trip{/if}
-				</button>
-
-				{#if loadError}
-					<div class="error">{loadError}</div>
-				{/if}
-
-				{#if positions.length > 0}
-					<div class="stats-row">
-						<span class="stat"
-							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
-						>
-						<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
-						<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
-							>{/if}
-					</div>
-
-					<div class="divider"></div>
-
-					{#if currentPos}
-						<div class="pos-info">
-							<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-							<div class="pos-speed">
-								{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
-							</div>
-						</div>
-					{/if}
-
-					<div class="control-section">
-						<input
-							type="range"
-							min="0"
-							max="1"
-							step="0.0001"
-							value={barEndTs > barStartTs
-								? (playheadTs - barStartTs) / (barEndTs - barStartTs)
-								: 0}
-							class="slider"
-							on:input={(e) => {
-								stopPlay();
-								const t0 = barStartTs;
-								const t1 = barEndTs;
-								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-								if (scrubDebounce) clearTimeout(scrubDebounce);
-								scrubDebounce = setTimeout(() => {
-									snapToTimestamp(playheadTs);
-									if (loader.isOutsideInner(playheadTs)) {
-										loader.requestInner(playheadTs, mapZoom());
-									}
-								}, 200);
-							}}
-						/>
-					</div>
-
-					<div class="playback-row">
-						<button class="play-btn" class:playing on:click={togglePlay}>
-							<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-						</button>
-
-						<button
-							class="play-btn"
-							on:click={() => {
-								stopPlay();
-								playheadTs = positions[0]?.ts ?? 0;
-								snapToTimestamp(playheadTs);
-							}}
-							title="Rewind"
-						>
-							<span class="material-icons">skip_previous</span>
-						</button>
-
-						<button
-							class="play-btn"
-							class:active={followMode}
-							on:click={() => (followMode ? disableFollow() : enableFollow())}
-							title="{followMode ? 'Disable' : 'Enable'} follow"
-						>
-							<span class="material-icons">navigation</span>
-						</button>
-
-						<div class="speed-group">
-							<span class="speed-label"
-								>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
-							>
-							<input
-								type="range"
-								min="0.5"
-								max="60"
-								step="0.5"
-								bind:value={speedMult}
-								class="speed-slider"
+					{#if selectedDeviceKey}
+						<div class="drive-scroll km-scroll">
+							<DriveList
+								device={selectedDeviceKey}
+								range={{ from: tStart.getTime(), to: tEnd.getTime() }}
+								open={loadedRow}
+								onselect={pickDrive}
 							/>
 						</div>
-					</div>
+						<!-- Load Trip loads the range as it stands; stats and playback for the loaded trip. -->
+						<div class="controls km-scroll">
+							<button
+								class="load-btn"
+								on:click={() => loadAll(tStart, tEnd)}
+								disabled={loading || !selectedDeviceKey}
+							>
+								{#if loading}Loading…{:else}Load Trip{/if}
+							</button>
 
-					<label class="gap-toggle">
-						<input type="checkbox" bind:checked={skipGaps} />
-						<span>Skip data gaps (max 15s)</span>
-					</label>
+							{#if loadError}
+								<div class="error">{loadError}</div>
+							{/if}
 
-					<div class="progress-text">
-						{currentIndex + 1} / {positions.length}
-					</div>
+							{#if positions.length > 0}
+								<div class="stats-row">
+									<span class="stat"
+										><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+									>
+									<span class="stat"
+										><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span
+									>
+									<span class="stat"
+										><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span
+									>
+									{#if detail}<span class="stat detail-chip"
+											><span class="stat-val">{detail}</span></span
+										>{/if}
+								</div>
 
-					<div class="control-section">
-						<div
-							class="legend-bar"
-							style="background: linear-gradient(to right,
+								<div class="divider"></div>
+
+								{#if currentPos}
+									<div class="pos-info">
+										<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+										<div class="pos-speed">
+											{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
+										</div>
+									</div>
+								{/if}
+
+								<div class="control-section">
+									<input
+										type="range"
+										min="0"
+										max="1"
+										step="0.0001"
+										value={barEndTs > barStartTs
+											? (playheadTs - barStartTs) / (barEndTs - barStartTs)
+											: 0}
+										class="slider"
+										on:input={(e) => {
+											stopPlay();
+											const t0 = barStartTs;
+											const t1 = barEndTs;
+											playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+											if (scrubDebounce) clearTimeout(scrubDebounce);
+											scrubDebounce = setTimeout(() => {
+												snapToTimestamp(playheadTs);
+												if (loader.isOutsideInner(playheadTs)) {
+													loader.requestInner(playheadTs, mapZoom());
+												}
+											}, 200);
+										}}
+									/>
+								</div>
+
+								<div class="playback-row">
+									<button class="play-btn" class:playing on:click={togglePlay}>
+										<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+									</button>
+
+									<button
+										class="play-btn"
+										on:click={() => {
+											stopPlay();
+											playheadTs = positions[0]?.ts ?? 0;
+											snapToTimestamp(playheadTs);
+										}}
+										title="Rewind"
+									>
+										<span class="material-icons">skip_previous</span>
+									</button>
+
+									<button
+										class="play-btn"
+										class:active={followMode}
+										on:click={() => (followMode ? disableFollow() : enableFollow())}
+										title="{followMode ? 'Disable' : 'Enable'} follow"
+									>
+										<span class="material-icons">navigation</span>
+									</button>
+
+									<div class="speed-group">
+										<span class="speed-label"
+											>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
+										>
+										<input
+											type="range"
+											min="0.5"
+											max="60"
+											step="0.5"
+											bind:value={speedMult}
+											class="speed-slider"
+										/>
+									</div>
+								</div>
+
+								<label class="gap-toggle">
+									<input type="checkbox" bind:checked={skipGaps} />
+									<span>Skip data gaps (max 15s)</span>
+								</label>
+
+								<div class="progress-text">
+									{currentIndex + 1} / {positions.length}
+								</div>
+
+								<div class="control-section">
+									<div
+										class="legend-bar"
+										style="background: linear-gradient(to right,
 								rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
 								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-						></div>
-						<div class="legend-labels">
-							<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
+									></div>
+									<div class="legend-labels">
+										<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
+									</div>
+								</div>
+							{/if}
 						</div>
-					</div>
-				{/if}
+					{/if}
+				</StatsPanel>
 			</div>
 		{/snippet}
 
@@ -879,44 +919,47 @@
 		font-size: 24px;
 	}
 
-	/* ── Panel scroll wrapper ── */
-	.panel-scroll {
-		flex: 1;
+	/* ── Panel column (StatsPanel: the device list takes half the free height) ── */
+	.links {
+		padding: 10px 16px 0;
+	}
+	/* The drives take the other half; the controls keep their height until the
+	   two lists reach their minimum, then scroll themselves. */
+	.drive-scroll {
+		flex: 1 1 0;
+		min-height: 160px;
+		overflow-y: auto;
+		padding: 10px 16px 0;
+		border-top: 2px solid #525252;
+		overscroll-behavior: contain;
+	}
+	.controls {
+		flex: 0 1 auto;
 		min-height: 0;
 		overflow-y: auto;
-		padding: 14px 16px;
+		padding: 10px 16px;
 		overscroll-behavior: contain;
+	}
+	/* The column is the whole panel, here on a phone too: StatsPanel caps itself
+	   at 60dvh for a sheet over the map, which Replay's panel is not. */
+	.column {
+		display: contents;
+	}
+	/* Phone: StatsPanel scrolls as a whole; the drives get a bounded scroller. */
+	@media (max-width: 1023px) {
+		/* div.sp: one notch above StatsPanel's own .sp rule, whatever the bundle order. */
+		.column > :global(div.sp) {
+			min-height: 0;
+			max-height: none;
+		}
+		.drive-scroll {
+			flex: 0 0 auto;
+			max-height: 30vh;
+			max-height: 30dvh;
+		}
 	}
 
 	.control-section {
-		margin-bottom: 10px;
-	}
-	.section-label {
-		display: block;
-		font-size: 0.8em;
-		color: #aaa;
-		margin-bottom: 4px;
-	}
-
-	.select {
-		width: 100%;
-		background: #2a2a2a;
-		color: #eee;
-		border: 1px solid #444;
-		border-radius: 4px;
-		padding: 6px 8px;
-		font-size: 12px;
-		box-sizing: border-box;
-	}
-	.select:focus {
-		outline: none;
-		border-color: #666;
-	}
-
-	/* Its own scroller, so the controls under it stay a short scroll away. */
-	.drive-scroll {
-		max-height: min(360px, 40dvh);
-		overflow-y: auto;
 		margin-bottom: 10px;
 	}
 
