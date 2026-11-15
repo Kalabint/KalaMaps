@@ -11,6 +11,7 @@ import { formatISO, isValid } from 'date-fns';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 import { deviceRgb } from '$lib/utils/deviceColor';
+import { FadeMVTLayer, TileFadeExtension } from '$lib/utils/tileFade';
 
 /** Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors. */
 export interface MvtFeature {
@@ -132,6 +133,7 @@ export function buildTrackPointsConfig(opts: {
 	return {
 		id: 'device-tracks-mvt',
 		type: 'MVTLayer',
+		layerClass: FadeMVTLayer,
 		visible: visible && !!url,
 		props: {
 			data: url,
@@ -147,7 +149,7 @@ export function buildTrackPointsConfig(opts: {
 			filterRange: [1, 1],
 			pointRadiusMinPixels: 2
 		},
-		extensions: [new DataFilterExtension({ filterSize: 1 })],
+		extensions: [new DataFilterExtension({ filterSize: 1 }), new TileFadeExtension()],
 		updateTriggers: {
 			getFillColor: [keys, color],
 			getLineColor: [keys, color],
