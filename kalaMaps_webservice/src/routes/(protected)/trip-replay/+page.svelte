@@ -35,14 +35,11 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { turboColor } from '$lib/utils/colormap';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
-	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
-	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { showDisabledDevices } from '$lib/stores/ui';
-	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import { frameTrack } from '$lib/stores/pointRoute';
 	import { newFade, TileFadeExtension } from '$lib/utils/tileFade';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
@@ -126,12 +123,12 @@
 	// leaving puts back the selection it replaced, as Route analysis does. A
 	// link may name a device with no trip window (what the statistics hub writes):
 	// that device is still the one the page opens on.
-	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
-	$: visibleDevices = data.devices.filter(
-		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
-	);
-	$: setDeviceOrder(data.devices.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
-	$: disabledCount = hideDisabledPref ? data.devices.filter((d) => d.disabled).length : 0;
+	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
+	$: ({ devices: visibleDevices, disabledCount } = listDevices(
+		data.devices,
+		prefs,
+		$showDisabledDevices
+	));
 	$: device = $selectedDevices.at(-1) ?? null;
 	$: selectedDeviceKey = device ? deviceRefKey(device) : null;
 	const pickDevice = (ref: DeviceRef) => selectedDevices.setAll([ref]);
@@ -286,8 +283,6 @@
 		const unsubscribe = selectedDevices.subscribe((sel) => {
 			if (sel.length > 1) selectedDevices.setAll([sel[sel.length - 1]]);
 		});
-		// Row detail (last seen, battery) for the DevicePanel, as /map loads it.
-		void loadDeviceDetails();
 		if (link?.window) void loadAll(tStart, tEnd);
 		return () => {
 			unsubscribe();
@@ -717,17 +712,14 @@
 			<div class="column">
 				<StatsPanel>
 					{#if loaded}<div class="links"><TripLinks trip={loaded} /></div>{/if}
-					<TrackRange bind:t_start={tStart} bind:t_end={tEnd} />
 					<DevicePanel
 						devices={visibleDevices}
 						serverNames={data.serverNames ?? {}}
-						prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+						{prefs}
 						{disabledCount}
-						colorDots
-						searchable
+						bind:t_start={tStart}
+						bind:t_end={tEnd}
 						onpick={pickDevice}
-						on:setAll={(e) => selectedDevices.setAll(e.detail)}
-						on:setNone={() => selectedDevices.clear()}
 					/>
 					{#if selectedDeviceKey}
 						<div class="drive-scroll km-scroll">
