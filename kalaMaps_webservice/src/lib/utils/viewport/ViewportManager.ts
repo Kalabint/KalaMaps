@@ -303,9 +303,12 @@ export class ViewportManager {
 
 		// First follow frame after a gap = newly engaged (state was reset, so
 		// lastFollowMs is 0) or resuming after a break (the interaction cooldown leaves
-		// a >0.5 s hole in follow frames). Either event → open a recenter.
+		// a >0.5 s hole in follow frames). Either event → open a recenter. A hole while a
+		// recenter is still open is a slow frame, not a break: under load every frame
+		// can take over 0.5 s, and reopening restarted the ease from the camera each
+		// frame, so the camera never left where it was.
 		const rawDt = this.lastFollowMs ? (now - this.lastFollowMs) / 1000 : 0;
-		const resuming = this.lastFollowMs === 0 || rawDt > 0.5;
+		const resuming = this.lastFollowMs === 0 || (rawDt > 0.5 && !this.recenter.active);
 		this.lastFollowMs = now;
 
 		const MIN_SPEED_KMH = 5;

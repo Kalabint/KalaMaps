@@ -255,4 +255,27 @@ describe('ViewportManager Priority System', () => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 	});
+
+	// Route analysis under load: with every frame over 0.5 s apart, each frame counted
+	// as a resume and reopened the recenter from the camera, so the chart press never
+	// moved the camera (297 px off with 600 ms frames).
+	it('a follow reaches its target when every frame takes over 0.5 s', () => {
+		vi.useFakeTimers();
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		let at = { lng: 0, lat: 0 };
+		mockMap.getCenter.mockImplementation(() => at);
+		mockMap.jumpTo.mockImplementation((o: { center: [number, number] }) => {
+			at = { lng: o.center[0], lat: o.center[1] };
+		});
+		viewportManager.beginFollow(() => ({ latitude: 0, longitude: 0.05, speed: 0 }), undefined, true);
+		for (let i = 0; i < 4; i++) {
+			viewportManager.followNow();
+			vi.advanceTimersByTime(700);
+		}
+		expect(at.lng).toBeCloseTo(0.05, 9);
+		viewportManager.endFollow();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
 });
