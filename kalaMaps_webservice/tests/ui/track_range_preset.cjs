@@ -16,8 +16,8 @@ const state = (page) =>
 		unpressed: [...document.querySelectorAll('.tr-presets button')].filter(
 			(b) => b.getAttribute('aria-pressed') === 'false'
 		).length,
-		custom: !!document.querySelector('.tr-range.custom'),
-		line: document.querySelector('.tr-range')?.textContent.replace(/\s+/g, ' ').trim()
+		custom: !!document.querySelector('.tr-dates .fold-line.active'),
+		line: document.querySelector('.tr-dates .fold-line')?.textContent.replace(/\s+/g, ' ').trim()
 	}));
 
 const clickPreset = (page, label) =>
@@ -64,12 +64,12 @@ ui.run(
 			}
 			// A shifted range matches no preset: none pressed, the line marked.
 			await clickPreset(page, '7 days');
-			await page.click('.tr-range');
+			await page.click('.tr-dates .fold-line');
 			await page.waitForSelector('.tr-panel .split-button.right', { timeout: 10000 });
 			// The last unit is the year: moved out of the hour that counts as "now".
 			await page.$$eval('.tr-panel .split-button.left', (bs) => bs[bs.length - 1].click());
 			await ui.sleep(200);
-			await page.click('.tr-range');
+			await page.click('.tr-dates .fold-line');
 			await ui.sleep(200);
 			let s = await state(page);
 			check(
@@ -78,14 +78,14 @@ ui.run(
 				JSON.stringify(s)
 			);
 			// The date panel's own Today button lands on the Today preset again.
-			await page.click('.tr-range');
+			await page.click('.tr-dates .fold-line');
 			await page.evaluate(() =>
 				[...document.querySelectorAll('.tr-panel button')]
 					.find((b) => b.textContent.trim() === 'Today')
 					?.click()
 			);
 			await ui.sleep(200);
-			await page.click('.tr-range');
+			await page.click('.tr-dates .fold-line');
 			await ui.sleep(200);
 			s = await state(page);
 			check(

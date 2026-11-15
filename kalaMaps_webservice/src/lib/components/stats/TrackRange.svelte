@@ -3,6 +3,7 @@
   range; the range opens the full DatePanel in place.
 -->
 <script lang="ts">
+	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { matchPreset, PRESETS, type RangePreset } from '$lib/utils/trackRangePreset';
@@ -20,17 +21,13 @@
 </script>
 
 <div class="tr-dates">
-	<button
-		class="tr-range"
-		class:open
-		class:custom={active === null}
+	<FoldLine
+		icon="date_range"
+		{open}
+		active={active === null}
 		title={open ? 'Close the date selector' : 'Exact dates and shifting'}
-		onclick={() => (open = !open)}
+		onclick={() => (open = !open)}>{dayLabel(t_start)} – {dayLabel(t_end)}</FoldLine
 	>
-		<span class="material-icons">date_range</span>
-		{dayLabel(t_start)} – {dayLabel(t_end)}
-		<span class="material-icons">{open ? 'expand_less' : 'expand_more'}</span>
-	</button>
 	{#if !open}
 		<div class="tr-presets">
 			{#each PRESETS as p (p.key)}
@@ -46,41 +43,13 @@
 {#if open}<div class="tr-panel"><DatePanel bind:t_start bind:t_end /></div>{/if}
 
 <style>
-	.tr-dates {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-		padding: 10px 14px;
-		border-top: 1px solid #525252;
-	}
-	.tr-range {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 4px 6px;
-		margin: -4px -6px;
-		border-radius: 4px;
-		background: none;
-		border: none;
-		color: #eee;
-		font-size: 13px;
-		cursor: pointer;
-	}
-	.tr-range .material-icons {
-		font-size: 18px;
-		color: #999;
-	}
-	.tr-range .material-icons:last-child {
-		margin-left: auto;
-	}
-	.tr-range.custom .material-icons,
-	.tr-range:hover,
-	.tr-range:hover .material-icons {
-		color: #fff;
-	}
+	/* The presets sit under the range line, 8 px apart as before (the line's own
+	   10 px padding sets the rest). */
 	.tr-presets {
 		display: flex;
 		gap: 6px;
+		margin-top: -2px;
+		padding: 0 14px 10px;
 	}
 	.tr-presets button {
 		flex: 1 1 auto;
@@ -97,15 +66,12 @@
 		background: #404040;
 	}
 	/* The app's active look, as `.seg .on` in app.css. */
-	.tr-presets button.active,
-	.tr-range.custom {
+	.tr-presets button.active {
 		background: #3b82f6;
+		border-color: #3b82f6;
 		color: #fff;
 	}
-	.tr-presets button.active {
-		border-color: #3b82f6;
-	}
-	/* Same rule as .tr-dates' top border: closes the expanded panel off from
+	/* Same rule as the range line's top border: closes the expanded panel off from
 	   whatever sits below (the device list). */
 	.tr-panel {
 		border-bottom: 1px solid #525252;
