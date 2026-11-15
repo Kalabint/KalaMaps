@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // One drive, every page: Drives opens it from the URL, its links land on
 // /map, Replay and Route analysis on the same drive, and the card on /map links
-// back; Replay's own drive list loads it from a row. Runs for the phone
-// and a car, desktop viewport.
+// back; Replay's own drive list loads it from a row, its steps fold to their
+// lines, and with both devices ticked a drive loads for its own device. Runs for
+// a phone and a car, desktop viewport.
 // Usage: node tests/ui/drive_links.cjs [base]
 const ui = require('./harness.cjs');
 
@@ -30,6 +31,44 @@ function localMinutes(...isos) {
 		const x = new Date(s);
 		return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`;
 	});
+}
+/** A Replay step's line: '.device-panel' or '.drives-step'; null when the step has none. */
+const stepLine = (page, step) =>
+	page.evaluate(
+		(step) => document.querySelector(`${step} .fold-line .fl-text`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+		step
+	);
+/** Whether any device row is on screen (a folded step hides them). */
+const rowsShown = (page) =>
+	page.evaluate(() => [...document.querySelectorAll('.device-item')].some((r) => r.offsetParent !== null));
+/** Opens a folded Replay step by its line (a no-op when it is open). */
+async function openStep(page, step) {
+	if ((await page.$eval(`${step} .fold-line`, (b) => b.getAttribute('aria-expanded'))) === 'true') return;
+	await page.click(`${step} .fold-line`);
+	await ui.sleep(300);
+}
+/**
+ * How many of Replay's track segments get each alpha from its colour accessor
+ * (the 'full-route' layer the map's deck overlay holds): what the layer is told
+ * to draw, not sampled pixels. All 180 is the whole track at full strength; 50
+ * is the part ahead of the playhead, dimmed.
+ */
+const trackAlphas = (page) =>
+	page.evaluate(() => {
+		const deck = window.__kalaMap._controls.find((c) => c._deck)?._deck;
+		const layer = deck?.props.layers.flat(Infinity).find((l) => l?.id === 'full-route');
+		if (!layer) return null;
+		const n = {};
+		for (const seg of layer.props.data) {
+			const a = layer.props.getColor(seg)[3];
+			n[a] = (n[a] ?? 0) + 1;
+		}
+		return n;
+	});
+/** The smallest TrackRange preset whose range holds `startedAt`. */
+function presetFor(startedAt) {
+	const age = Date.now() - startedAt;
+	return age < 7 * DAY ? ['7 days', 7] : age < 30 * DAY ? ['Month', 30] : ['All', null];
 }
 /** The expanded TrackRange's two picker values; folds it again. */
 async function pickers(page) {
@@ -278,6 +317,15 @@ ui.run(async ({ page, check, base }) => {
 			await page.goto(`${base}/trip-replay?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.stats-row', { timeout: 30000 });
 			await framesWholeTrip(page, check, `${tag}: Replay`, d);
+			const linkedLine = await stepLine(page, '.drives-step');
+			check(
+				(await stepLine(page, '.device-panel')) === devName &&
+					linkedLine?.startsWith('drive ') &&
+					linkedLine.includes(label),
+				`${tag}: Replay folds the devices and the drives to their lines`,
+				`${await stepLine(page, '.device-panel')} | ${linkedLine}`
+			);
+			await openStep(page, '.drives-step');
 			await page.waitForSelector('.drive-list .row', { timeout: 30000 });
 			check((await openRow(page)) === label, `${tag}: Replay's list marks the linked drive`);
 			const linkedRows = await page.evaluate(() => document.querySelectorAll('.drive-list .row').length);
@@ -315,10 +363,16 @@ ui.run(async ({ page, check, base }) => {
 				});
 				await page.waitForSelector('.drive-list .card-head', { timeout: 30000 });
 				await ui.sleep(500);
+				check(
+					(await stepLine(page, '.device-panel')) === devName && !(await rowsShown(page)),
+					`${tag}: Replay opens on the URL's device, its step folded to its name`,
+					await stepLine(page, '.device-panel')
+				);
+				await openStep(page, '.device-panel');
 				const sel = await selected();
 				check(
 					sel.length === 1 && sel[0] === devName,
-					`${tag}: Replay opens on the URL's device, one row selected`,
+					`${tag}: the opened device step has the one row selected`,
 					sel.join(', ')
 				);
 				// Today, the page's opening range: 00:00 local until the page opened.
@@ -339,10 +393,16 @@ ui.run(async ({ page, check, base }) => {
 				}, devName);
 				if (other) {
 					await ui.sleep(300);
+					check(
+						(await stepLine(page, '.device-panel')) === other && !(await rowsShown(page)),
+						`${tag}: a click on another device row picks it and folds the step to its name`,
+						await stepLine(page, '.device-panel')
+					);
+					await openStep(page, '.device-panel');
 					const now = await selected();
 					check(
 						now.length === 1 && now[0] === other,
-						`${tag}: a click on another device row selects that device alone`,
+						`${tag}: that device alone is selected`,
 						now.join(', ')
 					);
 					await page.evaluate((mine) => {
@@ -351,6 +411,7 @@ ui.run(async ({ page, check, base }) => {
 							?.click();
 					}, devName);
 					await ui.sleep(300);
+					await openStep(page, '.device-panel');
 					check(
 						(await selected()).join() === devName,
 						`${tag}: a click back selects the drive's device again`
@@ -358,8 +419,7 @@ ui.run(async ({ page, check, base }) => {
 				}
 
 				// The smallest preset that holds the drive.
-				const age = Date.now() - d.drive.startedAt;
-				const [preset, days] = age < 7 * DAY ? ['7 days', 7] : age < 30 * DAY ? ['Month', 30] : ['All', null];
+				const [preset, days] = presetFor(d.drive.startedAt);
 				await page.waitForSelector('.drive-list .card-head', { timeout: 30000 });
 				await ui.sleep(500);
 				asked.length = 0;
@@ -399,6 +459,13 @@ ui.run(async ({ page, check, base }) => {
 					`${tag}: Load Trip loads the range`,
 					`${lq.from} .. ${lq.to} | pickers ${picked.join(' .. ')}, ${rangePts} pts in ${loadMs} ms`
 				);
+				check(
+					(await stepLine(page, '.drives-step'))?.startsWith('whole range '),
+					`${tag}: the drives fold to "whole range"`,
+					await stepLine(page, '.drives-step')
+				);
+				for (const [ok, what, detail] of await ui.replayPanel(page, devName)) check(ok, `${tag}: ${what}`, detail);
+				await openStep(page, '.drives-step');
 
 				// A row: hovering asks for nothing; a click loads its drive and leaves the range and list.
 				const line = await rangeLine(page);
@@ -432,6 +499,12 @@ ui.run(async ({ page, check, base }) => {
 					`${tag}: a row click loads the drive's window`,
 					`${dq.from} .. ${dq.to}, ${pts} pts`
 				);
+				check(
+					(await stepLine(page, '.drives-step'))?.includes(label),
+					`${tag}: the drives fold to the drive`,
+					await stepLine(page, '.drives-step')
+				);
+				await openStep(page, '.drives-step');
 				check((await openRow(page)) === label, `${tag}: the loaded drive's row is marked`);
 				const after = await page.evaluate(() => document.querySelectorAll('.drive-list .row').length);
 				check(
@@ -440,6 +513,126 @@ ui.run(async ({ page, check, base }) => {
 					`${await rangeLine(page)}, ${after} rows`
 				);
 				await framesWholeTrip(page, check, `${tag}: Replay from its list`, d);
+
+				// The loaded track draws whole at full strength; a click on it or Play dims
+				// the part ahead of the playhead, and a new load undims it.
+				const full = await trackAlphas(page);
+				check(
+					!!full && !full[50] && full[180] > 0,
+					`${tag}: after a load the whole track is at full strength`,
+					JSON.stringify(full)
+				);
+				const mid = await page.evaluate(() => {
+					const m = window.__kalaMap;
+					const deck = m._controls.find((c) => c._deck)._deck;
+					const segs = deck.props.layers.flat(Infinity).find((l) => l?.id === 'full-route').props.data;
+					const p = segs[Math.floor(segs.length / 2)].path[0];
+					const c = m.getContainer().getBoundingClientRect();
+					const xy = m.project(p);
+					return [c.left + xy.x, c.top + xy.y];
+				});
+				await page.mouse.click(mid[0], mid[1]);
+				await ui.sleep(600);
+				const clicked = await trackAlphas(page);
+				check(
+					!!clicked && clicked[50] > 0 && clicked[180] > 0,
+					`${tag}: a click on the track dims the part ahead of it`,
+					JSON.stringify(clicked)
+				);
+				await openStep(page, '.drives-step');
+				await (await page.$$('.drive-list .row'))[at].click();
+				await page.waitForFunction(() => !document.querySelector('.load-btn')?.disabled, { timeout: 30000 });
+				await page.waitForSelector('.dock .play-btn', { timeout: 30000 });
+				await ui.sleep(800);
+				const reloaded = await trackAlphas(page);
+				check(
+					!!reloaded && !reloaded[50],
+					`${tag}: a new load draws the track whole again`,
+					JSON.stringify(reloaded)
+				);
+				await page.click('.dock .play-btn');
+				await ui.sleep(1500);
+				await page.click('.dock .play-btn');
+				const played = await trackAlphas(page);
+				check(
+					!!played && played[50] > 0,
+					`${tag}: Play dims the part ahead of the playhead`,
+					JSON.stringify(played)
+				);
+
+				// Both devices ticked: both lists, Load Trip off, a drive loads for its own device.
+				const otherId = ui.DEVICE_IDS.find((x) => x !== id);
+				const o = await ui.newestDrive(page, otherId);
+				if (check(!!o, `${tag}: device ${otherId} has a drive to list beside it`)) {
+					const oName = (await ui.api(page, '/api/devices')).find((x) => x.id === otherId)?.name;
+					const oLabel = await rowLabel(page, o.drive);
+					await openStep(page, '.device-panel');
+					await page.evaluate((n) => {
+						[...document.querySelectorAll('.device-item')]
+							.find((r) => r.querySelector('.device-name')?.textContent.trim() === n)
+							?.querySelector('input[type=checkbox]')
+							?.click();
+					}, oName);
+					await ui.sleep(300);
+					const [wide] = presetFor(Math.min(d.drive.startedAt, o.drive.startedAt));
+					await page.evaluate((p) => {
+						[...document.querySelectorAll('.tr-presets button')].find((b) => b.textContent.trim() === p)?.click();
+					}, wide);
+					/** Each list's device name and its rows' labels. */
+					const lists = () =>
+						page.evaluate(() =>
+							[...document.querySelectorAll('.drive-list')].map((l) => ({
+								name: l.querySelector('.card-head .dev')?.textContent.replace(/^\s*·\s*/, '').trim() ?? null,
+								rows: [...l.querySelectorAll('.row .when')].map((e) => e.textContent.trim())
+							}))
+						);
+					await page.waitForFunction(
+						(n, l) =>
+							[...document.querySelectorAll('.drive-list')].some(
+								(x) =>
+									x.querySelector('.card-head .dev')?.textContent.includes(n) &&
+									[...x.querySelectorAll('.row .when')].some((e) => e.textContent.trim() === l)
+							),
+						{ timeout: 30000 },
+						oName,
+						oLabel
+					);
+					const ls = await lists();
+					check(
+						(await stepLine(page, '.device-panel')) === '2 devices' &&
+							ls.length === 2 &&
+							ls.some((x) => x.name === devName) &&
+							ls.some((x) => x.name === oName),
+						`${tag}: with ${oName} ticked too, the step reads "2 devices" and each list names its device`,
+						`${await stepLine(page, '.device-panel')} | ${ls.map((x) => `${x.name}: ${x.rows.length} rows`).join(', ')}`
+					);
+					const off = await page.evaluate(() => ({
+						disabled: document.querySelector('.load-btn')?.disabled,
+						hint: document.querySelector('.dock .hint')?.textContent.trim() ?? ''
+					}));
+					check(off.disabled === true && /one device/.test(off.hint), `${tag}: Load Trip is off with two devices`, off.hint);
+					await page.evaluate(
+						(n, l) => {
+							const list = [...document.querySelectorAll('.drive-list')].find((x) =>
+								x.querySelector('.card-head .dev')?.textContent.includes(n)
+							);
+							[...list.querySelectorAll('.row')].find((r) => r.querySelector('.when').textContent.trim() === l).click();
+						},
+						oName,
+						oLabel
+					);
+					const oFrom = new Date(o.drive.startedAt).toISOString();
+					await page.waitForFunction((f) => new URLSearchParams(location.search).get('from') === f, { timeout: 30000 }, oFrom);
+					await page.waitForSelector('.stats-row', { timeout: 30000 });
+					const oq = await query(page);
+					const oPts = await points(page);
+					const oLine = await stepLine(page, '.drives-step');
+					check(
+						oq.device === o.key && oq.to === new Date(o.drive.endedAt).toISOString() && oPts > 1 && oLine?.endsWith(`· ${oName}`),
+						`${tag}: ${oName}'s drive loads for ${oName}`,
+						`${oq.device} ${oq.from} .. ${oq.to}, ${oPts} pts | ${oLine}`
+					);
+				}
 			} finally {
 				page.off('response', onDrives);
 			}

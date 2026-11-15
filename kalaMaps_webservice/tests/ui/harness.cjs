@@ -158,7 +158,56 @@ async function cameraSettled(page) {
 	}
 }
 
+/**
+ * Replay's panel as it stands, unscrolled: [ok, label, detail] for the play
+ * button inside the panel and above the bottom menu with nothing scrolled, one
+ * scrolling element in the panel, and the device step's line naming `name`.
+ */
+async function replayPanel(page, name) {
+	const m = await page.evaluate(() => {
+		const panel = document.querySelector('.sidebar .panel-container');
+		if (!panel) return null;
+		const box = (e) => (e ? e.getBoundingClientRect().toJSON() : null);
+		const menu = [...document.querySelectorAll('.bottom-menu')]
+			.map((e) => e.getBoundingClientRect())
+			.find((r) => r.height > 0);
+		const line = document.querySelector('.device-panel .fold-line');
+		const scrollers = [panel, ...panel.querySelectorAll('*')].filter((e) =>
+			/auto|scroll/.test(getComputedStyle(e).overflowY)
+		);
+		return {
+			panel: box(panel),
+			play: box(document.querySelector('.replay-panel .dock .play-btn')),
+			floor: Math.min(menu ? menu.top : innerHeight, innerHeight),
+			line: line
+				? { text: line.querySelector('.fl-text').textContent.replace(/\s+/g, ' ').trim(), ...box(line) }
+				: null,
+			scrollers: scrollers.map((e) => e.className.split(' ')[0] || e.tagName.toLowerCase()),
+			scrolled:
+				scrollers.reduce((a, e) => a + e.scrollTop, 0) + document.scrollingElement.scrollTop
+		};
+	});
+	if (!m) return [[false, 'Replay panel open', 'no .sidebar .panel-container']];
+	const { panel, play, floor, line } = m;
+	return [
+		[
+			!!play && m.scrolled === 0 && play.top >= panel.top && play.bottom <= Math.min(panel.bottom, floor),
+			'the play button is in view above the bottom menu, nothing scrolled',
+			play
+				? `play ${Math.round(play.top)}..${Math.round(play.bottom)}, panel ${Math.round(panel.top)}..${Math.round(panel.bottom)}, menu top ${Math.round(floor)}, scrolled ${m.scrolled} px`
+				: 'no play button'
+		],
+		[m.scrollers.length === 1, 'the panel has one scrolling element', m.scrollers.join(', ')],
+		[
+			!!line && line.text.includes(name) && line.top >= panel.top && line.bottom <= floor,
+			`the device step names ${name}`,
+			line ? `"${line.text}" at ${Math.round(line.top)}..${Math.round(line.bottom)}` : 'no device line'
+		]
+	];
+}
+
 module.exports = {
+	replayPanel,
 	BASE,
 	DEVICE_IDS,
 	run,

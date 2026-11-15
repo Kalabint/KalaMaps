@@ -10,6 +10,8 @@
 // scroll. The menu is position: fixed on a phone and takes no space, so a column
 // that runs to the screen's bottom hides its last content behind it unless it
 // carries its own clearance (pb-14). A panel that cannot be opened fails too.
+// A panel's `checks` run first, on the panel as opened (Replay: the playback in
+// view unscrolled, one scrolling element, the device named).
 // Usage: node tests/ui/phone_layout.cjs [base] (mints a session; KM_ONLY=<regex> limits the
 // panels, KM_SHOT=<prefix> saves a screenshot of each)
 const { execSync } = require('child_process');
@@ -142,9 +144,10 @@ const wait = (page, sel) => page.waitForSelector(sel, { timeout: 30000 });
 /**
  * Every panel and sheet a phone user can open: its name, the URL, how to open it
  * and the element whose last content is measured. `trip` is a drive's query
- * (device, from, to); the settings pages are listed from settingsNav.ts.
+ * (device, from, to) and `name` its device's; the settings pages are listed from
+ * settingsNav.ts.
  */
-function panels(trip) {
+function panels(trip, name) {
 	const list = [
 		{
 			name: '/map device panel, date range open',
@@ -181,7 +184,20 @@ function panels(trip) {
 			open: async (page) => {
 				await wait(page, '.stats-row');
 				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
-			}
+			},
+			checks: (page) => ui.replayPanel(page, name)
+		},
+		{
+			name: '/trip-replay panel, trip loaded, devices and drives open',
+			url: `/trip-replay?${trip}`,
+			root: '.sidebar .panel-container',
+			open: async (page) => {
+				await wait(page, '.stats-row');
+				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
+				await click(page, '.device-panel .fold-line');
+				await click(page, '.drives-step .fold-line');
+			},
+			checks: (page) => ui.replayPanel(page, name)
 		},
 		{
 			name: '/trip-replay panel, date range open',
@@ -328,12 +344,13 @@ function panels(trip) {
 		for (const id of [1, 30]) drives[id] = await ui.newestDrive(page, id);
 		const d = drives[1] ?? drives[30];
 		const trip = d ? ui.tripQuery(d) : '';
+		const name = d ? (await ui.api(page, '/api/devices')).find((x) => x.id === d.deviceId)?.name : '';
 		for (const [w, h] of [
 			[390, 844],
 			[412, 915]
 		]) {
 			await page.setViewport({ width: w, height: h, isMobile: true, hasTouch: true });
-			for (const panel of panels(trip).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
+			for (const panel of panels(trip, name).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
 				let m = null;
 				let why = '';
 				try {
@@ -343,6 +360,10 @@ function panels(trip) {
 					await panel.open(page);
 					await sleep(1000);
 					await page.evaluate(inflateVh, TOOLBAR);
+					for (const [ok, label, detail] of panel.checks ? await panel.checks(page) : []) {
+						if (!ok) failed++;
+						console.log(`${ok ? 'ok  ' : 'FAIL'} ${panel.name} ${w}x${h}: ${label}  (${detail})`);
+					}
 					m = await page.evaluate(reachEnd, panel.root);
 					if (!m) why = `no ${panel.root} after opening`;
 					else if (m.menuTop === null || m.lastBottom === null) why = 'no bottom menu or no content';
