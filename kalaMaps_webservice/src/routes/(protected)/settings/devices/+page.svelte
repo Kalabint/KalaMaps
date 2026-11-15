@@ -316,11 +316,8 @@
 <style>
 	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
 	   no native <select> popup (which rendered white-on-white). */
-	.seg {
-		display: inline-flex;
-		border: 1px solid var(--km-border);
+	:global(.settings-shell) .seg {
 		border-radius: 6px;
-		overflow: hidden;
 		vertical-align: middle;
 	}
 	.server-row td {

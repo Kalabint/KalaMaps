@@ -1023,7 +1023,7 @@
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="cp-head">
-			<div class="seg">
+			<div class="btn-group">
 				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
 					>Device</button
 				>
@@ -1257,7 +1257,7 @@
 
 <style>
 	/* ── Controls (StatsFrame panel; the filter bar on a phone) ── */
-	.seg .btn,
+	.btn-group .btn,
 	.dock-bar .btn {
 		flex: 0 0 auto;
 		padding: 6px 14px;
@@ -1268,7 +1268,7 @@
 		gap: 12px;
 		padding: 14px;
 	}
-	.cp-head .seg .btn {
+	.cp-head .btn-group .btn {
 		flex: 1 1 0;
 	}
 	.cp-head .fhint {

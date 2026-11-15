@@ -5,7 +5,7 @@
   fixed order: the page it is on is the active segment (not a link), the others
   link to the same drive. First thing under the trip's title in each container,
   so the strip stays put and only the active segment moves. Look = the app's
-  segmented toggle (.seg, as DriveTimeline / VehiclePanel); icons only, with
+  segmented toggle (.seg in app.css); icons only, with
   title and aria-label, when the container is too narrow for the labels.
 -->
 <script lang="ts">
@@ -45,27 +45,18 @@
 		container-type: inline-size;
 		margin-bottom: 8px;
 	}
-	.seg {
-		display: flex;
-		gap: 2px;
-		background: #232323;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		padding: 2px;
-	}
 	.seg > * {
 		flex: 1 1 auto;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		gap: 4px;
-		color: #9e9e9e;
 		font-size: 12px;
-		font-weight: 600;
 		padding: 6px 6px;
-		border-radius: 6px;
 		white-space: nowrap;
-		text-decoration: none;
+	}
+	.seg > span {
+		cursor: default;
 	}
 	a:hover {
 		color: #fff;
@@ -73,10 +64,6 @@
 	a:focus-visible {
 		outline: 2px solid #6ab0ff;
 		outline-offset: 1px;
-	}
-	.seg > .on {
-		background: #3b82f6;
-		color: #fff;
 	}
 	.material-icons {
 		font-size: 16px;
