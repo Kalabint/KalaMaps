@@ -56,6 +56,7 @@
 	import DriveRows from '$lib/components/stats/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
 	import { rowAt } from '$lib/utils/urlState';
+	import type { DriveMarks } from '$lib/utils/driveMarks';
 	import { localMidnight } from '$lib/utils/pulseCurves';
 	import { fullDate, isoLocal } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
@@ -69,7 +70,8 @@
 		onselect,
 		onopen,
 		onstate,
-		detail
+		detail,
+		marks
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
@@ -102,6 +104,8 @@
 		 */
 		onstate?: (s: DriveFeed) => void;
 		detail?: Snippet<[Drive]>;
+		/** Rows marked by tap and slide (DriveRows), instead of onselect. */
+		marks?: DriveMarks<Drive>;
 	} = $props();
 
 	/** One request's window, days. */
@@ -283,7 +287,7 @@
 				{#if !done}· loaded so far{/if}
 			</span>
 		</div>
-		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} />
+		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} {marks} />
 		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
 		<div bind:this={sentinel} class="sentinel">
 			{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>

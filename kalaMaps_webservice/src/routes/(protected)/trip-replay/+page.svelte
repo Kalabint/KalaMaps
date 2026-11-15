@@ -44,7 +44,8 @@
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { clockAt, isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { showDisabledDevices } from '$lib/stores/ui';
-	import { frameTrack } from '$lib/stores/pointRoute';
+	import { frameTracks } from '$lib/stores/pointRoute';
+	import { applySweep, type DriveMarks } from '$lib/utils/driveMarks';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
@@ -228,7 +229,10 @@
 		layerConfig: data.layerConfig,
 		fetchWindow: (from, to, zoom, signal, bbox) => {
 			if (!loaded) return Promise.reject(new Error('No trip loaded'));
-			return fetchTrack(loaded, from, to, zoom, signal, bbox);
+			// Between marked drives nothing is loaded: the track there is a drive not marked.
+			return fetchTrack(loaded, from, to, zoom, signal, bbox).then((r) =>
+				playWindows.length > 1 ? { ...r, positions: r.positions.filter((p) => inPlay(p.ts)) } : r
+			);
 		},
 		onData: (pos, det, base) => {
 			positions = pos;
@@ -265,27 +269,202 @@
 	 */
 	let tripN = 0;
 
+	// ── Marked drives ─────────────────────────────────────────────────────────
+	// A tap or a slide over the drive lists marks drives (driveMarks). The last
+	// mark's device plays: its marked drives load as one track, in time order, and
+	// Play crosses the stretches between them with the clock's gap skip
+	// (playbackClock). Marked drives of other devices are drawn beside it whole,
+	// each in its own fading layer, and the camera frames them all together. One
+	// mark is a plain drive pick.
+	interface Mark {
+		key: string;
+		ref: DeviceRef;
+		d: Drive;
+	}
+	let marks: Mark[] = [];
+	/** A slide is under way: its rows show marked even if they are the only ones. */
+	let sliding = false;
+	/** The marks as they stood when the slide began. */
+	let slideBase: Mark[] | null = null;
+	/** The marked drives on the loaded device, as windows in time order: what Play covers. One window: no marks. */
+	let playWindows: { from: number; to: number }[] = [];
+	const inPlay = (ts: number) => playWindows.some((w) => ts >= w.from && ts <= w.to);
+	/** The loaded track's stretches between marked drives are not drawn as lines. */
+	const crossesDrives = (a: Position, b: Position) =>
+		playWindows.length > 1 &&
+		playWindows.findIndex((w) => a.ts <= w.to) !== playWindows.findIndex((w) => b.ts <= w.to);
+	/** The marked drives of other devices as drawn: their FIT_ZOOM tracks. */
+	let extras: { key: string; pos: Position[] }[] = [];
+	/** FIT_ZOOM tracks of marked drives, so a change of marks fetches only what is new. */
+	const trackCache = new Map<string, Awaited<ReturnType<typeof fetchTrack>>>();
+	const markKey = (ref: DeviceRef, d: Drive) => `${deviceRefKey(ref)}:${d.startedAt}`;
+	$: markedKeys = new Set(marks.length > 1 || sliding ? marks.map((m) => m.key) : []);
+	/** What the loaded track plays, as the marks that made it (null: a range, or a link). */
+	let loadedSig: string | null = null;
+
+	/** The marks that play: the last mark's device's, in time order. */
+	function playMarks(list: Mark[]): Mark[] {
+		const last = list[list.length - 1];
+		if (!last) return [];
+		const dev = deviceRefKey(last.ref);
+		return list
+			.filter((m) => deviceRefKey(m.ref) === dev)
+			.sort((a, b) => a.d.startedAt - b.d.startedAt);
+	}
+	const sigOf = (list: Mark[]) =>
+		playMarks(list)
+			.map((m) => m.key)
+			.join();
+
+	/** One marked drive's FIT_ZOOM track (cached while it is marked). */
+	async function markTrack(ref: DeviceRef, from: number, to: number, signal: AbortSignal) {
+		const key = `${deviceRefKey(ref)}:${from}`;
+		const hit = trackCache.get(key);
+		if (hit) return hit;
+		const r = await fetchTrack(ref, new Date(from), new Date(to), FIT_ZOOM, signal);
+		if (marks.some((m) => m.key === key)) trackCache.set(key, r);
+		return r;
+	}
+
+	/** The marked drives not on the playing device, fetched when not cached. */
+	async function extraTracks(signal: AbortSignal) {
+		const play = new Set(playMarks(marks).map((m) => m.key));
+		for (const k of [...trackCache.keys()])
+			if (!marks.some((m) => m.key === k)) trackCache.delete(k);
+		return Promise.all(
+			marks
+				.filter((m) => !play.has(m.key))
+				.map(async (m) => ({
+					key: m.key,
+					pos: (await markTrack(m.ref, m.d.startedAt, m.d.endedAt, signal)).positions
+				}))
+		);
+	}
+
+	/**
+	 * The marks changed but the track on screen already plays them: the other
+	 * devices' drives change, and the camera refits. (A change in what plays loads again.)
+	 */
+	let refitCtl: AbortController | null = null;
+	async function refit() {
+		refitCtl?.abort();
+		const ctl = (refitCtl = new AbortController());
+		const since = viewportManager?.userMoveCount;
+		try {
+			const ex = await extraTracks(ctl.signal);
+			if (refitCtl !== ctl) return;
+			extras = ex;
+			if (viewportManager)
+				frameTracks(viewportManager, [basePositions, ...ex.map((e) => e.pos)], FRAME_MARGIN, since);
+		} catch (e) {
+			if (e instanceof Error && e.name === 'AbortError') return;
+			loadError = e instanceof Error ? e.message : String(e);
+		}
+	}
+
+	/** Takes `next` as the marks: the last one is loaded (with the rest drawn and framed), or the camera refits. */
+	function commitMarks(next: Mark[]) {
+		marks = next;
+		const last = next[next.length - 1];
+		if (!last) return;
+		if (sigOf(next) !== loadedSig) pickDrive(last.ref, last.d);
+		else void refit();
+	}
+
+	/** A tap: a modifier key or several marks toggle the row; otherwise it is the plain pick of one drive. */
+	function tapDrive(ref: DeviceRef, d: Drive, e: MouseEvent) {
+		const m = { key: markKey(ref, d), ref, d };
+		if (!(e.ctrlKey || e.metaKey || e.shiftKey || marks.length > 1)) {
+			marks = [m];
+			return pickDrive(ref, d);
+		}
+		commitMarks(applySweep(marks, [m], !marks.some((x) => x.key === m.key)));
+	}
+
+	function slideDrives(
+		ref: DeviceRef | undefined,
+		rows: (Drive & { device?: string })[],
+		on: boolean,
+		end: boolean
+	) {
+		const swept = rows.flatMap((d) => {
+			const r = ref ?? $selectedDevices.find((x) => deviceRefKey(x) === d.device);
+			return r ? [{ key: markKey(r, d), ref: r, d }] : [];
+		});
+		slideBase ??= marks;
+		const next = applySweep(slideBase, swept, on);
+		if (!end) {
+			sliding = true;
+			marks = next;
+			return;
+		}
+		sliding = false;
+		slideBase = null;
+		commitMarks(next);
+	}
+
+	/** The lists' marks for the devices' rows: `ref` is the list's device, none for the merged list. */
+	function marksFor(
+		ref: DeviceRef | undefined,
+		shown: Set<string>
+	): DriveMarks<Drive & { device?: string }> {
+		const refOf = (d: Drive & { device?: string }) =>
+			ref ?? $selectedDevices.find((x) => deviceRefKey(x) === d.device);
+		return {
+			on: (d) => {
+				const r = refOf(d);
+				return !!r && shown.has(markKey(r, d));
+			},
+			tap: (d, e) => {
+				const r = refOf(d);
+				if (r) tapDrive(r, d, e);
+			},
+			slide: (rows, on, end) => slideDrives(ref, rows, on, end)
+		};
+	}
+
 	let loadCtl: AbortController | null = null;
 	/** Loads [from, to] of `ref`: Load Trip's TrackRange window (range), or a drive's. */
 	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean, foldDrives = true) {
 		loadCtl?.abort();
+		refitCtl?.abort();
 		const ctl = (loadCtl = new AbortController());
+		if (range) marks = [];
 		// The framing is asked for now: a camera the user moves while the trip loads is kept.
 		const since = viewportManager?.userMoveCount;
 		loading = true;
 		loadError = '';
 		try {
-			const [whole, coarse] = await Promise.all([
-				fetchTrack(ref, from, to, FIT_ZOOM, ctl.signal),
-				fetchTrack(ref, from, to, COARSE_ZOOM, ctl.signal)
+			// Several marked drives of this device load window by window and play as one track.
+			const ws = range
+				? [{ from: from.getTime(), to: to.getTime() }]
+				: marks.length > 1 &&
+					  playMarks(marks).some((m) => deviceRefKey(m.ref) === deviceRefKey(ref))
+					? playMarks(marks).map((m) => ({ from: m.d.startedAt, to: m.d.endedAt }))
+					: [{ from: from.getTime(), to: to.getTime() }];
+			const [wholes, coarses, ex] = await Promise.all([
+				Promise.all(ws.map((w) => markTrack(ref, w.from, w.to, ctl.signal))),
+				Promise.all(
+					ws.map((w) => fetchTrack(ref, new Date(w.from), new Date(w.to), COARSE_ZOOM, ctl.signal))
+				),
+				extraTracks(ctl.signal)
 			]);
-			serverDistanceKm = coarse.distanceKm;
+			const whole = { positions: wholes.flatMap((w) => w.positions), detail: wholes[0].detail };
+			// The odometer of the marked drives only: the stretches between them are not summed in.
+			serverDistanceKm = coarses.some((c) => c.distanceKm === null)
+				? null
+				: coarses.reduce((a, c) => a + (c.distanceKm as number), 0);
+			from = new Date(ws[0].from);
+			to = new Date(ws[ws.length - 1].to);
+			playWindows = ws;
+			loadedSig = range || marks.length === 0 ? null : sigOf(marks);
 			// The loaded window is the page's link: reopen, send, or open in route analysis.
 			tripUrl.write({ device: deviceRefKey(ref), from: from.toISOString(), to: to.toISOString() });
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
 			devicesOpen = false;
 			if (foldDrives) drivesOpen = false;
 			tripN++;
+			extras = ex;
 			loader.seedOverview(whole.positions, whole.detail, from, to);
 			const pos = whole.positions;
 			currentIndex = 0;
@@ -294,7 +473,8 @@
 			clock.seek(playheadTs);
 			interpPos = pos[0] ?? null;
 			// Through the VM (the single camera authority) so the store/URL stay in sync.
-			if (viewportManager && pos.length >= 2) frameTrack(viewportManager, pos, FRAME_MARGIN, since);
+			if (viewportManager && pos.length >= 2)
+				frameTracks(viewportManager, [pos, ...ex.map((e) => e.pos)], FRAME_MARGIN, since);
 			if (pos.length > 0) loader.requestInner(playheadTs, mapZoom());
 		} catch (e) {
 			if (e instanceof Error && e.name === 'AbortError') return;
@@ -329,7 +509,9 @@
 		? `${
 				loaded.range
 					? `whole range ${dayLabel(new Date(loaded.from))} – ${dayLabel(new Date(loaded.to))}`
-					: `drive ${whenLabel(loaded.from, isoLocal(new Date()))}–${clockAt(loaded.to)}`
+					: playWindows.length > 1
+						? `${playWindows.length} drives ${whenLabel(loaded.from, isoLocal(new Date()))}–${clockAt(loaded.to)}`
+						: `drive ${whenLabel(loaded.from, isoLocal(new Date()))}–${clockAt(loaded.to)}`
 			} · ${nameOf(loaded)}`
 		: '';
 
@@ -502,11 +684,16 @@
 	// rebuilding the segment array. Rebuilding it per frame was O(positions)
 	// allocation at 60 fps over a whole corridor — the play-mode lag and OOM.
 	let maxSegLenDeg = Infinity;
-	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg);
+	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).filter(
+		(sg) => !crossesDrives(positions[sg.idx], positions[sg.idx + 1])
+	);
+	/** One speed scale for the loaded drive and the other marked ones. */
+	$: legendMax = Math.max(maxSpeed, ...extras.map((e) => maxSpeedOf(e.pos)));
 	// The segment under the playhead, drawn even when the chord gate drops it.
 	$: gatedCurrent =
 		currentIndex + 1 < positions.length &&
-		chordGated(positions[currentIndex], positions[currentIndex + 1], maxSegLenDeg)
+		chordGated(positions[currentIndex], positions[currentIndex + 1], maxSegLenDeg) &&
+		!crossesDrives(positions[currentIndex], positions[currentIndex + 1])
 			? [trackSegment(positions, currentIndex)]
 			: [];
 
@@ -523,7 +710,7 @@
 	const routeProps = {
 		getPath: (d: TrackSegment) => d.path,
 		getColor: (d: TrackSegment) => {
-			const [r, g, b] = turboColor(d.speed / maxSpeed);
+			const [r, g, b] = turboColor(d.speed / legendMax);
 			return !engaged || d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
 		},
 		getWidth: 3,
@@ -542,14 +729,14 @@
 						type: 'PathLayer',
 						visible: true,
 						props: { ...routeProps, data: pathSegments },
-						updateTriggers: { getColor: [currentIndex, maxSpeed, engaged] }
+						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
 					},
 					{
 						id: `current-segment-${tripN}`,
 						type: 'PathLayer',
 						visible: gatedCurrent.length > 0,
 						props: { ...routeProps, data: gatedCurrent },
-						updateTriggers: { getColor: [currentIndex, maxSpeed, engaged] }
+						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
 					},
 					{
 						id: `trail-${tripN}`,
@@ -561,7 +748,7 @@
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
 							getPath: (d: TrackSegment) => d.path,
 							getColor: (d: TrackSegment) => {
-								const [r, g, b] = turboColor(d.speed / maxSpeed);
+								const [r, g, b] = turboColor(d.speed / legendMax);
 								return [r, g, b, 255];
 							},
 							getWidth: 5,
@@ -570,8 +757,16 @@
 							capRounded: true,
 							jointRounded: true
 						},
-						updateTriggers: { getColor: [currentIndex, maxSpeed], data: [currentIndex] }
+						updateTriggers: { getColor: [currentIndex, legendMax], data: [currentIndex] }
 					},
+					// The other marked drives, whole and at rest; each fades in and out on its own id.
+					...extras.map((e) => ({
+						id: `marked-${e.key}`,
+						type: 'PathLayer',
+						visible: true,
+						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) },
+						updateTriggers: { getColor: [legendMax] }
+					})),
 					...(currentPos
 						? [
 								{
@@ -809,6 +1004,7 @@
 												const ref = $selectedDevices.find((r) => deviceRefKey(r) === d.device);
 												if (ref) pickDrive(ref, d);
 											}}
+											marks={marksFor(undefined, markedKeys)}
 										/>
 									</div>
 								{/if}
@@ -822,6 +1018,7 @@
 											range={{ from: tStart.getTime(), to: tEnd.getTime() }}
 											open={loaded && deviceRefKey(loaded) === key ? loaded.from : null}
 											onselect={(d) => pickDrive(ref, d)}
+											marks={marksFor(ref, markedKeys)}
 											onstate={(st) => (feeds = { ...feeds, [key]: st })}
 										/>
 									{/each}
@@ -930,7 +1127,7 @@
 							rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
 						></div>
 						<div class="legend-labels">
-							<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
+							<span>0</span><span>{legendMax.toFixed(0)} km/h</span>
 						</div>
 
 						<div class="gap-row">

@@ -196,9 +196,25 @@ export function frameTrack(
 	margin = 0,
 	since?: number
 ): void {
-	const lngs = path.map((p) => p.lng);
-	const lats = path.map((p) => p.lat);
-	const [w, e, s, n] = [Math.min(...lngs), Math.max(...lngs), Math.min(...lats), Math.max(...lats)];
+	frameTracks(vm, [path], margin, since);
+}
+
+/** frameTrack over several tracks: one fit over their union. */
+export function frameTracks(
+	vm: ViewportManager,
+	paths: TrackPoint[][],
+	margin = 0,
+	since?: number
+): void {
+	let [w, e, s, n] = [Infinity, -Infinity, Infinity, -Infinity];
+	for (const path of paths)
+		for (const p of path) {
+			if (p.lng < w) w = p.lng;
+			if (p.lng > e) e = p.lng;
+			if (p.lat < s) s = p.lat;
+			if (p.lat > n) n = p.lat;
+		}
+	if (w > e) return;
 	const dx = (e - w) * margin;
 	const dy = (n - s) * margin;
 	vm.fitBoundsSettled(

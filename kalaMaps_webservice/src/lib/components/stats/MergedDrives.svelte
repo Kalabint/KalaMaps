@@ -9,18 +9,21 @@
 	import DriveRows from '$lib/components/stats/DriveRows.svelte';
 	import type { DriveFeed } from '$lib/components/stats/DriveList.svelte';
 	import { mergeDrives, type MergedDrive } from '$lib/utils/driveMerge';
+	import type { DriveMarks } from '$lib/utils/driveMarks';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 
 	let {
 		devices,
 		feeds,
 		isOpen,
-		onselect
+		onselect,
+		marks
 	}: {
 		devices: { key: string; name: string; color: string }[];
 		feeds: Record<string, DriveFeed | undefined>;
 		isOpen: (d: MergedDrive) => boolean;
 		onselect: (d: MergedDrive) => void;
+		marks?: DriveMarks<MergedDrive>;
 	} = $props();
 
 	const merged = $derived(
@@ -80,7 +83,7 @@
 				{#if merged.next}· loaded so far{/if}
 			</span>
 		</div>
-		<DriveRows drives={rows} {isOpen} {onselect}>
+		<DriveRows drives={rows} {isOpen} {onselect} {marks}>
 			{#snippet tag(d)}
 				<span class="dev"
 					><span class="dot" style:background={by.get(d.device ?? '')?.color}></span>{by.get(

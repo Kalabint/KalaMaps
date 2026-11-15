@@ -10,13 +10,16 @@
 	import { dayGroups, avgKmh, type Drive } from '$lib/components/stats/DriveList.svelte';
 	import { clockAt, longDay } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
+	import { slideMark } from '$lib/utils/slideMark';
+	import type { DriveMarks } from '$lib/utils/driveMarks';
 
 	let {
 		drives,
 		isOpen,
 		onselect,
 		detail,
-		tag
+		tag,
+		marks
 	}: {
 		drives: readonly T[];
 		/** Whether a row is the one shown open. */
@@ -24,35 +27,56 @@
 		onselect: (d: T) => void;
 		detail?: Snippet<[T]>;
 		tag?: Snippet<[T]>;
+		marks?: DriveMarks<T>;
 	} = $props();
 
 	const groups = $derived(dayGroups(drives));
+	const keyOf = (d: T) => `${d.device ?? ''}:${d.startedAt}`;
+	const byKey = $derived(new Map(drives.map((d) => [keyOf(d), d])));
+	const slide = $derived(
+		marks && {
+			isOn: (k: string) => marks.on(byKey.get(k)!),
+			onslide: (keys: string[], on: boolean, end: boolean) =>
+				marks.slide(
+					keys.map((k) => byKey.get(k)!),
+					on,
+					end
+				)
+		}
+	);
 </script>
 
-{#each groups as g (g.day)}
-	<div class="day">
-		<span>{longDay(g.day)}</span>
-		<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
-	</div>
-	{#each g.drives as d (`${d.device ?? ''}:${d.startedAt}`)}
-		<button
-			class="row"
-			data-start={d.startedAt}
-			class:open={isOpen(d)}
-			class:tagged={!!tag}
-			onclick={() => onselect(d)}
-		>
-			<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span>
-			<span>{fmtDuration(d.durationS)}</span>
-			<span class="km">{fmtDistance(d.distanceM)}</span>
-			<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
-			{#if tag}<span class="tag">{@render tag(d)}</span>{/if}
-		</button>
-		{#if isOpen(d) && detail}{@render detail(d)}{/if}
+<div class="rows" use:slideMark={slide}>
+	{#each groups as g (g.day)}
+		<div class="day">
+			<span>{longDay(g.day)}</span>
+			<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
+		</div>
+		{#each g.drives as d (keyOf(d))}
+			<button
+				class="row"
+				data-start={d.startedAt}
+				data-key={keyOf(d)}
+				class:open={isOpen(d)}
+				class:marked={marks?.on(d)}
+				class:tagged={!!tag}
+				onclick={(e) => (marks ? marks.tap(d, e) : onselect(d))}
+			>
+				<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span>
+				<span>{fmtDuration(d.durationS)}</span>
+				<span class="km">{fmtDistance(d.distanceM)}</span>
+				<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
+				{#if tag}<span class="tag">{@render tag(d)}</span>{/if}
+			</button>
+			{#if isOpen(d) && detail}{@render detail(d)}{/if}
+		{/each}
 	{/each}
-{/each}
+</div>
 
 <style>
+	.rows {
+		display: contents;
+	}
 	.muted {
 		color: #777;
 		font-size: 12px;
@@ -82,6 +106,9 @@
 		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
+		/* A drag over rows marks them (slideMark); it must not select their text. */
+		user-select: none;
+		-webkit-touch-callout: none;
 	}
 	.row.tagged {
 		grid-template-columns: 12.5em 5em 5.5em 1fr auto;
@@ -89,6 +116,10 @@
 	.row:hover,
 	.row.open {
 		background: #2b2b2b;
+	}
+	.row.marked {
+		background: #1f3a2c;
+		box-shadow: inset 3px 0 #22c55e;
 	}
 	.row.open {
 		box-shadow: inset 3px 0 #3b82f6;
