@@ -12,6 +12,7 @@
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
+	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
@@ -210,16 +211,8 @@
 
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
 	const FOG_TUNING_KEY = 'km_fog_tuning';
-	function loadTuning(): FogSettings {
-		try {
-			const saved = JSON.parse(localStorage.getItem(FOG_TUNING_KEY) ?? 'null');
-			return saved ? { ...FOG_DEFAULTS, ...saved } : FOG_DEFAULTS;
-		} catch {
-			return FOG_DEFAULTS;
-		}
-	}
-	let fogSettings: FogSettings = browser ? loadTuning() : FOG_DEFAULTS;
-	$: if (browser) localStorage.setItem(FOG_TUNING_KEY, JSON.stringify(fogSettings));
+	let fogSettings: FogSettings = { ...FOG_DEFAULTS, ...readSavedTuning(FOG_TUNING_KEY) };
+	$: writeSavedTuning(FOG_TUNING_KEY, fogSettings);
 	let fog: Fog | null = null;
 	$: fog?.set(
 		trackPointsUrl(
@@ -247,7 +240,8 @@
 			icon: 'cloud',
 			buildings3d: false,
 			dim: fogSettings.veil,
-			controls: fogControls,
+			// The tuner is dev-only: no controls otherwise.
+			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {
 				const f = mountFog(m, fogSettings, dark);
 				fog = f;

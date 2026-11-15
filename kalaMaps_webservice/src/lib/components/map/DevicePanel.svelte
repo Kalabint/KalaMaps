@@ -29,6 +29,8 @@
 	export let colorDots = false;
 	/** A name filter in the Select All / Clear All row; select all then takes the matches. */
 	export let searchable = false;
+	/** A row click picks its device here instead of following it (Replay's one device). */
+	export let onpick: ((ref: DeviceRef) => void) | null = null;
 	let query = '';
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
@@ -49,11 +51,12 @@
 		: devices;
 	// Coverage-off devices have no checkbox to tick, so the master leaves them out.
 	$: tickable = shown.filter((d) => !d.disabled);
-	$: shownKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));
-	$: nShownOn = [...shownKeys].filter((k) => $selectedDeviceKeys.has(k)).length;
+	$: tickableKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));
+	$: shownKeys = new Set(shown.map((d) => deviceRefKey(getDeviceRef(d))));
+	$: nShownOn = [...tickableKeys].filter((k) => $selectedDeviceKeys.has(k)).length;
 	$: allShown = tickable.length > 0 && nShownOn === tickable.length;
 	$: someShown = nShownOn > 0;
-	/** Ticks every device shown, or unticks them all when they already are; hidden ones keep their state. */
+	/** Ticks every tickable device shown, or unticks all shown (a coverage-off one too) when they already are; hidden ones keep their state. */
 	function toggleShown(): void {
 		const keep = $selectedDevices.filter((r) => !shownKeys.has(deviceRefKey(r)));
 		dispatch('setAll', allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);
@@ -91,6 +94,7 @@
 	function toggleFollow(deviceId: number) {
 		followDevice.set($followDevice === deviceId ? null : deviceId);
 	}
+	const rowClick = (d: Dev) => (onpick ? onpick(getDeviceRef(d)) : toggleFollow(getDeviceId(d)));
 
 	$: currentFollowedDeviceId = $followDevice;
 
@@ -311,13 +315,13 @@
 					type="button"
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
-					class:followed={currentFollowedDeviceId === deviceId}
+					class:followed={!onpick && currentFollowedDeviceId === deviceId}
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'
 						: undefined}
-					on:click={() => toggleFollow(deviceId)}
-					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
+					on:click={() => rowClick(device)}
+					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? rowClick(device) : null)}
 				>
 					<div class="px-3 py-2 flex items-start gap-3">
 						<input

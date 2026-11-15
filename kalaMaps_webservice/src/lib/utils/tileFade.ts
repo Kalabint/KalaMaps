@@ -49,11 +49,31 @@ export class TileFadeExtension extends LayerExtension {
 	}
 }
 
-/** One tile load's fade: start is 0 until the frame after the first draw, which also sets the deadlines of what it replaces. */
-interface Fade {
+/** One load's fade: start is 0 until the frame after the first draw. */
+export interface Fade {
 	start: number;
 	queued: boolean;
 	begin: () => void;
+}
+
+/**
+ * A fade for a layer with TileFadeExtension (its `tileFade` prop): its clock starts
+ * on the frame after its first draw, when onStart gets the start time.
+ */
+export function newFade(onStart?: (start: number) => void): Fade {
+	const fade: Fade = {
+		start: 0,
+		queued: false,
+		begin() {
+			if (fade.queued) return;
+			fade.queued = true;
+			requestAnimationFrame(() => {
+				fade.start = performance.now();
+				onStart?.(fade.start);
+			});
+		}
+	};
+	return fade;
 }
 
 /** Deadline for what a load holds before its first draw, in case it never draws. */
@@ -84,20 +104,11 @@ export function fadeOnTileLoad(tile: any): void {
 			down(c);
 		});
 	down(tile);
-	const fade: Fade = {
-		start: 0,
-		queued: false,
-		begin() {
-			if (fade.queued) return;
-			fade.queued = true;
-			requestAnimationFrame(() => {
-				fade.start = performance.now();
-				const until = fade.start + FADE.ms - 1;
-				if (tile.under) tile.underUntil = until;
-				for (const t of held) t.heldUntil = until;
-			});
-		}
-	};
+	const fade = newFade((start) => {
+		const until = start + FADE.ms - 1;
+		if (tile.under) tile.underUntil = until;
+		for (const t of held) t.heldUntil = until;
+	});
 	tile.fade = fade;
 }
 

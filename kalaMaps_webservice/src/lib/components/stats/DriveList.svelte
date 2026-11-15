@@ -1,8 +1,9 @@
 <!--
-  One device's drives: its timeline strip picks a day range, and the range's
-  drives list newest first in day groups, the next windows loading as the list
-  scrolls. What a row does is the page's (onselect), and so is what shows under
-  the open row (detail): Drives opens the drive's detail, Replay loads it.
+  One device's drives: its timeline strip picks a day range, or the page hands
+  one in (range), and the range's drives list newest first in day groups, the
+  next windows loading as the list scrolls. What a row does is the page's
+  (onselect), and so is what shows under the open row (detail): Drives opens
+  the drive's detail, Replay loads it.
 -->
 <script lang="ts" module>
 	export interface Drive {
@@ -51,6 +52,7 @@
 
 	let {
 		device,
+		range = null,
 		open = null,
 		focus = null,
 		onselect,
@@ -59,6 +61,11 @@
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
+		/**
+		 * The window listed (epoch ms, drives starting in [from, to)), which then
+		 * shows no timeline strip of its own; null: the strip picks a day range.
+		 */
+		range?: { from: number; to: number } | null;
 		/** startedAt of the row shown open; detail renders under it. */
 		open?: number | null;
 		/**
@@ -103,6 +110,9 @@
 	let io: IntersectionObserver | null = null;
 
 	const activeDays = $derived(timeline?.days.map(([d]) => d) ?? []);
+	/** The listed window's ends, epoch ms: the page's range, else the strip's days. */
+	const lo = $derived(range ? range.from : from ? localMidnight(from) : null);
+	const hi = $derived(range ? range.to : to ? localMidnight(shiftDay(to, 1)) : null);
 
 	// The device changed: its history, then a range ending at its last active day,
 	// or on the focus's day once.
@@ -135,12 +145,12 @@
 
 	// The range changed: start the list again from its newest end.
 	$effect(() => {
-		if (!timeline || !from || !to || !device) return;
+		if (!timeline || lo === null || hi === null || !device) return;
 		gen++;
 		drives = [];
 		if (untrack(() => open) !== null) onopen?.(null);
 		err = null;
-		cursor = localMidnight(shiftDay(to, 1));
+		cursor = hi;
 		done = false;
 		loading = false;
 		untrack(() => void loadMore());
@@ -151,15 +161,17 @@
 	 * day the timeline shows activity on, so an idle month costs no requests.
 	 */
 	async function loadMore(): Promise<void> {
-		if (loading || done || !device || !timeline) return;
+		if (loading || done || !device || !timeline || lo === null) return;
 		const my = ++gen;
 		loading = true;
-		const start = localMidnight(from);
+		const start = lo;
 		let got = 0;
 		try {
 			for (let round = 0; round < MAX_ROUNDS && got < FILL; round++) {
-				const day = activeDays.findLast((d) => d >= from && localMidnight(d) < cursor);
-				if (!day) {
+				const day = activeDays.findLast(
+					(d) => localMidnight(shiftDay(d, 1)) > start && localMidnight(d) < cursor
+				);
+				if (!day || cursor <= start) {
 					done = true;
 					break;
 				}
@@ -224,13 +236,15 @@
 </script>
 
 <div class="drive-list" bind:this={root}>
-	<section class="card">
-		{#if timeline}
-			<DriveTimeline days={timeline.days} today={timeline.today} bind:from bind:to />
-		{:else if device}
-			<p class="muted">Loading the device's history…</p>
-		{/if}
-	</section>
+	{#if !range}
+		<section class="card">
+			{#if timeline}
+				<DriveTimeline days={timeline.days} today={timeline.today} bind:from bind:to />
+			{:else if device}
+				<p class="muted">Loading the device's history…</p>
+			{/if}
+		</section>
+	{/if}
 
 	<section class="card">
 		<div class="card-head">
@@ -262,8 +276,12 @@
 			{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
 			{:else if !done && timeline}
 				<button class="more" onclick={() => loadMore()}>Load older drives</button>
-			{:else if done && drives.length}
-				<span class="muted">No more drives between {fullDate(from)} and {fullDate(to)}.</span>
+			{:else if done && drives.length && lo !== null && hi !== null}
+				<span class="muted"
+					>No more drives between {fullDate(isoLocal(new Date(lo)))} and {fullDate(
+						isoLocal(new Date(hi - 1))
+					)}.</span
+				>
 			{/if}
 		</div>
 	</section>
