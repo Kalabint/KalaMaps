@@ -87,19 +87,43 @@ ui.run(async ({ page, check, base, token }) => {
 				await ui.cameraSettled(page);
 				const ends = await ui.tripEnds(page, d);
 				if (!check(!!ends, `${tag}: the trip resolves through /extent`)) continue;
-				// Route analysis keeps the camera it inherits; the check frames the trip itself.
-				await page.evaluate((pts) => {
-					const lngs = pts.map((p) => p.lng);
-					const lats = pts.map((p) => p.lat);
-					window.__kalaMap.fitBounds(
-						[
-							[Math.min(...lngs), Math.min(...lats)],
-							[Math.max(...lngs), Math.max(...lats)]
-						],
-						{ padding: 40, duration: 0 }
-					);
-				}, ends.points);
-				await ui.cameraSettled(page);
+				// The page frames the linked trip: every point lands in the map area the
+				// panel (rail and filter bar) and the band do not cover.
+				// The frame follows the trip's load by a few frames: look until it is there.
+				const frameOf = (pts) => {
+					const m = window.__kalaMap;
+					const c = m.getContainer().getBoundingClientRect();
+					const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+					const rail = r('.sf-rail');
+					const bar = r('.sf-filters');
+					const dock = r('.map-dock');
+					const box = {
+						left: Math.max(c.left, rail ? rail.right : 0),
+						top: Math.max(c.top, bar ? bar.bottom : 0),
+						right: c.right,
+						bottom: Math.min(c.bottom, dock ? dock.top : c.bottom)
+					};
+					let out = 0;
+					for (const p of pts) {
+						const q = m.project([p.lng, p.lat]);
+						const x = c.left + q.x;
+						const y = c.top + q.y;
+						if (x < box.left || x > box.right || y < box.top || y > box.bottom) out++;
+					}
+					return { out, n: pts.length, box, zoom: m.getZoom() };
+				};
+				let framing;
+				for (let i = 0; i < 20; i++) {
+					await ui.cameraSettled(page);
+					framing = await page.evaluate(frameOf, ends.points);
+					if (framing.out === 0) break;
+					await ui.sleep(500);
+				}
+				check(
+					framing.out === 0,
+					`${tag}: the page frames the trip inside the area the panel and band leave`,
+					`${framing.n - framing.out}/${framing.n} points inside x ${Math.round(framing.box.left)}-${Math.round(framing.box.right)}, y ${Math.round(framing.box.top)}-${Math.round(framing.box.bottom)}, zoom ${framing.zoom.toFixed(2)}`
+				);
 				const series = await ui.api(
 					page,
 					`/api/drives/series?${new URLSearchParams({

@@ -475,6 +475,35 @@ export class ViewportManager {
 		);
 	}
 
+	/**
+	 * `fitBounds` once the canvas has stopped resizing. A page whose panel or band
+	 * mounts with the data it frames (route analysis' chart band) shrinks the canvas
+	 * a frame or two after the data arrives; a fit against the old size keeps its
+	 * zoom through the resize and ends up under the band. Waits for the canvas size
+	 * to hold over two frames (at most MAX_SETTLE_FRAMES).
+	 */
+	public fitBoundsSettled(
+		bounds: [[number, number], [number, number]],
+		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
+	): void {
+		const MAX_SETTLE_FRAMES = 60;
+		const size = () => {
+			const c = this.map.getCanvas();
+			return `${c.clientWidth}x${c.clientHeight}`;
+		};
+		let last = size();
+		let same = 0;
+		let frames = 0;
+		const step = () => {
+			const now = size();
+			same = now === last ? same + 1 : 0;
+			last = now;
+			if (same >= 2 || ++frames >= MAX_SETTLE_FRAMES) this.fitBounds(bounds, opts);
+			else requestAnimationFrame(step);
+		};
+		requestAnimationFrame(step);
+	}
+
 	public goTo(
 		viewState: Partial<ViewState>,
 		priority: ViewportPriority,
