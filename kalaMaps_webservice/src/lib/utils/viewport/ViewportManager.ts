@@ -127,6 +127,9 @@ export class ViewportManager {
 	// for WHEEL_YIELD_MS after it, long enough for the handler to activate (from then on
 	// USER_INTERACTION takes over, exactly as for a drag).
 	private lastWheelMs = 0;
+	// Genuine user camera input so far: gesture starts and wheel ticks. An automated
+	// fit compares it with the count at its request (see fitBoundsSettled).
+	private userMoves = 0;
 
 	constructor(
 		map: Map,
@@ -303,9 +306,12 @@ export class ViewportManager {
 
 		// First follow frame after a gap = newly engaged (state was reset, so
 		// lastFollowMs is 0) or resuming after a break (the interaction cooldown leaves
-		// a >0.5 s hole in follow frames). Either event → open a recenter.
+		// a >0.5 s hole in follow frames). Either event → open a recenter. A hole while a
+		// recenter is still open is a slow frame, not a break: under load every frame
+		// can take over 0.5 s, and reopening restarted the ease from the camera each
+		// frame, so the camera never left where it was.
 		const rawDt = this.lastFollowMs ? (now - this.lastFollowMs) / 1000 : 0;
-		const resuming = this.lastFollowMs === 0 || rawDt > 0.5;
+		const resuming = this.lastFollowMs === 0 || (rawDt > 0.5 && !this.recenter.active);
 		this.lastFollowMs = now;
 
 		const MIN_SPEED_KMH = 5;
@@ -475,16 +481,28 @@ export class ViewportManager {
 		);
 	}
 
+	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
+	public get userMoveCount(): number {
+		return this.userMoves;
+	}
+
 	/**
 	 * `fitBounds` once the canvas has stopped resizing. A page whose panel or band
 	 * mounts with the data it frames (route analysis' chart band) shrinks the canvas
 	 * a frame or two after the data arrives; a fit against the old size keeps its
 	 * zoom through the resize and ends up under the band. Waits for the canvas size
 	 * to hold over two frames (at most MAX_SETTLE_FRAMES).
+	 *
+	 * This is the automated fit, and it yields: it is dropped once a follow session
+	 * is active, the map pointer is down, or the user has moved the camera (gesture
+	 * or wheel) since `since`, the userMoveCount when the caller asked for the
+	 * framing (by default, this call). Under load the wait runs to seconds, and a fit
+	 * landing then would throw away the camera the user or a follow has taken.
 	 */
 	public fitBoundsSettled(
 		bounds: [[number, number], [number, number]],
-		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
+		opts: { padding?: number; maxZoom?: number; pitch?: number } = {},
+		since = this.userMoves
 	): void {
 		const MAX_SETTLE_FRAMES = 60;
 		const size = () => {
@@ -495,6 +513,10 @@ export class ViewportManager {
 		let same = 0;
 		let frames = 0;
 		const step = () => {
+			if (this.followActive || this.pointerDown || this.userMoves !== since) {
+				console.log('[ViewportManager] framing dropped: the camera is taken');
+				return;
+			}
 			const now = size();
 			same = now === last ? same + 1 : 0;
 			last = now;
@@ -729,6 +751,7 @@ export class ViewportManager {
 		// programmatic. dragstart is gesture-only and always safe.
 		const onStart = (e: MapLibreEvent) => {
 			if (e && e.type !== 'dragstart' && !e.originalEvent) return; // programmatic
+			this.userMoves++;
 			this.opts.onUserGesture?.(); // a real gesture reached here — the viewer took the camera
 			// No isTransitioning bail — the check above already proved this is a real
 			// gesture, and during follow an easeTo is in flight nearly every frame, so
@@ -766,7 +789,10 @@ export class ViewportManager {
 
 		// The same gate for the wheel, which never goes through a pointer press (see the
 		// lastWheelMs field). Without it, scroll-zoom is dead the whole time follow runs.
-		this.map.on('wheel', () => (this.lastWheelMs = Date.now()));
+		this.map.on('wheel', () => {
+			this.lastWheelMs = Date.now();
+			this.userMoves++;
+		});
 
 		// Tier 2 of the disengage model: double-click anywhere permanently stops
 		// following (the default double-click zoom still plays — only follow ends).

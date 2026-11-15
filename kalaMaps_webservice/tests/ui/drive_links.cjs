@@ -137,8 +137,18 @@ ui.run(async ({ page, check, base }) => {
 			);
 			const ends = await ui.tripEnds(page, d);
 			if (check(!!ends, `${tag}: the trip resolves through /extent`)) {
-				const p = await ui.project(page, ends.first, ends.last);
+				// The fit waits for the canvas to hold its size over two frames, and a long
+				// task after the trip loads (measured 2-2.5 s) holds those frames while the
+				// camera is idle: a settled camera can be the one before the fit. Look until
+				// it is there.
+				let p;
 				const inside = ([x, y]) => x >= 0 && x <= p.w && y >= 0 && y <= p.h;
+				for (let i = 0; i < 20; i++) {
+					p = await ui.project(page, ends.first, ends.last);
+					if (inside(p.a) && inside(p.b)) break;
+					await ui.sleep(500);
+					await ui.cameraSettled(page);
+				}
 				const side = await page.evaluate(
 					() => document.querySelector('.sidebar.panel-open')?.getBoundingClientRect().right ?? 0
 				);
@@ -158,6 +168,80 @@ ui.run(async ({ page, check, base }) => {
 				`${tag}: the card's strip lists all four views, /map active`,
 				strip.join(', ')
 			);
+
+			// A drag while the linked trip loads: the framing yields, the camera stays
+			// where the drag left it. The trip's track request is held until the drag
+			// is done, so the drag lands between the link opening and the fit.
+			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.waitForSelector('.row.open', { timeout: 30000 });
+			const held = [];
+			const hold = (req) => {
+				if (req.isInterceptResolutionHandled()) return;
+				if (new URL(req.url()).pathname === `/api/trip-replay/${d.deviceId}`) held.push(req);
+				else req.continue();
+			};
+			await page.setRequestInterception(true);
+			page.on('request', hold);
+			try {
+				await follow(page, '.detail', '/map', '/map');
+				// The style does not finish loading while a source waits on the held track;
+				// the map takes gestures from construction (the ViewportManager with it).
+				await ui.cameraSettled(page);
+				const centre = () =>
+					page.evaluate(() => {
+						const m = window.__kalaMap;
+						return { ...m.getCenter(), zoom: m.getZoom() };
+					});
+				/** Screen px between two camera centres, in the current camera. */
+				const px = (a, b) =>
+					page.evaluate(
+						(a, b) => {
+							const m = window.__kalaMap;
+							const pa = m.project([a.lng, a.lat]);
+							const pb = m.project([b.lng, b.lat]);
+							return Math.hypot(pa.x - pb.x, pa.y - pb.y);
+						},
+						a,
+						b
+					);
+				const opened = await centre();
+				const r = await page.evaluate(() => window.__kalaMap.getContainer().getBoundingClientRect().toJSON());
+				const x0 = r.left + r.width * 0.75;
+				const y0 = r.top + r.height * 0.5;
+				// A press in the first moments can come before the map's load, whose resizes
+				// (MapShell's on load, /map's 100 ms later) call MapLibre's stop() and reset
+				// the pressed gesture: no dragstart, the map does not move. Drag again until
+				// it moves.
+				let dragged = opened;
+				let drag = 0;
+				let tries = 0;
+				for (; tries < 5 && drag <= 50; tries++) {
+					await page.mouse.move(x0, y0);
+					await page.mouse.down();
+					for (let k = 1; k <= 10; k++) await page.mouse.move(x0 - 20 * k, y0 + 10 * k);
+					await page.mouse.up();
+					await ui.cameraSettled(page);
+					dragged = await centre();
+					drag = await px(opened, dragged);
+				}
+				const waiting = held.length;
+				held.splice(0).forEach((q) => q.continue());
+				page.off('request', hold);
+				await page.waitForSelector('.pr-panel .pr-grid, .pr-panel .pr-line', { timeout: 30000 });
+				await ui.sleep(3000);
+				await ui.cameraSettled(page);
+				const after = await centre();
+				const moved = await px(dragged, after);
+				check(
+					waiting > 0 && drag > 50 && moved <= 3 && Math.abs(after.zoom - dragged.zoom) < 0.01,
+					`${tag}: a drag while the trip loads keeps the camera (the framing yields)`,
+					`${waiting} track request held, drag moved ${Math.round(drag)} px (${tries} ${tries === 1 ? 'try' : 'tries'}); after the trip loaded the centre moved ${Math.round(moved)} px, zoom ${dragged.zoom.toFixed(2)} -> ${after.zoom.toFixed(2)}`
+				);
+			} finally {
+				held.splice(0).forEach((q) => q.continue());
+				page.off('request', hold);
+				await page.setRequestInterception(false);
+			}
 
 			// Back to the list from the card.
 			await follow(page, '.pr-panel', '/statistics/drives', '/statistics/drives');

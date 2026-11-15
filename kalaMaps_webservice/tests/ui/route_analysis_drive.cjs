@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Route analysis on a drive: the band's Drive view (DriveChart) for a recorded
-// trip with engine rows (the phone has none: no Drive button), pressing on it follows that point on the map until a map drag, and the
+// trip with engine rows (the phone has none: no Drive button), pressing on it follows that point on the map until a map drag (also with every frame over 0.5 s), and the
 // map pointer near the trip line reads that point on the band's charts. Runs for
 // a phone and a car,
 // at a desktop and a phone viewport; the map-hover checks on desktop only, as a
@@ -16,6 +16,8 @@ const VIEWPORTS = [
 const CHART_M = 6;
 /** The page's NEAR_LINE_PX: how near the line the map pointer has to come. */
 const NEAR_PX = 16;
+/** A loaded host's frame, ms: over the follow's 0.5 s resume gap. */
+const SLOW_FRAME_MS = 600;
 
 /** Clicks the band's view button labelled `text`. */
 async function view(page, text) {
@@ -258,6 +260,30 @@ ui.run(async ({ page, check, base, token }) => {
 					`${tag}: a map drag ends the follow (the point stays off centre)`,
 					`point ${Math.round(dist(later, { x: later.cx, y: later.cy }))} px from the centre, moved ${Math.round(dist(later, left))} px after the drag`
 				);
+
+				// The press again on a loaded host: every frame takes SLOW_FRAME_MS (the
+				// failing runs measured 49-297 px off under load). The page blocks
+				// each animation frame for that long while the press is held.
+				await page.evaluate((ms) => {
+					const until = performance.now() + 3500;
+					const frame = () => {
+						const t = performance.now();
+						while (performance.now() - t < ms);
+						if (t < until) requestAnimationFrame(frame);
+					};
+					requestAnimationFrame(frame);
+				}, SLOW_FRAME_MS);
+				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.down();
+				await ui.sleep(2500);
+				const slow = await screenOf(page, p);
+				check(
+					dist(slow, { x: slow.cx, y: slow.cy }) <= 25,
+					`${tag}: with every frame ${SLOW_FRAME_MS} ms, pressing on the Drive chart still centres the map on that trip point`,
+					`${Math.round(dist(slow, { x: slow.cx, y: slow.cy }))} px from the centre`
+				);
+				await page.mouse.up();
+				await ui.cameraSettled(page);
 			} catch (e) {
 				check(false, `${tag}: stopped`, e instanceof Error ? e.message : String(e));
 			}
