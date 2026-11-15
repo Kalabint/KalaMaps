@@ -286,7 +286,100 @@ async function replayPanel(page, name) {
 	];
 }
 
+/**
+ * In the page, before its scripts (page.evaluateOnNewDocument): the Traccar
+ * relay socket (/ws/traccar) becomes one this script feeds, and /api/live-bridge
+ * answers empty, so the only fixes the page sees are the ones fed. Every other
+ * socket and fetch is untouched. window.__liveFeed(frame) delivers one relay
+ * frame ({ positions: [...] }) to every open relay socket, through the same
+ * onmessage traccar_ws.ts reads a real one with.
+ */
+function liveShim() {
+	const Real = window.WebSocket;
+	const socks = [];
+	function Relay(url, protocols) {
+		if (!String(url).includes('/ws/traccar')) return new Real(url, protocols);
+		const ws = { url: String(url), readyState: 0, send() {}, close() {} };
+		ws.close = () => {
+			ws.readyState = 3;
+		};
+		socks.push(ws);
+		setTimeout(() => {
+			ws.readyState = 1;
+			if (ws.onopen) ws.onopen({});
+		}, 0);
+		return ws;
+	}
+	Object.assign(Relay, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+	window.WebSocket = Relay;
+	window.__liveFeed = (frame) => {
+		const data = JSON.stringify(frame);
+		for (const ws of socks) if (ws.readyState === 1 && ws.onmessage) ws.onmessage({ data });
+		return socks.filter((s) => s.readyState === 1).length;
+	};
+	const realFetch = window.fetch.bind(window);
+	window.fetch = (input, init) => {
+		const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+		if (u.includes('/api/live-bridge'))
+			return Promise.resolve(
+				new Response(JSON.stringify({ positions: [], categories: {} }), {
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+		return realFetch(input, init);
+	};
+}
+
+/**
+ * Recorded drives the live checks feed: moving, about ten minutes, the phone
+ * and a car. Fixed windows, so a run is repeatable; picked from km_positions
+ * recordings.
+ */
+const LIVE_DRIVES = [
+	{ deviceId: 30, from: '2026-11-14T08:17:24Z', to: '2026-11-14T08:28:06Z' },
+	{ deviceId: 1, from: '2026-11-15T20:30:00Z', to: '2026-11-15T20:40:00Z' }
+];
+
+/**
+ * A recorded drive's raw fixes from km_positions, oldest first, shaped as the
+ * relay sends them (speed in knots). Bounded by device and fixtime, as every read
+ * of the archive is. `from`/`to` are ISO strings in UTC.
+ */
+function recordedDrive(serverId, deviceId, from, to) {
+	const q =
+		"SELECT json_agg(json_build_object('id', id, 'deviceId', deviceid, 'latitude', lat, " +
+		"'longitude', lon, 'altitude', altitude, 'speed', speed, 'course', course, 'fixTime', " +
+		`to_char(fixtime, 'YYYY-MM-DD\\"T\\"HH24:MI:SS.MS\\"Z\\"')) ORDER BY fixtime) ` +
+		`FROM km_positions WHERE server_id = '${serverId}' AND deviceid = ${Number(deviceId)} ` +
+		`AND fixtime >= '${from}' AND fixtime <= '${to}' AND is_spike IS NOT TRUE`;
+	return JSON.parse(sql(q).toString().trim() || '[]') ?? [];
+}
+
+/**
+ * Feeds fixes to the page's relay socket at `speedup` times their own pace (the
+ * gaps between fix times, divided). The fix times stay as recorded. Stops after
+ * `untilMs` of recorded time when given. Returns the number fed.
+ */
+async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) {
+	const t0 = Date.parse(fixes[0]?.fixTime ?? 0);
+	let fed = 0;
+	for (let i = 0; i < fixes.length; i++) {
+		const t = Date.parse(fixes[i].fixTime);
+		if (t - t0 > untilMs) break;
+		const open = await page.evaluate((p) => window.__liveFeed({ positions: [p] }), fixes[i]);
+		if (!open) throw new Error('no relay socket open to feed');
+		fed++;
+		const next = fixes[i + 1] ? Date.parse(fixes[i + 1].fixTime) : t;
+		await sleep(Math.min(2000, Math.max(0, (next - t) / speedup)));
+	}
+	return fed;
+}
+
 module.exports = {
+	LIVE_DRIVES,
+	liveShim,
+	recordedDrive,
+	feedLive,
 	replayPanel,
 	BASE,
 	DEVICE_IDS,

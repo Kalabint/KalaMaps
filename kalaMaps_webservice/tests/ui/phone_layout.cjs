@@ -33,6 +33,7 @@ const ROUTES = [
 	'/statistics/drives',
 	'/statistics/vehicle',
 	'/statistics/route-analysis',
+	'/statistics/live-delta',
 	'/settings/devices'
 ];
 
@@ -147,7 +148,7 @@ const wait = (page, sel) => page.waitForSelector(sel, { timeout: 30000 });
  * (device, from, to) and `name` its device's; the settings pages are listed from
  * settingsNav.ts.
  */
-function panels(trip, name) {
+function panels(trip, name, live) {
 	const list = [
 		{
 			name: '/map device panel, date range open',
@@ -276,10 +277,25 @@ function panels(trip, name) {
 			}
 		}
 	];
+	if (live)
+		list.push({
+			name: '/statistics/live-delta band, a recorded drive fed live',
+			url: `/statistics/live-delta?device=${encodeURIComponent(live.key)}`,
+			root: '.map-dock',
+			// The relay socket is the harness's, fed with the drive's own fixes.
+			before: (page) => page.evaluateOnNewDocument(ui.liveShim),
+			open: async (page) => {
+				await wait(page, '[data-testid="live-delta"]');
+				await ui.feedLive(page, live.fixes, { speedup: 40, untilMs: 150_000 });
+				await wait(page, '.ldc svg');
+				await sleep(2000);
+			}
+		});
 	for (const [href, name] of [
 		['/statistics', 'Pulse'],
 		['/statistics/drives', 'Drives'],
-		['/statistics/route-analysis', 'Route analysis']
+		['/statistics/route-analysis', 'Route analysis'],
+		['/statistics/live-delta', 'Live delta']
 	])
 		list.push({
 			name: `${name}: Statistics tool menu sheet`,
@@ -365,14 +381,23 @@ function panels(trip, name) {
 		const d = drives[1] ?? drives[30];
 		const trip = d ? ui.tripQuery(d) : '';
 		const name = d ? (await ui.api(page, '/api/devices')).find((x) => x.id === d.deviceId)?.name : '';
+		const ld = ui.LIVE_DRIVES[0];
+		const ldDev = (await ui.api(page, '/api/devices')).find((x) => x.id === ld.deviceId);
+		const live = ldDev
+			? {
+					key: `${ldDev.serverId}:${ldDev.id}`,
+					fixes: ui.recordedDrive(ldDev.serverId, ld.deviceId, ld.from, ld.to)
+				}
+			: null;
 		for (const [w, h] of [
 			[390, 844],
 			[412, 915]
 		]) {
 			await page.setViewport({ width: w, height: h, isMobile: true, hasTouch: true });
-			for (const panel of panels(trip, name).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
+			for (const panel of panels(trip, name, live).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
 				let m = null;
 				let why = '';
+				const shim = panel.before ? await panel.before(page) : null;
 				try {
 					await page.goto(BASE + panel.url, { waitUntil: 'networkidle2', timeout: 60000 });
 					await sleep(1500);
@@ -392,6 +417,7 @@ function panels(trip, name) {
 				}
 				if (process.env.KM_SHOT)
 					await page.screenshot({ path: `${process.env.KM_SHOT}-${panel.name.replace(/\W+/g, '_')}-${w}.png` });
+				if (shim) await page.removeScriptToEvaluateOnNewDocument(shim.identifier);
 				const bad = why !== '' || m.over > 1 || m.lastBottom > m.menuTop + 0.5;
 				if (bad) failed++;
 				console.log(
