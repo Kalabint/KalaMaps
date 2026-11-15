@@ -635,7 +635,6 @@
 					<span class="material-icons">play_circle</span>
 				</button>
 				<span class="sidebar-title">Trip Replay</span>
-				{#if loaded}<TripLinks trip={loaded} />{/if}
 				<button
 					class="panel-btn"
 					class:active={fupostaOpen}
@@ -649,6 +648,7 @@
 
 		{#snippet panel()}
 			<div class="panel-scroll km-scroll">
+				{#if loaded}<TripLinks trip={loaded} />{/if}
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
 					<select id="device-select" class="select" bind:value={selectedDeviceKey}>

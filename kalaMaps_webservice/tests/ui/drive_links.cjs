@@ -15,20 +15,18 @@ const rowLabel = (page, d) =>
 		return `${c(a)}–${c(b)}`;
 	}, d.startedAt, d.endedAt);
 const query = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
-/** Click the link labelled `text` inside `scope` and wait for `path`. */
-async function follow(page, scope, text, path) {
+/** Click the strip entry for `view` (its path) inside `scope` and wait for `path`. */
+async function follow(page, scope, view, path) {
 	const clicked = await page.evaluate(
-		(scope, text) => {
-			const a = [...document.querySelectorAll(`${scope} .trip-links a`)].find(
-				(e) => e.textContent.trim() === text
-			);
+		(scope, view) => {
+			const a = document.querySelector(`${scope} .trip-links a[data-view="${view}"]`);
 			a?.click();
 			return !!a;
 		},
 		scope,
-		text
+		view
 	);
-	if (!clicked) throw new Error(`no "${text}" link in ${scope}`);
+	if (!clicked) throw new Error(`no "${view}" link in ${scope}`);
 	await page.waitForFunction((p) => location.pathname === p, { timeout: 30000 }, path);
 }
 
@@ -46,7 +44,7 @@ ui.run(async ({ page, check, base }) => {
 			check((await openRow(page)) === label, `${tag}: Drives with device, from, to shows the row open`);
 
 			// Map: the three keys, the card, the trip in view.
-			await follow(page, '.detail', 'Map', '/map');
+			await follow(page, '.detail', '/map', '/map');
 			const q = await query(page);
 			check(
 				q.device === d.key && q.from === iso.from && q.to === iso.to,
@@ -68,17 +66,19 @@ ui.run(async ({ page, check, base }) => {
 					`first ${p.a.map(Math.round)}, last ${p.b.map(Math.round)}, map ${Math.round(p.w)}x${Math.round(p.h)}, open side panel to x ${Math.round(side)}`
 				);
 			}
-			const cardLinks = await page.evaluate(() =>
-				[...document.querySelectorAll('.pr-panel .trip-links a')].map((a) => a.textContent.trim())
+			const strip = await page.evaluate(() =>
+				[...document.querySelectorAll('.pr-panel .trip-links [data-view]')].map(
+					(e) => e.getAttribute('data-view') + (e.getAttribute('aria-current') ? '*' : '')
+				)
 			);
 			check(
-				cardLinks.join(',') === 'Drives,Replay,Route analysis',
-				`${tag}: the card lists Drives, Replay, Route analysis and not Map`,
-				cardLinks.join(', ')
+				strip.join(',') === '/map*,/statistics/drives,/trip-replay,/statistics/route-analysis',
+				`${tag}: the card's strip lists all four views, /map active`,
+				strip.join(', ')
 			);
 
 			// Back to the list from the card.
-			await follow(page, '.pr-panel', 'Drives', '/statistics/drives');
+			await follow(page, '.pr-panel', '/statistics/drives', '/statistics/drives');
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			check((await openRow(page)) === label, `${tag}: the card's Drives link opens the same row`);
 
@@ -98,7 +98,7 @@ ui.run(async ({ page, check, base }) => {
 			// Replay: exactly the row's window, loaded.
 			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
-			await follow(page, '.detail', 'Replay', '/trip-replay');
+			await follow(page, '.detail', '/trip-replay', '/trip-replay');
 			await page.waitForSelector('.stats-row', { timeout: 30000 });
 			const rq = await query(page);
 			check(
@@ -110,7 +110,7 @@ ui.run(async ({ page, check, base }) => {
 			// Route analysis: the trip around the drive's midpoint.
 			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
-			await follow(page, '.detail', 'Route analysis', '/statistics/route-analysis');
+			await follow(page, '.detail', '/statistics/route-analysis', '/statistics/route-analysis');
 			await page.waitForSelector('.pr-panel .trip-links', { timeout: 30000 });
 			await ui.sleep(300); // the page writes the trip it loaded into the URL a microtask later
 			const aq = await query(page);
