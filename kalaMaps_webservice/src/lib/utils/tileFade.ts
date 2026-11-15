@@ -1,6 +1,6 @@
 /**
  * Per-tile fade-in for MVTLayer that also works over data already on screen.
- *  - TileFadeExtension: fragment alpha = (now - tileFadeStart) / ms, one uniform per sublayer draw.
+ *  - TileFadeExtension: fragment alpha = (now - the frame after the load's first draw) / ms, one uniform per sublayer draw.
  *  - fadeOnTileLoad (MVTLayer onTileLoad): stamps every load, keeps what the tile replaces drawn
  *    underneath until the new content is opaque:
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
@@ -25,7 +25,7 @@ const tileFadeModule = {
 
 export class TileFadeExtension extends LayerExtension {
 	static override extensionName = 'TileFadeExtension';
-	static override defaultProps = { tileFadeStart: { type: 'number', value: 0 } };
+	static override defaultProps = { tileFade: { type: 'object', value: null, compare: false } };
 
 	override getShaders(): any {
 		return {
@@ -33,30 +33,50 @@ export class TileFadeExtension extends LayerExtension {
 			inject: { 'fs:DECKGL_FILTER_COLOR': 'color.a *= tileFade.alpha;' }
 		};
 	}
-	// tileFadeStart is a GeoJsonLayer prop (set in renderSubLayers); the base class forwards it to the points.
+	// tileFade is a GeoJsonLayer prop (set in renderSubLayers); the base class forwards it to the points.
+	// The fade starts after the load's first draw, not at the load: tiles can arrive well before the first
+	// frame that shows them (style still loading), and that first frame is the long one (buffer upload),
+	// so the fade starts on the frame after it. Until then the tile draws at alpha 0.
 	override draw(this: any): void {
-		const start: number = this.props.tileFadeStart;
-		const age = performance.now() - start;
-		if (start > 0 && age < FADE.ms + TAIL_MS) this.setNeedsRedraw();
-		const alpha = start > 0 ? Math.min(1, Math.max(0, age / FADE.ms)) : 1;
+		const fade: Fade | null = this.props.tileFade;
+		let alpha = 1;
+		if (fade) {
+			fade.begin();
+			const age = fade.start ? performance.now() - fade.start : 0;
+			if (!fade.start || age < FADE.ms + TAIL_MS) this.setNeedsRedraw();
+			alpha = Math.min(1, Math.max(0, age / FADE.ms));
+		}
 		this.setShaderModuleProps({ tileFade: { alpha } });
 	}
 }
 
+/** One tile load's fade: start is 0 until the frame after the first draw, which also sets the deadlines of what it replaces. */
+interface Fade {
+	start: number;
+	queued: boolean;
+	begin: () => void;
+}
+
+/** Deadline for what a load holds before its first draw, in case it never draws. */
+const HOLD_CAP_MS = 5000;
+
 /** onTileLoad runs before TileLayer nulls tile.layers, so the previous sublayers are still there. */
 export function fadeOnTileLoad(tile: any): void {
 	const now = performance.now();
-	const until = now + FADE.ms - 1;
+	const cap = now + HOLD_CAP_MS;
 	tile.gen = (tile.gen ?? 0) + 1;
-	tile.fadeStart = now;
 	if (tile.layers) {
 		// reload: old content stays underneath
 		tile.under = tile.layers;
-		tile.underUntil = until;
+		tile.underUntil = cap;
 	}
+	const held: any[] = [];
 	const hold = (t: any) => {
 		// zoom: placeholders stay
-		if (t.isVisible) t.heldUntil = Math.max(t.heldUntil ?? 0, until);
+		if (t.isVisible) {
+			t.heldUntil = Math.max(t.heldUntil ?? 0, cap);
+			held.push(t);
+		}
 	};
 	for (let t = tile.parent; t; t = t.parent) hold(t);
 	const down = (t: any) =>
@@ -65,6 +85,21 @@ export function fadeOnTileLoad(tile: any): void {
 			down(c);
 		});
 	down(tile);
+	const fade: Fade = {
+		start: 0,
+		queued: false,
+		begin() {
+			if (fade.queued) return;
+			fade.queued = true;
+			requestAnimationFrame(() => {
+				fade.start = performance.now();
+				const until = fade.start + FADE.ms - 1;
+				if (tile.under) tile.underUntil = until;
+				for (const t of held) t.heldUntil = until;
+			});
+		}
+	};
+	tile.fade = fade;
 }
 
 export class FadeMVTLayer extends MVTLayer<any> {
@@ -79,7 +114,7 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		return super.renderSubLayers({
 			...props,
 			id: `${props.id}-g${tile.gen}`,
-			tileFadeStart: tile.fadeStart
+			tileFade: tile.fade
 		});
 	}
 	override renderLayers(): any {

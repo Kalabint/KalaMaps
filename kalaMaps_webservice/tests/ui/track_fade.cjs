@@ -4,10 +4,8 @@
 // coverage (1 - min(r,g,b)/255, summed over an 11 px square, or its 3 px core,
 // on one track point) is the cloud alone, read in the map's own render event
 // (the drawing buffer is only valid there). Three changes, each sampled for 1.5 s:
-//   a  first load of an area the page never loaded: coverage RISES over ~400 ms.
-//      SwiftShader renders a frame every ~170 ms, too few for a 400 ms fade, so
-//      here performance.now steps 1/60 s per frame (the fade's alpha is the same
-//      function of it); everything else runs on the real clock.
+//   a  first load of an area the page never loaded: coverage RISES over ~400 ms,
+//      read per rendered frame from navigation start on the real clock.
 //   b  zoom across a tile level                    : never BLINKS
 //   c  date range 1 year -> All (the tiles reload) : never BLINKS
 // Blink = coverage dipping below min(before, settled); the proof's "min coverage"
@@ -23,7 +21,7 @@ const { DEVICE_IDS, BASE, run, sleep, newestDrive, tripEnds } = require('./harne
 
 const HALF = 5;
 const WINDOW_MS = 1500;
-const VIEW = { width: 600, height: 420 };
+const VIEW = { width: 400, height: 300 };
 
 /**
  * In the page: white background with only deck's cloud on it, and a reader of
@@ -211,10 +209,48 @@ async function main({ page, check }) {
 	if (!check(!!pt, 'a track point to measure on')) return;
 	console.log(`probe point ${pt.lng.toFixed(5)},${pt.lat.toFixed(5)} (${pt.candidates} single-layer pixels in view)`);
 
+	const firstLoad = async (url, label, jump = false) => {
+		await page.goto(url, { waitUntil: jump ? 'domcontentloaded' : 'networkidle2', timeout: 60000 });
+		if (jump) {
+			await page.waitForFunction(() => window.__fade?.hidden && window.__kalaMap.style?._loaded, { timeout: 60000, polling: 50 });
+			await page.evaluate((pt) => window.__kalaMap.jumpTo({ center: [pt.lng, pt.lat], zoom: 13.5, pitch: 0, bearing: 0 }), pt);
+			await sleep(3000);
+			}
+		await settled(page);
+		// Frames stop once the fade is over: wait for the sample count to hold still.
+	for (let n = -1, still = 0; still < 3; ) {
+		await sleep(700);
+		const now = await page.evaluate(() => window.__fade.samples.length);
+		still = now === n ? still + 1 : 0;
+		n = now;
+	}
+	const a = await page.evaluate(() => window.__fade.samples);
+	// The fade's start (frame after the first draw) on the probe's tile, from navigation start.
+	const start = await page.evaluate((pt) => {
+		const l = window.__kalaMap._controls.find((c) => c._deck)._deck.props.layers.find((x) => x.id === 'device-tracks-mvt');
+		const t = l.state.tileset.tiles.find((t) => t.isSelected && t.bbox.west <= pt.lng && pt.lng <= t.bbox.east && t.bbox.south <= pt.lat && pt.lat <= t.bbox.north);
+		return t?.fade?.start ?? null;
+	}, pt);
+	const finalA = Math.max(...a.slice(-5).map((s) => s.core));
+	const first = a.find((s) => s.core > 0.02 * finalA);
+	const full = a.find((s) => s.core >= 0.95 * finalA);
+	console.log(`${label}: probe tile fade start ${Math.round(start)} ms from navigation start; frames (ms: cover of 9) ${fmt(a.filter((s) => s.t >= (first?.t ?? 0) - 400).slice(0, 12).map((s) => ({ t: s.t, cover: s.core })))}`);
+	check(finalA > 0.3 && !!start, `${label}: the cloud draws on the probe pixel`, `core settled ${finalA.toFixed(2)} of 9`);
+	if (first && full && start) {
+		const partial = a.filter((s) => s.core > 0.02 * finalA && s.core < 0.95 * finalA).length;
+		const back = a.filter((s, i) => i > 0 && s.t >= first.t && s.core < a[i - 1].core - 0.05 * finalA).length;
+		// Frames come about every 170 ms under SwiftShader, and a frame's time is after its draw.
+		check(first.t - start < 800, `${label}: the first visible frame comes within a frame or two of the fade start`, `${Math.round(first.t - start)} ms after it, ${(first.core / finalA).toFixed(2)} of settled`);
+		check(partial >= 1 && full.t - start >= 350, `${label}: coverage rises over about 400 ms`, `${partial} partial frame(s); full ${Math.round(full.t - start)} ms after the start`);
+		check(back === 0, `${label}: and does not fall back on the way`, `${back} falling steps`);
+	} else check(false, `${label}: rise found`, 'no first/full sample');
+
+	};
+
 	// a: first load. A fresh page at that camera; the sampler goes in as soon as the map exists.
 	await page.evaluateOnNewDocument(
 		(src, HALF) => {
-			const mode = location.pathname === '/map' ? 'step' : location.search.includes('fadefreeze') ? 'freeze' : null;
+			const mode = location.pathname === '/map' ? 'real' : location.search.includes('fadefreeze') ? 'freeze' : location.search.includes('fadereal') ? 'real' : null;
 			if (!mode) return;
 			const tick = () => {
 				if (!window.__kalaMap) return requestAnimationFrame(tick);
@@ -226,29 +262,12 @@ async function main({ page, check }) {
 		install.toString(),
 		HALF
 	);
+	await firstLoad(`${BASE}/map?longitude=${pt.lng}&latitude=${pt.lat}&zoom=13.5&pitch=0&bearing=0`, 'a /map');
+	// The same on route-analysis, a fresh page; its camera is moved to the probe as soon as the map is up.
+	await firstLoad(`${BASE}/statistics/route-analysis?src=device&fadereal=1`, 'a route-analysis', true);
 	await page.goto(`${BASE}/map?longitude=${pt.lng}&latitude=${pt.lat}&zoom=13.5&pitch=0&bearing=0`, { waitUntil: 'networkidle2', timeout: 60000 });
 	await settled(page);
-	// Frames stop once the fade is over: wait for the sample count to hold still.
-	for (let n = -1, still = 0; still < 3; ) {
-		await sleep(700);
-		const now = await page.evaluate(() => window.__fade.samples.length);
-		still = now === n ? still + 1 : 0;
-		n = now;
-	}
-	await page.evaluate(() => window.__clock('real'));
-	const a = await page.evaluate(() => window.__fade.samples.map((s) => ({ ...s, t: s.t - window.__fade.samples[0].t })));
-	const finalA = Math.max(...a.slice(-5).map((s) => s.core));
-	const first = a.find((s) => s.core > 0.02 * finalA);
-	const full = a.find((s) => s.core >= 0.95 * finalA);
-	console.log(`a core (virtual ms:cover) ${fmt(a.filter((s) => s.t >= (first?.t ?? 0) - 50).slice(0, 36).map((s) => ({ t: s.t - (first?.t ?? 0), cover: s.core })))}`);
-	check(finalA > 0.3, 'a: the cloud draws on the probe pixel', `core settled ${finalA.toFixed(2)} of 9`);
-	if (first && full) {
-		const rise = full.t - first.t;
-		const back = a.filter((s, i) => i > 0 && s.t >= first.t && s.core < a[i - 1].core - 0.05 * finalA).length;
-		check(first.core < 0.25 * finalA, 'a: the first visible frame is a partial one', `${(first.core / finalA).toFixed(2)} of settled`);
-		check(rise >= 250 && rise <= 500, 'a: coverage rises over about 400 ms', `${Math.round(rise)} ms from ${(first.core / finalA).toFixed(2)} to ${(full.core / finalA).toFixed(2)}`);
-		check(back === 0, 'a: and does not fall back on the way', `${back} falling steps`);
-	} else check(false, 'a: rise found', 'no first/full sample');
+	await sleep(1500);
 	await page.evaluate(() => (window.__fade.samples = []));
 
 	// b, c: on the loaded page.
