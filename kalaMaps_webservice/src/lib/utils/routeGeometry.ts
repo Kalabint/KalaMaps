@@ -18,6 +18,56 @@ export function cumulativeKm(coords: [number, number][]): Float64Array {
 	return out;
 }
 
+/**
+ * The km along the route of its point nearest screen point `p`, when that point
+ * is within `maxPx` of it on screen; null otherwise. `view` maps lon/lat to
+ * screen px and back (maplibre's Map has both). Only segments crossing the
+ * lon/lat box of the square `p` ± `maxPx` are projected, so a long route costs
+ * one comparison per vertex.
+ */
+export function kmNearScreen(
+	coords: [number, number][],
+	cum: Float64Array,
+	p: [number, number],
+	maxPx: number,
+	view: {
+		project(c: [number, number]): { x: number; y: number };
+		unproject(p: [number, number]): { lng: number; lat: number };
+	}
+): number | null {
+	const corners = [
+		[-1, -1],
+		[1, -1],
+		[1, 1],
+		[-1, 1]
+	].map(([dx, dy]) => view.unproject([p[0] + dx * maxPx, p[1] + dy * maxPx]));
+	const w = Math.min(...corners.map((c) => c.lng));
+	const e = Math.max(...corners.map((c) => c.lng));
+	const s = Math.min(...corners.map((c) => c.lat));
+	const n = Math.max(...corners.map((c) => c.lat));
+	let best = maxPx;
+	let km: number | null = null;
+	for (let i = 0; i + 1 < coords.length; i++) {
+		const a = coords[i];
+		const b = coords[i + 1];
+		if (Math.max(a[0], b[0]) < w || Math.min(a[0], b[0]) > e) continue;
+		if (Math.max(a[1], b[1]) < s || Math.min(a[1], b[1]) > n) continue;
+		const A = view.project(a);
+		const B = view.project(b);
+		const dx = B.x - A.x;
+		const dy = B.y - A.y;
+		const len2 = dx * dx + dy * dy;
+		const u =
+			len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - A.x) * dx + (p[1] - A.y) * dy) / len2)) : 0;
+		const d = Math.hypot(A.x + u * dx - p[0], A.y + u * dy - p[1]);
+		if (d <= best) {
+			best = d;
+			km = cum[i] + u * (cum[i + 1] - cum[i]);
+		}
+	}
+	return km;
+}
+
 /** [lon, lat] at km along the route: clamped, linear interpolation between vertices. */
 export function pointAtKm(
 	coords: [number, number][],

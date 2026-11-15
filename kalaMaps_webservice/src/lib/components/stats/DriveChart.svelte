@@ -3,7 +3,8 @@
   channel the device sent. Every pruned row is drawn (no averaging); a fix gap
   longer than GAP_MS (a stop's dwell beads, or no data) breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
-  pointer is elsewhere, and `onpick` hears each fix the pointer moves onto.
+  pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
+  a press and the drag after it, as FlyByPanel's.
 -->
 <script module lang="ts">
 	import { tripHref } from '$lib/utils/urlState';
@@ -48,13 +49,16 @@
 	let {
 		series,
 		cursor = null,
+		onhover,
 		onpick
 	}: {
 		series: Partial<Record<string, Col>>;
 		/** An instant (epoch ms) marked while the pointer is not over the chart. */
 		cursor?: number | null;
-		/** The fix time under the pointer, each time it moves onto another fix. */
-		onpick?: (ms: number) => void;
+		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
+		onhover?: (ms: number | null) => void;
+		/** Press and drag: the fix time under the pointer, `start` on the press. */
+		onpick?: (ms: number, start: boolean) => void;
 	} = $props();
 
 	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
@@ -72,6 +76,7 @@
 
 	let W = $state(600);
 	let hover = $state<number | null>(null);
+	let scrubbing = false;
 
 	/** Fix times are never null (queryDriveSeries). */
 	const t = $derived((series.t ?? []) as number[]);
@@ -121,14 +126,35 @@
 		return `${n} ${unit}`;
 	}
 
-	function onMove(e: PointerEvent): void {
+	/** The fix under the pointer: the nearest wherever it is, a stop's gap included. */
+	function fixAt(e: PointerEvent): number {
 		const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		const ms = t0 + ((e.clientX - r.left - ML) / (W - ML - MR)) * span;
-		// The pointer snaps to the nearest fix wherever it is, a stop's gap included.
-		const i = nearestIndex(t, ms, Infinity);
+		return nearestIndex(t, t0 + ((e.clientX - r.left - ML) / (W - ML - MR)) * span, Infinity);
+	}
+
+	function onMove(e: PointerEvent): void {
+		const i = fixAt(e);
 		if (i === hover) return;
 		hover = i;
-		onpick?.(t[i]);
+		onhover?.(t[i]);
+		if (scrubbing) onpick?.(t[i], false);
+	}
+
+	function onDown(e: PointerEvent): void {
+		if (!onpick) return;
+		const i = fixAt(e);
+		if (i !== hover) {
+			hover = i;
+			onhover?.(t[i]);
+		}
+		scrubbing = true;
+		(e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+		onpick(t[i], true);
+	}
+
+	function onLeave(): void {
+		hover = null;
+		onhover?.(null);
 	}
 </script>
 
@@ -142,7 +168,10 @@
 			role="img"
 			aria-label="Drive chart"
 			onpointermove={onMove}
-			onpointerleave={() => (hover = null)}
+			onpointerdown={onDown}
+			onpointerup={() => (scrubbing = false)}
+			onpointercancel={() => (scrubbing = false)}
+			onpointerleave={onLeave}
 		>
 			{#each rows as r, ri (r.key)}
 				<g transform="translate(0 {ri * ROW_H})">
