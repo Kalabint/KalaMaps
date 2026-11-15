@@ -4,7 +4,7 @@
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
-	import DriveChart from '$lib/components/stats/DriveChart.svelte';
+	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
@@ -258,11 +258,8 @@
 		setOpen(open === d.startedAt ? null : d);
 		if (open === null || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
-		const [res, cmp] = await Promise.all([
-			fetch(tripHref('/api/drives/series', t)),
-			fetch(tripHref('/api/drives/compare', t))
-		]);
-		if (res.ok) series = new Map(series).set(d.startedAt, await res.json());
+		const [s, cmp] = await Promise.all([driveSeries(t), fetch(tripHref('/api/drives/compare', t))]);
+		if (s) series = new Map(series).set(d.startedAt, s);
 		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 	}
 

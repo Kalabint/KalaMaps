@@ -277,10 +277,12 @@
 
 	// The page's own panel counts as content, so a page that has one starts open.
 	let panelOpen = $derived(devicePanelOpen || datePanelOpen || panelContent !== undefined);
-	// Mobile: a page panel covers the map, so the trip card goes into it.
+	// Mobile: a page panel covers the map, so the trip card goes into it; else
+	// into the band under the map when there is one.
 	let cardInPanel = $derived(
 		isMobileView && panelContent !== undefined && !devicePanelOpen && !datePanelOpen
 	);
+	let cardInDock = $derived(isMobileView && dock !== undefined && !cardInPanel);
 	let filteredDevices = $derived(filterDevices(devices, $searchQuery));
 	let showSearchPopup = $derived(
 		$searchQuery.trim() !== '' && !devicePanelOpen && filteredDevices.length > 0
@@ -631,7 +633,7 @@
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
-		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
+		{#if g.pointRoute && !cardInPanel && !cardInDock && !framed}<PointRoutePanel {devices} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
@@ -745,6 +747,8 @@
 				onpointercancel={dockDrop}
 				ondblclick={dockReset}
 			></div>
+			<!-- Framed pages (route analysis) put the card in their own band. -->
+			{#if g.pointRoute && cardInDock && !framed}<PointRoutePanel {devices} compact />{/if}
 			{@render dock()}
 		</div>
 	{/if}

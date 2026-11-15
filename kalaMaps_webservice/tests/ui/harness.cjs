@@ -110,8 +110,9 @@ function tripQuery(d) {
 }
 
 /**
- * The trip /map opens for a drive (the /extent trip at the window's midpoint) and
- * its first and last track point, through the same two requests selectPointRoute makes.
+ * The trip /map opens for a drive (the /extent trip at the window's midpoint):
+ * its extent, its track points and the first and last of them, through the same
+ * two requests selectPointRoute makes.
  */
 async function tripEnds(page, d) {
 	const at = new Date((d.drive.startedAt + d.drive.endedAt) / 2).toISOString();
@@ -128,7 +129,9 @@ async function tripEnds(page, d) {
 		`/api/trip-replay/${d.deviceId}?${new URLSearchParams({ from, to, zoom: '24', server })}`
 	);
 	const p = track.positions ?? [];
-	return p.length < 2 ? null : { extent: ext.extent, first: p[0], last: p[p.length - 1] };
+	return p.length < 2
+		? null
+		: { extent: ext.extent, points: p, first: p[0], last: p[p.length - 1] };
 }
 
 /** Where two lng/lat points land in the map's container, and the container's size. */

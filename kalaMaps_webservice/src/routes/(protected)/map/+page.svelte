@@ -1,6 +1,6 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
 
@@ -22,9 +22,13 @@
 		pointRouteLoading,
 		pointRoutePath,
 		pointRouteStats,
-		selectPointRoute
+		selectPointRoute,
+		type PointRouteStats,
+		type TrackPoint
 	} from '$lib/stores/pointRoute';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
+	import DriveChart, { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
+	import { markerLayer } from '$lib/utils/mapMarker';
 
 	import { subYears } from 'date-fns';
 
@@ -130,29 +134,105 @@
 		selectedDevices.toggle(link.device, true);
 		clearPointRoute();
 		driveOpen = true;
-		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000)).then(
-			frameDrive
-		);
+		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000));
 	});
 
-	function frameDrive(): void {
-		const path = get(pointRoutePath);
-		if (path.length < 2 || !viewport) return;
+	// Framed once per drive, when both the trip and the camera are there, in
+	// whichever order they arrive.
+	let framed: PointRouteStats | null = null;
+	$: if (driveOpen && viewport && map && $pointRouteStats && $pointRouteStats !== framed) {
+		framed = $pointRouteStats;
+		void frameDrive(viewport, map, $pointRoutePath);
+	}
+
+	async function frameDrive(
+		vm: ViewportManager,
+		m: maplibregl.Map,
+		path: TrackPoint[]
+	): Promise<void> {
+		if (path.length < 2) return;
+		// The chart band below is reserved in this same update; once it is in the
+		// DOM the map is resized to the space above it, so the fit is computed for
+		// that space. MapShell keeps the picture still across an inset change only
+		// while the camera is idle, so a band arriving mid-flight would cover part
+		// of the trip.
+		await tick();
+		if (m.getContainer().clientHeight !== m.getCanvas().clientHeight) m.resize();
 		const lngs = path.map((p) => p.lng);
 		const lats = path.map((p) => p.lat);
-		viewport.fitBounds([
+		vm.fitBounds([
 			[Math.min(...lngs), Math.min(...lats)],
 			[Math.max(...lngs), Math.max(...lats)]
 		]);
 	}
 
+	// ── The drive's chart, in the band under the map ──────────────────────────
+	/** /api/drives/series answers windows up to its MAX_SPAN_H, 24 h. */
+	const CHART_MAX_MS = 24 * 3_600_000;
+	$: chartTrip =
+		driveOpen && $pointRouteStats && $pointRouteStats.to - $pointRouteStats.from <= CHART_MAX_MS
+			? $pointRouteStats
+			: null;
+	let series: Awaited<ReturnType<typeof driveSeries>> = null;
+	let seriesFailed = false;
+	let seriesAbort: AbortController | null = null;
+	/** The chart's last picked instant: the marker's time while the pointer is elsewhere. */
+	let chartCursor: number | null = null;
+	$: loadSeries(chartTrip);
+
+	function loadSeries(trip: PointRouteStats | null): void {
+		seriesAbort?.abort();
+		series = null;
+		seriesFailed = false;
+		chartCursor = null;
+		if (!trip) return;
+		const ctl = new AbortController();
+		seriesAbort = ctl;
+		driveSeries(trip, ctl.signal).then(
+			(s) => {
+				if (ctl.signal.aborted) return;
+				series = s;
+				seriesFailed = s === null;
+			},
+			() => {
+				if (!ctl.signal.aborted) seriesFailed = true;
+			}
+		);
+	}
+
+	// The marker: the trip's own point nearest the chart's instant; none when the
+	// trip has no point within the chart's gap of it.
+	$: tripTimes = $pointRoutePath.map((p) => p.ts);
+	$: markerAt = chartTrip && chartCursor !== null ? nearestIndex(tripTimes, chartCursor) : -1;
+	$: chartMarker =
+		markerAt < 0
+			? []
+			: [
+					markerLayer(
+						'drive-chart-cursor',
+						[$pointRoutePath[markerAt].lng, $pointRoutePath[markerAt].lat],
+						'cursor'
+					)
+				];
+
+	// The band under the map. A set height on the map's container wins over the
+	// bottom inset MapShell leaves for the band (top, height and bottom on one
+	// absolute box: bottom is dropped), so the phone's height below yields to it.
+	$: bandUp = !!chartTrip && !seriesFailed;
+	let mapContainer: HTMLDivElement | null = null;
+	function fitContainer(band: boolean): void {
+		if (!mapContainer) return;
+		const vh = window.visualViewport?.height ?? window.innerHeight;
+		mapContainer.style.height =
+			!band && window.matchMedia('(max-width: 767px)').matches ? `${vh}px` : '';
+	}
+	$: fitContainer(bandUp);
+
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
+		mapContainer = container;
 
-		const adjustForMobile = () => {
-			const vh = window.visualViewport?.height ?? window.innerHeight;
-			container.style.height = window.matchMedia('(max-width: 767px)').matches ? `${vh}px` : '100%';
-		};
+		const adjustForMobile = () => fitContainer(bandUp);
 		const onViewportChange = () => {
 			if (!map) return;
 			adjustForMobile();
@@ -217,6 +297,8 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen }}
+	layerConfigs={chartMarker}
+	dock={bandUp ? chartDock : undefined}
 	bind:viewport
 	onmapready={setupMap}
 >
@@ -232,7 +314,29 @@
 	{/snippet}
 </MapWorkspace>
 
+{#snippet chartDock()}
+	<div class="drive-chart km-scroll">
+		{#if series}
+			<DriveChart {series} cursor={chartCursor} onpick={(ms) => (chartCursor = ms)} />
+		{:else}
+			<p class="chart-wait">Loading the drive's chart…</p>
+		{/if}
+	</div>
+{/snippet}
+
 <style>
+	/* The band's own height and resize are MapWorkspace's; the chart scrolls in it. */
+	.drive-chart {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+	}
+	.chart-wait {
+		margin: 0;
+		color: #777;
+		font-size: 12px;
+	}
+
 	/* Add global reset for body margin/padding */
 	:global(body) {
 		margin: 0;

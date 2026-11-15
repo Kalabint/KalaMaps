@@ -2,14 +2,60 @@
   One drive as stacked rows on a shared time axis: speed, then each engine
   channel the device sent. Every pruned row is drawn (no averaging); a fix gap
   longer than GAP_MS (a stop's dwell beads, or no data) breaks the line.
-  Hovering reads all rows at that instant.
+  Hovering reads all rows at that instant; `cursor` marks an instant while the
+  pointer is elsewhere, and `onpick` hears each fix the pointer moves onto.
 -->
-<script lang="ts">
-	import { clockAt } from '$lib/utils/dateLabels';
+<script module lang="ts">
+	import { tripHref } from '$lib/utils/urlState';
+	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 	type Col = (number | null)[];
 
-	let { series }: { series: Partial<Record<string, Col>> } = $props();
+	/** A fix gap longer than this breaks a row's line: no data in between. */
+	const GAP_MS = 120_000;
+
+	/**
+	 * Index of the time in `times` (ascending, epoch ms) nearest `ms`, the later
+	 * one on a tie; -1 when none is within `within` ms (by default the chart's own
+	 * gap, beyond which there is no data at `ms`).
+	 */
+	export function nearestIndex(times: readonly number[], ms: number, within = GAP_MS): number {
+		if (!times.length) return -1;
+		let lo = 0;
+		let hi = times.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (times[mid] < ms) lo = mid + 1;
+			else hi = mid;
+		}
+		const i = lo > 0 && ms - times[lo - 1] < times[lo] - ms ? lo - 1 : lo;
+		return Math.abs(times[i] - ms) <= within ? i : -1;
+	}
+
+	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
+	export async function driveSeries(
+		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
+		signal?: AbortSignal
+	): Promise<Partial<Record<string, Col>> | null> {
+		const res = await fetch(tripHref('/api/drives/series', trip), { signal });
+		return res.ok ? res.json() : null;
+	}
+</script>
+
+<script lang="ts">
+	import { clockAt } from '$lib/utils/dateLabels';
+
+	let {
+		series,
+		cursor = null,
+		onpick
+	}: {
+		series: Partial<Record<string, Col>>;
+		/** An instant (epoch ms) marked while the pointer is not over the chart. */
+		cursor?: number | null;
+		/** The fix time under the pointer, each time it moves onto another fix. */
+		onpick?: (ms: number) => void;
+	} = $props();
 
 	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
 		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: '#3b82f6' },
@@ -23,7 +69,6 @@
 	const ROW_H = 58;
 	const ML = 6;
 	const MR = 6;
-	const GAP_MS = 120_000;
 
 	let W = $state(600);
 	let hover = $state<number | null>(null);
@@ -33,6 +78,12 @@
 	const t0 = $derived(t[0] ?? 0);
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	const x = (ms: number) => ML + ((ms - t0) / span) * (W - ML - MR);
+	/** The fix read out and marked: the pointer's, else the cursor's. Not read by `rows`. */
+	const at = $derived.by(() => {
+		if (hover !== null) return hover;
+		const i = cursor === null ? -1 : nearestIndex(t, cursor);
+		return i < 0 ? null : i;
+	});
 
 	const rows = $derived(
 		ROWS.flatMap((r) => {
@@ -73,14 +124,11 @@
 	function onMove(e: PointerEvent): void {
 		const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
 		const ms = t0 + ((e.clientX - r.left - ML) / (W - ML - MR)) * span;
-		let lo = 0;
-		let hi = t.length - 1;
-		while (lo < hi) {
-			const mid = (lo + hi) >> 1;
-			if (t[mid] < ms) lo = mid + 1;
-			else hi = mid;
-		}
-		hover = lo > 0 && ms - t[lo - 1] < t[lo] - ms ? lo - 1 : lo;
+		// The pointer snaps to the nearest fix wherever it is, a stop's gap included.
+		const i = nearestIndex(t, ms, Infinity);
+		if (i === hover) return;
+		hover = i;
+		onpick?.(t[i]);
 	}
 </script>
 
@@ -102,19 +150,19 @@
 					<path d={r.d} stroke={r.color} />
 					<text class="lab" x={ML} y={ROW_H - 5}>
 						{r.label}
-						<tspan class="val">{hover === null ? '' : fmt(r.col[hover], r.unit)}</tspan>
+						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
 					</text>
 					<text class="rng" x={W - MR} y={ROW_H - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text
 					>
 				</g>
 			{/each}
-			{#if hover !== null}
-				<line class="cursor" x1={x(t[hover])} x2={x(t[hover])} y1="0" y2={rows.length * ROW_H} />
+			{#if at !== null}
+				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={rows.length * ROW_H} />
 			{/if}
 			<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
-			{#if hover !== null}
-				<text class="axis" x={x(t[hover])} y={rows.length * ROW_H + 12} text-anchor="middle"
-					>{clockAt(t[hover])}</text
+			{#if at !== null}
+				<text class="axis" x={x(t[at])} y={rows.length * ROW_H + 12} text-anchor="middle"
+					>{clockAt(t[at])}</text
 				>
 			{/if}
 			<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
