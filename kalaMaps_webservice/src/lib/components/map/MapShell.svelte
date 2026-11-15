@@ -1,8 +1,12 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
+	import { get } from 'svelte/store';
+	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
+	import { viewStateStore } from '$lib/stores/viewState';
+	import { cancelPendingUrlUpdate, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
 	type ViewInit = {
@@ -119,6 +123,20 @@
 		apply();
 		m.on('style.load', apply);
 		return () => m.off('style.load', apply);
+	});
+
+	// Leaving a map page writes its committed camera (viewStateStore) into the URL
+	// of the entry being left, so Back lands where the map was. The camera's URL write
+	// is debounced (viewStateUrl), and its timer would otherwise land the old camera on
+	// the next page's URL. On a popstate the browser is already on the destination
+	// entry, so nothing is written. The committed camera, not the live one: a framing
+	// flight in progress has its destination there, a follow its current frame.
+	beforeNavigate((nav) => {
+		cancelPendingUrlUpdate();
+		if (nav.type === 'popstate') return;
+		const v = get(viewStateStore);
+		// 0/0 is viewStateStore's never-written value.
+		if (v.longitude !== 0 || v.latitude !== 0) flushViewStateToUrl(v);
 	});
 
 	onDestroy(() => {

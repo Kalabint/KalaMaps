@@ -749,8 +749,14 @@ export class ViewportManager {
 		// ALSO fire when our own easeTo changes those properties programmatically. Filter
 		// by `e.originalEvent` — set for user input (mouse/touch/wheel), undefined for
 		// programmatic. dragstart is gesture-only and always safe.
+		// The wheel is the exception: a scroll zoom MapLibre starts from its 40 ms
+		// wheel-classification timeout (a single notch) fires zoomstart and zoomend with
+		// no originalEvent. Its zoomstart is told apart by the scroll handler being active,
+		// its zoomend by arriving inside the interaction it opened (no programmatic move
+		// runs during one: goTo yields, follow yields).
 		const onStart = (e: MapLibreEvent) => {
-			if (e && e.type !== 'dragstart' && !e.originalEvent) return; // programmatic
+			const wheel = e?.type === 'zoomstart' && this.map.scrollZoom.isActive();
+			if (e && e.type !== 'dragstart' && !e.originalEvent && !wheel) return; // programmatic
 			this.userMoves++;
 			this.opts.onUserGesture?.(); // a real gesture reached here — the viewer took the camera
 			// No isTransitioning bail — the check above already proved this is a real
@@ -759,7 +765,8 @@ export class ViewportManager {
 			this.userInteractionStarted();
 		};
 		const onEnd = (e: MapLibreEvent) => {
-			if (e && e.type !== 'dragend' && !e.originalEvent) return; // programmatic
+			const wheel = e?.type === 'zoomend' && this.state === ViewportState.USER_INTERACTION;
+			if (e && e.type !== 'dragend' && !e.originalEvent && !wheel) return; // programmatic
 			if (this.isTransitioning) return;
 			this.userInteractionEnded();
 		};
@@ -782,7 +789,7 @@ export class ViewportManager {
 		const pointerUp = () => (this.pointerDown = false);
 		this.map.on('mousedown', pointerDown);
 		this.map.on('touchstart', pointerDown);
-		this.map.on('mouseup', pointerUp);
+		if (browser) window.addEventListener('mouseup', this.mouseRelease, true);
 		this.map.on('touchend', pointerUp);
 		this.map.on('touchcancel', pointerUp);
 		this.map.on('dragend', pointerUp); // a drag can release off-canvas — clear here too
@@ -801,8 +808,22 @@ export class ViewportManager {
 		});
 	}
 
+	/**
+	 * A mouse release, wherever it lands. MapLibre 3.6.2 ends a mouse drag only on a
+	 * mouseup over the map container (its drag handlers have no mouseupWindow): released
+	 * over the device list or a side panel, the drag stays active until the next mouse
+	 * move, and until then no dragend commits the camera. The camera is final at the
+	 * release, so a gesture in progress commits it here.
+	 */
+	private mouseRelease = (): void => {
+		if (!this.pointerDown) return;
+		this.pointerDown = false;
+		if (this.state === ViewportState.USER_INTERACTION) updateURL(this.commitCamera());
+	};
+
 	public destroy(): void {
 		console.log('[ViewportManager] destroyed');
+		if (browser) window.removeEventListener('mouseup', this.mouseRelease, true);
 		// Stop the follow loop and any in-flight camera animation before the map is
 		// torn down. MapShell runs this cleanup and THEN calls map.remove(); a
 		// still-running easeTo/flyTo would otherwise tick onto a removed map and

@@ -7,7 +7,7 @@
 	import { get } from 'svelte/store';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { getInitialViewState, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
+	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
@@ -210,9 +210,9 @@
 		};
 	}
 
+	// The camera goes into the URL on leave in MapShell, for every map page.
 	beforeNavigate(() => {
 		followDevice.set(null);
-		flushViewStateToUrl(get(viewStateStore));
 	});
 
 	// --- Date State --- (Keep t_start, t_end here for binding)
