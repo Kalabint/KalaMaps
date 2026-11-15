@@ -132,11 +132,15 @@ async function findPoint() {
 	return null;
 }
 
-/** Cloud loaded (deck's tileset says so) and no fade left running. */
+/**
+ * Cloud loaded (deck's tileset says so). Read from the layer manager: while a fade runs (for ever, on
+ * a frozen clock) DeckGLOverlay hands deck fresh layer instances every frame, and deck.props.layers
+ * holds the newest, which has no state until deck's next frame.
+ */
 const settled = (page) =>
 	page.waitForFunction(
 		() => {
-			const l = window.__kalaMap._controls.find((c) => c._deck)._deck.props.layers.find((x) => x.id === 'device-tracks-mvt');
+			const l = window.__kalaMap._controls.find((c) => c._deck)._deck.layerManager.getLayers().find((x) => x.id === 'device-tracks-mvt');
 			return l?.state?.tileset?.isLoaded;
 		},
 		{ timeout: 60000, polling: 300 }
@@ -331,6 +335,29 @@ async function main({ page, check }) {
 		if (/\/api\/trip-replay\/\d+\/extent/.test(rq.url())) extents.push(rq.url());
 		rq.continue();
 	});
+	// A frame can take seconds under SwiftShader, and deck answers a click in one: wait for the request, not a fixed time.
+	const untilAsked = async () => {
+		for (let t = 0; t < 4000 && !extents.length; t += 250) await sleep(250);
+	};
+	// A press that a slow frame stretches past deck's tap window is no click: press again, as a user would. Returns the presses made.
+	let tries = 0;
+	const clickUntilAsked = async (x, y) => {
+		let n = 0;
+		// A live device's marker parked on the probe point would take the click from the map: markers let it through.
+		await page.evaluate(() => {
+			if (document.getElementById('km-no-marker-hits')) return;
+			const st = document.createElement('style');
+			st.id = 'km-no-marker-hits';
+			st.textContent = '.maplibregl-marker { pointer-events: none !important; }';
+			document.head.appendChild(st);
+		});
+		while (!extents.length && n < 4) {
+			n++;
+			await page.mouse.click(x, y);
+			await untilAsked();
+		}
+		return n;
+	};
 	const clickAt = async () => {
 		const xy = await page.evaluate(() => {
 			const m = window.__kalaMap;
@@ -339,13 +366,12 @@ async function main({ page, check }) {
 			return { x: r.left + c.x, y: r.top + c.y };
 		});
 		extents.length = 0;
-		await page.mouse.click(xy.x, xy.y);
-		await sleep(1500);
+		tries = await clickUntilAsked(xy.x, xy.y);
 		return extents.length;
 	};
 	await settled(page);
 	await sleep(1500);
-	check((await clickAt()) > 0, 'click: a settled click on a track point asks for its trip');
+	check((await clickAt()) > 0, 'click: a settled click on a track point asks for its trip', `${tries} press(es)`);
 	// Mid-fade, worst case: a fresh page whose clock stands still from the start, so the cloud loaded
 	// at the probe is at alpha 0 (nothing to see) for as long as the click takes.
 	await page.goto(`${BASE}/statistics/route-analysis?src=device&fadefreeze=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -370,9 +396,8 @@ async function main({ page, check }) {
 	check(frozen.cover !== undefined && frozen.cover < 0.5, 'click: the clock stands at the tiles load, the cloud is at alpha 0 on the probe', `probe cover ${frozen.cover?.toFixed(2)} of 121`);
 	check(frozen.hit, 'click: and deck still picks the point there');
 	extents.length = 0;
-	await page.mouse.click(frozen.x, frozen.y);
-	await sleep(1500);
-	check(extents.length > 0, 'click: a click on a track point at alpha 0 asks for its trip', `${extents.length} extent request(s)`);
+	const presses = await clickUntilAsked(frozen.x, frozen.y);
+	check(extents.length > 0, 'click: a click on a track point at alpha 0 asks for its trip', `${extents.length} extent request(s), ${presses} press(es)`);
 }
 
 run(main, { viewport: VIEW });
