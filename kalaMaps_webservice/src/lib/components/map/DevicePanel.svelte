@@ -1,16 +1,50 @@
+<!--
+  The device panel of /map, Route analysis and Replay: the track range above
+  the device list, over the shared selectedDevices. The search row's tick takes
+  the rows shown; a row click follows its device, or picks it (onpick).
+-->
+<script lang="ts" module>
+	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import type { UserPrefs } from '$lib/userPrefs';
+
+	/**
+	 * The devices a page lists, from the user's whole list: the hideDisabledDevices
+	 * pref drops coverage-off ones unless the session peek (showDisabledDevices) is
+	 * on. disabledCount is what the pref could hide, not what is hidden, so the
+	 * panel's "Show all devices" survives its own toggle. Track colours follow the
+	 * whole list, so a device keeps its colour on every page.
+	 */
+	export function listDevices<T extends { serverId: string; id: number; disabled: boolean }>(
+		all: T[],
+		prefs: UserPrefs,
+		peek: boolean
+	): { devices: T[]; disabledCount: number } {
+		setDeviceOrder(all.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
+		const hide = prefs.hideDisabledDevices;
+		return {
+			devices: all.filter((d) => !hide || peek || !d.disabled),
+			disabledCount: hide ? all.filter((d) => d.disabled).length : 0
+		};
+	}
+</script>
+
 <script lang="ts">
-	import { createEventDispatcher, onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/environment';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
-	import { deviceInfo } from '$lib/stores/deviceInfo';
+	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceDetail } from '$lib/types';
 
-	// Props (FrontendDevice: carries serverId + id)
+	/** The track range, the page's. */
+	export let t_start: Date;
+	export let t_end: Date;
+	/** The page's list (listDevices): FrontendDevice, serverId + id. */
 	export let devices: {
 		serverId: string;
 		deviceId?: number;
@@ -25,13 +59,12 @@
 	export let prefs: UserPrefs = USER_PREFS_DEFAULTS;
 	/** How many devices the hideDisabledDevices pref can hide; >0 renders the override. */
 	export let disabledCount = 0;
-	/** Each row shows its device's track colour (deviceColor) beside the name. */
-	export let colorDots = false;
-	/** A name filter in the Select All / Clear All row; select all then takes the matches. */
-	export let searchable = false;
 	/** A row click picks its device here instead of following it (Replay's one device). */
 	export let onpick: ((ref: DeviceRef) => void) | null = null;
 	let query = '';
+
+	// Row detail (status/battery/the configurable field): a snapshot the WS then patches.
+	onMount(() => void loadDeviceDetails());
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
 		(d.deviceId ?? d.id) as number;
@@ -42,7 +75,7 @@
 
 	type Dev = (typeof devices)[number];
 	// Devices grouped under their server, each group sorted under its display label.
-	$: q = searchable ? query.trim().toLowerCase() : '';
+	$: q = query.trim().toLowerCase();
 	$: shown = q
 		? devices.filter(
 				(d) =>
@@ -59,7 +92,7 @@
 	/** Ticks every tickable device shown, or unticks all shown (a coverage-off one too) when they already are; hidden ones keep their state. */
 	function toggleShown(): void {
 		const keep = $selectedDevices.filter((r) => !shownKeys.has(deviceRefKey(r)));
-		dispatch('setAll', allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);
+		selectedDevices.setAll(allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);
 	}
 	$: groups = [...groupByServer(shown).entries()]
 		.map(([serverId, devs]) => ({
@@ -72,23 +105,6 @@
 		const m = new Map<string, Dev[]>();
 		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
 		return m;
-	}
-
-	// Select-all / clear span the whole device list, so they stay dispatched to the
-	// parent (which holds the unfiltered list); per-device toggles hit the store directly.
-	// setAll carries the rows on show, which a search narrows.
-	const dispatch = createEventDispatcher<{
-		close: void;
-		setAll: DeviceRef[];
-		setNone: void;
-	}>();
-
-	function selectAllDevices() {
-		dispatch('setAll', shown.map(getDeviceRef));
-	}
-
-	function deselectAllDevices() {
-		dispatch('setNone');
 	}
 
 	function toggleFollow(deviceId: number) {
@@ -246,50 +262,31 @@
 	}
 </script>
 
+<TrackRange bind:t_start bind:t_end />
 <div class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm">
 	<div class="relative">
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"
 		></div>
-		{#if searchable}
-			<div class="device-controls search-row bg-[#1e1e1e] border-b border-[#2a2a2a]">
-				<input
-					type="checkbox"
-					class="form-checkbox h-5 w-5 shrink-0 rounded"
-					checked={allShown}
-					indeterminate={someShown && !allShown}
-					disabled={tickable.length === 0}
-					title={allShown ? 'Untick the devices shown' : 'Tick the devices shown'}
-					aria-label="Tick or untick all devices shown"
-					on:change={toggleShown}
-				/>
-				<input
-					type="search"
-					placeholder="Search devices"
-					bind:value={query}
-					aria-label="Search devices"
-				/>
-				<span class="material-icons">search</span>
-			</div>
-		{:else}
-			<div class="device-controls grid grid-cols-2 relative bg-[#1e1e1e] border-b border-[#2a2a2a]">
-				<button
-					class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed relative"
-					on:click={selectAllDevices}
-					disabled={devices.length === 0}
-				>
-					Select All
-				</button>
-				<div class="absolute left-1/2 top-0 bottom-0 w-px bg-[#374151]"></div>
-				<button
-					class="w-full py-2 px-4 text-sm font-medium text-white bg-transparent hover:bg-[#3a3a3a] disabled:opacity-50 disabled:cursor-not-allowed"
-					on:click={deselectAllDevices}
-					disabled={devices.length === 0}
-				>
-					Clear All
-				</button>
-			</div>
-		{/if}
+		<div class="device-controls search-row bg-[#1e1e1e] border-b border-[#2a2a2a]">
+			<input
+				type="checkbox"
+				class="form-checkbox h-5 w-5 shrink-0 rounded"
+				checked={allShown}
+				indeterminate={someShown && !allShown}
+				disabled={tickable.length === 0}
+				title={allShown ? 'Untick the devices shown' : 'Tick the devices shown'}
+				aria-label="Tick or untick all devices shown"
+				on:change={toggleShown}
+			/>
+			<input
+				type="search"
+				placeholder="Search devices"
+				bind:value={query}
+				aria-label="Search devices"
+			/>
+			<span class="material-icons">search</span>
+		</div>
 	</div>
 	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14">
 		{#if disabledCount > 0}
@@ -300,7 +297,7 @@
 				<input type="checkbox" bind:checked={$showDisabledDevices} />
 			</label>
 		{/if}
-		{#if searchable && q && shown.length === 0}
+		{#if q && shown.length === 0}
 			<p class="no-match">No device matches “{query.trim()}”.</p>
 		{/if}
 		{#each groups as group (group.serverId)}
@@ -334,10 +331,7 @@
 						/>
 						<div class="min-w-0 flex-1">
 							<div class="device-name text-sm font-medium text-white truncate">
-								{#if colorDots}<span
-										class="color-dot"
-										style:background={deviceCss(getDeviceRef(device))}
-									></span>{/if}
+								<span class="color-dot" style:background={deviceCss(getDeviceRef(device))}></span>
 								{device.name ?? `Device ${deviceId}`}
 							</div>
 							<!-- Identifier left, status right. Letting the status follow the identifier
@@ -653,24 +647,9 @@
 		color: #d1d5db; /* neutral-300 */
 	}
 
-	.device-controls button[disabled] {
-		color: #9ca3af; /* neutral-400 */
-	}
-
-	/* Button container */
 	.device-controls {
 		position: relative;
 		background-color: #1e1e1e;
 		border-bottom: 1px solid #2a2a2a;
-	}
-
-	.device-controls > button:first-child {
-		border-top-right-radius: 0;
-		border-bottom-right-radius: 0;
-	}
-
-	.device-controls > button:last-child {
-		border-top-left-radius: 0;
-		border-bottom-left-radius: 0;
 	}
 </style>

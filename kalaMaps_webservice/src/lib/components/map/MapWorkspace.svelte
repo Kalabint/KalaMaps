@@ -59,7 +59,6 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
@@ -119,7 +118,6 @@
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
-	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
@@ -625,15 +623,6 @@
 		onfeatureclick?.(e);
 	}
 
-	/** The rows DevicePanel ticks: all, or those its search shows. */
-	function handleSetAll(e: CustomEvent<DeviceRef[]>) {
-		selectedDevices.setAll(e.detail);
-	}
-
-	function handleSetNone() {
-		selectedDevices.clear();
-	}
-
 	onMount(() => {
 		const storedDockH = Number(localStorage.getItem(DOCK_H_KEY));
 		if (storedDockH > 0) dockUserH = storedDockH;
@@ -649,9 +638,6 @@
 					.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
 			);
 		}
-		// Row detail (status/battery/the configurable field) for the shared
-		// DevicePanel: a load-time snapshot the WS then patches.
-		loadDeviceDetails();
 		if (g.live) {
 			openTRCWebSocket();
 			followDevice.subscribe(() => clearFuturePath());
@@ -758,18 +744,7 @@
 
 			{#snippet panel()}
 				{#if devicePanelOpen}
-					<!-- Route analysis's form: the range above the list, docked edge to edge. -->
-					<TrackRange bind:t_start bind:t_end />
-					<DevicePanel
-						{devices}
-						{serverNames}
-						{prefs}
-						{disabledCount}
-						colorDots
-						searchable
-						on:setAll={handleSetAll}
-						on:setNone={handleSetNone}
-					/>
+					<DevicePanel {devices} {serverNames} {prefs} {disabledCount} bind:t_start bind:t_end />
 				{:else if layersPanelOpen}
 					<div class="layers-panel km-scroll">
 						<div class="lp-head">Overlays</div>

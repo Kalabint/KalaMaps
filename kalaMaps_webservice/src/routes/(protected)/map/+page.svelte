@@ -13,6 +13,7 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
+	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
@@ -77,15 +78,13 @@
 	// The one device list every map surface consumes (sidebar, search, selection,
 	// live layer seeding). Filtering HERE is what makes the pref total: a device
 	// absent from this list exists nowhere on the page.
-	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
-	$: visibleDevices = (data.authorizedDevices ?? []).filter(
-		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
-	);
-	// Drives the panel's "Show all devices" checkbox; counts what the pref COULD
-	// hide (not what is hidden right now), so the control survives its own toggle.
-	$: disabledCount = hideDisabledPref
-		? (data.authorizedDevices ?? []).filter((d) => d.disabled).length
-		: 0;
+	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
+	$: hideDisabledPref = prefs.hideDisabledDevices;
+	$: ({ devices: visibleDevices, disabledCount } = listDevices(
+		data.authorizedDevices ?? [],
+		prefs,
+		$showDisabledDevices
+	));
 
 	// deviceData follows visibleDevices inside MapWorkspace; a re-hide also has to
 	// drop the selection the peek picked up.
@@ -285,7 +284,7 @@
 <MapWorkspace
 	devices={visibleDevices}
 	serverNames={data.serverNames ?? {}}
-	prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+	{prefs}
 	{disabledCount}
 	bind:t_start
 	bind:t_end
