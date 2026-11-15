@@ -155,7 +155,7 @@ function panels(trip, name) {
 			root: '.sidebar .panel-container',
 			open: async (page) => {
 				await click(page, '[aria-label="Toggle devices"]');
-				await click(page, '.tr-range');
+				await click(page, '.tr-dates .fold-line');
 			}
 		},
 		{
@@ -206,7 +206,7 @@ function panels(trip, name) {
 			open: async (page) => {
 				await wait(page, '.stats-row');
 				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
-				await click(page, '.tr-range');
+				await click(page, '.tr-dates .fold-line');
 			}
 		},
 		{

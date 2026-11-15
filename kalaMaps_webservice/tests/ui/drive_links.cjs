@@ -23,7 +23,7 @@ const points = (page) =>
 	page.evaluate(() => Number(document.querySelector('.stats-row .stat-val')?.textContent?.replace(/\D/g, '')));
 /** TrackRange's line, its dates between the two icons' names. */
 const rangeLine = (page) =>
-	page.evaluate(() => document.querySelector('.tr-range')?.textContent?.replace(/\s+/g, ' ').trim());
+	page.evaluate(() => document.querySelector('.tr-dates .fold-line')?.textContent?.replace(/\s+/g, ' ').trim());
 /** ISO times as the expanded pickers write them, "YYYY-MM-DD HH:MM" local. Runs in the page. */
 function localMinutes(...isos) {
 	const pad = (n) => String(n).padStart(2, '0');
@@ -72,10 +72,10 @@ function presetFor(startedAt) {
 }
 /** The expanded TrackRange's two picker values; folds it again. */
 async function pickers(page) {
-	await page.click('.tr-range');
+	await page.click('.tr-dates .fold-line');
 	await ui.sleep(300);
 	const v = await page.evaluate(() => [...document.querySelectorAll('.tr-panel input')].map((i) => i.value));
-	await page.click('.tr-range');
+	await page.click('.tr-dates .fold-line');
 	await ui.sleep(200);
 	return v;
 }
