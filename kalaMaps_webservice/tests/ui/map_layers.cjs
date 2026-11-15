@@ -13,6 +13,10 @@ const RECORD = process.argv.includes('--record');
 if (RECORD) process.argv.splice(process.argv.indexOf('--record'), 1);
 const { BASE, DEVICE_IDS, run, sleep, newestDrive, tripEnds, cameraSettled } = require('./harness.cjs');
 
+/** The map's one darkening layer (darkening.ts): both overlays ask it, neither draws its own. */
+const DARKEN = 'map-darkening';
+/** FADE.ms in src/lib/utils/fade.ts. */
+const FADE_MS = 400;
 const BASELINE = path.join(__dirname, 'map_layers.baseline.json');
 /** The track cloud's deck layer (buildTrackPointsConfig). */
 const CLOUD = 'device-tracks-mvt';
@@ -21,8 +25,8 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
  * The overlays: their row, the MapLibre layer that marks them on, the prefix
  * of their style layers, their controls, and the page each replaced.
  */
-const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-veil', prefix: 'fog-', controls: '.fog-tuner', old: '/statistics/fog' };
-const HEAT = { name: 'heat', label: 'Heatmap', mark: 'trackheat-dim', prefix: 'trackheat', controls: '.heat-controls', old: '/statistics/heat' };
+const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, 'fog-'], controls: '.fog-tuner', old: '/statistics/fog' };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat' };
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 
 /** In the page: the map's layers and sources. */
@@ -164,8 +168,11 @@ async function tracksRow(page, check, id) {
 }
 
 /** In the page: the ids of the style layers whose id starts with prefix. */
-const toolLayers = (prefix) =>
-	window.__kalaMap.getStyle().layers.filter((l) => l.id.startsWith(prefix)).map((l) => l.id);
+const toolLayers = (prefixes) =>
+	window.__kalaMap
+		.getStyle()
+		.layers.filter((l) => prefixes.some((p) => l.id.startsWith(p)))
+		.map((l) => l.id);
 
 /** Opens /map at the device's newest drive's start, zoom 13, flat, once the camera rests; false without a drive. */
 async function openAtDrive(page, check, id, layers) {
@@ -182,6 +189,46 @@ async function openAtDrive(page, check, id, layers) {
 async function openLayersPanel(page) {
 	await page.click('[aria-label="Toggle layers"]');
 	await page.waitForSelector(TRACKS_BOX);
+}
+
+/** In the page: records the mark layer's evaluated background-opacity on every render (maplibre's own transition value, not its target). */
+function recordVeil(mark) {
+	const m = window.__kalaMap;
+	const rec = (window.__veil = { t0: performance.now(), s: [] });
+	m.on('render', () => {
+		const l = m.style._layers[mark];
+		if (!l) return;
+		rec.s.push([Math.round(performance.now() - rec.t0), l.paint.get('background-opacity')]);
+	});
+}
+
+/** The veil/dim fades in when its row goes on: the opacity per frame rises over FADE.ms instead of starting at its target. */
+async function veilFade(page, check, id, t) {
+	if (!(await openAtDrive(page, check, id))) return;
+	await openLayersPanel(page);
+	await page.evaluate(recordVeil, t.mark);
+	await page.evaluate(() => (window.__veil.t0 = performance.now()));
+	await page.click(boxOf(t));
+	await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, t.mark);
+	const target = await page.evaluate((v) => window.__kalaMap.getPaintProperty(v, 'background-opacity'), t.mark);
+	// Frames are slow under SwiftShader (hundreds of ms each), so wait for the last one rather than for a time.
+	await page
+		.waitForFunction((v) => window.__veil.s.length && window.__veil.s.at(-1)[1] === v, { timeout: 10000 }, target)
+		.catch(() => {});
+	const s = await page.evaluate(() => window.__veil.s);
+	const first = s[0];
+	const full = s.find(([, o]) => o === target);
+	const ups = s.every(([, o], i) => i === 0 || o >= s[i - 1][1]);
+	check(
+		first && first[1] < target * 0.05 && full && ups,
+		`device ${id}: ${t.label}, ${t.mark} starts at 0 and rises to ${target}, not at its target at once`,
+		s.map(([ms, o]) => `${ms}ms:${(+o).toFixed(3)}`).join(' ')
+	);
+	check(
+		full && first && full[0] - first[0] >= FADE_MS * 0.75,
+		`device ${id}: ${t.label}, from first frame to full opacity takes the fade (>= ${FADE_MS * 0.75} ms)`,
+		full && first ? `${full[0] - first[0]} ms` : '-'
+	);
 }
 
 /** An overlay's row: ten rounds leave the style as it was; layers=, reload, and with Tracks on too. */
@@ -256,23 +303,22 @@ async function threeOn(page, check, id) {
 	await openLayersPanel(page);
 	await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, 'trackheat').catch(() => {});
 	const state = () =>
-		page.evaluate(
-			(fog, heat, cloud) => {
-				const ids = window.__kalaMap.getStyle().layers.map((l) => l.id);
-				const overlay = window.__kalaMap._controls.find((c) => c._deck);
-				const deck = overlay ? overlay._deck.props.layers.map((l) => l.id) : [];
-				return {
-					fog: ids.includes(fog) && ids.some((i) => i.startsWith('fog-') && i !== fog),
-					heat: ids.includes(heat) && ids.includes('trackheat'),
-					tracks: deck.includes(cloud)
-				};
-			},
-			FOG.mark,
-			HEAT.mark,
-			CLOUD
-		);
+		page.evaluate((cloud, dark) => {
+			const ls = window.__kalaMap.getStyle().layers.map((l) => l.id);
+			const overlay = window.__kalaMap._controls.find((c) => c._deck);
+			const deck = overlay ? overlay._deck.props.layers.map((l) => l.id) : [];
+			return {
+				fog: ls.some((i) => i.startsWith('fog-')),
+				heat: ls.includes('trackheat'),
+				tracks: deck.includes(cloud),
+				darkLayers: ls.filter((i) => i === dark).length,
+				level: ls.includes(dark) ? window.__kalaMap.getPaintProperty(dark, 'background-opacity') : null
+			};
+		}, CLOUD, DARKEN);
 	const all = await state();
 	check(all.fog && all.heat && all.tracks, `device ${id}: Heatmap, Fog of war and Tracks all draw`, JSON.stringify(all));
+	check(all.darkLayers === 1, `device ${id}: Fog of war and Heatmap together darken with one layer`, JSON.stringify(all));
+	const level = all.level;
 	for (const [name, sel] of [
 		['fog', boxOf(FOG)],
 		['heat', boxOf(HEAT)],
@@ -281,14 +327,71 @@ async function threeOn(page, check, id) {
 		await page.click(sel);
 		await sleep(800);
 		const s = await state();
-		const others = Object.entries(s).filter(([k]) => k !== name);
+		const others = ['fog', 'heat', 'tracks'].filter((k) => k !== name);
 		check(
-			!s[name] && others.every(([, v]) => v),
+			!s[name] && others.every((k) => s[k]),
 			`device ${id}: ${name} off leaves the other two`,
 			JSON.stringify(s)
 		);
+		if (name !== 'tracks')
+			check(
+				s.darkLayers === 1 && s.level === level,
+				`device ${id}: ${name} off keeps the other's darkening, one layer at ${level}`,
+				JSON.stringify(s)
+			);
 		await page.click(sel);
 		await sleep(800);
+	}
+}
+
+/** In the page: the sum of r, g, b of the canvas pixel at (x, y) CSS px, read in a render (the drawing buffer is valid only there). */
+function readPixel(x, y) {
+	const m = window.__kalaMap;
+	return new Promise((resolve) => {
+		m.once('render', () => {
+			const gl = m.painter.context.gl;
+			const d = window.devicePixelRatio;
+			const px = new Uint8Array(4);
+			gl.readPixels(Math.round(x * d), gl.drawingBufferHeight - 1 - Math.round(y * d), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+			resolve(px[0] + px[1] + px[2]);
+		});
+		m.triggerRepaint();
+	});
+}
+
+/** Open sea, no track in sight: the darkening alone, once per layers= set, as the brightness of one canvas pixel. */
+async function seaBrightness(page, layers) {
+	await openMap(page, `longitude=-30&latitude=30&zoom=5&pitch=0&bearing=0&layers=${layers}`);
+	await cameraSettled(page);
+	await sleep(2500);
+	return page.evaluate(readPixel, 600, 400);
+}
+
+/** Fog and Heatmap together darken as much as the darker one alone, not twice; fast toggling leaves one layer or none. */
+async function darkness(page, check) {
+	const off = await seaBrightness(page, 'tracks');
+	const fog = await seaBrightness(page, 'fog');
+	const heat = await seaBrightness(page, 'heat');
+	const both = await seaBrightness(page, 'fog,heat');
+	const summary = `none ${off}, fog ${fog}, heat ${heat}, both ${both}`;
+	check(fog < off && heat < off, 'each overlay alone darkens the sea', summary);
+	check(Math.abs(both - Math.min(fog, heat)) <= 6, 'Fog of war and Heatmap together: the darker one alone, not twice', summary);
+
+	await openMap(page, 'longitude=-30&latitude=30&zoom=5&pitch=0&bearing=0&layers=tracks');
+	await openLayersPanel(page);
+	const count = () => page.evaluate((d) => window.__kalaMap.getStyle().layers.filter((l) => l.id === d).length, DARKEN);
+	for (const t of [FOG, HEAT]) {
+		for (const n of [8, 9]) {
+			for (let i = 0; i < n; i++) {
+				await page.click(boxOf(t));
+				await sleep(30);
+			}
+			await sleep(1200);
+			check((await count()) === (n % 2), `${t.label}: ${n} quick clicks leave ${n % 2 ? 'one darkening layer' : 'none'}`, `${await count()}`);
+		}
+		await page.click(boxOf(t));
+		await sleep(600);
+		check((await count()) === 0, `${t.label}: off again leaves no darkening layer`);
 	}
 }
 
@@ -341,7 +444,9 @@ run(async ({ page, check }) => {
 	await baseline(page, check);
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
 	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
+	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await veilFade(page, check, id, t);
 	for (const id of DEVICE_IDS) await threeOn(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
+	await darkness(page, check);
 	for (const t of [FOG, HEAT]) await routeGone(page, check, t);
 });

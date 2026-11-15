@@ -4,6 +4,8 @@
  */
 import type maplibregl from 'maplibre-gl';
 import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
+import { FADE } from '$lib/utils/fade';
+import { DARK_RGB, type Darkening } from '$lib/utils/darkening';
 
 export interface FogSettings {
 	/** [zoom, radius px] stops, interpolated exponentially (base 2) between them. */
@@ -28,22 +30,6 @@ export const FOG_DEFAULTS: FogSettings = {
 	clearAt: 0.15
 };
 
-const VEIL_COLOUR = [12, 14, 22];
-const VEIL_RGB = VEIL_COLOUR.join(', ');
-/** The basemap's background colour (liberty, MAP_STYLE_URL): #f8f4f0. */
-const BASEMAP_BG = [248, 244, 240];
-
-/** Paint of the veil `background` layer: the heatmap's zero-density colour. */
-export function veilPaint(s: FogSettings): Record<string, unknown> {
-	return { 'background-color': `rgb(${VEIL_RGB})`, 'background-opacity': s.veil };
-}
-
-/** The veil over the basemap background, as a CSS colour. */
-export function veilBackdrop(s: FogSettings): string {
-	const c = VEIL_COLOUR.map((v, i) => Math.round(v * s.veil + BASEMAP_BG[i] * (1 - s.veil)));
-	return `rgb(${c.join(', ')})`;
-}
-
 export function fogPaint(s: FogSettings): Record<string, unknown> {
 	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);
 	return {
@@ -55,11 +41,11 @@ export function fogPaint(s: FogSettings): Record<string, unknown> {
 			['linear'],
 			['heatmap-density'],
 			0,
-			`rgba(${VEIL_RGB}, ${s.veil})`,
+			`rgba(${DARK_RGB}, ${s.veil})`,
 			clearAt,
-			`rgba(${VEIL_RGB}, 0)`,
+			`rgba(${DARK_RGB}, 0)`,
 			1,
-			`rgba(${VEIL_RGB}, 0)`
+			`rgba(${DARK_RGB}, 0)`
 		],
 		'heatmap-opacity': 1
 	};
@@ -67,70 +53,79 @@ export function fogPaint(s: FogSettings): Record<string, unknown> {
 
 /** The track tiles' MVT layer (queries/mvt.ts). */
 const SOURCE_LAYER = 'base_features';
-/** Full veil while no heatmap is shown: before the first tiles, and without devices.
- * A background layer has no source, so it draws with the style's first frame. */
-export const VEIL = 'fog-veil';
-
-export type FogMap = SwapMap & Pick<maplibregl.Map, 'setLayoutProperty'>;
+export type FogMap = SwapMap & Pick<maplibregl.Map, 'getStyle'>;
 
 export interface Fog {
-	/** The track tile URL the fog is drawn from; '' leaves the full veil. */
+	/** The track tile URL the fog is drawn from; '' leaves the shared darkening alone. */
 	set(url: string): void;
 	paint(s: FogSettings): void;
-	/** Removes the veil, the heatmap layers and their sources. */
+	/** Removes the heatmap layers and their sources. */
 	destroy(): void;
 }
 
 /**
  * Puts the fog on a map. The layers go in as soon as the style takes them: at
- * once, else on style.load (before any basemap tile draws). Not isStyleLoaded,
- * which is also false while any tile is arriving, and `idle` then comes
- * seconds late. `set` and `paint` before that are kept and applied then.
+ * once, else on style.load (before any basemap tile draws). getStyle is
+ * undefined until then; isStyleLoaded is also false while any tile is arriving,
+ * and `idle` then comes seconds late. `set` and `paint` before that are kept and
+ * applied then.
+ *
+ * The darkness is the map's (darkening.ts), not the fog's: until the heatmap
+ * shows, the shared layer is the veil. Once it shows it covers that layer and
+ * paints the same level itself, cleared along the tracks.
  */
-export function mountFog(m: FogMap, initial: FogSettings): Fog {
+export function mountFog(m: FogMap, initial: FogSettings, dark: Darkening): Fog {
 	let settings = initial;
 	let url = '';
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let fadeEnd = 0;
+	const paint = () => fogPaint({ ...settings, veil: dark.level });
+	const unlevel = dark.onlevel(() => swap?.paint(paint()));
+	// The heatmap replaces the shared layer at its full opacity, so it waits for that layer's fade-in.
+	const apply = () => {
+		timer = null;
+		swap?.set(url);
+	};
+	const schedule = () => {
+		if (!swap || timer) return;
+		const wait = fadeEnd - performance.now();
+		if (wait > 0) timer = setTimeout(apply, wait);
+		else apply();
+	};
 	const ready = () => {
-		if (swap) return;
-		try {
-			m.addLayer({
-				id: VEIL,
-				type: 'background',
-				paint: veilPaint(settings) as maplibregl.BackgroundLayerSpecification['paint']
-			});
-		} catch {
-			return; // "Style is not done loading": style.load calls again
-		}
+		if (swap || !m.getStyle()) return;
 		m.off('style.load', ready);
 		swap = createSourceSwap(m, {
 			id: 'fog',
 			layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
-			paint: fogPaint(settings),
+			paint: paint(),
 			opacity: 'heatmap-opacity',
 			maxzoom: 19,
-			onshown: (shown) => m.setLayoutProperty(VEIL, 'visibility', shown ? 'none' : 'visible')
+			onshown: dark.cover
 		});
-		swap.set(url);
+		fadeEnd = performance.now() + FADE.ms;
+		schedule();
 	};
 	m.on('style.load', ready);
 	ready();
 	return {
 		set(u) {
 			url = u;
-			swap?.set(u);
+			schedule();
 		},
 		paint(s) {
 			settings = s;
-			if (!swap) return;
-			swap.paint(fogPaint(s));
-			for (const [k, v] of Object.entries(veilPaint(s))) m.setPaintProperty(VEIL, k, v);
+			swap?.paint(paint());
 		},
 		destroy() {
 			m.off('style.load', ready);
+			unlevel();
+			if (timer) clearTimeout(timer);
+			timer = null;
 			swap?.destroy();
 			swap = null;
-			if (m.getLayer(VEIL)) m.removeLayer(VEIL);
+			dark.cover(false);
 		}
 	};
 }

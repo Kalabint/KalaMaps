@@ -31,13 +31,7 @@
 
 	import { subYears } from 'date-fns';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
-	import {
-		FOG_DEFAULTS,
-		mountFog,
-		veilBackdrop,
-		type Fog,
-		type FogSettings
-	} from '$lib/utils/fogLayer';
+	import { FOG_DEFAULTS, mountFog, type Fog, type FogSettings } from '$lib/utils/fogLayer';
 	import {
 		loadHeatTuning,
 		mountHeat,
@@ -252,10 +246,10 @@
 			label: 'Fog of war',
 			icon: 'cloud',
 			buildings3d: false,
-			mapBackground: veilBackdrop(fogSettings),
+			dim: fogSettings.veil,
 			controls: fogControls,
-			onmapready: (m) => {
-				const f = mountFog(m, fogSettings);
+			onmapready: (m, _container, dark) => {
+				const f = mountFog(m, fogSettings, dark);
 				fog = f;
 				return () => {
 					f.destroy();
@@ -268,8 +262,7 @@
 			label: 'Heatmap',
 			icon: 'local_fire_department',
 			buildings3d: false,
-			// The dim's colour under the canvas until the style draws (the white flash).
-			mapBackground: veilBackdrop({ ...FOG_DEFAULTS, veil: heatSettings.dim }),
+			dim: heatSettings.dim,
 			controls: heatControls,
 			onmapready: (m) => {
 				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));

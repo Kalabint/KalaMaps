@@ -1,4 +1,5 @@
 import type maplibregl from 'maplibre-gl';
+import { fadePaint } from '$lib/utils/fade';
 
 type Paint = Record<string, unknown>;
 
@@ -68,8 +69,7 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			source: s.id,
 			paint: {
 				...paint,
-				[`${o.opacity}-transition`]: { duration: 0 },
-				[o.opacity]: 0
+				...fadePaint(o.opacity, 0)
 			}
 		} as maplibregl.LayerSpecification);
 		return s;

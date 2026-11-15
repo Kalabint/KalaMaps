@@ -22,7 +22,10 @@ export function fakeMap(styleLoaded: boolean) {
 		removeLayer: (id: string) => layers.delete(id),
 		getLayer: (id: string) => layers.get(id),
 		setPaintProperty: (id: string, k: string, v: unknown) => (layers.get(id)![k] = v),
-		setLayoutProperty: () => {},
+		setLayoutProperty: (id: string, k: string, v: unknown) => {
+			if (layers.has(id)) layers.get(id)![`layout:${k}`] = v;
+		},
+		getStyle: () => (styleLoaded ? {} : undefined),
 		isSourceLoaded: () => false,
 		getZoom: () => 12,
 		on: (ev: string, fn: () => void) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),

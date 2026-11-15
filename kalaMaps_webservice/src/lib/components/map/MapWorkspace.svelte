@@ -15,8 +15,13 @@
 		icon: string;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		layerConfigs?: any[];
-		onmapready?: (map: maplibregl.Map, container: HTMLDivElement) => (() => void) | void;
-		mapBackground?: string;
+		onmapready?: (
+			map: maplibregl.Map,
+			container: HTMLDivElement,
+			darkening: Darkening
+		) => (() => void) | void;
+		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
+		dim?: number;
 		buildings3d?: boolean;
 		/** Shown under its row in the Layers panel while it is on. */
 		controls?: Snippet;
@@ -114,6 +119,7 @@
 	} from '$lib/stores/shared';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL } from '$lib/utils/viewStateUrl';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
@@ -337,9 +343,14 @@
 	}
 	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
 
+	// The map's one darkening: the darkest request of the enabled tools.
+	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
+	let darkening = $state<Darkening | null>(null);
+	$effect(() => darkening?.set(darkLevel));
+
 	// Each enabled tool mounted once the map is up, keyed by name; its cleanup
 	// runs when it is switched off, and with the map's own (handleMapReady).
-	let mapUp = $state<{ m: MapLike; container: HTMLDivElement } | null>(null);
+	let mapUp = $state<{ m: MapLike; container: HTMLDivElement; darkening: Darkening } | null>(null);
 	const mountedTools = new Map<string, (() => void) | void>();
 	function unmountTools(keep: ReadonlySet<string> = new Set()): void {
 		for (const [name, cleanup] of mountedTools) {
@@ -355,7 +366,8 @@
 			unmountTools(new Set(on.map((t) => t.name)));
 			if (!up) return;
 			for (const t of on)
-				if (!mountedTools.has(t.name)) mountedTools.set(t.name, t.onmapready?.(up.m, up.container));
+				if (!mountedTools.has(t.name))
+					mountedTools.set(t.name, t.onmapready?.(up.m, up.container, up.darkening));
 		});
 	});
 
@@ -581,12 +593,16 @@
 		};
 		if (!g.live) m.on('moveend', keepCamera);
 		const pageCleanup = onmapready?.(m, container);
-		mapUp = { m, container };
+		const dark = mountDarkening(m);
+		darkening = dark;
+		mapUp = { m, container, darkening: dark };
 		return () => {
 			m.off('moveend', keepCamera);
 			// Now, not in the effect: the map is removed right after this returns.
 			unmountTools();
 			mapUp = null;
+			darkening = null;
+			dark.destroy();
 			pageCleanup?.();
 			viewportManager?.destroy();
 			viewportManager = null;
@@ -687,7 +703,7 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
-	background={mapBackground ?? enabledTools.find((t) => t.mapBackground)?.mapBackground}
+	background={mapBackground ?? (darkLevel > 0 ? darkBackdrop(darkLevel) : undefined)}
 	buildings3d={buildings3d && enabledTools.every((t) => t.buildings3d !== false)}
 >
 	{#snippet overlay(m)}

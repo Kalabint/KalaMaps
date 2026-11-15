@@ -8,7 +8,6 @@
  * map engine covers pan, tilt and zoom as it does for the basemap.
  */
 import maplibregl from 'maplibre-gl';
-import { FOG_DEFAULTS, veilPaint } from '$lib/utils/fogLayer';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
 import { RAMPS, entriesFromHist, tileMargin, type Ramp } from '$lib/utils/heatColor';
@@ -24,7 +23,7 @@ export type HeatTuning = HeatSettings & {
 	/** Per anchor zoom: line half-width on the count raster, px; a line is 2 * width + 1 px wide. */
 	width: number[];
 	ramp: Ramp;
-	/** Darkening over the basemap, 0..1. */
+	/** Darkening over the basemap, 0..1: the tool's request to the map's darkening (darkening.ts). */
 	dim: number;
 };
 /** The main raster zooms the per-zoom values are set at, finest first (z20 is the Z_MAX row). */
@@ -110,8 +109,6 @@ export interface HeatStatus {
 }
 const SRC = 'trackheat';
 const PROTOCOL = 'trackheat';
-/** The dim over the basemap: the fog page's veil at the tuning's dim. */
-export const DIM = 'trackheat-dim';
 /**
  * Block edge in raster pixels, and the map tile's size: block (zr, bx, by) is
  * the tile z=zr, x=bx, y=by of the standard grid. The map engine asks for the
@@ -195,7 +192,7 @@ export interface Heat {
 	/** The devices and range drawn; no devices removes the heat layer. */
 	set(devices: DeviceRef[], from: Date, to: Date): void;
 	tune(s: HeatTuning): void;
-	/** Removes the protocol, workers, fetches, the dim, the heat layer and its source. */
+	/** Removes the protocol, workers, fetches, the heat layer and its source. */
 	destroy(): void;
 }
 
@@ -248,7 +245,7 @@ function emptyTile(): Promise<ArrayBuffer> {
 }
 
 /**
- * Puts the heatmap on a map. The dim and the protocol go in as soon as the
+ * Puts the heatmap on a map. The protocol goes in as soon as the
  * style takes a layer: at once, else on style.load (isStyleLoaded is also false
  * while any tile arrives). `set` and `tune` before that are kept and applied
  * then. Blocks are cached for as long as it is mounted, not cleared when
@@ -841,9 +838,6 @@ export function mountHeat(
 		showRender(r);
 	}
 
-	const dimPaint = () =>
-		veilPaint({ ...FOG_DEFAULTS, veil: s.dim }) as maplibregl.BackgroundLayerSpecification['paint'];
-
 	// The tiles follow the map by themselves: a move needs only the readouts.
 	const onMove = () => {
 		const z = Math.round(m.getZoom() * 100) / 100;
@@ -856,11 +850,7 @@ export function mountHeat(
 
 	const ready = () => {
 		if (up || gone) return;
-		try {
-			m.addLayer({ id: DIM, type: 'background', paint: dimPaint() });
-		} catch {
-			return; // "Style is not done loading": style.load calls again
-		}
+		if (!m.getStyle()) return; // not done loading: style.load calls again
 		m.off('style.load', ready);
 		up = true;
 		workers = Array.from({ length: POOL }, () => {
@@ -887,7 +877,6 @@ export function mountHeat(
 		tune(next) {
 			s = next;
 			scheduleRender();
-			if (up) for (const [k, v] of Object.entries(dimPaint() ?? {})) m.setPaintProperty(DIM, k, v);
 		},
 		destroy() {
 			gone = true;
@@ -898,7 +887,6 @@ export function mountHeat(
 			if (timer) clearTimeout(timer);
 			// The map cancels its own tile requests with the source, then the protocol goes.
 			removeSource();
-			if (m.getLayer(DIM)) m.removeLayer(DIM);
 			maplibregl.removeProtocol(PROTOCOL);
 			for (const f of fetches.values()) f.ctrl.abort();
 			fetches.clear();

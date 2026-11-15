@@ -12,8 +12,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { LayerExtension } from '@deck.gl/core';
 import { MVTLayer } from '@deck.gl/geo-layers';
-
-export const FADE = { ms: 400 };
+import { FADE, fadeAlpha } from '$lib/utils/fade';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
@@ -44,7 +43,7 @@ export class TileFadeExtension extends LayerExtension {
 			fade.begin();
 			const age = fade.start ? performance.now() - fade.start : 0;
 			if (!fade.start || age < FADE.ms + TAIL_MS) this.setNeedsRedraw();
-			alpha = Math.min(1, Math.max(0, age / FADE.ms));
+			alpha = fadeAlpha(age);
 		}
 		this.setShaderModuleProps({ tileFade: { alpha } });
 	}

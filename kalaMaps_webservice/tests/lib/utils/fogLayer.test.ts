@@ -1,11 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { FADE } from '$lib/utils/fade';
+import { DARKEN, mountDarkening } from '$lib/utils/darkening';
 import {
 	FOG_DEFAULTS,
-	VEIL,
 	fogPaint,
 	mountFog,
-	veilBackdrop,
-	veilPaint
 } from '$lib/utils/fogLayer';
 import { dayLabel } from '$lib/utils/dayLabel';
 import { fakeMap } from './fakeMap';
@@ -38,20 +37,6 @@ describe('fogPaint', () => {
 	});
 });
 
-describe('veil', () => {
-	it('paints the zero-density colour at the veil opacity', () => {
-		expect(veilPaint({ ...FOG_DEFAULTS, veil: 0.6 })).toEqual({
-			'background-color': 'rgb(12, 14, 22)',
-			'background-opacity': 0.6
-		});
-	});
-
-	it('composites the veil over the basemap background for the map container', () => {
-		expect(veilBackdrop({ ...FOG_DEFAULTS, veil: 0.75 })).toBe('rgb(71, 72, 77)');
-		expect(veilBackdrop({ ...FOG_DEFAULTS, veil: 0 })).toBe('rgb(248, 244, 240)');
-	});
-});
-
 describe('dayLabel', () => {
 	it('is dd.mm.yyyy in local time', () => {
 		expect(dayLabel(new Date(2026, 8, 3, 23, 59))).toBe('03.09.2026');
@@ -59,37 +44,74 @@ describe('dayLabel', () => {
 });
 
 describe('mountFog', () => {
-	it('puts the veil on a loaded style and removes everything on destroy', () => {
-		const f = fakeMap(true);
-		const fog = mountFog(f.map, FOG_DEFAULTS);
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	function mount(styleLoaded: boolean, veil = FOG_DEFAULTS.veil) {
+		const f = fakeMap(styleLoaded);
+		const dark = mountDarkening(f.map);
+		dark.set(veil);
+		const fog = mountFog(f.map, { ...FOG_DEFAULTS, veil }, dark);
+		return { f, dark, fog };
+	}
+
+	it('waits for the fade, covers the shared layer with its heatmap, removes only its own', () => {
+		const { f, dark, fog } = mount(true);
 		fog.set('http://h/tiles/{z}/{x}/{y}');
-		expect([...f.layers.keys()]).toEqual([VEIL, 'fog-1']);
+		expect([...f.layers.keys()]).toEqual([DARKEN]);
+		vi.advanceTimersByTime(FADE.ms);
+		expect([...f.layers.keys()]).toEqual([DARKEN, 'fog-1']);
 		fog.destroy();
-		expect(f.layers.size).toBe(0);
+		expect([...f.layers.keys()]).toEqual([DARKEN]);
 		expect(f.sources.size).toBe(0);
+		dark.destroy();
+		expect(f.layers.size).toBe(0);
 		expect(f.listeners()).toBe(0);
 	});
 
-	it('waits for the style, then applies the URL and paint set meanwhile', () => {
-		const f = fakeMap(false);
-		const fog = mountFog(f.map, FOG_DEFAULTS);
+	it('paints the shared level, not its own, when another tool is darker', () => {
+		const { f, dark, fog } = mount(true, 0.5);
 		fog.set('http://h/a');
-		fog.paint({ ...FOG_DEFAULTS, veil: 0.5 });
+		vi.advanceTimersByTime(FADE.ms);
+		const stop = () => (f.layers.get('fog-1')!['heatmap-color'] as unknown[])[4];
+		expect(stop()).toBe('rgba(12, 14, 22, 0.5)');
+		dark.set(0.9);
+		expect(stop()).toBe('rgba(12, 14, 22, 0.9)');
+		fog.paint({ ...FOG_DEFAULTS, veil: 0.2 });
+		expect(stop()).toBe('rgba(12, 14, 22, 0.9)');
+		fog.destroy();
+		dark.destroy();
+	});
+
+	it('waits for the style, then applies the URL set meanwhile', () => {
+		const { f, dark, fog } = mount(false);
+		fog.set('http://h/a');
 		expect(f.layers.size).toBe(0);
 		f.fire('style.load');
-		expect(f.layers.get(VEIL)!['background-opacity']).toBe(0.5);
+		vi.advanceTimersByTime(FADE.ms);
+		expect(f.layers.has(DARKEN)).toBe(true);
 		expect(f.layers.has('fog-1')).toBe(true);
 		// A later style.load does not add a second set.
 		f.fire('style.load');
-		expect([...f.layers.keys()]).toEqual([VEIL, 'fog-1']);
-		fog.paint({ ...FOG_DEFAULTS, veil: 0.3 });
-		expect(f.layers.get(VEIL)!['background-opacity']).toBe(0.3);
+		expect([...f.layers.keys()]).toEqual([DARKEN, 'fog-1']);
+		fog.destroy();
+		dark.destroy();
+	});
+
+	it('destroyed during the fade, never adds the heatmap', () => {
+		const { f, dark, fog } = mount(true);
+		fog.set('http://h/a');
+		fog.destroy();
+		vi.advanceTimersByTime(FADE.ms);
+		expect([...f.layers.keys()]).toEqual([DARKEN]);
+		expect(f.sources.size).toBe(0);
+		dark.destroy();
 	});
 
 	it('destroyed before the style loads, adds nothing', () => {
-		const f = fakeMap(false);
-		const fog = mountFog(f.map, FOG_DEFAULTS);
+		const { f, dark, fog } = mount(false);
 		fog.destroy();
+		dark.destroy();
 		f.fire('style.load');
 		expect(f.layers.size).toBe(0);
 		expect(f.listeners()).toBe(0);
