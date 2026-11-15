@@ -23,8 +23,7 @@
 		pointRoutePath,
 		pointRouteStats,
 		selectPointRoute,
-		type PointRouteStats,
-		type TrackPoint
+		createDriveFramer
 	} from '$lib/stores/pointRoute';
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 
@@ -135,23 +134,8 @@
 		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000));
 	});
 
-	// Framed once per drive, when both the trip and the camera are there, in
-	// whichever order they arrive.
-	let framed: PointRouteStats | null = null;
-	$: if (driveOpen && viewport && $pointRouteStats && $pointRouteStats !== framed) {
-		framed = $pointRouteStats;
-		frameDrive(viewport, $pointRoutePath);
-	}
-
-	function frameDrive(vm: ViewportManager, path: TrackPoint[]): void {
-		if (path.length < 2) return;
-		const lngs = path.map((p) => p.lng);
-		const lats = path.map((p) => p.lat);
-		vm.fitBounds([
-			[Math.min(...lngs), Math.min(...lats)],
-			[Math.max(...lngs), Math.max(...lats)]
-		]);
-	}
+	const frameDrive = createDriveFramer();
+	$: if (driveOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;

@@ -23,6 +23,7 @@
 	} from '$lib/stores/shared';
 	import {
 		clearPointRoute,
+		createDriveFramer,
 		pointRoutePath,
 		pointRouteStats,
 		selectPointRoute,
@@ -790,6 +791,11 @@
 		drawChart();
 	}
 
+	// Only a trip opened from a link is framed; one picked on the map is in view.
+	let linkedOpen = false;
+	const frameDrive = createDriveFramer();
+	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
+
 	onMount(() => {
 		// A trip named in the URL is a deliberate arrival: load it before anything
 		// else can claim the source. /extent resolves the trip around an instant, so
@@ -807,12 +813,14 @@
 				(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
 			);
 		setSrc(q.src === 'route' ? 'route' : 'device', false);
-		if (link?.window)
+		if (link?.window) {
+			linkedOpen = true;
 			void selectPointRoute(
 				link.device.deviceId,
 				link.device.serverId,
 				Math.round(link.window.at / 1000)
 			);
+		}
 		mounted = true;
 		writeUrl();
 		// The live source reads $LiveData, which is only fed while the socket is up.

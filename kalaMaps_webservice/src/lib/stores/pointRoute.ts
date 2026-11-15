@@ -29,6 +29,7 @@ import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 
 export type { TrackPoint };
 import type { TripQuality } from '$lib/utils/tripQuality';
+import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 
 export type PointRouteStats = {
 	deviceId: number;
@@ -150,4 +151,34 @@ export async function selectPointRoute(
 			pointRouteLoading.set(false);
 		}
 	}
+}
+
+/**
+ * Framing for a trip opened from a link (TripLinks): the drive was asked for, so
+ * its bounds become the camera, through the ViewportManager. A trip the user
+ * clicked on the map is already in view and is never framed. The returned
+ * function frames once, the first time the trip and the viewport are both there,
+ * in whichever order they arrive; call it from a reactive statement.
+ *
+ * The fit waits for the canvas to stop resizing (the band mounts with the trip),
+ * and is the map canvas's: MapShell shrinks the canvas by the panel (left)
+ * and the band (bottom), so the ViewportManager's uniform padding already lands
+ * the trip in the visible part.
+ */
+export function createDriveFramer(): (
+	vm: ViewportManager | null,
+	stats: PointRouteStats | null,
+	path: TrackPoint[]
+) => void {
+	let done = false;
+	return (vm, stats, path) => {
+		if (done || !vm || !stats || path.length < 2) return;
+		done = true;
+		const lngs = path.map((p) => p.lng);
+		const lats = path.map((p) => p.lat);
+		vm.fitBoundsSettled([
+			[Math.min(...lngs), Math.min(...lats)],
+			[Math.max(...lngs), Math.max(...lats)]
+		]);
+	};
 }
