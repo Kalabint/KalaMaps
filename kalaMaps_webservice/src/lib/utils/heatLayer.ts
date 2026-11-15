@@ -11,7 +11,7 @@ import maplibregl from 'maplibre-gl';
 import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { cacheableRange } from '$lib/utils/cacheRange';
-import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
+import { BLOCK_PX, HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
 import { RAMPS, entriesFromTop, tileMargin, type Ramp } from '$lib/utils/heatColor';
 import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
 
@@ -109,9 +109,18 @@ const PROTOCOL = 'trackheat';
  * tiles its frustum needs (pan, tilt, zoom) like for any other raster source;
  * a custom protocol builds each from its block and the 8 around it.
  */
-const BLOCK = 512;
+const BLOCK = BLOCK_PX;
 /** A browser's connections per host. */
 const CONCURRENCY = 6;
+/**
+ * The order block fetches go in: a preview's block first (a tile's first picture
+ * at its own zoom, where the map otherwise shows a lower zoom's tile stretched),
+ * then a tile's own window (its full picture), then the colour-scale blocks, which
+ * only settle the colours. With the windows first, the previews waited behind all
+ * of them: cold, on a phone at z16 in a dense area, the first tile at the
+ * view's own zoom came at 9.0 s and the last at 20.0 s.
+ */
+const FETCH_FIRST = { preview: 0, window: 1, scale: 2 };
 /** A failed block is asked for this often (not for a 4xx) before the tile fails. */
 const FETCH_TRIES = 3;
 /**
@@ -167,6 +176,8 @@ interface Fetch {
 	/** Tiles waiting for it: it is cancelled when none is. */
 	waiters: number;
 	started: boolean;
+	/** Its place in the queue (FETCH_FIRST): lower goes first. */
+	prio: number;
 	promise: Promise<ArrayBuffer>;
 	resolve: (b: ArrayBuffer) => void;
 	reject: (e: unknown) => void;
@@ -367,7 +378,8 @@ export function mountHeat(
 	/**
 	 * One block's deflated counts, from the cache or fetched (shared by every tile
 	 * that needs it); null off the world. With a margin the window is that many
-	 * px bigger on every side: a tile's own read.
+	 * px bigger on every side: a tile's own read. `prio` orders the queue
+	 * (FETCH_FIRST).
 	 */
 	function getBlock(
 		r: Render,
@@ -376,7 +388,8 @@ export function mountHeat(
 		bx: number,
 		by: number,
 		signal: AbortSignal,
-		margin = 0
+		margin = 0,
+		prio = margin ? FETCH_FIRST.window : FETCH_FIRST.scale
 	): Promise<ArrayBuffer | null> {
 		const n = 2 ** zr;
 		if (bx < 0 || by < 0 || bx >= n || by >= n) return Promise.resolve(null);
@@ -405,18 +418,28 @@ export function mountHeat(
 				ctrl: new AbortController(),
 				waiters: 0,
 				started: false,
+				prio,
 				promise,
 				resolve,
 				reject
 			};
 			fetches.set(key, f);
-			// A tile's own window (the one with a margin) is what shows: it goes ahead
-			// of the colour-scale blocks, which only settle the colours.
-			if (margin) fetchQueue.unshift(f);
-			else fetchQueue.push(f);
+			enqueue(f);
 			pumpFetches();
+		} else if (!f.started && prio < f.prio) {
+			// A colour-scale block a preview now waits for moves up.
+			fetchQueue = fetchQueue.filter((x) => x !== f);
+			f.prio = prio;
+			enqueue(f);
 		}
 		return waitFor(f, signal);
+	}
+
+	/** Into the queue behind the fetches of its priority or a lower one. */
+	function enqueue(f: Fetch): void {
+		const i = fetchQueue.findIndex((x) => x.prio > f.prio);
+		if (i < 0) fetchQueue.push(f);
+		else fetchQueue.splice(i, 0, f);
 	}
 
 	function waitFor(f: Fetch, signal: AbortSignal): Promise<ArrayBuffer> {
@@ -596,7 +619,7 @@ export function mountHeat(
 		if (t[5]) {
 			startAhead(url.slice(0, -4));
 			const [block, top] = await Promise.all([
-				getBlock(r, z, histTier(tier), x, y, signal),
+				getBlock(r, z, histTier(tier), x, y, signal, 0, FETCH_FIRST.preview),
 				topFor(r, z, tier, x, y, signal)
 			]);
 			if (signal.aborted) throw abortError();
