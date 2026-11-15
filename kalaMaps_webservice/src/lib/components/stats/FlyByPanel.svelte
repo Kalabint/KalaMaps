@@ -531,8 +531,10 @@
 			hoverKm = null;
 			return;
 		}
+		pointerX = e.clientX;
 		hoverKm = kmAt(e, scrubbing);
 		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
+		if (scrubbing) wakeEdge();
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
 		hoverV = w < 0 || w > 1 ? null : topKmh * (1 - w);
 	}
@@ -593,6 +595,70 @@
 
 	let scrubbing = false;
 
+	// ── Edge scroll ──────────────────────────────────────────────────────────
+	// Scrubbing a zoomed chart with the pointer at or past the plot's left/right
+	// edge scrolls `view` that way, so a long trip can be followed without letting
+	// go. Same guard as the drag pan: a zoom window, and no device owning the window.
+	/** The pointer this close to an edge, px inside it, already scrolls. */
+	const EDGE_ZONE_PX = 12;
+	/** Cap on how far past the zone counts, in zones. */
+	const EDGE_OVER_MAX = 6;
+	/** Windows per second at the edge itself; grows linearly with the distance past the zone start. */
+	const EDGE_RATE = 0.25;
+	let pointerX = 0;
+	let edgeRaf = 0;
+	let edgeLast = 0;
+
+	/** Signed scroll in windows per second for a pointer `d` px from the plot's left edge. */
+	function edgeRate(d: number, pw: number): number {
+		const over = (v: number) => Math.min(EDGE_OVER_MAX, (EDGE_ZONE_PX - v) / EDGE_ZONE_PX);
+		if (d < EDGE_ZONE_PX) return -EDGE_RATE * over(d);
+		if (d > pw - EDGE_ZONE_PX) return EDGE_RATE * over(pw - d);
+		return 0;
+	}
+
+	function wakeEdge() {
+		if (!edgeRaf && scrubbing && view && positionKm == null)
+			edgeRaf = requestAnimationFrame(edgeFrame);
+	}
+
+	function edgeFrame(ts: number) {
+		edgeRaf = 0;
+		const dt = edgeLast ? Math.min(0.1, (ts - edgeLast) / 1000) : 0;
+		edgeLast = ts;
+		if (!canvas || !corridor || !scrubbing || !view || positionKm != null) {
+			edgeLast = 0;
+			return;
+		}
+		const r = canvas.getBoundingClientRect();
+		const pw = r.width - ML - MR;
+		const d = pointerX - r.left - ML;
+		const rate = edgeRate(d, pw);
+		if (!rate) {
+			edgeLast = 0;
+			return;
+		}
+		const [a, b] = view;
+		const dkm = rate * dt * (b - a);
+		const next = clampView(a + dkm, b + dkm);
+		if (next && (next[0] !== a || next[1] !== b)) {
+			view = next;
+			// The drawn window eases toward `view`; the pick follows the target, not the lag.
+			const u = Math.max(0, Math.min(1, d / pw));
+			hoverKm = next[0] + u * (next[1] - next[0]);
+			onpick?.(hoverKm, false);
+		}
+		edgeRaf = requestAnimationFrame(edgeFrame);
+	}
+
+	function endPointer() {
+		drag = null;
+		scrubbing = false;
+		edgeLast = 0;
+		if (edgeRaf) cancelAnimationFrame(edgeRaf);
+		edgeRaf = 0;
+	}
+
 	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
 	function kmAt(e: PointerEvent, clamp = false): number | null {
 		if (!canvas) return null;
@@ -607,6 +673,7 @@
 			const km = kmAt(e);
 			if (km == null) return;
 			scrubbing = true;
+			pointerX = e.clientX;
 			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 			onpick(km, true);
 			return;
@@ -626,6 +693,7 @@
 	});
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf);
+		if (edgeRaf) cancelAnimationFrame(edgeRaf);
 		resize?.disconnect();
 	});
 
@@ -695,8 +763,8 @@
 		on:pointermove={onMove}
 		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
 		on:pointerdown={onDown}
-		on:pointerup={() => ((drag = null), (scrubbing = false))}
-		on:pointercancel={() => ((drag = null), (scrubbing = false))}
+		on:pointerup={endPointer}
+		on:pointercancel={endPointer}
 		on:wheel|nonpassive={onWheel}
 		on:dblclick={() => (view = null)}
 	></canvas>
