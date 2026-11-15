@@ -265,7 +265,7 @@ All session-gated in `src/hooks.server.ts`: a request under `/api/` without a va
 
 ### Heat
 
-**Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs `/statistics/heat`. Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). One window per view, not tiles: each window reads its own margin.
+**Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs the Heatmap overlay on `/map` (`src/lib/utils/heatLayer.ts`). Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). The overlay asks for 512 px blocks; a map tile is drawn from its own block, read with a margin, and the colour scales of the blocks around it.
 
 **Auth:** Session + `authorizeDevices()`. Differs from MVT in how `device_ids` resolves: only `serverId:deviceId` tokens count, bare ids are dropped, tokens outside the grant are silently dropped, and an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". A non-empty value with no parseable token → 401 (not 400).
 

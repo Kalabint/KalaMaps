@@ -1,5 +1,5 @@
 /**
- * /statistics/heat: renders one map tile off the main thread. A tile is the
+ * The Heatmap overlay (heatLayer.ts): renders one map tile off the main thread. A tile is the
  * 512 px block of the same (z, x, y) on the global grid, read with a margin of
  * a few pixels (capped crossings, line width, blur reach over the edge, so tile
  * edges do not show). Colours: each tile has its own log scale up to the top

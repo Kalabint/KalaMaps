@@ -1,5 +1,5 @@
 /**
- * /statistics/heat: the track heatmap pipeline (after Robb 2017,
+ * The Heatmap overlay (heatLayer.ts): the track heatmap pipeline (after Robb 2017,
  * "Building the Global Heatmap"), steps 1-3 server-side per tile; 4-5 run on
  * the client over the assembled view (lib/utils/heatColor.ts).
  *

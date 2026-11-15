@@ -1,5 +1,5 @@
 /**
- * What /statistics/heat and /api/heat share: the server-side tuning and the
+ * What the Heatmap overlay (heatLayer.ts) and /api/heat share: the server-side tuning and the
  * global Web Mercator pixel grid the heat tiles sit on.
  */
 

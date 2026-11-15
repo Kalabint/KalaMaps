@@ -17,9 +17,13 @@ const BASELINE = path.join(__dirname, 'map_layers.baseline.json');
 /** The track cloud's deck layer (buildTrackPointsConfig). */
 const CLOUD = 'device-tracks-mvt';
 const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
-const FOG_BOX = '.layers-panel [data-layer="fog"] input';
-/** Fog of war's MapLibre veil (fogLayer.ts VEIL). */
-const VEIL = 'fog-veil';
+/**
+ * The overlays: their row, the MapLibre layer that marks them on, the prefix
+ * of their style layers, their controls, and the page each replaced.
+ */
+const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-veil', prefix: 'fog-', controls: '.fog-tuner', old: '/statistics/fog' };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: 'trackheat-dim', prefix: 'trackheat', controls: '.heat-controls', old: '/statistics/heat' };
+const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 
 /** In the page: the map's layers and sources. */
 function readMap() {
@@ -159,94 +163,185 @@ async function tracksRow(page, check, id) {
 	}
 }
 
-const fogLayers = () =>
-	window.__kalaMap.getStyle().layers.filter((l) => l.id.startsWith('fog-')).map((l) => l.id);
+/** In the page: the ids of the style layers whose id starts with prefix. */
+const toolLayers = (prefix) =>
+	window.__kalaMap.getStyle().layers.filter((l) => l.id.startsWith(prefix)).map((l) => l.id);
 
-/** Fog of war row: ten rounds leave the style as it was; layers=, reload, and with Tracks on too. */
-async function fogRow(page, check, id) {
+/** Opens /map at the device's newest drive's start, zoom 13, flat, once the camera rests; false without a drive. */
+async function openAtDrive(page, check, id, layers) {
 	const d = await newestDrive(page, id);
 	const ends = d && (await tripEnds(page, d));
-	if (!check(!!ends, `device ${id}: a drive to stand on`)) return;
+	if (!check(!!ends, `device ${id}: a drive to stand on`)) return false;
 	const at = ends.first;
-	await openMap(page, `longitude=${at.lng}&latitude=${at.lat}&zoom=13&pitch=0&bearing=0`);
+	const q = `longitude=${at.lng}&latitude=${at.lat}&zoom=13&pitch=0&bearing=0`;
+	await openMap(page, layers ? `${q}&layers=${layers}` : q);
 	await cameraSettled(page);
+	return true;
+}
+
+async function openLayersPanel(page) {
+	await page.click('[aria-label="Toggle layers"]');
+	await page.waitForSelector(TRACKS_BOX);
+}
+
+/** An overlay's row: ten rounds leave the style as it was; layers=, reload, and with Tracks on too. */
+async function overlayRow(page, check, id, t) {
+	const box = boxOf(t);
+	if (!(await openAtDrive(page, check, id))) return;
 	const cam0 = await page.evaluate(camera);
 	const map0 = await page.evaluate(readMap);
-	await page.click('[aria-label="Toggle layers"]');
-	await page.waitForSelector(FOG_BOX);
+	await openLayersPanel(page);
 
 	let bad = null;
 	for (let round = 1; round <= 10 && !bad; round++) {
 		for (const on of [true, false]) {
-			await page.click(FOG_BOX);
+			await page.click(box);
 			const t0 = Date.now();
-			if (on) await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, VEIL).catch(() => {});
+			if (on) await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, t.mark).catch(() => {});
 			else await sleep(500);
-			const veil = (await page.evaluate(fogLayers)).includes(VEIL);
-			if (on && Date.now() - t0 > 2000) console.log(`     veil took ${Date.now() - t0} ms (round ${round})`);
+			const marked = (await page.evaluate(toolLayers, t.prefix)).includes(t.mark);
+			if (on && Date.now() - t0 > 2000) console.log(`     ${t.mark} took ${Date.now() - t0} ms (round ${round})`);
 			const param = await layersParam(page);
-			if (veil !== on || param !== (on ? 'fog,tracks' : null))
-				bad = `round ${round} ${on ? 'on' : 'off'}: veil ${veil ? 'there' : 'gone'}, layers=${param}`;
+			if (marked !== on || param !== (on ? `${t.name},tracks` : null))
+				bad = `round ${round} ${on ? 'on' : 'off'}: ${t.mark} ${marked ? 'there' : 'gone'}, layers=${param}`;
 		}
 	}
-	check(!bad, `device ${id}: ten rounds on and off, the veil and layers= follow the row`, bad ?? '');
+	check(!bad, `device ${id}: ${t.label}, ten rounds on and off, ${t.mark} and layers= follow the row`, bad ?? '');
 	await cameraSettled(page);
-	check(same(await page.evaluate(readMap), map0), `device ${id}: layer ids, order and sources as before`);
+	check(same(await page.evaluate(readMap), map0), `device ${id}: ${t.label}, layer ids, order and sources as before`);
 	const cam1 = await page.evaluate(camera);
 	check(
 		cam1.every((v, i) => Math.abs(v - cam0[i]) < 1e-6),
-		`device ${id}: camera unmoved`,
+		`device ${id}: ${t.label}, camera unmoved`,
 		`${cam0.map((v) => v.toFixed(6))} -> ${cam1.map((v) => v.toFixed(6))}`
 	);
 
-	// On: the veil, a fog heatmap layer and the tuning under the row; the cloud still draws.
-	await page.click(FOG_BOX);
+	// On: its mark and a drawing layer, the controls under the row; the cloud still draws.
+	await page.click(box);
 	await sleep(3000);
-	const on = await page.evaluate(fogLayers);
-	check(on.includes(VEIL) && on.length > 1, `device ${id}: veil and heatmap layer while on`, on.join(' '));
+	const on = await page.evaluate(toolLayers, t.prefix);
+	check(on.includes(t.mark) && on.length > 1, `device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`, on.join(' '));
 	check(
-		(await page.$('.layers-panel [data-layer="fog"] ~ .lp-ctl .fog-tuner')) !== null,
-		`device ${id}: the tuning sits under the row`
+		(await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl ${t.controls}`)) !== null,
+		`device ${id}: ${t.label}, the controls sit under the row`
 	);
-	check((await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks and Fog of war both draw`);
+	check((await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks and ${t.label} both draw`);
 	// A reload keeps it.
 	await openMap(page);
-	await page.click('[aria-label="Toggle layers"]');
-	await page.waitForSelector(FOG_BOX);
+	await openLayersPanel(page);
 	check(
-		(await page.$eval(FOG_BOX, (el) => el.checked)) && (await page.evaluate(fogLayers)).includes(VEIL),
-		`device ${id}: a reload keeps Fog of war on`,
+		(await page.$eval(box, (el) => el.checked)) && (await page.evaluate(toolLayers, t.prefix)).includes(t.mark),
+		`device ${id}: a reload keeps ${t.label} on`,
 		`layers=${await layersParam(page)}`
 	);
 	// Either one off leaves the other.
 	await page.click(TRACKS_BOX);
 	await sleep(500);
 	check(
-		(await page.evaluate(fogLayers)).includes(VEIL) && !(await page.evaluate(deckLayerIds)).includes(CLOUD),
-		`device ${id}: Tracks off leaves the fog`
+		(await page.evaluate(toolLayers, t.prefix)).includes(t.mark) && !(await page.evaluate(deckLayerIds)).includes(CLOUD),
+		`device ${id}: Tracks off leaves ${t.label}`
 	);
 	await page.click(TRACKS_BOX);
-	await page.click(FOG_BOX);
+	await page.click(box);
 	await sleep(500);
 	check(
-		!(await page.evaluate(fogLayers)).length && (await page.evaluate(deckLayerIds)).includes(CLOUD),
-		`device ${id}: Fog of war off leaves the cloud and nothing of the fog`
+		!(await page.evaluate(toolLayers, t.prefix)).length && (await page.evaluate(deckLayerIds)).includes(CLOUD),
+		`device ${id}: ${t.label} off leaves the cloud and nothing of it`
 	);
 }
 
-/** The old route is gone: 404, and not in the Statistics list. */
-async function fogRouteGone(page, check) {
-	const status = await page.evaluate(async () => (await fetch('/statistics/fog')).status);
-	check(status === 404, '/statistics/fog answers 404', String(status));
+/** Heatmap, Fog of war and Tracks on together; each one switched off leaves the other two. */
+async function threeOn(page, check, id) {
+	if (!(await openAtDrive(page, check, id, 'fog,heat,tracks'))) return;
+	await openLayersPanel(page);
+	await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, 'trackheat').catch(() => {});
+	const state = () =>
+		page.evaluate(
+			(fog, heat, cloud) => {
+				const ids = window.__kalaMap.getStyle().layers.map((l) => l.id);
+				const overlay = window.__kalaMap._controls.find((c) => c._deck);
+				const deck = overlay ? overlay._deck.props.layers.map((l) => l.id) : [];
+				return {
+					fog: ids.includes(fog) && ids.some((i) => i.startsWith('fog-') && i !== fog),
+					heat: ids.includes(heat) && ids.includes('trackheat'),
+					tracks: deck.includes(cloud)
+				};
+			},
+			FOG.mark,
+			HEAT.mark,
+			CLOUD
+		);
+	const all = await state();
+	check(all.fog && all.heat && all.tracks, `device ${id}: Heatmap, Fog of war and Tracks all draw`, JSON.stringify(all));
+	for (const [name, sel] of [
+		['fog', boxOf(FOG)],
+		['heat', boxOf(HEAT)],
+		['tracks', TRACKS_BOX]
+	]) {
+		await page.click(sel);
+		await sleep(800);
+		const s = await state();
+		const others = Object.entries(s).filter(([k]) => k !== name);
+		check(
+			!s[name] && others.every(([, v]) => v),
+			`device ${id}: ${name} off leaves the other two`,
+			JSON.stringify(s)
+		);
+		await page.click(sel);
+		await sleep(800);
+	}
+}
+
+/** After Heatmap is switched off, panning sends no /api/heat request; while on, it does. */
+async function heatQuietWhenOff(page, check, id) {
+	if (!(await openAtDrive(page, check, id, 'heat,tracks'))) return;
+	await openLayersPanel(page);
+	const seen = [];
+	const onRequest = (r) => r.url().includes('/api/heat') && seen.push(r.url());
+	page.on('request', onRequest);
+	const pan = async () => {
+		for (const dx of [600, -600, 0, 0]) {
+			await page.evaluate((x, y) => window.__kalaMap.panBy([x, y], { duration: 300 }), dx, dx ? 0 : 500);
+			await sleep(1500);
+		}
+	};
+	await pan();
+	const whileOn = seen.length;
+	check(whileOn > 0, `device ${id}: panning with Heatmap on asks /api/heat`, `${whileOn} requests`);
+	await page.click(boxOf(HEAT));
+	await sleep(1000);
+	seen.length = 0;
+	await pan();
+	await page.evaluate(() => window.__kalaMap.panBy([0, -1000], { duration: 300 }));
+	await sleep(2000);
+	page.off('request', onRequest);
+	check(seen.length === 0, `device ${id}: Heatmap off, panning sends no /api/heat request`, `${seen.length} requests`);
+	// The tuning panel is dev-only and not there; the colour scale and loading line are.
+	await page.click(boxOf(HEAT));
+	await page.waitForSelector('.heat-controls');
+	const ctl = await page.evaluate(() => ({
+		scale: !!document.querySelector('.heat-controls .legend-bar'),
+		loading: !!document.querySelector('.heat-controls .status-row'),
+		tuning: !!document.querySelector('.lp-ctl .lh')
+	}));
+	check(ctl.scale && ctl.loading && !ctl.tuning, `device ${id}: Heatmap controls: colour scale and loading line, no tuning`, JSON.stringify(ctl));
+}
+
+/** A moved tool's old route is gone: 404, and not in the Statistics list. */
+async function routeGone(page, check, t) {
+	const status = await page.evaluate(async (p) => (await fetch(p)).status, t.old);
+	check(status === 404, `${t.old} answers 404`, String(status));
 	await page.goto(`${BASE}/statistics`, { waitUntil: 'networkidle2', timeout: 60000 });
-	const listed = await page.evaluate(() => document.body.innerText.includes('Fog of war'));
-	check(!listed, 'Fog of war is not in the Statistics list');
+	const listed = await page.evaluate((l) => document.body.innerText.includes(l), t.label);
+	check(!listed, `${t.label} is not in the Statistics list`);
 }
 
 run(async ({ page, check }) => {
 	if (RECORD) return record(page, check);
 	await baseline(page, check);
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
-	for (const id of DEVICE_IDS) await fogRow(page, check, id);
-	await fogRouteGone(page, check);
+	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
+	for (const id of DEVICE_IDS) await threeOn(page, check, id);
+	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
+	for (const t of [FOG, HEAT]) await routeGone(page, check, t);
 });

@@ -1,5 +1,5 @@
 /**
- * /statistics/heat: line counts for one window of the global grid, as
+ * The Heatmap overlay's line counts for one window of the global grid, as
  * little-endian uint16, deflated (lib/server/heatBlocks.ts reads, caches and sums
  * them). Sent without Content-Encoding so the client keeps the compressed bytes in
  * its cache and inflates when it composes: a 512 px block is 11-60 KB deflated

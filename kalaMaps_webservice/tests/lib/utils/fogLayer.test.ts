@@ -5,10 +5,10 @@ import {
 	fogPaint,
 	mountFog,
 	veilBackdrop,
-	veilPaint,
-	type FogMap
+	veilPaint
 } from '$lib/utils/fogLayer';
 import { dayLabel } from '$lib/utils/dayLabel';
+import { fakeMap } from './fakeMap';
 
 describe('fogPaint', () => {
 	it('veils zero density and clears from clearAt up', () => {
@@ -57,40 +57,6 @@ describe('dayLabel', () => {
 		expect(dayLabel(new Date(2026, 8, 3, 23, 59))).toBe('03.09.2026');
 	});
 });
-
-/** A map that records what is on it; `styleLoaded` gates addLayer as MapLibre does. */
-function fakeMap(styleLoaded: boolean) {
-	const layers = new Map<string, Record<string, unknown>>();
-	const sources = new Set<string>();
-	const handlers = new Map<string, (() => void)[]>();
-	const map = {
-		addSource: (id: string) => sources.add(id),
-		removeSource: (id: string) => sources.delete(id),
-		getSource: (id: string) => sources.has(id) || undefined,
-		addLayer: (spec: { id: string; paint: Record<string, unknown> }) => {
-			if (!styleLoaded) throw new Error('Style is not done loading');
-			layers.set(spec.id, { ...spec.paint });
-		},
-		removeLayer: (id: string) => layers.delete(id),
-		getLayer: (id: string) => layers.get(id),
-		setPaintProperty: (id: string, k: string, v: unknown) => (layers.get(id)![k] = v),
-		setLayoutProperty: () => {},
-		isSourceLoaded: () => false,
-		on: (ev: string, fn: () => void) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
-		off: (ev: string, fn: () => void) =>
-			handlers.set(ev, (handlers.get(ev) ?? []).filter((h) => h !== fn))
-	};
-	return {
-		map: map as unknown as FogMap,
-		layers,
-		sources,
-		fire(ev: string) {
-			if (ev === 'style.load') styleLoaded = true;
-			for (const fn of [...(handlers.get(ev) ?? [])]) fn();
-		},
-		listeners: () => [...handlers.values()].reduce((n, l) => n + l.length, 0)
-	};
-}
 
 describe('mountFog', () => {
 	it('puts the veil on a loaded style and removes everything on destroy', () => {
