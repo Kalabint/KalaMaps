@@ -347,16 +347,23 @@
 					<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
 				</div>
 				{#each g.drives as d (d.startedAt)}
-					<button class="row" class:open={open === d.startedAt} onclick={() => toggle(d)}>
-						<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span>
-						<span>{fmtDuration(d.durationS)}</span>
-						<span class="km">{fmtDistance(d.distanceM)}</span>
-						<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
-					</button>
-					{#if open === d.startedAt && selectedRef}
+					{@const isOpen = open === d.startedAt && selectedRef}
+					<!-- Links beside the button, not in it: an <a> may not sit inside a <button>. -->
+					<div class="rowline" class:open={isOpen}>
+						<button class="row" class:open={open === d.startedAt} onclick={() => toggle(d)}>
+							<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span
+							>
+							<span>{fmtDuration(d.durationS)}</span>
+							<span class="km">{fmtDistance(d.distanceM)}</span>
+							<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
+						</button>
+						{#if isOpen}
+							<TripLinks trip={{ ...selectedRef, from: d.startedAt, to: d.endedAt }} />
+						{/if}
+					</div>
+					{#if isOpen}
 						{@const t = { ...selectedRef, from: d.startedAt, to: d.endedAt }}
 						<div class="detail">
-							<TripLinks trip={t} />
 							{#if compare.has(d.startedAt)}
 								{@const c = compare.get(d.startedAt)}
 								<p class="cmp">
@@ -487,12 +494,24 @@
 		font-size: 13px;
 		font-weight: 600;
 	}
+	.rowline {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding-right: 8px;
+		border-radius: 6px;
+	}
+	.rowline:hover,
+	.rowline.open {
+		background: #2b2b2b;
+	}
 	.row {
 		display: grid;
-		grid-template-columns: 7.5em 5em 5.5em 1fr;
+		grid-template-columns: 12.5em 5em 5.5em 1fr;
 		align-items: baseline;
 		gap: 8px;
-		width: 100%;
+		flex: 1;
+		min-width: 0;
 		padding: 7px 6px;
 		background: none;
 		border: none;
@@ -503,9 +522,8 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.row:hover,
-	.row.open {
-		background: #2b2b2b;
+	.when {
+		white-space: nowrap;
 	}
 	.km {
 		font-weight: 600;

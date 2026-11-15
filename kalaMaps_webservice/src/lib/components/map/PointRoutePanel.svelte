@@ -116,6 +116,7 @@
 		>
 			<span class="material-icons">route</span>
 			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
+			{#if stats}<TripLinks trip={stats} />{/if}
 			{#if expandable && stats}
 				<button
 					class="pr-act"
@@ -134,7 +135,6 @@
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if stats}
-			<TripLinks trip={stats} />
 			{#if short}
 				<div class="pr-line">
 					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max

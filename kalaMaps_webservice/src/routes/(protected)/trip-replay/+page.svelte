@@ -635,6 +635,7 @@
 					<span class="material-icons">play_circle</span>
 				</button>
 				<span class="sidebar-title">Trip Replay</span>
+				{#if loaded}<TripLinks trip={loaded} />{/if}
 				<button
 					class="panel-btn"
 					class:active={fupostaOpen}
@@ -680,7 +681,6 @@
 				{/if}
 
 				{#if positions.length > 0}
-					{#if loaded}<TripLinks trip={loaded} />{/if}
 					<div class="stats-row">
 						<span class="stat"
 							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
