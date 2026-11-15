@@ -42,7 +42,7 @@
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
-	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { deviceRefKey } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -61,13 +61,11 @@
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
-	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
-	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import {
 		bakeStrip,
 		buildCorridor,
@@ -116,16 +114,12 @@
 	const now = new Date();
 	let t_start: Date = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
 	let t_end: Date = now;
-	$: hideDisabledPref = (data.user?.prefs ?? USER_PREFS_DEFAULTS).hideDisabledDevices;
-	$: visibleDevices = (data.authorizedDevices ?? []).filter(
-		(d) => !hideDisabledPref || $showDisabledDevices || !d.disabled
-	);
-	$: setDeviceOrder(
-		(data.authorizedDevices ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
-	);
-	$: disabledCount = hideDisabledPref
-		? (data.authorizedDevices ?? []).filter((d) => d.disabled).length
-		: 0;
+	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
+	$: ({ devices: visibleDevices, disabledCount } = listDevices(
+		data.authorizedDevices ?? [],
+		prefs,
+		$showDisabledDevices
+	));
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
@@ -221,11 +215,6 @@
 	let src: 'device' | 'route' = 'device';
 	// Phone: the controls fold to one line once something is shown.
 	let filtersOpen = true;
-	/** The rows DevicePanel shows, which its search narrows. */
-	function selectAll(e: CustomEvent<DeviceRef[]>): void {
-		selectedDevices.setAll(e.detail);
-	}
-
 	// Route mode is always picking: RouteInfoPanel's clear (the bin) turns
 	// routingMode off, which on the map ends routing but here would leave the map
 	// deaf to the next start and end.
@@ -1091,7 +1080,7 @@
 <MapWorkspace
 	devices={visibleDevices}
 	serverNames={data.serverNames ?? {}}
-	prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+	{prefs}
 	{disabledCount}
 	bind:t_start
 	bind:t_end
@@ -1140,17 +1129,14 @@
 			{#if src === 'route' && !$isMobile}<RouteInfoPanel inline />{/if}
 		</div>
 		{#if src === 'device'}
-			<TrackRange bind:t_start bind:t_end />
 			<!-- Docked edge to edge, as in the map sidebar. -->
 			<DevicePanel
 				devices={visibleDevices}
 				serverNames={data.serverNames ?? {}}
-				prefs={data.user?.prefs ?? USER_PREFS_DEFAULTS}
+				{prefs}
 				{disabledCount}
-				colorDots
-				searchable
-				on:setAll={selectAll}
-				on:setNone={() => selectedDevices.clear()}
+				bind:t_start
+				bind:t_end
 			/>
 			<!-- Phone: the trip card rides in the band. -->
 			{#if !$isMobile}<div class="cp-card">
