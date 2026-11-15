@@ -178,6 +178,10 @@ async function replayPanel(page, name) {
 		return {
 			panel: box(panel),
 			play: box(document.querySelector('.replay-panel .dock .play-btn')),
+			stats: box(document.querySelector('.replay-panel .dock .stats-row')),
+			legend: box(document.querySelector('.replay-panel .dock .legend-bar')),
+			loadInSteps: !!document.querySelector('.drives-step .load-btn'),
+			loadInDock: !!document.querySelector('.dock .load-btn'),
 			floor: Math.min(menu ? menu.top : innerHeight, innerHeight),
 			line: line
 				? { text: line.querySelector('.fl-text').textContent.replace(/\s+/g, ' ').trim(), ...box(line) }
@@ -188,7 +192,7 @@ async function replayPanel(page, name) {
 		};
 	});
 	if (!m) return [[false, 'Replay panel open', 'no .sidebar .panel-container']];
-	const { panel, play, floor, line } = m;
+	const { panel, play, floor, line, stats, legend } = m;
 	return [
 		[
 			!!play && m.scrolled === 0 && play.top >= panel.top && play.bottom <= Math.min(panel.bottom, floor),
@@ -197,6 +201,14 @@ async function replayPanel(page, name) {
 				? `play ${Math.round(play.top)}..${Math.round(play.bottom)}, panel ${Math.round(panel.top)}..${Math.round(panel.bottom)}, menu top ${Math.round(floor)}, scrolled ${m.scrolled} px`
 				: 'no play button'
 		],
+		[
+			!!stats && !!legend && stats.top >= panel.top && legend.bottom <= Math.min(panel.bottom, floor),
+			'the trip stats and speed legend are in the dock, in view unscrolled',
+			stats && legend
+				? `stats ${Math.round(stats.top)}..${Math.round(stats.bottom)}, legend to ${Math.round(legend.bottom)}, menu top ${Math.round(floor)}`
+				: 'no stats row or legend in the dock'
+		],
+		[m.loadInSteps && !m.loadInDock, 'Load Trip is in the drives step, not the dock'],
 		[m.scrollers.length === 1, 'the panel has one scrolling element', m.scrollers.join(', ')],
 		[
 			!!line && line.text.includes(name) && line.top >= panel.top && line.bottom <= floor,

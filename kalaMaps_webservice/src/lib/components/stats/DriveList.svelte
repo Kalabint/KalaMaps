@@ -16,6 +16,15 @@
 		cut: boolean;
 	}
 
+	/** One device's list as it stands, for a list that merges several. */
+	export interface DriveFeed {
+		drives: Drive[];
+		done: boolean;
+		loading: boolean;
+		err: string | null;
+		more: () => Promise<void>;
+	}
+
 	const DAY_MS = 86_400_000;
 
 	/** A day label shifted by n days (label arithmetic, so DST cannot skew it). */
@@ -23,8 +32,8 @@
 		new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
 	/** Consecutive drives of one day, with the day's metres and seconds. */
-	export function dayGroups(drives: readonly Drive[]) {
-		const out: { day: string; drives: Drive[]; m: number; s: number }[] = [];
+	export function dayGroups<T extends Drive>(drives: readonly T[]) {
+		const out: { day: string; drives: T[]; m: number; s: number }[] = [];
 		for (const d of drives) {
 			const g = out[out.length - 1];
 			if (g && g.day === d.day) {
@@ -44,10 +53,11 @@
 <script lang="ts">
 	import { tick, untrack, type Snippet } from 'svelte';
 	import { browser } from '$app/environment';
+	import DriveRows from '$lib/components/stats/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
 	import { rowAt } from '$lib/utils/urlState';
 	import { localMidnight } from '$lib/utils/pulseCurves';
-	import { clockAt, fullDate, isoLocal, longDay } from '$lib/utils/dateLabels';
+	import { fullDate, isoLocal } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 
 	let {
@@ -58,6 +68,7 @@
 		focus = null,
 		onselect,
 		onopen,
+		onstate,
 		detail
 	}: {
 		/** deviceRefKey of the device listed. */
@@ -84,6 +95,12 @@
 		onselect: (d: Drive) => void;
 		/** The list's own: focus's row (null: none), and null when a new range drops the open row. */
 		onopen?: (d: Drive | null) => void;
+		/**
+		 * Reports the list's loaded drives (newest first), whether more are to load,
+		 * the error that stopped it, and `more`, which pages one step back: what a
+		 * list merging several devices needs of this one.
+		 */
+		onstate?: (s: DriveFeed) => void;
 		detail?: Snippet<[Drive]>;
 	} = $props();
 
@@ -236,7 +253,10 @@
 		};
 	});
 
-	const groups = $derived(dayGroups(drives));
+	$effect(() => {
+		const s = { drives, done, loading, err, more: loadMore };
+		untrack(() => onstate?.(s));
+	});
 	const totalM = $derived(drives.reduce((a, d) => a + d.distanceM, 0));
 	const totalS = $derived(drives.reduce((a, d) => a + d.durationS, 0));
 </script>
@@ -263,23 +283,8 @@
 				{#if !done}· loaded so far{/if}
 			</span>
 		</div>
-		{#each groups as g (g.day)}
-			<div class="day">
-				<span>{longDay(g.day)}</span>
-				<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
-			</div>
-			{#each g.drives as d (d.startedAt)}
-				<button class="row" class:open={open === d.startedAt} onclick={() => onselect(d)}>
-					<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span>
-					<span>{fmtDuration(d.durationS)}</span>
-					<span class="km">{fmtDistance(d.distanceM)}</span>
-					<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
-				</button>
-				{#if open === d.startedAt && detail}{@render detail(d)}{/if}
-			{/each}
-		{:else}
-			{#if done && !loading}<p class="muted">No drives in this range.</p>{/if}
-		{/each}
+		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} />
+		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
 		<div bind:this={sentinel} class="sentinel">
 			{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
 			{:else if !done && timeline}
@@ -359,46 +364,6 @@
 		color: #777;
 		font-size: 12px;
 	}
-	.day {
-		display: flex;
-		justify-content: space-between;
-		gap: 8px;
-		margin: 12px 0 4px;
-		padding-bottom: 4px;
-		border-bottom: 1px solid #333;
-		font-size: 13px;
-		font-weight: 600;
-	}
-	.row {
-		display: grid;
-		grid-template-columns: 12.5em 5em 5.5em 1fr;
-		align-items: baseline;
-		gap: 8px;
-		width: 100%;
-		padding: 7px 6px;
-		background: none;
-		border: none;
-		border-radius: 6px;
-		color: #ddd;
-		font: inherit;
-		font-size: 13px;
-		text-align: left;
-		cursor: pointer;
-	}
-	.row:hover,
-	.row.open {
-		background: #2b2b2b;
-	}
-	.row.open {
-		box-shadow: inset 3px 0 #3b82f6;
-	}
-	.when {
-		white-space: nowrap;
-	}
-	.km {
-		font-weight: 600;
-		color: #fff;
-	}
 	.sentinel {
 		display: flex;
 		justify-content: center;
@@ -414,15 +379,5 @@
 		font: inherit;
 		font-size: 13px;
 		cursor: pointer;
-	}
-	/* The list's own width, not the screen's: Replay's side panel is a phone's width. */
-	@container (max-width: 560px) {
-		.row {
-			grid-template-columns: auto auto 1fr;
-			gap: 2px 10px;
-		}
-		.row .muted {
-			grid-column: 1 / -1;
-		}
 	}
 </style>

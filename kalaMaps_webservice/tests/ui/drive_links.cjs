@@ -578,7 +578,7 @@ ui.run(async ({ page, check, base }) => {
 					await page.evaluate((p) => {
 						[...document.querySelectorAll('.tr-presets button')].find((b) => b.textContent.trim() === p)?.click();
 					}, wide);
-					/** Each list's device name and its rows' labels. */
+					/** Each per-device list's device name and its rows' labels. */
 					const lists = () =>
 						page.evaluate(() =>
 							[...document.querySelectorAll('.drive-list')].map((l) => ({
@@ -586,37 +586,86 @@ ui.run(async ({ page, check, base }) => {
 								rows: [...l.querySelectorAll('.row .when')].map((e) => e.textContent.trim())
 							}))
 						);
-					await page.waitForFunction(
-						(n, l) =>
-							[...document.querySelectorAll('.drive-list')].some(
-								(x) =>
-									x.querySelector('.card-head .dev')?.textContent.includes(n) &&
-									[...x.querySelectorAll('.row .when')].some((e) => e.textContent.trim() === l)
-							),
-						{ timeout: 30000 },
-						oName,
-						oLabel
-					);
-					const ls = await lists();
+					/** The merged list's rows: start, label, the device named on the row. */
+					const merged = () =>
+						page.evaluate(() =>
+							[...document.querySelectorAll('.merged .row')].map((r) => ({
+								start: Number(r.dataset.start),
+								label: r.querySelector('.when').textContent.trim(),
+								dev: r.querySelector('.tag')?.textContent.replace(/\s+/g, ' ').trim() ?? ''
+							}))
+						);
+					const hasRow = (n, l) => (rs) => rs.some((r) => r.label === l && r.dev === n);
+					// Both devices' newest drives show; the list holds back rows until the devices
+					// that still have more have paged, so scrolling its end asks for them.
+					const deadline = Date.now() + 60000;
+					let ms = await merged();
+					while (!(hasRow(devName, label)(ms) && hasRow(oName, oLabel)(ms)) && Date.now() < deadline) {
+						await page.evaluate(() => document.querySelector('.merged .sentinel')?.scrollIntoView());
+						await ui.sleep(500);
+						ms = await merged();
+					}
 					check(
 						(await stepLine(page, '.device-panel')) === '2 devices' &&
+							hasRow(devName, label)(ms) &&
+							hasRow(oName, oLabel)(ms),
+						`${tag}: with ${oName} ticked too, the step reads "2 devices" and one list holds both devices' drives, each row naming its device`,
+						`${await stepLine(page, '.device-panel')} | ${ms.length} rows`
+					);
+					check(
+						ms.length > 1 && ms.every((r, i) => i === 0 || ms[i - 1].start >= r.start),
+						`${tag}: the merged rows run newest first`,
+						`${new Set(ms.map((r) => r.dev)).size} devices in ${ms.length} rows`
+					);
+					check(
+						await page.evaluate(
+							(n) => {
+								const dot = [...document.querySelectorAll('.merged .row .tag')]
+									.find((t) => t.textContent.includes(n))
+									?.querySelector('.dot');
+								return !!dot && getComputedStyle(dot).backgroundColor !== 'rgba(0, 0, 0, 0)';
+							},
+							oName
+						),
+						`${tag}: a row's device carries its colour dot`
+					);
+					const shown = (sel) => page.evaluate((s) => !!document.querySelector(s)?.offsetParent, sel);
+					const byTime = (on) => page.evaluate((o) => [...document.querySelectorAll('.order button')].find((b) => b.textContent.trim() === o)?.click(), on);
+					check(
+						(await shown('.merged .row')) && !(await shown('.by-device')),
+						`${tag}: by time is the default, the per-device lists not shown`
+					);
+					await byTime('By device');
+					await ui.sleep(300);
+					const ls = await lists();
+					check(
+						!(await shown('.merged .row')) &&
 							ls.length === 2 &&
-							ls.some((x) => x.name === devName) &&
-							ls.some((x) => x.name === oName),
-						`${tag}: with ${oName} ticked too, the step reads "2 devices" and each list names its device`,
-						`${await stepLine(page, '.device-panel')} | ${ls.map((x) => `${x.name}: ${x.rows.length} rows`).join(', ')}`
+							ls.some((x) => x.name === devName && x.rows.includes(label)) &&
+							ls.some((x) => x.name === oName && x.rows.includes(oLabel)),
+						`${tag}: By device shows two lists, each naming its device`,
+						ls.map((x) => `${x.name}: ${x.rows.length} rows`).join(', ')
+					);
+					await byTime('By time');
+					await ui.sleep(300);
+					check(
+						(await shown('.merged .row')) && !(await shown('.by-device')),
+						`${tag}: By time brings the merged list back`
 					);
 					const off = await page.evaluate(() => ({
 						disabled: document.querySelector('.load-btn')?.disabled,
-						hint: document.querySelector('.dock .hint')?.textContent.trim() ?? ''
+						hint: document.querySelector('.drives-step .hint')?.textContent.trim() ?? ''
 					}));
 					check(off.disabled === true && /one device/.test(off.hint), `${tag}: Load Trip is off with two devices`, off.hint);
+					check(
+						(await page.$('.drives-step .load-btn')) !== null && (await page.$('.dock .load-btn')) === null,
+						`${tag}: Load Trip sits in the drives step, not the playback dock`
+					);
 					await page.evaluate(
 						(n, l) => {
-							const list = [...document.querySelectorAll('.drive-list')].find((x) =>
-								x.querySelector('.card-head .dev')?.textContent.includes(n)
-							);
-							[...list.querySelectorAll('.row')].find((r) => r.querySelector('.when').textContent.trim() === l).click();
+							[...document.querySelectorAll('.merged .row')]
+								.find((r) => r.querySelector('.when').textContent.trim() === l && r.querySelector('.tag').textContent.includes(n))
+								.click();
 						},
 						oName,
 						oLabel
