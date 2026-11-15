@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // One drive, every page: Drives opens it from the URL, its links land on
 // /map, Replay and Route analysis on the same drive, and the card on /map links
-// back. Runs for the phone and a car, desktop viewport.
+// back; Replay's own drive list loads it from a row. Runs for the phone
+// and a car, desktop viewport.
 // Usage: node tests/ui/drive_links.cjs [base]
 const ui = require('./harness.cjs');
 
@@ -28,6 +29,34 @@ async function follow(page, scope, view, path) {
 	);
 	if (!clicked) throw new Error(`no "${view}" link in ${scope}`);
 	await page.waitForFunction((p) => location.pathname === p, { timeout: 30000 }, path);
+}
+
+/**
+ * The loaded trip's whole track lies inside the map: a round trip's first and
+ * last fix sit metres apart, so a fit from those two alone fails this.
+ */
+async function framesWholeTrip(page, check, tag, d) {
+	await ui.cameraSettled(page);
+	const whole = await ui.tripEnds(page, d);
+	if (!check(!!whole, `${tag}: the trip resolves through /extent`)) return;
+	const box = await page.evaluate((pts) => {
+		const m = window.__kalaMap;
+		const c = m.getContainer().getBoundingClientRect();
+		const xy = pts.map((p) => m.project([p.lng, p.lat]));
+		return {
+			w: c.width,
+			h: c.height,
+			x0: Math.min(...xy.map((q) => q.x)),
+			x1: Math.max(...xy.map((q) => q.x)),
+			y0: Math.min(...xy.map((q) => q.y)),
+			y1: Math.max(...xy.map((q) => q.y))
+		};
+	}, whole.points);
+	check(
+		box.x0 >= 0 && box.x1 <= box.w && box.y0 >= 0 && box.y1 <= box.h,
+		`${tag} frames the whole trip`,
+		`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}`
+	);
 }
 
 ui.run(async ({ page, check, base }) => {
@@ -116,27 +145,48 @@ ui.run(async ({ page, check, base }) => {
 			// apart, so the fit must come from more than those two.
 			await page.goto(`${base}/trip-replay?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.stats-row', { timeout: 30000 });
-			await ui.cameraSettled(page);
-			const whole = await ui.tripEnds(page, d);
-			if (check(!!whole, `${tag}: Replay: the trip resolves through /extent`)) {
-				const box = await page.evaluate((pts) => {
-					const m = window.__kalaMap;
-					const c = m.getContainer().getBoundingClientRect();
-					const xy = pts.map((p) => m.project([p.lng, p.lat]));
-					return {
-						w: c.width,
-						h: c.height,
-						x0: Math.min(...xy.map((q) => q.x)),
-						x1: Math.max(...xy.map((q) => q.x)),
-						y0: Math.min(...xy.map((q) => q.y)),
-						y1: Math.max(...xy.map((q) => q.y))
-					};
-				}, whole.points);
-				check(
-					box.x0 >= 0 && box.x1 <= box.w && box.y0 >= 0 && box.y1 <= box.h,
-					`${tag}: Replay frames the whole trip`,
-					`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}`
+			await framesWholeTrip(page, check, `${tag}: Replay`, d);
+			await page.waitForSelector('.drive-list .row', { timeout: 30000 });
+			check((await openRow(page)) === label, `${tag}: Replay's list marks the linked drive`);
+
+			// Replay's own list: the device's newest drive is a row, hovering it asks
+			// for nothing, clicking it loads exactly its window and marks it.
+			await page.goto(`${base}/trip-replay?device=${encodeURIComponent(d.key)}`, {
+				waitUntil: 'networkidle2'
+			});
+			await page.waitForSelector('.drive-list .row', { timeout: 30000 });
+			const rows = await page.$$('.drive-list .row');
+			const labels = await page.evaluate(() =>
+				[...document.querySelectorAll('.drive-list .row .when')].map((e) => e.textContent.trim())
+			);
+			const at = labels.indexOf(label);
+			if (check(at >= 0, `${tag}: Replay's list shows the newest drive`, `row ${at + 1} of ${labels.length}`)) {
+				const sent = [];
+				const onRequest = (r) => sent.push(r.url());
+				page.on('request', onRequest);
+				await rows[at].hover();
+				await ui.sleep(800);
+				page.off('request', onRequest);
+				check(sent.length === 0, `${tag}: hovering a row requests nothing`, sent.join(', '));
+
+				await rows[at].click();
+				await page.waitForFunction(
+					(from) => new URLSearchParams(location.search).get('from') === from,
+					{ timeout: 30000 },
+					iso.from
 				);
+				await page.waitForSelector('.stats-row', { timeout: 30000 });
+				const lq = await query(page);
+				const pts = await page.evaluate(() =>
+					Number(document.querySelector('.stats-row .stat-val')?.textContent?.replace(/\D/g, ''))
+				);
+				check(
+					lq.device === d.key && lq.from === iso.from && lq.to === iso.to && pts > 1,
+					`${tag}: a row click loads the drive's window`,
+					`${lq.from} .. ${lq.to}, ${pts} pts`
+				);
+				check((await openRow(page)) === label, `${tag}: the loaded drive's row is marked`);
+				await framesWholeTrip(page, check, `${tag}: Replay from its list`, d);
 			}
 
 			// Route analysis: the trip around the drive's midpoint.
