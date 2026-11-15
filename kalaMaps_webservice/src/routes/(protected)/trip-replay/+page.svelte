@@ -37,7 +37,9 @@
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
-	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
+	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
+	import MergedDrives from '$lib/components/stats/MergedDrives.svelte';
+	import { deviceCss } from '$lib/utils/deviceColor';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { clockAt, isoLocal, whenLabel } from '$lib/utils/dateLabels';
@@ -140,6 +142,10 @@
 	/** Each step folds to its line once done, and a tap on the line opens it again. */
 	let devicesOpen = true;
 	let drivesOpen = true;
+	/** Several devices' drives: one list in time order, or one list per device. This visit only. */
+	let byDevice = false;
+	/** Each ticked device's list as it reports itself; the merged list reads them. */
+	let feeds: Record<string, DriveFeed> = {};
 	function pickDevice(ref: DeviceRef): void {
 		selectedDevices.setAll([ref]);
 		devicesOpen = false;
@@ -767,149 +773,176 @@
 							{/if}
 							<!-- Hidden, not unmounted: a fold keeps the lists' loaded pages. -->
 							<div class="drives" hidden={!!loaded && !drivesOpen}>
-								{#each $selectedDevices as ref (deviceRefKey(ref))}
-									{@const key = deviceRefKey(ref)}
-									<DriveList
-										device={key}
-										name={$selectedDevices.length > 1 ? nameOf(ref) : null}
-										range={{ from: tStart.getTime(), to: tEnd.getTime() }}
-										open={loaded && deviceRefKey(loaded) === key ? loaded.from : null}
-										onselect={(d) => pickDrive(ref, d)}
-									/>
-								{/each}
+								<!-- Load Trip loads the range as it stands, for one device. -->
+								<div class="load">
+									<button
+										class="load-btn"
+										on:click={() => single && loadAll(single, tStart, tEnd, true)}
+										disabled={loading || !single}
+									>
+										{#if loading}Loading…{:else}Load Trip{/if}
+									</button>
+									{#if !single && $selectedDevices.length > 1}
+										<div class="hint">Load Trip takes one device: pick one, or click a drive.</div>
+									{/if}
+									{#if loadError}
+										<div class="error">{loadError}</div>
+									{/if}
+								</div>
+								{#if $selectedDevices.length > 1}
+									<div class="seg order" role="group" aria-label="Order of the drives">
+										<button class:on={!byDevice} on:click={() => (byDevice = false)}>By time</button
+										>
+										<button class:on={byDevice} on:click={() => (byDevice = true)}>By device</button
+										>
+									</div>
+									<div class="merged-host" hidden={byDevice}>
+										<MergedDrives
+											devices={$selectedDevices.map((r) => ({
+												key: deviceRefKey(r),
+												name: nameOf(r),
+												color: deviceCss(r)
+											}))}
+											{feeds}
+											isOpen={(d) =>
+												!!loaded &&
+												deviceRefKey(loaded) === d.device &&
+												loaded.from === d.startedAt}
+											onselect={(d) => {
+												const ref = $selectedDevices.find((r) => deviceRefKey(r) === d.device);
+												if (ref) pickDrive(ref, d);
+											}}
+										/>
+									</div>
+								{/if}
+								<!-- Mounted either way: the merged list reads these lists' pages. -->
+								<div class="by-device" hidden={$selectedDevices.length > 1 && !byDevice}>
+									{#each $selectedDevices as ref (deviceRefKey(ref))}
+										{@const key = deviceRefKey(ref)}
+										<DriveList
+											device={key}
+											name={$selectedDevices.length > 1 ? nameOf(ref) : null}
+											range={{ from: tStart.getTime(), to: tEnd.getTime() }}
+											open={loaded && deviceRefKey(loaded) === key ? loaded.from : null}
+											onselect={(d) => pickDrive(ref, d)}
+											onstate={(st) => (feeds = { ...feeds, [key]: st })}
+										/>
+									{/each}
+								</div>
 							</div>
 						</div>
 					{/if}
 					{#if loaded && positions.length > 0}
 						<div class="trip">
 							<TripLinks trip={loaded} />
-							<div class="stats-row">
-								<span class="stat"
-									><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
-								>
-								<span class="stat"
-									><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span
-								>
-								<span class="stat"
-									><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span
-								>
-								{#if detail}<span class="stat detail-chip"
-										><span class="stat-val">{detail}</span></span
-									>{/if}
-							</div>
-							<div
-								class="legend-bar"
-								style="background: linear-gradient(to right,
-								rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-								rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-							></div>
-							<div class="legend-labels">
-								<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
-							</div>
 						</div>
 					{/if}
 				</div>
 
-				{#if $selectedDevices.length || loaded}
+				{#if positions.length > 0}
 					<div class="dock">
-						<!-- Load Trip loads the range as it stands, for one device. -->
-						<button
-							class="load-btn"
-							on:click={() => single && loadAll(single, tStart, tEnd, true)}
-							disabled={loading || !single}
-						>
-							{#if loading}Loading…{:else}Load Trip{/if}
-						</button>
-						{#if !single && $selectedDevices.length > 1}
-							<div class="hint">Load Trip takes one device: pick one, or click a drive.</div>
-						{/if}
-						{#if loadError}
-							<div class="error">{loadError}</div>
-						{/if}
-
-						{#if positions.length > 0}
-							{#if currentPos}
-								<div class="pos-info">
-									<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-									<div class="pos-speed">
-										{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
-									</div>
+						{#if currentPos}
+							<div class="pos-info">
+								<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+								<div class="pos-speed">
+									{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
 								</div>
-							{/if}
+							</div>
+						{/if}
 
-							<input
-								type="range"
-								min="0"
-								max="1"
-								step="0.0001"
-								value={barEndTs > barStartTs
-									? (playheadTs - barStartTs) / (barEndTs - barStartTs)
-									: 0}
-								class="slider"
-								on:input={(e) => {
+						<input
+							type="range"
+							min="0"
+							max="1"
+							step="0.0001"
+							value={barEndTs > barStartTs
+								? (playheadTs - barStartTs) / (barEndTs - barStartTs)
+								: 0}
+							class="slider"
+							on:input={(e) => {
+								stopPlay();
+								const t0 = barStartTs;
+								const t1 = barEndTs;
+								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+								if (scrubDebounce) clearTimeout(scrubDebounce);
+								scrubDebounce = setTimeout(() => {
+									snapToTimestamp(playheadTs);
+									if (loader.isOutsideInner(playheadTs)) {
+										loader.requestInner(playheadTs, mapZoom());
+									}
+								}, 200);
+							}}
+						/>
+
+						<div class="playback-row">
+							<button class="play-btn" class:playing on:click={togglePlay} title="Play">
+								<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+							</button>
+
+							<button
+								class="play-btn"
+								on:click={() => {
 									stopPlay();
-									const t0 = barStartTs;
-									const t1 = barEndTs;
-									playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-									if (scrubDebounce) clearTimeout(scrubDebounce);
-									scrubDebounce = setTimeout(() => {
-										snapToTimestamp(playheadTs);
-										if (loader.isOutsideInner(playheadTs)) {
-											loader.requestInner(playheadTs, mapZoom());
-										}
-									}, 200);
+									playheadTs = positions[0]?.ts ?? 0;
+									snapToTimestamp(playheadTs);
 								}}
-							/>
+								title="Rewind"
+							>
+								<span class="material-icons">skip_previous</span>
+							</button>
 
-							<div class="playback-row">
-								<button class="play-btn" class:playing on:click={togglePlay} title="Play">
-									<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-								</button>
+							<button
+								class="play-btn"
+								class:active={followMode}
+								on:click={() => (followMode ? disableFollow() : enableFollow())}
+								title="{followMode ? 'Disable' : 'Enable'} follow"
+							>
+								<span class="material-icons">navigation</span>
+							</button>
 
-								<button
-									class="play-btn"
-									on:click={() => {
-										stopPlay();
-										playheadTs = positions[0]?.ts ?? 0;
-										snapToTimestamp(playheadTs);
-									}}
-									title="Rewind"
+							<div class="speed-group">
+								<span class="speed-label"
+									>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
 								>
-									<span class="material-icons">skip_previous</span>
-								</button>
-
-								<button
-									class="play-btn"
-									class:active={followMode}
-									on:click={() => (followMode ? disableFollow() : enableFollow())}
-									title="{followMode ? 'Disable' : 'Enable'} follow"
-								>
-									<span class="material-icons">navigation</span>
-								</button>
-
-								<div class="speed-group">
-									<span class="speed-label"
-										>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
-									>
-									<input
-										type="range"
-										min="0.5"
-										max="60"
-										step="0.5"
-										bind:value={speedMult}
-										class="speed-slider"
-									/>
-								</div>
+								<input
+									type="range"
+									min="0.5"
+									max="60"
+									step="0.5"
+									bind:value={speedMult}
+									class="speed-slider"
+								/>
 							</div>
+						</div>
 
-							<div class="gap-row">
-								<label class="gap-toggle">
-									<input type="checkbox" bind:checked={skipGaps} />
-									<span>Skip data gaps (max 15s)</span>
-								</label>
-								<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
-							</div>
-						{/if}
+						<div class="stats-row">
+							<span class="stat"
+								><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+							>
+							<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span
+							>
+							<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+							{#if detail}<span class="stat detail-chip"
+									><span class="stat-val">{detail}</span></span
+								>{/if}
+						</div>
+						<div
+							class="legend-bar"
+							style="background: linear-gradient(to right,
+							rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+							rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+						></div>
+						<div class="legend-labels">
+							<span>0</span><span>{maxSpeed.toFixed(0)} km/h</span>
+						</div>
+
+						<div class="gap-row">
+							<label class="gap-toggle">
+								<input type="checkbox" bind:checked={skipGaps} />
+								<span>Skip data gaps (max 15s)</span>
+							</label>
+							<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -977,11 +1010,24 @@
 	.drives-step.ruled {
 		border-top: 1px solid #525252;
 	}
-	.drives {
+	.drives,
+	.by-device {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+	}
+	.drives {
 		padding: 0 16px 10px;
+	}
+	.drives[hidden],
+	.drives [hidden] {
+		display: none;
+	}
+	.order {
+		align-self: flex-start;
+	}
+	.order button {
+		padding: 4px 10px;
 	}
 	.drives-step.ruled .drives {
 		padding-top: 10px;
@@ -1034,22 +1080,23 @@
 
 	.stats-row {
 		display: flex;
-		gap: 8px;
-		font-size: 11px;
+		gap: 6px;
+		margin-top: 8px;
+		font-size: 10px;
 		color: #aaa;
-		flex-wrap: wrap;
 	}
 	.stat {
-		flex: 1;
+		flex: 1 1 0;
 		background: #2a2a2a;
 		border-radius: 4px;
-		padding: 6px;
+		padding: 3px 2px;
 		text-align: center;
-		min-width: 48px;
+		min-width: 0;
+		white-space: nowrap;
 	}
 	.stat-val {
 		display: block;
-		font-size: 14px;
+		font-size: 13px;
 		font-weight: 700;
 		color: #eee;
 	}
@@ -1159,7 +1206,8 @@
 	}
 
 	.legend-bar {
-		height: 8px;
+		margin-top: 8px;
+		height: 5px;
 		border-radius: 3px;
 		width: 100%;
 	}
@@ -1168,7 +1216,7 @@
 		justify-content: space-between;
 		font-size: 10px;
 		color: #888;
-		margin-top: -8px;
+		margin-top: 1px;
 	}
 
 	:global(.maplibregl-canvas) {
