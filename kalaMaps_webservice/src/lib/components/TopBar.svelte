@@ -1,23 +1,18 @@
 <script lang="ts">
 	import { createEventDispatcher, onMount } from 'svelte';
-	import { searchQuery } from '$lib/stores/search';
 
 	const dispatch = createEventDispatcher();
 
-	/** The left button opens the device list; heatmap and travel-time rebind toggleDevices and pass their own icon. */
-	export let leftIcon = 'groups';
-	export let leftTitle = 'Devices';
 	/** The device list is open: the button shows the map icon. */
 	export let devicesOpen = false;
-	/** null hides the button; heatmap passes its own icon and title. */
-	export let rightIcon: string | null = 'schedule';
-	export let rightTitle = 'Time range';
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let routing: boolean | null = null;
 	/** null hides the button; boolean renders it with active state (map only) */
 	export let pointRoute: boolean | null = null;
 	/** null hides the button; boolean renders it with active state (map only, only while following) */
 	export let fuposta: boolean | null = null;
+	/** The Layers panel is open. */
+	export let layersOpen = false;
 
 	let isMobileView = false;
 
@@ -34,25 +29,13 @@
 	<button
 		class="icon-button"
 		aria-label="Toggle devices"
-		title={devicesOpen ? 'Close device list' : leftTitle}
+		title={devicesOpen ? 'Close device list' : 'Devices and dates'}
 		on:click={() => dispatch('toggleDevices')}
 	>
-		<span class="material-icons">{devicesOpen ? 'map' : leftIcon}</span>
+		<span class="material-icons">{devicesOpen ? 'map' : 'groups'}</span>
 	</button>
 
-	<div class="search-container">
-		{#if $$slots.center}
-			<!-- Pages without device search (statistics tools) fill this with their own control. -->
-			<slot name="center" />
-		{:else}
-			<input
-				class="search-input"
-				type="text"
-				placeholder="Search Devices"
-				bind:value={$searchQuery}
-			/>
-		{/if}
-	</div>
+	<div class="spacer"></div>
 
 	{#if pointRoute !== null}
 		<button
@@ -90,16 +73,15 @@
 		</button>
 	{/if}
 
-	{#if rightIcon !== null}
-		<button
-			class="icon-button"
-			aria-label="Toggle dates"
-			title={rightTitle}
-			on:click={() => dispatch('toggleDates')}
-		>
-			<span class="material-icons">{rightIcon}</span>
-		</button>
-	{/if}
+	<button
+		class="icon-button"
+		class:active={layersOpen}
+		aria-label="Toggle layers"
+		title="Layers"
+		on:click={() => dispatch('toggleLayers')}
+	>
+		<span class="material-icons">layers</span>
+	</button>
 </div>
 
 <style>
@@ -115,27 +97,8 @@
 		gap: 8px;
 	}
 
-	.search-container {
+	.spacer {
 		flex: 1;
-		min-width: 0;
-	}
-
-	.search-input {
-		width: 100%;
-		height: 36px;
-		padding: 0 12px;
-		border: 1px solid #444;
-		border-radius: 4px;
-		background-color: #3a3a3a;
-		color: #fff;
-		font-size: 14px;
-		box-sizing: border-box;
-	}
-
-	.search-input:focus {
-		outline: none;
-		border-color: #666;
-		background-color: #444;
 	}
 
 	.icon-button {
@@ -158,10 +121,6 @@
 	/* Mobile styles */
 	.top-bar.mobile {
 		padding: 0 4px;
-	}
-
-	.top-bar.mobile .search-input {
-		height: 36px;
 	}
 	.icon-button.active {
 		color: #3b82f6;

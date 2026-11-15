@@ -6,7 +6,6 @@
 		scrollablePanel = false,
 		header,
 		panel,
-		extras,
 		bottom,
 		insetBottom = 0
 	}: {
@@ -14,7 +13,6 @@
 		scrollablePanel?: boolean;
 		header: Snippet;
 		panel?: Snippet;
-		extras?: Snippet;
 		bottom?: Snippet;
 		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
 		insetBottom?: number;
@@ -40,12 +38,6 @@
 			class:km-scroll={scrollablePanel}
 		>
 			{@render panel()}
-		</div>
-	{/if}
-
-	{#if extras}
-		<div class="extras-slot">
-			{@render extras()}
 		</div>
 	{/if}
 
@@ -124,10 +116,6 @@
 
 	.bottom-slot {
 		margin-top: auto;
-		pointer-events: auto;
-	}
-
-	.extras-slot {
 		pointer-events: auto;
 	}
 
