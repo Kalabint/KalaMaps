@@ -7,7 +7,7 @@
 // (delta so far, arrival, speed, acceleration, pace) carry numbers, the band
 // chart draws its bands and lines, and the map draws the priced pieces.
 // Then the phone standing: a drive that ends in a long stop with GPS scatter and
-// speed jitter, and a feed of standing only. Standing is no drive: the page shows
+// speed jitter, and a feed of standing only. Standing is no travel: the page shows
 // "Not moving" and no delta, prediction or acceleration verdict.
 // Usage: node tests/ui/live_delta.cjs [base]
 //   KM_SPEEDUP (default 12) feed rate over recorded time; KM_FEED_S (default 300)
@@ -180,7 +180,7 @@ ui.run(async ({ page, check, base }) => {
 			console.log(`     on the way: ${m.delta?.v ?? '-'} | ${m.delta?.s ?? '-'}`);
 			check(
 				!m.state && /^\d+ s (lost|gained|on usual)$/.test(m.delta?.v ?? '') && m.prediction > 2,
-				`${tag}: on the train it is a drive, with a delta and a predicted path`,
+				`${tag}: on the train it is travel, with a delta and a predicted path`,
 				`${m.delta?.v} | ${m.delta?.s}`
 			);
 		}
@@ -197,9 +197,9 @@ ui.run(async ({ page, check, base }) => {
 		);
 		check(
 			stop.movingAt
-				? /^last drive \d+ s (lost|gained|on usual) over \d+\.\d km, \d+ % priced$/.test(s.state?.s ?? '')
-				: /^no drive in the last \d+ min$/.test(s.state?.s ?? ''),
-			`${tag}: ${stop.movingAt ? "the last drive's own delta" : 'no drive to report'}`,
+				? /^last travel \d+ s (lost|gained|on usual) over \d+\.\d km, \d+ % priced$/.test(s.state?.s ?? '')
+				: /^no travel in the last \d+ min$/.test(s.state?.s ?? ''),
+			`${tag}: ${stop.movingAt ? "the last travel's own delta" : 'no travel to report'}`,
 			s.state?.s
 		);
 		check(

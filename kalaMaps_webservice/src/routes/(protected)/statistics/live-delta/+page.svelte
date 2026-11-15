@@ -197,10 +197,10 @@
 				? `${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)}+ min`
 				: `since ${clock(drive.arriveT)}`;
 	$: standingText = lastDrive
-		? `last drive ${Math.abs(Math.round(lastDrive.deltaS))} s ${gainLoss(lastDrive.deltaS)} over ${lastDrive.km.toFixed(1)} km, ${lastDrive.km > 0 ? Math.round((100 * lastDrive.pricedKm) / lastDrive.km) : 0} % priced`
+		? `last travel ${Math.abs(Math.round(lastDrive.deltaS))} s ${gainLoss(lastDrive.deltaS)} over ${lastDrive.km.toFixed(1)} km, ${lastDrive.km > 0 ? Math.round((100 * lastDrive.pricedKm) / lastDrive.km) : 0} % priced`
 		: trail.length
-			? `no drive in the last ${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)} min`
-			: 'no drive in view';
+			? `no travel in the last ${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)} min`
+			: 'no travel in view';
 	$: hourShare = cells.length ? cells.filter((c) => c.hour).length / cells.length : 0;
 	$: fixHour = lastFix ? new Date(lastFix.t).getUTCHours() : null;
 
@@ -362,7 +362,7 @@
 		<div class="cp-head">
 			<span class="proto">Prototype</span>
 			<span class="fhint"
-				>Click a device to follow it. Its drive is compared with all history on the same road, in
+				>Click a device to follow it. Its travel is compared with all history on the same road, in
 				the same direction.</span
 			>
 		</div>
@@ -382,7 +382,7 @@
 		<div class="ld-status">
 			<span class="dev">{liveLabel} · live</span>
 			{#if standing}
-				<span class="muted">not on a drive: no delta, prediction or verdict</span>
+				<span class="muted">no travel now: no delta, prediction or verdict</span>
 			{:else if $fly.error}
 				<span class="err">{$fly.error}</span>
 			{:else if !$fly.corridor}

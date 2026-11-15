@@ -33,7 +33,7 @@ export const STATS_TOOLS: StatsTool[] = [
 		href: '/statistics/live-delta',
 		icon: 'speed',
 		name: 'Live delta',
-		desc: 'Prototype: a live drive against all history'
+		desc: 'Prototype: live travel against all history'
 	}
 ];
 

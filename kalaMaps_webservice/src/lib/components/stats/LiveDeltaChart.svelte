@@ -205,7 +205,7 @@
 		width={W}
 		height={H}
 		role="img"
-		aria-label="Speed, acceleration and delta along the drive"
+		aria-label="Speed, acceleration and delta along the travel"
 		onpointermove={onMove}
 		onpointerleave={() => (hoverKm = null)}
 	>
