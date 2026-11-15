@@ -19,9 +19,10 @@ const CLOUD = 'device-tracks-mvt';
 const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
 /**
  * The overlays: their row, the MapLibre layer that marks them on, the prefix
- * of their style layers, their controls, and the page each replaced.
+ * of their style layers, their controls (none for Fog of war: its tuner is dev-only),
+ * and the page each replaced.
  */
-const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-veil', prefix: 'fog-', controls: '.fog-tuner', old: '/statistics/fog' };
+const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-veil', prefix: 'fog-', controls: null, old: '/statistics/fog' };
 const HEAT = { name: 'heat', label: 'Heatmap', mark: 'trackheat-dim', prefix: 'trackheat', controls: '.heat-controls', old: '/statistics/heat' };
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 
@@ -221,10 +222,16 @@ async function overlayRow(page, check, id, t) {
 	await sleep(3000);
 	const on = await page.evaluate(toolLayers, t.prefix);
 	check(on.includes(t.mark) && on.length > 1, `device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`, on.join(' '));
-	check(
-		(await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl ${t.controls}`)) !== null,
-		`device ${id}: ${t.label}, the controls sit under the row`
-	);
+	if (t.controls)
+		check(
+			(await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl ${t.controls}`)) !== null,
+			`device ${id}: ${t.label}, the controls sit under the row`
+		);
+	else
+		check(
+			(await page.$('.lp-ctl .fog-tuner')) === null && (await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl`)) === null,
+			`device ${id}: ${t.label}, nothing under the row (no tuning in production)`
+		);
 	check((await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks and ${t.label} both draw`);
 	// A reload keeps it.
 	await openMap(page);

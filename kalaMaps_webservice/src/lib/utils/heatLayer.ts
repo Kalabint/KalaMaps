@@ -9,6 +9,7 @@
  */
 import maplibregl from 'maplibre-gl';
 import { FOG_DEFAULTS, veilPaint } from '$lib/utils/fogLayer';
+import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { cacheableRange } from '$lib/utils/cacheRange';
 import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
@@ -50,36 +51,28 @@ export const HEAT_TUNING: HeatTuning = {
 };
 const TUNING_KEY = 'km_trackheat_tuning';
 /**
- * The tuning in effect. The tuning panel is dev-only, so per-user tuning only
- * exists under `vite dev`: there, saved tuning over the defaults, value by value
- * (one of another shape, a pre-per-zoom scalar, keeps the default). In
- * operation the defaults are authoritative and the saved tuning is neither
- * read nor written, so a browser's stale saved value cannot override them.
+ * The tuning in effect: saved tuning (dev only, see devTuning.ts) over the
+ * defaults, value by value (one of another shape, a pre-per-zoom scalar, keeps
+ * the default).
  */
 export function loadHeatTuning(): HeatTuning {
 	const out = structuredClone(HEAT_TUNING);
-	if (!import.meta.env.DEV) return out;
-	try {
-		const saved = JSON.parse(localStorage.getItem(TUNING_KEY) ?? 'null') ?? {};
-		const set = out as unknown as Record<string, unknown>;
-		for (const [k, d] of Object.entries(HEAT_TUNING)) {
-			const v = saved[k];
-			if (Array.isArray(d)) {
-				// Saved per anchor, or per raster zoom (index 0..Z_MAX) before the anchors: take the anchors' entries.
-				const per = Array.isArray(v) && v.length === Z_MAX + 1 ? HEAT_ANCHORS.map((a) => v[a]) : v;
-				if (Array.isArray(per)) set[k] = d.map((x, i) => (Number.isFinite(per[i]) ? per[i] : x));
-			} else if (k === 'ramp') {
-				if (RAMPS.includes(v)) set[k] = v;
-			} else if (Number.isFinite(v)) set[k] = v;
-		}
-	} catch {
-		// Unreadable, or no storage (SSR): the defaults.
+	const saved = readSavedTuning(TUNING_KEY) ?? {};
+	const set = out as unknown as Record<string, unknown>;
+	for (const [k, d] of Object.entries(HEAT_TUNING)) {
+		const v = saved[k];
+		if (Array.isArray(d)) {
+			// Saved per anchor, or per raster zoom (index 0..Z_MAX) before the anchors: take the anchors' entries.
+			const per = Array.isArray(v) && v.length === Z_MAX + 1 ? HEAT_ANCHORS.map((a) => v[a]) : v;
+			if (Array.isArray(per)) set[k] = d.map((x, i) => (Number.isFinite(per[i]) ? per[i] : x));
+		} else if (k === 'ramp') {
+			if (RAMPS.includes(v as (typeof RAMPS)[number])) set[k] = v;
+		} else if (Number.isFinite(v)) set[k] = v;
 	}
 	return out;
 }
 export function saveHeatTuning(s: HeatTuning): void {
-	if (import.meta.env.DEV && typeof localStorage !== 'undefined')
-		localStorage.setItem(TUNING_KEY, JSON.stringify(s));
+	writeSavedTuning(TUNING_KEY, s);
 }
 
 // ── Tiles, blocks and cache ──────────────────────────────────────────────────
