@@ -11,7 +11,7 @@ const path = require('path');
 const RECORD = process.argv.includes('--record');
 // harness.cjs reads the base URL from argv[2].
 if (RECORD) process.argv.splice(process.argv.indexOf('--record'), 1);
-const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, cameraSettled } = require('./harness.cjs');
+const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, tripQuery, cameraSettled } = require('./harness.cjs');
 
 /** The map's one darkening layer (darkening.ts): both overlays ask it, neither draws its own. */
 const DARKEN = 'map-darkening';
@@ -796,6 +796,25 @@ async function travelTime(page, check, id) {
 	page.off('request', onRequest);
 }
 
+/** The live trail is the last of deck's layers, over the cloud, a tool's cells and a point route (the standing rule: live on top). */
+async function liveOnTop(page, check, id) {
+	const d = await newestDrive(page, id);
+	if (!check(!!d, `device ${id}: a drive to open as a point route`)) return;
+	await openMap(page, `${tripQuery(d)}&layers=tracks,traffic`);
+	const ids = () => page.evaluate(deckLayerIds);
+	await page.waitForFunction(() => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === 'point-route-core'), { timeout: 60000, polling: 500 }).catch(() => {});
+	const deck = await ids();
+	const live = 'live-track-scatterplot-layer';
+	const at = (i) => deck.indexOf(i);
+	check(
+		[CLOUD, TRAFFIC.deck, 'point-route-core', live].every((i) => at(i) >= 0),
+		`device ${id}: Tracks, the Traffic map, a point route and the live trail are all in deck`,
+		deck.join(' ')
+	);
+	check(at(live) === deck.length - 1 && deck.filter((i) => at(i) > at(live)).length === 0, `device ${id}: the live trail is the last deck layer`, deck.join(' < '));
+	check(at(CLOUD) < at(TRAFFIC.deck) && at(TRAFFIC.deck) < at('point-route-core'), `device ${id}: below it the order stays cloud < cells < point route`, deck.join(' < '));
+}
+
 /** A moved tool's old route is gone: 404, and not in the Statistics list. */
 async function routeGone(page, check, t) {
 	for (const old of t.gone ?? [t.old]) {
@@ -814,6 +833,7 @@ run(async ({ page, check }) => {
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
 	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await veilFade(page, check, id, t);
 	for (const id of DEVICE_IDS) await allOn(page, check, id);
+	for (const id of DEVICE_IDS) await liveOnTop(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
 	for (const id of DEVICE_IDS) await cellClick(page, check, id);
 	for (const id of DEVICE_IDS) await trafficQuick(page, check, id);

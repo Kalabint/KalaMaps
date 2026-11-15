@@ -441,22 +441,6 @@
 					})
 				]),
 		...toolLayers,
-		...(g.live
-			? [
-					{
-						id: 'live-track-scatterplot-layer',
-						type: 'ScatterplotLayer',
-						pickable: false,
-						props: {
-							data: $scatterplot_data,
-							getPosition: (d: ScatterEntry) => d.position,
-							getRadius: (d: ScatterEntry) => d.size ?? 1,
-							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
-							radiusMinPixels: 2
-						}
-					}
-				]
-			: []),
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
 		...(g.prediction && $futurePathData.length
 			? trackLineLayers({
@@ -481,7 +465,24 @@
 					segments: buildTrackSegments(drawnPointRoute)
 				})
 			: []),
-		...layerConfigs
+		...layerConfigs,
+		// Last: deck draws in array order, and the live trail goes over every other layer.
+		...(g.live
+			? [
+					{
+						id: 'live-track-scatterplot-layer',
+						type: 'ScatterplotLayer',
+						pickable: false,
+						props: {
+							data: $scatterplot_data,
+							getPosition: (d: ScatterEntry) => d.position,
+							getRadius: (d: ScatterEntry) => d.size ?? 1,
+							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
+							radiusMinPixels: 2
+						}
+					}
+				]
+			: [])
 	]);
 	// Flow particles out from a clicked point while its trip loads (clickPulse.ts):
 	// white over a black casing, so it reads on the light basemap and on a track.
