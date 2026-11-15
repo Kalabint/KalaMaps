@@ -198,40 +198,44 @@ export function blurFrac(src: Float32Array, w: number, h: number, r: number): Fl
 const BINS_PER_LINE = 16;
 
 /**
- * The colormap in two steps, for tiles that share one mapping instead of
- * each building its own: histogram the nonzero values of a processed raster,
- * then turn the summed histogram into one colormap entry per bin.
+ * A block's top count after the crossing cap (capCrossings): all a colour scale
+ * takes from it (entriesFromTop). The line width's max filter (dilate) keeps the
+ * top, so it is read off the raw counts without either pass.
  */
-export function addToHist(hist: number[], counts: Float32Array): number {
-	let maxBin = 0;
-	for (let i = 0; i < counts.length; i++) {
-		const b = Math.round(counts[i] * BINS_PER_LINE);
-		if (b > maxBin) maxBin = b;
-	}
-	while (hist.length <= maxBin) hist.push(0);
-	let n = 0;
-	for (let i = 0; i < counts.length; i++) {
-		if (counts[i] > 0) {
-			hist[Math.round(counts[i] * BINS_PER_LINE)]++;
-			n++;
+export function topCount(src: ArrayLike<number>, w: number, h: number): number {
+	let top = 0;
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const v = src[y * w + x];
+			if (v <= top) continue;
+			let m = 0;
+			if (v > 1) {
+				for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+					for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+						if ((xx !== x || yy !== y) && src[yy * w + xx] > m) m = src[yy * w + xx];
+					}
+				}
+			}
+			top = m === 1 ? Math.max(top, 1) : v;
 		}
 	}
-	return n;
+	return top;
 }
 
 /**
- * Each bin's colormap offset on a log scale: log(1 + count) / log(1 + the
- * neighbourhood's top count); n is the pixels the histogram holds. The method's
- * CDF (a pixel's rank among its neighbourhood's) put most of the ramp between the
- * few distinct low counts of a street: 1 and 2 passes read low, low, then HIGH.
+ * Each bin's colormap offset on a log scale: log(1 + count) / log(1 + top), top
+ * being the neighbourhood's top count (topCount), one entry per bin up to it; a
+ * neighbourhood without heat maps to the ramp's end, one off the world (null) to
+ * no entries. The method's CDF (a pixel's rank among its neighbourhood's) put
+ * most of the ramp between the few distinct low counts of a street: 1 and 2
+ * passes read low, low, then HIGH.
  */
-export function entriesFromHist(hist: number[], n: number): Uint16Array {
-	const entry = new Uint16Array(hist.length);
-	let top = hist.length - 1;
-	while (top > 0 && !hist[top]) top--;
-	const den = Math.log1p(top / BINS_PER_LINE);
-	for (let b = 0; b < hist.length; b++) {
-		const q = n && den > 0 ? Math.log1p(b / BINS_PER_LINE) / den : 1;
+export function entriesFromTop(top: number | null): Uint16Array {
+	if (top === null) return new Uint16Array(0);
+	const entry = new Uint16Array(top * BINS_PER_LINE + 1);
+	const den = Math.log1p(top);
+	for (let b = 0; b < entry.length; b++) {
+		const q = den > 0 ? Math.log1p(b / BINS_PER_LINE) / den : 1;
 		entry[b] = Math.min(255, Math.round(q * 255)) * 4;
 	}
 	return entry;
