@@ -141,6 +141,8 @@
 	}
 
 	function onDown(e: PointerEvent): void {
+		// No native text selection or drag-image from the row labels, with or without onpick.
+		e.preventDefault();
 		if (!onpick) return;
 		const i = fixAt(e);
 		if (i !== hover) {
@@ -150,6 +152,10 @@
 		scrubbing = true;
 		(e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
 		onpick(t[i], true);
+	}
+
+	function endPick(): void {
+		scrubbing = false;
 	}
 
 	function onLeave(): void {
@@ -169,8 +175,11 @@
 			aria-label="Drive chart"
 			onpointermove={onMove}
 			onpointerdown={onDown}
-			onpointerup={() => (scrubbing = false)}
-			onpointercancel={() => (scrubbing = false)}
+			onpointerup={endPick}
+			onpointercancel={endPick}
+			onlostpointercapture={endPick}
+			ondragstart={(e) => e.preventDefault()}
+			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
 			{#each rows as r, ri (r.key)}
@@ -208,6 +217,7 @@
 	svg {
 		display: block;
 		touch-action: pan-y;
+		user-select: none;
 	}
 	path {
 		fill: none;
