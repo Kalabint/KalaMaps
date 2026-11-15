@@ -59,7 +59,15 @@ export interface FlyByEngine extends Readable<FlyByState> {
 	status: Readable<FlyByStatus>;
 }
 
-export function createFlyBy(): FlyByEngine {
+export interface FlyByOptions {
+	/**
+	 * Extra route-stats body fields for each rebuild, read at rebuild time with the
+	 * newest fix (so an hour slice follows the fix clock, not the wall clock).
+	 */
+	statsBody?: (fix: Fix) => Record<string, unknown>;
+}
+
+export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	const state = writable<FlyByState>(emptyState());
 	const status = writable<FlyByStatus>({ building: false, offRouteM: 0 });
 
@@ -95,7 +103,7 @@ export function createFlyBy(): FlyByEngine {
 						[segs[segs.length - 1].path[1][0], segs[segs.length - 1].path[1][1]] as [number, number]
 					]
 				: [];
-			const next = await buildFlyByState(trimTrail(fixes), ahead);
+			const next = await buildFlyByState(trimTrail(fixes), ahead, fetch, opts.statsBody?.(fix));
 			if (next.corridor || next.error) {
 				state.set(next);
 				lastBuiltAt = fix;

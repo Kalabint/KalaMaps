@@ -11,6 +11,19 @@ import { KNOTS_TO_KMH } from '$lib/shared/units';
 const MIN_MOVE_M = 50; // minimum movement before re-fetching
 const EARTH_R = 6_371_000;
 
+/** Prediction horizon in seconds; null = the endpoint's default (120 s, max 300). */
+/** @type {number | null} */
+let _horizonS = null;
+
+/**
+ * The horizon every later fetch asks for, whichever page triggers it: this module
+ * is the one fetcher behind futurePathData. null restores the endpoint's default.
+ * @param {number | null} s
+ */
+export function setFuturePathHorizon(s) {
+	_horizonS = s;
+}
+
 /** @type {number | null} */
 let _lastLon = null;
 /** @type {number | null} */
@@ -43,6 +56,7 @@ export async function updateFuturePath(position) {
 		// Seeding the integrator with the device's real pace, instead of letting it start from the
 		// cell's historical mean, is what stops the first seconds of the path being paced by a guess.
 		if (speed != null) url.searchParams.set('speed', (speed * KNOTS_TO_KMH).toString());
+		if (_horizonS != null) url.searchParams.set('horizon', _horizonS.toString());
 
 		const res = await fetch(url.toString());
 		if (!res.ok) return;

@@ -110,6 +110,11 @@ export interface FlyByState {
 	/** The posted geometry and its cumulative metres, for snapping later fixes onto it. */
 	coords: [number, number][];
 	cumM: number[];
+	/** route-stats' priced positions as they came, and the edges their CDFs are sampled at. */
+	positions: SpeedPositionRow[];
+	edges: number[];
+	/** Present when the request asked for `accel`. */
+	accelEdges: number[] | null;
 }
 
 export function emptyState(): FlyByState {
@@ -126,7 +131,10 @@ export function emptyState(): FlyByState {
 		cellsTotal: 0,
 		error: null,
 		coords: [],
-		cumM: []
+		cumM: [],
+		positions: [],
+		edges: [],
+		accelEdges: null
 	};
 }
 
@@ -266,6 +274,7 @@ export function trimTrail(fixes: Fix[], trailKm = TRAIL_KM): Fix[] {
 interface RouteStatsSpeed {
 	mode: 'speed';
 	edges: number[];
+	accel_edges?: number[];
 	cells_total: number;
 	cells_matched: number;
 	positions: SpeedPositionRow[];
@@ -281,13 +290,15 @@ interface RouteStatsSpeed {
  * `trail` empty until a caller places one.
  *
  * `floorKmh` raises the top of the speed axis, so a corridor whose history is all
- * slow still has room for a cursor moving faster than any of it.
+ * slow still has room for a cursor moving faster than any of it. `extra` is
+ * merged into the request body (route-stats' accel, hour, hour_fallback).
  */
 export async function buildCorridorState(
 	rawCoords: [number, number][],
 	floorKmh = 0,
 	fetchImpl: typeof fetch = fetch,
-	alreadyDecimated = false
+	alreadyDecimated = false,
+	extra: Record<string, unknown> = {}
 ): Promise<FlyByState> {
 	const state = emptyState();
 	const coords = alreadyDecimated ? rawCoords.slice() : decimate(rawCoords);
@@ -299,7 +310,7 @@ export async function buildCorridorState(
 	const res = await fetchImpl('/api/route-stats', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ coords, mode: 'speed' })
+		body: JSON.stringify({ ...extra, coords, mode: 'speed' })
 	});
 	const payload: unknown = await res.json().catch(() => ({}));
 	if (!res.ok) {
@@ -323,6 +334,9 @@ export async function buildCorridorState(
 	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM);
 	state.cellsMatched = stats.cells_matched;
 	state.cellsTotal = stats.cells_total;
+	state.positions = stats.positions;
+	state.edges = stats.edges;
+	state.accelEdges = stats.accel_edges ?? null;
 	return state;
 }
 
@@ -335,7 +349,8 @@ export async function buildCorridorState(
 export async function buildFlyByState(
 	trail: Fix[],
 	predictedPath: [number, number][],
-	fetchImpl: typeof fetch = fetch
+	fetchImpl: typeof fetch = fetch,
+	extra: Record<string, unknown> = {}
 ): Promise<FlyByState> {
 	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
 	const ahead = usablePrediction(trailCoords, predictedPath);
@@ -355,7 +370,7 @@ export async function buildFlyByState(
 	// ones before and after, and only the far end churns.
 	const dTrail = decimate([...trailCoords].reverse()).reverse();
 	const dAhead = ahead.length ? decimate(ahead) : [];
-	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true);
+	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true, extra);
 	if (!state.corridor) return state;
 
 	// The device sits where the trail ends, which is where the prediction begins.

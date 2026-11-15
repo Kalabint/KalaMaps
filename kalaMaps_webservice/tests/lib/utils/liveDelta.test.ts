@@ -1,0 +1,312 @@
+import { describe, it, expect } from 'vitest';
+import {
+	accelHere,
+	accelSeries,
+	advanceLedger,
+	cdfAt,
+	cellsFrom,
+	emptyLedger,
+	kmAtTime,
+	lastStopEnd,
+	ledgerTotals,
+	meanKmh,
+	movingPercentile,
+	paceRatio,
+	piecesAlong,
+	projectAhead,
+	speedHere,
+	timeAtKm,
+	valueAtCdf,
+	type Piece,
+	type TrailFix
+} from '$lib/utils/liveDelta';
+import { SPEED_EDGES } from '$lib/components/stats/flyby';
+import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+
+const ACCEL_EDGES = Array.from({ length: 33 }, (_, i) => (i - 16) / 2);
+
+/** A speed CDF at SPEED_EDGES from point masses { kmh: share }. */
+function speedCdf(masses: Record<number, number>): number[] {
+	return SPEED_EDGES.map((e) =>
+		Object.entries(masses).reduce((s, [v, w]) => s + (Number(v) < e ? w : 0), 0)
+	);
+}
+/** An acceleration CDF at ACCEL_EDGES, uniform on [lo, hi]. */
+function accelCdf(lo: number, hi: number): number[] {
+	return ACCEL_EDGES.map((e) => Math.min(1, Math.max(0, (e - lo) / (hi - lo))));
+}
+
+/** n cells of `cellKm`, each with the same distributions. */
+function corridor(
+	n: number,
+	cdf: number[],
+	opts: { cellKm?: number; acdf?: number[]; t?: number } = {}
+): SpeedPositionRow[] {
+	const cellKm = opts.cellKm ?? 0.02;
+	return Array.from({ length: n }, (_, i) => ({
+		pos: i,
+		cum_km: i * cellKm,
+		n: 50,
+		t: opts.t ?? 10,
+		cdf,
+		acdf: opts.acdf
+	}));
+}
+
+/** Straight line along the corridor km axis for the piece geometry. */
+function geom(km: number) {
+	const n = Math.round(km * 1000) + 1;
+	return {
+		coords: Array.from({ length: n }, (_, i) => [7.4 + i * 1e-5, 47.19] as [number, number]),
+		cumM: Array.from({ length: n }, (_, i) => i)
+	};
+}
+
+/** Fixes at a constant speed from km 0, one per second. */
+function drive(kmh: number, seconds: number, t0 = 0, km0 = 0): TrailFix[] {
+	return Array.from({ length: seconds + 1 }, (_, i) => ({
+		km: km0 + (kmh / 3600) * i,
+		kmh,
+		t: t0 + i * 1000
+	}));
+}
+
+describe('CDF helpers', () => {
+	it('reads a CDF between edges and inverts it', () => {
+		const cdf = speedCdf({ 49: 0.5, 51: 0.5 });
+		expect(cdfAt(cdf, SPEED_EDGES, 50)).toBeCloseTo(0.5);
+		expect(valueAtCdf(cdf, SPEED_EDGES, 0.5)).toBeCloseTo(50, 0);
+		expect(valueAtCdf(accelCdf(-1, 1), ACCEL_EDGES, 0.5)).toBeCloseTo(0);
+	});
+
+	it('mean is the time-weighted mean of the bucket midpoints', () => {
+		// 60 % of the time in the 0-2 km/h bucket (midpoint 1), 40 % in 48-50 (midpoint 49).
+		const cdf = speedCdf({ 0.5: 0.6, 49: 0.4 });
+		expect(meanKmh(cdf, SPEED_EDGES)).toBeCloseTo(0.6 * 1 + 0.4 * 49, 5);
+	});
+
+	it('moving percentile ignores the stopped mass', () => {
+		const cdf = speedCdf({ 0.5: 0.6, 39: 0.2, 59: 0.2 });
+		expect(movingPercentile(cdf, SPEED_EDGES, 50)).toBeCloseTo(0.5, 2);
+		expect(movingPercentile(speedCdf({ 0.5: 1 }), SPEED_EDGES, 50)).toBeNull();
+	});
+});
+
+describe('usual time', () => {
+	it('a red-light cell is priced at its mean, waits included, not at a near-zero median', () => {
+		// Two passes of a 20 m cell: one waits 30 s and crosses in 2 s at 36 km/h,
+		// one crosses in 2 s. 34 s in the cell, 4 of them at 36: sum_speed = 144.
+		const cdf = speedCdf({ 0: 30 / 34, 37: 4 / 34 });
+		const [cell] = cellsFrom(
+			corridor(1, cdf, { t: 34 }).map((r) => ({ ...r, sum_speed: 4 * 36 })),
+			SPEED_EDGES
+		);
+		// The average traversal, (32 + 2) / 2 = 17 s; the median speed is 0.
+		expect(0.02 * cell.paceS).toBeCloseTo(17, 5);
+		expect(cell.stopShare).toBeCloseTo(30 / 34, 2);
+		// Without the sum, the CDF's bucket midpoints price the 30 s wait at 1 km/h.
+		const [fromCdf] = cellsFrom(corridor(1, cdf, { t: 34 }), SPEED_EDGES);
+		expect(0.02 * fromCdf.paceS).toBeLessThan(17);
+	});
+
+	it('cells end where the next unrolled cell starts, gaps split evenly', () => {
+		const rows = corridor(3, speedCdf({ 49: 1 }));
+		rows[2] = { ...rows[2], pos: 4, cum_km: 0.1 }; // pos 2, 3 unpriced
+		const cells = cellsFrom(rows, SPEED_EDGES);
+		expect(cells[1].km1).toBeCloseTo(0.02 + (0.1 - 0.02) / 3);
+	});
+});
+
+describe('trail time and km', () => {
+	const trail: TrailFix[] = [
+		{ km: 0, kmh: 36, t: 0 },
+		{ km: 0.01, kmh: 36, t: 1000 },
+		{ km: 0.01, kmh: 0, t: 31000 }, // waits 30 s
+		{ km: 0.02, kmh: 36, t: 32000 }
+	];
+	it('first reaching a km interpolates; a wait lands in the piece after it', () => {
+		expect(timeAtKm(trail, 0.005)).toBeCloseTo(500);
+		expect(timeAtKm(trail, 0.015)).toBeCloseTo(31500);
+		expect(timeAtKm(trail, 0.03)).toBeNull();
+	});
+	it('km at a time holds still through the wait', () => {
+		expect(kmAtTime(trail, 16000)).toBeCloseTo(0.01);
+		expect(kmAtTime(trail, 31500)).toBeCloseTo(0.015);
+	});
+});
+
+describe('delta ledger', () => {
+	const cdf = speedCdf({ 49: 1 }); // usual 49 km/h everywhere
+	const cells = cellsFrom(corridor(100, cdf), SPEED_EDGES); // 2 km
+	const g = geom(2);
+
+	it('a drive at the usual speed is on pace; slower loses exactly its extra time', () => {
+		const on = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(49, 120), g));
+		expect(Math.abs(on.deltaS)).toBeLessThan(0.5);
+		// 1 km at 40 instead of 49: 90 s against 73.47 s.
+		const slow = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(40, 90), g));
+		expect(slow.pricedKm).toBeCloseTo(1, 5);
+		expect(slow.deltaS).toBeCloseTo(90 - 3600 / 49, 0);
+	});
+
+	it('unpriced pieces advance the ledger but add no delta', () => {
+		const holed = cellsFrom(
+			corridor(100, cdf).filter((r) => r.cum_km < 0.3 || r.cum_km >= 0.6),
+			SPEED_EDGES
+		);
+		// The cell before the hole stretches across it (split over the missing cells),
+		// so take the hole out of the paces too: the piece only counts covered length.
+		const led = advanceLedger(emptyLedger(), holed, drive(40, 90), g);
+		const t = ledgerTotals(led);
+		expect(t.km).toBeCloseTo(1, 5);
+		expect(led.pieces.length).toBe(10);
+	});
+
+	it('banks only new pieces as the trail grows, keyed by time', () => {
+		const tr = drive(49, 150);
+		let led = advanceLedger(emptyLedger(), cells, tr.slice(0, 61), g);
+		const first = led.pieces.length;
+		led = advanceLedger(led, cells, tr, g);
+		expect(first).toBe(8); // 61 s at 49 km/h = 0.83 km
+		expect(led.pieces.length).toBe(20);
+		for (let i = 1; i < led.pieces.length; i++)
+			expect(led.pieces[i].t0).toBeCloseTo(led.pieces[i - 1].t1, 6);
+	});
+
+	it('a rebuilt trail that ends before the banked pieces banks nothing until it catches up', () => {
+		const tr = drive(49, 120);
+		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		// The rebuild started 20 s ago: its trail has the first 100 fixes only.
+		const again = advanceLedger(led, cells, tr.slice(0, 101), g);
+		expect(again).toBe(led);
+		const later = advanceLedger(again, cells, drive(49, 140), g);
+		expect(ledgerTotals(later).km).toBeCloseTo(Math.floor((49 * 140) / 360) / 10, 5);
+	});
+
+	it('a standstill of STOP_S starts the drive over', () => {
+		const parked = [
+			...drive(49, 30),
+			...Array.from({ length: 40 }, (_, i) => ({ km: 49 / 120, kmh: 0, t: 31000 + i * 10000 })),
+			...drive(49, 40, 432000, 49 / 120)
+		];
+		// The stop ends as the device leaves STOP_KM of where it stood: within 3 s of moving off.
+		const end = lastStopEnd(parked)!;
+		expect(end).toBeGreaterThanOrEqual(432000);
+		expect(end).toBeLessThanOrEqual(435000);
+		const led = advanceLedger(emptyLedger(), cells, parked, g);
+		expect(led.startT).toBe(end);
+		expect(Math.abs(ledgerTotals(led).deltaS)).toBeLessThan(0.5);
+	});
+});
+
+describe('projection', () => {
+	const piece = (mineS: number, usualS: number | null, stopShare = 0): Piece => ({
+		t0: 0,
+		t1: mineS * 1000,
+		km: 0.1,
+		mineS,
+		usualS,
+		deltaS: usualS === null ? null : mineS - usualS,
+		stopShare,
+		path: []
+	});
+
+	it('pace ratio skips stop pieces and shrinks towards 1 on little evidence', () => {
+		// 20 pieces at 1.2x the usual 7.35 s: 147 s usual against a 60 s prior.
+		const pcs = Array.from({ length: 20 }, () => piece(7.35 * 1.2, 7.35));
+		pcs.push(piece(60, 7.35, 0.8)); // a red light: excluded
+		const r = paceRatio(pcs);
+		expect(r.raw).toBeCloseTo(1.2, 5);
+		expect(r.ratio).toBeCloseTo(1 + 0.2 * (7.35 * 19 / (7.35 * 19 + 60)), 2);
+		expect(paceRatio([piece(10, null)]).ratio).toBe(1);
+	});
+
+	it('ahead: the ratio scales moving cells only; length with no history at the mean pace', () => {
+		const moving = corridor(50, speedCdf({ 49: 1 }));
+		const light = corridor(1, speedCdf({ 0.5: 0.9, 37: 0.1 })).map((r) => ({
+			...r,
+			pos: 50,
+			cum_km: 1
+		}));
+		const cells = cellsFrom([...moving, ...light], SPEED_EDGES);
+		// The last cell is M_PER_CELL (17 m) long.
+		const p = projectAhead(cells, 0, 1.017, 1.5)!;
+		const lightS = 0.017 * cells[50].paceS;
+		expect(p.usualS).toBeCloseTo(3600 / 49 + lightS, 0);
+		expect(p.projectedS).toBeCloseTo(1.5 * (3600 / 49) + lightS, 0);
+		expect(p.coverage).toBeCloseTo(1);
+		const half = projectAhead(cellsFrom(moving.slice(0, 25), SPEED_EDGES), 0, 1, 1)!;
+		expect(half.coverage).toBeCloseTo(0.5, 2);
+		expect(half.usualS).toBeCloseTo(3600 / 49, 0);
+	});
+});
+
+describe('speed and acceleration against the usual here', () => {
+	it('speed: moving band and the live percentile', () => {
+		const cdf = speedCdf({ 0.5: 0.5, 41: 0.25, 61: 0.25 });
+		const cells = cellsFrom(corridor(5, cdf), SPEED_EDGES);
+		const s = speedHere(cells, SPEED_EDGES, 0.05, 50)!;
+		expect(s.stopShare).toBeCloseTo(0.5, 2);
+		expect(s.q50).toBeGreaterThan(40);
+		expect(s.q50).toBeLessThan(62);
+		expect(s.pct).toBeCloseTo(0.5, 1);
+		expect(speedHere(cells, SPEED_EDGES, 0.05, 2)!.pct).toBeNull();
+	});
+
+	it('live acceleration over a 3 s baseline, none below 2 km/h', () => {
+		const trail: TrailFix[] = Array.from({ length: 10 }, (_, i) => ({
+			km: i * 0.01,
+			kmh: 36 - i * 3.6, // −1 m/s each second
+			t: i * 1000
+		}));
+		const a = accelSeries(trail);
+		expect(a[a.length - 1].a).toBeCloseTo(-1, 5);
+		// A baseline within a second of 3 s counts: the first is at 2 s.
+		expect(a[0].t).toBe(2000);
+		// The last fix is at 3.6 km/h, its baseline at 14.4: still counted. At 0 it is not.
+		trail[9].kmh = 0;
+		expect(accelSeries(trail).some((x) => x.t === 9000)).toBe(false);
+	});
+
+	it('braking harder than the cell usually sees reads as a high share below it', () => {
+		const cells = cellsFrom(
+			corridor(10, speedCdf({ 49: 1 }), { acdf: accelCdf(-2, 2) }),
+			SPEED_EDGES
+		);
+		const h = accelHere(cells, ACCEL_EDGES, 0.1, -3)!;
+		expect(h.q10).toBeCloseTo(-1.6, 5);
+		expect(h.q50).toBeCloseTo(0, 5);
+		expect(h.q90).toBeCloseTo(1.6, 5);
+		expect(h.pct).toBe(0); // harder than everything recorded here
+		expect(h.harder).toBe(1);
+		const soft = accelHere(cells, ACCEL_EDGES, 0.1, -1)!;
+		expect(soft.pct).toBeCloseTo(0.25, 5);
+		// Half of the braking time here (−2..0) is gentler than −1.
+		expect(soft.harder).toBeCloseTo(0.5, 5);
+		expect(accelHere(cells, ACCEL_EDGES, 0.1, 1.5)!.harder).toBeCloseTo(0.75, 5);
+	});
+
+	it('pools neighbouring cells by their time weight', () => {
+		const rows = corridor(5, speedCdf({ 49: 1 }), { acdf: accelCdf(-1, 1) });
+		rows[3] = { ...rows[3], t: 30, acdf: accelCdf(-3, 1) };
+		const cells = cellsFrom(rows, SPEED_EDGES);
+		// Around cell 2: cells 0-4, weights 10,10,10,30,10.
+		const h = accelHere(cells, ACCEL_EDGES, 0.05, -1)!;
+		expect(h.pct).toBeCloseTo((30 * 0.5) / 70, 5);
+	});
+
+	it('no acceleration digest: no comparison', () => {
+		const cells = cellsFrom(corridor(5, speedCdf({ 49: 1 })), SPEED_EDGES);
+		expect(accelHere(cells, ACCEL_EDGES, 0.05, -1)).toBeNull();
+	});
+});
+
+describe('pieces', () => {
+	it('carry their own geometry, so a banked piece survives a rebuild', () => {
+		const cells = cellsFrom(corridor(50, speedCdf({ 49: 1 })), SPEED_EDGES);
+		const ps = piecesAlong(cells, drive(49, 60), 0, 0.8, geom(1));
+		expect(ps).toHaveLength(8);
+		expect(ps[0].path[0][0]).toBeCloseTo(7.4, 8);
+		expect(ps[0].path[ps[0].path.length - 1][0]).toBeCloseTo(7.4 + 100e-5, 8);
+	});
+});

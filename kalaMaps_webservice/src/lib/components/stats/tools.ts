@@ -28,6 +28,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'route',
 		name: 'Route analysis',
 		desc: 'Speed heatmap along a route'
+	},
+	{
+		href: '/statistics/live-delta',
+		icon: 'speed',
+		name: 'Live delta',
+		desc: 'Prototype: a live drive against all history'
 	}
 ];
 

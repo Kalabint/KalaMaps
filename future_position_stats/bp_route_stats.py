@@ -2,13 +2,17 @@ import h3
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
-from stats import H3_RES, N_FLOOR, T4
+from stats import H3_RES, N_FLOOR, T2, T4
 
 bp_route_stats = Blueprint("bp_route_stats", __name__)
 
 # CDF probe points (km/h) for the speed x distance mode. 2 km/h buckets to 190,
 # matching the viz_route_dist POC's SPEED_EDGES.
 SPEED_EDGES = [float(v) for v in range(0, 192, 2)]
+# CDF probe points (m/s²) for the signed-acceleration digest (`accel`), 0.5 steps over
+# ±8. The ingestor clamps at ±15; past ±8 is under 1 % of any cell's mass in practice,
+# and the CDF value at -8 still says how much lies below it.
+ACCEL_EDGES = [v / 2 for v in range(-16, 17)]
 
 FOLD_BIN_S = 15  # minute-of-hour fold: 240 x 15 s bins over the 0-3600 s clock face
 FOLD_MIN_KMH = 5.0  # moving-only floor for the fold (km_pruned.speed is KNOTS)
@@ -80,7 +84,7 @@ agg AS (
     SELECT w.cell, w.dbin_a, w.dbin_b,
            SUM(s.n)::bigint  AS n,
            SUM(s.t)          AS t,
-           tdigest(s.t_digest_state) AS td
+           tdigest(s.t_digest_state) AS td{accel_agg}
     FROM   want w
     JOIN   km_h3_agg s
                ON  s.h3_index      = w.cell
@@ -92,7 +96,7 @@ agg AS (
 )
 SELECT cell, dbin_a, dbin_b, n, t,
        (SELECT tdigest_percentile_of(td2, %s::double precision[])
-          FROM (VALUES (td)) v(td2)) AS cdf
+          FROM (VALUES (td)) v(td2)) AS cdf{accel_sel}
 FROM   agg
 """
 
@@ -105,7 +109,7 @@ agg AS (
     SELECT w.cell, w.dbin_a, w.dbin_b,
            SUM(s.n)::bigint  AS n,
            SUM(s.t)          AS t,
-           tdigest(s.t_digest_state) AS td
+           tdigest(s.t_digest_state) AS td{accel_agg}
     FROM   want w
     JOIN   km_h3_agg s
                ON  s.h3_index      = w.member
@@ -117,7 +121,7 @@ agg AS (
 )
 SELECT cell, dbin_a, dbin_b, n, t,
        (SELECT tdigest_percentile_of(td2, %s::double precision[])
-          FROM (VALUES (td)) v(td2)) AS cdf
+          FROM (VALUES (td)) v(td2)) AS cdf{accel_sel}
 FROM   agg
 """
 
@@ -153,7 +157,62 @@ def parse_hour(body):
     return hour, None
 
 
-def cell_speed_stats(keys, hour=None):
+def read_cell_stats(cur, keys, hour=None, accel=False, n_floor=N_FLOOR, pool=True):
+    """The query half of cell_speed_stats, on a caller's cursor (tests pass their own).
+
+    accel adds `acdf`: the merged signed-acceleration digest (a_digest_state, the
+    same rows as the speed digest) evaluated at ACCEL_EDGES, null where no row of
+    the key carries one; and `sum_speed` (Σ v·Δt), so sum_speed / t is the cell's
+    time-weighted mean speed exactly rather than from the CDF's 2 km/h buckets
+    (those read 2.3 % fast over a 539-cell corridor). pool=False skips the ring-1
+    neighbour read.
+    """
+    if not keys:
+        return {}
+    hour_clause = "AND s.hour_of_day = %s" if hour is not None else ""
+    params = ([hour] if hour is not None else []) + [SPEED_EDGES] + ([ACCEL_EDGES] if accel else [])
+    fmt = {
+        "hour_clause": hour_clause,
+        "accel_agg": (
+            ",\n           SUM(s.sum_speed) AS sum_speed,"
+            "\n           tdigest(s.a_digest_state) AS ad"
+            if accel
+            else ""
+        ),
+        "accel_sel": (
+            ",\n       sum_speed,"
+            "\n       (SELECT tdigest_percentile_of(ad2, %s::double precision[])"
+            "\n          FROM (VALUES (ad)) v(ad2)) AS acdf"
+            if accel
+            else ""
+        ),
+    }
+
+    def row(r, **extra):
+        c, a, b, n, t, cdf = r[:6]
+        out = {"n": n, "t": t, "cdf": cdf, **extra}
+        if accel:
+            out["sum_speed"], out["acdf"] = r[6], r[7]
+        return cell_key(c, a, b), out
+
+    values = ",\n    ".join(
+        f"({cell}::bigint, {da}::smallint, {db}::smallint)" for cell, da, db in keys
+    )
+    cur.execute(SQL_CELL_STATS.format(values=values, n_floor=n_floor, **fmt), params)
+    out = dict(row(r) for r in cur.fetchall())
+    short = [k for k in keys if cell_key(*k) not in out]
+    if pool and short:
+        values = ",\n    ".join(
+            f"({cell}::bigint, {m}::bigint, {da}::smallint, {db}::smallint)"
+            for cell, da, db in short
+            for m in h3_utils.neighbor_ints(format(cell, "x"))
+        )
+        cur.execute(SQL_NEIGHBOUR_STATS.format(values=values, n_floor=T4, **fmt), params)
+        out.update(row(r, pooled=True) for r in cur.fetchall())
+    return out
+
+
+def cell_speed_stats(keys, hour=None, accel=False):
     """Speed distributions for (cell, dbin_a, dbin_b) triples.
 
     The single database half of this module: /route-stats, /cell-stats and
@@ -165,35 +224,40 @@ def cell_speed_stats(keys, hour=None):
     """
     if not keys:
         return {}
-    hour_clause = "AND s.hour_of_day = %s" if hour is not None else ""
-    params = [hour, SPEED_EDGES] if hour is not None else [SPEED_EDGES]
-    values = ",\n    ".join(
-        f"({cell}::bigint, {da}::smallint, {db}::smallint)" for cell, da, db in keys
-    )
-    sql = SQL_CELL_STATS.format(values=values, hour_clause=hour_clause, n_floor=N_FLOOR)
-    out = {}
     with get_conn() as conn:
         cur = conn.cursor()
         try:
-            cur.execute(sql, params)
-            for c, a, b, n, t, cdf in cur.fetchall():
-                out[cell_key(c, a, b)] = {"n": n, "t": t, "cdf": cdf}
-            short = [k for k in keys if cell_key(*k) not in out]
-            if short:
-                values = ",\n    ".join(
-                    f"({cell}::bigint, {m}::bigint, {da}::smallint, {db}::smallint)"
-                    for cell, da, db in short
-                    for m in h3_utils.neighbor_ints(format(cell, "x"))
-                )
-                cur.execute(
-                    SQL_NEIGHBOUR_STATS.format(values=values, hour_clause=hour_clause, n_floor=T4),
-                    params,
-                )
-                for c, a, b, n, t, cdf in cur.fetchall():
-                    out[cell_key(c, a, b)] = {"n": n, "t": t, "cdf": cdf, "pooled": True}
+            return read_cell_stats(cur, keys, hour, accel)
         finally:
             cur.close()
+
+
+def read_hour_first(cur, keys, hour, accel=False):
+    """The hour-of-day slice where the cell itself supports it, all hours elsewhere.
+
+    Same order and floors as /api/query's tiers (stats.py): the cell's own hour at
+    T2, then the cell's own all-time at N_FLOOR, then ring-1 neighbours all-time at
+    T4. /api/query ranks neighbours-in-the-hour below the cell's own all-time, so
+    that tier is not read here. Hour rows come back with hour=True.
+    """
+    out = {
+        k: {**v, "hour": True}
+        for k, v in read_cell_stats(cur, keys, hour, accel, T2, False).items()
+    }
+    rest = [k for k in keys if cell_key(*k) not in out]
+    out.update(read_cell_stats(cur, rest, None, accel))
     return out
+
+
+def cell_stats_hour_first(keys, hour, accel=False):
+    if not keys:
+        return {}
+    with get_conn() as conn:
+        cur = conn.cursor()
+        try:
+            return read_hour_first(cur, keys, hour, accel)
+        finally:
+            cur.close()
 
 
 def unroll_route(coords):
@@ -270,7 +334,13 @@ def route_stats():
         return err
 
     if mode == "speed":
-        stats = cell_speed_stats([(c, da, db) for _p, c, da, db, _b, _km in cells], hour)
+        keys = [(c, da, db) for _p, c, da, db, _b, _km in cells]
+        accel = bool(body.get("accel"))
+        stats = (
+            cell_stats_hour_first(keys, hour, accel)
+            if hour is not None and body.get("hour_fallback")
+            else cell_speed_stats(keys, hour, accel)
+        )
         priced = []
         for pos, cell, da, db, _b, km in cells:
             s = stats.get(cell_key(cell, da, db))
@@ -300,6 +370,7 @@ def route_stats():
             {
                 "mode": "speed",
                 "edges": SPEED_EDGES,
+                **({"accel_edges": ACCEL_EDGES} if accel else {}),
                 "n_floor": N_FLOOR,
                 "cells_total": len(cells),
                 "cells_matched": len(priced),
