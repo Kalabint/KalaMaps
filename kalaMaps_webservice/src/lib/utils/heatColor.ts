@@ -241,9 +241,12 @@ export function entriesFromTop(top: number | null): Uint16Array {
 	return entry;
 }
 
+/** The widest tile margin (tileMargin), px. */
+export const TILE_MARGIN_MAX = 64;
+
 /** Margin (px) the line width and blur reach around a tile: the tile's window is this much bigger on every side. */
 export function tileMargin(kernel: number, width: number): number {
-	return Math.min(64, Math.ceil(width) + Math.ceil(kernel) + 1);
+	return Math.min(TILE_MARGIN_MAX, Math.ceil(width) + Math.ceil(kernel) + 1);
 }
 
 /**

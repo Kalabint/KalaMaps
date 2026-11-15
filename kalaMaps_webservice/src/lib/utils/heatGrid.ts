@@ -43,6 +43,11 @@ export const HEAT_DEFAULTS: HeatSettings = {
 	jitterM: 0
 };
 
+/**
+ * Block edge in raster pixels: the heat map tile, the block /api/heat draws and
+ * the world's side at zoom 0.
+ */
+export const BLOCK_PX = 512;
 /** Finest raster zoom (512 px tiles): 0.1 m per pixel at lat 47. */
 export const Z_MAX = 19;
 export const EARTH_M = 40_075_016.686;
@@ -67,7 +72,7 @@ export function unmerc(x: number, y: number): [number, number] {
 }
 
 export function worldPx(zr: number): number {
-	return 512 * 2 ** zr;
+	return BLOCK_PX * 2 ** zr;
 }
 
 /** The smallest whole-pixel grid window at zr covering the given lng/lat corners. */

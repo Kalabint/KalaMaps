@@ -14,9 +14,18 @@ import { promisify } from 'node:util';
 import { kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import type { Tier } from '$lib/server/tiers';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-import { gridMpp, unmerc, worldPx, type HeatGrid, type HeatSettings } from '$lib/utils/heatGrid';
+import {
+	BLOCK_PX,
+	gridMpp,
+	unmerc,
+	worldPx,
+	type HeatGrid,
+	type HeatSettings
+} from '$lib/utils/heatGrid';
+import { TILE_MARGIN_MAX } from '$lib/utils/heatColor';
 import { bridgeM, maxStepM, renderCounts, type Fix, type HeatStats } from '$lib/server/trackHeat';
 import { blobCache } from '$lib/server/cache/blobCache';
+import { transientMemo } from '$lib/server/cache/transientMemo';
 import { FINAL_AFTER_MS } from '$lib/server/cache/historyChanges';
 
 const deflateAsync = promisify(deflate);
@@ -57,16 +66,155 @@ export function heatMargin(q: HeatQuery): number {
 const SHORT_MS = 32 * 86_400_000;
 
 /**
- * Counts of each of `parts` (contiguous, in time order), in one read: rows go to
- * their part by time and are drawn per part.
- * `want[i]` false: part i is read through but not drawn (it is cached).
+ * Zoomed in, the read margin is far larger than a block (a 200 m block at z18 reads
+ * 3.2 km around it), so a view's blocks each read and draw almost the same rows:
+ * 158 reads of many rows for one phone view at z16, 135 s of database time. Two
+ * shared steps take that work once per view instead of once per block:
+ * - read cells: squares of the lng/lat grid in 1e-7 degrees (the packed unit), a
+ *   power of two at least the read box's side, so a read box spans at most 2 x 2;
+ *   a cell is read once for every block over it
+ * - regions: k x k blocks drawn as one window (with REGION_PAD px around, the
+ *   widest tile margin), a block cut out of it. k grows with the margin (k = 1, the
+ *   block alone, while the margin is under a block): the rows drawn per block shrink
+ *   about k^2 times
+ * Both are kept a minute (transientMemo), so rows newer than that wait for the
+ * next view. A region draws a track with the rows of its own read box, which are
+ * at least the block's: a track leaving a block's box and coming back is one track
+ * there instead of two pieces.
+ */
+const REGION_MAX = 4;
+const REGION_PAD = TILE_MARGIN_MAX;
+const cellRows = transientMemo<CellRows>({
+	mb: Number(process.env.HEAT_CELL_MB ?? 128),
+	bytesOf: (c) => c.bytes
+});
+const regionCounts = transientMemo<Read>({
+	mb: Number(process.env.HEAT_REGION_MB ?? 192),
+	bytesOf: (r) => r.counts.reduce((a, c) => a + (c?.byteLength ?? 0), 0)
+});
+
+/** One cell's rows per device and part: epoch s, lng and lat in 1e-7 degrees. */
+interface CellRows {
+	groups: { dev: string; part: number; t: Int32Array; x: Int32Array; y: Int32Array }[];
+	bytes: number;
+}
+type Read = { counts: (Uint16Array | null)[]; stats: ReadStats };
+
+/** Reads cell (ix, iy) of side `size`: `sql` reads the box $5..$8, `params` are the others in order. */
+async function readCell(
+	size: number,
+	ix: number,
+	iy: number,
+	sql: string,
+	params: unknown[],
+	signal: AbortSignal
+): Promise<CellRows> {
+	const [x0, y0] = [ix * size, iy * size];
+	// The box a hair larger than the cell, as rows round to the 1e-7 grid: a row
+	// belongs to the cell its rounded position is in, so none is in two cells.
+	const box = [(x0 - 1) / 1e7, (y0 - 1) / 1e7, (x0 + size + 1) / 1e7, (y0 + size + 1) / 1e7];
+	const { rows } = await kmQueryLong<{ s: string; d: string; part: number; packed: Buffer }>(
+		sql,
+		[...params.slice(0, 4), ...box, ...params.slice(4)],
+		{ jit: false, signal }
+	);
+	const groups = rows.map(({ s, d, part, packed }) => {
+		const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+		const n = packed.byteLength / 12;
+		const t = new Int32Array(n);
+		const x = new Int32Array(n);
+		const y = new Int32Array(n);
+		let k = 0;
+		for (let i = 0; i < n; i++) {
+			const xi = dv.getInt32(i * 12 + 4);
+			const yi = dv.getInt32(i * 12 + 8);
+			if (xi < x0 || xi >= x0 + size || yi < y0 || yi >= y0 + size) continue;
+			t[k] = dv.getInt32(i * 12);
+			x[k] = xi;
+			y[k++] = yi;
+		}
+		return { dev: `${s}:${d}`, part, t: t.slice(0, k), x: x.slice(0, k), y: y.slice(0, k) };
+	});
+	return { groups, bytes: groups.reduce((a, g) => a + 12 * g.t.length, 0) };
+}
+
+/**
+ * Counts of each of `parts` (contiguous, in time order) for q's window: rows go to
+ * their part by time and are drawn per part. `want[i]` false: part i is read
+ * through but not drawn (it is cached). A block-aligned window inside its region
+ * is cut out of the region's counts.
  */
 async function readParts(
 	q: HeatQuery,
 	parts: Part[],
 	want: boolean[],
 	signal?: AbortSignal
-): Promise<{ counts: (Uint16Array | null)[]; stats: ReadStats }> {
+): Promise<Read> {
+	const { g } = q;
+	const k = Math.min(REGION_MAX, 2 ** Math.floor(Math.log2(Math.max(1, heatMargin(q) / BLOCK_PX))));
+	const side = k * BLOCK_PX;
+	const [rx, ry] = [Math.floor((g.x0 + g.w / 2) / side), Math.floor((g.y0 + g.h / 2) / side)];
+	const r: HeatGrid = {
+		zr: g.zr,
+		x0: rx * side - REGION_PAD,
+		y0: ry * side - REGION_PAD,
+		w: side + 2 * REGION_PAD,
+		h: side + 2 * REGION_PAD
+	};
+	if (k === 1 || g.x0 < r.x0 || g.y0 < r.y0 || g.x0 + g.w > r.x0 + r.w || g.y0 + g.h > r.y0 + r.h) {
+		return readWindow(q, parts, want, signal);
+	}
+	const key = [
+		q.refs.map(deviceRefKey).sort().join(','),
+		Object.values(q.s).join(','),
+		q.tier.log2M,
+		r.zr,
+		r.x0,
+		r.y0,
+		r.w,
+		parts.map((p, i) => `${p.from}-${p.to}-${want[i]}`).join(',')
+	].join('|');
+	let made = false;
+	const region = await regionCounts(
+		key,
+		(s) => {
+			made = true;
+			return readWindow({ ...q, g: r }, parts, want, s);
+		},
+		signal
+	);
+	const ts = performance.now();
+	const counts = region.counts.map((c) => {
+		if (!c) return null;
+		const out = new Uint16Array(g.w * g.h);
+		let any = false;
+		for (let y = 0; y < g.h; y++) {
+			const row = c.subarray(
+				(g.y0 - r.y0 + y) * r.w + g.x0 - r.x0,
+				(g.y0 - r.y0 + y) * r.w + g.x0 - r.x0 + g.w
+			);
+			out.set(row, y * g.w);
+			if (!any) any = row.some((v) => v > 0);
+		}
+		return any ? out : null;
+	});
+	// The region's read and drawing count for the request that started them.
+	const cut = Math.round(performance.now() - ts);
+	return {
+		counts,
+		stats: made
+			? { ...region.stats, rasterMs: region.stats.rasterMs + cut }
+			: { activities: 0, points: 0, stopped: 0, rows: 0, dbMs: 0, decodeMs: 0, rasterMs: cut }
+	};
+}
+
+/** Counts of each wanted part for q's window from the read cells under its read box. */
+async function readWindow(
+	q: HeatQuery,
+	parts: Part[],
+	want: boolean[],
+	signal?: AbortSignal
+): Promise<Read> {
 	const { g, refs } = q;
 	const world = worldPx(g.zr);
 	const margin = heatMargin(q);
@@ -75,8 +223,8 @@ async function readParts(
 	const first = want.indexOf(true);
 	const t0 = parts[first].from;
 	const t1 = parts[want.lastIndexOf(true)].to;
-	// A month or less: the fixtime index alone, the window as a plain filter. With
-	// the GiST index too, the planner ANDs in a bitmap of every fix ever in the window
+	// A month or less: the fixtime index alone, the box as a plain filter. With
+	// the GiST index too, the planner ANDs in a bitmap of every fix ever in the box
 	// (it estimates 21k rows, the box holds 649k): 72 ms where 1 ms would do.
 	const where =
 		t1 - t0 <= SHORT_MS
@@ -91,16 +239,12 @@ async function readParts(
 					.map((_, i) => `(p.fixtime >= $${9 + i})::int`)
 					.join(' + ')
 			: '0';
-	const tq = performance.now();
 	// One packed record per fix, 12 bytes big-endian: int4 epoch s, int4 lng and
 	// lat in 1e-7 degrees (1.1 cm, under the 0.1 m finest pixel). One bytea per
 	// device and part, unordered; the time order is restored below on a numeric key.
 	// d_log2 inlined as a literal so the partial GiST indexes can match (mvt.ts).
-	const rows = refs.length
-		? (
-				await kmQueryLong<{ packed: Buffer; part: number }>(
-					`
-			SELECT ${part} AS part,
+	const sql = `
+			SELECT p.server_id AS s, p.deviceid AS d, ${part} AS part,
 			       string_agg(
 			         int4send(EXTRACT(EPOCH FROM p.fixtime)::int4)
 			         || int4send((ST_X(p.geom) * 1e7)::int4)
@@ -112,48 +256,81 @@ async function readParts(
 			  AND p.d_log2 >= ${q.tier.log2M}
 			  AND NOT (ST_X(p.geom) = 0 AND ST_Y(p.geom) = 0)
 			  AND ${where}
-			GROUP BY p.server_id, p.deviceid, 1
-		`,
-					[
-						refs.map((r) => r.serverId),
-						refs.map((r) => r.deviceId),
-						new Date(t0).toISOString(),
-						new Date(t1).toISOString(),
-						west,
-						south,
-						east,
-						north,
-						...parts.slice(1).map((p) => new Date(p.from).toISOString())
-					],
-					{ jit: false, signal }
+			GROUP BY p.server_id, p.deviceid, 3
+		`;
+	const params = [
+		refs.map((r) => r.serverId),
+		refs.map((r) => r.deviceId),
+		new Date(t0).toISOString(),
+		new Date(t1).toISOString(),
+		...parts.slice(1).map((p) => new Date(p.from).toISOString())
+	];
+	// The cells under the read box, 1e-7 degrees.
+	const [bw, bs, be, bn] = [west, south, east, north].map((v) => v * 1e7);
+	const size = 2 ** Math.ceil(Math.log2(Math.max(be - bw, bn - bs) + 2));
+	const key = [refs.map(deviceRefKey).sort().join(','), sql, params.slice(2).join(','), size].join(
+		'|'
+	);
+	const span = (a: number, b: number) => {
+		const [i, j] = [Math.floor(a / size), Math.floor(b / size)];
+		return i === j ? [i] : [i, j];
+	};
+	const tq = performance.now();
+	const read = refs.length
+		? await Promise.all(
+				span(bw, be).flatMap((ix) =>
+					span(bs, bn).map((iy) =>
+						cellRows(`${key}|${ix}|${iy}`, (s) => readCell(size, ix, iy, sql, params, s), signal)
+					)
 				)
-			).rows
+			)
 		: [];
 	const td = performance.now();
+	// Per device and part, the rows inside the read box (the box filter the SQL had),
+	// from every cell they are in.
+	const sel = new Map<string, { part: number; t: number[]; x: number[]; y: number[] }>();
+	for (const cell of read) {
+		for (const grp of cell.groups) {
+			if (!want[grp.part]) continue;
+			let o = sel.get(`${grp.dev}|${grp.part}`);
+			for (let i = 0; i < grp.t.length; i++) {
+				const lng = grp.x[i] / 1e7;
+				const lat = grp.y[i] / 1e7;
+				if (lng < west || lng > east || lat < south || lat > north) continue;
+				if (!o) sel.set(`${grp.dev}|${grp.part}`, (o = { part: grp.part, t: [], x: [], y: [] }));
+				o.t.push(grp.t[i]);
+				o.x.push(grp.x[i]);
+				o.y.push(grp.y[i]);
+			}
+		}
+	}
 	let nRows = 0;
 	const tracks: Fix[][][] = parts.map(() => []);
-	for (const { packed, part } of rows) {
-		if (!want[part]) continue;
-		const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
-		const n = packed.byteLength / 12;
+	for (const o of sel.values()) {
+		const n = o.t.length;
 		nRows += n;
-		const at = (i: number): Fix => ({
-			t: dv.getInt32(i * 12),
-			lng: dv.getInt32(i * 12 + 4) / 1e7,
-			lat: dv.getInt32(i * 12 + 8) / 1e7
-		});
-		// key = t * 2^22 + i stays below 2^53 for t < 2^31 and i < 2^22, so one
-		// native numeric sort orders by time and still names the record.
+		const at = (i: number): Fix => ({ t: o.t[i], lng: o.x[i] / 1e7, lat: o.y[i] / 1e7 });
+		// Fixes of one second (the pack keeps whole seconds) by position, so the one
+		// activities() keeps does not depend on the order the rows were read in.
+		const byPlace = (a: Fix, b: Fix) => a.lng - b.lng || a.lat - b.lat;
 		if (n >= 4194304) {
-			tracks[part].push(Array.from({ length: n }, (_, i) => at(i)).sort((a, b) => a.t - b.t));
+			tracks[o.part].push(
+				Array.from({ length: n }, (_, i) => at(i)).sort((a, b) => a.t - b.t || byPlace(a, b))
+			);
 			continue;
 		}
+		// key = t * 2^22 + i stays below 2^53 for t < 2^31 and i < 2^22, so one
+		// native numeric sort orders by time and still names the record.
 		const keys = new Float64Array(n);
-		for (let i = 0; i < n; i++) keys[i] = dv.getInt32(i * 12) * 4194304 + i;
+		for (let i = 0; i < n; i++) keys[i] = o.t[i] * 4194304 + i;
 		keys.sort();
 		const out: Fix[] = new Array(n);
 		for (let k = 0; k < n; k++) out[k] = at(keys[k] % 4194304);
-		tracks[part].push(out);
+		for (let a = 0, b = 1; a < n; a = b++) {
+			while (b < n && out[b].t === out[a].t) b++;
+			if (b - a > 1) out.splice(a, b - a, ...out.slice(a, b).sort(byPlace));
+		}
+		tracks[o.part].push(out);
 	}
 	const tr = performance.now();
 	const total: HeatStats = { activities: 0, points: 0, stopped: 0 };

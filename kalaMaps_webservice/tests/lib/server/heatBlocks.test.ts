@@ -1,7 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { inflateSync } from 'node:zlib';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HEAT_DEFAULTS, merc, type HeatGrid } from '$lib/utils/heatGrid';
 
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: vi.fn(), kmQueryLong: vi.fn() }));
-const { rangeParts } = await import('$lib/server/heatBlocks');
+const db = await import('$lib/server/storage/kalamapsDb');
+const { heatBlock, rangeParts } = await import('$lib/server/heatBlocks');
+const { transientMemo } = await import('$lib/server/cache/transientMemo');
 
 const t = (s: string) => Date.parse(s);
 
@@ -25,5 +29,91 @@ describe('rangeParts', () => {
 	it('reads yesterday live until the pruner has written it', () => {
 		const parts = rangeParts(t('2026-10-02T00:00:00Z'), t('2026-10-04T01:00:00Z'), t('2026-10-04T00:10:00Z'));
 		expect(parts.at(-1)).toEqual({ from: t('2026-10-03T00:00:00Z'), to: t('2026-10-04T01:00:00Z'), cached: false });
+	});
+});
+
+describe('transientMemo', () => {
+	it('makes a value once for every request waiting for it', async () => {
+		const get = transientMemo<number>({ mb: 1, bytesOf: () => 8 });
+		const make = vi.fn(async () => 42);
+		expect(await Promise.all([get('a', make), get('a', make)])).toEqual([42, 42]);
+		expect(await get('a', make)).toBe(42);
+		expect(make).toHaveBeenCalledTimes(1);
+	});
+
+	it('cancels the work once every request waiting for it has gone', async () => {
+		const get = transientMemo<number>({ mb: 1, bytesOf: () => 8 });
+		let seen: AbortSignal | undefined;
+		const make = (s: AbortSignal) => {
+			seen = s;
+			return new Promise<number>(() => {});
+		};
+		const [a, b] = [new AbortController(), new AbortController()];
+		const pa = get('k', make, a.signal);
+		const pb = get('k', make, b.signal);
+		a.abort();
+		await expect(pa).rejects.toThrow('Aborted');
+		expect(seen?.aborted).toBe(false);
+		b.abort();
+		await expect(pb).rejects.toThrow('Aborted');
+		expect(seen?.aborted).toBe(true);
+	});
+});
+
+describe('heatBlock zoomed in', () => {
+	// A straight east-west drive at 10 m/s, one fix a second.
+	const lat = 47.0;
+	const n = 1200;
+	const packed = Buffer.alloc(n * 12);
+	for (let i = 0; i < n; i++) {
+		const lng = 8.0 + i * (10 / (111_320 * Math.cos((lat * Math.PI) / 180)));
+		packed.writeInt32BE(1_780_000_000 + i, i * 12);
+		packed.writeInt32BE(Math.round(lng * 1e7), i * 12 + 4);
+		packed.writeInt32BE(Math.round(lat * 1e7), i * 12 + 8);
+	}
+	const query = vi.mocked(db.kmQueryLong);
+	beforeEach(() => {
+		query.mockReset();
+		query.mockImplementation(async () => ({ rows: [{ s: 'srv', d: '1', part: 0, packed }] }) as never);
+	});
+
+	const zr = 18;
+	const [mx, my] = merc(8.042, lat);
+	const bx = Math.floor(mx * 2 ** zr);
+	const by = Math.floor(my * 2 ** zr);
+	const block = (dx: number): HeatGrid => ({ zr, x0: (bx + dx) * 512, y0: by * 512, w: 512, h: 512 });
+	const q = (g: HeatGrid, from: string) => ({
+		refs: [{ serverId: 'srv', deviceId: 1 }],
+		from: new Date(from),
+		to: new Date('2026-06-01T00:00:00Z'),
+		s: HEAT_DEFAULTS,
+		g,
+		tier: { log2M: 3, distanceM: 8, timeMin: 64, minZoom: 19 }
+	});
+	const counts = (b: Buffer) => new Uint16Array(new Uint8Array(inflateSync(b)).buffer);
+
+	it('reads the cells under a view once for all its blocks', async () => {
+		const bodies = await Promise.all(
+			[-2, -1, 0, 1, 2].map((dx) => heatBlock(q(block(dx), '2025-06-01T00:00:00Z')))
+		);
+		// Five neighbouring blocks: at most 2 x 2 cells read between them.
+		expect(query.mock.calls.length).toBeLessThanOrEqual(4);
+		// The drive crosses every block: each has its line.
+		for (const b of bodies) expect(counts(b.body).filter((v) => v > 0).length).toBeGreaterThanOrEqual(511);
+	});
+
+	it('cuts a block out of its region as its own drawing would have it', async () => {
+		// Too big for a region: drawn on its own.
+		const m = 1000;
+		const big = await heatBlock(
+			q({ zr, x0: bx * 512 - m, y0: by * 512 - m, w: 512 + 2 * m, h: 512 + 2 * m }, '2025-05-01T00:00:00Z')
+		);
+		const cut = await heatBlock(q(block(0), '2025-05-01T00:00:00Z'));
+		const a = counts(big.body);
+		const inner = Array.from({ length: 512 }, (_, y) =>
+			Array.from(a.subarray((y + m) * (512 + 2 * m) + m, (y + m) * (512 + 2 * m) + m + 512))
+		).flat();
+		expect(inner).toEqual(Array.from(counts(cut.body)));
+		expect(inner.some((v) => v > 0)).toBe(true);
 	});
 });
