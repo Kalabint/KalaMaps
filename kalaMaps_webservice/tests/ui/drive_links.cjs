@@ -319,6 +319,13 @@ ui.run(async ({ page, check, base }) => {
 				// A row: hovering asks for nothing; a click loads its drive and leaves the range and list.
 				const line = await rangeLine(page);
 				const rows = await page.$$('.drive-list .row');
+				// Hover only after the page is quiet: the loaded range's map tiles and its
+				// level-of-detail window requests belong to the step before, not the hover.
+				let lastReq = Date.now();
+				const touch = () => (lastReq = Date.now());
+				page.on('request', touch);
+				for (const t0q = Date.now(); Date.now() - lastReq < 2000 && Date.now() - t0q < 40000; ) await ui.sleep(250);
+				page.off('request', touch);
 				const sent = [];
 				const onRequest = (r) => sent.push(r.url());
 				page.on('request', onRequest);
