@@ -278,4 +278,67 @@ describe('ViewportManager Priority System', () => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 	});
+
+	describe('fitBoundsSettled yields', () => {
+		let frames: Array<() => void>;
+		const settle = () => {
+			for (let i = 0; i < 5; i++) frames.splice(0).forEach((f) => f());
+		};
+		const box: [[number, number], [number, number]] = [
+			[1, 1],
+			[2, 2]
+		];
+
+		beforeEach(() => {
+			frames = [];
+			vi.stubGlobal(
+				'requestAnimationFrame',
+				vi.fn((f: () => void) => frames.push(f))
+			);
+			vi.stubGlobal('cancelAnimationFrame', vi.fn());
+			(mockMap as unknown as { cameraForBounds: () => object }).cameraForBounds = () => ({
+				center: { lng: 1.5, lat: 1.5 },
+				zoom: 12
+			});
+		});
+
+		it('fits when nothing took the camera', () => {
+			viewportManager.fitBoundsSettled(box);
+			settle();
+			expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
+			vi.unstubAllGlobals();
+		});
+
+		it('drops the fit when a gesture or a wheel tick comes before it lands', () => {
+			viewportManager.fitBoundsSettled(box);
+			mockMap.emit('dragstart');
+			mockMap.emit('dragend');
+			settle();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			viewportManager.fitBoundsSettled(box);
+			mockMap.emit('wheel');
+			settle();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		});
+
+		it('drops the fit when the user moved the camera since the framing was asked for', () => {
+			const since = viewportManager.userMoveCount;
+			mockMap.emit('dragstart');
+			mockMap.emit('dragend');
+			viewportManager.fitBoundsSettled(box, {}, since);
+			settle();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		});
+
+		it('drops the fit once a follow session is active', () => {
+			viewportManager.fitBoundsSettled(box);
+			viewportManager.beginFollow(() => null, undefined, true);
+			settle();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			viewportManager.endFollow();
+			vi.unstubAllGlobals();
+		});
+	});
 });

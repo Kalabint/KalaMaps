@@ -243,6 +243,8 @@
 		if (!ref) return;
 		loadCtl?.abort();
 		const ctl = (loadCtl = new AbortController());
+		// The framing is asked for now: a camera the user moves while the trip loads is kept.
+		const since = viewportManager?.userMoveCount;
 		loading = true;
 		loadError = '';
 		try {
@@ -262,7 +264,7 @@
 			clock.seek(playheadTs);
 			interpPos = pos[0] ?? null;
 			// Through the VM (the single camera authority) so the store/URL stay in sync.
-			if (viewportManager && pos.length >= 2) frameTrack(viewportManager, pos, FRAME_MARGIN);
+			if (viewportManager && pos.length >= 2) frameTrack(viewportManager, pos, FRAME_MARGIN, since);
 			if (pos.length > 0) loader.requestInner(playheadTs, mapZoom());
 		} catch (e) {
 			if (e instanceof Error && e.name === 'AbortError') return;

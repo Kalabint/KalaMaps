@@ -164,6 +164,9 @@ export async function selectPointRoute(
  * and is the map canvas's: MapShell shrinks the canvas by the panel (left)
  * and the band (bottom), so the ViewportManager's uniform padding already lands
  * the trip in the visible part.
+ *
+ * The framing counts as asked for when the link opened (the first call that has
+ * the viewport), so a camera the user moves while the trip loads is kept.
  */
 export function createDriveFramer(): (
 	vm: ViewportManager | null,
@@ -171,26 +174,39 @@ export function createDriveFramer(): (
 	path: TrackPoint[]
 ) => void {
 	let done = false;
+	let since: number | undefined;
 	return (vm, stats, path) => {
-		if (done || !vm || !stats || path.length < 2) return;
+		if (done || !vm) return;
+		since ??= vm.userMoveCount;
+		if (!stats || path.length < 2) return;
 		done = true;
-		frameTrack(vm, path);
+		frameTrack(vm, path, 0, since);
 	};
 }
 
 /**
  * Fits the camera to a track's bounds once the canvas has settled, through the
  * ViewportManager. `margin` widens the bounds by that share of their span on
- * each side.
+ * each side. `since`: the viewport's userMoveCount when the framing was asked
+ * for (see fitBoundsSettled), by default now.
  */
-export function frameTrack(vm: ViewportManager, path: TrackPoint[], margin = 0): void {
+export function frameTrack(
+	vm: ViewportManager,
+	path: TrackPoint[],
+	margin = 0,
+	since?: number
+): void {
 	const lngs = path.map((p) => p.lng);
 	const lats = path.map((p) => p.lat);
 	const [w, e, s, n] = [Math.min(...lngs), Math.max(...lngs), Math.min(...lats), Math.max(...lats)];
 	const dx = (e - w) * margin;
 	const dy = (n - s) * margin;
-	vm.fitBoundsSettled([
-		[w - dx, s - dy],
-		[e + dx, n + dy]
-	]);
+	vm.fitBoundsSettled(
+		[
+			[w - dx, s - dy],
+			[e + dx, n + dy]
+		],
+		{},
+		since
+	);
 }
