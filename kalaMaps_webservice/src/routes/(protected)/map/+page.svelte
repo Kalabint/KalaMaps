@@ -11,7 +11,8 @@
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
-	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
+	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
+	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -28,6 +29,14 @@
 	import RouteEtaOverlay from '$lib/components/map/RouteEtaOverlay.svelte';
 
 	import { subYears } from 'date-fns';
+	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
+	import {
+		FOG_DEFAULTS,
+		mountFog,
+		veilBackdrop,
+		type Fog,
+		type FogSettings
+	} from '$lib/utils/fogLayer';
 
 	// *** Live Data Imports ***
 	import { followDevice } from '$lib/stores/shared';
@@ -193,6 +202,49 @@
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
+
+	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
+	const FOG_TUNING_KEY = 'km_fog_tuning';
+	function loadTuning(): FogSettings {
+		try {
+			const saved = JSON.parse(localStorage.getItem(FOG_TUNING_KEY) ?? 'null');
+			return saved ? { ...FOG_DEFAULTS, ...saved } : FOG_DEFAULTS;
+		} catch {
+			return FOG_DEFAULTS;
+		}
+	}
+	let fogSettings: FogSettings = browser ? loadTuning() : FOG_DEFAULTS;
+	$: if (browser) localStorage.setItem(FOG_TUNING_KEY, JSON.stringify(fogSettings));
+	let fog: Fog | null = null;
+	$: fog?.set(
+		trackPointsUrl(
+			`${location.protocol}//${location.host}`,
+			$selectedDevices,
+			t_start,
+			t_end,
+			DENSITY_FACTOR
+		)
+	);
+	$: fog?.paint(fogSettings);
+	let tools: MapTool[];
+	$: tools = [
+		{
+			name: 'fog',
+			label: 'Fog of war',
+			icon: 'cloud',
+			buildings3d: false,
+			mapBackground: veilBackdrop(fogSettings),
+			controls: fogControls,
+			onmapready: (m) => {
+				const f = mountFog(m, fogSettings);
+				fog = f;
+				return () => {
+					f.destroy();
+					fog = null;
+				};
+			}
+		}
+	];
 </script>
 
 <svelte:head>
@@ -208,6 +260,7 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen }}
+	{tools}
 	bind:viewport
 	onmapready={setupMap}
 >
@@ -222,6 +275,10 @@
 		<RouteEtaOverlay />
 	{/snippet}
 </MapWorkspace>
+
+{#snippet fogControls()}
+	<FogTuner bind:settings={fogSettings} />
+{/snippet}
 
 <style>
 	/* Add global reset for body margin/padding */

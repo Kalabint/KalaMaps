@@ -17,7 +17,7 @@ export const URL_KEYS = {
 	camera: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
 	/**
 	 * One recorded trip, and the DEVICE SELECTION with it: route-analysis,
-	 * trip-replay, drives, fog of war and the statistics hub all read and write
+	 * trip-replay, drives and the statistics hub all read and write
 	 * `device` here, and links between pages carry it (urlCarry.ts), so one
 	 * selection is shared by every page that has a device subject. `from`/`to`
 	 * are the trip window. Three pages write it: route-analysis and trip-replay
@@ -31,7 +31,7 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
-	/** A page's date range, `start/end` as ISO times: route analysis, fog of war. */
+	/** A page's date range, `start/end` as ISO times: route analysis. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */
 	analysis: ['src'],

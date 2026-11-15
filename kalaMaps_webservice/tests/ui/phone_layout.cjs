@@ -23,7 +23,6 @@ const ROUTES = [
 	'/statistics/drives',
 	'/statistics/vehicle',
 	'/statistics/route-analysis',
-	'/statistics/fog',
 	'/statistics/heat',
 	'/statistics/heatmap',
 	'/statistics/travel-time',
