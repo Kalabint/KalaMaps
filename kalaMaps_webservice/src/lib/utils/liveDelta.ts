@@ -19,6 +19,8 @@
  */
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
+import { haversineM } from '$lib/utils/flybyCorridor';
+import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
 export const MOVING_KMH = 5;
@@ -26,10 +28,11 @@ export const MOVING_KMH = 5;
 export const PIECE_M = 100;
 /** Share of a piece that must have history before it is priced. */
 export const MIN_PIECE_COVER = 0.5;
-/** A standstill this long ends a drive: the delta starts over after it. */
+/**
+ * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
+ * is standing, not driving: the delta stops, and starts over when it moves off.
+ */
 export const STOP_S = 300;
-/** Movement under this over STOP_S is a standstill, km. */
-export const STOP_KM = 0.03;
 /** Recent travelled distance the pace ratio is fitted on, km. */
 export const RATIO_WINDOW_KM = 2;
 /** Usual seconds that weigh as much as the prior ratio of 1. */
@@ -43,11 +46,13 @@ export const ACCEL_MIN_KMH = 2;
 /** Cells either side merged into the acceleration reference. */
 export const ACCEL_POOL = 2;
 
-/** One snapped live fix: km along the corridor, speed, fix time (epoch ms). */
+/** One live fix: km along the corridor (snapped), speed, fix time (epoch ms), position as reported. */
 export interface TrailFix {
 	km: number;
 	kmh: number;
 	t: number;
+	lon: number;
+	lat: number;
 }
 
 /** One priced cell along the corridor. */
@@ -305,22 +310,50 @@ export function piecesAlong(
 	return out;
 }
 
-/** End (epoch ms) of the latest standstill of at least STOP_S in the trail, or null. */
-export function lastStopEnd(trail: readonly TrailFix[]): number | null {
-	let end: number | null = null;
-	let anchor = 0;
-	for (let i = 1; i < trail.length; i++) {
-		if (trail[i].km - trail[anchor].km > STOP_KM || trail[i].t - trail[i - 1].t >= STOP_S * 1000) {
-			// Moved off the anchor (or a silence that long): was the time held there a stop?
-			if (
-				trail[i - 1].t - trail[anchor].t >= STOP_S * 1000 ||
-				trail[i].t - trail[i - 1].t >= STOP_S * 1000
-			)
-				end = trail[i - 1].t;
-			anchor = i;
-		}
+/**
+ * Whether the device stood at fix i: every fix of the STOP_S before it lies within
+ * MIN_TRIP_EXTENT_M of it. Reported position, not corridor km and not speed: a
+ * standing phone reports speeds of several km/h and snaps to whichever corridor
+ * vertex its scatter lands nearest. null when the trail does not reach STOP_S back.
+ */
+export function standingAt(trail: readonly TrailFix[], i: number): boolean | null {
+	const from = trail[i].t - STOP_S * 1000;
+	for (let j = i - 1; j >= 0; j--) {
+		const f = trail[j];
+		if (haversineM(f.lon, f.lat, trail[i].lon, trail[i].lat) > MIN_TRIP_EXTENT_M) return false;
+		if (f.t <= from) return true;
 	}
-	return end;
+	return null;
+}
+
+/** On a drive or not, and since when. */
+export interface DriveState {
+	moving: boolean;
+	/** Moving: the last fix the device still stood at (the drive starts after it); null if it never stood in the trail. */
+	departT: number | null;
+	/** Standing: the first fix inside MIN_TRIP_EXTENT_M of where it stands; the trail's first when it never left. */
+	arriveT: number | null;
+}
+
+/**
+ * Standing now or on a drive, from displacement over time (standingAt). A trail
+ * too short to tell is a drive only once it has gone MIN_TRIP_EXTENT_M.
+ * `since` bounds the backward search for the departure, epoch ms.
+ */
+export function driveState(trail: readonly TrailFix[], since = -Infinity): DriveState {
+	if (!trail.length) return { moving: false, departT: null, arriveT: null };
+	const last = trail.length - 1;
+	const here = trail[last];
+	const away = (f: TrailFix) => haversineM(f.lon, f.lat, here.lon, here.lat) > MIN_TRIP_EXTENT_M;
+	const now = standingAt(trail, last);
+	if (now === true || (now === null && !trail.some(away))) {
+		let k = last;
+		while (k > 0 && !away(trail[k - 1])) k--;
+		return { moving: false, departT: null, arriveT: trail[k].t };
+	}
+	for (let i = last - 1; i >= 0 && trail[i].t > since; i--)
+		if (standingAt(trail, i) === true) return { moving: true, departT: trail[i].t, arriveT: null };
+	return { moving: true, departT: null, arriveT: null };
 }
 
 /**
@@ -338,20 +371,21 @@ export function emptyLedger(): Ledger {
 }
 
 /**
- * Banks the pieces passed since the ledger's end on the current corridor. A
- * standstill of STOP_S or more starts the drive over at its end.
+ * Banks the pieces passed since the ledger's end on the current corridor, while
+ * the device is on a drive (driveState). Standing banks nothing; moving off a
+ * standstill starts a new ledger at the departure.
  */
 export function advanceLedger(
 	led: Ledger,
 	cells: readonly Cell[],
 	trail: readonly TrailFix[],
-	geom: { coords: readonly [number, number][]; cumM: readonly number[] }
+	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
+	drive: DriveState = driveState(trail, led.startT ?? -Infinity)
 ): Ledger {
-	if (trail.length < 2) return led;
+	if (trail.length < 2 || !drive.moving) return led;
 	let next = led;
-	const stop = lastStopEnd(trail);
-	if (stop !== null && (next.startT === null || stop > next.startT))
-		next = { startT: stop, endT: stop, pieces: [] };
+	if (drive.departT !== null && (next.startT === null || drive.departT > next.startT))
+		next = { startT: drive.departT, endT: drive.departT, pieces: [] };
 	if (next.endT === null) next = { startT: trail[0].t, endT: trail[0].t, pieces: [] };
 	// A rebuild's trail ends at the fix it was started on, so it can end before
 	// pieces already banked from fixes that arrived while it ran: wait for it.
@@ -364,17 +398,22 @@ export function advanceLedger(
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };
 }
 
-/** Running totals of a ledger, plus the open stretch from its end to the device. */
+/**
+ * Running totals of a ledger, plus the open stretch from its end to the device.
+ * `untilT` keeps only pieces that ended by then: a finished drive's total without
+ * the minutes of standing banked before the standstill was recognised.
+ */
 export function ledgerTotals(
 	led: Ledger,
-	open: { mineS: number; usualS: number | null; km: number } | null = null
+	open: { mineS: number; usualS: number | null; km: number } | null = null,
+	untilT = Infinity
 ): { deltaS: number; km: number; pricedKm: number; mineS: number; usualS: number } {
 	let deltaS = 0;
 	let km = 0;
 	let pricedKm = 0;
 	let mineS = 0;
 	let usualS = 0;
-	for (const p of [...led.pieces, ...(open ? [open] : [])]) {
+	for (const p of [...led.pieces.filter((x) => x.t1 <= untilT), ...(open ? [open] : [])]) {
 		km += p.km;
 		if (p.usualS === null) continue;
 		pricedKm += p.km;

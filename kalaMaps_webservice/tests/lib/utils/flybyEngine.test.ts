@@ -86,7 +86,13 @@ describe('createFlyBy', () => {
 		expect(s.positionKm).toBeGreaterThan(0.1);
 		expect(s.positionKm).toBeLessThan(0.2);
 		expect(s.speedKmh).toBeCloseTo(80, 5);
-		expect(s.trail[s.trail.length - 1]).toEqual({ km: s.positionKm, kmh: 80, t: 1_010_000 });
+		expect(s.trail[s.trail.length - 1]).toEqual({
+			km: s.positionKm,
+			kmh: 80,
+			t: 1_010_000,
+			lon: 8.002,
+			lat: 47
+		});
 		expect(get(fly.status).offRouteM).toBeLessThan(1);
 	});
 

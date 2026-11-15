@@ -6,6 +6,9 @@
 // For a phone and a car: after part of the drive, the five readouts
 // (delta so far, arrival, speed, acceleration, pace) carry numbers, the band
 // chart draws its bands and lines, and the map draws the priced pieces.
+// Then the phone standing: a drive that ends in a long stop with GPS scatter and
+// speed jitter, and a feed of standing only. Standing is no drive: the page shows
+// "Not moving" and no delta, prediction or acceleration verdict.
 // Usage: node tests/ui/live_delta.cjs [base]
 //   KM_SPEEDUP (default 12) feed rate over recorded time; KM_FEED_S (default 300)
 //   recorded seconds fed; KM_SHOT=<prefix> saves a screenshot per device.
@@ -27,6 +30,23 @@ function cutAt(fixes) {
 			return i;
 	return fixes.length - 1;
 }
+
+/**
+ * A phone: a train ride, a walk, then standing
+ * at one place with fixes up to 20 m apart and reported speeds up to 13 km/h.
+ * `movingAt` is a fix time at which it is on the train, checked on the way.
+ */
+const STOPS = [
+	{
+		name: 'a drive ending in a long stop',
+		deviceId: 1,
+		from: '2026-11-15T22:20:00Z',
+		to: '2026-11-15T22:50:00Z',
+		movingAt: '2026-11-15T22:26:00Z'
+	},
+	{ name: 'standing only', deviceId: 1, from: '2026-11-15T22:40:00Z', to: '2026-11-15T22:56:00Z' }
+];
+const STOP_SPEEDUP = Number(process.env.KM_STOP_SPEEDUP ?? 20);
 
 /** In the page: the readouts' text and what the chart and the map draw. */
 function readState() {
@@ -57,6 +77,7 @@ function readState() {
 			delta: d('path.delta'),
 			proj: !!document.querySelector('.ldc line.proj')
 		},
+		state: num('state'),
 		mapPieces: pieces ? pieces.props.data.length : 0,
 		prediction: ahead ? ahead.props.data[0].path.length : 0,
 		live: layers.some((l) => l.id === 'live-track-scatterplot-layer')
@@ -132,6 +153,62 @@ ui.run(async ({ page, check, base }) => {
 			await page.evaluate(() => window.__kalaMap.setZoom(14));
 			await ui.sleep(2500);
 			const path = `${process.env.KM_SHOT}-device${drive.deviceId}.png`;
+			await page.screenshot({ path });
+			console.log(`     screenshot ${path}`);
+		}
+	}
+
+	for (const stop of STOPS) {
+		const dev = devices.find((d) => d.id === stop.deviceId);
+		if (!dev) continue;
+		const tag = `device ${stop.deviceId}, ${stop.name}`;
+		const fixes = ui.recordedDrive(dev.serverId, stop.deviceId, stop.from, stop.to);
+		if (!check(fixes.length > 100, `${tag}: recorded fixes`, `${fixes.length}`)) continue;
+		await page.goto(
+			`${base}/statistics/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
+			{ waitUntil: 'networkidle2', timeout: 60000 }
+		);
+		await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });
+		let rest = fixes;
+		if (stop.movingAt) {
+			const cut = Date.parse(stop.movingAt);
+			const head = fixes.filter((f) => Date.parse(f.fixTime) <= cut);
+			rest = fixes.slice(head.length);
+			await ui.feedLive(page, head, { speedup: STOP_SPEEDUP });
+			await ui.sleep(3000);
+			const m = await page.evaluate(readState);
+			console.log(`     on the way: ${m.delta?.v ?? '-'} | ${m.delta?.s ?? '-'}`);
+			check(
+				!m.state && /^\d+ s (lost|gained|on usual)$/.test(m.delta?.v ?? '') && m.prediction > 2,
+				`${tag}: on the train it is a drive, with a delta and a predicted path`,
+				`${m.delta?.v} | ${m.delta?.s}`
+			);
+		}
+		await ui.feedLive(page, rest, { speedup: STOP_SPEEDUP });
+		await ui.sleep(3000);
+		const s = await page.evaluate(readState);
+		for (const k of ['state', 'speed', 'delta', 'arrival', 'accel', 'pace'])
+			console.log(`     ${k.padEnd(7)} ${s[k]?.v ?? '-'}  |  ${s[k]?.s ?? '-'}`);
+		console.log(`     status  ${s.status}`);
+		check(
+			(stop.movingAt ? /^since \d\d:\d\d:\d\d$/ : /^\d+\+ min$/).test(s.state?.v ?? ''),
+			`${tag}: standing reads "Not moving" since when`,
+			`${s.state?.v} | ${s.state?.s}`
+		);
+		check(
+			stop.movingAt
+				? /^last drive \d+ s (lost|gained|on usual) over \d+\.\d km, \d+ % priced$/.test(s.state?.s ?? '')
+				: /^no drive in the last \d+ min$/.test(s.state?.s ?? ''),
+			`${tag}: ${stop.movingAt ? "the last drive's own delta" : 'no drive to report'}`,
+			s.state?.s
+		);
+		check(
+			!s.delta && !s.arrival && !s.accel && !s.pace && s.prediction === 0 && !s.chart.proj,
+			`${tag}: no delta, projection, predicted path or acceleration verdict`,
+			JSON.stringify({ delta: s.delta, arrival: s.arrival, accel: s.accel, ahead: s.prediction })
+		);
+		if (process.env.KM_SHOT) {
+			const path = `${process.env.KM_SHOT}-device${stop.deviceId}-${stop.name.replace(/\W+/g, '_')}.png`;
 			await page.screenshot({ path });
 			console.log(`     screenshot ${path}`);
 		}

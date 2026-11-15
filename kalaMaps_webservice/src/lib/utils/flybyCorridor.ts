@@ -101,8 +101,11 @@ export interface FlyByState {
 	 */
 	positionIdx: number;
 	speedKmh: number;
-	/** The device's own fixes on the corridor; t is the fix time, epoch ms. */
-	trail: { km: number; kmh: number; t: number }[];
+	/**
+	 * The device's own fixes on the corridor; t is the fix time, epoch ms. lon/lat
+	 * are the fix as reported: km is snapped, so it cannot tell standing from moving.
+	 */
+	trail: { km: number; kmh: number; t: number; lon: number; lat: number }[];
 	predictionFromKm: number | null;
 	cellsMatched: number;
 	cellsTotal: number;
@@ -387,7 +390,7 @@ export async function buildFlyByState(
 	state.trail = trail.map((f) => {
 		const s = snapForward(behind, state.cumM, f.lon, f.lat, from);
 		from = s.idx;
-		return { km: s.km, kmh: f.kmh, t: f.t };
+		return { km: s.km, kmh: f.kmh, t: f.t, lon: f.lon, lat: f.lat };
 	});
 	return state;
 }

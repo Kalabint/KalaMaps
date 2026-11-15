@@ -7,7 +7,8 @@ import {
 	cellsFrom,
 	emptyLedger,
 	kmAtTime,
-	lastStopEnd,
+	driveState,
+	standingAt,
 	ledgerTotals,
 	meanKmh,
 	movingPercentile,
@@ -62,13 +63,34 @@ function geom(km: number) {
 	};
 }
 
+/** Degrees of longitude per km due east at lat 47.19. */
+const LON_PER_KM = 1 / (111.32 * Math.cos((47.19 * Math.PI) / 180));
+/** A fix at `km` due east of 7.4, 47.19, with the corridor km equal to the ground km. */
+const at = (km: number, kmh: number, t: number): TrailFix => ({
+	km,
+	kmh,
+	t,
+	lon: 7.4 + km * LON_PER_KM,
+	lat: 47.19
+});
+
 /** Fixes at a constant speed from km 0, one per second. */
 function drive(kmh: number, seconds: number, t0 = 0, km0 = 0): TrailFix[] {
-	return Array.from({ length: seconds + 1 }, (_, i) => ({
-		km: km0 + (kmh / 3600) * i,
-		kmh,
-		t: t0 + i * 1000
-	}));
+	return Array.from({ length: seconds + 1 }, (_, i) => at(km0 + (kmh / 3600) * i, kmh, t0 + i * 1000));
+}
+
+/**
+ * A phone standing at `km` for `seconds`, one fix per `stepS`: up to 20 m of
+ * scatter around the spot, reported speeds up to 13 km/h, and corridor km that
+ * snaps anywhere within 80 m, as a standing phone's fixes did.
+ */
+function standing(km: number, seconds: number, t0: number, stepS = 3): TrailFix[] {
+	return Array.from({ length: Math.floor(seconds / stepS) + 1 }, (_, i) => {
+		const r = Math.sin(i * 12.9898) * 43758.5453;
+		const u = r - Math.floor(r);
+		const f = at(km, 13 * u, t0 + i * stepS * 1000);
+		return { ...f, km: km + 0.08 * u, lon: f.lon + (0.02 * (u - 0.5) * 2) * LON_PER_KM, lat: 47.19 + 0.00018 * (u - 0.5) };
+	});
 }
 
 describe('CDF helpers', () => {
@@ -119,10 +141,10 @@ describe('usual time', () => {
 
 describe('trail time and km', () => {
 	const trail: TrailFix[] = [
-		{ km: 0, kmh: 36, t: 0 },
-		{ km: 0.01, kmh: 36, t: 1000 },
-		{ km: 0.01, kmh: 0, t: 31000 }, // waits 30 s
-		{ km: 0.02, kmh: 36, t: 32000 }
+		at(0, 36, 0),
+		at(0.01, 36, 1000),
+		at(0.01, 0, 31000), // waits 30 s
+		at(0.02, 36, 32000)
 	];
 	it('first reaching a km interpolates; a wait lands in the piece after it', () => {
 		expect(timeAtKm(trail, 0.005)).toBeCloseTo(500);
@@ -183,19 +205,55 @@ describe('delta ledger', () => {
 		expect(ledgerTotals(later).km).toBeCloseTo(Math.floor((49 * 140) / 360) / 10, 5);
 	});
 
-	it('a standstill of STOP_S starts the drive over', () => {
-		const parked = [
-			...drive(49, 30),
-			...Array.from({ length: 40 }, (_, i) => ({ km: 49 / 120, kmh: 0, t: 31000 + i * 10000 })),
-			...drive(49, 40, 432000, 49 / 120)
-		];
-		// The stop ends as the device leaves STOP_KM of where it stood: within 3 s of moving off.
-		const end = lastStopEnd(parked)!;
-		expect(end).toBeGreaterThanOrEqual(432000);
-		expect(end).toBeLessThanOrEqual(435000);
-		const led = advanceLedger(emptyLedger(), cells, parked, g);
-		expect(led.startT).toBe(end);
-		expect(Math.abs(ledgerTotals(led).deltaS)).toBeLessThan(0.5);
+	it('a standing phone is not on a drive: nothing is banked however long it stands', () => {
+		// 11 min standing, as seen on a phone that read "638 s lost · 0.0 km".
+		const tr = standing(0.5, 660, 0);
+		expect(standingAt(tr, tr.length - 1)).toBe(true);
+		const d = driveState(tr);
+		expect(d.moving).toBe(false);
+		expect(d.arriveT).toBe(0);
+		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		expect(led.pieces).toHaveLength(0);
+		expect(led.startT).toBeNull();
+	});
+
+	it('under STOP_S of trail, it is a drive only once it has gone MIN_TRIP_EXTENT_M', () => {
+		expect(driveState(standing(0.5, 120, 0)).moving).toBe(false);
+		expect(driveState(drive(49, 20)).moving).toBe(true); // 272 m
+	});
+
+	it('a drive that ends in a long jittery stop: frozen at arrival, a new drive on moving off', () => {
+		const arrive = drive(49, 90); // 1.225 km
+		const end = arrive[arrive.length - 1];
+		const stop = standing(end.km, 600, end.t + 1000);
+		const tr = [...arrive, ...stop];
+		const d = driveState(tr);
+		expect(d.moving).toBe(false);
+		// Arrived once within 200 m: 200 m at 49 km/h is 14.7 s before the end of the approach.
+		expect(d.arriveT).toBeGreaterThanOrEqual(end.t - 16000);
+		expect(d.arriveT).toBeLessThanOrEqual(end.t - 13000);
+
+		// Banked while the approach was a drive, then nothing more while it stands.
+		let led = advanceLedger(emptyLedger(), cells, arrive, g);
+		const banked = led.pieces.length;
+		for (let n = 10; n <= stop.length; n += 10) led = advanceLedger(led, cells, [...arrive, ...stop.slice(0, n)], g);
+		// Until STOP_S has passed it may still count as the drive: the stop's own
+		// minutes are then cut off at the arrival.
+		const fin = ledgerTotals(led, null, d.arriveT!);
+		expect(Math.abs(fin.deltaS)).toBeLessThan(0.5);
+		expect(fin.km).toBeCloseTo(Math.floor((1.225 - 0.2) * 10) / 10, 1);
+		expect(led.pieces.length).toBeGreaterThanOrEqual(banked);
+
+		// Moves off: a new ledger from the last fix it still stood at.
+		const away = drive(49, 60, stop[stop.length - 1].t + 1000, end.km + 0.04);
+		const tr2 = [...tr, ...away];
+		const d2 = driveState(tr2);
+		expect(d2.moving).toBe(true);
+		expect(d2.departT).toBeGreaterThan(stop[stop.length - 1].t);
+		const led2 = advanceLedger(led, cells, tr2, g);
+		expect(led2.startT).toBe(d2.departT);
+		expect(Math.abs(ledgerTotals(led2).deltaS)).toBeLessThan(0.5);
+		expect(ledgerTotals(led2).mineS).toBeLessThan(60);
 	});
 });
 
@@ -254,11 +312,8 @@ describe('speed and acceleration against the usual here', () => {
 	});
 
 	it('live acceleration over a 3 s baseline, none below 2 km/h', () => {
-		const trail: TrailFix[] = Array.from({ length: 10 }, (_, i) => ({
-			km: i * 0.01,
-			kmh: 36 - i * 3.6, // −1 m/s each second
-			t: i * 1000
-		}));
+		// −1 m/s each second
+		const trail: TrailFix[] = Array.from({ length: 10 }, (_, i) => at(i * 0.01, 36 - i * 3.6, i * 1000));
 		const a = accelSeries(trail);
 		expect(a[a.length - 1].a).toBeCloseTo(-1, 5);
 		// A baseline within a second of 3 s counts: the first is at 2 s.

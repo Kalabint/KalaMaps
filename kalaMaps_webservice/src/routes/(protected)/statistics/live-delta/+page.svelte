@@ -28,6 +28,7 @@
 		accelSeries,
 		advanceLedger,
 		cellsFrom,
+		driveState,
 		emptyLedger,
 		kmAtTime,
 		ledgerTotals,
@@ -37,9 +38,12 @@
 		speedHere,
 		usualOver,
 		MIN_PIECE_COVER,
+		type DriveState,
+		STOP_S,
 		type Ledger
 	} from '$lib/utils/liveDelta';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
+	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
@@ -128,12 +132,22 @@
 	}
 	$: trail = $fly.trail;
 	$: geom = { coords: $fly.coords, cumM: $fly.cumM };
-	$: if ($fly.corridor && trail.length > 1) ledger = advanceLedger(ledger, cells, trail, geom);
+	// On a drive or standing, from displacement over time: standing banks nothing,
+	// shows no delta, prediction or verdict, and moving off starts a new ledger.
+	let drive: DriveState = { moving: false, departT: null, arriveT: null };
+	$: {
+		// One block: the departure search is bounded by the ledger's start, and the
+		// ledger moves on with the state found.
+		drive = driveState(trail, ledger.startT ?? -Infinity);
+		if ($fly.corridor && trail.length > 1)
+			ledger = advanceLedger(ledger, cells, trail, geom, drive);
+	}
+	$: moving = drive.moving;
 	$: lastFix = trail.length ? trail[trail.length - 1] : null;
 
 	/** From the ledger's end to the device: not a whole piece yet, counted in the totals. */
 	$: open = (() => {
-		if (!$fly.corridor || !lastFix || ledger.endT === null) return null;
+		if (!moving || !$fly.corridor || !lastFix || ledger.endT === null) return null;
 		const fromKm = kmAtTime(trail, ledger.endT);
 		if (fromKm === null || !(lastFix.km > fromKm)) return null;
 		const km = lastFix.km - fromKm;
@@ -145,9 +159,14 @@
 		};
 	})();
 	$: totals = ledgerTotals(ledger, open);
+	/** Standing: the drive before it, up to its arrival, if the ledger holds one. */
+	$: lastDrive =
+		!moving && drive.arriveT !== null && ledger.startT !== null
+			? ledgerTotals(ledger, null, drive.arriveT)
+			: null;
 	$: pace = paceRatio(ledger.pieces);
 	$: ahead =
-		$fly.corridor && $fly.predictionFromKm !== null
+		moving && $fly.corridor && $fly.predictionFromKm !== null
 			? projectAhead(cells, $fly.positionKm, $fly.corridor.routeKm, pace.ratio)
 			: null;
 	$: arrival = ahead && lastFix ? lastFix.t + ahead.projectedS * 1000 : null;
@@ -160,9 +179,28 @@
 			? accels[accels.length - 1]
 			: null;
 	$: accelNow =
-		$fly.corridor && $fly.accelEdges
+		moving && $fly.corridor && $fly.accelEdges
 			? accelHere(cells, $fly.accelEdges, $fly.positionKm, accelLatest?.a ?? null)
 			: null;
+	/**
+	 * Not on a drive: standing by driveState, or too little track for a corridor
+	 * (under MIN_CORRIDOR_KM of trail and prediction, which is no drive either).
+	 */
+	$: standing =
+		$followDevice !== null &&
+		((!!$fly.corridor && !moving) || $fly.error === 'not enough track yet');
+	/** Since when; a device that never left in the trail has stood at least as long as the trail. */
+	$: standingSince =
+		drive.arriveT === null || !trail.length
+			? '–'
+			: drive.arriveT === trail[0].t
+				? `${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)}+ min`
+				: `since ${clock(drive.arriveT)}`;
+	$: standingText = lastDrive
+		? `last drive ${Math.abs(Math.round(lastDrive.deltaS))} s ${gainLoss(lastDrive.deltaS)} over ${lastDrive.km.toFixed(1)} km, ${lastDrive.km > 0 ? Math.round((100 * lastDrive.pricedKm) / lastDrive.km) : 0} % priced`
+		: trail.length
+			? `no drive in the last ${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)} min`
+			: 'no drive in view';
 	$: hourShare = cells.length ? cells.filter((c) => c.hour).length / cells.length : 0;
 	$: fixHour = lastFix ? new Date(lastFix.t).getUTCHours() : null;
 
@@ -179,7 +217,7 @@
 	$: deltaSeries = (() => {
 		let run = 0;
 		const out: { km: number; v: number }[] = [];
-		for (const p of ledger.pieces) {
+		for (const p of moving ? ledger.pieces : []) {
 			if (p.deltaS !== null) run += p.deltaS;
 			const km = kmAtTime(trail, p.t1);
 			if (km !== null) out.push({ km, v: run });
@@ -211,7 +249,7 @@
 	}
 	const AHEAD_COLOR: [number, number, number, number] = [147, 197, 253, 255];
 	$: aheadPath =
-		$fly.corridor && $fly.predictionFromKm !== null
+		moving && $fly.corridor && $fly.predictionFromKm !== null
 			? pathBetween($fly.coords, $fly.cumM, $fly.positionKm, $fly.corridor.routeKm)
 			: [];
 	$: endPoint =
@@ -343,7 +381,9 @@
 	<div class="ld" data-testid="live-delta">
 		<div class="ld-status">
 			<span class="dev">{liveLabel} · live</span>
-			{#if $fly.error}
+			{#if standing}
+				<span class="muted">not on a drive: no delta, prediction or verdict</span>
+			{:else if $fly.error}
 				<span class="err">{$fly.error}</span>
 			{:else if !$fly.corridor}
 				<span class="muted">Waiting for fixes…</span>
@@ -358,7 +398,7 @@
 						: ''}</span
 				>
 			{/if}
-			{#if $fly.corridor}<span class="legend">
+			{#if $fly.corridor && moving}<span class="legend">
 					<span class="sw" style="background:#22c55e"></span>faster
 					<span class="sw" style="background:#facc15"></span>usual
 					<span class="sw" style="background:#ef4444"></span>slower than usual, per 100 m on the map
@@ -367,7 +407,22 @@
 				</span>{/if}
 		</div>
 
-		{#if $fly.corridor}
+		{#if standing}
+			<div class="ld-nums">
+				<div class="num" data-k="state">
+					<div class="k">Not moving</div>
+					<div class="v">{standingSince}</div>
+					<div class="s">{standingText}</div>
+				</div>
+				<div class="num" data-k="speed">
+					<div class="k">Speed reported</div>
+					<div class="v">{lastFix ? Math.round(lastFix.kmh) : '–'} <small>km/h</small></div>
+					<div class="s">
+						no {MIN_TRIP_EXTENT_M} m of travel in the last {STOP_S / 60} min, whatever the speed reads
+					</div>
+				</div>
+			</div>
+		{:else if $fly.corridor}
 			<div class="ld-nums">
 				<!-- d. LIVE DELTA -->
 				<div class="num" data-k="delta">

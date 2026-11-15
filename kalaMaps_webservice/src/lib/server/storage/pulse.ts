@@ -48,22 +48,13 @@ import { kmQueryLong } from './kalamapsDb';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
+import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
 export const TRIP_GAP_S = 15 * 60;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
 const MOVING_KMH = 3;
-
-/**
- * A run only counts as a trip if one of its fixes lies this far from where it
- * started (its first fix that is not a dwell bead). Path length and speed both
- * fail at a fixed place: a phone indoors drifts 300-1,000 m of path in an hour
- * without leaving a 50 m radius, and wakes with single speed spikes. Over 30
- * days a phone had 69 of 130 such runs under 200 m from their start, around a
- * dwell point, and 2 between 200 and 400 m.
- */
-const MIN_TRIP_EXTENT_M = 200;
 
 /**
  * Only a fix this accurate (metres) or better can set a trip's max speed. A
