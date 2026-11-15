@@ -55,6 +55,11 @@ ui.run(async ({ page, check, base }) => {
 			await page.waitForSelector('.pr-panel .pr-grid, .pr-panel .pr-line', { timeout: 30000 });
 			check(true, `${tag}: the trip card is shown`);
 			await ui.cameraSettled(page);
+			// The drive's chart is Route analysis's (route_analysis_drive.cjs), not /map's.
+			check(
+				!(await page.evaluate(() => !!document.querySelector('.map-dock'))),
+				`${tag}: /map shows no band under the map`
+			);
 			const ends = await ui.tripEnds(page, d);
 			if (check(!!ends, `${tag}: the trip resolves through /extent`)) {
 				const p = await ui.project(page, ends.first, ends.last);

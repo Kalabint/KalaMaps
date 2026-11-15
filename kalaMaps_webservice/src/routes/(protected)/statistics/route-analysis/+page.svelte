@@ -25,7 +25,8 @@
 		clearPointRoute,
 		pointRoutePath,
 		pointRouteStats,
-		selectPointRoute
+		selectPointRoute,
+		type PointRouteStats
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
@@ -39,12 +40,12 @@
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
-	import { analysisCursor, kmAtTs } from '$lib/stores/analysisCursor';
+	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
-	import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
+	import { cumulativeKm, kmNearScreen, pointAtKm } from '$lib/utils/routeGeometry';
 	import { bearingBetween, type FollowSample } from '$lib/utils/follow/followEngine';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
@@ -57,6 +58,7 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
+	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
@@ -72,6 +74,7 @@
 		SPEED_EDGES
 	} from '$lib/components/stats/flyby';
 	import type { SessionUser } from '$lib/types';
+	import type maplibregl from 'maplibre-gl';
 
 	interface SpeedResponse {
 		mode: 'speed';
@@ -143,7 +146,8 @@
 	const CHART_MT = 6;
 	const CHART_MB = 30;
 
-	let mode: 'speed' | 'fold' = 'speed';
+	/** drive: the trip's own speed and engine rows over time (DriveChart), a recorded trip only. */
+	let mode: 'speed' | 'fold' | 'drive' = 'speed';
 	let fold: FoldKind = 'hour';
 	// Folds on the local clock (day, week) ask in the browser's zone.
 	const TZ = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
@@ -397,7 +401,7 @@
 
 	/** /api/route-stats params for a chart mode. */
 	function statsParams(
-		m: typeof mode,
+		m: 'speed' | 'fold',
 		h: number | null,
 		f: FoldKind
 	): { mode: string; hour?: number; fold?: FoldKind; tz?: string } {
@@ -409,8 +413,8 @@
 
 	async function requestStats(): Promise<void> {
 		// The live source prices its own speed corridor on each rebuild; only a fold
-		// is asked for here.
-		if (!route || (source === 'live' && mode !== 'fold')) return;
+		// is asked for here. The drive view reads the trip's own rows.
+		if (!route || mode === 'drive' || (source === 'live' && mode !== 'fold')) return;
 		const key = statsKey();
 		const reqKm = route.distanceKm;
 		const cached = statsCache.get(key);
@@ -688,7 +692,72 @@
 	// corridor they are unlabelled lines, so they are not drawn.
 	$: panelMode = hasCursor ? windowMode : 'whole';
 	$: speedChart = !!corridor && mode === 'speed';
-	$: foldChart = !speedChart && !!stats && stats.mode === 'fold';
+	$: foldChart = !speedChart && mode !== 'drive' && !!stats && stats.mode === 'fold';
+
+	// ── Drive view: the trip's own rows over time (DriveChart, as in Drives) ─────
+	// Its time axis meets the page's km through the trip's timeline: its hover is
+	// the page's hover, its press and drag are pickKm, as on the speed chart.
+	/** /api/drives/series answers windows up to its MAX_SPAN_H, 24 h. */
+	const DRIVE_MAX_MS = 24 * 3_600_000;
+	$: driveTrip =
+		source === 'trip' &&
+		$pointRouteStats &&
+		$pointRouteStats.to - $pointRouteStats.from <= DRIVE_MAX_MS
+			? $pointRouteStats
+			: null;
+	// A planned route, a followed device or a trip over 24 h has no drive view.
+	$: if (mode === 'drive' && source !== null && !driveTrip) mode = 'speed';
+	/** The drive view's columns: undefined while loading, null when the request failed. */
+	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
+	let seriesTrip: PointRouteStats | null = null;
+	let seriesCtl: AbortController | null = null;
+	// Asked for once per trip, the first time the view is opened on it.
+	$: if (mode === 'drive' && driveTrip && driveTrip !== seriesTrip) loadSeries(driveTrip);
+
+	function loadSeries(t: PointRouteStats): void {
+		seriesTrip = t;
+		seriesCtl?.abort();
+		const ctl = (seriesCtl = new AbortController());
+		series = undefined;
+		driveSeries(t, ctl.signal).then(
+			(s) => {
+				if (!ctl.signal.aborted) series = s;
+			},
+			() => {
+				if (!ctl.signal.aborted) series = null;
+			}
+		);
+	}
+	const kmAtMs = (ms: number) => (trip ? kmAtTs(trip.timeline, ms) : null);
+	/** The instant the drive view marks: the hovered km, else the marker's. */
+	$: driveKm = hoverKm ?? markerKm;
+	$: driveAt = trip && driveKm != null ? tsAtKm(trip.timeline, driveKm) : null;
+	function drivePick(ms: number, start: boolean): void {
+		const km = kmAtMs(ms);
+		if (km !== null) pickKm(km, start);
+	}
+
+	// ── Map pointer near the line: the charts read that point ────────────────────
+	/** How near the drawn line, screen px, the map pointer has to come. */
+	const NEAR_LINE_PX = 16;
+	function attachMap(m: maplibregl.Map): () => void {
+		const detach = tripDetail.attachMap(m);
+		const onMove = (e: maplibregl.MapMouseEvent) => {
+			const km =
+				source !== 'live' && activeCoords && activeCum
+					? kmNearScreen(activeCoords, activeCum, [e.point.x, e.point.y], NEAR_LINE_PX, m)
+					: null;
+			if (km !== hoverKm) hoverKm = km;
+		};
+		const onOut = () => (hoverKm = null);
+		m.on('mousemove', onMove);
+		m.on('mouseout', onOut);
+		return () => {
+			detach();
+			m.off('mousemove', onMove);
+			m.off('mouseout', onOut);
+		};
+	}
 
 	/** The trip's own speed at a distance, for the readout beside the cursor. */
 	function speedAtKm(trail: { km: number; kmh: number }[], km: number): number {
@@ -761,6 +830,7 @@
 		if (clockTimer) clearInterval(clockTimer);
 		resizeObs?.disconnect();
 		abort?.abort();
+		seriesCtl?.abort();
 		fly.destroy();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
@@ -1010,7 +1080,7 @@
 	filterSummary={src === 'device' ? filterSummary : undefined}
 	bind:filtersOpen
 	bind:viewport
-	onmapready={tripDetail.attachMap}
+	onmapready={attachMap}
 	pointRouteLine={$tripLine}
 />
 
@@ -1128,6 +1198,19 @@
 				</div>
 			{/if}
 		</div>
+	{:else if mode === 'drive' && driveTrip}
+		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
+			{#if series}
+				<DriveChart
+					{series}
+					cursor={driveAt}
+					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
+					onpick={drivePick}
+				/>
+			{:else}
+				<p class="muted">{series === null ? 'No rows for this drive.' : 'Loading the drive…'}</p>
+			{/if}
+		</div>
 	{/if}
 {/snippet}
 
@@ -1153,6 +1236,14 @@
 					title={b.title}>{$isMobile ? b.short : b.label}</button
 				>
 			{/each}
+			{#if driveTrip}
+				<button
+					class="btn"
+					class:active={mode === 'drive'}
+					on:click={() => (mode = 'drive')}
+					title="This trip over time: speed and each engine channel the device sent">Drive</button
+				>
+			{/if}
 		</div>
 		{#if mode === 'speed' && source !== 'live'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
@@ -1323,6 +1414,10 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
+	}
+	/* Engine rows outgrow a short band: they scroll in it. */
+	.drive-rows {
+		overflow-y: auto;
 	}
 
 	/* ── Controls ── */

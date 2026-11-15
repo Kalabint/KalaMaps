@@ -531,7 +531,6 @@
 			hoverKm = null;
 			return;
 		}
-		ptr = { x: e.clientX - r.left, w: r.width };
 		hoverKm = kmAt(e, scrubbing);
 		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
@@ -633,10 +632,20 @@
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
 	/** Speed under the pointer, km/h. */
 	let hoverV: number | null = null;
-	let ptr = { x: 0, w: 0 };
+	let wrapW = 0;
 	let tipW = 0;
 	let tipH = 0;
-	$: tipAt = { left: tipLeft(ptr.x, tipW, ptr.w), top: (MT - tipH) / 2 };
+	// Over hoverKm, not the pointer: the parent sets it too (route analysis, from the map).
+	$: tipAt = {
+		left: tipLeft(
+			hoverKm == null
+				? 0
+				: ML + ((hoverKm - km0) / (km1 - km0 || 1)) * Math.max(20, wrapW - ML - MR),
+			tipW,
+			wrapW
+		),
+		top: (MT - tipH) / 2
+	};
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
 	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
@@ -677,7 +686,7 @@
 	}
 </script>
 
-<div class="flyby" class:fill bind:this={wrap}>
+<div class="flyby" class:fill bind:this={wrap} bind:clientWidth={wrapW}>
 	<canvas
 		bind:this={canvas}
 		style={fill ? '' : `height: ${height}px`}

@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+// Route analysis on a drive: the band's Drive view (DriveChart) for a recorded
+// trip, pressing on it follows that point on the map until a map drag, and the
+// map pointer near the trip line reads that point on the band's charts. Runs for
+// the phone (the speed row alone) and a car (engine rows),
+// at a desktop and a phone viewport; the map-hover checks on desktop only, as a
+// touch screen has no hover.
+// Usage: node tests/ui/route_analysis_drive.cjs [base]
+const ui = require('./harness.cjs');
+
+const VIEWPORTS = [
+	['desktop', { width: 1440, height: 900 }],
+	['phone', { width: 390, height: 700, isMobile: true, hasTouch: true }]
+];
+/** DriveChart's side margins (ML, MR), px: where its time axis starts and ends. */
+const CHART_M = 6;
+/** The page's NEAR_LINE_PX: how near the line the map pointer has to come. */
+const NEAR_PX = 16;
+
+/** Clicks the band's view button labelled `text`. */
+async function view(page, text) {
+	const ok = await page.evaluate((text) => {
+		const b = [...document.querySelectorAll('.map-dock .dock-bar button')].find(
+			(e) => e.textContent.trim() === text
+		);
+		b?.click();
+		return !!b;
+	}, text);
+	if (!ok) throw new Error(`no "${text}" button in the band`);
+}
+
+/** The part of the drive chart's SVG in view (the band scrolls; the phone's card shares it). */
+const chartBox = (page) =>
+	page.$eval('.map-dock .dc svg', (s) => {
+		const r = s.getBoundingClientRect();
+		const v = s.closest('.drive-rows').getBoundingClientRect();
+		const top = Math.max(r.top, v.top);
+		const bottom = Math.min(r.bottom, v.bottom);
+		return { left: r.left, width: r.width, y: (top + bottom) / 2 };
+	});
+
+/** The drive chart's readout: its clock label and the instant its cursor line marks. */
+async function readout(page, series) {
+	const r = await page.evaluate(() => ({
+		clock: document.querySelector('.map-dock .dc text.axis[text-anchor="middle"]')?.textContent,
+		x1: Number(document.querySelector('.map-dock .dc line.cursor')?.getAttribute('x1'))
+	}));
+	const box = await chartBox(page);
+	const t = series.t;
+	const ms = t[0] + ((r.x1 - CHART_M) / (box.width - 2 * CHART_M)) * (t[t.length - 1] - t[0]);
+	return { clock: r.clock ?? null, ms: Number.isFinite(ms) ? ms : null };
+}
+
+/** The point of `points` nearest `ms`. */
+function pointAt(points, ms) {
+	let best = points[0];
+	for (const p of points) if (Math.abs(p.ts - ms) < Math.abs(best.ts - ms)) best = p;
+	return best;
+}
+
+/** Page px of a lng/lat, and of the map's centre. */
+const screenOf = (page, p) =>
+	page.evaluate((p) => {
+		const m = window.__kalaMap;
+		const c = m.getContainer().getBoundingClientRect();
+		const q = m.project([p.lng, p.lat]);
+		const o = m.project(m.getCenter());
+		return { x: c.left + q.x, y: c.top + q.y, cx: c.left + o.x, cy: c.top + o.y, rect: c.toJSON() };
+	}, p);
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+ui.run(async ({ page, check, base, token }) => {
+	for (const [vpName, vp] of VIEWPORTS) {
+		await page.setViewport(vp);
+		const phone = vpName === 'phone';
+		for (const id of ui.DEVICE_IDS) {
+			const d = await ui.newestDrive(page, id);
+			if (!check(!!d, `${vpName} device ${id}: a drive of 24 h or less in its last active week`))
+				continue;
+			const tag = `${vpName} device ${id}`;
+			try {
+				await page.goto(`${base}/statistics/route-analysis?${ui.tripQuery(d)}`, {
+					waitUntil: 'networkidle2'
+				});
+				await page.waitForSelector('.map-dock .dock-bar', { timeout: 45000 });
+				await ui.cameraSettled(page);
+				const ends = await ui.tripEnds(page, d);
+				if (!check(!!ends, `${tag}: the trip resolves through /extent`)) continue;
+				// Route analysis keeps the camera it inherits; the check frames the trip itself.
+				await page.evaluate((pts) => {
+					const lngs = pts.map((p) => p.lng);
+					const lats = pts.map((p) => p.lat);
+					window.__kalaMap.fitBounds(
+						[
+							[Math.min(...lngs), Math.min(...lats)],
+							[Math.max(...lngs), Math.max(...lats)]
+						],
+						{ padding: 40, duration: 0 }
+					);
+				}, ends.points);
+				await ui.cameraSettled(page);
+				const series = await ui.api(
+					page,
+					`/api/drives/series?${new URLSearchParams({
+						device: d.key,
+						from: ends.extent.from,
+						to: ends.extent.to
+					})}`
+				);
+
+				// The Drive view and its rows.
+				await view(page, 'Drive');
+				await page.waitForSelector('.map-dock .dc svg', { timeout: 45000 });
+				const labels = await page.$$eval('.map-dock .dc text.lab', (ts) =>
+					ts.map((t) => t.childNodes[0].textContent.trim())
+				);
+				check(
+					id === 1 ? labels.join(',') === 'Speed' : labels[0] === 'Speed' && labels.length > 1,
+					`${tag}: the Drive view shows ${id === 1 ? 'the speed row alone' : 'speed and engine rows'}`,
+					labels.join(', ')
+				);
+
+				// Map pointer on the line: the readout moves to that point; away from it, it clears.
+				if (!phone) {
+					const target = ends.points[Math.floor(ends.points.length / 3)];
+					const at = await screenOf(page, target);
+					await page.mouse.move(at.x, at.y);
+					await ui.sleep(400);
+					const r = await readout(page, series);
+					check(
+						!!r.clock && r.ms !== null && Math.abs(r.ms - target.ts) <= 120_000,
+						`${tag}: the map pointer on the trip line sets the Drive readout to that point`,
+						`${r.clock}, ${r.ms === null ? '-' : Math.round((r.ms - target.ts) / 1000)} s from the point`
+					);
+					// A spot of the map well away from every trip point.
+					const far = await page.evaluate((pts) => {
+						const m = window.__kalaMap;
+						const c = m.getContainer().getBoundingClientRect();
+						const dock = document.querySelector('.map-dock').getBoundingClientRect();
+						const xy = pts.map((p) => m.project([p.lng, p.lat]));
+						for (let fy = 0.15; fy < 0.9; fy += 0.1)
+							for (let fx = 0.1; fx < 0.95; fx += 0.1) {
+								const x = c.width * fx;
+								const y = (Math.min(c.bottom, dock.top) - c.top) * fy;
+								if (xy.every((q) => Math.hypot(q.x - x, q.y - y) > 60))
+									return { x: c.left + x, y: c.top + y };
+							}
+						return null;
+					}, ends.points);
+					if (far) {
+						await page.mouse.move(far.x, far.y);
+						await ui.sleep(400);
+						const gone = await readout(page, series);
+						check(
+							gone.clock === null,
+							`${tag}: the pointer away from the line clears the Drive readout`,
+							gone.clock ?? ''
+						);
+					} else check(false, `${tag}: a map spot more than 60 px from the trip`);
+
+					await view(page, 'Speed × distance');
+					await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
+					await page.mouse.move(at.x, at.y);
+					await ui.sleep(400);
+					const tip = await page.evaluate(
+						() => document.querySelector('.map-dock .flyby .tip')?.textContent?.trim() ?? null
+					);
+					check(
+						!!tip,
+						`${tag}: the map pointer on the trip line sets the speed chart's readout (within ${NEAR_PX} px)`,
+						tip ?? ''
+					);
+					await view(page, 'Drive');
+					await page.waitForSelector('.map-dock .dc svg', { timeout: 45000 });
+				}
+
+				// Pressing on the chart: the map follows that point.
+				const box = await chartBox(page);
+				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.down();
+				await ui.sleep(2500);
+				const picked = await readout(page, series);
+				const p = pointAt(ends.points, picked.ms ?? 0);
+				const held = await screenOf(page, p);
+				check(
+					picked.ms !== null && dist(held, { x: held.cx, y: held.cy }) <= 25,
+					`${tag}: pressing on the Drive chart centres the map on that trip point`,
+					`${Math.round(dist(held, { x: held.cx, y: held.cy }))} px from the centre`
+				);
+				await page.mouse.up();
+
+				// A map drag ends the follow: the camera stays where the drag left it.
+				const r = held.rect;
+				const dockTop = await page.evaluate(
+					() => document.querySelector('.map-dock').getBoundingClientRect().top
+				);
+				const x0 = r.left + r.width * 0.7;
+				const y0 = r.top + (Math.min(r.bottom, dockTop) - r.top) * 0.4;
+				await page.mouse.move(x0, y0);
+				await page.mouse.down();
+				for (let i = 1; i <= 10; i++) await page.mouse.move(x0 - 15 * i, y0 + 8 * i);
+				await page.mouse.up();
+				await ui.cameraSettled(page);
+				const left = await screenOf(page, p);
+				await ui.sleep(2000);
+				const later = await screenOf(page, p);
+				check(
+					dist(left, { x: left.cx, y: left.cy }) > 60 &&
+						Math.hypot(later.cx - left.cx, later.cy - left.cy) <= 3 &&
+						dist(later, left) <= 3,
+					`${tag}: a map drag ends the follow (the point stays off centre)`,
+					`point ${Math.round(dist(later, { x: later.cx, y: later.cy }))} px from the centre, moved ${Math.round(dist(later, left))} px after the drag`
+				);
+			} catch (e) {
+				check(false, `${tag}: stopped`, e instanceof Error ? e.message : String(e));
+			}
+		}
+	}
+
+	// Over 24 h: no trip of that length exists in the data (the longest 15-min-gap
+	// run is under 17 h), so /extent's answer is widened by 25 h here and
+	// the client rule is what is checked.
+	await page.setViewport(VIEWPORTS[0][1]);
+	const d = await ui.newestDrive(page, ui.DEVICE_IDS[0]);
+	if (!check(!!d, 'over 24 h: a drive to widen')) return;
+	await page.setRequestInterception(true);
+	page.on('request', async (req) => {
+		if (!req.url().includes('/extent?')) return req.continue();
+		const res = await fetch(req.url(), { headers: { cookie: `km_session=${token}` } });
+		const body = await res.json();
+		if (body.extent)
+			body.extent.to = new Date(Date.parse(body.extent.to) + 25 * 3_600_000).toISOString();
+		req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+	});
+	await page.goto(`${base}/statistics/route-analysis?${ui.tripQuery(d)}`, {
+		waitUntil: 'networkidle2'
+	});
+	await page.waitForSelector('.map-dock .dock-bar', { timeout: 45000 });
+	await ui.sleep(1500);
+	const buttons = await page.$$eval('.map-dock .dock-bar button', (bs) =>
+		bs.map((b) => b.textContent.trim())
+	);
+	check(
+		!buttons.includes('Drive'),
+		'over 24 h (synthetic, /extent widened by 25 h): the band has no Drive view',
+		buttons.join(', ')
+	);
+	await page.setRequestInterception(false);
+});
