@@ -3,12 +3,18 @@
 // browser toolbars as page, so 100vh is taller than what is visible; headless
 // Chrome has no toolbars and hides that. This rewrites every vh length in the
 // page's CSS to TOOLBAR x its value (dvh/svh/lvh untouched), then fails if the
-// document can scroll or a menu sheet leaves the layout. Then, on /map at two
-// phone sizes, the Layers sheet with every tool ticked: scrolled to its end, its
-// last row and last control must sit fully above the bottom menu.
-// Usage: node tests/ui/phone_layout.cjs [base] (KM_SESSION=<token> or mints one)
+// document can scroll or a menu sheet leaves the layout. Then, at two phone
+// sizes, every panel and sheet a phone user can open (PANELS below): scrolled to
+// its end (every scrollable ancestor and descendant), its last visible content
+// must end at or above the bottom menu's top edge and the document must not
+// scroll. The menu is position: fixed on a phone and takes no space, so a column
+// that runs to the screen's bottom hides its last content behind it unless it
+// carries its own clearance (pb-14). A panel that cannot be opened fails too.
+// Usage: node tests/ui/phone_layout.cjs [base] (mints a session; KM_ONLY=<regex> limits the
+// panels, KM_SHOT=<prefix> saves a screenshot of each)
 const { execSync } = require('child_process');
 const crypto = require('crypto');
+const ui = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:27155';
 const CHROME =
@@ -60,23 +66,216 @@ function inflateVh(k) {
 	for (const el of document.querySelectorAll('[style*="vh"]')) fix(el.style);
 }
 
-/** In the page: scroll every scrollable ancestor of the Layers panel to its end, then measure. */
-function layersAtEnd() {
-	const panel = document.querySelector('.layers-panel');
-	for (let el = panel; el && el !== document.body; el = el.parentElement) {
-		if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))
-			el.scrollTop = el.scrollHeight;
+/**
+ * In the page: scroll every scrollable ancestor and descendant of `sel` to its
+ * end, then measure. Last content = the lowest bottom edge of a visible leaf
+ * (no element children, or a control/svg/img/canvas) in `sel`, each clipped to
+ * the overflow ancestors that cut it (and the viewport), so content a hidden
+ * overflow cuts off reports the cut line. The bottom menu's own leaves are not
+ * content.
+ */
+function reachEnd(sel) {
+	const root = document.querySelector(sel);
+	if (!root) return null;
+	const scrolls = (el) =>
+		el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY);
+	for (let pass = 0; pass < 2; pass++) {
+		for (let el = root; el && el !== document.body; el = el.parentElement)
+			if (scrolls(el)) el.scrollTop = el.scrollHeight;
+		for (const el of root.querySelectorAll('*')) if (scrolls(el)) el.scrollTop = el.scrollHeight;
 	}
-	const rows = [...panel.querySelectorAll('.lp-row')];
-	const ctls = [...panel.querySelectorAll('.lp-ctl')];
-	const lastCtl = ctls.at(-1)?.lastElementChild;
+	const CTL = /^(INPUT|SELECT|TEXTAREA|BUTTON|IMG|CANVAS|svg|VIDEO)$/;
+	let last = null;
+	let lastBottom = -Infinity;
+	let leaves = 0;
+	for (const el of root.querySelectorAll('*')) {
+		if (el.closest('.bottom-menu') || (el.tagName !== 'svg' && el.closest('svg'))) continue;
+		if (el.children.length && !CTL.test(el.tagName)) continue;
+		const cs = getComputedStyle(el);
+		const r = el.getBoundingClientRect();
+		if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) continue;
+		if (r.width === 0 || r.height === 0) continue;
+		if (!CTL.test(el.tagName) && !el.textContent.trim()) continue;
+		let bottom = Math.min(r.bottom, innerHeight);
+		for (let a = el.parentElement; a; a = a.parentElement)
+			if (getComputedStyle(a).overflowY !== 'visible')
+				bottom = Math.min(bottom, a.getBoundingClientRect().bottom);
+		leaves++;
+		if (bottom > lastBottom) {
+			lastBottom = bottom;
+			last = el;
+		}
+	}
+	const menu = [...document.querySelectorAll('.bottom-menu')]
+		.map((e) => e.getBoundingClientRect())
+		.find((r) => r.height > 0);
 	return {
-		menuTop: document.querySelector('.bottom-menu').getBoundingClientRect().top,
-		rowBottom: rows.at(-1).getBoundingClientRect().bottom,
-		ctlBottom: lastCtl ? lastCtl.getBoundingClientRect().bottom : null,
-		rows: rows.length,
+		menuTop: menu ? menu.top : null,
+		lastBottom: leaves ? lastBottom : null,
+		last: last
+			? `${last.tagName.toLowerCase()}${last.className && typeof last.className === 'string' ? '.' + last.className.trim().split(/\s+/)[0] : ''} "${(last.textContent || last.getAttribute('aria-label') || '').trim().slice(0, 24)}"`
+			: null,
+		leaves,
 		over: document.scrollingElement.scrollHeight - innerHeight
 	};
+}
+
+
+/** Clicks the first element matching `sel` (optionally with text matching `re`); throws when none. */
+async function click(page, sel, re) {
+	const ok = await page.evaluate(
+		(sel, re) => {
+			const e = [...document.querySelectorAll(sel)].find(
+				(x) => !re || new RegExp(re).test(x.textContent)
+			);
+			e?.click();
+			return !!e;
+		},
+		sel,
+		re ?? null
+	);
+	if (!ok) throw new Error(`nothing to click: ${sel}${re ? ` /${re}/` : ''}`);
+	await sleep(500);
+}
+const wait = (page, sel) => page.waitForSelector(sel, { timeout: 30000 });
+
+/**
+ * Every panel and sheet a phone user can open: its name, the URL, how to open it
+ * and the element whose last content is measured. `trip` is a drive's query
+ * (device, from, to); the settings pages are listed from settingsNav.ts.
+ */
+function panels(trip) {
+	const list = [
+		{
+			name: '/map device panel, date range open',
+			url: '/map',
+			root: '.sidebar .panel-container',
+			open: async (page) => {
+				await click(page, '[aria-label="Toggle devices"]');
+				await click(page, '.tr-range');
+			}
+		},
+		{
+			name: '/map Layers sheet, every tool ticked',
+			url: '/map',
+			root: '.layers-panel',
+			open: async (page) => {
+				await click(page, '[aria-label="Toggle layers"]');
+				await page.evaluate(() => {
+					for (const box of document.querySelectorAll('.layers-panel .lp-row input'))
+						if (!box.checked) box.click();
+				});
+				await sleep(1500);
+			}
+		},
+		{
+			name: '/map trip card',
+			url: `/map?${trip}`,
+			root: '.pr-panel',
+			open: (page) => wait(page, '.pr-panel .pr-grid, .pr-panel .pr-line')
+		},
+		{
+			name: '/trip-replay panel, trip loaded',
+			url: `/trip-replay?${trip}`,
+			root: '.sidebar .panel-container',
+			open: async (page) => {
+				await wait(page, '.stats-row');
+				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
+			}
+		},
+		{
+			name: '/trip-replay panel, date range open',
+			url: `/trip-replay?${trip}`,
+			root: '.sidebar .panel-container',
+			open: async (page) => {
+				await wait(page, '.stats-row');
+				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
+				await click(page, '.tr-range');
+			}
+		},
+		{
+			name: '/statistics Pulse, Device tab',
+			url: '/statistics',
+			root: 'main.pulse',
+			open: () => sleep(1500)
+		},
+		{
+			name: '/statistics Pulse, All devices tab',
+			url: '/statistics',
+			root: 'main.pulse',
+			open: async (page) => {
+				await click(page, 'main.pulse [role="tab"]', 'All devices');
+				await sleep(2500);
+			}
+		},
+		{
+			name: '/statistics/drives, a drive open',
+			url: `/statistics/drives?${trip}`,
+			root: 'main.drives',
+			open: (page) => wait(page, '.row.open')
+		},
+		{
+			name: '/statistics/route-analysis, Device source, filters open',
+			url: '/statistics/route-analysis',
+			root: '.sf-filters',
+			open: (page) => wait(page, '.sf-filters .device-panel')
+		},
+		{
+			name: '/statistics/route-analysis, Route source, filters open',
+			url: '/statistics/route-analysis',
+			root: '.sf-filters',
+			open: async (page) => {
+				await click(page, '.sf-filters .cp-head .btn', '^Route$');
+				await sleep(800);
+			}
+		},
+		{
+			name: '/statistics/route-analysis band, trip card',
+			url: `/statistics/route-analysis?${trip}`,
+			root: '.map-dock',
+			open: async (page) => {
+				if (await page.$('.sf-collapse')) await click(page, '.sf-collapse');
+				await wait(page, '.map-dock .pr-panel');
+				await sleep(1500);
+			}
+		}
+	];
+	for (const [href, name] of [
+		['/statistics', 'Pulse'],
+		['/statistics/drives', 'Drives'],
+		['/statistics/route-analysis', 'Route analysis']
+	])
+		list.push({
+			name: `${name}: Statistics tool menu sheet`,
+			url: href,
+			root: '.menu-sheet',
+			open: async (page) => {
+				await click(page, '.bottom-menu button', 'Statistics');
+				await wait(page, '.menu-sheet');
+			}
+		});
+	for (const href of [
+		'/settings/devices',
+		'/settings/preferences',
+		'/settings/system',
+		'/settings/users',
+		'/settings/shares',
+		'/settings/connections',
+		'/settings/services/loader',
+		'/settings/services/pruner',
+		'/settings/services/fuposta'
+	])
+		list.push({ name: href, url: href, root: '.settings-main', open: () => sleep(1500) });
+	list.push({
+		name: '/settings page list sheet',
+		url: '/settings/devices',
+		root: '.menu-sheet',
+		open: async (page) => {
+			await click(page, '.bottom-menu button', 'Settings');
+			await wait(page, '.menu-sheet');
+		}
+	});
+	return list;
 }
 
 (async () => {
@@ -124,33 +323,44 @@ function layersAtEnd() {
 					(m.sheetOut === null ? '' : `, sheet above layout ${m.sheetOut} px`)
 			);
 		}
-		// The Layers sheet, every tool ticked, scrolled to its end.
+		// Every panel and sheet, scrolled to its end, at two phone sizes.
+		const drives = {};
+		for (const id of [1, 30]) drives[id] = await ui.newestDrive(page, id);
+		const d = drives[1] ?? drives[30];
+		const trip = d ? ui.tripQuery(d) : '';
 		for (const [w, h] of [
 			[390, 844],
 			[412, 915]
 		]) {
 			await page.setViewport({ width: w, height: h, isMobile: true, hasTouch: true });
-			await page.goto(`${BASE}/map?layers=tracks`, { waitUntil: 'networkidle2', timeout: 60000 });
-			await sleep(1500);
-			await page.evaluate(inflateVh, TOOLBAR);
-			await page.click('[aria-label="Toggle layers"]');
-			await sleep(400);
-			await page.evaluate(() => {
-				for (const box of document.querySelectorAll('.layers-panel .lp-row input'))
-					if (!box.checked) box.click();
-			});
-			await sleep(1500);
-			const m = await page.evaluate(layersAtEnd);
-			if (process.env.KM_SHOT) await page.screenshot({ path: `${process.env.KM_SHOT}-${w}.png` });
-			const bad =
-				m.over > 1 ||
-				m.rowBottom > m.menuTop + 0.5 ||
-				(m.ctlBottom !== null && m.ctlBottom > m.menuTop + 0.5);
-			if (bad) failed++;
-			console.log(
-				`${bad ? 'FAIL' : 'ok  '} /map Layers ${w}x${h}: ${m.rows} rows, document scrolls ${m.over} px, ` +
-					`last row ends ${Math.round(m.rowBottom)}, last control ${m.ctlBottom === null ? '-' : Math.round(m.ctlBottom)}, menu top ${Math.round(m.menuTop)}`
-			);
+			for (const panel of panels(trip).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
+				let m = null;
+				let why = '';
+				try {
+					await page.goto(BASE + panel.url, { waitUntil: 'networkidle2', timeout: 60000 });
+					await sleep(1500);
+					await page.evaluate(inflateVh, TOOLBAR);
+					await panel.open(page);
+					await sleep(1000);
+					await page.evaluate(inflateVh, TOOLBAR);
+					m = await page.evaluate(reachEnd, panel.root);
+					if (!m) why = `no ${panel.root} after opening`;
+					else if (m.menuTop === null || m.lastBottom === null) why = 'no bottom menu or no content';
+				} catch (e) {
+					why = e instanceof Error ? e.message.split('\n')[0] : String(e);
+				}
+				if (process.env.KM_SHOT)
+					await page.screenshot({ path: `${process.env.KM_SHOT}-${panel.name.replace(/\W+/g, '_')}-${w}.png` });
+				const bad = why !== '' || m.over > 1 || m.lastBottom > m.menuTop + 0.5;
+				if (bad) failed++;
+				console.log(
+					`${bad ? 'FAIL' : 'ok  '} ${panel.name} ${w}x${h}: ` +
+						(why
+							? `could not measure (${why})`
+							: `last content ends ${Math.round(m.lastBottom)} (${m.last}), menu top ${Math.round(m.menuTop)}, ` +
+								`${Math.round(m.menuTop - m.lastBottom)} px clear, document scrolls ${m.over} px`)
+				);
+			}
 		}
 	} finally {
 		if (browser) await browser.close();
