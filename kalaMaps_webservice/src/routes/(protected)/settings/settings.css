@@ -710,14 +710,18 @@
 	}
 }
 
-/* Segmented control */
-.seg {
+/* Segmented control: the app.css .seg, restyled here (mono, flat, divided) */
+.settings-shell .seg {
 	display: inline-flex;
+	gap: 0;
+	padding: 0;
+	background: none;
 	border: 1px solid var(--km-border);
 	border-radius: var(--km-r-sm);
 	overflow: hidden;
 }
-.seg button {
+.settings-shell .seg button {
+	border-radius: 0;
 	background: var(--km-surface-sunk);
 	border: none;
 	color: var(--km-text-dim);
@@ -727,11 +731,11 @@
 	padding: 6px 13px;
 	cursor: pointer;
 }
-.seg button.on {
+.settings-shell .seg button.on {
 	background: var(--km-accent);
 	color: #fff;
 }
-.seg button + button {
+.settings-shell .seg button + button {
 	border-left: 1px solid var(--km-border);
 }
 

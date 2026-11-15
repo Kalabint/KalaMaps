@@ -20,28 +20,35 @@ const TRIP = {
 	from: Date.parse('2026-11-14T07:12:03Z'),
 	to: Date.parse('2026-11-14T08:27:41Z')
 };
-const PAGES: [string, string][] = [
-	['/map', 'Map'],
-	['/statistics/drives', 'Drives'],
-	['/trip-replay', 'Replay'],
-	['/statistics/route-analysis', 'Route analysis']
+const PAGES: [string, string, string, string][] = [
+	['/map', 'Map', 'map', 'Open on the map'],
+	['/statistics/drives', 'Drives', 'directions_car', 'Open in Drives'],
+	['/trip-replay', 'Replay', 'play_circle', 'Replay this drive'],
+	['/statistics/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
 ];
-const ICONS = ['map', 'directions_car', 'play_circle', 'route'];
 
 describe('TripLinks', () => {
-	it.each(PAGES)('on %s lists the other three pages, not its own', (path) => {
+	it.each(PAGES)('on %s: four views in order, this one active, the others links', (path) => {
 		page.set({ url: new URL(`http://km.test${path}?device=a1b2:30`) });
 		const { container } = render(TripLinks, { trip: TRIP });
-		const anchors = [...container.querySelectorAll('a')];
-		const links = anchors.map((a) => [a.getAttribute('href'), a.textContent?.slice(a.querySelector('.material-icons')?.textContent?.length ?? 0)]);
-		// Each link leads with its Material icon.
-		PAGES.forEach(([p], i) => {
-			if (p === path) return;
-			const a = anchors.find((x) => x.getAttribute('href') === tripHref(p, TRIP));
-			expect(a?.querySelector('.material-icons')?.textContent).toBe(ICONS[i]);
+		const entries = [...container.querySelectorAll('[data-view]')];
+		expect(entries.map((e) => e.getAttribute('data-view'))).toEqual(PAGES.map(([p]) => p));
+		PAGES.forEach(([p, label, icon, hint], i) => {
+			const e = entries[i];
+			expect(e.querySelector('.material-icons')?.textContent).toBe(icon);
+			expect(e.querySelector('.lbl')?.textContent).toBe(label);
+			if (p === path) {
+				expect(e.tagName).toBe('SPAN');
+				expect(e.getAttribute('aria-current')).toBe('page');
+				expect(e.getAttribute('href')).toBeNull();
+			} else {
+				expect(e.tagName).toBe('A');
+				expect(e.getAttribute('aria-current')).toBeNull();
+				expect(e.getAttribute('href')).toBe(tripHref(p, TRIP));
+				expect(e.getAttribute('title')).toBe(hint);
+				expect(e.getAttribute('aria-label')).toBe(hint);
+			}
 		});
-		expect(links).toEqual(
-			PAGES.filter(([p]) => p !== path).map(([p, label]) => [tripHref(p, TRIP), label])
-		);
+		expect(container.querySelectorAll('[aria-current="page"]').length).toBe(1);
 	});
 });

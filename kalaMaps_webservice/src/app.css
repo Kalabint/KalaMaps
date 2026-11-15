@@ -26,3 +26,32 @@
 	background-color: #c1c1c1;
 	border-radius: 3px;
 }
+
+/* The app's segmented toggle: buttons (or, for TripLinks, links and one active span),
+   `.on` marks the active segment. Components override only what differs. */
+.seg {
+	display: flex;
+	gap: 2px;
+	background: #232323;
+	border: 1px solid #3a3a3a;
+	border-radius: 8px;
+	padding: 2px;
+}
+.seg button,
+.seg a,
+.seg span.on {
+	background: none;
+	border: none;
+	color: #9e9e9e;
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	padding: 6px 11px;
+	border-radius: 6px;
+	text-decoration: none;
+	cursor: pointer;
+}
+.seg .on {
+	background: #3b82f6;
+	color: #fff;
+}

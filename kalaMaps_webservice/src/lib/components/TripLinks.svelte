@@ -1,7 +1,12 @@
 <!--
   One drive on every page that shows one: the map (framed, with its card), the
   Drives list (that row open), Replay (that window) and Route analysis (that
-  drive against its other passes). The page it is on is left out.
+  drive against its other passes). A segmented strip of all four views in a
+  fixed order: the page it is on is the active segment (not a link), the others
+  link to the same drive. First thing under the trip's title in each container,
+  so the strip stays put and only the active segment moves. Look = the app's
+  segmented toggle (.seg in app.css); icons only, with
+  title and aria-label, when the container is too narrow for the labels.
 -->
 <script lang="ts">
 	import { page } from '$app/stores';
@@ -12,45 +17,49 @@
 
 	// Icons as in the nav (tools.ts) and the "Replay the day" link.
 	const PAGES = [
-		['/map', 'Map', 'map'],
-		['/statistics/drives', 'Drives', 'directions_car'],
-		['/trip-replay', 'Replay', 'play_circle'],
-		['/statistics/route-analysis', 'Route analysis', 'route']
+		['/map', 'Map', 'map', 'Open on the map'],
+		['/statistics/drives', 'Drives', 'directions_car', 'Open in Drives'],
+		['/trip-replay', 'Replay', 'play_circle', 'Replay this drive'],
+		['/statistics/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
 	] as const;
 </script>
 
-<div class="trip-links">
-	{#each PAGES as [path, label, icon] (path)}
-		{#if path !== $page.url.pathname}
-			<a href={tripHref(path, trip)}><span class="material-icons">{icon}</span>{label}</a>
-		{/if}
-	{/each}
-</div>
+<nav class="trip-links" aria-label="This drive">
+	<div class="seg">
+		{#each PAGES as [path, label, icon, hint] (path)}
+			{#if path === $page.url.pathname}
+				<span class="on" aria-current="page" data-view={path} title={label} aria-label={label}>
+					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
+				</span>
+			{:else}
+				<a href={tripHref(path, trip)} data-view={path} title={hint} aria-label={hint}>
+					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
+				</a>
+			{/if}
+		{/each}
+	</div>
+</nav>
 
 <style>
-	/* Equal-width cells that wrap; the button look is TrackRange's presets. */
 	.trip-links {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-		gap: 6px;
+		container-type: inline-size;
 		margin-bottom: 8px;
 	}
-	a {
+	.seg > * {
+		flex: 1 1 auto;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 5px;
-		padding: 5px 6px;
-		background: transparent;
-		border: 1px solid #737373;
-		border-radius: 4px;
-		color: #fff;
+		gap: 4px;
 		font-size: 12px;
+		padding: 6px 6px;
 		white-space: nowrap;
-		text-decoration: none;
+	}
+	.seg > span {
+		cursor: default;
 	}
 	a:hover {
-		background: #404040;
+		color: #fff;
 	}
 	a:focus-visible {
 		outline: 2px solid #6ab0ff;
@@ -58,6 +67,12 @@
 	}
 	.material-icons {
 		font-size: 16px;
-		color: #bbb;
+		color: inherit;
+	}
+	/* Labels need ~330px; below that the icons carry it (title and aria-label name the page). */
+	@container (max-width: 330px) {
+		.lbl {
+			display: none;
+		}
 	}
 </style>

@@ -218,29 +218,6 @@
 		align-items: center;
 		gap: 8px 12px;
 	}
-	.seg {
-		display: flex;
-		gap: 2px;
-		background: #232323;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		padding: 2px;
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: #9e9e9e;
-		font: inherit;
-		font-size: 13px;
-		font-weight: 600;
-		padding: 6px 11px;
-		border-radius: 6px;
-		cursor: pointer;
-	}
-	.seg button.on {
-		background: #3b82f6;
-		color: #fff;
-	}
 	.sel {
 		font-size: 13px;
 		color: #eee;

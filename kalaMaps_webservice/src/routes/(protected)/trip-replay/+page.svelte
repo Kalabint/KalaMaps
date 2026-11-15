@@ -669,6 +669,7 @@
 
 		{#snippet panel()}
 			<div class="panel-scroll km-scroll">
+				{#if loaded}<TripLinks trip={loaded} />{/if}
 				<div class="control-section">
 					<label class="section-label" for="device-select">Device</label>
 					<select id="device-select" class="select" bind:value={selectedDeviceKey}>
@@ -701,7 +702,6 @@
 				{/if}
 
 				{#if positions.length > 0}
-					{#if loaded}<TripLinks trip={loaded} />{/if}
 					<div class="stats-row">
 						<span class="stat"
 							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span

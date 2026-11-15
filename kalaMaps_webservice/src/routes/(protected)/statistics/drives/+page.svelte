@@ -489,7 +489,7 @@
 	}
 	.row {
 		display: grid;
-		grid-template-columns: 7.5em 5em 5.5em 1fr;
+		grid-template-columns: 12.5em 5em 5.5em 1fr;
 		align-items: baseline;
 		gap: 8px;
 		width: 100%;
@@ -506,6 +506,9 @@
 	.row:hover,
 	.row.open {
 		background: #2b2b2b;
+	}
+	.when {
+		white-space: nowrap;
 	}
 	.km {
 		font-weight: 600;
