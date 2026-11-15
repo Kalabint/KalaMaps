@@ -3,19 +3,20 @@
  * 512 px block of the same (z, x, y) on the global grid, read with a margin of
  * a few pixels (capped crossings, line width, blur reach over the edge, so tile
  * edges do not show). Colours: each tile has its own log scale up to the top
- * count of the 5 x 5 blocks around it (heatColor.ts entriesFromHist), and a
+ * count of the 5 x 5 blocks around it (heatColor.ts entriesFromTop), and a
  * pixel blends the maps of the four nearest tile centres. A block's part in
- * those scales is its histogram ('hist'), computed once. Tiles are PNGs for the
- * map's tile loader.
+ * those scales is its top count ('top'), computed once. A tile goes to the
+ * map's tile loader as an ImageBitmap of its pixels: a PNG was encoded here and
+ * decoded again by the map, its largest cost.
  */
 import {
-	addToHist,
 	blendEntries,
 	blurFrac,
 	capCrossings,
 	colorizeIndex,
 	dilate,
 	tileMargin,
+	topCount,
 	type Ramp
 } from './heatColor';
 
@@ -36,11 +37,11 @@ export type WorkerRequest =
 			/** The window's margin when it is not tileMargin(kernel, width): 0 for a preview from a plain block. */
 			margin?: number;
 	  }
-	| { type: 'hist'; id: number; block: ArrayBuffer | null; width: number };
+	| { type: 'top'; id: number; block: ArrayBuffer | null };
 
 export type WorkerResult =
-	| { id: number; type: 'tile'; png: ArrayBuffer | null }
-	| { id: number; type: 'hist'; hist: Uint32Array }
+	| { id: number; type: 'tile'; image: ImageBitmap | null }
+	| { id: number; type: 'top'; top: number | null }
 	| { id: number; error: string };
 
 async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
@@ -49,42 +50,35 @@ async function inflate(buf: ArrayBuffer): Promise<Uint16Array> {
 }
 
 async function tile(r: Extract<WorkerRequest, { type: 'tile' }>): Promise<WorkerResult> {
-	if (!r.window) return { id: r.id, type: 'tile', png: null };
+	if (!r.window) return { id: r.id, type: 'tile', image: null };
 	const m = r.margin ?? tileMargin(r.kernel, r.width);
 	const W = B + 2 * m;
 	const win = Float32Array.from(await inflate(r.window));
 	if (win.length !== W * W) throw new Error(`window of ${win.length} counts, expected ${W * W}`);
-	if (!win.some((v) => v > 0)) return { id: r.id, type: 'tile', png: null };
+	if (!win.some((v) => v > 0)) return { id: r.id, type: 'tile', image: null };
 	const p = dilate(capCrossings(win, W, W), W, W, r.width);
 	const q = blurFrac(blendEntries(p, W, m, B, r.maps), W, W, r.kernel);
 	const crop = new Float32Array(B * B);
 	for (let y = 0; y < B; y++) crop.set(q.subarray((y + m) * W + m, (y + m) * W + m + B), y * B);
-	const oc = new OffscreenCanvas(B, B);
-	const ctx = oc.getContext('2d');
-	if (!ctx) throw new Error('no 2d context');
-	ctx.putImageData(new ImageData(colorizeIndex(crop, r.ramp), B, B), 0, 0);
-	const png = await (await oc.convertToBlob({ type: 'image/png' })).arrayBuffer();
-	return { id: r.id, type: 'tile', png };
+	const image = await createImageBitmap(new ImageData(colorizeIndex(crop, r.ramp), B, B));
+	return { id: r.id, type: 'tile', image };
 }
 
-/** The histogram of a block's counts after the crossing cap and line width (before the blur), on its own. */
-async function hist(r: Extract<WorkerRequest, { type: 'hist' }>): Promise<WorkerResult> {
-	if (!r.block) return { id: r.id, type: 'hist', hist: new Uint32Array(0) };
-	const counts = Float32Array.from(await inflate(r.block));
-	const h: number[] = [];
-	addToHist(h, dilate(capCrossings(counts, B, B), B, B, r.width));
-	return { id: r.id, type: 'hist', hist: Uint32Array.from(h) };
+/** A block's top count after the crossing cap; null off the world. */
+async function top(r: Extract<WorkerRequest, { type: 'top' }>): Promise<WorkerResult> {
+	if (!r.block) return { id: r.id, type: 'top', top: null };
+	return { id: r.id, type: 'top', top: topCount(await inflate(r.block), B, B) };
 }
 
 self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
 	let result: WorkerResult;
 	try {
-		result = e.data.type === 'tile' ? await tile(e.data) : await hist(e.data);
+		result = e.data.type === 'tile' ? await tile(e.data) : await top(e.data);
 	} catch (err) {
 		result = { id: e.data.id, error: err instanceof Error ? err.message : String(err) };
 	}
 	(self as unknown as Worker).postMessage(
 		result,
-		'png' in result && result.png ? [result.png] : []
+		'image' in result && result.image ? [result.image] : []
 	);
 };

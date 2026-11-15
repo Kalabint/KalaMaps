@@ -12,7 +12,7 @@ import { FOG_DEFAULTS, veilPaint } from '$lib/utils/fogLayer';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { cacheableRange } from '$lib/utils/cacheRange';
 import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
-import { RAMPS, entriesFromHist, tileMargin, type Ramp } from '$lib/utils/heatColor';
+import { RAMPS, entriesFromTop, tileMargin, type Ramp } from '$lib/utils/heatColor';
 import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
 
 // ── Tuning ───────────────────────────────────────────────────────────────────
@@ -137,12 +137,12 @@ const AROUND: [number, number][] = [-1, 0, 1].flatMap((dy) =>
 	[-1, 0, 1].map((dx): [number, number] => [dx, dy])
 );
 /**
- * The histograms come from a tier this many steps coarser than the tile's, which
+ * The colour-scale blocks come from a tier this many steps coarser than the tile's, which
  * loads faster. On a dense tile, cold: first heat 6.2-7.5 s at the tile's own
  * tier, 4.0-4.5 s at 2 steps (the look within a point), 5.0 s at 4.
  */
 const HIST_STEPS = 2;
-/** The 5 x 5 blocks whose histograms make a tile's colour scale (the method's neighbourhood, about 2.2 screens of 256 px tiles). */
+/** The 5 x 5 blocks whose top counts make a tile's colour scale (the method's neighbourhood, about 2.2 screens of 256 px tiles). */
 const SCALE_REACH = 2;
 const NEIGHBOURHOOD: [number, number][] = Array.from({ length: 2 * SCALE_REACH + 1 }, (_, j) =>
 	Array.from({ length: 2 * SCALE_REACH + 1 }, (_, i): [number, number] => [
@@ -165,8 +165,8 @@ interface Render {
 	kernel: number[];
 	width: number[];
 	ramp: Ramp;
-	/** Per block, the histogram of its processed counts (its part in a colour scale). */
-	hists: Map<string, Promise<Uint32Array>>;
+	/** Per block, its top count after the crossing cap (its part in a colour scale); null off the world. */
+	tops: Map<string, Promise<number | null>>;
 	/** Per tile, its colormap: the log scale over the 5 x 5 blocks around it. */
 	maps: Map<string, Promise<Uint16Array>>;
 }
@@ -182,6 +182,8 @@ interface Fetch {
 	reject: (e: unknown) => void;
 }
 type NoId<T> = T extends unknown ? Omit<T, 'id'> : never;
+/** A tile for the map's raster loader: MapLibre takes an ImageBitmap as it is and decodes an ArrayBuffer. */
+type Picture = ImageBitmap | ArrayBuffer;
 type WorkerAnswer = Exclude<WorkerResult, { error: string }>;
 type TileJob = {
 	/** The tile the job answers with: the map's request, or the one it follows. */
@@ -359,7 +361,7 @@ export function mountHeat(
 		);
 	}
 
-	/** The tier the histograms of a tile of this tier are read at. */
+	/** The tier the colour-scale blocks of a tile of this tier are read at. */
 	function histTier(tier: HeatTier): HeatTier {
 		const coarsest = Math.max(...tiers.map((t) => t.log2M));
 		return tiers.find((t) => t.log2M === Math.min(tier.log2M + HIST_STEPS, coarsest)) ?? tier;
@@ -543,21 +545,21 @@ export function mountHeat(
 	}
 
 	// ── Tiles ───────────────────────────────────────────────────────────────────
-	/** A block's histogram of counts after the crossing cap and line width, once per block. */
-	function histFor(
+	/** A block's top count after the crossing cap, once per block; null off the world. */
+	function topFor(
 		r: Render,
 		z: number,
 		tier: HeatTier,
 		bx: number,
 		by: number,
 		signal: AbortSignal
-	): Promise<Uint32Array> {
+	): Promise<number | null> {
 		const coarse = histTier(tier);
-		return memo(r.hists, blockKey(z, coarse, bx, by, r.qh), signal, async () => {
+		return memo(r.tops, blockKey(z, coarse, bx, by, r.qh), signal, async () => {
 			const block = await getBlock(r, z, coarse, bx, by, signal);
-			const res = await callWorker({ type: 'hist', block, width: at(r.width, z) });
-			if (res.type !== 'hist') throw new Error('bad heat worker answer');
-			return res.hist;
+			const res = await callWorker({ type: 'top', block });
+			if (res.type !== 'top') throw new Error('bad heat worker answer');
+			return res.top;
 		});
 	}
 
@@ -576,29 +578,22 @@ export function mountHeat(
 		signal: AbortSignal
 	): Promise<Uint16Array> {
 		return memo(r.maps, `${z}/${tier.log2M}/${tx}/${ty}`, signal, async () => {
-			const hists = await Promise.all(
-				NEIGHBOURHOOD.map(([dx, dy]) => histFor(r, z, tier, tx + dx, ty + dy, signal))
+			const tops = await Promise.all(
+				NEIGHBOURHOOD.map(([dx, dy]) => topFor(r, z, tier, tx + dx, ty + dy, signal))
 			);
-			const sum = new Array<number>(Math.max(0, ...hists.map((h) => h.length))).fill(0);
-			let n = 0;
-			for (const h of hists) {
-				for (let i = 0; i < h.length; i++) {
-					sum[i] += h[i];
-					n += h[i];
-				}
-			}
-			return entriesFromHist(sum, n);
+			const inWorld = tops.filter((t): t is number => t !== null);
+			return entriesFromTop(inWorld.length ? Math.max(...inWorld) : null);
 		});
 	}
 
 	/**
-	 * The PNG of tile z/x/y of a render: its window with a margin (one read), and
-	 * the colormaps of the 9 tiles around to blend (their 7 x 7 blocks' histograms).
-	 * A preview (&p=1) is the tile's own histogram block, a coarser tier read for the
+	 * The picture of tile z/x/y of a render (a 1 x 1 PNG without heat): its window with
+	 * a margin (one read), and the colormaps of the 9 tiles around to blend (their
+	 * 7 x 7 blocks' top counts). A preview (&p=1) is the tile's own colour-scale block, a coarser tier read for the
 	 * colour scale anyway, coloured by its own counts: on screen while the full tile,
 	 * started here too, waits for its 49 blocks.
 	 */
-	async function renderTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
+	async function renderTile(url: string, signal: AbortSignal): Promise<Picture> {
 		const t = /^trackheat:\/\/(\d+)\/(\d+)\/(\d+)\?r=(\w+)(&p=1)?$/.exec(url);
 		if (!t) throw new Error(`bad heat tile url ${url}`);
 		const [z, x, y] = [Number(t[1]), Number(t[2]), Number(t[3])];
@@ -610,15 +605,12 @@ export function mountHeat(
 		let res: WorkerAnswer;
 		if (t[5]) {
 			startAhead(url.slice(0, -4));
-			const [block, hist] = await Promise.all([
+			const [block, top] = await Promise.all([
 				getBlock(r, z, histTier(tier), x, y, signal),
-				histFor(r, z, tier, x, y, signal)
+				topFor(r, z, tier, x, y, signal)
 			]);
 			if (signal.aborted) throw abortError();
-			const own = entriesFromHist(
-				Array.from(hist),
-				hist.reduce((a, b) => a + b, 0)
-			);
+			const own = entriesFromTop(top);
 			res = await callWorker({
 				type: 'tile',
 				window: block,
@@ -641,20 +633,17 @@ export function mountHeat(
 			emit();
 		}
 		if (res.type !== 'tile') throw new Error('bad heat worker answer');
-		return res.png ?? emptyTile();
+		return res.image ?? emptyTile();
 	}
 
 	/** Full tiles begun when their preview was asked for, by URL, taken once by the map's request. */
-	const ahead = new Map<
-		string,
-		{ rid: string; png: Promise<ArrayBuffer>; ctrl: AbortController }
-	>();
+	const ahead = new Map<string, { rid: string; pic: Promise<Picture>; ctrl: AbortController }>();
 	function startAhead(url: string): void {
 		if (ahead.has(url)) return;
 		const ctrl = new AbortController();
-		const png = renderTile(url, ctrl.signal);
-		png.catch(() => {});
-		ahead.set(url, { rid: /[?&]r=(\w+)/.exec(url)?.[1] ?? '', png, ctrl });
+		const pic = renderTile(url, ctrl.signal);
+		pic.catch(() => {});
+		ahead.set(url, { rid: /[?&]r=(\w+)/.exec(url)?.[1] ?? '', pic, ctrl });
 	}
 
 	/** Tile jobs under way. */
@@ -667,7 +656,7 @@ export function mountHeat(
 	 */
 	function loadTile(
 		params: maplibregl.RequestParameters,
-		callback: maplibregl.ResponseCallback<ArrayBuffer>
+		callback: maplibregl.ResponseCallback<Picture>
 	): maplibregl.Cancelable {
 		const job: TileJob = {
 			url: params.url,
@@ -678,7 +667,7 @@ export function mountHeat(
 		tileJobs.add(job);
 		const pre = ahead.get(params.url);
 		ahead.delete(params.url);
-		settle(job, pre?.png ?? renderTile(params.url, job.ctrl.signal), callback);
+		settle(job, pre?.pic ?? renderTile(params.url, job.ctrl.signal), callback);
 		return {
 			cancel: () => {
 				job.cancelled = true;
@@ -688,17 +677,17 @@ export function mountHeat(
 	}
 
 	/**
-	 * Answers the map once png settles, with the tile the source shows at that
+	 * Answers the map once pic settles, with the tile the source shows at that
 	 * address now: a job of an older render, or a preview once the full tiles are
 	 * in, follows that tile instead. The map reloads a tile without cancelling its
 	 * request under way, so an old picture landing after the new one would stay.
 	 */
 	function settle(
 		job: TileJob,
-		png: Promise<ArrayBuffer>,
-		callback: maplibregl.ResponseCallback<ArrayBuffer>
+		pic: Promise<Picture>,
+		callback: maplibregl.ResponseCallback<Picture>
 	): void {
-		png
+		pic
 			.catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
 			.then((res) => {
 				if (job.cancelled) return void tileJobs.delete(job);
@@ -707,7 +696,7 @@ export function mountHeat(
 					job.url = want;
 					job.rid = currentRid;
 					startAhead(want);
-					return settle(job, ahead.get(want)!.png, callback);
+					return settle(job, ahead.get(want)!.pic, callback);
 				}
 				tileJobs.delete(job);
 				if (res instanceof Error) callback(res);
@@ -826,7 +815,7 @@ export function mountHeat(
 			q,
 			qh: hashQuery(q.toString()),
 			...tuning,
-			hists: new Map(),
+			tops: new Map(),
 			maps: new Map()
 		};
 		renders.set(id, r);

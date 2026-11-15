@@ -1,22 +1,49 @@
 import { describe, expect, it } from 'vitest';
-import { addToHist, blendEntries, colorizeIndex, dilate, entriesFromHist } from '$lib/utils/heatColor';
+import {
+	blendEntries,
+	capCrossings,
+	colorizeIndex,
+	dilate,
+	entriesFromTop,
+	topCount
+} from '$lib/utils/heatColor';
 
 /** A 3 x 3 set of colormaps, each flat at the given offset (0..1020). */
 const flat = (own: number, others: number): Uint16Array[] =>
 	Array.from({ length: 9 }, (_, i) => new Uint16Array(64).fill(i === 4 ? own : others));
 
 describe('normalisation', () => {
-	it('turns a histogram into log-scaled entries up to its top count', () => {
-		const counts = new Float32Array([1, 1, 2, 2, 3, 0]);
-		const hist: number[] = [];
-		const n = addToHist(hist, counts);
-		expect(n).toBe(5);
-		const entry = entriesFromHist(hist, n);
+	it('log-scales the entries up to the top count', () => {
+		const entry = entriesFromTop(3);
 		// bins of 1/16 line: count 1 is bin 16, 2 is 32, the top count 3 is 48
 		const at = (c: number) => Math.round((Math.log1p(c) / Math.log1p(3)) * 255) * 4;
+		expect(entry.length).toBe(49);
 		expect(entry[16]).toBe(at(1));
 		expect(entry[32]).toBe(at(2));
 		expect(entry[48]).toBe(1020);
+		// No heat: one entry at the ramp's end; off the world: none.
+		expect(Array.from(entriesFromTop(0))).toEqual([1020]);
+		expect(entriesFromTop(null).length).toBe(0);
+	});
+
+	it('takes the top count the crossing cap and line width leave', () => {
+		let seed = 11;
+		const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+		for (const [w, h] of [
+			[37, 23],
+			[64, 64],
+			[3, 3]
+		]) {
+			for (let k = 0; k < 20; k++) {
+				const src = new Uint16Array(w * h);
+				// Sparse single passes with a few crossings and busier pixels.
+				for (let i = 0; i < src.length; i++) if (rnd() < 0.1) src[i] = rnd() < 0.8 ? 1 : 2 + Math.floor(rnd() * 5);
+				for (const width of [0, 1, 1.5, 5]) {
+					const p = dilate(capCrossings(Float32Array.from(src), w, h), w, h, width);
+					expect(topCount(src, w, h)).toBe(p.reduce((a, b) => Math.max(a, b), 0));
+				}
+			}
+		}
 	});
 
 	it('blends the four nearest tile maps bilinearly, so neighbouring tiles continue each other', () => {
