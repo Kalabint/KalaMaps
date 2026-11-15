@@ -26,15 +26,20 @@ const PAGES: [string, string][] = [
 	['/trip-replay', 'Replay'],
 	['/statistics/route-analysis', 'Route analysis']
 ];
+const ICONS = ['map', 'directions_car', 'play_circle', 'route'];
 
 describe('TripLinks', () => {
 	it.each(PAGES)('on %s lists the other three pages, not its own', (path) => {
 		page.set({ url: new URL(`http://km.test${path}?device=a1b2:30`) });
 		const { container } = render(TripLinks, { trip: TRIP });
-		const links = [...container.querySelectorAll('a')].map((a) => [
-			a.getAttribute('href'),
-			a.textContent
-		]);
+		const anchors = [...container.querySelectorAll('a')];
+		const links = anchors.map((a) => [a.getAttribute('href'), a.textContent?.slice(a.querySelector('.material-icons')?.textContent?.length ?? 0)]);
+		// Each link leads with its Material icon.
+		PAGES.forEach(([p], i) => {
+			if (p === path) return;
+			const a = anchors.find((x) => x.getAttribute('href') === tripHref(p, TRIP));
+			expect(a?.querySelector('.material-icons')?.textContent).toBe(ICONS[i]);
+		});
 		expect(links).toEqual(
 			PAGES.filter(([p]) => p !== path).map(([p, label]) => [tripHref(p, TRIP), label])
 		);

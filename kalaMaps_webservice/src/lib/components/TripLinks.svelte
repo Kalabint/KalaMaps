@@ -10,33 +10,54 @@
 
 	let { trip }: { trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'> } = $props();
 
+	// Icons as in the nav (tools.ts) and the "Replay the day" link.
 	const PAGES = [
-		['/map', 'Map'],
-		['/statistics/drives', 'Drives'],
-		['/trip-replay', 'Replay'],
-		['/statistics/route-analysis', 'Route analysis']
+		['/map', 'Map', 'map'],
+		['/statistics/drives', 'Drives', 'directions_car'],
+		['/trip-replay', 'Replay', 'play_circle'],
+		['/statistics/route-analysis', 'Route analysis', 'route']
 	] as const;
 </script>
 
 <div class="trip-links">
-	{#each PAGES as [path, label] (path)}
-		{#if path !== $page.url.pathname}<a href={tripHref(path, trip)}>{label}</a>{/if}
+	{#each PAGES as [path, label, icon] (path)}
+		{#if path !== $page.url.pathname}
+			<a href={tripHref(path, trip)}><span class="material-icons">{icon}</span>{label}</a>
+		{/if}
 	{/each}
 </div>
 
 <style>
+	/* Equal-width cells that wrap; the button look is TrackRange's presets. */
 	.trip-links {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 14px;
-		margin-bottom: 6px;
-		font-size: 13px;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+		gap: 6px;
+		margin-bottom: 8px;
 	}
 	a {
-		color: #6ab0ff;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		padding: 5px 6px;
+		background: transparent;
+		border: 1px solid #737373;
+		border-radius: 4px;
+		color: #fff;
+		font-size: 12px;
+		white-space: nowrap;
 		text-decoration: none;
 	}
 	a:hover {
-		text-decoration: underline;
+		background: #404040;
+	}
+	a:focus-visible {
+		outline: 2px solid #6ab0ff;
+		outline-offset: 1px;
+	}
+	.material-icons {
+		font-size: 16px;
+		color: #bbb;
 	}
 </style>
