@@ -14,6 +14,7 @@ import { cacheableRange } from '$lib/utils/cacheRange';
 import { BLOCK_PX, HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
 import { RAMPS, entriesFromTop, tileMargin, type Ramp } from '$lib/utils/heatColor';
 import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
+import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
 
 // ── Tuning ───────────────────────────────────────────────────────────────────
 /** HeatSettings go to /api/heat; the rest is applied here. */
@@ -731,11 +732,22 @@ export function mountHeat(
 	/** The handler that switches the source from previews to full tiles, for the render shown. */
 	let fullAfterPreview: (e: maplibregl.MapSourceDataEvent) => void = () => {};
 
+	/** The removal after a fade-out (fadeSource); a render before it takes the layer back. */
+	let removal: ReturnType<typeof setTimeout> | null = null;
 	function removeSource(): void {
+		if (removal) clearTimeout(removal);
+		removal = null;
 		shownTiles = '';
 		m.off('sourcedata', fullAfterPreview);
 		if (m.getLayer(SRC)) m.removeLayer(SRC);
 		if (m.getSource(SRC)) m.removeSource(SRC);
+	}
+	/** Nothing to draw: the layer fades out (fade.ts), then goes. */
+	function fadeSource(): void {
+		if (removal) return;
+		if (!m.getLayer(SRC)) return removeSource();
+		fadeTo(m, SRC, 0);
+		removal = setTimeout(removeSource, FADE.ms);
 	}
 
 	/**
@@ -770,6 +782,11 @@ export function mountHeat(
 		m.on('sourcedata', onData);
 		const tiles = [`${full}&p=1`];
 		if (m.getSource(SRC)) {
+			if (removal) {
+				clearTimeout(removal);
+				removal = null;
+				fadeTo(m, SRC, 1);
+			}
 			replace(tiles[0]);
 			return;
 		}
@@ -782,15 +799,20 @@ export function mountHeat(
 			minzoom: 0,
 			maxzoom: Z_MAX
 		});
-		m.addLayer({
-			id: SRC,
-			type: 'raster',
-			source: SRC,
-			// No fade: MapLibre starts a tile's fade from transparent on every load, a
-			// reload in place too, and when a zoom-out swaps child tiles for their parent,
-			// so any fade blinked tiles that were already drawn.
-			paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-		});
+		// The layer fades in as a whole (fade.ts). No per-tile fade: MapLibre starts a
+		// tile's fade from transparent on every load, a reload in place too, and when a
+		// zoom-out swaps child tiles for their parent, so it blinked tiles already drawn.
+		addFaded(
+			m,
+			{
+				id: SRC,
+				type: 'raster',
+				source: SRC,
+				paint: { 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+			},
+			'raster-opacity',
+			1
+		);
 	}
 
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -811,7 +833,7 @@ export function mountHeat(
 		const q = baseQuery();
 		if (!q) {
 			currentRid = '';
-			removeSource();
+			fadeSource();
 			return;
 		}
 		const tuning = {

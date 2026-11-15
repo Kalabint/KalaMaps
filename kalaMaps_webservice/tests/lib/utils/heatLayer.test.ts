@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fakeMap } from './fakeMap';
+import { FADE } from '$lib/utils/fade';
 
 const protocols = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('maplibre-gl', () => ({
@@ -104,16 +105,30 @@ describe('mountHeat', () => {
 		expect(f.listeners()).toBe(0);
 	});
 
-	it('no devices: no heat layer', () => {
+	it('no devices: the heat layer fades out, then goes; devices again before that take it back', () => {
 		vi.useFakeTimers();
 		try {
 			const f = fakeMap(true);
 			const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
 			heat.set(DEVICES, FROM, TO);
-			expect(f.layers.has('trackheat')).toBe(true);
+			expect(f.layers.get('trackheat')).toMatchObject({
+				'raster-fade-duration': 0,
+				'raster-opacity': 1,
+				'raster-opacity-transition': { duration: FADE.ms }
+			});
 			// A change while heat is shown waits 250 ms (one render per slider drag).
 			heat.set([], FROM, TO);
 			vi.advanceTimersByTime(300);
+			expect(f.layers.get('trackheat')!['raster-opacity']).toBe(0);
+			heat.set(DEVICES, FROM, TO);
+			vi.advanceTimersByTime(300);
+			expect(f.layers.get('trackheat')!['raster-opacity']).toBe(1);
+			vi.advanceTimersByTime(FADE.ms);
+			expect(f.layers.has('trackheat')).toBe(true);
+			heat.set([], FROM, TO);
+			vi.advanceTimersByTime(300);
+			expect(f.layers.size).toBe(1);
+			vi.advanceTimersByTime(FADE.ms);
 			expect(f.layers.size).toBe(0);
 			expect(f.sources.size).toBe(0);
 			heat.destroy();

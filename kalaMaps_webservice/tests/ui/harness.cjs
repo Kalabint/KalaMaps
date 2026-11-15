@@ -159,6 +159,74 @@ async function cameraSettled(page) {
 }
 
 /**
+ * In the page: from now on every map render records, per watched layer, its
+ * opacity as drawn: a style layer's evaluated `<type>-opacity` (MapLibre's
+ * transition value, not its target), found as the first style layer whose id
+ * starts with `style`, or a deck layer's `opacity` prop, by exact `deck` id;
+ * null while it is not there. window.__trace = { t0, s: [[ms, {name: v}]] }.
+ */
+function traceOpacity(watch) {
+	const m = window.__kalaMap;
+	const rec = (window.__trace = { t0: performance.now(), s: [] });
+	const read = (w) => {
+		if (w.style) {
+			const l = m.getStyle().layers.find((x) => x.id.startsWith(w.style));
+			return l ? m.style._layers[l.id].paint.get(`${l.type}-opacity`) : null;
+		}
+		const deck = m._controls.find((c) => c._deck)?._deck;
+		const l = deck?.props.layers.flat(Infinity).find((x) => x?.id === w.deck);
+		return l ? l.props.opacity : null;
+	};
+	if (window.__traceOff) window.__traceOff();
+	const on = () => {
+		const v = {};
+		for (const w of watch) v[w.name] = read(w);
+		rec.s.push([Math.round(performance.now() - rec.t0), v]);
+	};
+	m.on('render', on);
+	window.__traceOff = () => m.off('render', on);
+}
+
+/**
+ * The trace of one watched layer after a switch-off at trace start: its samples,
+ * whether it went down step by step (non-increasing, at least two values strictly
+ * between full and 0), the ms (from trace start) of the first frame it was gone
+ * in (null if it never went), and the longest gap between two of the fade's frames.
+ * `full` is its opacity before the switch.
+ */
+function fadeOutOf(trace, name, full) {
+	const s = trace.s.map(([ms, v]) => [ms, v[name] ?? null]);
+	const drawn = s.filter(([, v]) => v !== null);
+	const down = drawn.every(([, v], i) => i === 0 || v <= drawn[i - 1][1] + 1e-9);
+	const steps = drawn.filter(([, v]) => v > full * 0.02 && v < full * 0.98).length;
+	const gone = s.find(([ms, v]) => v === null && ms >= (drawn[0]?.[0] ?? 0));
+	// The fade's own frames: from the last one still at full (else the trace start) to the first without it.
+	const from = drawn.filter(([, v]) => v >= full * 0.98).at(-1)?.[0] ?? 0;
+	const upTo = [from, ...s.map(([ms]) => ms).filter((ms) => ms > from && (!gone || ms <= gone[0]))];
+	const maxGap = Math.max(0, ...upTo.slice(1).map((ms, i) => ms - upTo[i]));
+	return {
+		text: s.map(([ms, v]) => `${ms}:${v === null ? '-' : (+v).toFixed(2)}`).join(' '),
+		stepped: down && steps >= 2,
+		goneAt: gone ? gone[0] : null,
+		maxGap
+	};
+}
+
+/**
+ * Checks a fade-out (fadeOutOf): stepped down, and gone, no earlier than
+ * minGone ms after the trace started. Frames further apart than half the fade
+ * cannot show its steps (SwiftShader over a dense area draws a frame in 0.5 to
+ * 1 s): such a trace prints a skip line with its frame gap instead of a check.
+ */
+function fadeCheck(check, label, f, fadeMs, minGone = fadeMs * 0.9) {
+	if (f.maxGap > fadeMs / 2) {
+		console.log(`skip ${label}  (frames up to ${f.maxGap} ms apart, too far for a ${fadeMs} ms fade; ${f.text})`);
+		return;
+	}
+	check(f.stepped && f.goneAt !== null && f.goneAt >= minGone, label, f.text);
+}
+
+/**
  * Replay's panel as it stands, unscrolled: [ok, label, detail] for the play
  * button inside the panel and above the bottom menu with nothing scrolled, one
  * scrolling element in the panel, and the device step's line naming `name`.
@@ -230,5 +298,8 @@ module.exports = {
 	tripQuery,
 	tripEnds,
 	project,
-	cameraSettled
+	cameraSettled,
+	traceOpacity,
+	fadeOutOf,
+	fadeCheck
 };

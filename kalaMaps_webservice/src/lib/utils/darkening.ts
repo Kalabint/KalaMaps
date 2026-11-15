@@ -4,13 +4,15 @@
  * (MapTool.dim); MapWorkspace takes the darkest request, mounts one of these on
  * the map, and gives the container the matching backdrop (darkBackdrop).
  *
- * One `background` layer at the level, faded in (fade.ts), removed at level 0.
- * A tool that draws the darkness itself (Fog of war's heatmap, which clears it
- * along tracks) calls cover(true): the layer hides under it and the tool paints
- * the same level (`level`, onlevel), so the map is darkened once, not twice.
+ * One `background` layer at the level; it fades in, follows the level, and at
+ * level 0 fades out and goes (fade.ts). A tool that draws the darkness itself
+ * (Fog of war's heatmap, which clears it along tracks) calls cover(true): the
+ * layer hides under it at once and the tool paints the same level (`level`,
+ * onlevel), so the map is darkened once, not twice. cover(false) fades the layer
+ * back in from 0, crossing the tool's own darkness as that fades out.
  */
 import type maplibregl from 'maplibre-gl';
-import { addFaded } from '$lib/utils/fade';
+import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
 
 export const DARKEN = 'map-darkening';
 
@@ -28,7 +30,15 @@ export function darkBackdrop(level: number): string {
 
 export type DarkMap = Pick<
 	maplibregl.Map,
-	'addLayer' | 'removeLayer' | 'getLayer' | 'setPaintProperty' | 'setLayoutProperty' | 'on' | 'off'
+	| 'addLayer'
+	| 'removeLayer'
+	| 'getLayer'
+	| 'getPaintProperty'
+	| 'setPaintProperty'
+	| 'setLayoutProperty'
+	| 'on'
+	| 'off'
+	| 'once'
 >;
 
 export interface Darkening {
@@ -46,13 +56,27 @@ export interface Darkening {
 export function mountDarkening(m: DarkMap): Darkening {
 	let level = 0;
 	let covered = false;
+	/** The removal after a fade-out; a level before it takes the layer back. */
+	let removal: ReturnType<typeof setTimeout> | null = null;
 	const listeners = new Set<(l: number) => void>();
+	const keep = () => {
+		if (removal) clearTimeout(removal);
+		removal = null;
+	};
+	const drop = () => {
+		keep();
+		if (m.getLayer(DARKEN)) m.removeLayer(DARKEN);
+	};
 
 	const sync = () => {
 		if (level <= 0) {
-			if (m.getLayer(DARKEN)) m.removeLayer(DARKEN);
+			if (m.getLayer(DARKEN) && !removal) {
+				fadeTo(m, DARKEN, 0);
+				removal = setTimeout(drop, FADE.ms);
+			}
 			return;
 		}
+		keep();
 		if (!m.getLayer(DARKEN)) {
 			try {
 				addFaded(
@@ -69,7 +93,7 @@ export function mountDarkening(m: DarkMap): Darkening {
 				return; // "Style is not done loading": style.load calls again
 			}
 		} else {
-			m.setPaintProperty(DARKEN, 'background-opacity', level);
+			fadeTo(m, DARKEN, level);
 		}
 		m.setLayoutProperty(DARKEN, 'visibility', covered ? 'none' : 'visible');
 	};
@@ -86,8 +110,19 @@ export function mountDarkening(m: DarkMap): Darkening {
 			for (const fn of listeners) fn(level);
 		},
 		cover(on) {
+			if (on === covered) return;
 			covered = on;
-			if (m.getLayer(DARKEN)) m.setLayoutProperty(DARKEN, 'visibility', on ? 'none' : 'visible');
+			if (!m.getLayer(DARKEN)) return;
+			if (on) {
+				m.setLayoutProperty(DARKEN, 'visibility', 'none');
+				return;
+			}
+			// From 0: drawn at 0 for one frame, then the fade to the level starts from there.
+			fadeTo(m, DARKEN, 0, 0);
+			m.setLayoutProperty(DARKEN, 'visibility', 'visible');
+			m.once('render', () => {
+				if (!covered && !removal && level > 0 && m.getLayer(DARKEN)) fadeTo(m, DARKEN, level);
+			});
 		},
 		onlevel(fn) {
 			listeners.add(fn);
@@ -96,7 +131,7 @@ export function mountDarkening(m: DarkMap): Darkening {
 		destroy() {
 			m.off('style.load', sync);
 			listeners.clear();
-			if (m.getLayer(DARKEN)) m.removeLayer(DARKEN);
+			drop();
 		}
 	};
 }

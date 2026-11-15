@@ -45,7 +45,6 @@
 	import { clockAt, isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { frameTrack } from '$lib/stores/pointRoute';
-	import { newFade, TileFadeExtension } from '$lib/utils/tileFade';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
@@ -260,9 +259,11 @@
 	const FIT_ZOOM = 14;
 	/** Framing margin, a share of the track's span on each side: the trip in its surroundings. */
 	const FRAME_MARGIN = 0.2;
-	/** The track layers' fade-in: the track cloud's tile fade, one Fade per loaded trip. */
-	const FADE_EXT = [new TileFadeExtension()];
-	let tripFade = newFade();
+	/**
+	 * Each load's track layers carry its number in their ids, so a new load is new
+	 * layers: the old trip fades out as the new one fades in (DeckGLOverlay's fade).
+	 */
+	let tripN = 0;
 
 	let loadCtl: AbortController | null = null;
 	/** Loads [from, to] of `ref`: Load Trip's TrackRange window (range), or a drive's. */
@@ -284,7 +285,7 @@
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
 			devicesOpen = false;
 			if (foldDrives) drivesOpen = false;
-			tripFade = newFade();
+			tripN++;
 			loader.seedOverview(whole.positions, whole.detail, from, to);
 			const pos = whole.positions;
 			currentIndex = 0;
@@ -537,28 +538,24 @@
 			? []
 			: [
 					{
-						id: 'full-route',
+						id: `full-route-${tripN}`,
 						type: 'PathLayer',
 						visible: true,
-						extensions: FADE_EXT,
-						props: { ...routeProps, tileFade: tripFade, data: pathSegments },
+						props: { ...routeProps, data: pathSegments },
 						updateTriggers: { getColor: [currentIndex, maxSpeed, engaged] }
 					},
 					{
-						id: 'current-segment',
+						id: `current-segment-${tripN}`,
 						type: 'PathLayer',
 						visible: gatedCurrent.length > 0,
-						extensions: FADE_EXT,
-						props: { ...routeProps, tileFade: tripFade, data: gatedCurrent },
+						props: { ...routeProps, data: gatedCurrent },
 						updateTriggers: { getColor: [currentIndex, maxSpeed, engaged] }
 					},
 					{
-						id: 'trail',
+						id: `trail-${tripN}`,
 						type: 'PathLayer',
 						visible: true,
-						extensions: FADE_EXT,
 						props: {
-							tileFade: tripFade,
 							// By idx, not a plain slice: the chord gate drops segments, so array
 							// position no longer equals the fix index trailStart/currentIndex are in.
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
@@ -578,12 +575,10 @@
 					...(currentPos
 						? [
 								{
-									id: 'current-pos',
+									id: `current-pos-${tripN}`,
 									type: 'ScatterplotLayer',
 									visible: true,
-									extensions: FADE_EXT,
 									props: {
-										tileFade: tripFade,
 										data: [currentPos],
 										getPosition: (d: Position) => [d.lng, d.lat],
 										getRadius: 8,
@@ -681,7 +676,7 @@
 
 	function onPathClick(e: CustomEvent) {
 		const { feature, coordinate, layer } = e.detail;
-		if (layer?.id !== 'full-route' && layer?.id !== 'trail') return;
+		if (layer?.id !== `full-route-${tripN}` && layer?.id !== `trail-${tripN}`) return;
 		if (feature?.idx === undefined || !coordinate) return;
 
 		const targetIdx = nearestEndpointIndex(positions, feature.idx as number, coordinate);

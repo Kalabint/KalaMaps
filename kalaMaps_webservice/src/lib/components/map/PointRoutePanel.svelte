@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { fade } from 'svelte/transition';
+	import { FADE } from '$lib/utils/fade';
 	import {
 		pointRouteStats,
 		pointRouteLoading,
@@ -98,6 +100,7 @@
 
 {#if $pointRouteLoading || $pointRouteError || stats}
 	<div
+		transition:fade={{ duration: FADE.ms }}
 		class="pr-panel"
 		class:pr-floating={pos !== null}
 		class:pr-inline={inline || compact}

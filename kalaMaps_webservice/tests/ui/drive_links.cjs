@@ -48,15 +48,24 @@ async function openStep(page, step) {
 	await ui.sleep(300);
 }
 /**
- * How many of Replay's track segments get each alpha from its colour accessor
- * (the 'full-route' layer the map's deck overlay holds): what the layer is told
- * to draw, not sampled pixels. All 180 is the whole track at full strength; 50
- * is the part ahead of the playhead, dimmed.
+ * In the page: the number of Replay's newest load, from its 'full-route-<n>'
+ * layer in the map's deck overlay (each load's layers carry its number); 0 with none.
  */
-const trackAlphas = (page) =>
-	page.evaluate(() => {
+function routeN() {
+	const deck = window.__kalaMap._controls.find((c) => c._deck)?._deck;
+	const ns = (deck?.props.layers ?? []).map((l) => /^full-route-(\d+)$/.exec(l?.id ?? '')?.[1]).filter(Boolean).map(Number);
+	return ns.length ? Math.max(...ns) : 0;
+}
+/**
+ * How many of Replay's track segments get each alpha from its colour accessor
+ * (the newest load's 'full-route-<n>' layer): what the layer is told to draw,
+ * not sampled pixels. All 180 is the whole track at full strength; 50 is the
+ * part ahead of the playhead, dimmed.
+ */
+const trackAlphas = async (page) =>
+	page.evaluate((id) => {
 		const deck = window.__kalaMap._controls.find((c) => c._deck)?._deck;
-		const layer = deck?.props.layers.flat(Infinity).find((l) => l?.id === 'full-route');
+		const layer = deck?.props.layers.flat(Infinity).find((l) => l?.id === id);
 		if (!layer) return null;
 		const n = {};
 		for (const seg of layer.props.data) {
@@ -64,7 +73,7 @@ const trackAlphas = (page) =>
 			n[a] = (n[a] ?? 0) + 1;
 		}
 		return n;
-	});
+	}, `full-route-${await page.evaluate(routeN)}`);
 /** The smallest TrackRange preset whose range holds `startedAt`. */
 function presetFor(startedAt) {
 	const age = Date.now() - startedAt;
@@ -526,15 +535,15 @@ ui.run(async ({ page, check, base }) => {
 					`${tag}: after a load the whole track is at full strength`,
 					JSON.stringify(full)
 				);
-				const mid = await page.evaluate(() => {
+				const mid = await page.evaluate((id) => {
 					const m = window.__kalaMap;
 					const deck = m._controls.find((c) => c._deck)._deck;
-					const segs = deck.props.layers.flat(Infinity).find((l) => l?.id === 'full-route').props.data;
+					const segs = deck.props.layers.flat(Infinity).find((l) => l?.id === id).props.data;
 					const p = segs[Math.floor(segs.length / 2)].path[0];
 					const c = m.getContainer().getBoundingClientRect();
 					const xy = m.project(p);
 					return [c.left + xy.x, c.top + xy.y];
-				});
+				}, `full-route-${await page.evaluate(routeN)}`);
 				await page.mouse.click(mid[0], mid[1]);
 				await ui.sleep(600);
 				const clicked = await trackAlphas(page);
@@ -544,10 +553,27 @@ ui.run(async ({ page, check, base }) => {
 					JSON.stringify(clicked)
 				);
 				await openStep(page, '.drives-step');
+				// The new load's track fades in as the old one fades out and goes.
+				const n0 = await page.evaluate(routeN);
+				await page.evaluate(ui.traceOpacity, [
+					{ name: 'old', deck: `full-route-${n0}` },
+					{ name: 'new', deck: `full-route-${n0 + 1}` }
+				]);
 				await (await page.$$('.drive-list .row'))[at].click();
 				await page.waitForFunction(() => !document.querySelector('.load-btn')?.disabled, { timeout: 30000 });
 				await page.waitForSelector('.dock .play-btn', { timeout: 30000 });
 				await ui.sleep(800);
+				const trace = await page.evaluate(() => window.__trace);
+				// Its fade starts when the new load lands, after the request: only the steps and the end are checked.
+				const old = ui.fadeOutOf(trace, 'old', 1);
+				ui.fadeCheck(check, `${tag}: a new load fades the old track out, then it goes`, old, 400, 0);
+				const rise = trace.s.map(([ms, v]) => [ms, v.new]).filter(([, v]) => v !== null && v !== undefined);
+				const up = rise.every(([, v], i) => i === 0 || v >= rise[i - 1][1] - 1e-9);
+				check(
+					rise.length > 2 && rise[0][1] < 0.05 && rise.at(-1)[1] === 1 && up && rise.some(([, v]) => v > 0.05 && v < 0.95),
+					`${tag}: the new load's track fades in`,
+					rise.map(([ms, v]) => `${ms}:${(+v).toFixed(2)}`).join(' ')
+				);
 				const reloaded = await trackAlphas(page);
 				check(
 					!!reloaded && !reloaded[50],

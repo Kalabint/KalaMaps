@@ -2,7 +2,9 @@
 // /map's layers against a running webservice. With no tool switched on the
 // style holds what map_layers.baseline.json records (layer ids, the full layer
 // order with deck's custom layer, source ids); each overlay's row then toggles
-// without leaving anything behind. One block per tool as it lands.
+// without leaving anything behind. One block per tool as it lands. Switching
+// off fades a layer out over FADE.ms before it goes, so an off is read once
+// that has happened.
 // Usage: node tests/ui/map_layers.cjs [base]            check
 //        node tests/ui/map_layers.cjs --record [base]   rewrite the baseline
 const fs = require('fs');
@@ -11,7 +13,7 @@ const path = require('path');
 const RECORD = process.argv.includes('--record');
 // harness.cjs reads the base URL from argv[2].
 if (RECORD) process.argv.splice(process.argv.indexOf('--record'), 1);
-const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, tripQuery, cameraSettled } = require('./harness.cjs');
+const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, tripQuery, cameraSettled, traceOpacity, fadeOutOf, fadeCheck } = require('./harness.cjs');
 
 /** The map's one darkening layer (darkening.ts): both overlays ask it, neither draws its own. */
 const DARKEN = 'map-darkening';
@@ -26,9 +28,9 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
  * layer, for one that draws with deck only), the prefix of their style layers,
  * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
  */
-const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, 'fog-'], controls: null, old: '/statistics/fog' };
-const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat' };
-const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap' };
+const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, 'fog-'], controls: null, old: '/statistics/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat', fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
+const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap', fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
 /** Travel-time is a mode, not an overlay: its row, its deck layers (cells, origin pin) and the routes it replaced. */
 const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', gone: ['/statistics/travel-time', '/travel-time'] };
@@ -138,11 +140,22 @@ async function tracksRow(page, check, id) {
 	await page.click('[aria-label="Toggle layers"]');
 	await page.waitForSelector(TRACKS_BOX);
 
+	// Off: the cloud's opacity steps down over the fade, then it leaves deck's list.
+	await page.evaluate(traceOpacity, [{ name: 'cloud', deck: CLOUD }]);
+	await page.click(TRACKS_BOX);
+	await waitDeck(page, CLOUD, false);
+	// The frame without it.
+	await sleep(500);
+	const f = fadeOutOf(await page.evaluate(() => window.__trace), 'cloud', 1);
+	fadeCheck(check, `device ${id}: Tracks off, the cloud fades out over the fade, then goes`, f, FADE_MS);
+	await page.click(TRACKS_BOX);
+	await waitDeck(page, CLOUD, true);
+
 	let bad = null;
 	for (let round = 1; round <= 10 && !bad; round++) {
 		for (const on of [false, true]) {
 			await page.click(TRACKS_BOX);
-			await sleep(300);
+			await waitDeck(page, CLOUD, on);
 			const drawn = (await page.evaluate(deckLayerIds)).includes(CLOUD);
 			const param = await layersParam(page);
 			// On is the default, which leaves no key; off is an empty value.
@@ -162,7 +175,7 @@ async function tracksRow(page, check, id) {
 
 	for (const on of [false, true]) {
 		await page.click(TRACKS_BOX);
-		await sleep(300);
+		await waitDeck(page, CLOUD, on);
 		await openMap(page);
 		await page.click('[aria-label="Toggle layers"]');
 		await page.waitForSelector(TRACKS_BOX);
@@ -174,6 +187,18 @@ async function tracksRow(page, check, id) {
 			`layers=${await layersParam(page)}`
 		);
 	}
+}
+
+/** Resolves once deck's list holds the layer `id` (or no longer does), or after 5 s. */
+function waitDeck(page, id, there) {
+	return page
+		.waitForFunction(
+			(v, w) => (window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === v) ?? false) === w,
+			{ timeout: 5000 },
+			id,
+			there
+		)
+		.catch(() => {});
 }
 
 /** In the page: the ids of the style layers whose id starts with prefix. */
@@ -240,17 +265,86 @@ async function veilFade(page, check, id, t) {
 	);
 }
 
+/**
+ * Switched off, the overlay's layers fade out: each watched layer's opacity per
+ * frame steps down from where it was, then the layer goes, and nothing of the
+ * overlay is left in the style, its sources or deck.
+ */
+async function fadeOut(page, check, id, t) {
+	const all0 = await (async () => {
+		if (!(await openAtDrive(page, check, id))) return null;
+		return page.evaluate(readAll);
+	})();
+	if (!all0) return;
+	await openMap(page, `${await page.evaluate(() => location.search.slice(1))}&layers=${t.name},tracks`);
+	await cameraSettled(page);
+	await openLayersPanel(page);
+	await waitMarked(page, t);
+	await sleep(2500);
+	const full = await page.evaluate((w) => {
+		const m = window.__kalaMap;
+		const out = {};
+		for (const x of w) {
+			if (x.deck) {
+				const l = m._controls.find((c) => c._deck)._deck.props.layers.find((y) => y.id === x.deck);
+				out[x.name] = l ? l.props.opacity : null;
+			} else {
+				const l = m.getStyle().layers.find((y) => y.id.startsWith(x.style));
+				out[x.name] = l ? m.style._layers[l.id].paint.get(`${l.type}-opacity`) : null;
+			}
+		}
+		return out;
+	}, t.fade);
+	await page.evaluate(traceOpacity, t.fade);
+	await page.click(boxOf(t));
+	await waitMarked(page, t, false);
+	await sleep(800);
+	const trace = await page.evaluate(() => window.__trace);
+	for (const w of t.fade) {
+		const label = `device ${id}: ${t.label} off, ${w.name} fades out from ${full[w.name]} over the fade, then goes`;
+		if (check(full[w.name] > 0, `${label}: drawn before`, String(full[w.name]))) fadeCheck(check, label, fadeOutOf(trace, w.name, full[w.name]), FADE_MS);
+	}
+	const all1 = await page.evaluate(readAll);
+	check(
+		same(all1.styleLayers, all0.styleLayers) && same(all1.sources, all0.sources) && same(all1.deck, all0.deck),
+		`device ${id}: ${t.label} off, after the fade the style, sources and deck layers are as with it never on`,
+		`${all1.styleLayers.length - all0.styleLayers.length} layers, ${all1.sources.length - all0.sources.length} sources, deck ${all1.deck.join(' ')}`
+	);
+}
+
+/** Gaps between the clicks of a burst, 0-200 ms. */
+const BURST_GAPS = [0, 37, 150, 200, 90, 10, 180, 60, 120, 0];
+
+/** Bursts of on/off clicks 0-200 ms apart that end off leave the style, sources, deck layers and handlers (click too) as before. */
+async function bursts(page, check, id, t) {
+	if (!(await openAtDrive(page, check, id))) return;
+	await openLayersPanel(page);
+	const snap = async () => ({ ...(await page.evaluate(readAll)), clicks: await page.evaluate(clickHandlers) });
+	const all0 = await snap();
+	let bad = null;
+	for (let round = 1; round <= 3 && !bad; round++) {
+		for (let i = 0; i < BURST_GAPS.length; i++) {
+			await page.click(boxOf(t));
+			await sleep(BURST_GAPS[(i + round) % BURST_GAPS.length]);
+		}
+		await sleep(FADE_MS + 1200);
+		const all = await snap();
+		if (!same(all, all0)) bad = `round ${round}: ${JSON.stringify(all0)} -> ${JSON.stringify(all)}`;
+	}
+	check(!bad, `device ${id}: ${t.label}, three bursts of ${BURST_GAPS.length} clicks 0-200 ms apart, ending off, leave everything as before`, bad ?? '');
+}
+
 /** Whether the overlay is on the map: its deck layer, else its mark among the style layers. */
 async function marked(page, t) {
 	return t.deck ? (await page.evaluate(deckLayerIds)).includes(t.deck) : (await page.evaluate(toolLayers, t.prefix)).includes(t.mark);
 }
 const markOf = (t) => t.deck ?? t.mark;
 
-/** Resolves once the overlay is on the map, or after 15 s. */
-function waitMarked(page, t) {
+/** Resolves once the overlay is on the map (or, `on` false, gone from it after its fade), or after 15 s. */
+function waitMarked(page, t, on = true) {
 	return (t.deck
-		? page.waitForFunction((v) => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === v), { timeout: 15000 }, t.deck)
-		: page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, t.mark)
+		? page.waitForFunction((v, w) => (window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === v) ?? false) === w, { timeout: 15000 }, t.deck, on)
+		: page.waitForFunction((v, w) => !!window.__kalaMap.getLayer(v) === w, { timeout: 15000 }, t.mark, on)
 	).catch(() => {});
 }
 
@@ -281,8 +375,7 @@ async function overlayRow(page, check, id, t) {
 		for (const on of [true, false]) {
 			await page.click(box);
 			const t0 = Date.now();
-			if (on) await waitMarked(page, t);
-			else await sleep(500);
+			await waitMarked(page, t, on);
 			const there = await marked(page, t);
 			if (on && Date.now() - t0 > 2000) console.log(`     ${markOf(t)} took ${Date.now() - t0} ms (round ${round})`);
 			const param = await layersParam(page);
@@ -340,11 +433,12 @@ async function overlayRow(page, check, id, t) {
 	);
 	// Either one off leaves the other.
 	await page.click(TRACKS_BOX);
-	await sleep(500);
+	await waitDeck(page, CLOUD, false);
 	check((await marked(page, t)) && !(await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks off leaves ${t.label}`);
 	await page.click(TRACKS_BOX);
 	await page.click(box);
-	await sleep(500);
+	await waitMarked(page, t, false);
+	await sleep(300);
 	check(
 		!(await page.evaluate(toolLayers, t.prefix)).length && !(await marked(page, t)) && (await page.evaluate(deckLayerIds)).includes(CLOUD),
 		`device ${id}: ${t.label} off leaves the cloud and nothing of it`
@@ -395,6 +489,12 @@ async function allOn(page, check, id) {
 	]) {
 		await page.click(sel);
 		await sleep(800);
+		// Fog of war off uncovers the darkening: at 0 for one drawn frame, then to the
+		// level, and a frame here can take over a second.
+		if (name !== 'tracks')
+			await page
+				.waitForFunction((d, l) => window.__kalaMap.getLayer(d) && window.__kalaMap.getPaintProperty(d, 'background-opacity') === l, { timeout: 5000 }, DARKEN, level)
+				.catch(() => {});
 		const s = await state();
 		const others = KEYS.filter((k) => k !== name);
 		check(!s[name] && others.every((k) => s[k]), `device ${id}: ${name} off leaves the others`, JSON.stringify(s));
@@ -709,7 +809,8 @@ async function travelTime(page, check, id) {
 	for (let round = 1; round <= 10 && !bad; round++) {
 		for (const on of [true, false]) {
 			await page.click(box);
-			await sleep(300);
+			// Off, its cleanup (the click handler) runs once its layers have faded.
+			await sleep(on ? 300 : FADE_MS + 300);
 			const ctl = (await page.$(`.layers-panel [data-layer="${T.name}"] ~ .lp-ctl ${T.controls}`)) !== null;
 			const param = await layersParam(page);
 			const handlers = await page.evaluate(clickHandlers);
@@ -745,9 +846,19 @@ async function travelTime(page, check, id) {
 	const budget = await page.$eval(`${T.controls} input[type=range]`, (el) => el.value);
 	check(budget === '20', `device ${id}: ${T.label}, the time budget control reads 20 min`, budget);
 
-	// Routing takes the click: the cells go, the row is unticked, the click is the route's start.
+	// Routing takes the click: the cells fade out and go, the row is unticked, the click is the route's start.
+	// Their own opacity (0.75) is the full one; a fade-in still running is let finish first.
+	await sleep(3000);
+	const cellsFull = await page.evaluate(
+		(v) => window.__kalaMap._controls.find((c) => c._deck)._deck.props.layers.find((l) => l.id === v)?.props.opacity ?? 0,
+		T.cells
+	);
+	await page.evaluate(traceOpacity, [{ name: 'cells', deck: T.cells }]);
 	await page.click('[aria-label="Toggle routing"]');
-	await sleep(1000);
+	await waitDeck(page, T.cells, false);
+	await sleep(600);
+	const fc = fadeOutOf(await page.evaluate(() => window.__trace), 'cells', cellsFull);
+	fadeCheck(check, `device ${id}: ${T.label}, its cells fade out from ${cellsFull} over the fade, then go`, fc, FADE_MS);
 	const drawn = (await page.evaluate(deckLayerIds)).filter((l) => l === T.cells || l === T.origin);
 	// Routing closes the Layers panel.
 	await openLayersPanel(page);
@@ -844,6 +955,8 @@ run(async ({ page, check }) => {
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
 	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await veilFade(page, check, id, t);
+	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await fadeOut(page, check, id, t);
+	for (const t of [...OVERLAYS, TRAVEL]) for (const id of DEVICE_IDS) await bursts(page, check, id, t);
 	for (const id of DEVICE_IDS) await allOn(page, check, id);
 	for (const id of DEVICE_IDS) await liveOnTop(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);

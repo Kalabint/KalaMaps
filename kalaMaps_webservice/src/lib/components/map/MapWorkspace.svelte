@@ -63,8 +63,11 @@
 	 * Tools: the overlays a page offers over this map (MapTool). The Layers panel
 	 * lists the track cloud and the page's tools, a toggle each, and the `layers`
 	 * URL key holds which are on (layerSet). An enabled tool is mounted as a page
-	 * is: its onmapready runs once the map is up, its cleanup when it is switched
-	 * off or the map goes. Order: deck draws in a style layer of its own, which
+	 * is: its onmapready runs once the map is up, its cleanup when the map goes,
+	 * or once its layers have faded out after it is switched off (fade.ts: its
+	 * MapLibre layers through the map it was given, its deck layers in
+	 * DeckGLOverlay). Switched on again during that fade, it fades back in with
+	 * nothing mounted twice. Order: deck draws in a style layer of its own, which
 	 * deck moves back to the end of the style on every style change
 	 * (resolveLayerGroups), so a MapLibre layer a tool adds stays below
 	 * `deck-layer-group-last`. A tool's deck layers sit above the track cloud and
@@ -140,6 +143,7 @@
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { layerScope, type LayerScope } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL } from '$lib/utils/viewStateUrl';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
@@ -374,26 +378,80 @@
 	let darkening = $state<Darkening | null>(null);
 	$effect(() => darkening?.set(darkLevel));
 
-	// Each enabled tool mounted once the map is up, keyed by name; its cleanup
-	// runs when it is switched off, and with the map's own (handleMapReady).
-	let mapUp = $state<{ m: MapLike; container: HTMLDivElement; darkening: Darkening } | null>(null);
-	const mountedTools = new Map<string, (() => void) | void>();
-	function unmountTools(keep: ReadonlySet<string> = new Set()): void {
-		for (const [name, cleanup] of mountedTools) {
-			if (keep.has(name)) continue;
-			cleanup?.();
-			mountedTools.delete(name);
+	// Each enabled tool mounted once the map is up, keyed by name. Switched off,
+	// it lets go of the click and of the darkening at once, fades its layers out,
+	// then its cleanup runs; the map going runs every cleanup at once (unmountTools).
+	type Up = { m: MapLike; container: HTMLDivElement; darkening: Darkening };
+	type Mounted = {
+		scope: LayerScope<MapLike>;
+		cleanup: (() => void) | void;
+		/** It hid the shared darkening under its own (Darkening.cover). */
+		covered: boolean;
+		leaving: boolean;
+	};
+	let mapUp = $state<Up | null>(null);
+	const mountedTools = new Map<string, Mounted>();
+	function unmountTools(): void {
+		for (const t of mountedTools.values()) {
+			t.scope.cancel();
+			t.cleanup?.();
 		}
+		mountedTools.clear();
+	}
+	function mountTool(t: MapTool, up: Up): void {
+		const mt: Mounted = {
+			scope: layerScope(up.m),
+			cleanup: undefined,
+			covered: false,
+			leaving: false
+		};
+		// The shared darkening as this tool sees it: its cover is kept here, so the
+		// darkening can come back under the tool's own as that fades out.
+		const dark: Darkening = Object.create(up.darkening, {
+			cover: {
+				value: (on: boolean) => {
+					mt.covered = on;
+					if (!mt.leaving) up.darkening.cover(on);
+				}
+			}
+		});
+		mountedTools.set(t.name, mt);
+		mt.cleanup = t.onmapready?.(mt.scope.map, up.container, dark);
+	}
+	function leaveTool(t: MapTool | undefined, name: string, mt: Mounted, up: Up): void {
+		mt.leaving = true;
+		if (mt.covered) up.darkening.cover(false);
+		if (t?.mode && get(activeMapMode) === t.mode) setMapMode(null);
+		mt.scope.out(() => {
+			mountedTools.delete(name);
+			mt.cleanup?.();
+		});
+	}
+	function returnTool(t: MapTool, mt: Mounted, up: Up): void {
+		mt.leaving = false;
+		mt.scope.back();
+		if (mt.covered) up.darkening.cover(true);
+		if (t.mode) setMapMode(t.mode);
 	}
 	$effect(() => {
 		const up = mapUp;
 		const on = enabledTools;
 		untrack(() => {
-			unmountTools(new Set(on.map((t) => t.name)));
 			if (!up) return;
-			for (const t of on)
-				if (!mountedTools.has(t.name))
-					mountedTools.set(t.name, t.onmapready?.(up.m, up.container, up.darkening));
+			const names = new Set(on.map((t) => t.name));
+			for (const [name, mt] of mountedTools)
+				if (!names.has(name) && !mt.leaving)
+					leaveTool(
+						tools.find((t) => t.name === name),
+						name,
+						mt,
+						up
+					);
+			for (const t of on) {
+				const mt = mountedTools.get(t.name);
+				if (!mt) mountTool(t, up);
+				else if (mt.leaving) returnTool(t, mt, up);
+			}
 		});
 	});
 
@@ -403,7 +461,8 @@
 		const active = $activeMapMode;
 		untrack(() => {
 			for (const t of enabledTools)
-				if (t.mode && t.mode !== active && mountedTools.has(t.name)) toggleLayer(t.name);
+				if (t.mode && t.mode !== active && mountedTools.get(t.name)?.leaving === false)
+					toggleLayer(t.name);
 		});
 	});
 

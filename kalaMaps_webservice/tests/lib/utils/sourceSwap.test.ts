@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { FADE } from '$lib/utils/fade';
 import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
 
 /** The parts of a MapLibre map the swap uses; load(id) marks a source loaded. */
@@ -14,8 +15,9 @@ function fakeMap() {
 		addLayer: (spec: { id: string; paint: Record<string, unknown> }) =>
 			layers.set(spec.id, { ...spec.paint }),
 		removeLayer: (id: string) => layers.delete(id),
-		getLayer: (id: string) => layers.get(id),
+		getLayer: (id: string) => (layers.has(id) ? { id, type: 'heatmap' } : undefined),
 		setPaintProperty: (id: string, k: string, v: unknown) => (layers.get(id)![k] = v),
+		getPaintProperty: (id: string, k: string) => layers.get(id)?.[k],
 		isSourceLoaded: (id: string) => loaded.has(id),
 		on: (_: string, fn: () => void) => handlers.push(fn),
 		off: (_: string, fn: () => void) => handlers.splice(handlers.indexOf(fn), 1)
@@ -78,17 +80,48 @@ describe('createSourceSwap', () => {
 		expect([...f.layers.keys()]).toEqual(['fog-1']);
 	});
 
-	it("removes everything on '' and reports nothing shown", () => {
-		const f = fakeMap();
-		const shown: boolean[] = [];
-		const swap = createSourceSwap(f.map, { ...OPTS, onshown: (s) => shown.push(s) });
-		swap.set('a');
-		f.load('fog-1');
-		swap.set('b');
-		swap.set('');
-		expect(f.layers.size).toBe(0);
-		expect(f.sources.size).toBe(0);
-		expect(shown).toEqual([true, false]);
+	it("fades out on '', removes everything after, and reports nothing shown", () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const shown: boolean[] = [];
+			const swap = createSourceSwap(f.map, { ...OPTS, onshown: (s) => shown.push(s) });
+			swap.set('a');
+			f.load('fog-1');
+			swap.set('b');
+			swap.set('');
+			expect([...f.layers.keys()]).toEqual(['fog-1']);
+			expect(f.layers.get('fog-1')).toMatchObject({
+				'heatmap-opacity': 0,
+				'heatmap-opacity-transition': { duration: FADE.ms, delay: 0 }
+			});
+			expect(shown).toEqual([true, false]);
+			vi.advanceTimersByTime(FADE.ms);
+			expect(f.layers.size).toBe(0);
+			expect(f.sources.size).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('a URL shown while one fades out replaces it at once', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const swap = createSourceSwap(f.map, OPTS);
+			swap.set('a');
+			f.load('fog-1');
+			swap.set('');
+			swap.set('b');
+			f.load('fog-2');
+			expect([...f.layers.keys()]).toEqual(['fog-2']);
+			vi.advanceTimersByTime(FADE.ms);
+			expect([...f.layers.keys()]).toEqual(['fog-2']);
+			swap.destroy();
+			expect(f.layers.size + f.sources.size + f.handlers.length).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('repaints both layers but keeps the pending one hidden', () => {

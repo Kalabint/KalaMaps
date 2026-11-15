@@ -5,6 +5,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
+	import { FADE, fadeTo } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { cancelPendingUrlUpdate, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
@@ -109,20 +110,40 @@
 
 	// The extruded buildings follow the prop: on the style as it loads (a revived
 	// map loads it again) and whenever the prop changes, as when an overlay that
-	// asks for them off is switched on over /map.
+	// asks for them off is switched on over /map. A change fades (fade.ts): the
+	// opacity goes to 0 and the layer is hidden after, or shows and goes back to the
+	// style's own opacity.
+	const BUILDINGS = 'building-3d';
+	const buildingsOpacity = new WeakMap<maplibregl.Map, unknown>();
 	$effect(() => {
 		const m = map;
-		const visibility = buildings3d ? 'visible' : 'none';
+		const on = buildings3d;
 		if (!m) return;
-		const apply = () => {
-			if (!m.getLayer('building-3d')) return;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const apply = (ms: number) => {
+			if (!m.getLayer(BUILDINGS)) return;
+			const P = 'fill-extrusion-opacity';
+			if (!buildingsOpacity.has(m)) buildingsOpacity.set(m, m.getPaintProperty(BUILDINGS, P) ?? 1);
+			const full = buildingsOpacity.get(m);
 			// Unset reads as visible; writing it anyway would be a style change.
-			if ((m.getLayoutProperty('building-3d', 'visibility') ?? 'visible') !== visibility)
-				m.setLayoutProperty('building-3d', 'visibility', visibility);
+			const visible = (m.getLayoutProperty(BUILDINGS, 'visibility') ?? 'visible') === 'visible';
+			if (on) {
+				if (!visible) m.setLayoutProperty(BUILDINGS, 'visibility', 'visible');
+				if (m.getPaintProperty(BUILDINGS, P) !== full) fadeTo(m, BUILDINGS, full, ms);
+			} else if (visible) {
+				fadeTo(m, BUILDINGS, 0, ms);
+				const hide = () => m.setLayoutProperty(BUILDINGS, 'visibility', 'none');
+				if (ms) timer = setTimeout(hide, ms);
+				else hide();
+			}
 		};
-		apply();
-		m.on('style.load', apply);
-		return () => m.off('style.load', apply);
+		const onStyle = () => apply(0);
+		apply(FADE.ms);
+		m.on('style.load', onStyle);
+		return () => {
+			m.off('style.load', onStyle);
+			if (timer) clearTimeout(timer);
+		};
 	});
 
 	// Leaving a map page writes its committed camera (viewStateStore) into the URL

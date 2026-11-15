@@ -13,6 +13,7 @@
 
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
 	import { tileParseCache, recordDeckTile } from '$lib/utils/tileCache';
+	import { deckFader } from '$lib/utils/fade';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
@@ -54,21 +55,41 @@
 	const dispatch = createEventDispatcher();
 
 	// --- Reactive Layer Generation ---
-	// This block runs whenever layerConfigs (or either picking gate) changes
-	$: {
-		const suppressPicking = userMoving || !picking;
-		const newLayers = layerConfigs
-			// .filter(config => config.visible ?? true) // Visibility should be handled by Deck.gl layer prop
-			.map((config) => createLayer(config, suppressPicking)) // Create layer instances
-			.filter((layer): layer is Layer => layer !== null); // Filter out any null results
-
-		layers = newLayers;
-
-		// Update the Deck overlay if it already exists
-		if (deckOverlay) {
-			deckOverlay.setProps({ layers: layers });
+	// Every layer fades in when it appears and out when it goes (fade.ts deckFader):
+	// a layer leaving the list is drawn on, unpickable, in its place until its fade
+	// ends. While a fade runs the layers are rebuilt each frame with their opacity.
+	const fader = deckFader();
+	let frame: number | null = null;
+	let beginQueued = false;
+	function draw(configs = layerConfigs, suppressPicking = userMoving || !picking): void {
+		if (frame !== null) cancelAnimationFrame(frame);
+		frame = null;
+		const f = fader.frame(configs, performance.now());
+		layers = f.layers
+			.map(({ config, alpha, leaving }) => {
+				const layer = createLayer(config, suppressPicking || leaving);
+				return layer && alpha < 1 ? layer.clone({ opacity: layer.props.opacity * alpha }) : layer;
+			})
+			.filter((layer): layer is Layer => layer !== null);
+		deckOverlay?.setProps({ layers });
+		if (f.waiting && !beginQueued && map) {
+			// The frame that first draws them, then the one after: their fade starts there.
+			beginQueued = true;
+			map.once('render', () =>
+				requestAnimationFrame(() => {
+					beginQueued = false;
+					fader.begin(performance.now());
+					schedule();
+				})
+			);
 		}
+		if (f.running) schedule();
 	}
+	function schedule(): void {
+		if (frame === null && deckOverlay) frame = requestAnimationFrame(() => draw());
+	}
+	// Runs whenever layerConfigs or either picking gate changes.
+	$: draw(layerConfigs, userMoving || !picking);
 
 	// --- Layer Factory Function ---
 	// Creates a Deck.GL layer instance based on a config object
@@ -251,7 +272,8 @@
 							getElevation: hexElevation,
 							extruded: hexExtruded,
 							elevationScale: hexElevScale,
-							opacity: hexOpacity,
+							// The TileLayer's own opacity is its fade (deckFader).
+							opacity: hexOpacity * (props.opacity ?? 1),
 							pickable: tilePickable,
 							autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
 							highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
@@ -306,6 +328,9 @@
 	});
 
 	onDestroy(() => {
+		// At once: the map is going, nothing waits for a fade.
+		if (frame !== null) cancelAnimationFrame(frame);
+		frame = null;
 		map?.off('movestart', onUserMoveStart);
 		map?.off('moveend', onMoveEnd);
 		// Clean up Deck instance and remove control from map

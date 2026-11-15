@@ -1,5 +1,5 @@
 import type maplibregl from 'maplibre-gl';
-import { fadePaint } from '$lib/utils/fade';
+import { FADE, fadePaint, fadeTo } from '$lib/utils/fade';
 
 type Paint = Record<string, unknown>;
 
@@ -12,6 +12,7 @@ export type SwapMap = Pick<
 	| 'removeLayer'
 	| 'getLayer'
 	| 'setPaintProperty'
+	| 'getPaintProperty'
 	| 'isSourceLoaded'
 	| 'on'
 	| 'off'
@@ -32,7 +33,7 @@ export interface SourceSwapOptions {
 }
 
 export interface SourceSwap {
-	/** The tile URL to show; '' removes the layer. */
+	/** The tile URL to show; '' fades the layer out (fade.ts) and removes it. */
 	set(url: string): void;
 	paint(p: Paint): void;
 	destroy(): void;
@@ -47,12 +48,14 @@ interface Slot {
  * A vector tile layer whose URL changes, double-buffered. setTiles clears every
  * tile at once (VectorTileSource.load -> clearTiles, maplibre 3.6), so the layer
  * draws nothing until the new tiles arrive. Here each URL loads under a hidden
- * layer, which replaces the shown one once its source has loaded.
+ * layer, which replaces the shown one at once when its source has loaded.
  */
 export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap {
 	let n = 0;
 	let shown: Slot | null = null;
 	let pending: Slot | null = null;
+	/** The layer fading out after set(''), removed after the fade or when a new one shows. */
+	let leaving: { slot: Slot; timer: ReturnType<typeof setTimeout> } | null = null;
 	let paint = o.paint;
 
 	function add(url: string): Slot {
@@ -81,10 +84,18 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		if (map.getSource(s.id)) map.removeSource(s.id);
 	}
 
+	function dropLeaving(): void {
+		if (!leaving) return;
+		clearTimeout(leaving.timer);
+		drop(leaving.slot);
+		leaving = null;
+	}
+
 	function settle(): void {
 		if (!pending || !map.isSourceLoaded(pending.id)) return;
 		map.setPaintProperty(pending.id, o.opacity, paint[o.opacity] ?? 1);
 		drop(shown);
+		dropLeaving();
 		shown = pending;
 		pending = null;
 		o.onshown?.(true);
@@ -101,7 +112,9 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			if (url) {
 				pending = add(url);
 			} else if (shown) {
-				drop(shown);
+				dropLeaving();
+				fadeTo(map, shown.id, 0);
+				leaving = { slot: shown, timer: setTimeout(dropLeaving, FADE.ms) };
 				shown = null;
 				o.onshown?.(false);
 			}
@@ -119,6 +132,7 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			map.off('idle', settle);
 			drop(pending);
 			drop(shown);
+			dropLeaving();
 			pending = shown = null;
 		}
 	};
