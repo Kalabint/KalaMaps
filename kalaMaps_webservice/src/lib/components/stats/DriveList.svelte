@@ -52,6 +52,7 @@
 
 	let {
 		device,
+		name = null,
 		range = null,
 		open = null,
 		focus = null,
@@ -61,6 +62,11 @@
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
+		/**
+		 * The device's name, for a page listing several: the head names it and
+		 * stays in view while its rows scroll by.
+		 */
+		name?: string | null;
 		/**
 		 * The window listed (epoch ms, drives starting in [from, to)), which then
 		 * shows no timeline strip of its own; null: the strip picks a day range.
@@ -247,8 +253,10 @@
 	{/if}
 
 	<section class="card">
-		<div class="card-head">
-			<h3>drives</h3>
+		<div class="card-head" class:named={!!name}>
+			<h3>
+				drives{#if name}<span class="dev">{` · ${name}`}</span>{/if}
+			</h3>
 			<span class="muted">
 				{drives.length}{done ? '' : '+'}
 				{drives.length === 1 ? 'drive' : 'drives'} · {fmtDistance(totalM)} · {fmtDuration(totalS)}
@@ -332,6 +340,20 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.6px;
+	}
+	h3 .dev {
+		text-transform: none;
+	}
+	/* Over the card's padding and rows: the card's own surface, edge to edge. */
+	.card-head.named {
+		flex-wrap: wrap;
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		margin: -12px -14px 8px;
+		padding: 12px 14px 6px;
+		background: #222;
+		border-radius: 10px 10px 0 0;
 	}
 	.muted {
 		color: #777;

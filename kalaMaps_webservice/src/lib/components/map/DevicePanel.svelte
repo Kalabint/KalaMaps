@@ -1,7 +1,10 @@
 <!--
   The device panel of /map, Route analysis and Replay: the track range above
   the device list, over the shared selectedDevices. The search row's tick takes
-  the rows shown; a row click follows its device, or picks it (onpick).
+  the rows shown; a row click follows its device, or picks it (onpick), where
+  the selected rows wear the followed highlight. With `open` set the list is a
+  step of the page's column: one line names the selection and folds the list,
+  which then sizes to its rows instead of scrolling itself.
 -->
 <script lang="ts" module>
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
@@ -32,6 +35,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/environment';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
@@ -59,9 +63,27 @@
 	export let prefs: UserPrefs = USER_PREFS_DEFAULTS;
 	/** How many devices the hideDisabledDevices pref can hide; >0 renders the override. */
 	export let disabledCount = 0;
-	/** A row click picks its device here instead of following it (Replay's one device). */
+	/** A row click picks its device here instead of following it (Replay). */
 	export let onpick: ((ref: DeviceRef) => void) | null = null;
+	/**
+	 * Unset: the list fills the panel and scrolls itself (/map, Route analysis).
+	 * Set: a FoldLine naming the selection opens and folds it, and the page's
+	 * column does the scrolling (Replay).
+	 */
+	export let open: boolean | undefined = undefined;
 	let query = '';
+
+	/** The selection in one line: the device's name, or how many. */
+	$: foldText =
+		$selectedDevices.length === 0
+			? 'No device selected'
+			: $selectedDevices.length === 1
+				? nameOf($selectedDevices[0])
+				: `${$selectedDevices.length} devices`;
+	function nameOf(ref: DeviceRef): string {
+		const d = devices.find((x) => x.serverId === ref.serverId && getDeviceId(x) === ref.deviceId);
+		return d?.name ?? `Device ${ref.deviceId}`;
+	}
 
 	// Row detail (status/battery/the configurable field): a snapshot the WS then patches.
 	onMount(() => void loadDeviceDetails());
@@ -263,8 +285,24 @@
 </script>
 
 <TrackRange bind:t_start bind:t_end />
-<div class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm">
-	<div class="relative">
+<div
+	class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm"
+	class:step={open !== undefined}
+>
+	{#if open !== undefined}
+		<FoldLine
+			icon="devices"
+			{open}
+			title={open ? 'Fold the device list' : 'Change the devices'}
+			onclick={() => (open = !open)}
+		>
+			{#if $selectedDevices.length === 1}<span
+					class="color-dot"
+					style:background={deviceCss($selectedDevices[0])}
+				></span>{/if}{foldText}
+		</FoldLine>
+	{/if}
+	<div class="relative" hidden={open === false}>
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"
 		></div>
@@ -288,7 +326,7 @@
 			<span class="material-icons">search</span>
 		</div>
 	</div>
-	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14">
+	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14" hidden={open === false}>
 		{#if disabledCount > 0}
 			<!-- Session-only peek past the hideDisabledDevices pref; the pref itself
 			     lives in /settings/preferences and stays untouched. -->
@@ -312,7 +350,7 @@
 					type="button"
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
-					class:followed={!onpick && currentFollowedDeviceId === deviceId}
+					class:followed={onpick ? selected : currentFollowedDeviceId === deviceId}
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'
@@ -423,6 +461,19 @@
 </div>
 
 <style>
+	/* A step of the page's column: its rows set its height, the column scrolls
+	   and clears the bottom menu, the column paints the surface. */
+	.device-panel.step {
+		flex: 0 0 auto;
+		height: auto;
+		background: transparent;
+		box-shadow: none;
+	}
+	.device-panel.step .device-list-container {
+		flex: 0 0 auto;
+		overflow: visible;
+		padding-bottom: 0;
+	}
 	.no-match {
 		padding: 10px 12px;
 		font-size: 12px;
