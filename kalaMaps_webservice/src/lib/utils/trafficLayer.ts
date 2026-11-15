@@ -1,0 +1,488 @@
+/**
+ * Traffic map: the fleet-wide H3 cell statistics (/api/h3-cells, device-blind)
+ * as one deck.gl layer on the map, with its time player, the warm-up of the
+ * other time bins, and the cell inspector's hover and pin.
+ *
+ * mountTraffic draws nothing itself: it hands its layer config out (onlayers)
+ * and MapWorkspace puts it in the map's one deck overlay. The cells answer
+ * their own hover and click (the layer's onHover/onClick); a click on a cell is
+ * handled there and goes no further, so it neither sets a route point nor
+ * opens a trip. While a mode holds the click MapWorkspace makes the layer
+ * unpickable, and the hover card is dropped.
+ *
+ * The filters are the h3HeatmapStore stores, which outlive the overlay.
+ */
+import type maplibregl from 'maplibre-gl';
+import { derived, get, type Unsubscriber } from 'svelte/store';
+import { turboColor } from '$lib/utils/colormap';
+import { PrefetchManager, buildTileUrls, cellsQuery } from '$lib/utils/h3Prefetch';
+import { currentDeckTiles } from '$lib/utils/tileCache';
+import { mapClickHeld } from '$lib/stores/ui';
+import {
+	accelThresh,
+	collapseMode,
+	colorMode,
+	extruded,
+	selectedDirectionBin,
+	selectedTimeBin,
+	speedCeil,
+	speedFloor,
+	type CollapseMode,
+	type ColorMode
+} from '$lib/stores/h3HeatmapStore';
+import { dirResolution, type CellScalars, type DirBin } from '$lib/components/stats/cellInspector';
+
+/** The layer's id in the deck overlay. */
+export const TRAFFIC_LAYER = 'h3-heatmap';
+
+export type DirState = DirBin[] | 'loading' | 'unavailable' | null;
+
+export interface TrafficState {
+	/** Per time bin of the aggregate, whether the viewport's tiles for it are cached; empty under All. */
+	loaded: boolean[];
+	/** Foreground prefetch requests in flight. */
+	prefetching: number;
+	playing: boolean;
+	hover: CellScalars | null;
+	hoverDir: DirState;
+	pinned: CellScalars | null;
+	pinnedDir: DirState;
+}
+
+export interface Traffic {
+	togglePlay(): void;
+	unpin(): void;
+	destroy(): void;
+}
+
+interface Filters {
+	bin: number;
+	collapse: CollapseMode;
+	dir: number | null;
+	color: ColorMode;
+	extruded: boolean;
+	floor: number;
+	ceil: number;
+	thresh: number;
+}
+
+const filters = derived(
+	[
+		selectedTimeBin,
+		collapseMode,
+		selectedDirectionBin,
+		colorMode,
+		extruded,
+		speedFloor,
+		speedCeil,
+		accelThresh
+	],
+	([bin, collapse, dir, color, ext, floor, ceil, thresh]): Filters => ({
+		bin,
+		collapse,
+		dir,
+		color,
+		extruded: ext,
+		floor,
+		ceil,
+		thresh
+	})
+);
+
+/** The colour scale's top label for a colour mode. */
+export function legendMax(color: ColorMode, thresh: number): string {
+	if (color === 'density') return '1000+';
+	if (color === 'spread') return '60+ km/h range';
+	if (color === 'brake') return `3%+ time < −${thresh} m/s²`;
+	if (color === 'accel') return `3%+ time > +${thresh} m/s²`;
+	return '200+ km/h';
+}
+
+/**
+ * Week-mode bin order: all 7 days at the selected hour first, then spread
+ * outward symmetrically (±1h all days, ±2h all days, …), so the visible hour
+ * column loads before the others.
+ */
+export function weekWarmOrder(h: number): number[] {
+	const seen = new Set<number>();
+	const order: number[] = [];
+	for (let dh = 0; dh < 24; dh++) {
+		for (const offset of dh === 0 ? [0] : [dh, -dh]) {
+			const hh = (((h + offset) % 24) + 24) % 24;
+			for (let d = 0; d < 7; d++) {
+				const bin = d * 24 + hh;
+				if (!seen.has(bin)) {
+					seen.add(bin);
+					order.push(bin);
+				}
+			}
+		}
+	}
+	return order;
+}
+
+/** The bin the player shows after `bin`: the next day at the same hour (Week), else the next hour. */
+export function nextPlayBin(bin: number, collapse: 'none' | 'day'): number {
+	if (collapse === 'none') return ((Math.floor(bin / 24) + 1) % 7) * 24 + (bin % 24);
+	return bin >= 23 ? 0 : bin + 1;
+}
+
+/** The fill colour of a cell, 0..1 on the turbo ramp per colour mode. */
+function fillOf(color: ColorMode): (d: CellScalars) => number[] {
+	return (d) => {
+		let t: number;
+		if (color === 'density') {
+			// n = pruned bead count
+			t = Math.min((d.n ?? 0) / 1000, 1);
+		} else if (color === 'spread') {
+			t = Math.min(((d.p90 ?? 0) - (d.p50 ?? 0)) / 60, 1);
+		} else if (color === 'brake' || color === 'accel') {
+			// Symmetric hard-event time shares from the signed accel tdigest:
+			// brake = share below -2.5 m/s², accel = share above +2.5. Measured to
+			// balance (medians 0.48%/0.38%, p99 3.1%/2.4%) → one common 3% cap, and a
+			// sqrt ramp because the signal is a sparse tail (~80% of cells zero).
+			const share = color === 'brake' ? (d.brake_share ?? 0) : (d.accel_share ?? 0);
+			t = Math.sqrt(Math.min(share / 0.03, 1));
+		} else {
+			t = Math.min((d.p50 ?? 0) / 200, 1);
+		}
+		return turboColor(t);
+	};
+}
+
+type MapEvents = Pick<maplibregl.Map, 'on' | 'off'>;
+
+/**
+ * Puts the Traffic map on a map. `onlayers` gets the deck layer config each
+ * time a filter changes; `onstate` the player, warm-up and inspector state,
+ * at most once a frame.
+ */
+export function mountTraffic(
+	m: MapEvents,
+	h3Mode: 'heavy' | 'light',
+	onlayers: (configs: unknown[]) => void,
+	onstate: (s: TrafficState) => void
+): Traffic {
+	let gone = false;
+	const state: TrafficState = {
+		loaded: [],
+		prefetching: 0,
+		playing: false,
+		hover: null,
+		hoverDir: null,
+		pinned: null,
+		pinnedDir: null
+	};
+	let frame: number | null = null;
+	const emit = () => {
+		if (gone || frame !== null) return;
+		frame = requestAnimationFrame(() => {
+			frame = null;
+			if (!gone) onstate({ ...state, loaded: [...state.loaded] });
+		});
+	};
+
+	const prefetcher = new PrefetchManager(
+		(n) => {
+			state.prefetching = n;
+			emit();
+		},
+		(bin) => {
+			if (state.loaded[bin] || bin >= state.loaded.length) return;
+			state.loaded[bin] = true;
+			emit();
+		}
+	);
+
+	// ── Player ──────────────────────────────────────────────────────────────
+	// Render-gate: deck reports the current bin's tiles loaded via
+	// onViewportLoad; a fixed interval outran the layer rebuild and bins never
+	// painted. The rAF hop guarantees at least one presented frame per bin.
+	let binRendered = true;
+	const onViewportLoad = () =>
+		requestAnimationFrame(() => {
+			binRendered = true;
+		});
+	let playTimer: ReturnType<typeof setInterval> | null = null;
+
+	function stopPlay(): void {
+		if (playTimer) clearInterval(playTimer);
+		playTimer = null;
+		if (state.playing) {
+			state.playing = false;
+			emit();
+		}
+	}
+
+	function startPlay(): void {
+		const collapse = get(collapseMode);
+		if (collapse === 'all') return;
+		state.playing = true;
+		binRendered = true;
+		// Week steps through the days (7) at the hour shown, gated on the previous one being painted.
+		playTimer = setInterval(
+			() => {
+				if (!binRendered) return;
+				const next = nextPlayBin(get(selectedTimeBin), collapse);
+				if (!state.loaded.length || state.loaded[next]) {
+					binRendered = false;
+					selectedTimeBin.set(next);
+				}
+			},
+			collapse === 'none' ? 500 : 150
+		);
+		emit();
+	}
+
+	// ── Warm-up of the other bins ───────────────────────────────────────────
+	let warmKey: string | null = null;
+	let warmRetry: ReturnType<typeof setTimeout> | null = null;
+
+	function resetLoaded(total: number): void {
+		state.loaded = new Array(total).fill(false);
+		emit();
+	}
+
+	/** Warms every bin of the aggregate for the tiles deck asked for; again only when the aggregate or direction changed, unless forced. */
+	function restartWarm(force = false): void {
+		if (gone) return;
+		const f = get(filters);
+		const key = `${f.collapse}|${f.dir}`;
+		if (!force && key === warmKey) return;
+		warmKey = key;
+		if (warmRetry) clearTimeout(warmRetry);
+		warmRetry = null;
+		prefetcher.cancel();
+		stopPlay();
+		if (f.collapse === 'all') return resetLoaded(0);
+		// Warm EXACTLY the tiles deck requested (currentDeckTiles); right after
+		// mounting deck has not fetched yet: retry until its indices exist.
+		const tiles = currentDeckTiles();
+		if (tiles.length === 0) {
+			warmKey = null;
+			warmRetry = setTimeout(() => restartWarm(), 600);
+			return;
+		}
+		const maxBin = f.collapse === 'day' ? 23 : 167;
+		resetLoaded(maxBin + 1);
+		const order = f.collapse === 'none' ? weekWarmOrder(f.bin % 24) : undefined;
+		prefetcher.startWarm(f.bin, maxBin, tiles, f.collapse, f.dir, order, f.floor, f.ceil, f.thresh);
+	}
+
+	function prefetchTimeBins(f: Filters): void {
+		if (f.collapse === 'all') return;
+		const maxBin = f.collapse === 'day' ? 23 : 167;
+		const wrap = (b: number) => ((b % (maxBin + 1)) + maxBin + 1) % (maxBin + 1);
+		const fetchAt = (offsets: number[], signal: AbortSignal) => {
+			const tiles = currentDeckTiles();
+			for (const d of offsets) {
+				const b = wrap(f.bin + d);
+				prefetcher.fetch(
+					buildTileUrls([b], tiles, f.collapse, f.dir, f.floor, f.ceil, f.thresh),
+					signal,
+					b
+				);
+			}
+		};
+		prefetcher.schedule(200, (signal) => {
+			if (gone) return;
+			fetchAt([-4, -3, -2, -1, 1, 2, 3, 4], signal);
+			const later = () => !signal.aborted && fetchAt([-8, -7, -6, -5, 5, 6, 7, 8], signal);
+			if ('requestIdleCallback' in window) window.requestIdleCallback(later);
+			else later();
+		});
+	}
+
+	function prefetchDirs(f: Filters): void {
+		const dir = f.dir;
+		if (dir === null) return;
+		prefetcher.schedule(200, (signal) => {
+			if (gone) return;
+			const tiles = currentDeckTiles();
+			const adjacent = [(dir + 10) % 12, (dir + 11) % 12, (dir + 1) % 12, (dir + 2) % 12];
+			const urls = adjacent.flatMap((d) =>
+				buildTileUrls([f.bin], tiles, f.collapse, d, f.floor, f.ceil, f.thresh)
+			);
+			prefetcher.fetch(urls, signal);
+		});
+	}
+
+	// Deck fetches (and caches) the new viewport's current-bin tiles itself via
+	// getTileData; only the OTHER bins need warming again after the move settles.
+	let viewportTimer: ReturnType<typeof setTimeout> | null = null;
+	const onViewportMoved = () => {
+		if (get(collapseMode) === 'all') return;
+		if (viewportTimer) clearTimeout(viewportTimer);
+		viewportTimer = setTimeout(() => {
+			viewportTimer = null;
+			if (get(collapseMode) !== 'all') restartWarm(true);
+		}, 400);
+	};
+	m.on('moveend', onViewportMoved);
+	m.on('zoomend', onViewportMoved);
+
+	// ── Cell inspector ──────────────────────────────────────────────────────
+	// Hover shows a live card (desktop only: touch never hovers); click/tap
+	// PINS a second card so pinned-vs-hover comparison works. Scalars ride the
+	// picked tile datum; the windrose (12 direction bins) is fetched per cell,
+	// all-time, only stored at r10/r12 (zoom ≥ 10).
+	const dirCache = new Map<string, DirBin[]>();
+	let hoverDirTimer: ReturnType<typeof setTimeout> | null = null;
+
+	async function fetchDirBins(h3Index: string, res: 10 | 12): Promise<DirBin[]> {
+		try {
+			const r = await fetch(`/api/h3-cell-dir?h3=${h3Index}&resolution=${res}`);
+			if (!r.ok) return [];
+			const bins = (await r.json()) as DirBin[];
+			if (dirCache.size > 300) dirCache.clear();
+			dirCache.set(h3Index, bins);
+			return bins;
+		} catch {
+			return []; // errors show "no direction data", uncached so a retry can heal
+		}
+	}
+
+	// debounceMs > 0 = hover path: don't fetch until the cursor rests on the cell.
+	function resolveDir(
+		h3Index: string,
+		apply: (v: DirState) => void,
+		stillCurrent: () => boolean,
+		debounceMs = 0
+	): void {
+		const res = dirResolution(h3Index);
+		if (res === null) return apply('unavailable');
+		const cached = dirCache.get(h3Index);
+		if (cached) return apply(cached);
+		apply('loading');
+		const run = () => fetchDirBins(h3Index, res).then((b) => !gone && stillCurrent() && apply(b));
+		if (debounceMs > 0) hoverDirTimer = setTimeout(run, debounceMs);
+		else void run();
+	}
+
+	function clearHover(): void {
+		if (hoverDirTimer) clearTimeout(hoverDirTimer);
+		hoverDirTimer = null;
+		if (state.hover === null) return;
+		state.hover = null;
+		state.hoverDir = null;
+		emit();
+	}
+
+	const onHover = (info: { object?: CellScalars }) => {
+		const obj = info?.object;
+		if (!obj || typeof obj.h3_index !== 'string') return clearHover();
+		if (state.hover?.h3_index === obj.h3_index) return;
+		if (hoverDirTimer) clearTimeout(hoverDirTimer);
+		state.hover = obj;
+		const h3Index = obj.h3_index;
+		resolveDir(
+			h3Index,
+			(v) => {
+				state.hoverDir = v;
+				emit();
+			},
+			() => state.hover?.h3_index === h3Index,
+			250
+		);
+		emit();
+	};
+
+	function unpin(): void {
+		state.pinned = null;
+		state.pinnedDir = null;
+		emit();
+	}
+
+	/** Pins the cell (again: unpins it). Returns true: handled, so deck's map click does not see it. */
+	const onClick = (info: { object?: CellScalars }) => {
+		const obj = info?.object;
+		if (!obj || typeof obj.h3_index !== 'string') return false;
+		if (state.pinned?.h3_index === obj.h3_index) {
+			unpin();
+			return true;
+		}
+		state.pinned = obj;
+		const h3Index = obj.h3_index;
+		resolveDir(
+			h3Index,
+			(v) => {
+				state.pinnedDir = v;
+				emit();
+			},
+			() => state.pinned?.h3_index === h3Index
+		);
+		emit();
+		return true;
+	};
+
+	// ── The layer ───────────────────────────────────────────────────────────
+	function layerConfig(f: Filters) {
+		return {
+			id: TRAFFIC_LAYER,
+			type: 'TiledH3HexagonLayer',
+			visible: true,
+			pickable: true,
+			props: {
+				data: `/api/h3-cells/{z}/{x}/{y}${cellsQuery(f.bin, f.collapse, f.dir, f.floor, f.ceil, f.thresh)}`,
+				onViewportLoad,
+				onHover,
+				onClick,
+				getFillColor: fillOf(f.color),
+				extruded: f.extruded,
+				// height = sqrt(occupancy seconds): keeps ordering but compresses the top so
+				// dwell cells (parking, 10^6 s) don't spike to space. Floor of 2:
+				// near-zero extrusions z-fight the interleaved basemap and vanish (a
+				// single 2s pass has occ<1s; those cells rendered as holes in the trail).
+				getElevation: (d: CellScalars) => Math.max(2, Math.sqrt(d.occ ?? 0)),
+				elevationScale: f.extruded ? 3 : 0,
+				opacity: 0.7,
+				autoHighlight: true,
+				highlightColor: [255, 255, 255, 80]
+			},
+			updateTriggers: {
+				getFillColor: [f.color],
+				extruded: [f.extruded],
+				elevationScale: [f.extruded]
+			}
+		};
+	}
+
+	let prev: Filters | null = null;
+	const unsubs: Unsubscriber[] = [
+		filters.subscribe((f) => {
+			// Week (exact hour-of-week) exists only in heavy ingest mode; the stores
+			// outlive the overlay, so snap a Week left over from heavy to 24h avg.
+			if (h3Mode !== 'heavy' && f.collapse === 'none') return collapseMode.set('day');
+			if (f.collapse === 'day' && f.bin > 23) return selectedTimeBin.set(f.bin % 24);
+			onlayers([layerConfig(f)]);
+			if (prev) {
+				if (f.collapse !== prev.collapse) stopPlay();
+				if (f.collapse !== prev.collapse || f.dir !== prev.dir) restartWarm();
+				if (f.bin !== prev.bin || f.collapse !== prev.collapse) prefetchTimeBins(f);
+				if (f.dir !== prev.dir) prefetchDirs(f);
+			}
+			prev = f;
+		}),
+		mapClickHeld.subscribe((held) => held && clearHover())
+	];
+	// Retries until deck's first tiles are recorded.
+	restartWarm(true);
+
+	return {
+		togglePlay() {
+			if (state.playing) stopPlay();
+			else startPlay();
+		},
+		unpin,
+		destroy() {
+			stopPlay();
+			gone = true;
+			for (const u of unsubs) u();
+			m.off('moveend', onViewportMoved);
+			m.off('zoomend', onViewportMoved);
+			for (const t of [warmRetry, viewportTimer, hoverDirTimer]) if (t) clearTimeout(t);
+			if (frame !== null) cancelAnimationFrame(frame);
+			prefetcher.cancel();
+		}
+	};
+}

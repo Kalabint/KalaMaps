@@ -22,12 +22,14 @@ const BASELINE = path.join(__dirname, 'map_layers.baseline.json');
 const CLOUD = 'device-tracks-mvt';
 const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
 /**
- * The overlays: their row, the MapLibre layer that marks them on, the prefix
- * of their style layers, their controls (none for Fog of war: its tuner is dev-only),
- * and the page each replaced.
+ * The overlays: their row, the MapLibre layer that marks them on (or the deck
+ * layer, for one that draws with deck only), the prefix of their style layers,
+ * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
  */
 const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, 'fog-'], controls: null, old: '/statistics/fog' };
 const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat' };
+const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap' };
+const OVERLAYS = [FOG, HEAT, TRAFFIC];
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 
 /** In the page: the map's layers and sources. */
@@ -236,12 +238,40 @@ async function veilFade(page, check, id, t) {
 	);
 }
 
+/** Whether the overlay is on the map: its deck layer, else its mark among the style layers. */
+async function marked(page, t) {
+	return t.deck ? (await page.evaluate(deckLayerIds)).includes(t.deck) : (await page.evaluate(toolLayers, t.prefix)).includes(t.mark);
+}
+const markOf = (t) => t.deck ?? t.mark;
+
+/** Resolves once the overlay is on the map, or after 15 s. */
+function waitMarked(page, t) {
+	return (t.deck
+		? page.waitForFunction((v) => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === v), { timeout: 15000 }, t.deck)
+		: page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, t.mark)
+	).catch(() => {});
+}
+
+/** In the page: the map's style plus the ids of deck's layers and the map's camera handlers. */
+function readAll() {
+	const m = window.__kalaMap;
+	const overlay = m._controls.find((c) => c._deck);
+	const style = m.getStyle();
+	return {
+		styleLayers: style.layers.map((l) => l.id),
+		sources: Object.keys(style.sources).sort(),
+		deck: overlay ? overlay._deck.props.layers.map((l) => l.id) : [],
+		handlers: ['moveend', 'zoomend', 'movestart'].map((e) => (m._listeners[e] ?? []).length)
+	};
+}
+
 /** An overlay's row: ten rounds leave the style as it was; layers=, reload, and with Tracks on too. */
 async function overlayRow(page, check, id, t) {
 	const box = boxOf(t);
 	if (!(await openAtDrive(page, check, id))) return;
 	const cam0 = await page.evaluate(camera);
 	const map0 = await page.evaluate(readMap);
+	const all0 = await page.evaluate(readAll);
 	await openLayersPanel(page);
 
 	let bad = null;
@@ -249,18 +279,25 @@ async function overlayRow(page, check, id, t) {
 		for (const on of [true, false]) {
 			await page.click(box);
 			const t0 = Date.now();
-			if (on) await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, t.mark).catch(() => {});
+			if (on) await waitMarked(page, t);
 			else await sleep(500);
-			const marked = (await page.evaluate(toolLayers, t.prefix)).includes(t.mark);
-			if (on && Date.now() - t0 > 2000) console.log(`     ${t.mark} took ${Date.now() - t0} ms (round ${round})`);
+			const there = await marked(page, t);
+			if (on && Date.now() - t0 > 2000) console.log(`     ${markOf(t)} took ${Date.now() - t0} ms (round ${round})`);
 			const param = await layersParam(page);
-			if (marked !== on || param !== (on ? `${t.name},tracks` : null))
-				bad = `round ${round} ${on ? 'on' : 'off'}: ${t.mark} ${marked ? 'there' : 'gone'}, layers=${param}`;
+			// The key is written sorted.
+			if (there !== on || param !== (on ? [t.name, 'tracks'].sort().join(',') : null))
+				bad = `round ${round} ${on ? 'on' : 'off'}: ${markOf(t)} ${there ? 'there' : 'gone'}, layers=${param}`;
 		}
 	}
-	check(!bad, `device ${id}: ${t.label}, ten rounds on and off, ${t.mark} and layers= follow the row`, bad ?? '');
+	check(!bad, `device ${id}: ${t.label}, ten rounds on and off, ${markOf(t)} and layers= follow the row`, bad ?? '');
 	await cameraSettled(page);
 	check(same(await page.evaluate(readMap), map0), `device ${id}: ${t.label}, layer ids, order and sources as before`);
+	const all1 = await page.evaluate(readAll);
+	check(
+		same(all1.deck, all0.deck) && same(all1.handlers, all0.handlers),
+		`device ${id}: ${t.label}, deck layers and the map's moveend/zoomend/movestart handlers as before`,
+		`${all0.deck.join(' ')} ${all0.handlers} -> ${all1.deck.join(' ')} ${all1.handlers}`
+	);
 	const cam1 = await page.evaluate(camera);
 	check(
 		cam1.every((v, i) => Math.abs(v - cam0[i]) < 1e-6),
@@ -271,8 +308,14 @@ async function overlayRow(page, check, id, t) {
 	// On: its mark and a drawing layer, the controls under the row; the cloud still draws.
 	await page.click(box);
 	await sleep(3000);
-	const on = await page.evaluate(toolLayers, t.prefix);
-	check(on.includes(t.mark) && on.length > 1, `device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`, on.join(' '));
+	if (t.deck) {
+		await page.waitForFunction(cellCount, { timeout: 30000, polling: 500 }, t.deck).catch(() => {});
+		const n = await page.evaluate(cellCount, t.deck);
+		check(n > 0, `device ${id}: ${t.label}, ${t.deck} draws cells while on`, `${n} cells in the viewport's tiles`);
+	} else {
+		const on = await page.evaluate(toolLayers, t.prefix);
+		check(on.includes(t.mark) && on.length > 1, `device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`, on.join(' '));
+	}
 	if (t.controls)
 		check(
 			(await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl ${t.controls}`)) !== null,
@@ -287,69 +330,74 @@ async function overlayRow(page, check, id, t) {
 	// A reload keeps it.
 	await openMap(page);
 	await openLayersPanel(page);
+	await waitMarked(page, t);
 	check(
-		(await page.$eval(box, (el) => el.checked)) && (await page.evaluate(toolLayers, t.prefix)).includes(t.mark),
+		(await page.$eval(box, (el) => el.checked)) && (await marked(page, t)),
 		`device ${id}: a reload keeps ${t.label} on`,
 		`layers=${await layersParam(page)}`
 	);
 	// Either one off leaves the other.
 	await page.click(TRACKS_BOX);
 	await sleep(500);
-	check(
-		(await page.evaluate(toolLayers, t.prefix)).includes(t.mark) && !(await page.evaluate(deckLayerIds)).includes(CLOUD),
-		`device ${id}: Tracks off leaves ${t.label}`
-	);
+	check((await marked(page, t)) && !(await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks off leaves ${t.label}`);
 	await page.click(TRACKS_BOX);
 	await page.click(box);
 	await sleep(500);
 	check(
-		!(await page.evaluate(toolLayers, t.prefix)).length && (await page.evaluate(deckLayerIds)).includes(CLOUD),
+		!(await page.evaluate(toolLayers, t.prefix)).length && !(await marked(page, t)) && (await page.evaluate(deckLayerIds)).includes(CLOUD),
 		`device ${id}: ${t.label} off leaves the cloud and nothing of it`
 	);
 }
 
-/** Heatmap, Fog of war and Tracks on together; each one switched off leaves the other two. */
-async function threeOn(page, check, id) {
-	if (!(await openAtDrive(page, check, id, 'fog,heat,tracks'))) return;
+/** In the page: the cells the deck layer `id` holds in its selected tiles. */
+function cellCount(id) {
+	const overlay = window.__kalaMap._controls.find((c) => c._deck);
+	const l = overlay?._deck.layerManager.getLayers().find((x) => x.id === id);
+	const tiles = l?.state?.tileset?.selectedTiles ?? [];
+	return tiles.reduce((n, t) => n + (Array.isArray(t.content) ? t.content.length : 0), 0);
+}
+
+/** Heatmap, Fog of war, Traffic map and Tracks on together; each one switched off leaves the others. */
+async function allOn(page, check, id) {
+	if (!(await openAtDrive(page, check, id, 'fog,heat,tracks,traffic'))) return;
 	await openLayersPanel(page);
 	await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, 'trackheat').catch(() => {});
 	const state = () =>
-		page.evaluate((cloud, dark) => {
+		page.evaluate((cloud, dark, cells) => {
 			const ls = window.__kalaMap.getStyle().layers.map((l) => l.id);
 			const overlay = window.__kalaMap._controls.find((c) => c._deck);
 			const deck = overlay ? overlay._deck.props.layers.map((l) => l.id) : [];
 			return {
 				fog: ls.some((i) => i.startsWith('fog-')),
 				heat: ls.includes('trackheat'),
+				traffic: deck.includes(cells),
 				tracks: deck.includes(cloud),
 				darkLayers: ls.filter((i) => i === dark).length,
-				level: ls.includes(dark) ? window.__kalaMap.getPaintProperty(dark, 'background-opacity') : null
+				level: ls.includes(dark) ? window.__kalaMap.getPaintProperty(dark, 'background-opacity') : null,
+				// Deck's order: the cells above the cloud, the live trail above both.
+				order: ['device-tracks-mvt', cells, 'live-track-scatterplot-layer'].map((i) => deck.indexOf(i))
 			};
-		}, CLOUD, DARKEN);
+		}, CLOUD, DARKEN, TRAFFIC.deck);
 	const all = await state();
-	check(all.fog && all.heat && all.tracks, `device ${id}: Heatmap, Fog of war and Tracks all draw`, JSON.stringify(all));
-	check(all.darkLayers === 1, `device ${id}: Fog of war and Heatmap together darken with one layer`, JSON.stringify(all));
+	const KEYS = ['fog', 'heat', 'traffic', 'tracks'];
+	check(KEYS.every((k) => all[k]), `device ${id}: Heatmap, Fog of war, Traffic map and Tracks all draw`, JSON.stringify(all));
+	check(all.darkLayers === 1, `device ${id}: all on, the map darkens with one layer`, JSON.stringify(all));
+	const [cloudAt, cellsAt, liveAt] = all.order;
+	check(cloudAt < cellsAt && cellsAt < liveAt, `device ${id}: deck order cloud < cells < live trail`, all.order.join(' < '));
 	const level = all.level;
 	for (const [name, sel] of [
 		['fog', boxOf(FOG)],
 		['heat', boxOf(HEAT)],
+		['traffic', boxOf(TRAFFIC)],
 		['tracks', TRACKS_BOX]
 	]) {
 		await page.click(sel);
 		await sleep(800);
 		const s = await state();
-		const others = ['fog', 'heat', 'tracks'].filter((k) => k !== name);
-		check(
-			!s[name] && others.every((k) => s[k]),
-			`device ${id}: ${name} off leaves the other two`,
-			JSON.stringify(s)
-		);
+		const others = KEYS.filter((k) => k !== name);
+		check(!s[name] && others.every((k) => s[k]), `device ${id}: ${name} off leaves the others`, JSON.stringify(s));
 		if (name !== 'tracks')
-			check(
-				s.darkLayers === 1 && s.level === level,
-				`device ${id}: ${name} off keeps the other's darkening, one layer at ${level}`,
-				JSON.stringify(s)
-			);
+			check(s.darkLayers === 1 && s.level === level, `device ${id}: ${name} off keeps the darkening, one layer at ${level}`, JSON.stringify(s));
 		await page.click(sel);
 		await sleep(800);
 	}
@@ -502,6 +550,111 @@ async function disabledNeverSent(page, check) {
 	page.off('request', onRequest);
 }
 
+/** In the page: a point (page px) over a cell of the deck layer `id`, from a grid clear of the sidebar and the cards, and 60 px from `avoid`; null if none. */
+function findCell(id, avoid) {
+	const m = window.__kalaMap;
+	const deck = m._controls.find((c) => c._deck)._deck;
+	const r = m.getContainer().getBoundingClientRect();
+	for (let y = 220; y < r.height - 160; y += 30)
+		for (let x = 520; x < r.width - 420; x += 30) {
+			if (avoid && Math.hypot(x + r.left - avoid.x, y + r.top - avoid.y) < 60) continue;
+			const info = deck.pickObject({ x, y, radius: 0, layerIds: [id] });
+			if (info?.object?.h3_index) return { x: x + r.left, y: y + r.top, h3: info.object.h3_index };
+		}
+	return null;
+}
+
+const cards = (page) =>
+	page.evaluate(() => ({
+		pinned: document.querySelectorAll('.cell-card.pinned').length,
+		hover: document.querySelectorAll('.cell-card:not(.pinned)').length,
+		trip: document.querySelector('.pr-panel') !== null,
+		markers: document.querySelectorAll('.maplibregl-marker').length
+	}));
+
+/** Traffic map's cells: hover shows a card, a click pins one and opens no trip; with routing on the cells answer nothing and the click is the route's. */
+async function cellClick(page, check, id) {
+	if (!(await openAtDrive(page, check, id, 'tracks,traffic'))) return;
+	await page.waitForFunction(cellCount, { timeout: 30000, polling: 500 }, TRAFFIC.deck).catch(() => {});
+	await sleep(1500);
+	const at = await page.evaluate(findCell, TRAFFIC.deck);
+	if (!check(!!at, `device ${id}: a cell on screen to point at`)) return;
+	const trips = [];
+	const onRequest = (r) => r.url().includes('/api/trip-replay/') && trips.push(r.url());
+	page.on('request', onRequest);
+
+	await page.mouse.move(at.x, at.y);
+	await page.waitForSelector('.cell-card', { timeout: 5000 }).catch(() => {});
+	check((await cards(page)).hover === 1, `device ${id}: hovering a cell shows its card`, at.h3);
+	// Let the card and its windrose settle: under SwiftShader a frame in the press outlasts the 250 ms tap window.
+	await sleep(1500);
+	await page.mouse.click(at.x, at.y);
+	await page.waitForSelector('.cell-card.pinned', { timeout: 5000 }).catch(() => {});
+	await sleep(1500);
+	let c = await cards(page);
+	check(c.pinned === 1 && !c.trip && trips.length === 0, `device ${id}: a click on a cell pins its card and opens no trip card`, JSON.stringify({ ...c, trips: trips.length }));
+	await page.mouse.click(at.x, at.y);
+	await sleep(800);
+	check((await cards(page)).pinned === 0, `device ${id}: a second click on the cell unpins it`);
+
+	// Routing holds the click: no hover card, no pin, the press is the route's start pin.
+	await page.click('[aria-label="Toggle routing"]');
+	await sleep(800);
+	await page.mouse.move(at.x + 3, at.y + 3);
+	await page.mouse.move(at.x, at.y);
+	await sleep(1000);
+	const before = await cards(page);
+	check(before.hover === 0, `device ${id}: routing on, hovering the cell shows no card`, JSON.stringify(before));
+	await page.mouse.click(at.x, at.y);
+	await sleep(1500);
+	c = await cards(page);
+	check(c.pinned === 0 && c.markers === before.markers + 1 && !c.trip && trips.length === 0, `device ${id}: routing on, a click on the cell pins nothing and sets the route's start`, JSON.stringify({ before, after: c }));
+	// Off again, a cell away from the start pin (a DOM marker that takes its own clicks) pins.
+	await page.click('[aria-label="Toggle routing"]');
+	await sleep(800);
+	const other = await page.evaluate(findCell, TRAFFIC.deck, at);
+	if (other) {
+		await page.mouse.move(other.x, other.y);
+		await sleep(1500);
+		await page.mouse.click(other.x, other.y);
+		await page.waitForSelector('.cell-card.pinned', { timeout: 5000 }).catch(() => {});
+	}
+	check(!!other && (await cards(page)).pinned === 1, `device ${id}: routing off again, a click on a cell pins it`);
+	page.off('request', onRequest);
+}
+
+/** Traffic map's quick toggling leaves the deck layer only on an odd count, and the camera handlers as they were; off, panning asks no cells. */
+async function trafficQuick(page, check, id) {
+	if (!(await openAtDrive(page, check, id))) return;
+	await openLayersPanel(page);
+	const all0 = await page.evaluate(readAll);
+	for (const n of [8, 9]) {
+		for (let i = 0; i < n; i++) {
+			await page.click(boxOf(TRAFFIC));
+			await sleep(30);
+		}
+		await sleep(1200);
+		const on = await marked(page, TRAFFIC);
+		const all = await page.evaluate(readAll);
+		// On: its moveend and zoomend prefetch handlers, one each.
+		const want = n % 2 ? [all0.handlers[0] + 1, all0.handlers[1] + 1, all0.handlers[2]] : all0.handlers;
+		const handlersOk = same(all.handlers, want);
+		check(on === (n % 2 === 1) && handlersOk, `device ${id}: Traffic map, ${n} quick clicks leave ${n % 2 ? 'the layer' : 'nothing'}`, `${on} ${all0.handlers} -> ${all.handlers}`);
+	}
+	await page.click(boxOf(TRAFFIC));
+	await sleep(800);
+	check(same(await page.evaluate(readAll), all0), `device ${id}: Traffic map off again, style, deck layers and handlers as at the start`);
+	const seen = [];
+	const onRequest = (r) => r.url().includes('/api/h3-cells') && seen.push(r.url());
+	page.on('request', onRequest);
+	for (const dx of [600, -600]) {
+		await page.evaluate((x) => window.__kalaMap.panBy([x, 0], { duration: 300 }), dx);
+		await sleep(1500);
+	}
+	page.off('request', onRequest);
+	check(seen.length === 0, `device ${id}: Traffic map off, panning asks no /api/h3-cells`, `${seen.length} requests`);
+}
+
 /** A moved tool's old route is gone: 404, and not in the Statistics list. */
 async function routeGone(page, check, t) {
 	const status = await page.evaluate(async (p) => (await fetch(p)).status, t.old);
@@ -515,11 +668,13 @@ run(async ({ page, check }) => {
 	if (RECORD) return record(page, check);
 	await baseline(page, check);
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
-	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
+	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
 	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await veilFade(page, check, id, t);
-	for (const id of DEVICE_IDS) await threeOn(page, check, id);
+	for (const id of DEVICE_IDS) await allOn(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
+	for (const id of DEVICE_IDS) await cellClick(page, check, id);
+	for (const id of DEVICE_IDS) await trafficQuick(page, check, id);
 	await darkness(page, check);
 	await disabledNeverSent(page, check);
-	for (const t of [FOG, HEAT]) await routeGone(page, check, t);
+	for (const t of OVERLAYS) await routeGone(page, check, t);
 });

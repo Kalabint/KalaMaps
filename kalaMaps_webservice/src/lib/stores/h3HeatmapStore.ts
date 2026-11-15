@@ -16,7 +16,8 @@ export const selectedTimeBin = writable<number>(
  *  'day'  = hour-of-day average across all days (0-23)
  *  'all'  = everything aggregated, no time filter
  */
-export const collapseMode = writable<'none' | 'day' | 'all'>('all');
+export type CollapseMode = 'none' | 'day' | 'all';
+export const collapseMode = writable<CollapseMode>('all');
 
 /** 0–11 H3 direction bin, or null for all-direction aggregate. */
 export const selectedDirectionBin = writable<number | null>(null);
@@ -29,7 +30,8 @@ export const selectedDirectionBin = writable<number | null>(null);
  *   'brake'  = hard-braking time fraction (brake_t/t, v2 only; junction/roundabout detector)
  *   'accel'  = acceleration RMS (stop-and-go intensity, v2 only)
  */
-export const colorMode = writable<'speed' | 'spread' | 'density' | 'brake' | 'accel'>('speed');
+export type ColorMode = 'speed' | 'spread' | 'density' | 'brake' | 'accel';
+export const colorMode = writable<ColorMode>('speed');
 
 /** Whether to render hexagons as extruded 3D columns. */
 export const extruded = writable<boolean>(true);

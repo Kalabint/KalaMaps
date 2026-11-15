@@ -16,6 +16,8 @@
 	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
+	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
+	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -43,6 +45,7 @@
 		type HeatTier,
 		type HeatTuning
 	} from '$lib/utils/heatLayer';
+	import { mountTraffic, type Traffic, type TrafficState } from '$lib/utils/trafficLayer';
 
 	// *** Live Data Imports ***
 	import { followDevice } from '$lib/stores/shared';
@@ -65,6 +68,7 @@
 		serverNames?: Record<string, string>;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		tiers: HeatTier[];
+		h3Mode: 'heavy' | 'light';
 	}
 
 	export let data: PageData;
@@ -231,6 +235,11 @@
 	let heatStatus: HeatStatus | null = null;
 	$: heat?.set($selectedDevices, t_start, t_end);
 	$: heat?.tune(heatSettings);
+
+	// ── Traffic map: an overlay (MapTool) of the device-blind cell statistics ──
+	let traffic: Traffic | null = null;
+	let trafficLayers: unknown[] = [];
+	let trafficState: TrafficState | null = null;
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -264,6 +273,30 @@
 					h.destroy();
 					heat = null;
 					heatStatus = null;
+				};
+			}
+		},
+		{
+			name: 'traffic',
+			label: 'Traffic map',
+			icon: 'grid_on',
+			buildings3d: false,
+			layerConfigs: trafficLayers,
+			controls: trafficControls,
+			overlay: trafficOverlay,
+			onmapready: (m) => {
+				const t = mountTraffic(
+					m,
+					data.h3Mode,
+					(l) => (trafficLayers = l),
+					(st) => (trafficState = st)
+				);
+				traffic = t;
+				return () => {
+					t.destroy();
+					traffic = null;
+					trafficLayers = [];
+					trafficState = null;
 				};
 			}
 		}
@@ -305,6 +338,18 @@
 
 {#snippet heatControls()}
 	<HeatControls bind:settings={heatSettings} status={heatStatus} />
+{/snippet}
+
+{#snippet trafficControls()}
+	<TrafficControls
+		h3Mode={data.h3Mode}
+		view={trafficState}
+		ontoggleplay={() => traffic?.togglePlay()}
+	/>
+{/snippet}
+
+{#snippet trafficOverlay()}
+	{#if trafficState}<TrafficOverlay view={trafficState} onunpin={() => traffic?.unpin()} />{/if}
 {/snippet}
 
 <style>

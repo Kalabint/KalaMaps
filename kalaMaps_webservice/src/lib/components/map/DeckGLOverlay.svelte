@@ -201,6 +201,9 @@
 				const hexElevScale = commonProps.elevationScale ?? 1;
 				const hexOpacity = commonProps.opacity ?? 0.7;
 				const tileTemplate = String(commonProps.data);
+				// The cells answer their own pointer events (onHover/onClick in config.props),
+				// and only while the config is pickable: its sub-layers follow it.
+				const tilePickable = suppressPicking ? false : (commonProps.pickable ?? true);
 				return new TileLayer({
 					id: config.id,
 					data: commonProps.data,
@@ -228,12 +231,13 @@
 						tileParseCache.set(url, data);
 						return data;
 					},
-					pickable: suppressPicking ? false : (commonProps.pickable ?? true),
-					autoHighlight: suppressPicking ? false : (commonProps.autoHighlight ?? true),
+					pickable: tilePickable,
+					autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 					updateTriggers: config.updateTriggers ?? {},
 					parameters: commonProps.parameters,
 					onClick: commonProps.onClick,
+					onHover: commonProps.onHover,
 					// props are deck.gl TileLayer sub-layer props, spread into the H3 layer.
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
 					renderSubLayers: (props: any) => {
@@ -248,8 +252,8 @@
 							extruded: hexExtruded,
 							elevationScale: hexElevScale,
 							opacity: hexOpacity,
-							pickable: suppressPicking ? false : true,
-							autoHighlight: suppressPicking ? false : (commonProps.autoHighlight ?? true),
+							pickable: tilePickable,
+							autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
 							highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
 							wireframe: false,
 							// Full tessellation. 0.9 read as a nice grid at low zoom, but the

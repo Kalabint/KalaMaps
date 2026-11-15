@@ -72,7 +72,7 @@ src/
 │   └── (protected)/            # All auth-gated routes
 │       ├── +layout.server.ts   # Session validation
 │       ├── map/                # Main map page
-│       ├── statistics/         # Stats hub: heatmap (Traffic map), travel-time, route-analysis
+│       ├── statistics/         # Stats hub: travel-time, route-analysis, drives, vehicle
 │       ├── trip-replay/        # Historical trip playback (page)
 │       ├── settings/           # Connections, devices, users, services, system
 │       └── api/

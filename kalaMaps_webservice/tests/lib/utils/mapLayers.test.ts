@@ -1,7 +1,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { layerSet } from '$lib/utils/urlState';
-import { pointRouteMode, routingMode, setMapMode } from '$lib/stores/ui';
+import {
+	editingEndpoint,
+	mapClickHeld,
+	pointRouteMode,
+	routingMode,
+	setMapMode
+} from '$lib/stores/ui';
 
 // The URL writer goes through SvelteKit's replaceState; here, the history's.
 vi.mock('$app/navigation', () => ({
@@ -71,5 +77,24 @@ describe('setMapMode', () => {
 		setMapMode('pointRoute');
 		await settled();
 		expect(param()).toBe('fog,tracks');
+	});
+});
+
+describe('mapClickHeld', () => {
+	beforeEach(() => {
+		setMapMode(null);
+		editingEndpoint.set(null);
+	});
+
+	it('is on while any mode is, or while a route endpoint is re-picked', () => {
+		expect(get(mapClickHeld)).toBe(false);
+		setMapMode('routing');
+		expect(get(mapClickHeld)).toBe(true);
+		setMapMode('pointRoute');
+		expect(get(mapClickHeld)).toBe(true);
+		setMapMode(null);
+		expect(get(mapClickHeld)).toBe(false);
+		editingEndpoint.set('end');
+		expect(get(mapClickHeld)).toBe(true);
 	});
 });

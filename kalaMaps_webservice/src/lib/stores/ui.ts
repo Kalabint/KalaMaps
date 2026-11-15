@@ -18,7 +18,7 @@ export const isMobile = readable(false, (set) => {
 	return () => mediaQuery.removeEventListener('change', update);
 });
 
-import { writable } from 'svelte/store';
+import { derived, writable } from 'svelte/store';
 
 /**
  * A store to control the visibility of the sidebar on mobile devices.
@@ -66,3 +66,13 @@ export const routeAlternatives = writable(false);
 
 /** Which endpoint is currently being re-picked by clicking the map. */
 export const editingEndpoint = writable<'start' | 'end' | null>(null);
+
+/**
+ * Whether the map click belongs to a mode, or to re-picking a route endpoint
+ * (handleMapClick serves that first). While it does, overlays answer no pointer
+ * events: MapWorkspace makes their deck layers unpickable.
+ */
+export const mapClickHeld = derived(
+	[...Object.values(MAP_MODES), editingEndpoint],
+	(values: unknown[]) => values.some((v) => v !== false && v !== null)
+);

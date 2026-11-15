@@ -6,6 +6,11 @@
 	 * itself (the props of the same names), under a name. `buildings3d: false`
 	 * turns the basemap's extruded buildings off while the tool is on; with
 	 * several backgrounds, the first enabled tool's wins.
+	 *
+	 * A tool's deck layers answer their own pointer events (deck's onHover and
+	 * onClick in their props; an onClick returning true keeps the click from the
+	 * map's modes). While a mode holds the click (mapClickHeld) they are not
+	 * pickable, so they answer nothing and the click goes to the mode.
 	 */
 	export type MapTool = {
 		/** Its token in the `layers` URL key. */
@@ -25,6 +30,8 @@
 		buildings3d?: boolean;
 		/** Shown under its row in the Layers panel while it is on. */
 		controls?: Snippet;
+		/** Drawn over the map while it is on: a legend, cards. */
+		overlay?: Snippet;
 	};
 </script>
 
@@ -69,7 +76,13 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import { routingMode, fupostaVisible, pointRouteMode, setMapMode } from '$lib/stores/ui';
+	import {
+		routingMode,
+		fupostaVisible,
+		pointRouteMode,
+		mapClickHeld,
+		setMapMode
+	} from '$lib/stores/ui';
 	import { layerSet } from '$lib/utils/urlState';
 	import {
 		clearPointRoute,
@@ -204,10 +217,11 @@
 		};
 		/**
 		 * Whether deck should pick. Undefined means "only while point-route mode is
-		 * on", which is the only thing the shared layers are picked for; a page with
-		 * its own pickable layers passes true. Leaving it on costs the page its map
-		 * clicks: deck reads pixels synchronously inside pointerdown and a slow read
-		 * outruns the 250 ms tap window.
+		 * on", which is the only thing the shared layers are picked for, or while an
+		 * enabled tool has a pickable deck layer; a page with its own pickable layers
+		 * passes true. Leaving it on costs the page its map clicks: deck reads pixels
+		 * synchronously inside pointerdown and a slow read outruns the 250 ms tap
+		 * window.
 		 */
 		picking?: boolean;
 		/** Heading shown above the page's own panel content. */
@@ -322,7 +336,6 @@
 	let cardInPanel = $derived(
 		isMobileView && panelContent !== undefined && !devicePanelOpen && !layersPanelOpen
 	);
-	let pick = $derived(picking ?? $pointRouteMode);
 	// scrollablePanel describes the PAGE's panel. The device and layer panels
 	// scroll themselves and dock flush, so the column drops its 12px 16px padding
 	// and its own scroll while one of them is up.
@@ -340,6 +353,13 @@
 		layerUrl().write(next);
 	}
 	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
+	// The enabled tools' deck layers; unpickable while a mode holds the click.
+	let toolLayers = $derived(
+		enabledTools
+			.flatMap((t) => t.layerConfigs ?? [])
+			.map((c) => ($mapClickHeld ? { ...c, pickable: false } : c))
+	);
+	let pick = $derived(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)));
 
 	// The map's one darkening: the darkest request of the enabled tools.
 	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
@@ -402,7 +422,7 @@
 						color: trackColor
 					})
 				]),
-		...enabledTools.flatMap((t) => t.layerConfigs ?? []),
+		...toolLayers,
 		...(g.live
 			? [
 					{
@@ -710,6 +730,7 @@
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
+		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 

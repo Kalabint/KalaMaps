@@ -175,10 +175,27 @@ export class PrefetchManager {
 }
 
 /**
- * Build tile URLs for the given time bins and DECK tile indices. Param order
- * mirrors the page's h3CellsTileUrl template exactly — the cache is keyed by
- * the full URL string, so any drift (order, presence, zoom) is a silent miss.
+ * The query of an /api/h3-cells tile for one time bin and filter set. The
+ * layer's URL template and every prefetched URL are built from it: the cache
+ * is keyed by the full URL string, so any drift (order, presence) is a silent miss.
  */
+export function cellsQuery(
+	bin: number,
+	collapse: 'none' | 'day' | 'all',
+	directionBin: number | null,
+	speedFloor = 0,
+	speedCeil = 200,
+	accelThresh = 2.5
+): string {
+	let q = `?time_bin=${bin}`;
+	if (collapse !== 'none') q += `&collapse=${collapse}`;
+	if (directionBin !== null) q += `&direction_bin=${directionBin}`;
+	if (speedFloor > 0 || speedCeil < 200) q += `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}`;
+	if (accelThresh !== 2.5) q += `&accel_thresh=${accelThresh}`;
+	return q;
+}
+
+/** Tile URLs for the given time bins and DECK tile indices (cellsQuery). */
 export function buildTileUrls(
 	bins: number[],
 	tiles: TileIndex[],
@@ -188,16 +205,8 @@ export function buildTileUrls(
 	speedCeil = 200,
 	accelThresh = 2.5
 ): string[] {
-	const colStr = collapse !== 'none' ? `&collapse=${collapse}` : '';
-	const dirStr = directionBin !== null ? `&direction_bin=${directionBin}` : '';
-	const floorStr =
-		speedFloor > 0 || speedCeil < 200 ? `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}` : '';
-	const threshStr = accelThresh !== 2.5 ? `&accel_thresh=${accelThresh}` : '';
-
-	return bins.flatMap((b) =>
-		tiles.map(
-			({ z, x, y }) =>
-				`/api/h3-cells/${z}/${x}/${y}?time_bin=${b}${colStr}${dirStr}${floorStr}${threshStr}`
-		)
-	);
+	return bins.flatMap((b) => {
+		const q = cellsQuery(b, collapse, directionBin, speedFloor, speedCeil, accelThresh);
+		return tiles.map(({ z, x, y }) => `/api/h3-cells/${z}/${x}/${y}${q}`);
+	});
 }
