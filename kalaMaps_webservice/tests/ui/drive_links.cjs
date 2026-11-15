@@ -16,6 +16,30 @@ const rowLabel = (page, d) =>
 		return `${c(a)}–${c(b)}`;
 	}, d.startedAt, d.endedAt);
 const query = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
+const DAY = 86_400_000;
+/** Replay's loaded point count (the first stat). */
+const points = (page) =>
+	page.evaluate(() => Number(document.querySelector('.stats-row .stat-val')?.textContent?.replace(/\D/g, '')));
+/** TrackRange's line, its dates between the two icons' names. */
+const rangeLine = (page) =>
+	page.evaluate(() => document.querySelector('.tr-range')?.textContent?.replace(/\s+/g, ' ').trim());
+/** ISO times as the expanded pickers write them, "YYYY-MM-DD HH:MM" local. Runs in the page. */
+function localMinutes(...isos) {
+	const pad = (n) => String(n).padStart(2, '0');
+	return isos.map((s) => {
+		const x = new Date(s);
+		return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`;
+	});
+}
+/** The expanded TrackRange's two picker values; folds it again. */
+async function pickers(page) {
+	await page.click('.tr-range');
+	await ui.sleep(300);
+	const v = await page.evaluate(() => [...document.querySelectorAll('.tr-panel input')].map((i) => i.value));
+	await page.click('.tr-range');
+	await ui.sleep(200);
+	return v;
+}
 /** Click the strip entry for `view` (its path) inside `scope` and wait for `path`. */
 async function follow(page, scope, view, path) {
 	const clicked = await page.evaluate(
@@ -32,13 +56,25 @@ async function follow(page, scope, view, path) {
 }
 
 /**
- * The loaded trip's whole track lies inside the map: a round trip's first and
- * last fix sit metres apart, so a fit from those two alone fails this.
+ * The loaded drive's whole track lies inside the map: a round trip's first and
+ * last fix sit metres apart, so a fit from those two alone fails this. Replay
+ * frames with a margin (FRAME_MARGIN 0.2 of the span each side, inside the
+ * ViewportManager's 60 px padding): on the axis the track fills most, the gap
+ * beside it is over 60 px + 10 % of its span, where a plain fit leaves 60 px.
  */
 async function framesWholeTrip(page, check, tag, d) {
 	await ui.cameraSettled(page);
-	const whole = await ui.tripEnds(page, d);
-	if (!check(!!whole, `${tag}: the trip resolves through /extent`)) return;
+	const track = await ui.api(
+		page,
+		`/api/trip-replay/${d.deviceId}?${new URLSearchParams({
+			from: new Date(d.drive.startedAt).toISOString(),
+			to: new Date(d.drive.endedAt).toISOString(),
+			zoom: '24',
+			server: d.serverId
+		})}`
+	);
+	const whole = { points: track.positions ?? [] };
+	if (!check(whole.points.length > 1, `${tag}: the drive has a track`)) return;
 	const box = await page.evaluate((pts) => {
 		const m = window.__kalaMap;
 		const c = m.getContainer().getBoundingClientRect();
@@ -57,6 +93,17 @@ async function framesWholeTrip(page, check, tag, d) {
 		`${tag} frames the whole trip`,
 		`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}`
 	);
+	const sx = box.x1 - box.x0;
+	const sy = box.y1 - box.y0;
+	const [axis, gap, span] =
+		sx / box.w >= sy / box.h
+			? ['x', Math.min(box.x0, box.w - box.x1), sx]
+			: ['y', Math.min(box.y0, box.h - box.y1), sy];
+	check(
+		gap >= 60 + 0.1 * span,
+		`${tag} leaves a margin around the trip`,
+		`${axis}: ${Math.round(gap)} px beside a ${Math.round(span)} px track`
+	);
 }
 
 ui.run(async ({ page, check, base }) => {
@@ -66,6 +113,7 @@ ui.run(async ({ page, check, base }) => {
 		const label = await rowLabel(page, d.drive);
 		const iso = { from: new Date(d.drive.startedAt).toISOString(), to: new Date(d.drive.endedAt).toISOString() };
 		const tag = `device ${id} ${label}`;
+		const devName = (await ui.api(page, '/api/devices')).find((x) => x.id === id)?.name;
 		try {
 			// The list opened on the drive.
 			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
@@ -148,19 +196,129 @@ ui.run(async ({ page, check, base }) => {
 			await framesWholeTrip(page, check, `${tag}: Replay`, d);
 			await page.waitForSelector('.drive-list .row', { timeout: 30000 });
 			check((await openRow(page)) === label, `${tag}: Replay's list marks the linked drive`);
+			const linkedRows = await page.evaluate(() => document.querySelectorAll('.drive-list .row').length);
+			check(linkedRows === 1, `${tag}: the list holds only the linked window's drive`, `${linkedRows} rows`);
 
-			// Replay's own list: the device's newest drive is a row, hovering it asks
-			// for nothing, clicking it loads exactly its window and marks it.
-			await page.goto(`${base}/trip-replay?device=${encodeURIComponent(d.key)}`, {
-				waitUntil: 'networkidle2'
-			});
-			await page.waitForSelector('.drive-list .row', { timeout: 30000 });
-			const rows = await page.$$('.drive-list .row');
-			const labels = await page.evaluate(() =>
-				[...document.querySelectorAll('.drive-list .row .when')].map((e) => e.textContent.trim())
-			);
-			const at = labels.indexOf(label);
-			if (check(at >= 0, `${tag}: Replay's list shows the newest drive`, `row ${at + 1} of ${labels.length}`)) {
+			// Replay's own flow: the range, then the device; its drives list only
+			// inside the range; Load Trip loads the range as it stands; a row click
+			// loads its drive, hovering one asks for nothing.
+			const asked = [];
+			const onDrives = async (r) => {
+				const u = new URL(r.url());
+				if (u.pathname !== '/api/drives' || !r.ok()) return;
+				const body = await r.json().catch(() => null);
+				if (!body) return;
+				const from = Date.parse(u.searchParams.get('from'));
+				const to = Date.parse(u.searchParams.get('to'));
+				asked.push({ from, to, starts: body.drives.map((x) => x.startedAt) });
+			};
+			/** Every window the list asked for, and every drive it got, lies in [lo, hi). */
+			const inRange = (lo, hi) =>
+				asked.length > 0 &&
+				asked.every((a) => a.from >= lo && a.to <= hi && a.starts.every((s) => s >= lo && s < hi));
+			const askedText = () =>
+				asked
+					.map((a) => `${new Date(a.from).toISOString()}..${new Date(a.to).toISOString()} (${a.starts.length})`)
+					.join(', ');
+			const selected = () =>
+				page.evaluate(() =>
+					[...document.querySelectorAll('.device-item.selected .device-name')].map((e) => e.textContent.trim())
+				);
+			page.on('response', onDrives);
+			try {
+				await page.goto(`${base}/trip-replay?device=${encodeURIComponent(d.key)}`, {
+					waitUntil: 'networkidle2'
+				});
+				await page.waitForSelector('.drive-list .card-head', { timeout: 30000 });
+				await ui.sleep(500);
+				const sel = await selected();
+				check(
+					sel.length === 1 && sel[0] === devName,
+					`${tag}: Replay opens on the URL's device, one row selected`,
+					sel.join(', ')
+				);
+				// Today, the page's opening range: 00:00 local until the page opened.
+				const midnight = await page.evaluate(() => new Date(new Date().setHours(0, 0, 0, 0)).getTime());
+				check(
+					asked.length === 0 || inRange(midnight, Date.now()),
+					`${tag}: on Today the list asks only for today's drives`,
+					askedText() || 'no active day today'
+				);
+
+				// One device at a time: a click on another row picks it alone.
+				const other = await page.evaluate((mine) => {
+					const row = [...document.querySelectorAll('.device-item:not(.coverage-off)')].find(
+						(r) => r.querySelector('.device-name')?.textContent.trim() !== mine
+					);
+					row?.click();
+					return row?.querySelector('.device-name')?.textContent.trim() ?? null;
+				}, devName);
+				if (other) {
+					await ui.sleep(300);
+					const now = await selected();
+					check(
+						now.length === 1 && now[0] === other,
+						`${tag}: a click on another device row selects that device alone`,
+						now.join(', ')
+					);
+					await page.evaluate((mine) => {
+						[...document.querySelectorAll('.device-item')]
+							.find((r) => r.querySelector('.device-name')?.textContent.trim() === mine)
+							?.click();
+					}, devName);
+					await ui.sleep(300);
+					check(
+						(await selected()).join() === devName,
+						`${tag}: a click back selects the drive's device again`
+					);
+				}
+
+				// The smallest preset that holds the drive.
+				const age = Date.now() - d.drive.startedAt;
+				const [preset, days] = age < 7 * DAY ? ['7 days', 7] : age < 30 * DAY ? ['Month', 30] : ['All', null];
+				await page.waitForSelector('.drive-list .card-head', { timeout: 30000 });
+				await ui.sleep(500);
+				asked.length = 0;
+				const clickedAt = Date.now();
+				await page.evaluate((p) => {
+					[...document.querySelectorAll('.tr-presets button')].find((b) => b.textContent.trim() === p)?.click();
+				}, preset);
+				await page.waitForFunction(
+					(l) => [...document.querySelectorAll('.drive-list .row .when')].some((e) => e.textContent.trim() === l),
+					{ timeout: 30000 },
+					label
+				);
+				await ui.sleep(500);
+				check(
+					inRange(days ? clickedAt - days * DAY - 2000 : 0, Date.now()),
+					`${tag}: with ${preset}, the list asks for and shows only drives in the range`,
+					askedText()
+				);
+				const labels = await page.evaluate(() =>
+					[...document.querySelectorAll('.drive-list .row .when')].map((e) => e.textContent.trim())
+				);
+				const at = labels.indexOf(label);
+				check(at >= 0, `${tag}: Replay's list shows the newest drive`, `row ${at + 1} of ${labels.length}`);
+
+				// Load Trip: the range as it stands, as the expanded pickers read it.
+				const t0 = Date.now();
+				await page.click('.load-btn');
+				await page.waitForFunction(() => new URLSearchParams(location.search).has('from'), { timeout: 60000 });
+				await page.waitForSelector('.stats-row', { timeout: 60000 });
+				const loadMs = Date.now() - t0;
+				const lq = await query(page);
+				const picked = await pickers(page);
+				const urlMin = await page.evaluate(localMinutes, lq.from, lq.to);
+				const rangePts = await points(page);
+				check(
+					lq.device === d.key && urlMin[0] === picked[0] && urlMin[1] === picked[1] && rangePts > 1,
+					`${tag}: Load Trip loads the range`,
+					`${lq.from} .. ${lq.to} | pickers ${picked.join(' .. ')}, ${rangePts} pts in ${loadMs} ms`
+				);
+
+				// A row: hovering asks for nothing; a click loads its drive and leaves the range and list.
+				const line = await rangeLine(page);
+				const rows = await page.$$('.drive-list .row');
 				const sent = [];
 				const onRequest = (r) => sent.push(r.url());
 				page.on('request', onRequest);
@@ -176,54 +334,23 @@ ui.run(async ({ page, check, base }) => {
 					iso.from
 				);
 				await page.waitForSelector('.stats-row', { timeout: 30000 });
-				const lq = await query(page);
-				const pts = await page.evaluate(() =>
-					Number(document.querySelector('.stats-row .stat-val')?.textContent?.replace(/\D/g, ''))
-				);
+				const dq = await query(page);
+				const pts = await points(page);
 				check(
-					lq.device === d.key && lq.from === iso.from && lq.to === iso.to && pts > 1,
+					dq.device === d.key && dq.from === iso.from && dq.to === iso.to && pts > 1,
 					`${tag}: a row click loads the drive's window`,
-					`${lq.from} .. ${lq.to}, ${pts} pts`
+					`${dq.from} .. ${dq.to}, ${pts} pts`
 				);
 				check((await openRow(page)) === label, `${tag}: the loaded drive's row is marked`);
-				// The range line names the drive's days; expanded, the pickers hold its exact minutes.
-				const want = await page.evaluate(
-					(a, b) => {
-						const f = (ms) => {
-							const x = new Date(ms);
-							return [
-								`${pad(x.getDate())}.${pad(x.getMonth() + 1)}.${x.getFullYear()}`,
-								`${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())} ${pad(x.getHours())}:${pad(x.getMinutes())}`
-							];
-						};
-						function pad(n) {
-							return String(n).padStart(2, '0');
-						}
-						const [da, ta] = f(a);
-						const [db, tb] = f(b);
-						document.querySelector('.tr-range')?.click();
-						return new Promise((res) =>
-							setTimeout(
-								() =>
-									res({
-										line: document.querySelector('.tr-range')?.textContent?.replace(/\s+/g, ' '),
-										days: `${da} – ${db}`,
-										inputs: [...document.querySelectorAll('.tr-panel input')].map((i) => i.value),
-										times: [ta, tb]
-									}),
-								300
-							)
-						);
-					},
-					d.drive.startedAt,
-					d.drive.endedAt
-				);
+				const after = await page.evaluate(() => document.querySelectorAll('.drive-list .row').length);
 				check(
-					want.line?.includes(want.days) && want.inputs[0] === want.times[0] && want.inputs[1] === want.times[1],
-					`${tag}: Replay's range line and pickers show the drive's window`,
-					`${want.line} | ${want.inputs.join(' .. ')}`
+					(await rangeLine(page)) === line && after === labels.length,
+					`${tag}: the range and the list stay as they were`,
+					`${await rangeLine(page)}, ${after} rows`
 				);
 				await framesWholeTrip(page, check, `${tag}: Replay from its list`, d);
+			} finally {
+				page.off('response', onDrives);
 			}
 
 			// Route analysis: the trip around the drive's midpoint.

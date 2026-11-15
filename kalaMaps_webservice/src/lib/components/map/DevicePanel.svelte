@@ -29,6 +29,8 @@
 	export let colorDots = false;
 	/** A name filter in the Select All / Clear All row; select all then takes the matches. */
 	export let searchable = false;
+	/** A row click picks its device here instead of following it (Replay's one device). */
+	export let onpick: ((ref: DeviceRef) => void) | null = null;
 	let query = '';
 
 	const getDeviceId = (d: { deviceId?: number; id?: number }): number =>
@@ -91,6 +93,7 @@
 	function toggleFollow(deviceId: number) {
 		followDevice.set($followDevice === deviceId ? null : deviceId);
 	}
+	const rowClick = (d: Dev) => (onpick ? onpick(getDeviceRef(d)) : toggleFollow(getDeviceId(d)));
 
 	$: currentFollowedDeviceId = $followDevice;
 
@@ -311,13 +314,13 @@
 					type="button"
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
-					class:followed={currentFollowedDeviceId === deviceId}
+					class:followed={!onpick && currentFollowedDeviceId === deviceId}
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'
 						: undefined}
-					on:click={() => toggleFollow(deviceId)}
-					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? toggleFollow(deviceId) : null)}
+					on:click={() => rowClick(device)}
+					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? rowClick(device) : null)}
 				>
 					<div class="px-3 py-2 flex items-start gap-3">
 						<input
