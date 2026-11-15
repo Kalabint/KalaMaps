@@ -30,6 +30,7 @@
 	import { turboColor } from '$lib/utils/colormap';
 	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
+	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
@@ -128,6 +129,8 @@
 		? new Date(link.window.from)
 		: new Date(_today.getFullYear(), _today.getMonth(), _today.getDate(), 0, 0, 0);
 	let tEnd: Date = link?.window ? new Date(link.window.to) : new Date();
+	/** Bumped to recreate DatePanel, which reads its dates only when it is created. */
+	let datesKey = 0;
 
 	// ── Trip data ─────────────────────────────────────────────────────────────
 	let positions: Position[] = [];
@@ -239,6 +242,16 @@
 	onMount(() => {
 		if (link?.window) void loadAll();
 	});
+
+	/** A row of the drive list: its window, loaded as a link to it is. */
+	function pickDrive(d: Drive) {
+		tStart = new Date(d.startedAt);
+		tEnd = new Date(d.endedAt);
+		datesKey++;
+		void loadAll();
+	}
+	// The loaded window's row, while the list shows its device.
+	$: loadedRow = loaded && selectedDeviceKey === deviceRefKey(loaded) ? loaded.from : null;
 
 	function mapZoom(): number {
 		return map?.getZoom() ?? 14;
@@ -685,8 +698,19 @@
 					</select>
 				</div>
 
+				<div class="drive-scroll km-scroll">
+					<DriveList
+						device={selectedDeviceKey}
+						open={loadedRow}
+						focus={link?.window?.at ?? null}
+						onselect={pickDrive}
+					/>
+				</div>
+
 				<div class="date-panel-wrap">
-					<DatePanel bind:t_start={tStart} bind:t_end={tEnd} inline />
+					{#key datesKey}
+						<DatePanel bind:t_start={tStart} bind:t_end={tEnd} inline />
+					{/key}
 				</div>
 
 				<button
@@ -892,6 +916,13 @@
 	.select:focus {
 		outline: none;
 		border-color: #666;
+	}
+
+	/* Its own scroller, so the controls under it stay a short scroll away. */
+	.drive-scroll {
+		max-height: min(360px, 40dvh);
+		overflow-y: auto;
+		margin-bottom: 10px;
 	}
 
 	.date-panel-wrap {
