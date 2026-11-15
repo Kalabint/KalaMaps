@@ -786,7 +786,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs);
+		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail);
 		drawChart();
 	}
 
@@ -921,14 +921,20 @@
 		ctx.fillText(axis.title, 0, 0);
 		ctx.restore();
 
-		if (source === 'live' && $fly.corridor) {
-			const kind = stats.fold ?? 'hour';
+		// The drive's own line at its fix times: the live device's trail, or the
+		// recorded trip's (as the speed chart draws it). A wrap of the fold breaks it.
+		const kind = stats.fold ?? 'hour';
+		const live = source === 'live' && $fly.corridor;
+		const own =
+			live || source === 'trip'
+				? panelTrail.map((p) => [p.km, 't' in p ? p.t : p.ts] as const)
+				: [];
+		if (own.length > 1) {
+			const pts = own.map(([km, t]) => [x(km), y(foldAt(t, kind))] as const);
 			ctx.save();
 			ctx.beginPath();
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
-			// The device's own trail at its fix times; a wrap of the fold breaks the line.
-			const pts = $fly.trail.map((p) => [x(p.km), y(foldAt(p.t, kind))] as const);
 			for (const [w, c] of [
 				[4, 'rgba(0,0,0,0.7)'],
 				[2, '#fff']
@@ -942,6 +948,14 @@
 				});
 				ctx.stroke();
 			}
+			ctx.restore();
+		}
+
+		if (live) {
+			ctx.save();
+			ctx.beginPath();
+			ctx.rect(mL, mT, plotW, plotH);
+			ctx.clip();
 			const ny = y(foldAt(clockMs, kind));
 			ctx.strokeStyle = 'rgba(255,255,255,0.8)';
 			ctx.lineWidth = 1;
