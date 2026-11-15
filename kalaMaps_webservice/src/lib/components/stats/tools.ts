@@ -28,12 +28,6 @@ export const STATS_TOOLS: StatsTool[] = [
 		icon: 'route',
 		name: 'Route analysis',
 		desc: 'Speed heatmap along a route'
-	},
-	{
-		href: '/statistics/travel-time',
-		icon: 'water_drop',
-		name: 'Travel-time',
-		desc: 'Reachability flood from a point'
 	}
 ];
 

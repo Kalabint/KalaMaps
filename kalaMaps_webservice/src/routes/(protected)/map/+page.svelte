@@ -18,6 +18,8 @@
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
 	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
+	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
+	import TravelTimeOverlay from '$lib/components/stats/TravelTimeOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -46,6 +48,11 @@
 		type HeatTuning
 	} from '$lib/utils/heatLayer';
 	import { mountTraffic, type Traffic, type TrafficState } from '$lib/utils/trafficLayer';
+	import {
+		mountTravelTime,
+		type TravelTime,
+		type TravelTimeState
+	} from '$lib/utils/travelTimeLayer';
 
 	// *** Live Data Imports ***
 	import { followDevice } from '$lib/stores/shared';
@@ -240,6 +247,13 @@
 	let traffic: Traffic | null = null;
 	let trafficLayers: unknown[] = [];
 	let trafficState: TrafficState | null = null;
+	// ── Travel-time: a mode (MapTool.mode); a click on the empty map is its origin ──
+	let travel: TravelTime | null = null;
+	let travelLayers: unknown[] = [];
+	let travelState: TravelTimeState | null = null;
+	let travelMinutes = 20;
+	$: travel?.budget(travelMinutes);
+
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -299,6 +313,30 @@
 					trafficState = null;
 				};
 			}
+		},
+		{
+			name: 'travel',
+			label: 'Travel-time',
+			icon: 'water_drop',
+			mode: 'travelTime',
+			layerConfigs: travelLayers,
+			controls: travelControls,
+			overlay: travelOverlay,
+			onmapready: (m) => {
+				const t = mountTravelTime(
+					m,
+					travelMinutes,
+					(l) => (travelLayers = l),
+					(st) => (travelState = st)
+				);
+				travel = t;
+				return () => {
+					t.destroy();
+					travel = null;
+					travelLayers = [];
+					travelState = null;
+				};
+			}
 		}
 	];
 </script>
@@ -350,6 +388,14 @@
 
 {#snippet trafficOverlay()}
 	{#if trafficState}<TrafficOverlay view={trafficState} onunpin={() => traffic?.unpin()} />{/if}
+{/snippet}
+
+{#snippet travelControls()}
+	<TravelTimeControls bind:budget={travelMinutes} view={travelState} />
+{/snippet}
+
+{#snippet travelOverlay()}
+	{#if travelState}<TravelTimeOverlay view={travelState} />{/if}
 {/snippet}
 
 <style>

@@ -1,5 +1,6 @@
 <script module lang="ts">
 	import type { Snippet } from 'svelte';
+	import type { MapMode } from '$lib/stores/ui';
 
 	/**
 	 * One overlay a page offers over the map: what a page hands MapWorkspace for
@@ -25,6 +26,12 @@
 			container: HTMLDivElement,
 			darkening: Darkening
 		) => (() => void) | void;
+		/**
+		 * A mode that takes the empty-map click (ui.ts MAP_MODES). The tool's mount
+		 * turns it on, which turns the others off; another mode taking the click
+		 * switches the tool off, and its teardown releases the mode.
+		 */
+		mode?: MapMode;
 		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
 		dim?: number;
 		buildings3d?: boolean;
@@ -80,6 +87,7 @@
 		routingMode,
 		fupostaVisible,
 		pointRouteMode,
+		activeMapMode,
 		mapClickHeld,
 		setMapMode
 	} from '$lib/stores/ui';
@@ -386,6 +394,16 @@
 			for (const t of on)
 				if (!mountedTools.has(t.name))
 					mountedTools.set(t.name, t.onmapready?.(up.m, up.container, up.darkening));
+		});
+	});
+
+	// A tool with a `mode` is on only while its mode is. Mounting turns the mode on
+	// (the others go off); another mode taking the click switches the tool off.
+	$effect(() => {
+		const active = $activeMapMode;
+		untrack(() => {
+			for (const t of enabledTools)
+				if (t.mode && t.mode !== active && mountedTools.has(t.name)) toggleLayer(t.name);
 		});
 	});
 

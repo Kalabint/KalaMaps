@@ -23,7 +23,6 @@ const ROUTES = [
 	'/statistics/drives',
 	'/statistics/vehicle',
 	'/statistics/route-analysis',
-	'/statistics/travel-time',
 	'/settings/devices'
 ];
 

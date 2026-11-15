@@ -5,6 +5,8 @@ import {
 	editingEndpoint,
 	mapClickHeld,
 	pointRouteMode,
+	travelTimeMode,
+	activeMapMode,
 	routingMode,
 	setMapMode
 } from '$lib/stores/ui';
@@ -62,13 +64,22 @@ describe('the layers slice', () => {
 describe('setMapMode', () => {
 	beforeEach(() => setMapMode(null));
 
+	const modes = () => [get(routingMode), get(pointRouteMode), get(travelTimeMode)];
+
 	it('turning one mode on turns the others off', () => {
 		setMapMode('routing');
-		expect([get(routingMode), get(pointRouteMode)]).toEqual([true, false]);
+		expect(modes()).toEqual([true, false, false]);
+		expect(get(activeMapMode)).toBe('routing');
 		setMapMode('pointRoute');
-		expect([get(routingMode), get(pointRouteMode)]).toEqual([false, true]);
+		expect(modes()).toEqual([false, true, false]);
+		setMapMode('travelTime');
+		expect(modes()).toEqual([false, false, true]);
+		expect(get(activeMapMode)).toBe('travelTime');
+		setMapMode('routing');
+		expect(modes()).toEqual([true, false, false]);
 		setMapMode(null);
-		expect([get(routingMode), get(pointRouteMode)]).toEqual([false, false]);
+		expect(modes()).toEqual([false, false, false]);
+		expect(get(activeMapMode)).toBeNull();
 	});
 
 	it('leaves the overlays alone', async () => {
@@ -91,6 +102,8 @@ describe('mapClickHeld', () => {
 		setMapMode('routing');
 		expect(get(mapClickHeld)).toBe(true);
 		setMapMode('pointRoute');
+		expect(get(mapClickHeld)).toBe(true);
+		setMapMode('travelTime');
 		expect(get(mapClickHeld)).toBe(true);
 		setMapMode(null);
 		expect(get(mapClickHeld)).toBe(false);

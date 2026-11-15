@@ -194,7 +194,7 @@
 	let statsError: string | null = null;
 
 	// ── Map ──────────────────────────────────────────────────────────────────────
-	// Same camera-continuity rule as travel-time: last in-session view wins over
+	// Camera continuity: last in-session view wins over
 	// the configured default (no ViewportManager — this page only inherits).
 	const initialViewState = getInitialViewState({
 		longitude: data.mapDefaults.longitude,

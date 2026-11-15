@@ -40,13 +40,28 @@ export const routingMode = writable(false);
  */
 export const pointRouteMode = writable(false);
 
+/**
+ * Whether Travel-time is on: a click on the empty map sets the origin of a
+ * reachability flood. Held by its tool (travelTimeLayer.ts) while it is mounted.
+ */
+export const travelTimeMode = writable(false);
+
 /** The modes that take the empty-map click; at most one is on. */
-const MAP_MODES = { routing: routingMode, pointRoute: pointRouteMode };
+const MAP_MODES = { routing: routingMode, pointRoute: pointRouteMode, travelTime: travelTimeMode };
+
+export type MapMode = keyof typeof MAP_MODES;
 
 /** Turns `mode` on and every other mode off; null turns them all off. */
-export function setMapMode(mode: keyof typeof MAP_MODES | null): void {
+export function setMapMode(mode: MapMode | null): void {
 	for (const [name, store] of Object.entries(MAP_MODES)) store.set(name === mode);
 }
+
+/** The mode that holds the click now, if any. */
+export const activeMapMode = derived(
+	Object.values(MAP_MODES),
+	(values: boolean[]): MapMode | null =>
+		(Object.keys(MAP_MODES) as MapMode[])[values.indexOf(true)] ?? null
+);
 
 /** Whether the fuposta speed-statistics HUD is shown on the map. */
 export const fupostaVisible = writable(true);

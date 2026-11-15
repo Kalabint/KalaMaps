@@ -30,6 +30,8 @@ const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, '
 const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat' };
 const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap' };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
+/** Travel-time is a mode, not an overlay: its row, its deck layers (cells, origin pin) and the routes it replaced. */
+const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', gone: ['/statistics/travel-time', '/travel-time'] };
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 
 /** In the page: the map's layers and sources. */
@@ -655,10 +657,151 @@ async function trafficQuick(page, check, id) {
 	check(seen.length === 0, `device ${id}: Traffic map off, panning asks no /api/h3-cells`, `${seen.length} requests`);
 }
 
+/** In the page: the map's click handlers (a mode's click is one of them). */
+const clickHandlers = () => (window.__kalaMap._listeners.click ?? []).length;
+
+/** In the page: where the camera centre is, in page px, if the canvas (not the sidebar or a card) is what a click there would hit. */
+function emptyMapPoint() {
+	const m = window.__kalaMap;
+	const r = m.getContainer().getBoundingClientRect();
+	const p = m.project(m.getCenter());
+	const x = r.left + p.x;
+	const y = r.top + p.y;
+	const hit = document.elementFromPoint(x, y);
+	return hit && m.getContainer().contains(hit) && hit.closest('.maplibregl-marker') === null ? { x, y } : null;
+}
+
+/** In the page: the cells the Travel-time layer holds, 0 when it is not in deck's list. */
+const reachCells = (id) => {
+	const overlay = window.__kalaMap._controls.find((c) => c._deck);
+	const l = overlay?._deck.props.layers.find((x) => x.id === id);
+	return l ? l.props.data.length : 0;
+};
+
+/** Travel-time: a mode on the map. Its row, a click on the empty map, routing taking the click, ten rounds, quick toggling, a reload. */
+async function travelTime(page, check, id) {
+	const T = TRAVEL;
+	const box = boxOf(T);
+	if (!(await openAtDrive(page, check, id))) return;
+	const requests = [];
+	const onRequest = (r) => r.url().includes('/api/reachability') && requests.push(r.url());
+	page.on('request', onRequest);
+	const cam0 = await page.evaluate(camera);
+	const map0 = await page.evaluate(readMap);
+	const all0 = await page.evaluate(readAll);
+	const clicks0 = await page.evaluate(clickHandlers);
+	await openLayersPanel(page);
+
+	// Ten rounds: the row writes layers=, its controls show and go, the click handler comes and goes.
+	let bad = null;
+	for (let round = 1; round <= 10 && !bad; round++) {
+		for (const on of [true, false]) {
+			await page.click(box);
+			await sleep(300);
+			const ctl = (await page.$(`.layers-panel [data-layer="${T.name}"] ~ .lp-ctl ${T.controls}`)) !== null;
+			const param = await layersParam(page);
+			const handlers = await page.evaluate(clickHandlers);
+			if (ctl !== on || (param ?? '').split(',').includes(T.name) !== on || handlers !== clicks0 + (on ? 1 : 0))
+				bad = `round ${round} ${on ? 'on' : 'off'}: controls ${ctl}, layers=${param}, click handlers ${handlers}`;
+		}
+	}
+	check(!bad, `device ${id}: ${T.label}, ten rounds on and off, controls, layers= and the click handler follow the row`, bad ?? '');
+	await cameraSettled(page);
+	check(same(await page.evaluate(readMap), map0), `device ${id}: ${T.label}, layer ids, order and sources as before`);
+	check(same(await page.evaluate(readAll), all0), `device ${id}: ${T.label}, deck layers and the map's moveend/zoomend/movestart handlers as before`);
+	const cam1 = await page.evaluate(camera);
+	check(
+		cam1.every((v, i) => Math.abs(v - cam0[i]) < 1e-6),
+		`device ${id}: ${T.label}, camera unmoved`,
+		`${cam0.map((v) => v.toFixed(6))} -> ${cam1.map((v) => v.toFixed(6))}`
+	);
+	check(requests.length === 0, `device ${id}: ${T.label}, on and off alone send no request`, `${requests.length}`);
+
+	// On: a click on the empty map sends one request and draws the cells and the pin.
+	await page.click(box);
+	await sleep(500);
+	const at = await page.evaluate(emptyMapPoint);
+	if (!check(!!at, `device ${id}: ${T.label}, an empty map point to click`)) return page.off('request', onRequest);
+	const markers0 = (await cards(page)).markers;
+	await page.mouse.click(at.x, at.y);
+	await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, T.cells).catch(() => {});
+	const n = await page.evaluate(reachCells, T.cells);
+	const pin = (await page.evaluate(deckLayerIds)).includes(T.origin);
+	check(requests.length === 1 && n > 0 && pin, `device ${id}: ${T.label}, a click on the empty map sends one request and draws cells and the origin pin`, `${requests.length} request(s), ${n} cells`);
+	const c1 = await cards(page);
+	check(!c1.trip && c1.markers === markers0, `device ${id}: ${T.label}, the click opens no trip card and sets no route point`);
+	const budget = await page.$eval(`${T.controls} input[type=range]`, (el) => el.value);
+	check(budget === '20', `device ${id}: ${T.label}, the time budget control reads 20 min`, budget);
+
+	// Routing takes the click: the cells go, the row is unticked, the click is the route's start.
+	await page.click('[aria-label="Toggle routing"]');
+	await sleep(1000);
+	const drawn = (await page.evaluate(deckLayerIds)).filter((l) => l === T.cells || l === T.origin);
+	// Routing closes the Layers panel.
+	await openLayersPanel(page);
+	const ticked = await page.$eval(box, (el) => el.checked);
+	const param = await layersParam(page);
+	check(
+		drawn.length === 0 && ticked === false && !(param ?? '').split(',').includes(T.name) && (await page.evaluate(clickHandlers)) === clicks0,
+		`device ${id}: ${T.label}, routing on removes the cells and the pin, unticks the row, drops the click handler`,
+		`${drawn.join(' ')} ticked=${ticked} layers=${param}`
+	);
+	requests.length = 0;
+	const before = await cards(page);
+	await page.mouse.click(at.x, at.y);
+	await sleep(1500);
+	const after = await cards(page);
+	check(after.markers === before.markers + 1 && requests.length === 0, `device ${id}: ${T.label} off, a click sets a route endpoint and asks no flood`, JSON.stringify({ before, after, requests: requests.length }));
+	// The other way: Travel-time on turns routing off (the panel is open from the check above).
+	await page.click(box);
+	await sleep(500);
+	const routingActive = await page.$eval('[aria-label="Toggle routing"]', (el) => el.classList.contains('active'));
+	check(!routingActive && (await page.$eval(box, (el) => el.checked)), `device ${id}: ${T.label} on turns routing off`);
+	await page.click(box);
+	await sleep(500);
+
+	// Quick toggling: the handler and the mode are there only on an odd count.
+	// The route click above left its own state (a route pin, a map click handler): the baseline is taken here.
+	const clicks1 = await page.evaluate(clickHandlers);
+	const all1 = await page.evaluate(readAll);
+	for (const k of [8, 9]) {
+		for (let i = 0; i < k; i++) {
+			await page.click(box);
+			await sleep(30);
+		}
+		await sleep(1200);
+		const handlers = await page.evaluate(clickHandlers);
+		const ctl = (await page.$(T.controls)) !== null;
+		check(handlers === clicks1 + (k % 2) && ctl === (k % 2 === 1), `device ${id}: ${T.label}, ${k} quick clicks leave ${k % 2 ? 'the mode on' : 'nothing'}`, `click handlers ${clicks1} -> ${handlers}, controls ${ctl}`);
+	}
+	await page.click(box);
+	await sleep(500);
+	check(same(await page.evaluate(readAll), all1) && (await page.evaluate(clickHandlers)) === clicks1, `device ${id}: ${T.label} off again, deck layers and handlers as at the start`);
+	// Off, a click on the map sends nothing.
+	requests.length = 0;
+	await page.mouse.click(at.x, at.y);
+	await sleep(1500);
+	check(requests.length === 0, `device ${id}: ${T.label} off, a click on the map asks no flood`, `${requests.length}`);
+
+	// A reload keeps it, and the click works there.
+	await openMap(page, `longitude=${cam0[0]}&latitude=${cam0[1]}&zoom=13&pitch=0&bearing=0&layers=tracks,${T.name}`);
+	await cameraSettled(page);
+	requests.length = 0;
+	const at2 = await page.evaluate(emptyMapPoint);
+	if (check(!!at2, `device ${id}: ${T.label}, after a reload an empty map point to click`)) {
+		await page.mouse.click(at2.x, at2.y);
+		await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, T.cells).catch(() => {});
+		check(requests.length === 1 && (await page.evaluate(reachCells, T.cells)) > 0, `device ${id}: ${T.label}, layers= restores the mode: a click draws cells`, `${requests.length} request(s)`);
+	}
+	page.off('request', onRequest);
+}
+
 /** A moved tool's old route is gone: 404, and not in the Statistics list. */
 async function routeGone(page, check, t) {
-	const status = await page.evaluate(async (p) => (await fetch(p)).status, t.old);
-	check(status === 404, `${t.old} answers 404`, String(status));
+	for (const old of t.gone ?? [t.old]) {
+		const status = await page.evaluate(async (p) => (await fetch(p)).status, old);
+		check(status === 404, `${old} answers 404`, String(status));
+	}
 	await page.goto(`${BASE}/statistics`, { waitUntil: 'networkidle2', timeout: 60000 });
 	const listed = await page.evaluate((l) => document.body.innerText.includes(l), t.label);
 	check(!listed, `${t.label} is not in the Statistics list`);
@@ -674,7 +817,8 @@ run(async ({ page, check }) => {
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
 	for (const id of DEVICE_IDS) await cellClick(page, check, id);
 	for (const id of DEVICE_IDS) await trafficQuick(page, check, id);
+	for (const id of DEVICE_IDS) await travelTime(page, check, id);
 	await darkness(page, check);
 	await disabledNeverSent(page, check);
-	for (const t of OVERLAYS) await routeGone(page, check, t);
+	for (const t of [...OVERLAYS, TRAVEL]) await routeGone(page, check, t);
 });
