@@ -8,6 +8,7 @@
  */
 import { DataFilterExtension } from '@deck.gl/extensions';
 import { formatISO, isValid } from 'date-fns';
+import { cacheableRange } from '$lib/utils/cacheRange';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 import { deviceRgb } from '$lib/utils/deviceColor';
@@ -67,6 +68,7 @@ export function trackPointsUrl(
 	densityFactor: number
 ): string {
 	if (!baseUrl || devices.length === 0 || !isValid(tStart) || !isValid(tEnd)) return '';
+	[tStart, tEnd] = cacheableRange(tStart, tEnd);
 	const q = [
 		`device_ids=${encodeDeviceRefs(devices)}`,
 		`t_start=${encodeURIComponent(formatISO(tStart))}`,

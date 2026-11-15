@@ -49,11 +49,12 @@
 		: devices;
 	// Coverage-off devices have no checkbox to tick, so the master leaves them out.
 	$: tickable = shown.filter((d) => !d.disabled);
-	$: shownKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));
-	$: nShownOn = [...shownKeys].filter((k) => $selectedDeviceKeys.has(k)).length;
+	$: tickableKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));
+	$: shownKeys = new Set(shown.map((d) => deviceRefKey(getDeviceRef(d))));
+	$: nShownOn = [...tickableKeys].filter((k) => $selectedDeviceKeys.has(k)).length;
 	$: allShown = tickable.length > 0 && nShownOn === tickable.length;
 	$: someShown = nShownOn > 0;
-	/** Ticks every device shown, or unticks them all when they already are; hidden ones keep their state. */
+	/** Ticks every tickable device shown, or unticks all shown (a coverage-off one too) when they already are; hidden ones keep their state. */
 	function toggleShown(): void {
 		const keep = $selectedDevices.filter((r) => !shownKeys.has(deviceRefKey(r)));
 		dispatch('setAll', allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);

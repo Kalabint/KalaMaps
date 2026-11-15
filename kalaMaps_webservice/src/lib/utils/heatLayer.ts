@@ -10,6 +10,7 @@
 import maplibregl from 'maplibre-gl';
 import { FOG_DEFAULTS, veilPaint } from '$lib/utils/fogLayer';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
+import { cacheableRange } from '$lib/utils/cacheRange';
 import { HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib/utils/heatGrid';
 import { RAMPS, entriesFromHist, tileMargin, type Ramp } from '$lib/utils/heatColor';
 import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
@@ -329,15 +330,10 @@ export function mountHeat(
 	/** Devices, range and settings: everything a block depends on besides where it is. */
 	function baseQuery(): URLSearchParams | null {
 		if (devices.length === 0) return null;
-		// A range ending within the last hour ends at the next full hour instead, so
-		// block URLs stay the same for an hour and the browser cache (max-age 1 h)
-		// serves them across reloads. Fixes newer than that hour show once it turns.
-		const hour = 3_600_000;
-		const end =
-			Date.now() - tEnd.getTime() < hour ? new Date(Math.ceil(tEnd.getTime() / hour) * hour) : tEnd;
+		const [start, end] = cacheableRange(tStart, tEnd);
 		const q = new URLSearchParams({
 			device_ids: encodeDeviceRefs(devices),
-			t_start: tStart.toISOString(),
+			t_start: start.toISOString(),
 			t_end: end.toISOString()
 		});
 		for (const k of Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]) q.set(k, String(s[k]));

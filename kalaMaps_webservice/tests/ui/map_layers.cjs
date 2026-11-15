@@ -11,7 +11,7 @@ const path = require('path');
 const RECORD = process.argv.includes('--record');
 // harness.cjs reads the base URL from argv[2].
 if (RECORD) process.argv.splice(process.argv.indexOf('--record'), 1);
-const { BASE, DEVICE_IDS, run, sleep, newestDrive, tripEnds, cameraSettled } = require('./harness.cjs');
+const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, cameraSettled } = require('./harness.cjs');
 
 const BASELINE = path.join(__dirname, 'map_layers.baseline.json');
 /** The track cloud's deck layer (buildTrackPointsConfig). */
@@ -327,6 +327,67 @@ async function heatQuietWhenOff(page, check, id) {
 	check(ctl.scale && ctl.loading && !ctl.tuning, `device ${id}: Heatmap controls: colour scale and loading line, no tuning`, JSON.stringify(ctl));
 }
 
+/** A coverage-off device is sent by no overlay and no tile request, shown or not; select-none leaves no device in any URL. */
+async function disabledNeverSent(page, check) {
+	const off = new Set(
+		sql('SELECT server_id, device_id FROM km_devices WHERE disabled')
+			.toString()
+			.split('\n')
+			.filter(Boolean)
+			.map((l) => l.replace('|', ':'))
+	);
+	if (!check(off.size > 0, 'a coverage-off device exists', [...off].join(' '))) return;
+	const sent = [];
+	const onRequest = (r) => {
+		const u = r.url();
+		if (!u.includes('/api/heat') && !u.includes('/api/v1/mvt')) return;
+		const ids = new URL(u).searchParams.get('device_ids');
+		if (ids) sent.push({ t: Date.now(), ids: ids.split(',') });
+	};
+	page.on('request', onRequest);
+	const leaked = (from) => [...new Set(sent.filter((s) => s.t >= from).flatMap((s) => s.ids).filter((k) => off.has(k)))];
+	const MASTER = '[aria-label="Tick or untick all devices shown"]';
+	const cloudUrl = () => {
+		const overlay = window.__kalaMap._controls.find((c) => c._deck);
+		const l = overlay?._deck.props.layers.find((x) => x.id === 'device-tracks-mvt');
+		return l ? String(l.props.data ?? '') : '';
+	};
+
+	await openMap(page, 'layers=heat,tracks');
+	await page.waitForSelector(MASTER);
+	check(sent.length > 0, 'default selection: overlays and tiles send device_ids', `${sent.length} requests`);
+	check(leaked(0).length === 0, 'default selection: no coverage-off device in any request', leaked(0).join(' '));
+
+	// Show the coverage-off devices if the viewer's pref hides them; their rows then list but cannot be ticked.
+	const showAll = await page.$('.show-disabled input');
+	if (showAll) await showAll.click();
+	await sleep(1000);
+	const rows = await page.$$eval('.device-item.coverage-off input[type=checkbox]', (els) => els.map((e) => e.disabled));
+	check(rows.length > 0 && rows.every(Boolean), 'shown coverage-off rows have an unticked, disabled box', `${rows.length} rows`);
+
+	// Master box: untick all, then tick all; neither sends a coverage-off device.
+	let t = Date.now();
+	for (const want of ['none', 'all']) {
+		const checked = await page.$eval(MASTER, (el) => el.checked);
+		if (want === 'none' && !checked) await page.click(MASTER); // indeterminate/none -> all, then none
+		await page.click(MASTER);
+		await sleep(2500);
+		if (want === 'none') {
+			const url = await page.evaluate(cloudUrl);
+			check(!url.includes('device_ids='), 'select-none: no device in the tile URL', url.slice(0, 120));
+			const left = await page.$$eval('.device-item .form-checkbox', (els) => els.filter((e) => e.checked).length);
+			check(left === 0, 'select-none: every row unticked', `${left} ticked`);
+		} else {
+			const url = await page.evaluate(cloudUrl);
+			const ids = (new URL(url.replace('{z}/{x}/{y}', '0/0/0')).searchParams.get('device_ids') ?? '').split(',');
+			check(!ids.some((k) => off.has(k)), 'select-all: no coverage-off device in the tile URL', ids.join(','));
+		}
+		check(leaked(t).length === 0, `select-${want}: no coverage-off device in any request`, leaked(t).join(' '));
+		t = Date.now();
+	}
+	page.off('request', onRequest);
+}
+
 /** A moved tool's old route is gone: 404, and not in the Statistics list. */
 async function routeGone(page, check, t) {
 	const status = await page.evaluate(async (p) => (await fetch(p)).status, t.old);
@@ -343,5 +404,6 @@ run(async ({ page, check }) => {
 	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
 	for (const id of DEVICE_IDS) await threeOn(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
+	await disabledNeverSent(page, check);
 	for (const t of [FOG, HEAT]) await routeGone(page, check, t);
 });

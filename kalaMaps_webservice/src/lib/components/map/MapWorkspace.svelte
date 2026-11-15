@@ -642,8 +642,11 @@
 		// until a device is picked. Read off the prop, not the Tracks row: with the
 		// cloud switched off the overlays still draw the selection.
 		if ((layers.tracks ?? 'always') === 'always') {
+			// A coverage-off device has no data to draw and no checkbox to untick it.
 			selectedDevices.seedOnce(
-				devices.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+				devices
+					.filter((d) => !d.disabled)
+					.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
 			);
 		}
 		// Row detail (status/battery/the configurable field) for the shared

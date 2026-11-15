@@ -163,6 +163,7 @@ module.exports = {
 	DEVICE_IDS,
 	run,
 	api,
+	sql,
 	sleep,
 	newestDrive,
 	tripQuery,
