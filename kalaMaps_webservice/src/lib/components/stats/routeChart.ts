@@ -10,6 +10,14 @@ export interface SpeedPositionRow {
 	t: number;
 	/** 96 monotone CDF values, one per probe-speed edge. */
 	cdf: number[];
+	/** Read from the ring-1 neighbours: the cell alone is under the floor. */
+	pooled?: boolean;
+	/** Read from the requested hour of day (route-stats `hour_fallback`). */
+	hour?: boolean;
+	/** Signed-acceleration CDF at the response's `accel_edges` (route-stats `accel`); null with no digest. */
+	acdf?: number[] | null;
+	/** Σ v·Δt (route-stats `accel`): sum_speed / t is the time-weighted mean speed, km/h. */
+	sum_speed?: number;
 }
 
 /** One matched position of a mode=fold response. */
