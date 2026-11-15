@@ -13,6 +13,7 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
+	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -37,6 +38,15 @@
 		type Fog,
 		type FogSettings
 	} from '$lib/utils/fogLayer';
+	import {
+		loadHeatTuning,
+		mountHeat,
+		saveHeatTuning,
+		type Heat,
+		type HeatStatus,
+		type HeatTier,
+		type HeatTuning
+	} from '$lib/utils/heatLayer';
 
 	// *** Live Data Imports ***
 	import { followDevice } from '$lib/stores/shared';
@@ -58,6 +68,7 @@
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
 		serverNames?: Record<string, string>;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		tiers: HeatTier[];
 	}
 
 	export let data: PageData;
@@ -226,6 +237,14 @@
 		)
 	);
 	$: fog?.paint(fogSettings);
+
+	// ── Heatmap: an overlay (MapTool) over the map's devices and range ────────
+	let heatSettings: HeatTuning = loadHeatTuning();
+	$: saveHeatTuning(heatSettings);
+	let heat: Heat | null = null;
+	let heatStatus: HeatStatus | null = null;
+	$: heat?.set($selectedDevices, t_start, t_end);
+	$: heat?.tune(heatSettings);
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -241,6 +260,24 @@
 				return () => {
 					f.destroy();
 					fog = null;
+				};
+			}
+		},
+		{
+			name: 'heat',
+			label: 'Heatmap',
+			icon: 'local_fire_department',
+			buildings3d: false,
+			// The dim's colour under the canvas until the style draws (the white flash).
+			mapBackground: veilBackdrop({ ...FOG_DEFAULTS, veil: heatSettings.dim }),
+			controls: heatControls,
+			onmapready: (m) => {
+				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));
+				heat = h;
+				return () => {
+					h.destroy();
+					heat = null;
+					heatStatus = null;
 				};
 			}
 		}
@@ -278,6 +315,10 @@
 
 {#snippet fogControls()}
 	<FogTuner bind:settings={fogSettings} />
+{/snippet}
+
+{#snippet heatControls()}
+	<HeatControls bind:settings={heatSettings} status={heatStatus} />
 {/snippet}
 
 <style>

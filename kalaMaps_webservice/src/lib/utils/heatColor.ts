@@ -1,5 +1,5 @@
 /**
- * /statistics/heat, client side: blur, normalize and colour the line-count
+ * The Heatmap overlay (heatLayer.ts), client side: blur, normalize and colour the line-count
  * raster assembled from /api/heat tiles. It runs over the whole view, not per
  * tile: the colour scale is a neighbourhood function, and a per-tile scale would
  * show every tile edge.

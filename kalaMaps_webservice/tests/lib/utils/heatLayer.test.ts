@@ -1,0 +1,137 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { fakeMap } from './fakeMap';
+
+const protocols = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('maplibre-gl', () => ({
+	default: {
+		addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
+		removeProtocol: (name: string) => protocols.delete(name)
+	}
+}));
+
+import { DIM, HEAT_TUNING, mountHeat } from '$lib/utils/heatLayer';
+
+const TIERS = [
+	{ log2M: 3, distanceM: 8, minZoom: 14 },
+	{ log2M: 5, distanceM: 32, minZoom: 10 },
+	{ log2M: 7, distanceM: 128, minZoom: 0 }
+];
+const DEVICES = [{ serverId: 'main', deviceId: 1 }];
+const FROM = new Date('2025-01-01T00:00:00Z');
+const TO = new Date('2025-06-01T00:00:00Z');
+
+let workers: { terminated: boolean }[] = [];
+let fetches: { url: string; signal: AbortSignal }[] = [];
+
+beforeEach(() => {
+	protocols.clear();
+	workers = [];
+	fetches = [];
+	vi.stubGlobal(
+		'Worker',
+		class {
+			terminated = false;
+			onmessage = null;
+			onerror = null;
+			constructor() {
+				workers.push(this);
+			}
+			postMessage() {}
+			terminate() {
+				this.terminated = true;
+			}
+		}
+	);
+	// A block that never arrives, until it is aborted.
+	vi.stubGlobal('fetch', (url: string, init: { signal: AbortSignal }) => {
+		fetches.push({ url, signal: init.signal });
+		return new Promise((_, reject) =>
+			init.signal.addEventListener('abort', () =>
+				reject(new DOMException('Aborted', 'AbortError'))
+			)
+		);
+	});
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('mountHeat', () => {
+	it('puts the dim, protocol and workers on a loaded style; destroy removes all of it', async () => {
+		const f = fakeMap(true);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		expect([...f.layers.keys()]).toEqual([DIM]);
+		expect(protocols.has('trackheat')).toBe(true);
+		expect(workers.length).toBeGreaterThan(0);
+
+		heat.set(DEVICES, FROM, TO);
+		expect([...f.layers.keys()]).toEqual([DIM, 'trackheat']);
+		const tiles = f.sources.get('trackheat')!.tiles;
+		expect(tiles[0]).toMatch(/^trackheat:\/\/\{z\}\/\{x\}\/\{y\}\?r=\w+&p=1$/);
+
+		// A tile asked for through the protocol fetches its blocks from /api/heat.
+		const load = protocols.get('trackheat') as (
+			p: { url: string },
+			cb: () => void
+		) => { cancel: () => void };
+		load({ url: tiles[0].replace('{z}', '12').replace('{x}', '2140').replace('{y}', '1436') }, () => {});
+		await new Promise((r) => setTimeout(r, 0));
+		expect(fetches.length).toBeGreaterThan(0);
+		expect(fetches.every((x) => x.url.startsWith('/api/heat?'))).toBe(true);
+
+		heat.destroy();
+		expect(f.layers.size).toBe(0);
+		expect(f.sources.size).toBe(0);
+		expect(protocols.size).toBe(0);
+		expect(workers.every((w) => w.terminated)).toBe(true);
+		expect(fetches.every((x) => x.signal.aborted)).toBe(true);
+		expect(f.listeners()).toBe(0);
+	});
+
+	it('waits for the style, then applies the range and tuning set meanwhile', () => {
+		const f = fakeMap(false);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.set(DEVICES, FROM, TO);
+		heat.tune({ ...HEAT_TUNING, dim: 0.5 });
+		expect(f.layers.size).toBe(0);
+		expect(protocols.size).toBe(0);
+		f.fire('style.load');
+		expect(f.layers.get(DIM)!['background-opacity']).toBe(0.5);
+		expect(f.layers.has('trackheat')).toBe(true);
+		// A later style.load adds nothing more.
+		f.fire('style.load');
+		expect([...f.layers.keys()]).toEqual([DIM, 'trackheat']);
+		heat.tune({ ...HEAT_TUNING, dim: 0.3 });
+		expect(f.layers.get(DIM)!['background-opacity']).toBe(0.3);
+		heat.destroy();
+		expect(f.layers.size).toBe(0);
+		expect(f.listeners()).toBe(0);
+	});
+
+	it('no devices: the dim only, no heat layer', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap(true);
+			const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+			heat.set(DEVICES, FROM, TO);
+			expect(f.layers.has('trackheat')).toBe(true);
+			// A change while heat is shown waits 250 ms (one render per slider drag).
+			heat.set([], FROM, TO);
+			vi.advanceTimersByTime(300);
+			expect([...f.layers.keys()]).toEqual([DIM]);
+			expect(f.sources.size).toBe(0);
+			heat.destroy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('destroyed before the style loads, adds nothing', () => {
+		const f = fakeMap(false);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.destroy();
+		f.fire('style.load');
+		expect(f.layers.size).toBe(0);
+		expect(protocols.size).toBe(0);
+		expect(workers.length).toBe(0);
+		expect(f.listeners()).toBe(0);
+	});
+});
