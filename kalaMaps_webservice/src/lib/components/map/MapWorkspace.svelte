@@ -802,7 +802,7 @@
 				{#if devicePanelOpen}
 					<DevicePanel {devices} {serverNames} {prefs} {disabledCount} bind:t_start bind:t_end />
 				{:else if layersPanelOpen}
-					<div class="layers-panel km-scroll">
+					<div class="layers-panel km-scroll pb-14">
 						<div class="lp-head">Overlays</div>
 						{@render layerRow(TRACKS, 'Tracks', 'scatter_plot')}
 						{#each tools as t (t.name)}
@@ -912,7 +912,9 @@
 		bottom: 56px;
 	}
 	/* The Layers panel, as the mockup: a head, then a row per overlay with its
-	   controls under it while it is on. Scrolls itself, as DevicePanel does. */
+	   controls under it while it is on. Scrolls itself, as DevicePanel does, and
+	   clears the 56px bottom menu the same way (pb-14): the menu is fixed, so the
+	   panel runs under it and its end would sit behind it. */
 	.layers-panel {
 		flex: 1 1 auto;
 		min-height: 0;
