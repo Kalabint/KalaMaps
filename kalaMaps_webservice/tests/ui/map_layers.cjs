@@ -660,15 +660,27 @@ async function trafficQuick(page, check, id) {
 /** In the page: the map's click handlers (a mode's click is one of them). */
 const clickHandlers = () => (window.__kalaMap._listeners.click ?? []).length;
 
-/** In the page: where the camera centre is, in page px, if the canvas (not the sidebar or a card) is what a click there would hit. */
+/**
+ * In the page: the point nearest the camera centre whose topmost element is the map canvas itself, so a click there is the empty map's:
+ * not a live device marker (a phone and a car stand at the centre when their drive is the newest), the sidebar, a card or the legend.
+ * Null if the grid has none.
+ */
 function emptyMapPoint() {
 	const m = window.__kalaMap;
 	const r = m.getContainer().getBoundingClientRect();
-	const p = m.project(m.getCenter());
-	const x = r.left + p.x;
-	const y = r.top + p.y;
-	const hit = document.elementFromPoint(x, y);
-	return hit && m.getContainer().contains(hit) && hit.closest('.maplibregl-marker') === null ? { x, y } : null;
+	const c = m.project(m.getCenter());
+	let best = null;
+	for (let dy = -240; dy <= 240; dy += 20)
+		for (let dx = -240; dx <= 240; dx += 20) {
+			const x = r.left + c.x + dx;
+			const y = r.top + c.y + dy;
+			if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+			const hit = document.elementFromPoint(x, y);
+			if (!hit || hit.tagName !== 'CANVAS' || !m.getContainer().contains(hit)) continue;
+			const d = Math.hypot(dx, dy);
+			if (!best || d < best.d) best = { x, y, d };
+		}
+	return best && { x: best.x, y: best.y };
 }
 
 /** In the page: the cells the Travel-time layer holds, 0 when it is not in deck's list. */
