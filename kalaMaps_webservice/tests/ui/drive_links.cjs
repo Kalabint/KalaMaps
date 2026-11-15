@@ -107,6 +107,33 @@ ui.run(async ({ page, check, base }) => {
 				`${rq.from} .. ${rq.to}`
 			);
 
+			// Replay frames the whole trip: a round trip's first and last fix sit metres
+			// apart, so the fit must come from more than those two.
+			await page.goto(`${base}/trip-replay?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.waitForSelector('.stats-row', { timeout: 30000 });
+			await ui.cameraSettled(page);
+			const whole = await ui.tripEnds(page, d);
+			if (check(!!whole, `${tag}: Replay: the trip resolves through /extent`)) {
+				const box = await page.evaluate((pts) => {
+					const m = window.__kalaMap;
+					const c = m.getContainer().getBoundingClientRect();
+					const xy = pts.map((p) => m.project([p.lng, p.lat]));
+					return {
+						w: c.width,
+						h: c.height,
+						x0: Math.min(...xy.map((q) => q.x)),
+						x1: Math.max(...xy.map((q) => q.x)),
+						y0: Math.min(...xy.map((q) => q.y)),
+						y1: Math.max(...xy.map((q) => q.y))
+					};
+				}, whole.points);
+				check(
+					box.x0 >= 0 && box.x1 <= box.w && box.y0 >= 0 && box.y1 <= box.h,
+					`${tag}: Replay frames the whole trip`,
+					`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}`
+				);
+			}
+
 			// Route analysis: the trip around the drive's midpoint.
 			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });

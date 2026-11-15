@@ -14,7 +14,7 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
-	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
+	import { LodTrackLoader, type Rect, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 	import {
 		buildTrackSegments,
@@ -157,27 +157,36 @@
 		return m;
 	}
 
+	/** One track window from the endpoint; the loader's fetchWindow and the fit's. */
+	async function fetchTrack(
+		from: Date,
+		to: Date,
+		zoom: number,
+		signal?: AbortSignal,
+		bbox?: Rect
+	): Promise<{ positions: Position[]; detail: string }> {
+		const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
+		if (!ref) throw new Error('No device selected');
+		const res = await fetch(
+			tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
+			{ credentials: 'include', signal }
+		);
+		if (!res.ok) throw new Error(await res.text());
+		const body = await res.json();
+		// Odometer distance only from the full-window overview (from === tStart):
+		// the endpoint returns it just for the coarse overview/tail, and the tail's
+		// narrower figure would understate the trip.
+		if (typeof body.metadata?.distanceKm === 'number' && from.getTime() === tStart.getTime()) {
+			serverDistanceKm = body.metadata.distanceKm;
+		}
+		return { positions: body.positions, detail: body.metadata.detail };
+	}
+
 	// Coarse overview + fine inner windows via the shared LOD loader (same
 	// machinery as /tripshare); this page only supplies its endpoint + sink.
 	const loader = new LodTrackLoader({
 		layerConfig: data.layerConfig,
-		fetchWindow: async (from, to, zoom, signal, bbox) => {
-			const ref = selectedDeviceKey ? parseDeviceRefKey(selectedDeviceKey) : null;
-			if (!ref) throw new Error('No device selected');
-			const res = await fetch(
-				tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
-				{ credentials: 'include', signal }
-			);
-			if (!res.ok) throw new Error(await res.text());
-			const body = await res.json();
-			// Odometer distance only from the full-window overview (from === tStart):
-			// the endpoint returns it just for the coarse overview/tail, and the tail's
-			// narrower figure would understate the trip.
-			if (typeof body.metadata?.distanceKm === 'number' && from.getTime() === tStart.getTime()) {
-				serverDistanceKm = body.metadata.distanceKm;
-			}
-			return { positions: body.positions, detail: body.metadata.detail };
-		},
+		fetchWindow: fetchTrack,
 		onData: (pos, det, base) => {
 			positions = pos;
 			detail = det;
@@ -216,7 +225,7 @@
 			playheadTs = pos[0]?.ts ?? 0;
 			clock.seek(playheadTs);
 			interpPos = pos[0] ?? null;
-			fitMap();
+			await fitMap();
 			if (pos.length > 0) loader.requestInner(playheadTs || tStart.getTime(), mapZoom());
 		} catch (e) {
 			loadError = e instanceof Error ? e.message : String(e);
@@ -235,10 +244,22 @@
 		return map?.getZoom() ?? 14;
 	}
 
-	function fitMap() {
-		if (!map || positions.length < 2) return;
-		const lngs = positions.map((p) => p.lng);
-		const lats = positions.map((p) => p.lat);
+	/**
+	 * The coarse overview (COARSE_ZOOM) is only a drive's first and last fix, which
+	 * sit a few metres apart on a round trip: fitting them zoomed onto the start.
+	 * FIT_ZOOM (32 m detail) keeps the track's shape for a bounds that covers it.
+	 */
+	const FIT_ZOOM = 14;
+	async function fitMap() {
+		let fit: Position[];
+		try {
+			fit = (await fetchTrack(tStart, tEnd, FIT_ZOOM)).positions;
+		} catch {
+			fit = positions; // the overview's own fixes: better than no fit
+		}
+		if (!map || fit.length < 2) return;
+		const lngs = fit.map((p) => p.lng);
+		const lats = fit.map((p) => p.lat);
 		// Fit through the VM (the single camera authority) so the store/URL stay in
 		// sync — a direct map.fitBounds left viewStateStore stale and follow snapped
 		// back to the page's initial zoom.
