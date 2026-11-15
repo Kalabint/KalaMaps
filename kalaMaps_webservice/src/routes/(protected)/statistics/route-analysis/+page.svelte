@@ -59,7 +59,7 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
-	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
+	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
@@ -706,20 +706,26 @@
 		$pointRouteStats.to - $pointRouteStats.from <= DRIVE_MAX_MS
 			? $pointRouteStats
 			: null;
-	// A planned route, a followed device or a trip over 24 h has no drive view.
-	$: if (mode === 'drive' && source !== null && !driveTrip) mode = 'speed';
-	/** The drive view's columns: undefined while loading, null when the request failed. */
+	/** The drive's columns: undefined while loading, null when the request failed. */
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
-	// Asked for once per trip, the first time the view is opened on it.
-	$: if (mode === 'drive' && driveTrip && driveTrip !== seriesTrip) loadSeries(driveTrip);
+	// Asked for once per recorded trip of 24 h or less as it loads: whether it has engine
+	// rows decides the Drive button, and the view reuses these columns.
+	$: loadSeries(driveTrip);
+	/** The Drive view exists only for a trip with an engine channel: speed alone repeats the speed chart. */
+	$: driveView = driveTrip && hasEngineRows(series) ? driveTrip : null;
+	// A planned route, a followed device, a trip over 24 h or one without engine rows has no drive view.
+	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
+	$: if (mode === 'drive' && noDriveView) mode = 'speed';
 
-	function loadSeries(t: PointRouteStats): void {
+	function loadSeries(t: PointRouteStats | null): void {
+		if (t === seriesTrip) return;
 		seriesTrip = t;
 		seriesCtl?.abort();
-		const ctl = (seriesCtl = new AbortController());
 		series = undefined;
+		if (!t) return;
+		const ctl = (seriesCtl = new AbortController());
 		driveSeries(t, ctl.signal).then(
 			(s) => {
 				if (!ctl.signal.aborted) series = s;
@@ -1220,7 +1226,7 @@
 				</div>
 			{/if}
 		</div>
-	{:else if mode === 'drive' && driveTrip}
+	{:else if mode === 'drive' && driveView}
 		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
 			{#if series}
 				<DriveChart
@@ -1258,7 +1264,7 @@
 					title={b.title}>{$isMobile ? b.short : b.label}</button
 				>
 			{/each}
-			{#if driveTrip}
+			{#if driveView}
 				<button
 					class="btn"
 					class:active={mode === 'drive'}

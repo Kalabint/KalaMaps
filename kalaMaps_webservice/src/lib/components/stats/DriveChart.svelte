@@ -33,6 +33,14 @@
 		return Math.abs(times[i] - ms) <= within ? i : -1;
 	}
 
+	/** The channels a row is drawn for besides speed: what a car's OBD/CAN feed sends. */
+	const ENGINE_KEYS = ['rpm', 'coolant', 'throttle', 'load', 'fuelRate', 'volts'];
+
+	/** Whether a series carries at least one engine channel with a value; speed alone is no drive view. */
+	export function hasEngineRows(series: Partial<Record<string, Col>> | null | undefined): boolean {
+		return !!series && ENGINE_KEYS.some((k) => series[k]?.some((v) => v !== null));
+	}
+
 	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
 	export async function driveSeries(
 		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
@@ -89,6 +97,11 @@
 		const i = cursor === null ? -1 : nearestIndex(t, cursor);
 		return i < 0 ? null : i;
 	});
+
+	/** Axis labels are ~LABEL_PX wide: the start or end one gives way while the cursor's would overlap it. */
+	const LABEL_PX = 64;
+	const nearStart = $derived(at !== null && x(t[at]) - ML < LABEL_PX);
+	const nearEnd = $derived(at !== null && W - MR - x(t[at]) < LABEL_PX);
 
 	const rows = $derived(
 		ROWS.flatMap((r) => {
@@ -197,15 +210,19 @@
 			{#if at !== null}
 				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={rows.length * ROW_H} />
 			{/if}
-			<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
+			{#if !nearStart}
+				<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
+			{/if}
 			{#if at !== null}
 				<text class="axis" x={x(t[at])} y={rows.length * ROW_H + 12} text-anchor="middle"
 					>{clockAt(t[at])}</text
 				>
 			{/if}
-			<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
-				>{clockAt(t0 + span)}</text
-			>
+			{#if !nearEnd}
+				<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
+					>{clockAt(t0 + span)}</text
+				>
+			{/if}
 		</svg>
 	{/if}
 </div>
