@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Route analysis on a drive: the band's Drive view (DriveChart) for a recorded
-// trip, pressing on it follows that point on the map until a map drag, and the
+// trip with engine rows (the phone has none: no Drive button), pressing on it follows that point on the map until a map drag, and the
 // map pointer near the trip line reads that point on the band's charts. Runs for
-// the phone (the speed row alone) and a car (engine rows),
+// a phone and a car,
 // at a desktop and a phone viewport; the map-hover checks on desktop only, as a
 // touch screen has no hover.
 // Usage: node tests/ui/route_analysis_drive.cjs [base]
@@ -133,15 +133,37 @@ ui.run(async ({ page, check, base, token }) => {
 					})}`
 				);
 
-				// The Drive view and its rows.
+				// The Drive view needs engine rows: the phone has no button.
+				// The button follows the series fetch: give it a moment before reading its absence.
+				if (id !== 1)
+					await page.waitForFunction(
+						() =>
+							[...document.querySelectorAll('.map-dock .dock-bar button')].some(
+								(b) => b.textContent.trim() === 'Drive'
+							),
+						{ timeout: 15000 }
+					).catch(() => {});
+				else await ui.sleep(2500);
+				const buttons = await page.$$eval('.map-dock .dock-bar button', (bs) =>
+					bs.map((b) => b.textContent.trim())
+				);
+				if (id === 1) {
+					check(
+						!buttons.includes('Drive'),
+						`${tag}: no engine data, so the band has no Drive view`,
+						buttons.join(', ')
+					);
+					continue;
+				}
+				check(buttons.includes('Drive'), `${tag}: the band has the Drive view`, buttons.join(', '));
 				await view(page, 'Drive');
 				await page.waitForSelector('.map-dock .dc svg', { timeout: 45000 });
 				const labels = await page.$$eval('.map-dock .dc text.lab', (ts) =>
 					ts.map((t) => t.childNodes[0].textContent.trim())
 				);
 				check(
-					id === 1 ? labels.join(',') === 'Speed' : labels[0] === 'Speed' && labels.length > 1,
-					`${tag}: the Drive view shows ${id === 1 ? 'the speed row alone' : 'speed and engine rows'}`,
+					labels[0] === 'Speed' && labels.length > 1,
+					`${tag}: the Drive view shows speed and engine rows`,
 					labels.join(', ')
 				);
 
@@ -246,7 +268,7 @@ ui.run(async ({ page, check, base, token }) => {
 	// run is under 17 h), so /extent's answer is widened by 25 h here and
 	// the client rule is what is checked.
 	await page.setViewport(VIEWPORTS[0][1]);
-	const d = await ui.newestDrive(page, ui.DEVICE_IDS[0]);
+	const d = await ui.newestDrive(page, 30);
 	if (!check(!!d, 'over 24 h: a drive to widen')) return;
 	await page.setRequestInterception(true);
 	page.on('request', async (req) => {
@@ -261,7 +283,7 @@ ui.run(async ({ page, check, base, token }) => {
 		waitUntil: 'networkidle2'
 	});
 	await page.waitForSelector('.map-dock .dock-bar', { timeout: 45000 });
-	await ui.sleep(1500);
+	await ui.sleep(2500);
 	const buttons = await page.$$eval('.map-dock .dock-bar button', (bs) =>
 		bs.map((b) => b.textContent.trim())
 	);

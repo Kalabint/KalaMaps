@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nearestIndex } from '$lib/components/stats/DriveChart.svelte';
+import { nearestIndex, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
 
 // A trip's point times, epoch ms: 1 Hz, then a 100 s stop, then a 10 min gap.
 const T0 = Date.parse('2026-11-14T18:59:30.010Z');
@@ -33,5 +33,22 @@ describe('nearestIndex: the trip point for a chart time', () => {
 		expect(nearestIndex(times, T0 + 400_000)).toBe(-1);
 		expect(nearestIndex(times, T0 + 400_000, Infinity)).toBe(3);
 		expect(nearestIndex([], T0)).toBe(-1);
+	});
+});
+
+describe('hasEngineRows: a drive view needs an engine channel', () => {
+	it('speed alone, or a failed request, has none', () => {
+		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20] })).toBe(false);
+		expect(hasEngineRows(null)).toBe(false);
+		expect(hasEngineRows(undefined)).toBe(false);
+	});
+
+	it('an engine channel with no value does not count', () => {
+		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20], rpm: [null, null] })).toBe(false);
+	});
+
+	it('any engine channel with a value does', () => {
+		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20], volts: [null, 12.4] })).toBe(true);
+		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20], rpm: [900, 1200] })).toBe(true);
 	});
 });
