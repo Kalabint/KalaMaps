@@ -86,8 +86,12 @@ async function baseline(page, check) {
 	const tail = await page.evaluate(async () => {
 		const m = window.__kalaMap;
 		m.addLayer({ id: 'km-test-tool', type: 'background', paint: { 'background-opacity': 0 } });
-		await new Promise((r) => setTimeout(r, 1000));
-		const order = typeof m.getLayersOrder === 'function' ? m.getLayersOrder() : [...m.style._order];
+		// deck moves its group on the next styledata, which needs a render frame:
+		// under load that is 0.2 s to over 1 s. Poll until it has moved.
+		const read = () => (typeof m.getLayersOrder === 'function' ? m.getLayersOrder() : [...m.style._order]);
+		for (let i = 0; i < 100 && read().at(-1) !== 'deck-layer-group-last'; i++)
+			await new Promise((r) => setTimeout(r, 100));
+		const order = read();
 		m.removeLayer('km-test-tool');
 		return order.slice(-2);
 	});
