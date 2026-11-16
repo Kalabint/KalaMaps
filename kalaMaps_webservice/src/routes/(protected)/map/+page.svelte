@@ -19,7 +19,6 @@
 	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
 	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
 	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
-	import TravelTimeOverlay from '$lib/components/stats/TravelTimeOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -47,7 +46,16 @@
 		type HeatTier,
 		type HeatTuning
 	} from '$lib/utils/heatLayer';
-	import { mountTraffic, type Traffic, type TrafficState } from '$lib/utils/trafficLayer';
+	import {
+		legendMax,
+		legendMeasure,
+		mountTraffic,
+		TURBO_GRADIENT,
+		type Traffic,
+		type TrafficState
+	} from '$lib/utils/trafficLayer';
+	import { accelThresh, colorMode } from '$lib/stores/h3HeatmapStore';
+	import { heatScale } from '$lib/utils/heatColor';
 	import {
 		mountTravelTime,
 		type TravelTime,
@@ -279,6 +287,12 @@
 			icon: 'local_fire_department',
 			buildings3d: false,
 			dim: heatSettings.dim,
+			legend: {
+				measure: 'Tracks per pixel',
+				gradient: heatScale(heatSettings.ramp),
+				minLabel: '1',
+				maxLabel: 'most'
+			},
 			controls: heatControls,
 			onmapready: (m) => {
 				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));
@@ -296,6 +310,12 @@
 			icon: 'grid_on',
 			buildings3d: false,
 			layerConfigs: trafficLayers,
+			legend: {
+				measure: legendMeasure($colorMode),
+				gradient: TURBO_GRADIENT,
+				minLabel: '0',
+				maxLabel: legendMax($colorMode, $accelThresh)
+			},
 			controls: trafficControls,
 			overlay: trafficOverlay,
 			onmapready: (m) => {
@@ -321,7 +341,16 @@
 			mode: 'travelTime',
 			layerConfigs: travelLayers,
 			controls: travelControls,
-			overlay: travelOverlay,
+			legend:
+				travelState?.stats && travelState.stats.cellCount > 0
+					? {
+							measure: 'Travel time (minutes)',
+							gradient: TURBO_GRADIENT,
+							minLabel: '0 min',
+							maxLabel: `${travelState.minutes} min`,
+							hint: 'H3 res-10 flood fill (~114 m cells). Only expands into cells with historical GPS data, no data = wall.'
+						}
+					: null,
 			onmapready: (m) => {
 				const t = mountTravelTime(
 					m,
@@ -392,10 +421,6 @@
 
 {#snippet travelControls()}
 	<TravelTimeControls bind:budget={travelMinutes} view={travelState} />
-{/snippet}
-
-{#snippet travelOverlay()}
-	{#if travelState}<TravelTimeOverlay view={travelState} />{/if}
 {/snippet}
 
 <style>

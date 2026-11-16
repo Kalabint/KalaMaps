@@ -1,6 +1,7 @@
 <script module lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { MapMode } from '$lib/stores/ui';
+	import type { LegendSpec } from '$lib/utils/mapLegend';
 
 	/**
 	 * One overlay a page offers over the map: what a page hands MapWorkspace for
@@ -37,7 +38,13 @@
 		buildings3d?: boolean;
 		/** Shown under its row in the Layers panel while it is on. */
 		controls?: Snippet;
-		/** Drawn over the map while it is on: a legend, cards. */
+		/**
+		 * Its colour scale, as data (mapLegend.ts): put on the map while the tool is
+		 * on and taken off when it is not. Null while there is nothing to read the
+		 * scale against; a changing one just returns a new spec.
+		 */
+		legend?: Pick<LegendSpec, 'measure' | 'gradient' | 'minLabel' | 'maxLabel' | 'hint'> | null;
+		/** Drawn over the map while it is on: cards. */
 		overlay?: Snippet;
 	};
 </script>
@@ -153,7 +160,9 @@
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { get } from 'svelte/store';
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
+	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	type MapLike = maplibregl.Map;
@@ -372,6 +381,34 @@
 			.map((c) => ($mapClickHeld ? { ...c, pickable: false } : c))
 	);
 	let pick = $derived(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)));
+
+	// The enabled tools' colour scales on the map (mapLegend.ts), in the panel's order.
+	const legendHandles = new Map<string, LegendHandle>();
+	$effect(() => {
+		const want = new Map(
+			enabledTools.flatMap((t, i) =>
+				t.legend
+					? [[t.name, { ...t.legend, id: t.name, title: t.label, icon: t.icon, order: i }] as const]
+					: []
+			)
+		);
+		untrack(() => {
+			for (const [id, h] of legendHandles)
+				if (!want.has(id)) {
+					h.remove();
+					legendHandles.delete(id);
+				}
+			for (const [id, spec] of want) {
+				const h = legendHandles.get(id);
+				if (h) h.update(spec);
+				else legendHandles.set(id, addLegend(spec));
+			}
+		});
+	});
+	onDestroy(() => {
+		for (const h of legendHandles.values()) h.remove();
+		legendHandles.clear();
+	});
 
 	// The map's one darkening: the darkest request of the enabled tools.
 	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
@@ -809,6 +846,7 @@
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
+		<MapLegendStack />
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
