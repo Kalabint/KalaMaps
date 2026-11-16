@@ -74,6 +74,73 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 
 /**
+ * Two fingers on the speed chart (CDP touch events): moving apart shrinks the km
+ * window around their midpoint, moving together widens it, a double tap resets.
+ */
+async function pinchCheck(page, tag, check) {
+	const cdp = await page.createCDPSession();
+	const c = await page.$eval('.map-dock .flyby canvas', (e) => {
+		e.scrollIntoView({ block: 'center' });
+		const r = e.getBoundingClientRect();
+		return { left: r.left, top: r.top, width: r.width, height: r.height };
+	});
+	// Near the chart's top: a toast can sit over its middle.
+	const y = c.top + 15;
+	const mid = c.left + c.width * 0.5;
+	const span = async () => {
+		const v = await page.$eval('.map-dock .flyby canvas', (e) => e.dataset.viewKm ?? null);
+		if (!v) return null;
+		const [a, b] = v.split(',').map(Number);
+		return { a, b, w: b - a };
+	};
+	const touch = (type, xs) =>
+		cdp.send('Input.dispatchTouchEvent', {
+			type,
+			touchPoints: xs.map((x, id) => ({ x, y, id }))
+		});
+	const spread = async (from, to) => {
+		await touch('touchStart', [mid - from, mid + from]);
+		for (let i = 1; i <= 10; i++) {
+			const h = from + ((to - from) * i) / 10;
+			await touch('touchMove', [mid - h, mid + h]);
+			await ui.sleep(20);
+		}
+		await touch('touchEnd', []);
+		await ui.sleep(300);
+	};
+	const before = await span();
+	await spread(20, 80);
+	const zin = await span();
+	check(
+		!!zin && (!before || zin.w < before.w * 0.5),
+		`${tag}: pinching out on the speed chart shrinks its km window`,
+		`${before ? before.w.toFixed(2) : 'whole route'} -> ${zin ? zin.w.toFixed(2) : 'whole route'} km`
+	);
+	if (zin) {
+		const centre = (zin.a + zin.b) / 2;
+		await spread(80, 20);
+		const zout = await span();
+		check(
+			!zout || zout.w > zin.w * 1.5,
+			`${tag}: pinching in again widens it`,
+			`${zin.w.toFixed(2)} -> ${zout ? zout.w.toFixed(2) : 'whole route'} km`
+		);
+		void centre;
+	}
+	await spread(20, 80);
+	const tap = async () => {
+		await touch('touchStart', [mid]);
+		await touch('touchEnd', []);
+		await ui.sleep(60);
+	};
+	await tap();
+	await tap();
+	await ui.sleep(300);
+	check(!(await span()), `${tag}: a double tap shows the whole route again`);
+	await cdp.detach();
+}
+
+/**
  * The speed chart's hover tip on the canvas: a "cursor" row (the heatmap bucket
  * under the pointer's height, with this position's history) and a "drive" row
  * (the white line's value at that km). The drive row must match the drive's own
@@ -218,10 +285,9 @@ ui.run(async ({ page, check, base, token }) => {
 						`${tag}: no engine data, so the band has no Drive view`,
 						buttons.join(', ')
 					);
-					if (!phone) {
-						await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
-						await speedChartReadout(page, series, tag, check);
-					}
+					await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
+					if (!phone) await speedChartReadout(page, series, tag, check);
+					else await pinchCheck(page, tag, check);
 					continue;
 				}
 				check(buttons.includes('Drive'), `${tag}: the band has the Drive view`, buttons.join(', '));

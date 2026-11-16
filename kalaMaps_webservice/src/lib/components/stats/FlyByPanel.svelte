@@ -535,6 +535,13 @@
 
 	function onMove(e: PointerEvent) {
 		if (!canvas || !corridor) return;
+		if (touches.has(e.pointerId)) {
+			touches.set(e.pointerId, e.clientX);
+			if (pinch) {
+				pinchStep();
+				return;
+			}
+		}
 		const r = canvas.getBoundingClientRect();
 		const pw = r.width - ML - MR;
 		if (drag) {
@@ -592,17 +599,45 @@
 			view = clampView(view[0] + dkm, view[1] + dkm);
 			return;
 		}
-		const f = Math.exp(e.deltaY * 0.0015);
+		zoomBy(Math.exp(e.deltaY * 0.0015), e.clientX);
+	}
+
+	/** Scale the km window by `f` (<1 zooms in) around the km under `clientX`; a followed device scales the followed span instead. */
+	function zoomBy(f: number, clientX: number) {
+		if (!canvas || !corridor || routeKm <= 0) return;
 		if (positionKm != null) {
 			followSpanKm = Math.max(MIN_SPAN_KM, Math.min(routeKm, followSpanKm * f));
 			return;
 		}
 		const r = canvas.getBoundingClientRect();
-		const u = Math.max(0, Math.min(1, (e.clientX - r.left - ML) / (r.width - ML - MR)));
+		const u = Math.max(0, Math.min(1, (clientX - r.left - ML) / (r.width - ML - MR)));
 		const [a, b] = view ?? [km0, km1];
 		const at = a + u * (b - a);
 		const span = Math.max(MIN_SPAN_KM, Math.min(routeKm, (b - a) * f));
 		view = clampView(at - u * span, at - u * span + span);
+	}
+
+	// Two touches: the distance between them scales the window around their
+	// midpoint, the midpoint's drift pans it. Applied per move, so the km under
+	// the fingers stays under the fingers.
+	const touches = new Map<number, number>();
+	let pinch: { d: number; x: number } | null = null;
+	let lastTap = { t: 0, x: 0, y: 0 };
+
+	function pinchStep() {
+		if (!canvas || !pinch || touches.size < 2) return;
+		const [p, q] = [...touches.values()];
+		const d = Math.abs(p - q);
+		const x = (p + q) / 2;
+		if (pinch.d > 0 && d > 0) {
+			if (view && positionKm == null) {
+				const w = canvas.getBoundingClientRect().width - ML - MR;
+				const dkm = -((x - pinch.x) / w) * (view[1] - view[0]);
+				view = clampView(view[0] + dkm, view[1] + dkm);
+			}
+			zoomBy(pinch.d / d, x);
+		}
+		pinch = { d, x };
 	}
 
 	let scrubbing = false;
@@ -663,7 +698,9 @@
 		edgeRaf = requestAnimationFrame(edgeFrame);
 	}
 
-	function endPointer() {
+	function endPointer(e?: PointerEvent) {
+		if (e) touches.delete(e.pointerId);
+		if (touches.size < 2) pinch = null;
 		drag = null;
 		scrubbing = false;
 		edgeLast = 0;
@@ -681,6 +718,24 @@
 	}
 
 	function onDown(e: PointerEvent) {
+		if (e.pointerType === 'touch') {
+			touches.set(e.pointerId, e.clientX);
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+			if (touches.size === 2) {
+				const [p, q] = [...touches.values()];
+				pinch = { d: Math.abs(p - q), x: (p + q) / 2 };
+				drag = null;
+				scrubbing = false;
+				hoverKm = null;
+				return;
+			}
+			if (touches.size > 2) return;
+			const now = e.timeStamp;
+			if (now - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+				view = null;
+				lastTap.t = 0;
+			} else lastTap = { t: now, x: e.clientX, y: e.clientY };
+		}
 		if (onpick && !e.shiftKey) {
 			const km = kmAt(e);
 			if (km == null) return;
@@ -779,6 +834,7 @@
 		bind:this={canvas}
 		style={fill ? '' : `height: ${height}px`}
 		class:zoomed={view !== null}
+		data-view-km={view ? `${view[0]},${view[1]}` : null}
 		class:dragging={drag !== null}
 		on:pointermove={onMove}
 		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
