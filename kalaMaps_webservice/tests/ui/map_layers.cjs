@@ -7,6 +7,7 @@
 // that has happened.
 // Usage: node tests/ui/map_layers.cjs [base]            check
 //        node tests/ui/map_layers.cjs --record [base]   rewrite the baseline
+//        KM_ONLY=legends [KM_SHOTS=dir] node tests/ui/map_layers.cjs [base]   the legend stack alone
 const fs = require('fs');
 const path = require('path');
 
@@ -586,11 +587,11 @@ async function heatQuietWhenOff(page, check, id) {
 	await page.click(boxOf(HEAT));
 	await page.waitForSelector('.heat-controls');
 	const ctl = await page.evaluate(() => ({
-		scale: !!document.querySelector('.heat-controls .legend-bar'),
+		scale: !!document.querySelector('[data-legend="heat"] .lg-bar'),
 		loading: !!document.querySelector('.heat-controls .status-row'),
 		tuning: !!document.querySelector('.lp-ctl .lh')
 	}));
-	check(ctl.scale && ctl.loading && !ctl.tuning, `device ${id}: Heatmap controls: colour scale and loading line, no tuning`, JSON.stringify(ctl));
+	check(ctl.scale && ctl.loading && !ctl.tuning, `device ${id}: Heatmap: colour scale in the map's legend stack, loading line in its controls, no tuning`, JSON.stringify(ctl));
 }
 
 /** A coverage-off device is sent by no overlay and no tile request, shown or not; select-none leaves no device in any URL. */
@@ -928,6 +929,113 @@ async function travelTime(page, check, id) {
 	page.off('request', onRequest);
 }
 
+/** In the page: the legend stack's cards (layer, title text, box) and the bottom menu's top edge. */
+function legendState() {
+	const menu = [...document.querySelectorAll('.bottom-menu')]
+		.map((e) => e.getBoundingClientRect())
+		.find((r) => r.height > 0);
+	return {
+		cards: [...document.querySelectorAll('[data-testid="legend-stack"] .map-legend')].map((e) => ({
+			layer: e.dataset.legend,
+			labels: e.querySelector('.lg-labels').textContent.replace(/\s+/g, ' ').trim(),
+			title: e.querySelector('.lg-title').textContent.replace(/\s+/g, ' ').trim(),
+			box: e.getBoundingClientRect().toJSON(),
+			events: getComputedStyle(e.parentElement).pointerEvents
+		})),
+		menuTop: menu ? menu.top : innerHeight
+	};
+}
+
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+/** The map's one legend stack: a titled card per colour scale that is on, none overlapping, above the bottom menu on a phone. */
+async function legendStack(page, check, id, where) {
+	const tag = `device ${id}, ${where}`;
+	const ON = [
+		['heat', 'Heatmap', 'Tracks per pixel'],
+		['traffic', 'Traffic map', 'Speed P50 (km/h)'],
+		['travel', 'Travel-time', 'Travel time (minutes)']
+	];
+	if (!(await openAtDrive(page, check, id, 'tracks,heat,traffic,travel'))) return;
+	await sleep(1500);
+	const at = await page.evaluate(emptyMapPoint);
+	if (!check(!!at, `${tag}: an empty map point to click for Travel-time`)) return;
+	await page.mouse.click(at.x, at.y);
+	await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, TRAVEL.cells).catch(() => {});
+	await page.waitForSelector('[data-legend="travel"]', { timeout: 10000 }).catch(() => {});
+	let st = await page.evaluate(legendState);
+	check(
+		st.cards.map((c) => c.layer).join() === 'heat,traffic,travel',
+		`${tag}: one legend per enabled layer, in Layers-panel order`,
+		st.cards.map((c) => c.layer).join()
+	);
+	for (const [name, label, what] of ON) {
+		const c = st.cards.find((x) => x.layer === name);
+		check(!!c && c.title.includes(label) && c.title.includes(what), `${tag}: ${label} legend is titled with its layer and what it measures`, c?.title ?? 'missing');
+	}
+	const pairs = [];
+	for (let i = 0; i < st.cards.length; i++)
+		for (let j = i + 1; j < st.cards.length; j++)
+			if (overlaps(st.cards[i].box, st.cards[j].box)) pairs.push(`${st.cards[i].layer}/${st.cards[j].layer}`);
+	check(pairs.length === 0, `${tag}: legend boxes do not overlap each other`, pairs.join() || st.cards.map((c) => `${c.layer} ${Math.round(c.box.top)}-${Math.round(c.box.bottom)}`).join(' '));
+	check(st.cards.every((c) => c.events === 'none'), `${tag}: the legend stack is click-through`);
+	const low = Math.max(...st.cards.map((c) => c.box.bottom));
+	// Desktop has no bottom menu: its legends sit 64 px up, clear of the sidebar column (MapShell's rule).
+	if (where === 'phone')
+		check(low <= st.menuTop, `${tag}: legends end above the bottom menu`, `lowest edge ${Math.round(low)} px, menu top ${Math.round(st.menuTop)} px`);
+	if (process.env.KM_SHOTS) await page.screenshot({ path: path.join(process.env.KM_SHOTS, `legends-${where}.png`) });
+
+	// Panel open: the legends stay, and the heat bar is not in its controls any more.
+	await openLayersPanel(page);
+	await sleep(500);
+	const open = await page.evaluate(legendState);
+	check(open.cards.length === 3, `${tag}: the legends stay with the Layers panel open`, `${open.cards.length}`);
+	// The colour mode renames the Traffic legend.
+	const titles = [];
+	const maxes = [];
+	for (const mode of ['Braking', 'Density']) {
+		await page.evaluate((m) => [...document.querySelectorAll('.traffic-controls button')].find((b) => b.textContent.trim() === m)?.click(), mode);
+		await sleep(600);
+		const c = (await page.evaluate(legendState)).cards.find((x) => x.layer === 'traffic');
+		titles.push(c?.title ?? '');
+		maxes.push(c?.labels ?? '');
+	}
+	check(
+		titles[0].includes('Traffic map') && titles[0].includes('Braking') && titles[1].includes('Density') && titles[0] !== titles[1],
+		`${tag}: switching the Traffic map's colour mode renames its legend`,
+		titles.join(' | ')
+	);
+	check(maxes[0] !== maxes[1] && maxes[1].includes('1000+'), `${tag}: the Traffic legend's labels follow the colour mode`, maxes.join(' | '));
+
+	// Unticking a layer takes its legend off and leaves the others; ticking it brings it back.
+	const ids = async () => (await page.evaluate(legendState)).cards.map((c) => c.layer).join();
+	for (const [name, label] of [['heat', 'Heatmap'], ['traffic', 'Traffic map'], ['travel', 'Travel-time']]) {
+		await page.$eval(boxOf({ name }), (e) => e.scrollIntoView({ block: 'center' }));
+		await page.click(boxOf({ name }));
+		// The fade runs on frames, and a frame can take over a second here.
+		await page.waitForFunction((n) => !document.querySelector(`[data-legend="${n}"]`), { timeout: 8000 }, name).catch(() => {});
+		const rest = ['heat', 'traffic', 'travel'].filter((n) => n !== name).join();
+		const off = await ids();
+		check(off === rest, `${tag}: ${label} unticked, its legend is gone and the others stay`, off);
+		await page.$eval(boxOf({ name }), (e) => e.scrollIntoView({ block: 'center' }));
+		await page.click(boxOf({ name }));
+		await sleep(FADE_MS + 400);
+		if (name === 'travel') {
+			// Its cells went with the mode: a click on the empty map brings them, and the legend with them.
+			// On a phone the open panel covers the map: close it for the click, then open it again.
+			const closed = !(await page.evaluate(emptyMapPoint));
+			if (closed) await page.click('[aria-label="Toggle layers"]');
+			await sleep(600);
+			const pt = await page.evaluate(emptyMapPoint);
+			if (pt) await page.mouse.click(pt.x, pt.y);
+			await page.waitForSelector('[data-legend="travel"]', { timeout: 60000 }).catch(() => {});
+			if (closed) await openLayersPanel(page);
+		}
+		const back = await ids();
+		check(back.split(',').includes(name) && back.split(',').length === 3, `${tag}: ${label} ticked again, its legend is back`, back);
+	}
+}
+
 /** The live trail is the last of deck's layers, over the cloud, a tool's cells and a point route (the standing rule: live on top). */
 async function liveOnTop(page, check, id) {
 	const d = await newestDrive(page, id);
@@ -958,8 +1066,17 @@ async function routeGone(page, check, t) {
 	check(!listed, `${t.label} is not in the Statistics list`);
 }
 
+/** Desktop, then a phone, the legend stack with all three scales on. */
+async function legends(page, check) {
+	await legendStack(page, check, DEVICE_IDS[0], 'desktop');
+	await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+	await legendStack(page, check, DEVICE_IDS[0], 'phone');
+	await page.setViewport({ width: 1440, height: 900 });
+}
+
 run(async ({ page, check }) => {
 	if (RECORD) return record(page, check);
+	if (process.env.KM_ONLY === 'legends') return legends(page, check);
 	await baseline(page, check);
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
@@ -972,6 +1089,7 @@ run(async ({ page, check }) => {
 	for (const id of DEVICE_IDS) await cellClick(page, check, id);
 	for (const id of DEVICE_IDS) await trafficQuick(page, check, id);
 	for (const id of DEVICE_IDS) await travelTime(page, check, id);
+	await legends(page, check);
 	await darkness(page, check);
 	await disabledNeverSent(page, check);
 	for (const t of [...OVERLAYS, TRAVEL]) await routeGone(page, check, t);

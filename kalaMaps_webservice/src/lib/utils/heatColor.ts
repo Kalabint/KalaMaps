@@ -357,3 +357,16 @@ export function colorize(
 	}
 	return { rgba, pixels, maxCount: maxBin / BINS_PER_LINE };
 }
+
+/** The ramp from its first step (one track) to the top (the neighbourhood's most), as a CSS gradient, as drawn. */
+export function heatScale(ramp: Ramp): string {
+	const n = 9;
+	const q = Float32Array.from({ length: n }, (_, i) => 4 + (i * 1016) / (n - 1));
+	const c = colorizeIndex(q, ramp);
+	const stops = Array.from(
+		{ length: n },
+		(_, i) =>
+			`rgba(${c[i * 4]}, ${c[i * 4 + 1]}, ${c[i * 4 + 2]}, ${(c[i * 4 + 3] / 255).toFixed(2)})`
+	);
+	return `linear-gradient(to right, ${stops.join(', ')})`;
+}

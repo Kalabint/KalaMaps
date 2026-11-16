@@ -1,11 +1,11 @@
 <!--
-  The Heatmap overlay's controls: its colour scale, the block loading line and,
+  The Heatmap overlay's controls: the block loading line and,
   under `vite dev` only, the tuning and debug panel (filter, raster, per-zoom
   table, cache and timing stats). Every line keeps its height, so one coming,
   going or wrapping does not move the panel.
 -->
 <script lang="ts">
-	import { RAMPS, colorizeIndex } from '$lib/utils/heatColor';
+	import { RAMPS } from '$lib/utils/heatColor';
 	import {
 		HEAT_ANCHORS,
 		HEAT_TUNING,
@@ -19,18 +19,6 @@
 		status = null
 	}: { settings: HeatTuning; status?: HeatStatus | null } = $props();
 
-	/** The ramp from its first step (one track) to the top (the neighbourhood's most), as drawn. */
-	let scale = $derived.by(() => {
-		const n = 9;
-		const q = Float32Array.from({ length: n }, (_, i) => 4 + (i * 1016) / (n - 1));
-		const c = colorizeIndex(q, settings.ramp);
-		const stops = Array.from(
-			{ length: n },
-			(_, i) =>
-				`rgba(${c[i * 4]}, ${c[i * 4 + 1]}, ${c[i * 4 + 2]}, ${(c[i * 4 + 3] / 255).toFixed(2)})`
-		);
-		return `linear-gradient(to right, ${stops.join(', ')})`;
-	});
 	let pending = $derived(status ? status.loading + status.queued : 0);
 </script>
 
@@ -49,8 +37,6 @@
 {/snippet}
 
 <div class="heat-controls">
-	<div class="legend-bar" style:background={scale}></div>
-	<div class="legend-labels"><span>1</span><span>most</span></div>
 	<div class="status-row" class:idle={pending === 0}>Loading {pending} blocks</div>
 	<span class="fhint">Heat is how many of your tracks cross each pixel.</span>
 </div>
@@ -124,16 +110,6 @@
 		gap: 4px;
 		color: #ddd;
 		font-size: 12px;
-	}
-	.legend-bar {
-		height: 10px;
-		border-radius: 3px;
-	}
-	.legend-labels {
-		display: flex;
-		justify-content: space-between;
-		font-size: 10px;
-		color: #999;
 	}
 	.status-row {
 		font-size: 12px;
