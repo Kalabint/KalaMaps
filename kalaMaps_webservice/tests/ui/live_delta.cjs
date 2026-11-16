@@ -101,6 +101,16 @@ ui.run(async ({ page, check, base }) => {
 			timeout: 60000
 		});
 		await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });
+		const first = await page.evaluate(readState);
+		check(
+			/waiting for the first fix$/.test(first.status) &&
+				!first.state &&
+				!first.delta &&
+				!first.speed &&
+				!first.accel,
+			`${tag}: before the first fix it waits and says nothing about the travel`,
+			first.status
+		);
 		const t0 = Date.now();
 		const fed = await ui.feedLive(page, fixes.slice(0, cutAt(fixes) + 1), { speedup: SPEEDUP });
 		// The last rebuild and prediction settle.

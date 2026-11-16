@@ -59,6 +59,8 @@
 	}
 	export let data: PageData;
 
+	/** buildCorridorState's error for under MIN_CORRIDOR_KM of track. */
+	const NO_TRACK = 'not enough track yet';
 	/** Seconds the predicted path reaches ahead (fuposta's maximum). */
 	const HORIZON_S = 300;
 
@@ -182,13 +184,15 @@
 		moving && $fly.corridor && $fly.accelEdges
 			? accelHere(cells, $fly.accelEdges, $fly.positionKm, accelLatest?.a ?? null)
 			: null;
+	/** Not on a drive, by driveState: it needs a corridor, whose trail it reads. */
+	$: standing = $followDevice !== null && !!$fly.corridor && !moving;
 	/**
-	 * Not on a drive: standing by driveState, or too little track for a corridor
-	 * (under MIN_CORRIDOR_KM of trail and prediction, which is no drive either).
+	 * No corridor yet: no fix, or too little track for one (the engine's 'not enough
+	 * track yet', under MIN_CORRIDOR_KM of trail and prediction). Nothing is known
+	 * about the travel then, so nothing is said about it.
 	 */
-	$: standing =
-		$followDevice !== null &&
-		((!!$fly.corridor && !moving) || $fly.error === 'not enough track yet');
+	$: waiting = $followDevice !== null && !$fly.corridor && (!$fly.error || $fly.error === NO_TRACK);
+	$: hasFix = $followDevice !== null && !!$LiveData.positions?.[$followDevice];
 	/** Since when; a device that never left in the trail has stood at least as long as the trail. */
 	$: standingSince =
 		drive.arriveT === null || !trail.length
@@ -200,7 +204,7 @@
 		? `last travel ${Math.abs(Math.round(lastDrive.deltaS))} s ${gainLoss(lastDrive.deltaS)} over ${lastDrive.km.toFixed(1)} km, ${lastDrive.km > 0 ? Math.round((100 * lastDrive.pricedKm) / lastDrive.km) : 0} % priced`
 		: trail.length
 			? `no travel in the last ${Math.round((trail[trail.length - 1].t - trail[0].t) / 60000)} min`
-			: 'no travel in view';
+			: '';
 	$: hourShare = cells.length ? cells.filter((c) => c.hour).length / cells.length : 0;
 	$: fixHour = lastFix ? new Date(lastFix.t).getUTCHours() : null;
 
@@ -383,10 +387,12 @@
 			<span class="dev">{liveLabel} · live</span>
 			{#if standing}
 				<span class="muted">no travel now: no delta, prediction or verdict</span>
+			{:else if waiting}
+				<span class="muted"
+					>{hasFix ? 'waiting for enough track' : 'waiting for the first fix'}</span
+				>
 			{:else if $fly.error}
 				<span class="err">{$fly.error}</span>
-			{:else if !$fly.corridor}
-				<span class="muted">Waiting for fixes…</span>
 			{:else}
 				<span class="muted"
 					>{$fly.cellsMatched} of {$fly.cellsTotal} cells with history · time of day {fixHour !==
