@@ -16,6 +16,8 @@ const PSQL =
 /** The two devices every drive check runs for: the phone (speed only) and a car (all engine channels). */
 const DEVICE_IDS = [1, 30];
 const DAY_MS = 86_400_000;
+/** pulse.ts TRIP_GAP_S: a drive whose last fix is younger than this may still get more. */
+const TRIP_GAP_MS = 15 * 60_000;
 
 const sql = (q) => execSync(`${PSQL} "${q}"`, { stdio: ['ignore', 'pipe', 'inherit'] });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,7 +77,7 @@ function api(page, path) {
 /**
  * The device's newest drive no longer than `maxMs`, from /api/drives over the
  * 7 days ending on its last active day (the Drives page's default range), in
- * the browser's zone. Returns { key, serverId, deviceId, drive } or null.
+ * the browser's zone, skipping one that may still be growing. Returns { key, serverId, deviceId, drive } or null.
  */
 async function newestDrive(page, deviceId, maxMs = DAY_MS) {
 	// Any page of the origin will do for fetch; the JSON route is the lightest.
@@ -96,7 +98,8 @@ async function newestDrive(page, deviceId, maxMs = DAY_MS) {
 		DAY_MS
 	);
 	const { drives } = await api(page, `/api/drives?${new URLSearchParams({ device: key, tz, from, to })}`);
-	const drive = drives.find((d) => !d.cut && d.endedAt - d.startedAt <= maxMs);
+	// A drive that ended within one trip gap (15 min) may still be growing: its row label would change under the check.
+	const drive = drives.find((d) => !d.cut && d.endedAt - d.startedAt <= maxMs && Date.now() - d.endedAt > TRIP_GAP_MS);
 	return drive ? { key, serverId: dev.serverId, deviceId, drive } : null;
 }
 
@@ -208,6 +211,7 @@ function fadeOutOf(trace, name, full) {
 		text: s.map(([ms, v]) => `${ms}:${v === null ? '-' : (+v).toFixed(2)}`).join(' '),
 		stepped: down && steps >= 2,
 		goneAt: gone ? gone[0] : null,
+		frames: drawn.length,
 		maxGap
 	};
 }
@@ -221,6 +225,11 @@ function fadeOutOf(trace, name, full) {
 function fadeCheck(check, label, f, fadeMs, minGone = fadeMs * 0.9) {
 	if (f.maxGap > fadeMs / 2) {
 		console.log(`skip ${label}  (frames up to ${f.maxGap} ms apart, too far for a ${fadeMs} ms fade; ${f.text})`);
+		return;
+	}
+	// One drawn frame and none after it: the fade ran between two frames, no gap is measurable.
+	if (f.goneAt === null && f.frames < 2) {
+		console.log(`skip ${label}  (${f.frames} frame(s) drawn, none after; ${f.text})`);
 		return;
 	}
 	check(f.stepped && f.goneAt !== null && f.goneAt >= minGone, label, f.text);

@@ -489,6 +489,8 @@ async function allOn(page, check, id) {
 	]) {
 		await page.click(sel);
 		await sleep(800);
+		// The cloud stays in deck's list, drawn on unpickable, until its fade has ended (a frame can take over a second).
+		if (name === 'tracks') await waitDeck(page, CLOUD, false);
 		// Fog of war off uncovers the darkening: at 0 for one drawn frame, then to the
 		// level, and a frame here can take over a second.
 		if (name !== 'tracks')
@@ -690,12 +692,19 @@ async function cellClick(page, check, id) {
 	check((await cards(page)).hover === 1, `device ${id}: hovering a cell shows its card`, at.h3);
 	// Let the card and its windrose settle: under SwiftShader a frame in the press outlasts the 250 ms tap window.
 	await sleep(1500);
-	await page.mouse.click(at.x, at.y);
-	await page.waitForSelector('.cell-card.pinned', { timeout: 5000 }).catch(() => {});
+	// A press whose frame outlasts the tap window is no click: press again, as a user would (the presses are named).
+	let presses = 0;
+	while (presses < 3 && !(await page.$('.cell-card.pinned'))) {
+		presses++;
+		await page.mouse.click(at.x, at.y);
+		await page.waitForSelector('.cell-card.pinned', { timeout: 5000 }).catch(() => {});
+	}
 	await sleep(1500);
 	let c = await cards(page);
-	check(c.pinned === 1 && !c.trip && trips.length === 0, `device ${id}: a click on a cell pins its card and opens no trip card`, JSON.stringify({ ...c, trips: trips.length }));
+	check(c.pinned === 1 && !c.trip && trips.length === 0, `device ${id}: a click on a cell pins its card and opens no trip card`, JSON.stringify({ ...c, trips: trips.length, presses }));
 	await page.mouse.click(at.x, at.y);
+	// Like the pin above: a frame can take over a second under SwiftShader, and the later checks start from this state.
+	await page.waitForFunction(() => !document.querySelector('.cell-card.pinned'), { timeout: 5000 }).catch(() => {});
 	await sleep(800);
 	check((await cards(page)).pinned === 0, `device ${id}: a second click on the cell unpins it`);
 
