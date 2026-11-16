@@ -6,7 +6,8 @@
 	import type { SimStatus } from '$lib/server/simEngine';
 
 	interface PageData {
-		devices: { id: number; name: string }[];
+		devices: { serverId: string; id: number; name: string }[];
+		serverNames: Record<string, string>;
 		simTables: string[];
 		initialStatus: SimStatus;
 	}
@@ -31,8 +32,10 @@
 	}
 
 	// ── Sim control API calls ─────────────────────────────────────────────────
-	async function postSim(body: object) {
-		const r = await fetch('/api/dev/sim/control', {
+	async function postSim(body: object, deviceIds?: string) {
+		// device_ids (serverId:deviceId CSV) narrows the start to the picked devices.
+		const q = deviceIds ? `?device_ids=${encodeURIComponent(deviceIds)}` : '';
+		const r = await fetch(`/api/dev/sim/control${q}`, {
 			method: 'POST',
 			credentials: 'include',
 			headers: { 'Content-Type': 'application/json' },
@@ -42,20 +45,24 @@
 	}
 
 	function handleStart(opts: {
+		deviceKeys: string[];
 		startServertime: Date;
 		table: string;
 		mode: 'time' | 'row';
 		rowsPerSec: number;
 		loop: boolean;
 	}) {
-		postSim({
-			action: 'start',
-			startServertime: opts.startServertime.toISOString(),
-			table: opts.table,
-			mode: opts.mode,
-			rowsPerSec: opts.rowsPerSec,
-			loop: opts.loop
-		});
+		postSim(
+			{
+				action: 'start',
+				startServertime: opts.startServertime.toISOString(),
+				table: opts.table,
+				mode: opts.mode,
+				rowsPerSec: opts.rowsPerSec,
+				loop: opts.loop
+			},
+			opts.deviceKeys.join(',')
+		);
 	}
 	const handleStop = () => postSim({ action: 'stop' });
 	const handleScrub = (deltaMs: number) => postSim({ action: 'scrub', deltaMs });
@@ -74,6 +81,7 @@
 
 	<SimControls
 		devices={data.devices}
+		serverNames={data.serverNames}
 		simTables={data.simTables}
 		{status}
 		onstart={handleStart}

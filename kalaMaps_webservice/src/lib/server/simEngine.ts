@@ -34,6 +34,8 @@ export interface SimStatus {
 	currentServertime: string | null;
 	startServertime: string | null;
 	deviceCount: number;
+	/** Device ids being replayed (bare ids: the source table is one Traccar's). */
+	deviceIds: number[];
 	table: SimTable | null;
 	mode: SimMode | null;
 	rowsPerSec: number | null;
@@ -209,6 +211,7 @@ class SimulationEngine {
 			currentServertime,
 			startServertime: this._startServertime?.toISOString() ?? null,
 			deviceCount: this._deviceIds.length,
+			deviceIds: [...this._deviceIds],
 			table: this._table,
 			mode: this._mode,
 			rowsPerSec: this._mode === 'row' ? this._rowsPerSec : null,

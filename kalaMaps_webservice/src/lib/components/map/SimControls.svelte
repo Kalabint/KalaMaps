@@ -1,14 +1,18 @@
 <script lang="ts">
 	import { DateInput } from 'date-picker-svelte';
 	import type { SimStatus, SimMode } from '$lib/server/simEngine';
+	import { deviceRefKey } from '$lib/deviceRef';
 
+	// (serverId, id) is the identity: device ids repeat across servers.
 	interface Device {
+		serverId: string;
 		id: number;
 		name: string;
 	}
 
 	let {
 		devices = [],
+		serverNames = {},
 		simTables = ['tc_positions'],
 		status = null,
 		onstart,
@@ -17,9 +21,11 @@
 		onrate
 	}: {
 		devices: Device[];
+		serverNames?: Record<string, string>;
 		simTables: string[];
 		status: SimStatus | null;
 		onstart: (opts: {
+			deviceKeys: string[];
 			startServertime: Date;
 			table: string;
 			mode: SimMode;
@@ -40,6 +46,25 @@
 	let mode = $state<SimMode>('time');
 	let rowsPerSec = $state<number>(5);
 	let loop = $state<boolean>(true);
+
+	// Picked devices as deviceRefKey strings ("serverId:deviceId").
+	const keyOf = (d: Device) => deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+	let picked = $state<string[]>([]);
+	const byServer = $derived.by(() => {
+		const m = new Map<string, Device[]>();
+		for (const d of devices) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
+		return [...m];
+	});
+	// The engine reports bare ids (its source is one Traccar's table), so an id
+	// shared by several servers names every authorised device that carries it.
+	const replaying = $derived(
+		(status?.deviceIds ?? [])
+			.map((id) => {
+				const names = devices.filter((d) => d.id === id).map((d) => d.name);
+				return names.length ? `${names.join(' / ')} (${id})` : String(id);
+			})
+			.join(', ')
+	);
 
 	const PRESETS = [
 		{ label: 'Midday', iso: '2026-01-01T12:00:00Z' },
@@ -77,7 +102,7 @@
 <div class="side-panel sim-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm">
 	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
 		Live Sim
-		<span class="device-badge">{devices.length} devices</span>
+		<span class="device-badge">{picked.length} of {devices.length} devices</span>
 	</h3>
 
 	<!-- Status (always visible) -->
@@ -92,6 +117,11 @@
 			</span>
 		{/if}
 	</div>
+	{#if running}
+		<div class="px-4 py-1 text-xs text-neutral-300 border-b border-neutral-600">
+			Replaying: {replaying}
+		</div>
+	{/if}
 
 	<!-- Config (always visible) -->
 	<div class="panel-section border-t border-neutral-600 px-4 py-2">
@@ -115,6 +145,24 @@
 				dynamicPositioning={true}
 			/>
 		</label>
+
+		<span class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Devices</span>
+		<div class="device-pick mb-3">
+			{#each byServer as [serverId, list] (serverId)}
+				<div class="text-xs text-neutral-400 mt-1">{serverNames[serverId] ?? serverId}</div>
+				{#each list as d (keyOf(d))}
+					<label class="flex items-center gap-2 text-sm cursor-pointer">
+						<input
+							type="checkbox"
+							value={keyOf(d)}
+							bind:group={picked}
+							style="accent-color:#5090ff"
+						/>
+						{d.name} <span class="text-neutral-500">({d.id})</span>
+					</label>
+				{/each}
+			{/each}
+		</div>
 
 		<span class="text-xs text-neutral-400 uppercase tracking-wide block mb-1">Table</span>
 		<select class="sim-select w-full mb-3" bind:value={selectedTable}>
@@ -165,8 +213,16 @@
 			class="btn-panel w-full {running
 				? 'border-blue-500/50 text-blue-300 hover:bg-blue-900/30'
 				: 'border-green-600/50 text-green-400 hover:bg-green-900/30'}"
+			disabled={picked.length === 0}
 			onclick={() =>
-				onstart({ startServertime: startVal, table: selectedTable, mode, rowsPerSec, loop })}
+				onstart({
+					deviceKeys: picked,
+					startServertime: startVal,
+					table: selectedTable,
+					mode,
+					rowsPerSec,
+					loop
+				})}
 		>
 			{running ? '↻ Restart with these settings' : '▶ Start'}
 		</button>
@@ -225,6 +281,11 @@
 		right: 0;
 		width: 300px;
 		background: #2a2a2a;
+	}
+
+	.device-pick {
+		max-height: 220px;
+		overflow-y: auto;
 	}
 
 	.device-badge {
@@ -294,7 +355,6 @@
 		line-height: 16px;
 		font-weight: 500;
 		color: #fff;
-		background-color: transparent;
 		border: 1px solid #737373;
 		border-radius: 4px;
 	}
