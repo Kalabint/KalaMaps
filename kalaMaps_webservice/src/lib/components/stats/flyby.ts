@@ -33,6 +33,8 @@ export interface ColumnStats {
 	p90: Float32Array;
 	/** Fixes behind the column's distribution; 0 = no history, drawn as a gap. */
 	n: Int32Array;
+	/** The position's speed CDF behind each column (shared by the columns of one position); null = gap. */
+	cdf: (number[] | null)[];
 }
 
 export interface Corridor {
@@ -65,6 +67,43 @@ export function speedAtQuantile(cdf: number[], edges: number[], q: number): numb
 	return edges[edges.length - 1];
 }
 
+/** Share of a CDF's mass below `v` km/h, 0..1, linear inside the bucket; null for an empty CDF. */
+export function shareBelow(cdf: number[], edges: number[], v: number): number | null {
+	const last = cdf[cdf.length - 1];
+	if (!(last > 0)) return null;
+	if (v <= edges[0]) return 0;
+	for (let k = 1; k < edges.length; k++) {
+		if (v <= edges[k]) {
+			const f = (v - edges[k - 1]) / (edges[k] - edges[k - 1]);
+			return (cdf[k - 1] + (cdf[k] - cdf[k - 1]) * f) / last;
+		}
+	}
+	return 1;
+}
+
+/**
+ * The speed bucket holding `v` and what the CDF says about it: the bucket's
+ * edges, its share of the mass and the share below it. Null off the edges or
+ * for an empty CDF.
+ */
+export function bucketAt(
+	cdf: number[],
+	edges: number[],
+	v: number
+): { lo: number; hi: number; share: number; below: number } | null {
+	const last = cdf[cdf.length - 1];
+	if (!(last > 0) || v < edges[0]) return null;
+	for (let k = 1; k < edges.length; k++)
+		if (v < edges[k])
+			return {
+				lo: edges[k - 1],
+				hi: edges[k],
+				share: (cdf[k] - cdf[k - 1]) / last,
+				below: cdf[k - 1] / last
+			};
+	return null;
+}
+
 /**
  * mode=speed response → a corridor at a fixed metres-per-column resolution.
  *
@@ -89,7 +128,8 @@ export function buildCorridor(
 		p10: new Float32Array(nCols),
 		p50: new Float32Array(nCols),
 		p90: new Float32Array(nCols),
-		n: new Int32Array(nCols)
+		n: new Int32Array(nCols),
+		cdf: new Array<number[] | null>(nCols).fill(null)
 	};
 	const masses = new Map<number, Float64Array>();
 	const quants = new Map<number, [number, number, number]>();
@@ -109,6 +149,7 @@ export function buildCorridor(
 		stats.p50[c] = q[1];
 		stats.p90[c] = q[2];
 		stats.n[c] = positions[p].n;
+		stats.cdf[c] = positions[p].cdf;
 	}
 
 	let hi = floorKmh;

@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+	bucketAt,
 	buildCorridor,
 	columnCountAt,
 	sectionAtKm,
 	sectionsFromProfile,
+	shareBelow,
 	speedAtQuantile,
 	windowFor,
 	DEFAULT_COL_M,
@@ -241,5 +243,28 @@ describe('sectionAtKm', () => {
 describe('DEFAULT_COL_M', () => {
 	it('is finer than a res-12 cell is wide', () => {
 		expect(DEFAULT_COL_M).toBeLessThanOrEqual(20);
+	});
+});
+
+describe('bucketAt and shareBelow', () => {
+	// 100 fixes: 25 below 20 km/h, 50 in 20-40, 25 in 60-80.
+	const cdf = [0, 25, 75, 75, 100, 100];
+
+	it('names the bucket under a speed with its share and the share below it', () => {
+		expect(bucketAt(cdf, EDGES, 30)).toEqual({ lo: 20, hi: 40, share: 0.5, below: 0.25 });
+		expect(bucketAt(cdf, EDGES, 50)).toEqual({ lo: 40, hi: 60, share: 0, below: 0.75 });
+	});
+
+	it('has no bucket off the edges or for an empty CDF', () => {
+		expect(bucketAt(cdf, EDGES, 100)).toBeNull();
+		expect(bucketAt(cdf, EDGES, -1)).toBeNull();
+		expect(bucketAt([0, 0, 0, 0, 0, 0], EDGES, 30)).toBeNull();
+	});
+
+	it('reads the share below by interpolation inside the bucket', () => {
+		expect(shareBelow(cdf, EDGES, 30)).toBeCloseTo(0.5, 9);
+		expect(shareBelow(cdf, EDGES, 0)).toBe(0);
+		expect(shareBelow(cdf, EDGES, 500)).toBe(1);
+		expect(shareBelow([0, 0, 0, 0, 0, 0], EDGES, 30)).toBeNull();
 	});
 });

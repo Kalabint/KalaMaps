@@ -72,6 +72,69 @@ const screenOf = (page, p) =>
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+
+/**
+ * The speed chart's hover tip on the canvas: a "cursor" row (the heatmap bucket
+ * under the pointer's height, with this position's history) and a "drive" row
+ * (the white line's value at that km). The drive row must match the drive's own
+ * speed at the stated clock time; the cursor row must follow the pointer's y.
+ */
+async function speedChartReadout(page, series, tag, check) {
+	const c = await page.$eval('.map-dock .flyby canvas', (e) => {
+		const r = e.getBoundingClientRect();
+		return { left: r.left, top: r.top, width: r.width, height: r.height };
+	});
+	let x = c.left + c.width * 0.5;
+	const tipAt = async (frac) => {
+		await page.mouse.move(x, c.top + 40 + (c.height - 40 - 26) * frac);
+		await ui.sleep(300);
+		return page.evaluate(() => {
+			const q = (s) => document.querySelector(`.map-dock .flyby .tip ${s}`)?.textContent ?? null;
+			return { cur: q('.cur')?.replace(/\s+/g, ' ').trim(), drv: q('.drv')?.replace(/\s+/g, ' ').trim() };
+		});
+	};
+	// A km with history: scan across the plot until the cursor row names a bucket.
+	let hi = await tipAt(0.3);
+	for (let f = 0.1; f < 0.95 && !/of fixes here/.test(hi.cur ?? ''); f += 0.05) {
+		x = c.left + 46 + (c.width - 46 - 14) * f;
+		hi = await tipAt(0.3);
+	}
+	const lo = await tipAt(0.7);
+	console.log(`     hover texts: ${JSON.stringify(hi)} / ${JSON.stringify(lo)}`);
+	check(!!hi.cur && !!hi.drv, `${tag}: the speed chart tip has a cursor row and a drive row`, `${hi.cur} | ${hi.drv}`);
+	const lowOf = (t) => Number(/cursor (\d+)(?:–\d+)? km\/h/.exec(t.cur ?? '')?.[1]);
+	check(
+		lowOf(hi) > lowOf(lo),
+		`${tag}: the cursor row follows the pointer's height`,
+		`${lowOf(hi)} km/h at 30 %, ${lowOf(lo)} km/h at 70 % of the plot`
+	);
+	check(hi.drv === lo.drv, `${tag}: the drive row stays on the line while the pointer moves in y`, `${hi.drv} | ${lo.drv}`);
+	const m = /drive (\d+) km\/h · (\d\d:\d\d:\d\d)/.exec(hi.drv ?? '');
+	if (!check(!!m, `${tag}: the drive row names its speed and clock time`, hi.drv ?? '')) return;
+	// The tip interpolates between the two fixes around the km; the series is
+	// read over a few seconds either side of the stated clock time.
+	const near = await page.evaluate(
+		(t, kmh, clock) => {
+			const [h, mi, se] = clock.split(':').map(Number);
+			const at = (ms) => {
+				const d = new Date(ms);
+				return Math.abs(d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() - (h * 3600 + mi * 60 + se));
+			};
+			const v = t.map((ms, i) => [at(ms), kmh[i]]).filter(([d, k]) => d <= 8 && k != null);
+			return v.length ? { lo: Math.min(...v.map((x) => x[1])), hi: Math.max(...v.map((x) => x[1])) } : null;
+		},
+		series.t,
+		series.kmh,
+		m[2]
+	);
+	check(
+		!!near && Number(m[1]) >= near.lo - 1 && Number(m[1]) <= near.hi + 1,
+		`${tag}: the drive row's speed is the drive's own speed at that time`,
+		near ? `drive ${m[1]} km/h; series ${Math.round(near.lo)}-${Math.round(near.hi)} km/h within 8 s of ${m[2]}` : ''
+	);
+	await page.screenshot({ path: `/tmp/racursor_${tag.replace(/ /g, '_')}.png` });
+}
+
 ui.run(async ({ page, check, base, token }) => {
 	for (const [vpName, vp] of VIEWPORTS) {
 		await page.setViewport(vp);
@@ -155,6 +218,10 @@ ui.run(async ({ page, check, base, token }) => {
 						`${tag}: no engine data, so the band has no Drive view`,
 						buttons.join(', ')
 					);
+					if (!phone) {
+						await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
+						await speedChartReadout(page, series, tag, check);
+					}
 					continue;
 				}
 				check(buttons.includes('Drive'), `${tag}: the band has the Drive view`, buttons.join(', '));
@@ -219,6 +286,7 @@ ui.run(async ({ page, check, base, token }) => {
 						`${tag}: the map pointer on the trip line sets the speed chart's readout (within ${NEAR_PX} px)`,
 						tip ?? ''
 					);
+					await speedChartReadout(page, series, tag, check);
 					await view(page, 'Drive');
 					await page.waitForSelector('.map-dock .dc svg', { timeout: 45000 });
 				}

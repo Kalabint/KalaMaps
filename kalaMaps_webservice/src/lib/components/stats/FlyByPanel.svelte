@@ -13,7 +13,15 @@
 	 * one, the predicted path's corridor, which starts at `predictionFromKm`.
 	 */
 	import { onMount, onDestroy } from 'svelte';
-	import { sectionAtKm, windowFor, type Corridor, type Section } from '$lib/components/stats/flyby';
+	import {
+		SPEED_EDGES,
+		bucketAt,
+		sectionAtKm,
+		shareBelow,
+		windowFor,
+		type Corridor,
+		type Section
+	} from '$lib/components/stats/flyby';
 	import { tipLeft } from '$lib/components/stats/routeChart';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
@@ -443,12 +451,16 @@
 			ctx.moveTo(X(hoverKm), py);
 			ctx.lineTo(X(hoverKm), py + ph);
 			ctx.stroke();
-			if (hoverV != null) {
-				ctx.beginPath();
-				ctx.moveTo(px, Y(hoverV));
-				ctx.lineTo(px + pw, Y(hoverV));
-				ctx.stroke();
-			}
+			// Two horizontal guides: the cursor's bucket (brighter) and the white line's value.
+			const guide = (v: number, a: number) => {
+				ctx!.strokeStyle = `rgba(255,255,255,${a})`;
+				ctx!.beginPath();
+				ctx!.moveTo(px, Y(v));
+				ctx!.lineTo(px + pw, Y(v));
+				ctx!.stroke();
+			};
+			if (hoverKmh != null) guide(hoverKmh, 0.25);
+			if (hoverV != null) guide(hoverBucket ? (hoverBucket.lo + hoverBucket.hi) / 2 : hoverV, 0.6);
 			ctx.setLineDash([]);
 			if (hoverKmh != null) speedDot(hoverKm, hoverKmh);
 		}
@@ -698,6 +710,13 @@
 	});
 
 	$: hoverCol = hoverKm != null && corridor ? colOf(hoverKm) : null;
+	$: hoverCdf = hoverCol != null && corridor ? (corridor.stats.cdf[hoverCol] ?? null) : null;
+	$: edges = corridor?.edges ?? SPEED_EDGES;
+	/** The heatmap's speed bucket under the pointer's height, with this position's history for it. */
+	$: hoverBucket = hoverV != null && hoverCdf ? bucketAt(hoverCdf, edges, hoverV) : null;
+	/** Share of this position's history below the white line's value at the pointer's km. */
+	$: driveBelow = hoverKmh != null && hoverCdf ? shareBelow(hoverCdf, edges, hoverKmh) : null;
+	const pct = (f: number) => `${Math.round(f * 100)} %`;
 	/** Speed under the pointer, km/h. */
 	let hoverV: number | null = null;
 	let wrapW = 0;
@@ -732,6 +751,7 @@
 		fill,
 		hoverKm,
 		hoverV,
+		hoverBucket,
 		hoverKmh,
 		view
 	);
@@ -776,14 +796,44 @@
 			bind:offsetWidth={tipW}
 			bind:offsetHeight={tipH}
 		>
-			{#if hoverV != null}<b>{hoverV.toFixed(0)} km/h</b> ·{/if}
-			{#if hoverTs != null}<b>{new Date(hoverTs).toLocaleTimeString('en-GB')}</b> ·{/if}
-			{hoverKm.toFixed(2)} km
-			<span class="k"
-				>· {corridor.stats.n[hoverCol] > 0
-					? `n ${corridor.stats.n[hoverCol].toLocaleString()}`
-					: 'no history'}</span
-			>
+			{#if hoverV != null}
+				<div class="cur">
+					<span class="k">cursor</span>
+					{#if hoverBucket}
+						<b>{hoverBucket.lo}–{hoverBucket.hi} km/h</b>
+						<span class="k">·</span>
+						{pct(hoverBucket.share)} of fixes here <span class="k">·</span>
+						{pct(hoverBucket.below)} slower
+					{:else}
+						<b>{hoverV.toFixed(0)} km/h</b>
+					{/if}
+					<span class="k"
+						>· {corridor.stats.n[hoverCol] > 0
+							? `n ${corridor.stats.n[hoverCol].toLocaleString()}`
+							: 'no history'}</span
+					>
+					{#if hoverKmh == null}<span class="k">·</span> {hoverKm.toFixed(2)} km{/if}
+				</div>
+			{/if}
+			{#if hoverKmh != null}
+				<div class="drv">
+					<span class="k">drive</span>
+					<b>{hoverKmh.toFixed(0)} km/h</b>
+					{#if hoverTs != null}<span class="k">·</span>
+						<b>{new Date(hoverTs).toLocaleTimeString('en-GB')}</b>{/if}
+					<span class="k">·</span>
+					{hoverKm.toFixed(2)} km
+					{#if driveBelow != null}<span class="k">·</span> faster than {pct(driveBelow)}{/if}
+				</div>
+			{/if}
+			{#if hoverV == null}
+				<div class="k">
+					{#if hoverKmh == null}{hoverKm.toFixed(2)} km ·{/if}
+					{corridor.stats.n[hoverCol] > 0
+						? `n ${corridor.stats.n[hoverCol].toLocaleString()}`
+						: 'no history'}
+				</div>
+			{/if}
 		</div>
 	{/if}
 	{#if !corridor}
@@ -825,6 +875,9 @@
 		padding: 4px 8px;
 		font-size: 11.5px;
 		white-space: nowrap;
+	}
+	.tip div {
+		line-height: 1.3;
 	}
 	.tip .k {
 		color: #666;
