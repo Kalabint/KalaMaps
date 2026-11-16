@@ -54,6 +54,8 @@ export interface Fade {
 	start: number;
 	queued: boolean;
 	begin: () => void;
+	/** Runs the fade again from alpha 0, on the same object the tile's sublayers already hold. */
+	restart: (onStart?: (start: number) => void) => void;
 }
 
 /**
@@ -61,6 +63,7 @@ export interface Fade {
  * on the frame after its first draw, when onStart gets the start time.
  */
 export function newFade(onStart?: (start: number) => void): Fade {
+	let started = onStart;
 	const fade: Fade = {
 		start: 0,
 		queued: false,
@@ -69,8 +72,13 @@ export function newFade(onStart?: (start: number) => void): Fade {
 			fade.queued = true;
 			requestAnimationFrame(() => {
 				fade.start = performance.now();
-				onStart?.(fade.start);
+				started?.(fade.start);
 			});
+		},
+		restart(next) {
+			fade.start = 0;
+			fade.queued = false;
+			started = next;
 		}
 	};
 	return fade;
@@ -112,6 +120,45 @@ export function fadeOnTileLoad(tile: any): void {
 	tile.fade = fade;
 }
 
+/** Whether `t` is an ancestor or a descendant of `tile`. */
+function related(tile: any, t: any): boolean {
+	for (let p = tile.parent; p; p = p.parent) if (p === t) return true;
+	for (let p = t.parent; p; p = p.parent) if (p === tile) return true;
+	return false;
+}
+
+/**
+ * A zoom onto tiles already in the cache loads nothing, so fadeOnTileLoad never runs:
+ * the cached level would replace the shown one at full alpha in one frame. Each
+ * renderLayers compares every tile's visibility with the last one; a cached tile that
+ * comes into view over a related tile (ancestor or descendant) that leaves it fades in
+ * again, and the leaving tiles stay drawn underneath until it is opaque, as on a load.
+ * A tile still on its first fade is left to it; panning cached tiles into view (no
+ * related tile leaves) is not a swap and does not fade.
+ */
+function fadeCachedSwap(tiles: readonly any[]): void {
+	const arriving: any[] = [];
+	const leaving: any[] = [];
+	for (const t of tiles) {
+		const vis = !!t.isVisible;
+		if (vis !== !!t.wasVisible) (vis ? arriving : leaving).push(t);
+		t.wasVisible = vis;
+	}
+	if (!arriving.length || !leaving.length) return;
+	const now = performance.now();
+	const cap = now + HOLD_CAP_MS;
+	for (const tile of arriving) {
+		const fade: Fade | undefined = tile.fade;
+		if (!fade?.start || now - fade.start < FADE.ms) continue;
+		const held = leaving.filter((t) => related(tile, t));
+		if (!held.length) continue;
+		for (const t of held) t.heldUntil = Math.max(t.heldUntil ?? 0, cap);
+		fade.restart((start) => {
+			for (const t of held) t.heldUntil = start + FADE.ms - 1;
+		});
+	}
+}
+
 export class FadeMVTLayer extends MVTLayer<any> {
 	static override layerName = 'FadeMVTLayer';
 	static override defaultProps: any = {
@@ -131,6 +178,7 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		const layers = super.renderLayers();
 		const self = this as any;
 		if (!self.state?.tileset) return layers;
+		fadeCachedSwap(self.state.tileset.tiles);
 		const now = performance.now();
 		const under: any[] = [];
 		for (const tile of self.state.tileset.tiles) {

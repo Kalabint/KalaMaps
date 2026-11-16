@@ -293,7 +293,26 @@ async function main({ page, check }) {
 	noBlink('b zoom 14.5 -> 12.5', b2);
 	await settled(page);
 	await sleep(1200);
-	await observe(page, () => window.__kalaMap.jumpTo({ zoom: 13.5 }), false);
+	// Back to 13.5: its tiles are in the cache, so nothing loads. They fade in again over the
+	// 12.5 tiles, which stay drawn until then (tileFade.ts fadeCachedSwap) instead of a one-frame swap.
+	const b3 = await observe(page, () => window.__kalaMap.jumpTo({ zoom: 13.5 }), false);
+	noBlink('b zoom 12.5 -> 13.5 (cached tiles)', b3);
+	const swap = await page.evaluate((t0) => {
+		const l = window.__kalaMap._controls.find((c) => c._deck)._deck.layerManager.getLayers().find((x) => x.id === 'device-tracks-mvt');
+		const tiles = l.state.tileset.tiles;
+		const shown = tiles.filter((t) => t.isVisible && t.content);
+		return {
+			shown: shown.length,
+			refaded: shown.filter((t) => t.fade?.start >= t0).length,
+			held: tiles.filter((t) => !t.isVisible && t.heldUntil >= t0).length,
+			z: [...new Set(shown.map((t) => t.index.z))].join(',')
+		};
+	}, b3.t0);
+	check(
+		swap.shown > 0 && swap.refaded > 0 && swap.held > 0,
+		'b zoom 12.5 -> 13.5 (cached tiles): the cached tiles fade in again over the leaving ones',
+		`${swap.refaded}/${swap.shown} shown tiles (z ${swap.z}) faded from the zoom on, ${swap.held} leaving tile(s) held underneath`
+	);
 	await settled(page);
 	await sleep(1200);
 
