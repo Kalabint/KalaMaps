@@ -103,6 +103,32 @@
 		}
 	}
 
+	/**
+	 * A vertical wheel pans the strip sideways (a mouse can't drag it: drag picks
+	 * a range). Non-passive so it can preventDefault, but only while the strip can
+	 * still move that way; at either end the wheel reaches the page. deltaX is
+	 * left to the browser, which already scrolls it.
+	 */
+	function wheelPan(node: HTMLElement) {
+		const LINE_PX = 16;
+		const onWheel = (e: WheelEvent) => {
+			if (e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+			const unit =
+				e.deltaMode === WheelEvent.DOM_DELTA_LINE
+					? LINE_PX
+					: e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+						? node.clientWidth
+						: 1;
+			const max = node.scrollWidth - node.clientWidth;
+			const dx = e.deltaY * unit;
+			if ((dx < 0 && node.scrollLeft <= 0) || (dx > 0 && node.scrollLeft >= max - 1)) return;
+			e.preventDefault();
+			node.scrollLeft += dx;
+		};
+		node.addEventListener('wheel', onWheel, { passive: false });
+		return { destroy: () => node.removeEventListener('wheel', onWheel) };
+	}
+
 	function month(i: number): void {
 		const start = all[i];
 		const next = new Date(`${start}T00:00:00Z`);
@@ -157,7 +183,7 @@
 		</span>
 		{#if pending !== null}<span class="muted">tap another day to extend</span>{/if}
 	</div>
-	<div class="tl-scroll km-scroll" bind:this={scroller}>
+	<div class="tl-scroll km-scroll" bind:this={scroller} use:wheelPan>
 		<svg
 			width={all.length * DW}
 			height={BAR_H + LABEL_H}
