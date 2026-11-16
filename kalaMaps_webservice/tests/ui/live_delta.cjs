@@ -48,6 +48,24 @@ const STOPS = [
 ];
 const STOP_SPEEDUP = Number(process.env.KM_STOP_SPEEDUP ?? 20);
 
+/**
+ * One tracker: north along a road, a few minutes at the far end,
+ * then back south over the same road and onto a motorway. An
+ * out-and-back on one road: the travel's own seconds must stay within the time
+ * since it set off, at each `marks` instant.
+ */
+const BACKTRACK = {
+	deviceId: 41,
+	from: '2026-11-16T07:19:00Z',
+	marks: ['2026-11-16T07:38:30Z', '2026-11-16T07:45:30Z']
+};
+
+/** "m:ss" → seconds. */
+const secs = (mmss) => {
+	const [m, s] = mmss.split(':').map(Number);
+	return m * 60 + s;
+};
+
 /** In the page: the readouts' text and what the chart and the map draw. */
 function readState() {
 	const num = (k) => {
@@ -63,6 +81,7 @@ function readState() {
 	const deck = window.__kalaMap?._controls.find((c) => c._deck)?._deck;
 	const layers = deck ? deck.props.layers.flat(Infinity).filter(Boolean) : [];
 	const pieces = layers.find((l) => l.id === 'live-delta-pieces-core');
+	const start = document.querySelector('[data-testid="live-delta"] [data-k="delta"]')?.dataset.start;
 	const ahead = layers.find((l) => l.id === 'live-delta-ahead-core');
 	return {
 		status: document.querySelector('.ld-status')?.textContent.replace(/\s+/g, ' ').trim() ?? '',
@@ -78,6 +97,7 @@ function readState() {
 			proj: !!document.querySelector('.ldc line.proj')
 		},
 		state: num('state'),
+		start: start ? Number(start) : null,
 		mapPieces: pieces ? pieces.props.data.length : 0,
 		prediction: ahead ? ahead.props.data[0].path.length : 0,
 		live: layers.some((l) => l.id === 'live-track-scatterplot-layer')
@@ -221,6 +241,45 @@ ui.run(async ({ page, check, base }) => {
 			const path = `${process.env.KM_SHOT}-device${stop.deviceId}-${stop.name.replace(/\W+/g, '_')}.png`;
 			await page.screenshot({ path });
 			console.log(`     screenshot ${path}`);
+		}
+	}
+
+	{
+		const dev = devices.find((d) => d.id === BACKTRACK.deviceId);
+		const tag = `device ${BACKTRACK.deviceId}, out and back on one road`;
+		if (check(!!dev, `${tag}: visible to the session`)) {
+			const fixes = ui.recordedDrive(dev.serverId, BACKTRACK.deviceId, BACKTRACK.from, BACKTRACK.marks.at(-1));
+			check(fixes.length > 500, `${tag}: recorded fixes`, `${fixes.length}`);
+			await page.goto(
+				`${base}/statistics/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
+				{ waitUntil: 'networkidle2', timeout: 60000 }
+			);
+			await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });
+			let fed = 0;
+			for (const mark of BACKTRACK.marks) {
+				const upTo = fixes.filter((f) => Date.parse(f.fixTime) <= Date.parse(mark)).length;
+				await ui.feedLive(page, fixes.slice(fed, upTo), { speedup: STOP_SPEEDUP });
+				fed = upTo;
+				await ui.sleep(3000);
+				const s = await page.evaluate(readState);
+				const m = /^you (\d+:\d\d) · usual (\d+:\d\d) · (\d+\.\d) km/.exec(s.delta?.s ?? '');
+				const lastT = Date.parse(fixes[fed - 1].fixTime);
+				const elapsed = s.start !== null ? (lastT - s.start) / 1000 : null;
+				const at = mark.slice(11, 19);
+				console.log(
+					`     ${at}: ${s.delta?.v ?? '-'} | ${s.delta?.s ?? '-'} | since ${s.start ? new Date(s.start).toISOString().slice(11, 19) : '-'} (${elapsed} s) | ${s.arrival?.s ?? '-'}`
+				);
+				check(
+					!!m && elapsed !== null && secs(m[1]) <= elapsed + 1,
+					`${tag} at ${at}: your seconds are within the time since setting off`,
+					m ? `you ${secs(m[1])} s, elapsed ${elapsed} s` : String(s.delta?.s)
+				);
+				check(
+					!!m && Math.abs(secs(m[1]) - secs(m[2])) <= 0.5 * secs(m[2]),
+					`${tag} at ${at}: the delta is within half the usual time`,
+					m ? `you ${m[1]}, usual ${m[2]}, ${m[3]} km` : String(s.delta?.s)
+				);
+			}
 		}
 	}
 });

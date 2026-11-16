@@ -234,6 +234,26 @@ describe('buildFlyByState', () => {
 		expect(s.corridor!.routeKm).toBeGreaterThan(s.positionKm);
 	});
 
+	it('an out-and-back trail keeps each fix on its own leg', async () => {
+		// 1 km east, then back west along the same road 3 m to the north: the return
+		// leg's vertices are as near the outbound fixes as their own. Snapped to the
+		// nearest vertex, an outbound fix landed on the return leg, km ahead.
+		// Fixes every 5 m, thinned to 15 m; the return leg's vertices fall between
+		// the outbound ones, 7.5 m along and 3 m across, nearer than the fix's own.
+		const dLon = 1 / (111320 * Math.cos((47.19 * Math.PI) / 180));
+		const out = line(201, 5);
+		const back = line(201, 5, 7.4 + 7.5 * dLon, 47.19 + 3 / 110540).reverse();
+		const fixes: Fix[] = [...out, ...back].map(([lon, lat], i) => ({ lon, lat, kmh: 50, t: i * 360 }));
+		const s = await buildFlyByState(fixes, [], fakeFetch);
+		expect(s.error).toBeNull();
+		const km = s.trail.map((p) => p.km);
+		for (let i = 1; i < km.length; i++) expect(km[i]).toBeGreaterThanOrEqual(km[i - 1]);
+		expect(km[40]).toBeCloseTo(0.2, 2);
+		expect(km[200]).toBeCloseTo(1.0, 2);
+		expect(km[km.length - 1]).toBeCloseTo(s.positionKm, 6);
+		expect(s.positionKm).toBeCloseTo(2.0, 1);
+	});
+
 	it('reports no prediction when there is none', async () => {
 		const s = await buildFlyByState(trail, [], fakeFetch);
 		expect(s.predictionFromKm).toBeNull();

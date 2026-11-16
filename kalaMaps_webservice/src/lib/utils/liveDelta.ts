@@ -277,21 +277,31 @@ export function pathBetween(
 	return out;
 }
 
-/** Whole pieces of PIECE_M the trail has fully passed between fromKm and toKm. */
+/**
+ * Whole pieces of PIECE_M the trail has fully passed between fromKm and toKm.
+ * Times run forward from `fromT`: a piece starts no earlier than the one before
+ * it ended, so the pieces' own seconds never add up to more than the time
+ * elapsed, whatever km the trail reports.
+ */
 export function piecesAlong(
 	cells: readonly Cell[],
 	trail: readonly TrailFix[],
 	fromKm: number,
 	toKm: number,
 	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
-	pieceKm = PIECE_M / 1000
+	pieceKm = PIECE_M / 1000,
+	fromT = -Infinity
 ): Piece[] {
 	const out: Piece[] = [];
+	let prevT = fromT;
 	for (let a = fromKm; a + pieceKm <= toKm + 1e-9; a += pieceKm) {
 		const b = a + pieceKm;
-		const t0 = timeAtKm(trail, a);
-		const t1 = timeAtKm(trail, b);
-		if (t0 === null || t1 === null) break;
+		const ta = timeAtKm(trail, a);
+		const tb = timeAtKm(trail, b);
+		if (ta === null || tb === null) break;
+		const t0 = Math.max(ta, prevT);
+		const t1 = Math.max(tb, t0);
+		prevT = t1;
 		const u = usualOver(cells, a, b);
 		const priced = u.coveredKm >= pieceKm * MIN_PIECE_COVER;
 		const usualS = priced ? (u.s / u.coveredKm) * pieceKm : null;
@@ -393,7 +403,7 @@ export function advanceLedger(
 	// Banked past the trail's start (trimmed off): carry on from where the trail begins.
 	const fromKm = next.endT! < trail[0].t ? trail[0].km : kmAtTime(trail, next.endT!)!;
 	const nowKm = trail.reduce((m, f) => Math.max(m, f.km), -Infinity);
-	const fresh = piecesAlong(cells, trail, fromKm, nowKm, geom);
+	const fresh = piecesAlong(cells, trail, fromKm, nowKm, geom, undefined, next.endT!);
 	if (!fresh.length) return next;
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };
 }

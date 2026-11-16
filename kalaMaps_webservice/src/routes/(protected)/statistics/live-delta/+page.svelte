@@ -431,7 +431,7 @@
 		{:else if $fly.corridor}
 			<div class="ld-nums">
 				<!-- d. LIVE DELTA -->
-				<div class="num" data-k="delta">
+				<div class="num" data-k="delta" data-start={ledger.startT}>
 					<div class="k">So far</div>
 					<div class="v" class:lost={totals.deltaS > 0.5} class:gained={totals.deltaS < -0.5}>
 						{Math.abs(Math.round(totals.deltaS))} s <small>{gainLoss(totals.deltaS)}</small>

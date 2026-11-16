@@ -371,7 +371,12 @@ export async function buildFlyByState(
 	// under the device and its distance-along changes by up to COORD_STEP_M for no
 	// movement. Anchored at the device instead, the points near it are the same
 	// ones before and after, and only the far end churns.
-	const dTrail = decimate([...trailCoords].reverse()).reverse();
+	const n = trailCoords.length;
+	// Indices into the trail of the vertices kept, ascending.
+	const kept = decimateIdx([...trailCoords].reverse())
+		.map((i) => n - 1 - i)
+		.reverse();
+	const dTrail = kept.map((i) => trailCoords[i]);
 	const dAhead = ahead.length ? decimate(ahead) : [];
 	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true, extra);
 	if (!state.corridor) return state;
@@ -385,12 +390,40 @@ export async function buildFlyByState(
 	state.predictionFromKm = dAhead.length ? state.positionKm : null;
 	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
 	// Trail km on the corridor's own cumM, the scale of the columns and the cursor.
-	const behind = state.coords.slice(0, idx + 1);
-	let from = 0;
-	state.trail = trail.map((f) => {
-		const s = snapForward(behind, state.cumM, f.lon, f.lat, from);
-		from = s.idx;
-		return { km: s.km, kmh: f.kmh, t: f.t, lon: f.lon, lat: f.lat };
-	});
+	// The corridor behind the device IS the thinned trail, so each fix's km is read
+	// off its own path: the kept vertex before it plus its share, by path length,
+	// of the hop to the next kept vertex. Snapping to the nearest vertex instead
+	// put a fix of an out-and-back drive on the return leg of the same road, 1.35
+	// km further along, and every later fix of the outbound leg stayed there.
+	state.trail = trailKm(trail, kept, state.cumM).map((km, i) => ({
+		km,
+		kmh: trail[i].kmh,
+		t: trail[i].t,
+		lon: trail[i].lon,
+		lat: trail[i].lat
+	}));
 	return state;
+}
+
+/**
+ * Each fix's km along the thinned trail: `kept` are the trail indices of the
+ * thinned vertices (first and last included), `cumM` their cumulative metres.
+ * Non-decreasing by construction.
+ */
+export function trailKm(trail: Fix[], kept: number[], cumM: number[]): number[] {
+	const out = new Array<number>(trail.length).fill(0);
+	for (let j = 0; j < kept.length; j++) {
+		const a = kept[j];
+		const b = j + 1 < kept.length ? kept[j + 1] : a;
+		let run = 0;
+		const step: number[] = [0];
+		for (let i = a + 1; i <= b; i++) {
+			run += haversineM(trail[i - 1].lon, trail[i - 1].lat, trail[i].lon, trail[i].lat);
+			step.push(run);
+		}
+		const span = (cumM[j + 1] ?? cumM[j]) - cumM[j];
+		for (let i = a; i <= b; i++)
+			out[i] = (cumM[j] + (run > 0 ? (step[i - a] / run) * span : 0)) / 1000;
+	}
+	return out;
 }

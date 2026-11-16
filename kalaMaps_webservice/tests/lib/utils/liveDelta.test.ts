@@ -205,6 +205,17 @@ describe('delta ledger', () => {
 		expect(ledgerTotals(later).km).toBeCloseTo(Math.floor((49 * 140) / 360) / 10, 5);
 	});
 
+	it('pieces never add up to more than the time elapsed, whatever km the trail reports', () => {
+		// km jumps 0.5 km ahead at 10 s (a fix read on another pass of the same road),
+		// then the trail carries on from there.
+		const tr = drive(49, 120).map((f, i) => (i >= 10 ? { ...f, km: f.km + 0.5 } : f));
+		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		const tot = ledgerTotals(led);
+		expect(tot.mineS).toBeLessThanOrEqual((tr[tr.length - 1].t - tr[0].t) / 1000);
+		for (let i = 1; i < led.pieces.length; i++)
+			expect(led.pieces[i].t0).toBeGreaterThanOrEqual(led.pieces[i - 1].t1);
+	});
+
 	it('a standing phone is not on a drive: nothing is banked however long it stands', () => {
 		// 11 min standing, as seen on a phone that read "638 s lost · 0.0 km".
 		const tr = standing(0.5, 660, 0);
