@@ -1,3 +1,4 @@
+// SIM_POSTGRES_HOST/PORT/DB (default: POSTGRES_*) point the sim at Traccar's DB: tc_positions is not in kalamaps_db.
 import pg from 'pg';
 import { WebSocket } from 'ws';
 import type { WebSocketServer } from 'ws';
@@ -96,9 +97,9 @@ class SimulationEngine {
 	private getPool(): pg.Pool {
 		if (!this.pool) {
 			this.pool = new pg.Pool({
-				host: process.env.POSTGRES_HOST ?? 'localhost',
-				port: parseInt(process.env.POSTGRES_PORT ?? '5432'),
-				database: process.env.POSTGRES_DB,
+				host: process.env.SIM_POSTGRES_HOST ?? process.env.POSTGRES_HOST ?? 'localhost',
+				port: parseInt(process.env.SIM_POSTGRES_PORT ?? process.env.POSTGRES_PORT ?? '5432'),
+				database: process.env.SIM_POSTGRES_DB ?? process.env.POSTGRES_DB,
 				user: process.env.POSTGRES_USER,
 				password: process.env.POSTGRES_PASSWORD,
 				max: 3,
