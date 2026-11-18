@@ -19,17 +19,22 @@ Environment:
     INGESTOR_SLEEP_S      (default 5 — sleep when all devices are caught up)
     INGESTOR_H3_MODE      (startup fallback; km_settings fuposta.h3_mode is live)
     INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
+    INGESTOR_WORKERS      (default 4, min 1 — devices ingested concurrently, one DB connection each)
 """
 
 import json
 import logging
 import os
+import random
 import signal
 import socket
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import psycopg2
+import psycopg2.errors
 import psycopg2.extras
 
 logging.basicConfig(
@@ -55,6 +60,10 @@ RECONNECT_BASE_S = float(os.environ.get("INGESTOR_RECONNECT_BASE_S", 5))
 RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
 H3_MODE_DEFAULT = os.environ.get("INGESTOR_H3_MODE", "light")
 DEVSCAN_S = float(os.environ.get("INGESTOR_DEVSCAN_S", 30))
+WORKERS = max(1, int(os.environ.get("INGESTOR_WORKERS", 4)))
+DEADLOCK_RETRIES = (
+    5  # per chunk call; a chunk is one tx incl. its cursor advance, so a retry is exact
+)
 
 WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
@@ -418,11 +427,108 @@ def reconcile_cell_discovery_dropped(conn, cursors: dict, desired: set):
     return stale
 
 
+# ── Per-device chunk tasks (thread pool) ──────────────────────────────────────
+
+_tl = threading.local()  # each worker thread owns one connection
+_worker_conns: list = []  # every worker connection, for closing at exit
+_worker_conns_lock = threading.Lock()
+
+_RETRYABLE = (psycopg2.errors.DeadlockDetected, psycopg2.errors.SerializationFailure)
+
+
+def _worker_conn():
+    """This thread's connection (lazy; reconnects if closed). None only when stopping."""
+    conn = getattr(_tl, "conn", None)
+    if conn is None or conn.closed:
+        conn = connect_with_retry()
+        _tl.conn = conn
+        if conn is not None:
+            with _worker_conns_lock:
+                _worker_conns.append(conn)
+    return conn
+
+
+def _close_worker_conns():
+    with _worker_conns_lock:
+        for c in _worker_conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+        _worker_conns.clear()
+
+
+def _chunk_call(conn, sql, params, server_id, device_id, what):
+    """Run one chunk function + commit; retry deadlock/serialization failures (the shared
+    agg tables are upserted by every device) with a short random backoff."""
+    for attempt in range(1, DEADLOCK_RETRIES + 1):
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                row = cur.fetchone()
+            conn.commit()
+            return row
+        except _RETRYABLE as e:
+            conn.rollback()
+            if attempt == DEADLOCK_RETRIES:
+                raise
+            log.warning(
+                f"server={server_id} dev={device_id} {what} {type(e).__name__} — "
+                f"retry {attempt}/{DEADLOCK_RETRIES - 1}"
+            )
+            time.sleep(random.uniform(0.05, 0.3))
+
+
+def device_task(server_id, device_id, mode):
+    """One device's pass: h3 chunk + commit, then cell_discovery chunk + commit.
+    Returns a result dict; never raises on DB errors (ok=False), never touches shared state."""
+    res = {"key": (server_id, device_id), "ok": True, "skipped": False}
+    if _stop:
+        res["skipped"] = True
+        return res
+    conn = _worker_conn()
+    if conn is None:
+        res["skipped"] = True
+        return res
+    try:
+        t0 = time.perf_counter()
+        res["groups"], res["new_cursor"] = _chunk_call(
+            conn,
+            "SELECT groups_upserted, new_cursor FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
+            (server_id, device_id, CHUNK_SIZE, mode),
+            server_id,
+            device_id,
+            "h3",
+        )
+        res["elapsed"] = time.perf_counter() - t0
+        # Runs even when h3 had nothing to do: cell_discovery has its own backlog/cursor.
+        res["cd_groups"], res["cd_new_cursor"] = _chunk_call(
+            conn,
+            "SELECT groups_upserted, new_cursor FROM km_cell_discovery_chunk(%s, %s, %s)",
+            (server_id, device_id, CHUNK_SIZE),
+            server_id,
+            device_id,
+            "cell_discovery",
+        )
+    except psycopg2.Error as e:
+        log.error(f"server={server_id} dev={device_id} DB error: {e!r}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        if conn.closed:
+            _tl.conn = None  # reconnect lazily on this thread's next task
+        res["ok"] = False
+    return res
+
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 
 def main():
-    log.info(f"Ingestor v2 starting | CHUNK={CHUNK_SIZE} engine=line-hex source=km_pruned")
+    log.info(
+        f"Ingestor v2 starting | CHUNK={CHUNK_SIZE} WORKERS={WORKERS} engine=line-hex source=km_pruned"
+    )
 
     conn = connect_with_retry()
     if conn is None:
@@ -443,6 +549,7 @@ def main():
     cd_cursors = get_cursors(conn, worker_name=CELL_DISCOVERY_WORKER_NAME)
     log.info(f"Resuming {len(cd_cursors)} cell_discovery cursor(s)")
 
+    pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="h3w")
     chunks_done = 0
     rows_seen = 0
     last_devscan = 0.0
@@ -474,23 +581,29 @@ def main():
 
             heartbeat(conn, len(devices), current_mode)
 
-            # One chunk per device, round-robin — a single big backfilling device
-            # can't starve the others' live edge. All compute + cursor advance is
-            # inside km_h3_ingest_chunk; the commit here makes it durable.
+            # One chunk per device per pass — a single big backfilling device can't
+            # starve the others' live edge. Devices run concurrently on the pool (each
+            # worker has its own connection); the pass joins before devscan/rebuild/
+            # heartbeat run again. All compute + cursor advance is inside the SQL chunk
+            # functions; each worker commits its own call. Only this thread mutates
+            # cursors/counters.
             did_work = False
-            for server_id, device_id in devices:
-                if _stop:
-                    break
-                t0 = time.perf_counter()
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT groups_upserted, new_cursor FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
-                        (server_id, device_id, CHUNK_SIZE, current_mode),
-                    )
-                    groups, new_cursor = cur.fetchone()
-                conn.commit()
-                prev = cursors.get((server_id, device_id), 0)
-                cursors[(server_id, device_id)] = int(new_cursor)
+            failed = False
+            futures = [
+                pool.submit(device_task, server_id, device_id, current_mode)
+                for server_id, device_id in devices
+            ]
+            for fut in as_completed(futures):
+                r = fut.result()
+                if r["skipped"]:
+                    continue
+                if not r["ok"]:
+                    failed = True
+                    continue
+                server_id, device_id = r["key"]
+                groups, new_cursor = r["groups"], r["new_cursor"]
+                prev = cursors.get(r["key"], 0)
+                cursors[r["key"]] = int(new_cursor)
                 h3_did_work = not (groups == 0 and int(new_cursor) == prev)
                 if h3_did_work:
                     did_work = True
@@ -499,33 +612,21 @@ def main():
                     log.info(
                         f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
                         f"groups={groups:6d} | cursor={prev}..{new_cursor} "
-                        f"| {(time.perf_counter() - t0) * 1000:.0f}ms | mode={current_mode}"
+                        f"| {r['elapsed'] * 1000:.0f}ms | mode={current_mode}"
                     )
 
-                # Cell-discovery: same chunk size, own cursor, own function —
-                # walked right after the h3 chunk for this device so the two
-                # stay roughly in step, but each is independently resumable
-                # and neither call depends on the other's outcome. Crucially,
-                # this must run EVEN WHEN h3 had nothing to do: h3 has been
-                # live far longer, so on any established install every device
-                # is already caught up on h3 and the `continue` above (now
-                # gone) would have meant cell_discovery's own backlog — full
-                # history, on first deploy — could never be walked.
-                cd_prev = cd_cursors.get((server_id, device_id), 0)
-                with conn.cursor() as cd_cur:
-                    cd_cur.execute(
-                        "SELECT groups_upserted, new_cursor FROM km_cell_discovery_chunk(%s, %s, %s)",
-                        (server_id, device_id, CHUNK_SIZE),
-                    )
-                    cd_groups, cd_new_cursor = cd_cur.fetchone()
-                conn.commit()
-                cd_cursors[(server_id, device_id)] = int(cd_new_cursor)
+                cd_groups, cd_new_cursor = r["cd_groups"], r["cd_new_cursor"]
+                cd_prev = cd_cursors.get(r["key"], 0)
+                cd_cursors[r["key"]] = int(cd_new_cursor)
                 if cd_groups or int(cd_new_cursor) != cd_prev:
                     did_work = True
                     log.info(
                         f"server={server_id} dev={device_id} cell_discovery | "
                         f"hour-groups={cd_groups} | cursor={cd_prev}..{cd_new_cursor}"
                     )
+
+            if failed and not did_work:
+                _sleep_interruptible(SLEEP_S)
 
             if not did_work:
                 log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
@@ -547,6 +648,8 @@ def main():
                 _sleep_interruptible(SLEEP_S)
             continue
 
+    pool.shutdown(wait=True)
+    _close_worker_conns()
     log.info(f"Stopped cleanly (chunks={chunks_done}, ~rows={rows_seen})")
     if conn is not None:
         conn.close()
