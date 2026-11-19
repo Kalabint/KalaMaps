@@ -99,7 +99,7 @@ must always move together, which shapes both directions:
 `fuposta.rebuild` (a `km_jobs` kind, claimed by the ingestor) is the same wipe
 as a job: derived tables + cursors in ONE transaction (a cursor reset with
 aggregates kept double-counts, a truncate with cursors kept under-counts) and
-the live round-robin loop re-ingests chunk by chunk. TRUNCATE waits out any
+the live scheduler re-ingests chunk by chunk. TRUNCATE waits out any
 in-flight chunk (ACCESS EXCLUSIVE), and chunks serialize per device via an
 advisory lock, so a rebuild and the live worker can overlap safely. This job
 is also the only correct way to remove a device's contribution: the agg tables

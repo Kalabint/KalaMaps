@@ -3,10 +3,11 @@
 H3 Stats Ingestor v2 (line-hex, km_pruned-sourced)
 ==================================================
 Thin driver around the SQL engine (ingestor.sql): per enabled (server,device),
-round-robin, call km_h3_ingest_chunk(server, device, chunk, mode) — which does the
-line-hex aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse
-pre-rolls, and advances the km_pruned id cursor (system_cursors, worker 'h3') in one
-transaction. All compute lives in SQL; this process is scheduling + liveness only.
+continuously (one in-flight chunk per device, no pass barrier), call
+km_h3_ingest_chunk(server, device, chunk, mode) — which does the line-hex
+aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse pre-rolls, and
+advances the km_pruned id cursor (system_cursors, worker 'h3') in one transaction.
+All compute lives in SQL; this process is scheduling + liveness only.
 
 vs v1 (ingestor.py): sources km_pruned (post-despike) instead of km_positions, a plain
 max-id cursor instead of the h3_ingested row marker (space reclaimed), true line-hex
@@ -31,7 +32,7 @@ import socket
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import psycopg2
 import psycopg2.errors
@@ -71,7 +72,7 @@ KM_WORKER_VERSION = "0.4.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
 # fuposta.rebuild: wipe ALL derived h3 state (agg tables + cursors) in one transaction;
-# the live round-robin loop then re-ingests every desired device from km_pruned. This is
+# the live scheduler then re-ingests every desired device from km_pruned. This is
 # the only correct purge in light mode (km_h3_agg is device-blind — a device's contribution
 # cannot be subtracted: tdigests don't subtract), and heavy needs it too (the agg tables
 # are additively maintained in heavy as well, so a dropped device's residue would otherwise
@@ -362,7 +363,7 @@ def run_rebuild(conn, job_id):
     """Execute the rebuild: truncate ALL derived h3 tables + delete the h3 cursors in
     ONE transaction (never one without the other — a cursor reset with aggregates kept
     double-counts; a truncate with cursors kept under-counts). The re-ingest is NOT
-    part of the job: the live round-robin loop rebuilds from km_pruned chunk by chunk
+    part of the job: the live scheduler rebuilds from km_pruned chunk by chunk
     (visible as h3 pending on the status page). TRUNCATE waits for any in-flight chunk
     tx (ACCESS EXCLUSIVE), so an overlapping chunk commits first and is then wiped —
     consistent either way."""
@@ -553,84 +554,108 @@ def main():
     chunks_done = 0
     rows_seen = 0
     last_devscan = 0.0
+    last_maint = float("-inf")
     devices: list = []
     settings = {"h3_mode": H3_MODE_DEFAULT}
     current_mode = H3_MODE_DEFAULT
+
+    # Continuous scheduling, no per-pass barrier (a barrier idled workers on the slowest
+    # chunk and on late passes with fewer devices than workers). At most one in-flight
+    # task per device; a finished device is resubmitted at the back of the executor's FIFO
+    # queue, so a big backfill can't starve the others' live edge. Each worker has its own
+    # connection and commits its own chunk + cursor advance inside the SQL function. Only
+    # this thread mutates cursors/counters/due.
+    inflight: dict = {}  # future -> (server_id, device_id)
+    due: dict = {}  # key -> time.monotonic() when it may be submitted again (absent = now)
+
+    def handle(fut):
+        """Fold one finished task into cursors/counters and set the device's next due time."""
+        nonlocal chunks_done, rows_seen
+        key = inflight.pop(fut)
+        r = fut.result()
+        did_work = False
+        if not r["skipped"] and r["ok"]:
+            server_id, device_id = r["key"]
+            groups, new_cursor = r["groups"], r["new_cursor"]
+            prev = cursors.get(r["key"], 0)
+            cursors[r["key"]] = int(new_cursor)
+            if not (groups == 0 and int(new_cursor) == prev):
+                did_work = True
+                chunks_done += 1
+                rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
+                log.info(
+                    f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
+                    f"groups={groups:6d} | cursor={prev}..{new_cursor} "
+                    f"| {r['elapsed'] * 1000:.0f}ms | mode={current_mode}"
+                )
+
+            cd_groups, cd_new_cursor = r["cd_groups"], r["cd_new_cursor"]
+            cd_prev = cd_cursors.get(r["key"], 0)
+            cd_cursors[r["key"]] = int(cd_new_cursor)
+            if cd_groups or int(cd_new_cursor) != cd_prev:
+                did_work = True
+                log.info(
+                    f"server={server_id} dev={device_id} cell_discovery | "
+                    f"hour-groups={cd_groups} | cursor={cd_prev}..{cd_new_cursor}"
+                )
+        # Caught up, DB error or skipped: back off SLEEP_S for this device only.
+        due[key] = time.monotonic() + (0.0 if did_work else SLEEP_S)
+
+    def drain(only=None):
+        """Wait for in-flight tasks (all, or those whose key is in `only`) and fold them in."""
+        for fut in [f for f, k in inflight.items() if only is None or k in only]:
+            handle(fut)
 
     while not _stop:
         try:
             if time.time() - last_devscan > DEVSCAN_S:
                 devices = get_device_ids(conn)
-                for key in reconcile_dropped(conn, cursors, set(devices), current_mode):
+                desired = set(devices)
+                # A dropped device's in-flight chunk would re-create the cursor/rows being purged.
+                stale = (set(cursors) | set(cd_cursors) | set(inflight.values())) - desired
+                drain(stale)
+                for key in stale:
+                    due.pop(key, None)
+                for key in reconcile_dropped(conn, cursors, desired, current_mode):
                     cursors.pop(key, None)
-                for key in reconcile_cell_discovery_dropped(conn, cd_cursors, set(devices)):
+                for key in reconcile_cell_discovery_dropped(conn, cd_cursors, desired):
                     cd_cursors.pop(key, None)
                 settings = snapshot_settings(conn)
                 if settings["h3_mode"] != current_mode:
+                    drain()
                     do_mode_switch(conn, current_mode, settings["h3_mode"])
                     current_mode = settings["h3_mode"]
                     cursors = get_cursors(conn)  # switch may have cleared them
+                    due.clear()
                 last_devscan = time.time()
 
-            # fuposta.rebuild consumer: wipe derived state, then the round-robin pass
-            # below re-ingests from km_pruned. In-memory cursors reset with the DB's.
-            job_id = claim_rebuild_job(conn)
-            if job_id is not None:
-                run_rebuild(conn, job_id)
-                cursors = {}
+            # Heartbeat tick is 60 s (alive < 180 s), so SLEEP_S granularity is plenty.
+            if time.monotonic() - last_maint >= SLEEP_S:
+                # fuposta.rebuild consumer: wipe derived state; the scheduler below
+                # re-ingests from km_pruned. Drain first: it truncates and deletes cursors.
+                job_id = claim_rebuild_job(conn)
+                if job_id is not None:
+                    drain()
+                    run_rebuild(conn, job_id)
+                    cursors = {}
+                    due.clear()
+                heartbeat(conn, len(devices), current_mode)
+                last_maint = time.monotonic()
 
-            heartbeat(conn, len(devices), current_mode)
+            now = time.monotonic()
+            busy = set(inflight.values())
+            for key in devices:
+                if key not in busy and due.get(key, 0.0) <= now:
+                    inflight[pool.submit(device_task, key[0], key[1], current_mode)] = key
 
-            # One chunk per device per pass — a single big backfilling device can't
-            # starve the others' live edge. Devices run concurrently on the pool (each
-            # worker has its own connection); the pass joins before devscan/rebuild/
-            # heartbeat run again. All compute + cursor advance is inside the SQL chunk
-            # functions; each worker commits its own call. Only this thread mutates
-            # cursors/counters.
-            did_work = False
-            failed = False
-            futures = [
-                pool.submit(device_task, server_id, device_id, current_mode)
-                for server_id, device_id in devices
-            ]
-            for fut in as_completed(futures):
-                r = fut.result()
-                if r["skipped"]:
-                    continue
-                if not r["ok"]:
-                    failed = True
-                    continue
-                server_id, device_id = r["key"]
-                groups, new_cursor = r["groups"], r["new_cursor"]
-                prev = cursors.get(r["key"], 0)
-                cursors[r["key"]] = int(new_cursor)
-                h3_did_work = not (groups == 0 and int(new_cursor) == prev)
-                if h3_did_work:
-                    did_work = True
-                    chunks_done += 1
-                    rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
-                    log.info(
-                        f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
-                        f"groups={groups:6d} | cursor={prev}..{new_cursor} "
-                        f"| {r['elapsed'] * 1000:.0f}ms | mode={current_mode}"
-                    )
-
-                cd_groups, cd_new_cursor = r["cd_groups"], r["cd_new_cursor"]
-                cd_prev = cd_cursors.get(r["key"], 0)
-                cd_cursors[r["key"]] = int(cd_new_cursor)
-                if cd_groups or int(cd_new_cursor) != cd_prev:
-                    did_work = True
-                    log.info(
-                        f"server={server_id} dev={device_id} cell_discovery | "
-                        f"hour-groups={cd_groups} | cursor={cd_prev}..{cd_new_cursor}"
-                    )
-
-            if failed and not did_work:
-                _sleep_interruptible(SLEEP_S)
-
-            if not did_work:
-                log.debug(f"All devices caught up — sleeping {SLEEP_S}s")
-                time.sleep(SLEEP_S)
+            if inflight:
+                done, _ = wait(list(inflight), timeout=1.0, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    handle(fut)
+            else:
+                # Nothing running, nothing due: sleep to the earliest due time (<=1 s steps).
+                nxt = min((due.get(k, 0.0) for k in devices), default=now + SLEEP_S)
+                time.sleep(min(1.0, max(nxt - now, 0.0)))
 
         except psycopg2.Error as e:
             # One DB hiccup must not kill the ingestor — recover and keep streaming.
@@ -649,6 +674,7 @@ def main():
             continue
 
     pool.shutdown(wait=True)
+    drain()  # count chunks that finished while stopping
     _close_worker_conns()
     log.info(f"Stopped cleanly (chunks={chunks_done}, ~rows={rows_seen})")
     if conn is not None:
