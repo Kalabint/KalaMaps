@@ -1382,7 +1382,6 @@
 	/* Under the device list; no height when there is no trip. */
 	.cp-card {
 		flex: none;
-		padding: 0 14px;
 	}
 	.cp-card > :global(.pr-panel) {
 		margin-top: 14px;

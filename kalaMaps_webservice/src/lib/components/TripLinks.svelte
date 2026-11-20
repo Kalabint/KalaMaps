@@ -4,9 +4,9 @@
   drive against its other passes). A segmented strip of all four views in a
   fixed order: the page it is on is the active segment (not a link), the others
   link to the same drive. First thing under the trip's title in each container,
-  so the strip stays put and only the active segment moves. Look = the app's
-  segmented toggle (.seg in app.css); icons only, with
-  title and aria-label, when the container is too narrow for the labels.
+  so the strip stays put and only the active segment moves. Look = the app's bar
+  (.bar in app.css); icons only, with title and aria-label, when the container is
+  too narrow for the labels.
 -->
 <script lang="ts">
 	import { page } from '$app/stores';
@@ -25,7 +25,7 @@
 </script>
 
 <nav class="trip-links" aria-label="This drive">
-	<div class="seg">
+	<div class="bar">
 		{#each PAGES as [path, label, icon, hint] (path)}
 			{#if path === $page.url.pathname}
 				<span class="on" aria-current="page" data-view={path} title={label} aria-label={label}>
@@ -41,29 +41,13 @@
 </nav>
 
 <style>
+	/* The container sets --trip-links-bleed to its own side padding, so the bar reaches its edges. */
 	.trip-links {
 		container-type: inline-size;
-		margin-bottom: 8px;
+		margin: 0 calc(-1 * var(--trip-links-bleed, 0px)) 8px;
 	}
-	.seg > * {
-		flex: 1 1 auto;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		font-size: 12px;
-		padding: 6px 6px;
-		white-space: nowrap;
-	}
-	.seg > span {
+	.bar > span {
 		cursor: default;
-	}
-	a:hover {
-		color: #fff;
-	}
-	a:focus-visible {
-		outline: 2px solid #6ab0ff;
-		outline-offset: 1px;
 	}
 	.material-icons {
 		font-size: 16px;

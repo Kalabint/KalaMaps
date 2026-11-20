@@ -55,3 +55,47 @@
 	background: #3b82f6;
 	color: #fff;
 }
+
+/* The app's bar: a strip of cells edge to edge, square, 1px dividers; the active cell
+   (`.on` or aria-pressed) is the app's blue. Cells size by content and fill the strip.
+   TripLinks and TrackRange's presets use it; the container sets any bleed or padding. */
+.bar {
+	display: flex;
+	gap: 0;
+	background: #1e1e1e;
+	border-top: 1px solid #2a2a2a;
+	border-bottom: 1px solid #2a2a2a;
+	border-radius: 0;
+}
+.bar > * {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	padding: 8px 6px;
+	background: none;
+	border: 0;
+	border-radius: 0;
+	color: #fff;
+	font: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.bar > * + * {
+	border-left: 1px solid #374151;
+}
+.bar > :not(.on, [aria-pressed='true']):hover {
+	background: #3a3a3a;
+}
+.bar > .on,
+.bar > [aria-pressed='true'] {
+	background: #3b82f6;
+}
+.bar > :focus-visible {
+	outline: 2px solid #6ab0ff;
+	outline-offset: -2px;
+}

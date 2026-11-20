@@ -214,6 +214,7 @@
 		color: #eee;
 	}
 	.wrap {
+		--drive-bleed: 18px; /* = the side padding below */
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -250,7 +251,9 @@
 		font-size: 12px;
 	}
 	.detail {
-		padding: 6px 6px 12px;
+		--trip-links-bleed: var(--drive-bleed);
+		margin: 0 calc(-1 * var(--drive-bleed));
+		padding: 6px var(--drive-bleed) 12px;
 	}
 	.cmp {
 		margin: 0 0 6px;

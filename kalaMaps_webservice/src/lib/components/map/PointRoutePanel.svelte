@@ -208,6 +208,7 @@
 	/* Top-right under the zoom/compass controls: bottom-right belongs to the
 	   gauges (VehicleGauges, z 500), which drew over this card. */
 	.pr-panel {
+		--trip-links-bleed: 12px; /* = the padding below */
 		position: absolute;
 		right: 12px;
 		top: 110px;
@@ -236,6 +237,9 @@
 		width: auto;
 		margin-bottom: 14px;
 		box-shadow: none;
+		/* Full panel width, text on the 12px gutter of the rows around it: no inset box. */
+		border-radius: 0;
+		background: none;
 	}
 
 	.pr-head {

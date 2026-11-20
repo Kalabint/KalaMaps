@@ -3,7 +3,8 @@
   DriveList and the merged list of several devices share. What a row does is
   the page's (onselect); a row marked open shows `detail` under it; `tag`
   puts a line of the page's own at the row's end (the merged list names the
-  device there).
+  device there). The host sets --drive-bleed to its own side padding: rows then
+  reach the host's edges while their text stays on the host's inset.
 -->
 <script lang="ts" generics="T extends Drive & { device?: string }">
 	import type { Snippet } from 'svelte';
@@ -96,11 +97,12 @@
 		grid-template-columns: 12.5em 5em 5.5em 1fr;
 		align-items: baseline;
 		gap: 8px;
-		width: 100%;
-		padding: 7px 6px;
+		margin: 0 calc(-1 * var(--drive-bleed, 0px));
+		padding: 7px var(--drive-bleed, 6px);
+		width: calc(100% + 2 * var(--drive-bleed, 0px));
 		background: none;
 		border: none;
-		border-radius: 6px;
+		border-radius: 0;
 		color: #ddd;
 		font: inherit;
 		font-size: 13px;
