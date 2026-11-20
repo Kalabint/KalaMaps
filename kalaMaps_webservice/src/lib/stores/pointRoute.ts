@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
 import type { TrackPoint } from '$lib/utils/follow/trackLod';
-import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
+import { fetchDriveTrack, tripReplayUrl } from '$lib/utils/tripReplayApi';
 
 /**
  * Point-route selection: the ONE trip a clicked track point belongs to.
@@ -58,11 +58,6 @@ export const pointRouteError = writable<string | null>(null);
 
 /** A gap this long ends a trip (a stop, not a pause at a light). */
 export const TRIP_GAP_S = 15 * 60;
-/**
- * "Finest tier, whatever the ladder is" — resolvePrunedTier picks the finest
- * tier whose min_zoom <= zoom, so this tracks a re-tiering without an edit here.
- */
-const TRIP_ZOOM = 24;
 
 /** In-flight request; a second click aborts the first rather than racing it. */
 let inflight: AbortController | null = null;
@@ -116,19 +111,7 @@ export async function selectPointRoute(
 
 		const from = Date.parse(meta.extent.from);
 		const to = Date.parse(meta.extent.to);
-		// Pad by a second so the boundary fixes fall inside the window.
-		const trackRes = await fetch(
-			tripReplayUrl(
-				deviceId,
-				serverId,
-				'',
-				trackParams(new Date(from - 1000), new Date(to + 1000), TRIP_ZOOM)
-			),
-			{ cache: 'no-store', signal: ctl.signal }
-		);
-		if (!trackRes.ok) throw new Error(`trip-replay ${trackRes.status}`);
-		const body: { positions?: TrackPoint[]; metadata?: { detail?: string } } =
-			await trackRes.json();
+		const track = await fetchDriveTrack(deviceId, serverId, from, to, ctl.signal);
 
 		pointRouteStats.set({
 			deviceId,
@@ -137,9 +120,9 @@ export async function selectPointRoute(
 			to,
 			...meta.stats,
 			quality: meta.quality,
-			detail: body.metadata?.detail ?? ''
+			detail: track.detail
 		});
-		pointRoutePath.set(body.positions ?? []);
+		pointRoutePath.set(track.positions);
 	} catch (e) {
 		// An abort is a newer click superseding this one — leave its state alone.
 		if (e instanceof Error && e.name === 'AbortError') return;

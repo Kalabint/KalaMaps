@@ -21,7 +21,7 @@
 		type Rect,
 		type TrackPoint
 	} from '$lib/utils/follow/trackLod';
-	import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
+	import { FIT_ZOOM, fetchTrackWindow } from '$lib/utils/tripReplayApi';
 	import {
 		buildTrackSegments,
 		chordGated,
@@ -200,7 +200,7 @@
 	 * One track window of `ref` from the endpoint. distanceKm is the window's
 	 * odometer distance, which the endpoint sends only for a coarse full window.
 	 */
-	async function fetchTrack(
+	function fetchTrack(
 		ref: DeviceRef,
 		from: Date,
 		to: Date,
@@ -208,18 +208,7 @@
 		signal?: AbortSignal,
 		bbox?: Rect
 	): Promise<LodResult & { distanceKm: number | null }> {
-		const res = await fetch(
-			tripReplayUrl(ref.deviceId, ref.serverId, '', trackParams(from, to, zoom, bbox)),
-			{ credentials: 'include', signal }
-		);
-		if (!res.ok) throw new Error(await res.text());
-		const body = await res.json();
-		const km = body.metadata?.distanceKm;
-		return {
-			positions: body.positions,
-			detail: body.metadata.detail,
-			distanceKm: typeof km === 'number' ? km : null
-		};
+		return fetchTrackWindow(ref.deviceId, ref.serverId, from, to, zoom, { signal, bbox });
 	}
 
 	// The loaded window as skeleton + fine inner windows via the shared LOD
@@ -260,7 +249,6 @@
 	 * drive's first and last fix, metres apart on a round trip; it is still asked
 	 * for, for the odometer distance only it carries.
 	 */
-	const FIT_ZOOM = 14;
 	/** Framing margin, a share of the track's span on each side: the trip in its surroundings. */
 	const FRAME_MARGIN = 0.2;
 	/**
@@ -1211,6 +1199,7 @@
 		gap: 10px;
 	}
 	.drives {
+		--drive-bleed: 16px; /* = the padding below */
 		padding: 0 16px 10px;
 	}
 	.drives[hidden],
@@ -1227,6 +1216,7 @@
 		padding-top: 10px;
 	}
 	.trip {
+		--trip-links-bleed: 16px;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;

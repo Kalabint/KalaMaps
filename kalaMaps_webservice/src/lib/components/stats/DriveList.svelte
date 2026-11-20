@@ -56,6 +56,7 @@
 	import DriveRows from '$lib/components/stats/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
 	import { rowAt } from '$lib/utils/urlState';
+	import LoadSentinel from '$lib/components/stats/LoadSentinel.svelte';
 	import type { DriveMarks } from '$lib/utils/driveMarks';
 	import { localMidnight } from '$lib/utils/pulseCurves';
 	import { fullDate, isoLocal } from '$lib/utils/dateLabels';
@@ -133,8 +134,6 @@
 	let err = $state<string | null>(null);
 	let gen = 0;
 	let root = $state<HTMLDivElement>();
-	let sentinel = $state<HTMLDivElement>();
-	let io: IntersectionObserver | null = null;
 
 	const activeDays = $derived(timeline?.days.map(([d]) => d) ?? []);
 	/** The listed window's ends, epoch ms: the page's range, else the strip's days. */
@@ -235,27 +234,7 @@
 		}
 		await tick();
 		if (focusRow) root?.querySelector('.row.open')?.scrollIntoView({ block: 'nearest' });
-		// The observer only fires on a change: a list shorter than its scroller
-		// leaves the sentinel in view, and observing it again reports whether it is.
-		if (my === gen && !done && !err && sentinel && io) {
-			io.unobserve(sentinel);
-			io.observe(sentinel);
-		}
 	}
-
-	// Lazy loading: the sentinel under the list asks for the next windows.
-	$effect(() => {
-		if (!sentinel) return;
-		const o = new IntersectionObserver((entries) => {
-			if (entries.some((e) => e.isIntersecting)) void loadMore();
-		});
-		o.observe(sentinel);
-		io = o;
-		return () => {
-			o.disconnect();
-			io = null;
-		};
-	});
 
 	$effect(() => {
 		const s = { drives, done, loading, err, more: loadMore };
@@ -289,18 +268,21 @@
 		</div>
 		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} {marks} />
 		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
-		<div bind:this={sentinel} class="sentinel">
-			{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
-			{:else if !done && timeline}
-				<button class="more" onclick={() => loadMore()}>Load older drives</button>
-			{:else if done && drives.length && lo !== null && hi !== null}
+		<LoadSentinel
+			load={loadMore}
+			allowed={!loading && !done && !err && !!timeline}
+			{loading}
+			{err}
+			label={!done && timeline ? 'Load older drives' : null}
+		>
+			{#if done && drives.length && lo !== null && hi !== null}
 				<span class="muted"
 					>No more drives between {fullDate(isoLocal(new Date(lo)))} and {fullDate(
 						isoLocal(new Date(hi - 1))
 					)}.</span
 				>
 			{/if}
-		</div>
+		</LoadSentinel>
 	</section>
 </div>
 
@@ -311,29 +293,8 @@
 		gap: 14px;
 		container-type: inline-size;
 	}
-	.err {
-		color: #f87171;
-		font-size: 12px;
-	}
-	.spinner {
-		width: 14px;
-		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
-		border-radius: 50%;
-		animation: spin 0.7s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
 	.card {
 		min-width: 0;
-		padding: 12px 14px;
-		background: #222;
-		border: 1px solid #353535;
-		border-radius: 10px;
 	}
 	.card-head {
 		display: flex;
@@ -353,35 +314,18 @@
 	h3 .dev {
 		text-transform: none;
 	}
-	/* Over the card's padding and rows: the card's own surface, edge to edge. */
+	/* Over the rows, edge to edge: the side panel's own surface (SidebarLayout .panel-container). */
 	.card-head.named {
 		flex-wrap: wrap;
 		position: sticky;
 		top: 0;
 		z-index: 1;
-		margin: -12px -14px 8px;
-		padding: 12px 14px 6px;
-		background: #222;
-		border-radius: 10px 10px 0 0;
+		margin: 0 calc(-1 * var(--drive-bleed, 0px)) 8px;
+		padding: 6px var(--drive-bleed, 0px);
+		background: #1e1e1e;
 	}
 	.muted {
 		color: #777;
 		font-size: 12px;
-	}
-	.sentinel {
-		display: flex;
-		justify-content: center;
-		padding: 10px 0 2px;
-		min-height: 20px;
-	}
-	.more {
-		background: #232323;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		color: #ccc;
-		padding: 6px 12px;
-		font: inherit;
-		font-size: 13px;
-		cursor: pointer;
 	}
 </style>

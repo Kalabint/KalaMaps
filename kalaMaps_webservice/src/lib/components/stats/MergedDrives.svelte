@@ -5,8 +5,9 @@
   list back (see driveMerge). What a row does is the page's (onselect).
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
 	import DriveRows from '$lib/components/stats/DriveRows.svelte';
+	import LoadSentinel from '$lib/components/stats/LoadSentinel.svelte';
+	import DeviceTag from '$lib/components/stats/DeviceTag.svelte';
 	import type { DriveFeed } from '$lib/components/stats/DriveList.svelte';
 	import { mergeDrives, type MergedDrive } from '$lib/utils/driveMerge';
 	import type { DriveMarks } from '$lib/utils/driveMarks';
@@ -41,36 +42,10 @@
 	const totalS = $derived(rows.reduce((a, d) => a + d.durationS, 0));
 	const by = $derived(new Map(devices.map((v) => [v.key, v])));
 
-	let sentinel = $state<HTMLDivElement>();
-	let io: IntersectionObserver | null = null;
-
 	function loadNext() {
 		const f = merged.next ? feeds[merged.next] : undefined;
 		if (f && !f.loading) void f.more();
 	}
-
-	$effect(() => {
-		if (!sentinel) return;
-		const o = new IntersectionObserver((es) => {
-			if (es.some((e) => e.isIntersecting)) untrack(loadNext);
-		});
-		o.observe(sentinel);
-		io = o;
-		return () => {
-			o.disconnect();
-			io = null;
-		};
-	});
-
-	// The observer only fires on a change: after each report, observing again says
-	// whether the sentinel is still in view, so a short list keeps filling.
-	$effect(() => {
-		void feeds;
-		if (sentinel && io) {
-			io.unobserve(sentinel);
-			io.observe(sentinel);
-		}
-	});
 </script>
 
 <div class="merged">
@@ -85,20 +60,17 @@
 		</div>
 		<DriveRows drives={rows} {isOpen} {onselect} {marks}>
 			{#snippet tag(d)}
-				<span class="dev"
-					><span class="dot" style:background={by.get(d.device ?? '')?.color}></span>{by.get(
-						d.device ?? ''
-					)?.name}</span
-				>
+				<DeviceTag name={by.get(d.device ?? '')?.name} color={by.get(d.device ?? '')?.color} />
 			{/snippet}
 		</DriveRows>
 		{#if !rows.length && !merged.next && !loading}<p class="muted">No drives in this range.</p>{/if}
-		<div bind:this={sentinel} class="sentinel">
-			{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
-			{:else if merged.next}
-				<button class="more" onclick={loadNext}>Load older drives</button>
-			{/if}
-		</div>
+		<LoadSentinel
+			load={loadNext}
+			allowed={!loading && !!merged.next}
+			{loading}
+			{err}
+			label={merged.next ? 'Load older drives' : null}
+		/>
 	</section>
 </div>
 
@@ -106,29 +78,8 @@
 	.merged {
 		container-type: inline-size;
 	}
-	.err {
-		color: #f87171;
-		font-size: 12px;
-	}
-	.spinner {
-		width: 14px;
-		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
-		border-radius: 50%;
-		animation: spin 0.7s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
 	.card {
 		min-width: 0;
-		padding: 12px 14px;
-		background: #222;
-		border: 1px solid #353535;
-		border-radius: 10px;
 	}
 	.card-head {
 		display: flex;
@@ -149,28 +100,5 @@
 	.muted {
 		color: #777;
 		font-size: 12px;
-	}
-	.dot {
-		display: inline-block;
-		width: 8px;
-		height: 8px;
-		margin-right: 5px;
-		border-radius: 50%;
-	}
-	.sentinel {
-		display: flex;
-		justify-content: center;
-		padding: 10px 0 2px;
-		min-height: 20px;
-	}
-	.more {
-		background: #232323;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		color: #ccc;
-		padding: 6px 12px;
-		font: inherit;
-		font-size: 13px;
-		cursor: pointer;
 	}
 </style>
