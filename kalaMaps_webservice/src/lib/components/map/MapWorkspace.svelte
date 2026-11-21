@@ -36,8 +36,16 @@
 		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
 		dim?: number;
 		buildings3d?: boolean;
-		/** Shown under its row in the Layers panel while it is on. */
+		/** Shown under its row in the Layers panel while it is on (a tab tool: as its tab's panel). */
 		controls?: Snippet;
+		/**
+		 * The tool is a tab: a button of its own in the panel header opens a panel of
+		 * its own, showing `controls` (the other panels close), and switches the tool
+		 * on; leaving the tab (another panel, or the button again) switches it off.
+		 * It has no row in the Layers panel. Its `layers` URL token still says it is
+		 * on, so a URL with it opens the tab.
+		 */
+		tab?: boolean;
 		/**
 		 * Its colour scale, as data (mapLegend.ts): put on the map while the tool is
 		 * on and taken off when it is not. Null while there is nothing to read the
@@ -88,6 +96,7 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
@@ -349,13 +358,6 @@
 		deviceData.set(names);
 	});
 
-	// The page's own panel counts as content, so a page that has one starts open.
-	let panelOpen = $derived(devicePanelOpen || layersPanelOpen || panelContent !== undefined);
-	// scrollablePanel describes the PAGE's panel. The device and layer panels
-	// scroll themselves and dock flush, so the column drops its 12px 16px padding
-	// and its own scroll while one of them is up.
-	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !layersPanelOpen);
-
 	// ── What is switched on (the Layers panel, the `layers` URL key) ─────────────
 	/** The track cloud's row; on unless the URL says otherwise. */
 	const TRACKS = 'tracks';
@@ -368,6 +370,39 @@
 		layerUrl().write(next);
 	}
 	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
+	/** The tab tool that is on: its panel is the open one. */
+	let tabTool = $derived(enabledTools.find((t) => t.tab));
+
+	// The page's own panel counts as content, so a page that has one starts open.
+	let panelOpen = $derived(
+		devicePanelOpen || layersPanelOpen || tabTool !== undefined || panelContent !== undefined
+	);
+	// scrollablePanel describes the PAGE's panel. The device and layer panels
+	// scroll themselves and dock flush, so the column drops its 12px 16px padding
+	// and its own scroll while one of them is up.
+	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !layersPanelOpen && !tabTool);
+
+	/** Opens the tab of `name` (the others close), or closes it when it is open. */
+	function toggleTab(name: string): void {
+		const opening = !layersOn.has(name);
+		const next = new Set(layersOn);
+		for (const t of tools) if (t.tab) next.delete(t.name);
+		if (opening) {
+			next.add(name);
+			devicePanelOpen = false;
+			layersPanelOpen = false;
+		}
+		layersOn = next;
+		layerUrl().write(next);
+	}
+	/** Another panel opens: the tab tools go off. */
+	function closeTabs(): void {
+		if (!tabTool) return;
+		const next = new Set(layersOn);
+		for (const t of tools) if (t.tab) next.delete(t.name);
+		layersOn = next;
+		layerUrl().write(next);
+	}
 	// The enabled tools' deck layers; unpickable while a mode holds the click.
 	let toolLayers = $derived(
 		enabledTools
@@ -803,7 +838,7 @@
 			isMobileView = mq.matches;
 			if (!isInitialized || (wasMobile !== isMobileView && !isInitialized)) {
 				// A page with its own panel opens on that, not on the device list.
-				devicePanelOpen = !isMobileView && panelContent === undefined;
+				devicePanelOpen = !isMobileView && panelContent === undefined && !tabTool;
 				isInitialized = true;
 			}
 		};
@@ -871,6 +906,15 @@
 					fuposta={$followDevice !== null ? $fupostaVisible : null}
 					on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
 					layersOpen={layersPanelOpen}
+					tabs={tools
+						.filter((t) => t.tab)
+						.map((t) => ({
+							name: t.name,
+							label: t.label,
+							icon: t.icon,
+							open: layersOn.has(t.name)
+						}))}
+					on:toggleTab={(e) => toggleTab(e.detail)}
 					on:toggleRouting={() => {
 						const entering = !get(routingMode);
 						setMapMode(entering ? 'routing' : null);
@@ -878,33 +922,54 @@
 							clearPointRoute();
 							devicePanelOpen = false;
 							layersPanelOpen = false;
+							closeTabs();
 						}
 					}}
 					on:toggleDevices={() => {
 						devicePanelOpen = !devicePanelOpen;
-						if (devicePanelOpen) layersPanelOpen = false;
+						if (devicePanelOpen) {
+							layersPanelOpen = false;
+							closeTabs();
+						}
 					}}
 					on:toggleLayers={() => {
 						layersPanelOpen = !layersPanelOpen;
-						if (layersPanelOpen) devicePanelOpen = false;
+						if (layersPanelOpen) {
+							devicePanelOpen = false;
+							closeTabs();
+						}
 					}}
 				/>
 			{/snippet}
 
 			{#snippet panel()}
+				<!-- The date range tops every panel this workspace owns, outside their scroll. -->
+				{#if devicePanelOpen || layersPanelOpen || tabTool}
+					<TrackRange bind:t_start bind:t_end />
+				{/if}
 				{#if devicePanelOpen}
-					<DevicePanel {devices} {serverNames} {prefs} {disabledCount} bind:t_start bind:t_end />
+					<DevicePanel
+						{devices}
+						{serverNames}
+						{prefs}
+						{disabledCount}
+						showRange={false}
+						bind:t_start
+						bind:t_end
+					/>
 				{:else if layersPanelOpen}
 					<div class="layers-panel km-scroll pb-14">
 						<div class="lp-head">Overlays</div>
 						{@render layerRow(TRACKS, 'Tracks', 'scatter_plot')}
-						{#each tools as t (t.name)}
+						{#each tools.filter((t) => !t.tab) as t (t.name)}
 							{@render layerRow(t.name, t.label, t.icon)}
 							{#if t.controls && layersOn.has(t.name)}
 								<div class="lp-ctl">{@render t.controls()}</div>
 							{/if}
 						{/each}
 					</div>
+				{:else if tabTool}
+					<div class="tab-panel km-scroll pb-14">{@render tabTool.controls?.()}</div>
 				{:else if panelContent}
 					{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
 					{@render panelContent()}
@@ -1014,6 +1079,13 @@
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	/* A tab tool's panel: scrolls itself and clears the bottom menu, as the Layers panel does. */
+	.tab-panel {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0 16px;
 	}
 	.lp-head {
 		padding: 6px 12px;

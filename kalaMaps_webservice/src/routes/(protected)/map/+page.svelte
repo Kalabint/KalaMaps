@@ -269,6 +269,8 @@
 	// ── Passes: a mode (MapTool.mode); a click on the empty map is the spot ─────
 	// Scoped to the map's own range (setRange) and selected devices, unless "all devices" is ticked.
 	let passesLayers: unknown[] = [];
+	// Legacy-reactive twin of passes.active (a rune field is not tracked from this page's template).
+	let passesOn = false;
 	const passes = new PassesController({
 		layerConfig: data.layerConfig,
 		devices: data.authorizedDevices ?? [],
@@ -390,9 +392,17 @@
 			label: 'Passes',
 			icon: 'pin_drop',
 			mode: 'passes',
+			tab: true,
 			layerConfigs: passesLayers,
 			controls: passesControls,
-			onmapready: (m) => passes.attach(m, true)
+			onmapready: (m) => {
+				passesOn = true;
+				const detach = passes.attach(m, true);
+				return () => {
+					passesOn = false;
+					detach();
+				};
+			}
 		}
 	];
 </script>
@@ -409,7 +419,7 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ pointRoute: driveOpen || passes.active }}
+	layers={{ pointRoute: driveOpen || passesOn }}
 	{tools}
 	bind:viewport
 	onmapready={setupMap}
@@ -451,7 +461,7 @@
 {/snippet}
 
 {#snippet passesControls()}
-	<PassesPanel ctrl={passes} compact />
+	<PassesPanel ctrl={passes} />
 {/snippet}
 
 <style>
