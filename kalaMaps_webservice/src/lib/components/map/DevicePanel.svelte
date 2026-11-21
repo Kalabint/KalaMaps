@@ -71,6 +71,8 @@
 	 * column does the scrolling (Replay).
 	 */
 	export let open: boolean | undefined = undefined;
+	/** False when the host already shows the date range above this panel (MapWorkspace). */
+	export let showRange = true;
 	let query = '';
 
 	/** The selection in one line: the device's name, or how many. */
@@ -284,7 +286,7 @@
 	}
 </script>
 
-<TrackRange bind:t_start bind:t_end />
+{#if showRange}<TrackRange bind:t_start bind:t_end />{/if}
 <div
 	class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm"
 	class:step={open !== undefined}

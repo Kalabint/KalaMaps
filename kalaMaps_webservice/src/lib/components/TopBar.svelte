@@ -13,6 +13,8 @@
 	export let fuposta: boolean | null = null;
 	/** The Layers panel is open. */
 	export let layersOpen = false;
+	/** Tab tools (MapTool.tab): a button each, active while its panel is open. */
+	export let tabs: { name: string; label: string; icon: string; open: boolean }[] = [];
 
 	let isMobileView = false;
 
@@ -60,6 +62,18 @@
 			<span class="material-icons">directions</span>
 		</button>
 	{/if}
+
+	{#each tabs as t (t.name)}
+		<button
+			class="icon-button"
+			class:active={t.open}
+			aria-label="Toggle {t.label}"
+			title={t.label}
+			on:click={() => dispatch('toggleTab', t.name)}
+		>
+			<span class="material-icons">{t.icon}</span>
+		</button>
+	{/each}
 
 	{#if fuposta !== null}
 		<button
