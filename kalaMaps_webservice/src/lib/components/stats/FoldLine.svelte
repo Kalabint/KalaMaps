@@ -59,7 +59,7 @@
 		white-space: nowrap;
 	}
 	.fold-line.active {
-		background: #3b82f6;
+		background: var(--km-selected);
 	}
 	.fold-line.active,
 	.fold-line.active .material-icons,
