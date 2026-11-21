@@ -6,6 +6,11 @@
 	strategy: class;
 }
 
+:root {
+	/* Selection fill of the shared .bar strip and the active FoldLine row. */
+	--km-selected: #0047ff;
+}
+
 /* The app's scrollbar, for any panel scrolling on a dark surface — without it the
    browser paints its default light bar straight down the edge of a near-black panel.
    These are the values the /map device list and the search popup already used; this is
@@ -113,7 +118,7 @@
 }
 .bar > .on,
 .bar > [aria-pressed='true'] {
-	background: #3b82f6;
+	background: var(--km-selected);
 }
 .bar > :focus-visible {
 	outline: 2px solid #6ab0ff;
