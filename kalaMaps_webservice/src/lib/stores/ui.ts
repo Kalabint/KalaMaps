@@ -46,8 +46,19 @@ export const pointRouteMode = writable(false);
  */
 export const travelTimeMode = writable(false);
 
+/**
+ * Whether Passes is on: a click on the empty map sets the spot whose passes are
+ * listed. Held by its tool (passes.svelte.ts) while it is mounted.
+ */
+export const passesMode = writable(false);
+
 /** The modes that take the empty-map click; at most one is on. */
-const MAP_MODES = { routing: routingMode, pointRoute: pointRouteMode, travelTime: travelTimeMode };
+const MAP_MODES = {
+	routing: routingMode,
+	pointRoute: pointRouteMode,
+	travelTime: travelTimeMode,
+	passes: passesMode
+};
 
 export type MapMode = keyof typeof MAP_MODES;
 

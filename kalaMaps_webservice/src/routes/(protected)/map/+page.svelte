@@ -1,6 +1,6 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
 
@@ -19,6 +19,8 @@
 	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
 	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
 	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
+	import PassesPanel from '$lib/components/passes/PassesPanel.svelte';
+	import { PassesController } from '$lib/components/passes/passes.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
@@ -65,6 +67,7 @@
 	// *** Live Data Imports ***
 	import { followDevice } from '$lib/stores/shared';
 	import type { SessionUser } from '$lib/types';
+	import type { ZoomBracketRange } from '$lib/utils/follow/trackLod';
 
 	import { selectedDevices } from '$lib/stores/devices';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
@@ -84,6 +87,7 @@
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		tiers: HeatTier[];
 		h3Mode: 'heavy' | 'light';
+		layerConfig: ZoomBracketRange[];
 	}
 
 	export let data: PageData;
@@ -262,6 +266,20 @@
 	let travelMinutes = 20;
 	$: travel?.budget(travelMinutes);
 
+	// ── Passes: a mode (MapTool.mode); a click on the empty map is the spot ─────
+	// Scoped to the map's own range (setRange) and selected devices, unless "all devices" is ticked.
+	let passesLayers: unknown[] = [];
+	const passes = new PassesController({
+		layerConfig: data.layerConfig,
+		devices: data.authorizedDevices ?? [],
+		viewport: () => viewport,
+		// MapWorkspace draws the open drive (point-route line) while the tool is on.
+		drawSelected: false,
+		onlayers: (l) => (passesLayers = l)
+	});
+	$: passes.setRange(t_start, t_end);
+	onDestroy(() => passes.destroy());
+
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -366,6 +384,15 @@
 					travelState = null;
 				};
 			}
+		},
+		{
+			name: 'passes',
+			label: 'Passes',
+			icon: 'pin_drop',
+			mode: 'passes',
+			layerConfigs: passesLayers,
+			controls: passesControls,
+			onmapready: (m) => passes.attach(m, true)
 		}
 	];
 </script>
@@ -382,7 +409,7 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ pointRoute: driveOpen }}
+	layers={{ pointRoute: driveOpen || passes.active }}
 	{tools}
 	bind:viewport
 	onmapready={setupMap}
@@ -421,6 +448,10 @@
 
 {#snippet travelControls()}
 	<TravelTimeControls bind:budget={travelMinutes} view={travelState} />
+{/snippet}
+
+{#snippet passesControls()}
+	<PassesPanel ctrl={passes} compact />
 {/snippet}
 
 <style>
