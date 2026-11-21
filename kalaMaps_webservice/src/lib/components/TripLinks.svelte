@@ -13,7 +13,15 @@
 	import { tripHref } from '$lib/utils/urlState';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
-	let { trip }: { trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'> } = $props();
+	/** Undefined while the drive is still loading: the strip shows as a shell of the same size. */
+	let {
+		trip,
+		routeAnalysis = true
+	}: {
+		trip?: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>;
+		/** False where the window is more than one drive: Route analysis takes a single drive. */
+		routeAnalysis?: boolean;
+	} = $props();
 
 	// Icons as in the nav (tools.ts) and the "Replay the day" link.
 	const PAGES = [
@@ -25,10 +33,24 @@
 </script>
 
 <nav class="trip-links" aria-label="This drive">
-	<div class="bar">
+	<div class="bar" class:sk={!trip}>
 		{#each PAGES as [path, label, icon, hint] (path)}
-			{#if path === $page.url.pathname}
-				<span class="on" aria-current="page" data-view={path} title={label} aria-label={label}>
+			{#if !trip || path === $page.url.pathname}
+				<span
+					class:on={trip}
+					aria-current={trip ? 'page' : undefined}
+					data-view={path}
+					title={label}
+					aria-label={label}
+				>
+					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
+				</span>
+			{:else if path === '/statistics/route-analysis' && !routeAnalysis}
+				<span
+					class="off"
+					data-view={path}
+					title="Route analysis takes a single drive: pick one drive"
+				>
 					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
 				</span>
 			{:else}
@@ -48,6 +70,9 @@
 	}
 	.bar > span {
 		cursor: default;
+	}
+	.bar > span.off {
+		opacity: 0.4;
 	}
 	.material-icons {
 		font-size: 16px;

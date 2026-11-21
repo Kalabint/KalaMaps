@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import BottomDock from '$lib/components/BottomDock.svelte';
 
 	let {
 		panelOpen = false,
@@ -7,6 +8,7 @@
 		header,
 		panel,
 		bottom,
+		dock,
 		insetBottom = 0
 	}: {
 		panelOpen?: boolean;
@@ -14,6 +16,8 @@
 		header: Snippet;
 		panel?: Snippet;
 		bottom?: Snippet;
+		/** The selected drive's details: fixed above the bottom menu, outside the scroll. */
+		dock?: Snippet;
 		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
 		insetBottom?: number;
 	} = $props();
@@ -41,9 +45,10 @@
 		</div>
 	{/if}
 
-	{#if bottom}
+	{#if bottom || dock}
 		<div class="bottom-slot">
-			{@render bottom()}
+			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
+			{@render bottom?.()}
 		</div>
 	{/if}
 </div>

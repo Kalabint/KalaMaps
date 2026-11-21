@@ -39,6 +39,7 @@
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
 	import MergedDrives from '$lib/components/stats/MergedDrives.svelte';
+	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { dayLabel } from '$lib/utils/dayLabel';
@@ -150,6 +151,32 @@
 	function pickDevice(ref: DeviceRef): void {
 		selectedDevices.setAll([ref]);
 		devicesOpen = false;
+	}
+	/** The ticked devices' drives as the lists report them, for the pinned count bar. */
+	$: peekFeeds = $selectedDevices.flatMap((r) => feeds[deviceRefKey(r)] ?? []);
+	$: peekDrives = peekFeeds.flatMap((f) => f.drives);
+	$: peekMore = peekFeeds.length < $selectedDevices.length || peekFeeds.some((f) => !f.done);
+	$: peekText = `${peekDrives.length}${peekMore ? '+' : ''} ${peekDrives.length === 1 ? 'drive' : 'drives'} · ${fmtDistance(
+		peekDrives.reduce((a, d) => a + d.distanceM, 0)
+	)} · ${fmtDuration(peekDrives.reduce((a, d) => a + d.durationS, 0))}`;
+	/** True while the drives step sits below the visible part of .steps. */
+	let drivesBelow = false;
+	let drivesStepEl: HTMLElement | undefined;
+	/** Reports whether `node` lies below the fold of its scrolling .steps (its top 60 px count as hidden). */
+	function watchBelow(node: HTMLElement) {
+		const io = new IntersectionObserver(
+			([e]) =>
+				(drivesBelow =
+					!e.isIntersecting && e.boundingClientRect.top >= (e.rootBounds?.bottom ?? 0)),
+			{ root: node.closest('.steps'), rootMargin: '0px 0px -60px 0px' }
+		);
+		io.observe(node);
+		return {
+			destroy() {
+				io.disconnect();
+				drivesBelow = false;
+			}
+		};
 	}
 	// A new selection or range has new drives to show.
 	let listedKey = '';
@@ -413,7 +440,7 @@
 
 	let loadCtl: AbortController | null = null;
 	/** Loads [from, to] of `ref`: Load Trip's TrackRange window (range), or a drive's. */
-	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean, foldDrives = true) {
+	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean) {
 		loadCtl?.abort();
 		refitCtl?.abort();
 		const ctl = (loadCtl = new AbortController());
@@ -450,7 +477,6 @@
 			tripUrl.write({ device: deviceRefKey(ref), from: from.toISOString(), to: to.toISOString() });
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
 			devicesOpen = false;
-			if (foldDrives) drivesOpen = false;
 			tripN++;
 			extras = ex;
 			loader.seedOverview(whole.positions, whole.detail, from, to);
@@ -491,7 +517,7 @@
 
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
-		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false, false);
+		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false);
 	/** The drives step's line: what is loaded, and whose. */
 	$: loadedText = loaded
 		? `${
@@ -942,7 +968,7 @@
 						bind:open={devicesOpen}
 					/>
 					{#if $selectedDevices.length || loaded}
-						<div class="drives-step" class:ruled={!loaded}>
+						<div class="drives-step" class:ruled={!loaded} bind:this={drivesStepEl} use:watchBelow>
 							{#if loaded}
 								<FoldLine
 									icon="route"
@@ -1014,120 +1040,140 @@
 							</div>
 						</div>
 					{/if}
-					{#if loaded && positions.length > 0}
-						<div class="trip">
-							<TripLinks trip={loaded} />
+					{#if drivesBelow}
+						<!-- The drives step is out of view below: its count stays here, a tap brings it in. -->
+						<div class="peek">
+							<FoldLine
+								icon="route"
+								open={false}
+								title="Show the drives"
+								onclick={() => drivesStepEl?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+								>{peekText}</FoldLine
+							>
 						</div>
 					{/if}
 				</div>
+			</div>
+		{/snippet}
 
-				{#if positions.length > 0}
-					<div class="dock">
-						{#if currentPos}
-							<div class="pos-info">
-								<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-								<div class="pos-speed">
-									{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
-								</div>
+		{#snippet dock()}
+			<!-- The loaded drive and its playback: one fixed block above the menu. -->
+			<!-- While a drive loads this is a shell of the loaded block's size (.sk, app.css). -->
+			{#if panelOpen && (loading || (loaded && positions.length > 0))}
+				<div class="trip">
+					<TripLinks
+						trip={loading ? undefined : (loaded ?? undefined)}
+						routeAnalysis={!loaded?.range && playWindows.length <= 1}
+					/>
+				</div>
+			{/if}
+			{#if panelOpen && (loading || positions.length > 0)}
+				<div class="dock" class:sk={loading}>
+					{#if currentPos}
+						<div class="pos-info">
+							<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+							<div class="pos-speed">
+								{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
 							</div>
-						{/if}
+						</div>
+					{:else}
+						<div class="pos-info">
+							<div class="pos-time">&nbsp;</div>
+							<div class="pos-speed">0 <span class="unit">km/h</span></div>
+						</div>
+					{/if}
 
-						<input
-							type="range"
-							min="0"
-							max="1"
-							step="0.0001"
-							value={barEndTs > barStartTs
-								? (playheadTs - barStartTs) / (barEndTs - barStartTs)
-								: 0}
-							class="slider"
-							on:input={(e) => {
+					<input
+						type="range"
+						min="0"
+						max="1"
+						step="0.0001"
+						value={barEndTs > barStartTs ? (playheadTs - barStartTs) / (barEndTs - barStartTs) : 0}
+						class="slider"
+						on:input={(e) => {
+							stopPlay();
+							const t0 = barStartTs;
+							const t1 = barEndTs;
+							playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+							if (scrubDebounce) clearTimeout(scrubDebounce);
+							scrubDebounce = setTimeout(() => {
+								snapToTimestamp(playheadTs);
+								if (loader.isOutsideInner(playheadTs)) {
+									loader.requestInner(playheadTs, mapZoom());
+								}
+							}, 200);
+						}}
+					/>
+
+					<div class="playback-row">
+						<button class="play-btn" class:playing on:click={togglePlay} title="Play">
+							<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+						</button>
+
+						<button
+							class="play-btn"
+							on:click={() => {
 								stopPlay();
-								const t0 = barStartTs;
-								const t1 = barEndTs;
-								playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-								if (scrubDebounce) clearTimeout(scrubDebounce);
-								scrubDebounce = setTimeout(() => {
-									snapToTimestamp(playheadTs);
-									if (loader.isOutsideInner(playheadTs)) {
-										loader.requestInner(playheadTs, mapZoom());
-									}
-								}, 200);
+								playheadTs = positions[0]?.ts ?? 0;
+								snapToTimestamp(playheadTs);
 							}}
-						/>
+							title="Rewind"
+						>
+							<span class="material-icons">skip_previous</span>
+						</button>
 
-						<div class="playback-row">
-							<button class="play-btn" class:playing on:click={togglePlay} title="Play">
-								<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-							</button>
+						<button
+							class="play-btn"
+							class:active={followMode}
+							on:click={() => (followMode ? disableFollow() : enableFollow())}
+							title="{followMode ? 'Disable' : 'Enable'} follow"
+						>
+							<span class="material-icons">navigation</span>
+						</button>
 
-							<button
-								class="play-btn"
-								on:click={() => {
-									stopPlay();
-									playheadTs = positions[0]?.ts ?? 0;
-									snapToTimestamp(playheadTs);
-								}}
-								title="Rewind"
+						<div class="speed-group">
+							<span class="speed-label"
+								>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
 							>
-								<span class="material-icons">skip_previous</span>
-							</button>
-
-							<button
-								class="play-btn"
-								class:active={followMode}
-								on:click={() => (followMode ? disableFollow() : enableFollow())}
-								title="{followMode ? 'Disable' : 'Enable'} follow"
-							>
-								<span class="material-icons">navigation</span>
-							</button>
-
-							<div class="speed-group">
-								<span class="speed-label"
-									>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
-								>
-								<input
-									type="range"
-									min="0.5"
-									max="60"
-									step="0.5"
-									bind:value={speedMult}
-									class="speed-slider"
-								/>
-							</div>
-						</div>
-
-						<div class="stats-row">
-							<span class="stat"
-								><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
-							>
-							<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span
-							>
-							<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-							{#if detail}<span class="stat detail-chip"
-									><span class="stat-val">{detail}</span></span
-								>{/if}
-						</div>
-						<div
-							class="legend-bar"
-							style="background: linear-gradient(to right,
-							rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-							rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-						></div>
-						<div class="legend-labels">
-							<span>0</span><span>{legendMax.toFixed(0)} km/h</span>
-						</div>
-
-						<div class="gap-row">
-							<label class="gap-toggle">
-								<input type="checkbox" bind:checked={skipGaps} />
-								<span>Skip data gaps (max 15s)</span>
-							</label>
-							<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
+							<input
+								type="range"
+								min="0.5"
+								max="60"
+								step="0.5"
+								bind:value={speedMult}
+								class="speed-slider"
+							/>
 						</div>
 					</div>
-				{/if}
-			</div>
+
+					<div class="stats-row">
+						<span class="stat"
+							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+						>
+						<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
+						<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
+							>{/if}
+					</div>
+					<div
+						class="legend-bar"
+						style="background: linear-gradient(to right,
+						rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
+						rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
+					></div>
+					<div class="legend-labels">
+						<span>0</span><span>{legendMax.toFixed(0)} km/h</span>
+					</div>
+
+					<div class="gap-row">
+						<label class="gap-toggle">
+							<input type="checkbox" bind:checked={skipGaps} />
+							<span>Skip data gaps (max 15s)</span>
+						</label>
+						<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
+					</div>
+				</div>
+			{/if}
 		{/snippet}
 
 		{#snippet bottom()}
@@ -1176,7 +1222,7 @@
 		font-size: 24px;
 	}
 
-	/* ── Panel: the steps scroll, the dock stays under them ── */
+	/* ── Panel: the steps scroll; the dock (SidebarLayout) stays under them ── */
 	.replay-panel {
 		display: flex;
 		flex-direction: column;
@@ -1188,6 +1234,11 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
+	}
+	.peek {
+		position: sticky;
+		bottom: 0;
+		background: #1e1e1e;
 	}
 	.drives-step.ruled {
 		border-top: 1px solid #525252;
@@ -1217,16 +1268,10 @@
 	}
 	.trip {
 		--trip-links-bleed: 16px;
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		padding: 10px 16px;
-		border-top: 1px solid #525252;
+		padding: 10px 16px 0;
 	}
 	.dock {
-		flex: 0 0 auto;
 		padding: 10px 16px 6px;
-		border-top: 2px solid #525252;
 	}
 	.hint {
 		font-size: 11px;
@@ -1235,12 +1280,14 @@
 	}
 
 	.load-btn {
-		width: 100%;
+		/* Edge to edge: out over .drives' side padding, square like the app's bars. */
+		width: calc(100% + 2 * var(--drive-bleed));
+		margin-left: calc(-1 * var(--drive-bleed));
 		padding: 8px;
 		background: #4a90e2;
 		color: #fff;
 		border: none;
-		border-radius: 4px;
+		border-radius: 0;
 		cursor: pointer;
 		font-size: 13px;
 		font-weight: 600;

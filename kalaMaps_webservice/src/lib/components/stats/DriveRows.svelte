@@ -3,7 +3,7 @@
   DriveList and the merged list of several devices share. What a row does is
   the page's (onselect); a row marked open shows `detail` under it; `tag`
   puts a line of the page's own at the row's end (the merged list names the
-  device there). The host sets --drive-bleed to its own side padding: rows then
+  device there). With `marks`, a day header marks its whole day. The host sets --drive-bleed to its own side padding: rows then
   reach the host's edges while their text stays on the host's inset.
 -->
 <script lang="ts" generics="T extends Drive & { device?: string }">
@@ -49,7 +49,13 @@
 
 <div class="rows" use:slideMark={slide}>
 	{#each groups as g (g.day)}
-		<div class="day">
+		<!-- With marks, the header marks (or, all marked, unmarks) the whole day. -->
+		<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+		<div
+			class="day"
+			class:pick={!!marks}
+			onclick={marks && (() => marks.slide(g.drives, !g.drives.every((d) => marks.on(d)), true))}
+		>
 			<span>{longDay(g.day)}</span>
 			<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
 		</div>
@@ -91,6 +97,15 @@
 		border-bottom: 1px solid #333;
 		font-size: 13px;
 		font-weight: 600;
+		/* Clicks and slides mark rows (slideMark); they must not select the text. */
+		user-select: none;
+		-webkit-touch-callout: none;
+	}
+	.day.pick {
+		cursor: pointer;
+	}
+	.day.pick:hover {
+		color: #fff;
 	}
 	.row {
 		display: grid;

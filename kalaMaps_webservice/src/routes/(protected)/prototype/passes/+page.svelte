@@ -34,6 +34,7 @@
 		clearPointRoute,
 		destroyPointRoute,
 		frameTracks,
+		pointRouteLoading,
 		pointRoutePath,
 		pointRouteStats,
 		selectPointRoute
@@ -43,7 +44,7 @@
 		nearestSegmentPx,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
-	import { casingLayer, coreLayer, trackLineLayers } from '$lib/utils/trackLine';
+	import { casingLayer, coreLayer } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { deviceRefKey } from '$lib/deviceRef';
@@ -491,20 +492,33 @@
 		}
 	});
 
-	/** One drive's track look; the single open drive and each marked one share it. */
-	const driveLayers = (idPrefix: string, path: TrackPoint[]) =>
-		path.length > 1
-			? trackLineLayers({
-					idPrefix,
-					casingPath: path.map((pt) => [pt.lng, pt.lat]),
-					segments: buildTrackSegments(path)
-				})
-			: [];
+	/**
+	 * The open drive's casing and segments, which the highlight pair draws: with
+	 * several marks the cached track of `chosen`, else the single open drive's
+	 * path. Held by identity, so a layers rebuild does not re-tessellate it, and
+	 * apart from the buckets, so selecting never touches their data.
+	 */
+	const selectedTrack = $derived.by(() => {
+		if (marks.length > 1) {
+			void buckets; // a flush may have replaced the track
+			void trackVersion;
+			// The card's clear leaves `chosen` set, but ends the highlight.
+			const t = chosen && ($pointRouteStats || $pointRouteLoading) ? trackOf(chosen) : undefined;
+			return t && t.casing.length > 1 ? t : null;
+		}
+		const path = $pointRoutePath;
+		return path.length > 1
+			? { casing: path.map((pt) => [pt.lng, pt.lat]), segments: buildTrackSegments(path) }
+			: null;
+	});
+	const selected = $derived(
+		selectedTrack && { casing: [{ path: selectedTrack.casing }], segments: selectedTrack.segments }
+	);
 
 	let layers = $derived([
+		// Several marks: every casing under every core, the open drive's pair over them all.
 		...(marks.length > 1
 			? [
-					// Every casing under every core.
 					...buckets.flatMap((b, i) =>
 						b.casing.length ? [casingLayer(`passes-b${i}-casing`, b.casing)] : []
 					),
@@ -512,7 +526,13 @@
 						b.core.length ? [coreLayer(`passes-b${i}-core`, b.core)] : []
 					)
 				]
-			: driveLayers('passes-drive', $pointRoutePath)),
+			: []),
+		...(selected
+			? [
+					casingLayer('passes-selected-casing', selected.casing),
+					coreLayer('passes-selected-core', selected.segments)
+				]
+			: []),
 		...(spot
 			? [
 					{
@@ -587,8 +607,6 @@
 				</label>
 			</div>
 
-			<!-- Above the list: a chosen pass would otherwise open below the fold. -->
-			<PointRoutePanel inline devices={data.devices} />
 			<div class="result">
 				{#if !spot}
 					<p class="hint">Click the map to list the drives that passed there.</p>
@@ -631,6 +649,10 @@
 					/>
 				{/if}
 			</div>
+		{/snippet}
+
+		{#snippet dock()}
+			<PointRoutePanel devices={data.devices} />
 		{/snippet}
 
 		{#snippet bottom()}

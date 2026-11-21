@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import { fade } from 'svelte/transition';
 	import { FADE } from '$lib/utils/fade';
 	import {
+		type PointRouteStats,
 		pointRouteStats,
 		pointRouteLoading,
 		pointRouteError,
@@ -12,16 +14,9 @@
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
 	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
-	/** In a panel's flow instead of floating over the map: no corner, no drag. */
-	export let inline = false;
-	/** Header and one line of totals only; implies inline. */
-	export let compact = false;
-	/** The header's expand button toggles between the full grid and one line. */
-	export let expandable = false;
-	/** Expandable only: start with the full grid. */
-	export let expanded = false;
-	let detail = expanded;
-	$: short = compact || (expandable && !detail);
+	/** Full grid on a desktop, one line on a phone; the header's button toggles. */
+	let detail = browser && window.matchMedia('(min-width: 1024px)').matches;
+	$: short = !detail;
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -41,85 +36,50 @@
 		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 	}
 
+	/** What the loading shell lays out: the loaded card's structure, values hidden. */
+	const PLACEHOLDER: PointRouteStats = {
+		deviceId: 0,
+		serverId: '',
+		from: 0,
+		to: 0,
+		durationS: 0,
+		movingS: 0,
+		distanceKm: 0,
+		avgKmh: 0,
+		avgMovingKmh: 0,
+		maxKmh: 0,
+		points: 0,
+		quality: null,
+		detail: ''
+	};
+
 	$: stats = $pointRouteStats;
+	// A selection under way shows the shell, also over the previous drive's values.
+	$: shell = $pointRouteLoading;
+	$: view = shell ? PLACEHOLDER : stats;
+	// The card's height once loaded: the loading and error states keep it, so the dock does not jump.
+	let h = 0;
+	let held = 0;
+	$: if (h && stats && !shell && !$pointRouteError) held = h;
 	$: deviceName = stats
 		? (devices.find((d) => d.serverId === stats.serverId && (d.id ?? d.deviceId) === stats.deviceId)
 				?.name ?? `Device ${stats.deviceId}`)
 		: '';
-	$: stoppedS = stats ? Math.max(0, stats.durationS - stats.movingS) : 0;
+	$: stoppedS = view ? Math.max(0, view.durationS - view.movingS) : 0;
 	$: warnings = qualityWarnings(stats?.quality);
-
-	// Drag-to-move. null = docked bottom-right (the CSS default); once dragged the
-	// panel is positioned absolutely and KEEPS that spot across trips, so moving it
-	// off something you wanted to see is a one-time action, not per click.
-	let panel: HTMLDivElement | null = null;
-	let pos: { x: number; y: number } | null = null;
-	let grab: { dx: number; dy: number } | null = null;
-
-	/** Keep the panel reachable: its header must stay on screen even if the window
-	 *  is resized smaller than the position it was dropped at. */
-	function clamp(x: number, y: number): { x: number; y: number } {
-		const w = panel?.offsetWidth ?? 280;
-		const h = panel?.offsetHeight ?? 120;
-		return {
-			x: Math.max(0, Math.min(x, window.innerWidth - w)),
-			y: Math.max(0, Math.min(y, window.innerHeight - h))
-		};
-	}
-
-	function onGrab(e: PointerEvent): void {
-		// Let the controls in the header be controls: a drag started on a button
-		// would swallow the click.
-		if (inline || compact || (e.target as HTMLElement).closest('button, a')) return;
-		if (!panel) return;
-		const r = panel.getBoundingClientRect();
-		grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-		// Pointer capture, so a fast drag that outruns the cursor keeps tracking and
-		// never leaks the move to the map underneath.
-		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-		e.preventDefault();
-	}
-
-	function onMove(e: PointerEvent): void {
-		if (!grab) return;
-		pos = clamp(e.clientX - grab.dx, e.clientY - grab.dy);
-	}
-
-	function onDrop(e: PointerEvent): void {
-		if (!grab) return;
-		grab = null;
-		(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-	}
-
-	function onResize(): void {
-		if (pos) pos = clamp(pos.x, pos.y);
-	}
 </script>
-
-<svelte:window on:resize={onResize} />
 
 {#if $pointRouteLoading || $pointRouteError || stats}
 	<div
 		transition:fade={{ duration: FADE.ms }}
 		class="pr-panel"
-		class:pr-floating={pos !== null}
-		class:pr-inline={inline || compact}
-		class:pr-compact={short}
-		bind:this={panel}
-		style={pos ? `left:${pos.x}px; top:${pos.y}px;` : ''}
+		bind:clientHeight={h}
+		style:min-height={(shell || $pointRouteError) && held ? `${held}px` : undefined}
 	>
-		<!-- svelte-ignore a11y-no-static-element-interactions -->
-		<div
-			class="pr-head"
-			class:pr-dragging={grab !== null}
-			on:pointerdown={onGrab}
-			on:pointermove={onMove}
-			on:pointerup={onDrop}
-			on:pointercancel={onDrop}
-		>
+		<div class="pr-head">
 			<span class="material-icons">route</span>
-			<span class="pr-title">{$pointRouteLoading ? 'Resolving trip…' : deviceName}</span>
-			{#if expandable && stats}
+			<span class="pr-title" class:sk={shell}>{shell ? 'Device name' : deviceName}</span>
+			{#if stats}
 				<button
 					class="pr-act"
 					title={detail ? 'Fewer details' : 'All details'}
@@ -136,29 +96,37 @@
 
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
-		{:else if stats}
-			<TripLinks trip={stats} />
+		{:else if view}
+			<TripLinks trip={shell ? undefined : view} />
 			{#if short}
-				<div class="pr-line">
-					{clock(stats.from)} · {stats.distanceKm.toFixed(1)} km · {hms(stats.durationS)} · max
-					{stats.maxKmh.toFixed(0)} km/h
+				<div class="pr-line" class:sk={shell}>
+					{clock(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max
+					{view.maxKmh.toFixed(0)} km/h
 				</div>
 			{:else}
-				<div class="pr-when">{clock(stats.from)} → {clock(stats.to)}</div>
+				<div class="pr-when" class:sk={shell}>{clock(view.from)} → {clock(view.to)}</div>
 				<div class="pr-grid">
-					<div><span>Distance</span><strong>{stats.distanceKm.toFixed(1)} km</strong></div>
-					<div><span>Travel time</span><strong>{hms(stats.durationS)}</strong></div>
-					<div><span>Moving</span><strong>{hms(stats.movingS)}</strong></div>
-					<div><span>Stopped</span><strong>{hms(stoppedS)}</strong></div>
-					<div><span>Avg</span><strong>{stats.avgKmh.toFixed(0)} km/h</strong></div>
-					<div><span>Avg moving</span><strong>{stats.avgMovingKmh.toFixed(0)} km/h</strong></div>
-					<div><span>Max</span><strong>{stats.maxKmh.toFixed(0)} km/h</strong></div>
+					<div>
+						<span>Distance</span><strong class:sk={shell}>{view.distanceKm.toFixed(1)} km</strong>
+					</div>
+					<div><span>Travel time</span><strong class:sk={shell}>{hms(view.durationS)}</strong></div>
+					<div><span>Moving</span><strong class:sk={shell}>{hms(view.movingS)}</strong></div>
+					<div><span>Stopped</span><strong class:sk={shell}>{hms(stoppedS)}</strong></div>
+					<div><span>Avg</span><strong class:sk={shell}>{view.avgKmh.toFixed(0)} km/h</strong></div>
+					<div>
+						<span>Avg moving</span><strong class:sk={shell}
+							>{view.avgMovingKmh.toFixed(0)} km/h</strong
+						>
+					</div>
+					<div><span>Max</span><strong class:sk={shell}>{view.maxKmh.toFixed(0)} km/h</strong></div>
 					<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
 				     count, which is a property of the current zoom once the track is LOD'd. -->
-					<div><span>Points</span><strong>{stats.points}</strong></div>
+					<div><span>Points</span><strong class:sk={shell}>{view.points}</strong></div>
 				</div>
 			{/if}
-			{#if expandable && !detail && warnings.length}
+			{#if shell}
+				<!-- no warnings in the shell -->
+			{:else if !detail && warnings.length}
 				<button
 					class="pr-warn pr-warn-sum"
 					title={warnings.join('\n')}
@@ -179,10 +147,6 @@
 {/if}
 
 <style>
-	.pr-compact {
-		margin-bottom: 6px;
-		padding: 6px 10px;
-	}
 	.pr-warn {
 		display: flex;
 		align-items: flex-start;
@@ -205,41 +169,11 @@
 		font-size: 12px;
 		color: #ddd;
 	}
-	/* Top-right under the zoom/compass controls: bottom-right belongs to the
-	   gauges (VehicleGauges, z 500), which drew over this card. */
+	/* The surface is the dock's (BottomDock). */
 	.pr-panel {
 		--trip-links-bleed: 12px; /* = the padding below */
-		position: absolute;
-		right: 12px;
-		top: 110px;
-		z-index: 5;
-		width: 280px;
 		padding: 10px 12px 12px;
-		border-radius: 8px;
-		background: rgba(30, 30, 30, 0.92);
-		color: #eee;
 		font-size: 13px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
-	}
-
-	/* Dropped position wins over the docked corner; right must be released or
-	   the panel would be pinned by both side edges and stretch. */
-	.pr-panel.pr-floating {
-		right: auto;
-	}
-	@media (max-width: 1023px) {
-		.pr-panel:not(.pr-floating) {
-			top: 166px;
-		}
-	}
-	.pr-panel.pr-inline {
-		position: static;
-		width: auto;
-		margin-bottom: 14px;
-		box-shadow: none;
-		/* Full panel width, text on the 12px gutter of the rows around it: no inset box. */
-		border-radius: 0;
-		background: none;
 	}
 
 	.pr-head {
@@ -247,15 +181,6 @@
 		align-items: center;
 		gap: 6px;
 		margin-bottom: 6px;
-		cursor: grab;
-		/* The map is a touch-drag surface; without this a drag on the header pans
-		   the map underneath on touch devices instead of moving the panel. */
-		touch-action: none;
-		user-select: none;
-	}
-
-	.pr-head.pr-dragging {
-		cursor: grabbing;
 	}
 
 	.pr-head .material-icons {
@@ -263,6 +188,10 @@
 		color: #4fc3f7;
 	}
 
+	.pr-title.sk {
+		flex: 0 1 8em;
+		margin-right: auto;
+	}
 	.pr-title {
 		flex: 1;
 		font-weight: 600;

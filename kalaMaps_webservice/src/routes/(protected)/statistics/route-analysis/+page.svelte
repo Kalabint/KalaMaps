@@ -60,7 +60,6 @@
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
-	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -1086,7 +1085,7 @@
 	bind:t_end
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
-	layers={{ tracks: 'auto', plannedRoute: src === 'route' }}
+	layers={{ tracks: 'auto', plannedRoute: src === 'route', pointRoute: src === 'device' }}
 	trackColor="device"
 	statsMenuHref={TOOL.href}
 	bind:statsMenuOpen={menuOpen}
@@ -1138,10 +1137,6 @@
 				bind:t_start
 				bind:t_end
 			/>
-			<!-- Phone: the trip card rides in the band. -->
-			{#if !$isMobile}<div class="cp-card">
-					<PointRoutePanel devices={visibleDevices} inline expandable expanded />
-				</div>{/if}
 		{/if}
 	</StatsPanel>
 {/snippet}
@@ -1229,10 +1224,6 @@
 {/snippet}
 
 {#snippet chartDock()}
-	<!-- Mobile has no rail: the trip rides in the band. -->
-	{#if $isMobile && src === 'device'}
-		<PointRoutePanel devices={visibleDevices} compact />
-	{/if}
 	<div class="dock-bar" class:compact={$isMobile}>
 		<div class="btn-group">
 			<button
@@ -1378,13 +1369,6 @@
 	}
 	.cp-head .fhint {
 		padding: 0;
-	}
-	/* Under the device list; no height when there is no trip. */
-	.cp-card {
-		flex: none;
-	}
-	.cp-card > :global(.pr-panel) {
-		margin-top: 14px;
 	}
 	@media (max-width: 1023px) {
 		.cp-head {

@@ -296,6 +296,9 @@
 	// column shortens above it. Mobile: 34%, sitting on the 56 px BottomMenu.
 	let framed = $derived(filters !== undefined);
 	let frameTop = $state(0);
+	// The floor of the phone's stats layout: the menu plus the drive dock above it.
+	let frameBottom = $state(0);
+	let menuH = $derived(isMobileView ? (framed ? frameBottom : 56) : 0);
 	// Dragging the band's top edge overrides that; both keep 120 px of band and of
 	// map. Stored in localStorage km_dock_h; a double-click on the edge resets it.
 	const DOCK_H_KEY = 'km_dock_h';
@@ -311,10 +314,7 @@
 		dockUserH === null
 			? dockDefaultH
 			: Math.round(
-					Math.min(
-						viewportH - frameTop - MAP_MIN_H - (isMobileView ? 56 : 0),
-						Math.max(DOCK_MIN_H, dockUserH)
-					)
+					Math.min(viewportH - frameTop - MAP_MIN_H - menuH, Math.max(DOCK_MIN_H, dockUserH))
 				)
 	);
 	let dockDrag = $state<{ y: number; h: number } | null>(null);
@@ -336,9 +336,7 @@
 	}
 	let frameLeft = $state(0);
 	let railW = $derived(framed ? frameLeft : 0);
-	let mapInsetBottom = $derived(
-		dock ? dockH + (isMobileView ? 56 : 0) : framed && isMobileView ? 56 : 0
-	);
+	let mapInsetBottom = $derived(dock ? dockH + menuH : framed ? menuH : 0);
 
 	// deviceData names the devices this surface was given: the live layer skips ids
 	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
@@ -353,10 +351,6 @@
 
 	// The page's own panel counts as content, so a page that has one starts open.
 	let panelOpen = $derived(devicePanelOpen || layersPanelOpen || panelContent !== undefined);
-	// Mobile: a page panel covers the map, so the trip card goes into it.
-	let cardInPanel = $derived(
-		isMobileView && panelContent !== undefined && !devicePanelOpen && !layersPanelOpen
-	);
 	// scrollablePanel describes the PAGE's panel. The device and layer panels
 	// scroll themselves and dock flush, so the column drops its 12px 16px padding
 	// and its own scroll while one of them is up.
@@ -844,7 +838,6 @@
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
-		{#if g.pointRoute && !cardInPanel && !framed}<PointRoutePanel {devices} />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
 		{@render overlayExtras?.(m)}
@@ -856,16 +849,19 @@
 			{filters}
 			summary={filterSummary}
 			panel={statsPanel}
+			dock={tripCard}
 			bind:filtersOpen
 			bind:menuOpen={statsMenuOpen}
 			busy={statsBusy}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
+			bind:insetBottom={frameBottom}
 		/>
 	{:else}
 		<SidebarLayout
 			{panelOpen}
 			scrollablePanel={columnScrolls}
+			dock={tripCard}
 			insetBottom={dock && !isMobileView ? dockH : 0}
 		>
 			{#snippet header()}
@@ -910,14 +906,13 @@
 						{/each}
 					</div>
 				{:else if panelContent}
-					{#if g.pointRoute && cardInPanel}<PointRoutePanel {devices} inline />{/if}
 					{#if panelTitle}<div class="panel-title">{panelTitle}</div>{/if}
 					{@render panelContent()}
 				{/if}
 			{/snippet}
 
 			{#snippet bottom()}
-				<BottomMenu />
+				<BottomMenu anchored />
 				{#if statsMenuHref && statsMenuOpen}
 					<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
 				{/if}
@@ -931,6 +926,7 @@
 			class:mobile={isMobileView}
 			style:height="{dockH}px"
 			style:left="{railW}px"
+			style:bottom={isMobileView ? `${menuH}px` : undefined}
 		>
 			<div
 				class="dock-resize"
@@ -949,6 +945,11 @@
 		</div>
 	{/if}
 </MapShell>
+
+<!-- The selected drive's card, in the layouts' dock. -->
+{#snippet tripCard()}
+	{#if g.pointRoute}<PointRoutePanel {devices} />{/if}
+{/snippet}
 
 {#snippet layerRow(name: string, label: string, icon: string)}
 	<label class="lp-row" class:on={layersOn.has(name)} data-layer={name}>
@@ -1004,9 +1005,6 @@
 		background: #161616;
 		border-top: 1px solid #333;
 		color: #eee;
-	}
-	.map-dock.mobile {
-		bottom: 56px;
 	}
 	/* The Layers panel, as the mockup: a head, then a row per overlay with its
 	   controls under it while it is on. Scrolls itself, as DevicePanel does, and

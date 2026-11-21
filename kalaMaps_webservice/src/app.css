@@ -56,6 +56,26 @@
 	color: #fff;
 }
 
+/* A loading shell: the element keeps the size its content will have and shows as a
+   pulsing bar, so nothing around it moves when the content arrives. Shared by the
+   drive card, TripLinks and trip-replay's playback block. */
+.sk {
+	background: #2c2c2c !important;
+	border-radius: 3px;
+	color: transparent !important;
+	animation: sk-pulse 1.2s ease-in-out infinite;
+	pointer-events: none;
+	user-select: none;
+}
+.sk * {
+	visibility: hidden;
+}
+@keyframes sk-pulse {
+	50% {
+		opacity: 0.55;
+	}
+}
+
 /* The app's bar: a strip of cells edge to edge, square, 1px dividers; the active cell
    (`.on` or aria-pressed) is the app's blue. Cells size by content and fill the strip.
    TripLinks and TrackRange's presets use it; the container sets any bleed or padding. */

@@ -354,7 +354,9 @@
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'
-						: undefined}
+						: onpick
+							? 'Show only this device’s drives'
+							: undefined}
 					on:click={() => rowClick(device)}
 					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? rowClick(device) : null)}
 				>
@@ -365,6 +367,7 @@
 							checked={selected}
 							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
+							title={onpick ? 'Add to or remove from the selection' : undefined}
 							disabled={device.disabled}
 						/>
 						<div class="min-w-0 flex-1">
