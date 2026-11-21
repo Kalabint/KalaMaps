@@ -5,11 +5,8 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
-	import DeviceTag from '$lib/components/stats/DeviceTag.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
-	import { deviceCss } from '$lib/utils/deviceColor';
-	import { clockAt, isoLocal, longDay } from '$lib/utils/dateLabels';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
 
@@ -144,43 +141,7 @@
 	<title>KalaMaps - Statistics · Drives</title>
 </svelte:head>
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom {dock} />
-
-<!-- The open row's window, as the list has it: the dock never swaps in another. -->
-{#snippet dock()}
-	{#if openDrive && selectedRef}
-		{@const d = openDrive}
-		{@const t = { ...selectedRef, from: d.startedAt, to: d.endedAt }}
-		<div class="detail">
-			<p class="who">
-				<DeviceTag
-					name={devices.get(deviceRefKey(selectedRef))?.name}
-					color={deviceCss(selectedRef)}
-				/>
-				· {longDay(isoLocal(new Date(d.startedAt)))}, {clockAt(d.startedAt)}–{clockAt(d.endedAt)}
-			</p>
-			<TripLinks trip={t} />
-			{#if compare.has(d.startedAt)}
-				{@const c = compare.get(d.startedAt)}
-				<p class="cmp">
-					<a
-						href={tripHref('/statistics/route-analysis', t)}
-						title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
-							'–'} km/h"
-					>
-						{#if c && c.n > 0}
-							{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
-							{c.usualMin}
-							min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
-						{:else}
-							No earlier pass of this route in this direction at this pace.
-						{/if}
-					</a>
-				</p>
-			{/if}
-		</div>
-	{/if}
-{/snippet}
+<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="wrap">
@@ -210,11 +171,35 @@
 			onopen={(d) => (d ? toggle(d) : setOpen(null))}
 		>
 			{#snippet detail(d)}
-				<div class="chart">
-					{#if series.has(d.startedAt)}
-						<DriveChart series={series.get(d.startedAt)!} />
-					{:else}
-						<p class="muted">Loading…</p>
+				{@const t = selectedRef && { ...selectedRef, from: d.startedAt, to: d.endedAt }}
+				<div class="detail">
+					<div class="chart">
+						{#if series.has(d.startedAt)}
+							<DriveChart series={series.get(d.startedAt)!} />
+						{:else}
+							<p class="muted">Loading…</p>
+						{/if}
+					</div>
+					{#if t}
+						<TripLinks trip={t} />
+						{#if compare.has(d.startedAt)}
+							{@const c = compare.get(d.startedAt)}
+							<p class="cmp">
+								<a
+									href={tripHref('/statistics/route-analysis', t)}
+									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
+										'–'} km/h"
+								>
+									{#if c && c.n > 0}
+										{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
+										{c.usualMin}
+										min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
+									{:else}
+										No earlier pass of this route in this direction at this pace.
+									{/if}
+								</a>
+							</p>
+						{/if}
 					{/if}
 				</div>
 			{/snippet}
@@ -272,13 +257,9 @@
 		padding: 6px 0 12px;
 	}
 	.detail {
-		--trip-links-bleed: 12px; /* = the padding below */
-		padding: 10px 12px;
-	}
-	.who {
-		margin: 0 0 6px;
-		font-size: 13px;
-		color: #c8c8c8;
+		--trip-links-bleed: var(--drive-bleed);
+		margin: 0 calc(-1 * var(--drive-bleed));
+		padding: 6px var(--drive-bleed) 12px;
 	}
 	.cmp {
 		margin: 0;
