@@ -278,6 +278,10 @@
 		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
 	});
 
+	/** The select's options in display order, for the < > steppers. */
+	const deviceOrder = $derived(deviceGroups.flatMap((g) => g.devices.map((d) => d.key)));
+	const selIdx = $derived(selected ? deviceOrder.indexOf(selected) : -1);
+
 	// ── Device tab ──────────────────────────────────────────────────────────
 	const cells = $derived.by(() => {
 		const by = new Map((devRow?.byDay ?? []).map((c) => [c.day, c]));
@@ -456,6 +460,15 @@
 					{/each}
 				</div>
 				<div class="device-picker">
+					<div class="seg step">
+						<button
+							aria-label="Previous device"
+							title="Previous device"
+							disabled={selIdx < 1}
+							onclick={() => pickDevice(deviceOrder[selIdx - 1])}
+							><span class="material-icons">chevron_left</span></button
+						>
+					</div>
 					<select
 						value={selected ?? ''}
 						onchange={(e) => pickDevice(e.currentTarget.value)}
@@ -474,6 +487,15 @@
 							</optgroup>
 						{/each}
 					</select>
+					<div class="seg step">
+						<button
+							aria-label="Next device"
+							title="Next device"
+							disabled={selIdx < 0 || selIdx >= deviceOrder.length - 1}
+							onclick={() => pickDevice(deviceOrder[selIdx + 1])}
+							><span class="material-icons">chevron_right</span></button
+						>
+					</div>
 					{#if selected}
 						<button
 							class="star"
@@ -823,6 +845,7 @@
 		top: 0;
 		right: 0;
 		overflow-y: auto;
+		scrollbar-gutter: stable; /* same content width whether or not the tab overflows */
 		background: #181818;
 		color: #eee;
 	}
@@ -870,7 +893,15 @@
 	.device-picker {
 		display: flex;
 		align-items: center;
-		gap: 2px;
+		gap: 6px;
+	}
+	.step button {
+		display: flex;
+		padding: 4px 6px;
+	}
+	.step button:disabled {
+		opacity: 0.35;
+		cursor: default;
 	}
 	.device-picker select {
 		min-width: 200px;
