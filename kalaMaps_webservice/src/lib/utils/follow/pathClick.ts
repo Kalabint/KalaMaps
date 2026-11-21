@@ -99,3 +99,33 @@ export function nearestEndpointIndex(
 	const dB = (b.lng - coordinate[0]) ** 2 + (b.lat - coordinate[1]) ** 2;
 	return dB < dA ? segIdx + 1 : segIdx;
 }
+
+/**
+ * Distance, in screen px, from a click to the nearest of `segments`. `px` is how
+ * many degrees one screen px spans at the click (lng and lat, read off the map),
+ * so the planar distance is taken in px space. A CPU hit test for a page that
+ * must not make its lines pickable (a pickable deck layer brings the per-frame
+ * picking pass with it): it costs a scan of the segments on a click, nothing
+ * while the map moves. Infinity for no segments.
+ */
+export function nearestSegmentPx(
+	segments: readonly TrackSegment[],
+	at: { lng: number; lat: number },
+	px: { lng: number; lat: number }
+): number {
+	let best = Infinity;
+	for (const { path } of segments) {
+		const ax = (path[0][0] - at.lng) / px.lng;
+		const ay = (path[0][1] - at.lat) / px.lat;
+		const bx = (path[1][0] - at.lng) / px.lng;
+		const by = (path[1][1] - at.lat) / px.lat;
+		const dx = bx - ax;
+		const dy = by - ay;
+		const len2 = dx * dx + dy * dy;
+		// The click is the origin: the foot of its perpendicular, clamped to the segment.
+		const t = len2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len2)) : 0;
+		const d = Math.hypot(ax + t * dx, ay + t * dy);
+		if (d < best) best = d;
+	}
+	return best;
+}

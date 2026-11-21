@@ -56,23 +56,47 @@ export function trackLineLayers(opts: {
 	const { idPrefix, casingPath, segments, getColor, extra } = opts;
 	if (casingPath.length < 2) return [];
 	return [
-		{
-			...SHARED,
-			...extra,
-			id: `${idPrefix}-casing`,
-			data: [{ path: casingPath }],
-			getPath: (d: { path: number[][] }) => d.path,
-			getColor: CASING_COLOR,
-			getWidth: CASING_WIDTH
-		},
-		{
-			...SHARED,
-			...extra,
-			id: `${idPrefix}-core`,
-			data: segments,
-			getPath: (d: TrackSegment) => d.path,
-			getColor: getColor ?? ((d: TrackSegment) => speedColorKmh(d.speed)),
-			getWidth: CORE_WIDTH
-		}
+		casingLayer(`${idPrefix}-casing`, [{ path: casingPath }], extra),
+		coreLayer(`${idPrefix}-core`, segments, getColor, extra)
 	];
+}
+
+/**
+ * The two halves of the pair, for a caller that draws many tracks in a few
+ * layers (one casing and one core per group, the casings all under the cores):
+ * `casings` holds one path per track.
+ */
+export function casingLayer(
+	id: string,
+	casings: { path: number[][] }[],
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	extra?: Record<string, any>
+) {
+	return {
+		...SHARED,
+		...extra,
+		id,
+		data: casings,
+		getPath: (d: { path: number[][] }) => d.path,
+		getColor: CASING_COLOR,
+		getWidth: CASING_WIDTH
+	};
+}
+
+export function coreLayer(
+	id: string,
+	segments: TrackSegment[],
+	getColor?: (d: TrackSegment) => [number, number, number, number],
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	extra?: Record<string, any>
+) {
+	return {
+		...SHARED,
+		...extra,
+		id,
+		data: segments,
+		getPath: (d: TrackSegment) => d.path,
+		getColor: getColor ?? ((d: TrackSegment) => speedColorKmh(d.speed)),
+		getWidth: CORE_WIDTH
+	};
 }

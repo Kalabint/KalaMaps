@@ -5,8 +5,11 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
+	import DeviceTag from '$lib/components/stats/DeviceTag.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
+	import { deviceCss } from '$lib/utils/deviceColor';
+	import { clockAt, isoLocal, longDay } from '$lib/utils/dateLabels';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
 
@@ -51,7 +54,8 @@
 	let selected = $state<string | null>(null);
 	let err = $state<string | null>(null);
 
-	let open = $state<number | null>(null);
+	let openDrive = $state<Drive | null>(null);
+	const open = $derived(openDrive?.startedAt ?? null);
 	let series = $state(new Map<number, Partial<Record<string, (number | null)[]>>>());
 	interface Compare {
 		n: number;
@@ -105,7 +109,7 @@
 
 	/** The open row is the page's trip window in the URL: written on open, cleared as a pair. */
 	function setOpen(d: Drive | null): void {
-		open = d ? d.startedAt : null;
+		openDrive = d;
 		tripUrl.write({
 			from: d ? new Date(d.startedAt).toISOString() : null,
 			to: d ? new Date(d.endedAt).toISOString() : null
@@ -140,7 +144,43 @@
 	<title>KalaMaps - Statistics · Drives</title>
 </svelte:head>
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
+<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom {dock} />
+
+<!-- The open row's window, as the list has it: the dock never swaps in another. -->
+{#snippet dock()}
+	{#if openDrive && selectedRef}
+		{@const d = openDrive}
+		{@const t = { ...selectedRef, from: d.startedAt, to: d.endedAt }}
+		<div class="detail">
+			<p class="who">
+				<DeviceTag
+					name={devices.get(deviceRefKey(selectedRef))?.name}
+					color={deviceCss(selectedRef)}
+				/>
+				· {longDay(isoLocal(new Date(d.startedAt)))}, {clockAt(d.startedAt)}–{clockAt(d.endedAt)}
+			</p>
+			<TripLinks trip={t} />
+			{#if compare.has(d.startedAt)}
+				{@const c = compare.get(d.startedAt)}
+				<p class="cmp">
+					<a
+						href={tripHref('/statistics/route-analysis', t)}
+						title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
+							'–'} km/h"
+					>
+						{#if c && c.n > 0}
+							{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
+							{c.usualMin}
+							min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
+						{:else}
+							No earlier pass of this route in this direction at this pace.
+						{/if}
+					</a>
+				</p>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
 
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="wrap">
@@ -170,35 +210,13 @@
 			onopen={(d) => (d ? toggle(d) : setOpen(null))}
 		>
 			{#snippet detail(d)}
-				{#if selectedRef}
-					{@const t = { ...selectedRef, from: d.startedAt, to: d.endedAt }}
-					<div class="detail">
-						<TripLinks trip={t} />
-						{#if compare.has(d.startedAt)}
-							{@const c = compare.get(d.startedAt)}
-							<p class="cmp">
-								<a
-									href={tripHref('/statistics/route-analysis', t)}
-									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
-										'–'} km/h"
-								>
-									{#if c && c.n > 0}
-										{c.n} earlier {c.n === 1 ? 'pass' : 'passes'} of this route at this pace · usual
-										{c.usualMin}
-										min · this one {c.thisMin} min · faster than {c.fasterThan} of {c.n}
-									{:else}
-										No earlier pass of this route in this direction at this pace.
-									{/if}
-								</a>
-							</p>
-						{/if}
-						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} />
-						{:else}
-							<p class="muted">Loading…</p>
-						{/if}
-					</div>
-				{/if}
+				<div class="chart">
+					{#if series.has(d.startedAt)}
+						<DriveChart series={series.get(d.startedAt)!} />
+					{:else}
+						<p class="muted">Loading…</p>
+					{/if}
+				</div>
 			{/snippet}
 		</DriveList>
 	</div>
@@ -214,6 +232,7 @@
 		color: #eee;
 	}
 	.wrap {
+		--drive-bleed: 18px; /* = the side padding below */
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -249,11 +268,20 @@
 		color: #777;
 		font-size: 12px;
 	}
+	.chart {
+		padding: 6px 0 12px;
+	}
 	.detail {
-		padding: 6px 6px 12px;
+		--trip-links-bleed: 12px; /* = the padding below */
+		padding: 10px 12px;
+	}
+	.who {
+		margin: 0 0 6px;
+		font-size: 13px;
+		color: #c8c8c8;
 	}
 	.cmp {
-		margin: 0 0 6px;
+		margin: 0;
 		font-size: 13px;
 	}
 	.cmp a {

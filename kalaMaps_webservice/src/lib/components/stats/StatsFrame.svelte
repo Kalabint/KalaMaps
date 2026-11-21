@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
+	import BottomDock from '$lib/components/BottomDock.svelte';
 	import StatsMenuSheet from './StatsMenuSheet.svelte';
 	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
 	import { STATS_TOOLS } from './tools';
@@ -28,6 +29,7 @@
 		filters = undefined,
 		panel = undefined,
 		summary = undefined,
+		dock = undefined,
 		filtersOpen = $bindable(true),
 		busy = false,
 		menuOpen = $bindable(false),
@@ -44,6 +46,8 @@
 		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
+		/** The selected drive's details: fixed above the bottom menu, outside the scroll. Keeps the rail wide, where the menu is. */
+		dock?: Snippet;
 		filtersOpen?: boolean;
 		/** A result is on screen; the rail collapses to its icons when this turns true. */
 		busy?: boolean;
@@ -55,15 +59,18 @@
 	} = $props();
 
 	let filtersH = $state(0);
-	let mini = $state(false);
+	let dockH = $state(0);
+	let storedMini = $state(false);
+	// The dock sits in the rail above the menu, so a dock page keeps the rail wide.
+	let mini = $derived(storedMini && !dock);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
 	let hasPanel = $derived(!isMobile && panel !== undefined);
 	let panelHidden = $state(false);
 	let panelW = $derived(hasPanel && !panelHidden ? PANEL_W : 0);
 
 	function toggleMini() {
-		mini = !mini;
-		localStorage.setItem(MINI_KEY, mini ? '1' : '0');
+		storedMini = !storedMini;
+		localStorage.setItem(MINI_KEY, storedMini ? '1' : '0');
 	}
 
 	function togglePanel() {
@@ -74,11 +81,11 @@
 	$effect(() => {
 		insetTop = hasPanel ? 0 : filtersH;
 		insetLeft = railW + panelW;
-		insetBottom = isMobile ? MOBILE_MENU_H : 0;
+		insetBottom = isMobile ? MOBILE_MENU_H + dockH : 0;
 	});
 
 	onMount(() => {
-		mini = localStorage.getItem(MINI_KEY) === '1';
+		storedMini = localStorage.getItem(MINI_KEY) === '1';
 		panelHidden = localStorage.getItem(PANEL_HIDDEN_KEY) === '1';
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
@@ -89,7 +96,7 @@
 
 	let wasBusy = false;
 	$effect(() => {
-		if (busy && !wasBusy) mini = true;
+		if (busy && !wasBusy) storedMini = true;
 		wasBusy = busy;
 	});
 </script>
@@ -139,6 +146,11 @@
 {/if}
 
 {#if isMobile}
+	{#if dock}
+		<div class="sf-dock" style:bottom="{MOBILE_MENU_H}px" bind:clientHeight={dockH}>
+			<BottomDock>{@render dock()}</BottomDock>
+		</div>
+	{/if}
 	<BottomMenu />
 	{#if menuOpen}
 		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
@@ -151,9 +163,10 @@
 				groups={TOOL_GROUPS}
 				active={(href) => href === current}
 				{mini}
-				onToggle={toggleMini}
+				onToggle={dock ? undefined : toggleMini}
 			/>
 		</div>
+		{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
 		{#if !mini}<BottomMenu anchored />{/if}
 	</div>
 {/if}
@@ -257,6 +270,13 @@
 		background: #1e1e1e;
 		border-right: 1px solid #525252;
 		color: #eee;
+	}
+	/* Phone: directly above the floating BottomMenu. */
+	.sf-dock {
+		position: fixed;
+		left: 0;
+		right: 0;
+		z-index: 1000;
 	}
 	.sf-rail-body {
 		flex: 1 1 auto;

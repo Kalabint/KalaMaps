@@ -29,7 +29,7 @@
 		onclick={() => (open = !open)}>{dayLabel(t_start)} – {dayLabel(t_end)}</FoldLine
 	>
 	{#if !open}
-		<div class="tr-presets">
+		<div class="bar">
 			{#each PRESETS as p (p.key)}
 				<button
 					class:active={active === p.key}
@@ -43,34 +43,6 @@
 {#if open}<div class="tr-panel"><DatePanel bind:t_start bind:t_end /></div>{/if}
 
 <style>
-	/* The presets sit under the range line, 8 px apart as before (the line's own
-	   10 px padding sets the rest). */
-	.tr-presets {
-		display: flex;
-		gap: 6px;
-		margin-top: -2px;
-		padding: 0 14px 10px;
-	}
-	.tr-presets button {
-		flex: 1 1 auto;
-		padding: 4px 6px;
-		background: transparent;
-		border: 1px solid #737373;
-		border-radius: 4px;
-		color: #fff;
-		font-size: 12px;
-		white-space: nowrap;
-		cursor: pointer;
-	}
-	.tr-presets button:hover {
-		background: #404040;
-	}
-	/* The app's active look, as `.seg .on` in app.css. */
-	.tr-presets button.active {
-		background: #3b82f6;
-		border-color: #3b82f6;
-		color: #fff;
-	}
 	/* Same rule as the range line's top border: closes the expanded panel off from
 	   whatever sits below (the device list). */
 	.tr-panel {
