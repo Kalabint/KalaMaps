@@ -9,6 +9,7 @@
 		panel,
 		bottom,
 		dock,
+		band,
 		insetBottom = 0
 	}: {
 		panelOpen?: boolean;
@@ -18,6 +19,8 @@
 		bottom?: Snippet;
 		/** The selected drive's details: fixed above the bottom menu, outside the scroll. */
 		dock?: Snippet;
+		/** A phone's resizable band over the drive card: the page brings its own height and grab strip. */
+		band?: Snippet;
 		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
 		insetBottom?: number;
 	} = $props();
@@ -45,8 +48,9 @@
 		</div>
 	{/if}
 
-	{#if bottom || dock}
+	{#if bottom || dock || band}
 		<div class="bottom-slot">
+			{@render band?.()}
 			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
 			{@render bottom?.()}
 		</div>

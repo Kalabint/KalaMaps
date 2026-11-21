@@ -345,7 +345,6 @@
 	}
 	let frameLeft = $state(0);
 	let railW = $derived(framed ? frameLeft : 0);
-	let mapInsetBottom = $derived(dock ? dockH + menuH : framed ? menuH : 0);
 
 	// deviceData names the devices this surface was given: the live layer skips ids
 	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
@@ -374,8 +373,19 @@
 	let tabTool = $derived(enabledTools.find((t) => t.tab));
 
 	// The page's own panel counts as content, so a page that has one starts open.
+	// A tab tool on a phone sits in a band over the drive card, not in the full-screen
+	// sidebar, so the map stays visible and tappable above it.
+	let tabBand = $derived(tabTool !== undefined && isMobileView && !framed);
 	let panelOpen = $derived(
-		devicePanelOpen || layersPanelOpen || tabTool !== undefined || panelContent !== undefined
+		devicePanelOpen ||
+			layersPanelOpen ||
+			(tabTool !== undefined && !tabBand) ||
+			panelContent !== undefined
+	);
+	// The band keeps the header (56 px), the menu and MAP_MIN_H of map free.
+	let bandH = $derived(Math.min(dockH, viewportH - 56 - menuH - MAP_MIN_H));
+	let mapInsetBottom = $derived(
+		dock ? dockH + menuH : tabBand ? bandH + menuH : framed ? menuH : 0
 	);
 	// scrollablePanel describes the PAGE's panel. The device and layer panels
 	// scroll themselves and dock flush, so the column drops its 12px 16px padding
@@ -897,6 +907,7 @@
 			{panelOpen}
 			scrollablePanel={columnScrolls}
 			dock={tripCard}
+			band={tabBand ? tabBandSnippet : undefined}
 			insetBottom={dock && !isMobileView ? dockH : 0}
 		>
 			{#snippet header()}
@@ -1011,6 +1022,27 @@
 	{/if}
 </MapShell>
 
+<!-- A tab tool's panel on a phone: the band's resizable top edge, the date range, the controls. -->
+{#snippet tabBandSnippet()}
+	<div class="tab-band" style:height="{bandH}px">
+		<div
+			class="dock-resize"
+			class:dragging={dockDrag !== null}
+			role="separator"
+			aria-orientation="horizontal"
+			aria-label="Drag to resize the panel and the map"
+			title="Drag to resize; double-click to reset"
+			onpointerdown={dockGrab}
+			onpointermove={dockMove}
+			onpointerup={dockDrop}
+			onpointercancel={dockDrop}
+			ondblclick={dockReset}
+		></div>
+		<TrackRange bind:t_start bind:t_end />
+		<div class="tab-panel km-scroll pb-2">{@render tabTool?.controls?.()}</div>
+	</div>
+{/snippet}
+
 <!-- The selected drive's card, in the layouts' dock. -->
 {#snippet tripCard()}
 	{#if g.pointRoute}<PointRoutePanel {devices} />{/if}
@@ -1079,6 +1111,16 @@
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	/* The phone band: above the drive card and the menu in the sidebar's bottom slot, so its end is never under them. */
+	.tab-band {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		box-sizing: border-box;
+		background: #1e1e1e;
+		border-top: 1px solid #333;
 	}
 	/* A tab tool's panel: scrolls itself and clears the bottom menu, as the Layers panel does. */
 	.tab-panel {
