@@ -50,6 +50,7 @@
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import type { SessionUser } from '$lib/types';
@@ -438,6 +439,42 @@
 		};
 	}
 
+	/** The loaded drive's engine channels (/api/drives/series), windows joined; null: none or a range. */
+	let engine: {
+		t: number[];
+		rpm: (number | null)[];
+		ignition: (number | null)[];
+		within: number;
+	} | null = null;
+
+	/**
+	 * Fetches the engine series of each play window once per load. A sample speaks for
+	 * the playhead within five median sample spacings: the pruned series is about 1 s
+	 * apart (p99 6 s), so that bridges the odd missing fix, while a stop's long gap
+	 * or the stretch between marked drives reads as no data.
+	 */
+	async function loadEngine(
+		ref: DeviceRef,
+		ws: { from: number; to: number }[],
+		signal: AbortSignal
+	) {
+		const parts = await Promise.all(
+			ws.map((w) => driveSeries({ ...ref, ...w }, signal).catch(() => null))
+		);
+		if (signal.aborted) return;
+		const t = parts.flatMap((p) => p?.t ?? []) as number[];
+		const rpm = parts.flatMap((p) => p?.rpm ?? p?.t?.map(() => null) ?? []);
+		if (!rpm.some((v) => v !== null)) return;
+		const gaps = t.slice(1).map((v, i) => v - t[i]);
+		const median = gaps.sort((a, b) => a - b)[gaps.length >> 1] ?? 0;
+		engine = {
+			t,
+			rpm,
+			ignition: parts.flatMap((p) => p?.ignition ?? p?.t?.map(() => null) ?? []),
+			within: 5 * median
+		};
+	}
+
 	let loadCtl: AbortController | null = null;
 	/** Loads [from, to] of `ref`: Load Trip's TrackRange window (range), or a drive's. */
 	async function loadAll(ref: DeviceRef, from: Date, to: Date, range: boolean) {
@@ -445,6 +482,7 @@
 		refitCtl?.abort();
 		const ctl = (loadCtl = new AbortController());
 		if (range) marks = [];
+		engine = null;
 		// The framing is asked for now: a camera the user moves while the trip loads is kept.
 		const since = viewportManager?.userMoveCount;
 		loading = true;
@@ -478,6 +516,7 @@
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
 			devicesOpen = false;
 			tripN++;
+			if (!range) void loadEngine(ref, ws, ctl.signal);
 			extras = ex;
 			loader.seedOverview(whole.positions, whole.detail, from, to);
 			const pos = whole.positions;
@@ -650,6 +689,9 @@
 	// ── Reactive stats ────────────────────────────────────────────────────────
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
+	$: engineI = engine ? nearestIndex(engine.t, playheadTs, engine.within) : -1;
+	$: gaugeRpm = engine && engineI >= 0 ? engine.rpm[engineI] : null;
+	$: gaugeIgnition = engine && engineI >= 0 ? engine.ignition[engineI] === 1 : null;
 
 	// Haversine over the stable base — the fallback when the odometer is absent. Over
 	// the base, not `positions`, so a viewport patch never re-runs this O(N) loop.
@@ -923,7 +965,7 @@
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
-		<VehicleGauges speed={gaugeSpeed} />
+		<VehicleGauges speed={gaugeSpeed} rpm={gaugeRpm} ignition={gaugeIgnition} />
 		{#if fupostaOpen}
 			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
 		{/if}

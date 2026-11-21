@@ -20,6 +20,9 @@
 	// Optional prop: when set, drives the gauge directly (replay mode).
 	// When null/undefined the component falls back to the live-tracking stores.
 	export let speed: number | null = null;
+	// Replay mode's engine state at the playhead (null: no sample there).
+	export let rpm: number | null = null;
+	export let ignition: boolean | null = null;
 
 	// --- Reactive store values -------------------------------------------------
 	$: followDeviceValue = $followDevice;
@@ -171,12 +174,18 @@
 		}
 		lastRpmVal = value;
 	}
+	// The one RPM rule, live and replay: only with the screen wide enough, the ignition on and a reading.
+	function applyRpm(wide: boolean, ignitionOn: boolean, rpmVal: number | null) {
+		canShowRpm = wide && ignitionOn && rpmVal !== null;
+		if (canShowRpm && rpmVal !== null) renderRpmGauge(rpmVal);
+	}
+
 	// --- Main Reactive Logic Block -----------------------------------------------
 	$: {
 		if (speed !== null) {
 			// Replay mode: drive gauge directly from prop
 			renderSpeedGauge(Math.round(speed));
-			canShowRpm = false;
+			applyRpm(rpmShouldDisplay, Boolean(ignition), rpm);
 		} else if (followDeviceValue && liveDataValue) {
 			// Live tracking mode: read from stores
 			const latestPosition = Object.values(liveDataValue.positions || {}).find(
@@ -190,11 +199,7 @@
 				const ignition = Boolean(latestPosition.attributes?.ignition);
 				const rpmRaw = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
 				const rpmVal = typeof rpmRaw === 'number' ? rpmRaw : null;
-				canShowRpm = rpmShouldDisplay && ignition && rpmVal !== null;
-
-				if (canShowRpm && rpmVal !== null) {
-					renderRpmGauge(rpmVal);
-				}
+				applyRpm(rpmShouldDisplay, ignition, rpmVal);
 			}
 		} else {
 			cleanupGauges();

@@ -72,14 +72,15 @@ export async function queryDrives(
 	return drives;
 }
 
-/** Engine channels a drive chart can draw, in display order. */
+/** Engine channels a drive chart can draw, in display order; ignition is a boolean attribute, served as 1/0. */
 export const SERIES_KEYS = [
 	['rpm', 'io36'],
 	['coolant', 'io32'],
 	['throttle', 'io41'],
 	['load', 'io31'],
 	['fuelRate', 'io60'],
-	['volts', 'power']
+	['volts', 'power'],
+	['ignition', 'ignition']
 ] as const;
 export type SeriesKey = 'kmh' | (typeof SERIES_KEYS)[number][0];
 
@@ -94,7 +95,10 @@ export async function queryDriveSeries(
 	from: Date,
 	to: Date
 ): Promise<Partial<Record<'t' | SeriesKey, (number | null)[]>>> {
-	const cols = SERIES_KEYS.map(([k, a]) => `(a->>'${a}')::float8 AS "${k}"`).join(', ');
+	const cols = SERIES_KEYS.map(
+		([k, a]) =>
+			`CASE a->>'${a}' WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (a->>'${a}')::float8 END::float8 AS "${k}"`
+	).join(', ');
 	const r = await kmQueryLong<Record<string, number | null>>(
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
 		        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh, ${cols}
