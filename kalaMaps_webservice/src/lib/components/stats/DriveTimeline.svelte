@@ -1,7 +1,7 @@
 <!--
   A device's whole history as one strip of day bars (newest at the right) that
   picks a day range: tap a day, tap a second day to extend to it, drag with a
-  mouse, tap a month label for the month, or use a preset. Bar height is
+  mouse, or tap a month label for the month. The presets live in TrackRange. Bar height is
   relative activity (queryDriveTimeline), not km.
 -->
 <script lang="ts">
@@ -139,22 +139,6 @@
 		pending = null;
 	}
 
-	const PRESETS: { key: string; text: string; range: () => [string, string] }[] = [
-		{ key: '7', text: '7 d', range: () => [label(utc(today) - 6 * DAY_MS), today] },
-		{ key: '30', text: '30 d', range: () => [label(utc(today) - 29 * DAY_MS), today] },
-		{ key: 'year', text: 'This year', range: () => [`${today.slice(0, 4)}-01-01`, today] },
-		{ key: 'all', text: 'All', range: () => [all[0], today] }
-	];
-	function preset(p: (typeof PRESETS)[number]): void {
-		[from, to] = p.range();
-		pending = null;
-		void reveal();
-	}
-	const presetOn = (p: (typeof PRESETS)[number]) => {
-		const [a, b] = p.range();
-		return a === from && b === to;
-	};
-
 	/** Scroll so the selection's end is in view. */
 	async function reveal(): Promise<void> {
 		await tick();
@@ -172,11 +156,6 @@
 
 <div class="tl">
 	<div class="tl-head">
-		<div class="seg" role="group" aria-label="Range presets">
-			{#each PRESETS as p (p.key)}
-				<button class:on={presetOn(p)} onclick={() => preset(p)}>{p.text}</button>
-			{/each}
-		</div>
 		<span class="sel">
 			{from === to ? fullDate(from) : `${fullDate(from)} – ${fullDate(to)}`}
 			<span class="muted">· {activeDays} active {activeDays === 1 ? 'day' : 'days'}</span>
