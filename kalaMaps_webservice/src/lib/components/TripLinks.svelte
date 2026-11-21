@@ -5,7 +5,7 @@
   fixed order: the page it is on is the active segment (not a link), the others
   link to the same drive. First thing under the trip's title in each container,
   so the strip stays put and only the active segment moves. Look = the app's bar
-  (.bar in app.css); icons only, with title and aria-label, when the container is
+  (.km-bar in app.css); icons only, with title and aria-label, when the container is
   too narrow for the labels.
 -->
 <script lang="ts">
@@ -33,7 +33,7 @@
 </script>
 
 <nav class="trip-links" aria-label="This drive">
-	<div class="bar" class:sk={!trip}>
+	<div class="km-bar" class:sk={!trip}>
 		{#each PAGES as [path, label, icon, hint] (path)}
 			{#if !trip || path === $page.url.pathname}
 				<span
@@ -68,10 +68,10 @@
 		container-type: inline-size;
 		margin: 0 calc(-1 * var(--trip-links-bleed, 0px)) 8px;
 	}
-	.bar > span {
+	.km-bar > span {
 		cursor: default;
 	}
-	.bar > span.off {
+	.km-bar > span.off {
 		opacity: 0.4;
 	}
 	.material-icons {
