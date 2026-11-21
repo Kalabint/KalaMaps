@@ -29,7 +29,7 @@
 		onclick={() => (open = !open)}>{dayLabel(t_start)} – {dayLabel(t_end)}</FoldLine
 	>
 	{#if !open}
-		<div class="bar">
+		<div class="km-bar">
 			{#each PRESETS as p (p.key)}
 				<button
 					class:active={active === p.key}
