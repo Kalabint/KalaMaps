@@ -55,6 +55,8 @@
 	import { browser } from '$app/environment';
 	import DriveRows from '$lib/components/stats/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/stats/DriveTimeline.svelte';
+	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import { endOfDay } from 'date-fns';
 	import { rowAt } from '$lib/utils/urlState';
 	import LoadSentinel from '$lib/components/stats/LoadSentinel.svelte';
 	import type { DriveMarks } from '$lib/utils/driveMarks';
@@ -123,8 +125,15 @@
 	let pending: { key: string; at: number } | null | undefined = undefined;
 
 	let timeline = $state<{ today: string; days: [string, number][] } | null>(null);
-	let from = $state('');
-	let to = $state('');
+	// The strip's range and TrackRange's are one: the Dates are the truth (a preset's
+	// exact instants must survive for it to stay marked), the strip's local-day labels
+	// are read from them and write whole days back.
+	let t_start = $state(new Date());
+	let t_end = $state(new Date());
+	const from = $derived(isoLocal(t_start));
+	const to = $derived(isoLocal(t_end));
+	const setFrom = (day: string) => (t_start = new Date(localMidnight(day)));
+	const setTo = (day: string) => (t_end = endOfDay(new Date(localMidnight(day))));
 
 	let drives = $state<Drive[]>([]);
 	/** Upper bound (epoch ms) of what is not loaded yet. */
@@ -160,8 +169,8 @@
 				if (key !== device) return;
 				const last = tl.days.length ? tl.days[tl.days.length - 1][0] : tl.today;
 				const end = pending?.key === key ? isoLocal(new Date(pending.at)) : last;
-				to = end;
-				from = shiftDay(end, 1 - WINDOW_D);
+				setTo(end);
+				setFrom(shiftDay(end, 1 - WINDOW_D));
 				timeline = tl;
 			} catch (e) {
 				err = e instanceof Error ? e.message : String(e);
@@ -246,9 +255,15 @@
 
 <div class="drive-list" bind:this={root}>
 	{#if !range}
-		<section class="card">
+		<section class="card range">
+			<TrackRange bind:t_start bind:t_end />
 			{#if timeline}
-				<DriveTimeline days={timeline.days} today={timeline.today} bind:from bind:to />
+				<DriveTimeline
+					days={timeline.days}
+					today={timeline.today}
+					bind:from={() => from, setFrom}
+					bind:to={() => to, setTo}
+				/>
 			{:else if device}
 				<p class="muted">Loading the device's history…</p>
 			{/if}
@@ -295,6 +310,11 @@
 	}
 	.card {
 		min-width: 0;
+	}
+	.range {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
 	}
 	.card-head {
 		display: flex;
