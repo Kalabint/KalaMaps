@@ -26,7 +26,7 @@
 <div class="error-page">
 	<div class="error-container">
 		<div class="logo">
-			<img src="/images/logo.svg" alt="KalaMaps Logo" />
+			<img src="/images/logo.svg?v=4" alt="KalaMaps Logo" />
 		</div>
 
 		{#if badLink}
