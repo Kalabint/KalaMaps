@@ -1,11 +1,11 @@
 /**
  * Passes: click a spot, list every drive that passed there in a time range.
  *
- * One implementation for both hosts (the /map `passes` tool and the prototype
- * page). The query is /api/passes (segment match on km_pruned, see
- * storage/passes.ts); each pass comes with the whole drive it belongs to, and
- * the list is trip-replay's drive list (DriveRows, one row per drive, passes of
- * one run merged; a pass with no resolvable drive is left out and counted).
+ * Hosted by the /map `passes` tool. The query is /api/passes (segment match on
+ * km_pruned, see storage/passes.ts); each pass comes with the whole drive it
+ * belongs to, and the list is trip-replay's drive list (DriveRows, one row per
+ * drive, passes of one run merged; a pass with no resolvable drive is left out
+ * and counted).
  * Marks work as in trip-replay (driveMarks): a plain tap opens one drive
  * through the point-route path (extent endpoint, then the track) and its
  * TripLinks; a ctrl/cmd/shift tap, any tap while several are marked, or a slide

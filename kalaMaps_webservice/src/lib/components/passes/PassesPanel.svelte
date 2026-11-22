@@ -1,6 +1,5 @@
 <!--
-  Passes' controls and list, for either host (the /map tool under its row in the
-  Layers panel, the prototype page's sidebar): the scope toggle, the radius, the
+  Passes' controls and list for the /map tool: the scope toggle, the radius, the
   count line and the drive list with scroll-to-load and marks. `compact`: inside
   the Layers panel's own padding, so the rows do not bleed to the edge.
 -->
