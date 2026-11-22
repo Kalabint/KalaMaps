@@ -251,6 +251,21 @@ export interface Piece {
 	path: [number, number][];
 }
 
+/** The point `m` metres along the corridor on the hop from vertex i to i + 1, clamped to it. */
+function onHop(
+	coords: readonly [number, number][],
+	cumM: readonly number[],
+	i: number,
+	m: number
+): [number, number] {
+	const span = cumM[i + 1] - cumM[i];
+	const f = span > 0 ? Math.min(1, Math.max(0, (m - cumM[i]) / span)) : 0;
+	return [
+		coords[i][0] + f * (coords[i + 1][0] - coords[i][0]),
+		coords[i][1] + f * (coords[i + 1][1] - coords[i][1])
+	];
+}
+
 /** Corridor geometry between two km, ends interpolated. */
 export function pathBetween(
 	coords: readonly [number, number][],
@@ -262,18 +277,43 @@ export function pathBetween(
 		const m = km * 1000;
 		let i = 1;
 		while (i < cumM.length - 1 && cumM[i] < m) i++;
-		const span = cumM[i] - cumM[i - 1];
-		const f = span > 0 ? Math.min(1, Math.max(0, (m - cumM[i - 1]) / span)) : 0;
-		return [
-			coords[i - 1][0] + f * (coords[i][0] - coords[i - 1][0]),
-			coords[i - 1][1] + f * (coords[i][1] - coords[i - 1][1])
-		];
+		return onHop(coords, cumM, i - 1, m);
 	};
 	if (coords.length < 2) return [];
 	const out: [number, number][] = [at(a)];
 	for (let i = 0; i < coords.length; i++)
 		if (cumM[i] > a * 1000 && cumM[i] < b * 1000) out.push(coords[i]);
 	out.push(at(b));
+	return out;
+}
+
+/**
+ * The corridor between two km as track-line segments, one per hop, ends
+ * interpolated: each carries `kmh` of the vertex it leaves (aligned with
+ * coords, as FlyByState.predictedKmh). A hop with no speed is left out.
+ */
+export function segmentsBetween(
+	coords: readonly [number, number][],
+	cumM: readonly number[],
+	kmh: readonly (number | null)[],
+	a: number,
+	b: number
+): { idx: number; path: [number, number][]; speed: number }[] {
+	const am = a * 1000;
+	const bm = b * 1000;
+	const out: { idx: number; path: [number, number][]; speed: number }[] = [];
+	for (let i = 0; i + 1 < coords.length; i++) {
+		const v = kmh[i];
+		if (v == null || !(cumM[i + 1] > am) || !(cumM[i] < bm)) continue;
+		out.push({
+			idx: out.length,
+			path: [
+				cumM[i] < am ? onHop(coords, cumM, i, am) : coords[i],
+				cumM[i + 1] > bm ? onHop(coords, cumM, i, bm) : coords[i + 1]
+			],
+			speed: v
+		});
+	}
 	return out;
 }
 

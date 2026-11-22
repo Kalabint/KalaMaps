@@ -66,6 +66,22 @@ describe('createFlyBy', () => {
 		expect(get(fly).coords).toHaveLength(COORDS.length);
 	});
 
+	it("builds on the prediction's path and hands its step speeds over with it", async () => {
+		futurePathData.set([
+			{ path: [[8.0, 47], [8.001, 47]], speed_kmh: 50 },
+			{ path: [[8.001, 47], [8.002, 47]], speed_kmh: 55 }
+		]);
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		const [, ahead, , , kmh] = buildFlyByState.mock.calls[0];
+		expect(ahead).toEqual([
+			[8.0, 47],
+			[8.001, 47],
+			[8.002, 47]
+		]);
+		expect(kmh).toEqual([50, 55]);
+	});
+
 	it('ignores a repeat of the same fixTime', async () => {
 		const fly = createFlyBy();
 		fly.tick(fix(8.0, 1000));

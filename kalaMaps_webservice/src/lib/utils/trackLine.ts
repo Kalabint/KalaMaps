@@ -100,3 +100,20 @@ export function coreLayer(
 		getWidth: CORE_WIDTH
 	};
 }
+
+/**
+ * A predicted path: the trip line in its speed colours, translucent, a forecast
+ * drawn like the track it continues. `segments` are consecutive [from, to]
+ * pairs. /map draws predict-path's answer through here, and so does a page that
+ * holds the same prediction in its own geometry (live delta's corridor).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function predictionLayers(idPrefix: string, segments: TrackSegment[]): any[] {
+	if (!segments.length) return [];
+	return trackLineLayers({
+		idPrefix,
+		casingPath: [...segments.map((s) => s.path[0]), segments[segments.length - 1].path[1]],
+		segments,
+		extra: { opacity: 0.6 }
+	});
+}

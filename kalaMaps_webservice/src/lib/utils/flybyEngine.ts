@@ -94,8 +94,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		building = true;
 		status.update((s) => ({ ...s, building: true }));
 		try {
-			// future_path.js stores segments as [from, to] pairs; the path is their
-			// starts plus the final end.
+			// future_path.js stores segments as [from, to] pairs with the step's speed;
+			// the path is their starts plus the final end, and the speeds go with it.
 			const segs = get(futurePathData);
 			const ahead: [number, number][] = segs.length
 				? [
@@ -103,7 +103,13 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 						[segs[segs.length - 1].path[1][0], segs[segs.length - 1].path[1][1]] as [number, number]
 					]
 				: [];
-			const next = await buildFlyByState(trimTrail(fixes), ahead, fetch, opts.statsBody?.(fix));
+			const next = await buildFlyByState(
+				trimTrail(fixes),
+				ahead,
+				fetch,
+				opts.statsBody?.(fix),
+				segs.map((s) => s.speed_kmh)
+			);
 			if (next.corridor || next.error) {
 				state.set(next);
 				lastBuiltAt = fix;

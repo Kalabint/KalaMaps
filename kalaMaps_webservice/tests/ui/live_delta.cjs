@@ -5,7 +5,8 @@
 // LiveData, the fly-by engine, route-stats and predict-path all run as live.
 // For a phone and a car: after part of the drive, the five readouts
 // (delta so far, arrival, speed, acceleration, pace) carry numbers, the band
-// chart draws its bands and lines, and the map draws the priced pieces.
+// chart draws its bands and lines, and the map draws the priced pieces and the
+// predicted path in its speed colours.
 // Then the phone standing: a drive that ends in a long stop with GPS scatter and
 // speed jitter, and a feed of standing only. Standing is no travel: the page shows
 // "Not moving" and no delta, prediction or acceleration verdict.
@@ -99,7 +100,8 @@ function readState() {
 		state: num('state'),
 		start: start ? Number(start) : null,
 		mapPieces: pieces ? pieces.props.data.length : 0,
-		prediction: ahead ? ahead.props.data[0].path.length : 0,
+		prediction: ahead ? ahead.props.data.length : 0,
+		aheadColours: ahead ? new Set(ahead.props.data.map((d) => String(ahead.props.getColor(d)))).size : 0,
 		live: layers.some((l) => l.id === 'live-track-scatterplot-layer')
 	};
 }
@@ -160,7 +162,12 @@ ui.run(async ({ page, check, base }) => {
 			`${tag}: c. arrival at the end of the predicted path`,
 			`${s.arrival?.v} | ${s.arrival?.s}`
 		);
-		check(s.prediction > 2, `${tag}: c. the predicted path is on the map`, `${s.prediction} points`);
+		check(s.prediction > 2, `${tag}: c. the predicted path is on the map`, `${s.prediction} hops`);
+		check(
+			s.aheadColours > 1,
+			`${tag}: c. the predicted path is in its speed colours, not one`,
+			`${s.aheadColours} colours over ${s.prediction} hops`
+		);
 		check(
 			/^\d+ s (lost|gained|on usual)$/.test(s.delta?.v ?? '') &&
 				/^you \d+:\d\d · usual \d+:\d\d · \d+\.\d km, \d+ % priced$/.test(s.delta?.s ?? '') &&

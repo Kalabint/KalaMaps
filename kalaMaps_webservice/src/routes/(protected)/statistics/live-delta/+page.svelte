@@ -21,7 +21,9 @@
 	import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
-	import { trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
+	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
+	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
+	import { TURBO_GRADIENT } from '$lib/utils/trafficLayer';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import {
 		accelHere,
@@ -35,6 +37,7 @@
 		paceRatio,
 		pathBetween,
 		projectAhead,
+		segmentsBetween,
 		speedHere,
 		usualOver,
 		MIN_PIECE_COVER,
@@ -251,10 +254,20 @@
 			t < 0 ? mix([250, 204, 21], [34, 197, 94], -t) : mix([250, 204, 21], [239, 68, 68], t);
 		return [r, g, b, 255];
 	}
-	const AHEAD_COLOR: [number, number, number, number] = [147, 197, 253, 255];
-	$: aheadPath =
+	// The stretch ahead is the corridor's own prediction, the one the chart, the
+	// end marker and the arrival read, in predict-path's speeds from the build.
+	// $futurePathData is refetched every MIN_MOVE_M (future_path.js) and the
+	// corridor every REFRESH_M, so the map's prediction layer would draw a
+	// different path beside these.
+	$: aheadSegments =
 		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? pathBetween($fly.coords, $fly.cumM, $fly.positionKm, $fly.corridor.routeKm)
+			? segmentsBetween(
+					$fly.coords,
+					$fly.cumM,
+					$fly.predictedKmh,
+					$fly.positionKm,
+					$fly.corridor.routeKm
+				)
 			: [];
 	$: endPoint =
 		ahead && $fly.corridor
@@ -269,17 +282,10 @@
 					getColor: (d) => paceColor(ledger.pieces[d.idx].mineS, ledger.pieces[d.idx].usualS)
 				})
 			: []),
-		// The predicted stretch, in one neutral colour: the map's own prediction layer
-		// is speed-coloured, which would read as the pace colours above.
-		...(aheadPath.length > 1
-			? trackLineLayers({
-					idPrefix: 'live-delta-ahead',
-					casingPath: aheadPath,
-					segments: [{ idx: 0, path: aheadPath, speed: 0 }],
-					getColor: () => AHEAD_COLOR,
-					extra: { opacity: 0.8 }
-				})
-			: []),
+		// Drawn as /map draws a prediction: speed colours, translucent. Turbo shares
+		// greens, amber and reds with the pace colours; what tells the two apart is
+		// the side of the device, the opacity, the end marker and the legend.
+		...predictionLayers('live-delta-ahead', aheadSegments),
 		...(endPoint ? [markerLayer('live-delta-arrival', endPoint, 'cursor')] : [])
 	];
 
@@ -405,11 +411,13 @@
 				>
 			{/if}
 			{#if $fly.corridor && moving}<span class="legend">
+					<span class="lead">so far</span>
 					<span class="sw" style="background:#22c55e"></span>faster
 					<span class="sw" style="background:#facc15"></span>usual
 					<span class="sw" style="background:#ef4444"></span>slower than usual, per 100 m on the map
 					<span class="sw" style="background:#828282"></span>no history
-					<span class="sw" style="background:#93c5fd"></span>predicted
+					<span class="lead">ahead, translucent, to the end marker: predicted speed</span>
+					0<span class="sw ramp" style="background:{TURBO_GRADIENT}"></span>{SPEED_SCALE_KMH}+ km/h
 				</span>{/if}
 		</div>
 
@@ -594,6 +602,15 @@
 		height: 10px;
 		border-radius: 2px;
 		margin-left: 6px;
+	}
+	.legend .lead {
+		margin-left: 10px;
+		color: #ccc;
+	}
+	.legend .sw.ramp {
+		width: 48px;
+		margin-right: 2px;
+		margin-left: 2px;
 	}
 	.muted {
 		color: #777;
