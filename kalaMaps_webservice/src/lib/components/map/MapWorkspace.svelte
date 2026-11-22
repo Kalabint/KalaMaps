@@ -136,7 +136,13 @@
 		DENSITY_FACTOR,
 		type TrackColor
 	} from '$lib/utils/trackPoints';
-	import { CASING_COLOR, CASING_WIDTH, CORE_WIDTH, trackLineLayers } from '$lib/utils/trackLine';
+	import {
+		CASING_COLOR,
+		CASING_WIDTH,
+		CORE_WIDTH,
+		predictionLayers,
+		trackLineLayers
+	} from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
@@ -577,21 +583,11 @@
 				]),
 		...toolLayers,
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction && $futurePathData.length
-			? trackLineLayers({
-					idPrefix: 'future-path',
-					casingPath: [
-						...$futurePathData.map((seg) => seg.path[0]),
-						$futurePathData[$futurePathData.length - 1].path[1]
-					],
-					segments: $futurePathData.map((seg, i) => ({
-						idx: i,
-						path: seg.path,
-						speed: seg.speed_kmh
-					})),
-					// Translucent: a forecast, drawn like the track it continues.
-					extra: { opacity: 0.6 }
-				})
+		...(g.prediction
+			? predictionLayers(
+					'future-path',
+					$futurePathData.map((seg, i) => ({ idx: i, path: seg.path, speed: seg.speed_kmh }))
+				)
 			: []),
 		...(g.pointRoute && drawnPointRoute.length > 1
 			? trackLineLayers({

@@ -15,6 +15,7 @@ import {
 	paceRatio,
 	piecesAlong,
 	projectAhead,
+	segmentsBetween,
 	speedHere,
 	timeAtKm,
 	valueAtCdf,
@@ -364,6 +365,34 @@ describe('speed and acceleration against the usual here', () => {
 	it('no acceleration digest: no comparison', () => {
 		const cells = cellsFrom(corridor(5, speedCdf({ 49: 1 })), SPEED_EDGES);
 		expect(accelHere(cells, ACCEL_EDGES, 0.05, -1)).toBeNull();
+	});
+});
+
+describe('segments between two km', () => {
+	// Ten 10 m hops; the first four are trail (no speed), the last vertex leads nowhere.
+	const coords = Array.from({ length: 11 }, (_, i) => [7.4 + i * 1e-4, 47.19] as [number, number]);
+	const cumM = coords.map((_, i) => i * 10);
+	const kmh = coords.map((_, i) => (i < 4 || i === 10 ? null : 40 + i));
+
+	it('cuts the ends and carries the speed of the vertex each hop leaves', () => {
+		const segs = segmentsBetween(coords, cumM, kmh, 0.045, 0.085);
+		expect(segs.map((s) => s.speed)).toEqual([44, 45, 46, 47, 48]);
+		expect(segs.map((s) => s.idx)).toEqual([0, 1, 2, 3, 4]);
+		expect(segs[0].path[0][0]).toBeCloseTo(7.4 + 4.5e-4, 10);
+		expect(segs[0].path[1]).toEqual(coords[5]);
+		expect(segs[4].path[1][0]).toBeCloseTo(7.4 + 8.5e-4, 10);
+	});
+
+	it('leaves out hops with no speed', () => {
+		// The device snapped back onto the trail: the stretch starts where speeds do.
+		const segs = segmentsBetween(coords, cumM, kmh, 0.025, 0.1);
+		expect(segs[0].path[0]).toEqual(coords[4]);
+		expect(segs.map((s) => s.speed)).toEqual([44, 45, 46, 47, 48, 49]);
+		expect(segs[segs.length - 1].path[1]).toEqual(coords[10]);
+	});
+
+	it('is empty with no speeds at all', () => {
+		expect(segmentsBetween(coords, cumM, [], 0, 0.1)).toEqual([]);
 	});
 });
 

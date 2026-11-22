@@ -257,6 +257,23 @@ describe('buildFlyByState', () => {
 	it('reports no prediction when there is none', async () => {
 		const s = await buildFlyByState(trail, [], fakeFetch);
 		expect(s.predictionFromKm).toBeNull();
+		expect(s.predictedKmh).toEqual([]);
+	});
+
+	it("carries the prediction's step speeds onto the corridor's own vertices", async () => {
+		// Computed 50 m behind the device: vertices at -50, -30, -10, +10 ... m, so the
+		// device stands on step 2 and the corridor's prediction starts at vertex 3.
+		// Step k's speed is k, so each hop shows which step it took.
+		const m = 1 / (111320 * Math.cos((47.19 * Math.PI) / 180));
+		const behind = line(40, 20, trail[trail.length - 1].lon - 50 * m);
+		const kmh = behind.slice(1).map((_, k) => k);
+		const s = await buildFlyByState(trail, behind, fakeFetch, {}, kmh);
+		const at = s.positionIdx;
+		expect(s.predictedKmh).toHaveLength(s.coords.length);
+		expect(s.predictedKmh.slice(0, at).every((v) => v === null)).toBe(true);
+		expect(s.predictedKmh[at]).toBe(2);
+		expect(s.predictedKmh.slice(at + 1, -1)).toEqual(kmh.slice(3));
+		expect(s.predictedKmh[s.coords.length - 1]).toBeNull();
 	});
 
 	it('carries the trail as distance-along and speed', async () => {

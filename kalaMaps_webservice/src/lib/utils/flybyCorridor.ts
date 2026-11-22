@@ -113,6 +113,12 @@ export interface FlyByState {
 	/** The posted geometry and its cumulative metres, for snapping later fixes onto it. */
 	coords: [number, number][];
 	cumM: number[];
+	/**
+	 * predict-path's speed on the hop from each vertex of `coords` to the next,
+	 * km/h, from the prediction this corridor was built on. null on the trail and
+	 * at the last vertex; empty when the corridor has no prediction in it.
+	 */
+	predictedKmh: (number | null)[];
 	/** route-stats' priced positions as they came, and the edges their CDFs are sampled at. */
 	positions: SpeedPositionRow[];
 	edges: number[];
@@ -135,6 +141,7 @@ export function emptyState(): FlyByState {
 		error: null,
 		coords: [],
 		cumM: [],
+		predictedKmh: [],
 		positions: [],
 		edges: [],
 		accelEdges: null
@@ -348,15 +355,20 @@ export async function buildCorridorState(
  *
  * `predictedPath` is future_path.js's segments in order; pass an empty array and
  * the corridor is the trail alone, which is what a stationary device has.
+ * `predictedKmh` is their speed_kmh, the step from vertex k to k + 1; it comes
+ * out as the state's `predictedKmh`, on the corridor's own vertices.
  */
 export async function buildFlyByState(
 	trail: Fix[],
 	predictedPath: [number, number][],
 	fetchImpl: typeof fetch = fetch,
-	extra: Record<string, unknown> = {}
+	extra: Record<string, unknown> = {},
+	predictedKmh: readonly number[] = []
 ): Promise<FlyByState> {
 	const trailCoords: [number, number][] = trail.map((f) => [f.lon, f.lat]);
 	const ahead = usablePrediction(trailCoords, predictedPath);
+	// usablePrediction keeps a tail of the path: its vertex k is predictedPath's cut + k.
+	const cut = predictedPath.length - ahead.length;
 	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
 
 	// Thin the two halves separately so the device keeps an index of its own in
@@ -377,9 +389,21 @@ export async function buildFlyByState(
 		.map((i) => n - 1 - i)
 		.reverse();
 	const dTrail = kept.map((i) => trailCoords[i]);
-	const dAhead = ahead.length ? decimate(ahead) : [];
+	const aheadKept = ahead.length ? decimateIdx(ahead) : [];
+	const dAhead = aheadKept.map((i) => ahead[i]);
 	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true, extra);
 	if (!state.corridor) return state;
+
+	if (dAhead.length) {
+		const step = (k: number) => predictedKmh[k] ?? null;
+		const kmh: (number | null)[] = dTrail.map(() => null);
+		// The hop from the device onto the prediction: the step the device is on, or
+		// the first one when the prediction starts ahead of it.
+		if (dTrail.length) kmh[dTrail.length - 1] = step(Math.max(0, cut - 1));
+		for (let j = 0; j < dAhead.length - 1; j++) kmh.push(step(cut + aheadKept[j]));
+		kmh.push(null);
+		state.predictedKmh = kmh;
+	}
 
 	// The device sits where the trail ends, which is where the prediction begins.
 	// Read off the same cumulative array that snapForward reads, so a rebuild does
