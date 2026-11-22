@@ -61,7 +61,7 @@
 <div class="login-page">
 	<div class="login-container">
 		<div class="logo">
-			<img src="/images/logo.svg" alt="KalaMaps Logo" />
+			<img src="/images/logo.svg?v=4" alt="KalaMaps Logo" />
 		</div>
 		<h1>Welcome to KalaMaps</h1>
 		<p class="subtitle">Mapping your Adventure, one Track at a Time!</p>
