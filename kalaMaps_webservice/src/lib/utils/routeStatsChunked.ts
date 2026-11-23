@@ -98,15 +98,21 @@ export async function fetchRouteStatsChunked<P extends Positioned, R extends Sta
 		while (next < bounds.length) {
 			const k = next++;
 			const [i0, i1] = bounds[k];
-			const res = await doFetch('/api/route-stats', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ ...params, coords: coords.slice(i0, i1 + 1) }),
-				signal: opts.signal
-			});
-			const payload: unknown = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error((payload as { error?: string }).error ?? `HTTP ${res.status}`);
-			parts[k] = payload as R;
+			const body = JSON.stringify({ ...params, coords: coords.slice(i0, i1 + 1) });
+			// A 200 whose body was cut off (a phone freezes the tab mid-transfer)
+			// parses to nothing: asked again once, never merged.
+			for (let attempt = 0; parts[k] === null; attempt++) {
+				const res = await doFetch('/api/route-stats', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body,
+					signal: opts.signal
+				});
+				const payload: Partial<R> & { error?: string } = await res.json().catch(() => ({}));
+				if (!res.ok) throw new Error(payload.error ?? `HTTP ${res.status}`);
+				if (Array.isArray(payload.positions)) parts[k] = payload as R;
+				else if (attempt === 1) throw new Error('Statistics response incomplete, reload to retry');
+			}
 			done++;
 			opts.onProgress?.(done, bounds.length, mergeChunks<P, R>(parts, offsets));
 		}

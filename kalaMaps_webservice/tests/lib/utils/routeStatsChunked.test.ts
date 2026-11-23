@@ -67,4 +67,33 @@ describe('fetchRouteStatsChunked', () => {
 		expect(seen[seen.length - 1]).toBe(3);
 		expect(r.positions).toHaveLength(3);
 	});
+
+	const coords = cum.map((_, i) => [7 + i * 0.001, 47] as [number, number]);
+	const whole = { cells_total: 1, cells_matched: 1, positions: [{ pos: 0, cum_km: 0 }] };
+	/** A 200 whose body fails to parse for the first `broken` requests. */
+	const cutOff = (broken: number) => {
+		let calls = 0;
+		const f = (async () => ({
+			ok: true,
+			json: async () => {
+				if (calls++ < broken) throw new TypeError('network error');
+				return whole;
+			}
+		})) as unknown as typeof fetch;
+		return { f, calls: () => calls };
+	};
+
+	it('asks again for a chunk whose body was cut off', async () => {
+		const { f, calls } = cutOff(1);
+		const r = await fetchRouteStatsChunked(coords, cum, {}, { fetchImpl: f });
+		expect(calls()).toBe(4);
+		expect(r.positions).toHaveLength(3);
+	});
+
+	it('fails with a plain message when the body stays cut off', async () => {
+		const { f } = cutOff(Infinity);
+		await expect(fetchRouteStatsChunked(coords, cum, {}, { fetchImpl: f })).rejects.toThrow(
+			'Statistics response incomplete'
+		);
+	});
 });
