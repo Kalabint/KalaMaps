@@ -1,0 +1,52 @@
+import { error, json, type RequestEvent } from '@sveltejs/kit';
+import { requireDeviceParam } from '$lib/server/security/permissions';
+import { queryAnchorPasses } from '$lib/server/storage/groove';
+import { grooveFor, thinAnchors, type Anchor } from '$lib/utils/liveGroove';
+
+/** Most anchors a body may carry: 400 km at ANCHOR_M; thinned to MAX_ANCHORS before the read. */
+const MAX_BODY_ANCHORS = 2000;
+
+/**
+ * POST /api/groove?device=serverId:deviceId  Body: { anchors: Anchor[] }
+ *
+ * The drive so far as anchorsFrom's anchors (t epoch ms ascending, lon, lat,
+ * heading h, metres m), against the device's own grooves on that path
+ * (liveGroove.grooveFor). History is km_pruned before the first anchor.
+ */
+export async function POST(event: RequestEvent) {
+	const { serverId, deviceId } = await requireDeviceParam(event);
+	let body: unknown;
+	try {
+		body = await event.request.json();
+	} catch {
+		throw error(400, 'Request body must be JSON');
+	}
+	const anchors = thinAnchors(parseAnchors((body as { anchors?: unknown })?.anchors));
+	const rows =
+		anchors.length >= 2
+			? await queryAnchorPasses(serverId, deviceId, anchors, anchors[0].t, event.request.signal)
+			: [];
+	return json(grooveFor(anchors, rows));
+}
+
+function parseAnchors(raw: unknown): Anchor[] {
+	if (!Array.isArray(raw) || raw.length > MAX_BODY_ANCHORS)
+		throw error(400, `anchors must be an array of at most ${MAX_BODY_ANCHORS}`);
+	const out: Anchor[] = [];
+	for (const a of raw) {
+		const { t, lon, lat, h, m } = (a ?? {}) as Record<string, unknown>;
+		const v = [t, lon, lat, h, m];
+		if (!v.every((x) => typeof x === 'number' && Number.isFinite(x)))
+			throw error(400, 'each anchor needs finite t, lon, lat, h, m');
+		if (out.length && (t as number) < out[out.length - 1].t)
+			throw error(400, 'anchors must be in time order');
+		out.push({
+			t: t as number,
+			lon: lon as number,
+			lat: lat as number,
+			h: h as number,
+			m: m as number
+		});
+	}
+	return out;
+}

@@ -45,12 +45,24 @@
 		STOP_S,
 		type Ledger
 	} from '$lib/utils/liveDelta';
+	import {
+		anchorsFrom,
+		circDiff,
+		MIN_GROOVE_N,
+		secOfHour,
+		type Anchor as GrooveAnchor,
+		type Fix as GrooveFix,
+		type GrooveResult
+	} from '$lib/utils/liveGroove';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
-	import LiveDeltaChart, { type Band } from '$lib/components/stats/LiveDeltaChart.svelte';
+	import LiveDeltaChart, {
+		type Band,
+		type RiverPoint
+	} from '$lib/components/stats/LiveDeltaChart.svelte';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -113,6 +125,7 @@
 		fly.reset();
 		seeded = false;
 		ledger = emptyLedger();
+		resetGroove();
 	}
 	$: if (browser && !seeded && flyDevice !== null && $liveBridge.length) {
 		seeded = true;
@@ -211,6 +224,131 @@
 	$: hourShare = cells.length ? cells.filter((c) => c.hour).length / cells.length : 0;
 	$: fixHour = lastFix ? new Date(lastFix.t).getUTCHours() : null;
 
+	// ── Groove: the drive against this device's own clock times on the path ────
+	// The fly-by keeps TRAIL_KM of trail; the groove needs the drive from its start,
+	// so the fixes are kept here from the drive's start on. Asked again per new anchor.
+	let grooveFixes: GrooveFix[] = [];
+	let groove: GrooveResult | null = null;
+	let grooveErr: string | null = null;
+	let grooveStart: number | null = null;
+	// Request bookkeeping, read only inside functions so that it re-runs no $: block:
+	// one request at a time, the newest anchors asked for next.
+	let grooveCtl: AbortController | null = null;
+	let grooveAskedN = 0;
+	let grooveWant: { key: string; anchors: GrooveAnchor[] } | null = null;
+	function dropGrooveRequest() {
+		grooveCtl?.abort();
+		grooveCtl = null;
+		grooveWant = null;
+		grooveAskedN = 0;
+		groove = null;
+		grooveErr = null;
+	}
+	function resetGroove() {
+		dropGrooveRequest();
+		grooveFixes = [];
+		grooveStart = null;
+	}
+	$: if (ledger.startT !== grooveStart) {
+		grooveStart = ledger.startT;
+		dropGrooveRequest();
+		if (grooveStart !== null) grooveFixes = grooveFixes.filter((f) => f.t >= grooveStart!);
+	}
+	$: if (trail.length) {
+		const lastT = grooveFixes.length ? grooveFixes[grooveFixes.length - 1].t : -Infinity;
+		const fresh = trail.filter((f) => f.t > lastT && (grooveStart === null || f.t >= grooveStart));
+		if (fresh.length)
+			grooveFixes = [...grooveFixes, ...fresh.map((f) => ({ t: f.t, lon: f.lon, lat: f.lat }))];
+	}
+	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
+	$: grooveKey = (() => {
+		const d = data.authorizedDevices?.find((x) => x.id === $followDevice);
+		return d ? `${d.serverId}:${d.id}` : null;
+	})();
+	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors);
+	function wantGroove(key: string, anchors: GrooveAnchor[]) {
+		if (anchors.length === grooveAskedN) return;
+		grooveWant = { key, anchors };
+		if (!grooveCtl) void askGroove();
+	}
+	async function askGroove() {
+		if (!grooveWant) return;
+		const { key, anchors } = grooveWant;
+		grooveWant = null;
+		const ctl = new AbortController();
+		grooveCtl = ctl;
+		grooveAskedN = anchors.length;
+		try {
+			const res = await fetch(`/api/groove?device=${encodeURIComponent(key)}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ anchors }),
+				signal: ctl.signal
+			});
+			if (!res.ok) throw new Error(`groove: HTTP ${res.status}`);
+			const r = (await res.json()) as GrooveResult;
+			if (grooveCtl === ctl) {
+				groove = r;
+				grooveErr = null;
+			}
+		} catch (e) {
+			if (!ctl.signal.aborted) grooveErr = e instanceof Error ? e.message : String(e);
+		} finally {
+			if (grooveCtl === ctl) {
+				grooveCtl = null;
+				void askGroove();
+			}
+		}
+	}
+	/** The groove's figure at the latest anchor: every member passed it. */
+	$: grooveNow = groove?.points.length ? groove.points[groove.points.length - 1] : null;
+	$: grooveText = (() => {
+		if (grooveErr) return grooveErr;
+		if (!groove) return grooveAnchors.length < 2 ? 'from the first 200 m of travel' : 'looking…';
+		const g = groove.groove;
+		if (g && grooveNow)
+			return `groove ${minuteOfHour(g.minute)}, n ${g.n} · you started ${signedMmss(g.offsetS)} · at ${(grooveNow.m / 1000).toFixed(1)} km · its IQR ${Math.round(grooveNow.q3S - grooveNow.q1S)} s`;
+		const tr = `${groove.traversals} past traversal${groove.traversals === 1 ? '' : 's'} of this path`;
+		if (groove.reason === 'outside' && grooveAnchors.length) {
+			const startS = (grooveAnchors[0].t / 1000) % 3600;
+			const near = groove.grooves.reduce((a, b) =>
+				Math.abs(circDiff(startS, b.minute * 60)) < Math.abs(circDiff(startS, a.minute * 60))
+					? b
+					: a
+			);
+			return `${tr}; you started ${minuteOfHour(startS / 60)}, ${Math.round(Math.abs(circDiff(startS, near.minute * 60)) / 60)} min off the nearest groove ${minuteOfHour(near.minute)} (n ${near.n})`;
+		}
+		return groove.reason === 'few-traversals'
+			? `${tr}, a groove needs ${MIN_GROOVE_N}`
+			: `${tr}, no start minute driven ${MIN_GROOVE_N}+ times`;
+	})();
+
+	// The spectrum: the groove's clocks per anchor and today's over them, on the
+	// corridor's km (the trail's), so it shares the chart's axis; anchors off the
+	// trail drop out.
+	$: grooveCentreS = groove?.groove ? groove.groove.minute * 60 : null;
+	$: river =
+		grooveCentreS === null || !groove
+			? []
+			: groove.points.flatMap((p, k): RiverPoint[] => {
+					const km = kmAtTime(trail, p.t);
+					if (km === null) return [];
+					const vals = groove!.tracks.flatMap((tr) => (tr[k] === null ? [] : [tr[k]!]));
+					return [{ km, q1: p.q1S, mid: p.medS, q3: p.q3S, vals }];
+				});
+	/** Today's clock at each anchor and at the device now: live between requests. */
+	$: riverToday =
+		grooveCentreS === null
+			? []
+			: [...grooveAnchors, ...(lastFix ? [lastFix] : [])].flatMap((a) => {
+					const km = kmAtTime(trail, a.t);
+					return km === null ? [] : [{ km, v: circDiff(secOfHour(a.t), grooveCentreS!) }];
+				});
+	$: riverLabel = groove?.groove
+		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}`
+		: '';
+	$: riverNote = groove?.groove ? null : `no groove: ${grooveText}`;
+
 	// ── Chart series ────────────────────────────────────────────────────────────
 	$: speedBand = cells
 		.filter((c) => c.q10 !== null && c.q50 !== null && c.q90 !== null)
@@ -296,6 +434,13 @@
 		const a = Math.round(Math.abs(s));
 		return `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
 	};
+	const signedMmss = (s: number) => `${s >= 0 ? '+' : '−'}${mmss(s)}`;
+	/** Minutes into the hour → ":mm:ss". */
+	const minuteOfHour = (m: number) => {
+		const s = Math.round((((m * 60) % 3600) + 3600) % 3600);
+		return `:${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+	};
+	const lateEarly = (s: number) => (Math.round(s) === 0 ? 'on groove' : s > 0 ? 'late' : 'early');
 	const signedS = (s: number) => `${s >= 0 ? '+' : '−'}${Math.abs(Math.round(s))} s`;
 	const gainLoss = (s: number) => (Math.round(s) === 0 ? 'on usual' : s > 0 ? 'lost' : 'gained');
 	const pct = (p: number | null) => (p === null ? '–' : `p${Math.round(p * 100)}`);
@@ -451,6 +596,23 @@
 							: 0} % priced
 					</div>
 				</div>
+				<!-- The same drive against its own clock: when you are here vs when your groove is. -->
+				<div class="num" data-k="groove">
+					<div class="k">So far vs your groove</div>
+					{#if groove?.groove && grooveNow}
+						<div
+							class="v"
+							class:lost={grooveNow.delayS > 0.5}
+							class:gained={grooveNow.delayS < -0.5}
+						>
+							{Math.abs(Math.round(grooveNow.delayS))} s
+							<small>{lateEarly(grooveNow.delayS)}</small>
+						</div>
+					{:else}
+						<div class="v muted">{groove ? 'no groove' : '–'}</div>
+					{/if}
+					<div class="s">{grooveText}</div>
+				</div>
 				<!-- c. LATER -->
 				<div class="num" data-k="arrival">
 					<div class="k">End of predicted path</div>
@@ -501,6 +663,10 @@
 				positionKm={$fly.positionKm}
 				aheadFromKm={$fly.predictionFromKm}
 				routeKm={$fly.corridor.routeKm}
+				{river}
+				{riverToday}
+				{riverLabel}
+				{riverNote}
 			/>
 		{/if}
 	</div>
@@ -552,7 +718,7 @@
 	}
 	.ld-nums {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1.2fr)) minmax(0, 0.8fr);
+		grid-template-columns: repeat(5, minmax(0, 1.2fr)) minmax(0, 0.8fr);
 		gap: 6px 14px;
 	}
 	.num .k {

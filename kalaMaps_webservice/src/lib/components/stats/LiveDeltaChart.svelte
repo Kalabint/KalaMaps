@@ -1,9 +1,11 @@
 <!--
-  The live drive along distance, three rows on one km axis: speed against the
+  The live drive along distance, four rows on one km axis: speed against the
   usual moving speed band (p10–p90, median line), acceleration against the
-  usual band here, and the running delta with its projection over the stretch
-  ahead. The stretch ahead (the prediction) is shaded; the device is the
-  vertical line. Hovering reads all three rows at that km.
+  usual band here, the running delta with its projection over the stretch
+  ahead, and the clock against the device's groove as a spectrum: per anchor,
+  the density of its past traversals' clocks around the groove's median (the
+  centre line), today's offset from it as a line over it; later is up. The stretch ahead (the prediction) is shaded; the device is
+  the vertical line. Hovering reads all rows at that km.
 -->
 <script module lang="ts">
 	/** A span of the corridor and the usual band over it: p10, median, p90. */
@@ -14,9 +16,19 @@
 		mid: number;
 		hi: number;
 	}
+	/** The groove at one anchor: its median and IQR, and each member's clock (s after its centre minute). */
+	export interface RiverPoint {
+		km: number;
+		q1: number;
+		mid: number;
+		q3: number;
+		vals: number[];
+	}
 </script>
 
 <script lang="ts">
+	import { kde } from '$lib/utils/liveGroove';
+
 	let {
 		speedBand,
 		accelBand,
@@ -26,7 +38,11 @@
 		projection,
 		positionKm,
 		aheadFromKm,
-		routeKm
+		routeKm,
+		river = [],
+		riverToday = [],
+		riverLabel = '',
+		riverNote = null
 	}: {
 		speedBand: Band[];
 		accelBand: Band[];
@@ -40,6 +56,13 @@
 		positionKm: number | null;
 		aheadFromKm: number | null;
 		routeKm: number;
+		/** The groove along the drive; empty without one. */
+		river?: RiverPoint[];
+		/** Today's clock, s after the groove's centre minute. */
+		riverToday?: { km: number; v: number }[];
+		riverLabel?: string;
+		/** Shown in the clock row instead of a river: why there is none. */
+		riverNote?: string | null;
 	} = $props();
 
 	const ML = 40;
@@ -47,17 +70,21 @@
 	const ROWS = [
 		{ key: 'speed', label: 'km/h', h: 72 },
 		{ key: 'accel', label: 'm/s²', h: 46 },
-		{ key: 'delta', label: 'Δ s', h: 46 }
+		{ key: 'delta', label: 'Δ s', h: 46 },
+		{ key: 'clock', label: 'clock', h: 96 }
 	] as const;
 	const GAP = 4;
 	const AXIS = 18;
-	const H = ROWS.reduce((s, r) => s + r.h + GAP, 0) + AXIS;
+	/** Room above the clock row for its legend, so the legend never covers the trace. */
+	const CLOCK_HEAD = 13;
+	const H = ROWS.reduce((s, r) => s + r.h + GAP, 0) + AXIS + CLOCK_HEAD;
 
 	let W = $state(600);
 	let hoverKm = $state<number | null>(null);
 
 	const x = (km: number) => ML + (km / Math.max(routeKm, 1e-6)) * (W - ML - MR);
-	const top = (i: number) => ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0);
+	const top = (i: number) =>
+		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 3 ? CLOCK_HEAD : 0);
 
 	function extent(vals: number[], pad: number, floor: [number, number]): [number, number] {
 		let lo = floor[0];
@@ -92,6 +119,119 @@
 			[-5, 5]
 		)
 	);
+
+	/** A river value at `km`, linear between its points; null outside them. */
+	function riverAt(km: number, key: 'q1' | 'q3' | 'mid'): number | null {
+		for (let k = 1; k < river.length; k++) {
+			const a = river[k - 1];
+			const b = river[k];
+			if (km >= a.km && km <= b.km)
+				return b.km > a.km ? a[key] + ((b[key] - a[key]) * (km - a.km)) / (b.km - a.km) : b[key];
+		}
+		return river.length === 1 && Math.abs(river[0].km - km) < 1e-6 ? river[0][key] : null;
+	}
+
+	/** Today's offset from the groove's median where the groove has one, s; later is +. */
+	const todayOff = $derived(
+		riverToday.flatMap((p) => {
+			const m = riverAt(p.km, 'mid');
+			return m === null ? [] : [{ km: p.km, v: p.v - m }];
+		})
+	);
+	/** Half the clock row's span, s: today's farthest offset and the members' p90 of theirs. */
+	const clockSpan = $derived.by(() => {
+		let span = 60;
+		for (const p of todayOff) span = Math.max(span, Math.abs(p.v) * 1.15);
+		for (const r of river) {
+			const d = r.vals.map((v) => Math.abs(v - r.mid)).sort((a, b) => a - b);
+			if (d.length) span = Math.max(span, d[Math.floor(0.9 * (d.length - 1))]);
+		}
+		return span;
+	});
+	const clockDom = $derived([-clockSpan, clockSpan] as [number, number]);
+
+	/** Vertical cells per anchor column of the spectrum. */
+	const SPECTRUM_BINS = 48;
+	/**
+	 * The spectrum: one column per anchor, half way to each neighbour (at most
+	 * 100 m), cells coloured by the members' clock density there around the
+	 * median, scaled to the densest cell in view.
+	 */
+	const spectrum = $derived.by(() => {
+		const h = ROWS[3].h / SPECTRUM_BINS;
+		const ys = Array.from(
+			{ length: SPECTRUM_BINS },
+			(_, b) => clockSpan - ((b + 0.5) * 2 * clockSpan) / SPECTRUM_BINS
+		);
+		const cols = river.map((r, k) => {
+			const prev = river[k - 1]?.km;
+			const next = river[k + 1]?.km;
+			const half = (o: number | undefined) =>
+				o === undefined ? 0.1 : Math.abs(r.km - o) > 0.5 ? 0.1 : Math.abs(r.km - o) / 2;
+			return {
+				x0: x(r.km - half(prev ?? next)),
+				x1: x(r.km + half(next ?? prev)),
+				dens: kde(
+					r.vals.map((v) => v - r.mid),
+					ys
+				)
+			};
+		});
+		let max = 0;
+		for (const c of cols) for (const d of c.dens) max = Math.max(max, d);
+		const out: { x: number; y: number; w: number; h: number; fill: string }[] = [];
+		for (const c of cols)
+			c.dens.forEach((d, b) => {
+				const t = max > 0 ? d / max : 0;
+				if (t >= 0.04)
+					out.push({
+						x: c.x0,
+						y: top(3) + b * h,
+						w: Math.max(1, c.x1 - c.x0),
+						h,
+						fill: spectrumColor(t)
+					});
+			});
+		return out;
+	});
+
+	/** Density 0..1 → colour: dark blue, cyan, yellow, near white, as an SDR waterfall. */
+	function spectrumColor(t: number): string {
+		const stops: [number, number, number, number, number][] = [
+			[0, 15, 23, 42, 0],
+			[0.3, 30, 58, 138, 0.7],
+			[0.45, 8, 145, 178, 1],
+			[0.75, 250, 204, 21, 1],
+			[1, 254, 249, 195, 1]
+		];
+		let k = 1;
+		while (k < stops.length - 1 && stops[k][0] < t) k++;
+		const [t0, r0, g0, b0, a0] = stops[k - 1];
+		const [t1, r1, g1, b1, a1] = stops[k];
+		const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+		const m = (u: number, v: number) => u + (v - u) * f;
+		return `rgba(${Math.round(m(r0, r1))},${Math.round(m(g0, g1))},${Math.round(m(b0, b1))},${m(a0, a1).toFixed(2)})`;
+	}
+
+	/**
+	 * Today's offset in three paths by where each step ends: above the IQR (late),
+	 * below it (early), inside it.
+	 */
+	const todayPaths = $derived.by(() => {
+		const out = { in: '', late: '', early: '' };
+		for (let k = 1; k < todayOff.length; k++) {
+			const a = todayOff[k - 1];
+			const b = todayOff[k];
+			if (b.km - a.km > 0.5) continue;
+			const m = riverAt(b.km, 'mid')!;
+			const q1 = riverAt(b.km, 'q1')! - m;
+			const q3 = riverAt(b.km, 'q3')! - m;
+			const side = b.v > q3 ? 'late' : b.v < q1 ? 'early' : 'in';
+			out[side] +=
+				`M${x(a.km).toFixed(1)},${yIn(3, clockDom, a.v).toFixed(1)}L${x(b.km).toFixed(1)},${yIn(3, clockDom, b.v).toFixed(1)}`;
+		}
+		return out;
+	});
 
 	function yIn(i: number, dom: [number, number], v: number): number {
 		const h = ROWS[i].h;
@@ -176,7 +316,11 @@
 		const sp = nearest(speed, at);
 		const ac = nearest(accel, at);
 		const de = nearest(delta, at, 0.15);
-		return { km: at, sb, ab, sp, ac, de };
+		const gm = riverAt(at, 'mid');
+		const gq1 = riverAt(at, 'q1');
+		const gq3 = riverAt(at, 'q3');
+		const td = nearest(todayOff, at, 0.15);
+		return { km: at, sb, ab, sp, ac, de, gm, gq1, gq3, td };
 	});
 
 	function onMove(e: PointerEvent) {
@@ -186,6 +330,11 @@
 	}
 	const f0 = (v: number) => Math.round(v).toString();
 	const f1 = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1);
+	/** Seconds → "+m:ss". */
+	const fms = (v: number) => {
+		const a = Math.round(Math.abs(v));
+		return `${v < 0 ? '−' : '+'}${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+	};
 </script>
 
 <div class="ldc" bind:clientWidth={W}>
@@ -199,13 +348,17 @@
 			{#if readout.ac}<span>acc <b>{f1(readout.ac.v)}</b> m/s²</span>{/if}
 			{#if readout.ab}<span class="k">usual {f1(readout.ab.lo)}…{f1(readout.ab.hi)}</span>{/if}
 			{#if readout.de}<span>Δ <b>{f1(readout.de.v)}</b> s</span>{/if}
+			{#if readout.td}<span>vs groove <b>{fms(readout.td.v)}</b></span>{/if}
+			{#if readout.gm !== null && readout.gq1 !== null && readout.gq3 !== null}<span class="k"
+					>its IQR {fms(readout.gq1 - readout.gm)}…{fms(readout.gq3 - readout.gm)}</span
+				>{/if}
 		</div>
 	{/if}
 	<svg
 		width={W}
 		height={H}
 		role="img"
-		aria-label="Speed, acceleration and delta along the travel"
+		aria-label="Speed, acceleration, delta and clock against the groove along the travel"
 		onpointermove={onMove}
 		onpointerleave={() => (hoverKm = null)}
 	>
@@ -252,6 +405,29 @@
 		{/if}
 		<text class="tick-y" x={ML - 3} y={top(2) + 9}>{f0(deltaDom[1])}</text>
 		<text class="tick-y" x={ML - 3} y={top(2) + ROWS[2].h}>{f0(deltaDom[0])}</text>
+
+		<!-- Clock against the groove: later is up -->
+		{#if river.length}
+			{#each spectrum as c, k (k)}
+				<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
+			{/each}
+			<line class="centre" x1={ML} x2={W - MR} y1={yIn(3, clockDom, 0)} y2={yIn(3, clockDom, 0)} />
+			<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
+			<path class="today" d={todayPaths.in} />
+			<path class="today late" d={todayPaths.late} />
+			<path class="today early" d={todayPaths.early} />
+			<text class="river-lbl" x={ML} y={top(3) - 3}
+				>{riverLabel}{W >= 640
+					? ' · centre: its median · brighter: more past runs · line: today, red later / green earlier than its IQR'
+					: ''}</text
+			>
+			<text class="river-dir" x={W - MR - 4} y={top(3) + 11}>late ↑</text>
+			<text class="river-dir" x={W - MR - 4} y={top(3) + ROWS[3].h - 4}>early ↓</text>
+			<text class="tick-y" x={ML - 3} y={top(3) + 9}>{fms(clockDom[1])}</text>
+			<text class="tick-y" x={ML - 3} y={top(3) + ROWS[3].h}>{fms(clockDom[0])}</text>
+		{:else if riverNote}
+			<text class="river-note" x={ML + 8} y={top(3) + ROWS[3].h / 2 + 4}>{riverNote}</text>
+		{/if}
 
 		{#if positionKm !== null}
 			<line class="now" x1={x(positionKm)} x2={x(positionKm)} y1={0} y2={H - AXIS} />
@@ -331,6 +507,45 @@
 		fill: none;
 		stroke: #fbbf24;
 		stroke-width: 1.8;
+	}
+	.cell {
+		shape-rendering: crispEdges;
+	}
+	.centre {
+		stroke: rgba(255, 255, 255, 0.45);
+		stroke-width: 1;
+		stroke-dasharray: 2 3;
+	}
+	.today-case {
+		fill: none;
+		stroke: rgba(0, 0, 0, 0.75);
+		stroke-width: 3.6;
+		stroke-linecap: round;
+	}
+	.today {
+		fill: none;
+		stroke: #fff;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+	}
+	.today.late {
+		stroke: #f87171;
+	}
+	.today.early {
+		stroke: #4ade80;
+	}
+	.river-lbl {
+		fill: #cbd5e1;
+		font-size: 10px;
+	}
+	.river-dir {
+		fill: #777;
+		font-size: 9.5px;
+		text-anchor: end;
+	}
+	.river-note {
+		fill: #888;
+		font-size: 11px;
 	}
 	.proj {
 		stroke: #fbbf24;

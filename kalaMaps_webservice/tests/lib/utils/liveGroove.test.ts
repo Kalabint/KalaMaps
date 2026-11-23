@@ -1,0 +1,329 @@
+import { describe, it, expect } from 'vitest';
+import {
+	anchorsFrom,
+	captureGroove,
+	captureLimit,
+	circDiff,
+	findGrooves,
+	grooveFor,
+	grooveProfile,
+	kde,
+	KDE_MIN_H_S,
+	passTimes,
+	quantile,
+	quartiles,
+	secOfHour,
+	thinAnchors,
+	traversals,
+	ANCHOR_M,
+	HEADING_SPAN,
+	MIN_GROOVE_N,
+	type Anchor,
+	type Fix,
+	type PassRow
+} from '$lib/utils/liveGroove';
+
+/** Metres per degree of latitude; longitude at 47° scaled by cos. */
+const LAT0 = 47;
+const M_LAT = 111_195;
+const M_LON = M_LAT * Math.cos((LAT0 * Math.PI) / 180);
+
+/** A drive due east at `ms` m/s, 1 Hz, `n` fixes, starting at epoch ms `t0`. */
+function eastDrive(t0: number, n: number, ms = 10): Fix[] {
+	return Array.from({ length: n }, (_, i) => ({
+		t: t0 + i * 1000,
+		lon: 7 + (i * ms) / M_LON,
+		lat: LAT0
+	}));
+}
+
+/** Epoch ms at hh:mm:ss UTC on a day `d` days after 2026-01-05. */
+const at = (h: number, m: number, s = 0, d = 0) => Date.UTC(2026, 0, 5 + d, h, m, s);
+
+/** Anchors 0..n-1, `stepS` apart, starting at `t0`. */
+function anchorsAt(t0: number, n: number, stepS = 20): Anchor[] {
+	return Array.from({ length: n }, (_, i) => ({
+		m: i * ANCHOR_M,
+		t: t0 + i * stepS * 1000,
+		lon: 7 + (i * ANCHOR_M) / M_LON,
+		lat: LAT0,
+		h: 90
+	}));
+}
+
+/** Pass rows of one past traversal: anchor i passed at start + el[i] s (null: missed). */
+function passRows(start: number, el: (number | null)[]): PassRow[] {
+	return el.flatMap((e, i) => (e === null ? [] : [{ i, t: start + e * 1000, d: 5 }]));
+}
+
+describe('anchorsFrom', () => {
+	it('places an anchor every ANCHOR_M with the heading of travel', () => {
+		const a = anchorsFrom(eastDrive(at(6, 0), 101));
+		// 1000 m of fixes 10 m apart, the first 20 m inside the departure disc; the
+		// last anchors need HEADING_SPAN fixes after them. An anchor is the first
+		// fix at or past its mark.
+		expect(a).toHaveLength(5);
+		a.forEach((x, k) => {
+			expect(x.m).toBeGreaterThan(k * ANCHOR_M - 1e-6);
+			expect(x.m).toBeLessThan(k * ANCHOR_M + 10 + 1e-6);
+			expect(x.h).toBeCloseTo(90, 0);
+		});
+	});
+
+	it('drops standing scatter before the departure', () => {
+		const scatter: Fix[] = Array.from({ length: 30 }, (_, i) => ({
+			t: at(6, 0) + i * 1000,
+			lon: 7 + ((i % 2 ? 8 : -8) / M_LON),
+			lat: LAT0 + (i % 3 ? 6 : -6) / M_LAT
+		}));
+		const drive = eastDrive(at(6, 0, 30), 60);
+		const a = anchorsFrom([...scatter, ...drive]);
+		// Anchor 0 is the last fix still within MATCH_M of the first, not the first fix.
+		expect(a[0].t).toBeGreaterThanOrEqual(at(6, 0, 29));
+		expect(a[0].h).toBeCloseTo(90, -1);
+		expect(a[1].m).toBeGreaterThanOrEqual(ANCHOR_M);
+	});
+
+	it('emits nothing until HEADING_SPAN fixes follow', () => {
+		// 30 m apart: no fix inside the departure disc.
+		expect(anchorsFrom(eastDrive(at(6, 0), HEADING_SPAN, 30))).toEqual([]);
+		expect(anchorsFrom(eastDrive(at(6, 0), HEADING_SPAN + 1, 30))).toHaveLength(1);
+	});
+});
+
+describe('passTimes', () => {
+	it('splits passes at PASS_SPLIT_S and times each at its closest fix', () => {
+		const rows: PassRow[] = [
+			{ i: 0, t: 1000_000, d: 20 },
+			{ i: 0, t: 1003_000, d: 2 },
+			{ i: 0, t: 1006_000, d: 18 },
+			{ i: 0, t: 1400_000, d: 9 },
+			{ i: 1, t: 1020_000, d: 4 }
+		];
+		expect(passTimes(rows, 2)).toEqual([[1003_000, 1400_000], [1020_000]]);
+	});
+});
+
+describe('traversals', () => {
+	const anchors = anchorsAt(at(6, 36), 6);
+
+	it('chains passes in order and records elapsed seconds', () => {
+		const start = at(6, 36, 0, -7);
+		const rows = passRows(start, [0, 22, 41, 60, 83, 100]);
+		const tr = traversals(anchors, passTimes(rows, 6));
+		expect(tr).toEqual([{ start, el: [0, 22, 41, 60, 83, 100] }]);
+	});
+
+	it('lets a missed anchor widen the next step instead of breaking the chain', () => {
+		// Today's steps are 20 s, so each reach is max(3 × today's s since the last
+		// anchor reached, STEP_MIN_S). Anchor 2 is missed; anchor 3 then has
+		// max(3 × 40, 120) = 120 s from anchor 1. At 130 s it misses too, and four
+		// of six anchors are under MIN_COVER.
+		const start = at(6, 36, 0, -7);
+		const broken = passRows(start, [0, 20, null, 150, 170, 190]);
+		expect(traversals(anchors, passTimes(broken, 6))).toEqual([]);
+		// At 110 s it is reached, and five of six anchors are enough.
+		const ok = passRows(start, [0, 20, null, 130, 150, 170]);
+		expect(traversals(anchors, passTimes(ok, 6))[0].el).toEqual([0, 20, null, 130, 150, 170]);
+	});
+
+	it('needs MIN_COVER of the anchors and the last one', () => {
+		const start = at(6, 36, 0, -7);
+		const noLast = passRows(start, [0, 20, 40, 60, 80, null]);
+		expect(traversals(anchors, passTimes(noLast, 6))).toEqual([]);
+		const thin = passRows(start, [0, null, null, 60, 80, 100]);
+		expect(traversals(anchors, passTimes(thin, 6))).toEqual([]);
+	});
+
+	it('does not take a pass from before the previous anchor', () => {
+		// The opposite direction would hit the anchors in reverse order.
+		const start = at(6, 36, 0, -7);
+		const rows = passRows(start, [0, -20, -40, -60, -80, -100]);
+		expect(traversals(anchors, passTimes(rows, 6))).toEqual([]);
+	});
+});
+
+describe('the hour circle', () => {
+	it('folds epoch ms into seconds of the hour and wraps differences', () => {
+		expect(secOfHour(at(6, 36, 30))).toBe(36 * 60 + 30);
+		expect(circDiff(59 * 60, 1 * 60)).toBe(-120);
+		expect(circDiff(1 * 60, 59 * 60)).toBe(120);
+	});
+
+	it('quartiles match Python statistics.quantiles (exclusive)', () => {
+		expect(quartiles([1, 2, 3, 4, 5, 6, 7, 8])).toEqual([2.25, 4.5, 6.75]);
+		expect(quartiles([3, 1, 2])).toEqual([1, 2, 3]);
+		// statistics.quantiles([1..10], n=10)[0] and [8]: 1.1 and 9.9.
+		const ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+		expect(quantile(ten, 0.1)).toBeCloseTo(1.1, 9);
+		expect(quantile(ten, 0.9)).toBeCloseTo(9.9, 9);
+	});
+});
+
+describe('findGrooves', () => {
+	it('finds a slot driven often and ignores clumps below MIN_GROOVE_N', () => {
+		const starts = [
+			...Array.from({ length: 20 }, (_, d) => at(6, 36, (d * 7) % 90, d)),
+			at(15, 10, 0, 1),
+			at(15, 11, 0, 2),
+			at(12, 52, 0, 3)
+		];
+		const g = findGrooves(starts);
+		expect(g).toHaveLength(1);
+		expect(g[0].members).toHaveLength(20);
+		expect(Math.abs(circDiff(g[0].centreS, 36 * 60 + 45))).toBeLessThan(30);
+	});
+
+	it('finds no groove in starts spread over the whole hour', () => {
+		const starts = Array.from({ length: 240 }, (_, i) => at(8, 0, 0, i) + ((i * 15) % 3600) * 1000);
+		expect(findGrooves(starts)).toEqual([]);
+	});
+
+	it('centres a groove across the top of the hour', () => {
+		const starts = Array.from({ length: 10 }, (_, d) => at(7, d % 2 ? 59 : 1, 0, d));
+		const g = findGrooves(starts);
+		expect(g).toHaveLength(1);
+		expect(Math.abs(circDiff(g[0].centreS, 0))).toBeLessThanOrEqual(60);
+	});
+});
+
+describe('captureGroove', () => {
+	const groove = (min: number, n = 10) => ({
+		centreS: min * 60,
+		members: Array.from({ length: n }, (_, i) => i)
+	});
+
+	it('captures within half the gap to the neighbour, at most CAPTURE_MAX_S', () => {
+		const gs = [groove(5), groove(35)];
+		expect(captureLimit(gs, gs[0])).toBe(600);
+		const close = [groove(0), groove(12)];
+		expect(captureLimit(close, close[0])).toBe(360);
+		expect(captureGroove(close, at(6, 5, 0))?.groove.centreS).toBe(0);
+		expect(captureGroove(close, at(6, 7, 0))?.groove.centreS).toBe(720);
+		expect(captureGroove(gs, at(6, 20, 0))).toBeNull();
+	});
+
+	it('reports the signed offset of the start from the groove', () => {
+		const c = captureGroove([groove(58)], at(6, 1, 30));
+		expect(c?.offsetS).toBe(210);
+	});
+});
+
+describe('grooveFor', () => {
+	/** n past traversals at :36:00 ± a few s, elapsed 20 s per anchor; today starts at `todayStart`. */
+	function scene(todayStart: number, n = 8, todayStepS = 20) {
+		const anchors = anchorsAt(todayStart, 6, todayStepS);
+		const rows: PassRow[] = [];
+		for (let d = 1; d <= n; d++) {
+			const start = at(6, 36, (d % 3) - 1, -d);
+			rows.push(...passRows(start, [0, 20, 40, 60, 80, 100]));
+		}
+		return { anchors, rows };
+	}
+
+	it('shows a late departure as late at every anchor', () => {
+		// Two minutes late, then driven exactly as the groove: +120 s throughout. A
+		// band centred on today's start would have moved with it and read 0.
+		const { anchors, rows } = scene(at(6, 38));
+		const r = grooveFor(anchors, rows);
+		expect(r.groove?.n).toBe(8);
+		expect(r.groove?.minute).toBeCloseTo(36, 1);
+		expect(r.groove?.offsetS).toBe(120);
+		expect(r.points).toHaveLength(6);
+		for (const p of r.points) expect(p.delayS).toBe(120);
+	});
+
+	it('adds time lost on the way to the start offset', () => {
+		const { anchors, rows } = scene(at(6, 36), 8, 25);
+		const r = grooveFor(anchors, rows);
+		expect(r.points.map((p) => p.delayS)).toEqual([0, 5, 10, 15, 20, 25]);
+		expect(r.points[5].n).toBe(8);
+	});
+
+	it('says why there is no groove', () => {
+		expect(grooveFor(anchorsAt(at(6, 36), 1), []).reason).toBe('short');
+		const few = scene(at(6, 36), MIN_GROOVE_N - 1);
+		expect(grooveFor(few.anchors, few.rows)).toMatchObject({
+			reason: 'few-traversals',
+			traversals: MIN_GROOVE_N - 1,
+			groove: null
+		});
+		const late = scene(at(6, 50));
+		expect(grooveFor(late.anchors, late.rows)).toMatchObject({
+			reason: 'outside',
+			grooves: [{ n: 8 }],
+			groove: null,
+			points: []
+		});
+	});
+
+	it('profiles the groove clock with its IQR', () => {
+		const { anchors, rows } = scene(at(6, 36));
+		const r = grooveFor(anchors, rows);
+		const tr = traversals(anchors, passTimes(rows, anchors.length));
+		const g = findGrooves(tr.map((t) => t.start))[0];
+		expect(grooveProfile(anchors, tr, g)).toEqual(r.points);
+		// Members start at :35:59, :36:00, :36:01: the clock spread is theirs.
+		expect(r.points[0].q3S - r.points[0].q1S).toBeLessThanOrEqual(2);
+	});
+
+	it('carries the river: p10–p90 around the IQR, the anchor time, one track per member', () => {
+		const { anchors, rows } = scene(at(6, 38));
+		const r = grooveFor(anchors, rows);
+		for (const [k, p] of r.points.entries()) {
+			expect(p.t).toBe(anchors[k].t);
+			expect(p.p10S).toBeLessThanOrEqual(p.q1S);
+			expect(p.q1S).toBeLessThanOrEqual(p.medS);
+			expect(p.medS).toBeLessThanOrEqual(p.q3S);
+			expect(p.q3S).toBeLessThanOrEqual(p.p90S);
+		}
+		expect(r.tracks).toHaveLength(8);
+		for (const tr of r.tracks) expect(tr).toHaveLength(r.points.length);
+		// Today's clock is the median plus its delay; a member's is its start offset plus elapsed.
+		expect(r.points[2].medS + r.points[2].delayS).toBe(120 + 40);
+		expect(r.tracks.map((tr) => tr[2]).sort((a, b) => a! - b!)[0]).toBe(39);
+	});
+
+	it('returns no tracks without a groove', () => {
+		const late = scene(at(6, 50));
+		expect(grooveFor(late.anchors, late.rows).tracks).toEqual([]);
+	});
+});
+
+describe('thinAnchors', () => {
+	it('keeps the ends and the count', () => {
+		const a = anchorsAt(at(6, 0), 400);
+		const t = thinAnchors(a, 150);
+		expect(t).toHaveLength(150);
+		expect(t[0]).toBe(a[0]);
+		expect(t[149]).toBe(a[399]);
+		expect(thinAnchors(a.slice(0, 10), 150)).toHaveLength(10);
+	});
+});
+
+describe('kde', () => {
+	const ys = Array.from({ length: 1201 }, (_, i) => -300 + i * 0.5);
+	const area = (d: number[]) => d.reduce((a, v) => a + v * 0.5, 0);
+
+	it('integrates to 1 and peaks at a tight cluster', () => {
+		const d = kde([-2, -1, 0, 1, 2], ys);
+		expect(area(d)).toBeCloseTo(1, 3);
+		expect(ys[d.indexOf(Math.max(...d))]).toBeCloseTo(0, 0);
+	});
+
+	it('draws a loose groove lower and wider than a tight one', () => {
+		const tight = kde([-10, -5, 0, 5, 10], ys);
+		const loose = kde([-100, -50, 0, 50, 100], ys);
+		expect(Math.max(...tight)).toBeGreaterThan(5 * Math.max(...loose));
+		const width = (d: number[]) => d.filter((v) => v > Math.max(...d) / 2).length;
+		expect(width(loose)).toBeGreaterThan(5 * width(tight));
+	});
+
+	it('never smooths narrower than KDE_MIN_H_S', () => {
+		const d = kde([0, 0, 0, 0, 0], ys);
+		// A Gaussian of sd h has its half maximum at ±1.177 h.
+		const half = d.filter((v) => v > Math.max(...d) / 2).length * 0.5;
+		expect(half).toBeGreaterThan(2 * 1.17 * KDE_MIN_H_S - 1);
+		expect(kde([], [0, 1])).toEqual([0, 0]);
+	});
+});
