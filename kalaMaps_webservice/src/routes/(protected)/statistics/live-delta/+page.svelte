@@ -49,6 +49,7 @@
 		anchorsFrom,
 		circDiff,
 		MIN_GROOVE_N,
+		secOfHour,
 		type Anchor as GrooveAnchor,
 		type Fix as GrooveFix,
 		type GrooveResult
@@ -58,7 +59,10 @@
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
-	import LiveDeltaChart, { type Band } from '$lib/components/stats/LiveDeltaChart.svelte';
+	import LiveDeltaChart, {
+		type Band,
+		type RiverPoint
+	} from '$lib/components/stats/LiveDeltaChart.svelte';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -318,6 +322,32 @@
 			? `${tr}, a groove needs ${MIN_GROOVE_N}`
 			: `${tr}, no start minute driven ${MIN_GROOVE_N}+ times`;
 	})();
+
+	// The spectrum: the groove's clocks per anchor and today's over them, on the
+	// corridor's km (the trail's), so it shares the chart's axis; anchors off the
+	// trail drop out.
+	$: grooveCentreS = groove?.groove ? groove.groove.minute * 60 : null;
+	$: river =
+		grooveCentreS === null || !groove
+			? []
+			: groove.points.flatMap((p, k): RiverPoint[] => {
+					const km = kmAtTime(trail, p.t);
+					if (km === null) return [];
+					const vals = groove!.tracks.flatMap((tr) => (tr[k] === null ? [] : [tr[k]!]));
+					return [{ km, q1: p.q1S, mid: p.medS, q3: p.q3S, vals }];
+				});
+	/** Today's clock at each anchor and at the device now: live between requests. */
+	$: riverToday =
+		grooveCentreS === null
+			? []
+			: [...grooveAnchors, ...(lastFix ? [lastFix] : [])].flatMap((a) => {
+					const km = kmAtTime(trail, a.t);
+					return km === null ? [] : [{ km, v: circDiff(secOfHour(a.t), grooveCentreS!) }];
+				});
+	$: riverLabel = groove?.groove
+		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}`
+		: '';
+	$: riverNote = groove?.groove ? null : `no groove: ${grooveText}`;
 
 	// ── Chart series ────────────────────────────────────────────────────────────
 	$: speedBand = cells
@@ -633,6 +663,10 @@
 				positionKm={$fly.positionKm}
 				aheadFromKm={$fly.predictionFromKm}
 				routeKm={$fly.corridor.routeKm}
+				{river}
+				{riverToday}
+				{riverLabel}
+				{riverNote}
 			/>
 		{/if}
 	</div>

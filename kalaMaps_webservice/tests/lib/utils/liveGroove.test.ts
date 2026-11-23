@@ -7,7 +7,10 @@ import {
 	findGrooves,
 	grooveFor,
 	grooveProfile,
+	kde,
+	KDE_MIN_H_S,
 	passTimes,
+	quantile,
 	quartiles,
 	secOfHour,
 	thinAnchors,
@@ -150,6 +153,10 @@ describe('the hour circle', () => {
 	it('quartiles match Python statistics.quantiles (exclusive)', () => {
 		expect(quartiles([1, 2, 3, 4, 5, 6, 7, 8])).toEqual([2.25, 4.5, 6.75]);
 		expect(quartiles([3, 1, 2])).toEqual([1, 2, 3]);
+		// statistics.quantiles([1..10], n=10)[0] and [8]: 1.1 and 9.9.
+		const ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+		expect(quantile(ten, 0.1)).toBeCloseTo(1.1, 9);
+		expect(quantile(ten, 0.9)).toBeCloseTo(9.9, 9);
 	});
 });
 
@@ -259,6 +266,28 @@ describe('grooveFor', () => {
 		// Members start at :35:59, :36:00, :36:01: the clock spread is theirs.
 		expect(r.points[0].q3S - r.points[0].q1S).toBeLessThanOrEqual(2);
 	});
+
+	it('carries the river: p10–p90 around the IQR, the anchor time, one track per member', () => {
+		const { anchors, rows } = scene(at(6, 38));
+		const r = grooveFor(anchors, rows);
+		for (const [k, p] of r.points.entries()) {
+			expect(p.t).toBe(anchors[k].t);
+			expect(p.p10S).toBeLessThanOrEqual(p.q1S);
+			expect(p.q1S).toBeLessThanOrEqual(p.medS);
+			expect(p.medS).toBeLessThanOrEqual(p.q3S);
+			expect(p.q3S).toBeLessThanOrEqual(p.p90S);
+		}
+		expect(r.tracks).toHaveLength(8);
+		for (const tr of r.tracks) expect(tr).toHaveLength(r.points.length);
+		// Today's clock is the median plus its delay; a member's is its start offset plus elapsed.
+		expect(r.points[2].medS + r.points[2].delayS).toBe(120 + 40);
+		expect(r.tracks.map((tr) => tr[2]).sort((a, b) => a! - b!)[0]).toBe(39);
+	});
+
+	it('returns no tracks without a groove', () => {
+		const late = scene(at(6, 50));
+		expect(grooveFor(late.anchors, late.rows).tracks).toEqual([]);
+	});
 });
 
 describe('thinAnchors', () => {
@@ -269,5 +298,32 @@ describe('thinAnchors', () => {
 		expect(t[0]).toBe(a[0]);
 		expect(t[149]).toBe(a[399]);
 		expect(thinAnchors(a.slice(0, 10), 150)).toHaveLength(10);
+	});
+});
+
+describe('kde', () => {
+	const ys = Array.from({ length: 1201 }, (_, i) => -300 + i * 0.5);
+	const area = (d: number[]) => d.reduce((a, v) => a + v * 0.5, 0);
+
+	it('integrates to 1 and peaks at a tight cluster', () => {
+		const d = kde([-2, -1, 0, 1, 2], ys);
+		expect(area(d)).toBeCloseTo(1, 3);
+		expect(ys[d.indexOf(Math.max(...d))]).toBeCloseTo(0, 0);
+	});
+
+	it('draws a loose groove lower and wider than a tight one', () => {
+		const tight = kde([-10, -5, 0, 5, 10], ys);
+		const loose = kde([-100, -50, 0, 50, 100], ys);
+		expect(Math.max(...tight)).toBeGreaterThan(5 * Math.max(...loose));
+		const width = (d: number[]) => d.filter((v) => v > Math.max(...d) / 2).length;
+		expect(width(loose)).toBeGreaterThan(5 * width(tight));
+	});
+
+	it('never smooths narrower than KDE_MIN_H_S', () => {
+		const d = kde([0, 0, 0, 0, 0], ys);
+		// A Gaussian of sd h has its half maximum at ±1.177 h.
+		const half = d.filter((v) => v > Math.max(...d) / 2).length * 0.5;
+		expect(half).toBeGreaterThan(2 * 1.17 * KDE_MIN_H_S - 1);
+		expect(kde([], [0, 1])).toEqual([0, 0]);
 	});
 });

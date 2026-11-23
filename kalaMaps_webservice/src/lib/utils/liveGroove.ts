@@ -206,16 +206,21 @@ function median(v: readonly number[]): number {
 	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-/** Quartiles by the exclusive method (Python statistics.quantiles' default); n ≥ 2. */
+/**
+ * Quantile of an ascending list by the exclusive method (Python
+ * statistics.quantiles' default), clamped to the ends; n ≥ 2.
+ */
+export function quantile(s: readonly number[], p: number): number {
+	const n = s.length;
+	const pos = (n + 1) * p;
+	const j = Math.min(Math.max(Math.floor(pos), 1), n - 1);
+	return s[j - 1] + (s[j] - s[j - 1]) * Math.min(Math.max(pos - j, 0), 1);
+}
+
+/** Quartiles by quantile's method; n ≥ 2. */
 export function quartiles(v: readonly number[]): [number, number, number] {
 	const s = [...v].sort((a, b) => a - b);
-	const n = s.length;
-	const at = (p: number) => {
-		const pos = (n + 1) * p;
-		const j = Math.min(Math.max(Math.floor(pos), 1), n - 1);
-		return s[j - 1] + (s[j] - s[j - 1]) * Math.min(Math.max(pos - j, 0), 1);
-	};
-	return [at(0.25), median(s), at(0.75)];
+	return [quantile(s, 0.25), median(s), quantile(s, 0.75)];
 }
 
 export interface Groove {
@@ -286,12 +291,15 @@ export function captureLimit(grooves: readonly Groove[], g: Groove): number {
 }
 
 export interface GroovePoint {
-	/** Metres along the drive. */
+	/** Metres along the drive, and today's time here (epoch ms). */
 	m: number;
-	/** The groove's clock here: median seconds after its centre minute, and the IQR. */
+	t: number;
+	/** The groove's clock here, seconds after its centre minute: median, IQR, p10–p90. */
 	medS: number;
 	q1S: number;
 	q3S: number;
+	p10S: number;
+	p90S: number;
 	n: number;
 	/** Today's clock here minus the groove's median; + is late. */
 	delayS: number;
@@ -319,9 +327,20 @@ export function grooveProfile(
 			if (e !== null) v.push(off(trav[k].start) + e);
 		}
 		if (v.length < MIN_GROOVE_N) continue;
+		v.sort((a, b) => a - b);
 		const [q1S, medS, q3S] = quartiles(v);
 		const mine = today0 + (anchors[i].t - anchors[0].t) / 1000;
-		out.push({ m: anchors[i].m, medS, q1S, q3S, n: v.length, delayS: mine - medS });
+		out.push({
+			m: anchors[i].m,
+			t: anchors[i].t,
+			medS,
+			q1S,
+			q3S,
+			p10S: quantile(v, 0.1),
+			p90S: quantile(v, 0.9),
+			n: v.length,
+			delayS: mine - medS
+		});
 	}
 	return out;
 }
@@ -347,11 +366,13 @@ export interface GrooveResult {
 	groove: { minute: number; n: number; offsetS: number; captureS: number } | null;
 	reason: NoGroove | null;
 	points: GroovePoint[];
+	/** Each member traversal's clock at the points, s after the centre minute (whole s); null where missed. */
+	tracks: (number | null)[][];
 }
 
 /** The whole figure from the anchors and the pass rows read for them. */
 export function grooveFor(anchors: readonly Anchor[], rows: readonly PassRow[]): GrooveResult {
-	const base = { anchors: anchors.length, grooves: [], groove: null, points: [] };
+	const base = { anchors: anchors.length, grooves: [], groove: null, points: [], tracks: [] };
 	if (anchors.length < 2) return { ...base, traversals: 0, reason: 'short' };
 	const trav = traversals(anchors, passTimes(rows, anchors.length));
 	if (trav.length < MIN_GROOVE_N)
@@ -359,6 +380,7 @@ export function grooveFor(anchors: readonly Anchor[], rows: readonly PassRow[]):
 	const gs = findGrooves(trav.map((t) => t.start));
 	const grooves = gs.map((g) => ({ minute: g.centreS / 60, n: g.members.length }));
 	const cap = captureGroove(gs, anchors[0].t);
+	const points = cap ? grooveProfile(anchors, trav, cap.groove) : [];
 	if (!cap)
 		return {
 			...base,
@@ -377,6 +399,50 @@ export function grooveFor(anchors: readonly Anchor[], rows: readonly PassRow[]):
 			captureS: cap.limitS
 		},
 		reason: null,
-		points: grooveProfile(anchors, trav, cap.groove)
+		points,
+		tracks: memberTracks(anchors, trav, cap.groove, points)
 	};
+}
+
+/** Each member's clock at the profile's points, whole seconds after the groove's centre. */
+function memberTracks(
+	anchors: readonly Anchor[],
+	trav: readonly Traversal[],
+	g: Groove,
+	points: readonly GroovePoint[]
+): (number | null)[][] {
+	const idx = points.map((p) => anchors.findIndex((a) => a.t === p.t));
+	return g.members.map((k) => {
+		const off = circDiff(secOfHour(trav[k].start), g.centreS);
+		return idx.map((i) => {
+			const e = trav[k].el[i];
+			return e === null ? null : Math.round(off + e);
+		});
+	});
+}
+
+/** Narrowest kernel the spectrum smooths member clocks with, seconds. */
+export const KDE_MIN_H_S = 3;
+
+/**
+ * Gaussian kernel density of `vals` at each of `ys`, per second, integrating
+ * to 1. Bandwidth by Silverman's rule of thumb, 0.9 · min(sd, IQR / 1.34) ·
+ * n^(−1/5), at least KDE_MIN_H_S: a tight groove stays a sharp, high peak and
+ * a loose one spreads low and wide.
+ */
+export function kde(vals: readonly number[], ys: readonly number[]): number[] {
+	const n = vals.length;
+	if (!n) return ys.map(() => 0);
+	const s = [...vals].sort((a, b) => a - b);
+	const mean = s.reduce((a, b) => a + b, 0) / n;
+	const sd = Math.sqrt(s.reduce((a, v) => a + (v - mean) ** 2, 0) / Math.max(1, n - 1));
+	const iqr = n >= 2 ? quantile(s, 0.75) - quantile(s, 0.25) : 0;
+	const sigma = iqr > 0 ? Math.min(sd, iqr / 1.34) : sd;
+	const h = Math.max(KDE_MIN_H_S, 0.9 * sigma * n ** -0.2);
+	const c = 1 / (n * h * Math.sqrt(2 * Math.PI));
+	return ys.map((y) => {
+		let d = 0;
+		for (const v of s) d += Math.exp(-0.5 * ((y - v) / h) ** 2);
+		return d * c;
+	});
 }
