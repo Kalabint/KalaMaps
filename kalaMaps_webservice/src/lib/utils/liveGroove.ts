@@ -1,0 +1,382 @@
+/**
+ * Live groove: a moving device against its own clock times on this path.
+ *
+ * liveDelta prices the drive against the road's usual time per 100 m, which is
+ * blind to the clock: a bus that leaves three minutes late and then drives as
+ * usual reads "on usual" there. A groove is a slot in the minute-of-hour fold
+ * where this device's own past traversals of the same path, in
+ * the same direction, bunch up. Against a groove the figure is clock against
+ * clock: when you were at this point, minus when the groove usually is.
+ *
+ * Path identity is anchors every ANCHOR_M along the drive so far. A past pass of
+ * an anchor is a km_pruned fix of the device within MATCH_M, moving, heading
+ * within HEADING_TOL_DEG (direction is not optional: 75 one way
+ * vs 31 the other on one corridor). A traversal is a pass at anchor 0 followed
+ * by passes at later anchors in order, each step within STEP_FACTOR of today's
+ * time for it, covering MIN_COVER of the anchors and the latest one.
+ *
+ * Grooves are found in the traversals' start minutes and today's start falls
+ * into the nearest one; it is not a band centred on today, which would move
+ * with a late start and hide it.
+ */
+import { haversineM } from '$lib/utils/flybyCorridor';
+import { bearingDeg } from '$lib/components/stats/cellInspector';
+
+/** Anchor spacing along the drive, metres. */
+export const ANCHOR_M = 200;
+/** A past fix within this of an anchor is a pass of it, metres. */
+export const MATCH_M = 25;
+/** Heading tolerance of a pass against the anchor's heading, degrees. */
+export const HEADING_TOL_DEG = 60;
+/** Fixes either side of an anchor its heading is taken over. */
+export const HEADING_SPAN = 5;
+/** A pass only counts moving above this, km/h: standing scatter has no heading. */
+export const PASS_MIN_KMH = 5;
+/** Fixes of one anchor closer in time than this are one pass, seconds. */
+export const PASS_SPLIT_S = 180;
+/** A traversal's step may take this many times today's time for it... */
+export const STEP_FACTOR = 3;
+/** ...but never less than this, seconds. */
+export const STEP_MIN_S = 120;
+/** Share of the anchors a traversal must pass. */
+export const MIN_COVER = 0.8;
+/** Half-width of a groove in the minute-of-hour fold, seconds. */
+export const GROOVE_HALF_S = 4 * 60;
+/** Traversals a groove needs to count as established. */
+export const MIN_GROOVE_N = 5;
+/** A groove must be this many times as dense as the traversals spread evenly over the hour. */
+export const GROOVE_CONTRAST = 3;
+/** Farthest a start may lie from a groove's centre and still fall into it, seconds. */
+export const CAPTURE_MAX_S = 10 * 60;
+/** Most anchors one request matches; a longer drive is thinned evenly, ends kept. */
+export const MAX_ANCHORS = 150;
+const HOUR_S = 3600;
+
+export interface Fix {
+	/** Epoch ms. */
+	t: number;
+	lon: number;
+	lat: number;
+}
+
+export interface Anchor {
+	/** Metres along the drive from anchor 0. */
+	m: number;
+	t: number;
+	lon: number;
+	lat: number;
+	/** Heading, degrees clockwise from north. */
+	h: number;
+}
+
+/**
+ * Anchors every `spacingM` along the fixes. Leading fixes within MATCH_M of the
+ * first are dropped first: standing scatter before a departure would add metres
+ * and a heading that no past pass shares, and anchor 0 is the departure from
+ * that disc. An anchor is emitted only once HEADING_SPAN fixes follow it, so a
+ * live drive's anchors do not change as fixes arrive.
+ */
+export function anchorsFrom(fixes: readonly Fix[], spacingM = ANCHOR_M): Anchor[] {
+	if (!fixes.length) return [];
+	let s = 0;
+	while (
+		s + 1 < fixes.length &&
+		haversineM(fixes[0].lon, fixes[0].lat, fixes[s + 1].lon, fixes[s + 1].lat) <= MATCH_M
+	)
+		s++;
+	const f = fixes.slice(s);
+	const out: Anchor[] = [];
+	let cum = 0;
+	let next = 0;
+	for (let i = 0; i < f.length; i++) {
+		if (i > 0) cum += haversineM(f[i - 1].lon, f[i - 1].lat, f[i].lon, f[i].lat);
+		if (cum < next) continue;
+		if (i + HEADING_SPAN >= f.length) break;
+		const a = f[Math.max(0, i - HEADING_SPAN)];
+		const b = f[i + HEADING_SPAN];
+		out.push({
+			m: cum,
+			t: f[i].t,
+			lon: f[i].lon,
+			lat: f[i].lat,
+			h: bearingDeg(a.lat, a.lon, b.lat, b.lon)
+		});
+		next += spacingM;
+	}
+	return out;
+}
+
+/** One km_pruned fix that matched an anchor: anchor index, fix time (epoch ms), distance (m). */
+export interface PassRow {
+	i: number;
+	t: number;
+	d: number;
+}
+
+/**
+ * Pass times per anchor, ascending. Fixes of one anchor less than PASS_SPLIT_S
+ * apart are one pass, timed at its closest fix to the anchor: the time the
+ * device was at the anchor, as today's anchor time is.
+ */
+export function passTimes(rows: readonly PassRow[], nAnchors: number): number[][] {
+	const by: PassRow[][] = Array.from({ length: nAnchors }, () => []);
+	for (const r of rows) if (r.i >= 0 && r.i < nAnchors) by[r.i].push(r);
+	return by.map((rs) => {
+		rs.sort((a, b) => a.t - b.t);
+		const out: number[] = [];
+		let best: PassRow | null = null;
+		let last = -Infinity;
+		for (const r of rs) {
+			if (r.t - last > PASS_SPLIT_S * 1000) {
+				if (best) out.push(best.t);
+				best = r;
+			} else if (r.d < best!.d) best = r;
+			last = r.t;
+		}
+		if (best) out.push(best.t);
+		return out;
+	});
+}
+
+export interface Traversal {
+	/** Pass time at anchor 0, epoch ms. */
+	start: number;
+	/** Seconds from the start to each anchor; null where it was not passed. */
+	el: (number | null)[];
+}
+
+/** First index in an ascending list with a value above `v`. */
+function above(list: readonly number[], v: number): number {
+	let lo = 0;
+	let hi = list.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (list[mid] <= v) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
+/**
+ * Past traversals of the anchors in order. From each pass at anchor 0, the
+ * next pass at each later anchor after the last one reached, within
+ * STEP_FACTOR × today's seconds since that anchor (at least STEP_MIN_S): a
+ * missed anchor widens the next step instead of breaking the chain. Kept when
+ * it passes MIN_COVER of the anchors including the last.
+ */
+export function traversals(anchors: readonly Anchor[], passes: readonly number[][]): Traversal[] {
+	const n = anchors.length;
+	if (n < 2) return [];
+	const out: Traversal[] = [];
+	for (const t0 of passes[0] ?? []) {
+		const el: (number | null)[] = [0];
+		let cur = t0;
+		let lastI = 0;
+		for (let i = 1; i < n; i++) {
+			const lst = passes[i] ?? [];
+			const j = above(lst, cur);
+			const lim = Math.max(STEP_FACTOR * ((anchors[i].t - anchors[lastI].t) / 1000), STEP_MIN_S);
+			if (j < lst.length && (lst[j] - cur) / 1000 <= lim) {
+				cur = lst[j];
+				lastI = i;
+				el.push((cur - t0) / 1000);
+			} else el.push(null);
+		}
+		const hit = el.filter((e) => e !== null).length;
+		if (hit >= MIN_COVER * n && el[n - 1] !== null) out.push({ start: t0, el });
+	}
+	return out;
+}
+
+/** Seconds into the hour of an epoch ms (UTC: the minute-of-hour is the same in whole-hour zones). */
+export function secOfHour(t: number): number {
+	return (((t / 1000) % HOUR_S) + HOUR_S) % HOUR_S;
+}
+
+/** a − b on the hour's circle, in (−HOUR_S/2, HOUR_S/2]. */
+export function circDiff(a: number, b: number): number {
+	const d = (((a - b) % HOUR_S) + HOUR_S) % HOUR_S;
+	return d > HOUR_S / 2 ? d - HOUR_S : d;
+}
+
+/** Median of a non-empty list. */
+function median(v: readonly number[]): number {
+	const s = [...v].sort((a, b) => a - b);
+	const m = s.length >> 1;
+	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/** Quartiles by the exclusive method (Python statistics.quantiles' default); n ≥ 2. */
+export function quartiles(v: readonly number[]): [number, number, number] {
+	const s = [...v].sort((a, b) => a - b);
+	const n = s.length;
+	const at = (p: number) => {
+		const pos = (n + 1) * p;
+		const j = Math.min(Math.max(Math.floor(pos), 1), n - 1);
+		return s[j - 1] + (s[j] - s[j - 1]) * Math.min(Math.max(pos - j, 0), 1);
+	};
+	return [at(0.25), median(s), at(0.75)];
+}
+
+export interface Groove {
+	/** Centre: seconds into the hour (circular median of its members' starts). */
+	centreS: number;
+	/** Indices of its traversals in the list given. */
+	members: number[];
+}
+
+/**
+ * Established grooves in start times (epoch ms). Greedy peaks: the start with
+ * the most others within GROOVE_HALF_S becomes a groove, centred on the
+ * circular median of those, which leave the pool; repeat. A peak counts when it
+ * holds MIN_GROOVE_N traversals and GROOVE_CONTRAST times what an even spread
+ * over the hour would put in its window: a device that starts at any minute
+ * has no groove, however many traversals it has.
+ */
+export function findGrooves(starts: readonly number[]): Groove[] {
+	const m = starts.map(secOfHour);
+	const evenRate = (starts.length * 2 * GROOVE_HALF_S) / HOUR_S;
+	const pool = new Set(m.map((_, i) => i));
+	const out: Groove[] = [];
+	const within = (c: number) =>
+		[...pool].filter((j) => Math.abs(circDiff(m[j], c)) <= GROOVE_HALF_S);
+	while (pool.size) {
+		let peak: number[] = [];
+		for (const i of pool) {
+			const w = within(m[i]);
+			if (w.length > peak.length) peak = w;
+		}
+		if (peak.length < MIN_GROOVE_N || peak.length < GROOVE_CONTRAST * evenRate) break;
+		// Centre on the members' median, then take the members of the centred window.
+		const ref = m[peak[0]];
+		const centreS = (ref + median(peak.map((j) => circDiff(m[j], ref))) + HOUR_S) % HOUR_S;
+		const members = within(centreS);
+		if (members.length < MIN_GROOVE_N) break;
+		for (const j of members) pool.delete(j);
+		out.push({ centreS, members });
+	}
+	return out.sort((a, b) => a.centreS - b.centreS);
+}
+
+/**
+ * The groove today's start falls into: the nearest by circular distance whose
+ * captureLimit holds it. null when none does.
+ */
+export function captureGroove(
+	grooves: readonly Groove[],
+	startT: number
+): { groove: Groove; offsetS: number; limitS: number } | null {
+	const s = secOfHour(startT);
+	let best: { groove: Groove; offsetS: number; limitS: number } | null = null;
+	for (const g of grooves) {
+		const offsetS = circDiff(s, g.centreS);
+		const limitS = captureLimit(grooves, g);
+		if (Math.abs(offsetS) > limitS) continue;
+		if (!best || Math.abs(offsetS) < Math.abs(best.offsetS)) best = { groove: g, offsetS, limitS };
+	}
+	return best;
+}
+
+/** Half the gap to the nearest other groove, at most CAPTURE_MAX_S. */
+export function captureLimit(grooves: readonly Groove[], g: Groove): number {
+	let lim = CAPTURE_MAX_S;
+	for (const o of grooves)
+		if (o !== g) lim = Math.min(lim, Math.abs(circDiff(o.centreS, g.centreS)) / 2);
+	return lim;
+}
+
+export interface GroovePoint {
+	/** Metres along the drive. */
+	m: number;
+	/** The groove's clock here: median seconds after its centre minute, and the IQR. */
+	medS: number;
+	q1S: number;
+	q3S: number;
+	n: number;
+	/** Today's clock here minus the groove's median; + is late. */
+	delayS: number;
+}
+
+/**
+ * The groove's clock along the anchors and today's against it. A member's clock
+ * at anchor i is its start's offset from the groove centre plus its elapsed
+ * seconds; today's is the same from today's start, so a late departure counts.
+ * Anchors with fewer than MIN_GROOVE_N member passes are left out.
+ */
+export function grooveProfile(
+	anchors: readonly Anchor[],
+	trav: readonly Traversal[],
+	g: Groove
+): GroovePoint[] {
+	const out: GroovePoint[] = [];
+	if (!anchors.length) return out;
+	const off = (t: number) => circDiff(secOfHour(t), g.centreS);
+	const today0 = off(anchors[0].t);
+	for (let i = 0; i < anchors.length; i++) {
+		const v: number[] = [];
+		for (const k of g.members) {
+			const e = trav[k].el[i];
+			if (e !== null) v.push(off(trav[k].start) + e);
+		}
+		if (v.length < MIN_GROOVE_N) continue;
+		const [q1S, medS, q3S] = quartiles(v);
+		const mine = today0 + (anchors[i].t - anchors[0].t) / 1000;
+		out.push({ m: anchors[i].m, medS, q1S, q3S, n: v.length, delayS: mine - medS });
+	}
+	return out;
+}
+
+/** At most `max` anchors: evenly spaced by index, first and last kept. */
+export function thinAnchors(anchors: readonly Anchor[], max = MAX_ANCHORS): Anchor[] {
+	if (anchors.length <= max) return [...anchors];
+	const out: Anchor[] = [];
+	for (let k = 0; k < max; k++)
+		out.push(anchors[Math.round((k * (anchors.length - 1)) / (max - 1))]);
+	return out;
+}
+
+/** Why there is no groove figure. */
+export type NoGroove = 'short' | 'few-traversals' | 'no-groove' | 'outside';
+
+export interface GrooveResult {
+	anchors: number;
+	traversals: number;
+	/** Established grooves: centre in minutes into the hour, traversals in it. */
+	grooves: { minute: number; n: number }[];
+	/** The groove today's start fell into; null with `reason`. */
+	groove: { minute: number; n: number; offsetS: number; captureS: number } | null;
+	reason: NoGroove | null;
+	points: GroovePoint[];
+}
+
+/** The whole figure from the anchors and the pass rows read for them. */
+export function grooveFor(anchors: readonly Anchor[], rows: readonly PassRow[]): GrooveResult {
+	const base = { anchors: anchors.length, grooves: [], groove: null, points: [] };
+	if (anchors.length < 2) return { ...base, traversals: 0, reason: 'short' };
+	const trav = traversals(anchors, passTimes(rows, anchors.length));
+	if (trav.length < MIN_GROOVE_N)
+		return { ...base, traversals: trav.length, reason: 'few-traversals' };
+	const gs = findGrooves(trav.map((t) => t.start));
+	const grooves = gs.map((g) => ({ minute: g.centreS / 60, n: g.members.length }));
+	const cap = captureGroove(gs, anchors[0].t);
+	if (!cap)
+		return {
+			...base,
+			traversals: trav.length,
+			grooves,
+			reason: gs.length ? 'outside' : 'no-groove'
+		};
+	return {
+		anchors: anchors.length,
+		traversals: trav.length,
+		grooves,
+		groove: {
+			minute: cap.groove.centreS / 60,
+			n: cap.groove.members.length,
+			offsetS: cap.offsetS,
+			captureS: cap.limitS
+		},
+		reason: null,
+		points: grooveProfile(anchors, trav, cap.groove)
+	};
+}
