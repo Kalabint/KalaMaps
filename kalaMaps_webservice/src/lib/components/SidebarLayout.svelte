@@ -10,7 +10,8 @@
 		bottom,
 		dock,
 		band,
-		insetBottom = 0
+		insetBottom = 0,
+		el = $bindable()
 	}: {
 		panelOpen?: boolean;
 		scrollablePanel?: boolean;
@@ -23,10 +24,13 @@
 		band?: Snippet;
 		/** Desktop only: px the column leaves free at the bottom for a full-width band. */
 		insetBottom?: number;
+		/** The column itself: what covers the map on desktop while a panel is open. */
+		el?: HTMLDivElement;
 	} = $props();
 </script>
 
 <div
+	bind:this={el}
 	class="sidebar ui-container"
 	class:panel-open={panelOpen}
 	style="--bar-max: 500px"

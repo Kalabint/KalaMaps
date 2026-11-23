@@ -460,8 +460,9 @@ export class ViewportManager {
 		bounds: [[number, number], [number, number]],
 		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
 	): void {
+		const pad = opts.padding ?? 60;
 		const cam = this.map.cameraForBounds(bounds, {
-			padding: opts.padding ?? 60,
+			padding: { top: pad, bottom: pad, right: pad, left: pad + this.coveredLeft() },
 			...(opts.maxZoom !== undefined ? { maxZoom: opts.maxZoom } : {})
 		});
 		if (!cam || !cam.center) return;
@@ -480,6 +481,12 @@ export class ViewportManager {
 			ViewportPriority.URL_SYNC
 		);
 	}
+
+	/**
+	 * Pixels of the canvas, from its left edge, under a panel that floats over the
+	 * map. Read at each fit, so what is framed lands beside the panel, not under it.
+	 */
+	public coveredLeft: () => number = () => 0;
 
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
 	public get userMoveCount(): number {

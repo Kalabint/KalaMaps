@@ -303,6 +303,7 @@
 	} = $props();
 
 	let devicePanelOpen = $state(false);
+	let sidebarEl = $state<HTMLDivElement>();
 	let layersPanelOpen = $state(false);
 	let isInitialized = $state(false);
 	let isMobileView = $state(false);
@@ -743,6 +744,12 @@
 
 	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
 		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
+		// Desktop: the open sidebar column floats over the left of the map.
+		if (viewportManager)
+			viewportManager.coveredLeft = () =>
+				panelOpen && !isMobileView && sidebarEl
+					? sidebarEl.getBoundingClientRect().right - container.getBoundingClientRect().left
+					: 0;
 		viewport = viewportManager;
 		// Without the live group there is no ViewportManager to keep the camera:
 		// each settled move goes to viewStateStore and the URL here instead.
@@ -900,6 +907,7 @@
 		/>
 	{:else}
 		<SidebarLayout
+			bind:el={sidebarEl}
 			{panelOpen}
 			scrollablePanel={columnScrolls}
 			dock={tripCard}

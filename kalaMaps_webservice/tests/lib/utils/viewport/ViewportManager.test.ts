@@ -279,6 +279,30 @@ describe('ViewportManager Priority System', () => {
 		vi.useRealTimers();
 	});
 
+	describe('fitBounds', () => {
+		it('keeps the strip a floating panel covers out of the framing', () => {
+			const paddings: unknown[] = [];
+			(mockMap as unknown as { cameraForBounds: (b: unknown, o: { padding: unknown }) => object }).cameraForBounds =
+				(_b, o) => {
+					paddings.push(o.padding);
+					return { center: { lng: 1.5, lat: 1.5 }, zoom: 12 };
+				};
+			const box: [[number, number], [number, number]] = [
+				[1, 1],
+				[2, 2]
+			];
+			viewportManager.fitBounds(box);
+			viewportManager.coveredLeft = () => 440;
+			viewportManager.fitBounds(box);
+			viewportManager.fitBounds(box, { padding: 80 });
+			expect(paddings).toEqual([
+				{ top: 60, bottom: 60, right: 60, left: 60 },
+				{ top: 60, bottom: 60, right: 60, left: 500 },
+				{ top: 80, bottom: 80, right: 80, left: 520 }
+			]);
+		});
+	});
+
 	describe('fitBoundsSettled yields', () => {
 		let frames: Array<() => void>;
 		const settle = () => {
