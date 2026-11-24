@@ -9,6 +9,27 @@ interface ViewInit {
 	bearing?: number;
 }
 
+/**
+ * The scale bar, redrawn only when what it shows can have changed. MapLibre's
+ * control rewrites its HTML on every move event, and a followed camera moves
+ * the map every frame.
+ */
+function addScaleControl(map: maplibregl.Map): void {
+	const scale = new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' });
+	map.addControl(scale, 'bottom-left');
+	const redraw = (scale as unknown as { _onMove?: () => void })._onMove;
+	// Not the MapLibre this was written against: its own listener stays.
+	if (typeof redraw !== 'function') return;
+	let shown = '';
+	map.off('move', redraw);
+	map.on('move', () => {
+		const now = `${map.getZoom().toFixed(2)}|${map.getCenter().lat.toFixed(2)}|${map.getPitch().toFixed(0)}`;
+		if (now === shown) return;
+		shown = now;
+		redraw();
+	});
+}
+
 export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.Map {
 	const map = new maplibregl.Map({
 		container,
@@ -32,7 +53,7 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	const dataCredit =
 		'<a href="https://github.com/Kalabint/KalaMaps" target="_blank" rel="noopener">Data provided by KalaMaps</a>';
 	map.addControl(new maplibregl.NavigationControl(), 'top-right');
-	map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
+	addScaleControl(map);
 	map.addControl(
 		new maplibregl.AttributionControl({ compact: isMobile, customAttribution: dataCredit }),
 		'bottom-right'

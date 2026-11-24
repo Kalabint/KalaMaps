@@ -12,7 +12,7 @@
 	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
 
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
-	import { tileParseCache, recordDeckTile } from '$lib/utils/tileCache';
+	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
 	import { deckFader } from '$lib/utils/fade';
 
 	// --- Props ---
@@ -232,25 +232,18 @@
 					// the heatmap player gates bin advancement on it (a fixed interval
 					// outran deck's layer rebuild and frames never showed).
 					onViewportLoad: commonProps.onViewportLoad,
-					// Cache-first tile fetch: the prefetcher warms tileParseCache with
-					// EXACTLY these URLs (it mirrors the indices recorded here), so bin
-					// scrubs over warmed data cost zero network. Without this override
-					// the cache had no reader at all.
+					// Cache-first tile load, ahead of the hours being warmed: the prefetcher
+					// asks loadTile for EXACTLY these URLs (it mirrors the indices recorded
+					// here), so bin scrubs over warmed data cost zero network.
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
-					getTileData: async (tile: any) => {
+					getTileData: (tile: any) => {
 						const { x, y, z } = tile.index;
 						recordDeckTile(z, x, y);
 						const url = tileTemplate
 							.replace('{z}', String(z))
 							.replace('{x}', String(x))
 							.replace('{y}', String(y));
-						const cached = tileParseCache.get(url);
-						if (cached) return cached;
-						const resp = await fetch(url, { credentials: 'include', signal: tile.signal });
-						if (!resp.ok) return [];
-						const data = (await resp.json()) as unknown[];
-						tileParseCache.set(url, data);
-						return data;
+						return loadTile(url, tile.signal, true);
 					},
 					pickable: tilePickable,
 					autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
