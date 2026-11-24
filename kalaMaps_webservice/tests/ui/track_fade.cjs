@@ -317,10 +317,10 @@ async function main({ page, check }) {
 	await sleep(1200);
 
 	await page.click('[aria-label="Toggle devices"]');
-	await page.waitForSelector('.tr-presets button');
+	await page.waitForSelector('.tr-dates .km-bar button');
 	await sleep(1000);
 	await page.evaluate(() => {
-		for (const b of document.querySelectorAll('.tr-presets button')) if (b.textContent.trim() === 'All') window.__allBtn = b;
+		for (const b of document.querySelectorAll('.tr-dates .km-bar button')) if (b.textContent.trim() === 'All') window.__allBtn = b;
 	});
 	if (!check(await page.evaluate(() => !!window.__allBtn), 'c: the All preset button exists')) return;
 	const c = await observe(page, () => window.__allBtn.click(), false);

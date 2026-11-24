@@ -10,10 +10,10 @@ const LABELS = ['Today', 'Yesterday', '7 days', 'Month', 'All'];
 /** Labels of the pressed presets and whether the range line is marked custom. */
 const state = (page) =>
 	page.evaluate(() => ({
-		pressed: [...document.querySelectorAll('.tr-presets button')]
+		pressed: [...document.querySelectorAll('.tr-dates .km-bar button')]
 			.filter((b) => b.getAttribute('aria-pressed') === 'true')
 			.map((b) => b.textContent.trim()),
-		unpressed: [...document.querySelectorAll('.tr-presets button')].filter(
+		unpressed: [...document.querySelectorAll('.tr-dates .km-bar button')].filter(
 			(b) => b.getAttribute('aria-pressed') === 'false'
 		).length,
 		custom: !!document.querySelector('.tr-dates .fold-line.active'),
@@ -22,7 +22,7 @@ const state = (page) =>
 
 const clickPreset = (page, label) =>
 	page.evaluate((l) => {
-		[...document.querySelectorAll('.tr-presets button')]
+		[...document.querySelectorAll('.tr-dates .km-bar button')]
 			.find((b) => b.textContent.trim() === l)
 			?.click();
 	}, label);
@@ -40,8 +40,8 @@ const PAGES = [
 		name: '/trip-replay panel',
 		url: '/trip-replay',
 		open: async (page) => {
-			await page.waitForSelector('.replay-header .panel-btn, .tr-presets', { timeout: 30000 });
-			if (!(await page.$('.tr-presets'))) await page.click('.replay-header .panel-btn');
+			await page.waitForSelector('.replay-header .panel-btn, .tr-dates .km-bar', { timeout: 30000 });
+			if (!(await page.$('.tr-dates .km-bar'))) await page.click('.replay-header .panel-btn');
 		}
 	}
 ];
@@ -51,7 +51,7 @@ ui.run(
 		for (const pg of PAGES) {
 			await page.goto(base + pg.url, { waitUntil: 'networkidle2' });
 			await pg.open(page);
-			await page.waitForSelector('.tr-presets button', { timeout: 30000 });
+			await page.waitForSelector('.tr-dates .km-bar button', { timeout: 30000 });
 			for (const label of LABELS) {
 				await clickPreset(page, label);
 				await ui.sleep(200);
