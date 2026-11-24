@@ -75,7 +75,7 @@ derived from the fine head in heavy):
 | route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
 | route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
 | speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10 |
-| status freshness | `max(highest_fixtime)` on `km_h3_agg` |
+| status freshness | the h3 cursors in `system_cursors`, each looked up in `km_pruned` |
 
 Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
 (`collapse=none`) and predict-path's exact week-hour tiers. The full
