@@ -2,24 +2,53 @@
 // minted straight into km_sessions (deleted again on exit), headless Chrome
 // carrying it, one printed line per check, and a non-zero exit on any failure.
 // Base URL: argv[2], else http://localhost:27155. Chrome: KM_CHROME, else the
-// puppeteer cache path phone_layout.cjs uses.
+// newest build in the puppeteer cache. Database: KM_PSQL (a psql command ending
+// in -tAc), else psql in the postgis container the tested webservice talks to.
 const { execSync } = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const BASE = process.argv[2] || 'http://localhost:27155';
-const CHROME =
-	process.env.KM_CHROME ||
-	'~/.cache/puppeteer/chrome/linux-150.0.7871.24/chrome-linux64/chrome';
-const PSQL =
-	'docker compose -f ./docker-compose.yml ' +
-	'exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db -tAc';
+
+function findChrome() {
+	if (process.env.KM_CHROME) return process.env.KM_CHROME;
+	const dir = path.join(os.homedir(), '.cache/puppeteer/chrome');
+	const builds = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+	return path.join(dir, builds.at(-1), 'chrome-linux64/chrome');
+}
+const CHROME = findChrome();
+
+/**
+ * The psql command for the database behind the webservice at `base`: the
+ * container publishing that port, then the postgis service on one of its
+ * networks. So the session lands in the database that server reads, whichever
+ * compose project and folder it runs from.
+ */
+function psqlFor(base) {
+	if (process.env.KM_PSQL) return process.env.KM_PSQL;
+	const docker = (args) => execSync(`docker ${args}`).toString().trim().split(/\s+/).filter(Boolean);
+	const port = new URL(base).port || '80';
+	const [web] = docker(`ps -q --filter publish=${port}`);
+	if (!web) throw new Error(`no container publishes port ${port}: set KM_PSQL`);
+	const nets = docker(`inspect ${web} --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`);
+	for (const net of nets) {
+		const [db] = docker(`ps -q --filter network=${net} --filter label=com.docker.compose.service=kalamaps_postgis`);
+		if (db) return `docker exec -i ${db} psql -U kalamaps_user -d kalamaps_db -tAc`;
+	}
+	throw new Error(`no postgis container on the networks of ${web}: set KM_PSQL`);
+}
 /** The two devices every drive check runs for: the phone (speed only) and a car (all engine channels). */
 const DEVICE_IDS = [1, 30];
 const DAY_MS = 86_400_000;
 /** pulse.ts TRIP_GAP_S: a drive whose last fix is younger than this may still get more. */
 const TRIP_GAP_MS = 15 * 60_000;
 
-const sql = (q) => execSync(`${PSQL} "${q}"`, { stdio: ['ignore', 'pipe', 'inherit'] });
+/** A statement run with `psql` (default: the tested webservice's database, looked up once). */
+const sqlWith = (psql) => (q) => execSync(`${psql} "${q}"`, { stdio: ['ignore', 'pipe', 'inherit'] });
+let ownSql;
+const sql = (q) => (ownSql ??= sqlWith(psqlFor(BASE)))(q);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -385,6 +414,9 @@ async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) 
 }
 
 module.exports = {
+	CHROME,
+	psqlFor,
+	sqlWith,
 	LIVE_DRIVES,
 	liveShim,
 	recordedDrive,

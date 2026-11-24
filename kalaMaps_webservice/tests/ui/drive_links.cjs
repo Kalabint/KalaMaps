@@ -434,7 +434,7 @@ ui.run(async ({ page, check, base }) => {
 				asked.length = 0;
 				const clickedAt = Date.now();
 				await page.evaluate((p) => {
-					[...document.querySelectorAll('.tr-presets button')].find((b) => b.textContent.trim() === p)?.click();
+					[...document.querySelectorAll('.tr-dates .km-bar button')].find((b) => b.textContent.trim() === p)?.click();
 				}, preset);
 				await page.waitForFunction(
 					(l) => [...document.querySelectorAll('.drive-list .row .when')].some((e) => e.textContent.trim() === l),
@@ -606,7 +606,7 @@ ui.run(async ({ page, check, base }) => {
 					await ui.sleep(300);
 					const [wide] = presetFor(Math.min(d.drive.startedAt, o.drive.startedAt));
 					await page.evaluate((p) => {
-						[...document.querySelectorAll('.tr-presets button')].find((b) => b.textContent.trim() === p)?.click();
+						[...document.querySelectorAll('.tr-dates .km-bar button')].find((b) => b.textContent.trim() === p)?.click();
 					}, wide);
 					/** Each per-device list's device name and its rows' labels. */
 					const lists = () =>

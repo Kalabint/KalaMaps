@@ -14,17 +14,11 @@
 // view unscrolled, one scrolling element, the device named).
 // Usage: node tests/ui/phone_layout.cjs [base] (mints a session; KM_ONLY=<regex> limits the
 // panels, KM_SHOT=<prefix> saves a screenshot of each)
-const { execSync } = require('child_process');
 const crypto = require('crypto');
 const ui = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:27155';
-const CHROME =
-	process.env.KM_CHROME ||
-	'~/.cache/puppeteer/chrome/linux-150.0.7871.24/chrome-linux64/chrome';
-const PSQL =
-	'docker compose -f ./docker-compose.yml ' +
-	'exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db -tAc';
+const { CHROME } = ui;
 const TOOLBAR = 1.15;
 const ROUTES = [
 	'/map',
@@ -39,7 +33,7 @@ const ROUTES = [
 
 const token = crypto.randomBytes(32).toString('hex');
 const hash = crypto.createHash('sha256').update(token).digest('hex');
-const sql = (q) => execSync(`${PSQL} "${q}"`, { stdio: ['ignore', 'pipe', 'inherit'] });
+const sql = ui.sqlWith(ui.psqlFor(BASE));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** In the page: every vh length becomes k x itself, in sheets and inline styles. */
