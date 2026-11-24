@@ -127,7 +127,10 @@ async function framesWholeTrip(page, check, tag, d) {
 		const m = window.__kalaMap;
 		const c = m.getContainer().getBoundingClientRect();
 		const xy = pts.map((p) => m.project([p.lng, p.lat]));
+		// Desktop: the open sidebar column floats over the left of the map.
+		const side = document.querySelector('.sidebar')?.getBoundingClientRect();
 		return {
+			left: side && side.width < c.width / 2 ? Math.max(0, side.right - c.left) : 0,
 			w: c.width,
 			h: c.height,
 			x0: Math.min(...xy.map((q) => q.x)),
@@ -137,15 +140,15 @@ async function framesWholeTrip(page, check, tag, d) {
 		};
 	}, whole.points);
 	check(
-		box.x0 >= 0 && box.x1 <= box.w && box.y0 >= 0 && box.y1 <= box.h,
+		box.x0 >= box.left && box.x1 <= box.w && box.y0 >= 0 && box.y1 <= box.h,
 		`${tag} frames the whole trip`,
-		`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}`
+		`track x ${Math.round(box.x0)}..${Math.round(box.x1)}, y ${Math.round(box.y0)}..${Math.round(box.y1)}, map ${Math.round(box.w)}x${Math.round(box.h)}, sidebar to ${Math.round(box.left)}`
 	);
 	const sx = box.x1 - box.x0;
 	const sy = box.y1 - box.y0;
 	const [axis, gap, span] =
 		sx / box.w >= sy / box.h
-			? ['x', Math.min(box.x0, box.w - box.x1), sx]
+			? ['x', Math.min(box.x0 - box.left, box.w - box.x1), sx]
 			: ['y', Math.min(box.y0, box.h - box.y1), sy];
 	check(
 		gap >= 60 + 0.1 * span,
@@ -448,7 +451,7 @@ ui.run(async ({ page, check, base }) => {
 					askedText()
 				);
 				const labels = await page.evaluate(() =>
-					[...document.querySelectorAll('.drive-list .row .when')].map((e) => e.textContent.trim())
+					[...document.querySelectorAll('.drive-list .row')].map((e) => e.querySelector('.when')?.textContent.trim() ?? '')
 				);
 				const at = labels.indexOf(label);
 				check(at >= 0, `${tag}: Replay's list shows the newest drive`, `row ${at + 1} of ${labels.length}`);
@@ -721,7 +724,10 @@ ui.run(async ({ page, check, base }) => {
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			await follow(page, '.detail', '/statistics/route-analysis', '/statistics/route-analysis');
 			await page.waitForSelector('.pr-panel .trip-links', { timeout: 30000 });
-			await ui.sleep(300); // the page writes the trip it loaded into the URL a microtask later
+			// The page writes the trip into the URL once it has loaded it.
+			await page
+				.waitForFunction(() => new URLSearchParams(location.search).has('from'), { timeout: 30000 })
+				.catch(() => {});
 			const aq = await query(page);
 			const mid = (d.drive.startedAt + d.drive.endedAt) / 2;
 			check(

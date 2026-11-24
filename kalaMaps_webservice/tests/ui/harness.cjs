@@ -266,7 +266,7 @@ function fadeCheck(check, label, f, fadeMs, minGone = fadeMs * 0.9) {
 
 /**
  * Replay's panel as it stands, unscrolled: [ok, label, detail] for the play
- * button inside the panel and above the bottom menu with nothing scrolled, one
+ * button inside the sidebar column and above the bottom menu with nothing scrolled, one
  * scrolling element in the panel, and the device step's line naming `name`.
  */
 async function replayPanel(page, name) {
@@ -283,9 +283,10 @@ async function replayPanel(page, name) {
 		);
 		return {
 			panel: box(panel),
-			play: box(document.querySelector('.replay-panel .dock .play-btn')),
-			stats: box(document.querySelector('.replay-panel .dock .stats-row')),
-			legend: box(document.querySelector('.replay-panel .dock .legend-bar')),
+			side: box(document.querySelector('.sidebar')),
+			play: box(document.querySelector('.dock .play-btn')),
+			stats: box(document.querySelector('.dock .stats-row')),
+			legend: box(document.querySelector('.dock .legend-bar')),
 			loadInSteps: !!document.querySelector('.drives-step .load-btn'),
 			loadInDock: !!document.querySelector('.dock .load-btn'),
 			floor: Math.min(menu ? menu.top : innerHeight, innerHeight),
@@ -298,17 +299,17 @@ async function replayPanel(page, name) {
 		};
 	});
 	if (!m) return [[false, 'Replay panel open', 'no .sidebar .panel-container']];
-	const { panel, play, floor, line, stats, legend } = m;
+	const { panel, side, play, floor, line, stats, legend } = m;
 	return [
 		[
-			!!play && m.scrolled === 0 && play.top >= panel.top && play.bottom <= Math.min(panel.bottom, floor),
+			!!play && m.scrolled === 0 && play.top >= side.top && play.bottom <= Math.min(side.bottom, floor),
 			'the play button is in view above the bottom menu, nothing scrolled',
 			play
-				? `play ${Math.round(play.top)}..${Math.round(play.bottom)}, panel ${Math.round(panel.top)}..${Math.round(panel.bottom)}, menu top ${Math.round(floor)}, scrolled ${m.scrolled} px`
+				? `play ${Math.round(play.top)}..${Math.round(play.bottom)}, sidebar ${Math.round(side.top)}..${Math.round(side.bottom)}, menu top ${Math.round(floor)}, scrolled ${m.scrolled} px`
 				: 'no play button'
 		],
 		[
-			!!stats && !!legend && stats.top >= panel.top && legend.bottom <= Math.min(panel.bottom, floor),
+			!!stats && !!legend && stats.top >= side.top && legend.bottom <= Math.min(side.bottom, floor),
 			'the trip stats and speed legend are in the dock, in view unscrolled',
 			stats && legend
 				? `stats ${Math.round(stats.top)}..${Math.round(stats.bottom)}, legend to ${Math.round(legend.bottom)}, menu top ${Math.round(floor)}`
