@@ -117,7 +117,7 @@ describe('rebuildReason', () => {
 describe('haversineM', () => {
 	it('measures a known short hop', () => {
 		// 0.001 degrees of latitude is ~111 m anywhere.
-		expect(haversineM(7.4, 47.19, 7.4, 47.380)).toBeCloseTo(111, 0);
+		expect(haversineM(7.4, 47.19, 7.4, 47.191)).toBeCloseTo(111, 0);
 	});
 });
 
