@@ -134,7 +134,7 @@ m2 re-pooling (across hour/dir/resolution and the heavy→agg derive) uses the
 **t-weighted** parallel-variance combine:
 `SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)`, t replaces n as the weight; a plain
 sum of m2 across groups is wrong. The tdigests are Δt-weighted too: values
-enter with weight `round(t)` (min 1), for both the speed digest and the
+enter with weight t in tenths of a second, `round(t*10)` (min 1), for both the speed digest and the
 0-centred signed-acceleration digest (clamped ±15 m/s²).
 
 ## Resolved build details

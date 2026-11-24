@@ -9,7 +9,7 @@
 -- Accel: clamp ±15 m/s² (real braking tops ~10 = 1 g; dt≈0 artifacts are rejected by the
 -- kinematic gate, and anything surviving lands 10..15, above the physical range instead of
 -- polluting it). a_digest_state = 0-centered signed accel tdigest (time-weighted, compression
--- 100 — measured: size is data-bound ~57 B/group, compression doesn't move it).
+-- 100; its size follows the group's total weight, see the note at the digest lines).
 --
 -- km_h3_agg_chunk(server,device,lo,hi): pure aggregator, lookback bead for the boundary segment.
 -- km_h3_ingest_chunk(server,device,chunk,mode): compute -> upsert agg (+stats in heavy) -> cursor.
@@ -74,8 +74,13 @@ contrib AS (
 SELECT cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   greatest(sum(vmid*vmid*t) - power(sum(vmid*t),2)/nullif(sum(t),0), 0),
   sum(cos(az)*t), sum(sin(az)*t), min(oft), max(oft),
-  tdigest(vmid, greatest(round(t)::int,1)::bigint, 100),
-  tdigest(a, greatest(round(t)::int,1)::bigint, 100) FILTER (WHERE a IS NOT NULL),
+  -- Digest weights are t in tenths of a second. The tdigest extension stores one entry per unit
+  -- of weight and merges neighbours above a total of about 30: whole seconds round the many
+  -- sub-0.5 s cell passes up to 1 (fast passes overweighted, percentiles biased high), and
+  -- milliseconds fill every digest to its limit. Digests in another unit must not be merged with
+  -- these; a change of unit needs a full fuposta.rebuild.
+  tdigest(vmid, greatest(round(t*10)::bigint,1), 100),
+  tdigest(a, greatest(round(t*10)::bigint,1), 100) FILTER (WHERE a IS NOT NULL),
   COALESCE(sum(dist),0), COALESCE(sum(a*t) FILTER (WHERE a IS NOT NULL),0), COALESCE(sum(a*a*t) FILTER (WHERE a IS NOT NULL),0),
   COALESCE(sum(t) FILTER (WHERE a < -2.5),0)
 FROM contrib GROUP BY cell, tb, dir
