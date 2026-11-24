@@ -1,8 +1,7 @@
 <!--
-  The live drive along distance, four rows on one km axis: speed against the
-  usual moving speed band (p10–p90, median line), acceleration against the
-  usual band here, the running delta with its projection over the stretch
-  ahead, and the clock against the device's groove as a spectrum: per anchor,
+  The live drive along distance, three rows on one km axis: speed against the
+  usual moving speed band (p10–p90, median line), the running delta with its
+  projection over the stretch ahead, and the clock against the device's groove as a spectrum: per anchor,
   the density of its past traversals' clocks around the groove's median (the
   centre line), today's offset from it as a line over it; later is up. The stretch ahead (the prediction) is shaded; the device is
   the vertical line. Hovering reads all rows at that km.
@@ -31,9 +30,7 @@
 
 	let {
 		speedBand,
-		accelBand,
 		speed,
-		accel,
 		delta,
 		projection,
 		positionKm,
@@ -45,10 +42,8 @@
 		riverNote = null
 	}: {
 		speedBand: Band[];
-		accelBand: Band[];
 		/** The device's own speed at each fix, km along the corridor. */
 		speed: { km: number; v: number }[];
-		accel: { km: number; v: number }[];
 		/** Running delta, s, at the end of each piece on this corridor. */
 		delta: { km: number; v: number }[];
 		/** Delta now and at the end of the stretch ahead. */
@@ -69,7 +64,6 @@
 	const MR = 8;
 	const ROWS = [
 		{ key: 'speed', label: 'km/h', h: 72 },
-		{ key: 'accel', label: 'm/s²', h: 46 },
 		{ key: 'delta', label: 'Δ s', h: 46 },
 		{ key: 'clock', label: 'clock', h: 96 }
 	] as const;
@@ -84,7 +78,7 @@
 
 	const x = (km: number) => ML + (km / Math.max(routeKm, 1e-6)) * (W - ML - MR);
 	const top = (i: number) =>
-		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 3 ? CLOCK_HEAD : 0);
+		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 2 ? CLOCK_HEAD : 0);
 
 	function extent(vals: number[], pad: number, floor: [number, number]): [number, number] {
 		let lo = floor[0];
@@ -101,17 +95,6 @@
 	const speedDom = $derived(
 		extent([...speedBand.map((b) => b.hi), ...speed.map((p) => p.v)], 0.05, [0, 30])
 	);
-	const accelDom = $derived.by(() => {
-		const m = Math.min(
-			4,
-			Math.max(
-				1,
-				...accelBand.flatMap((b) => [Math.abs(b.lo), Math.abs(b.hi)]),
-				...accel.map((p) => Math.abs(p.v))
-			)
-		);
-		return [-m * 1.1, m * 1.1] as [number, number];
-	});
 	const deltaDom = $derived(
 		extent(
 			[...delta.map((p) => p.v), ...(projection ? [projection.v0, projection.v1] : [])],
@@ -158,7 +141,7 @@
 	 * median, scaled to the densest cell in view.
 	 */
 	const spectrum = $derived.by(() => {
-		const h = ROWS[3].h / SPECTRUM_BINS;
+		const h = ROWS[2].h / SPECTRUM_BINS;
 		const ys = Array.from(
 			{ length: SPECTRUM_BINS },
 			(_, b) => clockSpan - ((b + 0.5) * 2 * clockSpan) / SPECTRUM_BINS
@@ -186,7 +169,7 @@
 				if (t >= 0.04)
 					out.push({
 						x: c.x0,
-						y: top(3) + b * h,
+						y: top(2) + b * h,
 						w: Math.max(1, c.x1 - c.x0),
 						h,
 						fill: spectrumColor(t)
@@ -228,7 +211,7 @@
 			const q3 = riverAt(b.km, 'q3')! - m;
 			const side = b.v > q3 ? 'late' : b.v < q1 ? 'early' : 'in';
 			out[side] +=
-				`M${x(a.km).toFixed(1)},${yIn(3, clockDom, a.v).toFixed(1)}L${x(b.km).toFixed(1)},${yIn(3, clockDom, b.v).toFixed(1)}`;
+				`M${x(a.km).toFixed(1)},${yIn(2, clockDom, a.v).toFixed(1)}L${x(b.km).toFixed(1)},${yIn(2, clockDom, b.v).toFixed(1)}`;
 		}
 		return out;
 	});
@@ -312,15 +295,13 @@
 	const readout = $derived.by(() => {
 		if (at === null) return null;
 		const sb = bandAt(speedBand, at);
-		const ab = bandAt(accelBand, at);
 		const sp = nearest(speed, at);
-		const ac = nearest(accel, at);
 		const de = nearest(delta, at, 0.15);
 		const gm = riverAt(at, 'mid');
 		const gq1 = riverAt(at, 'q1');
 		const gq3 = riverAt(at, 'q3');
 		const td = nearest(todayOff, at, 0.15);
-		return { km: at, sb, ab, sp, ac, de, gm, gq1, gq3, td };
+		return { km: at, sb, sp, de, gm, gq1, gq3, td };
 	});
 
 	function onMove(e: PointerEvent) {
@@ -345,8 +326,6 @@
 			{#if readout.sb}<span class="k"
 					>usual <b>{f0(readout.sb.mid)}</b> ({f0(readout.sb.lo)}–{f0(readout.sb.hi)})</span
 				>{/if}
-			{#if readout.ac}<span>acc <b>{f1(readout.ac.v)}</b> m/s²</span>{/if}
-			{#if readout.ab}<span class="k">usual {f1(readout.ab.lo)}…{f1(readout.ab.hi)}</span>{/if}
 			{#if readout.de}<span>Δ <b>{f1(readout.de.v)}</b> s</span>{/if}
 			{#if readout.td}<span>vs groove <b>{fms(readout.td.v)}</b></span>{/if}
 			{#if readout.gm !== null && readout.gq1 !== null && readout.gq3 !== null}<span class="k"
@@ -358,7 +337,7 @@
 		width={W}
 		height={H}
 		role="img"
-		aria-label="Speed, acceleration, delta and clock against the groove along the travel"
+		aria-label="Speed, delta and clock against the groove along the travel"
 		onpointermove={onMove}
 		onpointerleave={() => (hoverKm = null)}
 	>
@@ -383,50 +362,42 @@
 		<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
 		<text class="tick-y" x={ML - 3} y={top(0) + ROWS[0].h}>{f0(Math.max(0, speedDom[0]))}</text>
 
-		<!-- Acceleration -->
-		<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, accelDom, 0)} y2={yIn(1, accelDom, 0)} />
-		<path class="band" d={bandPath(accelBand, 1, accelDom)} />
-		<path class="mid" d={midPath(accelBand, 1, accelDom)} />
-		<path class="own" d={linePath(accel, 1, accelDom, 0.1)} />
-		<text class="tick-y" x={ML - 3} y={top(1) + 9}>{f1(accelDom[1] / 1.1)}</text>
-		<text class="tick-y" x={ML - 3} y={top(1) + ROWS[1].h}>{f1(accelDom[0] / 1.1)}</text>
-
 		<!-- Delta -->
-		<line class="zero" x1={ML} x2={W - MR} y1={yIn(2, deltaDom, 0)} y2={yIn(2, deltaDom, 0)} />
-		<path class="delta" d={linePath(delta, 2, deltaDom)} />
+		<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, deltaDom, 0)} y2={yIn(1, deltaDom, 0)} />
+		<path class="delta" d={linePath(delta, 1, deltaDom)} />
 		{#if projection}
 			<line
 				class="proj"
 				x1={x(projection.km0)}
-				y1={yIn(2, deltaDom, projection.v0)}
+				y1={yIn(1, deltaDom, projection.v0)}
 				x2={x(projection.km1)}
-				y2={yIn(2, deltaDom, projection.v1)}
+				y2={yIn(1, deltaDom, projection.v1)}
 			/>
 		{/if}
-		<text class="tick-y" x={ML - 3} y={top(2) + 9}>{f0(deltaDom[1])}</text>
-		<text class="tick-y" x={ML - 3} y={top(2) + ROWS[2].h}>{f0(deltaDom[0])}</text>
+		<text class="tick-y" x={ML - 3} y={top(1) + 9}>{f0(deltaDom[1])}</text>
+		<text class="tick-y" x={ML - 3} y={top(1) + ROWS[1].h}>{f0(deltaDom[0])}</text>
 
 		<!-- Clock against the groove: later is up -->
 		{#if river.length}
 			{#each spectrum as c, k (k)}
 				<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
 			{/each}
-			<line class="centre" x1={ML} x2={W - MR} y1={yIn(3, clockDom, 0)} y2={yIn(3, clockDom, 0)} />
+			<line class="centre" x1={ML} x2={W - MR} y1={yIn(2, clockDom, 0)} y2={yIn(2, clockDom, 0)} />
 			<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
 			<path class="today" d={todayPaths.in} />
 			<path class="today late" d={todayPaths.late} />
 			<path class="today early" d={todayPaths.early} />
-			<text class="river-lbl" x={ML} y={top(3) - 3}
+			<text class="river-lbl" x={ML} y={top(2) - 3}
 				>{riverLabel}{W >= 640
 					? ' · centre: its median · brighter: more past runs · line: today, red later / green earlier than its IQR'
 					: ''}</text
 			>
-			<text class="river-dir" x={W - MR - 4} y={top(3) + 11}>late ↑</text>
-			<text class="river-dir" x={W - MR - 4} y={top(3) + ROWS[3].h - 4}>early ↓</text>
-			<text class="tick-y" x={ML - 3} y={top(3) + 9}>{fms(clockDom[1])}</text>
-			<text class="tick-y" x={ML - 3} y={top(3) + ROWS[3].h}>{fms(clockDom[0])}</text>
+			<text class="river-dir" x={W - MR - 4} y={top(2) + 11}>late ↑</text>
+			<text class="river-dir" x={W - MR - 4} y={top(2) + ROWS[2].h - 4}>early ↓</text>
+			<text class="tick-y" x={ML - 3} y={top(2) + 9}>{fms(clockDom[1])}</text>
+			<text class="tick-y" x={ML - 3} y={top(2) + ROWS[2].h}>{fms(clockDom[0])}</text>
 		{:else if riverNote}
-			<text class="river-note" x={ML + 8} y={top(3) + ROWS[3].h / 2 + 4}>{riverNote}</text>
+			<text class="river-note" x={ML + 8} y={top(2) + ROWS[2].h / 2 + 4}>{riverNote}</text>
 		{/if}
 
 		{#if positionKm !== null}
