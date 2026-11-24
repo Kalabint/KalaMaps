@@ -353,12 +353,6 @@
 	$: speedBand = cells
 		.filter((c) => c.q10 !== null && c.q50 !== null && c.q90 !== null)
 		.map((c) => ({ km0: c.km0, km1: c.km1, lo: c.q10!, mid: c.q50!, hi: c.q90! }) as Band);
-	$: accelBand = $fly.accelEdges
-		? cells.flatMap((c) => {
-				const h = accelHere(cells, $fly.accelEdges!, (c.km0 + c.km1) / 2, null);
-				return h ? [{ km0: c.km0, km1: c.km1, lo: h.q10, mid: h.q50, hi: h.q90 }] : [];
-			})
-		: [];
 	$: deltaSeries = (() => {
 		let run = 0;
 		const out: { km: number; v: number }[] = [];
@@ -655,9 +649,7 @@
 
 			<LiveDeltaChart
 				{speedBand}
-				{accelBand}
 				speed={trail.map((f) => ({ km: f.km, v: f.kmh }))}
-				accel={accels.map((p) => ({ km: p.km, v: p.a }))}
 				delta={deltaSeries}
 				{projection}
 				positionKm={$fly.positionKm}
