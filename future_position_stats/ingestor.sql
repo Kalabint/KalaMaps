@@ -115,6 +115,7 @@ BEGIN
     sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
   FROM _h3_chunk
   GROUP BY h3_index, (time_bin % 24)::smallint, direction_bin
+  ORDER BY h3_index, (time_bin % 24)::smallint, direction_bin
   ON CONFLICT (h3_index,hour_of_day,direction_bin) DO UPDATE SET
     n = km_h3_agg.n + EXCLUDED.n,
     t = km_h3_agg.t + EXCLUDED.t,
@@ -142,6 +143,7 @@ BEGIN
         sum_cos, sum_sin, lowest_fixtime, highest_fixtime, v_hi, t_digest_state, a_digest_state,
         sum_dist, sum_a_dt, sum_a2_dt, brake_t
     FROM _h3_chunk
+    ORDER BY h3_index, time_bin, direction_bin
     ON CONFLICT (server_id,h3_index,time_bin,direction_bin,device_id) DO UPDATE SET
       n = km_h3_stats.n + EXCLUDED.n,
       t = km_h3_stats.t + EXCLUDED.t,
@@ -173,6 +175,7 @@ BEGIN
     sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
   FROM _h3_chunk, (VALUES (2),(4),(6),(8),(10)) r(res)
   GROUP BY r.res, h3_cell_to_parent(h3_index::h3index, r.res)
+  ORDER BY r.res::smallint, h3_cell_to_parent(h3_index::h3index, r.res)::bigint
   ON CONFLICT (resolution, cell) DO UPDATE SET
     n = km_h3_agg_all.n + EXCLUDED.n,
     t = km_h3_agg_all.t + EXCLUDED.t,
@@ -191,6 +194,7 @@ BEGIN
     sum(n)::int, sum(t), sum(sum_speed)
   FROM _h3_chunk
   GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10)
+  ORDER BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint
   ON CONFLICT (resolution, direction_bin, cell) DO UPDATE SET
     n = km_h3_agg_by_dir.n + EXCLUDED.n,
     t = km_h3_agg_by_dir.t + EXCLUDED.t,
