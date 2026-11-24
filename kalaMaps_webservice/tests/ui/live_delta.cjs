@@ -152,8 +152,8 @@ ui.run(async ({ page, check, base }) => {
 			`${s.speed?.v} | ${s.speed?.s}`
 		);
 		check(
-			s.chart.band.length === 2 && s.chart.band.every((n) => n > 50) && s.chart.own.every((n) => n > 20),
-			`${tag}: b. the band chart draws the usual bands and this drive`,
+			s.chart.band.length === 1 && s.chart.band.every((n) => n > 50) && s.chart.own.every((n) => n > 20),
+			`${tag}: b. the band chart draws the usual speed band and this drive`,
 			JSON.stringify(s.chart)
 		);
 		check(s.mapPieces > 5, `${tag}: b. the map colours the drive so far per piece`, `${s.mapPieces} pieces`);
