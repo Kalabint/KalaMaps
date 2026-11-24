@@ -58,11 +58,19 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 	return workers;
 }
 
-// fuposta DATA-LAG (not liveness): compare max(highest_fixtime) across km_h3_agg
+/**
+ * The newest fix the h3 ingestor has processed, read off its own cursors
+ * (system_cursors, worker 'h3': one km_pruned id per device, looked up by key).
+ * km_h3_agg has no index on its timestamps, so asking the table itself reads all of it.
+ */
+const H3_FRONT_SQL = `(SELECT max(p.fixtime) FROM system_cursors c
+	JOIN km_pruned p ON p.server_id = c.server_id AND p.deviceid = c.device_id AND p.id = c.last_pos_id
+	WHERE c.worker_name = 'h3')`;
+
+// fuposta DATA-LAG (not liveness): compare the newest fix the h3 ingestor has processed
 // against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
 // day of that target; behind = lagging; stale = no enabled devices or no h3 output.
-// Reads km_h3_agg (the always-present device/server-blind aggregate) rather than the
-// heavy-only km_h3_stats fine head — light-mode deployments would otherwise read 'stale'.
+// The newest processed fix comes from H3_FRONT_SQL.
 // Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
 // the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
 async function fupostaDataLag(): Promise<{
@@ -72,7 +80,7 @@ async function fupostaDataLag(): Promise<{
 	const FRESH_S = 86400;
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
-			`SELECT EXTRACT(EPOCH FROM (SELECT max(highest_fixtime) FROM km_h3_agg)) AS h3_front,
+			`SELECT EXTRACT(EPOCH FROM ${H3_FRONT_SQL}) AS h3_front,
 			        EXTRACT(EPOCH FROM max(d.last_fixtime)) AS target,
 			        count(*) FILTER (WHERE d.h3_enabled) AS n
 			 FROM km_devices d WHERE d.h3_enabled`
@@ -91,7 +99,7 @@ async function fupostaDataLag(): Promise<{
 		return {
 			health,
 			detail: {
-				source: 'derived · km_h3_agg freshness',
+				source: 'derived · h3 ingest cursors',
 				h3_enabled_devices: enabled,
 				latest_h3: h3Front != null ? new Date(h3Front * 1000).toISOString() : '—'
 			}
@@ -100,7 +108,7 @@ async function fupostaDataLag(): Promise<{
 		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { health: 'stale', detail: { source: 'derived · km_h3_agg freshness' } };
+		return { health: 'stale', detail: { source: 'derived · h3 ingest cursors' } };
 	}
 }
 
@@ -169,9 +177,12 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
 		let latest: string | null = null;
 		try {
-			// km_h3_agg keeps highest_fixtime (per-cell), not a row fixtime
-			const col = name === 'km_h3_agg' ? 'highest_fixtime' : 'fixtime';
-			const fx = await kmQuery<{ m: Date | null }>(`SELECT max(${col}) AS m FROM ${name}`);
+			// km_h3_agg has no row fixtime: its front is the ingestor's cursor
+			const fx = await kmQuery<{ m: Date | null }>(
+				name === 'km_h3_agg'
+					? `SELECT ${H3_FRONT_SQL} AS m`
+					: `SELECT max(fixtime) AS m FROM ${name}`
+			);
 			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
 		} catch {
 			latest = null;
