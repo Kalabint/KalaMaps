@@ -10,6 +10,7 @@
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
@@ -72,6 +73,8 @@
 
 	// ── Panel state ───────────────────────────────────────────────────────────
 	let panelOpen = true;
+	/** The sidebar column: on desktop it floats over the left of the map. */
+	let sidebarEl: HTMLDivElement | undefined;
 	let fupostaOpen = false;
 
 	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
@@ -865,6 +868,10 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
+		viewportManager.coveredLeft = () =>
+			panelOpen && !$isMobile && sidebarEl
+				? sidebarEl.getBoundingClientRect().right - m.getContainer().getBoundingClientRect().left
+				: 0;
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
@@ -971,7 +978,7 @@
 		{/if}
 	{/snippet}
 
-	<SidebarLayout {panelOpen}>
+	<SidebarLayout {panelOpen} bind:el={sidebarEl}>
 		{#snippet header()}
 			<div class="replay-header">
 				<button
