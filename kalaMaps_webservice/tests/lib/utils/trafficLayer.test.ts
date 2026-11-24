@@ -16,7 +16,9 @@ type Cfg = {
 	};
 };
 
-let fetches: { url: string; signal?: AbortSignal }[] = [];
+let fetches: { url: string }[] = [];
+/** The requests sent and not yet answered. */
+const held: (() => void)[] = [];
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -25,17 +27,23 @@ beforeEach(() => {
 	collapseMode.set('all');
 	selectedTimeBin.set(5);
 	colorMode.set('speed');
-	// A tile that never arrives, until it is aborted.
-	vi.stubGlobal('fetch', (url: string, init?: { signal?: AbortSignal }) => {
-		fetches.push({ url, signal: init?.signal });
-		return new Promise((_, reject) =>
-			init?.signal?.addEventListener('abort', () =>
-				reject(new DOMException('Aborted', 'AbortError'))
-			)
+	// A tile arrives when the test lets it.
+	vi.stubGlobal('fetch', (url: string) => {
+		fetches.push({ url });
+		return new Promise((resolve) =>
+			held.push(() => resolve({ ok: true, json: async () => [] }))
 		);
 	});
 });
-afterEach(() => {
+/** Answer every held request, and those sent as a result, so the tile queue is empty again. */
+async function drain() {
+	while (held.length > 0) {
+		held.shift()!();
+		await vi.advanceTimersByTimeAsync(0);
+	}
+}
+afterEach(async () => {
+	await drain();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -66,7 +74,7 @@ describe('mountTraffic', () => {
 		t.destroy();
 	});
 
-	it('destroy removes its moveend and zoomend handlers and aborts its fetches', () => {
+	it('destroy removes its moveend and zoomend handlers and withdraws the tiles still waiting', async () => {
 		const { f, t } = mount();
 		expect(f.listeners()).toBe(2);
 		recordDeckTile(12, 2145, 1434);
@@ -75,8 +83,10 @@ describe('mountTraffic', () => {
 		expect(fetches.length).toBeGreaterThan(0);
 		t.destroy();
 		expect(f.listeners()).toBe(0);
-		expect(fetches.every((x) => x.signal?.aborted)).toBe(true);
+		// 24 hours of one tile were asked for; only those already sent ever go out.
 		const n = fetches.length;
+		expect(n).toBeLessThanOrEqual(8);
+		await drain();
 		f.fire('moveend');
 		vi.advanceTimersByTime(2000);
 		expect(fetches.length).toBe(n);

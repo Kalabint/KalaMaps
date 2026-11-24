@@ -1,4 +1,4 @@
-import { tileParseCache, type TileIndex } from './tileCache';
+import { loadTile, type TileIndex } from './tileCache';
 
 export type { TileIndex };
 
@@ -14,8 +14,9 @@ export type { TileIndex };
  *
  * cancel() aborts everything — call on mode/direction/viewport context changes.
  *
- * Every successful fetch is parsed and stored in tileParseCache; DeckGL's
- * getTileData (DeckGLOverlay) serves bin changes from that cache. Tile indices
+ * Every tile goes through loadTile (tileCache): cached ones cost nothing, the
+ * rest wait in its queue behind the tiles on screen, and DeckGL's getTileData
+ * serves bin changes from the same cache. Tile indices
  * MUST come from currentDeckTiles() so warm URLs equal foreground URLs.
  */
 export class PrefetchManager {
@@ -35,7 +36,7 @@ export class PrefetchManager {
 		this.onPendingChange?.(this.pending);
 	}
 
-	/** Abort everything — call on mode/direction/major context changes. */
+	/** Withdraw everything still waiting — call on mode/direction/major context changes. */
 	cancel() {
 		if (this.timer) {
 			clearTimeout(this.timer);
@@ -65,7 +66,7 @@ export class PrefetchManager {
 	}
 
 	/**
-	 * Fetch a batch of URLs, parse each response, and store in tileParseCache.
+	 * Load a batch of URLs into the tile cache.
 	 * When ALL urls in the batch complete (and signal was not aborted), fires
 	 * onBinLoaded(bin).
 	 */
@@ -73,7 +74,7 @@ export class PrefetchManager {
 		this._fetchBatch(urls, signal, bin, true);
 	}
 
-	/** Shared fetch->parse->cache loop for fetch() and startWarm(). trackPending
+	/** Shared loop for fetch() and startWarm(). trackPending
 	 * drives the foreground activity indicator; the warmer stays silent there. */
 	private _fetchBatch(
 		urls: string[],
@@ -88,35 +89,16 @@ export class PrefetchManager {
 		}
 		let remaining = urls.length;
 		for (const u of urls) {
-			// Already warmed (e.g. deck itself fetched it) — skip the network.
-			if (tileParseCache.has(u)) {
+			void loadTile(u, signal).finally(() => {
 				if (trackPending) {
 					this.pending = Math.max(0, this.pending - 1);
 					this.notify();
 				}
 				remaining--;
-				if (remaining === 0 && bin !== undefined && !signal.aborted) this.onBinLoaded?.(bin);
-				continue;
-			}
-			globalThis
-				.fetch(u, { method: 'GET', credentials: 'include', signal })
-				.then(async (resp) => {
-					if (!signal.aborted && resp.ok) {
-						const data = await resp.json();
-						tileParseCache.set(u, data);
-					}
-				})
-				.catch(() => {})
-				.finally(() => {
-					if (trackPending) {
-						this.pending = Math.max(0, this.pending - 1);
-						this.notify();
-					}
-					remaining--;
-					if (remaining === 0 && bin !== undefined && !signal.aborted) {
-						this.onBinLoaded?.(bin);
-					}
-				});
+				if (remaining === 0 && bin !== undefined && !signal.aborted) {
+					this.onBinLoaded?.(bin);
+				}
+			});
 		}
 	}
 
