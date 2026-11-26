@@ -59,6 +59,14 @@ SIG_V = 0.6        # speed-match width as a fraction of current speed (swept: 0.
 MAX_STEPS = 400    # hard bound so a pathological field cannot spin the request
 # fmt: on
 
+QMIN_N = 10  # passes a decile pool needs before it is trusted (flow_field.QMIN_N pools by it)
+
+# Pace of the live walk: "cell" relaxes toward the cell's mean speed for the hour; "pct" places the
+# vehicle's speed among the speed deciles of its start cell (its direction and hour) and targets the
+# same percentile in every later cell. On held-out history the percentile pace cut the miss at
+# 60 s by 24.6 m per request on all devices and 54.3 m on other drives.
+PACE = "pct"
+
 EARTH_R = 6_371_000.0
 
 
@@ -84,18 +92,53 @@ def _frange(a, b, step):
         x += step
 
 
-def integrate(field, lat, lon, heading, kmh, horizon_s):
+def pct_of(v, lad):
+    """Percentile of speed v on a q10..q90 ladder, clamped to the ladder's support [0.1, 0.9]."""
+    if v <= lad[0]:
+        return 0.1
+    for k in range(8):
+        if v <= lad[k + 1]:
+            w = lad[k + 1] - lad[k]
+            return 0.1 * (k + 1) + (0.1 * (v - lad[k]) / w if w > 1e-9 else 0.05)
+    return 0.9
+
+
+def speed_at(p, lad):
+    x = (p - 0.1) / 0.1
+    k = max(0, min(7, int(x)))
+    return lad[k] + (x - k) * (lad[k + 1] - lad[k])
+
+
+def integrate(field, lat, lon, heading, kmh, horizon_s, pace=None):
     """Walk the flow field forward. Returns [(t_s, lat, lon, kmh, heading), ...] from t=0.
 
     field must provide:
       flowvec(lat, lon, bearing, half_width) -> (sum_cos, sum_sin, n, weight)
       speed(lat, lon, bearing, half_width)   -> km/h, or None when the cell has no usable pace
                                                 (the walk then keeps its current speed)
+    and, for pace "pct" (a field without these falls back to "cell"):
+      ladder(lat, lon, bearing)              -> nine speed deciles q10..q90, or None
+
+    pace: "cell" or "pct"; None means PACE. "pct" reads each cell's deciles when the walk enters it
+    (cached per cell like the tiles). Walking once with a cell-pace walk first and prefetching its
+    cells in one query gave the same paths on 300 requests but doubled the warm time (29 against
+    15 ms): the decile cost is the rows computed, not the round trips.
     """
+    pace = PACE if pace is None else pace
+    pct = pace == "pct" and hasattr(field, "ladder")
+    return _walk(field, lat, lon, heading, kmh, horizon_s, pct)
+
+
+def _walk(field, lat, lon, heading, kmh, horizon_s, pct):
     out = [(0.0, lat, lon, kmh, heading)]
     h = heading
     v = max(kmh, V_FLOOR)
     t = 0.0
+    p0 = None
+    if pct:
+        lad = field.ladder(lat, lon, heading)
+        if lad:
+            p0 = pct_of(kmh, lad)
     narrow = list(_frange(-FAN_DEG, FAN_DEG, FAN_STEP))
     wide = list(_frange(-WIDE_DEG, WIDE_DEG, FAN_STEP))
 
@@ -149,7 +192,13 @@ def integrate(field, lat, lon, heading, kmh, horizon_s):
         _, b, lat, lon = best
         h = _blend(h, b, ALPHA)  # momentum: damps the fan centre, not the step taken
         dt = STEP_M / max(v, V_FLOOR) * 3.6
-        vt = field.speed(lat, lon, b, HW)
+        if pct:
+            lad = field.ladder(lat, lon, b)
+            if lad and p0 is None:
+                p0 = pct_of(kmh, lad)
+            vt = speed_at(p0, lad) if lad else v  # no deciles here: hold the current pace
+        else:
+            vt = field.speed(lat, lon, b, HW)
         if vt and vt > 0:
             v = max(V_FLOOR, v + (vt - v) * (1.0 - math.exp(-dt / TAU_S)))
         t += dt
