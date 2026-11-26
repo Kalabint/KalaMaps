@@ -33,6 +33,7 @@ import threading
 import time
 
 import h3
+from path_integrator import QMIN_N
 
 # The comment column is the point here: this block is read down, not across.
 # fmt: off
@@ -40,6 +41,7 @@ TILE_RES = 8
 CELL_RES = 12          # the ingestor's cell resolution (km_h3_agg.h3_index)
 TTL_S = 900.0          # a steering field this stale is indistinguishable from fresh
 MAX_TILES = 4000       # bound the cache; entries are small dicts per res-8 tile
+MAX_CELLS = 200000     # bound the decile cache; clears wholesale, the working set reloads in one poll
 N_HOUR_FLOOR = 20      # below this the hour-windowed speed is noise, fall back to all hours
 MAX_S_PER_FIX = 2.0    # t/n above this means the cell's speed is standing time, not travel
 # fmt: on
@@ -58,6 +60,16 @@ SELECT h3_index,
 FROM km_h3_agg
 WHERE {ranges}
 GROUP BY h3_index, direction_bin
+"""
+
+# Speed deciles per (cell, direction_bin, hour) from the table's own time-weighted speed t-digests.
+# tdigest_percentile is an aggregate here, so the GROUP BY makes it one result per row.
+_DECILE_SQL = """
+SELECT h3_index, direction_bin, hour_of_day, n,
+       tdigest_percentile(t_digest_state, ARRAY[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9]::float8[])
+FROM km_h3_agg
+WHERE h3_index = ANY(%(cells)s)
+GROUP BY h3_index, direction_bin, hour_of_day, n
 """
 
 
@@ -88,6 +100,7 @@ def _tile_sql(tiles):
 
 _lock = threading.Lock()
 _cache = {}  # (tile_int, hour) -> (expires_at, {(cell,dir): row})
+_dcache = {}  # cell_int -> (expires_at, {(direction, hour): (n, deciles)}); {} = cell has no rows
 
 
 def _sectors(heading, half_width):
@@ -142,6 +155,44 @@ class H3FlowField:
         self.loaded = set()
         self.rows = {}
         self.tiles_loaded = 0
+
+    def prefetch_deciles(self, cells):
+        """Load the decile rows of res-12 cells (ints) not yet cached, in one query."""
+        now = time.monotonic()
+        with _lock:
+            todo = sorted({c for c in cells if (_dcache.get(c) or (0,))[0] <= now})
+        if not todo:
+            return
+        self.cur.execute(_DECILE_SQL, {"cells": todo})
+        got = {c: {} for c in todo}
+        for r in self.cur.fetchall():
+            got[int(r[0])][(int(r[1]), int(r[2]))] = (int(r[3]), [float(x) for x in r[4]])
+        exp = time.monotonic() + TTL_S
+        with _lock:
+            if len(_dcache) > MAX_CELLS:
+                _dcache.clear()
+            for c, rows in got.items():
+                _dcache[c] = (exp, rows)
+
+    def ladder(self, lat, lon, heading):
+        """Nine speed deciles (q10..q90, km/h) for the cell, heading and this UTC hour, or None.
+
+        Rows are pooled weighted by passes n, widening until QMIN_N passes: the hour alone, then
+        hour-1..hour+1, then all hours; within each, the heading's sector alone, then with its two
+        neighbours. The pool is the n-weighted average of the rows' deciles.
+        """
+        cell = int(h3.latlng_to_cell(lat, lon, CELL_RES), 16)
+        self.prefetch_deciles([cell])
+        # another request's thread may have cleared the cache since the prefetch
+        rows = _dcache.get(cell, (0.0, {}))[1]
+        s = int(heading // 30) % 12
+        for hrs in ((self.hour,), tuple(self.hw_hours), tuple(range(24))):
+            for secs in ((s,), (s, (s - 1) % 12, (s + 1) % 12)):
+                pool = [rows[(x, h)] for x in secs for h in hrs if (x, h) in rows]
+                tot = sum(r[0] for r in pool)
+                if tot >= QMIN_N:
+                    return [sum(r[0] * r[1][k] for r in pool) / tot for k in range(9)]
+        return None
 
     def _ensure(self, cell_str):
         tile = h3.cell_to_parent(cell_str, TILE_RES)
