@@ -43,8 +43,6 @@ highway-snap the alignment score exists to prevent.
 
 import math
 
-import h3
-
 # Swept parameters, read down the comment column; see the module docstring.
 # fmt: off
 STEP_M = 25.0      # advance per step; ~one res-12 cell, so every step samples new ground
@@ -120,21 +118,15 @@ def integrate(field, lat, lon, heading, kmh, horizon_s, pace=None):
                                                 (the walk then keeps its current speed)
     and, for pace "pct" (a field without these falls back to "cell"):
       ladder(lat, lon, bearing)              -> nine speed deciles q10..q90, or None
-      prefetch_deciles(cells)                -> load the ladders of res-12 cell ints in one query
 
-    pace: "cell" or "pct"; None means PACE. "pct" walks twice: a "cell" walk finds the cells the
-    path crosses, their ladders are prefetched in one query, then the walk repeats paced by
-    percentile (same search and scoring, only the target speed differs).
+    pace: "cell" or "pct"; None means PACE. "pct" reads each cell's deciles when the walk enters it
+    (cached per cell like the tiles). Walking once with a cell-pace walk first and prefetching its
+    cells in one query gave the same paths on 300 requests but doubled the warm time (29 against
+    15 ms): the decile cost is the rows computed, not the round trips.
     """
     pace = PACE if pace is None else pace
-    if pace != "pct" or not (hasattr(field, "ladder") and hasattr(field, "prefetch_deciles")):
-        return _walk(field, lat, lon, heading, kmh, horizon_s, False)
-    first = _walk(field, lat, lon, heading, kmh, horizon_s, False)
-    field.prefetch_deciles(
-        {int(h3.latlng_to_cell(p[1], p[2], 12), 16) for p in first}
-        | {int(h3.latlng_to_cell(lat, lon, 12), 16)}
-    )
-    return _walk(field, lat, lon, heading, kmh, horizon_s, True)
+    pct = pace == "pct" and hasattr(field, "ladder")
+    return _walk(field, lat, lon, heading, kmh, horizon_s, pct)
 
 
 def _walk(field, lat, lon, heading, kmh, horizon_s, pct):

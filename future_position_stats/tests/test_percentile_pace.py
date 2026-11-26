@@ -221,9 +221,6 @@ def test_pct_pace_stays_on_its_percentile(p):
     start = P.speed_at(p, _ladder_by_lat(47.0, 7.5))
     pts = P.integrate(f, 47.0, 7.5, 0.0, start, 120.0, pace="pct")
     assert len(pts) > 10
-    # prefetched exactly the cells of the cell-paced walk plus the start cell
-    cells = f.prefetched[0]
-    assert int(h3.latlng_to_cell(47.0, 7.5, 12), 16) in cells
     # the walk's speed is pulled to the percentile target of the cell it stands in
     for _, la, lo, v, _h in pts[-5:]:
         target = P.speed_at(p, _ladder_by_lat(la, lo))
