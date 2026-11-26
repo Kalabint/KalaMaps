@@ -41,7 +41,6 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress }
 	}
 
 	return {
-		deviceId: scope.deviceId,
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).

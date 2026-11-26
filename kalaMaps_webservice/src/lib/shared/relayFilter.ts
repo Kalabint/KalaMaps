@@ -72,3 +72,39 @@ export function filterFrame(
 	}
 	return any ? JSON.stringify(out) : null;
 }
+
+const SHARE_POSITION_KEYS = [
+	'fixTime',
+	'latitude',
+	'longitude',
+	'speed',
+	'course',
+	'altitude'
+] as const;
+
+/**
+ * Frame for a trip-share viewer: the minimum needed to extend the drawn track.
+ * Only positions of the share's device inside the [minFixTimeMs, maxFixTimeMs]
+ * window (the same clamp as filterFrame, which owns it), each projected to
+ * fixTime/latitude/longitude/speed/course/altitude. No devices, events or ids
+ * leave the relay. A key absent in the source stays absent. Returns null when no
+ * position survives or the input is not valid JSON.
+ */
+export function filterShareFrame(
+	raw: string,
+	deviceId: number,
+	maxFixTimeMs?: number,
+	minFixTimeMs?: number
+): string | null {
+	const clamped = filterFrame(raw, new Set([deviceId]), maxFixTimeMs, minFixTimeMs);
+	if (clamped === null) return null;
+	const positions = (JSON.parse(clamped) as TraccarFrame).positions;
+	if (!positions?.length) return null;
+	const out = positions.map((p) => {
+		const src = p as Record<string, unknown>;
+		const o: Record<string, unknown> = {};
+		for (const k of SHARE_POSITION_KEYS) if (src[k] !== undefined) o[k] = src[k];
+		return o;
+	});
+	return JSON.stringify({ positions: out });
+}

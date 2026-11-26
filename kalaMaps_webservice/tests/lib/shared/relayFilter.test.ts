@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { filterFrame } from '$lib/shared/relayFilter';
+import { filterFrame, filterShareFrame } from '$lib/shared/relayFilter';
 
 // The relay authenticates upstream with a shared service token, so the raw feed
 // carries EVERY device on the server. filterFrame is the boundary that strips a
@@ -97,5 +97,69 @@ describe('filterFrame', () => {
 			const out = JSON.parse(filterFrame(pos('2026-07-14T11:30:00Z'), new Set([1]), undefined, MIN)!);
 			expect(out.positions).toHaveLength(1);
 		});
+	});
+});
+
+describe('filterShareFrame', () => {
+	const full = {
+		id: 9001,
+		deviceId: 7,
+		fixTime: '2026-01-01T10:00:00.000+00:00',
+		latitude: 47.1,
+		longitude: 8.2,
+		speed: 12.5,
+		course: 90,
+		altitude: 430,
+		attributes: { batteryLevel: 50, notificationTokens: 'x' },
+		address: 'somewhere'
+	};
+	const SIX = ['fixTime', 'latitude', 'longitude', 'speed', 'course', 'altitude'];
+
+	it('keeps only positions, each with exactly the six keys', () => {
+		const raw = frame({
+			devices: [{ id: 7, uniqueId: 'IMEI123', status: 'online', attributes: { a: 1 } }],
+			positions: [full],
+			events: [{ deviceId: 7, type: 'deviceOnline' }]
+		});
+		const s = filterShareFrame(raw, 7)!;
+		const out = JSON.parse(s);
+		expect(Object.keys(out)).toEqual(['positions']);
+		expect(Object.keys(out.positions[0])).toEqual(SIX);
+		expect(out.positions[0].latitude).toBe(47.1);
+		for (const bad of ['uniqueId', 'attributes', 'deviceId', '"id"', 'IMEI123', 'status']) {
+			expect(s).not.toContain(bad);
+		}
+	});
+
+	it('omits a key whose source value is absent, without inventing zeros', () => {
+		const raw = frame({ positions: [{ deviceId: 7, fixTime: full.fixTime, latitude: 1, longitude: 2 }] });
+		const out = JSON.parse(filterShareFrame(raw, 7)!);
+		expect(Object.keys(out.positions[0])).toEqual(['fixTime', 'latitude', 'longitude']);
+	});
+
+	it('returns null for a devices-only frame (status update / closed window)', () => {
+		expect(filterShareFrame(frame({ devices: [{ id: 7, status: 'online' }] }), 7)).toBeNull();
+	});
+
+	it('drops other devices and positions outside the window, keeps those inside', () => {
+		const at = (iso: string, deviceId = 7) => ({ ...full, deviceId, fixTime: iso });
+		const raw = frame({
+			positions: [
+				at('2026-01-01T08:00:00.000Z'),
+				at('2026-01-01T10:00:00.000Z'),
+				at('2026-01-01T12:00:00.000Z'),
+				at('2026-01-01T10:00:00.000Z', 8)
+			]
+		});
+		const min = Date.parse('2026-01-01T09:00:00.000Z');
+		const max = Date.parse('2026-01-01T11:00:00.000Z');
+		const out = JSON.parse(filterShareFrame(raw, 7, max, min)!);
+		expect(out.positions).toHaveLength(1);
+		expect(out.positions[0].fixTime).toBe('2026-01-01T10:00:00.000Z');
+		expect(filterShareFrame(frame({ positions: [at('2026-01-01T12:00:00.000Z')] }), 7, max, min)).toBeNull();
+	});
+
+	it('returns null for invalid JSON', () => {
+		expect(filterShareFrame('not json', 7)).toBeNull();
 	});
 });
