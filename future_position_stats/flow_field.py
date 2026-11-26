@@ -6,11 +6,16 @@ lookup is hopeless; one query per res-8 tile is not. A res-8 cell is ~460 m acro
 grid_disk(1) load (7 tiles, ~1.4 km of margin) usually covers a whole 120 s path and a fast one
 triggers a second load.
 
-WHY IT IS CACHED IN-PROCESS. The all-hours load is the expensive shape: measured ~190 ms warm
-for 7 tiles, against ~32 ms for a 3-hour window, because km_h3_agg is not clustered by cell so
-the heap reads scatter. The client re-polls every 50 m of device movement along the same road, so
-consecutive requests want the same tiles -- one device driving costs one load, not one per poll.
-TTL is generous on purpose: a steering field minutes stale is indistinguishable from a fresh one.
+WHY A TILE IS A KEY RANGE. The res-12 children of a res-8 tile share the tile's high bits, so
+they form one contiguous h3_index range, and km_h3_agg_pkey (h3_index, hour_of_day,
+direction_bin) reads a tile as one index range in cell order. On 40 tiles with their ring on the
+dev table this returned the same rows as the hour-index read (hour_of_day = ANY(all 24) on
+idx_km_h3_agg_hour_r8) in 872 ms against 1,095 ms, with no extra index.
+
+WHY IT IS CACHED IN-PROCESS. The client re-polls every 50 m of device movement along the same
+road, so consecutive requests want the same tiles -- one device driving costs one load, not one
+per poll. A load queries only the tiles of the disk that are not cached. TTL is generous on
+purpose: a steering field minutes stale is indistinguishable from a fresh one.
 
 WHY STEERING IS HOUR-BLIND BUT SPEED IS NOT. Road geometry does not change by hour; congestion
 does. One query returns both an all-hours directional vector (dense, for steering) and an
@@ -32,6 +37,7 @@ import h3
 # The comment column is the point here: this block is read down, not across.
 # fmt: off
 TILE_RES = 8
+CELL_RES = 12          # the ingestor's cell resolution (km_h3_agg.h3_index)
 TTL_S = 900.0          # a steering field this stale is indistinguishable from fresh
 MAX_TILES = 4000       # bound the cache; entries are small dicts per res-8 tile
 N_HOUR_FLOOR = 20      # below this the hour-windowed speed is noise, fall back to all hours
@@ -50,13 +56,35 @@ SELECT h3_index,
        sum(t) FILTER (WHERE hour_of_day = ANY(%(hw)s))         AS t_h,
        sum(sum_speed) FILTER (WHERE hour_of_day = ANY(%(hw)s)) AS ss_h
 FROM km_h3_agg
-WHERE hour_of_day = ANY(%(hours)s)
-  AND h3_cell_to_parent(h3_index::h3index, %(tres)s) = ANY(%(tiles)s::h3index[])
+WHERE {ranges}
 GROUP BY h3_index, direction_bin
 """
-# hour_of_day = ANY(all 24) is deliberate: idx_km_h3_agg_hour_r8 leads with hour_of_day, so an
-# unrestricted scan cannot use it. Listing the hours turns it into 24 cheap index scans per tile.
-_ALL_HOURS = list(range(24))
+
+
+def _child_range(tile):
+    """First and last h3_index at CELL_RES under a tile. The child digits sit below the tile's
+    digits, so all children lie in this range; indexes in it that are not children (digit 7) do not
+    occur in km_h3_agg."""
+    v = h3.str_to_int(tile)
+    res = (v >> 52) & 0xF
+    lo = hi = (v & ~(0xF << 52)) | (CELL_RES << 52)
+    for r in range(res + 1, CELL_RES + 1):
+        sh = (15 - r) * 3
+        lo &= ~(7 << sh)
+        hi = (hi & ~(7 << sh)) | (6 << sh)
+    return lo, hi
+
+
+def _tile_sql(tiles):
+    """The tile query for some tiles and its parameters: one primary-key range per tile. The
+    bounds are bound per range rather than passed as an array: with arrays joined through unnest
+    the planner estimated millions of rows and spent ~140 ms in JIT compilation."""
+    params, ranges = {}, []
+    for i, t in enumerate(tiles):
+        params[f"lo{i}"], params[f"hi{i}"] = _child_range(t)
+        ranges.append(f"h3_index BETWEEN %(lo{i})s AND %(hi{i})s")
+    return _SQL.replace("{ranges}", " OR ".join(ranges)), params
+
 
 _lock = threading.Lock()
 _cache = {}  # (tile_int, hour) -> (expires_at, {(cell,dir): row})
@@ -128,15 +156,24 @@ class H3FlowField:
                 self.loaded.add(tile)
                 return
 
-        # Load the tile plus its ring so the walk does not re-query at every tile boundary.
+        # Load the tile plus its ring so the walk does not re-query at every tile boundary; ring
+        # tiles still in the cache come from it and are not queried again.
         disk = [t for t in h3.grid_disk(tile, 1)]
-        self.cur.execute(
-            _SQL, {"hw": self.hw_hours, "hours": _ALL_HOURS, "tres": TILE_RES, "tiles": disk}
-        )
+        missing = []
+        with _lock:
+            for t in disk:
+                hit = _cache.get((t, self.hour))
+                if hit and hit[0] > now:
+                    self.rows.update(hit[1])
+                else:
+                    missing.append(t)
+        sql, params = _tile_sql(missing)
+        params["hw"] = self.hw_hours
+        self.cur.execute(sql, params)
         # Rows must be filed under the tile that OWNS them. Caching the whole disk's rows under
         # the centre tile and an empty dict under its neighbours made every neighbour a cached
         # miss, so a walk crossing a tile boundary lost the field and gave up.
-        by_tile = {t: {} for t in disk}
+        by_tile = {t: {} for t in missing}
         got = {}
         for r in self.cur.fetchall():
             cell = int(r[0])
@@ -144,7 +181,7 @@ class H3FlowField:
             owner = h3.cell_to_parent(h3.int_to_str(cell), TILE_RES)
             by_tile.setdefault(owner, {})[(cell, int(r[1]))] = rec
             got[(cell, int(r[1]))] = rec
-        self.tiles_loaded += len(disk)
+        self.tiles_loaded += len(missing)
         exp = time.monotonic() + TTL_S
         with _lock:
             if len(_cache) > MAX_TILES:
