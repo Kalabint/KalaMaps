@@ -4,6 +4,7 @@ import {
 	captureGroove,
 	captureLimit,
 	circDiff,
+	clockAt,
 	findGrooves,
 	grooveFor,
 	grooveProfile,
@@ -148,6 +149,15 @@ describe('the hour circle', () => {
 		expect(secOfHour(at(6, 36, 30))).toBe(36 * 60 + 30);
 		expect(circDiff(59 * 60, 1 * 60)).toBe(-120);
 		expect(circDiff(1 * 60, 59 * 60)).toBe(120);
+	});
+
+	it('keeps the clock of today unfolded past half an hour from the groove', () => {
+		// Started 12:43:20 against a :42:34 groove (+46 s); half an hour on it is
+		// +1846 s, where folding the time of day alone would read -1754.
+		const first = at(12, 43, 20);
+		expect(clockAt(first, first, 42 * 60 + 34)).toBe(46);
+		expect(clockAt(at(13, 13, 20), first, 42 * 60 + 34)).toBe(1846);
+		expect(circDiff(secOfHour(at(13, 13, 20)), 42 * 60 + 34)).toBe(-1754);
 	});
 
 	it('quartiles match Python statistics.quantiles (exclusive)', () => {

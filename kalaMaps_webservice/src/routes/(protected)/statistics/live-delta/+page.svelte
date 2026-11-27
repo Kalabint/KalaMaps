@@ -48,8 +48,8 @@
 	import {
 		anchorsFrom,
 		circDiff,
+		clockAt,
 		MIN_GROOVE_N,
-		secOfHour,
 		type Anchor as GrooveAnchor,
 		type Fix as GrooveFix,
 		type GrooveResult
@@ -342,7 +342,9 @@
 			? []
 			: [...grooveAnchors, ...(lastFix ? [lastFix] : [])].flatMap((a) => {
 					const km = kmAtTime(trail, a.t);
-					return km === null ? [] : [{ km, v: circDiff(secOfHour(a.t), grooveCentreS!) }];
+					return km === null
+						? []
+						: [{ km, v: clockAt(a.t, (grooveAnchors[0] ?? a).t, grooveCentreS!) }];
 				});
 	$: riverLabel = groove?.groove
 		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}`

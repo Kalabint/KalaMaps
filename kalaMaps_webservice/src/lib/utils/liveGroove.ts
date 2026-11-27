@@ -310,6 +310,16 @@ export interface GroovePoint {
 }
 
 /**
+ * Today's clock at epoch ms `t`, seconds after the groove's centre minute: the
+ * first anchor's offset from the centre (folded once, into (−30, +30] min) plus
+ * the seconds elapsed since it. Folding `t` itself would wrap a drive that is
+ * more than half an hour past the centre.
+ */
+export function clockAt(t: number, firstT: number, centreS: number): number {
+	return circDiff(secOfHour(firstT), centreS) + (t - firstT) / 1000;
+}
+
+/**
  * The groove's clock along the anchors and today's against it. A member's clock
  * at anchor i is its start's offset from the groove centre plus its elapsed
  * seconds; today's is the same from today's start, so a late departure counts.
@@ -323,7 +333,6 @@ export function grooveProfile(
 	const out: GroovePoint[] = [];
 	if (!anchors.length) return out;
 	const off = (t: number) => circDiff(secOfHour(t), g.centreS);
-	const today0 = off(anchors[0].t);
 	for (let i = 0; i < anchors.length; i++) {
 		const v: number[] = [];
 		for (const k of g.members) {
@@ -333,7 +342,7 @@ export function grooveProfile(
 		if (v.length < MIN_GROOVE_N) continue;
 		v.sort((a, b) => a - b);
 		const [q1S, medS, q3S] = quartiles(v);
-		const mine = today0 + (anchors[i].t - anchors[0].t) / 1000;
+		const mine = clockAt(anchors[i].t, anchors[0].t, g.centreS);
 		out.push({
 			m: anchors[i].m,
 			t: anchors[i].t,
