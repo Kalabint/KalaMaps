@@ -236,11 +236,14 @@ export interface Groove {
  * circular median of those, which leave the pool; repeat. A peak counts when it
  * holds MIN_GROOVE_N traversals and GROOVE_CONTRAST times what an even spread
  * over the hour would put in its window: a device that starts at any minute
- * has no groove, however many traversals it has.
+ * has no groove, however many traversals it has. The even spread is of the
+ * traversals not yet in a groove, not of all of them: a device with several
+ * regular slots (a half-hourly train) would otherwise need its second slot to
+ * hold GROOVE_CONTRAST times its share of the first slot's traversals too, and
+ * that slot would flip in and out of being a groove between requests.
  */
 export function findGrooves(starts: readonly number[]): Groove[] {
 	const m = starts.map(secOfHour);
-	const evenRate = (starts.length * 2 * GROOVE_HALF_S) / HOUR_S;
 	const pool = new Set(m.map((_, i) => i));
 	const out: Groove[] = [];
 	const within = (c: number) =>
@@ -251,6 +254,7 @@ export function findGrooves(starts: readonly number[]): Groove[] {
 			const w = within(m[i]);
 			if (w.length > peak.length) peak = w;
 		}
+		const evenRate = (pool.size * 2 * GROOVE_HALF_S) / HOUR_S;
 		if (peak.length < MIN_GROOVE_N || peak.length < GROOVE_CONTRAST * evenRate) break;
 		// Centre on the members' median, then take the members of the centred window.
 		const ref = m[peak[0]];
@@ -306,6 +310,16 @@ export interface GroovePoint {
 }
 
 /**
+ * Today's clock at epoch ms `t`, seconds after the groove's centre minute: the
+ * first anchor's offset from the centre (folded once, into (−30, +30] min) plus
+ * the seconds elapsed since it. Folding `t` itself would wrap a drive that is
+ * more than half an hour past the centre.
+ */
+export function clockAt(t: number, firstT: number, centreS: number): number {
+	return circDiff(secOfHour(firstT), centreS) + (t - firstT) / 1000;
+}
+
+/**
  * The groove's clock along the anchors and today's against it. A member's clock
  * at anchor i is its start's offset from the groove centre plus its elapsed
  * seconds; today's is the same from today's start, so a late departure counts.
@@ -319,7 +333,6 @@ export function grooveProfile(
 	const out: GroovePoint[] = [];
 	if (!anchors.length) return out;
 	const off = (t: number) => circDiff(secOfHour(t), g.centreS);
-	const today0 = off(anchors[0].t);
 	for (let i = 0; i < anchors.length; i++) {
 		const v: number[] = [];
 		for (const k of g.members) {
@@ -329,7 +342,7 @@ export function grooveProfile(
 		if (v.length < MIN_GROOVE_N) continue;
 		v.sort((a, b) => a - b);
 		const [q1S, medS, q3S] = quartiles(v);
-		const mine = today0 + (anchors[i].t - anchors[0].t) / 1000;
+		const mine = clockAt(anchors[i].t, anchors[0].t, g.centreS);
 		out.push({
 			m: anchors[i].m,
 			t: anchors[i].t,

@@ -48,8 +48,8 @@
 	import {
 		anchorsFrom,
 		circDiff,
+		clockAt,
 		MIN_GROOVE_N,
-		secOfHour,
 		type Anchor as GrooveAnchor,
 		type Fix as GrooveFix,
 		type GrooveResult
@@ -57,6 +57,7 @@
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
+	import { liveServerId } from '$lib/stores/deviceInfo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import LiveDeltaChart, {
@@ -134,11 +135,13 @@
 	$: if (browser && $LiveData && $followDevice !== null)
 		fly.tick($LiveData.positions[$followDevice]);
 
+	/** The followed device's row: the live server's when known (ids collide across servers). */
+	$: followed = data.authorizedDevices?.find(
+		(d) => d.id === $followDevice && ($liveServerId === null || d.serverId === $liveServerId)
+	);
 	$: liveLabel =
 		$followDevice !== null
-			? (data.authorizedDevices?.find((d) => d.id === $followDevice)?.name ??
-				$LiveData.devices?.[$followDevice]?.name ??
-				`Device ${$followDevice}`)
+			? (followed?.name ?? $LiveData.devices?.[$followDevice]?.name ?? `Device ${$followDevice}`)
 			: null;
 
 	// ── Derived: cells, the drive so far, now, ahead ───────────────────────────
@@ -261,10 +264,7 @@
 			grooveFixes = [...grooveFixes, ...fresh.map((f) => ({ t: f.t, lon: f.lon, lat: f.lat }))];
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
-	$: grooveKey = (() => {
-		const d = data.authorizedDevices?.find((x) => x.id === $followDevice);
-		return d ? `${d.serverId}:${d.id}` : null;
-	})();
+	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;
 	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors);
 	function wantGroove(key: string, anchors: GrooveAnchor[]) {
 		if (anchors.length === grooveAskedN) return;
@@ -342,7 +342,9 @@
 			? []
 			: [...grooveAnchors, ...(lastFix ? [lastFix] : [])].flatMap((a) => {
 					const km = kmAtTime(trail, a.t);
-					return km === null ? [] : [{ km, v: circDiff(secOfHour(a.t), grooveCentreS!) }];
+					return km === null
+						? []
+						: [{ km, v: clockAt(a.t, (grooveAnchors[0] ?? a).t, grooveCentreS!) }];
 				});
 	$: riverLabel = groove?.groove
 		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}`

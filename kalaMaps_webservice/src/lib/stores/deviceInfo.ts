@@ -21,8 +21,21 @@ interface Snapshot {
 
 const snapshot = writable<Snapshot>({ serverId: null, byDevice: {} });
 
-/** Fetch the snapshot once (map load). Best-effort: a failure leaves name-only rows. */
-export async function loadDeviceDetails(): Promise<void> {
+/**
+ * The server the live feed comes from, null until the snapshot has loaded. Device
+ * ids collide across servers; the live plane's id -> device lookups take only this
+ * server's devices.
+ */
+export const liveServerId = derived(snapshot, ($s) => $s.serverId);
+
+let inflight: Promise<void> | null = null;
+
+/** Fetch the snapshot (map load). Best-effort: a failure leaves name-only rows. Concurrent calls share one fetch. */
+export function loadDeviceDetails(): Promise<void> {
+	return (inflight ??= fetchDetails().finally(() => (inflight = null)));
+}
+
+async function fetchDetails(): Promise<void> {
 	try {
 		const res = await fetch('/api/devices/details');
 		if (!res.ok) return;

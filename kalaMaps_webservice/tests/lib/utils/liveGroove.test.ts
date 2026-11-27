@@ -4,6 +4,7 @@ import {
 	captureGroove,
 	captureLimit,
 	circDiff,
+	clockAt,
 	findGrooves,
 	grooveFor,
 	grooveProfile,
@@ -150,6 +151,15 @@ describe('the hour circle', () => {
 		expect(circDiff(1 * 60, 59 * 60)).toBe(120);
 	});
 
+	it('keeps the clock of today unfolded past half an hour from the groove', () => {
+		// Started 12:43:20 against a :42:34 groove (+46 s); half an hour on it is
+		// +1846 s, where folding the time of day alone would read -1754.
+		const first = at(12, 43, 20);
+		expect(clockAt(first, first, 42 * 60 + 34)).toBe(46);
+		expect(clockAt(at(13, 13, 20), first, 42 * 60 + 34)).toBe(1846);
+		expect(circDiff(secOfHour(at(13, 13, 20)), 42 * 60 + 34)).toBe(-1754);
+	});
+
 	it('quartiles match Python statistics.quantiles (exclusive)', () => {
 		expect(quartiles([1, 2, 3, 4, 5, 6, 7, 8])).toEqual([2.25, 4.5, 6.75]);
 		expect(quartiles([3, 1, 2])).toEqual([1, 2, 3]);
@@ -177,6 +187,22 @@ describe('findGrooves', () => {
 	it('finds no groove in starts spread over the whole hour', () => {
 		const starts = Array.from({ length: 240 }, (_, i) => at(8, 0, 0, i) + ((i * 15) % 3600) * 1000);
 		expect(findGrooves(starts)).toEqual([]);
+	});
+
+	it('finds a second regular slot against the traversals left outside the first', () => {
+		// A half-hourly train: 46 starts around :13:20, 28 around :42:23. The second
+		// slot holds 28 of 74 (38 %), under GROOVE_CONTRAST times the even share of all
+		// 74, but well over it against the 28 left once the first groove is out.
+		const starts = [
+			...Array.from({ length: 46 }, (_, d) => at(8, 13, 20 + ((d * 37) % 121) - 60, d)),
+			...Array.from({ length: 28 }, (_, d) => at(9, 42, 23 + ((d * 53) % 121) - 60, 50 + d))
+		];
+		const g = findGrooves(starts);
+		expect(g).toHaveLength(2);
+		expect(g[0].members).toHaveLength(46);
+		expect(g[1].members).toHaveLength(28);
+		expect(Math.abs(g[0].centreS - (13 * 60 + 20))).toBeLessThan(30);
+		expect(Math.abs(g[1].centreS - (42 * 60 + 23))).toBeLessThan(30);
 	});
 
 	it('centres a groove across the top of the hour', () => {
