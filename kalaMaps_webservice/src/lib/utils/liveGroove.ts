@@ -236,11 +236,14 @@ export interface Groove {
  * circular median of those, which leave the pool; repeat. A peak counts when it
  * holds MIN_GROOVE_N traversals and GROOVE_CONTRAST times what an even spread
  * over the hour would put in its window: a device that starts at any minute
- * has no groove, however many traversals it has.
+ * has no groove, however many traversals it has. The even spread is of the
+ * traversals not yet in a groove, not of all of them: a device with several
+ * regular slots (a half-hourly train) would otherwise need its second slot to
+ * hold GROOVE_CONTRAST times its share of the first slot's traversals too, and
+ * that slot would flip in and out of being a groove between requests.
  */
 export function findGrooves(starts: readonly number[]): Groove[] {
 	const m = starts.map(secOfHour);
-	const evenRate = (starts.length * 2 * GROOVE_HALF_S) / HOUR_S;
 	const pool = new Set(m.map((_, i) => i));
 	const out: Groove[] = [];
 	const within = (c: number) =>
@@ -251,6 +254,7 @@ export function findGrooves(starts: readonly number[]): Groove[] {
 			const w = within(m[i]);
 			if (w.length > peak.length) peak = w;
 		}
+		const evenRate = (pool.size * 2 * GROOVE_HALF_S) / HOUR_S;
 		if (peak.length < MIN_GROOVE_N || peak.length < GROOVE_CONTRAST * evenRate) break;
 		// Centre on the members' median, then take the members of the centred window.
 		const ref = m[peak[0]];

@@ -179,6 +179,22 @@ describe('findGrooves', () => {
 		expect(findGrooves(starts)).toEqual([]);
 	});
 
+	it('finds a second regular slot against the traversals left outside the first', () => {
+		// A half-hourly train: 46 starts around :13:20, 28 around :42:23. The second
+		// slot holds 28 of 74 (38 %), under GROOVE_CONTRAST times the even share of all
+		// 74, but well over it against the 28 left once the first groove is out.
+		const starts = [
+			...Array.from({ length: 46 }, (_, d) => at(8, 13, 20 + ((d * 37) % 121) - 60, d)),
+			...Array.from({ length: 28 }, (_, d) => at(9, 42, 23 + ((d * 53) % 121) - 60, 50 + d))
+		];
+		const g = findGrooves(starts);
+		expect(g).toHaveLength(2);
+		expect(g[0].members).toHaveLength(46);
+		expect(g[1].members).toHaveLength(28);
+		expect(Math.abs(g[0].centreS - (13 * 60 + 20))).toBeLessThan(30);
+		expect(Math.abs(g[1].centreS - (42 * 60 + 23))).toBeLessThan(30);
+	});
+
 	it('centres a groove across the top of the hour', () => {
 		const starts = Array.from({ length: 10 }, (_, d) => at(7, d % 2 ? 59 : 1, 0, d));
 		const g = findGrooves(starts);
