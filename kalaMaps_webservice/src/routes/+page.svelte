@@ -269,18 +269,11 @@
 		margin-bottom: 0.75rem;
 		width: 96px;
 		height: 96px;
-		display: flex;
-		justify-content: center;
-		align-items: center;
-		border-radius: 50%;
-		background: linear-gradient(135deg, #e3f2fd 0%, #bbdefb 100%);
-		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
-		overflow: hidden;
 	}
 
 	.logo img {
-		width: 72px;
-		height: 72px;
+		width: 100%;
+		height: 100%;
 		object-fit: contain;
 	}
 
