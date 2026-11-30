@@ -18,6 +18,7 @@ import {
 	buildFlyByState,
 	emptyState,
 	haversineM,
+	mergeByTime,
 	OFF_CORRIDOR_M,
 	rebuildReason,
 	snapForward,
@@ -44,14 +45,16 @@ export interface FlyByStatus {
 }
 
 export interface FlyByEngine extends Readable<FlyByState> {
-	/** One live position. Repeats of the same fixTime are ignored. */
+	/** One live position. A fixTime already held is ignored. */
 	tick(p: LivePosition | null | undefined): void;
 	/** Drop trail, corridor, snap index and prediction. Use when the device changes. */
 	reset(): void;
 	/**
-	 * Fixes from before this engine started (live-bridge's last 10 min), oldest
-	 * first. Only those older than the first live fix are kept, and the corridor
-	 * is rebuilt on them at once: a parked device sends no tick to wait for.
+	 * Fixes from a live-bridge batch: the window before this engine started, or
+	 * the fixes sent while the page was away. Merged with the held fixes by fix
+	 * time (a hole in the middle fills, a fix already held is dropped), and the
+	 * corridor is rebuilt on them at once, or right after a build in flight: a
+	 * parked device sends no tick to wait for.
 	 */
 	seed(history: LivePosition[]): void;
 	/** Stop following the prediction store. */
@@ -77,6 +80,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	let lastFixT = 0;
 	let lastForcedT = 0;
 	let building = false;
+	/** Seeded fixes arrived while a build ran on the fixes before them. */
+	let seededMidBuild = false;
 
 	function reset(): void {
 		fixes = [];
@@ -85,6 +90,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		lastFixT = 0;
 		lastForcedT = 0;
 		building = false;
+		seededMidBuild = false;
 		state.set(emptyState());
 		status.set({ building: false, offRouteM: 0 });
 		clearFuturePath();
@@ -121,6 +127,10 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		} finally {
 			building = false;
 			status.update((s) => ({ ...s, building: false }));
+			if (seededMidBuild && fixes.length) {
+				seededMidBuild = false;
+				void rebuild(fixes[fixes.length - 1]);
+			}
 		}
 	}
 
@@ -134,14 +144,16 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	}
 
 	function seed(history: LivePosition[]): void {
-		const first = fixes.length ? fixes[0].t : Infinity;
-		const older = history
-			.filter((p) => p.longitude != null && p.latitude != null)
-			.map(toFix)
-			.filter((f) => f.t < first);
-		if (!older.length) return;
-		fixes = trimTrail([...older, ...fixes]);
-		if (!building) void rebuild(fixes[fixes.length - 1]);
+		const merged = mergeByTime(
+			fixes,
+			history.filter((p) => p.longitude != null && p.latitude != null).map(toFix)
+		);
+		if (merged.length === fixes.length) return;
+		fixes = trimTrail(merged);
+		// A build in flight was started on the fixes before this batch; its trail
+		// would lack the batch until the next REFRESH_M of travel.
+		if (building) seededMidBuild = true;
+		else void rebuild(fixes[fixes.length - 1]);
 	}
 
 	// A new prediction that leaves the corridor ahead of the device means the
@@ -172,6 +184,9 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		const t = p.fixTime ? Date.parse(p.fixTime) : Date.now();
 		if (t === lastFixT) return;
 		lastFixT = t;
+		// Already held: a bridge batch can bring the fix before the socket does.
+		const newest = fixes.length ? fixes[fixes.length - 1].t : -Infinity;
+		if (t <= newest && fixes.some((f) => f.t === t)) return;
 
 		const fix: Fix = {
 			lon: p.longitude,

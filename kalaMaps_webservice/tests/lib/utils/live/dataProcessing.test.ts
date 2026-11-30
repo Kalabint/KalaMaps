@@ -1,0 +1,72 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+
+// The trail's dedupe state lives in the module: a fresh copy (and fresh stores) per test.
+let dp: typeof import('$lib/utils/live/dataProcessing');
+let stores: typeof import('$lib/stores/shared');
+
+beforeEach(async () => {
+	vi.resetModules();
+	stores = await import('$lib/stores/shared');
+	dp = await import('$lib/utils/live/dataProcessing');
+});
+
+/** Fixes of one device, `s` seconds before the test's clock. */
+function fixesOf(deviceId: number, now: number, ...s: number[]) {
+	return s.map((ago) => ({
+		id: ago,
+		deviceId,
+		longitude: 8 + ago * 1e-4,
+		latitude: 47,
+		fixTime: new Date(now - ago * 1000).toISOString()
+	}));
+}
+
+const trailTimes = () =>
+	get(stores.scatterplot_data)
+		.map((p) => p.timestamp)
+		.sort();
+
+describe('seedTrail', () => {
+	it('appends only the fixes of a batch not already on the trail, per device', () => {
+		const now = Date.now();
+		const [a1, a2, a3, a4] = fixesOf(1, now, 40, 30, 20, 10);
+		// Device 2 shares a fix time with device 1: a different fix.
+		const [b] = fixesOf(2, now, 30);
+		dp.seedTrail([a1, a2, a3]);
+		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		dp.seedTrail([a2, a3, a4, b]);
+		expect(get(stores.scatterplot_data)).toHaveLength(5);
+		expect(trailTimes()).toEqual(
+			[a1, a2, b, a3, a4].map((p) => p.fixTime).sort()
+		);
+	});
+
+	it('the socket does not re-append a batch fix, nor a batch the socket fix', () => {
+		const now = Date.now();
+		const [a1, a2, a3] = fixesOf(1, now, 30, 20, 10);
+		dp.seedTrail([a1, a2]);
+		stores.LiveData.update((d) => ({ ...d, positions: { 1: a2 } }));
+		dp.processData();
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		stores.LiveData.update((d) => ({ ...d, positions: { 1: a3 } }));
+		dp.processData();
+		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		dp.seedTrail([a2, a3]);
+		expect(get(stores.scatterplot_data)).toHaveLength(3);
+	});
+
+	it('a batch ending on an older fix does not make the socket re-append its newest', () => {
+		const now = Date.now();
+		const [old, a1, a2] = fixesOf(1, now, 60, 20, 10);
+		stores.LiveData.update((d) => ({ ...d, positions: { 1: a2 } }));
+		dp.seedTrail([a1, a2]);
+		dp.processData();
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		// A backfill whose last fix for the device is older than the socket's.
+		dp.seedTrail([old]);
+		dp.processData();
+		dp.processData();
+		expect(get(stores.scatterplot_data)).toHaveLength(3);
+	});
+});

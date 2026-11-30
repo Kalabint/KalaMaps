@@ -20,6 +20,7 @@
 	import { urlSlice } from '$lib/utils/urlState';
 	import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import { mergeByTime } from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
 	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
 	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
@@ -118,19 +119,21 @@
 	});
 	const flyStatus = fly.status;
 	let flyDevice: number | null = null;
-	let seeded = false;
+	/** The live-bridge batch last fed to the fly-by; 0: none since the device was picked. */
+	let seededSeq = 0;
 	let ledger: Ledger = emptyLedger();
 
 	$: if (browser && $followDevice !== flyDevice) {
 		flyDevice = $followDevice;
 		fly.reset();
-		seeded = false;
+		seededSeq = 0;
 		ledger = emptyLedger();
 		resetGroove();
 	}
-	$: if (browser && !seeded && flyDevice !== null && $liveBridge.length) {
-		seeded = true;
-		fly.seed($liveBridge.filter((p) => p.deviceId === flyDevice));
+	// Every batch: the load window, then each stretch the page missed while away.
+	$: if (browser && flyDevice !== null && $liveBridge.seq !== seededSeq) {
+		seededSeq = $liveBridge.seq;
+		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
 	}
 	$: if (browser && $LiveData && $followDevice !== null)
 		fly.tick($LiveData.positions[$followDevice]);
@@ -257,11 +260,15 @@
 		dropGrooveRequest();
 		if (grooveStart !== null) grooveFixes = grooveFixes.filter((f) => f.t >= grooveStart!);
 	}
+	// Merged by fix time: a backfilled stretch lands inside what is already kept.
 	$: if (trail.length) {
-		const lastT = grooveFixes.length ? grooveFixes[grooveFixes.length - 1].t : -Infinity;
-		const fresh = trail.filter((f) => f.t > lastT && (grooveStart === null || f.t >= grooveStart));
-		if (fresh.length)
-			grooveFixes = [...grooveFixes, ...fresh.map((f) => ({ t: f.t, lon: f.lon, lat: f.lat }))];
+		const merged = mergeByTime(
+			grooveFixes,
+			trail
+				.filter((f) => grooveStart === null || f.t >= grooveStart)
+				.map((f) => ({ t: f.t, lon: f.lon, lat: f.lat }))
+		);
+		if (merged.length !== grooveFixes.length) grooveFixes = merged;
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
 	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;

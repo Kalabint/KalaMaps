@@ -7,21 +7,26 @@ import {
 	fetchTraccarWindow
 } from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { bridgeWindow } from '$lib/shared/liveTrail';
 
 /**
- * Live-trail bridge: the recent positions the map is blind to on load — newer
- * than the pruned/MVT layer, older than the first live WS frame. Fetched
- * server-side from the viewer's login-provenance Traccar (same resolver +
- * device authz as the WS relay, service token never leaves the server) and
- * returned as one WS-shaped { positions } payload for the client trail seed.
+ * Live-trail bridge: the recent positions the map is blind to. On load: newer
+ * than the pruned/MVT layer, older than the first live WS frame. After a socket
+ * loss, a hidden page or going offline: the fixes sent while the page was away
+ * (`from`, epoch ms, asked by liveBackfill.ts). Fetched server-side from the
+ * viewer's login-provenance Traccar (same resolver + device authz as the WS
+ * relay, service token never leaves the server) and returned as one WS-shaped
+ * { positions } payload for the client trail seed.
  *
  * Purely visual: no DB writes — the loader fills the archive independently. This
  * pipeline-independence is the whole point: the trail comes STRAIGHT from
  * Traccar, so a coverage gap in the loader/pruner pipeline can't dead the trail.
  *
- * Sizing envelope: <= 200 devices x 10 min x 1 fix/s ~ 120k points.
- * - window FIXED at 10 min — the bounded from/to handed to fetchTraccarWindow,
- *   which owns the no-`limit` / no-unbounded-range rule (see that helper)
+ * Sizing envelope: <= 200 devices x 1 fix/s; the default 10 min is
+ * ~120k points, a `from` reaching the 60 min cap ~720k.
+ * - window bounded by bridgeWindow: [max(from, now - LIVE_TRAIL_MAX_AGE_MS), now],
+ *   the last 10 min without a usable `from`. That bounded from/to goes to
+ *   fetchTraccarWindow, which owns the no-`limit` / no-unbounded-range rule
  * - only devices with a fix inside the window (km_devices.last_fixtime) are
  *   fetched — offline/dead trackers cost nothing, admins included
  * - the shared helper runs the upstream reads in bounded batches, never one
@@ -29,8 +34,6 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
  * - positions are projected to the few fields the map needs (a raw Traccar
  *   position carries an attributes blob ~5x the size)
  */
-const BRIDGE_WINDOW_MIN = 10;
-
 interface BridgePosition {
 	deviceId: number;
 	latitude: number;
@@ -51,8 +54,7 @@ export async function GET(event: RequestEvent) {
 		(await resolveSoleTraccarRelay());
 	if (!target) return json({ positions: [], categories: {} });
 
-	const to = new Date();
-	const from = new Date(to.getTime() - BRIDGE_WINDOW_MIN * 60_000);
+	const { from, to } = bridgeWindow(event.url.searchParams.get('from'));
 
 	// Devices worth bridging = the viewer's set INTERSECT devices with a fix in
 	// the window (admins: all such devices on the server).

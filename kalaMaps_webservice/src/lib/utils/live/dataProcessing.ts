@@ -1,10 +1,7 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
 import { get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data, type IconEntry } from '$lib/stores/shared';
-
-// --- Configuration for Trail ---
-const MAX_TRAIL_AGE_MS = 1 * 60 * 60 * 1000; // 1 hour in milliseconds
-// --- End Configuration ---
+import { LIVE_TRAIL_MAX_AGE_MS as MAX_TRAIL_AGE_MS } from '$lib/shared/liveTrail';
 
 // Entrypoint for the data processing script.
 // Camera follow for the live page is driven by a buffered playback tick in
@@ -38,6 +35,21 @@ function toTrailPoint(p: { longitude: number; latitude: number; fixTime?: string
 const PRUNE_INTERVAL_MS = 30_000;
 let _lastPrune = 0;
 
+// Fix times on the trail per device, epoch ms. A bridge batch overlaps what the
+// socket or an earlier batch already put on the trail; only fixes not in here
+// append. Pruned with the trail.
+const _onTrail = new Map<number, Set<number>>();
+
+/** Record a device's fix as on the trail; false when it already was. */
+function markOnTrail(deviceId: number, fixTime: string): boolean {
+	const t = Date.parse(fixTime);
+	let seen = _onTrail.get(deviceId);
+	if (!seen) _onTrail.set(deviceId, (seen = new Set()));
+	if (seen.has(t)) return false;
+	seen.add(t);
+	return true;
+}
+
 /** Append points to the trail; prune older than MAX_TRAIL_AGE_MS on an interval. */
 function appendTrailPoints(newPoints: TrailPoint[]) {
 	scatterplot_data.update((currentData) => {
@@ -45,6 +57,8 @@ function appendTrailPoints(newPoints: TrailPoint[]) {
 		const now = Date.now();
 		if (now - _lastPrune < PRUNE_INTERVAL_MS) return combinedData;
 		_lastPrune = now;
+		for (const seen of _onTrail.values())
+			for (const t of seen) if (!(now - t <= MAX_TRAIL_AGE_MS)) seen.delete(t);
 		return combinedData.filter((point) => {
 			try {
 				if (!point?.timestamp) return false;
@@ -63,26 +77,27 @@ function appendTrailPoints(newPoints: TrailPoint[]) {
 }
 
 /**
- * Seed the trail from /api/live-bridge — the recent window between the
- * pruned/MVT layer and the first live WS frame. Trail ONLY: the marker comes
- * from Traccar's WS keyframe on connect, and writing bridge data into LiveData
- * could clobber a newer live fix with an older bridged one.
+ * Seed the trail from an /api/live-bridge batch (liveBackfill.ts): the window
+ * on load between the pruned/MVT layer and the first live WS frame, or the fixes
+ * sent while the page was away. Trail ONLY: the marker comes from Traccar's WS
+ * keyframe on connect, and writing bridge data into LiveData could clobber a
+ * newer live fix with an older bridged one. A fix already on the trail is
+ * skipped, so a batch can overlap anything appended before it.
  */
-// Last fixTime appended per device: with many devices online, every LiveData
-// tick used to re-append EVERY device's latest point, moved or not — the trail
-// grew by fleet-size per frame. Only changed fixes append now.
+// Last socket fixTime handled per device: with many devices online, every
+// LiveData tick used to re-append EVERY device's latest point, moved or not;
+// the trail grew by fleet-size per frame. Only changed fixes are looked at now.
+// Written by the socket path only: whether a fix is on the trail is _onTrail's.
 const _lastAppended: Record<number, string> = {};
 
 export function seedTrail(
 	positions: { deviceId?: number; longitude: number; latitude: number; fixTime?: string }[]
 ): void {
 	if (!positions?.length) return;
-	appendTrailPoints(positions.map(toTrailPoint));
-	// The seed contains each device's newest fix (time-ordered payload) — record
-	// it so the first live tick doesn't re-append the same point.
-	for (const p of positions) {
-		if (p.deviceId != null && p.fixTime) _lastAppended[p.deviceId] = p.fixTime;
-	}
+	const fresh = positions.filter(
+		(p) => p.deviceId == null || !p.fixTime || markOnTrail(p.deviceId, p.fixTime)
+	);
+	if (fresh.length) appendTrailPoints(fresh.map(toTrailPoint));
 }
 
 function updateScatterplotData() {
@@ -92,13 +107,15 @@ function updateScatterplotData() {
 		return; // No positions to process
 	}
 
-	// Append only devices whose fix actually advanced since the last append.
+	// Look only at devices whose fix changed since the last tick; append those a
+	// bridge batch has not already put on the trail.
 	const changed = Object.values(currentLiveData.positions).filter(
 		(p) => p.fixTime && _lastAppended[p.deviceId] !== p.fixTime
 	);
 	if (changed.length === 0) return;
 	for (const p of changed) _lastAppended[p.deviceId] = p.fixTime!;
-	appendTrailPoints(changed.map(toTrailPoint));
+	const fresh = changed.filter((p) => markOnTrail(p.deviceId, p.fixTime!));
+	if (fresh.length) appendTrailPoints(fresh.map(toTrailPoint));
 }
 
 function extractLatLonPerDevice() {

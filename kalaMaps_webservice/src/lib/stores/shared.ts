@@ -73,7 +73,7 @@ export interface IconEntry {
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
 
-/** Traccar's category per device id, read once with /api/live-bridge; the socket's device updates carry it too. */
+/** Traccar's category per device id, read with each /api/live-bridge answer; the socket's device updates carry it too. */
 export const deviceCategories = writable<Record<number, string>>({});
 
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
@@ -114,7 +114,22 @@ export const routingError = writable<string | null>(null);
 // Future path prediction segments from /api/predict-path
 export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]>([]);
 
-/** /api/live-bridge's last answer: every visible device's fixes of the last 10 min. */
-export const liveBridge = writable<
-	{ deviceId: number; longitude: number; latitude: number; fixTime: string; speed?: number }[]
->([]);
+/** One /api/live-bridge fix. */
+export interface BridgeFix {
+	deviceId: number;
+	longitude: number;
+	latitude: number;
+	fixTime: string;
+	/** knots, as Traccar sends it */
+	speed?: number;
+}
+
+/**
+ * /api/live-bridge's latest answer as one batch (liveBackfill.ts): the window on
+ * load, then the fixes sent while the page was away, every visible device's.
+ * `seq` counts batches, so a consumer feeds each one once; 0 = none yet.
+ */
+export const liveBridge = writable<{ seq: number; positions: BridgeFix[] }>({
+	seq: 0,
+	positions: []
+});

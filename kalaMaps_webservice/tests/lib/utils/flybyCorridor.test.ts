@@ -8,6 +8,7 @@ import {
 	usablePrediction,
 	firstAhead,
 	trimTrail,
+	mergeByTime,
 	buildCorridorState,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
@@ -193,6 +194,33 @@ describe('trimTrail', () => {
 
 	it('keeps everything when the track is shorter than the window', () => {
 		expect(trimTrail(fixes.slice(0, 5), 6).length).toBe(5);
+	});
+});
+
+describe('mergeByTime', () => {
+	const f = (t: number, tag = 'held') => ({ t, tag });
+
+	it('fills a hole in the middle, in time order', () => {
+		const held = [f(1), f(2), f(9), f(10)];
+		const out = mergeByTime(held, [f(5, 'new'), f(3, 'new'), f(7, 'new')]);
+		expect(out.map((x) => x.t)).toEqual([1, 2, 3, 5, 7, 9, 10]);
+	});
+
+	it('keeps the held fix on a repeat and counts a repeat inside the batch once', () => {
+		const out = mergeByTime([f(1), f(2)], [f(2, 'new'), f(3, 'new'), f(3, 'dup')]);
+		expect(out).toEqual([f(1), f(2), f(3, 'new')]);
+	});
+
+	it('adds before, after and into an empty list', () => {
+		expect(mergeByTime([f(5)], [f(9, 'n'), f(1, 'n')]).map((x) => x.t)).toEqual([1, 5, 9]);
+		expect(mergeByTime([], [f(2), f(1)]).map((x) => x.t)).toEqual([1, 2]);
+	});
+
+	it('nothing new: same length, a copy', () => {
+		const held = [f(1), f(2)];
+		const out = mergeByTime(held, [f(1, 'new')]);
+		expect(out).toEqual(held);
+		expect(out).not.toBe(held);
 	});
 });
 

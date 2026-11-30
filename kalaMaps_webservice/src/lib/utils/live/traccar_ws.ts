@@ -12,28 +12,47 @@ interface TraccarWSData {
 let socket: WebSocket | null = null;
 let firstAttemptTime: Date | null = null;
 let gaveUp = false; // reconnect loop exhausted its 30-min window
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let wakeWired = false;
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
 function getWebSocketUrl(): string {
 	const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-	const wsUrl = `${wsProtocol}//${window.location.host}/ws/traccar`;
-	console.log('Constructed WebSocket Relay URL:', wsUrl);
-	return wsUrl;
+	return `${wsProtocol}//${window.location.host}/ws/traccar`;
 }
 
 // Functions
 export function openTRCWebSocket(): void {
-	const wsUrl = getWebSocketUrl();
-
+	if (!wakeWired) {
+		wakeWired = true;
+		document.addEventListener('visibilitychange', () => {
+			if (document.visibilityState === 'visible') wake();
+		});
+		window.addEventListener('online', wake);
+	}
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
-		console.log('Attempting to open WebSocket to:', wsUrl);
 		gaveUp = false;
-		socket = new WebSocket(wsUrl);
+		// An open now supersedes a reconnect still waiting out its backoff.
+		if (retryTimer !== null) clearTimeout(retryTimer);
+		retryTimer = null;
+		socket = new WebSocket(getWebSocketUrl());
 		socket.onopen = onWebSocketOpen;
 		socket.onmessage = onWebSocketMessage;
 		socket.onerror = onWebSocketError;
 		socket.onclose = onWebSocketClose;
 	}
+}
+
+/**
+ * The page showing again or coming online: a socket that closed meanwhile opens
+ * now with a fresh 30-min reconnect window, instead of waiting out the backoff
+ * or staying shut because the loop gave up while the page was away.
+ */
+function wake(): void {
+	if (!socket || socket.readyState !== WebSocket.CLOSED) return;
+	console.log(`WebSocket closed on wake${gaveUp ? ' (reconnect had given up)' : ''}, reopening`);
+	firstAttemptTime = null;
+	openTRCWebSocket();
 }
 
 function onWebSocketOpen(): void {
@@ -119,17 +138,20 @@ function processParsedData(data: TraccarWSData): void {
 	}
 }
 
-function onWebSocketClose(event: CloseEvent): void {
-	console.log('WebSocket connection closed, starting Reconnection Routine...', event);
+function onWebSocketClose(): void {
 	websocket_connection_lost.set(true);
-	if (!firstAttemptTime) firstAttemptTime = new Date();
+	// Logged once per outage: each failed reconnect closes again.
+	if (!firstAttemptTime) {
+		console.log('WebSocket connection lost, reconnecting');
+		firstAttemptTime = new Date();
+	}
 	attemptReconnect();
 }
 
-function onWebSocketError(error: Event): void {
-	console.error('WebSocket error:', error, '. Checking if Reopening is possible...');
+function onWebSocketError(): void {
+	// A failed connect fires error then close; the close starts the reconnect.
 	if (socket && socket.readyState === WebSocket.CLOSED) {
-		onWebSocketClose(new CloseEvent('errorclose')); // Pass a CloseEvent
+		onWebSocketClose();
 	}
 }
 
@@ -145,11 +167,11 @@ function attemptReconnect(): void {
 	}
 
 	const reconnectInterval = calculateReconnectInterval(elapsed);
-	setTimeout(() => {
-		if (!gaveUp) {
-			console.log(`Attempting reconnect after ${reconnectInterval} seconds`);
-			openTRCWebSocket();
-		}
+	// error and close both land here for one failed connect: one retry, not two.
+	if (retryTimer !== null) clearTimeout(retryTimer);
+	retryTimer = setTimeout(() => {
+		retryTimer = null;
+		if (!gaveUp) openTRCWebSocket();
 	}, reconnectInterval * 1000);
 }
 
