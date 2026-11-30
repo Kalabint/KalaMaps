@@ -267,6 +267,69 @@ describe('delta ledger', () => {
 		expect(Math.abs(ledgerTotals(led2).deltaS)).toBeLessThan(0.5);
 		expect(ledgerTotals(led2).mineS).toBeLessThan(60);
 	});
+
+	// A socket gap: the reconnect's fix arrives first and the pieces across the
+	// hole are banked on the straight line between its ends; the backfill lands
+	// after, inside what is already banked.
+	describe('a backfilled hole', () => {
+		/** 30 s at 49, 60 s at 20 (the hole's real pace), 30 s at 49: one fix per second. */
+		function holeDrive(): TrailFix[] {
+			const a = drive(49, 30);
+			const b = drive(20, 60, 30_000, a[a.length - 1].km).slice(1);
+			const c = drive(49, 30, 90_000, b[b.length - 1].km).slice(1);
+			return [...a, ...b, ...c];
+		}
+
+		it('banked pieces stay as banked; the ledger carries on from its end, contiguous', () => {
+			const real = holeDrive();
+			const upTo = (s: number) => real.filter((f) => f.t <= s * 1000);
+			// Socket lost after 30 s, back at 95 s.
+			const holed = upTo(100).filter((f) => f.t <= 30_000 || f.t >= 95_000);
+			const led = advanceLedger(emptyLedger(), cells, holed, g);
+			// The hole's pieces split its 65 s evenly over its km.
+			const inHole = led.pieces.filter((p) => p.t0 >= 30_000 && p.t1 <= 95_000);
+			expect(inHole.length).toBeGreaterThanOrEqual(3);
+			for (const p of inHole) expect(p.mineS).toBeCloseTo(inHole[0].mineS, 6);
+
+			// The hole fills, no newer fix yet: nothing is re-priced.
+			expect(advanceLedger(led, cells, upTo(100), g)).toBe(led);
+			// Newer fixes bank from the ledger's end on the filled trail.
+			const later = advanceLedger(led, cells, upTo(120), g);
+			expect(later.pieces.slice(0, led.pieces.length)).toEqual(led.pieces);
+			expect(later.pieces.length).toBeGreaterThan(led.pieces.length);
+			for (let i = 1; i < later.pieces.length; i++)
+				expect(later.pieces[i].t0).toBeCloseTo(later.pieces[i - 1].t1, 6);
+			const tot = ledgerTotals(later);
+			expect(tot.mineS).toBeCloseTo((later.endT! - later.startT!) / 1000, 6);
+
+			// What the filled trail alone would have banked inside the hole: 18 s per
+			// 100 m at 20 km/h, not the even split.
+			const fresh = advanceLedger(emptyLedger(), cells, upTo(120), g);
+			const slow = fresh.pieces.filter((p) => p.t0 >= 31_000 && p.t1 <= 89_000);
+			for (const p of slow) expect(p.mineS).toBeCloseTo(18, 0);
+			expect(inHole[0].mineS).not.toBeCloseTo(18, 0);
+		});
+
+		it('a stop the backfill reveals inside the hole starts the drive over at its departure', () => {
+			const a = drive(49, 30);
+			const stop = standing(a[a.length - 1].km, 400, 31_000);
+			const away = drive(49, 60, stop[stop.length - 1].t + 1000, a[a.length - 1].km + 0.04);
+			const filled = [...a, ...stop, ...away];
+			const holed = [...a, ...away.slice(30)];
+
+			// Across the hole the stop reads as a crawl: hundreds of seconds lost.
+			const led = advanceLedger(emptyLedger(), cells, holed, g);
+			expect(led.startT).toBe(0);
+			expect(ledgerTotals(led).deltaS).toBeGreaterThan(100);
+
+			const d = driveState(filled, led.startT!);
+			expect(d.departT).toBeGreaterThan(stop[0].t);
+			const after = advanceLedger(led, cells, filled, g, d);
+			expect(after.startT).toBe(d.departT);
+			for (const p of after.pieces) expect(p.t0).toBeGreaterThanOrEqual(d.departT!);
+			expect(Math.abs(ledgerTotals(after).deltaS)).toBeLessThan(5);
+		});
+	});
 });
 
 describe('projection', () => {

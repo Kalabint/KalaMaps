@@ -313,13 +313,14 @@
 	$: if (browser && source === 'live' && $followDevice !== flyDevice) {
 		flyDevice = $followDevice;
 		fly.reset();
-		seeded = false;
+		seededSeq = 0;
 	}
-	// The same 10 min of history the map's live dots start from, once it is here.
-	let seeded = false;
-	$: if (browser && source === 'live' && !seeded && flyDevice !== null && $liveBridge.length) {
-		seeded = true;
-		fly.seed($liveBridge.filter((p) => p.deviceId === flyDevice));
+	// The same history the map's live dots get: the load window, then each stretch
+	// the page missed while away, one live-bridge batch at a time.
+	let seededSeq = 0;
+	$: if (browser && source === 'live' && flyDevice !== null && $liveBridge.seq !== seededSeq) {
+		seededSeq = $liveBridge.seq;
+		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
 	}
 	$: if (browser && source === 'live' && $LiveData && $followDevice !== null)
 		fly.tick($LiveData.positions[$followDevice]);

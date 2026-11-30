@@ -281,6 +281,22 @@ export function trimTrail(fixes: Fix[], trailKm = TRAIL_KM): Fix[] {
 	return fixes.slice();
 }
 
+/**
+ * `held` and `more` as one list ascending by t. A t already held keeps the held
+ * fix; a repeat inside `more` counts once. Fixes landing in a hole of `held`
+ * go into it, not onto either end. Nothing new: the same length as `held`.
+ */
+export function mergeByTime<T extends { t: number }>(held: readonly T[], more: readonly T[]): T[] {
+	const seen = new Set(held.map((f) => f.t));
+	const fresh: T[] = [];
+	for (const f of more) {
+		if (seen.has(f.t)) continue;
+		seen.add(f.t);
+		fresh.push(f);
+	}
+	return fresh.length ? [...held, ...fresh].sort((a, b) => a.t - b.t) : held.slice();
+}
+
 interface RouteStatsSpeed {
 	mode: 'speed';
 	edges: number[];

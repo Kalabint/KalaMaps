@@ -152,8 +152,6 @@
 		followDevice,
 		routeLayerData,
 		futurePathData,
-		liveBridge,
-		deviceCategories,
 		scatterplot_data,
 		type ScatterEntry
 	} from '$lib/stores/shared';
@@ -170,7 +168,8 @@
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL } from '$lib/utils/viewStateUrl';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { processData, seedTrail } from '$lib/utils/live/dataProcessing';
+	import { processData } from '$lib/utils/live/dataProcessing';
+	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
@@ -837,19 +836,14 @@
 					.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
 			);
 		}
+		let stopBackfill = () => {};
 		if (g.live) {
 			openTRCWebSocket();
 			followDevice.subscribe(() => clearFuturePath());
-			// The recent window the map is otherwise blind to: newer than the MVT
-			// tiles, older than the first WS frame. Best-effort, trail only.
-			fetch('/api/live-bridge')
-				.then((res) => (res.ok ? res.json() : { positions: [] }))
-				.then((bridge) => {
-					liveBridge.set(bridge.positions ?? []);
-					deviceCategories.set(bridge.categories ?? {});
-					seedTrail(bridge.positions ?? []);
-				})
-				.catch(() => {});
+			// The fixes the map is otherwise blind to: on load the window newer than
+			// the MVT tiles and older than the first WS frame, then whatever the page
+			// missed while away. Best-effort, trail only.
+			stopBackfill = startLiveBackfill();
 		}
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => {
@@ -863,7 +857,10 @@
 		};
 		update();
 		mq.addEventListener('change', update);
-		return () => mq.removeEventListener('change', update);
+		return () => {
+			mq.removeEventListener('change', update);
+			stopBackfill();
+		};
 	});
 </script>
 
