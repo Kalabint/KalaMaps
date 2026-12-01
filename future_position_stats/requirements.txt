@@ -1,7 +1,5 @@
 Flask
 psycopg2-binary
-numpy
 Flask-Cors
 gunicorn
 h3==4.4.2
-pandas
