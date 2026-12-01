@@ -493,6 +493,55 @@ export class ViewportManager {
 	 */
 	public coveredLeft: () => number = () => 0;
 
+	/** The covered width the camera was last brought in line with; null before the first report. */
+	private lastCovered: number | null = null;
+
+	/**
+	 * Records the covered width and leaves the camera: for the panel state a page
+	 * arrives with, and for one that changes with the layout, not at the user's hand.
+	 */
+	public coveredNoted(): void {
+		this.lastCovered = this.coveredLeft();
+	}
+
+	/**
+	 * To be called when the user opens or closes the panel over the map's left.
+	 * The part of the canvas beside the panel is the map's surface: what it showed
+	 * before is shown in what is free now, so zoom and centre move together.
+	 * Nothing that was in view goes under an opening panel, and closing it gives
+	 * the earlier view back. A camera that is followed, held or already moving
+	 * is left alone.
+	 */
+	public coveredChanged(): void {
+		const now = this.coveredLeft();
+		const prev = this.lastCovered;
+		this.lastCovered = now;
+		if (prev === null || prev === now) return;
+		if (this.followActive || this.pointerDown || this.map.isMoving()) return;
+		const canvas = this.map.getCanvas();
+		const w = canvas.clientWidth;
+		const h = canvas.clientHeight;
+		const freeBefore = w - prev;
+		const freeNow = w - now;
+		// Too little left of the map to scale by.
+		if (freeBefore < 50 || freeNow < 50) return;
+		const scale = freeNow / freeBefore;
+		// The point at the middle of the free part stays at its middle. The canvas
+		// centre after the change is where, today, the screen x below lies.
+		const middle = prev + freeBefore / 2;
+		const x = middle + (w / 2 - (now - prev) / 2 - middle) / scale;
+		const centre = this.map.unproject([x, h / 2]);
+		this.cancelCurrentTransition();
+		this.goTo(
+			{
+				longitude: centre.lng,
+				latitude: centre.lat,
+				zoom: this.map.getZoom() + Math.log2(scale)
+			},
+			ViewportPriority.URL_SYNC
+		);
+	}
+
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
 	public get userMoveCount(): number {
 		return this.userMoves;

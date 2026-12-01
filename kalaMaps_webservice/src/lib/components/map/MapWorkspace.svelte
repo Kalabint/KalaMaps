@@ -746,14 +746,27 @@
 		pushFix(p);
 	});
 
+	// A panel state that changed without the user's hand on it (the one the page
+	// arrives with, the layout crossing to or from the phone's) is only recorded.
+	$effect(() => {
+		void panelOpen;
+		void isMobileView;
+		viewportManager?.coveredNoted();
+	});
+	/** The user opened or closed a panel: the camera keeps its view in the part of the map that is free now. */
+	const panelToggled = () => viewportManager?.coveredChanged();
+
 	function handleMapReady(m: MapLike, container: HTMLDivElement): () => void {
 		if (g.live) viewportManager = new ViewportManager(m, initialViewState);
 		// Desktop: the open sidebar column floats over the left of the map.
-		if (viewportManager)
+		if (viewportManager) {
 			viewportManager.coveredLeft = () =>
 				panelOpen && !isMobileView && sidebarEl
 					? sidebarEl.getBoundingClientRect().right - container.getBoundingClientRect().left
 					: 0;
+			// The panel state the page arrives with belongs to the camera it arrives with.
+			viewportManager.coveredNoted();
+		}
 		viewport = viewportManager;
 		// Without the live group there is no ViewportManager to keep the camera:
 		// each settled move goes to viewStateStore and the URL here instead.
@@ -932,7 +945,10 @@
 							icon: t.icon,
 							open: layersOn.has(t.name)
 						}))}
-					on:toggleTab={(e) => toggleTab(e.detail)}
+					on:toggleTab={(e) => {
+						toggleTab(e.detail);
+						panelToggled();
+					}}
 					on:toggleRouting={() => {
 						const entering = !get(routingMode);
 						setMapMode(entering ? 'routing' : null);
@@ -942,6 +958,7 @@
 							layersPanelOpen = false;
 							closeTabs();
 						}
+						panelToggled();
 					}}
 					on:toggleDevices={() => {
 						devicePanelOpen = !devicePanelOpen;
@@ -949,6 +966,7 @@
 							layersPanelOpen = false;
 							closeTabs();
 						}
+						panelToggled();
 					}}
 					on:toggleLayers={() => {
 						layersPanelOpen = !layersPanelOpen;
@@ -956,6 +974,7 @@
 							devicePanelOpen = false;
 							closeTabs();
 						}
+						panelToggled();
 					}}
 				/>
 			{/snippet}

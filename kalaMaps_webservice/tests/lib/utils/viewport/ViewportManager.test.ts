@@ -307,6 +307,67 @@ describe('ViewportManager Priority System', () => {
 		});
 	});
 
+	describe('coveredChanged', () => {
+		// MockMap: canvas 400 x 300, 1 px = 0.001 deg, zoom 10.
+		const still = () =>
+			((mockMap as unknown as { isMoving: () => boolean }).isMoving = vi.fn(() => false));
+		const last = () => mockMap.flyTo.mock.calls.at(-1)?.[0] as { center: number[]; zoom: number };
+
+		it('records the first width and moves nothing', () => {
+			still();
+			viewportManager.coveredLeft = () => 100;
+			viewportManager.coveredChanged();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+		});
+
+		it('shows what the free part held in what is free now', () => {
+			still();
+			viewportManager.coveredChanged();
+			viewportManager.coveredLeft = () => 100;
+			viewportManager.coveredChanged();
+			// 400 px free become 300: scale 0.75. The middle of the old free part
+			// (x 200) lands at the middle of the new one (x 250), so the canvas centre
+			// is what lay at x 200 - 50 / 0.75.
+			expect(last().zoom).toBeCloseTo(10 + Math.log2(0.75), 6);
+			expect(last().center[0]).toBeCloseTo((200 - 50 / 0.75) * 0.001, 9);
+			expect(last().center[1]).toBeCloseTo(-150 * 0.001, 9);
+		});
+
+		it('gives the earlier view back when the panel closes', () => {
+			still();
+			viewportManager.coveredLeft = () => 100;
+			viewportManager.coveredChanged();
+			viewportManager.coveredLeft = () => 0;
+			viewportManager.coveredChanged();
+			// 300 px free become 400: scale 4/3 about the old free middle (x 250),
+			// which lands at x 200: the canvas centre is what lay at x 250.
+			expect(last().zoom).toBeCloseTo(10 + Math.log2(4 / 3), 6);
+			expect(last().center[0]).toBeCloseTo(250 * 0.001, 9);
+		});
+
+		it('a noted width moves nothing, and is what the next change starts from', () => {
+			still();
+			viewportManager.coveredLeft = () => 100;
+			viewportManager.coveredNoted();
+			viewportManager.coveredChanged();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			viewportManager.coveredLeft = () => 0;
+			viewportManager.coveredChanged();
+			expect(last().zoom).toBeCloseTo(10 + Math.log2(4 / 3), 6);
+		});
+
+		it('leaves a moving camera alone and still records the width', () => {
+			(mockMap as unknown as { isMoving: () => boolean }).isMoving = vi.fn(() => true);
+			viewportManager.coveredChanged();
+			viewportManager.coveredLeft = () => 100;
+			viewportManager.coveredChanged();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+			still();
+			viewportManager.coveredChanged();
+			expect(mockMap.flyTo).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('fitBoundsSettled yields', () => {
 		let frames: Array<() => void>;
 		const settle = () => {

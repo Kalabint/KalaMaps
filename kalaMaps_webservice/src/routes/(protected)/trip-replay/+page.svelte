@@ -75,6 +75,13 @@
 	let panelOpen = true;
 	/** The sidebar column: on desktop it floats over the left of the map. */
 	let sidebarEl: HTMLDivElement | undefined;
+	// A panel state that changed without the user's hand on it (the one the page
+	// arrives with, the layout crossing to or from the phone's) is only recorded.
+	$: {
+		void panelOpen;
+		void $isMobile;
+		viewportManager?.coveredNoted();
+	}
 	let fupostaOpen = false;
 
 	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
@@ -872,6 +879,8 @@
 			panelOpen && !$isMobile && sidebarEl
 				? sidebarEl.getBoundingClientRect().right - m.getContainer().getBoundingClientRect().left
 				: 0;
+		// The panel state the page arrives with belongs to the camera it arrives with.
+		viewportManager.coveredNoted();
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
@@ -984,7 +993,11 @@
 				<button
 					class="panel-btn"
 					class:active={panelOpen}
-					on:click={() => (panelOpen = !panelOpen)}
+					on:click={() => {
+						panelOpen = !panelOpen;
+						// The camera keeps its view in the part of the map that is free now.
+						viewportManager?.coveredChanged();
+					}}
 					title="Trip controls"
 				>
 					<span class="material-icons">play_circle</span>
