@@ -17,7 +17,9 @@ function makeEvent(fields: Record<string, string>) {
 	const request = new Request('http://localhost/?/login', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-		body: new URLSearchParams(fields)
+		// A string, not the URLSearchParams itself: under jsdom that class is jsdom's, and
+		// Node's Request (undici 6.29, Node 22.23) rejects one that is not its own.
+		body: new URLSearchParams(fields).toString()
 	});
 	const setCookies: Record<string, string> = {};
 	const cookies = {
