@@ -1,7 +1,7 @@
 import { svelteTesting } from '@testing-library/svelte/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import fs from 'fs';
 import path from 'path';
 
@@ -69,8 +69,10 @@ export default defineConfig({
 			'$env/dynamic/private': path.resolve(__dirname, './tests/stubs/env-dynamic.ts'),
 			'$env/dynamic/public': path.resolve(__dirname, './tests/stubs/env-dynamic.ts')
 		},
-		deps: {
-			inline: [/^svelte/]
+		server: {
+			deps: {
+				inline: [/^svelte/]
+			}
 		}
 	}
 });
