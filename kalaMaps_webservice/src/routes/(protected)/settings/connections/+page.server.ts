@@ -12,7 +12,7 @@ import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { testTraccarToken } from '$lib/server/traccarToken';
+import { probeTraccar, testTraccarToken } from '$lib/server/traccarToken';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
@@ -53,6 +53,17 @@ export const actions: Actions = {
 			oidcEnabled: form.get('oidcEnabled') === 'on'
 		});
 		return { saved: serverId };
+	},
+
+	// The guide's first step: does a Traccar answer at this address, seen from
+	// KalaMaps' server? Reads only.
+	checkTraccar: async ({ request, locals }) => {
+		requireAdmin(locals);
+		const form = await request.formData();
+		const address = String(form.get('address') ?? '').trim();
+		if (!address)
+			return { traccarCheck: { ok: false, base: '', error: "Enter Traccar's address first." } };
+		return { traccarCheck: await probeTraccar(address) };
 	},
 
 	// Ask Traccar whether it accepts the token in the form, before it is saved. A

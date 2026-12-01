@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { readTraccarToken, traccarBase, testTraccarToken } from '$lib/server/traccarToken';
+import {
+	readTraccarToken,
+	traccarBase,
+	testTraccarToken,
+	probeTraccar
+} from '$lib/server/traccarToken';
 
 /** A token shaped as Traccar issues it: [signature length][signature][JSON], base64url. */
 function token(data: object, signatureBytes = 71): string {
@@ -99,5 +104,38 @@ describe('testTraccarToken', () => {
 		const r = await testTraccarToken('traccar:8082/api', good);
 		expect(r.ok).toBe(false);
 		expect(calls).toHaveLength(0);
+	});
+});
+
+describe('probeTraccar', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('finds a Traccar by its public server endpoint and returns the address the API URL is built on', async () => {
+		const asked: string[] = [];
+		vi.stubGlobal('fetch', async (url: string) => {
+			asked.push(url);
+			return new Response(JSON.stringify({ version: '6.16.0' }), { status: 200 });
+		});
+		expect(await probeTraccar('https://traccar.example/api/')).toEqual({
+			ok: true,
+			base: 'https://traccar.example',
+			version: '6.16.0'
+		});
+		expect(asked).toEqual(['https://traccar.example/api/server']);
+	});
+
+	it('says so when nothing answers, and when the answer is not a Traccar', async () => {
+		vi.stubGlobal('fetch', async () => {
+			throw new TypeError('fetch failed');
+		});
+		expect(await probeTraccar('http://traccar_server:8082')).toEqual({
+			ok: false,
+			base: 'http://traccar_server:8082',
+			error: 'No Traccar answers at http://traccar_server:8082.'
+		});
+		vi.stubGlobal('fetch', async () => new Response('not found', { status: 404 }));
+		expect((await probeTraccar('http://other:80')).error).toBe(
+			'http://other:80 answered 404 to /api/server.'
+		);
 	});
 });

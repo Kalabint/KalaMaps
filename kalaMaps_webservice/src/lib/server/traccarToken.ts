@@ -63,32 +63,51 @@ export interface TokenTest {
 
 const TIMEOUT_MS = 8000;
 
+/** Whether a Traccar answers at an address, as the connection guide's first step shows it. */
+export interface TraccarProbe {
+	ok: boolean;
+	/** The address without trailing slashes and /api: what the API URL is built on. */
+	base: string;
+	/** Traccar's version, when it answered. */
+	version?: string;
+	/** Why not; set when ok is false. */
+	error?: string;
+}
+
+/** Ask whether a Traccar answers at `address` (its public /api/server). Reads only. */
+export async function probeTraccar(address: string): Promise<TraccarProbe> {
+	const base = traccarBase(address);
+	if (!/^https?:\/\//i.test(base)) {
+		return { ok: false, base, error: 'The address must start with http:// or https://.' };
+	}
+	try {
+		const r = await fetch(`${base}/api/server`, {
+			headers: { Accept: 'application/json' },
+			signal: AbortSignal.timeout(TIMEOUT_MS)
+		});
+		if (!r.ok) return { ok: false, base, error: `${base} answered ${r.status} to /api/server.` };
+		const version = String(((await r.json()) as { version?: unknown }).version ?? '');
+		return { ok: true, base, version: version || undefined };
+	} catch {
+		return { ok: false, base, error: `No Traccar answers at ${base}.` };
+	}
+}
+
 /**
  * Ask the Traccar at `apiUrl` whether it accepts `token`: its version, the user
  * the token logs in as, and how many devices that user reads. Reads only.
  */
 export async function testTraccarToken(apiUrl: string, token: string): Promise<TokenTest> {
-	const base = traccarBase(apiUrl);
 	const info = readTraccarToken(token);
 	const expiresAt = info?.expiresAt ? info.expiresAt.toISOString() : null;
-	if (!/^https?:\/\//i.test(base)) {
-		return { ok: false, error: 'The API URL must start with http:// or https://.', expiresAt };
-	}
+	const probe = await probeTraccar(apiUrl);
+	if (!probe.ok) return { ok: false, error: probe.error, expiresAt };
+	const { base, version } = probe;
 	const get = (path: string, headers: Record<string, string> = {}) =>
 		fetch(`${base}/api${path}`, {
 			headers: { Accept: 'application/json', ...headers },
 			signal: AbortSignal.timeout(TIMEOUT_MS)
 		});
-
-	let version: string | undefined;
-	try {
-		const r = await get('/server');
-		if (!r.ok)
-			return { ok: false, error: `${base} answered ${r.status} to /api/server.`, expiresAt };
-		version = String(((await r.json()) as { version?: unknown }).version ?? '') || undefined;
-	} catch {
-		return { ok: false, error: `No Traccar answers at ${base}.`, expiresAt };
-	}
 
 	try {
 		const who = await get(`/session?token=${encodeURIComponent(token)}`);
