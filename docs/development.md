@@ -55,7 +55,7 @@ npm test
 ### Browser smoke test (running stack)
 
 ```bash
-# once, on a stack without data: a synthetic device (the pruner picks it up within a minute)
+# once, on a stack without data: two synthetic devices (the pruner picks them up within a minute)
 docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
   < kalaMaps_webservice/tests/ui/smoke_seed.sql
 

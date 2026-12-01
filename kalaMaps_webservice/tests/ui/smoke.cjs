@@ -61,10 +61,11 @@ ui.run(async ({ page, check, base }) => {
 	});
 	check(gl, '/map: the map has a WebGL canvas');
 	if (!(await page.$('.device-panel'))) await page.click('[aria-label="Toggle devices"]');
-	await page.waitForSelector('.device-panel input[type="checkbox"]', { timeout: 30000 });
+	await page.waitForSelector('.device-item input[type="checkbox"]', { timeout: 30000 });
+	// The panel's own tick-all box: unticked or half-ticked, one click ticks every device shown.
 	await page.evaluate(() => {
-		for (const box of document.querySelectorAll('.device-panel input[type="checkbox"]'))
-			if (!box.checked) box.click();
+		const all = document.querySelector('[aria-label="Tick or untick all devices shown"]');
+		if (!all.checked) all.click();
 	});
 	await ui.sleep(8000);
 	if (devices.length) {
