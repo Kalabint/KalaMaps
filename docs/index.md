@@ -18,7 +18,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Real-time integration: live position updates via WebSocket alongside historical data
 - Statistics tools: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), travel-time isochrones, route analysis along a planned route
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
-- Trip replay: scrub through historical trips with smooth viewport following
+- Trip replay: scrub through historical trips
 
 ## Screenshots
 

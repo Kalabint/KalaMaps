@@ -10,7 +10,7 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 - High-performance WebGL rendering (DeckGL + MapLibre GL)
 - Traffic map: per-H3-cell speed, direction, and density statistics
 - Travel-time isochrones and route analysis
-- Trip replay with smooth follow
+- Trip replay
 - Live position updates via WebSocket alongside the history
 
 Built on SvelteKit 5 + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
@@ -26,6 +26,5 @@ Traccar is a separate project under its own Apache-2.0 license; KalaMaps talks t
 
 
 Routing needs an OSRM instance you control: set `PUBLIC_OSRM_BASE_URL`. There is no default, because the public OSRM demo servers do not permit this kind of use.
-
 
 `PUBLIC_OSRM_BASE_URL` is not set by default. To use routing, set it in `.env`.
