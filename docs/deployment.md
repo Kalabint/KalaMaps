@@ -24,7 +24,9 @@ For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root
 | Service | External Port | Internal Port |
 |---------|--------------|---------------|
 | `kalamaps_webservice` | 27155 | 3000 |
-| `kalamaps_postgis` | 5446 | 5432 |
+| `kalamaps_postgis` | 127.0.0.1:5446 | 5432 |
+
+PostGIS is published on the loopback interface only; the other services reach it as `kalamaps_postgis:5432` on the compose network.
 
 The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports; their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
 

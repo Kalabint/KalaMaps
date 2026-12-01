@@ -43,7 +43,7 @@ Historical data is read from PostgreSQL; live positions are relayed from Traccar
 | Service               | Port                     | Role                                                                                              |
 | --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
 | `kalamaps_webservice` | 27155, 5173 (dev server) | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket            |
-| `kalamaps_postgis`    | 5446                     | PostgreSQL 17 + PostGIS + H3, `kalamaps_db`: `km_positions`, `km_pruned`, H3 stats, control plane |
+| `kalamaps_postgis`    | 5446 (loopback only)     | PostgreSQL 17 + PostGIS + H3, `kalamaps_db`: `km_positions`, `km_pruned`, H3 stats, control plane |
 | `kalamaps_loader`     | n/a                      | Python: pages Traccar's REST API into `km_positions` and despikes it                              |
 | `kalamaps_pruner`     | n/a                      | Python: LOD-tags kept points from `km_positions` into `km_pruned`                                 |
 | `kalamaps_fuposta`    | n/a                      | Python: H3 stats ingestor + reachability / route-eta / predict-path API                           |
