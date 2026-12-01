@@ -1,6 +1,6 @@
 # KalaMaps Web Service
 
-KalaMaps Web Service is the SvelteKit 2 frontend and Node.js edge API that complements the Traccar GPS tracking platform. It delivers a real-time, map-centric dashboard for fleet management and exposes value-added endpoints for vector tiles and live data.
+KalaMaps Web Service is the SvelteKit 2 frontend and Node.js API of KalaMaps, a Traccar add-on. It serves the map, statistics and trip-replay pages and the vector-tile and live-data endpoints behind them.
 
 ## Local Development
 
@@ -45,17 +45,17 @@ npm run preview
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 20+
 - npm 9+
-- Access to a Traccar server with PostGIS DB
+- A running KalaMaps stack (`docker compose up -d` at the repository root) and a Traccar server
 
 ## Installation
 
 1. Clone the repository:
 
    ```bash
-   git clone <repository-url>
-   cd kalaMaps_webservice
+   git clone https://github.com/Kalabint/KalaMaps.git
+   cd KalaMaps/kalaMaps_webservice
    ```
 
 2. Install dependencies:
@@ -78,10 +78,10 @@ Run unit tests:
 npm test
 
 # Run tests in watch mode
-npm run test:watch
+npm run test:unit
 ```
 
-Shell integration tests and the PostgreSQL pruner/cron setup scripts live in `tests/shell/`; see [`tests/shell/README_SETUP.md`](tests/shell/README_SETUP.md).
+Shell integration tests live in `tests/shell/`; see [`tests/shell/README_SETUP.md`](tests/shell/README_SETUP.md).
 
 ## Linting and Formatting
 
@@ -95,7 +95,7 @@ npm run format
 
 ## Deployment
 
-The repository root contains a full `docker-compose.yml` that spins up **all** required services (Traccar server, PostGIS, the `future_position_stats` Python service, and the web service).
+The repository root contains a full `docker-compose.yml` that spins up the KalaMaps services (PostGIS, the web service, and the Python loader, pruner and `future_position_stats` services). Traccar runs separately.
 
 ### Quick start
 
@@ -144,7 +144,7 @@ npm run format         # Format with Prettier
 
 ## License
 
-This project is licensed under the **Apache License 2.0**. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the **Apache License 2.0**. See the [LICENSE](../LICENSE) file for details.
 
 ## Support
 

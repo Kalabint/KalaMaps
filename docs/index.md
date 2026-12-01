@@ -56,7 +56,7 @@ Traccar itself runs as a separate stack: GPS ingestion + optional OIDC identity 
 
 | Layer          | Technology                                             |
 | -------------- | ------------------------------------------------------ |
-| Frontend       | SvelteKit 5, TypeScript, DeckGL, MapLibre GL JS        |
+| Frontend       | SvelteKit 2 (Svelte 5), TypeScript, DeckGL, MapLibre GL JS |
 | Backend        | Node.js (SvelteKit server routes)                      |
 | Database       | PostgreSQL 17, PostGIS, H3 extension                   |
 | Auth           | KalaMaps accounts (local login), optional Traccar OIDC |

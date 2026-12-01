@@ -15,7 +15,7 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 - Trip replay
 - Live position updates via WebSocket alongside the history
 
-Built on SvelteKit 5 + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
+Built on SvelteKit 2 (Svelte 5) + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ docker compose up -d
 
 Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. The template sets `NODE_ENV=production`, which needs HTTPS; for plain HTTP set `NODE_ENV=development` in `.env`.
 
-Routing needs an OSRM instance you control: set `PUBLIC_OSRM_BASE_URL` in `.env`. There is no default, because the public OSRM demo servers do not permit this kind of use.
+For routing, please set up your own OSRM instance and add its URL as `PUBLIC_OSRM_BASE_URL` in `.env`.
 
 ## Documentation
 
