@@ -30,16 +30,9 @@ bench/
 cookie*.txt
 .hammer_password
 
-# Traccar build output and configuration
-!traccar_server/config/
-traccar_server/build/*
-traccar_server/web/
-traccar_server/config/traccar_config.xml
-
 # TLS material
 future_position_stats/cert.pem
 future_position_stats/key.pem
 
 # Compose overrides
-
 docker-compose.override.yml
