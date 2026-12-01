@@ -10,7 +10,9 @@
 // device but the first switched off and on again (the tiles reload), a zoom
 // across a tile level and back (another tile level is drawn), and every device
 // switched off (the whole layer goes). A change that moves no pixel into a class
-// prints a skip line for it.
+// prints a skip line for it. With the smoke_seed.sql devices there is one more:
+// a view that holds the older track alone, where a shorter range empties every
+// tile, so nothing new is drawn for the old points to wait for.
 // The basemap is hidden over a white background, so a pixel's coverage
 // (1 - min(r,g,b)/255) is the cloud alone. The clock the fades read
 // (performance.now) is stepped 1/60 s per rendered frame, so a 400 ms fade is 24
@@ -22,6 +24,8 @@ const { BASE, run, api } = require('./harness.cjs');
 const VIEW = { width: 400, height: 300 };
 /** The camera over both tracks of smoke_seed.sql. */
 const SEED_VIEW = 'longitude=5.0&latitude=52.24&zoom=9&pitch=0&bearing=0';
+/** A view of smoke_seed.sql's older track alone (device 2, between its first two waypoints). */
+const SEED_OLD_ONLY = { center: [5.143, 52.158], zoom: 12 };
 /** Fewer pixels than this in a class: nothing to judge. */
 const MIN_PIXELS = 40;
 /** The largest share of a class's coverage one frame may add or take. A 24-frame fade moves 4% per frame. */
@@ -141,7 +145,8 @@ function judge(check, label, r, expect) {
 		const full = leave.curve[0];
 		const down = -Math.min(...steps(leave.curve)) / full;
 		check(down <= MAX_STEP, `${label}: what leaves fades out`, `largest step down in one frame ${down.toFixed(2)} of full; ${shape(leave.curve, full)}`);
-	} else if (expect.includes('leave')) console.log(`skip ${label}: what leaves fades out  (${leave.pixels} leaving pixels)`);
+	} else if (expect.includes('must leave')) check(false, `${label}: the points leave`, `${leave.pixels} leaving pixels`);
+	else if (expect.includes('leave')) console.log(`skip ${label}: what leaves fades out  (${leave.pixels} leaving pixels)`);
 }
 
 async function main({ page, check }) {
@@ -180,6 +185,13 @@ async function main({ page, check }) {
 	judge(check, 'zoom out one level', await page.evaluate(record, zoom(-1)), []);
 	judge(check, 'zoom in two levels', await page.evaluate(record, zoom(2)), []);
 	judge(check, 'zoom out one level, to the first one (cached)', await page.evaluate(record, zoom(-1)), []);
+
+	// Tiles that come back empty: no new content is drawn, so the old points must go on their own.
+	if (seeded) {
+		await page.evaluate(record, `() => window.__kalaMap.jumpTo(${JSON.stringify(SEED_OLD_ONLY)})`);
+		judge(check, 'range All -> 7 days over the older track alone (the tiles empty)', await page.evaluate(record, preset('7 days')), ['must leave']);
+		await page.evaluate(record, preset('All'));
+	}
 
 	// Every device off: the layer itself goes (fade.ts deckFader).
 	judge(check, 'every device off', await page.evaluate(record, allOff), ['leave']);
