@@ -64,10 +64,10 @@ npm run preview
    npm install
    ```
 
-3. Copy the example environment file and update with your configuration:
+3. Configure the environment. There is one `.env`, at the repository root:
    ```bash
-   cp .env.example .env
-   # Edit .env with your settings
+   cp ../.env.template ../.env
+   # Edit ../.env with your settings
    ```
 
 ## Testing
@@ -127,7 +127,6 @@ Project status (completed / in progress / planned) and the code-cleanup plan liv
 ├── static/            # Public static assets
 ├── tests/             # Unit & integration tests
 ├── build/             # Production build output
-├── .env.example       # Sample environment variables
 └── package.json       # Scripts & dependencies
 ```
 

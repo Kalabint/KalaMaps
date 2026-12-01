@@ -17,13 +17,12 @@ docker compose restart kalamaps_webservice
 
 ## Login redirects but nothing happens / blank page after callback
 
-**Cause:** `OIDC_TOKEN_URL` or `OIDC_USERINFO_URL` is using the external host IP instead of the internal Docker hostname.
+**Cause:** the webservice container cannot reach the OIDC issuer under its public URL. The browser is sent to the issuer URL; the container runs discovery, token exchange and userinfo against the internal base, which defaults to the issuer URL.
 
-**Fix:** These must use `http://traccar_server:8082`:
+**Fix:** set the internal base to an address the container can reach. For a connection registered under **Settings → Connections**, that is its internal base field. When OIDC is configured through the environment, it is `OIDC_INTERNAL_BASE`:
 
 ```env
-OIDC_TOKEN_URL=http://traccar_server:8082/api/oidc/token
-OIDC_USERINFO_URL=http://traccar_server:8082/api/oidc/userinfo
+OIDC_INTERNAL_BASE=http://traccar_server:8082
 ```
 
 ## Map loads but no GPS tracks appear
