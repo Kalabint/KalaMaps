@@ -41,6 +41,8 @@ Env:
     LOADER_TICK_S             fallback tick when km_settings absent (default 60)
     LOADER_SEED_DAYS          first-touch bootstrap depth per device (default 365)
     LOADER_FETCH_WINDOW_DAYS  /api/positions paging window (default 7)
+    LOADER_FULL_WINDOW_ROWS   a /api/positions answer of at least this many rows is
+                              continued from its last fix time (default 1000)
     LOADER_PROCESS_BLOCK_DAYS despike+commit step within a fetched window (default 1)
     LOADER_DESPIKE_LOOKBACK_S despike backward context window (default 3600)
     LOADER_DESPIKE_WINDOW_ROWS despike row-window cap, bounds cold-pass memory (default 100000)
@@ -98,6 +100,12 @@ FETCH_WINDOW = timedelta(days=float(os.environ.get("LOADER_FETCH_WINDOW_DAYS", 7
 # steps, one commit each, so the request count stays /FETCH_WINDOW while each unit of work
 # stays bounded. Should be <= FETCH_WINDOW.
 PROCESS_BLOCK = timedelta(days=float(os.environ.get("LOADER_PROCESS_BLOCK_DAYS", 1)))
+# Traccar caps one /api/positions answer at report.maxPositions rows (50000 unless
+# traccar.xml says otherwise), oldest first, and says nothing when it cuts. The cap
+# is not readable over the API, so an answer of at least this many rows is taken as
+# possibly cut and the window is continued from its last fix time (fetch_window).
+# An answer that was complete costs one more request, of a row or two.
+FULL_WINDOW_ROWS = int(os.environ.get("LOADER_FULL_WINDOW_ROWS", 1000))
 # Backfill drains chunks back-to-back (a bulk sweep), not one per 60 s tick — the
 # chunk work is ~150 ms so one-per-tick left the loader 99% idle. BACKFILL_DRAIN_S
 # bounds one PUMP PASS of run_tick (dispatch + fold over the persistent pool), so the
@@ -460,9 +468,52 @@ def _upsert_batch(km, server_id, device, raw_positions):
     return len(rows)
 
 
+def _last_fixtime(batch):
+    """The latest fixTime in a batch as an aware datetime, or None if no row has a readable one."""
+    last = None
+    for p in batch:
+        try:
+            fix = _parse_fixtime(p["fixTime"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if last is None or fix > last:
+            last = fix
+    return last
+
+
+def fetch_window(conn, device, lo_aware, hi_aware):
+    """Yield every position of one [lo, hi] window as one or more batches. Traccar
+    cuts an answer at report.maxPositions rows without saying so (see
+    FULL_WINDOW_ROWS), so an answer that large is continued from its last fix
+    time until one comes back short. The continuation starts ON the last fix
+    time, not after it, so rows sharing that fix time are not lost; the repeated
+    rows are dropped by the upsert. Only from/to bound the request, never `limit`."""
+    frm = lo_aware
+    while True:
+        batch = traccar_get(
+            conn,
+            "/positions",
+            {"deviceId": device, "from": frm.isoformat(), "to": hi_aware.isoformat()},
+        )
+        yield batch
+        if FULL_WINDOW_ROWS <= 0 or len(batch) < FULL_WINDOW_ROWS:
+            return
+        last = _last_fixtime(batch)
+        if last is None or last <= frm:
+            # A full answer that does not move forward: every row shares one fix
+            # time. from/to cannot step past it, so stop instead of looping.
+            log.warning(
+                f"{conn['server_id']}/{device}: {len(batch)} positions at one fix time "
+                f"({frm.isoformat()}); the rest of the window to {hi_aware.isoformat()} "
+                "may be cut by Traccar's report.maxPositions"
+            )
+            return
+        frm = last
+
+
 def fetch_range(km, conn, device, frm_aware, to_aware):
     """Page /api/positions over [frm, to) in FETCH_WINDOW slices, upserting each
-    window before fetching the next — bounded memory regardless of range size.
+    batch before fetching the next — bounded memory regardless of range size.
     Returns rows fetched (pre-dedup; the trailing overlap re-fetches a little)."""
     total = 0
     lo = frm_aware
@@ -470,11 +521,9 @@ def fetch_range(km, conn, device, frm_aware, to_aware):
         if _stop:
             break
         hi = min(lo + FETCH_WINDOW, to_aware)
-        batch = traccar_get(
-            conn, "/positions", {"deviceId": device, "from": lo.isoformat(), "to": hi.isoformat()}
-        )
-        total += _upsert_batch(km, conn["server_id"], device, batch)
-        _tick()
+        for batch in fetch_window(conn, device, lo, hi):
+            total += _upsert_batch(km, conn["server_id"], device, batch)
+            _tick()
         lo = hi
     return total
 
@@ -849,10 +898,11 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
 
 
 def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
-    """Fetch ONE [lo, hi) window (default 7 d) in a single /positions call, then despike +
-    advance the cursor in PROCESS_BLOCK (default 1 d) steps, each its own commit.
-    Decoupling fetch from process keeps the request count low (one HTTP per fetch window,
-    not per block) while bounding each despike/commit, so a dense window can't stall the
+    """Fetch ONE [lo, hi) window (default 7 d; one /positions call unless Traccar cut the
+    answer short, see fetch_window), then despike + advance the cursor in PROCESS_BLOCK
+    (default 1 d) steps, each its own commit. Decoupling fetch from process keeps the
+    request count low (one HTTP per fetch window, not per block) while bounding each
+    despike/commit, so a dense window can't stall the
     heartbeat or hold a round-robin turn open with one giant transaction. Crash-safe: the
     raw upsert is idempotent (ON CONFLICT) and backfill_at advances per committed block,
     so a crash re-fetches the window and resumes from the last committed block. Returns
@@ -860,19 +910,14 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     server_id = conn["server_id"]
     lo_aware = lo_naive.replace(tzinfo=timezone.utc)
     hi_aware = hi_naive.replace(tzinfo=timezone.utc)
-    batch = traccar_get(
-        conn,
-        "/positions",
-        {"deviceId": device, "from": lo_aware.isoformat(), "to": hi_aware.isoformat()},
-    )
-    span = late_upload_span(batch, lo_aware.timestamp(), time.time())
+    fetched = 0
+    span = None
+    for batch in fetch_window(conn, device, lo_aware, hi_aware):
+        span = span or late_upload_span(batch, lo_aware.timestamp(), time.time())
+        # raw committed per batch; despike then resolves it block by block
+        fetched += _upsert_batch(km, server_id, device, batch)
     if span:
         queue_late_recovery(km, server_id, device, *span)
-    rows = [r for r in (_row(server_id, device, p) for p in batch) if r is not None]
-    if rows:
-        with km.cursor() as cur:
-            _upsert_rows(cur, rows)
-        km.commit()  # raw committed once; despike then resolves it block by block
 
     block_lo = lo_naive
     while block_lo < hi_naive and not _stop:
@@ -885,7 +930,7 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
         if advanced <= block_lo:  # forward-progress guard (advance is always > block_lo)
             break
         block_lo = advanced
-    return len(rows)
+    return fetched
 
 
 def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=True):
