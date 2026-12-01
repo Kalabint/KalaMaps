@@ -1,4 +1,6 @@
-# KalaMaps
+<h1 align="center">
+  <img src="docs/assets/kalamaps-logo-white.svg" alt="KalaMaps: Mapping your Adventure, one Track at a Time!" width="100%">
+</h1>
 
 ![KalaMaps: every stored GPS point at once, coloured by speed](docs/screenshots/map.png)
 

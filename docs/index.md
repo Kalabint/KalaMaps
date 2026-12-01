@@ -3,6 +3,8 @@ title: Home
 nav_order: 1
 ---
 
+<p align="center"><img src="assets/logo.svg" alt="KalaMaps logo" width="140"></p>
+
 # KalaMaps
 
 KalaMaps is a Traccar add-on that renders the full position history (every stored GPS point at once) as a zoom-adaptive point map, with H3 cell statistics and trip replay on top.
