@@ -17,7 +17,7 @@ import {
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
-import { filterFrame } from './lib/shared/relayFilter.js';
+import { filterFrame, filterShareFrame } from './lib/shared/relayFilter.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -186,7 +186,6 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			reject(socket, 401, 'Unauthorized', clientIp);
 			return;
 		}
-		const shareAllowed = new Set<number>([share.deviceId]);
 		// A fixed-window token still gets the live feed, but capped at view_to
 		// (undefined = null view_to = live / unbounded).
 		const viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
@@ -214,7 +213,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			// backend -> client only, filtered to the token's single device.
 			backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 				if (clientWs.readyState !== WebSocket.OPEN) return;
-				const filtered = filterFrame(toUtf8(message), shareAllowed, viewToMs, viewFromMs);
+				const filtered = filterShareFrame(toUtf8(message), share.deviceId, viewToMs, viewFromMs);
 				if (filtered !== null) clientWs.send(filtered);
 			});
 			clientWs.on('error', (error) => {
@@ -274,6 +273,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	let shareScopeViewToMs: number | undefined;
 	// view_from floor for a share token: drop live frames from before the window start.
 	let shareScopeViewFromMs: number | undefined;
+	// Set when a valid share token narrowed the scope AND the user may see its device:
+	// the relay then sends the minimal share frame (positions only, six fields, no ids).
+	let shareScopeDeviceId: number | undefined;
 	try {
 		user = await sessionUser(sessionToken);
 		if (!user) {
@@ -298,6 +300,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		effectiveAllowed = allowed;
 		shareScopeViewToMs = undefined;
 		shareScopeViewFromMs = undefined;
+		shareScopeDeviceId = undefined;
 		if (shareTokenParam) {
 			const share = await shareTokenDevice(shareTokenParam);
 			if (share) {
@@ -307,6 +310,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 						: new Set<number>();
 				shareScopeViewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
 				shareScopeViewFromMs = share.viewFrom.getTime();
+				// Narrowed set empty (user lacks access) → stays undefined and effectiveAllowed
+				// is empty, so filterFrame forwards nothing.
+				if (effectiveAllowed.size > 0) shareScopeDeviceId = share.deviceId;
 			}
 		}
 	} catch (err) {
@@ -360,12 +366,20 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// messages are intentionally NOT forwarded.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
-			const filtered = filterFrame(
-				toUtf8(message),
-				effectiveAllowed,
-				shareScopeViewToMs,
-				shareScopeViewFromMs
-			);
+			const filtered =
+				shareScopeDeviceId !== undefined
+					? filterShareFrame(
+							toUtf8(message),
+							shareScopeDeviceId,
+							shareScopeViewToMs,
+							shareScopeViewFromMs
+						)
+					: filterFrame(
+							toUtf8(message),
+							effectiveAllowed,
+							shareScopeViewToMs,
+							shareScopeViewFromMs
+						);
 			if (filtered !== null) clientWs.send(filtered);
 		});
 

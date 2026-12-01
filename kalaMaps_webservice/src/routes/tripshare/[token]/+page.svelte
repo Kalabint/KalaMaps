@@ -54,7 +54,6 @@
 	const PLAY_ZOOM_AT_1X = 15;
 	const PLAY_ZOOM_FLOOR = 9;
 
-	const deviceId = $derived(data.deviceId);
 	// Always present for this route (/tripshare/[token]); `?? ''` only satisfies the
 	// string|undefined param type — an empty token simply fails validation upstream.
 	const shareToken = page.params.token ?? '';
@@ -910,7 +909,6 @@
 		const list = Array.isArray(frame.positions) ? frame.positions : [];
 		let appended = false;
 		for (const p of list as Record<string, unknown>[]) {
-			if (Number(p.deviceId) !== deviceId) continue;
 			const lat = Number(p.latitude);
 			const lng = Number(p.longitude);
 			if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
@@ -1210,15 +1208,15 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps — Gerät {deviceId}</title>
+	<title>KalaMaps — Tripshare</title>
 	<!-- Chat/link preview. Without these a share link posts as a bare URL with a
 	     random 43-char token and no card, which reads as spam — the card exists to
 	     make the link tappable, nothing more.
 
 	     Deliberately says nothing about who, where or how far: a share link gets
 	     forwarded, and the card travels with it into rooms the sender never chose.
-	     The <title> keeps the device (it is the viewer's tab, not the card — every
-	     crawler that reads og:title prefers it over <title>).
+	     The <title> carries the same string: no device id appears anywhere on the
+	     page, its SSR payload or the /track JSON.
 
 	     No og:url: that would re-emit the token into the page body, which this route
 	     deliberately never does (see +page.server.ts). Cards render without it. -->

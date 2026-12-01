@@ -163,7 +163,6 @@ export async function GET(event: RequestEvent) {
 
 		return json(
 			{
-				deviceId: scope.deviceId,
 				metadata: { detail, pointCount: positions.length, distanceKm },
 				positions
 			},
