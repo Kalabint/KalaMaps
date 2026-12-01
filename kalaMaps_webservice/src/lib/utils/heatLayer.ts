@@ -39,13 +39,17 @@ function at(values: number[], zr: number): number {
 	const t = (zr - HEAT_ANCHORS[lo]) / (HEAT_ANCHORS[lo - 1] - HEAT_ANCHORS[lo]);
 	return values[lo] + t * (values[lo - 1] - values[lo]);
 }
+// Set by hand on the map. The filter values sit over HEAT_DEFAULTS;
+// the per-zoom arrays are in HEAT_ANCHORS order (z19, 16, 13, 10, 6, 2).
+// stopMs 0 leaves the stop filter off, so stopR has no effect until it is raised.
 export const HEAT_TUNING: HeatTuning = {
 	...HEAT_DEFAULTS,
-	stepPx: HEAT_ANCHORS.map(() => 4),
-	// Set by eye on the map: wide and soft from z13 up, where the
-	// finest tier's fixes are 8 m apart, i.e. 1 px at z13 and 79 px at z19.
-	kernel: [10, 7.5, 5, 1, 0.5, 0.5],
-	width: [10, 7.5, 5, 1, 1, 1],
+	maxGapS: 35,
+	stopMs: 0,
+	stopR: 110,
+	stepPx: [0.1, 1, 2, 4, 6, 8],
+	kernel: [8, 4, 0.3, 0.1, 0.1, 0.1],
+	width: [4, 4, 0.3, 0.3, 0.3, 0.3],
 	ramp: 'turbo',
 	dim: 0.75
 };
