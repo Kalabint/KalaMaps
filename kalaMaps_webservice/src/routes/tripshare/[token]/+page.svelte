@@ -983,9 +983,11 @@
 				/* already closing */
 			}
 		};
-		ws.onclose = () => {
+		ws.onclose = (e: CloseEvent) => {
 			ws = null;
-			scheduleReconnect();
+			// 1008: the relay ended the socket because the link was revoked or has
+			// expired. A reconnect would be refused.
+			if (e.code !== 1008) scheduleReconnect();
 		};
 	}
 

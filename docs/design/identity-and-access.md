@@ -94,6 +94,16 @@ no service class). The isolation unit is the **device**;
 | worker data APIs                         | **the webservice is the only door**: worker ports stay docker-network-only; proxies inject the session-derived scope (`X-Allowed-Devices`) |
 | settings / jobs / schedules / users CRUD | admin-only, audited                                                                                                                        |
 
+An open live socket is checked again every `KM_WS_RECHECK_S` seconds (default
+60), so it does not outlive what authorised it. A session that ended (logout,
+expiry, user disabled or expired) or a share link that was revoked or has
+expired closes the socket with code 1008, and the browser does not reconnect.
+A changed device permission or share window takes effect on the open socket.
+A connection that was disabled, re-pointed or given another service token
+closes the socket with code 1012, and the browser reconnects into the new
+state. A check that fails because the database is unreachable keeps the socket
+and is repeated. An open socket does not extend the session; only HTTP requests do.
+
 Per-device **processing consent** gates which devices feed the h3 and
 analytics pipelines (opt-in; opt-out purges that device's derived rows).
 Known, deliberate exception: the h3 heatmap is **communal at read time**,

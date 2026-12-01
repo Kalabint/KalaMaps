@@ -138,8 +138,17 @@ function processParsedData(data: TraccarWSData): void {
 	}
 }
 
-function onWebSocketClose(): void {
+function onWebSocketClose(event?: CloseEvent): void {
 	websocket_connection_lost.set(true);
+	// 1008: the relay ended the socket because the session behind it is no longer
+	// valid. A reconnect would be refused, so stop, and ask the API once: its 401
+	// raises the "session expired" notice (see $lib/notices/install).
+	if (event?.code === 1008) {
+		console.log('WebSocket closed by the server: session no longer valid');
+		gaveUp = true;
+		void fetch('/api/devices').catch(() => {});
+		return;
+	}
 	// Logged once per outage: each failed reconnect closes again.
 	if (!firstAttemptTime) {
 		console.log('WebSocket connection lost, reconnecting');

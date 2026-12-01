@@ -17,6 +17,7 @@ import {
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
+import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame } from './lib/shared/relayFilter.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
@@ -118,6 +119,85 @@ function toUtf8(message: Buffer | ArrayBuffer | Buffer[]): string {
 	return String(message);
 }
 
+/** What a session socket may receive. Resolved at the upgrade and again at every re-check. */
+interface SessionScope {
+	isAdmin: boolean;
+	/** The live upstream; null = none, the socket stays open and idle. */
+	target: RelayTarget | null;
+	/**
+	 * Device filter for the relay; null = all (admin). Normally the user's full
+	 * authz; on a /tripshare socket (?token=) narrowed to the share token's one device.
+	 */
+	allowed: Set<number> | null;
+	/** view_to cap of a fixed-window share token (undefined = live / unbounded). */
+	viewToMs: number | undefined;
+	/** view_from floor of a share token: live frames from before the window start are dropped. */
+	viewFromMs: number | undefined;
+	/**
+	 * Set when a valid share token narrowed the scope AND the user may see its device:
+	 * the relay then sends the minimal share frame (positions only, six fields, no ids).
+	 */
+	shareDeviceId: number | undefined;
+	/** A valid share token narrowed this scope. */
+	shareScoped: boolean;
+}
+
+/**
+ * The scope of a session socket, or null when the session is not valid (unknown or
+ * expired token, disabled or expired user). The upstream is bound to login
+ * provenance: the connection row of the IdP the user logged in via. Local accounts
+ * (no remote IdP) and unmatched issuers fall back to the sole enabled connection,
+ * if unambiguous; otherwise there is no live upstream.
+ */
+async function sessionScope(
+	sessionToken: string,
+	shareTokenParam: string | undefined
+): Promise<SessionScope | null> {
+	const user = await sessionUser(sessionToken);
+	if (!user) return null;
+	const target =
+		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
+		(await resolveSoleTraccarRelay());
+	const scope: SessionScope = {
+		isAdmin: user.isAdmin,
+		target,
+		allowed: target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null,
+		viewToMs: undefined,
+		viewFromMs: undefined,
+		shareDeviceId: undefined,
+		shareScoped: false
+	};
+
+	// A logged-in viewer opening a /tripshare link authenticates with THIS
+	// session (user scope + their relay above), not the share token — but the
+	// share view must still show only the share link's device + window, incl. the
+	// WS. So narrow the session's device authz to the share token's single device
+	// and carry its view_to cap. Admin (allowed === null = sees all) narrows to
+	// exactly that device; a scoped user narrows to it only if it's within their
+	// authz (else empty → no live data, matching "user scope"). An unknown/expired
+	// token leaves the full session scope (the /tripshare page 404s anyway).
+	if (shareTokenParam) {
+		const share = await shareTokenDevice(shareTokenParam);
+		if (share) {
+			const mayView = scope.allowed === null || scope.allowed.has(share.deviceId);
+			scope.allowed = mayView ? new Set<number>([share.deviceId]) : new Set<number>();
+			scope.viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+			scope.viewFromMs = share.viewFrom.getTime();
+			// The user lacks access to the device: stays undefined and allowed is
+			// empty, so filterFrame forwards nothing.
+			if (mayView) scope.shareDeviceId = share.deviceId;
+			scope.shareScoped = true;
+		}
+	}
+	return scope;
+}
+
+/** Whether two resolved upstreams are the same connection with the same credentials. */
+function sameUpstream(a: RelayTarget | null, b: RelayTarget | null): boolean {
+	if (a === null || b === null) return a === b;
+	return a.serverId === b.serverId && a.wsUrl === b.wsUrl && a.serviceToken === b.serviceToken;
+}
+
 // --- Handle WebSocket Upgrades ---
 server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) => {
 	if (!req || !req.url) {
@@ -188,15 +268,23 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 		// A fixed-window token still gets the live feed, but capped at view_to
 		// (undefined = null view_to = live / unbounded).
-		const viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
+		let viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
 		// Lower bound: drop live frames from before view_from (e.g. Traccar's last-known
 		// position pushed on subscribe), which would otherwise leak a pre-window fix.
-		const viewFromMs = share.viewFrom.getTime();
+		let viewFromMs = share.viewFrom.getTime();
 		const relayTarget: RelayTarget = shareTarget;
 		console.log(
 			`WSS: share-token ok — relaying '${relayTarget.serverId}' device ${share.deviceId} for client ${clientIp}`
 		);
 		wss.handleUpgrade(req, socket, head, (clientWs) => {
+			// The link can be revoked, expire or get another window while the socket is open.
+			recheckSocket(clientWs, async () => {
+				const now = await shareTokenDevice(shareTokenParam);
+				if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
+				viewToMs = now.viewTo ? now.viewTo.getTime() : undefined;
+				viewFromMs = now.viewFrom.getTime();
+				return null;
+			});
 			let backendWs: WebSocket | null = null;
 			try {
 				backendWs = new WebSocket(
@@ -260,61 +348,10 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	}
 
 	// Validate the session and resolve the live upstream + this user's device authz
-	// BEFORE upgrading, so failures 401/500 cleanly at the raw socket. The upstream
-	// is bound to login provenance: the connection row of the IdP the user logged in
-	// via. Local accounts (no remote IdP) have no live upstream — idle socket.
-	let user: Awaited<ReturnType<typeof sessionUser>>;
-	let target: RelayTarget | null;
-	let allowed: Set<number> | null;
-	// Effective device filter for the relay. Normally the user's full authz; on a
-	// /tripshare socket (?token=) it is narrowed to the share token's one device.
-	let effectiveAllowed: Set<number> | null;
-	// view_to cap for a fixed-window share token (undefined = live / unbounded).
-	let shareScopeViewToMs: number | undefined;
-	// view_from floor for a share token: drop live frames from before the window start.
-	let shareScopeViewFromMs: number | undefined;
-	// Set when a valid share token narrowed the scope AND the user may see its device:
-	// the relay then sends the minimal share frame (positions only, six fields, no ids).
-	let shareScopeDeviceId: number | undefined;
+	// BEFORE upgrading, so failures 401/500 cleanly at the raw socket.
+	let resolved: SessionScope | null;
 	try {
-		user = await sessionUser(sessionToken);
-		if (!user) {
-			reject(socket, 401, 'Unauthorized', clientIp);
-			return;
-		}
-		// Provenance first (the IdP the user logged in via); local accounts and
-		// unmatched issuers fall back to the sole enabled connection, if unambiguous.
-		target =
-			(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
-			(await resolveSoleTraccarRelay());
-		allowed = target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null;
-
-		// A logged-in viewer opening a /tripshare link authenticates with THIS
-		// session (user scope + their relay above), not the share token — but the
-		// share view must still show only the share link's device + window, incl. the
-		// WS. So narrow the session's device authz to the share token's single device
-		// and carry its view_to cap. Admin (allowed === null = sees all) narrows to
-		// exactly that device; a scoped user narrows to it only if it's within their
-		// authz (else empty → no live data, matching "user scope"). An unknown/expired
-		// token leaves the full session scope (the /tripshare page 404s anyway).
-		effectiveAllowed = allowed;
-		shareScopeViewToMs = undefined;
-		shareScopeViewFromMs = undefined;
-		shareScopeDeviceId = undefined;
-		if (shareTokenParam) {
-			const share = await shareTokenDevice(shareTokenParam);
-			if (share) {
-				effectiveAllowed =
-					allowed === null || allowed.has(share.deviceId)
-						? new Set<number>([share.deviceId])
-						: new Set<number>();
-				shareScopeViewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
-				shareScopeViewFromMs = share.viewFrom.getTime();
-				// Narrowed set empty (user lacks access) → stays undefined and effectiveAllowed
-				// is empty, so filterFrame forwards nothing.
-				if (effectiveAllowed.size > 0) shareScopeDeviceId = share.deviceId;
-			}
-		}
+		resolved = await sessionScope(sessionToken, shareTokenParam);
 	} catch (err) {
 		console.error(
 			`WSS: upgrade auth error (client: ${clientIp}):`,
@@ -323,8 +360,33 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		reject(socket, 500, 'Internal Server Error', clientIp);
 		return;
 	}
+	if (!resolved) {
+		reject(socket, 401, 'Unauthorized', clientIp);
+		return;
+	}
+	const initial: SessionScope = resolved;
 
 	wss.handleUpgrade(req, socket, head, (clientWs) => {
+		// The scope in force: the upgrade's, then whatever the last re-check found.
+		// The session can end, the user's device permissions can change and a share
+		// link can end while the socket is open.
+		let scope = initial;
+		const target = initial.target;
+		recheckSocket(clientWs, async () => {
+			const now = await sessionScope(sessionToken, shareTokenParam);
+			if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Session no longer valid' };
+			// The share link that narrowed this socket ended: so does the narrowed view.
+			if (scope.shareScoped && !now.shareScoped) {
+				return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
+			}
+			// Another upstream (a connection disabled, enabled, re-pointed or given a new
+			// service token): the open backend socket and the device ids belong to the
+			// old one. Close so the client reconnects into the new one.
+			if (!sameUpstream(target, now.target)) return { code: 1012, reason: 'Upstream changed' };
+			scope = now;
+			return null;
+		});
+
 		// No live upstream for this viewer: local account (no remote IdP) or the login
 		// IdP's connection row is disabled / not a data source. Answer the upgrade and
 		// hold the socket open, idle — not 401'd, so the client's reconnect loop stays
@@ -340,9 +402,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		}
 
 		console.log(
-			`WSS: session ok — relaying '${target.serverId}' (admin=${user!.isAdmin}${
+			`WSS: session ok — relaying '${target.serverId}' (admin=${initial.isAdmin}${
 				shareTokenParam
-					? `, share-scoped to devices [${[...(effectiveAllowed ?? [])].join(',')}]`
+					? `, share-scoped to devices [${[...(initial.allowed ?? [])].join(',')}]`
 					: ''
 			}) for client ${clientIp}`
 		);
@@ -367,19 +429,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
 			const filtered =
-				shareScopeDeviceId !== undefined
-					? filterShareFrame(
-							toUtf8(message),
-							shareScopeDeviceId,
-							shareScopeViewToMs,
-							shareScopeViewFromMs
-						)
-					: filterFrame(
-							toUtf8(message),
-							effectiveAllowed,
-							shareScopeViewToMs,
-							shareScopeViewFromMs
-						);
+				scope.shareDeviceId !== undefined
+					? filterShareFrame(toUtf8(message), scope.shareDeviceId, scope.viewToMs, scope.viewFromMs)
+					: filterFrame(toUtf8(message), scope.allowed, scope.viewToMs, scope.viewFromMs);
 			if (filtered !== null) clientWs.send(filtered);
 		});
 
