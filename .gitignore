@@ -1,65 +1,45 @@
-# Ignore all `data` directories
+# Runtime data, logs and local env files
 **/data/
 **/logs/
 **/.env
-node_modules
-backup/*
-bench/
-
-# Exclude `traccar_server/config` from being ignored
-!traccar_server/config/
-traccar_server/build/*
-
+.env.secrets
 *.log
-dist/
-coverage/
-!**/src/routes/**/coverage/
-.DS_Store
+postgres-data/*
+postgis/data17*
 postgis/upgrade/*
 postgis/trc_logs/*
 
-
-
-# Local test cookie files
-**/tests/**/cookie*.txt
-.hammer_password
-
-# Secrets and temporary files
-.env.secrets
-*_test_results.txt
-traccar_server/web/
-cookies_hammer_oidc.txt
-cookies_hammer.txt
-traccar_server/config/traccar_config.xml
-cookie*.txt
-.hammer_password
-future_position_stats/cert.pem
-future_position_stats/key.pem
-postgres-data/*
-postgis/data17*
-
-# MkDocs build output and venv
-
-# build caches / backups
+# Dependencies, build output, caches
+node_modules
+dist/
+coverage/
+!**/src/routes/**/coverage/
 __pycache__/
 *.bak*
+.DS_Store
 
 # Python tooling venv (ruff etc.; see requirements-dev.txt)
 .venv/
 
-# Exploratory work (not core to the app)
-
-# network override (external kalamaps_backend) — never deploy
-docker-compose.override.yml
-
-# Analysis workspace: venvs, run data, GPX/CSV output, and its own nested
-# git repo. Large and not a submodule -- kept out of this repo.
-# out of this repo.
-
-# Raw tc_positions exports for debugging.
-
-# Test corpus; regenerate, never track.
-
-# Benchmark outputs and database dumps.
-bench/
+# Backups, benchmark output
 backup/
+bench/
+*_test_results.txt
+
+# Test artefacts
+cookie*.txt
+.hammer_password
+
+# Traccar build output and configuration
+!traccar_server/config/
+traccar_server/build/*
+traccar_server/web/
+traccar_server/config/traccar_config.xml
+
+# TLS material
+future_position_stats/cert.pem
+future_position_stats/key.pem
+
+# Compose overrides
+
+docker-compose.override.yml

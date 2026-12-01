@@ -2,8 +2,10 @@
 
 These hooks live in the repo so they're shared, not hidden in each clone's `.git/hooks`.
 
-- **pre-commit**: runs the lint gate (`lint.sh` → `prettier --check` + `eslint` over the
-  webservice). Blocks the commit on a failure. Fix with `cd kalaMaps_webservice && npm run format`.
+- **pre-commit**: runs the lint gate (`lint.sh`): `prettier --check`, `eslint` and
+  `svelte-check` over the webservice, the viewport-height check, and `ruff` over the Python
+  services. Blocks the commit on a failure. Format fixes: `cd kalaMaps_webservice && npm run format`
+  and `.venv/bin/ruff format loader pruner future_position_stats`.
 - **post-commit**: derives `KALAMAPS_VERSION` from `git describe` into the (gitignored) root
   `.env`: `vMAJOR.MINOR.<commits-since-tag>+<short-sha>`. The patch counts up on every commit;
   bump `MAJOR.MINOR` by tagging (`git tag -a v3.2 -m "..."` then `git push --tags`).
@@ -15,7 +17,14 @@ gate's tooling anyway) runs the `prepare` script, which sets `core.hooksPath` to
 this directory. Inside the Docker build there is no `.git`, so the script
 no-ops there (`|| true`).
 
-Manual fallback, if you never npm-install:
+The gate also needs the Python tooling venv, once per clone; without it every commit stops
+at the ruff step:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+```
+
+Manual fallback for the hook path, if you never npm-install:
 
 ```sh
 git config core.hooksPath .githooks
