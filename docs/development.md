@@ -52,6 +52,19 @@ cd kalaMaps_webservice
 npm test
 ```
 
+### Browser smoke test (running stack)
+
+```bash
+# once, on a stack without data: a synthetic device (the pruner picks it up within a minute)
+docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
+  < kalaMaps_webservice/tests/ui/smoke_seed.sql
+
+NODE_PATH=<dir holding puppeteer-core> KM_CHROME=<chrome binary> \
+  node kalaMaps_webservice/tests/ui/smoke.cjs [base-url]
+```
+
+It opens the map, Replay, Statistics and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
+
 ### Shell integration tests (from repo root)
 
 ```bash
