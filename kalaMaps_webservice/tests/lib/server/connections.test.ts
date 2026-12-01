@@ -59,6 +59,25 @@ describe('connections secret redaction (ConnectionView)', () => {
 
 
 
+	it('tokenExpiresAt is the date inside a Traccar-issued token, and nothing more of it', async () => {
+		// [signature length][signature][JSON], base64url: the shape Traccar issues.
+		const issued = Buffer.concat([
+			Buffer.from([70]),
+			Buffer.alloc(70, 9),
+			Buffer.from(JSON.stringify({ i: 5, u: 2, e: '2027-06-01T00:00:00.000+00:00' }))
+		]).toString('base64url');
+		kmQueryMock.mockResolvedValueOnce({
+			rowCount: 2,
+			rows: [makeRow({ service_token: issued }), makeRow({ server_id: 'b' })]
+		} as never);
+
+		const [withDate, staticToken] = await listConnections();
+		expect(withDate.tokenExpiresAt).toBe('2027-06-01T00:00:00.000Z');
+		expect(JSON.stringify(withDate)).not.toContain(issued);
+		// A token that is not Traccar-issued (web.serviceAccountToken) carries no date.
+		expect(staticToken.tokenExpiresAt).toBeNull();
+	});
+
 	it('has* flags are false for a null stored secret', async () => {
 		kmQueryMock.mockResolvedValueOnce({
 			rowCount: 1,

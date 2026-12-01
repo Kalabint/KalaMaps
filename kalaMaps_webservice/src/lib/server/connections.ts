@@ -1,5 +1,6 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { oidcConfig, bustOidcCache } from '$lib/server/config';
+import { readTraccarToken } from '$lib/server/traccarToken';
 
 /**
  * km_connections — external systems KalaMaps talks to: a Traccar data source
@@ -19,6 +20,11 @@ export interface ConnectionView {
 	apiUrl: string | null;
 	internalBase: string | null;
 	hasServiceToken: boolean;
+	/**
+	 * ISO date the stored service token expires, read from the token itself; null
+	 * when there is none or it carries no date (a static service account token).
+	 */
+	tokenExpiresAt: string | null;
 	oidcIssuer: string | null;
 	oidcClientId: string | null;
 	hasOidcSecret: boolean;
@@ -66,6 +72,7 @@ function toView(
 		apiUrl: r.api_url,
 		internalBase: r.internal_base,
 		hasServiceToken: r.service_token !== null && r.service_token !== '',
+		tokenExpiresAt: readTraccarToken(r.service_token ?? '')?.expiresAt?.toISOString() ?? null,
 		oidcIssuer: r.oidc_issuer,
 		oidcClientId: r.oidc_client_id,
 		hasOidcSecret: r.oidc_client_secret !== null && r.oidc_client_secret !== '',

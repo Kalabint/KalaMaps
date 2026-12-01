@@ -47,7 +47,7 @@ Navigate to `http://<your-host>:27155` and log in as the seeded admin (`KM_ADMIN
 
 ## 5. Connect Traccar
 
-Under **Settings → Connections**, register your Traccar server. Connection Sync can then provision users and device grants from the Traccar roster.
+Under **Settings → Connections**, register your Traccar server. The form's **Get a token from Traccar** links to Traccar's token page, and **Test token** shows the Traccar version, the user the token reads as, the devices it sees and its expiry date before you save. Connection Sync can then provision users and device grants from the Traccar roster.
 
 ## Database initialisation
 

@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { formatDistanceToNow } from 'date-fns';
 	import type { PageData, ActionData } from './$types';
+	import { dayLabel } from '$lib/utils/dayLabel';
 
 	/** A pre-generated, opaque server hash (12 lowercase hex chars). It's an
 	 * editable default — the admin can keep it or type their own — there to set the
@@ -25,6 +26,14 @@
 		return formatDistanceToNow(new Date(iso), { addSuffix: true });
 	}
 
+	/** A service token this close to its expiry is flagged in the list. */
+	const TOKEN_WARN_DAYS = 14;
+	const day = (iso: string) => dayLabel(new Date(iso));
+	/** Whole days until `iso`, 0 or less once it has passed; null without a date. */
+	function daysLeft(iso: string | null): number | null {
+		return iso ? Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000) : null;
+	}
+
 	// Data-source health for the status dot. err (red, token 401) outranks everything —
 	// it is the actionable one. none = the row is OIDC-only, so no data-source dot applies.
 	type Status = { level: 'ok' | 'warn' | 'err' | 'off' | 'none'; label: string; detail?: string };
@@ -37,6 +46,15 @@
 				detail: `since ${ago(c.lastAuthError)}`
 			};
 		if (c.enabled && !c.hasServiceToken) return { level: 'warn', label: 'enabled but no token' };
+		const left = daysLeft(c.tokenExpiresAt);
+		if (left !== null && left <= 0)
+			return { level: 'err', label: 'token expired', detail: day(c.tokenExpiresAt!) };
+		if (left !== null && left <= TOKEN_WARN_DAYS)
+			return {
+				level: 'warn',
+				label: `token expires in ${left} day${left === 1 ? '' : 's'}`,
+				detail: day(c.tokenExpiresAt!)
+			};
 		if (!c.enabled) return { level: 'off', label: 'disabled' };
 		const reach = c.deviceCount
 			? `${c.deviceCount} device${c.deviceCount === 1 ? '' : 's'}`
@@ -71,6 +89,30 @@
 
 	let draft: Draft = empty();
 	let editing = false;
+
+	// ── Service token guide ──
+	type TokenTest = NonNullable<NonNullable<ActionData>['tokenTest']>;
+	/** The address Traccar is opened at in a browser: its token page is linked from the guide. */
+	let traccarAddress = '';
+	let tokenValue = '';
+	let tokenTest: TokenTest | null = null;
+	let testing = false;
+	const stripApi = (url: string) =>
+		url
+			.trim()
+			.replace(/\/+$/, '')
+			.replace(/\/api$/, '');
+	// Until typed in, the guide's address follows the issuer (a browser address), else the API URL.
+	// /settings/preferences is where Traccar's web app creates tokens (6.16 and 6.18).
+	$: suggestedAddress = stripApi(draft.oidcIssuer || draft.apiUrl);
+	$: tokenPage = /^https?:\/\//i.test(traccarAddress || suggestedAddress)
+		? `${stripApi(traccarAddress || suggestedAddress)}/settings/preferences`
+		: null;
+	function clearGuide() {
+		traccarAddress = '';
+		tokenValue = '';
+		tokenTest = null;
+	}
 	// The add/edit form is hidden until the user opens it (Add server / Edit) — the
 	// page is normally just the connection list.
 	let showForm = false;
@@ -89,18 +131,21 @@
 		};
 		editing = true;
 		showForm = true;
+		clearGuide();
 	}
 	function addNew() {
 		draft = empty();
 		draft.serverId = genServerHash();
 		editing = false;
 		showForm = true;
+		clearGuide();
 	}
 	function reset() {
 		draft = empty();
 		draft.serverId = genServerHash();
 		editing = false;
 		showForm = false;
+		clearGuide();
 	}
 </script>
 
@@ -233,7 +278,8 @@
 					</div>
 					{#if st.level === 'err'}
 						<div class="remedy">
-							Re-mint in Traccar → Preferences → Token, then paste it under Edit.
+							Create a new token in Traccar → Preferences → Token, then paste it under Edit (“Get a
+							token from Traccar” there has the link).
 						</div>
 					{/if}
 				</div>
@@ -270,11 +316,24 @@
 			<form
 				method="POST"
 				action="?/save"
-				use:enhance={() =>
-					async ({ result, update }) => {
+				use:enhance={({ action }) => {
+					// "Test token" posts this same form to ?/testToken: its answer stays in
+					// the guide, and the form stays open as it is.
+					const test = action.search === '?/testToken';
+					if (test) testing = true;
+					return async ({ result, update }) => {
+						if (test) {
+							testing = false;
+							tokenTest =
+								result.type === 'success' && result.data?.tokenTest
+									? (result.data.tokenTest as TokenTest)
+									: { ok: false, error: 'The test could not be run.', expiresAt: null };
+							return;
+						}
 						await update({ reset: false });
 						if (result.type === 'success') reset();
-					}}
+					};
+				}}
 			>
 				<label>
 					<span>Server hash</span>
@@ -326,10 +385,76 @@
 						<input
 							name="serviceToken"
 							type="password"
+							bind:value={tokenValue}
+							on:input={() => (tokenTest = null)}
 							placeholder={editing ? '•••• (blank keeps current)' : 'read-only service-user token'}
 							autocomplete="new-password"
 						/>
 					</label>
+					<details class="guide">
+						<summary>Get a token from Traccar</summary>
+						<ol>
+							<li>
+								<label>
+									<span>Traccar's address in your browser</span>
+									<input
+										bind:value={traccarAddress}
+										placeholder={suggestedAddress || 'https://traccar.example'}
+										autocomplete="off"
+									/>
+								</label>
+								{#if tokenPage}
+									<a href={tokenPage} target="_blank" rel="noopener noreferrer"
+										>Open Traccar's token page</a
+									>
+								{/if}
+							</li>
+							<li>
+								Log in there as the user KalaMaps reads as. An administrator sees every device.
+							</li>
+							<li>
+								Under “Token”, set the expiration date, create the token and copy it. Traccar's
+								default is one week.
+							</li>
+							<li>Paste it into “Service token” above and press “Test token”.</li>
+						</ol>
+					</details>
+					<div class="token-test">
+						<button type="submit" formaction="?/testToken" disabled={testing}
+							>{testing ? 'Testing…' : 'Test token'}</button
+						>
+						{#if editing && !tokenValue}<small class="hint">Tests the stored token.</small>{/if}
+					</div>
+					{#if tokenTest}
+						{@const left = daysLeft(tokenTest.expiresAt)}
+						{#if tokenTest.ok}
+							<p class="msg ok token-result">
+								Traccar {tokenTest.version ?? ''} accepts the token. It reads as
+								{tokenTest.user?.name || 'a user without a name'}{tokenTest.user?.administrator
+									? ' (administrator)'
+									: ''} and sees {tokenTest.devices} device{tokenTest.devices === 1 ? '' : 's'}.
+								{#if tokenTest.expiresAt}
+									Valid until {day(tokenTest.expiresAt)} ({left} day{left === 1 ? '' : 's'}).
+								{:else}
+									It carries no expiry date.
+								{/if}
+							</p>
+							{#if left !== null && left <= TOKEN_WARN_DAYS}
+								<p class="msg warn token-result">
+									The token expires in {left} day{left === 1 ? '' : 's'}; loading and the live map
+									stop then. Create one with a later date.
+								</p>
+							{/if}
+							{#if tokenTest.user && !tokenTest.user.administrator}
+								<p class="msg warn token-result">
+									This user is no administrator: KalaMaps gets only the devices this user sees, and
+									user sync needs an administrator or a manager.
+								</p>
+							{/if}
+						{:else}
+							<p class="msg err token-result">{tokenTest.error}</p>
+						{/if}
+					{/if}
 					<label class="check">
 						<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
 						<span>Enabled — the loader fetches positions from this server</span>
@@ -411,8 +536,44 @@
 		background: rgba(60, 180, 90, 0.15);
 		color: #8d8;
 	}
+	.msg.warn {
+		background: rgba(220, 170, 40, 0.15);
+		color: #dc9;
+	}
 	.msg p {
 		margin: 0;
+	}
+	.guide {
+		margin: 0.2rem 0 0.6rem;
+		font-size: 0.85rem;
+	}
+	.guide summary {
+		cursor: pointer;
+		opacity: 0.8;
+	}
+	.guide ol {
+		margin: 0.5rem 0 0;
+		padding-left: 1.4rem;
+		line-height: 1.5;
+		list-style: decimal;
+	}
+	.guide a {
+		text-decoration: underline;
+	}
+	.guide li {
+		margin: 0.35rem 0;
+	}
+	.guide label {
+		margin: 0 0 0.3rem;
+	}
+	.token-test {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		margin: 0.4rem 0;
+	}
+	.token-result {
+		margin: 0.4rem 0;
 	}
 	.msg .quiet {
 		margin-top: 0.25rem;

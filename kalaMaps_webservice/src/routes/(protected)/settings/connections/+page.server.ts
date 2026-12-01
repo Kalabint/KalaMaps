@@ -12,6 +12,7 @@ import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { testTraccarToken } from '$lib/server/traccarToken';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
@@ -52,6 +53,24 @@ export const actions: Actions = {
 			oidcEnabled: form.get('oidcEnabled') === 'on'
 		});
 		return { saved: serverId };
+	},
+
+	// Ask Traccar whether it accepts the token in the form, before it is saved. A
+	// blank token field on an existing connection tests the stored token. Reads
+	// only; nothing is written.
+	testToken: async ({ request, locals }) => {
+		requireAdmin(locals);
+		const form = await request.formData();
+		const apiUrl = String(form.get('apiUrl') ?? '').trim();
+		let token = String(form.get('serviceToken') ?? '').trim();
+		if (!token) {
+			const stored = await getDataSource(String(form.get('serverId') ?? '').trim());
+			token = stored?.serviceToken ?? '';
+		}
+		if (!apiUrl)
+			return { tokenTest: { ok: false, error: 'Enter the API URL first.', expiresAt: null } };
+		if (!token) return { tokenTest: { ok: false, error: 'Paste a token first.', expiresAt: null } };
+		return { tokenTest: await testTraccarToken(apiUrl, token) };
 	},
 
 	delete: async ({ request, locals }) => {
