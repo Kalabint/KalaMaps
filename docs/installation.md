@@ -13,7 +13,7 @@ nav_order: 3
 ## 1. Clone the repository
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/Kalabint/KalaMaps.git
 cd KalaMaps
 ```
 
@@ -30,7 +30,7 @@ Edit the copy:
 - `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
 - `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`).
 - `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default.
-- `TRACCAR_URL`: where your Traccar's web API listens. The template default `http://traccar_server:8082` fits the bundled container; adjust it to your own Traccar's host and port.
+- `TRACCAR_URL`: where your Traccar's web API listens. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
 - `NODE_ENV`: the template ships `production`, which requires HTTPS. For plain-HTTP access set `development`; see the [environment rule](deployment.md#environment).
 - `OIDC_*`: **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
 
@@ -43,7 +43,7 @@ docker compose ps   # all services should reach "healthy"
 
 ## 4. First login
 
-Navigate to `http://<your-host>:27155` and log in as the seeded admin (`KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`). If `KM_REGISTRATION` allows it, other users can self-register on the login page.
+Navigate to `http://<your-host>:27155` and log in as the seeded admin (`KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`). That plain-HTTP address works with `NODE_ENV=development` only; with `production`, open the HTTPS address of your reverse proxy instead. If `KM_REGISTRATION` allows it, other users can self-register on the login page.
 
 ## 5. Connect Traccar
 

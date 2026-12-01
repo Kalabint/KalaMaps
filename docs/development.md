@@ -14,7 +14,7 @@ nav_order: 5
 ## Local Setup
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/Kalabint/KalaMaps.git
 cd KalaMaps
 ```
 

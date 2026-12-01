@@ -17,16 +17,30 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 
 Built on SvelteKit 5 + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
 
-## Getting Started
+## Quick Start
+
+Needs Docker with Compose and an existing Traccar installation.
+
+```bash
+git clone https://github.com/Kalabint/KalaMaps.git
+cd KalaMaps
+cp .env.template .env    # set KM_ADMIN_PASSWORD and POSTGRES_PASSWORD
+docker compose up -d
+```
+
+Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. The template sets `NODE_ENV=production`, which needs HTTPS; for plain HTTP set `NODE_ENV=development` in `.env`.
+
+Routing needs an OSRM instance you control: set `PUBLIC_OSRM_BASE_URL` in `.env`. There is no default, because the public OSRM demo servers do not permit this kind of use.
+
+## Documentation
 
 See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`docs/`](./docs/)) for installation, deployment, data flow, and architecture.
+
+## Development
+
+Setup, tests and conventions are in the [development guide](docs/development.md). Developed agent-assisted. Commit messages are kept plain (subject + body); see `.githooks/commit-msg`.
 
 ## License
 
 KalaMaps is licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 Traccar is a separate project under its own Apache-2.0 license; KalaMaps talks to it over its HTTP API.
-
-
-Routing needs an OSRM instance you control: set `PUBLIC_OSRM_BASE_URL`. There is no default, because the public OSRM demo servers do not permit this kind of use.
-
-`PUBLIC_OSRM_BASE_URL` is not set by default. To use routing, set it in `.env`.
