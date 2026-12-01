@@ -21,11 +21,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libh3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# build tdigest extension from source (no Debian package available)
+# build tdigest extension from source (no Debian package available), at a fixed
+# commit so two builds of this image give the same extension
+ARG TDIGEST_REF=a3ea7ac17902f3c8e6fa1052d1850a58b621b34b
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git build-essential postgresql-server-dev-${PG_MAJOR} \
-    && git clone --depth 1 https://github.com/tvondra/tdigest.git /tmp/tdigest \
-    && cd /tmp/tdigest && make && make install \
+    && git init -q /tmp/tdigest && cd /tmp/tdigest \
+    && git fetch -q --depth 1 https://github.com/tvondra/tdigest.git ${TDIGEST_REF} \
+    && git checkout -q FETCH_HEAD \
+    && make && make install \
     && rm -rf /tmp/tdigest \
     && apt-get purge -y git build-essential postgresql-server-dev-${PG_MAJOR} \
     && apt-get autoremove -y \
