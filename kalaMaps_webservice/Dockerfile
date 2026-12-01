@@ -31,9 +31,8 @@ WORKDIR /app
 # 1. Copy package files
 COPY package.json package-lock.json* ./
 
-# 2. Install production dependencies including dotenv
-RUN npm ci --omit=dev && \
-    npm install dotenv
+# 2. Install production dependencies
+RUN npm ci --omit=dev
 
 # 3. Copy built files from builder with correct ownership
 COPY --from=builder /app/build ./build

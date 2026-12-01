@@ -20,7 +20,6 @@
 	"devDependencies": {
 		"@eslint/compat": "^1.2.5",
 		"@eslint/js": "^9.18.0",
-		"@skeletonlabs/skeleton-svelte": "^1.2.1",
 		"@sveltejs/adapter-node": "^5.5.4",
 		"@sveltejs/kit": "^2.57.1",
 		"@sveltejs/vite-plugin-svelte": "^5.0.0",
@@ -34,7 +33,6 @@
 		"@types/node": "^22.15.33",
 		"autoprefixer": "^10.4.21",
 		"date-picker-svelte": "^2.16.0",
-		"dotenv": "^16.5.0",
 		"eslint": "^9.18.0",
 		"eslint-config-prettier": "^10.0.1",
 		"eslint-plugin-svelte": "^3.0.0",
@@ -43,7 +41,6 @@
 		"postcss": "^8.5.6",
 		"prettier": "^3.4.2",
 		"prettier-plugin-svelte": "^3.3.3",
-		"sass": "^1.87.0",
 		"svelte": "^5.55.4",
 		"svelte-check": "^4.0.0",
 		"tailwindcss": "^4.1.10",
@@ -53,7 +50,6 @@
 		"vitest": "^3.1.1"
 	},
 	"dependencies": {
-		"@deck.gl/aggregation-layers": "^9.4.0",
 		"@deck.gl/core": "^9.4.0",
 		"@deck.gl/extensions": "^9.4.0",
 		"@deck.gl/geo-layers": "^9.4.0",
@@ -61,18 +57,15 @@
 		"@deck.gl/mapbox": "^9.4.0",
 		"@deck.gl/mesh-layers": "^9.4.0",
 		"@loaders.gl/core": "^4.4.3",
-		"@loaders.gl/mvt": "^4.4.3",
 		"@types/pg": "^8.11.11",
 		"@types/ws": "^8.18.1",
 		"d3": "^7.9.0",
 		"d3-ease": "^3.0.1",
 		"date-fns": "^4.4.0",
+		"dotenv": "^16.6.1",
 		"h3-js": "^4.5.0",
-		"justgage": "^1.7.0",
 		"maplibre-gl": "^3.6.2",
-		"marked": "^15.0.12",
 		"pg": "^8.14.1",
-		"raphael": "^2.3.0",
 		"ws": "^8.18.1"
 	}
 }

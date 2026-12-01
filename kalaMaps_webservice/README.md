@@ -37,7 +37,7 @@ npm run preview
 ## Tech Stack
 
 - **Frontend**: Svelte 5, TypeScript
-- **Styling**: Tailwind CSS with Skeleton UI
+- **Styling**: Tailwind CSS
 - **Build Tool**: Vite
 - **Testing**: Vitest, Testing Library
 - **Linting**: ESLint, Prettier
