@@ -225,9 +225,10 @@ export interface TraccarPosition {
  * device (logged) rather than failing the whole fetch.
  *
  * HARD RULE: the window is bounded ONLY by from/to — there is NEVER a `limit`
- * param. Traccar's /api/positions ignores `limit` anyway, and an UNBOUNDED range
- * (no from/to) once OOM-killed the Traccar JVM. from/to is the only safe bound,
- * so callers MUST pass a real, bounded window.
+ * param. Traccar up to 6.16 ignores `limit`; from 6.18 it is honoured, but only
+ * together with deviceId+from+to, so it never stands in for the window. An
+ * UNBOUNDED range (no from/to) once OOM-killed the Traccar JVM. from/to is the
+ * only safe bound, so callers MUST pass a real, bounded window.
  */
 /** Device id -> category from Traccar's /devices; empty on any failure. */
 export async function fetchTraccarCategories(relay: RelayTarget): Promise<Record<number, string>> {
