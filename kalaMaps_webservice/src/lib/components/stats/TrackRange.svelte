@@ -21,7 +21,9 @@
 </script>
 
 <div class="tr-dates">
+	<!-- A range that matches no preset fills the line grey, not the selection blue of the presets below. -->
 	<FoldLine
+		--km-selected="#525252"
 		icon="date_range"
 		{open}
 		active={active === null}
