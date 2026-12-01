@@ -72,6 +72,23 @@ docker compose up -d --build kalamaps_webservice
 
 The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now, the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.
 
+The PostGIS image builds on `postgis/postgis:17-3.6` (Debian 13). Images built before 2026-12 sat on Debian 11, and a data volume created there needs three statements after the first start on the new image. Take a backup first (see [Backups](backups.md)).
+
+```bash
+docker compose up -d --build kalamaps_postgis
+docker compose exec kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
+  -c "REINDEX DATABASE kalamaps_db;" \
+  -c "ALTER DATABASE kalamaps_db REFRESH COLLATION VERSION;" \
+  -c "SELECT postgis_extensions_upgrade();"
+```
+
+Until then every connection logs `database "kalamaps_db" has a collation version mismatch` (the C library's sort order changed between the two Debian releases, so text indexes have to be rebuilt), and `postgis_full_version()` reports that the core procs need an upgrade. `postgres`, `template1` and `template_postgis` hold no data and only need the `ALTER DATABASE ... REFRESH COLLATION VERSION` line. To see whether another extension is behind its packaged version:
+
+```sql
+SELECT name, installed_version, default_version FROM pg_available_extensions
+WHERE installed_version IS DISTINCT FROM default_version;
+```
+
 A data volume created by a pre-2026-07 image may still have the `timescaledb` extension in its catalog; the current image ships no timescale `.so`, so that volume will crash-loop at boot (every worker's `CREATE TABLE IF NOT EXISTS` trips timescale's DDL event triggers, and even `DROP EXTENSION timescaledb` needs the event triggers dropped first). Migrate such a volume on the OLD image (`DROP EXTENSION timescaledb CASCADE`, same for `pg_cron`) before switching, or start from a fresh volume + backup restore.
 
 A full wipe is the last resort; the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
