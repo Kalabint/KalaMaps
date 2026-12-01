@@ -7,8 +7,9 @@
 }
 
 :root {
-	/* Selection fill of the shared .km-bar strip and the active FoldLine row. */
-	--km-selected: #0047ff;
+	/* Selection fill of the shared .km-bar strip and the active FoldLine row: the one
+	   place this colour is set. */
+	--km-selected: #525252;
 }
 
 /* The app's scrollbar, for any panel scrolling on a dark surface — without it the

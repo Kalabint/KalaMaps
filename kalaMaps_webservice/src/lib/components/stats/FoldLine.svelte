@@ -1,7 +1,7 @@
 <!--
   One step of a stepped panel as a line: its icon, what the step holds, and a
   chevron; a tap opens or folds the step. The one fold row of the app: TrackRange's range line, DevicePanel's devices,
-  Replay's drives. `active` fills the row with the app's active blue.
+  Replay's drives. `active` fills the row with the app's selection fill (--km-selected).
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -17,7 +17,7 @@
 		/** Material icon name. */
 		icon: string;
 		open: boolean;
-		/** Fill the row with the active blue (a non-default state, e.g. a custom range). */
+		/** Fill the row with the selection fill (a non-default state, e.g. a custom range). */
 		active?: boolean;
 		title?: string;
 		onclick: () => void;

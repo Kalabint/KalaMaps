@@ -63,10 +63,6 @@
 </nav>
 
 <style>
-	/* The page a trip is open on fills grey here, not the selection blue of the shared strip. */
-	.km-bar {
-		--km-selected: #525252;
-	}
 	/* The container sets --trip-links-bleed to its own side padding, so the bar reaches its edges. */
 	.trip-links {
 		container-type: inline-size;
