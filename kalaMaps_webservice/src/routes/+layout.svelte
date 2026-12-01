@@ -1,5 +1,7 @@
 <script>
 	import '../app.css';
+	// The icon font ships with the app; the page asks no third party for it.
+	import 'material-icons/iconfont/filled.css';
 </script>
 
 <div class="min-h-dvh bg-gray-100">

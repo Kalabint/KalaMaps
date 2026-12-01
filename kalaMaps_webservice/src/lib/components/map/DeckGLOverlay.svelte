@@ -4,6 +4,8 @@
 	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
 	import { MVTLayer, TileLayer, H3HexagonLayer, TripsLayer } from '@deck.gl/geo-layers';
+	// The tile decoder's worker ships with the app. Left unset, loaders.gl fetches it from unpkg.com.
+	import mvtWorkerUrl from '@loaders.gl/mvt/mvt-worker.js?url';
 	// Import specific layer types we need
 	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
@@ -158,7 +160,15 @@
 		switch (config.type) {
 			case 'MVTLayer':
 				// layerClass: a config may swap in an MVTLayer subclass (the track cloud's tile fade).
-				return new (config.layerClass ?? MVTLayer)({ ...commonProps, ...config, ...pickOverride });
+				return new (config.layerClass ?? MVTLayer)({
+					...commonProps,
+					...config,
+					...pickOverride,
+					loadOptions: {
+						...config.loadOptions,
+						mvt: { ...config.loadOptions?.mvt, workerUrl: mvtWorkerUrl }
+					}
+				});
 
 			case 'H3HexagonLayer':
 				return new H3HexagonLayer({ ...commonProps, ...config, ...pickOverride });

@@ -6,8 +6,8 @@
 	interface JustGageConstructor {
 		new (config: Record<string, unknown>): JustGageInstance;
 	}
-	// JustGage is loaded as a global script (third-party gauge library)
-	declare const JustGage: JustGageConstructor;
+	// The gauge library (JustGage on Raphael) draws on the DOM, so it is loaded in the
+	// browser only, on mount, from the app's own bundle.
 </script>
 
 <script lang="ts">
@@ -29,6 +29,8 @@
 	$: liveDataValue = $LiveData;
 
 	// --- Component state -------------------------------------------------------
+	/** Null until the library has loaded; the gauges are drawn once it is there. */
+	let JustGage: JustGageConstructor | null = null;
 	let rpmShouldDisplay = false;
 
 	let speedGauge: JustGageInstance | null = null;
@@ -50,19 +52,9 @@
 	}
 
 	onMount(() => {
-		console.log('VehicleGauges onMount');
-		console.log(
-			'Raphael present?',
-			typeof window !== 'undefined' && (window as Window & { Raphael?: unknown }).Raphael
-				? 'yes'
-				: 'no'
-		);
-		console.log(
-			'JustGage present?',
-			typeof window !== 'undefined' && (window as Window & { JustGage?: unknown }).JustGage
-				? 'yes'
-				: 'no'
-		);
+		import('justgage').then((m) => {
+			JustGage = ((m as { default?: unknown }).default ?? m) as JustGageConstructor;
+		});
 		updateDisplayConditions();
 		window.addEventListener('resize', updateDisplayConditions);
 	});
@@ -113,7 +105,7 @@
 
 	// --- Gauge handling bound to element availability ---------------------------
 	function renderSpeedGauge(value: number) {
-		if (!speedGaugeElement) return;
+		if (!speedGaugeElement || !JustGage) return;
 		if (!speedGauge) {
 			speedGauge = new JustGage({
 				id: speedGaugeElement.id,
@@ -146,7 +138,7 @@
 	}
 
 	function renderRpmGauge(value: number) {
-		if (!rpmGaugeElement) return;
+		if (!rpmGaugeElement || !JustGage) return;
 		if (!rpmGauge) {
 			rpmGauge = new JustGage({
 				id: rpmGaugeElement.id,
@@ -181,7 +173,7 @@
 	}
 
 	// --- Main Reactive Logic Block -----------------------------------------------
-	$: {
+	$: if (JustGage) {
 		if (speed !== null) {
 			// Replay mode: drive gauge directly from prop
 			renderSpeedGauge(Math.round(speed));

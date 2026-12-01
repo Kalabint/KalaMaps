@@ -2,7 +2,6 @@
    Tokens subset + component classes, global to the
    /settings routes via the layout import. */
 
-@import url('https://fonts.googleapis.com/icon?family=Material+Icons');
 @import '../../../lib/styles/nav-rail.css';
 
 .settings-shell {

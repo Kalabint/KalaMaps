@@ -57,6 +57,7 @@
 		"@deck.gl/mapbox": "^9.4.0",
 		"@deck.gl/mesh-layers": "^9.4.0",
 		"@loaders.gl/core": "^4.4.3",
+		"@loaders.gl/mvt": "^4.5.5",
 		"@types/pg": "^8.11.11",
 		"@types/ws": "^8.18.1",
 		"d3": "^7.9.0",
@@ -64,7 +65,9 @@
 		"date-fns": "^4.4.0",
 		"dotenv": "^16.6.1",
 		"h3-js": "^4.5.0",
+		"justgage": "^1.7.0",
 		"maplibre-gl": "^3.6.2",
+		"material-icons": "^1.13.14",
 		"pg": "^8.14.1",
 		"ws": "^8.18.1"
 	},
