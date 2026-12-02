@@ -57,7 +57,7 @@ PostGIS initialises automatically on first start from scripts in `postgis/build/
 
 Loading is demand-driven per device:
 
-1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **All** (full history) or **Window** (a rolling recent window), and whether to feed them to the h3 ingestor. Both are per-device settings on the **Devices** page afterwards.
+1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **Everything** or **Last N days**, and whether to use them for the statistics. Both are per-device settings (History, Statistics) on the **Devices** page afterwards.
 2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **h3 ingestor** fills `km_h3_stats` continuously. Progress shows on the Devices page (the Backfill bar).
 
 ## Going to production

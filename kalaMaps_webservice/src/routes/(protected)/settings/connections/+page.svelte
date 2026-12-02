@@ -159,17 +159,20 @@
 	<header>
 		<h1>Connections</h1>
 		<p class="sub">
-			External systems KalaMaps talks to — a Traccar data source and/or an OIDC identity provider.
-			One row can be both. The loader reads the data-source token; the login page reads the OIDC
-			config. Secrets are write-only: leave a secret field blank to keep the stored value.
+			Traccar servers KalaMaps loads positions from and signs people in through.
+			<span class="internal"
+				>One row can be a data source, an OIDC identity provider, or both. The loader reads the
+				data-source token; the login page reads the OIDC config. Secrets are write-only: a blank
+				secret field keeps the stored value.</span
+			>
 		</p>
 	</header>
 
 	{#each data.duplicates as d (d.serverA + d.serverB)}
 		<p class="msg err">
-			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with the same identifier — almost
-			certainly the same Traccar enabled twice. Disable one: the overlap is ingested twice and double-counted
-			in the h3 statistics (fixing that afterwards needs a full h3 rebuild).
+			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with the same identifier: probably
+			the same Traccar connected twice. Disable one of them. Their positions are loaded twice and counted
+			twice in the statistics; correcting that needs “Rebuild the statistics” under Services.
 		</p>
 	{/each}
 
@@ -193,7 +196,7 @@
 			</p>
 			{#if form.usersUnavailable}
 				<p class="quiet">
-					Users not synced — this connection has no OIDC issuer to key accounts to.
+					Users not synced: this connection has no identity provider (OIDC) filled in.
 				</p>
 			{/if}
 			{#if form.usersSkipped > 0 || form.grantErrors > 0}
@@ -225,14 +228,11 @@
 						{/each}
 						<label class="h3-optin">
 							<input type="checkbox" name="h3" />
-							Also feed {form.newDevices.length === 1 ? 'it' : 'them'} to the h3 ingestor (Traffic map
-							statistics)
+							Also use {form.newDevices.length === 1 ? 'it' : 'them'} for the statistics
 						</label>
 						<div class="choices">
-							<button type="submit" name="mode" value="all">Everything (full history)</button>
-							<button type="submit" name="mode" value="window"
-								>Recent only (last {form.windowDays} days)</button
-							>
+							<button type="submit" name="mode" value="all">Everything</button>
+							<button type="submit" name="mode" value="window">Last {form.windowDays} days</button>
 							<a href="/settings/devices">Decide per device later</a>
 						</div>
 					</form>
@@ -245,15 +245,13 @@
 			{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
 			'all'
 				? 'full history'
-				: `the last ${form.windowDays} days`}{form.h3Applied ? ', h3 ingestor on' : ''}.
+				: `the last ${form.windowDays} days`}{form.h3Applied ? ', statistics on' : ''}.
 		</p>
 	{/if}
 
 	<section class="list">
 		{#if data.connections.length === 0}
-			<p class="empty">
-				No connections yet. Add a Traccar server below to enable the loader and OIDC login.
-			</p>
+			<p class="empty">No connection yet.</p>
 		{/if}
 		{#each data.connections as c (c.serverId)}
 			{@const st = statusOf(c)}

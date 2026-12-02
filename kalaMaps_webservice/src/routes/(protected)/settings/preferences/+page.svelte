@@ -24,10 +24,7 @@
 	<div class="ch">
 		<h3>Preferences</h3>
 	</div>
-	<p class="ch-sub">
-		Your own view settings — stored per account, so they follow you to any browser. Nobody else's
-		view changes.
-	</p>
+	<p class="ch-sub">Your own view settings, stored with your account.</p>
 
 	{#if errorMsg}
 		<div class="notice warn">

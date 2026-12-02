@@ -228,7 +228,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. Settings only, no manual jobs or schedules.'
+			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
 	};
 
 	const KIND_DESC: Record<string, string> = {
@@ -283,7 +283,7 @@
 		{:else if !worker}
 			<div class="notice">
 				<span class="material-icons">power_off</span>
-				<span>No heartbeat yet — the {data.svc} worker has not reported to km_workers.</span>
+				<span>The {data.svc} worker has not reported yet.</span>
 			</div>
 		{:else}
 			<div class="workers">
@@ -322,7 +322,7 @@
 				<h4>Settings</h4>
 				<span class="src">km_settings · {data.svc}.* · rendered from SettingSchema</span>
 			</div>
-			<span class="rhs"
+			<span class="rhs internal"
 				><span>{data.schema.length} keys · {data.overrides.length} overridden</span></span
 			>
 		</div>
@@ -385,7 +385,7 @@
 			</div>
 		{/each}
 		{#if data.svc === 'fuposta'}
-			<div class="notice">
+			<div class="notice internal">
 				<span class="material-icons">shield</span>
 				<span>
 					Other ingestor knobs are env-class and restart-bound — <code>INGESTOR_CHUNK_SIZE</code>,
@@ -452,11 +452,7 @@
 							#{running.id}
 							{#if running.progress?.pct !== undefined}· {running.progress.pct}%{/if}
 						</span>
-						<button
-							class="btn btn-run"
-							disabled
-							title="Identical kind already queued/running — 409"
-						>
+						<button class="btn btn-run" disabled title="Already queued or running">
 							Queued / running
 						</button>
 					{:else if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
@@ -474,20 +470,12 @@
 					{/if}
 				</div>
 			</div>
-		{:else}
-			<div class="notice">
-				<span class="material-icons">autorenew</span>
-				<span>
-					No manual job triggers — fuposta refreshes its materialized views on the ingestor's own
-					timer and purges opted-out devices on its devscan.
-				</span>
-			</div>
 		{/each}
 	</div>
 
 	<!-- Cadence -->
 	{#if data.svc === 'pruner'}
-		<div class="blk">
+		<div class="blk internal">
 			<div class="blk-head">
 				<div class="lhs">
 					<h4>Cadence</h4>
@@ -505,7 +493,7 @@
 			</div>
 		</div>
 	{:else if data.svc === 'fuposta'}
-		<div class="blk">
+		<div class="blk internal">
 			<div class="blk-head">
 				<div class="lhs">
 					<h4>Automation</h4>
@@ -516,14 +504,13 @@
 				<span class="material-icons">autorenew</span>
 				<span>
 					fuposta runs itself — it refreshes its materialized views on the ingestor's own internal
-					timer and reconciles device opt-outs on its devscan, so there is nothing to schedule here.
-					To reprocess a device, opt it out and back in — the ingestor rebuilds its h3 from raw on
-					the next devscan.
+					timer and reconciles device opt-outs on its devscan. A device that leaves the statistics
+					queues the full rebuild by itself; the same rebuild can be queued above.
 				</span>
 			</div>
 		</div>
 	{:else}
-		<div class="blk">
+		<div class="blk internal">
 			<div class="blk-head">
 				<div class="lhs">
 					<h4>Cadence</h4>
@@ -550,11 +537,7 @@
 					<span class="src">km_tiers · add / remove freely · picked up next run</span>
 				</div>
 				<span class="rhs">
-					<button
-						class="reset-link"
-						title="Restore the bootstrap-seeded 13-tier ladder"
-						on:click={resetTiers}
-					>
+					<button class="reset-link" title="Restore the default tiers" on:click={resetTiers}>
 						<span class="material-icons">restart_alt</span>Reset to default
 					</button>
 				</span>
@@ -620,6 +603,13 @@
 				><span class="material-icons">add</span>Add tier</button
 			>
 			<div class="notice">
+				<span class="material-icons">info</span>
+				<span>
+					Changes apply from the next processing run. Run “Rebuild all tracks” afterwards: tracks
+					processed before the change keep the old tiers.
+				</span>
+			</div>
+			<div class="notice internal">
 				<span class="material-icons">info</span>
 				<span>
 					Add or remove tiers freely — replace-all save validates unique lod/min_zoom and monotonic

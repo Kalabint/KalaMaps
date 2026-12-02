@@ -99,9 +99,8 @@
 <div class="settings-content shares-page">
 	<h1>Share links</h1>
 	<p class="sub">
-		Every share link issued: read-only access to the track of <em>one</em> device, limited to a fixed
-		time window. The link carries its token in plain text — whoever holds it can see the track (until
-		it expires, if an expiry is set). A revoked link can be reactivated.
+		Read-only access to the track of one device for a time window. A revoked link can be
+		reactivated.
 	</p>
 
 	<section class="create-section">

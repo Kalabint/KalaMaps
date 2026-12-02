@@ -267,10 +267,7 @@
 		{:else if workers.length === 0}
 			<div class="notice">
 				<span class="material-icons">power_off</span>
-				<span
-					>No workers have heartbeated yet — km_workers is empty until the pruner / fuposta workers
-					integrate the contract.</span
-				>
+				<span>No worker has reported yet.</span>
 			</div>
 		{:else}
 			<div class="workers">
