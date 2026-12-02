@@ -76,14 +76,23 @@
 	$: rows = data.schema.filter((s: { key: string }) => !centreKeys.includes(s.key));
 	$: centreSchema = data.schema.filter((s: { key: string }) => centreKeys.includes(s.key));
 	$: centreOverridden = centreKeys.some((k) => !!overrideFor(k));
-	$: centreDefault = formatLatLon(
-		centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lat)?.default as number,
-		centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lon)?.default as number
-	);
-	$: centreText = formatLatLon(
-		effective(MAP_CENTRE_KEYS.lat) as number,
-		effective(MAP_CENTRE_KEYS.lon) as number
-	);
+	// Only an administrator gets the schema; without it there is no centre to show.
+	$: centreDefault = centreSchema.length
+		? formatLatLon(
+				centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lat)?.default as number,
+				centreSchema.find((s: { key: string }) => s.key === MAP_CENTRE_KEYS.lon)?.default as number
+			)
+		: '';
+	$: centreText = centreSchema.length
+		? formatLatLon(
+				effective(MAP_CENTRE_KEYS.lat) as number,
+				effective(MAP_CENTRE_KEYS.lon) as number
+			)
+		: '';
+	function saveNumber(key: string, e: Event) {
+		const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+		if (!isNaN(v)) api('PUT', keyPath(key), { value: v });
+	}
 
 	async function saveCentre(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
@@ -213,6 +222,17 @@
 								/>
 								<span class="track"></span><span class="thumb"></span>
 							</label>
+						{:else if s.type === 'number'}
+							<input
+								class="num"
+								type="number"
+								step="any"
+								min={s.min}
+								max={s.max}
+								value={effective(s.key)}
+								disabled={busy}
+								on:change={(e) => saveNumber(s.key, e)}
+							/>
 						{/if}
 						<span class="state">
 							{#if o}
@@ -324,7 +344,7 @@
 		</div>
 	</div>
 
-	<div class="notice">
+	<div class="notice internal">
 		<span class="material-icons">shield</span>
 		<span>
 			Restart-bound knobs show here read-only — they belong to the <code>.env</code> class and
