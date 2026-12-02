@@ -8,6 +8,8 @@ export const load = async (event: RequestEvent) => {
 		isAdmin: user.isAdmin,
 		devices: await listDevicePolicies(user.isAdmin ? null : user.id),
 		serverNames: await serverNames(),
+		// The length of "Last N days", for the History choice's label.
+		windowDays: Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180,
 		optInAllowed: {
 			h3: (await getEffectiveSetting('fuposta.opt_in_allowed')) === true
 		}

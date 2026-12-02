@@ -139,10 +139,12 @@
 		{/if}
 	</div>
 	<p class="ch-sub">
-		Identity (name, ID) is owned by Traccar and shown read-only. What KalaMaps owns is data policy —
-		which pipelines each device flows into. A locked gate is admin-only: users can move it in
-		neither direction. Unlocked, users decide for their own devices. Switching a gate off purges
-		that device's data for it. Workers honour the policy at run start (snapshot rule).
+		Which devices KalaMaps loads, how much of their history, and whether they take part in the
+		traffic statistics. Names come from Traccar.
+		<span class="internal"
+			>A locked gate is admin-only: users can move it in neither direction. Switching a gate off
+			purges that device's data for it. Workers honour the policy at run start (snapshot rule).</span
+		>
 	</p>
 
 	{#if errorMsg}
@@ -154,9 +156,7 @@
 	{#if bootstrapping}
 		<div class="notice warn">
 			<span class="material-icons">hourglass_top</span>
-			<span
-				>Pipeline is bootstrapping — the loader/pruner tables don't exist yet. Progress appears once
-				the workers finish their first start.</span
+			<span>KalaMaps is starting for the first time. Progress appears once the workers are up.</span
 			>
 		</div>
 	{/if}
@@ -166,7 +166,7 @@
 		<div class="blk-head">
 			<div class="lhs">
 				<h4>Devices</h4>
-				<span class="src">synced from Traccar on OIDC login · policy editable here</span>
+				<span class="src">synced from Traccar · policy editable here</span>
 			</div>
 			<span class="rhs"><span>{data.devices.length} devices</span></span>
 		</div>
@@ -176,21 +176,23 @@
 					<tr>
 						<th>Device</th>
 						<th class="gate-th"
-							><span class="gname">Coverage</span><span class="gdef">demand · history</span></th
+							><span class="gname">History</span><span class="gdef">what is loaded</span></th
 						>
 						<th class="gate-th"
-							><span class="gname">Backfill</span><span class="gdef">loaded / pruned</span></th
+							><span class="gname">Progress</span><span class="gdef">loaded / processed</span></th
 						>
 						<th class="gate-th">
-							<span class="gname">Ingestor → h3</span><span class="gdef">fuposta · opt-in</span>
+							<span class="gname">Statistics</span><span class="gdef"
+								>takes part in traffic statistics</span
+							>
 							{#if data.isAdmin}
 								<button
 									class="lockbtn"
 									class:open={data.optInAllowed.h3}
 									class:closed={!data.optInAllowed.h3}
 									title={data.optInAllowed.h3
-										? 'Users may change this gate — click to lock it to admins'
-										: 'Admin-only — click to let users change it'}
+										? 'Users switch statistics for their own devices — click to make it admin-only'
+										: 'Admin-only — click to let users switch it for their own devices'}
 									on:click={() => toggleGlobalGate('h3')}
 								>
 									<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
@@ -208,7 +210,9 @@
 									{#if data.serverNames[serverId]}<span class="server-name"
 											>{data.serverNames[serverId]}</span
 										>{/if}
-									<code class="server-id">{serverId}</code>
+									<code class="server-id" class:internal={!!data.serverNames[serverId]}
+										>{serverId}</code
+									>
 									<span class="server-count">{devices.length}</span>
 								</td>
 							</tr>
@@ -218,21 +222,21 @@
 							<tr>
 								<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
 								<td class="cov-cell">
-									<div class="seg" role="group" aria-label="Coverage">
+									<div class="seg" role="group" aria-label="History">
 										<button
 											type="button"
 											class="seg-btn"
 											class:active={d.coverage === 'all'}
 											disabled={busy || !data.isAdmin}
-											title="Load full history"
-											on:click={() => setCoverage(d, 'all')}>All</button
+											title="Load the whole history"
+											on:click={() => setCoverage(d, 'all')}>Everything</button
 										><button
 											type="button"
 											class="seg-btn"
 											class:active={d.coverage === 'window'}
 											disabled={busy || !data.isAdmin}
-											title="Load the fixed rolling window (loader.coverage_window_days)"
-											on:click={() => setCoverage(d, 'window')}>Window</button
+											title="Load the last {data.windowDays} days and keep it at that"
+											on:click={() => setCoverage(d, 'window')}>Last {data.windowDays} days</button
 										><button
 											type="button"
 											class="seg-btn off"
@@ -257,7 +261,7 @@
 											class:dis={!data.optInAllowed.h3 && !data.isAdmin}
 											title={!data.optInAllowed.h3 && !data.isAdmin
 												? 'Admin-locked — ask an admin to change it'
-												: `h3 ingest: ${p?.h3 ?? 'off'}`}
+												: `Statistics: ${{ fresh: 'on, up to date', behind: 'on, catching up', off: 'off' }[p?.h3 ?? 'off'] ?? p?.h3}`}
 										>
 											<input
 												type="checkbox"
@@ -290,30 +294,31 @@
 		</div>
 		<div class="legend">
 			<span class="legend-item"
-				><span class="material-icons" style="color:#3fb56a">toggle_on</span>Opted in · fresh</span
+				><span class="material-icons" style="color:#3fb56a">toggle_on</span>On · up to date</span
 			>
 			<span class="legend-item"
-				><span class="material-icons" style="color:#e0922f">toggle_on</span>Opted in · catching up</span
+				><span class="material-icons" style="color:#e0922f">toggle_on</span>On · catching up</span
 			>
+			<span class="legend-item"><span class="material-icons">toggle_off</span>Off</span>
 			<span class="legend-item"
-				><span class="material-icons">toggle_off</span>Allowed · not opted in</span
-			>
-			<span class="legend-item"
-				><span class="material-icons lk-red">lock</span>Opt-in forbidden by admin</span
+				><span class="material-icons lk-red">lock</span>Locked by an administrator</span
 			>
 			{#if data.isAdmin}
 				<span class="legend-item"
-					><span class="material-icons">lock_open</span>Allow / forbid (header lock, global per
-					service)</span
+					><span class="material-icons">lock_open</span>The lock in the column head: users switch it
+					themselves, or not</span
 				>
 			{/if}
 		</div>
 		<div class="notice warn">
 			<span class="material-icons">delete_sweep</span>
 			<span>
-				Toggling a gate <b>off purges</b> that device's data for that pipeline — a
-				<code>purge_device</code> job is enqueued. Re-opting-in rebuilds from raw. Locking a gate freezes
-				it where it stands: users can no longer move it either way, and nothing is purged.
+				Switching Statistics <b>off deletes</b> that device's statistics after 5 seconds. Switching
+				it on again rebuilds them from the loaded positions.
+				<span class="internal"
+					>A <code>purge_device</code> job is enqueued. Locking the gate freezes it where it stands and
+					purges nothing.</span
+				>
 			</span>
 		</div>
 	</div>
