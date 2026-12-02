@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
@@ -131,6 +132,71 @@
 	async function setCoverage(d: Dev, mode: string) {
 		await api('PUT', `/api/devices/${d.id}/coverage`, { mode, serverId: d.serverId });
 	}
+
+	// ── For every device shown: what the map's tick-all box is to its list ──
+	const plural = (n: number) => `${n} device${n === 1 ? '' : 's'}`;
+
+	/** One request per device, one reload at the end. A refusal stops the run and is shown. */
+	async function forEachShown(
+		what: string,
+		list: Dev[],
+		path: (d: Dev) => string,
+		body: (d: Dev) => unknown
+	) {
+		busy = true;
+		errorMsg = '';
+		let done = 0;
+		for (const d of list) {
+			const res = await fetch(path(d), {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body(d))
+			});
+			if (!res.ok) {
+				const why = await res
+					.json()
+					.then((e) => e?.message ?? e?.error)
+					.catch(() => null);
+				errorMsg = `${what} stopped at “${d.name}” after ${done} of ${list.length}: ${why ?? `${res.status} ${res.statusText}`}`;
+				break;
+			}
+			done++;
+		}
+		await invalidateAll();
+		busy = false;
+	}
+
+	async function setCoverageShown(mode: 'all' | 'window' | 'disabled') {
+		const list = shown.filter((d) => d.coverage !== mode);
+		if (list.length === 0) return;
+		const label = { all: 'Everything', window: `Last ${data.windowDays} days`, disabled: 'Off' }[
+			mode
+		];
+		const stops = mode === 'disabled' ? ' Loading stops for them.' : '';
+		if (!confirm(`Set History to “${label}” for ${plural(list.length)}?${stops}`)) return;
+		await forEachShown(
+			'History',
+			list,
+			(d) => `/api/devices/${d.id}/coverage`,
+			(d) => ({ mode, serverId: d.serverId })
+		);
+	}
+
+	// No 5 s countdown here: the question before the run is the regret window.
+	async function setStatisticsShown(next: boolean) {
+		const list = shown.filter((d) => d.h3 !== next);
+		if (list.length === 0) return;
+		const ask = next
+			? `Switch Statistics on for ${plural(list.length)}?`
+			: `Switch Statistics off for ${plural(list.length)}? Their statistics are deleted.`;
+		if (!confirm(ask)) return;
+		await forEachShown(
+			'Statistics',
+			list,
+			(d) => `/api/devices/${d.id}/processing`,
+			(d) => ({ h3: next, serverId: d.serverId })
+		);
+	}
 </script>
 
 <svelte:head>
@@ -194,6 +260,40 @@
 					bind:value={query}
 				/>
 			</label>
+		{/if}
+		{#if shown.length > 1}
+			<div class="bulk">
+				<span class="bulk-what"
+					>{query.trim()
+						? `The ${shown.length} devices found`
+						: `All ${shown.length} devices`}</span
+				>
+				{#if data.isAdmin}
+					<span class="bulk-group" role="group" aria-label="History for the devices shown">
+						<span class="bulk-name">History</span>
+						<button type="button" disabled={busy} on:click={() => setCoverageShown('all')}
+							>Everything</button
+						>
+						<button type="button" disabled={busy} on:click={() => setCoverageShown('window')}
+							>Last {data.windowDays} days</button
+						>
+						<button type="button" disabled={busy} on:click={() => setCoverageShown('disabled')}
+							>Off</button
+						>
+					</span>
+				{/if}
+				{#if data.isAdmin || data.optInAllowed.h3}
+					<span class="bulk-group" role="group" aria-label="Statistics for the devices shown">
+						<span class="bulk-name">Statistics</span>
+						<button type="button" disabled={busy} on:click={() => setStatisticsShown(true)}
+							>On</button
+						>
+						<button type="button" disabled={busy} on:click={() => setStatisticsShown(false)}
+							>Off</button
+						>
+					</span>
+				{/if}
+			</div>
 		{/if}
 		<div class="tscroll">
 			<table class="dtable">
@@ -389,6 +489,42 @@
 		background: transparent;
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
+	}
+	/* What applies to every device shown: one line between the search and the table. */
+	.bulk {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1.25rem;
+		margin-bottom: 0.75rem;
+		font-size: 0.8125rem;
+		color: var(--km-text-dim);
+	}
+	.bulk-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.bulk-name {
+		margin-right: 0.15rem;
+		color: var(--km-text-strong);
+	}
+	.bulk button {
+		padding: 0.2rem 0.6rem;
+		border-radius: 999px;
+		border: 1px solid var(--km-border);
+		background: transparent;
+		color: inherit;
+		font-size: inherit;
+		cursor: pointer;
+	}
+	.bulk button:hover:not(:disabled) {
+		border-color: var(--km-accent);
+		color: var(--km-text-strong);
+	}
+	.bulk button:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 	/* The identifier the search also reads, so a row found by it shows why. */
 	.dev-uid {
