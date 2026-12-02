@@ -37,9 +37,11 @@ const SERVICES = ['loader', 'pruner', 'fuposta'] as const;
 export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
 	// Devices and Preferences (the viewer's own UI settings) are everyone's.
-	// Users / Connections / Services are admin-only.
+	// Users / Connections / Services are admin-only. Connections sits with the pages a
+	// new admin needs first: nothing else has content before a Traccar is connected.
 	const main: SettingsNavItem[] = [
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
+		...(isAdmin ? [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }] : []),
 		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' },
 		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' }
 	];
@@ -51,11 +53,6 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 	const groups: SettingsNavGroup[] = [{ items: main }];
 	if (!isAdmin) return groups;
 
-	groups.push({
-		label: 'Control Plane',
-		icon: 'lock',
-		items: [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }]
-	});
 	groups.push({
 		label: 'Services',
 		icon: 'storage',
