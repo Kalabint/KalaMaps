@@ -127,9 +127,11 @@
 		<span class="build" title="The git commit this container was built from">{data.build}</span>
 	</div>
 	<p class="ch-sub">
-		Read-only observation of the workers and tables — a worker is marked dead when now − last_seen
-		exceeds 3× its tick interval. Replaces the manual psql health checks.{#if data.isAdmin}
-			The editable webservice runtime settings are below.{/if}
+		{#if data.isAdmin}General settings, and the state of the background workers.{:else}The state of
+			the background workers.{/if}
+		<span class="internal"
+			>A worker is marked dead when now − last_seen exceeds 3× its tick interval.</span
+		>
 	</p>
 
 	{#if errorMsg}
@@ -143,7 +145,7 @@
 		<div class="blk">
 			<div class="blk-head">
 				<div class="lhs">
-					<h4>Webservice</h4>
+					<h4>General</h4>
 					<span class="src">km_settings · webservice.*</span>
 				</div>
 				<span class="rhs"
@@ -154,10 +156,17 @@
 				<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
 					<div class="set-info">
 						<div class="keyline">
-							<span class="kkey"><span class="ns">webservice.</span>map_center</span>
+							<span class="kkey">Default map centre</span>
+							<span class="ikey internal"
+								>webservice.map_center_lat · webservice.map_center_lon</span
+							>
 							<span class="cbadge">webservice</span>
 						</div>
-						<div class="desc">{MAP_CENTRE_DESCRIPTION}</div>
+						<div class="desc">
+							Where the map opens for everyone without a view of their own. Paste “latitude,
+							longitude” from a map app.
+						</div>
+						<div class="desc internal">{MAP_CENTRE_DESCRIPTION}</div>
 					</div>
 					<div class="set-ctl">
 						<input
@@ -183,12 +192,12 @@
 				<div class="set-row" class:overridden={!!o}>
 					<div class="set-info">
 						<div class="keyline">
-							<span class="kkey"
-								><span class="ns">webservice.</span>{s.key.slice('webservice.'.length)}</span
-							>
+							<span class="kkey">{s.label}</span>
+							<span class="ikey internal">{s.key}</span>
 							<span class="cbadge">{s.consumer}</span>
 						</div>
-						<div class="desc">{s.description}</div>
+						<div class="desc">{s.help}</div>
+						<div class="desc internal">{s.description}</div>
 					</div>
 					<div class="set-ctl">
 						{#if s.type === 'boolean'}
@@ -253,7 +262,7 @@
 	</div>
 
 	<!-- Tables -->
-	<div class="blk">
+	<div class="blk internal">
 		<div class="blk-head">
 			<div class="lhs">
 				<h4>Tables</h4>
@@ -295,7 +304,7 @@
 	</div>
 
 	<!-- Env (read-only, redacted) -->
-	<div class="blk">
+	<div class="blk internal">
 		<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
 		<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
 			status/config · class 1 · read-only

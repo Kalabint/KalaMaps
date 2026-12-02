@@ -97,7 +97,7 @@
 	$: groups = railGroups(data.nav, workers, deadWorkers);
 </script>
 
-<div class="settings-shell">
+<div class="settings-shell" class:show-internals={data.showInternals}>
 	<div class="settings-layout">
 		<aside class="settings-rail" style:width="{mini ? RAIL_MINI_W : RAIL_W}px">
 			<div class="settings-rail-body km-scroll">

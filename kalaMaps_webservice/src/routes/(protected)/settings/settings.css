@@ -1209,3 +1209,17 @@
 		transform: none;
 	}
 }
+
+/* Internal names (setting keys, tables, job kinds, technical descriptions): the
+   plain label is what shows; these appear with "Show internal names" (Preferences). */
+.settings-shell:not(.show-internals) .internal,
+.settings-shell:not(.show-internals) .blk-head .src,
+.settings-shell:not(.show-internals) .cbadge {
+	display: none;
+}
+.set-info .ikey,
+.act-info .ikey {
+	font-family: var(--km-mono, ui-monospace, monospace);
+	font-size: 11px;
+	color: var(--km-text-dim);
+}

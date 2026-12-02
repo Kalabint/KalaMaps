@@ -28,5 +28,7 @@ export const load = async (event: RequestEvent) => {
 		}
 	}
 
-	return { nav, isAdmin, sidebar: { disabledUsers } };
+	// The viewer's choice (Preferences) to see internal names on the settings pages.
+	const showInternals = user.prefs.showInternalNames === true;
+	return { nav, isAdmin, showInternals, sidebar: { disabledUsers } };
 };

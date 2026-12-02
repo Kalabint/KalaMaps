@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import type { DeviceSecondaryField } from '$lib/userPrefs';
 
@@ -98,6 +99,39 @@
 						checked={data.prefs.deviceBatteryText}
 						disabled={busy}
 						on:change={(e) => save({ deviceBatteryText: e.currentTarget.checked })}
+					/>
+					<span class="track"></span><span class="thumb"></span>
+				</label>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Settings pages</h4>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Show internal names</span></div>
+				<div class="desc">
+					Setting keys, table names, job names and the technical descriptions, beside the plain
+					labels.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<label class="toggle">
+					<input
+						type="checkbox"
+						checked={data.prefs.showInternalNames}
+						disabled={busy}
+						on:change={async (e) => {
+							await save({ showInternalNames: e.currentTarget.checked });
+							// The settings layout reads the preference: take it up at once.
+							await invalidateAll();
+						}}
 					/>
 					<span class="track"></span><span class="thumb"></span>
 				</label>

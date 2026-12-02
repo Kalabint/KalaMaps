@@ -185,6 +185,36 @@
 		return higher === undefined ? `z${t.minZoom} – max` : `z${t.minZoom} – z${higher - 1}`;
 	}
 
+	/** What the worker does, in one plain line; SVC_SUB is the technical text beside it. */
+	const SVC_PLAIN: Record<string, string> = {
+		loader: 'Fetches new positions from Traccar and keeps the raw position buffer.',
+		pruner: 'Turns loaded positions into the tracks the map draws at each zoom level.',
+		fuposta: 'Builds the traffic statistics (h3) from the tracks of devices that take part.'
+	};
+	/** A job's plain title and what it does; the kind and KIND_DESC are the internal texts. */
+	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
+		'loader.fetch': {
+			title: 'Fetch positions',
+			help: 'Loads a range of positions from Traccar again.'
+		},
+		'pruner.run': {
+			title: 'Process new positions',
+			help: 'Runs by itself at every interval while track processing is on.'
+		},
+		'pruner.backfill': {
+			title: 'Reprocess a range',
+			help: 'Processes the tracks of a period or of some devices again, in place.'
+		},
+		'pruner.rebuild': {
+			title: 'Rebuild all tracks',
+			help: 'Deletes the processed tracks and builds them again from the raw positions. Runs long.'
+		},
+		'fuposta.rebuild': {
+			title: 'Rebuild the statistics',
+			help: 'Deletes the traffic statistics and builds them again from the tracks. Runs long.'
+		}
+	};
+
 	const SVC_SUB: Record<string, string> = {
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
@@ -216,7 +246,8 @@
 		</h3>
 		<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
 	</div>
-	<p class="ch-sub">{SVC_SUB[data.svc]}</p>
+	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
+	{#if SVC_SUB[data.svc]}<p class="ch-sub internal">{SVC_SUB[data.svc]}</p>{/if}
 
 	{#if errorMsg}
 		<div class="notice warn">
@@ -291,12 +322,12 @@
 			<div class="set-row" class:overridden={!!o}>
 				<div class="set-info">
 					<div class="keyline">
-						<span class="kkey"
-							><span class="ns">{data.svc}.</span>{s.key.slice(data.svc.length + 1)}</span
-						>
+						<span class="kkey">{s.label}</span>
+						<span class="ikey internal">{s.key}</span>
 						<span class="cbadge">{s.consumer}</span>
 					</div>
-					<div class="desc">{s.description}</div>
+					<div class="desc">{s.help}</div>
+					<div class="desc internal">{s.description}</div>
 				</div>
 				<div class="set-ctl">
 					{#if s.type === 'boolean'}
@@ -363,14 +394,20 @@
 				<h4>Run jobs</h4>
 				<span class="src">km_jobs · {data.svc} owns these kinds</span>
 			</div>
-			<span class="rhs"><span>POST /api/jobs</span></span>
+			<span class="rhs internal"><span>POST /api/jobs</span></span>
 		</div>
 		{#each visibleKinds as k (k.kind)}
 			{@const running = runningJob(k.kind)}
 			<div class="act-row">
 				<div class="act-info">
-					<div class="act-kind">{k.kind}</div>
-					<div class="act-desc">{KIND_DESC[k.kind] ?? ''}</div>
+					<div class="act-kind">
+						{KIND_PLAIN[k.kind]?.title ?? k.kind}
+						{#if KIND_PLAIN[k.kind]}<span class="ikey internal">{k.kind}</span>{/if}
+					</div>
+					<div class="act-desc">{KIND_PLAIN[k.kind]?.help ?? KIND_DESC[k.kind] ?? ''}</div>
+					{#if KIND_PLAIN[k.kind] && KIND_DESC[k.kind]}
+						<div class="act-desc internal">{KIND_DESC[k.kind]}</div>
+					{/if}
 					{#if k.kind === 'pruner.backfill'}
 						<div class="act-params">
 							<input

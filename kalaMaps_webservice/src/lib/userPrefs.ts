@@ -32,6 +32,11 @@ export interface UserPrefs {
 	deviceBatteryText: boolean;
 	/** Hide devices disabled in Traccar from the map sidebar and the live layer. */
 	hideDisabledDevices: boolean;
+	/**
+	 * Settings pages: show the internal names (setting keys, tables, job kinds) and the
+	 * technical descriptions beside the plain labels.
+	 */
+	showInternalNames: boolean;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
@@ -67,6 +72,7 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// Hidden by default: a disabled device is administrative noise in
 	// the day-to-day view. The pref exists for the moments it is not.
 	hideDisabledDevices: true,
+	showInternalNames: false,
 	mainDevice: null,
 	mapDefault: null
 };
@@ -86,6 +92,7 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	deviceSecondary: isDeviceSecondaryField,
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
+	showInternalNames: (v): v is boolean => typeof v === 'boolean',
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v)

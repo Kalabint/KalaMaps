@@ -10,6 +10,11 @@ export interface SettingSchema {
 	enum?: string[];
 	min?: number;
 	max?: number;
+	/** The plain name the settings pages show. */
+	label: string;
+	/** One plain line on what the setting does. */
+	help: string;
+	/** The technical description; shown with the "Show internal names" preference. */
 	description: string;
 	consumer: 'loader' | 'pruner' | 'fuposta' | 'webservice';
 }
@@ -17,6 +22,8 @@ export interface SettingSchema {
 export const SETTINGS_REGISTRY: SettingSchema[] = [
 	{
 		key: 'webservice.registration_enabled',
+		label: 'Self-registration',
+		help: 'People create their own account on the login page. Such an account is never an administrator.',
 		type: 'boolean',
 		default: false,
 		description:
@@ -25,6 +32,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'webservice.oidc_auto_enable',
+		label: 'Enable Traccar logins at once',
+		help: 'Off: someone logging in through Traccar for the first time waits until an administrator enables the account under Users.',
 		type: 'boolean',
 		default: false,
 		description:
@@ -36,6 +45,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		// data-source row (api_url + service_token) exists — configured in the
 		// server-manager UI, not a settings toggle.
 		key: 'loader.retention_enabled',
+		label: 'Limit raw positions of full-history devices',
+		help: 'Deletes raw positions older than the limit below once they are in the track archive. Devices on “Last N days” are trimmed regardless.',
 		type: 'boolean',
 		default: false,
 		description:
@@ -44,6 +55,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'webservice.map_center_lat',
+		label: 'Default map centre, latitude',
+		help: 'Where the map opens for everyone without a view of their own.',
 		type: 'number',
 		default: 47.37807458178747,
 		min: -90,
@@ -53,6 +66,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'webservice.map_center_lon',
+		label: 'Default map centre, longitude',
+		help: 'Where the map opens for everyone without a view of their own.',
 		type: 'number',
 		default: 8.539618213015817,
 		min: -180,
@@ -62,6 +77,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'webservice.map_zoom',
+		label: 'Default map zoom',
+		help: 'The zoom level the map opens at.',
 		type: 'number',
 		default: 10,
 		min: 1,
@@ -71,6 +88,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.coverage_window_days',
+		label: 'Length of “Last N days”',
+		help: 'Days of positions a device on “Last N days” keeps. Applies when a device is next set to it.',
 		type: 'number',
 		default: 180,
 		min: 1,
@@ -81,6 +100,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.tick_seconds',
+		label: 'Check Traccar every',
+		help: 'Seconds between two checks for new positions.',
 		type: 'number',
 		default: 60,
 		min: 5,
@@ -91,6 +112,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.retention_days',
+		label: 'Raw position limit',
+		help: 'Days of raw positions kept for full-history devices while the limit above is on.',
 		type: 'number',
 		default: 365,
 		min: 1,
@@ -101,6 +124,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'pruner.enabled',
+		label: 'Track processing',
+		help: "Off: new positions are loaded but not processed into the map's tracks.",
 		type: 'boolean',
 		default: true,
 		description: 'Worker idles (heartbeats only) when false.',
@@ -108,6 +133,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'pruner.tick_seconds',
+		label: 'Process tracks every',
+		help: 'Seconds between two processing runs.',
 		type: 'number',
 		default: 60,
 		min: 5,
@@ -118,6 +145,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'fuposta.h3_mode',
+		label: 'Statistics detail',
+		help: 'Light: per hour of the day, all devices together. Heavy: per device and hour of the week.',
 		type: 'enum',
 		default: 'light',
 		enum: ['heavy', 'light'],
@@ -127,6 +156,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'fuposta.opt_in_allowed',
+		label: 'Users switch statistics themselves',
+		help: "Off: only administrators switch a device's statistics on or off.",
 		type: 'boolean',
 		default: true,
 		description:
