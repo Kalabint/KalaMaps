@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
+	import { plainValue } from '$lib/utils/workerDetail';
 	import {
 		MAP_CENTRE_KEYS,
 		MAP_CENTRE_DESCRIPTION,
@@ -157,7 +158,7 @@
 					<h4>General</h4>
 					<span class="src">km_settings · webservice.*</span>
 				</div>
-				<span class="rhs"
+				<span class="rhs internal"
 					><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
 				>
 			</div>
@@ -187,10 +188,10 @@
 						/>
 						<span class="state">
 							{#if centreOverridden}
-								<span class="override">Override</span> ·
-								<button class="revert" on:click={revertCentre}>revert</button>
+								<span class="override">Changed</span> ·
+								<button class="revert" on:click={revertCentre}>reset</button>
 							{:else}
-								Using default · <span class="mono">{centreDefault}</span>
+								Default: {centreDefault}
 							{/if}
 						</span>
 					</div>
@@ -236,15 +237,15 @@
 						{/if}
 						<span class="state">
 							{#if o}
-								<span class="override">Override</span> ·
+								<span class="override">Changed</span> ·
 								<button
 									class="revert"
 									on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
 								>
-									revert
+									reset
 								</button>
 							{:else}
-								Using default · <span class="mono">{JSON.stringify(s.default)}</span>
+								Default: {plainValue(s.default)}
 							{/if}
 						</span>
 					</div>
@@ -260,7 +261,7 @@
 				<h4>Workers</h4>
 				<span class="src">km_workers · liveness</span>
 			</div>
-			<span class="rhs">{aliveCount} alive · {deadCount} dead</span>
+			<span class="rhs">{aliveCount} running · {deadCount} stopped</span>
 		</div>
 		{#if !loaded}
 			<div class="stub">Loading…</div>

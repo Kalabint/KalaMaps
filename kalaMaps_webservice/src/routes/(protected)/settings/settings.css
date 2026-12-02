@@ -930,6 +930,7 @@
 .wmeta-row {
 	display: flex;
 	justify-content: space-between;
+	gap: 10px;
 	font-size: 12px;
 }
 .wmeta-row .k {
@@ -938,6 +939,7 @@
 .wmeta-row .v {
 	color: var(--km-text-strong);
 	font-family: ui-monospace, Menlo, monospace;
+	text-align: right;
 }
 .wmeta-row .v.alive {
 	color: #7ed492;
@@ -1245,7 +1247,9 @@
 	display: none;
 }
 .set-info .ikey,
-.act-info .ikey {
+.act-info .ikey,
+.wmeta-row .ikey,
+.wcard-top .ikey {
 	font-family: var(--km-mono, ui-monospace, monospace);
 	font-size: 11px;
 	color: var(--km-text-dim);

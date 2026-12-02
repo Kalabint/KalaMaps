@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import { DATA_STATE, plainValue, runState } from '$lib/utils/workerDetail';
 	import {
 		deviceChoices,
 		deviceCount,
@@ -31,6 +32,12 @@
 		rows: number | null;
 		latestFixtime: string | null;
 	}
+	/** What each service's output table holds; the table name is the internal name. */
+	const TABLE_TITLE: Record<string, string> = {
+		km_positions: 'Raw positions',
+		km_pruned: 'Tracks',
+		km_h3_agg: 'Statistics'
+	};
 	let worker: WorkerInfo | null = null;
 	let outputTable: OutputTable | null = null;
 	let statusLoaded = false;
@@ -264,7 +271,8 @@
 				<span class="src">km_workers · live</span>
 			</div>
 			{#if worker}
-				<span class="rhs">{worker.health ?? (worker.alive ? 'alive' : 'dead')}</span>
+				<span class="rhs">{worker.health ? DATA_STATE[worker.health] : runState(worker.alive)}</span
+				>
 			{/if}
 		</div>
 		{#if !statusLoaded}
@@ -286,7 +294,10 @@
 							<span class="material-icons" style="font-size:15px;color:var(--km-text-muted)"
 								>dns</span
 							>
-							<span class="wname">{outputTable.name}</span>
+							<span class="wname">{TABLE_TITLE[outputTable.name] ?? outputTable.name}</span>
+							{#if TABLE_TITLE[outputTable.name]}<span class="ikey internal"
+									>{outputTable.name}</span
+								>{/if}
 						</div>
 						<div class="wmeta">
 							<div class="wmeta-row">
@@ -367,10 +378,10 @@
 					{/if}
 					<span class="state">
 						{#if o}
-							<span class="override">Override</span> ·
-							<button class="revert" on:click={() => revertSetting(s.key)}>revert</button>
+							<span class="override">Changed</span> ·
+							<button class="revert" on:click={() => revertSetting(s.key)}>reset</button>
 						{:else}
-							Using default · <span class="mono">{JSON.stringify(s.default)}</span>
+							Default: {plainValue(s.default)}
 						{/if}
 					</span>
 				</div>
