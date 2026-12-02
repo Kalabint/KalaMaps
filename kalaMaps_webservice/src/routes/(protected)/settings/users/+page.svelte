@@ -21,6 +21,24 @@
 		resetDeviceState();
 	}
 
+	// The create form opens on demand, like a row's editor: the page is the roster.
+	let creating = false;
+	const focusNow = (node: HTMLElement) => node.focus();
+
+	function createUser() {
+		return async ({
+			result,
+			update
+		}: {
+			result: { type: string };
+			update: (o?: { reset?: boolean }) => Promise<void>;
+		}) => {
+			// A refused form keeps what was typed; a created user closes it.
+			await update({ reset: false });
+			if (result.type === 'success') creating = false;
+		};
+	}
+
 	let search = '';
 	$: q = search.trim().toLowerCase();
 	$: shown = q
@@ -140,31 +158,10 @@
 <div class="settings-content users-page">
 	<h1>Users</h1>
 
-	<section class="create-section">
-		<h2>New user</h2>
-		<form method="POST" action="?/create" use:enhance>
-			<div class="field-row">
-				<input name="username" type="text" placeholder="Username" autocomplete="off" required />
-				<input name="name" type="text" placeholder="Display name" autocomplete="off" />
-				<input name="email" type="text" placeholder="Login name" autocomplete="off" />
-				<input
-					name="password"
-					type="password"
-					placeholder="Password (min 8 chars)"
-					autocomplete="new-password"
-					required
-				/>
-				<label class="checkbox-label"><input name="isAdmin" type="checkbox" /> Admin</label>
-				<button type="submit">Create</button>
-			</div>
-			{#if form && 'createError' in form && form.createError}
-				<p class="form-error">{form.createError}</p>
-			{/if}
-		</form>
-	</section>
-
 	<section>
-		<h2>Accounts</h2>
+		{#if form && 'created' in form && form.created}
+			<p class="form-ok">User “{form.created}” created.</p>
+		{/if}
 		{#if form && 'updateError' in form && form.updateError}
 			<p class="form-error">{form.updateError}</p>
 		{/if}
@@ -172,13 +169,57 @@
 			<p class="form-error">{form.deleteError}</p>
 		{/if}
 
-		<input
-			class="search"
-			type="search"
-			placeholder="Search"
-			autocomplete="off"
-			bind:value={search}
-		/>
+		<div class="toolbar">
+			<input
+				class="search"
+				type="search"
+				placeholder="Search"
+				autocomplete="off"
+				bind:value={search}
+			/>
+			{#if !creating}
+				<button type="button" on:click={() => (creating = true)}>New user</button>
+			{/if}
+		</div>
+
+		{#if creating}
+			<form class="create" method="POST" action="?/create" use:enhance={createUser}>
+				<h2>New user</h2>
+				<div class="edit-grid">
+					<label>
+						Username
+						<input name="username" type="text" autocomplete="off" required use:focusNow />
+					</label>
+					<label>
+						Password
+						<input
+							name="password"
+							type="password"
+							placeholder="At least 8 characters"
+							autocomplete="new-password"
+							minlength="8"
+							required
+						/>
+					</label>
+					<label>
+						Display name
+						<input name="name" type="text" placeholder="Optional" autocomplete="off" />
+					</label>
+					<label>
+						Traccar login
+						<input name="email" type="text" placeholder="Optional" autocomplete="off" />
+					</label>
+				</div>
+				<div class="edit-actions">
+					<button type="submit">Create</button>
+					<button type="button" class="ghost" on:click={() => (creating = false)}>Cancel</button>
+					<label class="checkbox-label"><input name="isAdmin" type="checkbox" /> Admin</label>
+				</div>
+				{#if form && 'createError' in form && form.createError}
+					<p class="form-error">{form.createError}</p>
+				{/if}
+			</form>
+		{/if}
 
 		<div class="tscroll km-scroll">
 			<table>
@@ -186,7 +227,7 @@
 					<tr>
 						<th>Username</th>
 						<th>Name</th>
-						<th>Login name</th>
+						<th>Traccar login</th>
 						<th>Provider</th>
 						<th>Admin</th>
 						<th>Disabled</th>
@@ -265,7 +306,7 @@
 														<input name="name" type="text" value={user.name} />
 													</label>
 													<label>
-														Login name
+														Traccar login
 														<input name="email" type="text" value={user.email} />
 													</label>
 													<label>
@@ -398,39 +439,48 @@
 		color: var(--km-text-strong);
 	}
 
-	.create-section {
-		margin-bottom: 2rem;
+	/* Search and "New user" on one line above the roster. */
+	.toolbar {
+		display: flex;
+		gap: 0.5rem;
+		margin-bottom: 0.75rem;
+	}
+
+	.toolbar .search {
+		flex: 1 1 auto;
+		margin-bottom: 0;
+	}
+
+	.toolbar button {
+		white-space: nowrap;
+	}
+
+	/* The create form: the row editor's labelled grid, four fields on one line. */
+	.create {
+		margin-bottom: 0.75rem;
 		padding: 1rem;
 		background: var(--km-surface);
-		color: var(--km-text);
 		border: 1px solid var(--km-border);
 		border-radius: 0.375rem;
 	}
 
-	.field-row {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		align-items: center;
+	.create .edit-grid {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
 	}
 
-	.field-row input[type='text'],
-	.field-row input[type='password'] {
-		padding: 0.5rem;
-		border: 1px solid var(--km-border);
-		border-radius: 0.25rem;
-		font-size: 0.875rem;
-		color: var(--km-text-strong);
+	.create .edit-grid input {
 		background: var(--km-surface-sunk);
 	}
 
-	.field-row input::placeholder,
+	.create .edit-actions {
+		margin-bottom: 0;
+	}
+
 	.edit-grid input::placeholder,
 	.search::placeholder {
 		color: var(--km-text-dim);
 	}
 
-	.field-row input:focus,
 	.edit-grid input:focus,
 	.search:focus {
 		border-color: var(--km-accent);
@@ -665,12 +715,13 @@
 		margin: 0.5rem 0 0;
 	}
 
+	.form-ok {
+		color: var(--km-cta);
+		font-size: 0.875rem;
+		margin: 0 0 0.75rem;
+	}
+
 	@media (max-width: 1023px) {
-		.field-row input[type='text'],
-		.field-row input[type='password'] {
-			flex: 1 1 100%;
-			min-width: 0;
-		}
 		button {
 			min-height: 34px;
 		}
@@ -682,7 +733,8 @@
 			left: 0;
 			max-width: calc(100vw - 3rem);
 		}
-		.edit-grid {
+		.edit-grid,
+		.create .edit-grid {
 			grid-template-columns: 1fr;
 		}
 	}

@@ -45,7 +45,7 @@ export const actions: Actions = {
 			}
 			throw err;
 		}
-		return { created: true };
+		return { created: username };
 	},
 
 	update: async ({ request, locals }) => {
