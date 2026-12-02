@@ -78,20 +78,20 @@ export const actions: Actions = {
 
 		const deviceId = parseInt(String(form.get('deviceId') ?? ''), 10);
 		if (!Number.isInteger(deviceId) || deviceId <= 0)
-			return fail(400, { createError: 'Bitte ein Gerät wählen.' });
+			return fail(400, { createError: 'Select a device.' });
 
 		const viewFromRaw = String(form.get('viewFrom') ?? '').trim();
-		if (!viewFromRaw) return fail(400, { createError: 'Von-Zeitpunkt ist erforderlich.' });
+		if (!viewFromRaw) return fail(400, { createError: 'From is required.' });
 		const viewFrom = new Date(viewFromRaw);
-		if (isNaN(viewFrom.getTime())) return fail(400, { createError: 'Ungültiger Von-Zeitpunkt.' });
+		if (isNaN(viewFrom.getTime())) return fail(400, { createError: 'From is not a valid date.' });
 
 		const viewToRaw = String(form.get('viewTo') ?? '').trim();
 		let viewTo: Date | null = null;
 		if (viewToRaw) {
 			viewTo = new Date(viewToRaw);
-			if (isNaN(viewTo.getTime())) return fail(400, { createError: 'Ungültiger Bis-Zeitpunkt.' });
+			if (isNaN(viewTo.getTime())) return fail(400, { createError: 'To is not a valid date.' });
 			if (viewTo.getTime() < viewFrom.getTime())
-				return fail(400, { createError: 'Bis darf nicht vor Von liegen.' });
+				return fail(400, { createError: 'To must not be before From.' });
 		}
 
 		// Validity: 'date' => an absolute expiry from the datetime field; a number
@@ -101,16 +101,16 @@ export const actions: Actions = {
 		let expiresAtArg: Date | null = null;
 		if (ttlRaw === 'date') {
 			const expRaw = String(form.get('expiresAt') ?? '').trim();
-			if (!expRaw) return fail(400, { createError: 'Ablaufdatum ist erforderlich.' });
+			if (!expRaw) return fail(400, { createError: 'An expiry date is required.' });
 			expiresAtArg = new Date(expRaw);
 			if (isNaN(expiresAtArg.getTime()))
-				return fail(400, { createError: 'Ungültiges Ablaufdatum.' });
+				return fail(400, { createError: 'The expiry date is not a valid date.' });
 			if (expiresAtArg.getTime() <= Date.now())
-				return fail(400, { createError: 'Ablaufdatum muss in der Zukunft liegen.' });
+				return fail(400, { createError: 'The expiry date must be in the future.' });
 		} else if (ttlRaw) {
 			ttlSeconds = Number(ttlRaw);
 			if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
-				return fail(400, { createError: 'Gültigkeit muss eine positive Sekundenzahl sein.' });
+				return fail(400, { createError: 'Validity must be a positive number of seconds.' });
 		}
 
 		const { token, expiresAt } = await createShareToken({
@@ -180,7 +180,7 @@ export const actions: Actions = {
 		if (ttlRaw) {
 			const ttl = Number(ttlRaw);
 			if (!Number.isFinite(ttl) || ttl <= 0)
-				return fail(400, { validityError: 'Ungültige Gültigkeit.' });
+				return fail(400, { validityError: 'Validity is not valid.' });
 			expiresAt = new Date(Date.now() + ttl * 1000);
 		}
 		const r = await kmQuery<{ device_id: string }>(

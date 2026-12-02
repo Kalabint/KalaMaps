@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
+	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { confirmSubmit } from '$lib/utils/forms';
 	import { deviceRefKey } from '$lib/deviceRef';
@@ -45,7 +46,7 @@
 	// server's own timezone, and the value round-trips with the browser-local prefill/
 	// display above (an unedited save changes nothing).
 	const windowToIso = ({ formData }: { formData: FormData }) => {
-		for (const k of ['viewFrom', 'viewTo']) {
+		for (const k of ['viewFrom', 'viewTo', 'expiresAt']) {
 			const v = String(formData.get(k) ?? '').trim();
 			if (v) formData.set(k, new Date(v).toISOString());
 		}
@@ -62,6 +63,16 @@
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
+
+	// The create form's From: now, set in the browser (its clock and zone, not the server's).
+	let viewFrom = '';
+	const setFrom = (d: Date) => (viewFrom = toLocalInput(d.toISOString()));
+	const startOfToday = () => {
+		const d = new Date();
+		d.setHours(0, 0, 0, 0);
+		return d;
+	};
+	onMount(() => setFrom(new Date()));
 
 	// Validity mode of the create form: '' = unlimited, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
@@ -116,7 +127,18 @@
 			</div>
 		{/if}
 
-		<form method="POST" action="?/create" use:enhance>
+		<form
+			method="POST"
+			action="?/create"
+			use:enhance={(input) => {
+				// The picked wall-clock times become instants here, in the browser's zone.
+				windowToIso(input);
+				return async ({ update }) => {
+					await update();
+					setFrom(new Date());
+				};
+			}}
+		>
 			<div class="field-row">
 				<label class="fld">
 					<span>Device</span>
@@ -129,7 +151,7 @@
 				</label>
 				<label class="fld">
 					<span>From</span>
-					<input name="viewFrom" type="datetime-local" required />
+					<input name="viewFrom" type="datetime-local" required bind:value={viewFrom} />
 				</label>
 				<label class="fld">
 					<span>To <em>(empty = live)</em></span>
@@ -155,11 +177,21 @@
 				{/if}
 				<button type="submit" class="create-btn">Create</button>
 			</div>
+			<p class="quick">
+				From:
+				<button type="button" on:click={() => setFrom(new Date())}>now</button>
+				<button type="button" on:click={() => setFrom(startOfToday())}>start of today</button>
+				<button type="button" on:click={() => setFrom(new Date(Date.now() - 86_400_000))}
+					>last 24 hours</button
+				>
+			</p>
 			{#if form && 'createError' in form && form.createError}
 				<p class="form-error">{form.createError}</p>
 			{/if}
 			{#if data.devices.length === 0}
-				<p class="hint">No devices known yet — they are imported on OIDC login.</p>
+				<p class="hint">
+					No devices yet. <a href="/settings/connections?guide=1">Connect Traccar</a> first.
+				</p>
 			{/if}
 		</form>
 	</section>
@@ -391,6 +423,21 @@
 		align-items: flex-end;
 	}
 
+	.quick {
+		margin: 0.5rem 0 0;
+		font-size: 0.8125rem;
+		color: var(--km-text-dim);
+	}
+	.quick button {
+		margin-left: 0.35rem;
+		padding: 0.15rem 0.5rem;
+		border-radius: 999px;
+		border: 1px solid rgba(128, 128, 128, 0.4);
+		background: transparent;
+		color: inherit;
+		font-size: inherit;
+		cursor: pointer;
+	}
 	.fld {
 		display: flex;
 		flex-direction: column;
