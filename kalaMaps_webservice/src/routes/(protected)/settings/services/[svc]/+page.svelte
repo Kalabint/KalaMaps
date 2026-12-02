@@ -132,11 +132,20 @@
 
 	async function queueJob(kind: string) {
 		if (kind === 'pruner.rebuild') {
-			const scope = parseDeviceIds(rebuildDevices).length ? 'the selected devices' : 'ALL devices';
+			const scope = parseDeviceIds(rebuildDevices).length ? 'the selected devices' : 'all devices';
 			if (
 				!confirm(
-					`Rebuild WIPES km_pruned for ${scope} and re-prunes from ` +
-						`${rebuildFrom.trim() || 'the beginning of history'}. This runs long. Continue?`
+					`Rebuild the tracks of ${scope}? The processed tracks are deleted and built again from ` +
+						`${rebuildFrom.trim() || 'the beginning of history'}. This runs long.`
+				)
+			)
+				return;
+		}
+		if (kind === 'fuposta.rebuild') {
+			if (
+				!confirm(
+					'Rebuild the statistics? The traffic statistics of all devices are deleted and built ' +
+						'again from the tracks. This runs long.'
 				)
 			)
 				return;
@@ -450,7 +459,7 @@
 						>
 							Queued / running
 						</button>
-					{:else if k.kind === 'pruner.rebuild'}
+					{:else if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
