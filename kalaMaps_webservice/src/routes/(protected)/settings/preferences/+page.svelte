@@ -14,6 +14,33 @@
 		busy = false;
 		errorMsg = r.message;
 	}
+
+	const PASSWORD_MIN = 8;
+	let currentPassword = '';
+	let newPassword = '';
+	let repeatPassword = '';
+	let pwBusy = false;
+	let pwResult: { ok: boolean; text: string } | null = null;
+
+	async function changePassword() {
+		if (newPassword.length < PASSWORD_MIN) {
+			pwResult = { ok: false, text: `Password must be at least ${PASSWORD_MIN} characters` };
+			return;
+		}
+		if (newPassword !== repeatPassword) {
+			pwResult = { ok: false, text: 'The new passwords do not match.' };
+			return;
+		}
+		pwBusy = true;
+		const r = await apiFetch('PUT', '/api/user/password', { currentPassword, newPassword });
+		pwBusy = false;
+		if (r.ok) {
+			currentPassword = newPassword = repeatPassword = '';
+			pwResult = { ok: true, text: 'Password changed. Your other sessions are signed out.' };
+		} else {
+			pwResult = { ok: false, text: r.message };
+		}
+	}
 </script>
 
 <svelte:head>
@@ -135,6 +162,72 @@
 			</div>
 		</div>
 	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Account</h4>
+				<span class="src">km_users.password_hash, km_users.readonly</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Password</span></div>
+				{#if data.passwordState === 'allowed'}
+					<div class="desc">At least {PASSWORD_MIN} characters.</div>
+				{:else if data.passwordState === 'forbidden'}
+					<div class="desc">An administrator changes this password.</div>
+				{:else}
+					<div class="desc">This password is changed in Traccar.</div>
+				{/if}
+			</div>
+			{#if data.passwordState === 'allowed'}
+				<form class="set-ctl pw-form" on:submit|preventDefault={changePassword}>
+					<!-- lets a password manager file the new password under this account -->
+					<input
+						type="text"
+						name="username"
+						autocomplete="username"
+						value={data.username}
+						hidden
+						readonly
+					/>
+					<input
+						class="pw-input"
+						type="password"
+						autocomplete="current-password"
+						placeholder="Current password"
+						aria-label="Current password"
+						required
+						bind:value={currentPassword}
+					/>
+					<input
+						class="pw-input"
+						type="password"
+						autocomplete="new-password"
+						placeholder="New password"
+						aria-label="New password"
+						required
+						bind:value={newPassword}
+					/>
+					<input
+						class="pw-input"
+						type="password"
+						autocomplete="new-password"
+						placeholder="Repeat new password"
+						aria-label="Repeat new password"
+						required
+						bind:value={repeatPassword}
+					/>
+					<button class="btn btn-run" type="submit" disabled={pwBusy}>Change password</button>
+					{#if pwResult}
+						<div class="pw-result" class:bad={!pwResult.ok} role="status">{pwResult.text}</div>
+					{/if}
+				</form>
+			{/if}
+		</div>
+	</div>
 </div>
 
 <style>
@@ -146,6 +239,31 @@
 		border-radius: var(--km-r-sm);
 		padding: 7px 9px;
 		font-size: 13px;
+	}
+
+	.pw-input {
+		width: 100%;
+		box-sizing: border-box;
+		background: var(--km-surface-sunk);
+		color: var(--km-text-strong);
+		border: 1px solid var(--km-border);
+		border-radius: var(--km-r-sm);
+		padding: 7px 9px;
+		font-size: 13px;
+	}
+
+	.pw-input:focus {
+		border-color: var(--km-accent);
+		outline: none;
+	}
+
+	.pw-result {
+		font-size: 12px;
+		color: var(--km-text-dim);
+	}
+
+	.pw-result.bad {
+		color: #d9be7e;
 	}
 
 	.pref-select:disabled {

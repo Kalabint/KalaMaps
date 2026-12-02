@@ -93,6 +93,7 @@ no service class). The isolation unit is the **device**;
 | live WebSocket                           | relay auths the browser by `km_session`, upstream via the login-provenance connection's SERVICE token, filters frames by `km_device_access` (admins unfiltered) |
 | worker data APIs                         | **the webservice is the only door**: worker ports stay docker-network-only; proxies inject the session-derived scope (`X-Allowed-Devices`) |
 | settings / jobs / schedules / users CRUD | admin-only, audited                                                                                                                        |
+| own password                             | session user only, refused when `readonly` (non-admin) or no local password; audited                                                      |
 
 An open live socket is checked again every `KM_WS_RECHECK_S` seconds (default
 60), so it does not outlive what authorised it. A session that ended (logout,
@@ -120,8 +121,19 @@ privileged namespaces (no "admin" exists anywhere in Traccar's tree).
 
 Rejected: Traccar's password hashing (PBKDF2-SHA1, 1000 iterations, KalaMaps
 uses Node scrypt), password-reset-by-email, the manager tier
-(`userLimit`/`ManagedUser`), TOTP 2FA. Prepared but unwired: `readonly` and
-`service` (worker accounts) flags on `km_users`.
+(`userLimit`/`ManagedUser`), TOTP 2FA. Prepared but unwired: the `service`
+(worker accounts) flag on `km_users`.
+
+**Own password** (Traccar's `User.readonly`, `PermissionsService.checkEdit`).
+A person with a local password changes it under Preferences → Account
+(`PUT /api/user/password`, current password required, minimum 8 characters).
+On success every other session of the account ends; the one used stays, and
+`password-change` is audited. The administrator's switch is the Users row
+editor's "Password change" (unticked = `km_users.readonly`; new accounts are
+allowed). As in Traccar, `readonly` never binds an administrator. The rule is
+read from the account's row on each request and repeated in the `UPDATE`, so
+an administrator's change applies at once. An account without a local
+password (Traccar/OIDC) has nothing to change here.
 
 ## Open points
 

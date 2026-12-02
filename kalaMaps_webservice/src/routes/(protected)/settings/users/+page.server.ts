@@ -58,6 +58,8 @@ export const actions: Actions = {
 		// The checkbox is ACTIVE (ticked = enabled), so an absent field means disable —
 		// an unticked checkbox posts nothing at all.
 		const disabled = form.get('active') !== 'on';
+		// Same polarity: ticked "Password change" = allowed; unticked sets readonly.
+		const readonly = form.get('passwordChange') !== 'on';
 		if (id === admin.id && (!isAdmin || disabled)) {
 			return fail(400, { updateError: 'You cannot demote or disable your own account' });
 		}
@@ -82,6 +84,7 @@ export const actions: Actions = {
 			isAdmin,
 			disabled,
 			expiresAt,
+			readonly,
 			passwordHash: password ? await hashPassword(password) : undefined
 		});
 
@@ -93,6 +96,7 @@ export const actions: Actions = {
 			isAdmin,
 			disabled,
 			expiresAt: expiresAt?.toISOString() ?? null,
+			readonly,
 			passwordChanged: Boolean(password)
 		});
 		return { updated: id };

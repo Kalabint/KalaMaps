@@ -9,7 +9,7 @@ import type { SessionUser } from '$lib/types';
 export interface KmUserRecord extends Omit<SessionUser, 'prefs'> {
 	disabled: boolean;
 	expiresAt: string | null;
-	// prepared, not enforced yet — see km_users schema comment
+	// Traccar's User.readonly: the person may not change the own account (password)
 	readonly: boolean;
 	hasPassword: boolean;
 	oidcIssuer: string | null;
@@ -130,12 +130,13 @@ export async function updateUser(
 		isAdmin: boolean;
 		disabled: boolean;
 		expiresAt: Date | null;
+		readonly: boolean;
 		passwordHash?: string;
 	}
 ): Promise<void> {
 	await kmQuery(
 		`UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
-		 password_hash = COALESCE($7, password_hash)
+		 readonly = $8, password_hash = COALESCE($7, password_hash)
 		 WHERE id = $1`,
 		[
 			id,
@@ -144,7 +145,8 @@ export async function updateUser(
 			fields.isAdmin,
 			fields.disabled,
 			fields.expiresAt,
-			fields.passwordHash ?? null
+			fields.passwordHash ?? null,
+			fields.readonly
 		]
 	);
 	// A password change must not leave stolen sessions valid for their 7-day

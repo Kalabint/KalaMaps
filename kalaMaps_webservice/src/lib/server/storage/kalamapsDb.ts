@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS km_users (
 	disabled boolean NOT NULL DEFAULT false,
 	-- NULL = never expires; checked at login and on every session validation
 	expires_at timestamptz,
-	-- prepared, NOT yet enforced anywhere (no write surface to gate)
+	-- Traccar's User.readonly: a non-admin may not change the own password
+	-- (security/ownPassword.ts); set from the Users page ("Password change")
 	readonly boolean NOT NULL DEFAULT false,
 	-- prepared: non-interactive worker accounts (pruner/fuposta API access);
 	-- excluded from login and from the admin user list

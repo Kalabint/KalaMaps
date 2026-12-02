@@ -333,6 +333,13 @@
 														<label class="checkbox-label">
 															<input name="active" type="checkbox" checked={!user.disabled} /> Active
 														</label>
+														<label class="checkbox-label">
+															<input
+																name="passwordChange"
+																type="checkbox"
+																checked={!user.readonly}
+															/> Password change
+														</label>
 													</div>
 												</div>
 												<div class="edit-actions">
@@ -655,6 +662,7 @@
 
 	.flags {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: end;
 		gap: 1rem;
 	}

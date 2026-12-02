@@ -78,6 +78,15 @@ export async function validateSession(token: string): Promise<SessionUser | null
 	};
 }
 
+/** Ends every session of the user except the one holding `keepToken`. */
+export async function endOtherSessions(userId: number, keepToken: string): Promise<number> {
+	const r = await kmQuery('DELETE FROM km_sessions WHERE user_id = $1 AND token_hash <> $2', [
+		userId,
+		hashToken(keepToken)
+	]);
+	return r.rowCount ?? 0;
+}
+
 export async function destroySession(token: string): Promise<void> {
 	await kmQuery('DELETE FROM km_sessions WHERE token_hash = $1', [hashToken(token)]);
 }

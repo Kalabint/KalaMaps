@@ -393,6 +393,14 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 ---
 
+### Own Password
+
+**Path:** `PUT /api/user/password` with `{currentPassword, newPassword}`.
+
+**Auth:** Session only; the account is the session user, never one named in the request. Allowed when the account has a local password (`km_users.password_hash`) and is not `readonly`, or is an administrator; read from the row on each request (`security/ownPassword.ts`).
+
+**Response:** 200 `{ok: true, endedSessions}`: the hash is replaced, every other `km_sessions` row of the account is deleted, the caller's stays; a `password-change` row goes to `km_audit` (target `user:<id>`). Refusals answer `{message}`: 403 when `readonly` or without a local password, 400 for a wrong current password or a new one under 8 characters, 409 when the row changed between the check and the write.
+
 ## Database Tables
 
 All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-position; `server_id` is the `km_connections` slug, because Traccar ids are unique only within one server.
