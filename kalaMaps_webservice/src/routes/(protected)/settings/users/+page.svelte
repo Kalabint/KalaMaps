@@ -156,7 +156,9 @@
 </svelte:head>
 
 <div class="settings-content users-page">
-	<h1>Users</h1>
+	<div class="ch">
+		<h3>Users</h3>
+	</div>
 
 	<section>
 		{#if form && 'created' in form && form.created}
@@ -434,10 +436,9 @@
 		color: var(--km-text);
 	}
 
-	h1 {
-		font-size: 1.5rem;
-		margin: 0 0 1.5rem;
-		color: var(--km-text-strong);
+	/* No line under the heading on this page: the gap the other pages get from it. */
+	.users-page .ch {
+		margin-bottom: 22px;
 	}
 
 	h2 {

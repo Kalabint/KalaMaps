@@ -252,7 +252,6 @@
 		<h3>
 			Services <span class="dim">· {data.svc.charAt(0).toUpperCase() + data.svc.slice(1)}</span>
 		</h3>
-		<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
 	</div>
 	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
 	{#if SVC_SUB[data.svc]}<p class="ch-sub internal">{SVC_SUB[data.svc]}</p>{/if}

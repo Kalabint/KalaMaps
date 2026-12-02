@@ -131,9 +131,6 @@
 <div class="settings-content">
 	<div class="ch">
 		<h3>System</h3>
-		{#if data.isAdmin}
-			<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
-		{/if}
 		<span class="build" title="The git commit this container was built from">{data.build}</span>
 	</div>
 	<p class="ch-sub">

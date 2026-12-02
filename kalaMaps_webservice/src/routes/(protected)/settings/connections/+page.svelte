@@ -158,7 +158,6 @@
 <div class="settings-content page">
 	<div class="ch">
 		<h3>Connections</h3>
-		<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
 	</div>
 	<p class="ch-sub">
 		Traccar servers KalaMaps loads positions from and signs people in through.

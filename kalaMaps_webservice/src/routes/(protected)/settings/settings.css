@@ -108,22 +108,6 @@
 	color: var(--km-text-dim);
 	font-weight: 400;
 }
-.ch .admin-chip {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	font-size: 10px;
-	font-weight: 700;
-	letter-spacing: 0.7px;
-	text-transform: uppercase;
-	color: #7fb4ff;
-	background: rgba(59, 130, 246, 0.12);
-	padding: 3px 9px 3px 7px;
-	border-radius: 10px;
-}
-.ch .admin-chip .material-icons {
-	font-size: 12px;
-}
 .ch-sub {
 	margin: 0 0 22px;
 	color: var(--km-text-muted);

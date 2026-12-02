@@ -152,8 +152,10 @@
 </svelte:head>
 
 <div class="settings-content shares-page">
-	<h1>Share links</h1>
-	<p class="sub">
+	<div class="ch">
+		<h3>Share links</h3>
+	</div>
+	<p class="ch-sub">
 		Read-only access to the track of one device for a time window. A revoked link can be
 		reactivated.
 	</p>
@@ -529,24 +531,10 @@
 		color: var(--km-text);
 	}
 
-	h1 {
-		font-size: 1.5rem;
-		margin: 0 0 0.5rem;
-		color: var(--km-text-strong);
-	}
-
 	h2 {
 		font-size: 1.125rem;
 		margin: 0 0 0.75rem;
 		color: var(--km-text-strong);
-	}
-
-	.sub {
-		margin: 0 0 1.5rem;
-		max-width: 60ch;
-		color: var(--km-text-dim);
-		font-size: 0.875rem;
-		line-height: 1.5;
 	}
 
 	.empty {

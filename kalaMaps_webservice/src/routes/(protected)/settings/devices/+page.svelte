@@ -206,9 +206,6 @@
 <div class="settings-content">
 	<div class="ch">
 		<h3>Devices</h3>
-		{#if data.isAdmin}
-			<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
-		{/if}
 	</div>
 	<p class="ch-sub">
 		Which devices KalaMaps loads, how much of their history, and whether they take part in the
