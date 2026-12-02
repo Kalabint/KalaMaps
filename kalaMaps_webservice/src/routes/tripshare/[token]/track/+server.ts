@@ -1,5 +1,5 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
+import { resolveShareRelay } from '$lib/shared/relayDb';
 import { validateShareToken } from '$lib/server/security/shareToken';
 import {
 	queryLodTrack,
@@ -83,11 +83,13 @@ export async function GET(event: RequestEvent) {
 	// window.
 	const bbox = parseBbox(url.searchParams.get('bbox'));
 
-	// The token row carries no server: the share feed is pinned to the sole
-	// enabled Traccar connection (same rule as the share WS relay).
-	const relay = await resolveSoleTraccarRelay();
+	// The link's own connection; a link without one is served by the sole enabled
+	// connection (same rule as the share WS relay, resolveShareRelay).
+	const relay = await resolveShareRelay(scope.serverId);
 	if (!relay) {
-		logger.error('share track: no sole Traccar relay available');
+		logger.error('share track: no Traccar connection for this link', {
+			serverId: scope.serverId
+		});
 		throw error(503, 'Upstream unavailable');
 	}
 

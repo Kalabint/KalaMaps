@@ -70,6 +70,8 @@ git pull
 docker compose up -d --build kalamaps_webservice
 ```
 
+The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.
+
 The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now, the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.
 
 The PostGIS image builds on `postgis/postgis:17-3.6` (Debian 13). Images built before 2026-12 sat on Debian 11, and a data volume created there needs three statements after the first start on the new image. Take a backup first (see [Backups](backups.md)).

@@ -7,6 +7,7 @@
 // It provides precisely what the relay needs on a /ws/traccar upgrade:
 //   - sessionUser(token)     identity from the km_session cookie (DB-validated)
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
+//   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
 
 import { createHash } from 'node:crypto';
@@ -70,17 +71,22 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
  * `tsc src/server.ts` relay build cannot import (same reason sessionUser() above
  * re-implements security/session.ts). Same sha256 lookup; validity = not revoked
  * AND (eternal OR not past expiry); returns the deviceId the live feed is filtered
- * to PLUS the token's view_from/view_to so the relay can clamp the feed to the window:
+ * to, the connection the link belongs to (serverId; null on a link from before
+ * links carried one, see resolveShareRelay) PLUS the token's view_from/view_to so
+ * the relay can clamp the feed to the window:
  * a fixed-window token still gets live frames, but only those with
  * view_from <= fixTime <= view_to (null view_to = live / unbounded upper end). The
  * view_from floor drops Traccar's pre-window last-known position (pushed on subscribe).
  */
-export async function shareTokenDevice(
-	token: string
-): Promise<{ deviceId: number; viewFrom: Date; viewTo: Date | null } | null> {
+export async function shareTokenDevice(token: string): Promise<{
+	deviceId: number;
+	serverId: string | null;
+	viewFrom: Date;
+	viewTo: Date | null;
+} | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, view_from, view_to FROM km_share_tokens
+		`SELECT device_id, server_id, view_from, view_to FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
 		    AND (expires_at IS NULL OR expires_at > now())`,
@@ -89,6 +95,7 @@ export async function shareTokenDevice(
 	if (r.rowCount === 0) return null;
 	return {
 		deviceId: Number(r.rows[0].device_id),
+		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
 		viewTo: r.rows[0].view_to ?? null
 	};
@@ -148,6 +155,46 @@ export async function resolveSoleTraccarRelay(): Promise<RelayTarget | null> {
 	);
 	if (r.rowCount !== 1) return null;
 	return toRelayTarget(r.rows[0]);
+}
+
+/**
+ * One named connection as a live upstream: the same conditions as the resolvers
+ * above (enabled, a service token, a base URL). null when the row is gone,
+ * disabled or lacks either.
+ */
+export async function resolveServerRelay(serverId: string): Promise<RelayTarget | null> {
+	const r = await pool().query(
+		`SELECT server_id, api_url, internal_base, service_token
+		   FROM km_connections
+		  WHERE server_id = $1
+		    AND enabled AND service_token IS NOT NULL AND service_token <> ''
+		    AND COALESCE(internal_base, api_url) IS NOT NULL`,
+		[serverId]
+	);
+	if (r.rowCount === 0) return null;
+	return toRelayTarget(r.rows[0]);
+}
+
+/**
+ * The upstream a share link is served from. A link names its connection
+ * (km_share_tokens.server_id): that one, or nothing when it is gone or disabled.
+ * A link from before links carried a server falls back to the sole enabled
+ * connection, which is what every link resolved to until then.
+ */
+export async function resolveShareRelay(serverId: string | null): Promise<RelayTarget | null> {
+	return serverId ? resolveServerRelay(serverId) : resolveSoleTraccarRelay();
+}
+
+/** The server_ids of every connection that could serve as a live upstream, ordered. */
+export async function enabledRelayServerIds(): Promise<string[]> {
+	const r = await pool().query(
+		`SELECT server_id
+		   FROM km_connections
+		  WHERE enabled AND service_token IS NOT NULL AND service_token <> ''
+		    AND COALESCE(internal_base, api_url) IS NOT NULL
+		  ORDER BY server_id`
+	);
+	return r.rows.map((row: { server_id: string }) => row.server_id);
 }
 
 function toRelayTarget(row: {

@@ -24,6 +24,9 @@
 		return isNaN(d.getTime()) ? '–' : dt.format(d);
 	}
 
+	// A server's display name (its id when it has none).
+	const serverLabel = (id: string | null) => (id ? data.serverNames[id] || id : '');
+
 	function statusOf(s: Share): 'revoked' | 'expired' | 'active' {
 		if (s.revoked) return 'revoked';
 		return s.expired ? 'expired' : 'active';
@@ -141,10 +144,12 @@
 			<div class="field-row">
 				<label class="fld">
 					<span>Device</span>
-					<select name="deviceId" required>
+					<select name="device" required>
 						<option value="" disabled selected>– select device –</option>
 						{#each data.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-							<option value={d.id}>{d.name} (#{d.id})</option>
+							<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
+								>{d.name} (#{d.id}){data.multiServer ? ` – ${serverLabel(d.serverId)}` : ''}</option
+							>
 						{/each}
 					</select>
 				</label>
@@ -245,6 +250,12 @@
 								{/if}
 								<span class="dev-id">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
+								{#if data.multiServer && s.serverId}
+									<span class="dev-server">{serverLabel(s.serverId)}</span>
+								{/if}
+								{#if s.problem}
+									<span class="dev-problem">{s.problem}</span>
+								{/if}
 							</td>
 
 							<td class="window">
@@ -606,6 +617,19 @@
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 0.78rem;
 		color: var(--km-text-dim);
+	}
+
+	.dev-server {
+		display: block;
+		font-size: 0.78rem;
+		color: var(--km-text-dim);
+	}
+
+	.dev-problem {
+		display: block;
+		margin-top: 0.2rem;
+		font-size: 0.78rem;
+		color: var(--km-danger);
 	}
 
 	/* The window is two lines rather than one nowrap line — as a single line it was

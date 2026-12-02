@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 // shareToken.ts reaches the DB only through these two edges; stub them so the
 // module imports without a live connection. shareBase itself touches neither.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: vi.fn() }));
-vi.mock('$lib/shared/relayDb', () => ({ resolveSoleTraccarRelay: vi.fn() }));
+vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: vi.fn() }));
 
 import { shareBase } from '../../../../src/lib/server/security/shareToken';
 

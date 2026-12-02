@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { env } from '$env/dynamic/public';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { resolveSoleTraccarRelay } from '$lib/shared/relayDb';
+import { resolveShareRelay } from '$lib/shared/relayDb';
 import { logger } from '$lib/logger';
 
 /**
@@ -29,6 +29,11 @@ export function shareBase(url: URL): string {
 
 export interface ShareTokenScope {
 	deviceId: number;
+	/**
+	 * The connection the device belongs to; null on a link from before links
+	 * carried one (served by the sole enabled connection, see resolveShareRelay).
+	 */
+	serverId: string | null;
 	/** Start of the viewable window. */
 	viewFrom: Date;
 	/** End of the viewable window; null = up to "now" (live). */
@@ -37,6 +42,8 @@ export interface ShareTokenScope {
 
 interface CreateShareTokenArgs {
 	deviceId: number;
+	/** The connection of the device (device ids repeat across servers). */
+	serverId: string;
 	viewFrom: Date;
 	viewTo: Date | null;
 	/**
@@ -66,15 +73,17 @@ export async function createShareToken(
 				? new Date(Date.now() + args.ttlSeconds * 1000)
 				: null;
 	await kmQuery(
-		`INSERT INTO km_share_tokens (token_hash, token, device_id, view_from, view_to, expires_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)`,
-		[hashToken(token), token, args.deviceId, args.viewFrom, args.viewTo, expiresAt]
+		`INSERT INTO km_share_tokens
+		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		[hashToken(token), token, args.serverId, args.deviceId, args.viewFrom, args.viewTo, expiresAt]
 	);
 	return { token, expiresAt };
 }
 
 interface ShareTokenRow {
 	device_id: string;
+	server_id: string | null;
 	view_from: Date;
 	view_to: Date | null;
 }
@@ -86,7 +95,7 @@ interface ShareTokenRow {
  */
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
-		`SELECT device_id, view_from, view_to
+		`SELECT device_id, server_id, view_from, view_to
 		   FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
@@ -97,6 +106,7 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 	const row = r.rows[0];
 	return {
 		deviceId: parseInt(row.device_id),
+		serverId: row.server_id ?? null,
 		viewFrom: row.view_from,
 		viewTo: row.view_to
 	};
@@ -132,17 +142,20 @@ export async function setShareTokenWindowEnd(token: string, viewTo: Date | null)
 }
 
 /**
- * The device a token is bound to, ignoring expiry — used to authorize a
- * refresh/revoke against "the device from the existing row" even when the token
- * has lapsed. Returns null when the token is unknown. Does NOT prove validity;
- * use validateShareToken for that.
+ * The device (and its connection) a token is bound to, ignoring expiry — used to
+ * authorize a refresh/revoke against "the device from the existing row" even when
+ * the token has lapsed. Returns null when the token is unknown. Does NOT prove
+ * validity; use validateShareToken for that.
  */
-export async function shareTokenDeviceId(token: string): Promise<number | null> {
-	const r = await kmQuery<{ device_id: string }>(
-		'SELECT device_id FROM km_share_tokens WHERE token_hash = $1',
+export async function shareTokenDeviceRef(
+	token: string
+): Promise<{ deviceId: number; serverId: string | null } | null> {
+	const r = await kmQuery<{ device_id: string; server_id: string | null }>(
+		'SELECT device_id, server_id FROM km_share_tokens WHERE token_hash = $1',
 		[hashToken(token)]
 	);
-	return r.rowCount === 0 ? null : parseInt(r.rows[0].device_id);
+	if (r.rowCount === 0) return null;
+	return { deviceId: parseInt(r.rows[0].device_id), serverId: r.rows[0].server_id ?? null };
 }
 
 /**
@@ -168,16 +181,18 @@ export async function reactivateShareToken(token: string): Promise<void> {
  * Traccar directly (GET /devices with the caller's Bearer) and require the device
  * to be in the response — binding minting authority to the caller's Traccar
  * device permissions, with no shared secret of our own. restApiBase comes from
- * the sole enabled connection (resolveSoleTraccarRelay). Any failure (no relay,
- * 401, network error, device absent) is a plain "not authorized" → false.
+ * the device's connection (serverId), or the sole enabled one when serverId is
+ * null (resolveShareRelay). Any failure (no relay, 401, network error, device
+ * absent) is a plain "not authorized" → false.
  */
 export async function callerCanAccessDevice(
 	callerToken: string,
-	deviceId: number
+	deviceId: number,
+	serverId: string | null
 ): Promise<boolean> {
-	const relay = await resolveSoleTraccarRelay();
+	const relay = await resolveShareRelay(serverId);
 	if (!relay) {
-		logger.warn('shareToken: no sole Traccar relay to authorize against');
+		logger.warn('shareToken: no Traccar connection to authorize against', { serverId });
 		return false;
 	}
 	try {

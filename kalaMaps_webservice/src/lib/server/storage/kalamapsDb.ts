@@ -181,6 +181,21 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- A share link belongs to one connection: device_id repeats across servers.
+-- NULL = a link from before this column; it is served by the sole enabled
+-- connection (resolveShareRelay). Such rows are given that connection while
+-- exactly one enabled data connection exists, the only unambiguous case;
+-- otherwise they stay NULL.
+ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS server_id text;
+UPDATE km_share_tokens
+   SET server_id = (SELECT c.server_id FROM km_connections c
+                     WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
+                       AND COALESCE(c.internal_base, c.api_url) IS NOT NULL)
+ WHERE server_id IS NULL
+   AND (SELECT count(*) FROM km_connections c
+         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
+           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
+
 -- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
 -- 15 = 32768 m coarsest .. 3 = 8 m finest, so HIGH is coarse.
 CREATE TABLE IF NOT EXISTS km_tiers (

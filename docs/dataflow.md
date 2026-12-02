@@ -363,6 +363,12 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
+### Share links
+
+**Paths:** public view `GET /tripshare/{token}`, its data `GET /tripshare/{token}/track`, its live socket `/ws/traccar?token=`; managed in Settings → Share links (admin session) and by the machine API `POST /api/share-tokens`, `PUT|DELETE /api/share-tokens/{token}` (the caller's Traccar bearer token, which must see the device).
+
+**Connection:** a link names its device as `(server_id, device_id)` in `km_share_tokens`; device ids repeat across servers. Track, socket and machine-API check all use that connection, and only while it is enabled with a service token and a base URL (`resolveShareRelay`, `src/lib/shared/relayDb.ts`); otherwise the track answers 503 and the socket is refused or, when open, closed with 1012. A link with `server_id` NULL (made before the column) falls back to the sole enabled connection; with several enabled it is not served. `POST /api/share-tokens` takes an optional `serverId`: without it the sole enabled connection is used and stored, with several enabled the answer is 400 naming the field.
+
 ### User Preferences
 
 **Path:** `PUT /api/user/prefs` with a JSON object of preferences; no GET (prefs arrive on the session user, and `normalizeUserPrefs` repairs stored unknown or invalid values to defaults).
@@ -410,6 +416,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |
 | `km_workers` | Worker liveness heartbeats (the System page reads these) |
+| `km_share_tokens` | Share links: one device `(server_id, device_id)`, viewable window, validity, soft revoke, visit count; only the sha256 is the lookup key. `server_id` NULL = a link from before the column (see [Share links](#share-links)) |
 
 Schema in `src/lib/server/storage/kalamapsDb.ts`, which also owns the auth tables (`km_users`, `km_sessions`, `km_device_access`, `km_audit`).
 

@@ -4,6 +4,7 @@ import {
 	callerCanAccessDevice,
 	shareBase
 } from '$lib/server/security/shareToken';
+import { enabledRelayServerIds } from '$lib/shared/relayDb';
 import { logger } from '$lib/logger';
 
 /**
@@ -12,7 +13,11 @@ import { logger } from '$lib/logger';
  * caller may mint a token only for a device that token can see (checked live
  * against Traccar). No shared secret, no TOTP.
  *
- * Body: { deviceId:number, viewFrom:string(ISO), viewTo?:string(ISO)|null, ttlSeconds?:number|null }
+ * Body: { deviceId:number, serverId?:string, viewFrom:string(ISO), viewTo?:string(ISO)|null,
+ *         ttlSeconds?:number|null }
+ *   serverId: the connection the device belongs to (device ids repeat across
+ *     servers). Omitted => the sole enabled connection; with several enabled it is
+ *     required (400). The caller's token is checked against that server's Traccar.
  *   ttlSeconds omitted/null => the default window (DEFAULT_TTL_SECONDS); 0 => eternal.
  * 200:  { token, url, expiresAt }   (expiresAt is null when eternal)
  */
@@ -38,6 +43,7 @@ export async function POST(event: RequestEvent) {
 
 	let body: {
 		deviceId?: unknown;
+		serverId?: unknown;
 		viewFrom?: unknown;
 		viewTo?: unknown;
 		ttlSeconds?: unknown;
@@ -74,13 +80,38 @@ export async function POST(event: RequestEvent) {
 		ttlSeconds = t === 0 ? null : t;
 	}
 
-	if (!(await callerCanAccessDevice(callerToken, deviceId))) {
+	// The device's connection. Without serverId: the sole enabled connection, as
+	// before; with several enabled the caller must say which one.
+	let serverId: string | null = null;
+	if (body.serverId !== undefined && body.serverId !== null) {
+		if (typeof body.serverId !== 'string' || body.serverId.trim() === '')
+			throw error(400, 'serverId must be a non-empty string');
+		serverId = body.serverId.trim();
+	} else {
+		const enabled = await enabledRelayServerIds();
+		if (enabled.length > 1)
+			throw error(400, 'serverId is required when more than one connection is enabled');
+		serverId = enabled[0] ?? null;
+	}
+
+	// serverId null here = no enabled connection: the check below refuses.
+	if (!serverId || !(await callerCanAccessDevice(callerToken, deviceId, serverId))) {
 		throw error(403, 'Not authorized for this device');
 	}
 
-	const { token, expiresAt } = await createShareToken({ deviceId, viewFrom, viewTo, ttlSeconds });
+	const { token, expiresAt } = await createShareToken({
+		deviceId,
+		serverId,
+		viewFrom,
+		viewTo,
+		ttlSeconds
+	});
 	const base = shareBase(event.url);
-	logger.info('shareToken: minted', { deviceId, expiresAt: expiresAt?.toISOString() ?? null });
+	logger.info('shareToken: minted', {
+		serverId,
+		deviceId,
+		expiresAt: expiresAt?.toISOString() ?? null
+	});
 
 	return json({
 		token,

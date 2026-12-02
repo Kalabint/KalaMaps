@@ -4,14 +4,15 @@ import {
 	setShareTokenExpiry,
 	setShareTokenWindowEnd,
 	revokeShareToken,
-	shareTokenDeviceId
+	shareTokenDeviceRef
 } from '$lib/server/security/shareToken';
 import { logger } from '$lib/logger';
 
 /**
  * Manage an existing share token (PUBLIC route). Same authorization as minting:
  * the CALLER's Traccar bearer token must be able to see the device the token is
- * bound to (device read from the existing row, never from the request).
+ * bound to (device and its connection read from the existing row, never from the
+ * request; a row without a connection is checked against the sole enabled one).
  *   PUT    body { ttlSeconds? | expiresAt? | viewTo? } -> 200 { viewTo?, expiresAt? }
  *          At least one field is required; each axis updates ONLY when its field is
  *          present, independently:
@@ -35,9 +36,9 @@ function bearer(event: RequestEvent): string | null {
 async function authorize(event: RequestEvent): Promise<void> {
 	const callerToken = bearer(event);
 	if (!callerToken) throw error(401, 'Missing Traccar bearer token');
-	const deviceId = await shareTokenDeviceId(event.params.token!);
-	if (deviceId === null) throw error(404, 'Unknown token');
-	if (!(await callerCanAccessDevice(callerToken, deviceId))) {
+	const ref = await shareTokenDeviceRef(event.params.token!);
+	if (ref === null) throw error(404, 'Unknown token');
+	if (!(await callerCanAccessDevice(callerToken, ref.deviceId, ref.serverId))) {
 		throw error(403, 'Not authorized for this device');
 	}
 }

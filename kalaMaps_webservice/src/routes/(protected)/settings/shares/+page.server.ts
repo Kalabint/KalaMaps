@@ -4,7 +4,9 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
 import { createShareToken, shareBase } from '$lib/server/security/shareToken';
-import { listDevices } from '$lib/server/devices';
+import { listDevices, serverNames } from '$lib/server/devices';
+import { enabledRelayServerIds } from '$lib/shared/relayDb';
+import { parseDeviceRefKey } from '$lib/deviceRef';
 
 /**
  * Admin panel for read-only share links (km_share_tokens). ADMIN-ONLY — same gate
@@ -19,8 +21,13 @@ import { listDevices } from '$lib/server/devices';
 interface ShareRow {
 	token_hash: string;
 	token: string;
+	server_id: string | null;
 	device_id: string;
 	device_name: string | null;
+	/** The link's connection row exists / could serve it (enabled, token, base URL). */
+	conn_exists: boolean;
+	conn_enabled: boolean;
+	conn_usable: boolean;
 	view_from: Date;
 	view_to: Date | null;
 	expires_at: Date | null;
@@ -36,20 +43,46 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	requireAdmin(locals);
 	const base = shareBase(url);
 	const r = await kmQuery<ShareRow>(
-		`SELECT t.token_hash, t.token, t.device_id,
-		        (SELECT d.name FROM km_devices d WHERE d.device_id = t.device_id LIMIT 1) AS device_name,
+		// The device name of (server, device). A link without a server names its device
+		// only when one server alone has that number.
+		`SELECT t.token_hash, t.token, t.server_id, t.device_id,
+		        CASE WHEN t.server_id IS NOT NULL THEN
+		               (SELECT d.name FROM km_devices d
+		                 WHERE d.server_id = t.server_id AND d.device_id = t.device_id)
+		             ELSE
+		               (SELECT min(d.name) FROM km_devices d
+		                 WHERE d.device_id = t.device_id HAVING count(*) = 1)
+		        END AS device_name,
+		        (c.server_id IS NOT NULL) AS conn_exists,
+		        COALESCE(c.enabled, false) AS conn_enabled,
+		        COALESCE(c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
+		                 AND COALESCE(c.internal_base, c.api_url) IS NOT NULL, false) AS conn_usable,
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked
 		   FROM km_share_tokens t
+		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
 	);
+	const enabledCount = (await enabledRelayServerIds()).length;
+	// Why a link cannot be served, in one line; null when it can.
+	const problem = (row: ShareRow): string | null => {
+		if (row.server_id === null)
+			return enabledCount === 1 ? null : 'Needs a single enabled connection.';
+		if (!row.conn_exists) return 'Its connection was removed.';
+		if (!row.conn_enabled) return 'Its connection is disabled.';
+		if (!row.conn_usable) return 'Its connection is not set up for data.';
+		return null;
+	};
+	const devices = await listDevices();
 	return {
 		shares: r.rows.map((row) => ({
 			tokenHash: row.token_hash,
+			serverId: row.server_id,
 			deviceId: parseInt(row.device_id),
 			deviceName: row.device_name,
+			problem: problem(row),
 			viewFrom: row.view_from.toISOString(),
 			viewTo: row.view_to ? row.view_to.toISOString() : null,
 			// null = eternal (never expires)
@@ -62,9 +95,17 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
-		// (serverId, id, name) for the create dropdown; ordered by (server, device_id).
-		// device_id repeats across servers, so the page keys its rows on the pair.
-		devices: (await listDevices()).map((d) => ({ serverId: d.serverId, id: d.id, name: d.name }))
+		// (serverId, id, name, uniqueId) for the device choice; ordered by (server,
+		// device_id). device_id repeats across servers, so the page keys on the pair.
+		devices: devices.map((d) => ({
+			serverId: d.serverId,
+			id: d.id,
+			name: d.name,
+			uniqueId: d.uniqueId ?? null
+		})),
+		serverNames: await serverNames(),
+		// Servers are named in the page only when devices span more than one.
+		multiServer: new Set(devices.map((d) => d.serverId)).size > 1
 	};
 };
 
@@ -76,9 +117,16 @@ export const actions: Actions = {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 
-		const deviceId = parseInt(String(form.get('deviceId') ?? ''), 10);
-		if (!Number.isInteger(deviceId) || deviceId <= 0)
+		// The device as "serverId:deviceId": device ids repeat across servers.
+		const ref = parseDeviceRefKey(String(form.get('device') ?? '').trim());
+		if (!ref || !Number.isInteger(ref.deviceId) || ref.deviceId <= 0)
 			return fail(400, { createError: 'Select a device.' });
+		const { serverId, deviceId } = ref;
+		const known = await kmQuery(
+			'SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2',
+			[serverId, deviceId]
+		);
+		if (known.rowCount === 0) return fail(400, { createError: 'Select a device.' });
 
 		const viewFromRaw = String(form.get('viewFrom') ?? '').trim();
 		if (!viewFromRaw) return fail(400, { createError: 'From is required.' });
@@ -115,12 +163,14 @@ export const actions: Actions = {
 
 		const { token, expiresAt } = await createShareToken({
 			deviceId,
+			serverId,
 			viewFrom,
 			viewTo,
 			ttlSeconds,
 			expiresAt: expiresAtArg
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
+			serverId,
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null,
 			ttlSeconds,

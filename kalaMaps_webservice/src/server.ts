@@ -13,6 +13,7 @@ import {
 	sessionUser,
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
+	resolveShareRelay,
 	allowedDeviceIds,
 	shareTokenDevice,
 	type RelayTarget
@@ -179,6 +180,15 @@ async function sessionScope(
 	if (shareTokenParam) {
 		const share = await shareTokenDevice(shareTokenParam);
 		if (share) {
+			// A link names its connection. When that is not the viewer's own upstream,
+			// the feed comes from the link's connection and the viewer's permissions
+			// on that server decide. A link without a server keeps the viewer's upstream.
+			if (share.serverId && scope.target?.serverId !== share.serverId) {
+				scope.target = await resolveShareRelay(share.serverId);
+				scope.allowed = scope.target
+					? await allowedDeviceIds(scope.target.serverId, user.id, user.isAdmin)
+					: null;
+			}
 			const mayView = scope.allowed === null || scope.allowed.has(share.deviceId);
 			scope.allowed = mayView ? new Set<number>([share.deviceId]) : new Set<number>();
 			scope.viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
@@ -248,11 +258,12 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	})();
 	const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
 	if (shareTokenParam && !hasSessionCookie) {
-		let share: { deviceId: number; viewFrom: Date; viewTo: Date | null } | null;
+		let share: Awaited<ReturnType<typeof shareTokenDevice>>;
 		let shareTarget: RelayTarget | null;
 		try {
 			share = await shareTokenDevice(shareTokenParam);
-			shareTarget = share ? await resolveSoleTraccarRelay() : null;
+			// The link's own connection; a link without one: the sole enabled connection.
+			shareTarget = share ? await resolveShareRelay(share.serverId) : null;
 		} catch (err) {
 			console.error(
 				`WSS: share-token upgrade error (client: ${clientIp}):`,
@@ -261,7 +272,8 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			reject(socket, 500, 'Internal Server Error', clientIp);
 			return;
 		}
-		// Unknown/expired token, or no unambiguous sole upstream to relay → refuse.
+		// Unknown/expired token, or no upstream to relay (the link's connection is gone
+		// or disabled; a link without one and no sole connection) → refuse.
 		if (!share || !shareTarget) {
 			reject(socket, 401, 'Unauthorized', clientIp);
 			return;
@@ -281,6 +293,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			recheckSocket(clientWs, async () => {
 				const now = await shareTokenDevice(shareTokenParam);
 				if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
+				// The link's connection disabled, removed, re-pointed or given a new token:
+				// the open backend socket belongs to the old one.
+				if (!sameUpstream(relayTarget, await resolveShareRelay(now.serverId))) {
+					return { code: 1012, reason: 'Upstream changed' };
+				}
 				viewToMs = now.viewTo ? now.viewTo.getTime() : undefined;
 				viewFromMs = now.viewFrom.getTime();
 				return null;
