@@ -35,29 +35,29 @@
 	// it is the actionable one. none = the row is OIDC-only, so no data-source dot applies.
 	type Status = { level: 'ok' | 'warn' | 'err' | 'off' | 'none'; label: string; detail?: string };
 	function statusOf(c: ConnView): Status {
-		if (!c.apiUrl) return { level: 'none', label: 'not a data source' };
+		if (!c.apiUrl) return { level: 'none', label: 'Login only' };
 		if (c.lastAuthError)
 			return {
 				level: 'err',
-				label: 'token rejected (401)',
+				label: 'Token rejected',
 				detail: `since ${ago(c.lastAuthError)}`
 			};
-		if (c.enabled && !c.hasServiceToken) return { level: 'warn', label: 'enabled but no token' };
+		if (c.enabled && !c.hasServiceToken) return { level: 'warn', label: 'No token' };
 		const left = daysLeft(c.tokenExpiresAt);
 		if (left !== null && left <= 0)
-			return { level: 'err', label: 'token expired', detail: day(c.tokenExpiresAt!) };
+			return { level: 'err', label: 'Token expired', detail: day(c.tokenExpiresAt!) };
 		if (left !== null && left <= TOKEN_WARN_DAYS)
 			return {
 				level: 'warn',
-				label: `token expires in ${left} day${left === 1 ? '' : 's'}`,
+				label: `Token expires in ${left} day${left === 1 ? '' : 's'}`,
 				detail: day(c.tokenExpiresAt!)
 			};
-		if (!c.enabled) return { level: 'off', label: 'disabled' };
+		if (!c.enabled) return { level: 'off', label: 'Off' };
 		const reach = c.deviceCount
 			? `${c.deviceCount} device${c.deviceCount === 1 ? '' : 's'}`
 			: 'no devices yet';
 		const fresh = c.lastFixtime ? `last fix ${ago(c.lastFixtime)}` : 'no data yet';
-		return { level: 'ok', label: 'healthy', detail: `${reach} · ${fresh}` };
+		return { level: 'ok', label: 'Working', detail: `${reach} · ${fresh}` };
 	}
 
 	type Draft = {
@@ -156,17 +156,18 @@
 </svelte:head>
 
 <div class="settings-content page">
-	<header>
-		<h1>Connections</h1>
-		<p class="sub">
-			Traccar servers KalaMaps loads positions from and signs people in through.
-			<span class="internal"
-				>One row can be a data source, an OIDC identity provider, or both. The loader reads the
-				data-source token; the login page reads the OIDC config. Secrets are write-only: a blank
-				secret field keeps the stored value.</span
-			>
-		</p>
-	</header>
+	<div class="ch">
+		<h3>Connections</h3>
+		<span class="admin-chip"><span class="material-icons">lock</span>Admin</span>
+	</div>
+	<p class="ch-sub">
+		Traccar servers KalaMaps loads positions from and signs people in through.
+		<span class="internal"
+			>One row can be a data source, an OIDC identity provider, or both. The loader reads the
+			data-source token; the login page reads the OIDC config. Secrets are write-only: a blank
+			secret field keeps the stored value.</span
+		>
+	</p>
 
 	{#each data.duplicates as d (d.serverA + d.serverB)}
 		<p class="msg err">
@@ -244,8 +245,8 @@
 		<p class="msg ok">
 			{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
 			'all'
-				? 'full history'
-				: `the last ${form.windowDays} days`}{form.h3Applied ? ', statistics on' : ''}.
+				? 'Everything'
+				: `Last ${form.windowDays} days`}{form.h3Applied ? ', statistics on' : ''}.
 		</p>
 	{/if}
 
@@ -258,11 +259,18 @@
 			<div class="row" class:err={st.level === 'err'}>
 				<span class="dot {st.level}" title={st.label}></span>
 				<div class="ident">
-					<span class="slug">{c.serverId}</span>
-					{#if c.name}<span class="name">{c.name}</span>{/if}
+					<span class="name">{c.name || c.serverId}</span>
+					{#if c.name}<span class="slug internal">{c.serverId}</span>{/if}
 				</div>
 				<div class="meta">
-					<div class="roles">
+					<div class="uses">
+						{#if c.apiUrl}<span class:off={!c.enabled}>Positions{c.enabled ? '' : ' off'}</span
+							>{/if}
+						{#if c.oidcIssuer}<span class:off={!c.oidcEnabled}
+								>Login{c.oidcEnabled ? '' : ' off'}</span
+							>{/if}
+					</div>
+					<div class="roles internal">
 						{#if c.apiUrl}
 							<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
 						{/if}
@@ -273,8 +281,7 @@
 						{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
 					</div>
 					<div class="status {st.level}">
-						{st.label}{#if st.detail}
-							· {st.detail}{/if}
+						{st.label}{#if st.detail}{` · ${st.detail}`}{/if}
 					</div>
 					{#if tokenNeedsRenewal(c)}
 						<div class="remedy">
@@ -327,7 +334,7 @@
 		</div>
 	{:else}
 		<section class="editor">
-			<h2>{editing ? `Edit “${draft.serverId}”` : 'Add connection'}</h2>
+			<h2>{editing ? `Edit “${draft.name || draft.serverId}”` : 'Add connection'}</h2>
 			<form
 				method="POST"
 				action="?/save"
@@ -351,21 +358,6 @@
 				}}
 			>
 				<label>
-					<span>Server hash</span>
-					<input
-						name="serverId"
-						bind:value={draft.serverId}
-						readonly={editing}
-						autocomplete="off"
-					/>
-					{#if !editing}
-						<small class="hint"
-							>Generated automatically — the internal id for this connection. Edit only if you have
-							a reason to.</small
-						>
-					{/if}
-				</label>
-				<label>
 					<span>Name</span>
 					<input
 						name="name"
@@ -376,22 +368,13 @@
 				</label>
 
 				<fieldset>
-					<legend>Data source (Traccar REST)</legend>
+					<legend>Positions</legend>
 					<label>
-						<span>API URL</span>
+						<span>Traccar address</span>
 						<input
 							name="apiUrl"
 							bind:value={draft.apiUrl}
 							placeholder="http://traccar_server:8082/api"
-							autocomplete="off"
-						/>
-					</label>
-					<label>
-						<span>Internal base</span>
-						<input
-							name="internalBase"
-							bind:value={draft.internalBase}
-							placeholder="container-to-container host (optional)"
 							autocomplete="off"
 						/>
 					</label>
@@ -415,12 +398,12 @@
 					{#if tokenTest}<TokenTestResult test={tokenTest} />{/if}
 					<label class="check">
 						<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
-						<span>Enabled — the loader fetches positions from this server</span>
+						<span>Load positions from this server</span>
 					</label>
 				</fieldset>
 
 				<fieldset>
-					<legend>Identity provider (OIDC)</legend>
+					<legend>Login through Traccar</legend>
 					<label>
 						<span>Issuer</span>
 						<input
@@ -454,9 +437,33 @@
 					</label>
 					<label class="check">
 						<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
-						<span>Enabled — show the OIDC login button</span>
+						<span>Show the Traccar login button</span>
 					</label>
 				</fieldset>
+
+				<!-- Closed by default; its fields are submitted with the form all the same. -->
+				<details class="advanced">
+					<summary>Advanced</summary>
+					<label>
+						<span>Server hash</span>
+						<input
+							name="serverId"
+							bind:value={draft.serverId}
+							readonly={editing}
+							autocomplete="off"
+						/>
+						{#if !editing}<small class="hint">Internal id, generated automatically.</small>{/if}
+					</label>
+					<label>
+						<span>Internal base</span>
+						<input
+							name="internalBase"
+							bind:value={draft.internalBase}
+							placeholder="container-to-container address (optional)"
+							autocomplete="off"
+						/>
+					</label>
+				</details>
 
 				<div class="formacts">
 					<button type="submit" class="primary"
@@ -471,15 +478,6 @@
 
 <style>
 	/* Width, centring and edge padding come from .settings-content (settings.css). */
-	h1 {
-		margin: 0 0 0.25rem;
-	}
-	.sub {
-		margin: 0 0 1rem;
-		opacity: 0.75;
-		font-size: 0.9rem;
-		line-height: 1.4;
-	}
 	.msg {
 		padding: 0.5rem 0.75rem;
 		border-radius: 6px;
@@ -614,13 +612,25 @@
 		flex-direction: column;
 		min-width: 9rem;
 	}
-	.slug {
-		font-family: monospace;
+	.name {
 		font-weight: 600;
 	}
-	.name {
+	.slug {
+		font-family: monospace;
 		font-size: 0.8rem;
 		opacity: 0.7;
+	}
+	.uses {
+		display: flex;
+		gap: 0.75rem;
+		font-size: 0.85rem;
+	}
+	.uses .off {
+		opacity: 0.55;
+	}
+	/* With internal names the tags below say the same. */
+	:global(.settings-shell.show-internals) .uses {
+		display: none;
 	}
 	.roles {
 		display: flex;
@@ -725,6 +735,19 @@
 	}
 	input[readonly] {
 		opacity: 0.6;
+	}
+	.advanced {
+		margin: 0.75rem 0;
+		padding: 0.5rem 1rem;
+		border: 1px solid rgba(128, 128, 128, 0.25);
+		border-radius: 8px;
+	}
+	.advanced summary {
+		cursor: pointer;
+		font-size: 0.8rem;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		opacity: 0.7;
 	}
 	.formacts {
 		display: flex;
