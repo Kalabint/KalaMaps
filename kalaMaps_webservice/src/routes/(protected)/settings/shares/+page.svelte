@@ -4,6 +4,7 @@
 	import { enhance } from '$app/forms';
 	import { confirmSubmit } from '$lib/utils/forms';
 	import { deviceRefKey } from '$lib/deviceRef';
+	import { searchDevices } from '$lib/utils/deviceSearch';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -81,6 +82,53 @@
 	// 'date' = a specific expiry date (reveals the datetime field).
 	let validity = '604800';
 
+	// The device choice of the create form: the map's device search (name or
+	// identifier) over every server's devices. The pick is posted as "serverId:deviceId";
+	// the search box itself is required and stays invalid until a device is picked, so
+	// the form cannot be sent without one.
+	type Dev = PageData['devices'][number];
+	const devKey = (d: Dev) => deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+	let devQuery = '';
+	let picked: Dev | null = null;
+	let devOpen = false;
+	let devActive = 0;
+	let devInput: HTMLInputElement;
+	// With a device picked and its name still in the box, the list offers every device.
+	$: devFound = searchDevices(data.devices, picked && devQuery === picked.name ? '' : devQuery);
+	$: if (devActive >= devFound.length) devActive = Math.max(0, devFound.length - 1);
+	$: devInput?.setCustomValidity(picked ? '' : 'Select a device.');
+
+	function pickDevice(d: Dev) {
+		picked = d;
+		devQuery = d.name;
+		devOpen = false;
+	}
+	function onDevInput() {
+		// Typing again drops the earlier pick until a device is chosen.
+		if (picked && devQuery !== picked.name) picked = null;
+		devOpen = true;
+		devActive = 0;
+	}
+	function onDevKey(e: KeyboardEvent) {
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			if (!devOpen) {
+				devOpen = true;
+				return;
+			}
+			const n = devFound.length;
+			if (n) devActive = (devActive + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+			document.getElementById(`dev-opt-${devActive}`)?.scrollIntoView({ block: 'nearest' });
+		} else if (e.key === 'Enter' && devOpen) {
+			// Enter picks the highlighted device instead of sending the form.
+			e.preventDefault();
+			if (devFound[devActive]) pickDevice(devFound[devActive]);
+		} else if (e.key === 'Escape' && devOpen) {
+			e.preventDefault();
+			devOpen = false;
+		}
+	}
+
 	// "Active only": a client-side view of the list, off by default.
 	let activeOnly = false;
 	$: shown = activeOnly ? data.shares.filter((s) => statusOf(s) === 'active') : data.shares;
@@ -139,24 +187,69 @@
 			use:enhance={(input) => {
 				// The picked wall-clock times become instants here, in the browser's zone.
 				windowToIso(input);
-				return async ({ update }) => {
+				return async ({ result, update }) => {
 					await update();
 					setFrom(new Date());
+					if (result.type === 'success') {
+						picked = null;
+						devQuery = '';
+					}
 				};
 			}}
 		>
 			<div class="field-row">
-				<label class="fld">
-					<span>Device</span>
-					<select name="device" required>
-						<option value="" disabled selected>– select device –</option>
-						{#each data.devices as d (deviceRefKey({ serverId: d.serverId, deviceId: d.id }))}
-							<option value={deviceRefKey({ serverId: d.serverId, deviceId: d.id })}
-								>{d.name} (#{d.id}){data.multiServer ? ` – ${serverLabel(d.serverId)}` : ''}</option
-							>
-						{/each}
-					</select>
-				</label>
+				<div class="fld dev-fld">
+					<label for="share-device">Device</label>
+					<div class="dev-pick">
+						<div class="dev-search">
+							<span class="material-icons" aria-hidden="true">search</span>
+							<input
+								id="share-device"
+								bind:this={devInput}
+								type="search"
+								placeholder="Search devices"
+								autocomplete="off"
+								required
+								role="combobox"
+								aria-autocomplete="list"
+								aria-expanded={devOpen}
+								aria-controls="share-device-list"
+								aria-activedescendant={devOpen && devFound.length
+									? `dev-opt-${devActive}`
+									: undefined}
+								bind:value={devQuery}
+								on:input={onDevInput}
+								on:focus={() => (devOpen = true)}
+								on:click={() => (devOpen = true)}
+								on:blur={() => (devOpen = false)}
+								on:keydown={onDevKey}
+							/>
+						</div>
+						<input type="hidden" name="device" value={picked ? devKey(picked) : ''} />
+						{#if devOpen}
+							<ul id="share-device-list" class="dev-list km-scroll" role="listbox">
+								{#each devFound as d, i (devKey(d))}
+									<!-- Picked on mousedown so the search box keeps its focus. -->
+									<li
+										id="dev-opt-{i}"
+										role="option"
+										aria-selected={picked !== null && devKey(picked) === devKey(d)}
+										class:active={i === devActive}
+										on:mousedown|preventDefault={() => pickDevice(d)}
+									>
+										<span class="opt-name">{d.name}</span>
+										<span class="dev-id internal">#{d.id}</span>
+										{#if d.uniqueId}<span class="opt-uid">{d.uniqueId}</span>{/if}
+										{#if data.multiServer}<span class="opt-server">{serverLabel(d.serverId)}</span
+											>{/if}
+									</li>
+								{:else}
+									<li class="opt-none" role="presentation">No device found.</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				</div>
 				<label class="fld">
 					<span>From</span>
 					<input name="viewFrom" type="datetime-local" required bind:value={viewFrom} />
@@ -273,10 +366,8 @@
 					{#each shown as s (s.tokenHash)}
 						<tr class:expired-row={s.expired && !s.revoked} class:revoked-row={s.revoked}>
 							<td>
-								{#if s.deviceName}
-									<span class="dev-name">{s.deviceName}</span>
-								{/if}
-								<span class="dev-id">#{s.deviceId}</span>
+								<span class="dev-name">{s.deviceName ?? 'Unknown device'}</span>
+								<span class="dev-id internal">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
 								{#if data.multiServer && s.serverId}
 									<span class="dev-server">{serverLabel(s.serverId)}</span>
@@ -503,6 +594,94 @@
 		color: var(--km-text-dim);
 	}
 
+	.fld > label {
+		color: var(--km-text-dim);
+	}
+
+	/* ===== Device choice: the Devices page's search, with a list under it ===== */
+	.dev-fld {
+		flex: 1 1 18rem;
+		min-width: 14rem;
+	}
+	.dev-pick {
+		position: relative;
+	}
+	.dev-search {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0 0.625rem;
+		border: 1px solid var(--km-border);
+		border-radius: 0.25rem;
+		background: var(--km-surface-sunk);
+	}
+	.dev-search:focus-within {
+		border-color: var(--km-accent);
+	}
+	.dev-search .material-icons {
+		font-size: 18px;
+		color: var(--km-text-dim);
+	}
+	.fld .dev-search input {
+		flex: 1;
+		min-width: 0;
+		padding: 0.5rem 0;
+		border: none;
+		outline: none;
+		background: transparent;
+		font-size: 0.875rem;
+		color: var(--km-text-strong);
+	}
+	.dev-search input::placeholder {
+		color: var(--km-text-dim);
+	}
+	.dev-list {
+		position: absolute;
+		z-index: 20;
+		top: calc(100% + 2px);
+		left: 0;
+		right: 0;
+		max-height: 16rem;
+		overflow-y: auto;
+		margin: 0;
+		padding: 0.25rem 0;
+		list-style: none;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border);
+		border-radius: 0.25rem;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+	}
+	.dev-list li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.15rem 0.6rem;
+		padding: 0.45rem 0.625rem;
+		font-size: 0.875rem;
+		color: var(--km-text-strong);
+		cursor: pointer;
+	}
+	.dev-list li.active {
+		background: var(--km-surface-raised);
+	}
+	.dev-list li[aria-selected='true'] .opt-name {
+		color: var(--km-accent);
+	}
+	.dev-list .opt-uid {
+		font-family: var(--km-mono, ui-monospace, monospace);
+		font-size: 11px;
+		color: var(--km-text-dim);
+	}
+	.dev-list .opt-server {
+		margin-left: auto;
+		font-size: 0.78rem;
+		color: var(--km-text-dim);
+	}
+	.dev-list .opt-none {
+		color: var(--km-text-dim);
+		cursor: default;
+	}
+
 	.fld > span em {
 		color: var(--km-text-muted);
 		font-style: normal;
@@ -681,7 +860,9 @@
 		color: var(--km-text-strong);
 	}
 
+	/* The gap sits on the id, so a hidden id leaves no indent before the status. */
 	.dev-id {
+		margin-right: 0.35rem;
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 0.78rem;
 		color: var(--km-text-dim);
@@ -810,7 +991,6 @@
 
 	.tag {
 		display: inline-block;
-		margin-left: 0.35rem;
 		font-size: 0.7rem;
 		padding: 0.1rem 0.45rem;
 		border-radius: 999px;
