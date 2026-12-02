@@ -14,7 +14,7 @@ import { parseDeviceRefKey } from '$lib/deviceRef';
  * when expires_at is NULL), status (active/revoked), visit stats and the copyable
  * /tripshare/<token> link (the raw token is stored on the row for exactly this — an
  * intentional tradeoff). Can mint a new link, soft-revoke one, and
- * reactivate a revoked one. The admin session IS the authorization here (no Traccar
+ * reactivate a revoked one, and delete one that is revoked or expired. The admin session IS the authorization here (no Traccar
  * bearer — that gate is only for the machine API).
  */
 
@@ -216,6 +216,35 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
 		return { reactivated: true };
+	},
+
+	// Remove a link for good. Only one that no longer works (revoked or expired): an
+	// active link is revoked first, so a working link is never deleted by one click.
+	delete: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { deleteError: 'Missing token reference' });
+		const r = await kmQuery<{ device_id: string; server_id: string | null }>(
+			`DELETE FROM km_share_tokens
+			  WHERE token_hash = $1
+			    AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= now()))
+			 RETURNING device_id, server_id`,
+			[tokenHash]
+		);
+		if (r.rowCount === 0) {
+			const exists = await kmQuery('SELECT 1 FROM km_share_tokens WHERE token_hash = $1', [
+				tokenHash
+			]);
+			return exists.rowCount
+				? fail(409, { deleteError: 'Revoke the link first.' })
+				: fail(404, { deleteError: 'Share link not found' });
+		}
+		await audit(admin, 'share.delete', `device:${r.rows[0].device_id}`, {
+			token_hash_prefix: tokenHash.slice(0, 12),
+			serverId: r.rows[0].server_id
+		});
+		return { deleted: true };
 	},
 
 	// Change an existing link's validity in place (same token/URL): a preset ttl

@@ -81,6 +81,10 @@
 	// 'date' = a specific expiry date (reveals the datetime field).
 	let validity = '604800';
 
+	// "Active only": a client-side view of the list, off by default.
+	let activeOnly = false;
+	$: shown = activeOnly ? data.shares.filter((s) => statusOf(s) === 'active') : data.shares;
+
 	// Per-item "copied" flash, keyed by tokenHash (or 'new' for the fresh link).
 	let copied: string | null = null;
 	async function copyText(text: string | null | undefined, key: string) {
@@ -221,10 +225,34 @@
 	{#if form && 'validitySet' in form && form.validitySet}
 		<p class="form-ok">Validity updated.</p>
 	{/if}
+	{#if form && 'deleteError' in form && form.deleteError}
+		<p class="form-error">{form.deleteError}</p>
+	{/if}
+	{#if form && 'deleted' in form && form.deleted}
+		<p class="form-ok">Link deleted.</p>
+	{/if}
 
 	{#if data.shares.length === 0}
 		<p class="empty">No share links issued yet.</p>
 	{:else}
+		<div class="list-head">
+			<label class="only-active">
+				<span class="toggle sm">
+					<input type="checkbox" bind:checked={activeOnly} />
+					<span class="track"></span><span class="thumb"></span>
+				</span>
+				Active only
+			</label>
+			<span class="list-count"
+				>{activeOnly ? `${shown.length} of ` : ''}{data.shares.length} link{data.shares.length === 1
+					? ''
+					: 's'}</span
+			>
+		</div>
+	{/if}
+	{#if data.shares.length > 0 && shown.length === 0}
+		<p class="empty">No active links.</p>
+	{:else if data.shares.length > 0}
 		<!-- Five columns, not seven: the status tag rides in the device cell, the last
 		     visit is a tooltip on the visit count, and the link is a Copy/Open pair
 		     rather than a 280px URL. The full URL is still one click away (Open) and one
@@ -242,7 +270,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each data.shares as s (s.tokenHash)}
+					{#each shown as s (s.tokenHash)}
 						<tr class:expired-row={s.expired && !s.revoked} class:revoked-row={s.revoked}>
 							<td>
 								{#if s.deviceName}
@@ -379,6 +407,18 @@
 										>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn danger">Revoke</button>
+										</form>
+									{/if}
+									{#if statusOf(s) !== 'active'}
+										<form
+											method="POST"
+											action="?/delete"
+											use:enhance={confirmSubmit(
+												'Delete this share link for good? This cannot be undone.'
+											)}
+										>
+											<input type="hidden" name="tokenHash" value={s.tokenHash} />
+											<button type="submit" class="abtn danger">Delete</button>
 										</form>
 									{/if}
 								</div>
@@ -566,6 +606,34 @@
 		color: #8d8;
 		font-size: 0.875rem;
 		margin: 0 0 1rem;
+	}
+
+	/* ===== List filter: the Devices page's search line ===== */
+	.list-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		margin-bottom: 0.75rem;
+		font-size: 0.8125rem;
+		color: var(--km-text-dim);
+	}
+
+	.only-active {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		color: var(--km-text-strong);
+		cursor: pointer;
+	}
+
+	.only-active input:focus-visible + .track {
+		outline: 1px solid var(--km-accent);
+		outline-offset: 2px;
+	}
+
+	.list-count {
+		font-variant-numeric: tabular-nums;
 	}
 
 	/* ===== Table ===== */
