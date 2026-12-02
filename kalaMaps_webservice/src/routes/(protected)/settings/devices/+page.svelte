@@ -301,7 +301,7 @@
 							><span class="gname">History</span><span class="gdef">what is loaded</span></th
 						>
 						<th class="gate-th"
-							><span class="gname">Progress</span><span class="gdef">loaded / processed</span></th
+							><span class="gname">Progress</span><span class="gdef">loaded / on the map</span></th
 						>
 						<th class="gate-th">
 							<span class="gname">Statistics</span><span class="gdef"

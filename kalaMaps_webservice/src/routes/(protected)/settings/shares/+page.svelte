@@ -156,7 +156,7 @@
 		<h3>Share links</h3>
 	</div>
 	<p class="ch-sub">
-		Read-only access to the track of one device for a time window. A revoked link can be
+		A link shows one device on its own map for a time window, without a login. A revoked link can be
 		reactivated.
 	</p>
 

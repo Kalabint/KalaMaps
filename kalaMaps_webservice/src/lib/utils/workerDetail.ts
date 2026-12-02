@@ -49,7 +49,7 @@ const PLAIN: Record<string, { label: string; value: (v: unknown) => string }> = 
 	tick_s: { label: 'Interval', value: seconds },
 	sources: { label: 'Connections', value: count },
 	current_job: { label: 'Current job', value: job },
-	enabled: { label: 'Track processing', value: plainValue },
+	enabled: { label: 'Pruning', value: plainValue },
 	h3_mode: { label: 'Statistics detail', value: plainValue },
 	h3_enabled_devices: { label: 'Devices taking part', value: count },
 	latest_h3: { label: 'Statistics up to', value: dateTime }

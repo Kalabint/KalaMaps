@@ -34,8 +34,8 @@
 	}
 	/** What each service's output table holds; the table name is the internal name. */
 	const TABLE_TITLE: Record<string, string> = {
-		km_positions: 'Raw positions',
-		km_pruned: 'Tracks',
+		km_positions: 'Loaded positions',
+		km_pruned: 'Map positions',
 		km_h3_agg: 'Statistics'
 	};
 	let worker: WorkerInfo | null = null;
@@ -138,7 +138,7 @@
 			if (
 				!confirm(
 					'Rebuild the statistics? The traffic statistics of all devices are deleted and built ' +
-						'again from the tracks. This runs long.'
+						'again from the map positions. This runs long.'
 				)
 			)
 				return;
@@ -189,9 +189,9 @@
 
 	/** What the worker does, in one plain line; SVC_SUB is the technical text beside it. */
 	const SVC_PLAIN: Record<string, string> = {
-		loader: 'Fetches new positions from Traccar and keeps the raw position buffer.',
-		pruner: 'Turns loaded positions into the tracks the map draws at each zoom level.',
-		fuposta: 'Builds the traffic statistics (h3) from the tracks of devices that take part.'
+		loader: 'Fetches new positions from Traccar and stores them.',
+		pruner: 'Picks from the loaded positions the ones the map draws at each zoom level.',
+		fuposta: 'Builds the traffic statistics (h3) from the map positions of devices that take part.'
 	};
 	/** A job's plain title and what it does; the kind and KIND_DESC are the internal texts. */
 	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
@@ -202,24 +202,25 @@
 				'without an end date up to now, without devices every device whose history is on.'
 		},
 		'pruner.run': {
-			title: 'Process new positions',
-			help: 'Runs by itself at every interval while track processing is on.'
+			title: 'Prune new positions',
+			help: 'Runs by itself at every interval while pruning is on.'
 		},
 		'pruner.backfill': {
-			title: 'Reprocess a range',
+			title: 'Prune a range again',
 			help:
-				'Processes the tracks again, in place. Without a date it starts at the first position, ' +
-				'without devices it takes all of them.'
+				'Replaces the map positions step by step, newest first. Without a date it starts at the ' +
+				'first position, without devices it takes all of them.'
 		},
 		'pruner.rebuild': {
-			title: 'Rebuild all tracks',
+			title: 'Rebuild the map positions',
 			help:
-				'Deletes the processed tracks and builds them again from the raw positions: from the ' +
-				'date on, or from the beginning without one; without devices, for all of them. Runs long.'
+				'Deletes the map positions and prunes the loaded positions again: from the date on, or ' +
+				'from the beginning without one; without devices, for all of them. What lies before ' +
+				'the date or is no longer loaded is gone from the map. Runs long.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
-			help: 'Deletes the traffic statistics and builds them again from the tracks. Runs long.'
+			help: 'Deletes the traffic statistics and builds them again from the map positions. Runs long.'
 		}
 	};
 
@@ -647,8 +648,8 @@
 			<div class="notice">
 				<span class="material-icons">info</span>
 				<span>
-					Changes apply from the next processing run. Run “Rebuild all tracks” afterwards: tracks
-					processed before the change keep the old tiers.
+					Changes apply from the next run. Run “Rebuild the map positions” afterwards: positions
+					pruned before the change keep the old tiers.
 				</span>
 			</div>
 			<div class="notice internal">

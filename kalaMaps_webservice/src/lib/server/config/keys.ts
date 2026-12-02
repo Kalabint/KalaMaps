@@ -45,8 +45,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		// data-source row (api_url + service_token) exists — configured in the
 		// server-manager UI, not a settings toggle.
 		key: 'loader.retention_enabled',
-		label: 'Limit raw positions of full-history devices',
-		help: 'Deletes raw positions older than the limit below once they are in the track archive. Devices on “Last N days” are trimmed regardless.',
+		label: 'Limit loaded positions of full-history devices',
+		help: 'Deletes loaded positions older than the limit below once the map has its own. Devices on “Last N days” are trimmed regardless.',
 		type: 'boolean',
 		default: false,
 		description:
@@ -112,8 +112,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.retention_days',
-		label: 'Raw position limit',
-		help: 'Days of raw positions kept for full-history devices while the limit above is on.',
+		label: 'Loaded position limit',
+		help: 'Days of loaded positions kept for full-history devices while the limit above is on.',
 		type: 'number',
 		default: 365,
 		min: 1,
@@ -124,8 +124,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'pruner.enabled',
-		label: 'Track processing',
-		help: "Off: new positions are loaded but not processed into the map's tracks.",
+		label: 'Pruning',
+		help: "Off: new positions are loaded but not added to the map's history.",
 		type: 'boolean',
 		default: true,
 		description: 'Worker idles (heartbeats only) when false.',
@@ -133,8 +133,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'pruner.tick_seconds',
-		label: 'Process tracks every',
-		help: 'Seconds between two processing runs.',
+		label: 'Prune every',
+		help: 'Seconds between two runs.',
 		type: 'number',
 		default: 60,
 		min: 5,

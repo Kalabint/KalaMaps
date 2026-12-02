@@ -32,7 +32,7 @@ describe('detailRows', () => {
 			{ key: 'tick_s', label: 'Interval', value: '60 s' },
 			{ key: 'sources', label: 'Connections', value: 'none' },
 			{ key: 'current_job', label: 'Current job', value: 'none' },
-			{ key: 'enabled', label: 'Track processing', value: 'on' }
+			{ key: 'enabled', label: 'Pruning', value: 'on' }
 		]);
 		expect(detailRows({ current_job: 42, sources: 2 })).toEqual([
 			{ key: 'current_job', label: 'Current job', value: '#42' },
