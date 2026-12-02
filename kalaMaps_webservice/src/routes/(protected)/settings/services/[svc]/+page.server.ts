@@ -4,6 +4,7 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import { listSettings, SETTINGS_REGISTRY } from '$lib/server/settings';
 import { listTiers, defaultTiers } from '$lib/server/tiers';
 import { listJobs, KNOWN_KINDS } from '$lib/server/jobs';
+import { listDevices, serverNames } from '$lib/server/devices';
 
 const SERVICES = ['loader', 'pruner', 'fuposta'];
 
@@ -23,9 +24,13 @@ export const load = async (event: RequestEvent) => {
 		.filter(([, v]) => v.service === svc)
 		.map(([k]) => ({ kind: k }));
 
-	const [overrides, activeJobs] = await Promise.all([
+	// The loader and pruner jobs can be limited to devices: their choice lists them.
+	const withDevices = svc === 'loader' || svc === 'pruner';
+	const [overrides, activeJobs, devices, names] = await Promise.all([
 		listSettings(svc + '.'),
-		listJobs({ limit: 100 })
+		listJobs({ limit: 100 }),
+		withDevices ? listDevices() : Promise.resolve([]),
+		withDevices ? serverNames() : Promise.resolve({} as Record<string, string>)
 	]);
 
 	return {
@@ -41,6 +46,13 @@ export const load = async (event: RequestEvent) => {
 		activeJobs: activeJobs.filter(
 			(j) => j.kind.startsWith(svc + '.') && (j.status === 'queued' || j.status === 'running')
 		),
+		devices: devices.map((d) => ({
+			serverId: d.serverId,
+			id: d.id,
+			name: d.name,
+			disabled: d.disabled
+		})),
+		serverNames: names,
 		tiers: svc === 'pruner' ? await listTiers() : [],
 		tierDefaults: svc === 'pruner' ? defaultTiers() : []
 	};

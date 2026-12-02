@@ -3,6 +3,14 @@
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import { onMount } from 'svelte';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
+	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import {
+		deviceChoices,
+		deviceCount,
+		fetchParams,
+		prunerParams,
+		rebuildConfirmText
+	} from '$lib/utils/jobInputs';
 
 	export let data;
 
@@ -93,53 +101,31 @@
 	function runningJob(kind: string) {
 		return data.activeJobs.find((j: { kind: string }) => j.kind === kind);
 	}
+	// Job inputs: days from native date fields, devices by number (see jobInputs).
+	let fetchFrom = '';
+	let fetchTo = '';
+	let fetchDevices: number[] = [];
 	let backfillFrom = '';
-	let backfillDevices = '';
+	let backfillDevices: number[] = [];
 	let rebuildFrom = '';
-	let rebuildDevices = '';
+	let rebuildDevices: number[] = [];
+	$: choices = deviceChoices(data.devices, data.serverNames);
 
-	// The worker does epoch arithmetic on from_fixtime — accept an ISO date or
-	// raw epoch seconds here and always send a number.
-	function parseFixtime(s: string): number | undefined {
-		const t = s.trim();
-		if (!t) return undefined;
-		const n = Number(t);
-		if (!isNaN(n) && n > 1e9) return n;
-		const ms = Date.parse(t);
-		return isNaN(ms) ? undefined : ms / 1000;
-	}
-	function parseDeviceIds(s: string): number[] {
-		return s
-			.replace(/[[\]]/g, '')
-			.split(',')
-			.map((x) => parseInt(x.trim()))
-			.filter((n) => !isNaN(n));
-	}
-	function rangeParams(from: string, devices: string): Record<string, unknown> {
-		const p: Record<string, unknown> = {};
-		const ts = parseFixtime(from);
-		if (ts !== undefined) p.from_fixtime = ts;
-		const ids = parseDeviceIds(devices);
-		if (ids.length) p.device_ids = ids;
-		return p;
-	}
-
-	function jobParams(kind: string): Record<string, unknown> {
-		if (kind === 'pruner.backfill') return rangeParams(backfillFrom, backfillDevices);
-		if (kind === 'pruner.rebuild') return rangeParams(rebuildFrom, rebuildDevices);
-		return {};
+	function jobParams(kind: string): { params: Record<string, unknown> } | { error: string } {
+		if (kind === 'loader.fetch') return fetchParams(fetchFrom, fetchTo, fetchDevices);
+		if (kind === 'pruner.backfill') return { params: prunerParams(backfillFrom, backfillDevices) };
+		if (kind === 'pruner.rebuild') return { params: prunerParams(rebuildFrom, rebuildDevices) };
+		return { params: {} };
 	}
 
 	async function queueJob(kind: string) {
+		const p = jobParams(kind);
+		if ('error' in p) {
+			errorMsg = p.error;
+			return;
+		}
 		if (kind === 'pruner.rebuild') {
-			const scope = parseDeviceIds(rebuildDevices).length ? 'the selected devices' : 'all devices';
-			if (
-				!confirm(
-					`Rebuild the tracks of ${scope}? The processed tracks are deleted and built again from ` +
-						`${rebuildFrom.trim() || 'the beginning of history'}. This runs long.`
-				)
-			)
-				return;
+			if (!confirm(rebuildConfirmText(rebuildFrom, deviceCount(choices, rebuildDevices)))) return;
 		}
 		if (kind === 'fuposta.rebuild') {
 			if (
@@ -150,7 +136,7 @@
 			)
 				return;
 		}
-		await api('POST', '/api/jobs', { kind, params: jobParams(kind) });
+		await api('POST', '/api/jobs', { kind, params: p.params });
 	}
 
 	// ---- tiers (pruner only) ----
@@ -204,7 +190,9 @@
 	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
 		'loader.fetch': {
 			title: 'Fetch positions',
-			help: 'Loads a range of positions from Traccar again.'
+			help:
+				'Loads positions from Traccar again. Without a start date it takes the last 365 days, ' +
+				'without an end date up to now, without devices every device whose history is on.'
 		},
 		'pruner.run': {
 			title: 'Process new positions',
@@ -212,11 +200,15 @@
 		},
 		'pruner.backfill': {
 			title: 'Reprocess a range',
-			help: 'Processes the tracks of a period or of some devices again, in place.'
+			help:
+				'Processes the tracks again, in place. Without a date it starts at the first position, ' +
+				'without devices it takes all of them.'
 		},
 		'pruner.rebuild': {
 			title: 'Rebuild all tracks',
-			help: 'Deletes the processed tracks and builds them again from the raw positions. Runs long.'
+			help:
+				'Deletes the processed tracks and builds them again from the raw positions: from the ' +
+				'date on, or from the beginning without one; without devices, for all of them. Runs long.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
@@ -417,31 +409,71 @@
 					{#if KIND_PLAIN[k.kind] && KIND_DESC[k.kind]}
 						<div class="act-desc internal">{KIND_DESC[k.kind]}</div>
 					{/if}
-					{#if k.kind === 'pruner.backfill'}
+					{#if k.kind === 'loader.fetch'}
 						<div class="act-params">
-							<input
-								class="paramctl"
-								bind:value={backfillFrom}
-								placeholder="from_fixtime — e.g. 2026-05-01T00:00Z"
-							/>
-							<input
-								class="paramctl"
-								bind:value={backfillDevices}
-								placeholder="device_ids — e.g. 12, 47"
-							/>
+							<label class="pdate"
+								><span>From</span><input
+									class="paramctl"
+									type="date"
+									bind:value={fetchFrom}
+									max={fetchTo || undefined}
+								/></label
+							>
+							<label class="pdate"
+								><span>To</span><input
+									class="paramctl"
+									type="date"
+									bind:value={fetchTo}
+									min={fetchFrom || undefined}
+								/></label
+							>
+							<div class="pdevices">
+								<span>Devices</span>
+								<DeviceMultiSelect
+									devices={choices}
+									name="fetchDevices"
+									placeholder="All devices — click to choose"
+									on:change={(e) => (fetchDevices = e.detail)}
+								/>
+							</div>
+						</div>
+					{:else if k.kind === 'pruner.backfill'}
+						<div class="act-params">
+							<label class="pdate"
+								><span>From</span><input
+									class="paramctl"
+									type="date"
+									bind:value={backfillFrom}
+								/></label
+							>
+							<div class="pdevices">
+								<span>Devices</span>
+								<DeviceMultiSelect
+									devices={choices}
+									name="backfillDevices"
+									placeholder="All devices — click to choose"
+									on:change={(e) => (backfillDevices = e.detail)}
+								/>
+							</div>
 						</div>
 					{:else if k.kind === 'pruner.rebuild'}
 						<div class="act-params">
-							<input
-								class="paramctl"
-								bind:value={rebuildFrom}
-								placeholder="from_fixtime — empty = full history"
-							/>
-							<input
-								class="paramctl"
-								bind:value={rebuildDevices}
-								placeholder="device_ids — empty = ALL devices"
-							/>
+							<label class="pdate"
+								><span>From</span><input
+									class="paramctl"
+									type="date"
+									bind:value={rebuildFrom}
+								/></label
+							>
+							<div class="pdevices">
+								<span>Devices</span>
+								<DeviceMultiSelect
+									devices={choices}
+									name="rebuildDevices"
+									placeholder="All devices — click to choose"
+									on:change={(e) => (rebuildDevices = e.detail)}
+								/>
+							</div>
 						</div>
 					{/if}
 				</div>

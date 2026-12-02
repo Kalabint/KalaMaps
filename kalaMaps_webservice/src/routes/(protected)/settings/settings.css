@@ -667,6 +667,33 @@
 	min-width: 0;
 	flex: 1;
 }
+/* Job inputs: a caption above each date field and the device choice. */
+.act-params .pdate,
+.act-params .pdevices {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	align-self: flex-start;
+	font-size: 11.5px;
+	color: var(--km-text-muted);
+}
+.act-params .pdate .paramctl {
+	flex: none;
+	width: 150px;
+	color-scheme: dark; /* dark native date picker and calendar icon */
+}
+.act-params .pdevices {
+	flex: 1 1 240px;
+	min-width: 0;
+}
+/* The device list opens under the field; long names must not push it past a phone screen. */
+.act-params .pdevices .dms .panel {
+	max-width: min(26rem, calc(100vw - 24px));
+}
+/* A device number shared across servers names every device behind it: let it wrap. */
+.act-params .pdevices .dms .chip {
+	white-space: normal;
+}
 .paramctl:focus {
 	border-color: var(--km-accent);
 	outline: none;

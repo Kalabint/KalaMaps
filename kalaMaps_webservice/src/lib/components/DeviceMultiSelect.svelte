@@ -16,6 +16,8 @@
 	export let selected: number[] = [];
 	export let name = 'deviceIds';
 	export let disabled = false; // admins hold every device, so the picker goes inert
+	// What the empty field says: on a job, no device chosen means all of them.
+	export let placeholder = 'No devices — click to add';
 
 	// The selection lives HERE, in a Set, not in DOM checkbox state. That is the whole
 	// point: form.reset() (and Svelte's property-only value/checked writes, which leave
@@ -126,6 +128,8 @@
 	}
 
 	function unlisten() {
+		// onDestroy also runs in server rendering, where there is no window.
+		if (typeof window === 'undefined') return;
 		window.removeEventListener('click', onDocClick, true);
 		window.removeEventListener('scroll', reposition, true);
 		window.removeEventListener('resize', reposition);
@@ -189,7 +193,7 @@
 		on:keydown={onTriggerKey}
 	>
 		{#if selectedIds.length === 0}
-			<span class="placeholder">No devices — click to add</span>
+			<span class="placeholder">{placeholder}</span>
 		{:else}
 			{#each selectedIds as id (id)}
 				<span class="chip" class:devoff={byId.get(id)?.disabled}>
