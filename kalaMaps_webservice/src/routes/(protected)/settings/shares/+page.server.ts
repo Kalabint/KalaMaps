@@ -169,7 +169,8 @@ export const actions: Actions = {
 	},
 
 	// Change an existing link's validity in place (same token/URL): a preset ttl
-	// sets expires_at = now + ttl; empty = unbegrenzt (NULL).
+	// sets expires_at = now + ttl; 'unlimited' clears it (NULL). Nothing chosen is
+	// refused, so an untouched select cannot make a link unlimited.
 	setValidity: async ({ request, locals }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
@@ -177,7 +178,8 @@ export const actions: Actions = {
 		if (!tokenHash) return fail(400, { validityError: 'Missing token reference' });
 		const ttlRaw = String(form.get('ttlSeconds') ?? '').trim();
 		let expiresAt: Date | null = null;
-		if (ttlRaw) {
+		if (!ttlRaw) return fail(400, { validityError: 'Choose a validity.' });
+		if (ttlRaw !== 'unlimited') {
 			const ttl = Number(ttlRaw);
 			if (!Number.isFinite(ttl) || ttl <= 0)
 				return fail(400, { validityError: 'Validity is not valid.' });

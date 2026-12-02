@@ -211,6 +211,12 @@
 	{#if form && 'windowSet' in form && form.windowSet}
 		<p class="form-ok">Window updated.</p>
 	{/if}
+	{#if form && 'validityError' in form && form.validityError}
+		<p class="form-error">{form.validityError}</p>
+	{/if}
+	{#if form && 'validitySet' in form && form.validitySet}
+		<p class="form-ok">Validity updated.</p>
+	{/if}
 
 	{#if data.shares.length === 0}
 		<p class="empty">No share links issued yet.</p>
@@ -292,8 +298,9 @@
 								{#if editValidity === s.tokenHash}
 									<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
-										<select name="ttlSeconds" aria-label="Change validity">
-											<option value="">unlimited</option>
+										<select name="ttlSeconds" aria-label="Change validity" required>
+											<option value="" disabled selected>– choose –</option>
+											<option value="unlimited">unlimited</option>
 											<option value="86400">1 day</option>
 											<option value="604800">7 days</option>
 											<option value="2592000">30 days</option>
