@@ -35,6 +35,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
+	import { searchDevices } from '$lib/utils/deviceSearch';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
@@ -100,13 +101,8 @@
 
 	type Dev = (typeof devices)[number];
 	// Devices grouped under their server, each group sorted under its display label.
-	$: q = query.trim().toLowerCase();
-	$: shown = q
-		? devices.filter(
-				(d) =>
-					(d.name ?? '').toLowerCase().includes(q) || (d.uniqueId ?? '').toLowerCase().includes(q)
-			)
-		: devices;
+	$: q = query.trim();
+	$: shown = searchDevices(devices, query);
 	// Coverage-off devices have no checkbox to tick, so the master leaves them out.
 	$: tickable = shown.filter((d) => !d.disabled);
 	$: tickableKeys = new Set(tickable.map((d) => deviceRefKey(getDeviceRef(d))));

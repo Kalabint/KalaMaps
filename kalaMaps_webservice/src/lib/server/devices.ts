@@ -19,6 +19,11 @@ export interface KmDevice {
 	 * rows, against this page's 810 ms window query.
 	 */
 	lastFixtime: string | null;
+	/**
+	 * The tracker's identifier in Traccar (km_devices.unique_id), when one is known.
+	 * The device search reads it beside the name, and the map's list shows it.
+	 */
+	uniqueId?: string;
 }
 
 // Coverage is the device's demand: now-all (full
@@ -37,6 +42,7 @@ interface DeviceRow {
 	name: string;
 	disabled: boolean;
 	h3_enabled?: boolean;
+	unique_id?: string | null;
 	coverage_days?: number | null;
 	last_fixtime?: string | Date | null;
 }
@@ -47,6 +53,7 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		id: parseInt(row.device_id),
 		name: row.name,
 		disabled: row.disabled,
+		...(row.unique_id ? { uniqueId: row.unique_id } : {}),
 		lastFixtime:
 			row.last_fixtime === null || row.last_fixtime === undefined
 				? null
@@ -59,14 +66,14 @@ function rowToDevice(row: DeviceRow): KmDevice {
 
 export async function listDevices(): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT server_id, device_id, name, disabled, last_fixtime FROM km_devices ORDER BY server_id, device_id'
+		'SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices ORDER BY server_id, device_id'
 	);
 	return r.rows.map(rowToDevice);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime
+		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime, m.unique_id
 		 FROM km_devices m
 		 JOIN km_device_access a
 		   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -237,12 +244,12 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT server_id, device_id, name, disabled, h3_enabled,
+					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled,
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id,
 					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days
 					 FROM km_devices m
 					 JOIN km_device_access a

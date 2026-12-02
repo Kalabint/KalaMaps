@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
+	import { searchDevices } from '$lib/utils/deviceSearch';
 
 	export let data;
 
@@ -46,15 +47,20 @@
 	type Dev = (typeof data.devices)[number];
 	// Group devices by server so the table shows a section header per Traccar when there is
 	// more than one — and so the duplicate device_ids across servers never collapse together.
+	// The search of the map's device list (name or identifier), over this table's rows.
+	let query = '';
+	$: shown = searchDevices(data.devices, query);
 	$: groups = (() => {
 		const m = new Map<string, Dev[]>();
-		for (const d of data.devices) {
+		for (const d of shown) {
 			if (!m.has(d.serverId)) m.set(d.serverId, []);
 			m.get(d.serverId)!.push(d);
 		}
 		return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 	})();
-	$: showSections = groups.length > 1;
+	// A heading per server whenever the list spans several, whatever the search leaves:
+	// a found row keeps saying which server it is on.
+	$: showSections = new Set(data.devices.map((d) => d.serverId)).size > 1;
 
 	onMount(() => {
 		refreshProgress();
@@ -168,8 +174,27 @@
 				<h4>Devices</h4>
 				<span class="src">synced from Traccar · policy editable here</span>
 			</div>
-			<span class="rhs"><span>{data.devices.length} devices</span></span>
+			<span class="rhs"
+				><span
+					>{query.trim() ? `${shown.length} of ` : ''}{data.devices.length} device{data.devices
+						.length === 1
+						? ''
+						: 's'}</span
+				></span
+			>
 		</div>
+		{#if data.devices.length > 0}
+			<label class="dev-search">
+				<span class="material-icons">search</span>
+				<input
+					type="search"
+					placeholder="Search devices"
+					aria-label="Search devices"
+					autocomplete="off"
+					bind:value={query}
+				/>
+			</label>
+		{/if}
 		<div class="tscroll">
 			<table class="dtable">
 				<thead>
@@ -220,7 +245,12 @@
 						{#each devices as d (d.serverId + ':' + d.id)}
 							{@const p = progress[d.serverId + ':' + d.id]}
 							<tr>
-								<td><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span></td>
+								<td
+									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
+									>{#if d.uniqueId}<span class="dev-uid" title="Identifier in Traccar"
+											>{d.uniqueId}</span
+										>{/if}</td
+								>
 								<td class="cov-cell">
 									<div class="seg" role="group" aria-label="History">
 										<button
@@ -276,6 +306,13 @@
 							</tr>
 						{/each}
 					{/each}
+					{#if data.devices.length > 0 && shown.length === 0}
+						<tr
+							><td colspan={4} style="color:var(--km-text-dim)"
+								>No device matches “{query.trim()}”.</td
+							></tr
+						>
+					{/if}
 					{#if data.devices.length === 0}
 						<tr
 							><td colspan={4} style="color:var(--km-text-dim)"
@@ -325,6 +362,44 @@
 </div>
 
 <style>
+	/* The map's device search, in this page's colours. */
+	.dev-search {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin-bottom: 0.75rem;
+		padding: 0 0.625rem;
+		border: 1px solid var(--km-border);
+		border-radius: 0.25rem;
+		background: var(--km-surface-sunk);
+	}
+	.dev-search:focus-within {
+		border-color: var(--km-accent);
+	}
+	.dev-search .material-icons {
+		font-size: 18px;
+		color: var(--km-text-dim);
+	}
+	.dev-search input {
+		flex: 1;
+		min-width: 0;
+		padding: 0.5rem 0;
+		border: none;
+		outline: none;
+		background: transparent;
+		font-size: 0.875rem;
+		color: var(--km-text-strong);
+	}
+	/* The identifier the search also reads, so a row found by it shows why. */
+	.dev-uid {
+		margin-left: 0.6rem;
+		font-family: var(--km-mono, ui-monospace, monospace);
+		font-size: 11px;
+		color: var(--km-text-dim);
+	}
+	.dev-search input::placeholder {
+		color: var(--km-text-dim);
+	}
 	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
 	   no native <select> popup (which rendered white-on-white). */
 	:global(.settings-shell) .seg {
