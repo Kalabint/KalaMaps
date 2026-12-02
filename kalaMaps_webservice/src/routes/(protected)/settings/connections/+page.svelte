@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { page } from '$app/stores';
 	import { confirmSubmit } from '$lib/utils/forms';
 	import { formatDistanceToNow } from 'date-fns';
 	import type { PageData, ActionData } from './$types';
@@ -97,6 +99,10 @@
 		reset();
 		guide = { connection, newServerId: genServerHash() };
 	}
+	// ?guide=1 (the map's and the empty pages' "Connect Traccar") opens the guide at once.
+	onMount(() => {
+		if ($page.url.searchParams.get('guide') === '1') startGuide(null);
+	});
 	/** Whether a row's token is rejected, expired or close to its expiry. */
 	function tokenNeedsRenewal(c: ConnView): boolean {
 		const left = daysLeft(c.tokenExpiresAt);

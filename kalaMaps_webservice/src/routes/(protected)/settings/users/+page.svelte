@@ -323,7 +323,8 @@
 													<legend>Device access</legend>
 													{#if data.devices.length === 0}
 														<p class="hint">
-															No devices known yet — they are imported on OIDC login.
+															No devices yet. They arrive with the first Sync under
+															<a href="/settings/connections">Connections</a>.
 														</p>
 													{:else}
 														<DeviceMultiSelect

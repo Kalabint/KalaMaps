@@ -275,7 +275,13 @@
 					{#if data.devices.length === 0}
 						<tr
 							><td colspan={4} style="color:var(--km-text-dim)"
-								>No devices yet — they are imported on OIDC login.</td
+								>No devices yet.
+								{#if data.isAdmin}
+									<a href="/settings/connections?guide=1">Connect Traccar</a>, or run Sync under
+									<a href="/settings/connections">Connections</a>.
+								{:else}
+									An administrator has to connect Traccar.
+								{/if}</td
 							></tr
 						>
 					{/if}

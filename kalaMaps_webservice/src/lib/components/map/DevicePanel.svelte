@@ -34,6 +34,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { browser } from '$app/environment';
+	import { page } from '$app/stores';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
@@ -460,12 +461,45 @@
 				<div class="divider h-px bg-neutral-700"></div>
 			{/each}
 		{:else}
-			<div class="p-4 text-center text-neutral-500 italic">No devices available.</div>
+			{#if devices.length === 0 && Object.keys($page.data.serverNames ?? {}).length === 0}
+				<!-- First run: nothing can appear here before a Traccar is connected. -->
+				<div class="first-run">
+					<p>No Traccar connected.</p>
+					{#if $page.data.user?.isAdmin}
+						<a href="/settings/connections?guide=1">Connect Traccar</a>
+					{:else}
+						<p class="who">An administrator has to connect Traccar.</p>
+					{/if}
+				</div>
+			{:else}
+				<div class="p-4 text-center text-neutral-500 italic">No devices available.</div>
+			{/if}
 		{/each}
 	</div>
 </div>
 
 <style>
+	.first-run {
+		padding: 1.25rem 1rem;
+		text-align: center;
+		color: #d4d4d4;
+	}
+	.first-run p {
+		margin: 0 0 0.75rem;
+	}
+	.first-run .who {
+		color: #a3a3a3;
+		font-size: 0.875rem;
+	}
+	.first-run a {
+		display: inline-block;
+		padding: 0.45rem 0.9rem;
+		border-radius: 6px;
+		background: rgba(70, 120, 220, 0.9);
+		color: #fff;
+		text-decoration: none;
+		font-size: 0.875rem;
+	}
 	/* A step of the page's column: its rows set its height, the column scrolls
 	   and clears the bottom menu, the column paints the surface. */
 	.device-panel.step {
