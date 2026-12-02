@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { confirmSubmit } from '$lib/utils/forms';
 	import { formatDistanceToNow } from 'date-fns';
 	import type { PageData, ActionData } from './$types';
 	import TraccarGuide from './TraccarGuide.svelte';
@@ -288,11 +289,14 @@
 					<form
 						method="POST"
 						action="?/delete"
-						use:enhance={() =>
-							async ({ update }) => {
-								await update();
-								reset();
-							}}
+						use:enhance={confirmSubmit(
+							`Delete the connection “${c.name || c.serverId}”? Its service token and login settings are removed. Devices and positions already loaded stay.`,
+							() =>
+								async ({ update }) => {
+									await update();
+									reset();
+								}
+						)}
 					>
 						<input type="hidden" name="serverId" value={c.serverId} />
 						<button type="submit" class="danger">Delete</button>
