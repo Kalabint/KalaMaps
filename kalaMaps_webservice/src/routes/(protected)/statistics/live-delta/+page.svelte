@@ -470,16 +470,20 @@
 		: 'no acceleration history at this spot';
 
 	// ── Lifecycle ───────────────────────────────────────────────────────────────
-	// ?device=server:id, the app-wide device selection, is followed here once the
-	// live server is known, unless a device is followed already (the map's follow
-	// comes along).
-	let openedAt: URL | null = browser ? get(page).url : null;
-	$: if (openedAt && $liveServerId !== null) {
-		const id = linkedFollow(openedAt, data.authorizedDevices ?? [], $liveServerId);
-		openedAt = null;
-		if (id !== null && get(followDevice) === null) followDevice.set(id);
-	}
-	onMount(() => setFuturePathHorizon(HORIZON_S));
+	onMount(() => {
+		setFuturePathHorizon(HORIZON_S);
+		// ?device=server:id, the app-wide device selection, is followed here once the
+		// live server is known, unless a device is followed already (the map's
+		// follow comes along).
+		const url = get(page).url;
+		let decided = false;
+		return liveServerId.subscribe((live) => {
+			if (decided || live === null) return;
+			decided = true;
+			const id = linkedFollow(url, data.authorizedDevices ?? [], live);
+			if (id !== null && get(followDevice) === null) followDevice.set(id);
+		});
+	});
 	onDestroy(() => {
 		fly.destroy();
 		if (browser) setFuturePathHorizon(null);
