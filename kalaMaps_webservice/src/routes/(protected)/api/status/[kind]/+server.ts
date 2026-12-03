@@ -5,13 +5,14 @@ import {
 	tableStatus,
 	envStatus,
 	healthStatus,
-	backfillProgress
+	backfillProgress,
+	pipelineStatus
 } from '$lib/server/status';
 
 // GET-only, all kinds read-only and visible to any logged-in user (the hooks-level
 // auth already gated this route to a valid session):
 //   progress — per-device backfill, scoped to the caller's granted devices
-//   workers / tables / health — system liveness (counts only, no secrets)
+//   workers / tables / health / pipeline — system liveness (counts only, no secrets)
 //   config — the env panel; envStatus() REDACTS SECRET/PASSWORD/TOKEN/KEY to ••••••••
 // The admin-only surface is the km_settings EDITOR (the /api/settings PUT/DELETE
 // routes + the System page editor), NOT this read-only status feed.
@@ -33,6 +34,8 @@ export async function GET(event: RequestEvent) {
 			return json({ workers: await workerStatus() });
 		case 'tables':
 			return json({ tables: await tableStatus() });
+		case 'pipeline':
+			return json(await pipelineStatus());
 		case 'config':
 			return json({ env: envStatus() });
 		default:

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
+	import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 	import { plainValue } from '$lib/utils/workerDetail';
 	import {
 		MAP_CENTRE_KEYS,
@@ -12,51 +12,12 @@
 
 	export let data;
 
-	interface Worker {
-		name: string;
-		alive: boolean;
-		ageS: number;
-		version: string;
-		detail: Record<string, unknown>;
-		// derived workers (fuposta) carry a 3-state freshness; heartbeat workers don't
-		health?: 'fresh' | 'behind' | 'stale';
-	}
-
-	interface Table {
-		name: string;
-		rows: number | null;
-		latestFixtime: string | null;
-	}
-
-	// Live telemetry is NOT server-rendered — it is polled from the same JSON
-	// API the load used to call. `loaded` distinguishes "still fetching" (stub)
-	// from "fetched, genuinely empty" (the no-workers notice). The first poll
-	// fires immediately on mount, so the stub shows for one fetch, not POLL_MS.
-	let workers: Worker[] = [];
-	let tables: Table[] = [];
-	let loaded = false;
-	const POLL_MS = 5000;
-
-	async function refresh() {
-		if (typeof document !== 'undefined' && document.hidden) return;
-		try {
-			const [w, t] = await Promise.all([
-				fetch('/api/status/workers').then((r) => r.json()),
-				fetch('/api/status/tables').then((r) => r.json())
-			]);
-			workers = w.workers;
-			tables = t.tables;
-			loaded = true;
-		} catch {
-			// transient fetch failure — keep the last good values, try again next tick
-		}
-	}
-
-	onMount(() => {
-		refresh();
-		const id = setInterval(refresh, POLL_MS);
-		return () => clearInterval(id);
-	});
+	// Live telemetry is not server-rendered: the pipeline panel polls it and hands
+	// its status up, for the worker count and the table list below.
+	let status: PipelineStatus | null = null;
+	$: tables = status?.tables ?? [];
+	$: workers = status?.workers ?? [];
+	$: loaded = status !== null;
 
 	let errorMsg = '';
 	let busy = false;
@@ -120,7 +81,7 @@
 		return Date.now() - new Date(iso).getTime() < 15 * 60 * 1000 ? 'ok' : 'stale';
 	}
 
-	$: aliveCount = workers.filter((w: { alive: boolean }) => w.alive).length;
+	$: aliveCount = workers.filter((w) => w.alive).length;
 	$: deadCount = workers.length - aliveCount;
 </script>
 
@@ -260,16 +221,7 @@
 			</div>
 			<span class="rhs">{aliveCount} running · {deadCount} stopped</span>
 		</div>
-		{#if !loaded}
-			<div class="stub">Loading…</div>
-		{:else if workers.length === 0}
-			<div class="notice">
-				<span class="material-icons">power_off</span>
-				<span>No worker has reported yet.</span>
-			</div>
-		{:else}
-			<PipelineFlow {workers} {tables} links={data.isAdmin} />
-		{/if}
+		<PipelineFlow bind:status links={data.isAdmin} />
 	</div>
 
 	<!-- Tables -->

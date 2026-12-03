@@ -1,15 +1,15 @@
 /**
- * The data pipeline as a row of stations, for the flow strip on the settings
- * pages: Traccar, then worker and store by turns. Built from the two status
- * feeds the pages already poll (workers, tables).
+ * The data pipeline as four stations, source to sinks, for the panel on the
+ * settings pages: Traccar, then each worker together with the store it fills.
+ * Built from one status read (/api/status/pipeline) and the write rates
+ * sampled from it.
  */
-import { ago } from '$lib/utils/settingsPage';
-import { DATA_STATE, runState } from '$lib/utils/workerDetail';
+import { ago, agoSeconds } from '$lib/utils/settingsPage';
 
 export interface FlowWorker {
 	name: string;
-	version?: string;
-	ageS?: number;
+	version: string;
+	ageS: number;
 	alive: boolean;
 	health?: 'fresh' | 'behind' | 'stale';
 	detail: Record<string, unknown>;
@@ -18,178 +18,238 @@ export interface FlowTable {
 	name: string;
 	rows: number | null;
 	latestFixtime: string | null;
+	written: number | null;
+}
+export interface PipelineStatus {
+	workers: FlowWorker[];
+	tables: FlowTable[];
+	connections: { working: number; failing: number };
+	devices: {
+		/** Devices that are not disabled. */
+		enabled: number;
+		/** Of those known to the loader, the ones with a history to cover. */
+		withData: number;
+		loaderDone: number;
+		prunerDone: number;
+		loadedFrac: number;
+		prunedFrac: number;
+		h3Enabled: number;
+		h3Behind: number;
+	};
 }
 
 export type FlowState = 'ok' | 'warn' | 'off';
 export type FlowService = 'loader' | 'pruner' | 'fuposta';
 
-export interface FlowNode {
-	id: 'traccar' | 'loader' | 'cache' | 'pruner' | 'pruned' | 'ingestor' | 'h3';
-	kind: 'source' | 'worker' | 'store';
-	title: string;
-	/** Worker or table name, shown with internal names only. */
-	internal: string;
-	/** The service page this station belongs to (a worker and the store it fills). */
-	svc: FlowService | null;
-	state: FlowState;
+export interface FlowRow {
+	label: string;
 	value: string;
-	lines: string[];
+	/** Table name, shown with internal names only. */
+	internal?: string;
+	tone?: FlowState;
+}
+export interface FlowStation {
+	id: 'traccar' | FlowService;
+	title: string;
+	/** Worker name and version, shown with internal names only. */
+	internal: string;
+	state: FlowState;
+	/** The state in a word, beside the title. */
+	word: string;
 	/** A job is running on this worker. */
 	busy: boolean;
-	href: string | null;
-	/** The pages that read this store. */
+	/** Rows are being written to this station's store right now. */
+	flowing: boolean;
+	href: string;
+	rows: FlowRow[];
+	/** The pages that read this station's store. */
 	feeds: string | null;
 }
 
-/** The pruner counts as behind when the pruned positions trail the input cache by more. */
-export const PRUNER_BEHIND_S = 3600;
+// ---- write rates ---------------------------------------------------------
+
+export interface FlowSample {
+	t: number;
+	written: Record<string, number>;
+}
+/** The rate is taken over this window, so one busy tick does not jump it about. */
+export const RATE_WINDOW_MS = 60_000;
+
+/** Adds the tables' write counters as a sample and drops those older than the window. */
+export function pushSample(samples: FlowSample[], tables: FlowTable[], now: number): FlowSample[] {
+	const written: Record<string, number> = {};
+	for (const t of tables) if (t.written !== null) written[t.name] = t.written;
+	return [...samples.filter((s) => now - s.t <= RATE_WINDOW_MS), { t: now, written }];
+}
+
+/** Rows written per minute to `table` over the samples; null until two samples tell. */
+export function writeRate(samples: FlowSample[], table: string): number | null {
+	const known = samples.filter((s) => s.written[table] !== undefined);
+	if (known.length < 2) return null;
+	const first = known[0];
+	const last = known[known.length - 1];
+	const rows = last.written[table] - first.written[table];
+	// a counter that went back was reset: no rate until the window has moved past it
+	if (rows < 0 || last.t <= first.t) return null;
+	return (rows / (last.t - first.t)) * 60_000;
+}
+
+// ---- stations ------------------------------------------------------------
 
 const count = (n: number | null) => (n === null ? '—' : n.toLocaleString('en-CH'));
+const devices = (n: number) => `${n} ${n === 1 ? 'device' : 'devices'}`;
 
-function findWorker(workers: FlowWorker[], svc: string): FlowWorker | null {
-	return workers.find((w) => w.name === svc || w.name.startsWith(svc + '-')) ?? null;
+function rateText(rate: number | null): string {
+	if (rate === null) return '—';
+	return `${count(rate > 0 && rate < 1 ? 1 : Math.round(rate))}/min`;
 }
 
-function every(w: FlowWorker): string {
+/** How far the history is caught up, and how many devices are still being worked on. */
+function remaining(done: number, of: number, frac: number, verb: string): FlowRow[] {
+	if (of === 0) return [{ label: 'Remaining', value: '—' }];
+	if (done >= of) return [{ label: 'Remaining', value: 'none' }];
+	return [
+		{ label: 'History', value: `${Math.floor(frac * 100)}% ${verb}`, tone: 'warn' },
+		{ label: 'Remaining', value: devices(of - done), tone: 'warn' }
+	];
+}
+
+/** A worker is late once it has missed a run, and stopped once the server gives it up. */
+function schedule(w: FlowWorker | null, paused = false): { state: FlowState; word: string } {
+	if (!w) return { state: 'off', word: 'not reported' };
+	if (!w.alive) return { state: 'off', word: 'stopped' };
+	if (paused) return { state: 'warn', word: 'paused' };
 	const t = Number(w.detail.tick_s);
-	return Number.isFinite(t) && t > 0 ? `every ${t} s` : '';
+	const late = Number.isFinite(t) && t > 0 && w.ageS > 2 * t;
+	return late ? { state: 'warn', word: 'late' } : { state: 'ok', word: 'on schedule' };
 }
 
-/** "light, 2 devices": the statistics detail and how many devices take part. */
-function ingestorScope(w: FlowWorker): string {
-	const n = Number(w.detail.h3_enabled_devices ?? 0);
-	const devices = `${n} ${n === 1 ? 'device' : 'devices'}`;
-	return typeof w.detail.h3_mode === 'string' ? `${w.detail.h3_mode}, ${devices}` : devices;
+interface Stage {
+	svc: FlowService;
+	title: string;
+	worker: FlowWorker | null;
+	table: FlowTable | null;
+	store: string;
+	unit: string;
+	rate: number | null;
+	paused?: boolean;
+	rows: FlowRow[];
+	feeds: string | null;
 }
 
-function store(
-	id: FlowNode['id'],
-	title: string,
-	svc: FlowService,
-	unit: string,
-	t: FlowTable | null,
-	feeds: string | null
-): FlowNode {
-	return {
-		id,
-		kind: 'store',
-		title,
-		internal: t?.name ?? '',
-		svc,
-		state: 'ok',
-		value: count(t?.rows ?? null),
-		lines: [unit, `latest ${ago(t?.latestFixtime ?? null)}`],
-		busy: false,
-		href: null,
-		feeds
-	};
-}
-
-function worker(
-	id: FlowNode['id'],
-	title: string,
-	svc: FlowService,
-	w: FlowWorker | null,
-	state: FlowState,
-	value: string,
-	extra: string[]
-): FlowNode {
-	const job = w?.detail.current_job;
+function station(s: Stage): FlowStation {
+	const job = s.worker?.detail.current_job;
 	const busy = job !== null && job !== undefined && job !== '';
+	const t = Number(s.worker?.detail.tick_s);
 	return {
-		id,
-		kind: 'worker',
-		title,
-		internal: w?.name ?? svc,
-		svc,
-		state,
-		value,
-		lines: [...extra, busy ? `job #${job}` : w ? every(w) : ''].filter(Boolean),
+		...schedule(s.worker, s.paused),
+		id: s.svc,
+		title: s.title,
+		internal: s.worker
+			? `${s.worker.name} ${s.worker.version}` + (Number.isFinite(t) ? `, every ${t} s` : '')
+			: '',
 		busy,
-		href: `/settings/services/${svc}`,
-		feeds: null
+		flowing: (s.rate ?? 0) > 0,
+		href: `/settings/services/${s.svc}`,
+		rows: [
+			...(s.worker ? [{ label: 'Last run', value: agoSeconds(s.worker.ageS) }] : []),
+			...(busy ? [{ label: 'Job', value: `#${job}` }] : []),
+			{ label: 'Rate', value: rateText(s.rate) },
+			{
+				label: s.store,
+				value: `${count(s.table?.rows ?? null)} ${s.unit}`,
+				internal: s.table?.name
+			},
+			{ label: 'Newest', value: ago(s.table?.latestFixtime ?? null) },
+			...s.rows
+		],
+		feeds: s.feeds
 	};
 }
 
-export function buildFlow(workers: FlowWorker[], tables: FlowTable[]): FlowNode[] {
-	const table = (name: string) => tables.find((t) => t.name === name) ?? null;
-	const loader = findWorker(workers, 'loader');
-	const pruner = findWorker(workers, 'pruner');
-	const ingestor = findWorker(workers, 'fuposta');
-	const cache = table('km_positions');
-	const pruned = table('km_pruned');
+export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowStation[] {
+	const worker = (svc: string) =>
+		status.workers.find((w) => w.name === svc || w.name.startsWith(svc + '-')) ?? null;
+	const table = (name: string) => status.tables.find((t) => t.name === name) ?? null;
+	const loader = worker('loader');
+	const pruner = worker('pruner');
+	const ingestor = worker('fuposta');
+	const { working, failing } = status.connections;
+	const d = status.devices;
 
-	const sources = loader ? Number(loader.detail.sources ?? 0) : null;
-	const traccar: FlowNode = {
+	const traccar: FlowStation = {
 		id: 'traccar',
-		kind: 'source',
 		title: 'Traccar',
 		internal: '',
-		svc: null,
-		state: sources === null ? 'off' : sources > 0 ? 'ok' : 'warn',
-		value: sources === null ? '—' : String(sources),
-		lines: [sources === 1 ? 'connection' : 'connections'],
+		state: working + failing === 0 || failing > 0 ? (working > 0 ? 'warn' : 'off') : 'ok',
+		word: working + failing === 0 ? 'no connection' : '',
 		busy: false,
+		flowing: false,
 		href: '/settings/connections',
+		rows: [
+			{ label: 'Working', value: String(working) },
+			{ label: 'Failing', value: String(failing), tone: failing > 0 ? 'off' : undefined }
+		],
 		feeds: null
 	};
 
 	const paused = pruner?.alive === true && pruner.detail.enabled === false;
-	const lagS =
-		cache?.latestFixtime && pruned?.latestFixtime
-			? (Date.parse(cache.latestFixtime) - Date.parse(pruned.latestFixtime)) / 1000
-			: 0;
-	const prunerBehind = pruner?.alive === true && !paused && lagS > PRUNER_BEHIND_S;
-
-	const stale = ingestor?.health === 'stale';
-	const noDevices = Number(ingestor?.detail.h3_enabled_devices ?? 0) === 0;
+	const noH3 = d.h3Enabled === 0;
 
 	return [
 		traccar,
-		worker(
-			'loader',
-			'Loader',
-			'loader',
-			loader,
-			!loader?.alive ? 'off' : sources ? 'ok' : 'warn',
-			loader ? runState(loader.alive) : 'not reported',
-			[]
-		),
-		store('cache', 'Input cache', 'loader', 'positions', cache, null),
-		worker(
-			'pruner',
-			'Pruner',
-			'pruner',
-			pruner,
-			!pruner?.alive ? 'off' : paused || prunerBehind ? 'warn' : 'ok',
-			!pruner ? 'not reported' : paused ? 'paused' : runState(pruner.alive),
-			prunerBehind ? ['behind'] : []
-		),
-		store('pruned', 'Pruned positions', 'pruner', 'positions', pruned, 'Map, Replay, Share links'),
-		worker(
-			'ingestor',
-			'H3 ingestor',
-			'fuposta',
-			ingestor,
-			!ingestor?.alive ? 'off' : ingestor.health === 'fresh' ? 'ok' : 'warn',
-			ingestor ? runState(ingestor.alive) : 'not reported',
-			!ingestor?.health
-				? []
-				: stale && noDevices
-					? ['no device takes part']
-					: [DATA_STATE[ingestor.health], ingestorScope(ingestor)]
-		),
-		store('h3', 'H3 database', 'fuposta', 'rows', table('km_h3_agg'), 'Statistics')
+		station({
+			svc: 'loader',
+			title: 'Loader',
+			worker: loader,
+			table: table('km_positions'),
+			store: 'Input cache',
+			unit: 'positions',
+			rate: writeRate(samples, 'km_positions'),
+			rows: [
+				...remaining(d.loaderDone, d.withData, d.loadedFrac, 'loaded'),
+				{ label: 'Devices', value: String(d.enabled) }
+			],
+			feeds: null
+		}),
+		station({
+			svc: 'pruner',
+			title: 'Pruner',
+			worker: pruner,
+			table: table('km_pruned'),
+			store: 'Pruned positions',
+			unit: 'positions',
+			rate: writeRate(samples, 'km_pruned'),
+			paused,
+			rows: [
+				...remaining(d.prunerDone, d.withData, d.prunedFrac, 'pruned'),
+				{ label: 'Devices', value: String(d.withData) }
+			],
+			feeds: 'Map, Replay, Share links'
+		}),
+		station({
+			svc: 'fuposta',
+			title: 'H3 ingestor',
+			worker: ingestor,
+			table: table('km_h3_agg'),
+			store: 'H3 database',
+			unit: 'rows',
+			rate: writeRate(samples, 'km_h3_agg'),
+			rows: [
+				d.h3Behind > 0
+					? { label: 'Remaining', value: devices(d.h3Behind), tone: 'warn' }
+					: { label: 'Remaining', value: noH3 ? '—' : 'none' },
+				{ label: 'Devices', value: String(d.h3Enabled) },
+				...(typeof ingestor?.detail.h3_mode === 'string'
+					? [{ label: 'Detail', value: ingestor.detail.h3_mode }]
+					: [])
+			],
+			feeds: 'Statistics'
+		})
 	];
 }
 
-/** The worker of a service page, by its heartbeat name. */
-export function flowWorker(workers: FlowWorker[], svc: FlowService): FlowWorker | null {
-	return findWorker(workers, svc);
-}
-
-/** The state of the arrow leaving station `i`: that of the worker on either side of it. */
-export function arrowState(nodes: FlowNode[], i: number): FlowState {
-	const w = nodes[i].kind === 'worker' ? nodes[i] : nodes[i + 1];
-	return w?.kind === 'worker' ? w.state : 'off';
+/** The state of the line between two stations: a source that is not in order shows on it. */
+export function linkState(from: FlowStation, to: FlowStation): FlowState {
+	return from.id === 'traccar' && from.state !== 'ok' ? from.state : to.state;
 }

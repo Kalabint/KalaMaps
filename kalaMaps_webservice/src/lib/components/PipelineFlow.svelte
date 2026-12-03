@@ -1,144 +1,171 @@
 <script lang="ts">
-	// The data pipeline as one line with its stations: Traccar, then worker and store
-	// by turns, each with its live state. `current` marks the worker of the open
-	// service page and the store it fills, and limits the footer to that worker.
+	// The data pipeline as one line, source to sinks: Traccar, then each worker with
+	// the store it fills. Polls its own status feed; `status` can be bound by a page
+	// that shows more of it. `current` marks the station of the open service page.
 	// Mounted inside /settings only (colours from settings.css).
+	import { onMount } from 'svelte';
 	import {
-		arrowState,
 		buildFlow,
-		flowWorker,
+		linkState,
+		pushSample,
+		type FlowSample,
 		type FlowService,
-		type FlowTable,
-		type FlowWorker
+		type PipelineStatus
 	} from '$lib/utils/pipelineFlow';
-	import { detailRows } from '$lib/utils/workerDetail';
+	import { technicalRows } from '$lib/utils/workerDetail';
 
-	export let workers: FlowWorker[] = [];
-	export let tables: FlowTable[] = [];
 	export let current: FlowService | null = null;
-	/** Stations link to their pages (administrators). */
+	/** Station titles link to their pages (administrators). */
 	export let links = true;
+	export let status: PipelineStatus | null = null;
 
-	const ICON = { source: 'hub', store: 'storage', worker: '' };
+	const POLL_MS = 5000;
+	/** No service has a logo of its own: one sign each from the icon font. */
+	const ICON = { traccar: 'hub', loader: 'download', pruner: 'content_cut', fuposta: 'hexagon' };
+	let samples: FlowSample[] = [];
 
-	$: nodes = buildFlow(workers, tables);
-	$: last = nodes.length - 1;
-	$: shown = current ? [flowWorker(workers, current)].filter((w) => w !== null) : workers;
+	async function refresh() {
+		if (document.hidden) return;
+		try {
+			const s: PipelineStatus = await fetch('/api/status/pipeline').then((r) => r.json());
+			samples = pushSample(samples, s.tables, Date.now());
+			status = s;
+		} catch {
+			/* keep the last-known status on a transient fetch error */
+		}
+	}
+
+	onMount(() => {
+		refresh();
+		const id = setInterval(refresh, POLL_MS);
+		return () => clearInterval(id);
+	});
+
+	$: stations = status ? buildFlow(status, samples) : [];
+	$: technical = (status?.workers ?? [])
+		.map((w) => ({ name: w.name, rows: technicalRows(w.detail) }))
+		.filter((w) => w.rows.length);
 </script>
 
-<div class="flow" aria-label="Data pipeline">
-	<div class="line">
-		{#each nodes as n, i (n.id)}
-			<svelte:element
-				this={links && n.href ? 'a' : 'div'}
-				href={links && n.href ? n.href : undefined}
-				class="st {n.kind} {n.state}"
-				class:current={current !== null && n.svc === current}
-				class:busy={n.busy}
-				aria-current={current !== null && n.svc === current && n.kind === 'worker'
-					? 'page'
-					: undefined}
-			>
-				<span class="rail" aria-hidden="true">
-					<span class="pipe {i === 0 ? 'none' : arrowState(nodes, i - 1)}"></span>
-					<span class="mark">
-						{#if n.kind === 'worker'}
-							<span class="dot"></span>
-						{:else}
-							<span class="material-icons">{ICON[n.kind]}</span>
-						{/if}
-					</span>
-					<span class="pipe out {i === last ? 'none' : arrowState(nodes, i)}">
-						{#if i < last}<span class="material-icons">chevron_right</span>{/if}
-					</span>
-				</span>
-				<span class="txt">
-					<span class="st-title">{n.title}</span>
-					<span class="st-value">{n.value}</span>
-					{#each n.lines as line (line)}
-						<span class="st-line">{line}</span>
-					{/each}
-					{#if n.internal}<span class="st-int internal">{n.internal}</span>{/if}
-					{#if n.feeds}
-						<span class="st-feeds">
-							<span class="material-icons">subdirectory_arrow_right</span>{n.feeds}
-						</span>
-					{/if}
-				</span>
-			</svelte:element>
-		{/each}
+{#if !status}
+	<div class="notice">
+		<span class="material-icons">hourglass_empty</span>
+		<span>Loading status…</span>
 	</div>
-	{#if shown.length}
-		<div class="foot">
-			{#each shown as w (w.name)}
-				<span class="fw">
-					<span class="mono">{w.name}</span>
-					{w.version ?? ''} · last seen {w.ageS ?? '—'}s ago
-					{#each detailRows(w.detail).filter((r) => !r.label) as r (r.key)}
-						<span class="internal mono"> · {r.key}: {r.value}</span>
-					{/each}
-				</span>
+{:else}
+	<div class="flow" aria-label="Data pipeline">
+		<div class="line">
+			{#each stations as s, i (s.id)}
+				<section class="st {s.state}" class:current={s.id === current} class:busy={s.busy}>
+					<span class="rail" aria-hidden="true">
+						<span
+							class="pipe in {i === 0 ? 'none' : linkState(stations[i - 1], s)}"
+							class:flowing={s.flowing}
+						></span>
+						<span class="mark"><span class="material-icons">{ICON[s.id]}</span></span>
+						<span
+							class="pipe {i === stations.length - 1 ? 'none' : linkState(s, stations[i + 1])}"
+							class:flowing={stations[i + 1]?.flowing}
+						>
+							{#if i < stations.length - 1}<span class="material-icons">chevron_right</span>{/if}
+						</span>
+					</span>
+					<div class="body">
+						<h5>
+							{#if links}<a href={s.href} aria-current={s.id === current ? 'page' : undefined}
+									>{s.title}</a
+								>{:else}{s.title}{/if}
+							{#if s.word}<span class="word">{s.word}</span>{/if}
+						</h5>
+						{#if s.internal}<div class="int internal">{s.internal}</div>{/if}
+						<dl>
+							{#each s.rows as r (r.label)}
+								<dt>
+									{r.label}{#if r.internal}<span class="int internal"> {r.internal}</span>{/if}
+								</dt>
+								<dd class={r.tone ?? ''}>{r.value}</dd>
+							{/each}
+						</dl>
+						{#if s.feeds}
+							<div class="feeds">
+								<span class="material-icons">subdirectory_arrow_right</span>{s.feeds}
+							</div>
+						{/if}
+					</div>
+				</section>
 			{/each}
 		</div>
-	{/if}
-</div>
+		{#if technical.length}
+			<div class="foot internal">
+				{#each technical as w (w.name)}
+					<span>
+						{w.name}:
+						{#each w.rows as r, i (r.key)}{i ? ', ' : ''}{r.key} {r.value}{/each}
+					</span>
+				{/each}
+			</div>
+		{/if}
+	</div>
+{/if}
 
 <style>
 	.flow {
 		--ok: var(--km-cta);
 		--warn: #f0a020;
 		--off: var(--km-danger);
-		background: var(--km-surface);
+		background: linear-gradient(180deg, var(--km-surface-raised) -60%, var(--km-surface) 55%);
 		border: 1px solid var(--km-border);
 		border-radius: var(--km-r-md);
 		overflow: hidden;
 	}
 	.line {
 		display: grid;
-		grid-template-columns: repeat(7, minmax(0, 1fr));
+		grid-template-columns: minmax(0, 0.6fr) repeat(3, minmax(0, 1fr));
 	}
 	.st {
-		display: flex;
-		flex-direction: column;
-		padding: 16px 0 14px;
-		color: var(--km-text);
-		text-decoration: none;
+		--c: var(--ok);
+		padding: 18px 0 16px;
 	}
-	a.st:hover {
-		background: var(--km-surface-raised);
+	.st.warn {
+		--c: var(--warn);
 	}
-	.st.current,
-	a.st.current:hover {
-		background: rgba(59, 130, 246, 0.1);
+	.st.off {
+		--c: var(--off);
+	}
+	.st.current {
+		background: linear-gradient(180deg, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.03));
 		box-shadow: inset 0 2px 0 var(--km-accent);
 	}
+
+	/* the line and its stations */
 	.rail {
 		display: flex;
 		align-items: center;
-		height: 24px;
+		height: 30px;
 	}
 	.pipe {
-		flex: 0 0 14px;
+		--p: var(--ok);
+		flex: 1 1 auto;
 		height: 2px;
 		position: relative;
-		background: var(--ok);
-		opacity: 0.8;
+		background: var(--p);
 	}
-	.pipe.out {
-		flex: 1 1 auto;
+	.pipe.in {
+		flex: 0 0 16px;
 	}
 	.pipe.warn {
-		background: var(--warn);
+		--p: var(--warn);
 	}
 	.pipe.off {
-		background: repeating-linear-gradient(
-			90deg,
-			var(--km-border-strong) 0 4px,
-			transparent 4px 8px
-		);
+		--p: var(--km-border-strong);
+		background: repeating-linear-gradient(90deg, var(--p) 0 4px, transparent 4px 8px);
 	}
 	.pipe.none {
 		background: none;
+	}
+	.pipe.flowing:not(.off):not(.none) {
+		background: linear-gradient(90deg, var(--p) 0 40%, #fff 50%, var(--p) 60% 100%) 0 0 / 300% 100%;
+		animation: flow-run 1.8s linear infinite;
 	}
 	.pipe .material-icons {
 		position: absolute;
@@ -146,119 +173,127 @@
 		top: 50%;
 		transform: translate(-50%, -50%);
 		font-size: 18px;
-		color: var(--ok);
-	}
-	.pipe.warn .material-icons {
-		color: var(--warn);
-	}
-	.pipe.off .material-icons {
-		color: var(--km-border-strong);
+		color: var(--p);
 	}
 	.mark {
-		flex: 0 0 22px;
-		width: 22px;
-		height: 22px;
+		flex: 0 0 30px;
+		width: 30px;
+		height: 30px;
 		box-sizing: border-box;
 		display: grid;
 		place-items: center;
 		border-radius: 50%;
 		background: var(--km-surface-sunk);
-		border: 1px solid var(--km-border-strong);
-	}
-	.st.store .mark {
-		border-radius: 5px;
+		border: 2px solid var(--c);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 16%, transparent);
 	}
 	.mark .material-icons {
-		font-size: 13px;
-		color: var(--km-text-muted);
+		font-size: 16px;
+		color: var(--c);
 	}
-	.st.worker .mark {
-		border: 2px solid var(--ok);
-	}
-	.st.worker.warn .mark {
-		border-color: var(--warn);
-	}
-	.st.worker.off .mark {
-		border-color: var(--off);
-	}
-	.dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--ok);
-	}
-	.st.warn .dot {
-		background: var(--warn);
-	}
-	.st.off .dot {
-		background: var(--off);
-	}
-	.st.busy .dot {
+	.st.busy .mark .material-icons {
 		animation: flow-pulse 1.2s ease-in-out infinite;
 	}
-	.txt {
-		flex: 1;
+
+	/* what each station says */
+	.body {
+		padding: 12px 14px 0 16px;
+	}
+	h5 {
+		margin: 0 0 8px;
 		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		padding: 10px 8px 0 14px;
-	}
-	.st-title {
-		font-size: 12px;
-		font-weight: 600;
-		line-height: 1.25;
-		color: var(--km-text-strong);
-		margin-bottom: 5px;
-	}
-	.st-value {
-		font-family: ui-monospace, Menlo, monospace;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 8px;
 		font-size: 14px;
+		font-weight: 600;
 		color: var(--km-text-strong);
 	}
-	.st.worker.warn .st-value,
-	.st.source.warn .st-value {
-		color: var(--warn);
+	h5 a {
+		color: inherit;
+		text-decoration: none;
 	}
-	.st.worker.off .st-value {
-		color: var(--off);
+	h5 a:hover {
+		text-decoration: underline;
 	}
-	.st-line,
-	.st-int {
-		font-size: 11px;
-		line-height: 1.4;
-		color: var(--km-text-muted);
+	.word {
+		font-size: 12px;
+		font-weight: 400;
+		color: var(--c);
 	}
-	.st-int,
-	.mono {
+	.int {
 		font-family: ui-monospace, Menlo, monospace;
+		font-size: 11px;
+		color: var(--km-text-dim);
 		overflow-wrap: anywhere;
 	}
-	.st-feeds {
-		margin-top: 8px;
-		font-size: 11px;
-		line-height: 1.35;
-		display: flex;
-		gap: 3px;
+	h5 + .int {
+		margin: -4px 0 8px;
 	}
-	.st-feeds .material-icons {
-		font-size: 13px;
+	dl {
+		margin: 0;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 4px 12px;
+		font-size: 12px;
+		line-height: 1.35;
+	}
+	dt {
+		color: var(--km-text-muted);
+	}
+	dd {
+		margin: 0;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+		color: var(--km-text-strong);
+	}
+	dd.warn {
+		color: var(--warn);
+	}
+	dd.off {
+		color: var(--off);
+	}
+	.feeds {
+		margin-top: 10px;
+		padding-top: 8px;
+		border-top: 1px solid var(--km-divider);
+		display: flex;
+		gap: 4px;
+		font-size: 12px;
+		line-height: 1.35;
+	}
+	.feeds .material-icons {
+		font-size: 14px;
 		color: var(--km-text-muted);
 	}
 	.foot {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px 22px;
-		padding: 9px 14px;
+		padding: 9px 16px;
 		border-top: 1px solid var(--km-divider);
-		font-size: 11.5px;
-		color: var(--km-text-muted);
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 11px;
+		color: var(--km-text-dim);
 	}
-	.foot .fw > .mono:first-child {
-		color: var(--km-text);
+
+	@keyframes flow-run {
+		from {
+			background-position: 100% 0;
+		}
+		to {
+			background-position: 0 0;
+		}
 	}
 	@keyframes flow-pulse {
 		50% {
 			opacity: 0.25;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.pipe.flowing:not(.off):not(.none),
+		.st.busy .mark .material-icons {
+			animation: none;
 		}
 	}
 	@media (max-width: 900px) {
@@ -266,53 +301,39 @@
 			grid-template-columns: 1fr;
 		}
 		.st {
-			flex-direction: row;
-			padding: 0 14px 0 0;
+			display: flex;
+			padding: 0;
 		}
-		.st.current,
-		a.st.current:hover {
+		.st.current {
 			box-shadow: inset 2px 0 0 var(--km-accent);
 		}
 		.rail {
-			flex: 0 0 46px;
+			flex: 0 0 52px;
 			flex-direction: column;
 			height: auto;
 		}
 		.pipe {
-			flex: 0 0 10px;
 			width: 2px;
 			height: auto;
+			min-height: 12px;
 		}
-		.pipe.out {
-			flex: 1 1 10px;
-			min-height: 10px;
+		.pipe.in {
+			flex: 0 0 14px;
 		}
 		.pipe.off {
-			background: repeating-linear-gradient(
-				180deg,
-				var(--km-border-strong) 0 4px,
-				transparent 4px 8px
-			);
+			background: repeating-linear-gradient(180deg, var(--p) 0 4px, transparent 4px 8px);
+		}
+		.pipe.flowing:not(.off):not(.none) {
+			background: var(--p);
+			animation: none;
 		}
 		.pipe .material-icons {
-			display: none;
+			transform: translate(-50%, -50%) rotate(90deg);
 		}
-		.txt {
-			flex-direction: row;
-			flex-wrap: wrap;
-			align-items: baseline;
-			gap: 2px 10px;
-			padding: 10px 0;
-		}
-		.st-title {
-			flex: 1 1 auto;
-			font-size: 13px;
-			margin: 0;
-		}
-		.st-int,
-		.st-feeds {
-			flex: 1 0 100%;
-			margin: 0;
+		.body {
+			flex: 1;
+			min-width: 0;
+			padding: 14px 16px 14px 0;
 		}
 	}
 </style>

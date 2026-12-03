@@ -8,7 +8,12 @@ import { invalidateAll } from '$app/navigation';
 /** Relative "Xs/Xm/Xh/Xd ago" for status timestamps; em-dash when unknown. */
 export function ago(iso: string | null): string {
 	if (!iso) return '—';
-	const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+	return agoSeconds((Date.now() - new Date(iso).getTime()) / 1000);
+}
+
+/** The same for an age in seconds. */
+export function agoSeconds(age: number): string {
+	const s = Math.max(0, Math.round(age));
 	if (s < 60) return `${s}s ago`;
 	if (s < 3600) return `${Math.round(s / 60)}m ago`;
 	if (s < 86400) return `${Math.round(s / 3600)}h ago`;

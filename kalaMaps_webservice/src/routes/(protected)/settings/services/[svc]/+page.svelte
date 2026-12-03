@@ -1,11 +1,9 @@
 <script lang="ts">
-	import { afterNavigate } from '$app/navigation';
 	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
-	import { onMount } from 'svelte';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
-	import { DATA_STATE, plainValue, runState } from '$lib/utils/workerDetail';
+	import { plainValue } from '$lib/utils/workerDetail';
 	import {
 		deviceChoices,
 		deviceCount,
@@ -15,59 +13,6 @@
 	} from '$lib/utils/jobInputs';
 
 	export let data;
-
-	// Live status (worker heartbeat + output-table freshness) is LAZY-loaded client-side
-	// from the lightweight /api/status feeds — NOT the page load, whose km_h3_stats /
-	// big-table scans would otherwise block the whole page. Poll while open; mirrors the
-	// System page. (invalidateAll() is still used after a settings edit — see api().)
-	interface WorkerInfo {
-		name: string;
-		version: string;
-		ageS: number;
-		alive: boolean;
-		health?: 'fresh' | 'behind' | 'stale';
-		detail: Record<string, unknown>;
-	}
-	interface OutputTable {
-		name: string;
-		rows: number | null;
-		latestFixtime: string | null;
-	}
-	let workers: WorkerInfo[] = [];
-	let tables: OutputTable[] = [];
-	let worker: WorkerInfo | null = null;
-	let statusLoaded = false;
-
-	async function refreshStatus() {
-		try {
-			const [w, t] = await Promise.all([
-				fetch('/api/status/workers').then((r) => r.json()),
-				fetch('/api/status/tables').then((r) => r.json())
-			]);
-			workers = w.workers ?? [];
-			tables = t.tables ?? [];
-			worker =
-				workers.find((x) => x.name === data.svc || x.name.startsWith(data.svc + '-')) ?? null;
-		} catch {
-			/* keep the last-known status on a transient fetch error */
-		} finally {
-			statusLoaded = true;
-		}
-	}
-
-	onMount(() => {
-		const id = setInterval(refreshStatus, 5000);
-		return () => clearInterval(id);
-	});
-
-	// The [svc] route reuses this component across navigation (onMount does not re-run when
-	// switching services), so reset + refetch the status on every navigation. afterNavigate
-	// fires on first mount and on each svc switch, so it covers the initial load too.
-	afterNavigate(() => {
-		worker = null;
-		statusLoaded = false;
-		refreshStatus();
-	});
 
 	let errorMsg = '';
 	let busy = false;
@@ -261,19 +206,8 @@
 				<h4>Status</h4>
 				<span class="src">km_workers · live</span>
 			</div>
-			{#if worker}
-				<span class="rhs">{worker.health ? DATA_STATE[worker.health] : runState(worker.alive)}</span
-				>
-			{/if}
 		</div>
-		{#if !statusLoaded}
-			<div class="notice">
-				<span class="material-icons">hourglass_empty</span>
-				<span>Loading status…</span>
-			</div>
-		{:else}
-			<PipelineFlow {workers} {tables} current={data.svc as FlowService} />
-		{/if}
+		<PipelineFlow current={data.svc as FlowService} />
 	</div>
 
 	<!-- Settings -->

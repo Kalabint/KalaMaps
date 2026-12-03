@@ -1,6 +1,7 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
+import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 
 export interface WorkerStatus {
 	name: string;
@@ -161,6 +162,8 @@ export interface TableStatus {
 	name: string;
 	rows: number | null;
 	latestFixtime: string | null;
+	/** Rows written since the statistics were last reset: a counter, for the write rate. */
+	written: number | null;
 }
 
 // Tables that live in kalamaps_db — the pipeline: loader buffer -> pruner
@@ -174,7 +177,7 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
 			[name]
 		);
-		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null };
+		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null, written: null };
 		let latest: string | null = null;
 		try {
 			// km_h3_agg has no row fixtime: its front is the ingestor's cursor
@@ -187,13 +190,35 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		} catch {
 			latest = null;
 		}
-		return { name, rows: parseInt(est.rows[0].rows), latestFixtime: latest };
+		return {
+			name,
+			rows: parseInt(est.rows[0].rows),
+			latestFixtime: latest,
+			written: await tableWritten(name)
+		};
 	} catch (err) {
 		logger.warn('kmTableStatus failed', {
 			name,
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { name, rows: null, latestFixtime: null };
+		return { name, rows: null, latestFixtime: null, written: null };
+	}
+}
+
+/**
+ * The table's write counter from the statistics collector: cheap and live, where
+ * counting rows is neither. km_h3_agg is upserted, so its updates count as writes.
+ */
+async function tableWritten(name: string): Promise<number | null> {
+	try {
+		const r = await kmQuery<{ n: string | null }>(
+			`SELECT n_tup_ins + CASE WHEN relname = 'km_h3_agg' THEN n_tup_upd ELSE 0 END AS n
+			 FROM pg_stat_user_tables WHERE relname = $1`,
+			[name]
+		);
+		return r.rows[0]?.n != null ? parseInt(r.rows[0].n) : null;
+	} catch {
+		return null;
 	}
 }
 
@@ -357,6 +382,43 @@ export async function backfillProgress(
 			prunedFrac: withData.reduce((s, d) => s + d.prunedFrac, 0) / n,
 			loaderDone: withData.filter((d) => d.loaderDone).length,
 			prunerDone: withData.filter((d) => d.prunerDone).length
+		}
+	};
+}
+
+/** Enabled position sources (the loader's own gate), by whether Traccar accepts the token. */
+async function connectionHealth(): Promise<PipelineStatus['connections']> {
+	const r = await kmQuery<{ working: string; failing: string }>(
+		`SELECT count(*) FILTER (WHERE last_auth_error IS NULL) AS working,
+		        count(*) FILTER (WHERE last_auth_error IS NOT NULL) AS failing
+		 FROM km_connections
+		 WHERE enabled AND api_url IS NOT NULL AND service_token IS NOT NULL`
+	);
+	return { working: parseInt(r.rows[0].working), failing: parseInt(r.rows[0].failing) };
+}
+
+/** Everything the pipeline panel shows, in one read: counts only, no names. */
+export async function pipelineStatus(): Promise<PipelineStatus> {
+	const [workers, tables, connections, progress] = await Promise.all([
+		workerStatus(),
+		tableStatus(),
+		connectionHealth(),
+		backfillProgress()
+	]);
+	const active = progress.devices.filter((d) => !d.disabled);
+	return {
+		workers,
+		tables,
+		connections,
+		devices: {
+			enabled: active.length,
+			withData: progress.aggregate.devices,
+			loaderDone: progress.aggregate.loaderDone,
+			prunerDone: progress.aggregate.prunerDone,
+			loadedFrac: progress.aggregate.loadedFrac,
+			prunedFrac: progress.aggregate.prunedFrac,
+			h3Enabled: active.filter((d) => d.h3 !== 'off').length,
+			h3Behind: active.filter((d) => d.h3 === 'behind').length
 		}
 	};
 }
