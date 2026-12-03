@@ -454,6 +454,11 @@ export class ViewportManager {
 			...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
 			...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
 		});
+		// Draw this camera now, in the frame that moves the DOM markers to it. Left to
+		// the map's own frame callback, the canvas came one frame later: that
+		// callback is queued ahead of this loop's, so it drew the previous camera
+		// and the markers twitched against the map with every uneven frame.
+		this.map.redraw();
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(next);
 		this.isUpdatingFromManager = false;

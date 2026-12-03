@@ -45,6 +45,7 @@ class MockMap {
 	getPitch = vi.fn(() => 0);
 	getBearing = vi.fn(() => 0);
 	jumpTo = vi.fn();
+	redraw = vi.fn();
 	scrollZoom = { isActive: vi.fn(() => false) };
 	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
 	// 1 px = 0.001°, screen y grows southward
@@ -203,8 +204,11 @@ describe('ViewportManager Priority System', () => {
 			vi.advanceTimersByTime(100);
 		}
 		ts = 1000;
+		const drawn = mockMap.redraw.mock.calls.length;
 		viewportManager.followNow();
 		expect(jumpTo.mock.calls.at(-1)![0].center[0]).toBeCloseTo(0.001, 9);
+		// the map is drawn in the same call, with the camera just set
+		expect(mockMap.redraw.mock.calls.length).toBe(drawn + 1);
 		viewportManager.endFollow();
 		const n = jumpTo.mock.calls.length;
 		viewportManager.followNow();
