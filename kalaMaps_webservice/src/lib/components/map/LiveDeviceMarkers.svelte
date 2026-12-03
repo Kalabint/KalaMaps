@@ -74,6 +74,31 @@
 	/** Group markers by their sorted member ids. */
 	const groups = new Map<string, { marker: maplibregl.Marker; root: HTMLDivElement }>();
 	let followedId: number | null = null;
+	/** The followed device's position from the camera's follow loop; null: its newest fix. */
+	let followPos: [number, number] | null = null;
+	/** Each device's newest fix, to put the followed marker back when the follow ends. */
+	const newest = new Map<number, [number, number]>();
+
+	// The followed marker rides the camera's own target, frame by frame.
+	$effect(() => {
+		const v = viewport;
+		if (!v) return;
+		v.onFollowSample = (sample) => {
+			const s = followedId === null ? undefined : shown.get(followedId);
+			if (sample) {
+				followPos = [sample.longitude, sample.latitude];
+				s?.marker.setLngLat(followPos);
+			} else if (followPos) {
+				followPos = null;
+				const fix = followedId === null ? undefined : newest.get(followedId);
+				if (s && fix) s.marker.setLngLat(fix);
+			}
+		};
+		return () => {
+			v.onFollowSample = null;
+			followPos = null;
+		};
+	});
 
 	function groupMarker(key: string, m: maplibregl.Map) {
 		const root = document.createElement('div');
@@ -192,7 +217,9 @@
 			seen.add(e.deviceId);
 			const s = shown.get(e.deviceId) ?? create(e, m);
 			shown.set(e.deviceId, s);
-			s.marker.setLngLat(e.coordinates as [number, number]);
+			const fix = e.coordinates as [number, number];
+			newest.set(e.deviceId, fix);
+			s.marker.setLngLat(followed === e.deviceId && followPos ? followPos : fix);
 			const label = e.name ?? String(e.deviceId);
 			if (s.name.textContent !== label) s.name.textContent = label;
 			const category = status?.[e.deviceId]?.category ?? categories[e.deviceId] ?? e.category;
@@ -206,6 +233,7 @@
 			if (seen.has(id)) continue;
 			s.marker.remove();
 			shown.delete(id);
+			newest.delete(id);
 		}
 		layout(m);
 	});
