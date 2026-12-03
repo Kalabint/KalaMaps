@@ -114,14 +114,25 @@ function remaining(done: number, of: number, frac: number, verb: string): FlowRo
 	];
 }
 
-/** A worker is late once it has missed a run, and stopped once the server gives it up. */
-function schedule(w: FlowWorker | null, paused = false): { state: FlowState; word: string } {
-	if (!w) return { state: 'off', word: 'not reported' };
-	if (!w.alive) return { state: 'off', word: 'stopped' };
-	if (paused) return { state: 'warn', word: 'paused' };
+interface Verdict {
+	state: FlowState;
+	word: string;
+	/** The last run is what the verdict rests on: it takes the verdict's colour. */
+	overdue: boolean;
+}
+
+/**
+ * A worker in a word. It reports at every run, so the age of its last report
+ * tells: delayed once a run is overdue, not responding once the server gives it up.
+ */
+function schedule(w: FlowWorker | null, switchedOff = false): Verdict {
+	if (!w) return { state: 'off', word: 'not started', overdue: false };
+	if (!w.alive) return { state: 'off', word: 'not responding', overdue: true };
+	if (switchedOff) return { state: 'warn', word: 'switched off', overdue: false };
 	const t = Number(w.detail.tick_s);
-	const late = Number.isFinite(t) && t > 0 && w.ageS > 2 * t;
-	return late ? { state: 'warn', word: 'late' } : { state: 'ok', word: 'on schedule' };
+	return Number.isFinite(t) && t > 0 && w.ageS > 2 * t
+		? { state: 'warn', word: 'delayed', overdue: true }
+		: { state: 'ok', word: 'on schedule', overdue: false };
 }
 
 interface Stage {
@@ -132,7 +143,7 @@ interface Stage {
 	store: string;
 	unit: string;
 	rate: number | null;
-	paused?: boolean;
+	switchedOff?: boolean;
 	rows: FlowRow[];
 	feeds: string | null;
 }
@@ -141,8 +152,10 @@ function station(s: Stage): FlowStation {
 	const job = s.worker?.detail.current_job;
 	const busy = job !== null && job !== undefined && job !== '';
 	const t = Number(s.worker?.detail.tick_s);
+	const { state, word, overdue } = schedule(s.worker, s.switchedOff);
 	return {
-		...schedule(s.worker, s.paused),
+		state,
+		word,
 		id: s.svc,
 		title: s.title,
 		internal: s.worker
@@ -152,7 +165,15 @@ function station(s: Stage): FlowStation {
 		flowing: (s.rate ?? 0) > 0,
 		href: `/settings/services/${s.svc}`,
 		rows: [
-			...(s.worker ? [{ label: 'Last run', value: agoSeconds(s.worker.ageS) }] : []),
+			...(s.worker
+				? [
+						{
+							label: 'Last run',
+							value: agoSeconds(s.worker.ageS),
+							tone: overdue ? state : undefined
+						}
+					]
+				: []),
 			...(busy ? [{ label: 'Job', value: `#${job}` }] : []),
 			{ label: 'Rate', value: rateText(s.rate) },
 			{
@@ -193,7 +214,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 		feeds: null
 	};
 
-	const paused = pruner?.alive === true && pruner.detail.enabled === false;
+	const switchedOff = pruner?.alive === true && pruner.detail.enabled === false;
 	const noH3 = d.h3Enabled === 0;
 
 	return [
@@ -220,7 +241,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			store: 'Pruned positions',
 			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
-			paused,
+			switchedOff,
 			rows: [
 				...remaining(d.prunerDone, d.withData, d.prunedFrac, 'pruned'),
 				{ label: 'Devices', value: String(d.withData) }

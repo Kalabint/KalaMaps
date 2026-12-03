@@ -140,13 +140,13 @@ describe('buildFlow', () => {
 		expect(row(flow[3].rows, 'Remaining')).toBe('1 device');
 	});
 
-	it('shows a paused pruner, a running job and a stopped or missing worker', () => {
+	it('shows a pruner switched off, a running job, and a worker delayed, silent or missing', () => {
 		const w = status.workers;
 		const paused = buildFlow(
 			{ ...status, workers: [w[0], { ...w[1], detail: { tick_s: 60, enabled: false } }, w[2]] },
 			[]
 		);
-		expect(paused[2]).toMatchObject({ state: 'warn', word: 'paused' });
+		expect(paused[2]).toMatchObject({ state: 'warn', word: 'switched off' });
 
 		const busy = buildFlow(
 			{ ...status, workers: [w[0], { ...w[1], detail: { ...w[1].detail, current_job: 7 } }, w[2]] },
@@ -156,10 +156,12 @@ describe('buildFlow', () => {
 		expect(row(busy[2].rows, 'Job')).toBe('#7');
 
 		const gone = buildFlow({ ...status, workers: [{ ...w[0], alive: false }, w[1]] }, []);
-		expect(gone[1]).toMatchObject({ state: 'off', word: 'stopped' });
-		expect(gone[3]).toMatchObject({ state: 'off', word: 'not reported' });
+		expect(gone[1]).toMatchObject({ state: 'off', word: 'not responding' });
+		expect(gone[1].rows[0]).toEqual({ label: 'Last run', value: '12s ago', tone: 'off' });
+		expect(gone[3]).toMatchObject({ state: 'off', word: 'not started' });
 
 		const late = buildFlow({ ...status, workers: [{ ...w[0], ageS: 130 }, w[1], w[2]] }, []);
-		expect(late[1]).toMatchObject({ state: 'warn', word: 'late' });
+		expect(late[1]).toMatchObject({ state: 'warn', word: 'delayed' });
+		expect(late[1].rows[0]).toEqual({ label: 'Last run', value: '2m ago', tone: 'warn' });
 	});
 });
