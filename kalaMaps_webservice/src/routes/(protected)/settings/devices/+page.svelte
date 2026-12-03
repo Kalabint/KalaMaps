@@ -4,6 +4,7 @@
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import { askConfirm } from '$lib/confirm/store';
 
 	export let data;
 
@@ -166,14 +167,31 @@
 		busy = false;
 	}
 
+	/** The bulk buttons act on many devices at once: the dialog blocks its confirm this long. */
+	const BULK_HOLD_S = 5;
+
 	async function setCoverageShown(mode: 'all' | 'window' | 'disabled') {
 		const list = shown.filter((d) => d.coverage !== mode);
 		if (list.length === 0) return;
-		const label = { all: 'Everything', window: `Last ${data.windowDays} days`, disabled: 'Off' }[
-			mode
-		];
-		const stops = mode === 'disabled' ? ' Loading stops for them.' : '';
-		if (!confirm(`Set History to “${label}” for ${plural(list.length)}?${stops}`)) return;
+		const days = data.windowDays;
+		const label = { all: 'Everything', window: `Last ${days} days`, disabled: 'Off' }[mode];
+		const body = {
+			all: 'Their full history is loaded from Traccar.',
+			window:
+				`Positions older than ${days} days are deleted from their input cache once they are pruned. ` +
+				'The map keeps its positions. Switching back to “Everything” loads them again from Traccar.',
+			disabled:
+				'Loading stops and their input cache is deleted. The map keeps its positions. ' +
+				'Switching History back on loads them again from Traccar.'
+		}[mode];
+		const ok = await askConfirm({
+			title: `Set History to “${label}” for ${plural(list.length)}?`,
+			body,
+			confirm: 'Set History',
+			danger: mode !== 'all',
+			holdSeconds: BULK_HOLD_S
+		});
+		if (!ok) return;
 		await forEachShown(
 			'History',
 			list,
@@ -182,14 +200,21 @@
 		);
 	}
 
-	// No 5 s countdown here: the question before the run is the regret window.
+	// No 5 s undo after the run, as a single device has: the blocked dialog before it
+	// is the regret window.
 	async function setStatisticsShown(next: boolean) {
 		const list = shown.filter((d) => d.h3 !== next);
 		if (list.length === 0) return;
-		const ask = next
-			? `Switch Statistics on for ${plural(list.length)}?`
-			: `Switch Statistics off for ${plural(list.length)}? Their statistics are deleted.`;
-		if (!confirm(ask)) return;
+		const ok = await askConfirm({
+			title: `Switch Statistics ${next ? 'on' : 'off'} for ${plural(list.length)}?`,
+			body: next
+				? 'fuposta processes their positions into the traffic statistics.'
+				: 'Their traffic statistics are deleted. Switching Statistics back on builds them again from their positions.',
+			confirm: next ? 'Switch on' : 'Switch off',
+			danger: !next,
+			holdSeconds: BULK_HOLD_S
+		});
+		if (!ok) return;
 		await forEachShown(
 			'Statistics',
 			list,

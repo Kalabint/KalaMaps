@@ -6,6 +6,7 @@
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 	import { installNotices } from '$lib/notices/install';
 	import Banner from '$lib/notices/Banner.svelte';
+	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
 
 	// SvelteKit passes `data` to every layout; this one renders chrome only, so
 	// the prop is intentionally not declared.
@@ -33,6 +34,7 @@
 
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
+	<ConfirmDialog />
 	<slot />
 </div>
 
