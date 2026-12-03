@@ -131,14 +131,6 @@ export class ViewportManager {
 	// fit compares it with the count at its request (see fitBoundsSettled).
 	private userMoves = 0;
 
-	/**
-	 * The live follow's position each frame, as the camera takes it (the buffer
-	 * sampled behind the newest fix); null while a page's own source drives the
-	 * follow and when it ends. For what is drawn on the followed device: placed
-	 * here it moves with the camera, placed on the newest fix it jumps once per fix.
-	 */
-	public onFollowSample: ((sample: FollowSample | null) => void) | null = null;
-
 	constructor(
 		map: Map,
 		initialViewState: ViewState,
@@ -213,7 +205,6 @@ export class ViewportManager {
 
 	/** End the follow session: stop the loop, drop buffers, release transitions. */
 	public endFollow(): void {
-		this.onFollowSample?.(null);
 		if (this.followRaf !== null) {
 			cancelAnimationFrame(this.followRaf);
 			this.followRaf = null;
@@ -281,10 +272,9 @@ export class ViewportManager {
 	 */
 	public followNow(): void {
 		if (!this.followActive) return;
-		const paged = this.followSource ? this.followSource() : null;
-		const live = paged ? null : this.engine.sampleAt(Date.now() - this.engine.lagMs);
-		this.onFollowSample?.(live);
-		const target = paged ?? live;
+		const target =
+			(this.followSource ? this.followSource() : null) ??
+			this.engine.sampleAt(Date.now() - this.engine.lagMs);
 		if (target) this.followFrame(target);
 	}
 
