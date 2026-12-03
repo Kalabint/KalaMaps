@@ -104,14 +104,26 @@ function rateText(rate: number | null): string {
 	return `${count(rate > 0 && rate < 1 ? 1 : Math.round(rate))}/min`;
 }
 
+/** A slot a station leaves empty: it keeps its line, so the rows below stay level. */
+const EMPTY: FlowRow = { label: '', value: '' };
+
 /** How far the history is caught up, and how many devices are still being worked on. */
-function remaining(done: number, of: number, frac: number, verb: string): FlowRow[] {
-	if (of === 0) return [{ label: 'Remaining', value: '—' }];
-	if (done >= of) return [{ label: 'Remaining', value: 'none' }];
-	return [
-		{ label: 'History', value: `${Math.floor(frac * 100)}% ${verb}`, tone: 'warn' },
-		{ label: 'Remaining', value: devices(of - done), tone: 'warn' }
-	];
+function progress(
+	done: number,
+	of: number,
+	frac: number,
+	verb: string
+): { history: FlowRow | null; remaining: FlowRow } {
+	if (of === 0) return { history: null, remaining: { label: 'Remaining', value: '—' } };
+	if (done >= of)
+		return {
+			history: { label: 'History', value: `100% ${verb}` },
+			remaining: { label: 'Remaining', value: 'none' }
+		};
+	return {
+		history: { label: 'History', value: `${Math.floor(frac * 100)}% ${verb}`, tone: 'warn' },
+		remaining: { label: 'Remaining', value: devices(of - done), tone: 'warn' }
+	};
 }
 
 interface Verdict {
@@ -144,7 +156,10 @@ interface Stage {
 	unit: string;
 	rate: number | null;
 	switchedOff?: boolean;
-	rows: FlowRow[];
+	history: FlowRow | null;
+	remaining: FlowRow;
+	devices: number;
+	detail?: string;
 	feeds: string | null;
 }
 
@@ -164,17 +179,17 @@ function station(s: Stage): FlowStation {
 		busy,
 		flowing: (s.rate ?? 0) > 0,
 		href: `/settings/services/${s.svc}`,
+		// Every worker station has the same rows in the same order, an unused one left
+		// empty, so a label sits at the same height in each and nothing moves when a row
+		// fills (a job starts, the history catches up). The rare ones come last.
 		rows: [
-			...(s.worker
-				? [
-						{
-							label: 'Last run',
-							value: agoSeconds(s.worker.ageS),
-							tone: overdue ? state : undefined
-						}
-					]
-				: []),
-			...(busy ? [{ label: 'Job', value: `#${job}` }] : []),
+			s.worker
+				? {
+						label: 'Last run',
+						value: agoSeconds(s.worker.ageS),
+						tone: overdue ? state : undefined
+					}
+				: { label: 'Last run', value: '—' },
 			{ label: 'Rate', value: rateText(s.rate) },
 			{
 				label: s.store,
@@ -182,7 +197,11 @@ function station(s: Stage): FlowStation {
 				internal: s.table?.name
 			},
 			{ label: 'Newest', value: ago(s.table?.latestFixtime ?? null) },
-			...s.rows
+			s.history ?? EMPTY,
+			s.remaining,
+			{ label: 'Devices', value: String(s.devices) },
+			s.detail !== undefined ? { label: 'Detail', value: s.detail } : EMPTY,
+			busy ? { label: 'Job', value: `#${job}` } : EMPTY
 		],
 		feeds: s.feeds
 	};
@@ -227,10 +246,8 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			store: 'Input cache',
 			unit: 'positions',
 			rate: writeRate(samples, 'km_positions'),
-			rows: [
-				...remaining(d.loaderDone, d.withData, d.loadedFrac, 'loaded'),
-				{ label: 'Devices', value: String(d.enabled) }
-			],
+			...progress(d.loaderDone, d.withData, d.loadedFrac, 'loaded'),
+			devices: d.enabled,
 			feeds: null
 		}),
 		station({
@@ -242,10 +259,8 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
 			switchedOff,
-			rows: [
-				...remaining(d.prunerDone, d.withData, d.prunedFrac, 'pruned'),
-				{ label: 'Devices', value: String(d.withData) }
-			],
+			...progress(d.prunerDone, d.withData, d.prunedFrac, 'pruned'),
+			devices: d.withData,
 			feeds: 'Map, Replay, Share links'
 		}),
 		station({
@@ -256,15 +271,13 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			store: 'H3 database',
 			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
-			rows: [
+			history: null,
+			remaining:
 				d.h3Behind > 0
 					? { label: 'Remaining', value: devices(d.h3Behind), tone: 'warn' }
 					: { label: 'Remaining', value: noH3 ? '—' : 'none' },
-				{ label: 'Devices', value: String(d.h3Enabled) },
-				...(typeof ingestor?.detail.h3_mode === 'string'
-					? [{ label: 'Detail', value: ingestor.detail.h3_mode }]
-					: [])
-			],
+			devices: d.h3Enabled,
+			detail: typeof ingestor?.detail.h3_mode === 'string' ? ingestor.detail.h3_mode : undefined,
 			feeds: 'Statistics'
 		})
 	];

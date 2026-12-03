@@ -96,8 +96,26 @@ describe('buildFlow', () => {
 			'Rate: —',
 			`Input cache: ${n(56000)} positions`,
 			'Newest: 1m ago',
+			'History: 100% loaded',
 			'Remaining: none',
-			'Devices: 5'
+			'Devices: 5',
+			': ',
+			': '
+		]);
+		// every worker station has the same slots in the same order, so labels line up
+		const slots = (i: number) => flow[i].rows.map((r) => r.label || '·');
+		expect(slots(1).length).toBe(slots(2).length);
+		expect(slots(2).length).toBe(slots(3).length);
+		expect(slots(3)).toEqual([
+			'Last run',
+			'Rate',
+			'H3 database',
+			'Newest',
+			'·',
+			'Remaining',
+			'Devices',
+			'Detail',
+			'·'
 		]);
 		expect(flow[1]).toMatchObject({ word: 'on schedule', internal: 'loader 0.2.0, every 60 s' });
 		expect(flow[2].feeds).toBe('Map, Replay, Share links');

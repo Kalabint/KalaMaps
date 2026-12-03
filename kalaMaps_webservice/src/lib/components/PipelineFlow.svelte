@@ -77,13 +77,15 @@
 								>{:else}{s.title}{/if}
 							{#if s.word}<span class="word">{s.word}</span>{/if}
 						</h5>
-						{#if s.internal}<div class="int internal">{s.internal}</div>{/if}
+						<div class="int internal">{s.internal || '\u00a0'}</div>
 						<dl>
-							{#each s.rows as r (r.label)}
-								<dt>
-									{r.label}{#if r.internal}<span class="int internal"> {r.internal}</span>{/if}
+							{#each s.rows as r, i (i)}
+								<dt class:empty={!r.label}>
+									{r.label || '\u00a0'}{#if r.internal}<span class="int internal">
+											{r.internal}</span
+										>{/if}
 								</dt>
-								<dd class={r.tone ?? ''}>{r.value}</dd>
+								<dd class={r.tone ?? ''} class:empty={!r.label}>{r.value || '\u00a0'}</dd>
 							{/each}
 						</dl>
 						{#if s.feeds}
@@ -118,13 +120,22 @@
 		border-radius: var(--km-r-md);
 		overflow: hidden;
 	}
+	/* One set of row tracks for all stations (subgrid): rail, title, internal name, the
+	   nine row slots (pipelineFlow.ts) and the feeds line. A row that grows in one
+	   station, a wrapped title or name, grows that line in all, so the same label stays
+	   at the same height everywhere. */
 	.line {
 		display: grid;
 		grid-template-columns: minmax(0, 0.6fr) repeat(3, minmax(0, 1fr));
+		grid-template-rows: repeat(13, auto);
 	}
 	.st {
 		--c: var(--ok);
 		padding: 18px 0 16px;
+		grid-row: 1 / -1;
+		display: grid;
+		grid-template-rows: subgrid;
+		row-gap: 0;
 	}
 	.st.warn {
 		--c: var(--warn);
@@ -142,6 +153,7 @@
 		display: flex;
 		align-items: center;
 		height: 30px;
+		grid-row: 1;
 	}
 	.pipe {
 		--p: var(--ok);
@@ -198,6 +210,10 @@
 	/* what each station says */
 	.body {
 		padding: 12px 14px 0 16px;
+		grid-row: 2 / -1;
+		display: grid;
+		grid-template-rows: subgrid;
+		row-gap: 0;
 	}
 	h5 {
 		margin: 0 0 8px;
@@ -232,8 +248,10 @@
 	}
 	dl {
 		margin: 0;
+		grid-row: 3 / span 9;
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr);
+		grid-template-rows: subgrid;
 		gap: 4px 12px;
 		font-size: 12px;
 		line-height: 1.35;
@@ -254,6 +272,8 @@
 		color: var(--off);
 	}
 	.feeds {
+		grid-row: 12;
+		align-self: start;
 		margin-top: 10px;
 		padding-top: 8px;
 		border-top: 1px solid var(--km-divider);
@@ -299,10 +319,20 @@
 	@media (max-width: 900px) {
 		.line {
 			grid-template-columns: 1fr;
+			grid-template-rows: none;
 		}
 		.st {
+			grid-row: auto;
 			display: flex;
 			padding: 0;
+		}
+		.body,
+		dl {
+			grid-row: auto;
+			grid-template-rows: none;
+		}
+		.body {
+			display: block;
 		}
 		.st.current {
 			box-shadow: inset 2px 0 0 var(--km-accent);
@@ -334,6 +364,10 @@
 			flex: 1;
 			min-width: 0;
 			padding: 14px 16px 14px 0;
+		}
+		/* stacked, no neighbour to line up with: an empty slot is only a gap */
+		.empty {
+			display: none;
 		}
 	}
 </style>
