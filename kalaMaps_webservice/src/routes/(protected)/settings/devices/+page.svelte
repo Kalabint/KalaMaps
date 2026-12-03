@@ -529,6 +529,7 @@
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
 		color: var(--km-text-dim);
+		white-space: nowrap;
 	}
 	.dev-search input::placeholder {
 		color: var(--km-text-dim);
@@ -578,6 +579,7 @@
 		padding: 0.25rem 0.6rem;
 		font-size: 0.8rem;
 		line-height: 1.2;
+		white-space: nowrap;
 		cursor: pointer;
 		transition:
 			background 0.12s,
