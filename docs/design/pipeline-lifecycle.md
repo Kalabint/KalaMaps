@@ -75,8 +75,9 @@ Once a device's bootstrap range is loaded and pruner+h3 have caught up, the
 loader **reaps `km_positions` rows below the device's coverage window start**
 (now-window: `now − window`, via `trim_windows`; now-all: only the opt-in
 `retention()` cap applies) and switches to streaming the live tail. The reap is
-**archive-gated**; `reap_below` drops a band only once `km_pruned` reconstructs
-it, so a clean row in a not-yet-pruned hole is never lost. From here
+**archive-gated**; `reap_below` drops a gap between two beads only once its clean
+rows equal what the closing bead claims (`km_archive_gaps`), so a clean row in a
+not-yet-pruned hole is never lost. From here
 `km_positions` is a rolling buffer bounded by the coverage window; a now-all
 device keeps full raw history unless retention is enabled. (The earlier
 "1-year rolling buffer" wording predates the coverage-window model; the knobs
@@ -152,8 +153,8 @@ The "all or nothing per device" unit of work removes, by design:
 - partial-range demand coordination between consumers, the hierarchy
   (loader → pruner/h3 → segmentation) sequences them instead;
 - per-consumer watermark reconciliation for the drop decision; the loader reaps
-  raw by coverage window / age, **archive-gated** (only bands `km_pruned` already
-  reconstructs; `loader.py:reap_below`), not by `min(consumer cursors)`.
+  raw by coverage window / age, **archive-gated** (only gaps `km_pruned` holds
+  exactly; `loader.py:reap_below`), not by `min(consumer cursors)`.
   **`km_pruned` is never auto-dropped**, only an explicit `pruner.rebuild` deletes
   the archive.
 

@@ -90,9 +90,12 @@ BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
 # catch-up spreads over slices.
 GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
 # verify_archive walks each device's archive in windows of this many days, oldest first,
-# and starts the next pass this long after one ended.
+# and starts the next full pass this long after one ended. The newest window, where late
+# uploads land, it checks every VERIFY_RECENT_S. Measured on the largest devices:
+# about 1 s per 14-day window.
 VERIFY_WINDOW_DAYS = float(os.environ.get("KM_PRUNER_VERIFY_WINDOW_DAYS", 14))
-VERIFY_EVERY_S = float(os.environ.get("KM_PRUNER_VERIFY_EVERY_S", 3600))
+VERIFY_EVERY_S = float(os.environ.get("KM_PRUNER_VERIFY_EVERY_S", 86400))
+VERIFY_RECENT_S = float(os.environ.get("KM_PRUNER_VERIFY_RECENT_S", 600))
 DEFAULT_TICK_S = float(os.environ.get("PRUNER_TICK_S", 60))
 HEALTH_PORT = int(os.environ.get("PRUNER_API_PORT", "5002"))
 # /health returns 503 once the loop hasn't beaten in this long. The in-job
@@ -987,22 +990,86 @@ def repair_gap(km, server_id, device, tiers, start, end, deadline):
             return kept, False
 
 
+def _check_window(km, server_id, device, tiers, at, window, deadline):
+    """Check and repair the gaps whose closing bead lies in [at, at + window). Returns
+    (kept, finished, newest bead epoch)."""
+    # start one bead early, so the window's first gap has the gap before it at hand
+    prev = _last_bead_before(km, server_id, device, at)
+    frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT start_fixtime, start_id, end_fixtime, end_id, claim, rows_in_gap "
+            "FROM km_archive_gaps(%s, %s, %s, to_timestamp(%s)::timestamp)",
+            (server_id, device, frm.replace(tzinfo=None), at + window),
+        )
+        gaps = cur.fetchall()
+        cur.execute(
+            "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
+            "WHERE server_id = %s AND deviceid = %s",
+            (server_id, device),
+        )
+        newest = cur.fetchone()[0]
+    km.commit()
+    kept = 0
+    before = None  # (end key, claim, rows) of the gap before
+    for sf, si, ef, ei, claim, rows in gaps:
+        start = (sf, si) if sf is not None else None
+        end = (ef, ei)
+        short = rows - claim
+        if short > 0 and before is not None and before[0] == start:
+            spare = before[1] - before[2]
+            if spare > 0 and before[2] > 0:
+                moved = min(spare, short)
+                _move_credit(km, server_id, device, start, end, moved)
+                claim, short = claim + moved, short - moved
+        if short > 0:
+            n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
+            kept += n
+            if not finished:
+                return kept, False, newest
+        before = (end, claim, rows)
+    return kept, True, None if newest is None else float(newest)
+
+
 def verify_archive(km, server_id, device, tiers, now_ts):
     """Check the archive against the input cache, gap by gap (km_archive_gaps), and repair
-    what it finds. A pass walks the device's beads oldest first in VERIFY_WINDOW_DAYS steps,
-    resuming where the last slice stopped, and the next pass starts VERIFY_EVERY_S after one
-    ended. Every decision comes from the data: rows = claim is archived, rows > claim is
-    re-pruned (a hole, a late upload, history loaded again), rows < claim are rows already
-    deleted from the cache. Archives written before credit ran forward have the trailing
-    rows of a span credited to its last bead: a gap short by what the gap before it holds
-    too much (rows of both present) gets that credit moved instead of a re-prune.
-    Returns (kept, more): more = a repair was cut short by the time budget."""
+    what it finds. The newest window, where late uploads land, is checked every
+    VERIFY_RECENT_S. A full pass walks the device's beads oldest first in
+    VERIFY_WINDOW_DAYS steps, resuming where the last slice stopped, and the next pass starts
+    VERIFY_EVERY_S after one ended. Every decision comes from the data: rows = claim is
+    archived, rows > claim is re-pruned (a hole, a late upload, history loaded again),
+    rows < claim are rows already deleted from the cache. Archives written before credit
+    ran forward have a span's trailing rows credited to its last bead: a gap short by what
+    the gap before it holds too much (rows of both present) gets that credit moved instead
+    of a re-prune. Returns (kept, more): more = a repair was cut short by the time budget."""
     _, state = load_state(km, server_id, device)
+    deadline = time.monotonic() + GAP_DRAIN_S
+    window = VERIFY_WINDOW_DAYS * 86400
+    kept = 0
+    recent_at = state.get("verify_recent_at")
+    if recent_at is None or now_ts - float(recent_at) >= VERIFY_RECENT_S:
+        with km.cursor() as cur:
+            cur.execute(
+                "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
+                "WHERE server_id = %s AND deviceid = %s",
+                (server_id, device),
+            )
+            newest = cur.fetchone()[0]
+        km.commit()
+        if newest is None:
+            return 0, False  # no archive yet: the incremental run and history load start it
+        n, finished, _ = _check_window(
+            km, server_id, device, tiers, float(newest) - window, window + 1, deadline
+        )
+        kept += n
+        if not finished:
+            return kept, True
+        _save_verify(km, server_id, device, {"verify_recent_at": now_ts})
     at = state.get("verify_at")
     if at is None:
         last_pass = state.get("verify_pass_at")
         if last_pass is not None and now_ts - float(last_pass) < VERIFY_EVERY_S:
-            return 0, False
+            return kept, False
         with km.cursor() as cur:
             cur.execute(
                 "SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM km_pruned "
@@ -1012,50 +1079,17 @@ def verify_archive(km, server_id, device, tiers, now_ts):
             row = cur.fetchone()
         km.commit()
         if row is None or row[0] is None:
-            return 0, False  # no archive yet: the incremental run and history load start it
+            return kept, False
         at = float(row[0])
     at = float(at)
-    deadline = time.monotonic() + GAP_DRAIN_S
-    kept = 0
-    window = VERIFY_WINDOW_DAYS * 86400
     while not _stop and time.monotonic() < deadline:
-        # start one bead early, so the window's first gap has the gap before it at hand
-        prev = _last_bead_before(km, server_id, device, at)
-        frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
-        with km.cursor() as cur:
-            cur.execute(
-                "SELECT start_fixtime, start_id, end_fixtime, end_id, claim, rows_in_gap "
-                "FROM km_archive_gaps(%s, %s, %s, to_timestamp(%s)::timestamp)",
-                (server_id, device, frm.replace(tzinfo=None), at + window),
-            )
-            gaps = cur.fetchall()
-            cur.execute(
-                "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
-                "WHERE server_id = %s AND deviceid = %s",
-                (server_id, device),
-            )
-            newest = cur.fetchone()[0]
-        km.commit()
-        before = None  # (end key, claim, rows) of the gap before
-        for sf, si, ef, ei, claim, rows in gaps:
-            start = (sf, si) if sf is not None else None
-            end = (ef, ei)
-            short = rows - claim
-            if short > 0 and before is not None and before[0] == start:
-                spare = before[1] - before[2]
-                if spare > 0 and before[2] > 0:
-                    moved = min(spare, short)
-                    _move_credit(km, server_id, device, start, end, moved)
-                    claim, short = claim + moved, short - moved
-            if short > 0:
-                n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
-                kept += n
-                if not finished:
-                    _save_verify(km, server_id, device, {"verify_at": at})
-                    return kept, True
-            before = (end, claim, rows)
+        n, finished, newest = _check_window(km, server_id, device, tiers, at, window, deadline)
+        kept += n
+        if not finished:
+            _save_verify(km, server_id, device, {"verify_at": at})
+            return kept, True
         at += window
-        if newest is None or at > float(newest):
+        if newest is None or at > newest:
             _save_verify(km, server_id, device, {"verify_at": None, "verify_pass_at": now_ts})
             return kept, False
         _save_verify(km, server_id, device, {"verify_at": at})

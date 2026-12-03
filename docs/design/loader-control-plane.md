@@ -108,7 +108,7 @@ out of this phase.
 | `km_positions` | raw rows (upsert); `is_spike` set in place | the product *and* the cursor |
 | `km_workers` | per-tick liveness heartbeat (`name`, `last_seen`) | one cheap UPDATE/tick; the System-page liveness source |
 | `km_jobs` | status of its claimed `loader.fetch` jobs | demand-path visibility |
-| `km_positions` retention deletes | drop raw below the coverage window, **only in prune-bands `km_pruned` already reconstructs** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
+| `km_positions` retention deletes | drop raw below the coverage window, **only in gaps `km_pruned` holds exactly** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
 | `/health` (in-process) | readiness from in-memory `last_tick` | a probe, not the liveness source |
 
 **Dropped vs the first-cut loader:** `km_data_available` NOTIFY (consumers poll on
@@ -238,12 +238,12 @@ volume ever warrants a bound is a periodic delete of done/failed rows older than
 
 ### Retention: archive-gated, safe by construction
 
-Retention deletes `km_positions` below the buffer, but **only in prune-bands
-`km_pruned` already reconstructs**; `loader.py:reap_below` drops a band only when
-`sum(skipped_points+1) ≥ 0.9 × clean count` for that band (it reads the archive
-directly; this replaced the planned `km_pruner_state.backfill_at` low-water cursor,
-which `prune_gaps` stopped maintaining). A clean row in a not-yet-pruned hole is never
-dropped; holes self-heal (the pruner fills the band, a later reap drops it).
+Retention deletes `km_positions` below the buffer, but **only in gaps `km_pruned`
+holds exactly**: `loader.py:reap_below` drops a gap between two beads only when its
+clean rows equal the closing bead's `skipped_points` (`km_archive_gaps`, from the two
+data tables alone, no tolerance, no stored cursor). A clean row in a not-yet-pruned
+hole is never dropped; holes self-heal (`verify_archive` re-prunes the gap, a later
+reap drops it).
 `trim_windows` (always on) reaps below the rolling window start; `retention()`
 (opt-in `loader.retention_enabled`) caps the now-all buffer.
 
