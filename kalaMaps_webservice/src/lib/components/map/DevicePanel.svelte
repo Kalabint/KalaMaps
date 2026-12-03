@@ -146,6 +146,12 @@
 		return state.byDevice[getDeviceId(dev)] ?? null;
 	}
 
+	/** The followed row: the follow is the live server's bare id, so only that server's row wears it. */
+	function isFollowed(dev: Dev, followed: number | null, state: DeviceInfoState): boolean {
+		if (followed !== getDeviceId(dev)) return false;
+		return state.serverId === null || state.serverId === dev.serverId;
+	}
+
 	const SECOND_MS = 1_000;
 	const MINUTE_MS = 60 * SECOND_MS;
 
@@ -349,7 +355,9 @@
 					type="button"
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
-					class:followed={onpick ? selected : currentFollowedDeviceId === deviceId}
+					class:followed={onpick
+						? selected
+						: isFollowed(device, currentFollowedDeviceId, $deviceInfo)}
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'
