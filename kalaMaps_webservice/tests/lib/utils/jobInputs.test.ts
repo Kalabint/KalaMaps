@@ -80,12 +80,12 @@ describe('fetchParams', () => {
 
 describe('rebuildConfirmText', () => {
 	it('names all devices and the beginning when empty', () => {
-		expect(rebuildConfirmText('', 0)).toMatch(/^Rebuild the map positions of all devices from the beginning\?/);
+		expect(rebuildConfirmText('', 0)).toMatch(/^Rebuild the pruned positions of all devices from the beginning\?/);
 	});
 	it('names the date and the device count', () => {
 		const t = rebuildConfirmText('2026-05-01', 2);
-		expect(t).toMatch(/^Rebuild the map positions of 2 devices from 1 May 2026\?/);
-		expect(t).toContain('from 1 May 2026 on that are still loaded are built again');
+		expect(t).toMatch(/^Rebuild the pruned positions of 2 devices from 1 May 2026\?/);
+		expect(t).toContain('from 1 May 2026 on that are still in the input cache are built again');
 		expect(rebuildConfirmText('', 1)).toContain('of 1 device from');
 	});
 });

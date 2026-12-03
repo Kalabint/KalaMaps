@@ -2,7 +2,6 @@
 	import { afterNavigate } from '$app/navigation';
 	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import { onMount } from 'svelte';
-	import WorkerCard from '$lib/components/WorkerCard.svelte';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
@@ -129,7 +128,7 @@
 			if (
 				!confirm(
 					'Rebuild the statistics? The traffic statistics of all devices are deleted and built ' +
-						'again from the map positions. This runs long.'
+						'again from the pruned positions. This runs long.'
 				)
 			)
 				return;
@@ -180,9 +179,10 @@
 
 	/** What the worker does, in one plain line; SVC_SUB is the technical text beside it. */
 	const SVC_PLAIN: Record<string, string> = {
-		loader: 'Fetches new positions from Traccar and stores them.',
-		pruner: 'Picks from the loaded positions the ones the map draws at each zoom level.',
-		fuposta: 'Builds the traffic statistics (h3) from the map positions of devices that take part.'
+		loader: 'Fetches new positions from Traccar into the input cache.',
+		pruner: 'Picks from the input cache the positions the map draws at each zoom level.',
+		fuposta:
+			'Builds the traffic statistics (h3) from the pruned positions of devices that take part.'
 	};
 	/** A job's plain title and what it does; the kind and KIND_DESC are the internal texts. */
 	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
@@ -199,19 +199,19 @@
 		'pruner.backfill': {
 			title: 'Prune a range again',
 			help:
-				'Replaces the map positions step by step, newest first. Without a date it starts at the ' +
+				'Replaces the pruned positions step by step, newest first. Without a date it starts at the ' +
 				'first position, without devices it takes all of them.'
 		},
 		'pruner.rebuild': {
-			title: 'Rebuild the map positions',
+			title: 'Rebuild the pruned positions',
 			help:
-				'Deletes the map positions and prunes the loaded positions again: from the date on, or ' +
+				'Deletes the pruned positions and prunes the input cache again: from the date on, or ' +
 				'from the beginning without one; without devices, for all of them. What lies before ' +
-				'the date or is no longer loaded is gone from the map. Runs long.'
+				'the date or is no longer in the input cache is gone from the map. Runs long.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
-			help: 'Deletes the traffic statistics and builds them again from the map positions. Runs long.'
+			help: 'Deletes the traffic statistics and builds them again from the pruned positions. Runs long.'
 		}
 	};
 
@@ -248,8 +248,6 @@
 	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
 	{#if SVC_SUB[data.svc]}<p class="ch-sub internal">{SVC_SUB[data.svc]}</p>{/if}
 
-	<PipelineFlow {workers} {tables} current={data.svc as FlowService} />
-
 	{#if errorMsg}
 		<div class="notice warn">
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
@@ -273,15 +271,8 @@
 				<span class="material-icons">hourglass_empty</span>
 				<span>Loading status…</span>
 			</div>
-		{:else if !worker}
-			<div class="notice">
-				<span class="material-icons">power_off</span>
-				<span>The {data.svc} worker has not reported yet.</span>
-			</div>
 		{:else}
-			<div class="workers">
-				<WorkerCard {worker} />
-			</div>
+			<PipelineFlow {workers} {tables} current={data.svc as FlowService} />
 		{/if}
 	</div>
 
@@ -615,7 +606,7 @@
 			<div class="notice">
 				<span class="material-icons">info</span>
 				<span>
-					Changes apply from the next run. Run “Rebuild the map positions” afterwards: positions
+					Changes apply from the next run. Run “Rebuild the pruned positions” afterwards: positions
 					pruned before the change keep the old tiers.
 				</span>
 			</div>

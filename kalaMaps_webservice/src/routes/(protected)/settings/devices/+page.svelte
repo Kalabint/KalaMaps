@@ -301,7 +301,7 @@
 							><span class="gname">History</span><span class="gdef">what is loaded</span></th
 						>
 						<th class="gate-th"
-							><span class="gname">Progress</span><span class="gdef">loaded / on the map</span></th
+							><span class="gname">Progress</span><span class="gdef">loaded / pruned</span></th
 						>
 						<th class="gate-th">
 							<span class="gname">Statistics</span><span class="gdef"
@@ -448,7 +448,7 @@
 			<span class="material-icons">delete_sweep</span>
 			<span>
 				Switching Statistics <b>off deletes</b> that device's statistics after 5 seconds. Switching
-				it on again rebuilds them from the loaded positions.
+				it on again rebuilds them from the pruned positions.
 				<span class="internal"
 					>A <code>purge_device</code> job is enqueued. Locking the gate freezes it where it stands and
 					purges nothing.</span

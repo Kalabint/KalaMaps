@@ -45,8 +45,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		// data-source row (api_url + service_token) exists — configured in the
 		// server-manager UI, not a settings toggle.
 		key: 'loader.retention_enabled',
-		label: 'Limit loaded positions of full-history devices',
-		help: 'Deletes loaded positions older than the limit below once the map has its own. Devices on “Last N days” are trimmed regardless.',
+		label: 'Limit the input cache of full-history devices',
+		help: 'Deletes positions older than the limit below from the input cache once they are pruned. Devices on “Last N days” are trimmed regardless.',
 		type: 'boolean',
 		default: false,
 		description:
@@ -112,8 +112,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.retention_days',
-		label: 'Loaded position limit',
-		help: 'Days of loaded positions kept for full-history devices while the limit above is on.',
+		label: 'Input cache limit',
+		help: 'Days of positions the input cache keeps for full-history devices while the limit above is on.',
 		type: 'number',
 		default: 365,
 		min: 1,
@@ -125,7 +125,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	{
 		key: 'pruner.enabled',
 		label: 'Pruning',
-		help: "Off: new positions are loaded but not added to the map's history.",
+		help: "Off: new positions stay in the input cache and do not reach the map's history.",
 		type: 'boolean',
 		default: true,
 		description: 'Worker idles (heartbeats only) when false.',

@@ -106,14 +106,14 @@ export function dayText(day: string): string {
 	return d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 }
 
-/** The confirmation before rebuilding the map positions, naming the chosen dates and devices. */
+/** The confirmation before rebuilding the pruned positions, naming the chosen dates and devices. */
 export function rebuildConfirmText(from: string, devices: number): string {
 	const who = devices ? `${devices} ${devices === 1 ? 'device' : 'devices'}` : 'all devices';
-	const their = devices ? 'Their map positions' : 'All map positions';
+	const their = devices ? 'Their pruned positions' : 'All pruned positions';
 	const day = dayText(from);
 	return day
-		? `Rebuild the map positions of ${who} from ${day}? ${their} are deleted, and only those ` +
-				`from ${day} on that are still loaded are built again. This runs long.`
-		: `Rebuild the map positions of ${who} from the beginning? ${their} are deleted and ` +
-				`built again from the loaded positions; what is no longer loaded is lost. This runs long.`;
+		? `Rebuild the pruned positions of ${who} from ${day}? ${their} are deleted, and only those ` +
+				`from ${day} on that are still in the input cache are built again. This runs long.`
+		: `Rebuild the pruned positions of ${who} from the beginning? ${their} are deleted and ` +
+				`built again from the input cache; what is no longer in it is lost. This runs long.`;
 }

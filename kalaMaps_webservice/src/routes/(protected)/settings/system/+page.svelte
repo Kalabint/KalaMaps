@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
-	import WorkerCard from '$lib/components/WorkerCard.svelte';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import { plainValue } from '$lib/utils/workerDetail';
 	import {
@@ -252,15 +251,11 @@
 		</div>
 	{/if}
 
-	{#if workers.length}
-		<PipelineFlow {workers} {tables} links={data.isAdmin} />
-	{/if}
-
 	<!-- Workers -->
 	<div class="blk">
 		<div class="blk-head">
 			<div class="lhs">
-				<h4>Workers</h4>
+				<h4>Pipeline</h4>
 				<span class="src">km_workers · liveness</span>
 			</div>
 			<span class="rhs">{aliveCount} running · {deadCount} stopped</span>
@@ -273,11 +268,7 @@
 				<span>No worker has reported yet.</span>
 			</div>
 		{:else}
-			<div class="workers">
-				{#each workers as w (w.name)}
-					<WorkerCard worker={w} />
-				{/each}
-			</div>
+			<PipelineFlow {workers} {tables} links={data.isAdmin} />
 		{/if}
 	</div>
 

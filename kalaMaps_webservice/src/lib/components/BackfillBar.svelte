@@ -25,7 +25,7 @@
 {:else}
 	<div
 		class="bf"
-		title={`loaded ${day(earliest)} → ${loaderDone ? 'now' : day(loadedTo)} (${pct(loadedFrac)}) · on the map → ${day(prunedTo)} (${pct(prunedFrac)})`}
+		title={`loaded ${day(earliest)} → ${loaderDone ? 'now' : day(loadedTo)} (${pct(loadedFrac)}) · pruned → ${day(prunedTo)} (${pct(prunedFrac)})`}
 	>
 		{#if label}<span class="bf-label">{label}</span>{/if}
 		<div class="bf-track">

@@ -8,6 +8,8 @@ import { DATA_STATE, runState } from '$lib/utils/workerDetail';
 
 export interface FlowWorker {
 	name: string;
+	version?: string;
+	ageS?: number;
 	alive: boolean;
 	health?: 'fresh' | 'behind' | 'stale';
 	detail: Record<string, unknown>;
@@ -51,6 +53,13 @@ function findWorker(workers: FlowWorker[], svc: string): FlowWorker | null {
 function every(w: FlowWorker): string {
 	const t = Number(w.detail.tick_s);
 	return Number.isFinite(t) && t > 0 ? `every ${t} s` : '';
+}
+
+/** "light, 2 devices": the statistics detail and how many devices take part. */
+function ingestorScope(w: FlowWorker): string {
+	const n = Number(w.detail.h3_enabled_devices ?? 0);
+	const devices = `${n} ${n === 1 ? 'device' : 'devices'}`;
+	return typeof w.detail.h3_mode === 'string' ? `${w.detail.h3_mode}, ${devices}` : devices;
 }
 
 function store(
@@ -168,10 +177,15 @@ export function buildFlow(workers: FlowWorker[], tables: FlowTable[]): FlowNode[
 				? []
 				: stale && noDevices
 					? ['no device takes part']
-					: [DATA_STATE[ingestor.health]]
+					: [DATA_STATE[ingestor.health], ingestorScope(ingestor)]
 		),
 		store('h3', 'H3 database', 'fuposta', 'rows', table('km_h3_agg'), 'Statistics')
 	];
+}
+
+/** The worker of a service page, by its heartbeat name. */
+export function flowWorker(workers: FlowWorker[], svc: FlowService): FlowWorker | null {
+	return findWorker(workers, svc);
 }
 
 /** The state of the arrow leaving station `i`: that of the worker on either side of it. */
