@@ -12,7 +12,7 @@ Pins the earlier fixes plus the data-axis holdback so none regress:
                                 edge (is_spike NULL beyond), and a band cut mid
                                 motion-onset dropped the pending run as a 1-2 point
                                 stub that skipped_points
-                                folding hides from prune_gaps forever.
+                                folding hid from the old gap scan.
   - idle escape              -> despiked static for IDLE_S = stream ended; commit its
                                 tail to despiked. The moved idle clock is persisted on
                                 armed no-op ticks (band_end = last_fixtime, so the
