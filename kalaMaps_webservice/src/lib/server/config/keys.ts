@@ -45,12 +45,24 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		// data-source row (api_url + service_token) exists — configured in the
 		// server-manager UI, not a settings toggle.
 		key: 'loader.retention_enabled',
-		label: 'Limit the input cache of full-history devices',
-		help: 'Deletes positions older than the limit below from the input cache once they are pruned. Devices on “Last N days” are trimmed regardless.',
+		label: 'Limit the input cache of “Everything” devices',
+		help: 'Deletes positions older than the limit below from the input cache once they are pruned. Devices on “Last N days” are cut at N days regardless.',
 		type: 'boolean',
 		default: false,
 		description:
 			'Cap the raw km_positions buffer of devices set to All: each tick, reap rows older than loader.retention_days that are already archived in km_pruned. Window devices are trimmed by their window regardless of this switch. Off by default until the archive is proven to cover the slowest consumer.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.retention_days',
+		label: 'Input cache limit for “Everything” devices',
+		help: 'Days of positions the input cache keeps for them while the limit above is on.',
+		type: 'number',
+		default: 365,
+		min: 1,
+		max: 3650,
+		description:
+			'Age of the raw buffer cap for devices set to All, in days — only acts while loader.retention_enabled is on. Falls back to LOADER_RETENTION_DAYS, then 365.',
 		consumer: 'loader'
 	},
 	{
@@ -88,8 +100,8 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	},
 	{
 		key: 'loader.coverage_window_days',
-		label: 'Length of “Last N days”',
-		help: 'Days of positions a device on “Last N days” keeps. Applies when a device is next set to it.',
+		label: 'N of “Last N days”',
+		help: 'Days a device with History “Last N days” is loaded and kept in the input cache. Applies when a device is next set to it.',
 		type: 'number',
 		default: 180,
 		min: 1,
@@ -108,18 +120,6 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		max: 3600,
 		description:
 			'Loader steady-state poll cadence, in seconds. Read per-tick by the worker. Falls back to LOADER_TICK_S, then 60.',
-		consumer: 'loader'
-	},
-	{
-		key: 'loader.retention_days',
-		label: 'Input cache limit',
-		help: 'Days of positions the input cache keeps for full-history devices while the limit above is on.',
-		type: 'number',
-		default: 365,
-		min: 1,
-		max: 3650,
-		description:
-			'Age of the raw buffer cap for devices set to All, in days — only acts while loader.retention_enabled is on. Falls back to LOADER_RETENTION_DAYS, then 365.',
 		consumer: 'loader'
 	},
 	{
