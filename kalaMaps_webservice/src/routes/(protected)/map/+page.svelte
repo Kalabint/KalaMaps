@@ -23,7 +23,7 @@
 	import { PassesController } from '$lib/components/passes/passes.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
-	import { fupostaVisible, showDisabledDevices } from '$lib/stores/ui';
+	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
 	import {
 		clearPointRoute,
 		destroyPointRoute,
@@ -268,9 +268,9 @@
 
 	// ── Passes: a mode (MapTool.mode); a click on the empty map is the spot ─────
 	// Scoped to the map's own range (setRange) and selected devices, unless "all devices" is ticked.
+	// Its open drive (card and line) shows while the mode is on: the mode ends with
+	// the click on the tab, the tool's cleanup only after its layers have faded.
 	let passesLayers: unknown[] = [];
-	// Legacy-reactive twin of passes.active (a rune field is not tracked from this page's template).
-	let passesOn = false;
 	const passes = new PassesController({
 		layerConfig: data.layerConfig,
 		devices: data.authorizedDevices ?? [],
@@ -395,14 +395,7 @@
 			tab: true,
 			layerConfigs: passesLayers,
 			controls: passesControls,
-			onmapready: (m) => {
-				passesOn = true;
-				const detach = passes.attach(m, true);
-				return () => {
-					passesOn = false;
-					detach();
-				};
-			}
+			onmapready: (m) => passes.attach(m, true)
 		}
 	];
 </script>
@@ -419,7 +412,7 @@
 	bind:t_start
 	bind:t_end
 	{initialViewState}
-	layers={{ pointRoute: driveOpen || passesOn }}
+	layers={{ pointRoute: driveOpen || $passesMode }}
 	{tools}
 	bind:viewport
 	onmapready={setupMap}
