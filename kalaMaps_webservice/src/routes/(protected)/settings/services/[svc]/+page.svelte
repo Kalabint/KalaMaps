@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { afterNavigate } from '$app/navigation';
-	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
+	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import { onMount } from 'svelte';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
+	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
+	import type { FlowService } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
 	import { DATA_STATE, plainValue, runState } from '$lib/utils/workerDetail';
 	import {
@@ -32,31 +34,21 @@
 		rows: number | null;
 		latestFixtime: string | null;
 	}
-	/** What each service's output table holds; the table name is the internal name. */
-	const TABLE_TITLE: Record<string, string> = {
-		km_positions: 'Loaded positions',
-		km_pruned: 'Map positions',
-		km_h3_agg: 'Statistics'
-	};
+	let workers: WorkerInfo[] = [];
+	let tables: OutputTable[] = [];
 	let worker: WorkerInfo | null = null;
-	let outputTable: OutputTable | null = null;
 	let statusLoaded = false;
 
 	async function refreshStatus() {
 		try {
 			const [w, t] = await Promise.all([
 				fetch('/api/status/workers').then((r) => r.json()),
-				data.outputTableName
-					? fetch('/api/status/tables').then((r) => r.json())
-					: Promise.resolve({ tables: [] })
+				fetch('/api/status/tables').then((r) => r.json())
 			]);
+			workers = w.workers ?? [];
+			tables = t.tables ?? [];
 			worker =
-				(w.workers ?? []).find(
-					(x: WorkerInfo) => x.name === data.svc || x.name.startsWith(data.svc + '-')
-				) ?? null;
-			outputTable = data.outputTableName
-				? ((t.tables ?? []).find((x: OutputTable) => x.name === data.outputTableName) ?? null)
-				: null;
+				workers.find((x) => x.name === data.svc || x.name.startsWith(data.svc + '-')) ?? null;
 		} catch {
 			/* keep the last-known status on a transient fetch error */
 		} finally {
@@ -74,7 +66,6 @@
 	// fires on first mount and on each svc switch, so it covers the initial load too.
 	afterNavigate(() => {
 		worker = null;
-		outputTable = null;
 		statusLoaded = false;
 		refreshStatus();
 	});
@@ -257,6 +248,8 @@
 	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
 	{#if SVC_SUB[data.svc]}<p class="ch-sub internal">{SVC_SUB[data.svc]}</p>{/if}
 
+	<PipelineFlow {workers} {tables} current={data.svc as FlowService} />
+
 	{#if errorMsg}
 		<div class="notice warn">
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
@@ -288,32 +281,6 @@
 		{:else}
 			<div class="workers">
 				<WorkerCard {worker} />
-				{#if outputTable}
-					<div class="wcard">
-						<div class="wcard-top">
-							<span class="material-icons" style="font-size:15px;color:var(--km-text-muted)"
-								>dns</span
-							>
-							<span class="wname">{TABLE_TITLE[outputTable.name] ?? outputTable.name}</span>
-							{#if TABLE_TITLE[outputTable.name]}<span class="ikey internal"
-									>{outputTable.name}</span
-								>{/if}
-						</div>
-						<div class="wmeta">
-							<div class="wmeta-row">
-								<span class="k">Rows (est.)</span>
-								<span class="v"
-									>{outputTable.rows === null
-										? '—'
-										: outputTable.rows.toLocaleString('en-CH')}</span
-								>
-							</div>
-							<div class="wmeta-row">
-								<span class="k">Latest</span><span class="v">{ago(outputTable.latestFixtime)}</span>
-							</div>
-						</div>
-					</div>
-				{/if}
 			</div>
 		{/if}
 	</div>

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import WorkerCard from '$lib/components/WorkerCard.svelte';
+	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import { plainValue } from '$lib/utils/workerDetail';
 	import {
 		MAP_CENTRE_KEYS,
@@ -249,6 +250,10 @@
 				</div>
 			{/each}
 		</div>
+	{/if}
+
+	{#if workers.length}
+		<PipelineFlow {workers} {tables} links={data.isAdmin} />
 	{/if}
 
 	<!-- Workers -->
