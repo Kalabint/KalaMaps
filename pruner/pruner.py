@@ -1244,6 +1244,11 @@ def main():
                         "tick_s": settings["tick_s"],
                         "enabled": settings["enabled"],
                         "current_job": current_job,
+                        # how far behind the input cache its newest point may be: a point
+                        # kept at least every keepalive_s, holdback_s after the fix at the
+                        # earliest (the status panel's "Newest" judges by these)
+                        "keepalive_s": RobustConfig().keepalive_sec,
+                        "holdback_s": HORIZON_S,
                     },
                 )
 

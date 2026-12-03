@@ -85,7 +85,9 @@
 											{r.internal}</span
 										>{/if}
 								</dt>
-								<dd class={r.tone ?? ''} class:empty={!r.label}>{r.value || '\u00a0'}</dd>
+								<dd class={r.tone ?? ''} class:empty={!r.label} title={r.title}>
+									{r.value || '\u00a0'}
+								</dd>
 							{/each}
 						</dl>
 						{#if s.feeds}

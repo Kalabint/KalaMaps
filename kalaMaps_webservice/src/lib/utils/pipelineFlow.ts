@@ -47,6 +47,8 @@ export interface FlowRow {
 	/** Table name, shown with internal names only. */
 	internal?: string;
 	tone?: FlowState;
+	/** Shown on hover: what the value is judged by. */
+	title?: string;
 }
 export interface FlowStation {
 	id: 'traccar' | FlowService;
@@ -160,7 +162,43 @@ interface Stage {
 	remaining: FlowRow;
 	devices: number;
 	detail?: string;
+	/** How far behind the stage before it this one's newest may be, and why. */
+	lag?: { from: FlowTable | null; limitS: number; why: string } | null;
 	feeds: string | null;
+}
+
+/** "45 s", "12 min", "1 h 11 min": a span for a sentence. */
+function span(s: number): string {
+	const sec = Math.round(s);
+	if (sec < 90) return `${sec} s`;
+	const min = Math.round(sec / 60);
+	if (min < 90) return `${min} min`;
+	return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+/** Seconds a worker reports in its heartbeat; null when it does not report it. */
+function reported(w: FlowWorker | null, key: string): number | null {
+	const v = Number(w?.detail[key]);
+	return w && w.detail[key] !== undefined && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * The Newest row: its age, and once it lags the stage before it by more than the limit
+ * the workers' own settings give, how far, in the warning colour. Without those
+ * settings reported there is no limit to judge by, and the age stands alone.
+ */
+function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
+	const own = table?.latestFixtime ?? null;
+	const row: FlowRow = { label: 'Newest', value: ago(own) };
+	const up = lag?.from?.latestFixtime ?? null;
+	if (!lag || !own || !up) return row;
+	const behind = (Date.parse(up) - Date.parse(own)) / 1000;
+	row.title = lag.why;
+	if (behind > lag.limitS) {
+		row.value = `${ago(own)}, ${span(behind)} behind`;
+		row.tone = 'warn';
+	}
+	return row;
 }
 
 function station(s: Stage): FlowStation {
@@ -196,7 +234,7 @@ function station(s: Stage): FlowStation {
 				value: `${count(s.table?.rows ?? null)} ${s.unit}`,
 				internal: s.table?.name
 			},
-			{ label: 'Newest', value: ago(s.table?.latestFixtime ?? null) },
+			newestRow(s.table, s.lag),
 			s.history ?? EMPTY,
 			s.remaining,
 			{ label: 'Devices', value: String(s.devices) },
@@ -234,6 +272,38 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 	};
 
 	const switchedOff = pruner?.alive === true && pruner.detail.enabled === false;
+
+	// How far each stage may lag the one before it, from what the workers report: the
+	// pruner keeps a point at least every keepalive_s, holdback_s after the fix at the
+	// earliest, once per run; the ingestor reads kept points once per run. Two runs of
+	// slack, since a run may be under way.
+	const keep = reported(pruner, 'keepalive_s');
+	const hold = reported(pruner, 'holdback_s');
+	const pTick = reported(pruner, 'tick_s');
+	const prunerLag =
+		keep !== null && hold !== null && pTick !== null
+			? {
+					from: table('km_positions'),
+					limitS: keep + hold + 2 * pTick,
+					why:
+						`On time up to ${span(keep + hold + 2 * pTick)} behind the input cache: ` +
+						`a point is kept at least every ${span(keep)}, ${span(hold)} after the fix ` +
+						`at the earliest, by a run every ${span(pTick)}.`
+				}
+			: null;
+	// Only while every device with data takes part: otherwise the newest pruned point can
+	// belong to a device the ingestor never reads.
+	const iTick = d.h3Enabled >= d.withData ? reported(ingestor, 'tick_s') : null;
+	const h3Lag =
+		iTick !== null
+			? {
+					from: table('km_pruned'),
+					limitS: 2 * iTick,
+					why:
+						`On time up to ${span(2 * iTick)} behind the pruned positions: the ingestor ` +
+						`reads them once per run, every ${span(iTick)}.`
+				}
+			: null;
 	const noH3 = d.h3Enabled === 0;
 
 	return [
@@ -258,6 +328,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			store: 'Pruned positions',
 			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
+			lag: prunerLag,
 			switchedOff,
 			...progress(d.prunerDone, d.withData, d.prunedFrac, 'pruned'),
 			devices: d.withData,
@@ -271,6 +342,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			store: 'H3 database',
 			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
+			lag: h3Lag,
 			history: null,
 			remaining:
 				d.h3Behind > 0

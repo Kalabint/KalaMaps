@@ -183,3 +183,51 @@ describe('buildFlow', () => {
 		expect(late[1].rows[0]).toEqual({ label: 'Last run', value: '2m ago', tone: 'warn' });
 	});
 });
+
+describe('Newest lag', () => {
+	const withLimits = (prunedLatest: string): PipelineStatus => ({
+		...status,
+		workers: status.workers.map((w) =>
+			w.name.startsWith('pruner')
+				? { ...w, detail: { ...w.detail, keepalive_s: 3840, holdback_s: 300 } }
+				: w
+		),
+		tables: status.tables.map((t) =>
+			t.name === 'km_pruned' ? { ...t, latestFixtime: prunedLatest } : t
+		)
+	});
+
+	it('judges by the limit the workers report, and says why', () => {
+		// input cache newest 11:59; limit 3840 + 300 + 2 x 60 = 4260 s = 71 min
+		const onTime = buildFlow(withLimits('2026-05-10T10:50:00Z'), []);
+		const r = onTime[2].rows.find((x) => x.label === 'Newest')!;
+		expect(r.tone).toBeUndefined();
+		expect(r.title).toBe(
+			'On time up to 71 min behind the input cache: a point is kept at least every 64 min, 5 min after the fix at the earliest, by a run every 60 s.'
+		);
+		const late = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
+		const l = late[2].rows.find((x) => x.label === 'Newest')!;
+		expect(l.tone).toBe('warn');
+		expect(l.value).toMatch(/, 2 h 29 min behind$/);
+	});
+
+	it('has no limit when the workers do not report one', () => {
+		const flow = buildFlow(status, []);
+		const r = flow[2].rows.find((x) => x.label === 'Newest')!;
+		expect(r.title).toBeUndefined();
+		expect(r.tone).toBeUndefined();
+	});
+
+	it('judges the H3 database against the pruned positions by the ingestor run', () => {
+		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 4 } }, []);
+		const r = flow[3].rows.find((x) => x.label === 'Newest')!;
+		expect(r.title).toBe(
+			'On time up to 2 min behind the pruned positions: the ingestor reads them once per run, every 60 s.'
+		);
+	});
+
+	it('does not judge the H3 database while a device with data is not in the statistics', () => {
+		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 1, withData: 3 } }, []);
+		expect(flow[3].rows.find((x) => x.label === 'Newest')!.title).toBeUndefined();
+	});
+});
