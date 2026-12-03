@@ -173,8 +173,16 @@ const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
 
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
-		const est = await kmQuery<{ rows: string }>(
-			`SELECT reltuples::bigint AS rows FROM pg_class WHERE relname = $1`,
+		// The live row count, kept current as rows are written. pg_class.reltuples moves
+		// only when the table is vacuumed or analysed (weeks on a large table); it stands
+		// in only when the counters were reset (an unclean database restart reads 0).
+		// `written` is the insert counter the rate is taken from.
+		const est = await kmQuery<{ rows: string; written: string }>(
+			`SELECT CASE WHEN s.n_live_tup > 0 THEN s.n_live_tup
+			             ELSE greatest(c.reltuples, 0)::bigint END AS rows,
+			        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
+			 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+			 WHERE c.relname = $1`,
 			[name]
 		);
 		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null, written: null };
@@ -198,7 +206,7 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 			name,
 			rows: parseInt(est.rows[0].rows),
 			latestFixtime: latest,
-			written: await tableWritten(name)
+			written: parseInt(est.rows[0].written)
 		};
 	} catch (err) {
 		logger.warn('kmTableStatus failed', {
@@ -206,23 +214,6 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 			message: err instanceof Error ? err.message : String(err)
 		});
 		return { name, rows: null, latestFixtime: null, written: null };
-	}
-}
-
-/**
- * The table's write counter from the statistics collector: cheap and live, where
- * counting rows is neither. km_h3_agg is upserted, so its updates count as writes.
- */
-async function tableWritten(name: string): Promise<number | null> {
-	try {
-		const r = await kmQuery<{ n: string | null }>(
-			`SELECT n_tup_ins + CASE WHEN relname = 'km_h3_agg' THEN n_tup_upd ELSE 0 END AS n
-			 FROM pg_stat_user_tables WHERE relname = $1`,
-			[name]
-		);
-		return r.rows[0]?.n != null ? parseInt(r.rows[0].n) : null;
-	} catch {
-		return null;
 	}
 }
 
