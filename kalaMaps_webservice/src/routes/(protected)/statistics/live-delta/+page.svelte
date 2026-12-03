@@ -540,7 +540,8 @@
 {/snippet}
 
 {#snippet dock()}
-	<div class="ld" data-testid="live-delta">
+	<!-- km-scroll (app.css): the shared scrollbar, for when the band is shorter than the chart. -->
+	<div class="ld km-scroll" data-testid="live-delta">
 		<div class="ld-status">
 			<span class="dev">{liveLabel} · live</span>
 			{#if standing}
