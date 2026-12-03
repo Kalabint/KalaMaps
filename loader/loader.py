@@ -132,9 +132,9 @@ RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
 # their despike warm-up context, and a small window bump re-covers the recent past
 # without refetching Traccar. Without it the reap runs flush to the edge.
 TRIM_TRAIL = timedelta(days=float(os.environ.get("LOADER_TRIM_TRAIL_DAYS", 7)))
-# Prune-band width for the reap reconstruction gate — MUST match the pruner's band
-# (KM_PRUNER_BACKFILL_DAYS) so a band the pruner fills as one unit is judged as one unit.
-PRUNE_BAND_DAYS = float(os.environ.get("LOADER_PRUNE_BAND_DAYS", 14))
+# How far past its oldest remaining row one reap pass looks, so a device with a long
+# backlog of rows to delete spreads it over ticks.
+REAP_STEP_DAYS = float(os.environ.get("LOADER_REAP_STEP_DAYS", 14))
 # Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
 # incoming location (~2.5 s default) and processes the flush in fixtime order, and a
 # fully-offline device freezes lastUpdate so the catch-up target waits below its
@@ -1405,64 +1405,56 @@ def run_tick(km, now_ts):
 
 
 def reap_below(km, server_id, device, cutoff_naive):
-    """Drop km_positions with fixtime < cutoff for a device — but ONLY in prune-bands that
-    km_pruned already reconstructs (sum(skipped_points+1) >= 0.9 * clean count below the
-    cutoff), so a clean row in a not-yet-pruned hole is never dropped (that would defeat the
-    pruner's gap-fill and leave a permanent archive hole). The gate replaces the old
-    km_pruner_state.backfill_at cursor, which prune_gaps stopped maintaining — it now reads
-    the archive (km_pruned) directly, the same 'derive, don't store' move the pruner made.
-    Both CTEs are filtered < cutoff so the boundary band can only UNDER-count its
-    reconstruction → conservative (never over-drops). Holes self-heal: the pruner fills the
-    band, a later reap drops it. Returns rows reaped."""
-    band = PRUNE_BAND_DAYS * 86400
-    # Lazy: skip the reconstruction scan until a full band has aged below the cutoff (raw may
-    # trail the window by up to one band — harmless, and keeps this off the per-tick hot path).
+    """Delete input-cache rows older than the cutoff, but only in gaps the archive holds
+    exactly: km_archive_gaps (the pruner's schema) gives, per pair of consecutive archive
+    beads, the clean rows between them and what the later bead claims; equal means every
+    one of them is archived. Such a gap goes whole (spikes in it and the closing bead's
+    own row included); a gap holding more rows than claimed (a hole, a late upload) stays
+    until the pruner has archived it, and rows still pending despike always stay. Looks
+    at most REAP_STEP_DAYS past the oldest remaining row per call. Returns rows deleted."""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM km_positions WHERE server_id=%s AND deviceid=%s "
-            "AND fixtime < %s LIMIT 1",
-            (server_id, device, cutoff_naive - timedelta(seconds=band)),
+            "SELECT min(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+            "AND fixtime < %s",
+            (server_id, device, cutoff_naive),
         )
-        gate = cur.fetchone()
+        oldest = cur.fetchone()[0]
     km.commit()
-    if gate is None:
+    if oldest is None:
         return 0
+    upto = min(cutoff_naive, oldest + timedelta(days=REAP_STEP_DAYS))
+    try:
+        with km.cursor() as cur:
+            cur.execute(
+                "SELECT start_fixtime, start_id, end_fixtime, end_id, claim, rows_in_gap "
+                "FROM km_archive_gaps(%s, %s, %s, %s)",
+                (server_id, device, oldest, upto),
+            )
+            gaps = cur.fetchall()
+        km.commit()
+    except psycopg2.errors.UndefinedFunction:
+        km.rollback()  # the pruner has not created it yet: nothing is known archived
+        return 0
+    # consecutive exact gaps merge into one range: (start of the first, end of the last]
+    ranges, run = [], None
+    for sf, si, ef, ei, claim, rows in gaps:
+        if rows == claim:
+            run = (run[0] if run else (sf, si), (ef, ei))
+        elif run:
+            ranges.append(run)
+            run = None
+    if run:
+        ranges.append(run)
+    n = 0
     with km.cursor() as cur:
-        cur.execute(
-            """WITH clean AS (
-                 SELECT floor(EXTRACT(EPOCH FROM fixtime)/%s) AS b, count(*) AS c
-                 FROM km_positions
-                 WHERE server_id=%s AND deviceid=%s AND is_spike=false AND fixtime < %s
-                 GROUP BY 1),
-               pruned AS (
-                 SELECT floor(EXTRACT(EPOCH FROM fixtime)/%s) AS b,
-                        sum(coalesce(skipped_points,0)) + count(*) AS recon
-                 FROM km_pruned
-                 WHERE server_id=%s AND deviceid=%s AND fixtime < %s
-                 GROUP BY 1),
-               ok AS (
-                 SELECT clean.b FROM clean JOIN pruned USING (b)
-                 WHERE pruned.recon >= clean.c * 0.9)
-               DELETE FROM km_positions p
-               WHERE p.server_id=%s AND p.deviceid=%s AND p.is_spike IS NOT NULL
-                 AND p.fixtime < %s
-                 AND floor(EXTRACT(EPOCH FROM p.fixtime)/%s) IN (SELECT b FROM ok)""",
-            (
-                band,
-                server_id,
-                device,
-                cutoff_naive,
-                band,
-                server_id,
-                device,
-                cutoff_naive,
-                server_id,
-                device,
-                cutoff_naive,
-                band,
-            ),
-        )
-        n = cur.rowcount
+        for (sf, si), (ef, ei) in ranges:
+            cur.execute(
+                "DELETE FROM km_positions WHERE server_id=%s AND deviceid=%s "
+                "AND is_spike IS NOT NULL AND fixtime <= %s AND (fixtime, id) <= (%s, %s) "
+                "AND (%s::timestamp IS NULL OR (fixtime >= %s AND (fixtime, id) > (%s, %s)))",
+                (server_id, device, ef, ef, ei, sf, sf, sf, si),
+            )
+            n += cur.rowcount
     km.commit()
     return n
 
@@ -1594,18 +1586,6 @@ def finish_job(km, job_id, status, result):
     km.commit()
 
 
-def _count_window(km, server_id, device, frm_aware, to_aware):
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT count(*) FROM km_positions WHERE server_id=%s AND deviceid=%s"
-            " AND fixtime >= %s AND fixtime < %s",
-            (server_id, device, _to_naive(frm_aware), _to_naive(to_aware)),
-        )
-        n = cur.fetchone()[0]
-    km.commit()
-    return n
-
-
 def late_next_window(frm_aware, to_aware, floor_aware):
     """The bottom-probe's next window: twice this job's span, directly below it,
     clamped at the coverage floor. None when the floor is reached — the probe
@@ -1637,47 +1617,6 @@ def _queue_late_continuation(km, server_id, device, frm_aware, to_aware):
         f"{server_id}/{device}: late-upload probe continues "
         f"[{frm_aware:%Y-%m-%d %H:%M} … {to_aware:%Y-%m-%d %H:%M}]"
     )
-
-
-def queue_reprune(km, server_id, device, frm_aware, to_aware):
-    """Self-heal the archive after a recovered late burst. A late_recovery fetch that
-    ingested NEW rows job-inserted them into km_positions at OLD fixtimes (receive-ordered
-    ids), and the pruner's delta gap scan can MISS that span: a concentrated hole (a
-    3.7-min gap inside a dense 3-h sub-band, ~5%) sits below the 0.9 reconstruction
-    tolerance, so the band never re-prunes into km_pruned — and km_pruned is the ARCHIVE
-    while km_positions rolls with retention, so the recovered rows are eventually LOST
-    (one tracker). Detection has a floor; recovery does not need it — the job
-    KNOWS its span, so hand the pruner an unconditional pruner.reprune over the fetched
-    window (it adds its own HORIZON_S margin and clamps to the despiked frontier). from/to
-    are stored as EPOCH floats, the pruner's native currency (prune_band, loader_despiked
-    all work in epochs) — no ISO round-trip and no datetime import over there. Deduped on
-    the exact span like queue_late_recovery: a re-run of the identical fetch does not stack
-    a second reprune. Returns True if queued."""
-    frm_ts, to_ts = frm_aware.timestamp(), to_aware.timestamp()
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT 1 FROM km_jobs WHERE kind='pruner.reprune' AND status IN ('queued','running')"
-            " AND params->>'server_id' = %s AND (params->>'device_id')::bigint = %s"
-            " AND (params->>'from')::float = %s AND (params->>'to')::float = %s LIMIT 1",
-            (server_id, device, frm_ts, to_ts),
-        )
-        if cur.fetchone():
-            km.commit()
-            return False
-        cur.execute(
-            "INSERT INTO km_jobs (kind, params) VALUES ('pruner.reprune', %s)",
-            (
-                json.dumps(
-                    {"server_id": server_id, "device_id": device, "from": frm_ts, "to": to_ts}
-                ),
-            ),
-        )
-    km.commit()
-    log.info(
-        f"{server_id}/{device}: recovered rows — queued pruner.reprune "
-        f"[{frm_aware:%Y-%m-%d %H:%M} … {to_aware:%Y-%m-%d %H:%M}]"
-    )
-    return True
 
 
 def run_fetch(km, job_id, params, now_ts):
@@ -1727,13 +1666,8 @@ def run_fetch(km, job_id, params, now_ts):
                 new_rows = (
                     _count_window(km, conn["server_id"], device, frm_aware, to_aware) - before
                 )
-                if new_rows > 0:
-                    # This late_recovery fetch upserted rows the pruner's gap scan can miss
-                    # (a concentrated hole below its tolerance floor) — but the span is known,
-                    # so hand the pruner an unconditional reprune over it (see queue_reprune).
-                    # Fires for EVERY origin — the inline detector, _maybe_queue_recon, and the
-                    # bottom-probe continuation all run through run_fetch as late_recovery jobs.
-                    queue_reprune(km, conn["server_id"], device, frm_aware, to_aware)
+                # Rows this fetch added below the archive's beads are a gap holding more
+                # rows than its bead claims: the pruner's archive check re-prunes it.
                 # Probe floor = the HIGHER of retention and the device's coverage floor:
                 # for a window-coverage device the retention floor alone let the probe
                 # descend through all of Traccar history below its coverage — rows trim
@@ -1747,6 +1681,18 @@ def run_fetch(km, job_id, params, now_ts):
                 if nxt:
                     _queue_late_continuation(km, conn["server_id"], device, *nxt)
     return "done", {"inserted": total}
+
+
+def _count_window(km, server_id, device, frm_aware, to_aware):
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM km_positions WHERE server_id=%s AND deviceid=%s"
+            " AND fixtime >= %s AND fixtime < %s",
+            (server_id, device, _to_naive(frm_aware), _to_naive(to_aware)),
+        )
+        n = cur.fetchone()[0]
+    km.commit()
+    return n
 
 
 def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
