@@ -20,7 +20,14 @@ startDevicePoller();
  */
 
 // Public routes that don't require authentication
-const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/api/health'];
+const PUBLIC_ROUTES = [
+	'/',
+	'/login',
+	'/auth/callback',
+	'/auth/logout',
+	'/auth/oidc',
+	'/api/health'
+];
 
 // Public route SUBTREES (dynamic paths). Share tokens carry their own
 // authorization: `/api/share-tokens*` authenticates via a Traccar bearer token,
