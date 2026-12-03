@@ -1,6 +1,7 @@
 /**
  * What a link between pages takes along: the URL's `device` and `layers` and
- * the in-session camera, for the pages that read them on arrival. `layers` is
+ * the in-session camera, for the pages that read them on arrival, and whether
+ * the followed device comes along (keepsFollow). `layers` is
  * /map's alone; it rides through the other pages so that a bare link back to
  * /map keeps what was switched on. A link that has its own query keeps it.
  */
@@ -14,6 +15,15 @@ const CARRY_PATHS = ['/map', '/trip-replay', '/statistics'];
 
 export function carries(path: string): boolean {
 	return CARRY_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
+}
+
+/**
+ * Whether a followed device stays followed on `path`: the map and the statistics
+ * tools. Anywhere else the follow ends with the navigation; Replay's camera
+ * would run after the live device.
+ */
+export function keepsFollow(path: string): boolean {
+	return ['/map', '/statistics'].some((p) => path === p || path.startsWith(`${p}/`));
 }
 
 /** The query to add to a link to `path`; empty for paths that read neither. */

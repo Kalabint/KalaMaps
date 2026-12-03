@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
-	import { carryQuery } from '$lib/utils/urlCarry';
+	import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
+	import { followDevice } from '$lib/stores/shared';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 	import { installNotices } from '$lib/notices/install';
 	import Banner from '$lib/notices/Banner.svelte';
@@ -15,12 +16,14 @@
 		installNotices();
 	});
 
-	// A link without a query to a page that reads `device` and the camera gets
-	// them from here (urlCarry.ts): the menus link bare paths.
+	// Leaving the pages that follow a device ends the follow. A link without a
+	// query to a page that reads `device` and the camera gets them from here
+	// (urlCarry.ts): the menus link bare paths.
 	beforeNavigate((nav) => {
 		const to = nav.to?.url;
-		if (!to || nav.willUnload || nav.type === 'popstate' || to.search) return;
-		if (to.origin !== window.location.origin) return;
+		if (!to || nav.willUnload || to.origin !== window.location.origin) return;
+		if (!keepsFollow(to.pathname)) followDevice.set(null);
+		if (nav.type === 'popstate' || to.search) return;
 		const q = carryQuery(to.pathname, new URL(window.location.href));
 		if (!q.size) return;
 		nav.cancel();

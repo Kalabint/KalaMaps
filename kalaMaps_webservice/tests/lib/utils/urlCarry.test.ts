@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { viewStateStore } from '$lib/stores/viewState';
-import { carryQuery } from '$lib/utils/urlCarry';
+import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
 import { formatPeriod, parsePeriod } from '$lib/utils/urlState';
 
 const from = new URL('http://h/statistics/route-analysis?device=s1%3A7&from=x&to=y&src=route');
@@ -52,5 +52,17 @@ describe('period', () => {
 		const b = new Date('2026-02-01T00:00:00Z');
 		expect(parsePeriod(formatPeriod(a, b))).toEqual([a, b]);
 		for (const p of [null, '', '2026-01-01', 'x/y', '2026-01-01/x']) expect(parsePeriod(p)).toBe(null);
+	});
+});
+
+describe('keepsFollow', () => {
+	it('keeps the follow on the map and the statistics tools', () => {
+		for (const path of ['/map', '/statistics', '/statistics/live-delta', '/statistics/drives'])
+			expect(keepsFollow(path)).toBe(true);
+	});
+
+	it('ends it everywhere else', () => {
+		for (const path of ['/trip-replay', '/settings', '/settings/devices', '/mapx', '/'])
+			expect(keepsFollow(path)).toBe(false);
 	});
 });

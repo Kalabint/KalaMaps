@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
+import { linkedFollow, linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
 import { deviceRefKey } from '$lib/deviceRef';
 
 const DEVICES = [
@@ -46,6 +46,23 @@ describe('tripHref and linkedTrip', () => {
 			device,
 			window: null
 		});
+	});
+});
+
+describe('linkedFollow: the device a live page follows on arrival', () => {
+	const devices = [...DEVICES, { serverId: 'c3d4', id: 1 }];
+
+	it('follows the URL device of the live server by its bare id', () => {
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe(30);
+	});
+
+	it('follows nobody for a device of another server, although the id exists on the live one', () => {
+		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2')).toBeNull();
+	});
+
+	it('follows nobody without a device, or with one the viewer is not authorised for', () => {
+		expect(linkedFollow(at('/statistics/live-delta'), devices, 'a1b2')).toBeNull();
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:99'), devices, 'a1b2')).toBeNull();
 	});
 });
 

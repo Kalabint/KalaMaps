@@ -17,7 +17,7 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
-	import { urlSlice } from '$lib/utils/urlState';
+	import { linkedFollow } from '$lib/utils/urlState';
 	import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { mergeByTime } from '$lib/utils/flybyCorridor';
@@ -55,7 +55,6 @@
 		type Fix as GrooveFix,
 		type GrooveResult
 	} from '$lib/utils/liveGroove';
-	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import { liveServerId } from '$lib/stores/deviceInfo';
@@ -471,15 +470,16 @@
 		: 'no acceleration history at this spot';
 
 	// ── Lifecycle ───────────────────────────────────────────────────────────────
-	const tripUrl = urlSlice('trip');
-	onMount(() => {
-		setFuturePathHorizon(HORIZON_S);
-		// ?device=server:id, the app-wide device selection, follows that device here.
-		const key = tripUrl.read(get(page).url).device;
-		const ref = key ? parseDeviceRefKey(key) : null;
-		if (ref && (data.authorizedDevices ?? []).some((d) => d.id === ref.deviceId))
-			followDevice.set(ref.deviceId);
-	});
+	// ?device=server:id, the app-wide device selection, is followed here once the
+	// live server is known, unless a device is followed already (the map's follow
+	// comes along).
+	let openedAt: URL | null = browser ? get(page).url : null;
+	$: if (openedAt && $liveServerId !== null) {
+		const id = linkedFollow(openedAt, data.authorizedDevices ?? [], $liveServerId);
+		openedAt = null;
+		if (id !== null && get(followDevice) === null) followDevice.set(id);
+	}
+	onMount(() => setFuturePathHorizon(HORIZON_S));
 	onDestroy(() => {
 		fly.destroy();
 		if (browser) setFuturePathHorizon(null);

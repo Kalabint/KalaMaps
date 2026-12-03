@@ -1,7 +1,6 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
@@ -221,11 +220,6 @@
 			}
 		};
 	}
-
-	// The camera goes into the URL on leave in MapShell, for every map page.
-	beforeNavigate(() => {
-		followDevice.set(null);
-	});
 
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
