@@ -184,7 +184,11 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 			const fx = await kmQuery<{ m: Date | null }>(
 				name === 'km_h3_agg'
 					? `SELECT ${H3_FRONT_SQL} AS m`
-					: `SELECT max(fixtime) AS m FROM ${name}`
+					: // per device, down the (server_id, deviceid, fixtime) index: a plain
+						// max(fixtime) reads the whole table and runs into the statement timeout
+						`SELECT max((SELECT max(t.fixtime) FROM ${name} t
+						             WHERE t.server_id = d.server_id AND t.deviceid = d.device_id)) AS m
+						 FROM km_devices d`
 			);
 			latest = fx.rows[0]?.m ? new Date(fx.rows[0].m).toISOString() : null;
 		} catch {
@@ -276,6 +280,10 @@ export async function backfillProgress(
 	//     recent block (the pruner pruned the live edge, not the history the loader is
 	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
+	//   pruner_seen = the newest fix the pruner has processed (km_pruner_state.state).
+	//     A device that ended standing still has no pruned row near its last fix, so
+	//     pruner_front alone stops short of the target for good. Once the device is
+	//     fully loaded, what the pruner has processed counts as pruned.
 	let r;
 	try {
 		r = await kmQuery(
@@ -290,6 +298,7 @@ export async function backfillProgress(
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
+		        (ps.state->>'last_fixtime')::float              AS pruner_seen,
 		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
 		        -- the ingest frontier (the ingestor consumes km_pruned in id order; the cursor
 		        -- in system_cursors is the done-prefix bound). Gated on the ingestor's desired
@@ -305,6 +314,7 @@ export async function backfillProgress(
 		        END                                          AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
+		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
 			[deviceIds]
@@ -334,11 +344,15 @@ export async function backfillProgress(
 		// loader frontier, never below the floor; null state = nothing loaded yet = floor
 		const lf = num(row.loader_front);
 		const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
-		const pf = num(row.pruner_front);
-		const prunerFront = hasData ? Math.max(pf != null ? pf : floor!, floor!) : null;
+		const loaderDone = hasData && loaderFront! >= target!;
+		const seen = loaderDone ? num(row.pruner_seen) : null;
+		const pf = Math.max(
+			num(row.pruner_front) ?? -Infinity,
+			Math.min(seen ?? -Infinity, target ?? 0)
+		);
+		const prunerFront = hasData ? Math.max(pf, floor!) : null;
 		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
 		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
-		const loaderDone = hasData && loaderFront! >= target!;
 		// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
 		// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
 		// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
