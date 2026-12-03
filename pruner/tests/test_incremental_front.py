@@ -48,13 +48,17 @@ class FakeKm:
         pass
 
 
-def _run(monkeypatch, despiked, state, band_kept=5):
+def _run(monkeypatch, despiked, state, band_kept=5, last_bead=None):
     calls = {"prune_band": [], "save_state": []}
     monkeypatch.setattr(pruner, "loader_despiked", lambda km, s, d: despiked)
     monkeypatch.setattr(pruner, "load_state", lambda km, s, d: (0, state))
+    # no archive yet: each run starts at the front (continuing after a bead is covered by
+    # test_continues_right_after_the_last_bead)
+    monkeypatch.setattr(pruner, "_last_bead_before", lambda km, s, d, before: last_bead)
 
-    def fake_prune_band(km, s, d, lo, hi, tiers):
+    def fake_prune_band(km, s, d, lo, hi, tiers, after=None, close_next=False):
         calls["prune_band"].append((lo, hi))
+        calls.setdefault("after", []).append(after)
         return band_kept, 123, hi
 
     def fake_save_state(km, s, d, max_id, band_end, extra):
@@ -179,3 +183,35 @@ def test_behind_front_prunes_one_band_and_reports_behind(monkeypatch):
     assert kept == 5
     assert behind is True  # band_end_cap < ceiling: more history below
     assert calls["prune_band"] == [(front, front + pruner.BACKFILL_DAYS * 86400)]
+
+
+def test_continues_right_after_the_last_bead(monkeypatch):
+    # The archive's last bead lies within the lookback of the front: the run starts right
+    # after it, so the rows between it and the front are credited to the run's first bead.
+    from datetime import datetime, timezone
+
+    front = HORIZON - 3600
+    bead_t = datetime.fromtimestamp(front - 600, tz=timezone.utc).replace(tzinfo=None)
+    _, calls = _run(
+        monkeypatch,
+        despiked=NOW,
+        state={"last_fixtime": front, "despiked_seen": NOW, "despiked_seen_at": NOW},
+        last_bead=(bead_t, 77),
+    )
+    assert calls["after"] == [(bead_t, 77)]
+
+
+def test_a_bead_beyond_the_lookback_leaves_the_gap_to_the_repair(monkeypatch):
+    from datetime import datetime, timezone
+
+    front = HORIZON - 3600
+    far = datetime.fromtimestamp(front - pruner.LOOKBACK_S - 1, tz=timezone.utc).replace(
+        tzinfo=None
+    )
+    _, calls = _run(
+        monkeypatch,
+        despiked=NOW,
+        state={"last_fixtime": front, "despiked_seen": NOW, "despiked_seen_at": NOW},
+        last_bead=(far, 5),
+    )
+    assert calls["after"] == [None]

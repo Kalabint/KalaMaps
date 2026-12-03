@@ -551,44 +551,83 @@ def _point(r):
     )
 
 
-def prune_band(km, server_id, device, commit_start, commit_end, tiers):
-    """Reprocess [commit_start-LOOKBACK, commit_end+HORIZON) for context, commit
-    the kept points in [commit_start, commit_end) (delete-and-replace the band).
-    commit_start may be None (from the beginning). The source is already despiked
-    upstream (km_positions.is_spike=false from the loader), so the pruner runs only
-    the robust two-state machine + LOD assignment — no despike here. The live-edge
-    300 s machine horizon still applies, via commit_end (process_device_incremental).
-    Returns (kept_committed, max_id, commit_end)."""
-    fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
-    src_rows = _fetch_rows(km, server_id, device, fetch_start, commit_end + HORIZON_S)
-    if len(src_rows) < 2:
-        return 0, None, commit_end
-
-    raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
-    kept = prune([_point(r) for r in src_rows], RobustConfig())
-    levels = assign_levels(kept, tiers)
-
-    lo = commit_start if commit_start is not None else float("-inf")
-    commit = [k for k in kept if lo <= k.p.t < commit_end]
-
-    # Per-band skipped_points: partition the band's OWN source rows among the committed beads
-    # so Sum(skipped_points+1) == the band's clean-row count EXACTLY. prune()'s `represented`
-    # is counted over the whole input window (lookback+band+horizon) and leaks decimated
-    # points across band boundaries — a band's trailing run is credited to the next keep,
-    # which can sit in the horizon — so a sparse band under-counts and prune_gaps re-flags it
-    # forever (a runaway re-prune loop). Recomputing from the band's rows is exact regardless of
-    # context; trailing band rows with no in-band keep after them fold into the last bead.
-    bead_ids = {k.p.id for k in commit}
-    rep, run, last_id = {}, 0, None
-    for r in src_rows:
-        if not (lo <= r[1] < commit_end):
-            continue
-        if r[0] in bead_ids:
-            rep[r[0]], run, last_id = run, 0, r[0]
+def forward_credit(keys, bead_keys):
+    """skipped_points per committed bead: the clean rows since the previous bead, counted
+    FORWARD. `keys` are the span's own source rows as (fixtime, id) in order, `bead_keys`
+    the committed beads among them. Rows after the last bead are NOT credited here: they
+    belong to the next bead, wherever it lands (a later run, or close_next). So for any two
+    consecutive beads, the later one claims exactly the clean rows between them, which is
+    what archive_gaps checks without any tolerance. Returns ({bead_key: credit}, trailing)."""
+    rep, run = {}, 0
+    for k in keys:
+        if k in bead_keys:
+            rep[k], run = run, 0
         else:
             run += 1
-    if run and last_id is not None:
-        rep[last_id] += run
+    return rep, run
+
+
+def _epoch(fixtime):
+    """Epoch of a stored fixtime (naive UTC, like the column)."""
+    return fixtime.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _last_bead_before(km, server_id, device, before):
+    """The last bead (fixtime, id) strictly before `before` (a (fixtime, id) key, or an epoch
+    for "before this instant"); None when there is none."""
+    with km.cursor() as cur:
+        if isinstance(before, tuple):
+            cur.execute(
+                "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+                "AND (fixtime, id) < (%s, %s) ORDER BY fixtime DESC, id DESC LIMIT 1",
+                (server_id, device, before[0], before[1]),
+            )
+        else:
+            cur.execute(
+                "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+                "AND fixtime < to_timestamp(%s) ORDER BY fixtime DESC, id DESC LIMIT 1",
+                (server_id, device, before),
+            )
+        row = cur.fetchone()
+    km.commit()
+    return (row[0], row[1]) if row else None
+
+
+def prune_band(
+    km, server_id, device, commit_start, commit_end, tiers, after=None, close_next=False
+):
+    """Reprocess [commit_start-LOOKBACK, commit_end+HORIZON) for context, commit
+    the kept points in [commit_start, commit_end) (delete-and-replace the band).
+    commit_start may be None (from the beginning). `after`, a bead's (fixtime, id), makes
+    the span start right AFTER that bead instead (commit_start is then its epoch): the run
+    continues the archive from that bead, so no row between the two is left uncredited.
+    `close_next`: the span ends where the next bead's gap begins, every row from there to
+    that bead already processed (a gap repair, a newest-first backfill chunk), so that
+    bead's credit is set to the clean rows since the span's last bead. True means the
+    first bead at or after commit_end; a (fixtime, id) names the bead (a gap repair,
+    where two beads can share a fixtime).
+    The source is already despiked upstream (km_positions.is_spike=false from the loader),
+    so the pruner runs only the robust two-state machine + LOD assignment — no despike
+    here. The live-edge 300 s machine horizon still applies, via commit_end
+    (process_device_incremental). Returns (kept_committed, max_id, commit_end)."""
+    fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
+    src_rows = _fetch_rows(km, server_id, device, fetch_start, commit_end + HORIZON_S)
+
+    lo = commit_start if commit_start is not None else float("-inf")
+
+    def in_span(r):
+        if r[1] >= commit_end:
+            return False
+        return (r[4], r[0]) > after if after is not None else r[1] >= lo
+
+    commit = []
+    if len(src_rows) >= 2:
+        raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
+        kept = prune([_point(r) for r in src_rows], RobustConfig())
+        levels = assign_levels(kept, tiers)
+        commit = [k for k in kept if in_span(raw[k.p.id])]
+    span_keys = [(r[4], r[0]) for r in src_rows if in_span(r)]
+    rep, _trailing = forward_credit(span_keys, {(raw[k.p.id][4], k.p.id) for k in commit})
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
     # server_id + the two LOD tags + skipped_points. r = (id, epoch, lon, lat, fixtime,
@@ -613,12 +652,18 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
                 r[9],
                 d,
                 t,
-                rep.get(k.p.id, 0),
+                rep.get((r[4], r[0]), 0),
             )
         )
 
     with km.cursor() as cur:
-        if commit_start is None:
+        if after is not None:
+            cur.execute(
+                "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+                "AND (fixtime, id) > (%s, %s) AND fixtime < to_timestamp(%s)",
+                (server_id, device, after[0], after[1], commit_end),
+            )
+        elif commit_start is None:
             cur.execute(
                 "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
                 "AND fixtime < to_timestamp(%s)",
@@ -638,6 +683,35 @@ def prune_band(km, server_id, device, commit_start, commit_end, tiers):
                 rows,
                 template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s)",
                 page_size=1000,
+            )
+        if close_next:
+            # The next bead claims every clean row between the span's last bead (or the
+            # span's start) and itself: the span's trailing run plus the rows up to that
+            # bead, which the run that wrote it processed.
+            if commit:
+                last = max((raw[k.p.id][4], k.p.id) for k in commit)
+                start_sql, start_args = "(p.fixtime, p.id) > (%s, %s)", [last[0], last[1]]
+            elif after is not None:
+                start_sql, start_args = "(p.fixtime, p.id) > (%s, %s)", [after[0], after[1]]
+            elif commit_start is not None:
+                start_sql, start_args = "p.fixtime >= to_timestamp(%s)", [commit_start]
+            else:
+                start_sql, start_args = "true", []
+            if isinstance(close_next, tuple):
+                next_sql, next_args = "(fixtime, id) = (%s, %s)", [close_next[0], close_next[1]]
+            else:
+                next_sql, next_args = "fixtime >= to_timestamp(%s)", [commit_end]
+            cur.execute(
+                f"""UPDATE km_pruned n SET skipped_points = (
+                       SELECT count(*) FROM {SRC_TABLE} p
+                       WHERE p.server_id = n.server_id AND p.deviceid = n.deviceid
+                         AND p.is_spike = false AND {start_sql}
+                         AND (p.fixtime, p.id) < (n.fixtime, n.id))
+                    WHERE (n.server_id, n.deviceid, n.id) = (
+                       SELECT server_id, deviceid, id FROM km_pruned
+                       WHERE server_id = %s AND deviceid = %s AND {next_sql}
+                       ORDER BY fixtime, id LIMIT 1)""",
+                (*start_args, server_id, device, *next_args),
             )
     max_id = max((k.p.id for k in commit), default=None)
     return len(commit), max_id, commit_end
@@ -736,7 +810,16 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
     # durable (last_fixtime is GREATEST-merged per band); the pump re-dispatches
     # while front_behind.
     band_end_cap = min(ceiling, commit_start + BACKFILL_DAYS * 86400)
-    n, max_id, band_end = prune_band(km, server_id, device, commit_start, band_end_cap, tiers)
+    # Continue right after the archive's last bead when it is within the lookback: the rows
+    # between it and the front were seen by the last run without a bead, and are credited
+    # forward to this run's first bead (forward_credit). A bead further back means a gap in
+    # between, which archive_gaps finds and repairs; this run then starts at the front.
+    prev = _last_bead_before(km, server_id, device, commit_start)
+    near = prev is not None and _epoch(prev[0]) >= commit_start - LOOKBACK_S
+    after = prev if near else None
+    n, max_id, band_end = prune_band(
+        km, server_id, device, commit_start, band_end_cap, tiers, after=after
+    )
     km.commit()
     save_state(
         km, server_id, device, max_id, band_end, {"last_run": now_ts, "last_kept": n, **seen_extra}
@@ -819,7 +902,9 @@ def _device_backfill(args):
             if not row or row[0] == "cancel_requested":
                 break
             lo = max(hi - chunk, from_ts)
-            n, max_id, _end = prune_band(km, server_id, device, lo, hi, tiers)
+            # Newest-first: the chunk above began at `hi`, so every row from here to its
+            # first bead is processed once this chunk is; close_next credits them to it.
+            n, max_id, _end = prune_band(km, server_id, device, lo, hi, tiers, close_next=True)
             km.commit()
             # GREATEST-merged cursor → the newest chunk (first) sets resume=horizon
             save_state(km, server_id, device, max_id, hi, {"last_run": now_ts, "backfill": True})
