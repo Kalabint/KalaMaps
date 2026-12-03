@@ -106,14 +106,22 @@ export function dayText(day: string): string {
 	return d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 }
 
-/** The confirmation before rebuilding the pruned positions, naming the chosen dates and devices. */
-export function rebuildConfirmText(from: string, devices: number): string {
+/** The question before rebuilding the pruned positions, naming the chosen dates and devices. */
+export function rebuildQuestion(from: string, devices: number): { title: string; body: string } {
 	const who = devices ? `${devices} ${devices === 1 ? 'device' : 'devices'}` : 'all devices';
 	const their = devices ? 'Their pruned positions' : 'All pruned positions';
 	const day = dayText(from);
 	return day
-		? `Rebuild the pruned positions of ${who} from ${day}? ${their} are deleted, and only those ` +
-				`from ${day} on that are still in the input cache are built again. This runs long.`
-		: `Rebuild the pruned positions of ${who} from the beginning? ${their} are deleted and ` +
-				`built again from the input cache; what is no longer in it is lost. This runs long.`;
+		? {
+				title: `Rebuild the pruned positions of ${who} from ${day}?`,
+				body:
+					`${their} are deleted, and only those from ${day} on that are still in the input ` +
+					'cache are built again. This runs long.'
+			}
+		: {
+				title: `Rebuild the pruned positions of ${who} from the beginning?`,
+				body:
+					`${their} are deleted and built again from the input cache; what is no longer in ` +
+					'it is lost. This runs long.'
+			};
 }

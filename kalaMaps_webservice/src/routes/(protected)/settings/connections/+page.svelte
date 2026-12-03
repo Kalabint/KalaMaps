@@ -300,7 +300,12 @@
 						method="POST"
 						action="?/delete"
 						use:enhance={confirmSubmit(
-							`Delete the connection “${c.name || c.serverId}”? Its service token and login settings are removed. Devices and positions already loaded stay.`,
+							{
+								title: `Delete the connection “${c.name || c.serverId}”?`,
+								body: 'Its service token and login settings are removed. Devices and positions already loaded stay.',
+								confirm: 'Delete',
+								danger: true
+							},
 							() =>
 								async ({ update }) => {
 									await update();

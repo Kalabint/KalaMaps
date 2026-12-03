@@ -278,9 +278,12 @@
 								<form
 									method="POST"
 									action="?/delete"
-									use:enhance={confirmSubmit(
-										`Delete user "${user.username}"? This cannot be undone.`
-									)}
+									use:enhance={confirmSubmit({
+										title: `Delete user “${user.username}”?`,
+										body: 'This cannot be undone.',
+										confirm: 'Delete',
+										danger: true
+									})}
 								>
 									<input type="hidden" name="id" value={user.id} />
 									<button

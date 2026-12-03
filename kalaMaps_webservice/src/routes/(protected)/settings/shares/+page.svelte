@@ -494,9 +494,12 @@
 										<form
 											method="POST"
 											action="?/revoke"
-											use:enhance={confirmSubmit(
-												'Revoke this share link? It stops working immediately (but can be reactivated).'
-											)}
+											use:enhance={confirmSubmit({
+												title: 'Revoke this share link?',
+												body: 'It stops working immediately and can be reactivated.',
+												confirm: 'Revoke',
+												danger: true
+											})}
 										>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn danger">Revoke</button>
@@ -506,9 +509,12 @@
 										<form
 											method="POST"
 											action="?/delete"
-											use:enhance={confirmSubmit(
-												'Delete this share link for good? This cannot be undone.'
-											)}
+											use:enhance={confirmSubmit({
+												title: 'Delete this share link for good?',
+												body: 'This cannot be undone.',
+												confirm: 'Delete',
+												danger: true
+											})}
 										>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn danger">Delete</button>

@@ -1,4 +1,5 @@
 import type { SubmitFunction } from '@sveltejs/kit';
+import { askConfirm, type ConfirmQuestion } from '$lib/confirm/store';
 
 /**
  * Confirm gate for a `use:enhance` form.
@@ -24,13 +25,23 @@ import type { SubmitFunction } from '@sveltejs/kit';
  * `then` keeps a per-form callback, and runs only once the user has confirmed.
  * An eslint rule (no-restricted-syntax, see eslint.config.js) bans the broken
  * on:submit form so this cannot quietly come back.
+ *
+ * The question is the app's own dialog (askConfirm), which answers later, while
+ * `enhance` needs its answer now. So the first submit is always cancelled, and a
+ * confirmed answer submits the form again with the same button; that second run
+ * is let through once.
  */
-export function confirmSubmit(message: string, then?: SubmitFunction): SubmitFunction {
+export function confirmSubmit(question: ConfirmQuestion, then?: SubmitFunction): SubmitFunction {
 	return (input) => {
-		if (!confirm(message)) {
-			input.cancel();
-			return;
-		}
-		return then?.(input);
+		if (confirmed.delete(input.formElement)) return then?.(input);
+		input.cancel();
+		void askConfirm(question).then((ok) => {
+			if (!ok || !input.formElement.isConnected) return;
+			confirmed.add(input.formElement);
+			input.formElement.requestSubmit(input.submitter as HTMLElement | null);
+		});
 	};
 }
+
+/** Forms whose next submit was confirmed in the dialog. */
+const confirmed = new WeakSet<HTMLFormElement>();

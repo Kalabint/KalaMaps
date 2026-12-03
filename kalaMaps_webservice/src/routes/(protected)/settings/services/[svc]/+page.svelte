@@ -4,12 +4,13 @@
 	import type { FlowService } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
 	import { plainValue } from '$lib/utils/workerDetail';
+	import { askConfirm } from '$lib/confirm/store';
 	import {
 		deviceChoices,
 		deviceCount,
 		fetchParams,
 		prunerParams,
-		rebuildConfirmText
+		rebuildQuestion
 	} from '$lib/utils/jobInputs';
 
 	export let data;
@@ -60,23 +61,32 @@
 		return { params: {} };
 	}
 
+	/** A rebuild deletes before it builds: the dialog blocks its confirm this long. */
+	const REBUILD_HOLD_S = 5;
+
 	async function queueJob(kind: string) {
 		const p = jobParams(kind);
 		if ('error' in p) {
 			errorMsg = p.error;
 			return;
 		}
-		if (kind === 'pruner.rebuild') {
-			if (!confirm(rebuildConfirmText(rebuildFrom, deviceCount(choices, rebuildDevices)))) return;
-		}
-		if (kind === 'fuposta.rebuild') {
-			if (
-				!confirm(
-					'Rebuild the statistics? The traffic statistics of all devices are deleted and built ' +
-						'again from the pruned positions. This runs long.'
-				)
-			)
-				return;
+		if (kind === 'pruner.rebuild' || kind === 'fuposta.rebuild') {
+			const question =
+				kind === 'pruner.rebuild'
+					? rebuildQuestion(rebuildFrom, deviceCount(choices, rebuildDevices))
+					: {
+							title: 'Rebuild the statistics?',
+							body:
+								'The traffic statistics of all devices are deleted and built again from the ' +
+								'pruned positions. This runs long.'
+						};
+			const ok = await askConfirm({
+				...question,
+				confirm: 'Rebuild',
+				danger: true,
+				holdSeconds: REBUILD_HOLD_S
+			});
+			if (!ok) return;
 		}
 		await api('POST', '/api/jobs', { kind, params: p.params });
 	}
