@@ -240,7 +240,7 @@ volume ever warrants a bound is a periodic delete of done/failed rows older than
 
 Retention deletes `km_positions` below the buffer, but **only what a completed archive
 check confirmed**. The pruner's `verify_archive` checks every gap between two beads
-against the cache (count equal to what the closing bead claims, no
+against the cache (count and id sum equal to what the closing bead claims, no
 tolerance) and re-prunes the ones that differ; after each completed pass it publishes
 `verified_to` (the newest bead it checked) and `verified_since` (when the pass started)
 in `km_pruner_state`. `loader.py:reap_below` deletes rows older than both the cutoff and

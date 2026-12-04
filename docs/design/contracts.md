@@ -321,10 +321,13 @@ poll). **Current (loader landed):** the source is the loader's `km_positions`
 (`is_spike = false`, env `KM_PRUNER_SOURCE_TABLE`, default `km_positions`); the
 earlier `tc_positions` source was a placeholder for when the loader was unbuilt and
 is gone. Each bead's `skipped_points` is the clean rows since the previous bead,
-credited forward (`forward_credit`), so two consecutive beads bound an exact count;
-`archive_gaps` (pruner.py) returns it per gap, and `verify_archive` re-prunes every gap
-holding more clean rows than its bead claims (a hole, a late upload, history loaded
-again), or fewer with rows still present, from the data alone. It also exposes a read-only Flask `/status`
+credited forward (`forward_credit`), and `skipped_idsum` the sum of their ids, so two
+consecutive beads bound an exact count and id sum; `archive_gaps` (pruner.py) returns
+both per gap, and `verify_archive` re-prunes every gap holding more clean rows than its
+bead claims (a hole, a late upload, history loaded again), fewer with rows still
+present, or as many with another id sum (late rows into a gap the cache already
+dropped), from the data alone. Beads written before `skipped_idsum` existed keep NULL
+and are checked by count. It also exposes a read-only Flask `/status`
 + `/health` (docker-network-only) alongside the `km_workers` heartbeat.
 
 **`km_pruned` is a 1:1 VERBATIM copy of the kept source rows**, the pruner
@@ -359,7 +362,8 @@ machine-state confidence, independent of despike.
 > predates multi-server keying and the `skipped_points` column. As built, `km_pruned`
 > is keyed `(server_id, deviceid, id)` with `deviceid bigint` and carries
 > `skipped_points integer` (input fixes each keep represents, feeds the density /
-> completeness reconstruction the loader's archive-gated reap reads). `km_pruner_state`
+> completeness reconstruction the loader's archive-gated reap reads) and
+> `skipped_idsum bigint` (the sum of those fixes' ids, for the archive check). `km_pruner_state`
 > is likewise keyed `(server_id, deviceid)` and adds a `backfill_at` column.
 
 ```sql

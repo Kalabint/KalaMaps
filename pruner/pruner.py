@@ -434,18 +434,20 @@ def _point(r):
 
 
 def forward_credit(keys, bead_keys):
-    """skipped_points per committed bead: the clean rows since the previous bead, counted
-    FORWARD. `keys` are the span's own source rows as (fixtime, id) in order, `bead_keys`
-    the committed beads among them. Rows after the last bead are NOT credited here: they
-    belong to the next bead, wherever it lands (a later run, or close_next). So for any two
-    consecutive beads, the later one claims exactly the clean rows between them, which is
-    what archive_gaps checks without any tolerance. Returns ({bead_key: credit}, trailing)."""
-    rep, run = {}, 0
+    """The claim per committed bead: the clean rows since the previous bead, counted FORWARD,
+    as (count, sum of their ids). `keys` are the span's own source rows as (fixtime, id) in
+    order, `bead_keys` the committed beads among them. Rows after the last bead are NOT
+    credited here: they belong to the next bead, wherever it lands (a later run, or
+    close_next). So for any two consecutive beads, the later one claims exactly the clean rows
+    between them, which is what archive_gaps checks without any tolerance; the id sum tells
+    the same number of different rows apart. Returns ({bead_key: (count, idsum)}, trailing)."""
+    rep, run, ids = {}, 0, 0
     for k in keys:
         if k in bead_keys:
-            rep[k], run = run, 0
+            rep[k], run, ids = (run, ids), 0, 0
         else:
             run += 1
+            ids += k[1]
     return rep, run
 
 
@@ -525,7 +527,7 @@ def prune_band(
     rep, _trailing = forward_credit(span_keys, {(raw[k.p.id][4], k.p.id) for k in commit})
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
-    # server_id + the two LOD tags + skipped_points. r = (id, epoch, lon, lat, fixtime,
+    # server_id + the two LOD tags + the claim. r = (id, epoch, lon, lat, fixtime,
     # speed, course, altitude, accuracy, attributes); km_pruned.geom is built here from
     # lon/lat — the first place the pipeline needs a geometry.
     rows = []
@@ -547,7 +549,7 @@ def prune_band(
                 r[9],
                 d,
                 t,
-                rep.get((r[4], r[0]), 0),
+                *rep.get((r[4], r[0]), (0, 0)),
             )
         )
 
@@ -588,9 +590,10 @@ def prune_band(
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points) VALUES %s",
+                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum) "
+                "VALUES %s",
                 rows,
-                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s)",
+                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 page_size=1000,
             )
         if close_next:
@@ -611,8 +614,8 @@ def prune_band(
             else:
                 next_sql, next_args = "fixtime >= %s", [hi]
             cur.execute(
-                f"""UPDATE km_pruned n SET skipped_points = (
-                       SELECT count(*) FROM {SRC_TABLE} p
+                f"""UPDATE km_pruned n SET (skipped_points, skipped_idsum) = (
+                       SELECT count(*), coalesce(sum(p.id), 0) FROM {SRC_TABLE} p
                        WHERE p.server_id = n.server_id AND p.deviceid = n.deviceid
                          AND p.is_spike = false AND {start_sql}
                          AND (p.fixtime, p.id) < (n.fixtime, n.id))
@@ -945,11 +948,13 @@ def _save_verify(km, server_id, device, values):
 
 
 def _move_credit(km, server_id, device, src, dst, n):
-    """Move n of credit from bead src to bead dst (both (fixtime, id))."""
+    """Move n of credit from bead src to bead dst (both (fixtime, id)). Only old archives
+    need it, whose beads have no id sum; the two keep none."""
     with km.cursor() as cur:
         for key, delta in ((src, -n), (dst, n)):
             cur.execute(
-                "UPDATE km_pruned SET skipped_points = coalesce(skipped_points, 0) + %s "
+                "UPDATE km_pruned SET skipped_points = coalesce(skipped_points, 0) + %s, "
+                "skipped_idsum = NULL "
                 "WHERE server_id = %s AND deviceid = %s AND (fixtime, id) = (%s, %s)",
                 (delta, server_id, device, key[0], key[1]),
             )
@@ -1019,14 +1024,15 @@ def repair_gap(km, server_id, device, tiers, start, end, deadline):
 
 
 # The archive's gaps, from the two data tables alone: for each bead in [from, to), the gap
-# since the previous bead (ties ordered by id), what the bead claims (skipped_points, the
-# clean rows since the previous bead, credited forward) and the clean rows the input cache
-# holds in it. The rows are read in ONE ordered pass and each goes to the next bead by
+# since the previous bead (ties ordered by id), what the bead claims (skipped_points and
+# skipped_idsum: the clean rows since the previous bead, credited forward, and their ids'
+# sum) and the clean rows the input cache holds in it (count and ids' sum). The rows are read in ONE ordered pass and each goes to the next bead by
 # position, not counted per gap: a per-gap count re-reads the device's rows once per gap
 # when the planner picks the wrong index (stale statistics: 43.7 s instead of 1 s).
 _GAPS_SQL = """
 WITH beads AS (
-    SELECT fixtime, id, coalesce(skipped_points, 0)::bigint AS claim FROM km_pruned
+    SELECT fixtime, id, coalesce(skipped_points, 0)::bigint AS claim, skipped_idsum AS idsum
+      FROM km_pruned
      WHERE server_id = %(s)s AND deviceid = %(d)s AND fixtime >= %(frm)s AND fixtime < %(to)s
 ),
 ev AS (
@@ -1044,27 +1050,28 @@ g AS (
       FROM ev
 ),
 cnt AS (
-    SELECT count(*) FILTER (WHERE b = 0) AS n,
+    SELECT count(*) FILTER (WHERE b = 0) AS n, sum(id) FILTER (WHERE b = 0) AS s,
            max(fixtime) FILTER (WHERE b = 1) AS ef, max(id) FILTER (WHERE b = 1) AS ei
       FROM g GROUP BY grp
 ),
 chain AS (
-    SELECT lag(fixtime) OVER w AS sf, lag(id) OVER w AS si, fixtime AS ef, id AS ei, claim, inside
-      FROM (SELECT fixtime, id, claim, true AS inside FROM beads
+    SELECT lag(fixtime) OVER w AS sf, lag(id) OVER w AS si, fixtime AS ef, id AS ei, claim, idsum,
+           inside
+      FROM (SELECT fixtime, id, claim, idsum, true AS inside FROM beads
             UNION ALL
-            SELECT %(lo_t)s::timestamp, %(lo_i)s::bigint, 0::bigint, false
+            SELECT %(lo_t)s::timestamp, %(lo_i)s::bigint, 0::bigint, NULL::bigint, false
              WHERE %(lo_t)s::timestamp IS NOT NULL) x
     WINDOW w AS (ORDER BY fixtime, id)
 )
-SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0)
+SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0), c.idsum, coalesce(n.s, 0)::bigint
   FROM chain c LEFT JOIN cnt n ON n.ef = c.ef AND n.ei = c.ei
  WHERE c.inside ORDER BY c.ef, c.ei
 """
 
 
 def archive_gaps(km, server_id, device, frm, to):
-    """[(start key or None, end key, claim, rows)] for the beads whose fixtime is in
-    [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
+    """[(start key or None, end key, claim, rows, claim idsum or None, rows idsum)] for the
+    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
     lo = _last_bead_before(km, server_id, device, (frm, -1))
     with km.cursor() as cur:
         cur.execute(
@@ -1092,8 +1099,8 @@ def archive_gaps(km, server_id, device, frm, to):
         rows = cur.fetchall()
     km.commit()
     return [
-        ((sf, si) if sf is not None else None, (ef, ei), claim, n)
-        for sf, si, ef, ei, claim, n in rows
+        ((sf, si) if sf is not None else None, (ef, ei), claim, n, cs, ns)
+        for sf, si, ef, ei, claim, n, cs, ns in rows
     ]
 
 
@@ -1123,11 +1130,14 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
             _move_credit(km, server_id, device, cur[0], cur[1], moved)
             prev[2] -= moved
             cur[2] += moved
+            prev[4] = cur[4] = None
     # Then every gap whose rows are present and do not match its claim is re-pruned: more
     # rows are unarchived ones; fewer (rows still there) is old credit, or a gap the old
-    # 14-day deletion cut through, and would keep its rows in the cache for good.
-    for start, end, claim, rows in gaps:
-        if rows > claim or 0 < rows < claim:
+    # 14-day deletion cut through, and would keep its rows in the cache for good; as many
+    # with another id sum are rows deleted and as many others arrived (late rows into a gap
+    # whose rows the cache already dropped).
+    for start, end, claim, rows, claim_ids, row_ids in gaps:
+        if rows > claim or 0 < rows < claim or (rows > 0 and claim_ids not in (None, row_ids)):
             n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
             kept += n
             if not finished:
@@ -1208,9 +1218,11 @@ def verify_archive(km, server_id, device, tiers, now_ts):
     what it finds. The newest window, where late uploads land, is checked every
     VERIFY_RECENT_S. A full pass walks the device's beads oldest first in
     VERIFY_WINDOW_DAYS steps, resuming where the last slice stopped, and the next pass starts
-    VERIFY_EVERY_S after one ended. Every decision comes from the data: rows = claim is
-    archived, rows > claim is re-pruned (a hole, a late upload, history loaded again),
-    rows < claim are rows already deleted from the cache. Archives written before credit
+    VERIFY_EVERY_S after one ended. Every decision comes from the data: rows = claim (count
+    and id sum) is archived, rows > claim is re-pruned (a hole, a late upload, history
+    loaded again), rows < claim are rows already deleted from the cache, as many rows with
+    another id sum are late rows into such a gap and re-pruned. Beads without an id sum
+    (written before it existed) are checked by count. Archives written before credit
     ran forward have a span's trailing rows credited to its last bead: a gap short by what
     the gap before it holds too much (rows of both present) gets that credit moved instead
     of a re-prune. Returns (kept, more): more = a repair was cut short by the time budget."""

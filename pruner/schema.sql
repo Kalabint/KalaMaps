@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     t_log2      smallint,
     skipped_points integer,                              -- input fixes this keep represents
                                                          -- (legacy plpgsql `skipped_points`): density + completeness
+    skipped_idsum  bigint,                               -- sum of those fixes' ids; NULL = written before it existed
     PRIMARY KEY (server_id, deviceid, id)
 );
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_log2, fixtime);
@@ -131,3 +132,7 @@ CREATE TABLE IF NOT EXISTS km_tiers (
 -- km_archive_gaps, a database function some builds created for the archive check, is
 -- gone: the pruner runs that query itself (archive_gaps in pruner.py).
 DROP FUNCTION IF EXISTS km_archive_gaps(text, bigint, timestamp, timestamp);
+
+-- The ids' sum beside the count: the same number of different rows (rows deleted, as many
+-- others arrived) changes it. Beads written before it existed keep NULL, checked by count.
+ALTER TABLE km_pruned ADD COLUMN IF NOT EXISTS skipped_idsum bigint;
