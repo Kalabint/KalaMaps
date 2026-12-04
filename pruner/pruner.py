@@ -1135,13 +1135,21 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
     # rows are unarchived ones; fewer (rows still there) is old credit, or a gap the old
     # 14-day deletion cut through, and would keep its rows in the cache for good; as many
     # with another id sum are rows deleted and as many others arrived (late rows into a gap
-    # whose rows the cache already dropped).
+    # whose rows the cache already dropped). Consecutive such gaps are re-pruned as one span:
+    # late rows spread over a drive (a tracker's log uploaded afterwards) touch every gap of
+    # it, and one re-prune per gap read the same hours of context again for each.
+    spans = []
     for start, end, claim, rows, claim_ids, row_ids in gaps:
         if rows > claim or 0 < rows < claim or (rows > 0 and claim_ids not in (None, row_ids)):
-            n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
-            kept += n
-            if not finished:
-                return kept, False, newest
+            if spans and spans[-1][1] == start:
+                spans[-1][1] = end
+            else:
+                spans.append([start, end])
+    for start, end in spans:
+        n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
+        kept += n
+        if not finished:
+            return kept, False, newest
     return kept, True, None if newest is None else float(newest)
 
 
