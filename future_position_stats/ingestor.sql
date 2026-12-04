@@ -53,7 +53,7 @@ mv AS (SELECT row_number() OVER () gid, dt, v, n_v, line, tb, az, fixtime oft FR
 -- 2 m sampling (was 5 m): a res-12 cell is ~19 m across; 5 m samples skipped
 -- corner-clipped cells (<5 m of line inside) — visible single-cell holes.
 cand AS (SELECT DISTINCT gid, dt, v, n_v, line, tb, az, oft,
-                h3_lat_lng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
+                h3_latlng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
          FROM (SELECT gid,dt,v,n_v,line,tb,az,oft, ST_DumpPoints(ST_Segmentize(line::geography,2)::geometry) dp FROM mv) q),
 pc AS (SELECT gid, c cell, tb, az, oft, dt, v, n_v, ST_Length(cg::geography) d_c,
               ST_LineLocatePoint(line, ST_ClosestPoint(line, ST_Centroid(cg))) frac
@@ -65,7 +65,7 @@ contrib AS (
          CASE WHEN least(v,n_v)>=2 THEN greatest(least((n_v-v)*0.27778/dt,15),-15) END a, oft
   FROM pc
   UNION ALL
-  SELECT h3_lat_lng_to_cell(point(ST_X(geom),ST_Y(geom)),12), tb, (floor(degrees(az)/30)::int %12)::smallint, az,
+  SELECT h3_latlng_to_cell(point(ST_X(geom),ST_Y(geom)),12), tb, (floor(degrees(az)/30)::int %12)::smallint, az,
          CASE WHEN klass='dwell' THEN least(dt,300) ELSE least(dt,30) END,
          CASE WHEN klass='dwell' THEN chord ELSE 0 END,
          CASE WHEN klass='dwell' THEN (v+n_v)/2 ELSE v END, NULL::float8, fixtime

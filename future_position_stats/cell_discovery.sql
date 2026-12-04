@@ -72,8 +72,8 @@ BEGIN
 
   INSERT INTO km_device_hour_cells (server_id, deviceid, day, hod, n_cells, cells)
   SELECT p_server, p_device, fixtime::date, EXTRACT(HOUR FROM fixtime)::smallint,
-         count(DISTINCT h3_lat_lng_to_cell(point(ST_X(geom), ST_Y(geom)), 9))::int,
-         array_agg(DISTINCT h3_lat_lng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint)
+         count(DISTINCT h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9))::int,
+         array_agg(DISTINCT h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint)
   FROM km_pruned
   WHERE server_id = p_server AND deviceid = p_device
     AND id > v_lo AND id <= v_hi

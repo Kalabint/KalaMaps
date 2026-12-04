@@ -153,14 +153,14 @@ export async function GET(event: RequestEvent) {
 	if (usePreroll && collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
 		if (resolution <= ROLLUP_BBOX_MAX_RES) {
 			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
-			// h3_cell_to_lat_lng returns point(lng, lat).
+			// h3_cell_to_latlng returns point(lng, lat).
 			aggCte = `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
              sum_speed AS sum_speed, t_digest_state AS td, a_digest_state AS ad
       FROM (
         SELECT cell, n, t, sum_speed, t_digest_state, a_digest_state,
-               h3_cell_to_lat_lng(cell::h3index) AS ll
+               h3_cell_to_latlng(cell::h3index) AS ll
         FROM ${ALL} WHERE resolution = ${resolution}::smallint
       ) a, bbox b
       WHERE (a.ll)[0] BETWEEN b.min_lon AND b.max_lon

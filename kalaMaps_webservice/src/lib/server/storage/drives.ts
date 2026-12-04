@@ -156,7 +156,7 @@ interface Fix {
 
 const CORRIDOR_DRIVE_SQL = `
 	SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
-	       h3_lat_lng_to_cell(geom::point, ${CMP_RES})::bigint::text AS c,
+	       h3_latlng_to_cell(geom::point, ${CMP_RES})::bigint::text AS c,
 	       COALESCE(speed, 0)::float8 * 1.852 AS kmh, ST_X(geom) AS lon, ST_Y(geom) AS lat
 	FROM km_pruned
 	WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
@@ -175,7 +175,7 @@ const CORRIDOR_HISTORY_SQL = `
 		SELECT p.fixtime, p.speed, p.geom FROM km_pruned p
 		WHERE p.server_id = $1 AND p.deviceid = $2 AND p.d_log2 >= 5
 		  AND p.geom && ST_SetSRID(h3_cell_to_boundary(u.cb::h3index)::geometry, 4326)
-		  AND h3_lat_lng_to_cell(p.geom::point, ${CMP_RES}) = u.cb::h3index
+		  AND h3_latlng_to_cell(p.geom::point, ${CMP_RES}) = u.cb::h3index
 	) h
 	ORDER BY h.fixtime`;
 

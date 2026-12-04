@@ -13,7 +13,7 @@ DROP TABLE IF EXISTS zz_h3_dev1_int_full;
 CREATE TABLE zz_h3_dev1_int_full AS
 WITH seg AS (
   SELECT fixtime, geom, speed*1.852 v,
-         h3_lat_lng_to_cell(point(ST_X(geom),ST_Y(geom)),12) cell,
+         h3_latlng_to_cell(point(ST_X(geom),ST_Y(geom)),12) cell,
          lead(fixtime) OVER w n_ft, lead(geom) OVER w n_geom, lead(speed*1.852) OVER w n_v
   FROM km_pruned WHERE server_id='traccar' AND deviceid=1
   WINDOW w AS (ORDER BY fixtime,id)
@@ -26,7 +26,7 @@ cls AS (SELECT *, CASE WHEN dt<=0 THEN 'skip'
               WHEN chord/nullif(dt,0)*3.6<5 THEN 'dwell' ELSE 'gap' END klass FROM s2),
 move AS (SELECT row_number() OVER () gid, dt, v, n_v, line FROM cls WHERE klass='move'),
 cand AS (SELECT DISTINCT gid, dt, v, n_v, line,
-                h3_lat_lng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
+                h3_latlng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
          FROM (SELECT gid,dt,v,n_v,line, ST_DumpPoints(ST_Segmentize(line::geography,5)::geometry) dp FROM move) q),
 clip AS (SELECT gid, dt, v, n_v, line, c,
                 ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand),
