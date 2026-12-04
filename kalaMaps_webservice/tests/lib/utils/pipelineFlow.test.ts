@@ -209,6 +209,8 @@ describe('Newest lag', () => {
 		const l = late[2].rows.find((x) => x.label === 'Newest')!;
 		expect(l.tone).toBe('warn');
 		expect(l.value).toMatch(/, 2 h 29 min behind$/);
+		const far = buildFlow(withLimits('2026-03-11T11:59:00Z'), []);
+		expect(far[2].rows.find((x) => x.label === 'Newest')!.value).toMatch(/, 60 d behind$/);
 	});
 
 	it('has no limit when the workers do not report one', () => {

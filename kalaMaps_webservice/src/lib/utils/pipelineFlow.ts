@@ -167,13 +167,14 @@ interface Stage {
 	feeds: string | null;
 }
 
-/** "45 s", "12 min", "1 h 11 min": a span for a sentence. */
+/** "45 s", "12 min", "1 h 11 min", "60 d": a span for a sentence. */
 function span(s: number): string {
 	const sec = Math.round(s);
 	if (sec < 90) return `${sec} s`;
 	const min = Math.round(sec / 60);
 	if (min < 90) return `${min} min`;
-	return `${Math.floor(min / 60)} h ${min % 60} min`;
+	if (min < 48 * 60) return `${Math.floor(min / 60)} h ${min % 60} min`;
+	return `${Math.round(min / 1440)} d`;
 }
 
 /** Seconds a worker reports in its heartbeat; null when it does not report it. */
