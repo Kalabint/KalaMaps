@@ -96,7 +96,7 @@ out of this phase.
 | `km_connections` | `api_url`, `internal_base`, `service_token`, `enabled` per data-source row | which Traccar + credential; idle until an `enabled` data-source row exists (the gate, no `loader.enabled`) |
 | `km_settings` (`loader.*`) | `tick_seconds`; `coverage_window_days` (default 180, window length for now-window devices, applied when a device is next set to Window); `retention_days` (default 365) + `retention_enabled` (opt-in now-all cap) | runtime knobs |
 | `km_devices` | the device list for an enabled connection | loader READS it; never calls `/api/devices` |
-| `km_jobs` (`loader.fetch`) | `{device_ids?, from?, to?, full_history?}`; `cancel_requested` = interrupt | discrete backfills |
+| `km_jobs` (`loader.fetch`) | `{device_ids?, from?, to?, full_history?}` (whole history starts at `earliest_fixtime`); `progress` `{pct, device}` per fetched page; cancel takes effect between pages | discrete backfills; the manual way to pick up supplements weeks back |
 | `km_loader_state` (own) + `km_positions` | `backfill_at` / `despiked_*` / `earliest_fixtime` / `grow_floor`; backward edge = `MIN(km_positions.fixtime)` | the cursor, see below |
 | Traccar REST | `/api/positions?deviceId=&from=&to=` | the *only* Traccar call the loader makes |
 | tick clock | steady cadence | n/a |

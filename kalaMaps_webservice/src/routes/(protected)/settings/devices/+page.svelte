@@ -371,7 +371,13 @@
 									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
 									>{#if d.uniqueId}<span class="dev-uid" title="Identifier in Traccar"
 											>{d.uniqueId}</span
-										>{/if}</td
+										>{/if}<a
+										class="dev-load"
+										href={`/settings/services/loader?fetch=${d.id}#fetch`}
+										title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
+										aria-label={`Load a period again for ${d.name}`}
+										><span class="material-icons">history</span></a
+									></td
 								>
 								<td class="cov-cell">
 									<div class="seg" role="group" aria-label="History">
@@ -555,6 +561,19 @@
 		font-size: 11px;
 		color: var(--km-text-dim);
 		white-space: nowrap;
+	}
+	/* To the loader's "Fetch positions", with this device chosen. */
+	.dev-load {
+		margin-left: 0.4rem;
+		vertical-align: -3px;
+		color: var(--km-text-dim);
+		text-decoration: none;
+	}
+	.dev-load .material-icons {
+		font-size: 16px;
+	}
+	.dev-load:hover {
+		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
 		color: var(--km-text-dim);

@@ -511,14 +511,16 @@ def fetch_window(conn, device, lo_aware, hi_aware):
         frm = last
 
 
-def fetch_range(km, conn, device, frm_aware, to_aware):
+def fetch_range(km, conn, device, frm_aware, to_aware, step=None):
     """Page /api/positions over [frm, to) in FETCH_WINDOW slices, upserting each
     batch before fetching the next — bounded memory regardless of range size.
-    Returns rows fetched (pre-dedup; the trailing overlap re-fetches a little)."""
+    `step(lo)` is told where each slice starts; it returning False stops the range (a
+    cancelled job). Returns rows fetched (pre-dedup; the trailing overlap re-fetches a
+    little)."""
     total = 0
     lo = frm_aware
     while lo < to_aware:
-        if _stop:
+        if _stop or (step is not None and step(lo) is False):
             break
         hi = min(lo + FETCH_WINDOW, to_aware)
         for batch in fetch_window(conn, device, lo, hi):
@@ -1569,6 +1571,13 @@ def claim_job(km):
     return row
 
 
+def job_progress(km, job_id, progress):
+    """What a running job reports for the Services page (km_jobs.progress)."""
+    with km.cursor() as cur:
+        cur.execute("UPDATE km_jobs SET progress=%s WHERE id=%s", (json.dumps(progress), job_id))
+    km.commit()
+
+
 def job_cancelled(km, job_id):
     with km.cursor() as cur:
         cur.execute("SELECT status FROM km_jobs WHERE id = %s", (job_id,))
@@ -1642,44 +1651,58 @@ def run_fetch(km, job_id, params, now_ts):
         frm_aware = to_aware - timedelta(days=SEED_DAYS)
 
     total = 0
-    for conn in data_sources(km):
-        if srv is not None and conn["server_id"] != srv:
-            continue
-        for device in server_devices(km, conn["server_id"]):
-            if want and device not in want:
-                continue
-            if _stop or job_cancelled(km, job_id):
-                return "cancelled", {"inserted": total}
-            _tick()
-            before = (
-                _count_window(km, conn["server_id"], device, frm_aware, to_aware) if late else 0
-            )
-            inserted = fetch_range(km, conn, device, frm_aware, to_aware)
-            if inserted:
-                # A demand fetch can land rows below the id frontier (late upload:
-                # receive-ordered ids, old fixtimes). The frontier queue commits only
-                # id > max(resolved id), so resolve the fetched span by fixtime.
-                _despike_pending_blocks(km, conn["server_id"], device, frm_aware, to_aware)
-            despike_device(km, conn["server_id"], device, now_ts)
-            total += inserted
-            if late:
-                new_rows = (
-                    _count_window(km, conn["server_id"], device, frm_aware, to_aware) - before
-                )
-                # Rows this fetch added below the archive's beads are a gap holding more
-                # rows than its bead claims: the pruner's archive check re-prunes it.
-                # Probe floor = the HIGHER of retention and the device's coverage floor:
-                # for a window-coverage device the retention floor alone let the probe
-                # descend through all of Traccar history below its coverage — rows trim
-                # then re-deleted, refetched again on the next incident.
-                now_aware = datetime.now(timezone.utc)
-                floor_aware = now_aware - timedelta(days=RETENTION_DAYS)
-                cov_floor = coverage_floor(km, conn, device, now_aware)
-                if cov_floor is not None:
-                    floor_aware = max(floor_aware, cov_floor.replace(tzinfo=timezone.utc))
-                nxt = late_next_window(frm_aware, to_aware, floor_aware) if new_rows > 0 else None
-                if nxt:
-                    _queue_late_continuation(km, conn["server_id"], device, *nxt)
+    units = [
+        (conn, device)
+        for conn in data_sources(km)
+        if srv is None or conn["server_id"] == srv
+        for device in server_devices(km, conn["server_id"])
+        if not want or device in want
+    ]
+    for i, (conn, device) in enumerate(units):
+        if _stop or job_cancelled(km, job_id):
+            return "cancelled", {"inserted": total}
+        _tick()
+        # The whole history starts at the device's first position, where the loader knows
+        # it, not at the year 2000: every empty week before it is a Traccar request.
+        dev_frm = frm_aware
+        if params.get("full_history") and not params.get("from"):
+            st = load_state(km, conn["server_id"], device)
+            if st and st["earliest_fixtime"] is not None:
+                dev_frm = max(frm_aware, st["earliest_fixtime"].replace(tzinfo=timezone.utc))
+        span = max((to_aware - dev_frm).total_seconds(), 1.0)
+
+        def step(lo, i=i, dev_frm=dev_frm, span=span, device=device):
+            # The share done, over all devices of the job, for the Services page; and a
+            # cancel takes effect within the device, not only after it.
+            done = (i + (lo - dev_frm).total_seconds() / span) / len(units)
+            job_progress(km, job_id, {"pct": int(100 * done), "device": device})
+            return not job_cancelled(km, job_id)
+
+        before = _count_window(km, conn["server_id"], device, dev_frm, to_aware) if late else 0
+        inserted = fetch_range(km, conn, device, dev_frm, to_aware, step=step)
+        if inserted:
+            # A demand fetch can land rows below the id frontier (late upload:
+            # receive-ordered ids, old fixtimes). The frontier queue commits only
+            # id > max(resolved id), so resolve the fetched span by fixtime.
+            _despike_pending_blocks(km, conn["server_id"], device, frm_aware, to_aware)
+        despike_device(km, conn["server_id"], device, now_ts)
+        total += inserted
+        if late:
+            new_rows = _count_window(km, conn["server_id"], device, dev_frm, to_aware) - before
+            # Rows this fetch added below the archive's beads are a gap holding more
+            # rows than its bead claims: the pruner's archive check re-prunes it.
+            # Probe floor = the HIGHER of retention and the device's coverage floor:
+            # for a window-coverage device the retention floor alone let the probe
+            # descend through all of Traccar history below its coverage — rows trim
+            # then re-deleted, refetched again on the next incident.
+            now_aware = datetime.now(timezone.utc)
+            floor_aware = now_aware - timedelta(days=RETENTION_DAYS)
+            cov_floor = coverage_floor(km, conn, device, now_aware)
+            if cov_floor is not None:
+                floor_aware = max(floor_aware, cov_floor.replace(tzinfo=timezone.utc))
+            nxt = late_next_window(frm_aware, to_aware, floor_aware) if new_rows > 0 else None
+            if nxt:
+                _queue_late_continuation(km, conn["server_id"], device, *nxt)
     return "done", {"inserted": total}
 
 

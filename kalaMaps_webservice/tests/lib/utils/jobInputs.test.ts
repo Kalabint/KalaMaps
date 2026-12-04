@@ -63,6 +63,11 @@ describe('fetchParams', () => {
 	it('keeps an empty job empty', () => {
 		expect(fetchParams('', '', [], now)).toEqual({ params: {} });
 	});
+	it('reads the whole history instead of the dates', () => {
+		expect(fetchParams('2026-05-01', '2026-05-31', [7, 3], now, true)).toEqual({
+			params: { full_history: true, device_ids: [3, 7] }
+		});
+	});
 	it('sends ISO instants with the To day included', () => {
 		expect(fetchParams('2026-05-01', '2026-05-31', [3], now)).toEqual({
 			params: { from: iso(local(2026, 5, 1)), to: iso(local(2026, 6, 1)), device_ids: [3] }

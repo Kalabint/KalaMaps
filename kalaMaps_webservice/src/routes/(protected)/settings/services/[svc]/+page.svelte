@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
-	import type { FlowService } from '$lib/utils/pipelineFlow';
+	import type { FlowService, PipelineStatus } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import { page } from '$app/stores';
+	import { onDestroy, tick } from 'svelte';
+	import { invalidateAll } from '$app/navigation';
 	import { plainValue } from '$lib/utils/workerDetail';
 	import { askConfirm } from '$lib/confirm/store';
 	import {
@@ -44,10 +47,30 @@
 	function runningJob(kind: string) {
 		return data.activeJobs.find((j: { kind: string }) => j.kind === kind);
 	}
+	// While a job is queued or running, its state and progress are read again every 5 s.
+	let poll: ReturnType<typeof setInterval> | null = null;
+	$: if (data.activeJobs.length > 0 && !poll) poll = setInterval(invalidateAll, 5000);
+	$: if (data.activeJobs.length === 0 && poll) {
+		clearInterval(poll);
+		poll = null;
+	}
+	onDestroy(() => poll && clearInterval(poll));
 	// Job inputs: days from native date fields, devices by number (see jobInputs).
 	let fetchFrom = '';
+	let fetchWhole = false;
 	let fetchTo = '';
-	let fetchDevices: number[] = [];
+	// The Devices page links here with ?fetch=<device> to load a period of that device again.
+	let fetchDevices: number[] = [Number($page.url.searchParams.get('fetch'))].filter(
+		(id) => Number.isInteger(id) && id > 0
+	);
+	// Arriving at #fetch: the pipeline panel above loads after the page and makes it
+	// taller, so jump once its status is in.
+	let flow: PipelineStatus | null = null;
+	let jumped = false;
+	$: if (flow && !jumped && $page.url.hash === '#fetch') {
+		jumped = true;
+		tick().then(() => document.getElementById('fetch')?.scrollIntoView());
+	}
 	let backfillFrom = '';
 	let backfillDevices: number[] = [];
 	let rebuildFrom = '';
@@ -55,7 +78,8 @@
 	$: choices = deviceChoices(data.devices, data.serverNames);
 
 	function jobParams(kind: string): { params: Record<string, unknown> } | { error: string } {
-		if (kind === 'loader.fetch') return fetchParams(fetchFrom, fetchTo, fetchDevices);
+		if (kind === 'loader.fetch')
+			return fetchParams(fetchFrom, fetchTo, fetchDevices, new Date(), fetchWhole);
 		if (kind === 'pruner.backfill') return { params: prunerParams(backfillFrom, backfillDevices) };
 		if (kind === 'pruner.rebuild') return { params: prunerParams(rebuildFrom, rebuildDevices) };
 		return { params: {} };
@@ -144,8 +168,11 @@
 		'loader.fetch': {
 			title: 'Fetch positions',
 			help:
-				'Loads positions from Traccar again. Without a start date it takes the last 365 days, ' +
-				'without an end date up to now, without devices every device whose history is on.'
+				'Loads positions from Traccar again, e.g. after positions were added to Traccar later ' +
+				'(a track completed afterwards): the archive takes them in by itself. “Whole history” ' +
+				'reads everything Traccar holds for the devices, to find such positions anywhere in the ' +
+				'past. Without a start date it takes the last 365 days, without an end date up to now, ' +
+				'without devices every device whose history is on.'
 		},
 		'pruner.run': {
 			title: 'Prune new positions',
@@ -217,7 +244,7 @@
 				<span class="src">km_workers · live</span>
 			</div>
 		</div>
-		<PipelineFlow current={data.svc as FlowService} />
+		<PipelineFlow current={data.svc as FlowService} bind:status={flow} />
 	</div>
 
 	<!-- Settings -->
@@ -312,7 +339,7 @@
 		</div>
 		{#each visibleKinds as k (k.kind)}
 			{@const running = runningJob(k.kind)}
-			<div class="act-row">
+			<div class="act-row" id={k.kind === 'loader.fetch' ? 'fetch' : undefined}>
 				<div class="act-info">
 					<div class="act-kind">
 						{KIND_PLAIN[k.kind]?.title ?? k.kind}
@@ -330,6 +357,7 @@
 									type="date"
 									bind:value={fetchFrom}
 									max={fetchTo || undefined}
+									disabled={fetchWhole}
 								/></label
 							>
 							<label class="pdate"
@@ -338,13 +366,19 @@
 									type="date"
 									bind:value={fetchTo}
 									min={fetchFrom || undefined}
+									disabled={fetchWhole}
 								/></label
+							>
+							<label class="pwhole"
+								><input type="checkbox" bind:checked={fetchWhole} /><span>Whole history</span
+								></label
 							>
 							<div class="pdevices">
 								<span>Devices</span>
 								<DeviceMultiSelect
 									devices={choices}
 									name="fetchDevices"
+									selected={fetchDevices}
 									placeholder="All devices — click to choose"
 									on:change={(e) => (fetchDevices = e.detail)}
 								/>

@@ -220,7 +220,7 @@ Job kinds (as built: `src/lib/server/jobs.ts:KNOWN_KINDS`):
 
 | kind                    | params                                                                                                                                         | executor |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `loader.fetch`          | `{"device_ids"?: [..], "from"?: ts, "to"?: ts}`: page the range from the Traccar API into `km_positions`; `done` = "data available, go ahead" | loader   |
+| `loader.fetch`          | `{"device_ids"?: [..], "from"?: ts, "to"?: ts, "full_history"?: true}`: page the range (whole history: from the device's first position) from the Traccar API into `km_positions`, reporting `progress` `{pct, device}` per page; `done` = "data available, go ahead" | loader   |
 | `pruner.run`            | `{}` (incremental from cursor)                                                                                                                 | pruner   |
 | `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: enqueues `loader.fetch` first if `km_positions` lacks the range, proceeds on its `done`         | pruner   |
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |

@@ -79,15 +79,23 @@ export function prunerParams(from: string, deviceIds: number[]): Record<string, 
 /**
  * loader.fetch: `from` and `to` as ISO instants, `device_ids`. The To day is included
  * (the range ends at the next local midnight); a To day that has not ended yet is left
- * out, so the worker reads up to now as it does without one.
+ * out, so the worker reads up to now as it does without one. `whole` reads everything
+ * Traccar holds instead (`full_history`), the dates aside: how positions added to
+ * Traccar later, anywhere in the past, reach the cache.
  */
 export function fetchParams(
 	from: string,
 	to: string,
 	deviceIds: number[],
-	now: Date = new Date()
+	now: Date = new Date(),
+	whole = false
 ): { params: Record<string, unknown> } | { error: string } {
 	const p: Record<string, unknown> = {};
+	if (whole) {
+		p.full_history = true;
+		if (deviceIds.length) p.device_ids = [...deviceIds].sort((a, b) => a - b);
+		return { params: p };
+	}
 	const start = dayStart(from);
 	const end = dayStart(to);
 	if (start && end && start > end) return { error: 'The start date is after the end date.' };

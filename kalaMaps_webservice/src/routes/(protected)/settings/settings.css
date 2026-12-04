@@ -670,6 +670,17 @@
 	flex: 1 1 240px;
 	min-width: 0;
 }
+/* A checkbox beside the date fields, level with them. */
+.act-params .pwhole {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-end;
+	height: 31px;
+	font-size: 12px;
+	color: var(--km-text);
+	white-space: nowrap;
+}
 /* The device list opens under the field; long names must not push it past a phone screen. */
 .act-params .pdevices .dms .panel {
 	max-width: min(26rem, calc(100vw - 24px));
