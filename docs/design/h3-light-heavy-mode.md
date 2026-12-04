@@ -117,6 +117,30 @@ bearing) carry a version (`RULES_VERSION` in `ingestor.py`); every rebuild
 records it as the comment on `km_h3_agg`. At start the ingestor compares the
 two and queues the rebuild itself when they differ, before the first chunk.
 
+## Changed hours (`km_device_hours_changed`, `km_h3_recompute`)
+
+The cursor only walks forward, but the archive also changes behind it: the
+pruner repairs a gap, a late upload lands in an old hour, beads are deleted
+and replaced. Each device's hour row in `km_device_hour_cells` carries the
+count and the sum of ids of the beads the ingest took in for that hour; an
+hour whose beads at or behind the cursor no longer match was changed after
+the statistics took it in. The ingestor checks the newest days every
+10 minutes and the whole history daily (`INGESTOR_CHECK_*`), on its own
+schedule: a restart checks everything again, the fingerprint is the record.
+
+A changed hour cannot be taken out of the statistics and put back (they are
+device-blind, digests do not subtract). `km_h3_recompute` instead makes every
+cell the hour touched, before and after the change, again from all devices'
+segments in that hour of the day, as far as each device's ingest has drawn
+them, then the rollups under them, each level from the next finer one. The
+hour of the bead before each changed hour is taken too, since the segment
+into the hour starts there. Every device's ingest waits meanwhile (their
+advisory locks). Recomputes run within a time budget per maintenance pass
+(`INGESTOR_RECOMPUTE_BUDGET_S`); more changed hours at once than
+`INGESTOR_CHANGED_REBUILD` queue a full rebuild instead. Measured on a test instance:
+after pruner repairs on three trackers sharing one road, the result
+equals a full rebuild row for row (statistics, rollups, hour rows).
+
 ## Weighting: n (count) + t (dwell), pipeline-wide
 
 Both modes store two weights per group:

@@ -54,6 +54,25 @@ ALTER TABLE km_device_hour_cells ADD COLUMN IF NOT EXISTS sum_ids BIGINT NOT NUL
 DROP FUNCTION IF EXISTS km_cell_discovery_chunk(text, bigint, int);
 DELETE FROM system_cursors WHERE worker_name = 'cell_discovery';
 
+-- km_h3_cells9(server, device, lo, hi): the res-9 cells of the beads in the key range
+-- (lo, hi] and of the moving segments ending there, each at the time it is booked at.
+DROP FUNCTION IF EXISTS km_h3_cells9(text, bigint, timestamp, bigint, timestamp, bigint);
+CREATE OR REPLACE FUNCTION km_h3_cells9(p_server text, p_device bigint,
+    p_lo_t timestamp, p_lo_i bigint, p_hi_t timestamp, p_hi_i bigint)
+RETURNS TABLE(at timestamp, c bigint) LANGUAGE sql STABLE AS $fn$
+  -- (0,0) is a null-island placeholder, never a real fix (matches pulse.ts).
+  SELECT fixtime, h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint FROM km_pruned
+   WHERE server_id = p_server AND deviceid = p_device
+     AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+     AND (fixtime, id) <= (p_hi_t, p_hi_i)
+     AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+  UNION
+  SELECT oft, h3_latlng_to_cell(point(ST_X((dp).geom), ST_Y((dp).geom)), 9)::bigint
+    FROM (SELECT oft, ST_DumpPoints(ST_Segmentize(line::geography, 20)::geometry) AS dp
+            FROM km_h3_segments(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i)
+           WHERE klass = 'move') s
+$fn$;
+
 -- km_device_hours_add(server, device, lo, hi): add the beads in the key range (lo, hi]
 -- and the segments ending in it to the device's hour rows (cells unioned, fingerprint
 -- summed). Returns the hour rows written.
@@ -64,27 +83,15 @@ RETURNS bigint LANGUAGE plpgsql AS $fn$
 DECLARE v_cnt bigint;
 BEGIN
   INSERT INTO km_device_hour_cells AS h (server_id, deviceid, day, hod, n_cells, cells, n_points, sum_ids)
-  WITH beads AS (
-    SELECT id, fixtime, geom FROM km_pruned
-     WHERE server_id = p_server AND deviceid = p_device
-       AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
-       AND (fixtime, id) <= (p_hi_t, p_hi_i)
-  ),
-  at_cells AS (
-    -- (0,0) is a null-island placeholder, never a real fix (matches pulse.ts).
-    SELECT fixtime AS at, h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint AS c
-      FROM beads WHERE NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-    UNION
-    SELECT oft, h3_latlng_to_cell(point(ST_X((dp).geom), ST_Y((dp).geom)), 9)::bigint
-      FROM (SELECT oft, ST_DumpPoints(ST_Segmentize(line::geography, 20)::geometry) AS dp
-              FROM km_h3_segments(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i)
-             WHERE klass = 'move') s
-  ),
-  cl AS (SELECT at::date AS day, EXTRACT(HOUR FROM at)::smallint AS hod, array_agg(DISTINCT c) AS cells
-           FROM at_cells GROUP BY 1, 2),
+  WITH cl AS (SELECT at::date AS day, EXTRACT(HOUR FROM at)::smallint AS hod, array_agg(DISTINCT c) AS cells
+                FROM km_h3_cells9(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i) GROUP BY 1, 2),
   fp AS (SELECT fixtime::date AS day, EXTRACT(HOUR FROM fixtime)::smallint AS hod,
                 count(*)::int AS n, sum(id)::bigint AS s
-           FROM beads GROUP BY 1, 2)
+           FROM km_pruned
+          WHERE server_id = p_server AND deviceid = p_device
+            AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+            AND (fixtime, id) <= (p_hi_t, p_hi_i)
+          GROUP BY 1, 2)
   SELECT p_server, p_device, day, hod, coalesce(cardinality(cl.cells), 0),
          coalesce(cl.cells, '{}'), coalesce(fp.n, 0), coalesce(fp.s, 0)
     FROM fp FULL JOIN cl USING (day, hod)
@@ -96,3 +103,72 @@ BEGIN
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   RETURN v_cnt;
 END $fn$;
+
+-- km_device_hours_set(server, device, from, to): the device's hour rows in [from, to) made
+-- again from the archive as it is now, up to the cursor: what km_device_hours_add would
+-- have written had the ingest met the archive in this state. For a recompute.
+DROP FUNCTION IF EXISTS km_device_hours_set(text, bigint, timestamp, timestamp);
+CREATE OR REPLACE FUNCTION km_device_hours_set(p_server text, p_device bigint,
+    p_from timestamp, p_to timestamp)
+RETURNS bigint LANGUAGE plpgsql AS $fn$
+DECLARE v_ct timestamp; v_ci bigint; v_lo_t timestamp; v_lo_i bigint; v_hi_t timestamp; v_hi_i bigint;
+        v_cnt bigint;
+BEGIN
+  SELECT last_fixtime, last_pos_id INTO v_ct, v_ci FROM system_cursors
+   WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device;
+  DELETE FROM km_device_hour_cells
+   WHERE server_id = p_server AND deviceid = p_device
+     AND day + make_interval(hours => hod) >= p_from AND day + make_interval(hours => hod) < p_to;
+  IF v_ct IS NULL THEN RETURN 0; END IF;
+  -- From the bead before the window (its segment into the window is booked before it) to
+  -- the first bead after it (the segment out of the window is booked in it), at most the
+  -- cursor; what is booked outside the window is dropped.
+  SELECT fixtime, id INTO v_lo_t, v_lo_i FROM km_pruned
+   WHERE server_id = p_server AND deviceid = p_device AND fixtime < p_from
+   ORDER BY fixtime DESC, id DESC LIMIT 1;
+  SELECT fixtime, id INTO v_hi_t, v_hi_i FROM km_pruned
+   WHERE server_id = p_server AND deviceid = p_device AND fixtime >= p_to
+   ORDER BY fixtime, id LIMIT 1;
+  IF v_hi_t IS NULL OR (v_hi_t, v_hi_i) > (v_ct, v_ci) THEN
+    v_hi_t := v_ct; v_hi_i := v_ci;
+  END IF;
+  INSERT INTO km_device_hour_cells (server_id, deviceid, day, hod, n_cells, cells, n_points, sum_ids)
+  WITH cl AS (SELECT at::date AS day, EXTRACT(HOUR FROM at)::smallint AS hod, array_agg(DISTINCT c) AS cells
+                FROM km_h3_cells9(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i)
+               WHERE at >= p_from AND at < p_to GROUP BY 1, 2),
+  fp AS (SELECT fixtime::date AS day, EXTRACT(HOUR FROM fixtime)::smallint AS hod,
+                count(*)::int AS n, sum(id)::bigint AS s
+           FROM km_pruned
+          WHERE server_id = p_server AND deviceid = p_device
+            AND fixtime >= p_from AND fixtime < p_to AND (fixtime, id) <= (v_ct, v_ci)
+          GROUP BY 1, 2)
+  SELECT p_server, p_device, day, hod, coalesce(cardinality(cl.cells), 0),
+         coalesce(cl.cells, '{}'), coalesce(fp.n, 0), coalesce(fp.s, 0)
+    FROM fp FULL JOIN cl USING (day, hod);
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  RETURN v_cnt;
+END $fn$;
+
+-- km_device_hours_changed(server, device, since): the hours (their start) whose beads at or
+-- behind the cursor no longer match the fingerprint the ingest wrote: changed after the
+-- statistics took them in. since NULL: the whole history.
+DROP FUNCTION IF EXISTS km_device_hours_changed(text, bigint, timestamp);
+CREATE OR REPLACE FUNCTION km_device_hours_changed(p_server text, p_device bigint, p_since timestamp)
+RETURNS TABLE(hour timestamp) LANGUAGE sql STABLE AS $fn$
+WITH cur AS (SELECT last_fixtime t, last_pos_id i FROM system_cursors
+              WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device
+                AND last_fixtime IS NOT NULL),
+now AS (SELECT date_trunc('hour', p.fixtime) AS hour, count(*) AS n, sum(p.id) AS s
+          FROM km_pruned p, cur
+         WHERE p.server_id = p_server AND p.deviceid = p_device AND (p.fixtime, p.id) <= (cur.t, cur.i)
+           AND (p_since IS NULL OR p.fixtime >= date_trunc('hour', p_since))
+         GROUP BY 1),
+had AS (SELECT day + make_interval(hours => hod) AS hour, n_points AS n, sum_ids AS s
+          FROM km_device_hour_cells
+         WHERE server_id = p_server AND deviceid = p_device
+           AND (p_since IS NULL OR day + make_interval(hours => hod) >= date_trunc('hour', p_since)))
+SELECT hour FROM now FULL JOIN had USING (hour)
+ WHERE EXISTS (SELECT 1 FROM cur)
+   AND (coalesce(now.n, 0) <> coalesce(had.n, 0) OR coalesce(now.s, 0) <> coalesce(had.s, 0))
+ ORDER BY hour
+$fn$;

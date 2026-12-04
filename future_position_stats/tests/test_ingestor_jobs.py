@@ -22,6 +22,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from datetime import datetime, timedelta  # noqa: E402
+
 import ingestor  # noqa: E402
 
 
@@ -163,3 +165,42 @@ def test_rules_version_reads_the_table_comment():
     assert ingestor.rules_version(FakeConn(fetch_results=[("rules 7",)])) == "7"
     assert ingestor.rules_version(FakeConn(fetch_results=[(None,)])) is None
     assert ingestor.rules_version(FakeConn(fetch_results=[("something else",)])) is None
+
+
+def test_change_check_full_first_then_recent_then_full_again(monkeypatch):
+    check = ingestor.ChangeCheck()
+    key = ("traccar", 1)
+    assert check.due(key, 1000.0) == "all"
+    check.checked_all[key] = check.checked_recent[key] = 1000.0
+    assert check.due(key, 1000.0 + ingestor.CHECK_RECENT_S - 1) is None
+    assert check.due(key, 1000.0 + ingestor.CHECK_RECENT_S) == "recent"
+    assert check.due(key, 1000.0 + ingestor.CHECK_ALL_S) == "all"
+
+
+def test_check_changes_recomputes_in_batches(monkeypatch):
+    hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(30)]
+    calls = []
+    monkeypatch.setattr(
+        ingestor, "changed_hours", lambda c, s, d, since: hours if since is None else []
+    )
+    monkeypatch.setattr(
+        ingestor, "_chunk_call", lambda c, sql, params, s, d, what: calls.append(params[2]) or (7,)
+    )
+    check = ingestor.ChangeCheck()
+    done = ingestor.check_changes(FakeConn(), check, [("traccar", 1)], "light")
+    assert done == 30
+    assert [len(b) for b in calls] == [
+        ingestor.RECOMPUTE_HOURS_PER_CALL,
+        30 - ingestor.RECOMPUTE_HOURS_PER_CALL,
+    ]
+    assert check.pending == {}
+
+
+def test_check_changes_too_many_queues_a_rebuild(monkeypatch):
+    monkeypatch.setattr(
+        ingestor, "changed_hours", lambda c, s, d, since: list(range(ingestor.CHANGED_REBUILD + 1))
+    )
+    monkeypatch.setattr(ingestor, "_chunk_call", lambda *a: (_ for _ in ()).throw(AssertionError))
+    conn = FakeConn(fetch_results=[(11,)])
+    assert ingestor.check_changes(conn, ingestor.ChangeCheck(), [("traccar", 1)], "light") == 0
+    assert any("INSERT INTO km_jobs" in s for s in conn.sqls())

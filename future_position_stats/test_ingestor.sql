@@ -235,4 +235,40 @@ BEGIN
     n_all, n_dir;
 END $$;
 
+-- ── T9: a bead changed behind the cursor: its hour is found and recomputed, and the result
+--        equals a full re-ingest of the changed archive ──
+DO $$
+DECLARE hrs timestamp[]; bad int; nh int;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  UPDATE km_devices SET h3_enabled = false;
+  INSERT INTO km_devices (server_id, device_id, name, h3_enabled) VALUES ('__test__', 999, 'test', true)
+    ON CONFLICT (server_id, device_id) DO UPDATE SET h3_enabled = true, disabled = false;
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  DELETE FROM km_pruned WHERE server_id='__test__' AND id = 900000003;           -- a repair took it
+  INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2)
+    VALUES ('__test__', 900000099, 999, '2026-01-01 08:00:12',                  -- a late bead
+            ST_SetSRID(ST_MakePoint(8.50150,47.4001),4326), 38.00, 0,0,0);
+  hrs := ARRAY(SELECT hour FROM km_device_hours_changed('__test__', 999, NULL));
+  ASSERT hrs = ARRAY['2026-01-01 08:00'::timestamp], format('T9 changed hours %s', hrs);
+  PERFORM km_h3_recompute('__test__', 999, hrs, 'light');
+  SELECT count(*) INTO nh FROM km_device_hours_changed('__test__', 999, NULL);
+  ASSERT nh = 0, format('T9 %s hours still changed after the recompute', nh);
+  CREATE TEMP TABLE t9_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
+  CREATE TEMP TABLE t9_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
+  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  SELECT count(*) INTO bad FROM t9_agg i FULL JOIN km_h3_agg f USING (h3_index, hour_of_day, direction_bin)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
+  ASSERT bad = 0, format('T9 %s km_h3_agg rows differ from a full re-ingest', bad);
+  SELECT count(*) INTO bad FROM t9_all i FULL JOIN km_h3_agg_all f USING (resolution, cell)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
+  ASSERT bad = 0, format('T9 %s rollup rows differ from a full re-ingest', bad);
+  RAISE NOTICE 'PASS T9: changed hour found and recomputed, equal to a full re-ingest';
+END $$;
+
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes

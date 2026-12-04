@@ -23,6 +23,10 @@ Environment:
     INGESTOR_H3_MODE      (startup fallback; km_settings fuposta.h3_mode is live)
     INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
     INGESTOR_WORKERS      (default 4, min 1 — devices ingested concurrently, one DB connection each)
+    INGESTOR_CHECK_RECENT_S (default 600 — the last INGESTOR_CHECK_RECENT_DAYS checked for changes)
+    INGESTOR_CHECK_ALL_S  (default 86400 — the whole history checked for changes)
+    INGESTOR_RECOMPUTE_BUDGET_S (default 20 — recompute time per maintenance pass)
+    INGESTOR_CHANGED_REBUILD (default 5000 — more changed hours than this: a full rebuild)
 """
 
 import json
@@ -35,6 +39,7 @@ import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime, timedelta, timezone
 
 import psycopg2
 import psycopg2.errors
@@ -67,6 +72,16 @@ WORKERS = max(1, int(os.environ.get("INGESTOR_WORKERS", 4)))
 DEADLOCK_RETRIES = (
     5  # per chunk call; a chunk is one tx incl. its cursor advance, so a retry is exact
 )
+# Hours the archive changed in after the statistics took them in (a pruner repair, a late
+# upload, beads deleted) are found by their fingerprint and recomputed (km_h3_recompute).
+# The newest days, where late uploads land, are checked often; the whole history daily.
+CHECK_RECENT_S = float(os.environ.get("INGESTOR_CHECK_RECENT_S", 600))
+CHECK_RECENT_DAYS = float(os.environ.get("INGESTOR_CHECK_RECENT_DAYS", 2))
+CHECK_ALL_S = float(os.environ.get("INGESTOR_CHECK_ALL_S", 86400))
+RECOMPUTE_BUDGET_S = float(os.environ.get("INGESTOR_RECOMPUTE_BUDGET_S", 20))
+RECOMPUTE_HOURS_PER_CALL = 24  # hours per km_h3_recompute call (one transaction)
+# Beyond this many changed hours at once a full rebuild is cheaper than recomputing them.
+CHANGED_REBUILD = int(os.environ.get("INGESTOR_CHANGED_REBUILD", 5000))
 
 WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
@@ -426,6 +441,94 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
     return stale
 
 
+# ── Changed hours: find and recompute ─────────────────────────────────────────
+
+
+class ChangeCheck:
+    """Which devices' hours to check for changes, and the changed hours still to recompute.
+    In memory only: after a restart every device is checked again from scratch, which finds
+    whatever was left (the fingerprint, not this object, is the record)."""
+
+    def __init__(self):
+        self.checked_recent: dict = {}  # key -> time.monotonic() of the last recent check
+        self.checked_all: dict = {}  # key -> time.monotonic() of the last full check
+        self.pending: dict = {}  # key -> [hour, ...] still to recompute
+
+    def due(self, key, now):
+        """None (no check due), "all" or "recent"."""
+        if now - self.checked_all.get(key, float("-inf")) >= CHECK_ALL_S:
+            return "all"
+        if now - self.checked_recent.get(key, float("-inf")) >= CHECK_RECENT_S:
+            return "recent"
+        return None
+
+    def forget(self, keys):
+        for key in keys:
+            self.checked_recent.pop(key, None)
+            self.checked_all.pop(key, None)
+            self.pending.pop(key, None)
+
+
+def changed_hours(conn, server_id, device_id, since):
+    """The hours whose beads no longer match what the statistics took in (since None: all)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT hour FROM km_device_hours_changed(%s, %s, %s)", (server_id, device_id, since)
+        )
+        hours = [r[0] for r in cur.fetchall()]
+    conn.commit()
+    return hours
+
+
+def check_changes(conn, check: ChangeCheck, devices: list, mode: str):
+    """Find changed hours of the devices due for a check, then recompute pending hours for at
+    most RECOMPUTE_BUDGET_S. More changed hours than CHANGED_REBUILD queue a full rebuild
+    instead. Returns the hours recomputed."""
+    now = time.monotonic()
+    for key in devices:
+        kind = check.due(key, now)
+        if kind is None:
+            continue
+        since = (
+            None
+            if kind == "all"
+            else datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=CHECK_RECENT_DAYS)
+        )
+        hours = changed_hours(conn, key[0], key[1], since)
+        check.checked_recent[key] = now
+        if kind == "all":
+            check.checked_all[key] = now
+        if hours:
+            check.pending[key] = sorted(set(check.pending.get(key, [])) | set(hours))
+    if sum(len(v) for v in check.pending.values()) > CHANGED_REBUILD:
+        enqueue_rebuild(conn, f"more than {CHANGED_REBUILD} changed hours")
+        check.pending.clear()
+        return 0
+    done, deadline = 0, time.monotonic() + RECOMPUTE_BUDGET_S
+    for key in list(check.pending):
+        while check.pending.get(key) and time.monotonic() < deadline and not _stop:
+            batch = check.pending[key][:RECOMPUTE_HOURS_PER_CALL]
+            t0 = time.perf_counter()
+            rows = _chunk_call(
+                conn,
+                "SELECT km_h3_recompute(%s, %s, %s::timestamp[], %s)",
+                (key[0], key[1], batch, mode),
+                key[0],
+                key[1],
+                "recompute",
+            )[0]
+            check.pending[key] = check.pending[key][len(batch) :]
+            done += len(batch)
+            log.info(
+                f"server={key[0]} dev={key[1]} recompute | {len(batch)} changed hour(s) "
+                f"from {batch[0]:%Y-%m-%d %H}h | {rows} rows | "
+                f"{(time.perf_counter() - t0) * 1000:.0f}ms"
+            )
+        if not check.pending.get(key):
+            check.pending.pop(key, None)
+    return done
+
+
 # ── Per-device chunk tasks (thread pool) ──────────────────────────────────────
 
 _tl = threading.local()  # each worker thread owns one connection
@@ -551,6 +654,7 @@ def main():
     last_devscan = 0.0
     last_maint = float("-inf")
     devices: list = []
+    check = ChangeCheck()
     settings = {"h3_mode": H3_MODE_DEFAULT}
     current_mode = H3_MODE_DEFAULT
 
@@ -603,6 +707,7 @@ def main():
                     due.pop(key, None)
                 for key in reconcile_dropped(conn, cursors, desired, current_mode):
                     cursors.pop(key, None)
+                check.forget(stale)
                 settings = snapshot_settings(conn)
                 if settings["h3_mode"] != current_mode:
                     drain()
@@ -622,6 +727,10 @@ def main():
                     run_rebuild(conn, job_id)
                     cursors = {}
                     due.clear()
+                    check = ChangeCheck()
+                # Changed hours: the recompute waits for every device's running chunk (their
+                # locks), so it runs here, between scheduling rounds, within its budget.
+                check_changes(conn, check, devices, current_mode)
                 heartbeat(conn, len(devices), current_mode)
                 last_maint = time.monotonic()
 
