@@ -1,4 +1,5 @@
--- Unit tests for the v2 line-hex H3 ingestor (km_h3_agg_chunk / km_h3_ingest_chunk).
+-- Unit tests for the v2 line-hex H3 ingestor (km_h3_segments / km_h3_agg_chunk /
+-- km_h3_ingest_chunk, and the hour rows it writes through km_device_hours_add).
 -- Fully isolated: everything runs inside a transaction that ROLLBACKs, so km_pruned
 -- and km_h3_agg are untouched (TRUNCATE is transactional in PostgreSQL).
 -- Run:  docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
@@ -10,6 +11,7 @@ SET LOCAL max_parallel_workers_per_gather = 0;
 TRUNCATE km_h3_agg;
 TRUNCATE km_h3_stats;
 DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = '__test__';
+DELETE FROM km_device_hour_cells WHERE server_id = '__test__';
 
 -- Synthetic device __test__/999. speed is KNOTS (v_kmh = speed*1.852). Ids ascending.
 -- 2026-01-01 is a Thursday (ISODOW 4) -> time_bin = 3*24 + 8 = 80 for the 08:xx fixtures.
@@ -17,8 +19,8 @@ DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = '__test__';
 --   4-7  parked at one point, 60 s apart              -> 3 dwell segments (occupancy in place)
 --   7-8  launch 0->100 km/h over 5 s                  -> move (near-0 endpoint: accel excluded)
 --   8-9  brake 100->10 km/h over 3 s                  -> move, a = -8.33 m/s^2 (inside +/-15 clamp)
---   9-10 one hour later AND ~7 km away (implied>=5, dt>30) -> gap segment (t capped at 30 s)
--- Occupancy accounted: moving 5+5+5+5+3=23, dwell 60*3=180, gap cap 30  => sum(t)=233.
+--   9-10 one hour later AND ~7 km away (implied>=5, dt>30) -> gap segment: books nothing
+-- Occupancy accounted: moving 5+5+5+5+3=23, dwell 60*3=180, gap 0  => sum(t)=203.
 INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2) VALUES
  ('__test__', 900000001, 999, '2026-01-01 08:00:00', ST_SetSRID(ST_MakePoint(8.50000,47.4000),4326), 10.80, 0,0,0),
  ('__test__', 900000002, 999, '2026-01-01 08:00:05', ST_SetSRID(ST_MakePoint(8.50060,47.4000),4326), 21.60, 0,0,0),
@@ -35,11 +37,11 @@ INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_po
 DO $$
 DECLARE bad int; wrongday int;
 BEGIN
-  SELECT count(*) INTO bad FROM km_h3_agg_chunk('__test__',999,900000001,900000010)
+  SELECT count(*) INTO bad FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010)
    WHERE direction_bin NOT BETWEEN 0 AND 11 OR time_bin NOT BETWEEN 0 AND 167;
   ASSERT bad = 0, format('T1 bins out of range: %s rows', bad);
-  SELECT count(*) INTO wrongday FROM km_h3_agg_chunk('__test__',999,900000001,900000010)
-   WHERE time_bin NOT IN (80, 81);   -- Thu 08:xx and 09:xx (gap row keyed at origin 09:03)
+  SELECT count(*) INTO wrongday FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010)
+   WHERE time_bin NOT IN (80, 81);   -- Thu 08:xx and 09:xx
   ASSERT wrongday = 0, format('T1 time_bin not on Thursday 08/09h: %s rows', wrongday);
   RAISE NOTICE 'PASS T1: direction_bin 0-11, time_bin 0-167, fixtures on Thu bins 80/81';
 END $$;
@@ -49,31 +51,43 @@ DO $$
 DECLARE mx float8; mn float8;
 BEGIN
   SELECT max(abs(sum_a_dt / NULLIF(t,0))), min(sum_a_dt / NULLIF(t,0)) INTO mx, mn
-    FROM km_h3_agg_chunk('__test__',999,900000001,900000010) WHERE sum_a_dt <> 0;
+    FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010) WHERE sum_a_dt <> 0;
   ASSERT mx IS NULL OR mx <= 15.0001, format('T2 accel exceeds clamp: %s', mx);
   ASSERT mn < -8.0, format('T2 expected the -8.33 brake to survive unclamped, min = %s', mn);
   RAISE NOTICE 'PASS T2: |mean accel| <= 15 (max %s), brake mean %s', round(coalesce(mx,0)::numeric,2), round(mn::numeric,2);
 END $$;
 
--- ── T3: occupancy conserved (moving dt + capped dwell + capped gap = 233 s) ──
+-- ── T3: occupancy conserved (moving dt + capped dwell = 203 s; the gap books nothing) ──
 DO $$
 DECLARE tot float8;
 BEGIN
-  SELECT sum(t) INTO tot FROM km_h3_agg_chunk('__test__',999,900000001,900000010);
-  ASSERT abs(tot - 233) < 0.5, format('T3 occupancy = %s, expected 233', tot);
+  SELECT sum(t) INTO tot FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010);
+  ASSERT abs(tot - 203) < 0.5, format('T3 occupancy = %s, expected 203', tot);
   RAISE NOTICE 'PASS T3: occupancy conserved (%s s)', round(tot::numeric,2);
+END $$;
+
+-- ── T3b: a dwell books its own speed (chord/dt), not the speeds it was reached with ──
+-- The parked cell holds the 180 s dwell at 0 km/h plus a few seconds of the moves into and
+-- out of it; booked at the endpoints' mean the 43 km/h arrival would lift it to ~14 km/h.
+DO $$
+DECLARE mean float8;
+BEGIN
+  SELECT sum_speed / t INTO mean FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010)
+   ORDER BY t DESC LIMIT 1;
+  ASSERT mean < 5, format('T3b parked cell mean speed %s km/h, expected under 5', mean);
+  RAISE NOTICE 'PASS T3b: parked cell mean % km/h', round(mean::numeric,2);
 END $$;
 
 -- ── T4: hard-brake produces brake_t; both accel signs; a_digest present ──────
 DO $$
 DECLARE brake float8; pos int; neg int; adig int; p10 float8;
 BEGIN
-  SELECT coalesce(sum(brake_t),0) INTO brake FROM km_h3_agg_chunk('__test__',999,900000001,900000010);
+  SELECT coalesce(sum(brake_t),0) INTO brake FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010);
   SELECT count(*) FILTER (WHERE sum_a_dt > 0), count(*) FILTER (WHERE sum_a_dt < 0),
          count(*) FILTER (WHERE a_digest_state IS NOT NULL) INTO pos, neg, adig
-    FROM km_h3_agg_chunk('__test__',999,900000001,900000010);
+    FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010);
   SELECT min((SELECT tdigest_percentile(x,0.05) FROM (VALUES (a_digest_state)) v(x))) INTO p10
-    FROM km_h3_agg_chunk('__test__',999,900000001,900000010) WHERE a_digest_state IS NOT NULL;
+    FROM km_h3_agg_chunk('__test__',999,NULL,NULL,'2026-01-01 09:03:23',900000010) WHERE a_digest_state IS NOT NULL;
   ASSERT brake > 2 AND brake < 4, format('T4 brake_t = %s, expected ~3', brake);
   ASSERT pos > 0 AND neg > 0, format('T4 expected both accel signs, got +%s -%s', pos, neg);
   ASSERT adig > 0, 'T4 expected a_digest_state on move groups';
@@ -87,8 +101,10 @@ DO $$
 DECLARE t1 float8; n1 bigint; g1 bigint; d1 float8; t2 float8; n2 bigint; g2 bigint; d2 float8;
 BEGIN
   TRUNCATE km_h3_agg; DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000);
   SELECT sum(t),sum(n),count(*),sum(sum_dist) INTO t1,n1,g1,d1 FROM km_h3_agg;
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   TRUNCATE km_h3_agg; DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,5);   -- ids 1-5
   PERFORM km_h3_ingest_chunk('__test__',999,5);   -- ids 6-10, boundary segment 5->6 via lookback
@@ -96,6 +112,29 @@ BEGIN
   ASSERT abs(t1-t2)<0.001 AND n1=n2 AND g1=g2 AND abs(d1-d2)<0.001,
     format('T5 boundary mismatch t %s/%s n %s/%s g %s/%s d %s/%s', t1,t2,n1,n2,g1,g2,d1,d2);
   RAISE NOTICE 'PASS T5: chunk-boundary equivalence (t=% n=% groups=%)', round(t2::numeric,1), n2, g2;
+END $$;
+
+-- ── T5b: the hour rows: one chunk == two chunks; fingerprint = the beads taken in ──
+DO $$
+DECLARE one text; two text; np int; ids bigint;
+BEGIN
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  TRUNCATE km_h3_agg; DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  SELECT string_agg(format('%s/%s:%s:%s:%s', day, hod, n_points, sum_ids,
+                           (SELECT array_agg(c ORDER BY c) FROM unnest(cells) c)), ' ' ORDER BY day, hod)
+    INTO one FROM km_device_hour_cells WHERE server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  TRUNCATE km_h3_agg; DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,5);
+  PERFORM km_h3_ingest_chunk('__test__',999,5);
+  SELECT string_agg(format('%s/%s:%s:%s:%s', day, hod, n_points, sum_ids,
+                           (SELECT array_agg(c ORDER BY c) FROM unnest(cells) c)), ' ' ORDER BY day, hod)
+    INTO two FROM km_device_hour_cells WHERE server_id='__test__';
+  ASSERT one = two, format('T5b hour rows differ: %s / %s', one, two);
+  SELECT sum(n_points), sum(sum_ids) INTO np, ids FROM km_device_hour_cells WHERE server_id='__test__';
+  ASSERT np = 10 AND ids = 9000000055, format('T5b fingerprint %s beads, id sum %s', np, ids);
+  RAISE NOTICE 'PASS T5b: hour rows chunk-independent, fingerprint 10 beads';
 END $$;
 
 -- ── T6: idempotency (re-run at caught-up cursor is a no-op) ──────────────────
@@ -117,6 +156,7 @@ BEGIN
   -- light baseline
   TRUNCATE km_h3_agg; TRUNCATE km_h3_stats;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000,'light');
   SELECT sum(t) INTO lightt FROM km_h3_agg;
   SELECT count(*) INTO srows FROM km_h3_stats;
@@ -124,6 +164,7 @@ BEGIN
   -- heavy run
   TRUNCATE km_h3_agg; TRUNCATE km_h3_stats;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000,'heavy');
   SELECT sum(t), sum(n) INTO ta, na FROM km_h3_agg;
   SELECT sum(t), sum(n) INTO ts, ns FROM km_h3_stats;
@@ -144,6 +185,7 @@ DECLARE bad_all int; bad_dir int; n_all int; n_dir int; bad_dig int;
 BEGIN
   TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,5);   -- ids 1-5: fresh INSERT path
   PERFORM km_h3_ingest_chunk('__test__',999,5);   -- ids 6-10: ON CONFLICT merge path
 

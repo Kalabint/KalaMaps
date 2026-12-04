@@ -5,12 +5,14 @@ H3 Stats Ingestor v2 (line-hex, km_pruned-sourced)
 Thin driver around the SQL engine (ingestor.sql): per enabled (server,device),
 continuously (one in-flight chunk per device, no pass barrier), call
 km_h3_ingest_chunk(server, device, chunk, mode) — which does the line-hex
-aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse pre-rolls, and
-advances the km_pruned id cursor (system_cursors, worker 'h3') in one transaction.
+aggregation, upserts km_h3_agg (+ km_h3_stats in heavy) and the coarse pre-rolls, adds
+the chunk to the device's hour rows (km_device_hour_cells: cells and fingerprint), and
+advances the cursor (system_cursors, worker 'h3': the last bead's fixtime and id, walked
+forward in time) in one transaction.
 All compute lives in SQL; this process is scheduling + liveness only.
 
 vs v1 (ingestor.py): sources km_pruned (post-despike) instead of km_positions, a plain
-max-id cursor instead of the h3_ingested row marker (space reclaimed), true line-hex
+cursor instead of the h3_ingested row marker (space reclaimed), true line-hex
 occupancy instead of point-per-cell, and NO ingest-time speed floor — the low-speed cut
 is a read-time filter on the time-weighted tdigest now.
 
@@ -78,16 +80,22 @@ HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 # are additively maintained in heavy as well, so a dropped device's residue would otherwise
 # surface on the next heavy->light flip).
 REBUILD_JOB_KIND = "fuposta.rebuild"
-DERIVED_TABLES = "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir"
+DERIVED_TABLES = "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells"
+
+# The rules the stored statistics were made with (segment classes, what each books, the
+# bearing). A change makes the stored rows wrong as a whole, so the ingestor compares this
+# with the version the tables carry (a comment on km_h3_agg, set by every rebuild) and
+# queues a rebuild itself when they differ. Raise it with every change of those rules.
+#   2: gaps book nothing, a dwell books its own speed, bearings on the sphere, one cursor
+#      walking forward in time for the statistics and the hour rows, crossed cells.
+RULES_VERSION = "2"
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
     "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
-    "cell_discovery.sql",  # km_device_hour_cells + its own cursor/chunk fn (Pulse "explored")
+    "cell_discovery.sql",  # km_device_hour_cells (Pulse "explored", fingerprint), written by the ingest
 ]
-
-CELL_DISCOVERY_WORKER_NAME = "cell_discovery"  # system_cursors key — matches cell_discovery.sql
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
 
@@ -231,7 +239,7 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
             cur.execute("TRUNCATE km_h3_stats")
             log.warning("heavy→light: dropped fine head; agg + pre-rolls + cursors kept (instant)")
         elif old_mode == "light" and new_mode == "heavy":
-            cur.execute("TRUNCATE km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir")
+            cur.execute(f"TRUNCATE {DERIVED_TABLES}")
             cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
             log.warning("light→heavy: truncated v2 tables + cursors; full re-ingest will rebuild")
         else:
@@ -359,17 +367,28 @@ def finish_job(conn, job_id, status, result: dict):
     conn.commit()
 
 
+def rules_version(conn):
+    """The rules version the stored statistics carry (None: none recorded)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT obj_description('km_h3_agg'::regclass, 'pg_class')")
+        row = cur.fetchone()
+    conn.commit()
+    text = (row[0] if row else None) or ""
+    return text.removeprefix("rules ") if text.startswith("rules ") else None
+
+
 def run_rebuild(conn, job_id):
     """Execute the rebuild: truncate ALL derived h3 tables + delete the h3 cursors in
     ONE transaction (never one without the other — a cursor reset with aggregates kept
-    double-counts; a truncate with cursors kept under-counts). The re-ingest is NOT
-    part of the job: the live scheduler rebuilds from km_pruned chunk by chunk
-    (visible as h3 pending on the status page). TRUNCATE waits for any in-flight chunk
-    tx (ACCESS EXCLUSIVE), so an overlapping chunk commits first and is then wiped —
-    consistent either way."""
+    double-counts; a truncate with cursors kept under-counts), and record the rules
+    version the new rows will be made with. The re-ingest is NOT part of the job: the
+    live scheduler rebuilds from km_pruned chunk by chunk (visible as h3 pending on the
+    status page). TRUNCATE waits for any in-flight chunk tx (ACCESS EXCLUSIVE), so an
+    overlapping chunk commits first and is then wiped — consistent either way."""
     with conn.cursor() as cur:
         cur.execute(f"TRUNCATE {DERIVED_TABLES}")
         cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+        cur.execute(f"COMMENT ON TABLE km_h3_agg IS 'rules {RULES_VERSION}'")
     conn.commit()
     finish_job(conn, job_id, "succeeded", {"note": "derived state wiped; live loop re-ingests"})
     log.warning(f"{REBUILD_JOB_KIND} #{job_id}: derived tables + cursors wiped — re-ingest starts")
@@ -404,27 +423,6 @@ def reconcile_dropped(conn, cursors: dict, desired: set, mode: str):
             + (", fine head deleted" if mode == "heavy" else "")
         )
         enqueue_rebuild(conn, f"server={server_id} dev={dev} left the h3 set")
-    return stale
-
-
-def reconcile_cell_discovery_dropped(conn, cursors: dict, desired: set):
-    """cell_discovery's own purge, mirroring reconcile_dropped above but for
-    km_device_hour_cells: that table IS per-device (unlike km_h3_agg), so a
-    dropped device's rows are deleted outright rather than needing a rebuild —
-    there is no device-blind aggregate downstream of it to leave residue in."""
-    stale = set(cursors) - desired
-    for server_id, dev in stale:
-        with conn.cursor() as cur:
-            cur.execute(
-                "DELETE FROM km_device_hour_cells WHERE server_id = %s AND deviceid = %s",
-                (server_id, dev),
-            )
-            cur.execute(
-                "DELETE FROM system_cursors WHERE worker_name = %s AND server_id = %s AND device_id = %s",
-                (CELL_DISCOVERY_WORKER_NAME, server_id, dev),
-            )
-        conn.commit()
-        log.warning(f"server={server_id} dev={dev} left the h3 set — cell_discovery rows deleted")
     return stale
 
 
@@ -481,8 +479,8 @@ def _chunk_call(conn, sql, params, server_id, device_id, what):
 
 
 def device_task(server_id, device_id, mode):
-    """One device's pass: h3 chunk + commit, then cell_discovery chunk + commit.
-    Returns a result dict; never raises on DB errors (ok=False), never touches shared state."""
+    """One device's chunk + commit. Returns a result dict; never raises on DB errors
+    (ok=False), never touches shared state."""
     res = {"key": (server_id, device_id), "ok": True, "skipped": False}
     if _stop:
         res["skipped"] = True
@@ -493,24 +491,15 @@ def device_task(server_id, device_id, mode):
         return res
     try:
         t0 = time.perf_counter()
-        res["groups"], res["new_cursor"] = _chunk_call(
+        res["groups"], res["new_cursor"], res["beads"] = _chunk_call(
             conn,
-            "SELECT groups_upserted, new_cursor FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
+            "SELECT groups_upserted, new_cursor, beads FROM km_h3_ingest_chunk(%s, %s, %s, %s)",
             (server_id, device_id, CHUNK_SIZE, mode),
             server_id,
             device_id,
             "h3",
         )
         res["elapsed"] = time.perf_counter() - t0
-        # Runs even when h3 had nothing to do: cell_discovery has its own backlog/cursor.
-        res["cd_groups"], res["cd_new_cursor"] = _chunk_call(
-            conn,
-            "SELECT groups_upserted, new_cursor FROM km_cell_discovery_chunk(%s, %s, %s)",
-            (server_id, device_id, CHUNK_SIZE),
-            server_id,
-            device_id,
-            "cell_discovery",
-        )
     except psycopg2.Error as e:
         log.error(f"server={server_id} dev={device_id} DB error: {e!r}")
         try:
@@ -541,14 +530,20 @@ def main():
     # permanent, so this has to happen before the first chunk, not after.
     reconcile_prerolls(conn)
 
+    # Statistics made with other rules are rebuilt; the rebuild job runs before any chunk
+    # (the loop below takes jobs before it schedules devices).
+    stored = rules_version(conn)
+    if stored != RULES_VERSION:
+        enqueue_rebuild(
+            conn, f"statistics made with rules {stored or 'before 2'}, now {RULES_VERSION}"
+        )
+
     if not wait_for_source_table(conn):
         conn.close()
         return
 
     cursors = get_cursors(conn)
     log.info(f"Resuming {len(cursors)} per-(server,device) cursor(s)")
-    cd_cursors = get_cursors(conn, worker_name=CELL_DISCOVERY_WORKER_NAME)
-    log.info(f"Resuming {len(cd_cursors)} cell_discovery cursor(s)")
 
     pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="h3w")
     chunks_done = 0
@@ -576,27 +571,17 @@ def main():
         did_work = False
         if not r["skipped"] and r["ok"]:
             server_id, device_id = r["key"]
-            groups, new_cursor = r["groups"], r["new_cursor"]
+            groups, new_cursor, beads = r["groups"], r["new_cursor"], r["beads"]
             prev = cursors.get(r["key"], 0)
-            cursors[r["key"]] = int(new_cursor)
-            if not (groups == 0 and int(new_cursor) == prev):
+            cursors[r["key"]] = int(new_cursor or 0)
+            if beads:
                 did_work = True
                 chunks_done += 1
-                rows_seen += min(CHUNK_SIZE, max(int(new_cursor) - prev, 0))
+                rows_seen += int(beads)
                 log.info(
                     f"server={server_id} dev={device_id} chunk={chunks_done:4d} | "
-                    f"groups={groups:6d} | cursor={prev}..{new_cursor} "
+                    f"groups={groups:6d} | beads={beads} | last id {prev}..{new_cursor} "
                     f"| {r['elapsed'] * 1000:.0f}ms | mode={current_mode}"
-                )
-
-            cd_groups, cd_new_cursor = r["cd_groups"], r["cd_new_cursor"]
-            cd_prev = cd_cursors.get(r["key"], 0)
-            cd_cursors[r["key"]] = int(cd_new_cursor)
-            if cd_groups or int(cd_new_cursor) != cd_prev:
-                did_work = True
-                log.info(
-                    f"server={server_id} dev={device_id} cell_discovery | "
-                    f"hour-groups={cd_groups} | cursor={cd_prev}..{cd_new_cursor}"
                 )
         # Caught up, DB error or skipped: back off SLEEP_S for this device only.
         due[key] = time.monotonic() + (0.0 if did_work else SLEEP_S)
@@ -612,14 +597,12 @@ def main():
                 devices = get_device_ids(conn)
                 desired = set(devices)
                 # A dropped device's in-flight chunk would re-create the cursor/rows being purged.
-                stale = (set(cursors) | set(cd_cursors) | set(inflight.values())) - desired
+                stale = (set(cursors) | set(inflight.values())) - desired
                 drain(stale)
                 for key in stale:
                     due.pop(key, None)
                 for key in reconcile_dropped(conn, cursors, desired, current_mode):
                     cursors.pop(key, None)
-                for key in reconcile_cell_discovery_dropped(conn, cd_cursors, desired):
-                    cd_cursors.pop(key, None)
                 settings = snapshot_settings(conn)
                 if settings["h3_mode"] != current_mode:
                     drain()

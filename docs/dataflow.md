@@ -21,7 +21,7 @@ Traccar server(s) ── /api/positions, paged per device
    ├──► /api/trip-replay     ──► replay scrubber
    │
    └──► [h3 ingestor · kalamaps_fuposta] ──► km_h3_agg  (+ km_h3_stats fine head in heavy mode)
-             │  cursor: system_cursors (worker 'h3')       │
+             │  cursor: system_cursors (worker 'h3'), forward in (fixtime, id)
              │  upserts the coarse rollups itself, per chunk, no cron, no matviews
              ├──► km_h3_agg_all · km_h3_agg_by_dir
              ├──► /api/h3-cells ──► DeckGL H3HexagonLayer
@@ -324,7 +324,7 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 - `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. `distanceM` includes the chord from the previous run's last fix to the trip's first fix.
 - `series`: `[[bucket start epoch ms, metres]]`, 5-minute buckets keyed on the segment's first fix; empty buckets are absent.
 - `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band.
-- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta cell-discovery worker; this route only reads it). The week is today and the six days before it.
+- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The week is today and the six days before it.
 - `tail`: `[[epoch ms, lon, lat, km/h]]`, the stretch the pruner has not reached: the device's last `km_pruned` row followed by every non-spike `km_positions` row after it. Empty when that last pruned row is older than 2 h (`TAIL_MAX_H`).
 
 **Gotcha, day labels:** `day` is computed as `(fixtime AT TIME ZONE tz)::date` (`src/lib/server/storage/pulse.ts:106`) on the naive-UTC `fixtime`, while `from`/`to` are true local midnights. For a naive timestamp `AT TIME ZONE` reads it as local time in `tz`, so a fix close to local midnight can land on a different date than `((fixtime AT TIME ZONE 'UTC') AT TIME ZONE tz)::date` gives; measured on a literal and on recent `km_pruned` rows with `Europe/Zurich`. `km_device_hour_cells.day` is a UTC date and is compared against the local `today` label.
@@ -430,7 +430,7 @@ Schema in `src/lib/server/storage/kalamapsDb.ts`, which also owns the auth table
 
 ### H3 statistics (ingestor)
 
-Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell/gap segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells cap Δt at 300 s in the start cell. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
+Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells (below 5 km/h) cap Δt at 300 s in the start cell at their own speed (chord/Δt); gaps (the rest) book nothing. `direction_bin` uses the true bearing on the sphere. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
 
 | Table | Grain |
 |-------|-------|
@@ -438,6 +438,6 @@ Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cel
 | `km_h3_agg_all` | Rollup Σ over hour + direction, per (resolution ∈ {2,4,6,8,10}, parent cell): low-zoom tiles + reachability |
 | `km_h3_agg_by_dir` | Rollup Σ over hour, direction kept, resolution 10 only: directional speed reads |
 | `km_h3_stats` | Heavy mode only: fine head per (server_id, h3_index, time_bin 0–167, direction_bin, device_id) |
-| `system_cursors` | Per-(worker, server, device) ingest cursor; worker `h3` holds the last processed `km_pruned` id |
+| `system_cursors` | Per-(worker, server, device) ingest cursor; worker `h3` holds the last processed bead's `last_fixtime` and `last_pos_id` (walked forward in time) |
 
 The rollups are upserted incrementally inside the same transaction as each ingest chunk (`km_h3_ingest_chunk`), so low zoom stays as fresh as street zoom; `km_h3_build_prerolls()` exists only for cold starts and post-rebuild refresh. Because the agg tables are additive and device-blind, removing a device requires the `fuposta.rebuild` job (wipe + re-ingest from `km_pruned`), contributions cannot be subtracted.

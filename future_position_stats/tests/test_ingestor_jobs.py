@@ -145,3 +145,21 @@ def test_claim_rebuild_job_empty_queue_returns_none():
 def test_claim_rebuild_job_returns_id():
     conn = FakeConn(fetch_results=[(9,)])
     assert ingestor.claim_rebuild_job(conn) == 9
+
+
+def test_run_rebuild_also_wipes_the_hour_rows_and_records_the_rules():
+    conn = FakeConn()
+    ingestor.run_rebuild(conn, job_id=43)
+    sqls = conn.sqls()
+    truncate = next(s for s in sqls if s.startswith("TRUNCATE"))
+    # the hour rows share the cursor: kept with the cursors reset they would count twice
+    assert "km_device_hour_cells" in truncate
+    comment_i = next(i for i, s in enumerate(sqls) if s.startswith("COMMENT ON TABLE km_h3_agg"))
+    assert f"'rules {ingestor.RULES_VERSION}'" in sqls[comment_i]
+    assert comment_i < sqls.index("COMMIT")
+
+
+def test_rules_version_reads_the_table_comment():
+    assert ingestor.rules_version(FakeConn(fetch_results=[("rules 7",)])) == "7"
+    assert ingestor.rules_version(FakeConn(fetch_results=[(None,)])) is None
+    assert ingestor.rules_version(FakeConn(fetch_results=[("something else",)])) is None

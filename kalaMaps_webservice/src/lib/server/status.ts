@@ -61,12 +61,10 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 
 /**
  * The newest fix the h3 ingestor has processed, read off its own cursors
- * (system_cursors, worker 'h3': one km_pruned id per device, looked up by key).
+ * (system_cursors, worker 'h3': the last bead's fixtime and id per device).
  * km_h3_agg has no index on its timestamps, so asking the table itself reads all of it.
  */
-const H3_FRONT_SQL = `(SELECT max(p.fixtime) FROM system_cursors c
-	JOIN km_pruned p ON p.server_id = c.server_id AND p.deviceid = c.device_id AND p.id = c.last_pos_id
-	WHERE c.worker_name = 'h3')`;
+const H3_FRONT_SQL = `(SELECT max(c.last_fixtime) FROM system_cursors c WHERE c.worker_name = 'h3')`;
 
 // fuposta DATA-LAG (not liveness): compare the newest fix the h3 ingestor has processed
 // against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
@@ -291,17 +289,18 @@ export async function backfillProgress(
 		        ))                                              AS pruner_front,
 		        (ps.state->>'last_fixtime')::float              AS pruner_seen,
 		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
-		        -- the ingest frontier (the ingestor consumes km_pruned in id order; the cursor
-		        -- in system_cursors is the done-prefix bound). Gated on the ingestor's desired
-		        -- set (h3_enabled AND NOT disabled): a disabled device keeps its km_pruned
-		        -- archive forever but is not behind — the ingestor will never consume it.
+		        -- the ingest frontier (the ingestor walks km_pruned forward in (fixtime, id);
+		        -- the cursor in system_cursors is the done-prefix bound). Gated on the
+		        -- ingestor's desired set (h3_enabled AND NOT disabled): a disabled device keeps
+		        -- its km_pruned archive forever but is not behind — the ingestor will never
+		        -- consume it.
 		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
 		          EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
+		            LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
+		              AND sc.server_id = d.server_id AND sc.device_id = d.device_id
 		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
-		              AND p2.id > COALESCE((SELECT sc.last_pos_id FROM system_cursors sc
-		                  WHERE sc.worker_name = 'h3' AND sc.server_id = d.server_id
-		                    AND sc.device_id = d.device_id), 0)
-		            ORDER BY p2.id ASC LIMIT 1))
+		              AND (sc.last_fixtime IS NULL OR (p2.fixtime, p2.id) > (sc.last_fixtime, sc.last_pos_id))
+		            ORDER BY p2.fixtime, p2.id LIMIT 1))
 		        END                                          AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id

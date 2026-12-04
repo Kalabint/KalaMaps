@@ -1,5 +1,6 @@
 -- v2 line-hex H3 ingest. Boundary-correct (chunked == single-pass),
--- idempotent, transactional per chunk. Cursor: km_pruned.id under worker_name='h3'.
+-- idempotent, transactional per chunk. Cursor: the last bead's (fixtime, id) under
+-- worker_name='h3', walked forward in time.
 --
 -- Grain: the chunk aggregator computes at time_bin (0-167, Mon=0 week-hour, from naive-UTC
 -- fixtime) — the finest time key any consumer needs. The light consumer table km_h3_agg
@@ -11,45 +12,80 @@
 -- polluting it). a_digest_state = 0-centered signed accel tdigest (time-weighted, compression
 -- 100; its size follows the group's total weight, see the note at the digest lines).
 --
--- km_h3_agg_chunk(server,device,lo,hi): pure aggregator, lookback bead for the boundary segment.
--- km_h3_ingest_chunk(server,device,chunk,mode): compute -> upsert agg (+stats in heavy) -> cursor.
+-- km_h3_segments(server,device,lo,hi): the segment rules, lookback bead for the boundary segment.
+-- km_h3_agg_chunk(server,device,lo,hi): pure aggregator over those segments.
+-- km_h3_ingest_chunk(server,device,chunk,mode): compute -> upsert agg (+stats in heavy) ->
+--   the device's hour rows in km_device_hour_cells (cell_discovery.sql) -> cursor.
 -- km_h3_rebuild_all(mode,chunk): full rebuild driver, COMMIT per chunk.
 -- Tests: future_position_stats/test_ingestor.sql
 --
 ALTER TABLE km_h3_agg   ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
 ALTER TABLE km_h3_stats ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
 
+-- The cursor walks each device's beads FORWARD in (fixtime, id), like the pruner: an id order
+-- is not time order (late uploads, history loaded again), and a segment joins two beads
+-- consecutive in time. A bead that appears or changes behind the cursor is found by the
+-- fingerprint in km_device_hour_cells, not by the cursor.
+ALTER TABLE system_cursors ADD COLUMN IF NOT EXISTS last_fixtime timestamp;
+
+-- ── the segment rules, one definition ──
+-- km_h3_segments(server, device, lo, hi): the segments between consecutive beads whose END
+-- bead lies in the key range (lo, hi] (lo NULL: from the first bead). The segment into the
+-- range's first bead starts at the bead at or before lo, so chunk after chunk draws every
+-- segment exactly once. A segment is booked at its start bead's time.
+--   move : dt <= 30 s and 5-250 km/h. km_pruned is post-despike: the despiker is the spike
+--          authority (an older relative gate took real driving for gaps, the dotted trail).
+--   dwell: below 5 km/h, booked in the start bead's cell.
+--   gap  : the rest: the tracker sent nothing usable, the path is unknown; it books nothing.
+-- az is the true bearing (on the sphere), the one the readers bin with: a bearing taken on
+-- lon/lat degrees is stretched by latitude (40 deg read as 50.5 deg at 46.5 deg N).
 DROP FUNCTION IF EXISTS km_h3_agg_chunk(text,bigint,bigint,bigint);
-CREATE OR REPLACE FUNCTION km_h3_agg_chunk(p_server text, p_device bigint, p_lo bigint, p_hi bigint)
+DROP FUNCTION IF EXISTS km_h3_segments(text,bigint,timestamp,bigint,timestamp,bigint);
+CREATE OR REPLACE FUNCTION km_h3_segments(p_server text, p_device bigint,
+    p_lo_t timestamp, p_lo_i bigint, p_hi_t timestamp, p_hi_i bigint)
+RETURNS TABLE(oft timestamp, geom geometry, v float8, n_v float8, dt float8, chord float8,
+              line geometry, tb smallint, az float8, klass text)
+LANGUAGE sql STABLE AS $fn$
+WITH src AS (
+  (SELECT id, fixtime, geom, speed*1.852 AS v FROM km_pruned
+    WHERE server_id=p_server AND deviceid=p_device AND p_lo_t IS NOT NULL
+      AND (fixtime, id) <= (p_lo_t, p_lo_i)
+    ORDER BY fixtime DESC, id DESC LIMIT 1)
+  UNION ALL
+  SELECT id, fixtime, geom, speed*1.852 FROM km_pruned
+   WHERE server_id=p_server AND deviceid=p_device
+     AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+     AND (fixtime, id) <= (p_hi_t, p_hi_i)
+),
+seg AS (SELECT fixtime, geom, v, lead(fixtime) OVER w n_ft, lead(geom) OVER w n_geom, lead(v) OVER w n_v
+        FROM src WINDOW w AS (ORDER BY fixtime, id)),
+s2 AS (SELECT fixtime, geom, v, n_v, n_geom, EXTRACT(EPOCH FROM (n_ft-fixtime))::float8 dt,
+              ST_Distance(geom::geography,n_geom::geography) chord
+       FROM seg WHERE n_ft IS NOT NULL)
+SELECT fixtime, geom, v, n_v, dt, chord, ST_MakeLine(geom,n_geom),
+       ((EXTRACT(ISODOW FROM fixtime)::int - 1) * 24 + EXTRACT(HOUR FROM fixtime)::int)::smallint,
+       CASE WHEN ST_Equals(geom,n_geom) THEN 0 ELSE ST_Azimuth(geom::geography,n_geom::geography) END,
+       CASE WHEN dt<=0 THEN 'skip'
+            WHEN dt<=30 AND chord/dt*3.6>=5 AND chord/dt*3.6<=250 THEN 'move'
+            WHEN chord/dt*3.6<5 THEN 'dwell' ELSE 'gap' END
+FROM s2
+$fn$;
+
+-- km_h3_agg_chunk(server, device, lo, hi): the statistics of those segments, per res-12 cell,
+-- week-hour and direction. A move spreads its time over the cells it crosses, by length,
+-- at the speed interpolated to the middle of its piece; a dwell (up to 300 s) sits in the
+-- start bead's cell at its own speed (chord/dt), not at the speeds it was reached with.
+DROP FUNCTION IF EXISTS km_h3_agg_chunk(text,bigint,timestamp,bigint,timestamp,bigint);
+CREATE OR REPLACE FUNCTION km_h3_agg_chunk(p_server text, p_device bigint,
+    p_lo_t timestamp, p_lo_i bigint, p_hi_t timestamp, p_hi_i bigint)
 RETURNS TABLE(h3_index bigint, time_bin smallint, direction_bin smallint,
               n int, t float8, sum_speed float8, m2 float8, sum_cos float8, sum_sin float8,
               lowest_fixtime timestamp, highest_fixtime timestamp,
               t_digest_state tdigest, a_digest_state tdigest,
               sum_dist float8, sum_a_dt float8, sum_a2_dt float8, brake_t float8)
 LANGUAGE sql STABLE AS $fn$
-WITH src AS (
-  SELECT id, fixtime, geom, speed*1.852 AS v FROM km_pruned
-  WHERE server_id=p_server AND deviceid=p_device
-    AND id >= COALESCE((SELECT max(id) FROM km_pruned WHERE server_id=p_server AND deviceid=p_device AND id < p_lo), p_lo)
-    AND id <= p_hi
-),
-seg AS (SELECT fixtime, geom, v, lead(fixtime) OVER w n_ft, lead(geom) OVER w n_geom, lead(v) OVER w n_v
-        FROM src WINDOW w AS (ORDER BY fixtime, id)),
-s2 AS (SELECT *, EXTRACT(EPOCH FROM (n_ft-fixtime)) dt, ST_Distance(geom::geography,n_geom::geography) chord,
-              ST_MakeLine(geom,n_geom) line,
-              ((EXTRACT(ISODOW FROM fixtime)::int - 1) * 24 + EXTRACT(HOUR FROM fixtime)::int)::smallint tb,
-              CASE WHEN ST_Equals(geom,n_geom) THEN 0 ELSE ST_Azimuth(geom,n_geom) END az
-       FROM seg WHERE n_ft IS NOT NULL),
--- move gate: bridge cap 30s + implied-speed sanity ceiling (250 km/h). km_pruned is
--- POST-DESPIKE — the despiker is the spike authority. The old relative gate
--- (implied <= 1.3*greatest(v,n_v)+5) double-guessed it and misclassified genuine
--- driving as 'gap' whenever the reported speed lagged the chord (acceleration,
--- phone GPS): measured 35/40 gap segments (~1.1 km of road) were such false
--- gaps — their intermediate cells were never rasterized (the dotted-trail bug).
-cls AS (SELECT *, CASE WHEN dt<=0 THEN 'skip'
-             WHEN dt<=30 AND chord/nullif(dt,0)*3.6>=5 AND chord/nullif(dt,0)*3.6<=250 THEN 'move'
-             WHEN chord/nullif(dt,0)*3.6<5 THEN 'dwell' ELSE 'gap' END klass FROM s2),
-mv AS (SELECT row_number() OVER () gid, dt, v, n_v, line, tb, az, fixtime oft FROM cls WHERE klass='move'),
+WITH cls AS (SELECT * FROM km_h3_segments(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i)),
+mv AS (SELECT row_number() OVER () gid, dt, v, n_v, line, tb, az, oft FROM cls WHERE klass='move'),
 -- 2 m sampling (was 5 m): a res-12 cell is ~19 m across; 5 m samples skipped
 -- corner-clipped cells (<5 m of line inside) — visible single-cell holes.
 cand AS (SELECT DISTINCT gid, dt, v, n_v, line, tb, az, oft,
@@ -66,10 +102,8 @@ contrib AS (
   FROM pc
   UNION ALL
   SELECT h3_latlng_to_cell(point(ST_X(geom),ST_Y(geom)),12), tb, (floor(degrees(az)/30)::int %12)::smallint, az,
-         CASE WHEN klass='dwell' THEN least(dt,300) ELSE least(dt,30) END,
-         CASE WHEN klass='dwell' THEN chord ELSE 0 END,
-         CASE WHEN klass='dwell' THEN (v+n_v)/2 ELSE v END, NULL::float8, fixtime
-  FROM cls WHERE klass IN ('dwell','gap')
+         least(dt,300), chord, chord/dt*3.6, NULL::float8, oft
+  FROM cls WHERE klass='dwell'
 )
 SELECT cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   greatest(sum(vmid*vmid*t) - power(sum(vmid*t),2)/nullif(sum(t),0), 0),
@@ -86,28 +120,34 @@ SELECT cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
 FROM contrib GROUP BY cell, tb, dir
 $fn$;
 
--- ── transactional chunk ingest: compute once -> upsert agg (+stats in heavy) -> cursor ──
+-- ── transactional chunk ingest: compute once -> upsert agg (+stats in heavy) -> pre-rolls ->
+-- the device's hour rows (cells and fingerprint) -> cursor, one transaction ──
 DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int);
+DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int,text);
 CREATE OR REPLACE FUNCTION km_h3_ingest_chunk(p_server text, p_device bigint, p_chunk int DEFAULT 50000,
                                                  p_mode text DEFAULT 'light')
-RETURNS TABLE(groups_upserted bigint, new_cursor bigint) LANGUAGE plpgsql AS $ing$
-DECLARE v_lo bigint; v_hi bigint; v_cnt bigint;
+RETURNS TABLE(groups_upserted bigint, new_cursor bigint, beads bigint) LANGUAGE plpgsql AS $ing$
+DECLARE v_lo_t timestamp; v_lo_i bigint; v_hi_t timestamp; v_hi_i bigint; v_n bigint; v_cnt bigint;
 BEGIN
   -- Per-device advisory lock (released at tx end): concurrent callers — the live worker and
   -- a running rebuild — serialize per device, so both can run at once without double-count
   -- (the second caller blocks, then reads the advanced cursor).
   PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
-  SELECT COALESCE(last_pos_id,0) INTO v_lo FROM system_cursors
+  SELECT last_fixtime, last_pos_id INTO v_lo_t, v_lo_i FROM system_cursors
     WHERE worker_name='h3' AND server_id=p_server AND device_id=p_device;
-  v_lo := COALESCE(v_lo,0);
-  SELECT max(id) INTO v_hi FROM (SELECT id FROM km_pruned
-    WHERE server_id=p_server AND deviceid=p_device AND id > v_lo ORDER BY id LIMIT p_chunk) q;
-  IF v_hi IS NULL THEN RETURN QUERY SELECT 0::bigint, v_lo; RETURN; END IF;
+  SELECT q.fixtime, q.id, q.n INTO v_hi_t, v_hi_i, v_n FROM (
+    SELECT fixtime, id, count(*) OVER () n FROM (
+      SELECT fixtime, id FROM km_pruned
+       WHERE server_id=p_server AND deviceid=p_device
+         AND (v_lo_t IS NULL OR (fixtime, id) > (v_lo_t, v_lo_i))
+       ORDER BY fixtime, id LIMIT p_chunk) a
+    ORDER BY fixtime DESC, id DESC LIMIT 1) q;
+  IF v_hi_t IS NULL THEN RETURN QUERY SELECT 0::bigint, v_lo_i, 0::bigint; RETURN; END IF;
 
   -- Compute the expensive line-hex aggregation ONCE at time_bin grain; both upserts read it.
   DROP TABLE IF EXISTS _h3_chunk;
   CREATE TEMP TABLE _h3_chunk AS
-    SELECT * FROM km_h3_agg_chunk(p_server, p_device, v_lo+1, v_hi);
+    SELECT * FROM km_h3_agg_chunk(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i);
 
   -- Light consumer table (always): exact regroup time_bin(168) -> hour_of_day(24).
   -- m2 folds by the pooled identity (exact, not an approximation); tdigests union.
@@ -145,7 +185,7 @@ BEGIN
         sum_cos,sum_sin,lowest_fixtime,highest_fixtime,highest_pos_id,t_digest_state,a_digest_state,
         sum_dist,sum_a_dt,sum_a2_dt,brake_t)
     SELECT p_server, h3_index, time_bin, direction_bin, p_device, n, t, sum_speed, m2,
-        sum_cos, sum_sin, lowest_fixtime, highest_fixtime, v_hi, t_digest_state, a_digest_state,
+        sum_cos, sum_sin, lowest_fixtime, highest_fixtime, v_hi_i, t_digest_state, a_digest_state,
         sum_dist, sum_a_dt, sum_a2_dt, brake_t
     FROM _h3_chunk
     ORDER BY h3_index, time_bin, direction_bin
@@ -206,9 +246,12 @@ BEGIN
     sum_speed = km_h3_agg_by_dir.sum_speed + EXCLUDED.sum_speed;
 
   DROP TABLE IF EXISTS _h3_chunk;
-  INSERT INTO system_cursors (worker_name,server_id,device_id,last_pos_id) VALUES ('h3',p_server,p_device,v_hi)
-    ON CONFLICT (worker_name,server_id,device_id) DO UPDATE SET last_pos_id=EXCLUDED.last_pos_id;
-  RETURN QUERY SELECT v_cnt, v_hi;
+  PERFORM km_device_hours_add(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i);
+  INSERT INTO system_cursors (worker_name,server_id,device_id,last_pos_id,last_fixtime)
+    VALUES ('h3',p_server,p_device,v_hi_i,v_hi_t)
+    ON CONFLICT (worker_name,server_id,device_id)
+    DO UPDATE SET last_pos_id=EXCLUDED.last_pos_id, last_fixtime=EXCLUDED.last_fixtime;
+  RETURN QUERY SELECT v_cnt, v_hi_i, v_n;
 END $ing$;
 
 -- ── full rebuild driver: the ENABLED h3 set only (km_devices.h3_enabled — the de-duplicated
@@ -216,20 +259,18 @@ END $ing$;
 -- folding those would double-count the device-blind agg). COMMIT per chunk (no long txn). ──
 CREATE OR REPLACE PROCEDURE km_h3_rebuild_all(p_mode text DEFAULT 'light', p_chunk int DEFAULT 50000)
 LANGUAGE plpgsql AS $rb$
-DECLARE d record; i int := 0; ndev int; r record; prev_cursor bigint;
+DECLARE d record; i int := 0; ndev int; r record;
 BEGIN
   SELECT count(*) INTO ndev FROM km_devices WHERE h3_enabled AND NOT disabled;
   FOR d IN SELECT server_id, device_id AS deviceid FROM km_devices
            WHERE h3_enabled AND NOT disabled ORDER BY server_id, device_id LOOP
     i := i + 1;
-    prev_cursor := -1;
     LOOP
       SELECT * INTO r FROM km_h3_ingest_chunk(d.server_id, d.deviceid, p_chunk, p_mode);
       COMMIT;
-      -- Done = the cursor stopped advancing. NOT groups=0: a 50k chunk can yield zero
-      -- groups (all skip-class duplicate-fixtime beads) while plenty of data remains.
-      EXIT WHEN r.new_cursor = prev_cursor;
-      prev_cursor := r.new_cursor;
+      -- Done = no bead was left. NOT groups=0: a 50k chunk can yield zero groups
+      -- (all skip-class duplicate-fixtime beads) while plenty of data remains.
+      EXIT WHEN r.beads = 0;
     END LOOP;
     RAISE NOTICE 'device %/% (% of %) caught up at cursor %', d.server_id, d.deviceid, i, ndev, r.new_cursor;
   END LOOP;

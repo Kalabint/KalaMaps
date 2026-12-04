@@ -33,8 +33,14 @@ only the injection point moves.
 
 Everything below the ingestor is upserted in one transaction per chunk
 (`km_h3_ingest_chunk(server, device, chunk, mode)`, default 50 000 rows), no
-cron, no matviews. Source is `km_pruned` (post-despike); the cursor is a
-`km_pruned` id in `system_cursors` (worker `h3`), per (server, device).
+cron, no matviews. Source is `km_pruned` (post-despike); the cursor is the last
+bead's `(fixtime, id)` in `system_cursors` (worker `h3`, `last_fixtime` and
+`last_pos_id`), per (server, device), walked forward in time: an id order is not
+time order (late uploads, history loaded again), and a segment joins two beads
+consecutive in time. The same transaction adds the chunk to the device's hour
+rows in `km_device_hour_cells` (Pulse's res-9 cells, and a fingerprint of the
+beads taken in: count and sum of ids per hour), so both are made from one read
+under one cursor.
 
 ```
 km_pruned      per (server,device), id order · speed knots · naive UTC
@@ -75,7 +81,7 @@ derived from the fine head in heavy):
 | route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
 | route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
 | speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10 |
-| status freshness | the h3 cursors in `system_cursors`, each looked up in `km_pruned` |
+| status freshness | the h3 cursors in `system_cursors` (`last_fixtime`) |
 
 Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
 (`collapse=none`) and predict-path's exact week-hour tiers. The full
@@ -91,7 +97,8 @@ must always move together, which shapes both directions:
   cursor without truncating the agg would double-count. Instant; the heatmap
   never blinks.
 - **light → heavy**: truncate ALL derived tables (`km_h3_stats`, `km_h3_agg`,
-  `km_h3_agg_all`, `km_h3_agg_by_dir`) + delete the `h3` cursors; the live
+  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_device_hour_cells`) + delete the `h3`
+  cursors; the live
   loop re-ingests from `km_pruned` in heavy mode. The fine head needs full
   history and everything folds from the same cursor, so the agg cannot keep
   serving from the old position; the heatmap empties during the rebuild.
@@ -105,22 +112,30 @@ advisory lock, so a rebuild and the live worker can overlap safely. This job
 is also the only correct way to remove a device's contribution: the agg tables
 are device-blind and tdigests don't subtract.
 
+The rules the rows are made with (segment classes, what each books, the
+bearing) carry a version (`RULES_VERSION` in `ingestor.py`); every rebuild
+records it as the comment on `km_h3_agg`. At start the ingestor compares the
+two and queues the rebuild itself when they differ, before the first chunk.
+
 ## Weighting: n (count) + t (dwell), pipeline-wide
 
 Both modes store two weights per group:
 
 - **`n`** = contribution count, the sufficiency gate: one per move segment per
-  res-12 cell it crosses, plus one per dwell or gap segment in its start cell
+  res-12 cell it crosses, plus one per dwell segment in its start cell
   (`count(*)` over `contrib` in `km_h3_agg_chunk`). It is **not** a fix count:
   a move segment crossing four cells adds 4, and a `km_pruned` row counts once
   however many source fixes it stands for (`skipped_points` is not read). Every
   consumer threshold is count-based (route-eta's `N_FLOOR`, speed-lookup's
   observation floors, the map's `n < 30` density fallback).
 - **`t`** = Σ Δt dwell seconds (FLOAT8). Δt is the forward per-fix gap,
-  classified per segment: **move** (Δt ≤ 30 s, implied speed 5–250 km/h) is
-  clipped through every res-12 cell it crosses, sharing Δt proportional to
-  in-cell length; **dwell** caps Δt at 300 s in the start cell; **gap** caps
-  at 30 s.
+  classified per segment (`km_h3_segments`, one definition): **move** (Δt ≤ 30 s,
+  implied speed 5–250 km/h) is clipped through every res-12 cell it crosses,
+  sharing Δt proportional to in-cell length, at the speed interpolated to the
+  middle of its piece; **dwell** (below 5 km/h) caps Δt at 300 s in the start
+  cell at its own speed (chord/Δt); **gap** (the rest: the tracker sent nothing
+  usable, the path is unknown) books nothing. The direction is the true bearing
+  on the sphere, the one the readers bin with.
 
 `sum_speed / m2 / sum_cos / sum_sin` are **Δt-weighted** (Σ speed·Δt, …), so
 **mean speed = `sum_speed / t`**, time-averaged and fix-rate-independent: a
