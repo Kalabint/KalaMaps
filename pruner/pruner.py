@@ -454,6 +454,13 @@ def _epoch(fixtime):
     return fixtime.replace(tzinfo=timezone.utc).timestamp()
 
 
+def _ts(epoch):
+    """A stored-fixtime value (naive UTC) for an epoch bound. Bounds are compared as
+    timestamps, in Python and in SQL alike, so both sides see the same value: an epoch
+    float and the database's exact numeric can disagree at a boundary."""
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).replace(tzinfo=None)
+
+
 def _last_bead_before(km, server_id, device, before):
     """The last bead (fixtime, id) strictly before `before` (a (fixtime, id) key, or an epoch
     for "before this instant"); None when there is none."""
@@ -467,8 +474,8 @@ def _last_bead_before(km, server_id, device, before):
         else:
             cur.execute(
                 "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
-                "AND fixtime < to_timestamp(%s) ORDER BY fixtime DESC, id DESC LIMIT 1",
-                (server_id, device, before),
+                "AND fixtime < %s ORDER BY fixtime DESC, id DESC LIMIT 1",
+                (server_id, device, _ts(before)),
             )
         row = cur.fetchone()
     km.commit()
@@ -495,16 +502,18 @@ def prune_band(
     fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
     src_rows = _fetch_rows(km, server_id, device, fetch_start, commit_end + HORIZON_S)
 
-    lo = commit_start if commit_start is not None else float("-inf")
+    lo = None if commit_start is None else _ts(commit_start)
+    hi = _ts(commit_end)
 
-    # Closing onto a named bead, the span ends at that bead's key: an epoch bound could
-    # round onto the bead itself.
+    # Closing onto a named bead, the span ends at that bead's key.
     upper = close_next if isinstance(close_next, tuple) else None
 
     def in_span(r):
-        if (r[4], r[0]) >= upper if upper is not None else r[1] >= commit_end:
+        if (r[4], r[0]) >= upper if upper is not None else r[4] >= hi:
             return False
-        return (r[4], r[0]) > after if after is not None else r[1] >= lo
+        if after is not None:
+            return (r[4], r[0]) > after
+        return lo is None or r[4] >= lo
 
     commit = []
     if len(src_rows) >= 2:
@@ -542,12 +551,14 @@ def prune_band(
             )
         )
 
+    # The delete uses the same timestamp bounds as in_span, so a bead on a bound is either
+    # deleted and rewritten or left alone, never both.
     with km.cursor() as cur:
         if upper is not None:
             low_sql, low_args = (
                 ("(fixtime, id) > (%s, %s)", [after[0], after[1]])
                 if after is not None
-                else ("fixtime >= to_timestamp(%s)", [commit_start])
+                else ("fixtime >= %s", [lo])
                 if commit_start is not None
                 else ("true", [])
             )
@@ -559,20 +570,19 @@ def prune_band(
         elif after is not None:
             cur.execute(
                 "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
-                "AND (fixtime, id) > (%s, %s) AND fixtime < to_timestamp(%s)",
-                (server_id, device, after[0], after[1], commit_end),
+                "AND (fixtime, id) > (%s, %s) AND fixtime < %s",
+                (server_id, device, after[0], after[1], hi),
             )
         elif commit_start is None:
             cur.execute(
-                "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
-                "AND fixtime < to_timestamp(%s)",
-                (server_id, device, commit_end),
+                "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s AND fixtime < %s",
+                (server_id, device, hi),
             )
         else:
             cur.execute(
                 "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
-                "AND fixtime >= to_timestamp(%s) AND fixtime < to_timestamp(%s)",
-                (server_id, device, commit_start, commit_end),
+                "AND fixtime >= %s AND fixtime < %s",
+                (server_id, device, lo, hi),
             )
         if rows:
             psycopg2.extras.execute_values(
@@ -593,13 +603,13 @@ def prune_band(
             elif after is not None:
                 start_sql, start_args = "(p.fixtime, p.id) > (%s, %s)", [after[0], after[1]]
             elif commit_start is not None:
-                start_sql, start_args = "p.fixtime >= to_timestamp(%s)", [commit_start]
+                start_sql, start_args = "p.fixtime >= %s", [lo]
             else:
                 start_sql, start_args = "true", []
             if isinstance(close_next, tuple):
                 next_sql, next_args = "(fixtime, id) = (%s, %s)", [close_next[0], close_next[1]]
             else:
-                next_sql, next_args = "fixtime >= to_timestamp(%s)", [commit_end]
+                next_sql, next_args = "fixtime >= %s", [hi]
             cur.execute(
                 f"""UPDATE km_pruned n SET skipped_points = (
                        SELECT count(*) FROM {SRC_TABLE} p
@@ -783,6 +793,19 @@ def earliest_fixtime(km):
     return float(row[0]) if row and row[0] is not None else None
 
 
+def _rows_before(km, server_id, device, epoch):
+    """Whether the device has a clean row before `epoch` (to the microsecond)."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT 1 FROM {SRC_TABLE} WHERE server_id = %s AND deviceid = %s "
+            "AND is_spike = false AND fixtime < %s LIMIT 1",
+            (server_id, device, _ts(epoch)),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return row is not None
+
+
 def _device_backfill(args):
     """Pool worker: one device, NEWEST-first chunks, own DB connections (never
     share the parent's across a fork). Newest-first so the recent data a user
@@ -801,9 +824,14 @@ def _device_backfill(args):
             if not row or row[0] == "cancel_requested":
                 break
             lo = max(hi - chunk, from_ts)
+            # The oldest chunk of a load from the first row starts "from the beginning":
+            # an epoch bound could round past that first row.
+            first = lo <= from_ts and not _rows_before(km, server_id, device, from_ts)
             # Newest-first: the chunk above began at `hi`, so every row from here to its
             # first bead is processed once this chunk is; close_next credits them to it.
-            n, max_id, _end = prune_band(km, server_id, device, lo, hi, tiers, close_next=True)
+            n, max_id, _end = prune_band(
+                km, server_id, device, None if first else lo, hi, tiers, close_next=True
+            )
             km.commit()
             # GREATEST-merged cursor → the newest chunk (first) sets resume=horizon
             save_state(km, server_id, device, max_id, hi, {"last_run": now_ts, "backfill": True})
@@ -990,19 +1018,94 @@ def repair_gap(km, server_id, device, tiers, start, end, deadline):
             return kept, False
 
 
+# The archive's gaps, from the two data tables alone: for each bead in [from, to), the gap
+# since the previous bead (ties ordered by id), what the bead claims (skipped_points, the
+# clean rows since the previous bead, credited forward) and the clean rows the input cache
+# holds in it. The rows are read in ONE ordered pass and each goes to the next bead by
+# position, not counted per gap: a per-gap count re-reads the device's rows once per gap
+# when the planner picks the wrong index (stale statistics: 43.7 s instead of 1 s).
+_GAPS_SQL = """
+WITH beads AS (
+    SELECT fixtime, id, coalesce(skipped_points, 0)::bigint AS claim FROM km_pruned
+     WHERE server_id = %(s)s AND deviceid = %(d)s AND fixtime >= %(frm)s AND fixtime < %(to)s
+),
+ev AS (
+    SELECT fixtime, id, 1 AS b FROM beads
+    UNION ALL
+    SELECT p.fixtime, p.id, 0 FROM {src} p
+     WHERE p.server_id = %(s)s AND p.deviceid = %(d)s AND p.is_spike = false
+       AND p.fixtime <= %(hi_t)s AND (p.fixtime, p.id) < (%(hi_t)s, %(hi_i)s)
+       AND (%(lo_t)s::timestamp IS NULL
+            OR (p.fixtime >= %(lo_t)s AND (p.fixtime, p.id) > (%(lo_t)s, %(lo_i)s)))
+       AND NOT EXISTS (SELECT 1 FROM beads x WHERE x.fixtime = p.fixtime AND x.id = p.id)
+),
+g AS (
+    SELECT fixtime, id, b, sum(b) OVER (ORDER BY fixtime DESC, id DESC ROWS UNBOUNDED PRECEDING) AS grp
+      FROM ev
+),
+cnt AS (
+    SELECT count(*) FILTER (WHERE b = 0) AS n,
+           max(fixtime) FILTER (WHERE b = 1) AS ef, max(id) FILTER (WHERE b = 1) AS ei
+      FROM g GROUP BY grp
+),
+chain AS (
+    SELECT lag(fixtime) OVER w AS sf, lag(id) OVER w AS si, fixtime AS ef, id AS ei, claim, inside
+      FROM (SELECT fixtime, id, claim, true AS inside FROM beads
+            UNION ALL
+            SELECT %(lo_t)s::timestamp, %(lo_i)s::bigint, 0::bigint, false
+             WHERE %(lo_t)s::timestamp IS NOT NULL) x
+    WINDOW w AS (ORDER BY fixtime, id)
+)
+SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0)
+  FROM chain c LEFT JOIN cnt n ON n.ef = c.ef AND n.ei = c.ei
+ WHERE c.inside ORDER BY c.ef, c.ei
+"""
+
+
+def archive_gaps(km, server_id, device, frm, to):
+    """[(start key or None, end key, claim, rows)] for the beads whose fixtime is in
+    [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
+    lo = _last_bead_before(km, server_id, device, (frm, -1))
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+            "AND fixtime >= %s AND fixtime < %s ORDER BY fixtime DESC, id DESC LIMIT 1",
+            (server_id, device, frm, to),
+        )
+        hi = cur.fetchone()
+        if hi is None:
+            km.commit()
+            return []
+        cur.execute(
+            _GAPS_SQL.format(src=SRC_TABLE),
+            {
+                "s": server_id,
+                "d": device,
+                "frm": frm,
+                "to": to,
+                "hi_t": hi[0],
+                "hi_i": hi[1],
+                "lo_t": lo[0] if lo else None,
+                "lo_i": lo[1] if lo else None,
+            },
+        )
+        rows = cur.fetchall()
+    km.commit()
+    return [
+        ((sf, si) if sf is not None else None, (ef, ei), claim, n)
+        for sf, si, ef, ei, claim, n in rows
+    ]
+
+
 def _check_window(km, server_id, device, tiers, at, window, deadline):
     """Check and repair the gaps whose closing bead lies in [at, at + window). Returns
     (kept, finished, newest bead epoch)."""
     # start one bead early, so the window's first gap has the gap before it at hand
     prev = _last_bead_before(km, server_id, device, at)
     frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
+    to = datetime.fromtimestamp(at + window, tz=timezone.utc).replace(tzinfo=None)
+    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm.replace(tzinfo=None), to)]
     with km.cursor() as cur:
-        cur.execute(
-            "SELECT start_fixtime, start_id, end_fixtime, end_id, claim, rows_in_gap "
-            "FROM km_archive_gaps(%s, %s, %s, to_timestamp(%s)::timestamp)",
-            (server_id, device, frm.replace(tzinfo=None), at + window),
-        )
-        gaps = cur.fetchall()
         cur.execute(
             "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
             "WHERE server_id = %s AND deviceid = %s",
@@ -1011,28 +1114,97 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
         newest = cur.fetchone()[0]
     km.commit()
     kept = 0
-    before = None  # (end key, claim, rows) of the gap before
-    for sf, si, ef, ei, claim, rows in gaps:
-        start = (sf, si) if sf is not None else None
-        end = (ef, ei)
-        short = rows - claim
-        if short > 0 and before is not None and before[0] == start:
-            spare = before[1] - before[2]
-            if spare > 0 and before[2] > 0:
-                moved = min(spare, short)
-                _move_credit(km, server_id, device, start, end, moved)
-                claim, short = claim + moved, short - moved
-        if short > 0:
+    # First the old credit: a gap short by what the gap before it holds too much (rows of
+    # both present) gets that credit moved, no re-prune needed.
+    for prev, cur in zip(gaps, gaps[1:]):
+        short, spare = cur[3] - cur[2], prev[2] - prev[3]
+        if short > 0 and spare > 0 and prev[3] > 0 and prev[1] == cur[0]:
+            moved = min(spare, short)
+            _move_credit(km, server_id, device, cur[0], cur[1], moved)
+            prev[2] -= moved
+            cur[2] += moved
+    # Then every gap whose rows are present and do not match its claim is re-pruned: more
+    # rows are unarchived ones; fewer (rows still there) is old credit, or a gap the old
+    # 14-day deletion cut through, and would keep its rows in the cache for good.
+    for start, end, claim, rows in gaps:
+        if rows > claim or 0 < rows < claim:
             n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
             kept += n
             if not finished:
                 return kept, False, newest
-        before = (end, claim, rows)
     return kept, True, None if newest is None else float(newest)
 
 
+def _repair_tail(km, server_id, device, tiers, state, now_ts, deadline):
+    """Rows after the archive's last bead belong to the live run, but only for a while: a run
+    keeps a point at least every keepalive interval, so a clean row more than that (plus the
+    holdback) past the last bead and below the commit ceiling was never processed (a front
+    that moved past it, rows loaded long after the archive ended). Re-prune from right after
+    the last bead up to the ceiling, oldest first. Returns (kept, finished)."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+            "ORDER BY fixtime DESC, id DESC LIMIT 1",
+            (server_id, device),
+        )
+        row = cur.fetchone()
+    km.commit()
+    last = (row[0], row[1]) if row else None
+    if last is None:
+        return 0, True
+    despiked = loader_despiked(km, server_id, device)
+    if despiked is None:
+        return 0, True
+    ceiling, _seen, _seen_at = commit_ceiling(despiked, state, now_ts)
+    late = _epoch(last[0]) + RobustConfig().keepalive_sec + HORIZON_S
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s AND is_spike = false "
+            "AND fixtime > %s AND fixtime < %s",
+            (server_id, device, _ts(late), _ts(ceiling)),
+        )
+        first = cur.fetchone()[0]
+    km.commit()
+    if first is None:
+        return 0, True
+    kept, after, lo = 0, last, _epoch(last[0])
+    while lo < ceiling:
+        step_end = min(ceiling, max(lo, float(first)) + BACKFILL_DAYS * 86400)
+        n, _max_id, _ = prune_band(km, server_id, device, lo, step_end, tiers, after=after)
+        km.commit()
+        kept += n
+        if n:
+            after = _last_bead_before(km, server_id, device, step_end)
+            lo = _epoch(after[0])
+        else:
+            lo = step_end
+        _tick()
+        if _stop or time.monotonic() > deadline:
+            return kept, False
+    return kept, True
+
+
+def _verified(km, server_id, device, newest, started):
+    """What a completed pass vouches for, for the loader's deletion: every clean row below
+    the newest bead it checked (verified_to) that was in the cache when the pass started
+    (verified_since) is archived. A row still pending despike then was not counted; it
+    pulls verified_since back to before its own arrival."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM min(ingested_at)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s AND is_spike IS NULL "
+            "AND fixtime < %s",
+            (server_id, device, _ts(newest)),
+        )
+        pending = cur.fetchone()[0]
+    km.commit()
+    since = started if pending is None else min(started, float(pending) - 1e-6)
+    return {"verified_to": newest, "verified_since": since}
+
+
 def verify_archive(km, server_id, device, tiers, now_ts):
-    """Check the archive against the input cache, gap by gap (km_archive_gaps), and repair
+    """Check the archive against the input cache, gap by gap (archive_gaps), and repair
     what it finds. The newest window, where late uploads land, is checked every
     VERIFY_RECENT_S. A full pass walks the device's beads oldest first in
     VERIFY_WINDOW_DAYS steps, resuming where the last slice stopped, and the next pass starts
@@ -1064,6 +1236,10 @@ def verify_archive(km, server_id, device, tiers, now_ts):
         kept += n
         if not finished:
             return kept, True
+        n, finished = _repair_tail(km, server_id, device, tiers, state, now_ts, deadline)
+        kept += n
+        if not finished:
+            return kept, True
         _save_verify(km, server_id, device, {"verify_recent_at": now_ts})
     at = state.get("verify_at")
     if at is None:
@@ -1081,6 +1257,8 @@ def verify_archive(km, server_id, device, tiers, now_ts):
         if row is None or row[0] is None:
             return kept, False
         at = float(row[0])
+        state["verify_started_at"] = now_ts
+        _save_verify(km, server_id, device, {"verify_at": at, "verify_started_at": now_ts})
     at = float(at)
     while not _stop and time.monotonic() < deadline:
         n, finished, newest = _check_window(km, server_id, device, tiers, at, window, deadline)
@@ -1090,7 +1268,11 @@ def verify_archive(km, server_id, device, tiers, now_ts):
             return kept, True
         at += window
         if newest is None or at > newest:
-            _save_verify(km, server_id, device, {"verify_at": None, "verify_pass_at": now_ts})
+            done = {"verify_at": None, "verify_pass_at": now_ts}
+            started = state.get("verify_started_at")
+            if newest is not None and started is not None:
+                done.update(_verified(km, server_id, device, newest, float(started)))
+            _save_verify(km, server_id, device, done)
             return kept, False
         _save_verify(km, server_id, device, {"verify_at": at})
     return kept, True

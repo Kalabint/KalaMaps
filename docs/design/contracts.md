@@ -322,9 +322,9 @@ poll). **Current (loader landed):** the source is the loader's `km_positions`
 earlier `tc_positions` source was a placeholder for when the loader was unbuilt and
 is gone. Each bead's `skipped_points` is the clean rows since the previous bead,
 credited forward (`forward_credit`), so two consecutive beads bound an exact count;
-`km_archive_gaps` (pruner schema) returns it per gap, and `verify_archive` re-prunes
-every gap holding more clean rows than its bead claims (a hole, a late upload,
-history loaded again), from the data alone. It also exposes a read-only Flask `/status`
+`archive_gaps` (pruner.py) returns it per gap, and `verify_archive` re-prunes every gap
+holding more clean rows than its bead claims (a hole, a late upload, history loaded
+again), or fewer with rows still present, from the data alone. It also exposes a read-only Flask `/status`
 + `/health` (docker-network-only) alongside the `km_workers` heartbeat.
 
 **`km_pruned` is a 1:1 VERBATIM copy of the kept source rows**, the pruner
@@ -693,8 +693,8 @@ removed).
    protect, but 'full backup' requires coverage=full; (3) **`km_positions`
    is a coverage-windowed buffer**, refetchable from Traccar only within the
    upstream's own retention. Reap is
-   archive-gated (`trim_windows` + opt-in `retention()`, both via `reap_below`, dropping a
-   gap between two beads only once its clean rows equal what the closing bead claims), and the windowed reap keeps a TRAILING
+   archive-gated (`trim_windows` + opt-in `retention()`, both via `reap_below`, deleting only
+   below what a completed archive check confirmed: `verified_to` / `verified_since`), and the windowed reap keeps a TRAILING
    raw buffer past the window edge (`LOADER_TRIM_TRAIL_DAYS`, default 7 d, `TRIM_TRAIL`
    in `loader/loader.py`), so the live edge always has recent raw. **Backup rule:**
    dump `km_positions` + `km_pruned` + all state/config tables; exclude ONLY `km_h3_*`

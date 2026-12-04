@@ -108,7 +108,7 @@ out of this phase.
 | `km_positions` | raw rows (upsert); `is_spike` set in place | the product *and* the cursor |
 | `km_workers` | per-tick liveness heartbeat (`name`, `last_seen`) | one cheap UPDATE/tick; the System-page liveness source |
 | `km_jobs` | status of its claimed `loader.fetch` jobs | demand-path visibility |
-| `km_positions` retention deletes | drop raw below the coverage window, **only in gaps `km_pruned` holds exactly** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
+| `km_positions` retention deletes | drop raw below the coverage window, **only what a completed archive check confirmed** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
 | `/health` (in-process) | readiness from in-memory `last_tick` | a probe, not the liveness source |
 
 **Dropped vs the first-cut loader:** `km_data_available` NOTIFY (consumers poll on
@@ -238,12 +238,16 @@ volume ever warrants a bound is a periodic delete of done/failed rows older than
 
 ### Retention: archive-gated, safe by construction
 
-Retention deletes `km_positions` below the buffer, but **only in gaps `km_pruned`
-holds exactly**: `loader.py:reap_below` drops a gap between two beads only when its
-clean rows equal the closing bead's `skipped_points` (`km_archive_gaps`, from the two
-data tables alone, no tolerance, no stored cursor). A clean row in a not-yet-pruned
-hole is never dropped; holes self-heal (`verify_archive` re-prunes the gap, a later
-reap drops it).
+Retention deletes `km_positions` below the buffer, but **only what a completed archive
+check confirmed**. The pruner's `verify_archive` checks every gap between two beads
+against the cache (count equal to what the closing bead claims, no
+tolerance) and re-prunes the ones that differ; after each completed pass it publishes
+`verified_to` (the newest bead it checked) and `verified_since` (when the pass started)
+in `km_pruner_state`. `loader.py:reap_below` deletes rows older than both the cutoff and
+`verified_to` that were in the cache before `verified_since`, at most
+`LOADER_REAP_CAP` (default 500 000) per call. Without those values nothing is deleted.
+A row loaded after the pass started (a late upload, a supplement) waits for the next
+pass, which archives it first.
 `trim_windows` (always on) reaps below the rolling window start; `retention()`
 (opt-in `loader.retention_enabled`) caps the now-all buffer.
 

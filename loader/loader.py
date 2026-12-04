@@ -132,9 +132,8 @@ RETENTION_DAYS = float(os.environ.get("LOADER_RETENTION_DAYS", 365))
 # their despike warm-up context, and a small window bump re-covers the recent past
 # without refetching Traccar. Without it the reap runs flush to the edge.
 TRIM_TRAIL = timedelta(days=float(os.environ.get("LOADER_TRIM_TRAIL_DAYS", 7)))
-# How far past its oldest remaining row one reap pass looks, so a device with a long
-# backlog of rows to delete spreads it over ticks.
-REAP_STEP_DAYS = float(os.environ.get("LOADER_REAP_STEP_DAYS", 14))
+# At most this many rows per reap_below call, so a long backlog spreads over ticks.
+REAP_CAP = int(os.environ.get("LOADER_REAP_CAP", 500000))
 # Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
 # incoming location (~2.5 s default) and processes the flush in fixtime order, and a
 # fully-offline device freezes lastUpdate so the catch-up target waits below its
@@ -1407,56 +1406,34 @@ def run_tick(km, now_ts):
 
 
 def reap_below(km, server_id, device, cutoff_naive):
-    """Delete input-cache rows older than the cutoff, but only in gaps the archive holds
-    exactly: km_archive_gaps (the pruner's schema) gives, per pair of consecutive archive
-    beads, the clean rows between them and what the later bead claims; equal means every
-    one of them is archived. Such a gap goes whole (spikes in it and the closing bead's
-    own row included); a gap holding more rows than claimed (a hole, a late upload) stays
-    until the pruner has archived it, and rows still pending despike always stay. Looks
-    at most REAP_STEP_DAYS past the oldest remaining row per call. Returns rows deleted."""
+    """Delete input-cache rows older than the cutoff that the archive is known to hold. The
+    pruner says what that is after each completed check of the device's archive
+    (verify_archive): clean rows below verified_to that were in the cache by verified_since
+    are archived. So rows older than both the cutoff and verified_to, ingested before
+    verified_since, go (spikes among them too); a late row waits for the next check, and
+    without those values nothing is deleted. At most REAP_CAP rows per call. Returns rows
+    deleted."""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT min(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s "
-            "AND fixtime < %s",
-            (server_id, device, cutoff_naive),
+            "SELECT (state->>'verified_to')::float, (state->>'verified_since')::float "
+            "FROM km_pruner_state WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
         )
-        oldest = cur.fetchone()[0]
+        row = cur.fetchone()
     km.commit()
-    if oldest is None:
+    if row is None or row[0] is None or row[1] is None:
         return 0
-    upto = min(cutoff_naive, oldest + timedelta(days=REAP_STEP_DAYS))
-    try:
-        with km.cursor() as cur:
-            cur.execute(
-                "SELECT start_fixtime, start_id, end_fixtime, end_id, claim, rows_in_gap "
-                "FROM km_archive_gaps(%s, %s, %s, %s)",
-                (server_id, device, oldest, upto),
-            )
-            gaps = cur.fetchall()
-        km.commit()
-    except psycopg2.errors.UndefinedFunction:
-        km.rollback()  # the pruner has not created it yet: nothing is known archived
-        return 0
-    # consecutive exact gaps merge into one range: (start of the first, end of the last]
-    ranges, run = [], None
-    for sf, si, ef, ei, claim, rows in gaps:
-        if rows == claim:
-            run = (run[0] if run else (sf, si), (ef, ei))
-        elif run:
-            ranges.append(run)
-            run = None
-    if run:
-        ranges.append(run)
-    n = 0
+    upto = min(cutoff_naive, datetime.fromtimestamp(row[0], tz=timezone.utc).replace(tzinfo=None))
     with km.cursor() as cur:
-        for (sf, si), (ef, ei) in ranges:
-            cur.execute(
-                "DELETE FROM km_positions WHERE server_id=%s AND deviceid=%s "
-                "AND is_spike IS NOT NULL AND fixtime <= %s AND (fixtime, id) <= (%s, %s) "
-                "AND (%s::timestamp IS NULL OR (fixtime >= %s AND (fixtime, id) > (%s, %s)))",
-                (server_id, device, ef, ef, ei, sf, sf, sf, si),
-            )
-            n += cur.rowcount
+        cur.execute(
+            """DELETE FROM km_positions WHERE ctid IN (
+                 SELECT ctid FROM km_positions
+                 WHERE server_id=%s AND deviceid=%s AND fixtime < %s
+                   AND is_spike IS NOT NULL AND ingested_at < to_timestamp(%s)
+                 LIMIT %s)""",
+            (server_id, device, upto, row[1], REAP_CAP),
+        )
+        n = cur.rowcount
     km.commit()
     return n
 

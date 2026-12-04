@@ -128,47 +128,6 @@ CREATE TABLE IF NOT EXISTS km_tiers (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- The archive's gaps, derived from the data alone: for each bead whose fixtime is in
--- [p_from, p_to), the gap since the previous bead (rows sharing a fixtime ordered by
--- id), the clean rows the input cache holds in it, and what the bead claims
--- (skipped_points: the clean rows since the previous bead, credited forward by the
--- pruner). rows = claim: archived. rows > claim: rows the archive does not hold (a
--- hole, a late upload) -- the pruner repairs it. rows < claim: rows already deleted
--- from the input cache. The first bead's gap has no start (start_* NULL). One
--- definition for the pruner's repair and the loader's deletion. plpgsql: its body is
--- not checked at creation, so the pruner can create it before the loader's table exists.
-CREATE OR REPLACE FUNCTION km_archive_gaps(
-    p_server text, p_device bigint, p_from timestamp, p_to timestamp)
-RETURNS TABLE (start_fixtime timestamp, start_id bigint, end_fixtime timestamp,
-               end_id bigint, claim bigint, rows_in_gap bigint)
-LANGUAGE plpgsql STABLE AS $$
-#variable_conflict use_column
-BEGIN
-    RETURN QUERY
-    WITH prev AS (
-        SELECT fixtime, id FROM km_pruned
-        WHERE server_id = p_server AND deviceid = p_device AND fixtime < p_from
-        ORDER BY fixtime DESC, id DESC LIMIT 1
-    ),
-    beads AS (
-        SELECT fixtime, id, coalesce(skipped_points, 0)::bigint AS claim, true AS inside
-        FROM km_pruned
-        WHERE server_id = p_server AND deviceid = p_device
-          AND fixtime >= p_from AND fixtime < p_to
-        UNION ALL
-        SELECT fixtime, id, 0, false FROM prev
-    ),
-    g AS (
-        SELECT lag(fixtime) OVER w AS sf, lag(id) OVER w AS si,
-               fixtime AS ef, id AS ei, claim, inside
-        FROM beads WINDOW w AS (ORDER BY fixtime, id)
-    )
-    SELECT g.sf, g.si, g.ef, g.ei, g.claim,
-           (SELECT count(*) FROM km_positions p
-             WHERE p.server_id = p_server AND p.deviceid = p_device AND p.is_spike = false
-               AND p.fixtime <= g.ef AND (p.fixtime, p.id) < (g.ef, g.ei)
-               AND (g.sf IS NULL OR (p.fixtime >= g.sf AND (p.fixtime, p.id) > (g.sf, g.si))))
-    FROM g WHERE g.inside
-    ORDER BY g.ef, g.ei;
-END
-$$;
+-- km_archive_gaps, a database function some builds created for the archive check, is
+-- gone: the pruner runs that query itself (archive_gaps in pruner.py).
+DROP FUNCTION IF EXISTS km_archive_gaps(text, bigint, timestamp, timestamp);
