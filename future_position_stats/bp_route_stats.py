@@ -264,10 +264,13 @@ def unroll_route(coords):
     """OSRM geometry -> ordered route positions.
 
     Returns [(pos, cell_int, dbin_a, dbin_b, bearing, cum_km)], one entry per
-    DISTINCT cell at its first entry point along the route. Consecutive vertices
+    DISTINCT cell, in the order the route first enters them. Consecutive vertices
     further apart than one cell are bridged with h3.grid_path_cells so the
     sequence has no gaps (the POC's fill; route-eta samples vertices only).
     Segment distance is apportioned equally over the segment's path cells.
+    cum_m is the middle of the cell's stretch, from where the route enters it to
+    where it enters the next one (the route's end for the last): consumers draw a
+    cell centred on it, and the entry point drew every cell half a cell early.
     """
     out = []
     seen = {}
@@ -288,9 +291,12 @@ def unroll_route(coords):
             if cell_int not in seen:
                 dbin_a, dbin_b = h3_utils.bin_pair(b, h3_utils.cell_bin_centers(cell_str))
                 seen[cell_int] = True
-                out.append((len(out), cell_int, dbin_a, dbin_b, b, cum_m + j * step))
+                out.append([len(out), cell_int, dbin_a, dbin_b, b, cum_m + j * step])
         cum_m += d
-    return out
+    for k, entry in enumerate(out):
+        nxt = out[k + 1][5] if k + 1 < len(out) else cum_m
+        entry[5] = (entry[5] + nxt) / 2
+    return [tuple(e) for e in out]
 
 
 def unroll_capped(coords, mode):
