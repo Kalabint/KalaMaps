@@ -108,16 +108,76 @@ as a job: derived tables + cursors in ONE transaction (a cursor reset with
 aggregates kept double-counts, a truncate with cursors kept under-counts) and
 the live scheduler re-ingests chunk by chunk. TRUNCATE waits out any
 in-flight chunk (ACCESS EXCLUSIVE), and chunks serialize per device via an
-advisory lock, so a rebuild and the live worker can overlap safely. This job
-is also the only correct way to remove a device's contribution: the agg tables
-are device-blind and tdigests don't subtract.
+advisory lock, so a rebuild and the live worker can overlap safely. The
+statistics are empty until the re-ingest has caught up, so nothing queues
+this job by itself any more: a device leaving the set and a change of the
+rules are merged in cell by cell instead (below).
 
-The rules the rows are made with (segment classes, what each books, the
-bearing) carry a version (`RULES_VERSION` in `ingestor.py`); every rebuild
-records it as the comment on `km_h3_agg`. At start the ingestor compares the
-two and queues the rebuild itself when they differ, before the first chunk.
+## Remaking cells (`km_h3_remake`, the cell queue `km_h3_todo`)
 
-## Changed hours (`km_device_hours_changed`, `km_h3_recompute`)
+The agg tables are device-blind and tdigests don't subtract, so a
+contribution cannot be taken out and put back. `km_h3_remake(cells9, hod)`
+makes the statistics under a set of res-9 cells again, for one hour of the
+day or all of them, from all devices' segments as far as each device's
+ingest has drawn them (`km_h3_agg_chunk`'s area mode: every device's beads
+within 2.1 km, each with its true next bead), then the rollups above them,
+each level from the next finer one. A move's time is shared by its pieces'
+share of its length, so cells outside the set are left out before the
+expensive cutting.
+
+Everything to remake goes through one queue, `km_h3_todo`, keyed (hour of
+the day or `-1` for all, res-9 cell): a cell is remade once however many days
+or crossings touched it. Three sources feed it:
+
+- **changed hours** (below): the cells a device's changed hours touched,
+  before and after the change, for those hours of the day (for all hours when
+  more than `INGESTOR_CHANGED_QUEUE` changed at once);
+- **a device leaving the set** (`km_h3_drop`): its cells, from its hour rows;
+  its cursor goes at once, its hour rows when the queue is empty (they are
+  what the queue is made from again should it be lost);
+- **a change of the rules**: the rules carry a version (`RULES_VERSION` in
+  `ingestor.py`), recorded as the comment on `km_h3_agg`. When it differs at
+  start, every device's cursor goes to its newest bead, its hour rows are made
+  again with the new rules, and every cell holding statistics or touched by a
+  device is queued (`km_h3_rolling_start`, `km_h3_rolling_device`); the comment
+  reads `rules N rolling` until the queue is empty. The stored rows serve and
+  the ingest goes on from the new cursors with the new rules meanwhile.
+
+`km_h3_todo_step` claims the entries of one region (a res-6 cell, about
+36 km², up to `INGESTOR_TODO_BATCH`) with `FOR UPDATE SKIP LOCKED`, remakes
+them and takes them off the queue in one transaction. A whole region at once:
+the remake reads every bead within 2.1 km of its cells, and small scattered
+batches read the same beads again and again (58 s instead of 37 s
+for one worker). `INGESTOR_QUEUE_WORKERS` pool workers (default 2) work the
+queue alongside the chunk workers. The queue is derived: missing at start, it
+is made again from the data (`km_h3_todo_refill`).
+
+### Parallel workers and instances
+
+Several workers and several ingestor instances may run against one database:
+
+| lock | taken by | protects |
+| --- | --- | --- |
+| device `h3:<server>:<device>` | a chunk (try-lock: a busy device is skipped), a changed-hours queueing | the device's cursor and hour rows |
+| region `h3r:<res-6 cell>` | a chunk SHARED for every region its rows land in; a remake EXCLUSIVE for its regions | the statistics and the res-10/8/6 rollups in the region |
+| coarse `h3coarse` | a chunk SHARED for its rollup upsert; a remake EXCLUSIVE for its last step | the res-4 and res-2 rollups, which span regions |
+| `h3rules` (session) | the start-up check of the rules | one instance sets a rules change up; the others wait |
+
+Chunks run side by side; a remake waits for the chunks in its regions and
+they wait for it, so a chunk's rows are either in what the remake reads
+(committed before) or added on top of what it wrote (after); remakes of other
+regions run alongside. Order: device, regions (sorted), coarse; a chunk
+holding the coarse lock holds all its regions, so no one waits in a circle.
+While a rules change is set up the comment reads `rules N preparing`: a set-up
+cut short is run again by the next instance (resetting the cursors is safe as
+long as nothing was ingested since). Measured: two regions, a
+changed hour, a dropped device in each and a rules merge, worked off by two
+workers while live chunks land in a region being remade (longest wait
+0.2 s): equal to a full rebuild row for row (67 505 statistics rows, rollups,
+hour rows), 18 s with two workers against 37 s with one; two ingestor
+instances started together share the queue evenly.
+
+## Changed hours (`km_device_hours_changed`, `km_h3_queue_changed`)
 
 The cursor only walks forward, but the archive also changes behind it: the
 pruner repairs a gap, a late upload lands in an old hour, beads are deleted
@@ -128,16 +188,10 @@ the statistics took it in. The ingestor checks the newest days every
 10 minutes and the whole history daily (`INGESTOR_CHECK_*`), on its own
 schedule: a restart checks everything again, the fingerprint is the record.
 
-A changed hour cannot be taken out of the statistics and put back (they are
-device-blind, digests do not subtract). `km_h3_recompute` instead makes every
-cell the hour touched, before and after the change, again from all devices'
-segments in that hour of the day, as far as each device's ingest has drawn
-them, then the rollups under them, each level from the next finer one. The
-hour of the bead before each changed hour is taken too, since the segment
-into the hour starts there. Every device's ingest waits meanwhile (their
-advisory locks). Recomputes run within a time budget per maintenance pass
-(`INGESTOR_RECOMPUTE_BUDGET_S`); more changed hours at once than
-`INGESTOR_CHANGED_REBUILD` queue a full rebuild instead. Measured on a test instance:
+`km_h3_queue_changed` makes the device's hour rows of the changed hours
+again and queues the cells they touched, before and after the change, for
+those hours of the day. The hour of the bead before each changed hour is
+taken too, since the segment into the hour starts there. Measured:
 after pruner repairs on three trackers sharing one road, the result
 equals a full rebuild row for row (statistics, rollups, hour rows).
 

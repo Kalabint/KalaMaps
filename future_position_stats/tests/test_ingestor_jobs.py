@@ -4,8 +4,8 @@ The rebuild exists because the device-blind agg tables cannot subtract a
 device's contribution (tdigests don't subtract) — any exit from the desired
 h3 set requires a full wipe + re-ingest. These tests pin:
 
-  - reconcile_dropped enqueues the rebuild on a drop (both modes; heavy also
-    deletes the pair's fine head), and clears the pair's cursor
+  - reconcile_dropped hands a drop to km_h3_drop (its cells queued, its cursor taken;
+    heavy also deletes the pair's fine head): no rebuild
   - enqueue_rebuild is deduplicated (no second row while queued/running)
   - run_rebuild wipes the derived tables AND the cursors in ONE transaction
     (never one without the other: cursor reset with aggregates kept would
@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import time  # noqa: E402
 from datetime import datetime, timedelta  # noqa: E402
 
 import ingestor  # noqa: E402
@@ -83,18 +84,18 @@ def test_enqueue_rebuild_dedup_returns_none():
     assert sum("INSERT INTO km_jobs" in s for s in conn.sqls()) == 1
 
 
-def test_reconcile_dropped_light_clears_cursor_and_enqueues():
-    conn = FakeConn(fetch_results=[(7,)])  # the enqueue RETURNING id
+def test_reconcile_dropped_light_queues_its_cells_no_rebuild():
+    conn = FakeConn(fetch_results=[(7,)])  # km_h3_drop: cells queued
     cursors = {("traccar", 52): 12345}
     stale = ingestor.reconcile_dropped(conn, cursors, desired=set(), mode="light")
     assert stale == {("traccar", 52)}
+    drop = next(e for e in conn.events if "km_h3_drop" in e[0])
+    assert drop[1] == ("traccar", 52)
     sqls = conn.sqls()
-    # light: cursor delete only — NO fine-head delete (km_h3_stats is empty in light)
-    assert any("DELETE FROM system_cursors" in s for s in sqls)
+    # light: the drop only — NO fine-head delete (km_h3_stats is empty in light)
     assert not any("DELETE FROM km_h3_stats" in s for s in sqls)
-    assert any("INSERT INTO km_jobs" in s for s in sqls)
-    # cursor delete committed before the enqueue runs
-    assert sqls.index("COMMIT") < sqls.index(next(s for s in sqls if "INSERT INTO km_jobs" in s))
+    assert not any("INSERT INTO km_jobs" in s for s in sqls)
+    assert sqls[-1] == "COMMIT"
 
 
 def test_reconcile_dropped_heavy_also_deletes_fine_head():
@@ -103,8 +104,8 @@ def test_reconcile_dropped_heavy_also_deletes_fine_head():
     ingestor.reconcile_dropped(conn, cursors, desired=set(), mode="heavy")
     sqls = conn.sqls()
     assert any("DELETE FROM km_h3_stats" in s for s in sqls)
-    assert any("DELETE FROM system_cursors" in s for s in sqls)
-    assert any("INSERT INTO km_jobs" in s for s in sqls)
+    assert any("km_h3_drop" in s for s in sqls)
+    assert not any("INSERT INTO km_jobs" in s for s in sqls)
 
 
 def test_reconcile_dropped_no_stale_no_enqueue():
@@ -126,7 +127,7 @@ def test_run_rebuild_wipes_tables_and_cursors_in_one_tx_then_finishes():
     finish_i = next(i for i, s in enumerate(sqls) if "UPDATE km_jobs" in s)
 
     # every derived table in the single TRUNCATE
-    for table in ("km_h3_stats", "km_h3_agg", "km_h3_agg_all", "km_h3_agg_by_dir"):
+    for table in ("km_h3_stats", "km_h3_agg", "km_h3_agg_all", "km_h3_agg_by_dir", "km_h3_todo"):
         assert table in sqls[truncate_i]
     # atomicity: truncate AND cursor delete BOTH before the first COMMIT
     assert truncate_i < first_commit_i and cursor_del_i < first_commit_i
@@ -161,13 +162,18 @@ def test_run_rebuild_also_wipes_the_hour_rows_and_records_the_rules():
     assert comment_i < sqls.index("COMMIT")
 
 
-def test_rules_version_reads_the_table_comment():
-    assert ingestor.rules_version(FakeConn(fetch_results=[("rules 7",)])) == "7"
-    assert ingestor.rules_version(FakeConn(fetch_results=[(None,)])) is None
-    assert ingestor.rules_version(FakeConn(fetch_results=[("something else",)])) is None
+def test_rules_state_reads_the_table_comment():
+    assert ingestor.rules_state(FakeConn(fetch_results=[("rules 7",)])) == ("7", "done")
+    assert ingestor.rules_state(FakeConn(fetch_results=[("rules 7 rolling",)])) == ("7", "rolling")
+    assert ingestor.rules_state(FakeConn(fetch_results=[("rules 7 preparing",)])) == (
+        "7",
+        "preparing",
+    )
+    assert ingestor.rules_state(FakeConn(fetch_results=[(None,)])) == (None, "done")
+    assert ingestor.rules_state(FakeConn(fetch_results=[("something else",)])) == (None, "done")
 
 
-def test_change_check_full_first_then_recent_then_full_again(monkeypatch):
+def test_change_check_full_first_then_recent_then_full_again():
     check = ingestor.ChangeCheck()
     key = ("traccar", 1)
     assert check.due(key, 1000.0) == "all"
@@ -177,30 +183,43 @@ def test_change_check_full_first_then_recent_then_full_again(monkeypatch):
     assert check.due(key, 1000.0 + ingestor.CHECK_ALL_S) == "all"
 
 
-def test_check_changes_recomputes_in_batches(monkeypatch):
+def test_check_changes_queues_in_batches_by_hour_of_day(monkeypatch):
     hours = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(30)]
     calls = []
     monkeypatch.setattr(
         ingestor, "changed_hours", lambda c, s, d, since: hours if since is None else []
     )
     monkeypatch.setattr(
-        ingestor, "_chunk_call", lambda c, sql, params, s, d, what: calls.append(params[2]) or (7,)
+        ingestor,
+        "_chunk_call",
+        lambda c, sql, params, s, d, what: calls.append((params[2], params[3])) or (7,),
     )
     check = ingestor.ChangeCheck()
-    done = ingestor.check_changes(FakeConn(), check, [("traccar", 1)], "light")
+    deadline = time.monotonic() + 60
+    done = ingestor.check_changes(FakeConn(), check, [("traccar", 1)], deadline)
     assert done == 30
-    assert [len(b) for b in calls] == [
-        ingestor.RECOMPUTE_HOURS_PER_CALL,
-        30 - ingestor.RECOMPUTE_HOURS_PER_CALL,
+    assert [len(b) for b, _ in calls] == [
+        ingestor.QUEUE_HOURS_PER_CALL,
+        30 - ingestor.QUEUE_HOURS_PER_CALL,
     ]
+    assert not any(q for _, q in calls)  # few: per hour of the day, not for every hour
+    first = [h.hour for h in calls[0][0]]
+    assert first == sorted(first)  # one hour of the day after the other
     assert check.pending == {}
 
 
-def test_check_changes_too_many_queues_a_rebuild(monkeypatch):
+def test_check_changes_many_go_to_the_cell_queue(monkeypatch):
+    many = [datetime(2026, 1, 1) + timedelta(hours=i) for i in range(ingestor.CHANGED_QUEUE + 1)]
+    monkeypatch.setattr(ingestor, "changed_hours", lambda c, s, d, since: many)
+    queued = []
     monkeypatch.setattr(
-        ingestor, "changed_hours", lambda c, s, d, since: list(range(ingestor.CHANGED_REBUILD + 1))
+        ingestor,
+        "_chunk_call",
+        lambda c, sql, params, s, d, what: queued.append(params[3]) or (0,),
     )
-    monkeypatch.setattr(ingestor, "_chunk_call", lambda *a: (_ for _ in ()).throw(AssertionError))
-    conn = FakeConn(fetch_results=[(11,)])
-    assert ingestor.check_changes(conn, ingestor.ChangeCheck(), [("traccar", 1)], "light") == 0
-    assert any("INSERT INTO km_jobs" in s for s in conn.sqls())
+    conn = FakeConn()
+    deadline = time.monotonic() + 60
+    done = ingestor.check_changes(conn, ingestor.ChangeCheck(), [("traccar", 1)], deadline)
+    assert done == len(many)
+    assert queued and all(queued)  # many: queued for every hour, each cell once
+    assert not any("INSERT INTO km_jobs" in s for s in conn.sqls())  # no rebuild

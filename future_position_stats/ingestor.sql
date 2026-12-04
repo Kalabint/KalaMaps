@@ -35,8 +35,9 @@ ALTER TABLE system_cursors ADD COLUMN IF NOT EXISTS last_fixtime timestamp;
 -- segment exactly once. A segment is booked at its start bead's time.
 -- With p_area (and p_hod) instead: the segments of every device in the statistics that start
 -- within reach of the area (a move is at most 30 s at 250 km/h, 2.1 km) in that hour of the
--- day, and that the ingest has drawn (end bead at or behind the device's cursor); each joined
--- to its true next bead, whether or not that lies in the area. For a recompute of the area.
+-- day (p_hod NULL: every hour), and that the ingest has drawn (end bead at or behind the
+-- device's cursor); each joined to its true next bead, whether or not that lies in the area.
+-- For a recompute of the area.
 --   move : dt <= 30 s and 5-250 km/h. km_pruned is post-despike: the despiker is the spike
 --          authority (an older relative gate took real driving for gaps, the dotted trail).
 --   dwell: below 5 km/h, booked in the start bead's cell.
@@ -82,7 +83,7 @@ seg AS (SELECT p_server sid, p_device did, fixtime, geom, v, lead(fixtime) OVER 
              ORDER BY n.fixtime, n.id LIMIT 1) nx
          WHERE p_area IS NOT NULL
            AND ST_DWithin(b.geom, p_area, 2100.0 / (111320.0 * cos(radians(ST_Y(ST_Centroid(p_area))))))
-           AND EXTRACT(HOUR FROM b.fixtime) = p_hod
+           AND (p_hod IS NULL OR EXTRACT(HOUR FROM b.fixtime) = p_hod)
            AND (nx.fixtime, nx.id) <= (c.last_fixtime, c.last_pos_id)),
 s2 AS (SELECT sid, did, fixtime, geom, v, n_v, n_geom, EXTRACT(EPOCH FROM (n_ft-fixtime))::float8 dt,
               ST_Distance(geom::geography,n_geom::geography) chord
@@ -98,10 +99,12 @@ $fn$;
 
 -- km_h3_agg_chunk(server, device, lo, hi): the statistics of those segments, per device,
 -- res-12 cell, week-hour and direction. A move spreads its time over the cells it crosses,
--- by length, at the speed interpolated to the middle of its piece; a dwell (up to 300 s)
--- sits in the start bead's cell at its own speed (chord/dt), not at the speeds it was
--- reached with. With p_area, p_hod and p_cells9: the same over the area's segments (see
--- km_h3_segments), only for the res-12 cells whose res-9 parent is in p_cells9.
+-- by length (its piece's share of the segment's length), at the speed interpolated to the
+-- middle of its piece; a dwell (up to 300 s) sits in the start bead's cell at its own speed
+-- (chord/dt), not at the speeds it was reached with. With p_area, p_hod and p_cells9: the
+-- same over the area's segments (see km_h3_segments), only for the res-12 cells whose res-9
+-- parent is in p_cells9: a piece's share does not depend on the other pieces, so the cells
+-- outside are left out before their pieces are cut (the expensive step).
 CREATE OR REPLACE FUNCTION km_h3_agg_chunk(p_server text, p_device bigint,
     p_lo_t timestamp, p_lo_i bigint, p_hi_t timestamp, p_hi_i bigint,
     p_area geometry DEFAULT NULL, p_hod int DEFAULT NULL, p_cells9 bigint[] DEFAULT NULL)
@@ -112,22 +115,24 @@ RETURNS TABLE(server_id text, device_id bigint, h3_index bigint, time_bin smalli
               sum_dist float8, sum_a_dt float8, sum_a2_dt float8, brake_t float8)
 LANGUAGE sql STABLE AS $fn$
 WITH cls AS (SELECT * FROM km_h3_segments(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i, p_area, p_hod)),
-mv AS (SELECT row_number() OVER () gid, server_id sid, deviceid did, dt, v, n_v, line, tb, az, oft
+mv AS (SELECT row_number() OVER () gid, server_id sid, deviceid did, dt, v, n_v, line, tb, az, oft,
+              ST_Length(line::geography) len
          FROM cls WHERE klass='move' AND (p_area IS NULL OR ST_Intersects(line, p_area))),
 -- 2 m sampling (was 5 m): a res-12 cell is ~19 m across; 5 m samples skipped
 -- corner-clipped cells (<5 m of line inside) — visible single-cell holes.
-cand AS (SELECT DISTINCT gid, sid, did, dt, v, n_v, line, tb, az, oft,
-                h3_latlng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
-         FROM (SELECT gid,sid,did,dt,v,n_v,line,tb,az,oft, ST_DumpPoints(ST_Segmentize(line::geography,2)::geometry) dp FROM mv) q),
-pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, ST_Length(cg::geography) d_c,
+cand AS (SELECT * FROM (
+           SELECT DISTINCT gid, sid, did, dt, v, n_v, line, len, tb, az, oft,
+                  h3_latlng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
+             FROM (SELECT gid,sid,did,dt,v,n_v,line,len,tb,az,oft,
+                          ST_DumpPoints(ST_Segmentize(line::geography,2)::geometry) dp FROM mv) q) x
+          WHERE p_cells9 IS NULL OR h3_cell_to_parent(c, 9)::bigint = ANY(p_cells9)),
+pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, len, ST_Length(cg::geography) d_c,
               ST_LineLocatePoint(line, ST_ClosestPoint(line, ST_Centroid(cg))) frac
-       FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
+       FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,len,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
        WHERE ST_Length(cg::geography)>0.01),
--- A segment's time is shared over ALL the cells it crosses; only then are the cells outside
--- the recompute's set dropped.
 contrib AS (
   SELECT sid, did, cell, tb, (floor(degrees(az)/30)::int %12)::smallint dir, az,
-         dt*d_c/sum(d_c) OVER (PARTITION BY gid) t, d_c dist, v+(n_v-v)*frac vmid,
+         dt*d_c/len t, d_c dist, v+(n_v-v)*frac vmid,
          CASE WHEN least(v,n_v)>=2 THEN greatest(least((n_v-v)*0.27778/dt,15),-15) END a, oft
   FROM pc
   UNION ALL
@@ -153,19 +158,53 @@ SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
 FROM kept GROUP BY sid, did, cell, tb, dir
 $fn$;
 
+-- ── locks: several workers and several ingestor instances at once ──
+-- device  'h3:<server>:<device>' exclusive: one chunk of a device at a time (its cursor), and
+--         the device's hour rows.
+-- region  'h3r:<res-6 cell>' (about 36 km2): a chunk takes it SHARED for every region its rows land in, a
+--         remake EXCLUSIVE for the regions it rewrites. Chunks run side by side; a remake waits
+--         for the chunks in its regions and they wait for it, so a chunk's rows are either in
+--         what the remake reads (committed before) or added on top of what it wrote (after).
+--         Rollups at res 10, 8 and 6 lie inside a res-6 region.
+-- coarse  'h3coarse': the res-4 and res-2 rollups span regions. Chunks take it SHARED for the
+--         rollup upsert; a remake EXCLUSIVE for its last step only (res 4 and 2 from res 6).
+-- Order: device, then regions (sorted), then coarse; a chunk holding coarse holds all its
+-- regions, so no one waits in a circle.
+DROP FUNCTION IF EXISTS km_h3_lock_all();
+DROP FUNCTION IF EXISTS km_h3_lock_regions(bigint[], boolean);
+CREATE OR REPLACE FUNCTION km_h3_lock_regions(p_cells bigint[], p_exclusive boolean)
+RETURNS void LANGUAGE plpgsql AS $lr$
+DECLARE r bigint;
+BEGIN
+  FOR r IN SELECT DISTINCT h3_cell_to_parent(c::h3index, 6)::bigint FROM unnest(p_cells) c ORDER BY 1 LOOP
+    IF p_exclusive THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('h3r:'||r::text, 0));
+    ELSE
+      PERFORM pg_advisory_xact_lock_shared(hashtextextended('h3r:'||r::text, 0));
+    END IF;
+  END LOOP;
+END $lr$;
+
 -- ── transactional chunk ingest: compute once -> upsert agg (+stats in heavy) -> pre-rolls ->
 -- the device's hour rows (cells and fingerprint) -> cursor, one transaction ──
 DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int);
 DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int,text);
+DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int,text,boolean);
 CREATE OR REPLACE FUNCTION km_h3_ingest_chunk(p_server text, p_device bigint, p_chunk int DEFAULT 50000,
-                                                 p_mode text DEFAULT 'light')
+                                                 p_mode text DEFAULT 'light', p_try boolean DEFAULT false)
 RETURNS TABLE(groups_upserted bigint, new_cursor bigint, beads bigint) LANGUAGE plpgsql AS $ing$
 DECLARE v_lo_t timestamp; v_lo_i bigint; v_hi_t timestamp; v_hi_i bigint; v_n bigint; v_cnt bigint;
 BEGIN
-  -- Per-device advisory lock (released at tx end): concurrent callers — the live worker and
-  -- a running rebuild — serialize per device, so both can run at once without double-count
-  -- (the second caller blocks, then reads the advanced cursor).
-  PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
+  -- Per-device advisory lock (released at tx end): one chunk of a device at a time. p_try: a
+  -- device another worker or instance is busy with is skipped (no beads, no cursor) instead
+  -- of waited for.
+  IF p_try THEN
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0)) THEN
+      RETURN QUERY SELECT 0::bigint, NULL::bigint, 0::bigint; RETURN;
+    END IF;
+  ELSE
+    PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
+  END IF;
   SELECT last_fixtime, last_pos_id INTO v_lo_t, v_lo_i FROM system_cursors
     WHERE worker_name='h3' AND server_id=p_server AND device_id=p_device;
   SELECT q.fixtime, q.id, q.n INTO v_hi_t, v_hi_i, v_n FROM (
@@ -181,6 +220,7 @@ BEGIN
   DROP TABLE IF EXISTS _h3_chunk;
   CREATE TEMP TABLE _h3_chunk AS
     SELECT * FROM km_h3_agg_chunk(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i);
+  PERFORM km_h3_lock_regions(ARRAY(SELECT DISTINCT h3_index FROM _h3_chunk), false);
 
   -- Light consumer table (always): exact regroup time_bin(168) -> hour_of_day(24).
   -- m2 folds by the pooled identity (exact, not an approximation); tdigests union.
@@ -244,6 +284,7 @@ BEGIN
   -- Coarse pre-rolls (always): per-tick incremental upsert so low zoom stays as fresh as
   -- street zoom (1:1 with v1, which derived the rollups every tick). Same exact-regroup
   -- rules: additive sums, pooled m2, tdigest union. No a_digest here (schema parity with v1).
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('h3coarse', 0));
   INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state,
       a_digest_state, sum_dist, sum_a_dt, sum_a2_dt, brake_t)
   SELECT r.res::smallint, h3_cell_to_parent(h3_index::h3index, r.res)::bigint,
@@ -287,33 +328,131 @@ BEGIN
   RETURN QUERY SELECT v_cnt, v_hi_i, v_n;
 END $ing$;
 
--- ── recompute of changed hours (km_device_hours_changed) ──
--- km_h3_recompute(server, device, hours[], mode): the statistics are device-blind and their
--- digests do not subtract, so a device's changed hour cannot be taken out and put back.
--- Instead every cell it touched, before and after the change, is made again from all
--- devices' segments in that hour of the day, as far as the ingest has drawn them. The hours
--- are taken with the hour of the bead before each: the segment into a changed hour starts
--- there (a dwell can start hours earlier).
---   1. the device's hour rows of those hours are made again (km_device_hours_set);
---   2. per hour of the day: the res-9 cells of the rows before and after, with their
---      neighbours (a res-12 cell's res-9 parent can be a neighbour of the res-9 cell its
---      centre lies in), are the cells made again;
---   3. km_h3_agg (and km_h3_stats in heavy) rows of that hour of the day under the area are
---      deleted and made again from km_h3_agg_chunk's area mode;
---   4. the rollups under the area are made again, each level from the next finer one.
--- All devices' ingest waits meanwhile (their advisory locks), so no chunk adds to a cell
--- between its delete and its rewrite. Returns the km_h3_agg rows written.
-DROP FUNCTION IF EXISTS km_h3_recompute(text, bigint, timestamp[], text);
-CREATE OR REPLACE FUNCTION km_h3_recompute(p_server text, p_device bigint, p_hours timestamp[],
-                                           p_mode text DEFAULT 'light')
-RETURNS bigint LANGUAGE plpgsql AS $rc$
-DECLARE d record; h int; v_all timestamp[]; v_hours timestamp[]; v_old bigint[]; v_new bigint[];
-        v_t9 bigint[]; v_area geometry; v_cnt bigint := 0; v_n bigint; r int; v_par bigint[];
+-- ── remaking cells: one core, three sources of cells ──
+-- The statistics are device-blind and their digests do not subtract, so a contribution cannot
+-- be taken out and put back. Instead a set of res-9 cells is made again, for one hour of the
+-- day or all of them, from all devices' segments as far as each device's ingest has drawn them
+-- (km_h3_agg_chunk's area mode). The cells come from:
+--   changed hours (km_h3_queue_changed): the cells a device's changed hours touched, before
+--     and after the change, for those hours of the day only;
+--   a device leaving the statistics (km_h3_drop): its cells, from its hour rows;
+--   a change of the rules (km_h3_rolling_start): every cell.
+-- All three go to the queue km_h3_todo, keyed (hour of the day or all, cell), so a cell is
+-- remade once however many days or crossings touched it. Workers and instances claim batches
+-- from it (km_h3_todo_step), the stored rows serving meanwhile, each batch replaced at once.
+-- The queue is derived: should it be lost it is filled again from the data (see ingestor.py).
+
+-- km_h3_remake(cells9, hod, mode): make the statistics under those res-9 cells again, for
+-- hour of the day p_hod (NULL: every hour), and the rollups above them, each level from the
+-- next finer one. It holds its res-6 regions exclusively (see the locks above): chunks in
+-- them wait, everything elsewhere goes on, and remakes of other regions run alongside.
+-- Returns the km_h3_agg rows written.
+DROP FUNCTION IF EXISTS km_h3_remake(bigint[], int, text);
+CREATE OR REPLACE FUNCTION km_h3_remake(p_cells9 bigint[], p_hod int, p_mode text DEFAULT 'light')
+RETURNS bigint LANGUAGE plpgsql AS $rm$
+DECLARE v_area geometry; v_n bigint; r int; v_par bigint[];
 BEGIN
-  FOR d IN SELECT server_id, device_id FROM km_devices WHERE h3_enabled AND NOT disabled
-           ORDER BY server_id, device_id LOOP
-    PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||d.server_id||':'||d.device_id::text, 0));
+  IF coalesce(cardinality(p_cells9), 0) = 0 THEN RETURN 0; END IF;
+  PERFORM km_h3_lock_regions(p_cells9, true);
+  -- The area the segments are read from reaches one ring further: a res-12 cell under a
+  -- res-9 cell can lie partly outside its outline (H3 children are not contained).
+  SELECT ST_Union(ST_SetSRID(h3_cell_to_boundary(k)::geometry, 4326)) INTO v_area
+    FROM (SELECT DISTINCT k FROM unnest(p_cells9) c, h3_grid_disk(c::h3index, 1) k) x;
+
+  CREATE TEMP TABLE _rm_kids ON COMMIT DROP AS
+    SELECT h3_cell_to_children(c::h3index, 12)::bigint AS h3_index FROM unnest(p_cells9) c;
+  CREATE TEMP TABLE _rm_chunk ON COMMIT DROP AS
+    SELECT * FROM km_h3_agg_chunk(NULL, NULL, NULL, NULL, NULL, NULL, v_area, p_hod, p_cells9);
+
+  DELETE FROM km_h3_agg WHERE (p_hod IS NULL OR hour_of_day = p_hod)
+    AND h3_index IN (SELECT h3_index FROM _rm_kids);
+  INSERT INTO km_h3_agg (h3_index,hour_of_day,direction_bin,n,t,sum_speed,m2,sum_cos,sum_sin,
+      lowest_fixtime,highest_fixtime,t_digest_state,a_digest_state,sum_dist,sum_a_dt,sum_a2_dt,brake_t)
+  SELECT h3_index, (time_bin % 24)::smallint, direction_bin, sum(n)::int, sum(t), sum(sum_speed),
+    greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
+    sum(sum_cos), sum(sum_sin), min(lowest_fixtime), max(highest_fixtime),
+    tdigest(t_digest_state), tdigest(a_digest_state),
+    sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
+  FROM _rm_chunk GROUP BY h3_index, (time_bin % 24)::smallint, direction_bin;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+
+  IF p_mode = 'heavy' THEN
+    DELETE FROM km_h3_stats WHERE (p_hod IS NULL OR time_bin % 24 = p_hod)
+      AND h3_index IN (SELECT h3_index FROM _rm_kids);
+    INSERT INTO km_h3_stats (server_id,h3_index,time_bin,direction_bin,device_id,n,t,sum_speed,m2,
+        sum_cos,sum_sin,lowest_fixtime,highest_fixtime,highest_pos_id,t_digest_state,a_digest_state,
+        sum_dist,sum_a_dt,sum_a2_dt,brake_t)
+    SELECT k.server_id, h3_index, time_bin, direction_bin, k.device_id, n, t, sum_speed, m2,
+        sum_cos, sum_sin, lowest_fixtime, highest_fixtime, c.last_pos_id, t_digest_state, a_digest_state,
+        sum_dist, sum_a_dt, sum_a2_dt, brake_t
+    FROM _rm_chunk k JOIN system_cursors c ON c.worker_name = 'h3'
+      AND c.server_id = k.server_id AND c.device_id = k.device_id;
+  END IF;
+
+  -- rollups under the cells: res 10 from km_h3_agg, then each coarser level from the next finer
+  v_par := ARRAY(SELECT h3_cell_to_children(c::h3index, 10)::bigint FROM unnest(p_cells9) c);
+  DELETE FROM km_h3_agg_all WHERE resolution = 10 AND cell = ANY(v_par);
+  INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state,
+      a_digest_state, sum_dist, sum_a_dt, sum_a2_dt, brake_t)
+  SELECT 10, h3_cell_to_parent(h3_index::h3index, 10)::bigint, sum(n)::int, sum(t), sum(sum_speed),
+    greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
+    tdigest(t_digest_state), tdigest(a_digest_state),
+    sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
+  FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rm_kids)
+  GROUP BY h3_cell_to_parent(h3_index::h3index, 10);
+  DELETE FROM km_h3_agg_by_dir WHERE resolution = 10 AND cell = ANY(v_par);
+  INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
+  SELECT 10, direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint, sum(n)::int, sum(t), sum(sum_speed)
+  FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rm_kids)
+  GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10);
+  FOREACH r IN ARRAY ARRAY[8, 6, 4, 2] LOOP
+    -- res 4 and 2 span regions: the last step, under the coarse lock
+    IF r = 4 THEN PERFORM pg_advisory_xact_lock(hashtextextended('h3coarse', 0)); END IF;
+    v_par := ARRAY(SELECT DISTINCT h3_cell_to_parent(c::h3index, r)::bigint FROM unnest(p_cells9) c);
+    DELETE FROM km_h3_agg_all WHERE resolution = r AND cell = ANY(v_par);
+    INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state,
+        a_digest_state, sum_dist, sum_a_dt, sum_a2_dt, brake_t)
+    SELECT r, h3_cell_to_parent(cell::h3index, r)::bigint, sum(n)::int, sum(t), sum(sum_speed),
+      greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
+      tdigest(t_digest_state), tdigest(a_digest_state),
+      sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
+    FROM km_h3_agg_all
+    WHERE resolution = r + 2
+      AND cell IN (SELECT h3_cell_to_children(p::h3index, r + 2)::bigint FROM unnest(v_par) p)
+    GROUP BY h3_cell_to_parent(cell::h3index, r);
   END LOOP;
+  DROP TABLE _rm_kids;
+  DROP TABLE _rm_chunk;
+  RETURN v_n;
+END $rm$;
+
+-- The queue of res-9 cells to make again, for one hour of the day (hod 0-23) or all (-1).
+DO $$
+BEGIN
+  IF to_regclass('km_h3_todo') IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM information_schema.columns WHERE table_name = 'km_h3_todo' AND column_name = 'hod') THEN
+    DROP TABLE km_h3_todo;  -- the shape before the hour of the day; derived, refilled from the data
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS km_h3_todo (cell9 bigint NOT NULL, hod smallint NOT NULL,
+                                       PRIMARY KEY (hod, cell9));
+
+-- km_h3_queue_changed(server, device, hours[], all_hours): the device's changed hours: its
+-- hour rows of those hours are made again (km_device_hours_set), and the cells they touched
+-- before and after, with their neighbours (a res-12 cell's res-9 parent can be a neighbour
+-- of the res-9 cell its centre lies in), are queued for those hours of the day (all_hours:
+-- for every hour, when there are many). The hour of the bead before each changed hour comes
+-- along: the segment into the hour starts there (a dwell can start hours earlier). Returns
+-- the queue entries added.
+DROP FUNCTION IF EXISTS km_h3_recompute(text, bigint, timestamp[], text);
+DROP FUNCTION IF EXISTS km_h3_recompute(text, bigint, timestamp[], text, boolean);
+DROP FUNCTION IF EXISTS km_h3_queue_changed(text, bigint, timestamp[], boolean);
+CREATE OR REPLACE FUNCTION km_h3_queue_changed(p_server text, p_device bigint, p_hours timestamp[],
+                                               p_all_hours boolean DEFAULT false)
+RETURNS bigint LANGUAGE plpgsql AS $qc$
+DECLARE h int; v_all timestamp[]; v_hours timestamp[]; v_old bigint[]; v_cnt bigint := 0; v_n bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
   v_all := ARRAY(
     SELECT date_trunc('hour', x) FROM unnest(p_hours) x
     UNION
@@ -330,82 +469,140 @@ BEGIN
      WHERE server_id = p_server AND deviceid = p_device
        AND day + make_interval(hours => hod) = ANY(v_hours);
     PERFORM km_device_hours_set(p_server, p_device, x, x + interval '1 hour') FROM unnest(v_hours) x;
-    SELECT coalesce(array_agg(DISTINCT c), '{}') INTO v_new
-      FROM km_device_hour_cells, unnest(cells) c
-     WHERE server_id = p_server AND deviceid = p_device
-       AND day + make_interval(hours => hod) = ANY(v_hours);
-    SELECT coalesce(array_agg(DISTINCT k::bigint), '{}') INTO v_t9
-      FROM unnest(v_old || v_new) c, h3_grid_disk(c::h3index, 1) k;
-    CONTINUE WHEN cardinality(v_t9) = 0;
-    -- The area the segments are read from reaches one ring further: a res-12 cell under a
-    -- res-9 cell can lie partly outside its outline (H3 children are not contained).
-    SELECT ST_Union(ST_SetSRID(h3_cell_to_boundary(k)::geometry, 4326)) INTO v_area
-      FROM (SELECT DISTINCT k FROM unnest(v_t9) c, h3_grid_disk(c::h3index, 1) k) x;
-
-    CREATE TEMP TABLE _rc_kids ON COMMIT DROP AS
-      SELECT h3_cell_to_children(c::h3index, 12)::bigint AS h3_index FROM unnest(v_t9) c;
-    CREATE TEMP TABLE _rc_chunk ON COMMIT DROP AS
-      SELECT * FROM km_h3_agg_chunk(NULL, NULL, NULL, NULL, NULL, NULL, v_area, h, v_t9);
-
-    DELETE FROM km_h3_agg WHERE hour_of_day = h AND h3_index IN (SELECT h3_index FROM _rc_kids);
-    INSERT INTO km_h3_agg (h3_index,hour_of_day,direction_bin,n,t,sum_speed,m2,sum_cos,sum_sin,
-        lowest_fixtime,highest_fixtime,t_digest_state,a_digest_state,sum_dist,sum_a_dt,sum_a2_dt,brake_t)
-    SELECT h3_index, h::smallint, direction_bin, sum(n)::int, sum(t), sum(sum_speed),
-      greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
-      sum(sum_cos), sum(sum_sin), min(lowest_fixtime), max(highest_fixtime),
-      tdigest(t_digest_state), tdigest(a_digest_state),
-      sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
-    FROM _rc_chunk GROUP BY h3_index, direction_bin;
+    INSERT INTO km_h3_todo (cell9, hod)
+    SELECT DISTINCT k::bigint, CASE WHEN p_all_hours THEN -1 ELSE h END
+      FROM (SELECT unnest(v_old) c
+            UNION SELECT c FROM km_device_hour_cells, unnest(cells) c
+                   WHERE server_id = p_server AND deviceid = p_device
+                     AND day + make_interval(hours => hod) = ANY(v_hours)) x,
+           h3_grid_disk(c::h3index, 1) k
+    ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS v_n = ROW_COUNT;
     v_cnt := v_cnt + v_n;
-
-    IF p_mode = 'heavy' THEN
-      DELETE FROM km_h3_stats WHERE time_bin % 24 = h AND h3_index IN (SELECT h3_index FROM _rc_kids);
-      INSERT INTO km_h3_stats (server_id,h3_index,time_bin,direction_bin,device_id,n,t,sum_speed,m2,
-          sum_cos,sum_sin,lowest_fixtime,highest_fixtime,highest_pos_id,t_digest_state,a_digest_state,
-          sum_dist,sum_a_dt,sum_a2_dt,brake_t)
-      SELECT k.server_id, h3_index, time_bin, direction_bin, k.device_id, n, t, sum_speed, m2,
-          sum_cos, sum_sin, lowest_fixtime, highest_fixtime, c.last_pos_id, t_digest_state, a_digest_state,
-          sum_dist, sum_a_dt, sum_a2_dt, brake_t
-      FROM _rc_chunk k JOIN system_cursors c ON c.worker_name = 'h3'
-        AND c.server_id = k.server_id AND c.device_id = k.device_id;
-    END IF;
-
-    -- rollups under the area: res 10 from km_h3_agg, then each coarser level from the next finer
-    v_par := ARRAY(SELECT h3_cell_to_children(c::h3index, 10)::bigint FROM unnest(v_t9) c);
-    DELETE FROM km_h3_agg_all WHERE resolution = 10 AND cell = ANY(v_par);
-    INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state,
-        a_digest_state, sum_dist, sum_a_dt, sum_a2_dt, brake_t)
-    SELECT 10, h3_cell_to_parent(h3_index::h3index, 10)::bigint, sum(n)::int, sum(t), sum(sum_speed),
-      greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
-      tdigest(t_digest_state), tdigest(a_digest_state),
-      sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
-    FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rc_kids)
-    GROUP BY h3_cell_to_parent(h3_index::h3index, 10);
-    DELETE FROM km_h3_agg_by_dir WHERE resolution = 10 AND cell = ANY(v_par);
-    INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
-    SELECT 10, direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint, sum(n)::int, sum(t), sum(sum_speed)
-    FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rc_kids)
-    GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10);
-    FOREACH r IN ARRAY ARRAY[8, 6, 4, 2] LOOP
-      v_par := ARRAY(SELECT DISTINCT h3_cell_to_parent(c::h3index, r)::bigint FROM unnest(v_t9) c);
-      DELETE FROM km_h3_agg_all WHERE resolution = r AND cell = ANY(v_par);
-      INSERT INTO km_h3_agg_all (resolution, cell, n, t, sum_speed, m2, t_digest_state,
-          a_digest_state, sum_dist, sum_a_dt, sum_a2_dt, brake_t)
-      SELECT r, h3_cell_to_parent(cell::h3index, r)::bigint, sum(n)::int, sum(t), sum(sum_speed),
-        greatest(sum(m2) + sum(power(sum_speed,2)/nullif(t,0)) - power(sum(sum_speed),2)/nullif(sum(t),0), 0),
-        tdigest(t_digest_state), tdigest(a_digest_state),
-        sum(sum_dist), sum(sum_a_dt), sum(sum_a2_dt), sum(brake_t)
-      FROM km_h3_agg_all
-      WHERE resolution = r + 2
-        AND cell IN (SELECT h3_cell_to_children(p::h3index, r + 2)::bigint FROM unnest(v_par) p)
-      GROUP BY h3_cell_to_parent(cell::h3index, r);
-    END LOOP;
-    DROP TABLE _rc_kids;
-    DROP TABLE _rc_chunk;
   END LOOP;
   RETURN v_cnt;
-END $rc$;
+END $qc$;
+
+-- km_h3_todo_step(n, mode): claim the queued entries of one region (a res-6 cell, about
+-- 36 km2; up to n) for one hour of the day or all (FOR UPDATE SKIP LOCKED: workers and
+-- instances never take the same entry), remake them, and take them off the queue, in one
+-- transaction. A whole region at once: the remake reads every bead within 2.1 km of its
+-- cells, so small scattered batches would read the same beads again and again. With
+-- nothing to claim and the queue empty, what it was waiting for is finished: the hour rows of
+-- devices that left the statistics (km_h3_drop took their cursor) go. Returns the entries
+-- remade (0: nothing to claim).
+DROP FUNCTION IF EXISTS km_h3_todo_step(int, text);
+CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light')
+RETURNS int LANGUAGE plpgsql AS $ts$
+DECLARE v_hods smallint[]; v_cells bigint[]; h int;
+BEGIN
+  -- the res-9 cells under a res-6 cell are one range of ids (H3 orders children by their
+  -- digits), so the region's entries are read off the primary key
+  WITH f AS (SELECT hod, h3_cell_to_parent(cell9::h3index, 6) AS p FROM km_h3_todo
+              ORDER BY hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED),
+  c AS (SELECT t.hod, t.cell9 FROM km_h3_todo t, f
+         WHERE t.hod = f.hod
+           AND t.cell9 BETWEEN (SELECT min(x::bigint) FROM h3_cell_to_children(f.p, 9) x)
+                           AND (SELECT max(x::bigint) FROM h3_cell_to_children(f.p, 9) x)
+           AND h3_cell_to_parent(t.cell9::h3index, 6) = f.p
+         ORDER BY t.cell9 LIMIT p_n FOR UPDATE OF t SKIP LOCKED)
+  SELECT array_agg(hod), array_agg(cell9) INTO v_hods, v_cells FROM c;
+  IF v_cells IS NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM km_h3_todo) THEN
+      DELETE FROM km_device_hour_cells hc
+       WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
+                            AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
+         AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
+                            AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+    END IF;
+    RETURN 0;
+  END IF;
+  FOR h IN SELECT DISTINCT x FROM unnest(v_hods) x ORDER BY 1 LOOP
+    PERFORM km_h3_remake(ARRAY(SELECT c FROM unnest(v_hods, v_cells) u(o, c) WHERE o = h),
+                         CASE WHEN h = -1 THEN NULL ELSE h END, p_mode);
+  END LOOP;
+  DELETE FROM km_h3_todo t USING unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
+  RETURN cardinality(v_cells);
+END $ts$;
+
+-- km_h3_drop(server, device): a device that left the statistics. Its cells (from its hour
+-- rows, with their neighbours) go to the queue and its cursor goes; the remake reads only
+-- devices still in the statistics, so its contribution drops out cell by cell while the rest
+-- keeps serving. Its hour rows stay until the queue is empty: they are what the queue is made
+-- from again should it be lost (km_h3_todo_refill). Returns the cells queued.
+DROP FUNCTION IF EXISTS km_h3_drop(text, bigint);
+CREATE OR REPLACE FUNCTION km_h3_drop(p_server text, p_device bigint)
+RETURNS bigint LANGUAGE plpgsql AS $dr$
+DECLARE v_cnt bigint;
+BEGIN
+  DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device;
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT DISTINCT k::bigint, -1 FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
+   WHERE server_id = p_server AND deviceid = p_device
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  RETURN v_cnt;
+END $dr$;
+
+-- km_h3_rolling_start(): the rules changed; the stored rows keep serving and are replaced cell
+-- by cell through the queue. Every device in the statistics gets its cursor at its newest
+-- bead (the remake covers everything behind it; the ingest continues from there with the new
+-- rules), and every cell holding statistics is queued. The devices' hour rows are made again
+-- next (km_h3_rolling_device), their cells queued too. One instance runs it, before any
+-- instance ingests (the ingestor holds a session lock and marks the rules "preparing").
+DROP FUNCTION IF EXISTS km_h3_rolling_start();
+CREATE OR REPLACE FUNCTION km_h3_rolling_start() RETURNS bigint LANGUAGE plpgsql AS $rs$
+DECLARE v_cnt bigint;
+BEGIN
+  INSERT INTO system_cursors (worker_name, server_id, device_id, last_pos_id, last_fixtime)
+  SELECT 'h3', d.server_id, d.device_id, b.id, b.fixtime
+    FROM km_devices d CROSS JOIN LATERAL (
+      SELECT id, fixtime FROM km_pruned p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
+       ORDER BY fixtime DESC, id DESC LIMIT 1) b
+   WHERE d.h3_enabled AND NOT d.disabled
+  ON CONFLICT (worker_name, server_id, device_id)
+  DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id, last_fixtime = EXCLUDED.last_fixtime;
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT DISTINCT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  RETURN v_cnt;
+END $rs$;
+
+-- km_h3_rolling_device(server, device): the device's hour rows made again over its whole
+-- history up to its cursor, with the current rules, and their cells (with neighbours) queued.
+DROP FUNCTION IF EXISTS km_h3_rolling_device(text, bigint);
+CREATE OR REPLACE FUNCTION km_h3_rolling_device(p_server text, p_device bigint)
+RETURNS bigint LANGUAGE plpgsql AS $rd$
+DECLARE v_cnt bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
+  PERFORM km_device_hours_set(p_server, p_device, '-infinity'::timestamp, 'infinity'::timestamp);
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT DISTINCT k::bigint, -1 FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
+   WHERE server_id = p_server AND deviceid = p_device
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  RETURN v_cnt;
+END $rd$;
+
+-- km_h3_todo_refill(all): the queue made again from the data, for when it was lost: the cells
+-- of devices that left the statistics (hour rows without a cursor), and with p_all (a rules
+-- change under way) every cell holding statistics and every device's cells.
+DROP FUNCTION IF EXISTS km_h3_todo_refill(boolean);
+CREATE OR REPLACE FUNCTION km_h3_todo_refill(p_all boolean) RETURNS bigint LANGUAGE plpgsql AS $rf$
+DECLARE v_cnt bigint;
+BEGIN
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT k::bigint, -1 FROM km_device_hour_cells h, unnest(h.cells) c, h3_grid_disk(c::h3index, 1) k
+   WHERE p_all OR NOT EXISTS (SELECT 1 FROM system_cursors s WHERE s.worker_name = 'h3'
+                                 AND s.server_id = h.server_id AND s.device_id = h.deviceid)
+  UNION
+  SELECT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg WHERE p_all
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  RETURN v_cnt;
+END $rf$;
 
 -- ── full rebuild driver: the ENABLED h3 set only (km_devices.h3_enabled — the de-duplicated
 -- device set; km_pruned also carries cross-server mirrors of the same physical trackers, and

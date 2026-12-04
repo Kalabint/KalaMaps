@@ -439,5 +439,6 @@ Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cel
 | `km_h3_agg_by_dir` | Rollup Σ over hour, direction kept, resolution 10 only: directional speed reads |
 | `km_h3_stats` | Heavy mode only: fine head per (server_id, h3_index, time_bin 0–167, direction_bin, device_id) |
 | `system_cursors` | Per-(worker, server, device) ingest cursor; worker `h3` holds the last processed bead's `last_fixtime` and `last_pos_id` (walked forward in time) |
+| `km_h3_todo` | Queue of res-9 cells whose statistics are remade for every hour of the day (a device left the set, a rules change, many changed hours); derived, made again from the data when missing |
 
 The rollups are upserted incrementally inside the same transaction as each ingest chunk (`km_h3_ingest_chunk`), so low zoom stays as fresh as street zoom; `km_h3_build_prerolls()` exists only for cold starts and post-rebuild refresh. Because the agg tables are additive and device-blind, removing a device requires the `fuposta.rebuild` job (wipe + re-ingest from `km_pruned`), contributions cannot be subtracted.

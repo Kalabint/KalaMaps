@@ -240,7 +240,7 @@ END $$;
 DO $$
 DECLARE hrs timestamp[]; bad int; nh int;
 BEGIN
-  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir;
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   UPDATE km_devices SET h3_enabled = false;
@@ -253,7 +253,8 @@ BEGIN
             ST_SetSRID(ST_MakePoint(8.50150,47.4001),4326), 38.00, 0,0,0);
   hrs := ARRAY(SELECT hour FROM km_device_hours_changed('__test__', 999, NULL));
   ASSERT hrs = ARRAY['2026-01-01 08:00'::timestamp], format('T9 changed hours %s', hrs);
-  PERFORM km_h3_recompute('__test__', 999, hrs, 'light');
+  PERFORM km_h3_queue_changed('__test__', 999, hrs);
+  LOOP EXIT WHEN km_h3_todo_step(50) = 0; END LOOP;
   SELECT count(*) INTO nh FROM km_device_hours_changed('__test__', 999, NULL);
   ASSERT nh = 0, format('T9 %s hours still changed after the recompute', nh);
   CREATE TEMP TABLE t9_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
@@ -269,6 +270,75 @@ BEGIN
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
   ASSERT bad = 0, format('T9 %s rollup rows differ from a full re-ingest', bad);
   RAISE NOTICE 'PASS T9: changed hour found and recomputed, equal to a full re-ingest';
+END $$;
+
+-- ── T10: a device leaves the statistics: its cells are queued and remade without it, cell by
+--         cell; the result equals the statistics of the remaining device alone ──
+DO $$
+DECLARE bad int; n int; left_rows int;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  -- device 998: the same drive 20 m north, 2 s later
+  INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2)
+  SELECT server_id, id + 1000, 998, fixtime + interval '2 s', ST_Translate(geom, 0, 0.00018), speed, 0, 0, 0
+    FROM km_pruned WHERE server_id='__test__' AND deviceid=999;
+  INSERT INTO km_devices (server_id, device_id, name, h3_enabled) VALUES ('__test__', 998, 'test2', true)
+    ON CONFLICT (server_id, device_id) DO UPDATE SET h3_enabled = true, disabled = false;
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  PERFORM km_h3_ingest_chunk('__test__',998,1000);
+  UPDATE km_devices SET h3_enabled = false WHERE server_id='__test__' AND device_id=998;
+  SELECT km_h3_drop('__test__', 998) INTO n;
+  ASSERT n > 0, 'T10 nothing queued for the dropped device';
+  LOOP EXIT WHEN km_h3_todo_step(2) = 0; END LOOP;   -- small batches: several steps
+  SELECT count(*) INTO left_rows FROM km_device_hour_cells WHERE server_id='__test__' AND deviceid=998;
+  ASSERT left_rows = 0, format('T10 %s hour rows of the dropped device left', left_rows);
+  CREATE TEMP TABLE t10_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
+  CREATE TEMP TABLE t10_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
+  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  SELECT count(*) INTO bad FROM t10_agg i FULL JOIN km_h3_agg f USING (h3_index, hour_of_day, direction_bin)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
+  ASSERT bad = 0, format('T10 %s km_h3_agg rows differ from the remaining device alone', bad);
+  SELECT count(*) INTO bad FROM t10_all i FULL JOIN km_h3_agg_all f USING (resolution, cell)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
+  ASSERT bad = 0, format('T10 %s rollup rows differ from the remaining device alone', bad);
+  RAISE NOTICE 'PASS T10: dropped device remade out cell by cell (% cells), equal to the rest alone', n;
+END $$;
+
+-- ── T11: a rules change merged in cell by cell: rows made with other rules (here: every
+--         time doubled, and a stray cell) are replaced, ending equal to a fresh ingest ──
+DO $$
+DECLARE bad int; n int; steps int := 0;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  CREATE TEMP TABLE t11_ref ON COMMIT DROP AS SELECT * FROM km_h3_agg;
+  CREATE TEMP TABLE t11_ref_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
+  UPDATE km_h3_agg SET t = t * 2, sum_speed = sum_speed * 2;                 -- "old rules"
+  INSERT INTO km_h3_agg (h3_index, hour_of_day, direction_bin, n, t, lowest_fixtime, highest_fixtime)
+  SELECT h3_cell_to_center_child(h3_cell_to_parent(h3_index::h3index, 9), 12)::bigint, 3, 0, 1, 30, now(), now()
+    FROM km_h3_agg ORDER BY h3_index LIMIT 1
+  ON CONFLICT DO NOTHING;                                                     -- a cell the old rules booked
+  PERFORM km_h3_build_prerolls();
+  UPDATE system_cursors SET last_fixtime = NULL WHERE worker_name='h3' AND server_id='__test__';  -- an old cursor
+  SELECT km_h3_rolling_start() INTO n;
+  PERFORM km_h3_rolling_device('__test__', 999);
+  ASSERT (SELECT last_fixtime FROM system_cursors WHERE worker_name='h3' AND server_id='__test__' AND device_id=999)
+         = '2026-01-01 09:03:23', 'T11 cursor not at the newest bead';
+  LOOP EXIT WHEN km_h3_todo_step(1) = 0; steps := steps + 1; END LOOP;
+  SELECT count(*) INTO bad FROM km_h3_agg i FULL JOIN t11_ref f USING (h3_index, hour_of_day, direction_bin)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
+  ASSERT bad = 0, format('T11 %s km_h3_agg rows differ from a fresh ingest after the merge', bad);
+  SELECT count(*) INTO bad FROM km_h3_agg_all i FULL JOIN t11_ref_all f USING (resolution, cell)
+   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
+  ASSERT bad = 0, format('T11 %s rollup rows differ from a fresh ingest after the merge', bad);
+  RAISE NOTICE 'PASS T11: rules merged in over % steps, equal to a fresh ingest', steps;
 END $$;
 
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes
