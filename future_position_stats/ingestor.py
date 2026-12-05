@@ -66,6 +66,9 @@ DB_CONFIG = {
     "password": os.environ.get("POSTGRES_PASSWORD", "change_me_db_password"),
     "host": os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
     "port": int(os.environ.get("POSTGRES_PORT", "5432")),
+    # A wait for a lock ends in an error the loop recovers from, instead of a silent hang;
+    # a transaction left open by mistake is ended instead of holding its locks.
+    "options": "-c lock_timeout=120s -c idle_in_transaction_session_timeout=600s",
 }
 
 CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))

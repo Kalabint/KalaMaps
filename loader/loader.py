@@ -227,7 +227,16 @@ def _tick():
 
 
 def connect():
-    c = psycopg2.connect(host=PGHOST, port=PGPORT, user=PGUSER, password=PGPASS, dbname=KM_DB)
+    # A wait for a lock ends in an error the loop recovers from, instead of a silent hang;
+    # a transaction left open by mistake is ended instead of holding its locks.
+    c = psycopg2.connect(
+        host=PGHOST,
+        port=PGPORT,
+        user=PGUSER,
+        password=PGPASS,
+        dbname=KM_DB,
+        options="-c lock_timeout=120s -c idle_in_transaction_session_timeout=600s",
+    )
     # naive-UTC convention: pin the session tz so EXTRACT(EPOCH FROM fixtime) and
     # to_timestamp() agree with the stored naive-UTC values and with time.time().
     with c.cursor() as cur:
