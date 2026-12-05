@@ -460,6 +460,23 @@ BEGIN
 END $$;
 CREATE TABLE IF NOT EXISTS km_h3_todo (cell9 bigint NOT NULL, hod smallint NOT NULL,
                                        PRIMARY KEY (hod, cell9));
+-- tries: failed remakes of the entry. An entry that failed is claimed alone, after the others,
+-- and set aside into km_h3_todo_failed after the third failure, with the error: one cell that
+-- always fails must not hold up the queue, nor take its batch with it.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
+                    AND attname = 'tries' AND NOT attisdropped) THEN
+    ALTER TABLE km_h3_todo ADD COLUMN tries smallint NOT NULL DEFAULT 0;
+  END IF;
+END $$;
+-- km_h3_prep: the steps of a rules set-up ("preparing") already done, so one cut short goes
+-- on where it stopped (ingestor.py start_rolling).
+CREATE TABLE IF NOT EXISTS km_h3_prep (server_id text NOT NULL, device_id bigint NOT NULL,
+                                       PRIMARY KEY (server_id, device_id));
+CREATE TABLE IF NOT EXISTS km_h3_todo_failed (cell9 bigint NOT NULL, hod smallint NOT NULL,
+                                              error text, failed_at timestamptz NOT NULL DEFAULT now(),
+                                              PRIMARY KEY (hod, cell9));
 
 -- km_h3_queue_changed(server, device, hours[], all_hours): the device's changed hours: its
 -- hour rows of those hours are made again (km_device_hours_set), and the cells they touched
@@ -518,20 +535,18 @@ END $qc$;
 DROP FUNCTION IF EXISTS km_h3_todo_step(int, text);
 CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light')
 RETURNS int LANGUAGE plpgsql AS $ts$
-DECLARE v_hods smallint[]; v_cells bigint[]; h int;
+DECLARE v_hods smallint[]; v_cells bigint[]; h int; v_hod smallint; v_c bigint; v_p h3index;
+        v_retry boolean := false; v_err text;
 BEGIN
-  -- the res-9 cells under a res-6 cell are one range of ids (H3 orders children by their
-  -- digits), so the region's entries are read off the primary key
-  WITH f AS (SELECT hod, h3_cell_to_parent(cell9::h3index, 6) AS p FROM km_h3_todo
-              ORDER BY hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED),
-  c AS (SELECT t.hod, t.cell9 FROM km_h3_todo t, f
-         WHERE t.hod = f.hod
-           AND t.cell9 BETWEEN (SELECT min(x::bigint) FROM h3_cell_to_children(f.p, 9) x)
-                           AND (SELECT max(x::bigint) FROM h3_cell_to_children(f.p, 9) x)
-           AND h3_cell_to_parent(t.cell9::h3index, 6) = f.p
-         ORDER BY t.cell9 LIMIT p_n FOR UPDATE OF t SKIP LOCKED)
-  SELECT array_agg(hod), array_agg(cell9) INTO v_hods, v_cells FROM c;
-  IF v_cells IS NULL THEN
+  -- the first entry not yet failed; failed ones only when nothing else is left, one at a time
+  SELECT hod, cell9 INTO v_hod, v_c FROM km_h3_todo
+   WHERE tries = 0 ORDER BY hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF v_hod IS NULL THEN
+    SELECT hod, cell9 INTO v_hod, v_c FROM km_h3_todo
+     WHERE tries > 0 ORDER BY tries, hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED;
+    v_retry := v_hod IS NOT NULL;
+  END IF;
+  IF v_hod IS NULL THEN
     IF NOT EXISTS (SELECT 1 FROM km_h3_todo) THEN
       DELETE FROM km_device_hour_cells hc
        WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
@@ -541,12 +556,45 @@ BEGIN
     END IF;
     RETURN 0;
   END IF;
-  FOR h IN SELECT DISTINCT x FROM unnest(v_hods) x ORDER BY 1 LOOP
-    PERFORM km_h3_remake(ARRAY(SELECT c FROM unnest(v_hods, v_cells) u(o, c) WHERE o = h),
-                         CASE WHEN h = -1 THEN NULL ELSE h END, p_mode);
-  END LOOP;
-  DELETE FROM km_h3_todo t USING unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
-  RETURN cardinality(v_cells);
+  v_hods := ARRAY[v_hod]; v_cells := ARRAY[v_c];
+  BEGIN
+    IF NOT v_retry THEN
+      -- the rest of its res-6 region: the res-9 cells under a res-6 cell are one range of ids
+      -- (H3 orders children by their digits), so the entries are read off the primary key
+      v_p := h3_cell_to_parent(v_c::h3index, 6);
+      WITH c AS (SELECT t.hod, t.cell9 FROM km_h3_todo t
+                  WHERE t.hod = v_hod AND t.tries = 0
+                    AND t.cell9 BETWEEN (SELECT min(x::bigint) FROM h3_cell_to_children(v_p, 9) x)
+                                    AND (SELECT max(x::bigint) FROM h3_cell_to_children(v_p, 9) x)
+                    AND h3_cell_to_parent(t.cell9::h3index, 6) = v_p
+                  ORDER BY t.cell9 LIMIT p_n FOR UPDATE OF t SKIP LOCKED)
+      SELECT array_agg(hod), array_agg(cell9) INTO v_hods, v_cells FROM c;
+      IF v_cells IS NULL OR NOT v_c = ANY(v_cells) THEN
+        v_hods := v_hods || v_hod; v_cells := v_cells || v_c;
+      END IF;
+    END IF;
+    FOR h IN SELECT DISTINCT x FROM unnest(v_hods) x ORDER BY 1 LOOP
+      PERFORM km_h3_remake(ARRAY(SELECT c FROM unnest(v_hods, v_cells) u(o, c) WHERE o = h),
+                           CASE WHEN h = -1 THEN NULL ELSE h END, p_mode);
+    END LOOP;
+    DELETE FROM km_h3_todo t USING unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
+    RETURN cardinality(v_cells);
+  EXCEPTION WHEN OTHERS THEN
+    -- the batch is rolled back to here; its entries count a failure, and an entry that
+    -- failed three times alone goes aside with its error
+    GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    UPDATE km_h3_todo t SET tries = tries + 1
+      FROM unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
+    IF v_retry THEN
+      WITH gone AS (DELETE FROM km_h3_todo WHERE hod = v_hod AND cell9 = v_c AND tries >= 3
+                    RETURNING hod, cell9)
+      INSERT INTO km_h3_todo_failed (cell9, hod, error) SELECT cell9, hod, v_err FROM gone
+      ON CONFLICT (hod, cell9) DO UPDATE SET error = EXCLUDED.error, failed_at = now();
+    END IF;
+    RAISE WARNING 'cell queue: % entries failed (%): %', cardinality(v_cells),
+      CASE WHEN v_retry THEN 'alone' ELSE 'batch' END, v_err;
+    RETURN 0;
+  END;
 END $ts$;
 
 -- km_h3_drop(server, device): a device that left the statistics. Its cells (from its hour

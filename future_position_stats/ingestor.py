@@ -111,7 +111,8 @@ HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 # surface on the next heavy->light flip).
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
-    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo"
+    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo, "
+    "km_h3_todo_failed, km_h3_prep"
 )
 
 # The rules the stored statistics were made with (segment classes, what each books, the
@@ -479,18 +480,29 @@ def set_rules(conn, state: str):
 def prepare_rules(conn, queue_existed: bool):
     """At start, under a session lock so one instance at a time: statistics made with other
     rules get the new rules merged in cell by cell (start_rolling), the stored rows serving
-    meanwhile; nothing stored yet: nothing to merge; a set-up cut short ("preparing") is run
-    again; a queue lost while work waited in it is made again from the data."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT pg_advisory_lock(hashtextextended('h3rules', 0))")
-    conn.commit()
+    meanwhile; nothing stored yet: nothing to merge; a set-up cut short ("preparing") goes on
+    where it stopped; a queue lost while work waited in it is made again from the data."""
+    waiting = False
+    while not _stop:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(hashtextextended('h3rules', 0))")
+            got = cur.fetchone()[0]
+        conn.commit()
+        if got:
+            break
+        if not waiting:
+            log.info("another instance is setting up the statistics rules — waiting")
+            waiting = True
+        time.sleep(5)
+    else:
+        return
     try:
         version, state = rules_state(conn)
         if version != RULES_VERSION or state == "preparing":
             if stats_empty(conn) and state != "preparing":
                 set_rules(conn, "done")
             else:
-                start_rolling(conn, get_device_ids(conn))
+                start_rolling(conn, get_device_ids(conn), resume=state == "preparing")
         elif not queue_existed:
             with conn.cursor() as cur:
                 cur.execute("SELECT km_h3_todo_refill(%s)", (state == "rolling",))
@@ -501,32 +513,57 @@ def prepare_rules(conn, queue_existed: bool):
                     f"cell queue was missing: {refilled} entries queued again from the data"
                 )
     finally:
+        conn.rollback()  # an error above left the transaction aborted
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_unlock(hashtextextended('h3rules', 0))")
         conn.commit()
 
 
-def start_rolling(conn, devices: list):
+# km_h3_prep row that marks km_h3_rolling_start as done in the current set-up
+_PREP_START = ("", -1)
+
+
+def start_rolling(conn, devices: list, resume: bool = False):
     """Merge new rules in without emptying the statistics: every device's cursor goes to its
     newest bead, its hour rows are made again with the new rules, and every cell holding
     statistics or touched by a device is queued; the queue then replaces cell by cell what
     the old rules made, the ingest going on meanwhile. Marked "preparing" until set up, so no
-    instance ingests before (they wait on the session lock) and a set-up cut short is run
-    again: resetting the cursors is safe as long as nothing was ingested since."""
+    instance ingests before (they wait on the session lock). Each step commits together with
+    its mark in km_h3_prep, so a set-up cut short goes on where it stopped (resume) instead
+    of starting again: the start step is never run twice in one set-up, since moving the
+    cursors again would skip the beads that came in between."""
     started = time.time()
-    set_rules(conn, "preparing")
-    with conn.cursor() as cur:
-        cur.execute("SELECT km_h3_rolling_start()")
-        cells = cur.fetchone()[0]
-    conn.commit()
+    done: set = set()
+    if resume:
+        with conn.cursor() as cur:
+            cur.execute("SELECT server_id, device_id FROM km_h3_prep")
+            done = {(str(s), int(d)) for s, d in cur.fetchall()}
+        conn.commit()
+    cells = 0
+    if _PREP_START not in done:
+        set_rules(conn, "preparing")
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM km_h3_prep")
+            cur.execute("SELECT km_h3_rolling_start()")
+            cells = cur.fetchone()[0]
+            cur.execute("INSERT INTO km_h3_prep VALUES (%s, %s)", _PREP_START)
+        conn.commit()
+    elif done:
+        log.warning(f"rules {RULES_VERSION}: set-up resumed, {len(done) - 1} device(s) done")
     for server_id, dev in devices:
+        if (server_id, dev) in done:
+            continue
         with conn.cursor() as cur:
             cur.execute("SELECT km_h3_rolling_device(%s, %s)", (server_id, dev))
             cells += cur.fetchone()[0]
+            cur.execute("INSERT INTO km_h3_prep VALUES (%s, %s)", (server_id, dev))
         conn.commit()
         if _stop:
             return
     set_rules(conn, "rolling")
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM km_h3_prep")
+    conn.commit()
     log.warning(
         f"rules {RULES_VERSION}: merging in, {cells} cells queued, "
         f"prepared in {time.time() - started:.0f}s; the stored statistics serve meanwhile"

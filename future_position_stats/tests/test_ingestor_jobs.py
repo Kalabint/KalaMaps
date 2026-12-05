@@ -46,6 +46,9 @@ class FakeCursor:
             return self.conn.fetch_results.pop(0)
         return None
 
+    def fetchall(self):
+        return self.conn.fetch_results.pop(0) if self.conn.fetch_results else []
+
 
 class FakeConn:
     """Records executes and COMMIT markers in one ordered event list; scripted
@@ -223,3 +226,27 @@ def test_check_changes_many_go_to_the_cell_queue(monkeypatch):
     assert done == len(many)
     assert queued and all(queued)  # many: queued for every hour, each cell once
     assert not any("INSERT INTO km_jobs" in s for s in conn.sqls())  # no rebuild
+
+
+def test_start_rolling_resumes_where_it_stopped():
+    # a set-up cut short: the start step and device 1 are done -> only device 2 runs,
+    # the start step (moving the cursors) is not run again
+    conn = FakeConn(fetch_results=[[("", -1), ("traccar", 1)], (5,)])
+    ingestor.start_rolling(conn, [("traccar", 1), ("traccar", 2)], resume=True)
+    sqls = conn.sqls()
+    assert not any("km_h3_rolling_start" in s for s in sqls)
+    devices = [e[1] for e in conn.events if "km_h3_rolling_device" in e[0]]
+    assert devices == [("traccar", 2)]
+    marks = [e[1] for e in conn.events if "INSERT INTO km_h3_prep" in e[0]]
+    assert marks == [("traccar", 2)]
+    assert any("DELETE FROM km_h3_prep" in s for s in sqls)  # cleared once rolling
+
+
+def test_start_rolling_fresh_runs_the_start_step_and_marks_it():
+    conn = FakeConn(fetch_results=[(100,), (5,)])
+    ingestor.start_rolling(conn, [("traccar", 1)], resume=False)
+    sqls = conn.sqls()
+    start_i = next(i for i, s in enumerate(sqls) if "km_h3_rolling_start" in s)
+    mark_i = next(i for i, s in enumerate(sqls) if "INSERT INTO km_h3_prep" in s)
+    # the start step and its mark commit together
+    assert start_i < mark_i < sqls.index("COMMIT", start_i)

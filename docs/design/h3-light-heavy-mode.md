@@ -152,6 +152,17 @@ for one worker). `INGESTOR_QUEUE_WORKERS` pool workers (default 2) work the
 queue alongside the chunk workers. The queue is derived: missing at start, it
 is made again from the data (`km_h3_todo_refill`).
 
+An entry whose remake fails holds nothing up: the step rolls its batch back to
+a savepoint and counts a failure on each entry (`tries`). An entry that failed
+is claimed again only when no other entry is left, and alone, so one bad cell
+cannot take its region with it; after its third failure it goes to
+`km_h3_todo_failed` with the error. The set-up of a rules change marks each
+step done in `km_h3_prep` together with the step itself, so one cut short (a
+crash, a restart) goes on with the next device instead of starting over; the
+start step, which moves the cursors, never runs twice in one set-up. The
+instances wait for the set-up's lock in a loop that logs, not in a silent
+blocking call.
+
 ### Parallel workers and instances
 
 Several workers and several ingestor instances may run against one database:

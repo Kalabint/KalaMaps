@@ -341,4 +341,30 @@ BEGIN
   RAISE NOTICE 'PASS T11: rules merged in over % steps, equal to a fresh ingest', steps;
 END $$;
 
+-- ── T13: a queue entry whose remake always fails holds nothing up: the others are made, it is
+--         retried alone after them and set aside after its third failure ──
+DO $$
+DECLARE steps int := 0;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo, km_h3_todo_failed;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  INSERT INTO km_h3_todo (cell9, hod) VALUES (1, -1);   -- not a cell: it fails every time, first in line
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT DISTINCT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg ON CONFLICT DO NOTHING;
+  LOOP
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM km_h3_todo) OR steps > 50;
+    PERFORM km_h3_todo_step(343);
+    steps := steps + 1;
+  END LOOP;
+  ASSERT NOT EXISTS (SELECT 1 FROM km_h3_todo),
+    format('T13 %s entries left after %s steps', (SELECT count(*) FROM km_h3_todo), steps);
+  ASSERT (SELECT count(*) FROM km_h3_todo_failed WHERE cell9 = 1 AND hod = -1) = 1,
+    'T13 the failing entry was not set aside';
+  ASSERT (SELECT count(*) FROM km_h3_todo_failed) = 1, 'T13 a good entry was set aside';
+  ASSERT EXISTS (SELECT 1 FROM km_h3_agg), 'T13 the good entries were not made';
+  RAISE NOTICE 'PASS T13: the failing entry set aside after % steps, the others made', steps;
+END $$;
+
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes
