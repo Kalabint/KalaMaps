@@ -114,7 +114,9 @@ s2 AS (SELECT sid, did, fixtime, geom, v, n_v, n_geom, EXTRACT(EPOCH FROM (n_ft-
        FROM seg WHERE n_ft IS NOT NULL)
 SELECT sid, did, fixtime, geom, v, n_v, dt, chord, ST_MakeLine(geom,n_geom),
        ((EXTRACT(ISODOW FROM fixtime)::int - 1) * 24 + EXTRACT(HOUR FROM fixtime)::int)::smallint,
-       CASE WHEN ST_Equals(geom,n_geom) THEN 0 ELSE ST_Azimuth(geom::geography,n_geom::geography) END,
+       -- 0 where the bearing is undefined: equal points, and points a float step apart, which
+       -- ST_Equals tells apart but the sphere does not (distance 0, azimuth NULL)
+       coalesce(ST_Azimuth(geom::geography, n_geom::geography), 0),
        CASE WHEN dt<=0 THEN 'skip'
             WHEN dt<=30 AND chord/dt*3.6>=5 AND chord/dt*3.6<=250 THEN 'move'
             WHEN chord/dt*3.6<5 THEN 'dwell' ELSE 'gap' END

@@ -367,4 +367,22 @@ BEGIN
   RAISE NOTICE 'PASS T13: the failing entry set aside after % steps, the others made', steps;
 END $$;
 
+-- ── T14: a dwell between two points a float step apart (the sphere sees no distance and no
+--         bearing) books into direction bin 0 instead of failing on a missing bin ──
+DO $$
+DECLARE r record;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2) VALUES
+    ('__test__', 900700001, 997, '2026-01-01 08:30:00', ST_SetSRID(ST_MakePoint(8.50150, 47.40010), 4326), 0, 0, 0, 0),
+    ('__test__', 900700002, 997, '2026-01-01 08:30:11',
+     ST_SetSRID(ST_MakePoint(8.50150 + 1e-15, 47.40010 + 1e-15), 4326), 0, 0, 0, 0);
+  SELECT * INTO r FROM km_h3_ingest_chunk('__test__', 997, 1000);
+  ASSERT NOT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin IS NULL), 'T14 a row without a direction bin';
+  ASSERT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin = 0 AND t = 11), 'T14 the dwell was not booked';
+  RAISE NOTICE 'PASS T14: a dwell without a bearing books into bin 0';
+END $$;
+
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes
