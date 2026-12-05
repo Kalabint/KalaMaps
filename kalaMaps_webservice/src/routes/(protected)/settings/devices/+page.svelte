@@ -379,7 +379,7 @@
 										><span class="material-icons">history</span></a
 									></td
 								>
-								<td class="cov-cell">
+								<td class="cov-cell" data-l="History">
 									<div class="seg" role="group" aria-label="History">
 										<button
 											type="button"
@@ -405,8 +405,10 @@
 										>
 									</div>
 								</td>
-								<td class="bf-cell"><BackfillBar {...p ?? { hasData: false }} /></td>
-								<td class="pol-cell">
+								<td class="bf-cell" data-l="Progress"
+									><BackfillBar {...p ?? { hasData: false }} /></td
+								>
+								<td class="pol-cell" data-l="Statistics">
 									{#if pendingOptOut[gateKey(d, 'h3')]}
 										<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
 											Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
@@ -663,12 +665,90 @@
 	}
 
 	@media (max-width: 1023px) {
-		/* tap targets ≥ ~34px; the table itself scrolls in its .tscroll wrapper */
+		/* tap targets ≥ ~34px */
 		.seg-btn {
 			padding: 0.55rem 0.7rem;
 		}
 		.undo-optout {
 			min-height: 34px;
+		}
+		/* Each device is a block, with no sideways scroll: name, number and identifier;
+		   the History choices across the width; progress and the Statistics switch. The
+		   column heads become small labels in each block; for an admin the Statistics head
+		   stays as a line of its own, since it carries the lock. */
+		.dtable,
+		.dtable thead,
+		.dtable tbody {
+			display: block;
+		}
+		.dtable thead:not(:has(.lockbtn)) {
+			display: none;
+		}
+		.dtable thead tr {
+			display: flex;
+			justify-content: flex-end;
+			background: var(--km-surface-sunk);
+		}
+		.dtable thead th:not(:last-child),
+		.dtable thead .gdef {
+			display: none;
+		}
+		.dtable thead th {
+			display: flex;
+			align-items: center;
+			gap: 0.4rem;
+		}
+		.dtable thead .lockbtn {
+			margin-top: 0;
+		}
+		.dtable tbody tr {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas: 'dev dev' 'cov cov' 'bf pol';
+			gap: 0.6rem 1rem;
+			padding: 0.75rem 0.875rem;
+			border-bottom: 1px solid var(--km-divider-soft);
+		}
+		.dtable tbody tr:last-child {
+			border-bottom: none;
+		}
+		.dtable tbody td {
+			display: block;
+			padding: 0;
+			border: 0;
+		}
+		.dtable tbody td:first-child {
+			grid-area: dev;
+			overflow-wrap: anywhere;
+		}
+		.dev-uid {
+			white-space: normal;
+		}
+		.cov-cell {
+			grid-area: cov;
+		}
+		.cov-cell .seg {
+			display: flex;
+		}
+		.cov-cell .seg-btn {
+			flex: 1 1 0;
+		}
+		.bf-cell {
+			grid-area: bf;
+		}
+		.pol-cell {
+			grid-area: pol;
+			text-align: right;
+		}
+		.dtable td[data-l]::before {
+			content: attr(data-l);
+			display: block;
+			margin-bottom: 0.3rem;
+			font-size: 9.5px;
+			font-weight: 700;
+			letter-spacing: 0.7px;
+			text-transform: uppercase;
+			color: var(--km-text-muted);
 		}
 	}
 </style>
