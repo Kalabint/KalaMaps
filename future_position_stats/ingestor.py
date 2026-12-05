@@ -19,6 +19,7 @@ is a read-time filter on the time-weighted tdigest now.
 Environment:
     POSTGRES_DB / USER / PASSWORD / HOST / PORT   (KM_DB overrides dbname)
     INGESTOR_CHUNK_SIZE   (default 50000)
+    INGESTOR_STALL_S      (default 900 — a chunk or queue batch this old shows as stalled)
     INGESTOR_SLEEP_S      (default 5 — sleep when all devices are caught up)
     INGESTOR_H3_MODE      (startup fallback; km_settings fuposta.h3_mode is live)
     INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
@@ -72,6 +73,8 @@ DB_CONFIG = {
 }
 
 CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
+# A chunk or queue batch running longer than this shows as stalled on the panel's Workers row.
+STALL_S = float(os.environ.get("INGESTOR_STALL_S", 900))
 SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
 RECONNECT_BASE_S = float(os.environ.get("INGESTOR_RECONNECT_BASE_S", 5))
 RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
@@ -274,7 +277,7 @@ def get_cursors(conn, worker_name: str = WORKER_NAME) -> dict:
     return out
 
 
-def heartbeat(conn, enabled_count: int, mode: str):
+def heartbeat(conn, enabled_count: int, mode: str, busy: dict):
     """Liveness beacon to km_workers (LIVENESS only; data-lag is derived webservice-side).
     Best-effort: a not-yet-bootstrapped km_workers must not kill the ingestor."""
     try:
@@ -293,6 +296,7 @@ def heartbeat(conn, enabled_count: int, mode: str):
                             "h3_enabled_devices": enabled_count,
                             "h3_mode": mode,
                             "engine": "v2 line-hex (km_pruned)",
+                            **busy,
                         }
                     ),
                 ),
@@ -878,12 +882,14 @@ def main():
     # connection and commits its own chunk + cursor advance inside the SQL function. Only
     # this thread mutates cursors/counters/due.
     inflight: dict = {}  # future -> (server_id, device_id)
+    started: dict = {}  # future -> time.monotonic() at submit, for the Workers row
     due: dict = {}  # key -> time.monotonic() when it may be submitted again (absent = now)
 
     def handle(fut):
         """Fold one finished task into cursors/counters and set the device's next due time."""
         nonlocal chunks_done, rows_seen
         key = inflight.pop(fut)
+        started.pop(fut, None)
         r = fut.result()
         did_work = False
         if key in QUEUE_KEYS:
@@ -949,7 +955,18 @@ def main():
                 # merge whose queue is empty is done.
                 check_changes(conn, check, devices, time.monotonic() + RECOMPUTE_BUDGET_S)
                 finish_rolling(conn)
-                heartbeat(conn, len(devices), current_mode)
+                now_m = time.monotonic()
+                heartbeat(
+                    conn,
+                    len(devices),
+                    current_mode,
+                    {
+                        "busy": len(started),
+                        "slots": WORKERS + QUEUE_WORKERS,
+                        "oldest_s": round(max((now_m - t for t in started.values()), default=0)),
+                        "stall_s": STALL_S,
+                    },
+                )
                 last_maint = time.monotonic()
 
             now = time.monotonic()
@@ -957,9 +974,11 @@ def main():
             for key in devices + QUEUE_KEYS:
                 if key not in busy and due.get(key, 0.0) <= now:
                     if key in QUEUE_KEYS:
-                        inflight[pool.submit(queue_task, current_mode)] = key
+                        fut = pool.submit(queue_task, current_mode)
                     else:
-                        inflight[pool.submit(device_task, key[0], key[1], current_mode)] = key
+                        fut = pool.submit(device_task, key[0], key[1], current_mode)
+                    inflight[fut] = key
+                    started[fut] = time.monotonic()
 
             if inflight:
                 done, _ = wait(list(inflight), timeout=1.0, return_when=FIRST_COMPLETED)

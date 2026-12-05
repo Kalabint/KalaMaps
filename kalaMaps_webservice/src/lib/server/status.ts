@@ -426,12 +426,36 @@ async function connectionHealth(): Promise<PipelineStatus['connections']> {
 }
 
 /** Everything the pipeline panel shows, in one read: counts only, no names. */
+/** The statistics' cell queue: the rules note on km_h3_agg ('rules N', 'rules N rolling',
+ *  'rules N preparing'), the cells waiting and those set aside after failing. Nulls while
+ *  the ingestor's tables are missing (a fresh volume, an older ingestor). */
+async function h3Queue(): Promise<PipelineStatus['h3']> {
+	try {
+		const r = await kmQuery<{ note: string | null; queue: string; failed: string }>(
+			`SELECT obj_description('km_h3_agg'::regclass) AS note,
+			        (SELECT count(*) FROM km_h3_todo) AS queue,
+			        (SELECT count(*) FROM km_h3_todo_failed) AS failed`
+		);
+		const row = r.rows[0];
+		const m = /^rules (\S+)(?: (rolling|preparing))?$/.exec(row?.note ?? '');
+		return {
+			rules: m ? m[1] : null,
+			state: m ? ((m[2] as 'rolling' | 'preparing' | undefined) ?? 'done') : null,
+			queue: Number(row.queue),
+			failed: Number(row.failed)
+		};
+	} catch {
+		return { rules: null, state: null, queue: null, failed: null };
+	}
+}
+
 export async function pipelineStatus(): Promise<PipelineStatus> {
-	const [workers, tables, connections, progress] = await Promise.all([
+	const [workers, tables, connections, progress, h3] = await Promise.all([
 		workerStatus(),
 		tableStatus(),
 		connectionHealth(),
-		backfillProgress()
+		backfillProgress(),
+		h3Queue()
 	]);
 	const active = progress.devices.filter((d) => !d.disabled);
 	return {
@@ -447,7 +471,8 @@ export async function pipelineStatus(): Promise<PipelineStatus> {
 			prunedFrac: progress.aggregate.prunedFrac,
 			h3Enabled: active.filter((d) => d.h3 !== 'off').length,
 			h3Behind: active.filter((d) => d.h3 === 'behind').length
-		}
+		},
+		h3
 	};
 }
 

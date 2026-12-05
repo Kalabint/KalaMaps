@@ -28,7 +28,7 @@
 		if (document.hidden) return;
 		try {
 			const s: PipelineStatus = await fetch('/api/status/pipeline').then((r) => r.json());
-			samples = pushSample(samples, s.tables, Date.now());
+			samples = pushSample(samples, s.tables, Date.now(), s.h3?.queue ?? null);
 			status = s;
 		} catch {
 			/* keep the last-known status on a transient fetch error */

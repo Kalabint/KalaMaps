@@ -181,6 +181,21 @@ _evicted = {}  # (server_id, device) -> (AsyncResult, evicted_monotonic) — see
 _last_served = {}  # (server_id, device) -> last dispatch monotonic (cross-pass rotation)
 
 
+def _busy():
+    """Busy slots for the heartbeat: how many units run, of how many slots, the oldest's age
+    and the limit after which it counts as stalled (the panel's "Workers" row). An evicted
+    unit still holds its slot; its age counts from its dispatch."""
+    now = time.monotonic()
+    ages = [now - t0 for _, t0 in _in_flight.values()]
+    ages += [now - t0 + SLICE_STALL_S for _, t0 in _evicted.values()]
+    return {
+        "busy": len(ages),
+        "slots": PARALLELISM,
+        "oldest_s": round(max(ages, default=0)),
+        "stall_s": SLICE_STALL_S,
+    }
+
+
 def _reap_evicted():
     """Tombstones for stall-evicted slices. Eviction frees the dispatch slot, it does NOT
     stop the worker — re-dispatching the device would race two prune_bands on the same
@@ -1480,6 +1495,7 @@ def main():
                         "tick_s": settings["tick_s"],
                         "enabled": settings["enabled"],
                         "current_job": current_job,
+                        **_busy(),
                         # how far behind the input cache its newest point may be: a point
                         # kept at least every keepalive_s, holdback_s after the fix at the
                         # earliest (the status panel's "Newest" judges by these)

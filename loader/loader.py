@@ -1228,6 +1228,21 @@ _evicted = {}  # (server_id, device) -> (AsyncResult, evicted_monotonic) — see
 _last_served = {}  # (server_id, device) -> last dispatch monotonic (cross-pass rotation)
 
 
+def _busy():
+    """Busy slots for the heartbeat: how many units run, of how many slots, the oldest's age
+    and the limit after which it counts as stalled (the panel's "Workers" row). An evicted
+    unit still holds its slot; its age counts from its dispatch."""
+    now = time.monotonic()
+    ages = [now - v[3] for v in _in_flight.values()]
+    ages += [now - t0 + CHUNK_STALL_S for _, t0 in _evicted.values()]
+    return {
+        "busy": len(ages),
+        "slots": LOADER_WORKERS,
+        "oldest_s": round(max(ages, default=0)),
+        "stall_s": CHUNK_STALL_S,
+    }
+
+
 def _reap_evicted():
     """Tombstones for stall-evicted chunks. Eviction frees the dispatch slot, it does NOT
     stop the worker — re-dispatching the device would put two workers on one cursor
@@ -1793,6 +1808,7 @@ def main():
                         "tick_s": settings["tick_s"],
                         "sources": len(srcs),
                         "current_job": job[0] if job else None,
+                        **_busy(),
                     },
                 )
 

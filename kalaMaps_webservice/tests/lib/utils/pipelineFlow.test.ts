@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	buildFlow,
+	drainRate,
 	linkState,
 	pushSample,
 	writeRate,
@@ -99,6 +100,7 @@ describe('buildFlow', () => {
 			'History: 100% loaded',
 			'Remaining: none',
 			'Devices: 5',
+			'Workers: —',
 			': ',
 			': '
 		]);
@@ -114,6 +116,7 @@ describe('buildFlow', () => {
 			'·',
 			'Remaining',
 			'Devices',
+			'Workers',
 			'Detail',
 			'·'
 		]);
@@ -231,5 +234,52 @@ describe('Newest lag', () => {
 	it('does not judge the H3 database while a device with data is not in the statistics', () => {
 		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 1, withData: 3 } }, []);
 		expect(flow[3].rows.find((x) => x.label === 'Newest')!.title).toBeUndefined();
+	});
+});
+
+describe('Workers and Remaking rows', () => {
+	const row = (rows: { label: string; value: string; tone?: string }[], label: string) =>
+		rows.find((r) => r.label === label);
+	const withDetail = (detail: Record<string, unknown>): PipelineStatus => ({
+		...status,
+		workers: status.workers.map((w) =>
+			w.name === 'pruner' ? { ...w, detail: { ...w.detail, ...detail } } : w
+		)
+	});
+
+	it('shows busy slots, and a unit past the stall limit in the warning colour', () => {
+		let flow = buildFlow(withDetail({ busy: 3, slots: 10, oldest_s: 120, stall_s: 1800 }), []);
+		expect(row(flow[2].rows, 'Workers')?.value).toBe('3 of 10 busy');
+		expect(row(flow[2].rows, 'Workers')?.tone).toBeUndefined();
+		flow = buildFlow(withDetail({ busy: 3, slots: 10, oldest_s: 2400, stall_s: 1800 }), []);
+		expect(row(flow[2].rows, 'Workers')).toMatchObject({
+			value: '3 of 10 busy, one for 40 min',
+			tone: 'warn'
+		});
+	});
+
+	it('shows a rules merge with the cells left and the time left at the current pace', () => {
+		const h3 = { rules: '2', state: 'rolling' as const, queue: 6000, failed: 0 };
+		let samples = pushSample([], status.tables, 0, 7200);
+		samples = pushSample(samples, status.tables, 60_000, 6000);
+		expect(drainRate(samples)).toBe(20);
+		const flow = buildFlow({ ...status, h3 }, samples);
+		expect(row(flow[3].rows, 'Remaking')).toMatchObject({
+			value: `rules 2: ${n(6000)} cells left, about 5 min`,
+			tone: 'warn'
+		});
+	});
+
+	it('marks cells set aside after failing, and is empty with nothing to do', () => {
+		const flow = buildFlow(
+			{ ...status, h3: { rules: '2', state: 'done', queue: 0, failed: 2 } },
+			[]
+		);
+		expect(row(flow[3].rows, 'Remaking')).toMatchObject({
+			value: '0 cells left, 2 set aside',
+			tone: 'off'
+		});
+		const idle = buildFlow({ ...status, h3: { rules: '2', state: 'done', queue: 0, failed: 0 } }, []);
+		expect(row(idle[3].rows, 'Remaking')).toBeUndefined();
 	});
 });

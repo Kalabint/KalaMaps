@@ -36,6 +36,13 @@ export interface PipelineStatus {
 		h3Enabled: number;
 		h3Behind: number;
 	};
+	/** The statistics' cell queue and the rules it is remaking with (nulls: unknown). */
+	h3?: {
+		rules: string | null;
+		state: 'done' | 'rolling' | 'preparing' | null;
+		queue: number | null;
+		failed: number | null;
+	};
 }
 
 export type FlowState = 'ok' | 'warn' | 'off';
@@ -73,15 +80,33 @@ export interface FlowStation {
 export interface FlowSample {
 	t: number;
 	written: Record<string, number>;
+	/** Cells in the statistics' queue at the sample. */
+	queue?: number | null;
 }
 /** The rate is taken over this window, so one busy tick does not jump it about. */
 export const RATE_WINDOW_MS = 60_000;
 
 /** Adds the tables' write counters as a sample and drops those older than the window. */
-export function pushSample(samples: FlowSample[], tables: FlowTable[], now: number): FlowSample[] {
+export function pushSample(
+	samples: FlowSample[],
+	tables: FlowTable[],
+	now: number,
+	queue: number | null = null
+): FlowSample[] {
 	const written: Record<string, number> = {};
 	for (const t of tables) if (t.written !== null) written[t.name] = t.written;
-	return [...samples.filter((s) => now - s.t <= RATE_WINDOW_MS), { t: now, written }];
+	return [...samples.filter((s) => now - s.t <= RATE_WINDOW_MS), { t: now, written, queue }];
+}
+
+/** Queue cells done per second over the samples; null until two samples tell, or while it grows. */
+export function drainRate(samples: FlowSample[]): number | null {
+	const known = samples.filter((s) => s.queue != null);
+	if (known.length < 2) return null;
+	const first = known[0];
+	const last = known[known.length - 1];
+	const done = first.queue! - last.queue!;
+	if (done <= 0 || last.t <= first.t) return null;
+	return (done / (last.t - first.t)) * 1000;
 }
 
 /** Rows written per minute to `table` over the samples; null until two samples tell. */
@@ -177,6 +202,55 @@ function span(s: number): string {
 	return `${Math.round(min / 1440)} d`;
 }
 
+/**
+ * The Workers row: busy slots of all, from the heartbeat. Once the oldest unit runs past the
+ * worker's own stall limit it shows how long, in the warning colour: a hang does not stop
+ * the heartbeat, so this is where it shows.
+ */
+function workersRow(w: FlowWorker | null): FlowRow {
+	const busy = reported(w, 'busy');
+	const slots = reported(w, 'slots');
+	if (busy === null || slots === null) return { label: 'Workers', value: '—' };
+	const row: FlowRow = { label: 'Workers', value: `${busy} of ${slots} busy` };
+	const oldest = reported(w, 'oldest_s');
+	const stall = reported(w, 'stall_s');
+	if (oldest !== null && stall !== null) {
+		row.title = `A unit running over ${span(stall)} counts as stalled.`;
+		if (oldest > stall) {
+			row.value += `, one for ${span(oldest)}`;
+			row.tone = 'warn';
+		}
+	}
+	return row;
+}
+
+/**
+ * The statistics' Remaking row: a rules change being set up or merged in, cell by cell, with
+ * the cells left and the time left at the current pace; ordinary queue work as a count;
+ * cells set aside after failing, in the error colour. Empty when there is nothing to do.
+ */
+function remakingRow(h3: PipelineStatus['h3'], rate: number | null): FlowRow | null {
+	if (!h3 || h3.queue === null) return null;
+	const left = `${count(h3.queue)} cells left`;
+	const eta = rate ? `, about ${span(h3.queue / rate)}` : '';
+	const aside = h3.failed ? `, ${count(h3.failed)} set aside` : '';
+	const tone: FlowState | undefined = h3.failed ? 'off' : undefined;
+	if (h3.state === 'preparing')
+		return {
+			label: 'Remaking',
+			value: `setting up rules ${h3.rules}${aside}`,
+			tone: tone ?? 'warn'
+		};
+	if (h3.state === 'rolling')
+		return {
+			label: 'Remaking',
+			value: `rules ${h3.rules}: ${left}${eta}${aside}`,
+			tone: tone ?? 'warn'
+		};
+	if (h3.queue > 0 || h3.failed) return { label: 'Remaking', value: `${left}${eta}${aside}`, tone };
+	return null;
+}
+
 /** Seconds a worker reports in its heartbeat; null when it does not report it. */
 function reported(w: FlowWorker | null, key: string): number | null {
 	const v = Number(w?.detail[key]);
@@ -239,6 +313,7 @@ function station(s: Stage): FlowStation {
 			s.history ?? EMPTY,
 			s.remaining,
 			{ label: 'Devices', value: String(s.devices) },
+			workersRow(s.worker),
 			s.detail !== undefined ? { label: 'Detail', value: s.detail } : EMPTY,
 			busy ? { label: 'Job', value: `#${job}` } : EMPTY
 		],
@@ -344,7 +419,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
 			lag: h3Lag,
-			history: null,
+			history: remakingRow(status.h3, drainRate(samples)),
 			remaining:
 				d.h3Behind > 0
 					? { label: 'Remaining', value: devices(d.h3Behind), tone: 'warn' }
