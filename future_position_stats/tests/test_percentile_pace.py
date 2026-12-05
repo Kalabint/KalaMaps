@@ -50,7 +50,9 @@ def _pool_field(rows, hour=8):
     lat, lon = 46.948, 7.4474
     cell = int(h3.latlng_to_cell(lat, lon, 12), 16)
     F._dcache.clear()
-    F._dcache[cell] = (time.monotonic() + 600, rows)
+    # synthetic bins 30 deg wide, centred on 15 + 30i: the pooling is under test, not the geometry
+    bins = [(i, 30.0 * i + 15.0, 30.0) for i in range(12)]
+    F._dcache[cell] = (time.monotonic() + 600, rows, bins)
     return f, lat, lon
 
 
@@ -270,7 +272,8 @@ def test_ladder_from_db_is_nine_non_decreasing_values(db):  # noqa: F811
     field.prefetch_deciles([cell])
     assert len(F._dcache[cell][1]) >= 1
     lat, lon = h3.cell_to_latlng(h3.int_to_str(cell))
-    lad = field.ladder(lat, lon, dirbin * 30.0 + 15.0)
+    centre = dict((b, c) for b, c, _w in F._dcache[cell][2])[dirbin]
+    lad = field.ladder(lat, lon, centre)
     assert lad is not None and len(lad) == 9
     assert all(b >= a - 1e-9 for a, b in zip(lad, lad[1:]))
     F._dcache.clear()

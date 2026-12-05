@@ -93,8 +93,9 @@ def db():
 
 
 def _rows(cur, sql, params):
+    """The eight sums per (cell, bin); the tile query adds the bin's centre after them."""
     cur.execute(sql, params)
-    return {(int(r[0]), int(r[1])): [float(x or 0) for x in r[2:]] for r in cur.fetchall()}
+    return {(int(r[0]), int(r[1])): [float(x or 0) for x in r[2:10]] for r in cur.fetchall()}
 
 
 def test_range_query_returns_the_hour_index_rows(db):

@@ -40,12 +40,14 @@ BEGIN
   END LOOP;
 
   TRUNCATE km_h3_agg_by_dir;
+  -- a bin id is local to its cell: each goes to the parent's bin that holds its centre
+  -- (km_dir_parent_bins, ingestor.sql)
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
-  SELECT 10::smallint, direction_bin,
-         h3_cell_to_parent(h3_index::h3index, 10)::bigint,
-         sum(n), sum(t), sum(sum_speed)
-  FROM km_h3_agg
-  GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10);
+  SELECT 10::smallint, m.parent_bin, m.parent, sum(a.n), sum(a.t), sum(a.sum_speed)
+  FROM km_h3_agg a
+  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM km_h3_agg), 10) m
+    ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
+  GROUP BY m.parent_bin, m.parent;
 END $$;
 
 -- One-shot full build:  SELECT km_h3_build_prerolls();

@@ -1,6 +1,7 @@
 import time
 from datetime import datetime
 
+import dir_bins
 import h3
 import h3_utils
 from db import get_conn
@@ -12,7 +13,8 @@ from stats import (
     H3_RES,
     TIER_LABELS,
     _params_mode_a,
-    _params_mode_bc,
+    _params_mode_b,
+    _params_mode_c,
     derive_stats,
     get_mode,
     sql_mode_a,
@@ -48,14 +50,10 @@ def query():
         cur = conn.cursor()
         try:
             if detail == "full":
-                bin_bearings = h3_utils.cell_bin_centers(cell_str)
-                nearest_bin = None
-                if course is not None:
-                    nearest_bin = min(
-                        range(12), key=lambda i: h3_utils.circ_diff(course, bin_bearings[i])
-                    )
+                bins = dir_bins.fetch(cur, [cell_str]).get(cell_str, [])
+                nearest_bin = dir_bins.nearest(course, bins)[0] if course is not None else None
 
-                cur.execute(sql_c, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+                cur.execute(sql_c, _params_mode_c(h3_int, nbr_ints, time_bin, current_hour))
                 rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
                 db_ms = (time.time() - t_db) * 1000
 
@@ -65,7 +63,7 @@ def query():
                 best_tier = min(r["tier"] for r in rows)
                 data_by_bin = {r["direction_bin"]: r for r in rows}
                 bins_out = []
-                for i, brg in enumerate(bin_bearings):
+                for i, brg, _width in bins:
                     if i not in data_by_bin:
                         continue
                     r = data_by_bin[i]
@@ -88,16 +86,15 @@ def query():
                 )
 
             if course is not None:
-                bin_bearings = h3_utils.cell_bin_centers(cell_str)
-                cur_a, cur_b = h3_utils.bin_pair(course, bin_bearings)
-                bin_bearing = bin_bearings[cur_a]
-
                 nxt_str = h3_utils.next_cell(cell_str, course)
                 nxt_int = int(nxt_str, 16)
                 nxt_nbrs = h3_utils.neighbor_ints(nxt_str)
-                nxt_bins = h3_utils.cell_bin_centers(nxt_str)
-                nxt_a, nxt_b = h3_utils.bin_pair(course, nxt_bins)
-                nxt_bearing = nxt_bins[nxt_a]
+                # each cell's pair from its own bins: an id means a direction only in its cell
+                bins = dir_bins.fetch(cur, [cell_str, nxt_str])
+                cur_a, cur_b = dir_bins.pair(course, bins[cell_str])
+                bin_bearing = dict((b, c) for b, c, _w in bins[cell_str])[cur_a]
+                nxt_a, nxt_b = dir_bins.pair(course, bins[nxt_str])
+                nxt_bearing = dict((b, c) for b, c, _w in bins[nxt_str])[nxt_a]
 
                 params = _params_mode_a(
                     h3_int,
@@ -138,7 +135,7 @@ def query():
                     }
                 )
 
-            cur.execute(sql_b, _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour))
+            cur.execute(sql_b, _params_mode_b(h3_int, nbr_ints, time_bin, current_hour))
             row = cur.fetchone()
             db_ms = (time.time() - t_db) * 1000
 

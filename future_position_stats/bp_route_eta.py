@@ -1,5 +1,6 @@
 import math
 
+import dir_bins
 import h3
 import h3_utils
 from db import get_conn
@@ -111,37 +112,36 @@ def route_eta():
             seg_cell_full.append(None)
             continue
         b = h3_utils.bearing(lat1, lon1, lat2, lon2)
-        cell_str = h3.latlng_to_cell(lat1, lon1, H3_RES)
-        centers = h3_utils.cell_bin_centers(cell_str)
-        dbin_a, dbin_b = h3_utils.bin_pair(b, centers)
-        cell_int = int(cell_str, 16)
+        cell_int = int(h3.latlng_to_cell(lat1, lon1, H3_RES), 16)
         seg_cell_full.append(cell_int)
-        segments.append((cell_int, dbin_a, dbin_b, d))
+        segments.append((cell_int, b, d))
 
     if not segments:
         return jsonify({"error": "Route too short"}), 400
 
     ordered_cells: list[int] = []
-    cell_dbin: dict[int, tuple] = {}
+    cell_bearing: dict[int, float] = {}
     cell_dist: dict[int, float] = {}
-    seen: set[int] = set()
 
-    for cell_int, dbin_a, dbin_b, dist_m in segments:
-        if cell_int not in seen:
+    for cell_int, b, dist_m in segments:
+        if cell_int not in cell_bearing:
             ordered_cells.append(cell_int)
-            cell_dbin[cell_int] = (dbin_a, dbin_b)
-            seen.add(cell_int)
+            cell_bearing[cell_int] = b
         cell_dist[cell_int] = cell_dist.get(cell_int, 0.0) + dist_m
 
     total_cells = len(ordered_cells)
-    values_str = ",\n    ".join(
-        f"({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)"
-        for c in ordered_cells
-    )
-
     with get_conn() as conn:
         cur = conn.cursor()
         try:
+            # each cell's pair from its own bins: an id means a direction only in its cell
+            bins = dir_bins.fetch(cur, [h3.int_to_str(c) for c in ordered_cells])
+            cell_dbin = {
+                c: dir_bins.pair(cell_bearing[c], bins[h3.int_to_str(c)]) for c in ordered_cells
+            }
+            values_str = ",\n    ".join(
+                f"({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)"
+                for c in ordered_cells
+            )
             cur.execute(SQL_ROUTE_ETA.format(values=values_str, n_floor=N_FLOOR))
             db_rows = cur.fetchall()
         finally:

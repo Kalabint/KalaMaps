@@ -22,17 +22,20 @@ does. One query returns both an all-hours directional vector (dense, for steerin
 hour-windowed speed (time-aware, for pace), so widening the steering field costs nothing in
 time-awareness.
 
-direction_bin here is the INGESTOR's definition -- floor(degrees(ST_Azimuth)/30) % 12, i.e. a
-30 deg sector of the bearing between consecutive fixes, NOT the device-reported `course` column
-(about 22% of moving fixes report course=0 as a default) and NOT the H3-aligned bin geometry in
-h3_utils. Bin i therefore covers bearings [30i, 30i+30) and is centred on 30i+15.
+direction_bin is the statistics' bin (km_dir_bins, dir_bins.py): a sector of the bearing between
+consecutive fixes, NOT the device-reported `course` column (about 22% of moving fixes report
+course=0 as a default). The bins come from each cell's own geometry and an id names a direction
+only within its cell, so sectors are chosen per cell by the bins' centres, which the tile rows
+carry.
 """
 
 import math
 import threading
 import time
 
+import dir_bins
 import h3
+from h3_utils import circ_diff
 from path_integrator import QMIN_N
 
 # The comment column is the point here: this block is read down, not across.
@@ -47,6 +50,7 @@ MAX_S_PER_FIX = 2.0    # t/n above this means the cell's speed is standing time,
 # fmt: on
 
 _SQL = """
+WITH g AS (
 SELECT h3_index,
        direction_bin,
        sum(n)::bigint                                        AS n_all,
@@ -60,6 +64,11 @@ SELECT h3_index,
 FROM km_h3_agg
 WHERE {ranges}
 GROUP BY h3_index, direction_bin
+),
+-- each cell's bin centres, worked out once per cell
+b AS MATERIALIZED (SELECT c.h3_index, x.bin, x.centre
+                     FROM (SELECT DISTINCT h3_index FROM g) c, LATERAL km_dir_bins(c.h3_index::h3index) x)
+SELECT g.*, b.centre FROM g JOIN b ON b.h3_index = g.h3_index AND b.bin = g.direction_bin
 """
 
 # Speed deciles per (cell, direction_bin, hour) from the table's own time-weighted speed t-digests.
@@ -103,16 +112,6 @@ _cache = {}  # (tile_int, hour) -> (expires_at, {(cell,dir): row})
 _dcache = {}  # cell_int -> (expires_at, {(direction, hour): (n, deciles)}); {} = cell has no rows
 
 
-def _sectors(heading, half_width):
-    """Bin indices whose 30 deg sector centre lies within half_width of heading."""
-    out = []
-    for s in range(12):
-        d = abs(heading - (s * 30.0 + 15.0)) % 360
-        if min(d, 360 - d) <= half_width:
-            out.append(s)
-    return out
-
-
 def _dwell_speed(n_all, t_all, ss_all, n_h, t_h, ss_h):
     """Dwell-weighted mean km/h, or None when the pace on offer is not travel.
 
@@ -153,8 +152,20 @@ class H3FlowField:
         self.hour = hour
         self.hw_hours = [(hour - 1) % 24, hour, (hour + 1) % 24]
         self.loaded = set()
-        self.rows = {}
+        self.rows = {}  # (cell, bin) -> (n_all, t_all, ss_all, sum_cos, sum_sin, n_h, t_h, ss_h, centre)
+        self.centres = {}  # cell -> {bin: centre} of the bins it has rows in
         self.tiles_loaded = 0
+
+    def _add(self, rows):
+        self.rows.update(rows)
+        for (cell, b), rec in rows.items():
+            self.centres.setdefault(cell, {})[b] = rec[8]
+
+    def _sectors(self, cell, heading, half_width):
+        """The cell's bins (with rows) whose centre lies within half_width of heading."""
+        return [
+            b for b, c in self.centres.get(cell, {}).items() if circ_diff(heading, c) <= half_width
+        ]
 
     def prefetch_deciles(self, cells):
         """Load the decile rows of res-12 cells (ints) not yet cached, in one query."""
@@ -167,27 +178,30 @@ class H3FlowField:
         got = {c: {} for c in todo}
         for r in self.cur.fetchall():
             got[int(r[0])][(int(r[1]), int(r[2]))] = (int(r[3]), [float(x) for x in r[4]])
+        bins = dir_bins.fetch(self.cur, [h3.int_to_str(c) for c in todo])
         exp = time.monotonic() + TTL_S
         with _lock:
             if len(_dcache) > MAX_CELLS:
                 _dcache.clear()
             for c, rows in got.items():
-                _dcache[c] = (exp, rows)
+                _dcache[c] = (exp, rows, bins.get(h3.int_to_str(c), []))
 
     def ladder(self, lat, lon, heading):
         """Nine speed deciles (q10..q90, km/h) for the cell, heading and this UTC hour, or None.
 
         Rows are pooled weighted by passes n, widening until QMIN_N passes: the hour alone, then
         hour-1..hour+1, then all hours; within each, the heading's sector alone, then with its two
-        neighbours. The pool is the n-weighted average of the rows' deciles.
+        neighbours in the cell's own bins. The pool is the n-weighted average of the rows' deciles.
         """
         cell = int(h3.latlng_to_cell(lat, lon, CELL_RES), 16)
         self.prefetch_deciles([cell])
         # another request's thread may have cleared the cache since the prefetch
-        rows = _dcache.get(cell, (0.0, {}))[1]
-        s = int(heading // 30) % 12
+        _exp, rows, bins = _dcache.get(cell, (0.0, {}, []))
+        if not bins:
+            return None
+        s = dir_bins.nearest(heading, bins)[0]
         for hrs in ((self.hour,), tuple(self.hw_hours), tuple(range(24))):
-            for secs in ((s,), (s, (s - 1) % 12, (s + 1) % 12)):
+            for secs in ((s,), (s, *dir_bins.neighbours(s, bins))):
                 pool = [rows[(x, h)] for x in secs for h in hrs if (x, h) in rows]
                 tot = sum(r[0] for r in pool)
                 if tot >= QMIN_N:
@@ -203,7 +217,7 @@ class H3FlowField:
         with _lock:
             hit = _cache.get(key)
             if hit and hit[0] > now:
-                self.rows.update(hit[1])
+                self._add(hit[1])
                 self.loaded.add(tile)
                 return
 
@@ -215,7 +229,7 @@ class H3FlowField:
             for t in disk:
                 hit = _cache.get((t, self.hour))
                 if hit and hit[0] > now:
-                    self.rows.update(hit[1])
+                    self._add(hit[1])
                 else:
                     missing.append(t)
         sql, params = _tile_sql(missing)
@@ -241,7 +255,7 @@ class H3FlowField:
                 # empty tiles are cached too: that is what stops an off-network probe re-querying
                 _cache[(t, self.hour)] = (exp, rows)
         self.loaded.update(disk)
-        self.rows.update(got)
+        self._add(got)
 
     def _agg(self, lat, lon, heading, half_width):
         cs = h3.latlng_to_cell(lat, lon, 12)
@@ -249,10 +263,8 @@ class H3FlowField:
         cell = int(cs, 16)
         n_all = t_all = ss_all = sc = sn = 0.0
         n_h = t_h = ss_h = 0.0
-        for s in _sectors(heading, half_width):
-            r = self.rows.get((cell, s))
-            if r is None:
-                continue
+        for s in self._sectors(cell, heading, half_width):
+            r = self.rows[(cell, s)]
             n_all += r[0] or 0
             t_all += r[1] or 0.0
             ss_all += r[2] or 0.0
@@ -279,11 +291,8 @@ class H3FlowField:
         self._ensure(cs)
         cell = int(cs, 16)
         out = []
-        for s in _sectors(bearing, half_width):
-            r = self.rows.get((cell, s))
-            if r is None:
-                continue
-            n_all, t_all, ss_all, sc, sn, n_h, t_h, ss_h = r
+        for s in self._sectors(cell, bearing, half_width):
+            n_all, t_all, ss_all, sc, sn, n_h, t_h, ss_h, _centre = self.rows[(cell, s)]
             n_all = n_all or 0
             t_all = t_all or 0.0
             if n_all <= 0 or t_all <= 0:

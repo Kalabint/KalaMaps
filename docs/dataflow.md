@@ -133,7 +133,6 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 | `resolution` | from zoom | H3 resolution, clamped 2–12 (`src/lib/server/h3Resolution.ts`: z<2→2, z<4→4, z<7→6, z<10→8, z<13→10, else 12) |
 | `collapse` | `none` | Time aggregation: `none` (hour-of-week, heavy only), `day` (hour-of-day), `all` |
 | `time_bin` | current hour-of-week | 0–167 (`none`) or 0–23 (`day`) |
-| `direction_bin` | null | Filter to a 30° direction slice (0–11) |
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |
 | `accel_thresh` | 2.5 | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares |
 
@@ -141,13 +140,14 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 
 **Data source selection:**
 
-| collapse | direction_bin | resolution | Source |
-|----------|---------------|------------|--------|
-| `all` | null | 2/4/6/8/10 | `km_h3_agg_all` (res ≤ 6: cell-centre-in-bbox filter, robust at world zoom; res 8/10: viewport-cell PK match) |
-| `all` | set | 10 | `km_h3_agg_by_dir` (stores no digests → p10/p50/p90 come back null) |
-| `all` | otherwise | 12 or non-pre-rolled | query-time parent rollup of `km_h3_agg` |
-| `day` | any | any | `km_h3_agg` with the hour filter (expression indexes cover res 8/10) |
-| `none` (heavy) | any | any | `km_h3_stats` with the `time_bin` filter |
+All directions together: a direction bin id names a direction only within its own cell (see the bin semantics below), so there is no map-wide filter by bin.
+
+| collapse | resolution | Source |
+|----------|------------|--------|
+| `all` | 2/4/6/8/10 | `km_h3_agg_all` (res ≤ 6: cell-centre-in-bbox filter, robust at world zoom; res 8/10: viewport-cell PK match) |
+| `all` | 12 or non-pre-rolled | query-time parent rollup of `km_h3_agg` |
+| `day` | any | `km_h3_agg` with the hour filter (expression indexes cover res 8/10) |
+| `none` (heavy) | any | `km_h3_stats` with the `time_bin` filter |
 
 Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes (this was a tile statement-timeout).
 
@@ -157,9 +157,9 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 ## H3 Cell Directions Endpoint
 
-**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12`, all 12 direction bins for ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
+**Path:** `GET /api/h3-cell-dir?h3=<hex>&resolution=10|12`, the direction bins of ONE cell; backs the Traffic-map cell inspector's windrose. Same auth model as H3 cells.
 
-Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`); other resolutions 400. Response: `[{direction_bin, n, t, mean_speed}]` (time-weighted km/h; bins with no data are absent). The bin bearings are NOT uniform 30°, the client re-derives the ingestor's per-cell 6-edge + 6-vertex scheme (`cellBinCenters` in `src/lib/components/stats/cellInspector.ts`, a port of `h3_utils.cell_bin_centers` pinned against Python reference values in its test) and width-normalizes dwell before drawing petals. `max-age=300`.
+Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_h3_agg`, summed over `hour_of_day`); other resolutions 400. Response: `[{direction_bin, n, t, mean_speed, centre, lo, width}]` in compass order (time-weighted km/h; bins with no data are absent): each bin with its centre, start and width in degrees from the cell's own geometry (`km_dir_bins`). The windrose draws each petal over its bin and sizes it by dwell per degree (`t / width`), since bins differ in width. 503 while fuposta has not created `km_dir_bins`. `max-age=300`.
 
 ---
 
@@ -175,7 +175,7 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 - Dijkstra flood fill on H3 resolution-10 cells (cap 100 000 cells). One cell is popped and finalised per iteration; on a frontier cache miss the speed lookups for the neighbours of the next `_PREFETCH_HORIZON` (200) heap entries are warmed in the same round trip. Peeking amortises the query the way a batch would without breaking Dijkstra's invariant: the earlier code popped 200 cells *before* expanding any of them, which finalised cells 2..200 at costs no cheaper neighbour had relaxed yet and returned 59-70% less area with times inflated by a median of 11 to 19 min on a 30-60 min budget ([benchmark](design/reachability-flood-bench.html))
 - Speed per cell from `km_h3_agg_all` at `resolution = 10` (gate `n ≥ 5`): `speed = sum_speed / t`, `cv² = m2·t / sum_speed²` (`speed_lookup.py`)
-- Directional refinement from `km_h3_agg_by_dir` at resolution 10 (gate `n ≥ 3` per bin): the primary + secondary bearing bins are combined time-weighted (Σ`sum_speed` / Σ`t`) to handle courses near bin boundaries. The query pins all twelve `direction_bin` values explicitly so the `(resolution, direction_bin, cell)` PK can drive a ScalarArrayOp; left unconstrained, that middle column makes PG17 walk the whole `resolution = 10` subtree and this one lookup becomes 94% of the flood
+- Directional refinement from `km_h3_agg_by_dir` at resolution 10 (gate `n ≥ 3` per bin): the travel direction's bin and the nearer neighbouring bin, from the entered cell's own bins (`dir_bins.pair`), are combined time-weighted (Σ`sum_speed` / Σ`t`) to handle courses near bin boundaries. The query pins every `direction_bin` id (0–11) explicitly so the `(resolution, direction_bin, cell)` PK can drive a ScalarArrayOp; left unconstrained, that middle column makes PG17 walk the whole `resolution = 10` subtree and this one lookup becomes 94% of the flood
 - Jensen's inequality correction: `effective_speed = speed / (1 + cv²)`, cv² capped at 2.0, E[t] ≥ dist/E[v]; the penalty grows with speed variance
 - Sparse-cell fallback: an r10 cell that was touched (`n ≥ 1`) but misses the gate borrows its r8 parent's mean from `km_h3_agg_all` at `resolution = 8` (gate `n ≥ 50`, cv² = 0). Cells with no r10 observations at all are walls.
 
@@ -202,9 +202,9 @@ Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 
 
 ### Route Cells
 
-**Path:** `POST /api/route-cells` with `{coords: [[lon,lat],…]}` → `bp_route_stats.py`. The geometry half of route-stats, no database read: the same `unroll_route` (same distinct-cell sequence, bridging and `cum_km`) and the same speed-mode cap (`MAX_SPEED_CELLS`).
+**Path:** `POST /api/route-cells` with `{coords: [[lon,lat],…]}` → `bp_route_stats.py`. The geometry half of route-stats: the same `unroll_route` (same distinct-cell sequence, bridging and `cum_km`) and the same speed-mode cap (`MAX_SPEED_CELLS`); the database only for the cells' direction bins.
 
-**Response:** `{cells_total, positions: [{pos, cum_km, key}]}`. `key` = `"<res-12 H3 index as decimal integer>:<dbin_a>:<dbin_b>"`, where the two direction bins are the primary + secondary bins for the route bearing in that cell; it is the key `cell-stats` takes.
+**Response:** `{cells_total, positions: [{pos, cum_km, key}]}`. `key` = `"<res-12 H3 index as decimal integer>:<dbin_a>:<dbin_b>"`, where the two direction bins are the route bearing's bin and the nearer neighbouring bin, in that cell's own bins; it is the key `cell-stats` takes. A key short in its own cell is read from its ring-1 neighbours, their bins taken into the cell's (`km_dir_map`).
 
 **Errors:** 400 for non-JSON, fewer than 2 coords, a route with no cells (every step under 0.1 m, `Route too short`) or over the cap.
 
@@ -430,7 +430,7 @@ Schema in `src/lib/server/storage/kalamapsDb.ts`, which also owns the auth table
 
 ### H3 statistics (ingestor)
 
-Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` 0–11 = 30° azimuth slices. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells (below 5 km/h) cap Δt at 300 s in the start cell at their own speed (chord/Δt); gaps (the rest) book nothing. `direction_bin` uses the true bearing on the sphere. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
+Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cells are H3 **resolution 12**; `time_bin` 0–167 = ISO dow×24 + hour from naive-UTC fixtime (Mon 00 = 0); `hour_of_day` = `time_bin % 24`; `direction_bin` = the cell's own direction bins (`km_dir_bins`, `ingestor.sql`): one per neighbour, pointing at its centre (id = H3's direction digit of the directed edge − 1, 0–5), and one per corner (id = 6 + H3's vertex number, 6–11), so 12 for a hexagon and 10 for a pentagon; each reaches halfway to the next, so widths follow the geometry (about 25–33°), and a bearing belongs to the bin with the nearest centre. A bin id names a direction only within its own cell: H3's frame turns across base cells and around pentagons, so nothing compares or adds ids of different cells. Whatever crosses cells goes through the bin's bearing: the r10 roll-up (`km_h3_agg_by_dir`) takes each child bin into the parent's bin that holds its centre (`km_dir_parent_bins`), and readers that pool neighbour cells take the neighbours' bins into the cell's (`km_dir_map`). fuposta's readers take a cell's bins from the database (`dir_bins.py`) and pick by bearing; there is no copy of the geometry in Python or TypeScript. Weighting: `n` = contributions (one per move segment per res-12 cell crossed, plus one per dwell segment; the sufficiency gate, not a fix count), `t` = Σ Δt dwell seconds; `sum_speed`/`m2`/`sum_cos`/`sum_sin` are Δt-weighted, so mean speed = `sum_speed / t`. Move segments (Δt ≤ 30 s, implied speed 5–250 km/h) are clipped through every res-12 cell they cross, sharing Δt proportional to in-cell length; dwells (below 5 km/h) cap Δt at 300 s in the start cell at their own speed (chord/Δt); gaps (the rest) book nothing. `direction_bin` uses the true bearing on the sphere. Two tdigests per group: time-weighted speed and signed acceleration (clamped ±15 m/s²).
 
 | Table | Grain |
 |-------|-------|

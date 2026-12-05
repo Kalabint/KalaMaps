@@ -1,6 +1,7 @@
 import heapq
 import time
 
+import dir_bins
 import h3
 import h3_utils
 from db import get_conn
@@ -32,6 +33,7 @@ def reachability():
     visited = {}
     speed_cache = {}  # cell_str -> (speed_kmh, cv2) | None
     dir_cache = {}  # cell_str -> {dir_bin: (n, sum_speed, t)}; mean km/h = ss/t
+    bins_cache = {}  # cell_str -> its direction bins (dir_bins.fetch), for cells with dir_cache
 
     with get_conn() as conn:
         while heap and len(visited) < MAX_FILL_CELLS:
@@ -55,6 +57,9 @@ def reachability():
                 # Only query directional speeds for cells that have all-dir data
                 passable = [c for c in wanted_list if c in fetched]
                 fetched_dir = _dir_speeds_for_cells(passable, conn) if passable else {}
+                if fetched_dir:
+                    with conn.cursor() as cur:
+                        bins_cache.update(dir_bins.fetch(cur, list(fetched_dir)))
                 for nb in wanted_list:
                     speed_cache[nb] = fetched.get(nb)  # None = wall
                     dir_cache[nb] = fetched_dir.get(nb, {})
@@ -67,13 +72,13 @@ def reachability():
                 if speed_cache.get(nb) is None:
                     continue  # wall
                 nlat, nlon = h3.cell_to_latlng(nb)
-                bearing = h3_utils.bearing(clat, clon, nlat, nlon)
-                bin_centers = h3_utils.cell_bin_centers(nb)
-                dbin_a, dbin_b = h3_utils.bin_pair(bearing, bin_centers)
                 alldir_spd, cv2 = speed_cache[nb]
                 nb_dir = dir_cache[nb]
                 if nb_dir:
-                    bins = [nb_dir[b] for b in (dbin_a, dbin_b) if b in nb_dir]
+                    # the travel direction in nb's own bins
+                    bearing = h3_utils.bearing(clat, clon, nlat, nlon)
+                    pair = dir_bins.pair(bearing, bins_cache[nb])
+                    bins = [nb_dir[b] for b in pair if b in nb_dir]
                     if bins:
                         # Time-weighted mean across the two bearing bins: Σss / Σt.
                         total_ss = sum(b[1] for b in bins)

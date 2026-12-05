@@ -1,3 +1,4 @@
+import dir_bins
 import h3
 import h3_utils
 from db import get_conn
@@ -101,8 +102,10 @@ FROM   agg
 """
 
 # Below N_FLOOR in its own cell, a position is read from its six ring-1
-# neighbours in the same direction pair: /api/query's grid_disk tiers 5 and 6
-# (stats.py), floor T4.
+# neighbours in the same directions: /api/query's grid_disk tiers 5 and 6
+# (stats.py), floor T4. A bin id names a direction only within its own cell, so
+# each neighbour's bins are taken into the cell's (km_dir_map) before the pair
+# filters them.
 SQL_NEIGHBOUR_STATS = """
 WITH want(cell, member, dbin_a, dbin_b) AS (VALUES {values}),
 agg AS (
@@ -111,11 +114,13 @@ agg AS (
            SUM(s.t)          AS t,
            tdigest(s.t_digest_state) AS td{accel_agg}
     FROM   want w
+    CROSS  JOIN LATERAL km_dir_map(w.member::h3index, w.cell::h3index) m
     JOIN   km_h3_agg s
                ON  s.h3_index      = w.member
-               AND s.direction_bin IN (w.dbin_a, w.dbin_b)
+               AND s.direction_bin = m.bin
                {hour_clause}
     WHERE  s.t_digest_state IS NOT NULL
+      AND  m.other_bin IN (w.dbin_a, w.dbin_b)
     GROUP  BY w.cell, w.dbin_a, w.dbin_b
     HAVING SUM(s.n) >= {n_floor}
 )
@@ -264,7 +269,8 @@ def unroll_route(coords):
     """OSRM geometry -> ordered route positions.
 
     Returns [(pos, cell_int, dbin_a, dbin_b, bearing, cum_km)], one entry per
-    DISTINCT cell, in the order the route first enters them. Consecutive vertices
+    DISTINCT cell, in the order the route first enters them. The direction bins
+    come from the database (with_bins); here they are None. Consecutive vertices
     further apart than one cell are bridged with h3.grid_path_cells so the
     sequence has no gaps (the POC's fill; route-eta samples vertices only).
     Segment distance is apportioned equally over the segment's path cells.
@@ -289,14 +295,23 @@ def unroll_route(coords):
         for j, cell_str in enumerate(path):
             cell_int = int(cell_str, 16)
             if cell_int not in seen:
-                dbin_a, dbin_b = h3_utils.bin_pair(b, h3_utils.cell_bin_centers(cell_str))
                 seen[cell_int] = True
-                out.append([len(out), cell_int, dbin_a, dbin_b, b, cum_m + j * step])
+                out.append([len(out), cell_int, None, None, b, cum_m + j * step])
         cum_m += d
     for k, entry in enumerate(out):
         nxt = out[k + 1][5] if k + 1 < len(out) else cum_m
         entry[5] = (entry[5] + nxt) / 2
     return [tuple(e) for e in out]
+
+
+def with_bins(cur, cells):
+    """unroll_route's positions with each cell's direction pair for its bearing, from the cell's
+    own bins: a bin id names a direction only within its cell."""
+    bins = dir_bins.fetch(cur, [h3.int_to_str(c[1]) for c in cells])
+    return [
+        (pos, cell, *dir_bins.pair(b, bins[h3.int_to_str(cell)]), b, km)
+        for pos, cell, _da, _db, b, km in cells
+    ]
 
 
 def unroll_capped(coords, mode):
@@ -314,7 +329,12 @@ def unroll_capped(coords, mode):
             jsonify({"error": f"Route spans {len(cells)} cells; the {mode} mode caps at {cap}"}),
             400,
         )
-    return cells, None
+    with get_conn() as conn:
+        cur = conn.cursor()
+        try:
+            return with_bins(cur, cells), None
+        finally:
+            cur.close()
 
 
 @bp_route_stats.route("/route-stats", methods=["POST"])
@@ -425,10 +445,11 @@ def route_stats():
 
 @bp_route_stats.route("/route-cells", methods=["POST"])
 def route_cells():
-    """The geometry half of /route-stats: a polyline in, ordered cells out, no DB.
+    """The geometry half of /route-stats: a polyline in, ordered cells out; the
+    database only for the cells' direction bins.
 
-    Measured on a 6 km trail (188 coords, 355 cells): 4.3 ms here against ~86 ms
-    for the distribution read. A caller that keeps distributions by key can
+    Measured on a 6 km trail (188 coords, 355 cells): 4.3 ms here (before the
+    bins came from the database) against ~86 ms for the distribution read. A caller that keeps distributions by key can
     therefore ask this on every rebuild and pay only for what it does not hold.
     """
     body = request.get_json(force=True, silent=True) or {}

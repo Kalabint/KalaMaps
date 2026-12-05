@@ -23,7 +23,6 @@ import {
 	collapseMode,
 	colorMode,
 	extruded,
-	selectedDirectionBin,
 	selectedTimeBin,
 	speedCeil,
 	speedFloor,
@@ -58,7 +57,6 @@ export interface Traffic {
 interface Filters {
 	bin: number;
 	collapse: CollapseMode;
-	dir: number | null;
 	color: ColorMode;
 	extruded: boolean;
 	floor: number;
@@ -67,20 +65,10 @@ interface Filters {
 }
 
 const filters = derived(
-	[
-		selectedTimeBin,
-		collapseMode,
-		selectedDirectionBin,
-		colorMode,
-		extruded,
-		speedFloor,
-		speedCeil,
-		accelThresh
-	],
-	([bin, collapse, dir, color, ext, floor, ceil, thresh]): Filters => ({
+	[selectedTimeBin, collapseMode, colorMode, extruded, speedFloor, speedCeil, accelThresh],
+	([bin, collapse, color, ext, floor, ceil, thresh]): Filters => ({
 		bin,
 		collapse,
-		dir,
 		color,
 		extruded: ext,
 		floor,
@@ -255,11 +243,11 @@ export function mountTraffic(
 		emit();
 	}
 
-	/** Warms every bin of the aggregate for the tiles deck asked for; again only when the aggregate or direction changed, unless forced. */
+	/** Warms every bin of the aggregate for the tiles deck asked for; again only when the aggregate changed, unless forced. */
 	function restartWarm(force = false): void {
 		if (gone) return;
 		const f = get(filters);
-		const key = `${f.collapse}|${f.dir}`;
+		const key = f.collapse;
 		if (!force && key === warmKey) return;
 		warmKey = key;
 		if (warmRetry) clearTimeout(warmRetry);
@@ -278,7 +266,7 @@ export function mountTraffic(
 		const maxBin = f.collapse === 'day' ? 23 : 167;
 		resetLoaded(maxBin + 1);
 		const order = f.collapse === 'none' ? weekWarmOrder(f.bin % 24) : undefined;
-		prefetcher.startWarm(f.bin, maxBin, tiles, f.collapse, f.dir, order, f.floor, f.ceil, f.thresh);
+		prefetcher.startWarm(f.bin, maxBin, tiles, f.collapse, order, f.floor, f.ceil, f.thresh);
 	}
 
 	function prefetchTimeBins(f: Filters): void {
@@ -290,7 +278,7 @@ export function mountTraffic(
 			for (const d of offsets) {
 				const b = wrap(f.bin + d);
 				prefetcher.fetch(
-					buildTileUrls([b], tiles, f.collapse, f.dir, f.floor, f.ceil, f.thresh),
+					buildTileUrls([b], tiles, f.collapse, f.floor, f.ceil, f.thresh),
 					signal,
 					b
 				);
@@ -302,20 +290,6 @@ export function mountTraffic(
 			const later = () => !signal.aborted && fetchAt([-8, -7, -6, -5, 5, 6, 7, 8], signal);
 			if ('requestIdleCallback' in window) window.requestIdleCallback(later);
 			else later();
-		});
-	}
-
-	function prefetchDirs(f: Filters): void {
-		const dir = f.dir;
-		if (dir === null) return;
-		prefetcher.schedule(200, (signal) => {
-			if (gone) return;
-			const tiles = currentDeckTiles();
-			const adjacent = [(dir + 10) % 12, (dir + 11) % 12, (dir + 1) % 12, (dir + 2) % 12];
-			const urls = adjacent.flatMap((d) =>
-				buildTileUrls([f.bin], tiles, f.collapse, d, f.floor, f.ceil, f.thresh)
-			);
-			prefetcher.fetch(urls, signal);
 		});
 	}
 
@@ -435,7 +409,7 @@ export function mountTraffic(
 			visible: true,
 			pickable: true,
 			props: {
-				data: `/api/h3-cells/{z}/{x}/{y}${cellsQuery(f.bin, f.collapse, f.dir, f.floor, f.ceil, f.thresh)}`,
+				data: `/api/h3-cells/{z}/{x}/{y}${cellsQuery(f.bin, f.collapse, f.floor, f.ceil, f.thresh)}`,
 				onViewportLoad,
 				onHover,
 				onClick,
@@ -469,9 +443,8 @@ export function mountTraffic(
 			onlayers([layerConfig(f)]);
 			if (prev) {
 				if (f.collapse !== prev.collapse) stopPlay();
-				if (f.collapse !== prev.collapse || f.dir !== prev.dir) restartWarm();
+				if (f.collapse !== prev.collapse) restartWarm();
 				if (f.bin !== prev.bin || f.collapse !== prev.collapse) prefetchTimeBins(f);
-				if (f.dir !== prev.dir) prefetchDirs(f);
 			}
 			prev = f;
 		}),

@@ -52,6 +52,80 @@ BEGIN
   END LOOP;
 END $$;
 
+-- ── the direction bins, one definition: each cell's own geometry ──
+-- A cell's bins point at its neighbours' centres (one per edge; id = H3's direction digit of
+-- the directed edge - 1, so 0-5) and at its corners (id = 6 + H3's vertex number, 6-11):
+-- 12 for a hexagon, 10 for a pentagon. A bin reaches halfway to the bins either side, so its
+-- width is whatever the geometry gives (about 25-33 deg), and a bearing belongs to the bin
+-- with the nearest centre (km_dir_bin). Bearings are true bearings on the spheroid, as the
+-- segments'.
+-- A bin id names a direction only within its own cell: H3's frame turns across base cells and
+-- around pentagons, so nothing compares or adds ids of different cells; whatever crosses
+-- cells goes through a bearing (km_dir_bin, km_dir_map). The readers take the centres
+-- and widths from here (fuposta's queries, the cell-direction API).
+CREATE OR REPLACE FUNCTION km_geog(p point) RETURNS geography
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+$$ SELECT ST_SetSRID(ST_MakePoint(p[0], p[1]), 4326)::geography $$;
+
+CREATE OR REPLACE FUNCTION km_dir_bins(p_cell h3index)
+RETURNS TABLE(bin smallint, centre float8, lo float8, width float8)
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  WITH o AS (SELECT km_geog(h3_cell_to_latlng(p_cell)) g),
+  d AS (
+    SELECT (((h3_cells_to_directed_edge(p_cell, n)::bigint >> 56) & 7) - 1)::smallint b,
+           degrees(ST_Azimuth(o.g, km_geog(h3_cell_to_latlng(n)))) c
+      FROM o, h3_grid_disk(p_cell, 1) n WHERE n <> p_cell
+    UNION ALL
+    SELECT (6 + v)::smallint,
+           degrees(ST_Azimuth(o.g, km_geog(h3_vertex_to_latlng(h3_cell_to_vertex(p_cell, v)))))
+      FROM o, generate_series(0, CASE WHEN h3_is_pentagon(p_cell) THEN 4 ELSE 5 END) v),
+  s AS (SELECT b, c,
+               coalesce(lag(c) OVER w, max(c) OVER () - 360) prev,
+               coalesce(lead(c) OVER w, min(c) OVER () + 360) nxt
+          FROM d WINDOW w AS (ORDER BY c))
+  SELECT b, c, (c + prev) / 2 - 360 * floor((c + prev) / 720), (nxt - prev) / 2 FROM s
+$$;
+
+-- km_dir_starts(cell): where the cell's bins start (degrees, 0-360, ascending) and their ids in
+-- the same order. A bearing belongs to the bin whose stretch [start, next start) holds it,
+-- which is the bin with the nearest centre; past the last start it is the last bin, which
+-- reaches over north to the first start.
+CREATE OR REPLACE FUNCTION km_dir_starts(p_cell h3index)
+RETURNS TABLE(starts float8[], ids smallint[]) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT array_agg(lo ORDER BY lo), array_agg(bin ORDER BY lo) FROM km_dir_bins(p_cell)
+$$;
+
+-- km_dir_pick(starts, ids, bearing in degrees): the bin the bearing belongs to (see above).
+CREATE OR REPLACE FUNCTION km_dir_pick(p_starts float8[], p_ids smallint[], p_bearing float8)
+RETURNS smallint LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT p_ids[coalesce(nullif(width_bucket(p_bearing - 360 * floor(p_bearing / 360), p_starts), 0),
+                        cardinality(p_ids))]
+$$;
+
+-- km_dir_bin(cell, bearing in degrees): the cell's bin the bearing belongs to.
+CREATE OR REPLACE FUNCTION km_dir_bin(p_cell h3index, p_bearing float8) RETURNS smallint
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT km_dir_pick(starts, ids, p_bearing) FROM km_dir_starts(p_cell)
+$$;
+
+-- km_dir_map(cell, other): for each bin of the cell, the bin of another cell (a parent, a
+-- neighbour) that holds its centre: how bins cross cells.
+CREATE OR REPLACE FUNCTION km_dir_map(p_cell h3index, p_other h3index)
+RETURNS TABLE(bin smallint, other_bin smallint) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT a.bin, km_dir_pick(o.starts, o.ids, a.centre) FROM km_dir_bins(p_cell) a, km_dir_starts(p_other) o
+$$;
+
+-- km_dir_parent_bins(cells, res): the cells' bins and the bins of their parents at res they go
+-- to; the one way the roll-ups take bins up a level.
+CREATE OR REPLACE FUNCTION km_dir_parent_bins(p_cells bigint[], p_res int)
+RETURNS TABLE(h3_index bigint, bin smallint, parent bigint, parent_bin smallint)
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  WITH k AS (SELECT c, h3_cell_to_parent(c::h3index, p_res) p FROM unnest(p_cells) c),
+  ps AS (SELECT d.p, s.starts, s.ids FROM (SELECT DISTINCT p FROM k) d, LATERAL km_dir_starts(d.p) s)
+  SELECT k.c, a.bin, k.p::bigint, km_dir_pick(ps.starts, ps.ids, a.centre)
+    FROM k JOIN ps USING (p), LATERAL km_dir_bins(k.c::h3index) a
+$$;
+
 -- ── the segment rules, one definition ──
 -- km_h3_segments(server, device, lo, hi): the segments between consecutive beads whose END
 -- bead lies in the key range (lo, hi] (lo NULL: from the first bead). The segment into the
@@ -157,18 +231,19 @@ pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, len, ST_Length(cg:
        FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,len,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
        WHERE ST_Length(cg::geography)>0.01),
 contrib AS (
-  SELECT sid, did, cell, tb, (floor(degrees(az)/30)::int %12)::smallint dir, az,
-         dt*d_c/len t, d_c dist, v+(n_v-v)*frac vmid,
+  SELECT sid, did, cell, tb, az, dt*d_c/len t, d_c dist, v+(n_v-v)*frac vmid,
          CASE WHEN least(v,n_v)>=2 THEN greatest(least((n_v-v)*0.27778/dt,15),-15) END a, oft
   FROM pc
   UNION ALL
-  SELECT server_id, deviceid, h3_latlng_to_cell(point(ST_X(geom),ST_Y(geom)),12), tb,
-         (floor(degrees(az)/30)::int %12)::smallint, az,
-         least(dt,300), chord, chord/dt*3.6, NULL::float8, oft
-  FROM cls WHERE klass='dwell'
+  SELECT server_id, deviceid, c, tb, az, least(dt,300), chord, chord/dt*3.6, NULL::float8, oft
+  FROM cls, LATERAL (SELECT h3_latlng_to_cell(point(ST_X(geom),ST_Y(geom)),12) c) dc
+  WHERE klass='dwell'
 ),
 kept AS (SELECT * FROM contrib
-          WHERE p_cells9 IS NULL OR h3_cell_to_parent(cell, 9)::bigint = ANY(p_cells9))
+          WHERE p_cells9 IS NULL OR h3_cell_to_parent(cell, 9)::bigint = ANY(p_cells9)),
+-- the direction bin (km_dir_bin), each cell's bins worked out once
+binned AS (SELECT k.*, km_dir_pick(b.starts, b.ids, degrees(k.az)) dir
+             FROM kept k, LATERAL km_dir_starts(k.cell) b)
 SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   greatest(sum(vmid*vmid*t) - power(sum(vmid*t),2)/nullif(sum(t),0), 0),
   sum(cos(az)*t), sum(sin(az)*t), min(oft), max(oft),
@@ -181,7 +256,7 @@ SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   tdigest(a, greatest(round(t*10)::bigint,1), 100) FILTER (WHERE a IS NOT NULL),
   COALESCE(sum(dist),0), COALESCE(sum(a*t) FILTER (WHERE a IS NOT NULL),0), COALESCE(sum(a*a*t) FILTER (WHERE a IS NOT NULL),0),
   COALESCE(sum(t) FILTER (WHERE a < -2.5),0)
-FROM kept GROUP BY sid, did, cell, tb, dir
+FROM binned GROUP BY sid, did, cell, tb, dir
 $fn$;
 
 -- ── locks: several workers and several ingestor instances at once ──
@@ -334,12 +409,14 @@ BEGIN
     t_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_all.t_digest_state),(EXCLUDED.t_digest_state)) v(x)),
     a_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_all.a_digest_state),(EXCLUDED.a_digest_state)) v(x));
 
+  -- a bin id is local to its cell: each goes to the parent's bin that holds its centre
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
-  SELECT 10::smallint, direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint,
-    sum(n)::int, sum(t), sum(sum_speed)
-  FROM _h3_chunk
-  GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10)
-  ORDER BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint
+  SELECT 10::smallint, m.parent_bin, m.parent, sum(a.n)::int, sum(a.t), sum(a.sum_speed)
+  FROM _h3_chunk a
+  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM _h3_chunk), 10) m
+    ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
+  GROUP BY m.parent_bin, m.parent
+  ORDER BY m.parent_bin, m.parent
   ON CONFLICT (resolution, direction_bin, cell) DO UPDATE SET
     n = km_h3_agg_by_dir.n + EXCLUDED.n,
     t = km_h3_agg_by_dir.t + EXCLUDED.t,
@@ -428,9 +505,11 @@ BEGIN
   GROUP BY h3_cell_to_parent(h3_index::h3index, 10);
   DELETE FROM km_h3_agg_by_dir WHERE resolution = 10 AND cell = ANY(v_par);
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
-  SELECT 10, direction_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint, sum(n)::int, sum(t), sum(sum_speed)
-  FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rm_kids)
-  GROUP BY direction_bin, h3_cell_to_parent(h3_index::h3index, 10);
+  SELECT 10, m.parent_bin, m.parent, sum(a.n)::int, sum(a.t), sum(a.sum_speed)
+  FROM km_h3_agg a
+  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM _rm_kids), 10) m
+    ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
+  GROUP BY m.parent_bin, m.parent;
   FOREACH r IN ARRAY ARRAY[8, 6, 4, 2] LOOP
     -- res 4 and 2 span regions: the last step, under the coarse lock
     IF r = 4 THEN PERFORM pg_advisory_xact_lock(hashtextextended('h3coarse', 0)); END IF;

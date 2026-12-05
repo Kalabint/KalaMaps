@@ -2,7 +2,6 @@
 	import { createEventDispatcher } from 'svelte';
 	import {
 		windrosePetals,
-		cellBinCenters,
 		petalPath,
 		fmtDwell,
 		WINDROSE_SPEED_CMAX,
@@ -26,10 +25,7 @@
 	const R_MAX = C - 10;
 	const R_INNER = 4;
 
-	$: petals =
-		Array.isArray(dirBins) && dirBins.length > 0
-			? windrosePetals(dirBins, cellBinCenters(scalars.h3_index))
-			: [];
+	$: petals = Array.isArray(dirBins) && dirBins.length > 0 ? windrosePetals(dirBins) : [];
 
 	const fmt = (v: number | null | undefined, unit = '', digits = 0): string =>
 		v == null ? '—' : `${v.toFixed(digits)}${unit}`;

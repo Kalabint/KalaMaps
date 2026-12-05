@@ -25,13 +25,16 @@ from stats import (  # noqa: E402
     _COLS_B,
     _COLS_C,
     TIER_LABELS,
-    _params_mode_bc,
+    _params_mode_b,
+    _params_mode_c,
     derive_stats,
     sql_mode_b,
     sql_mode_c,
 )
 
-CELL = -777001  # fake h3 index: negative = guaranteed no real-cell collision
+# a real res-12 cell in the open Pacific (the direction bins come from its geometry), far from
+# any traffic
+CELL = 0x8C70494AB02A9FF
 HOUR = 14
 TIME_BIN = 3 * 24 + HOUR  # Thursday 14:xx
 
@@ -92,7 +95,7 @@ def _seed_light(cur, bins=(0, 3)):
 def test_mode_c_light_tier_and_direction_come_back_unswapped(db):
     cur = db.cursor()
     _seed_light(cur)
-    cur.execute(sql_mode_c("light"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    cur.execute(sql_mode_c("light"), _params_mode_c(CELL, [CELL], TIME_BIN, HOUR))
     rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
 
     assert rows, "expected per-direction rows for the seeded cell"
@@ -120,7 +123,7 @@ def test_mode_c_heavy_tier_and_direction_come_back_unswapped(db):
                        (SELECT tdigest(v, 100) FROM unnest(ARRAY[15.0, 20.0, 25.0]) v))""",
             (CELL, TIME_BIN, b),
         )
-    cur.execute(sql_mode_c("heavy"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    cur.execute(sql_mode_c("heavy"), _params_mode_c(CELL, [CELL], TIME_BIN, HOUR))
     rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
 
     assert rows
@@ -133,7 +136,7 @@ def test_mode_c_heavy_tier_and_direction_come_back_unswapped(db):
 def test_mode_b_light_single_row_best_tier(db):
     cur = db.cursor()
     _seed_light(cur)
-    cur.execute(sql_mode_b("light"), _params_mode_bc(CELL, [CELL], TIME_BIN, HOUR))
+    cur.execute(sql_mode_b("light"), _params_mode_b(CELL, [CELL], TIME_BIN, HOUR))
     row = cur.fetchone()
 
     assert row is not None
@@ -141,3 +144,33 @@ def test_mode_b_light_single_row_best_tier(db):
     assert r["tier"] == 2 and r["n"] == 200  # both direction bins folded
     s = derive_stats(r, TIER_LABELS[r["tier"]])
     assert abs(s["mean_speed"] - 20.0) < 0.01
+
+
+# two neighbouring cells on either side of a base-cell boundary, where H3's frame turns: the
+# same direction has another bin id in each
+M = 0x8C1F4D34D2E9BFF  # base cell 15
+N = 0x8C11A69A6D259FF  # base cell 8
+
+
+def test_mode_c_reads_a_neighbour_in_the_cells_own_bins(db):
+    cur = db.cursor()
+    # the direction from M towards N, as a bin of each cell
+    cur.execute(
+        "SELECT km_dir_bin(c::h3index, degrees(ST_Azimuth(km_geog(h3_cell_to_latlng(%s::bigint::h3index)),"
+        " km_geog(h3_cell_to_latlng(%s::bigint::h3index))))) FROM unnest(%s::bigint[]) c",
+        (M, N, [M, N]),
+    )
+    b_m, b_n = (r[0] for r in cur.fetchall())
+    assert b_m != b_n, "expected the frame to turn across this boundary"
+    cur.execute(
+        """INSERT INTO km_h3_agg
+             (h3_index, hour_of_day, direction_bin, n, t, sum_speed, m2,
+              sum_cos, sum_sin, lowest_fixtime, highest_fixtime, t_digest_state)
+           VALUES (%s, %s, %s, 40, 200.0, 4000.0, 20.0, 150.0, 50.0, now(), now(),
+                   (SELECT tdigest(v, 100) FROM unnest(ARRAY[15.0, 20.0, 25.0]) v))""",
+        (N, HOUR, b_n),
+    )
+    cur.execute(sql_mode_c("light"), _params_mode_c(M, [N], TIME_BIN, HOUR))
+    rows = [dict(zip(_COLS_C, r)) for r in cur.fetchall()]
+    # only the neighbour has data: it comes back as a neighbour tier, under M's bin
+    assert [(r["direction_bin"], r["tier"]) for r in rows] == [(b_m, 5)], rows

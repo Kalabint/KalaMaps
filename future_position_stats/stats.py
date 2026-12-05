@@ -81,6 +81,18 @@ def _empty_row_c():
     )
 
 
+# A bin id names a direction only within its own cell (km_dir_bins), so the neighbour tiers read
+# each neighbour's rows in the centre cell's bins: a neighbour bin goes to the centre cell's bin
+# that holds its centre (km_dir_map), as cbin. Parameters: the neighbour cells, the centre cell.
+def _nbr_rows(tbl: str) -> str:
+    return (
+        f"(SELECT x.*, m.other_bin AS cbin FROM {tbl} x JOIN ("
+        "SELECT c, mm.bin, mm.other_bin FROM unnest(%s::bigint[]) c, "
+        "LATERAL km_dir_map(c::h3index, %s::bigint::h3index) mm) m "
+        "ON x.h3_index = m.c AND x.direction_bin = m.bin) nb"
+    )
+
+
 def _tbl(mode: str) -> str:
     return "km_h3_stats" if mode == "heavy" else "km_h3_agg"
 
@@ -110,12 +122,12 @@ def sql_mode_a(mode: str) -> str:
         # Tier 4 (time_bin filter, grid_disk neighbours)
         t4_cur = (
             f"SELECT 'cur', 4, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin IN (%s, %s) "
+            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s AND cbin IN (%s, %s) "
             f"HAVING SUM(n) >= {T4}"
         )
         t4_nxt = (
             f"SELECT 'nxt', 4, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = ANY(%s) AND time_bin = %s AND direction_bin IN (%s, %s) "
+            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s AND cbin IN (%s, %s) "
             f"HAVING SUM(n) >= {T4}"
         )
     else:
@@ -123,8 +135,8 @@ def sql_mode_a(mode: str) -> str:
         # tier produces no rows. Use a sub-select that takes the same number of params.
         t1_cur = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t1_cur WHERE (%s, %s, %s, %s) IS NOT NULL OR true"
         t1_nxt = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t1_nxt WHERE (%s, %s, %s, %s) IS NOT NULL OR true"
-        t4_cur = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t4_cur WHERE (%s, %s, %s, %s) IS NOT NULL OR true"
-        t4_nxt = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t4_nxt WHERE (%s, %s, %s, %s) IS NOT NULL OR true"
+        t4_cur = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t4_cur WHERE (%s, %s, %s, %s, %s) IS NOT NULL OR true"
+        t4_nxt = f"SELECT cid, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_a()}) e_t4_nxt WHERE (%s, %s, %s, %s, %s) IS NOT NULL OR true"
 
     return f"""
 WITH tiers AS (
@@ -141,11 +153,11 @@ WITH tiers AS (
     {t4_cur}
   UNION ALL
     SELECT 'cur', 5, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND {hcol} = %s AND direction_bin IN (%s, %s)
+      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s AND cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'cur', 6, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND direction_bin IN (%s, %s)
+      FROM {_nbr_rows(tbl)} WHERE cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     {t1_nxt}
@@ -161,11 +173,11 @@ WITH tiers AS (
     {t4_nxt}
   UNION ALL
     SELECT 'nxt', 5, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND {hcol} = %s AND direction_bin IN (%s, %s)
+      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s AND cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'nxt', 6, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND direction_bin IN (%s, %s)
+      FROM {_nbr_rows(tbl)} WHERE cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
 ),
 best AS (
@@ -221,7 +233,7 @@ FROM tiers ORDER BY tier LIMIT 1
 
 
 def sql_mode_c(mode: str) -> str:
-    """Per-direction-bin 6-tier query for a single cell + neighbours."""
+    """Per-direction-bin 6-tier query for a single cell + neighbours, in the cell's bins."""
     tbl = _tbl(mode)
     hcol = _hour_col(mode)
     if mode == "heavy":
@@ -231,16 +243,16 @@ def sql_mode_c(mode: str) -> str:
             f"GROUP BY direction_bin HAVING SUM(n) >= {T1}"
         )
         t4 = (
-            f"SELECT 4, direction_bin, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = ANY(%s) AND time_bin = %s "
-            f"GROUP BY direction_bin HAVING SUM(n) >= {T4}"
+            f"SELECT 4, cbin, {_AGG} "
+            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s "
+            f"GROUP BY cbin HAVING SUM(n) >= {T4}"
         )
     else:
         # column ORDER must match the real branches (tier first): UNION ALL is
         # positional and takes names from the first branch — a (direction_bin,
         # tier) wrapper here name-swaps the whole CTE in light mode
         t1 = f"SELECT tier, direction_bin, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t1 WHERE (%s, %s) IS NOT NULL OR true"
-        t4 = f"SELECT tier, direction_bin, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t4 WHERE (%s, %s) IS NOT NULL OR true"
+        t4 = f"SELECT tier, direction_bin, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_c()}) e_t4 WHERE (%s, %s, %s) IS NOT NULL OR true"
     return f"""
 WITH tiers AS (
     {t1}
@@ -255,13 +267,13 @@ WITH tiers AS (
   UNION ALL
     {t4}
   UNION ALL
-    SELECT 5, direction_bin, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND {hcol} = %s
-      GROUP BY direction_bin HAVING SUM(n) >= {T4}
+    SELECT 5, cbin, {_AGG}
+      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s
+      GROUP BY cbin HAVING SUM(n) >= {T4}
   UNION ALL
-    SELECT 6, direction_bin, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s)
-      GROUP BY direction_bin HAVING SUM(n) >= {T4}
+    SELECT 6, cbin, {_AGG}
+      FROM {_nbr_rows(tbl)}
+      GROUP BY cbin HAVING SUM(n) >= {T4}
 ),
 best AS (
     SELECT DISTINCT ON (direction_bin) direction_bin, tier, n, t, sum_speed, m2, sum_cos, sum_sin, td
@@ -303,6 +315,7 @@ _COLS_C = (
 def _params_mode_a(
     h3_int, nbr_ints, time_bin, current_hour, dir_a, dir_b, nxt_int, nxt_nbrs, nxt_a, nxt_b
 ):
+    """Each cell's pair is in its own bins; the neighbour tiers take theirs into the cell's."""
     return (
         h3_int,
         time_bin,
@@ -316,14 +329,17 @@ def _params_mode_a(
         dir_a,
         dir_b,
         nbr_ints,
+        h3_int,
         time_bin,
         dir_a,
         dir_b,
         nbr_ints,
+        h3_int,
         current_hour,
         dir_a,
         dir_b,
         nbr_ints,
+        h3_int,
         dir_a,
         dir_b,
         nxt_int,
@@ -338,20 +354,23 @@ def _params_mode_a(
         nxt_a,
         nxt_b,
         nxt_nbrs,
+        nxt_int,
         time_bin,
         nxt_a,
         nxt_b,
         nxt_nbrs,
+        nxt_int,
         current_hour,
         nxt_a,
         nxt_b,
         nxt_nbrs,
+        nxt_int,
         nxt_a,
         nxt_b,
     )
 
 
-def _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour):
+def _params_mode_b(h3_int, nbr_ints, time_bin, current_hour):
     return (
         h3_int,
         time_bin,
@@ -363,6 +382,25 @@ def _params_mode_bc(h3_int, nbr_ints, time_bin, current_hour):
         nbr_ints,
         current_hour,
         nbr_ints,
+    )
+
+
+def _params_mode_c(h3_int, nbr_ints, time_bin, current_hour):
+    """The neighbour tiers take the neighbours' bins into the cell's."""
+    return (
+        h3_int,
+        time_bin,
+        h3_int,
+        current_hour,
+        h3_int,
+        nbr_ints,
+        h3_int,
+        time_bin,
+        nbr_ints,
+        h3_int,
+        current_hour,
+        nbr_ints,
+        h3_int,
     )
 
 

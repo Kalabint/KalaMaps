@@ -30,7 +30,6 @@ async function resolveMode(): Promise<'heavy' | 'light'> {
 
 // Resolutions materialised in km_h3_agg_all (must match the ingestor's ALL_ROLLUP_RES).
 const ALL_ROLLUP_RES = new Set([2, 4, 6, 8, 10]);
-const BYDIR_ROLLUP_RES = new Set([10]);
 
 /**
  * GET /api/h3-cells/[z]/[x]/[y]
@@ -39,7 +38,8 @@ const BYDIR_ROLLUP_RES = new Set([10]);
  * DeckGL H3HexagonLayer computes hex geometry client-side — no PostGIS geometry work.
  *
  * Reads the live, device/server-blind km_h3_agg (h3@res12, hour-of-day, dir) and its
- * coarse rollups km_h3_agg_all / km_h3_agg_by_dir. The 12h matview-refresh model is gone:
+ * coarse rollups km_h3_agg_all. All directions together: a bin id names a direction only
+ * within its own cell, so there is no map-wide filter by id. The 12h matview-refresh model is gone:
  * the ingestor UPSERTs all of these per tick, so new cells appear within one tick.
  *
  * Mean is sum_speed / t (time-weighted km/h). n stays the fix count and is the gate.
@@ -62,9 +62,6 @@ export async function GET(event: RequestEvent) {
 	let collapse: 'none' | 'day' | 'all' =
 		collapseParam === 'day' ? 'day' : collapseParam === 'all' ? 'all' : 'none';
 
-	const directionBinParam = url.searchParams.get('direction_bin');
-	const directionBin = directionBinParam !== null ? parseInt(directionBinParam) : null;
-
 	const resolutionParam = url.searchParams.get('resolution');
 	const resolution =
 		resolutionParam !== null
@@ -74,7 +71,6 @@ export async function GET(event: RequestEvent) {
 	const AGG = 'km_h3_agg';
 	const STATS = 'km_h3_stats';
 	const ALL = 'km_h3_agg_all';
-	const BYDIR = 'km_h3_agg_by_dir';
 	const usePreroll = true;
 
 	// Speed band (km/h): the returned `occ` (occupancy seconds) counts only time spent moving
@@ -104,8 +100,6 @@ export async function GET(event: RequestEvent) {
 		if (isNaN(timeBin) || timeBin < 0 || timeBin > maxBin)
 			throw error(400, `Invalid time_bin: must be 0-${maxBin}`);
 	}
-	if (directionBin !== null && (isNaN(directionBin) || directionBin < 0 || directionBin > 11))
-		throw error(400, 'Invalid direction_bin: must be 0-11');
 
 	// Light-mode silent degrade: km_h3_stats is empty in light, so none-collapse falls back
 	// to day(24). timeBin 0-167 → hour 0-23.
@@ -114,8 +108,7 @@ export async function GET(event: RequestEvent) {
 	if (collapse === 'none' && mode === 'light') collapse = 'day';
 
 	// --- Build the agg CTE ---
-	// direction_bin / hour / resolution are validated above, so direct interpolation is safe.
-	const dirFilter = directionBin !== null ? `AND direction_bin = ${directionBin}::smallint` : '';
+	// hour / resolution are validated above, so direct interpolation is safe.
 	let aggCte: string;
 	let queryParams: number[];
 	// h3_polygon_to_cells throws on huge low-zoom polygons (a quarter-world at res2). The
@@ -144,13 +137,12 @@ export async function GET(event: RequestEvent) {
              tdigest(s.a_digest_state) AS ad
       FROM ${AGG} s
       WHERE ${parent} = ANY(ARRAY(SELECT vc${vcCast} FROM viewport_cells))
-        ${dirFilter}
         ${extraFilter}
       GROUP BY 1
     )`;
 	}
 
-	if (usePreroll && collapse === 'all' && directionBin === null && ALL_ROLLUP_RES.has(resolution)) {
+	if (usePreroll && collapse === 'all' && ALL_ROLLUP_RES.has(resolution)) {
 		if (resolution <= ROLLUP_BBOX_MAX_RES) {
 			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
 			// h3_cell_to_latlng returns point(lng, lat).
@@ -180,24 +172,6 @@ export async function GET(event: RequestEvent) {
 		}
 		// resolution is interpolated above (not a bind param); only z/x/y are $1-$3.
 		queryParams = [z, x, y];
-	} else if (
-		usePreroll &&
-		collapse === 'all' &&
-		directionBin !== null &&
-		BYDIR_ROLLUP_RES.has(resolution)
-	) {
-		// Direct by-dir rollup read (resolution 10 only). t-digest/accel not stored here; clients
-		// using p10/p50/p90 with a dir filter at r10 get null percentiles (acceptable: the dir
-		// view is a directional speed read, not a distribution view).
-		aggCte = `
-    agg AS (
-      SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
-             sum_speed AS sum_speed, NULL::tdigest AS td, NULL::tdigest AS ad
-      FROM ${BYDIR}
-      WHERE resolution = 10::smallint AND direction_bin = ${directionBin}::smallint
-        AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-    )`;
-		queryParams = [z, x, y];
 	} else if (collapse === 'all') {
 		// res 12 or non-pre-rolled grain: aggregate km_h3_agg at query time.
 		aggCte = aggRollupCte('');
@@ -223,7 +197,6 @@ export async function GET(event: RequestEvent) {
              tdigest(s.a_digest_state) AS ad
       FROM ${STATS} s
       WHERE s.time_bin = $4::smallint
-        ${dirFilter}
         AND ${parent} = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
       GROUP BY 1
     ),
@@ -233,7 +206,6 @@ export async function GET(event: RequestEvent) {
              tdigest(s.a_digest_state) AS ad
       FROM ${STATS} s
       WHERE s.time_bin = $4::smallint
-        ${dirFilter}
         AND ${parent} = ANY(ARRAY(SELECT cell::bigint FROM agg WHERE n < ${minPoints}))
       GROUP BY 1
     ),
@@ -297,9 +269,7 @@ export async function GET(event: RequestEvent) {
 	const cacheControl = collapse === 'all' ? 'public, max-age=3600' : 'public, max-age=300';
 
 	try {
-		logger.debug(
-			`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}${directionBin !== null ? ` dir=${directionBin}` : ''}`
-		);
+		logger.debug(`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}`);
 		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
 		const result = await kmQueryLong(sql, queryParams);
 		return new Response(JSON.stringify(result.rows), {

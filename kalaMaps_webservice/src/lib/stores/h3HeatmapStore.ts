@@ -19,9 +19,6 @@ export const selectedTimeBin = writable<number>(
 export type CollapseMode = 'none' | 'day' | 'all';
 export const collapseMode = writable<CollapseMode>('all');
 
-/** 0–11 H3 direction bin, or null for all-direction aggregate. */
-export const selectedDirectionBin = writable<number | null>(null);
-
 /**
  * Color metric:
  *   'speed'  = speed P50 (typical speed, 0–200 km/h)

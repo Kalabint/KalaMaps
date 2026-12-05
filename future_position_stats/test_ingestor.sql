@@ -368,7 +368,7 @@ BEGIN
 END $$;
 
 -- ── T14: a dwell between two points a float step apart (the sphere sees no distance and no
---         bearing) books into direction bin 0 instead of failing on a missing bin ──
+--         bearing) books under bearing 0 (north) instead of failing on a missing bin ──
 DO $$
 DECLARE r record;
 BEGIN
@@ -381,8 +381,40 @@ BEGIN
      ST_SetSRID(ST_MakePoint(8.50150 + 1e-15, 47.40010 + 1e-15), 4326), 0, 0, 0, 0);
   SELECT * INTO r FROM km_h3_ingest_chunk('__test__', 997, 1000);
   ASSERT NOT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin IS NULL), 'T14 a row without a direction bin';
-  ASSERT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin = 0 AND t = 11), 'T14 the dwell was not booked';
-  RAISE NOTICE 'PASS T14: a dwell without a bearing books into bin 0';
+  ASSERT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin = km_dir_bin(h3_index::h3index, 0) AND t = 11),
+    'T14 the dwell was not booked under bearing 0';
+  RAISE NOTICE 'PASS T14: a dwell without a bearing books under bearing 0';
+END $$;
+
+-- ── T15: the direction bins come from each cell's geometry: 12 for a hexagon, 10 for a
+--         pentagon, their widths adding up to 360 deg; the bearing to a neighbour falls in that
+--         edge's bin (H3's direction digit - 1); a bin crosses cells through its bearing, so
+--         across a base-cell boundary the same direction can carry another id ──
+DO $$
+DECLARE m h3index := '8c1f4d34d2e9bff';   -- base cell 15, next to n
+        n h3index := '8c11a69a6d259ff';   -- base cell 8
+        pent h3index; k h3index; b smallint; b_to smallint; c_m float8; c_n float8; w_n float8;
+BEGIN
+  ASSERT (SELECT array_agg(bin ORDER BY bin) FROM km_dir_bins(m))
+       = ARRAY[0,1,2,3,4,5,6,7,8,9,10,11]::smallint[], 'T15 a hexagon has bins 0-11';
+  ASSERT (SELECT abs(sum(width) - 360) < 1e-9 AND min(width) > 20 AND max(width) < 40
+            FROM km_dir_bins(m)), 'T15 the widths of a hexagon';
+  SELECT x INTO pent FROM h3_get_pentagons(12) x LIMIT 1;
+  ASSERT (SELECT count(*) = 10 AND abs(sum(width) - 360) < 1e-9 FROM km_dir_bins(pent)),
+    'T15 a pentagon has 10 bins over 360 deg';
+  FOR k IN SELECT x FROM h3_grid_disk(m, 1) x WHERE x <> m LOOP
+    b := km_dir_bin(m, degrees(ST_Azimuth(km_geog(h3_cell_to_latlng(m)), km_geog(h3_cell_to_latlng(k)))));
+    ASSERT b = ((h3_cells_to_directed_edge(m, k)::bigint >> 56) & 7) - 1,
+      format('T15 towards %s: bin %s, not its edge', k, b);
+  END LOOP;
+  b := ((h3_cells_to_directed_edge(m, n)::bigint >> 56) & 7) - 1;
+  SELECT other_bin INTO b_to FROM km_dir_map(m, n) WHERE bin = b;
+  SELECT centre INTO c_m FROM km_dir_bins(m) WHERE bin = b;
+  SELECT centre, width INTO c_n, w_n FROM km_dir_bins(n) WHERE bin = b_to;
+  ASSERT abs((c_m - c_n) - 360 * round((c_m - c_n) / 360)) < w_n / 2,
+    'T15 the bin found across the boundary points another way';
+  ASSERT b_to <> b, 'T15 the same id across this boundary: H3 frame expected to turn';
+  RAISE NOTICE 'PASS T15: bins from the geometry; across a base-cell boundary bin % is bin %', b, b_to;
 END $$;
 
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes

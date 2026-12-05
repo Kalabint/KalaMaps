@@ -126,7 +126,10 @@ DERIVED_TABLES = (
 #   2: gaps book nothing, a dwell books its own speed, bearings on the sphere, a move's time
 #      shared by length, one cursor walking forward in time for the statistics and the hour
 #      rows, crossed cells.
-RULES_VERSION = "2"
+#   3: direction bins from each cell's own geometry (km_dir_bins): one per neighbour and one per
+#      corner, ids local to the cell; the roll-ups take bins into the parent's through their
+#      bearing.
+RULES_VERSION = "3"
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL

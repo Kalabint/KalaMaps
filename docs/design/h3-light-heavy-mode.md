@@ -47,7 +47,7 @@ km_pruned      per (server,device), id order · speed knots · naive UTC
     │
     │  line-hex aggregation, computed once per chunk at time_bin[168] grain:
     │  move segments clipped through every res-12 cell they cross,
-    │  course → direction_bin[12] · fixtime → time_bin[168]
+    │  bearing → direction_bin (the cell's own bins, km_dir_bins) · fixtime → time_bin[168]
     │
     ├── heavy only ──► km_h3_stats   (server, device, h3@res12, time_bin[168], dir)
     │                     fine head: same chunk output, per-device grain
