@@ -83,6 +83,11 @@
 	padding: 0 32px 48px;
 	box-sizing: border-box;
 }
+/* Table pages (Devices, Users, Share links, Connections) use the full width: the limit
+   is there for text, and a long identifier pushed the Devices table past it. */
+.settings-content.wide {
+	max-width: none;
+}
 /* Wide tables (users, share-links) scroll inside their own wrapper instead of
    forcing page-level horizontal scroll — pages wrap their table in .tscroll. This
    was mobile-only, so on desktop the tables spilled straight out of the centred

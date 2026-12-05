@@ -228,7 +228,7 @@
 	<title>KalaMaps - Devices</title>
 </svelte:head>
 
-<div class="settings-content">
+<div class="settings-content wide">
 	<div class="ch">
 		<h3>Devices</h3>
 	</div>
@@ -317,7 +317,7 @@
 				{/if}
 			</div>
 		{/if}
-		<div class="tscroll">
+		<div class="tscroll km-scroll">
 			<table class="dtable">
 				<thead>
 					<tr>
