@@ -291,12 +291,13 @@ export async function backfillProgress(
 		        ))                                              AS pruner_front,
 		        (ps.state->>'last_fixtime')::float              AS pruner_seen,
 		        -- a clean or not yet despiked row past the pruner's front: work still to do.
-		        -- Spikes never reach the pruner, so they don't count.
+		        -- Spikes never reach the pruner, so they don't count. One comparison, so the
+		        -- (server_id, deviceid, fixtime) index starts at the front.
 		        EXISTS (SELECT 1 FROM km_positions q
 		          WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
 		            AND q.is_spike IS DISTINCT FROM true
-		            AND (ps.state->>'last_fixtime' IS NULL
-		              OR q.fixtime > to_timestamp((ps.state->>'last_fixtime')::float) AT TIME ZONE 'UTC'))
+		            AND q.fixtime > coalesce(to_timestamp((ps.state->>'last_fixtime')::float)
+		                                       AT TIME ZONE 'UTC', '-infinity'))
 		                                                        AS unpruned,
 		        -- the h3 ingest's source front: the newest pruned bead
 		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
@@ -308,18 +309,19 @@ export async function backfillProgress(
 		        -- the cursor in system_cursors is the done-prefix bound). Gated on the
 		        -- ingestor's desired set (h3_enabled AND NOT disabled): a disabled device keeps
 		        -- its km_pruned archive forever but is not behind — the ingestor will never
-		        -- consume it.
+		        -- consume it. The fixtime bound lets the index scan start at the cursor.
 		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
 		          EXTRACT(EPOCH FROM (SELECT p2.fixtime FROM km_pruned p2
-		            LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
-		              AND sc.server_id = d.server_id AND sc.device_id = d.device_id
 		            WHERE p2.server_id = d.server_id AND p2.deviceid = d.device_id
+		              AND p2.fixtime >= coalesce(sc.last_fixtime, '-infinity')
 		              AND (sc.last_fixtime IS NULL OR (p2.fixtime, p2.id) > (sc.last_fixtime, sc.last_pos_id))
 		            ORDER BY p2.fixtime, p2.id LIMIT 1))
 		        END                                          AS h3_oldest_pending
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
+		 LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
+		   AND sc.server_id = d.server_id AND sc.device_id = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
 			[deviceIds]
