@@ -327,10 +327,33 @@ def note_auth(km, server_id, ok):
 # ── control plane ──────────────────────────────────────────────────────────────
 
 
+# The schema waits at most this long for a lock, then rolls back and tries again: a schema
+# step waiting behind a long reader would queue every later reader of that table behind it.
+SCHEMA_LOCK_TIMEOUT = "5s"
+
+
+def _apply_sql(conn, texts):
+    """Run the schema texts in one transaction under a lock timeout; on a busy lock or a
+    deadlock (a crashed predecessor's query may still run), roll back and retry."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                for t in texts:
+                    cur.execute(t)
+            conn.commit()
+            return
+        except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
+            conn.rollback()
+            log.warning(f"schema: {type(e).__name__}, try {attempt} — again in 5 s")
+            time.sleep(5)
+
+
 def bootstrap(km):
     with open(SCHEMA_FILE) as f:
-        km.cursor().execute(f.read())
-    km.commit()
+        _apply_sql(km, [f.read()])
     log.info("Bootstrap complete")
 
 

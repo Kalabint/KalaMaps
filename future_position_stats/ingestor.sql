@@ -19,14 +19,38 @@
 -- km_h3_rebuild_all(mode,chunk): full rebuild driver, COMMIT per chunk.
 -- Tests: future_position_stats/test_ingestor.sql
 --
-ALTER TABLE km_h3_agg   ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
-ALTER TABLE km_h3_stats ADD COLUMN IF NOT EXISTS a_digest_state tdigest;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+  FOREACH c SLICE 1 IN ARRAY ARRAY[
+    ['km_h3_agg', 'a_digest_state', 'tdigest'],
+    ['km_h3_stats', 'a_digest_state', 'tdigest']] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+                      AND attname = c[2] AND NOT attisdropped) THEN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+    END IF;
+  END LOOP;
+END $$;
 
 -- The cursor walks each device's beads FORWARD in (fixtime, id), like the pruner: an id order
 -- is not time order (late uploads, history loaded again), and a segment joins two beads
 -- consecutive in time. A bead that appears or changes behind the cursor is found by the
 -- fingerprint in km_device_hour_cells, not by the cursor.
-ALTER TABLE system_cursors ADD COLUMN IF NOT EXISTS last_fixtime timestamp;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+  FOREACH c SLICE 1 IN ARRAY ARRAY[
+    ['system_cursors', 'last_fixtime', 'timestamp']] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+                      AND attname = c[2] AND NOT attisdropped) THEN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+    END IF;
+  END LOOP;
+END $$;
 
 -- ── the segment rules, one definition ──
 -- km_h3_segments(server, device, lo, hi): the segments between consecutive beads whose END

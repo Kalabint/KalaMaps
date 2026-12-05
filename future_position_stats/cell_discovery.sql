@@ -45,8 +45,20 @@ CREATE TABLE IF NOT EXISTS km_device_hour_cells (
     cells     BIGINT[] NOT NULL,   -- distinct res-9 H3 indices touched that hour
     PRIMARY KEY (server_id, deviceid, day, hod)
 );
-ALTER TABLE km_device_hour_cells ADD COLUMN IF NOT EXISTS n_points INT NOT NULL DEFAULT 0;
-ALTER TABLE km_device_hour_cells ADD COLUMN IF NOT EXISTS sum_ids BIGINT NOT NULL DEFAULT 0;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+  FOREACH c SLICE 1 IN ARRAY ARRAY[
+    ['km_device_hour_cells', 'n_points', 'INT NOT NULL DEFAULT 0'],
+    ['km_device_hour_cells', 'sum_ids', 'BIGINT NOT NULL DEFAULT 0']] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+                      AND attname = c[2] AND NOT attisdropped) THEN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+    END IF;
+  END LOOP;
+END $$;
 -- Per-device day-range scan: the read query's WHERE server_id=$1 AND deviceid=$2
 -- AND day < / >= $3 is exactly the PK prefix, so no extra index is needed.
 

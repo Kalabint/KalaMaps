@@ -67,8 +67,13 @@ Pinning `ORIGIN` also lets `csrf.checkOrigin` be turned back on in
 
 ```bash
 git pull
-docker compose up -d --build kalamaps_webservice
+docker compose up -d --build
 ```
+
+This rebuilds every image, Postgres included, and each service brings the database up to its code at start:
+
+- Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). The schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
+- The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
 
 The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.
 

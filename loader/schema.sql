@@ -4,6 +4,17 @@
 -- km_workers belong to the webservice, km_pruned / km_pruner_state to the pruner.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
+-- A rebuilt postgis image brings new PostGIS files, but the database keeps the version it
+-- was created with until updated: a no-op when current. Without the rights: a warning.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension x JOIN pg_available_extensions a ON a.name = x.extname
+              WHERE x.extname = 'postgis' AND x.extversion IS DISTINCT FROM a.default_version) THEN
+    PERFORM postgis_extensions_upgrade();
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE WARNING 'postgis is not at the image''s version and this user may not update it';
+END $$;
 
 -- The raw position copy from Traccar — the 1-year rolling buffer. VERBATIM:
 -- speed in KNOTS, fixtime naive UTC, no conversion (nothing computed at the door),
@@ -64,4 +75,16 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
 -- mark. Without it, a window floor inside a data gap re-fires the grow every
 -- tick forever: the re-sweep inserts nothing, so MIN(fixtime) never drops to
 -- the floor and the level-triggered check never settles.
-ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS grow_floor timestamp without time zone;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+  FOREACH c SLICE 1 IN ARRAY ARRAY[
+    ['km_loader_state', 'grow_floor', 'timestamp without time zone']] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+                      AND attname = c[2] AND NOT attisdropped) THEN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+    END IF;
+  END LOOP;
+END $$;

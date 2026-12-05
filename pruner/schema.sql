@@ -135,4 +135,16 @@ DROP FUNCTION IF EXISTS km_archive_gaps(text, bigint, timestamp, timestamp);
 
 -- The ids' sum beside the count: the same number of different rows (rows deleted, as many
 -- others arrived) changes it. Beads written before it existed keep NULL, checked by count.
-ALTER TABLE km_pruned ADD COLUMN IF NOT EXISTS skipped_idsum bigint;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+  FOREACH c SLICE 1 IN ARRAY ARRAY[
+    ['km_pruned', 'skipped_idsum', 'bigint']] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+                      AND attname = c[2] AND NOT attisdropped) THEN
+      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+    END IF;
+  END LOOP;
+END $$;

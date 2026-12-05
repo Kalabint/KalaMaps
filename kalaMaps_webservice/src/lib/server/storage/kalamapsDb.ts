@@ -39,7 +39,19 @@ CREATE TABLE IF NOT EXISTS km_users (
 	created_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (oidc_issuer, oidc_sub)
 );
-ALTER TABLE km_users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+	FOREACH c SLICE 1 IN ARRAY ARRAY[
+		['km_users', 'prefs', 'jsonb NOT NULL DEFAULT ''{}''::jsonb']] LOOP
+		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+		                  AND attname = c[2] AND NOT attisdropped) THEN
+			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+		END IF;
+	END LOOP;
+END $$;
 
 -- Append-only audit of auth and admin actions (actor_username denormalized so
 -- rows survive user deletion)
@@ -91,9 +103,21 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
 -- Backfill the token/visit columns onto a km_share_tokens created before they
 -- existed (the table predates this migration on already-bootstrapped databases).
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS token text NOT NULL DEFAULT '';
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS visit_count integer NOT NULL DEFAULT 0;
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS last_visit_at timestamptz;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+	FOREACH c SLICE 1 IN ARRAY ARRAY[
+		['km_share_tokens', 'token', 'text NOT NULL DEFAULT '''''],
+		['km_share_tokens', 'visit_count', 'integer NOT NULL DEFAULT 0'],
+		['km_share_tokens', 'last_visit_at', 'timestamptz']] LOOP
+		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+		                  AND attname = c[2] AND NOT attisdropped) THEN
+			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+		END IF;
+	END LOOP;
+END $$;
 -- Eternal-validity migration: expires_at was mandatory (NOT NULL); now NULL =
 -- never expires. Guarded so it only fires while the column is still NOT NULL.
 DO $$
@@ -107,7 +131,19 @@ BEGIN
 	END IF;
 END $$;
 -- Soft-delete revoke column for already-bootstrapped databases.
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS revoked_at timestamptz;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+	FOREACH c SLICE 1 IN ARRAY ARRAY[
+		['km_share_tokens', 'revoked_at', 'timestamptz']] LOOP
+		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+		                  AND attname = c[2] AND NOT attisdropped) THEN
+			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+		END IF;
+	END LOOP;
+END $$;
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
@@ -187,7 +223,19 @@ CREATE TABLE IF NOT EXISTS km_connections (
 -- connection (resolveShareRelay). Such rows are given that connection while
 -- exactly one enabled data connection exists, the only unambiguous case;
 -- otherwise they stay NULL.
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS server_id text;
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+	FOREACH c SLICE 1 IN ARRAY ARRAY[
+		['km_share_tokens', 'server_id', 'text']] LOOP
+		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+		                  AND attname = c[2] AND NOT attisdropped) THEN
+			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+		END IF;
+	END LOOP;
+END $$;
 UPDATE km_share_tokens
    SET server_id = (SELECT c.server_id FROM km_connections c
                      WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''

@@ -13,6 +13,27 @@
 
 CREATE EXTENSION IF NOT EXISTS h3;
 CREATE EXTENSION IF NOT EXISTS tdigest;
+-- An existing database keeps the extension version it was created with; a rebuilt postgis
+-- image only brings the new files. Update to them here (a no-op when current), then insist
+-- on the h3 the SQL below calls (h3_latlng_to_cell(point, int), 4.2.3), with a plain message
+-- instead of a missing-function error. Without the rights to update: a warning, then the check.
+DO $$
+DECLARE e record; v text;
+BEGIN
+  FOR e IN SELECT x.extname FROM pg_extension x JOIN pg_available_extensions a ON a.name = x.extname
+            WHERE x.extname IN ('h3', 'tdigest') AND x.extversion IS DISTINCT FROM a.default_version LOOP
+    BEGIN
+      EXECUTE format('ALTER EXTENSION %I UPDATE', e.extname);
+      RAISE NOTICE 'extension % updated', e.extname;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE WARNING 'extension % is not at the image''s version and this user may not update it', e.extname;
+    END;
+  END LOOP;
+  SELECT extversion INTO v FROM pg_extension WHERE extname = 'h3';
+  IF string_to_array(split_part(v, '-', 1), '.')::int[] < ARRAY[4, 2, 3] THEN
+    RAISE EXCEPTION 'h3 % in the database, 4.2.3 needed: rebuild the postgis image (docker compose up -d --build kalamaps_postgis)', v;
+  END IF;
+END $$;
 
 -- ── Heavy head (heavy mode only) ────────────────────────────────────────────
 -- Fine per-(server,device) grain: time_bin[168] + direction. server_id keeps overlapping
@@ -97,16 +118,20 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
 -- the existing tables. Derivations: Edie space-mean = sum_dist / t; mean accel =
 -- sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below
 -- the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+-- Added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an ACCESS EXCLUSIVE lock
+-- and queues every reader of the table behind it while it waits.
 DO $$
-DECLARE tbl text;
+DECLARE tbl text; col text;
 BEGIN
-    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all'] LOOP
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_dist  FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a_dt  FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a2_dt FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS brake_t   FLOAT8 NOT NULL DEFAULT 0', tbl);
+    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all','km_h3_agg_by_dir'] LOOP
+        FOREACH col IN ARRAY CASE WHEN tbl = 'km_h3_agg_by_dir' THEN ARRAY['sum_dist']
+                                  ELSE ARRAY['sum_dist','sum_a_dt','sum_a2_dt','brake_t'] END LOOP
+            IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = tbl::regclass
+                              AND attname = col AND NOT attisdropped) THEN
+                EXECUTE format('ALTER TABLE %I ADD COLUMN %I FLOAT8 NOT NULL DEFAULT 0', tbl, col);
+            END IF;
+        END LOOP;
     END LOOP;
-    EXECUTE 'ALTER TABLE km_h3_agg_by_dir ADD COLUMN IF NOT EXISTS sum_dist FLOAT8 NOT NULL DEFAULT 0';
 END $$;
 
 -- ── Per-(server,device) ingestion cursor ────────────────────────────────────
