@@ -5,6 +5,7 @@
  * sampled from it.
  */
 import { ago, agoSeconds } from '$lib/utils/settingsPage';
+import { h3LagS, prunerKeptLagS, reported, workerOf } from '$lib/utils/stageLag';
 
 export interface FlowWorker {
 	name: string;
@@ -251,12 +252,6 @@ function remakingRow(h3: PipelineStatus['h3'], rate: number | null): FlowRow | n
 	return null;
 }
 
-/** Seconds a worker reports in its heartbeat; null when it does not report it. */
-function reported(w: FlowWorker | null, key: string): number | null {
-	const v = Number(w?.detail[key]);
-	return w && w.detail[key] !== undefined && Number.isFinite(v) ? v : null;
-}
-
 /**
  * The Newest row: its age, and once it lags the stage before it by more than the limit
  * the workers' own settings give, how far, in the warning colour. Without those
@@ -325,8 +320,7 @@ function station(s: Stage): FlowStation {
 }
 
 export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowStation[] {
-	const worker = (svc: string) =>
-		status.workers.find((w) => w.name === svc || w.name.startsWith(svc + '-')) ?? null;
+	const worker = (svc: string) => workerOf(status.workers, svc);
 	const table = (name: string) => status.tables.find((t) => t.name === name) ?? null;
 	const loader = worker('loader');
 	const pruner = worker('pruner');
@@ -352,35 +346,31 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 
 	const switchedOff = pruner?.alive === true && pruner.detail.enabled === false;
 
-	// How far each stage may lag the one before it, from what the workers report: the
-	// pruner keeps a point at least every keepalive_s, holdback_s after the fix at the
-	// earliest, once per run; the ingestor reads kept points once per run. Two runs of
-	// slack, since a run may be under way.
-	const keep = reported(pruner, 'keepalive_s');
-	const hold = reported(pruner, 'holdback_s');
-	const pTick = reported(pruner, 'tick_s');
+	// How far each stage may lag the one before it, from what the workers report (stageLag).
+	const pLimit = prunerKeptLagS(pruner);
 	const prunerLag =
-		keep !== null && hold !== null && pTick !== null
+		pLimit !== null
 			? {
 					from: table('km_positions'),
-					limitS: keep + hold + 2 * pTick,
+					limitS: pLimit,
 					why:
-						`On time up to ${span(keep + hold + 2 * pTick)} behind the input cache: ` +
-						`a point is kept at least every ${span(keep)}, ${span(hold)} after the fix ` +
-						`at the earliest, by a run every ${span(pTick)}.`
+						`On time up to ${span(pLimit)} behind the input cache: a point is kept at ` +
+						`least every ${span(reported(pruner, 'keepalive_s')!)}, ` +
+						`${span(reported(pruner, 'holdback_s')!)} after the fix at the earliest, ` +
+						`by a run every ${span(reported(pruner, 'tick_s')!)}.`
 				}
 			: null;
 	// Only while every device with data takes part: otherwise the newest pruned point can
 	// belong to a device the ingestor never reads.
-	const iTick = d.h3Enabled >= d.withData ? reported(ingestor, 'tick_s') : null;
+	const iLimit = d.h3Enabled >= d.withData ? h3LagS(ingestor) : null;
 	const h3Lag =
-		iTick !== null
+		iLimit !== null
 			? {
 					from: table('km_pruned'),
-					limitS: 2 * iTick,
+					limitS: iLimit,
 					why:
-						`On time up to ${span(2 * iTick)} behind the pruned positions: the ingestor ` +
-						`reads them once per run, every ${span(iTick)}.`
+						`On time up to ${span(iLimit)} behind the pruned positions: the ingestor ` +
+						`reads them once per run, every ${span(reported(ingestor, 'tick_s')!)}.`
 				}
 			: null;
 	const noH3 = d.h3Enabled === 0;
