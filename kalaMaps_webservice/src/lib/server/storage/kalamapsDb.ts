@@ -353,6 +353,18 @@ function getAppPool(): Promise<pg.Pool> {
 	return bootstrapPromise;
 }
 
+/**
+ * Create this service's tables at server start, retrying until Postgres answers. The
+ * workers read km_devices, km_jobs and km_settings; without this they would exist only
+ * after the first request or device poll that reaches the database.
+ */
+export function ensureSchema(retryMs = 5_000): void {
+	getAppPool().catch((err: Error) => {
+		logger.warn('kalamapsDb: not ready, retrying', { message: err.message, retryMs });
+		setTimeout(() => ensureSchema(retryMs), retryMs);
+	});
+}
+
 export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	text: string,
 	params?: unknown[]

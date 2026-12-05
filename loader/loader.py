@@ -1740,11 +1740,16 @@ def main():
     if km is None:
         return
     bootstrap(km)
-    reclaim_orphans(km)
+    # km_jobs is the webservice's table: on a fresh volume it may not exist yet, so the
+    # reclaim runs in the loop, whose DB-error recovery retries it.
+    reclaimed = False
 
     try:
         while not _stop:
             try:
+                if not reclaimed:
+                    reclaim_orphans(km)
+                    reclaimed = True
                 now_ts = _tick()
                 settings = snapshot_settings(km)
 

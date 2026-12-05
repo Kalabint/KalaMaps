@@ -4,9 +4,12 @@ import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
 import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
 import { startDevicePoller } from '$lib/server/devicePoller';
+import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
-// Background device-freshness poller (keeps km_devices.last_fixtime = the loader's
-// catch-up target current). Module load = server startup; no-op after the first call.
+// Module load = server startup. The tables first (the workers wait for them), then the
+// background device-freshness poller (keeps km_devices.last_fixtime = the loader's
+// catch-up target current); the poller is a no-op after the first call.
+ensureSchema();
 startDevicePoller();
 
 /**

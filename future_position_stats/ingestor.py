@@ -127,6 +127,9 @@ _SQL_FILES = [  # applied in order at startup; all idempotent
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
     "cell_discovery.sql",  # km_device_hour_cells (Pulse "explored", fingerprint), written by the ingest
 ]
+# Other services' tables read by the LANGUAGE sql functions above: km_pruned (pruner),
+# km_devices (webservice). tests/test_source_tables.py keeps this list complete.
+SOURCE_TABLES = ("km_pruned", "km_devices")
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
 
@@ -194,18 +197,29 @@ def stats_empty(conn) -> bool:
     return bool(empty)
 
 
-def wait_for_source_table(conn, table: str = "km_pruned"):
-    """Block until the source table exists (the pruner bootstraps km_pruned)."""
+def wait_for_source_table(conn, table: str):
+    """Block until another service has created `table`; logs when the wait starts and ends."""
+    waiting = False
     while not _stop:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (table,))
             present = cur.fetchone()[0] is not None
         conn.commit()
         if present:
+            if waiting:
+                log.info(f"Source table {table} present")
             return True
-        log.info(f"Source table {table} not present yet — waiting {SLEEP_S}s")
+        if not waiting:
+            log.info(f"Source table {table} not present yet — waiting")
+            waiting = True
         time.sleep(SLEEP_S)
     return False
+
+
+def wait_for_source_tables(conn) -> bool:
+    """Before the schema: its LANGUAGE sql functions read these, and Postgres checks a SQL
+    function's body at CREATE time, so on a fresh volume the schema fails until they exist."""
+    return all(wait_for_source_table(conn, t) for t in SOURCE_TABLES)
 
 
 def get_device_ids(conn) -> list:
@@ -763,6 +777,9 @@ def main():
     conn = connect_with_retry()
     if conn is None:
         return
+    if not wait_for_source_tables(conn):
+        conn.close()
+        return
     # The cell queue is derived: if it is missing (a restore, a dropped table), it is made
     # again from the data below, once the schema has created it empty.
     queue_existed = table_exists(conn, "km_h3_todo")
@@ -772,10 +789,6 @@ def main():
     # rebuild them. Ingesting on top of a stale base is what makes the divergence
     # permanent, so this has to happen before the first chunk, not after.
     reconcile_prerolls(conn)
-
-    if not wait_for_source_table(conn):
-        conn.close()
-        return
 
     # Before the first chunk: a rules change is set up to merge in (one instance), a lost
     # queue is made again.
@@ -923,7 +936,7 @@ def schema_only():
     fresh volume whose km_h3_* tables don't exist yet (the ingestor proper
     applies the same schema again — harmless)."""
     conn = connect_with_retry()
-    if conn is None:
+    if conn is None or not wait_for_source_tables(conn):
         sys.exit(1)
     apply_schema(conn)
     conn.close()

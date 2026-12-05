@@ -52,7 +52,9 @@ replacing the legacy plpgsql pruner and its 9 LOD tables.
    Dockerfile + requirements.txt, config from env only (`KM_*`), one process
    per container with `restart: unless-stopped` as supervisor (no `cmd &`
    stacking), idempotent bootstrap of only its own `kalamaps_db` tables,
-   run/status into `km_jobs`. Containers are process supervision on one host,
+   reads of another service's tables only inside the retrying loop or behind
+   a wait for that table (on a fresh volume the services start together, so
+   another's tables may not exist yet), run/status into `km_jobs`. Containers are process supervision on one host,
    not microservices; uniform format keeps merge (fuposta + trip analytics later) and
    split both ten-line compose changes.
 
