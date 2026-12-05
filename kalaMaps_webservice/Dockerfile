@@ -13,8 +13,8 @@ RUN apk add --no-cache \
 # 2. Copy package files first for better caching
 COPY package.json package-lock.json* ./
 
-# 3. Install npm dependencies
-RUN npm install
+# 3. Install npm dependencies (exactly the lockfile, as the runtime stage does)
+RUN npm ci
 
 # 4. Copy the rest of the files
 COPY . .

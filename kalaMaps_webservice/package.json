@@ -7,7 +7,7 @@
 	"scripts": {
 		"prepare": "git -C .. config core.hooksPath .githooks 2>/dev/null || true",
 		"dev": "vite dev",
-		"build": "vite build && tsc src/server.ts --outDir build --target es2020 --module nodenext --moduleResolution nodenext --esModuleInterop --resolveJsonModule --skipLibCheck",
+		"build": "svelte-kit sync && vite build && tsc src/server.ts --outDir build --target es2020 --module nodenext --moduleResolution nodenext --esModuleInterop --resolveJsonModule --skipLibCheck",
 		"preview": "node build/server.js",
 		"start": "node build/server.js",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
