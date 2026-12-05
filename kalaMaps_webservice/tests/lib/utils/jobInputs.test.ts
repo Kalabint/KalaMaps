@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	activeJobsOf,
 	dayStart,
 	deviceChoices,
 	deviceCount,
@@ -94,5 +95,19 @@ describe('rebuildQuestion', () => {
 		expect(q.title).toBe('Rebuild the pruned positions of 2 devices from 1 May 2026?');
 		expect(q.body).toContain('from 1 May 2026 on that are still in the input cache are built again');
 		expect(rebuildQuestion('', 1).title).toContain('of 1 device from');
+	});
+});
+
+describe('activeJobsOf', () => {
+	it("keeps the service's queued and running jobs only", () => {
+		const jobs = [
+			{ kind: 'loader.fetch', status: 'running' },
+			{ kind: 'loader.fetch', status: 'queued' },
+			{ kind: 'loader.fetch', status: 'done' },
+			{ kind: 'pruner.reprune', status: 'running' },
+			{ kind: 'loaderx.fetch', status: 'running' }
+		];
+		expect(activeJobsOf(jobs, 'loader')).toEqual(jobs.slice(0, 2));
+		expect(activeJobsOf(jobs, 'fuposta')).toEqual([]);
 	});
 });

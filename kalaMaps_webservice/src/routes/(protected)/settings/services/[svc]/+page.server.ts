@@ -5,6 +5,7 @@ import { listSettings, SETTINGS_REGISTRY } from '$lib/server/settings';
 import { listTiers, defaultTiers } from '$lib/server/tiers';
 import { listJobs, KNOWN_KINDS } from '$lib/server/jobs';
 import { listDevices, serverNames } from '$lib/server/devices';
+import { activeJobsOf } from '$lib/utils/jobInputs';
 
 const SERVICES = ['loader', 'pruner', 'fuposta'];
 
@@ -43,9 +44,7 @@ export const load = async (event: RequestEvent) => {
 		// and would block the whole page if awaited here. The client filters workers by
 		// name and tables by this name.
 		outputTableName: OUTPUT_TABLE[svc] ?? null,
-		activeJobs: activeJobs.filter(
-			(j) => j.kind.startsWith(svc + '.') && (j.status === 'queued' || j.status === 'running')
-		),
+		activeJobs: activeJobsOf(activeJobs, svc),
 		devices: devices.map((d) => ({
 			serverId: d.serverId,
 			id: d.id,

@@ -9,6 +9,7 @@
 	import { plainValue } from '$lib/utils/workerDetail';
 	import { askConfirm } from '$lib/confirm/store';
 	import {
+		activeJobsOf,
 		deviceChoices,
 		deviceCount,
 		fetchParams,
@@ -44,13 +45,24 @@
 	}
 
 	// ---- jobs ----
+	// The page's load sets them; while one is queued or running, only the job list is read
+	// again every 5 s, for its state and progress. When the last one ends, the page is
+	// loaded once more, for what the job changed.
+	let activeJobs = data.activeJobs;
+	$: activeJobs = data.activeJobs;
 	function runningJob(kind: string) {
-		return data.activeJobs.find((j: { kind: string }) => j.kind === kind);
+		return activeJobs.find((j: { kind: string }) => j.kind === kind);
 	}
-	// While a job is queued or running, its state and progress are read again every 5 s.
+	async function pollJobs() {
+		const r = await fetch('/api/jobs?limit=100').catch(() => null);
+		if (!r?.ok) return;
+		const { jobs } = await r.json();
+		activeJobs = activeJobsOf(jobs as typeof data.activeJobs, data.svc);
+		if (activeJobs.length === 0) await invalidateAll();
+	}
 	let poll: ReturnType<typeof setInterval> | null = null;
-	$: if (data.activeJobs.length > 0 && !poll) poll = setInterval(invalidateAll, 5000);
-	$: if (data.activeJobs.length === 0 && poll) {
+	$: if (activeJobs.length > 0 && !poll) poll = setInterval(pollJobs, 5000);
+	$: if (activeJobs.length === 0 && poll) {
 		clearInterval(poll);
 		poll = null;
 	}
