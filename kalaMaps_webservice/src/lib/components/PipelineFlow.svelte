@@ -248,6 +248,9 @@
 	h5 + .int {
 		margin: -4px 0 8px;
 	}
+	dt .int {
+		margin-left: 0.4em;
+	}
 	dl {
 		margin: 0;
 		grid-row: 3 / span 9;

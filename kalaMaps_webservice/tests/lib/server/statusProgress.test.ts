@@ -31,6 +31,14 @@ const row = (o: Record<string, unknown>) => ({
 });
 
 describe('deviceProgress: pruned', () => {
+	it('counts a live device a few minutes behind its last contact as loaded', () => {
+		const d = deviceProgress(row({ loader_front: TARGET - 120 }));
+		expect(d.loaderDone).toBe(true);
+		expect(d.loadedFrac).toBe(1);
+		const behind = deviceProgress(row({ loader_front: TARGET - 3 * H }));
+		expect(behind.loaderDone).toBe(false);
+	});
+
 	it('counts a device as pruned when its last contact is later than its last fix', () => {
 		// last fix 14 h before lastUpdate, the pruner has processed it, nothing newer cached
 		const seen = TARGET - 14 * H;

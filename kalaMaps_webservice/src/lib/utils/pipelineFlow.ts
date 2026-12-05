@@ -272,6 +272,9 @@ function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
 	if (behind > lag.limitS) {
 		row.value = `${ago(own)}, ${span(behind)} behind`;
 		row.tone = 'warn';
+	} else {
+		// its age is the hold-back the workers keep on purpose, not lag
+		row.value = `${ago(own)}, on time`;
 	}
 	return row;
 }

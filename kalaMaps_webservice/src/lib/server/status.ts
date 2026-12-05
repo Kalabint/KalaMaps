@@ -359,6 +359,8 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x));
 const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
 const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
 
+const LIVE_SLACK_S = 600;
+
 /** One device's progress from its backfillProgress row (epoch seconds as numbers or strings). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function deviceProgress(row: Record<string, any>): DeviceProgress {
@@ -369,7 +371,9 @@ export function deviceProgress(row: Record<string, any>): DeviceProgress {
 	// loader frontier, never below the floor; null state = nothing loaded yet = floor
 	const lf = num(row.loader_front);
 	const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
-	const loaderDone = hasData && loaderFront! >= target!;
+	// A live device is always a little behind its last contact: the loader takes it on its next
+	// run, and the device poll moves the target every 10 min. Within that it is loaded.
+	const loaderDone = hasData && loaderFront! >= target! - LIVE_SLACK_S;
 	const seen = loaderDone ? num(row.pruner_seen) : null;
 	const pf = Math.max(num(row.pruner_front) ?? -Infinity, Math.min(seen ?? -Infinity, target ?? 0));
 	// The target is Traccar's lastUpdate: the last contact, which can be later than the
@@ -377,7 +381,7 @@ export function deviceProgress(row: Record<string, any>): DeviceProgress {
 	// is pruned, however far that front stays short of the target.
 	const prunedOut = loaderDone && !row.unpruned;
 	const prunerFront = hasData ? Math.max(pf, prunedOut ? (seen ?? floor!) : floor!) : null;
-	const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
+	const loadedFrac = hasData ? (loaderDone ? 1 : clamp((loaderFront! - floor!) / span)) : 0;
 	const prunedFrac = hasData ? (prunedOut ? 1 : clamp((prunerFront! - floor!) / span)) : 0;
 	// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
 	// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,

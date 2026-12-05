@@ -205,6 +205,7 @@ describe('Newest lag', () => {
 		const onTime = buildFlow(withLimits('2026-05-10T10:50:00Z'), []);
 		const r = onTime[2].rows.find((x) => x.label === 'Newest')!;
 		expect(r.tone).toBeUndefined();
+		expect(r.value).toMatch(/, on time$/);
 		expect(r.title).toBe(
 			'On time up to 71 min behind the input cache: a point is kept at least every 64 min, 5 min after the fix at the earliest, by a run every 60 s.'
 		);
