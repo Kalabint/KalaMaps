@@ -67,9 +67,10 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 const H3_FRONT_SQL = `(SELECT max(c.last_fixtime) FROM system_cursors c WHERE c.worker_name = 'h3')`;
 
 // fuposta DATA-LAG (not liveness): compare the newest fix the h3 ingestor has processed
-// against the h3-enabled devices' newest last_fixtime (their truth). fresh = within a
-// day of that target; behind = lagging; stale = no enabled devices or no h3 output.
-// The newest processed fix comes from H3_FRONT_SQL.
+// against the newest pruned bead of the h3-enabled devices (its source). Not against
+// km_devices.last_fixtime: that is Traccar's lastUpdate, the last contact, which can be
+// later than any fix. fresh = within a day of that target; behind = lagging; stale = no
+// enabled devices or no h3 output. The newest processed fix comes from H3_FRONT_SQL.
 // Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
 // the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
 async function fupostaDataLag(): Promise<{
@@ -80,7 +81,8 @@ async function fupostaDataLag(): Promise<{
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
 			`SELECT EXTRACT(EPOCH FROM ${H3_FRONT_SQL}) AS h3_front,
-			        EXTRACT(EPOCH FROM max(d.last_fixtime)) AS target,
+			        EXTRACT(EPOCH FROM max((SELECT max(p.fixtime) FROM km_pruned p
+			          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id))) AS target,
 			        count(*) FILTER (WHERE d.h3_enabled) AS n
 			 FROM km_devices d WHERE d.h3_enabled`
 		);
@@ -288,6 +290,19 @@ export async function backfillProgress(
 		            AND p.fixtime <= ls.backfill_at
 		        ))                                              AS pruner_front,
 		        (ps.state->>'last_fixtime')::float              AS pruner_seen,
+		        -- a clean or not yet despiked row past the pruner's front: work still to do.
+		        -- Spikes never reach the pruner, so they don't count.
+		        EXISTS (SELECT 1 FROM km_positions q
+		          WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		            AND q.is_spike IS DISTINCT FROM true
+		            AND (ps.state->>'last_fixtime' IS NULL
+		              OR q.fixtime > to_timestamp((ps.state->>'last_fixtime')::float) AT TIME ZONE 'UTC'))
+		                                                        AS unpruned,
+		        -- the h3 ingest's source front: the newest pruned bead
+		        CASE WHEN d.h3_enabled AND NOT d.disabled THEN
+		          EXTRACT(EPOCH FROM (SELECT max(p3.fixtime) FROM km_pruned p3
+		            WHERE p3.server_id = d.server_id AND p3.deviceid = d.device_id))
+		        END                                             AS pruned_newest,
 		        -- h3 freshness in TIME: the oldest km_pruned bead past the ingest cursor IS
 		        -- the ingest frontier (the ingestor walks km_pruned forward in (fixtime, id);
 		        -- the cursor in system_cursors is the done-prefix bound). Gated on the
@@ -322,59 +337,7 @@ export async function backfillProgress(
 		}
 		throw err;
 	}
-	const clamp = (x: number) => Math.max(0, Math.min(1, x));
-	const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
-	const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
-
-	const devices: DeviceProgress[] = r.rows.map((row) => {
-		const target = num(row.target);
-		const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
-		const hasData = floor != null && target != null && target > floor;
-		const span = hasData ? Math.max(target! - floor!, 1) : 0;
-		// loader frontier, never below the floor; null state = nothing loaded yet = floor
-		const lf = num(row.loader_front);
-		const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
-		const loaderDone = hasData && loaderFront! >= target!;
-		const seen = loaderDone ? num(row.pruner_seen) : null;
-		const pf = Math.max(
-			num(row.pruner_front) ?? -Infinity,
-			Math.min(seen ?? -Infinity, target ?? 0)
-		);
-		const prunerFront = hasData ? Math.max(pf, floor!) : null;
-		const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
-		const prunedFrac = hasData ? clamp((prunerFront! - floor!) / span) : 0;
-		// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
-		// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
-		// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
-		// has nothing pending and reads fresh (lag 0) — this is the MARKER frontier, not the
-		// emitted-cell frontier, so it won't refire the old false-'behind' on stationary tails.
-		// >2min behind the last fix = a stall; in steady state it never should be.
-		const H3_LAG_BEHIND_S = 120;
-		const h3OldestPending = num(row.h3_oldest_pending);
-		const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
-			? 'off'
-			: h3OldestPending == null
-				? 'fresh'
-				: target != null && target - h3OldestPending > H3_LAG_BEHIND_S
-					? 'behind'
-					: 'fresh';
-		return {
-			serverId: String(row.server_id),
-			deviceId: Number(row.device_id),
-			name: row.name ?? String(row.device_id),
-			disabled: !!row.disabled,
-			coverage: row.coverage_window == null ? 'now-all' : 'now-window',
-			hasData,
-			earliest: iso(floor),
-			loadedTo: iso(loaderFront),
-			prunedTo: iso(prunerFront),
-			loadedFrac,
-			prunedFrac,
-			loaderDone,
-			prunerDone: hasData && prunedFrac >= 0.999,
-			h3: h3Status
-		};
-	});
+	const devices = r.rows.map(deviceProgress);
 
 	const withData = devices.filter((d) => d.hasData);
 	const n = withData.length || 1;
@@ -387,6 +350,65 @@ export async function backfillProgress(
 			loaderDone: withData.filter((d) => d.loaderDone).length,
 			prunerDone: withData.filter((d) => d.prunerDone).length
 		}
+	};
+}
+
+const clamp = (x: number) => Math.max(0, Math.min(1, x));
+const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
+const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
+
+/** One device's progress from its backfillProgress row (epoch seconds as numbers or strings). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function deviceProgress(row: Record<string, any>): DeviceProgress {
+	const target = num(row.target);
+	const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
+	const hasData = floor != null && target != null && target > floor;
+	const span = hasData ? Math.max(target! - floor!, 1) : 0;
+	// loader frontier, never below the floor; null state = nothing loaded yet = floor
+	const lf = num(row.loader_front);
+	const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
+	const loaderDone = hasData && loaderFront! >= target!;
+	const seen = loaderDone ? num(row.pruner_seen) : null;
+	const pf = Math.max(num(row.pruner_front) ?? -Infinity, Math.min(seen ?? -Infinity, target ?? 0));
+	// The target is Traccar's lastUpdate: the last contact, which can be later than the
+	// last fix. Once the loader is done and no row is past the pruner's front, the device
+	// is pruned, however far that front stays short of the target.
+	const prunedOut = loaderDone && !row.unpruned;
+	const prunerFront = hasData ? Math.max(pf, prunedOut ? (seen ?? floor!) : floor!) : null;
+	const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
+	const prunedFrac = hasData ? (prunedOut ? 1 : clamp((prunerFront! - floor!) / span)) : 0;
+	// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
+	// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
+	// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
+	// has nothing pending and reads fresh (lag 0) — this is the MARKER frontier, not the
+	// emitted-cell frontier, so it won't refire the old false-'behind' on stationary tails.
+	// >2min behind the last fix = a stall; in steady state it never should be.
+	const H3_LAG_BEHIND_S = 120;
+	// Measured against the ingest's source (the newest pruned bead), not lastUpdate.
+	const h3OldestPending = num(row.h3_oldest_pending);
+	const prunedNewest = num(row.pruned_newest);
+	const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
+		? 'off'
+		: h3OldestPending == null
+			? 'fresh'
+			: prunedNewest != null && prunedNewest - h3OldestPending > H3_LAG_BEHIND_S
+				? 'behind'
+				: 'fresh';
+	return {
+		serverId: String(row.server_id),
+		deviceId: Number(row.device_id),
+		name: row.name ?? String(row.device_id),
+		disabled: !!row.disabled,
+		coverage: row.coverage_window == null ? 'now-all' : 'now-window',
+		hasData,
+		earliest: iso(floor),
+		loadedTo: iso(loaderFront),
+		prunedTo: iso(prunerFront),
+		loadedFrac,
+		prunedFrac,
+		loaderDone,
+		prunerDone: hasData && prunedFrac >= 0.999,
+		h3: h3Status
 	};
 }
 
