@@ -630,9 +630,11 @@ def prune_band(
 
 
 def save_state(km, server_id, device, max_id, last_fixtime, extra):
-    # last_fixtime is GREATEST-merged so out-of-order chunk commits (newest-first
+    # The values are merged into the stored state: the archive check keeps its place and its
+    # result there (_save_verify), and a replace erased them on every batch of new data.
+    # last_fixtime is GREATEST-merged on top so out-of-order chunk commits (newest-first
     # backfill, parallel devices) never regress the incremental resume cursor —
-    # it always ends at the newest fix processed. Other state fields take the
+    # it always ends at the newest fix processed. Other values passed take the
     # latest write. GREATEST ignores NULLs, so a first-ever insert is fine.
     state = {"last_fixtime": last_fixtime, **extra}
     with km.cursor() as cur:
@@ -642,7 +644,7 @@ def save_state(km, server_id, device, max_id, last_fixtime, extra):
                ON CONFLICT (server_id, deviceid) DO UPDATE
                SET last_processed_id = GREATEST(km_pruner_state.last_processed_id, EXCLUDED.last_processed_id),
                    state = jsonb_set(
-                       EXCLUDED.state, '{last_fixtime}',
+                       km_pruner_state.state || EXCLUDED.state, '{last_fixtime}',
                        to_jsonb(GREATEST(
                            (km_pruner_state.state->>'last_fixtime')::float,
                            (EXCLUDED.state->>'last_fixtime')::float)),
