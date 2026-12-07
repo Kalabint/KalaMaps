@@ -226,8 +226,8 @@ Job kinds (as built: `src/lib/server/jobs.ts:KNOWN_KINDS`):
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
 | `fuposta.rebuild`       | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal | fuposta  |
 
-Gone from earlier drafts: the `*.purge_device` kinds (per-device purge folded
-into `fuposta.rebuild` via the devscan reconcile) and the analytics kinds (side
+Gone from earlier drafts: the `*.purge_device` kinds (per-device purge is the
+devscan reconcile's cell remake) and the trip-analytics kinds (side
 branch). Admin/bulk runs live on the Services page; a
 per-device "rebuild" shortcut in stats views may create the same
 `pruner.backfill` job later.
@@ -273,8 +273,8 @@ it in v1).
 **Opt-out = purge.** Flipping a device's flag off must delete its derived rows,
 not just stop extending them. As built for h3 this is NOT a per-device purge
 job: the light-mode agg is device-blind (one device's contribution cannot be
-subtracted), so the ingestor's devscan reconcile auto-queues `fuposta.rebuild`
-when a device leaves the h3 set, full wipe + re-ingest from `km_pruned`.
+subtracted), so the ingestor's devscan reconcile remakes the cells of a device
+leaving the h3 set ([h3-light-heavy-mode](h3-light-heavy-mode.html)).
 
 **Permission matrix:**
 

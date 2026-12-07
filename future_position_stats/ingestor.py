@@ -107,11 +107,8 @@ KM_WORKER_VERSION = "0.4.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
 # fuposta.rebuild: wipe ALL derived h3 state (agg tables + cursors) in one transaction;
-# the live scheduler then re-ingests every desired device from km_pruned. This is
-# the only correct purge in light mode (km_h3_agg is device-blind — a device's contribution
-# cannot be subtracted: tdigests don't subtract), and heavy needs it too (the agg tables
-# are additively maintained in heavy as well, so a dropped device's residue would otherwise
-# surface on the next heavy->light flip).
+# the live scheduler then re-ingests every desired device from km_pruned. Manual only;
+# a device leaving the set goes through reconcile_dropped.
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
     "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo, "
