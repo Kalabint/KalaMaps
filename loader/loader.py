@@ -153,6 +153,14 @@ REAP_CAP = int(os.environ.get("LOADER_REAP_CAP", 500000))
 # all-empty window or the retention floor. Total work is bounded by ~2x the true
 # burst depth, and the probe is serialized through the job queue (one bounded job
 # at a time), so a deep burst cannot starve the pump or hammer Traccar.
+# The burst also has a TOP that is still moving: the flush runs for minutes in fixtime
+# order, but the catch-up target is Traccar's lastUpdate (receive time), so the cursor
+# jumps past fixtimes that have not arrived yet and they land below it (one tracker;
+# most of that flush had skew under LATE_SKEW_S, so the detector cannot
+# see them). The detector's job therefore spans its own fetch window too, and every
+# detector-origin round that lands new rows queues one FOLLOW round from the newest row
+# it inserted up to the pump cursor at run time. Rows arrive in fixtime order, so that
+# window is exactly the hole; the chain stops at the first round that lands nothing.
 LATE_SKEW_S = float(os.environ.get("KM_LOADER_LATE_SKEW_S", 300))
 LATE_RECENT_S = float(os.environ.get("KM_LOADER_LATE_RECENT_S", 600))
 LATE_REFETCH_S = float(os.environ.get("KM_LOADER_LATE_REFETCH_S", 21600))
@@ -820,13 +828,16 @@ def ensure_real_low(km, conn, device):
     return earliest
 
 
-def late_upload_span(batch, cursor_ts, now_ts):
-    """Detect an in-progress delayed log upload in a fetched /positions batch.
+def late_upload_span(batch, lo_ts, hi_ts, now_ts):
+    """Detect an in-progress delayed log upload in a fetched /positions [lo, hi) batch.
     Signal: a row whose serverTime is RECENT (this is a live upload — a historical
     row re-fetched later keeps its original ingest-time serverTime and must not
     re-trigger) yet trails its fixTime by more than LATE_SKEW_S. That row is the
-    visible top of a burst whose older rows sit below the fetch cursor. Returns
-    the recovery span (lo_ts, hi_ts) or None."""
+    visible top of a burst whose older rows sit below the window AND whose newer rows
+    are still in flight inside it: Traccar writes the flush in fixtime order while
+    the catch-up target (lastUpdate) already reads receive time, so the cursor
+    moves to hi before they land. Returns the recovery
+    span (lo - LATE_REFETCH_S, hi) or None; run_fetch follows the rest of the flush."""
     for p in batch:
         st, ft = p.get("serverTime"), p.get("fixTime")
         if not st or not ft:
@@ -842,7 +853,7 @@ def late_upload_span(batch, cursor_ts, now_ts):
         if now_ts - st_ts > LATE_RECENT_S:
             continue
         if st_ts - ft_ts > LATE_SKEW_S:
-            return (cursor_ts - LATE_REFETCH_S, cursor_ts)
+            return (lo_ts - LATE_REFETCH_S, hi_ts)
     return None
 
 
@@ -863,6 +874,8 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     }
     if recon:
         params["recon"] = True
+    else:
+        params["follow"] = 0  # round 0 of the top-follow, see run_fetch
     with km.cursor() as cur:
         # coalesce: a job without server_id (operator demand fetch, runs against every
         # connection) still dedups for all of them; a pinned job dedups only its own.
@@ -946,7 +959,9 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
     fetched = 0
     span = None
     for batch in fetch_window(conn, device, lo_aware, hi_aware):
-        span = span or late_upload_span(batch, lo_aware.timestamp(), time.time())
+        span = span or late_upload_span(
+            batch, lo_aware.timestamp(), hi_aware.timestamp(), time.time()
+        )
         # raw committed per batch; despike then resolves it block by block
         fetched += _upsert_batch(km, server_id, device, batch)
     if span:
@@ -1627,29 +1642,47 @@ def late_next_window(frm_aware, to_aware, floor_aware):
     return (new_frm, frm_aware) if new_frm < frm_aware else None
 
 
-def _queue_late_continuation(km, server_id, device, frm_aware, to_aware):
-    """Direct insert (no queued/running dedup — this IS the running job's own
-    continuation, exactly one per completed probe round)."""
+def _queue_late_continuation(km, server_id, device, frm_aware, to_aware, follow=None):
+    """Direct insert (no queued/running dedup: this IS the running job's own
+    continuation, exactly one per completed probe round). follow=k marks top-follow
+    round k (its `to` stretches to the pump cursor at run time, see run_fetch)."""
+    params = {
+        "device_ids": [device],
+        "server_id": server_id,  # pin the probe (see queue_late_recovery)
+        "from": frm_aware.isoformat(),
+        "to": to_aware.isoformat(),
+        "late_recovery": True,
+    }
+    if follow is not None:
+        params["follow"] = follow
     with km.cursor() as cur:
         cur.execute(
             "INSERT INTO km_jobs (kind, params) VALUES ('loader.fetch', %s)",
-            (
-                json.dumps(
-                    {
-                        "device_ids": [device],
-                        "server_id": server_id,  # pin the probe (see queue_late_recovery)
-                        "from": frm_aware.isoformat(),
-                        "to": to_aware.isoformat(),
-                        "late_recovery": True,
-                    }
-                ),
-            ),
+            (json.dumps(params),),
         )
     km.commit()
     log.info(
-        f"{server_id}/{device}: late-upload probe continues "
-        f"[{frm_aware:%Y-%m-%d %H:%M} … {to_aware:%Y-%m-%d %H:%M}]"
+        f"{server_id}/{device}: late-upload "
+        f"{'probe continues' if follow is None else f'follow round {follow}'} "
+        f"[{frm_aware:%Y-%m-%d %H:%M:%S} … {to_aware:%Y-%m-%d %H:%M:%S}]"
     )
+
+
+def _newest_inserted(km, server_id, device, frm_aware, to_aware, job_id):
+    """Fixtime (aware) of the newest row THIS job inserted in [frm, to): the burst's top
+    so far. ingested_at defaults to the upsert's now(), after the claim's started_at.
+    Rows the pump already held (live keepalives above the burst, the two-channel mode)
+    do not count."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT max(p.fixtime) FROM km_positions p JOIN km_jobs j ON j.id = %s"
+            " WHERE p.server_id=%s AND p.deviceid=%s AND p.fixtime >= %s AND p.fixtime < %s"
+            "   AND p.ingested_at >= j.started_at",
+            (job_id, server_id, device, _to_naive(frm_aware), _to_naive(to_aware)),
+        )
+        top = cur.fetchone()[0]
+    km.commit()
+    return top.replace(tzinfo=timezone.utc) if top is not None else None
 
 
 def run_fetch(km, job_id, params, now_ts):
@@ -1657,9 +1690,13 @@ def run_fetch(km, job_id, params, now_ts):
     the range into km_positions across all enabled connections, despike, finish.
     done = go-ahead. late_recovery jobs are one round of the exponential
     bottom-probe: landing NEW rows means the burst may extend deeper, so queue
-    one continuation window below this one (see the late-arrival config block)."""
+    one continuation window below this one (see the late-arrival config block).
+    Detector-origin jobs (params.follow) also follow the burst's top: they fetch up to
+    the pump cursor and, when they land rows, queue the next follow round."""
     want = set(params.get("device_ids") or [])
     late = bool(params.get("late_recovery"))
+    # Top-follow round: None = not following, 0 = the detector's job, k = follow round k.
+    follow = params.get("follow") if late else None
     srv = params.get("server_id")  # late_recovery jobs pin their connection (numeric
     # device ids are shared across servers); absent = every connection, as before
     to_aware = (
@@ -1693,7 +1730,14 @@ def run_fetch(km, job_id, params, now_ts):
             st = load_state(km, conn["server_id"], device)
             if st and st["earliest_fixtime"] is not None:
                 dev_frm = max(frm_aware, st["earliest_fixtime"].replace(tzinfo=timezone.utc))
-        span = max((to_aware - dev_frm).total_seconds(), 1.0)
+        hi_aware = to_aware
+        if follow is not None:
+            # A follow job covers up to where the pump cursor stands NOW: every fixtime
+            # below it that has not arrived yet is the hole being followed.
+            st = load_state(km, conn["server_id"], device)
+            if st and st["backfill_at"] is not None:
+                hi_aware = max(to_aware, st["backfill_at"].replace(tzinfo=timezone.utc))
+        span = max((hi_aware - dev_frm).total_seconds(), 1.0)
 
         def step(lo, i=i, dev_frm=dev_frm, span=span, device=device):
             # The share done, over all devices of the job, for the Services page; and a
@@ -1702,17 +1746,24 @@ def run_fetch(km, job_id, params, now_ts):
             job_progress(km, job_id, {"pct": int(100 * done), "device": device})
             return not job_cancelled(km, job_id)
 
-        before = _count_window(km, conn["server_id"], device, dev_frm, to_aware) if late else 0
-        inserted = fetch_range(km, conn, device, dev_frm, to_aware, step=step)
+        before = _count_window(km, conn["server_id"], device, dev_frm, hi_aware) if late else 0
+        inserted = fetch_range(km, conn, device, dev_frm, hi_aware, step=step)
         if inserted:
             # A demand fetch can land rows below the id frontier (late upload:
             # receive-ordered ids, old fixtimes). The frontier queue commits only
             # id > max(resolved id), so resolve the fetched span by fixtime.
-            _despike_pending_blocks(km, conn["server_id"], device, frm_aware, to_aware)
+            _despike_pending_blocks(km, conn["server_id"], device, frm_aware, hi_aware)
         despike_device(km, conn["server_id"], device, now_ts)
         total += inserted
         if late:
-            new_rows = _count_window(km, conn["server_id"], device, dev_frm, to_aware) - before
+            new_rows = _count_window(km, conn["server_id"], device, dev_frm, hi_aware) - before
+            if follow is not None and new_rows > 0:
+                # The flush may still be running: follow it from the newest row this
+                # round recovered (everything below it has arrived, fixtime order).
+                top = _newest_inserted(km, conn["server_id"], device, dev_frm, hi_aware, job_id)
+                _queue_late_continuation(
+                    km, conn["server_id"], device, top or dev_frm, hi_aware, follow + 1
+                )
             # Rows this fetch added below the archive's beads are a gap holding more
             # rows than its bead claims: the pruner's archive check re-prunes it.
             # Probe floor = the HIGHER of retention and the device's coverage floor:
@@ -1724,7 +1775,10 @@ def run_fetch(km, job_id, params, now_ts):
             cov_floor = coverage_floor(km, conn, device, now_aware)
             if cov_floor is not None:
                 floor_aware = max(floor_aware, cov_floor.replace(tzinfo=timezone.utc))
-            nxt = late_next_window(frm_aware, to_aware, floor_aware) if new_rows > 0 else None
+            # The bottom-probe seeds from the queued span, never from a follow round:
+            # those sit on top of rows this chain already recovered.
+            probe_down = new_rows > 0 and not follow  # None or 0
+            nxt = late_next_window(frm_aware, to_aware, floor_aware) if probe_down else None
             if nxt:
                 _queue_late_continuation(km, conn["server_id"], device, *nxt)
     return "done", {"inserted": total}
