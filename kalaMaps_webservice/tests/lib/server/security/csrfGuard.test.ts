@@ -3,13 +3,18 @@ import { isCrossSiteForm } from '../../../../src/lib/server/security/csrfGuard';
 
 function ev(
 	headers: Record<string, string>,
-	{ method = 'POST', peer = '192.168.1.5' }: { method?: string; peer?: string } = {}
+	{
+		method = 'POST',
+		peer = '192.168.1.5',
+		typeless = false
+	}: { method?: string; peer?: string; typeless?: boolean } = {}
 ) {
 	return {
 		request: new Request('http://192.0.2.10:27155/?/login', {
 			method,
 			headers,
-			body: method === 'GET' ? undefined : 'a=b'
+			// a string body makes Request label itself text/plain; bytes leave no Content-Type
+			body: method === 'GET' ? undefined : typeless ? new Uint8Array([1]) : 'a=b'
 		}),
 		getClientAddress: () => peer
 	};
@@ -50,6 +55,16 @@ describe('isCrossSiteForm, direct access', () => {
 	it('refuses a form post with no or unparsable Origin', () => {
 		expect(isCrossSiteForm(ev({ host: 'a:1', 'content-type': FORM }))).toBe(true);
 		expect(isCrossSiteForm(ev({ host: 'a:1', origin: 'null', 'content-type': FORM }))).toBe(true);
+	});
+
+	it('checks a request with no Content-Type like a form (sendBeacon / no-cors fetch)', () => {
+		const same = { host: 'a:1', origin: 'http://a:1' };
+		const req = ev({ host: 'a:1', origin: 'http://192.0.2.10:8080' }, { typeless: true });
+		expect(req.request.headers.has('content-type')).toBe(false);
+		expect(isCrossSiteForm(req)).toBe(true);
+		expect(isCrossSiteForm(ev({ host: 'a:1' }, { typeless: true }))).toBe(true);
+		expect(isCrossSiteForm(ev(same, { typeless: true }))).toBe(false);
+		expect(isCrossSiteForm(ev({ host: 'a:1', origin: 'http://evil.example' }, { typeless: true, method: 'PUT' }))).toBe(true);
 	});
 
 	it('leaves JSON, GET and other non-form requests alone', () => {

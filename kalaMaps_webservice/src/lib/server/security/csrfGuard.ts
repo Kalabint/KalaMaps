@@ -8,7 +8,10 @@ import { requestHost } from './requestIdentity';
  * trusted proxy), which is right for both access paths.
  *
  * Applies to the same requests SvelteKit's check does: state-changing methods with a
- * form content type. JSON APIs pass, and so does anything carrying an Authorization
+ * form content type, or none. A non-safelisted type (application/json) passes: a browser
+ * must preflight it, and the app answers no CORS. No Content-Type is checked like a form:
+ * sendBeacon or a no-cors fetch with a typeless Blob or byte body sends exactly that
+ * cross-origin without a preflight. Anything carrying an Authorization
  * header: a browser cannot add one to a cross-site form, and the bearer share-token
  * API reads its body as JSON whatever content type the client labelled it with.
  */
@@ -27,7 +30,7 @@ export function isCrossSiteForm(event: Event): boolean {
 	if (!STATE_CHANGING.has(request.method)) return false;
 	if (request.headers.has('authorization')) return false;
 	const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-	if (!FORM_TYPES.has(type)) return false;
+	if (type !== '' && !FORM_TYPES.has(type)) return false;
 
 	const origin = request.headers.get('origin');
 	if (!origin) return true;
