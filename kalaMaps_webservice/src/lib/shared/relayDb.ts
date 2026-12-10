@@ -83,10 +83,12 @@ export async function shareTokenDevice(token: string): Promise<{
 	serverId: string | null;
 	viewFrom: Date;
 	viewTo: Date | null;
+	/** scrypt hash of the link's secret; null = the link is not protected. */
+	secretHash: string | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, server_id, view_from, view_to FROM km_share_tokens
+		`SELECT device_id, server_id, view_from, view_to, secret_hash FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
 		    AND (expires_at IS NULL OR expires_at > now())`,
@@ -97,7 +99,8 @@ export async function shareTokenDevice(token: string): Promise<{
 		deviceId: Number(r.rows[0].device_id),
 		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
-		viewTo: r.rows[0].view_to ?? null
+		viewTo: r.rows[0].view_to ?? null,
+		secretHash: r.rows[0].secret_hash ?? null
 	};
 }
 

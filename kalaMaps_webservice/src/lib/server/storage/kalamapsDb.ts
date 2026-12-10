@@ -229,7 +229,9 @@ DO $$
 DECLARE c text[];
 BEGIN
 	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_share_tokens', 'server_id', 'text']] LOOP
+		['km_share_tokens', 'server_id', 'text'],
+		-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
+		['km_share_tokens', 'secret_hash', 'text']] LOOP
 		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
 		                  AND attname = c[2] AND NOT attisdropped) THEN
 			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
