@@ -74,12 +74,13 @@ address. The client address is the socket peer, or the forwarded one only from a
 [Deployment](../deployment.md)).
 
 **Password hashes.** scrypt N=2^17, r=8, p=1 (128 MiB per hash, `maxmem` 256 MiB, which
-also refuses a stored row asking for more), at most 2 hashes at once process-wide,
+also refuses a stored row asking for more), at most 2 scrypt slots process-wide,
 the timing dummy included. The parameters are stored per hash; a successful local
 login rehashes an older hash (`needsRehash`, compare-and-set on the old hash, no
 session change). While an account is still on the old N=2^14, a check against its
-hash runs the current-cost dummy alongside (not after), so a failed login takes as
-long as for an unknown username and does not show which accounts exist.
+hash runs the current-cost dummy alongside (not after) inside the same slot, so a
+failed login takes as long as for an unknown username, holds as many slots, and does
+not show which accounts exist.
 
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env

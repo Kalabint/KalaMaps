@@ -32,12 +32,22 @@ async function scrypt(
 	password: string,
 	salt: Buffer,
 	keylen: number,
-	o: Omit<ScryptOptions, 'maxmem'>
+	o: Omit<ScryptOptions, 'maxmem'>,
+	pad = false
 ) {
 	if (running >= MAX_CONCURRENT) await new Promise<void>((resolve) => waiting.push(resolve));
 	else running++;
 	try {
-		return await scryptRaw(password, salt, keylen, { ...o, maxmem: MAXMEM });
+		// `pad`: the dummy's cost runs inside this same slot (an account on an older, cheaper
+		// hash), so the check holds one slot for as long as an unknown name does.
+		const [real] = await Promise.allSettled([
+			scryptRaw(password, salt, keylen, { ...o, maxmem: MAXMEM }),
+			pad
+				? scryptRaw(password, DUMMY_SALT, KEY_LENGTH, { N, r: R, p: P, maxmem: MAXMEM })
+				: undefined
+		]);
+		if (real.status === 'rejected') throw real.reason;
+		return real.value;
 	} finally {
 		// Hand the slot straight to the next waiter, else free it.
 		const next = waiting.shift();
@@ -75,16 +85,16 @@ export async function verifyPassword(password: string, stored: string | null): P
 	const expected = Buffer.from(hashB64, 'base64url');
 	let key: Buffer;
 	try {
-		// Alongside, not after: the check then takes as long as the dummy alone, the
-		// same as for an unknown username (after would overshoot it the other way).
-		[key] = await Promise.all([
-			scrypt(password, salt, expected.length, {
-				N: parseInt(nStr),
-				r: parseInt(rStr),
-				p: parseInt(pStr)
-			}),
-			needsRehash(stored!) ? dummyScrypt(password) : undefined
-		]);
+		// The dummy runs alongside, in the same slot: the check takes as long as the dummy
+		// alone and holds as many slots as an unknown username does (after, or in a
+		// second slot, would show up against concurrent load).
+		key = await scrypt(
+			password,
+			salt,
+			expected.length,
+			{ N: parseInt(nStr), r: parseInt(rStr), p: parseInt(pStr) },
+			needsRehash(stored!)
+		);
 	} catch {
 		// Garbled or oversized parameters (non-numeric, N*r above MAXMEM, empty key):
 		// a failed login, not a 500.

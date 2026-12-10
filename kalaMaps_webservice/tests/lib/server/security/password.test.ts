@@ -94,6 +94,20 @@ describe('scrypt parameters', () => {
 		expect(scryptCalls.ns).toEqual([131072]); // the unknown-name path: one scrypt at N=2^17
 	});
 
+	it('a legacy check carries its dummy inside one slot, so it leaves the other slot free', async () => {
+		const legacy = legacyHash('old-password');
+		scryptCalls.inFlight = 0;
+		scryptCalls.maxInFlight = 0;
+		const results = await Promise.all([
+			verifyPassword('other', legacy),
+			verifyPassword('other', null) // an unknown name: one slot
+		]);
+		expect(results).toEqual([false, false]);
+		// slot 1: the legacy check and its dummy together; slot 2: the unknown name's dummy.
+		// In two slots the legacy check would have queued the other request behind it.
+		expect(scryptCalls.maxInFlight).toBe(3);
+	}, 20_000);
+
 	it('needsRehash ignores values it cannot parse', () => {
 		expect(needsRehash('garbage')).toBe(false);
 		expect(needsRehash('bcrypt:1:2:3:4:5')).toBe(false);
