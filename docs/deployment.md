@@ -65,7 +65,7 @@ the forwarded headers itself, and only from a peer listed in `KM_TRUSTED_PROXIES
 
 | Variable | Effect |
 |----------|--------|
-| `KM_TRUSTED_PROXIES` | Comma list of IPs/CIDRs of your reverse proxy (e.g. `192.0.2.5,172.18.0.0/16`). Default empty: nothing is trusted. A request from a listed peer is taken to be https when `X-Forwarded-Proto` says so, has its client address from the right-most `X-Forwarded-For` entry that is not itself listed, and its host from `X-Forwarded-Host`. |
+| `KM_TRUSTED_PROXIES` | Comma list of IPs/CIDRs of your reverse proxy (e.g. `192.0.2.5`). Default empty: nothing is trusted. List the proxy's own address, not a Docker bridge range: the range holds its gateway `x.x.0.1`, which is the source of every connection docker-proxy relays to the published port (IPv6 clients, clients on the Docker host), and those could then forge the forwarded headers. A malformed entry is skipped with a logged warning, never widened. A request from a listed peer is taken to be https when `X-Forwarded-Proto` says so (without that header, or from an unlisted peer, a TLS socket from `USE_HTTPS=true` counts), has its client address from the right-most `X-Forwarded-For` entry that is not itself listed, and its host from `X-Forwarded-Host`. |
 
 Without it every proxied client shares the proxy's address in login and share-link
 limits, and cookies are not marked `Secure`. Direct requests never honour forwarded
