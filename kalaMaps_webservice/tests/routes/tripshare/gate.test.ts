@@ -1,0 +1,160 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+// The share page load, the unlock action and the track endpoint run for real over a
+// stubbed km_share_tokens row; the DB and the track queries are the only stand-ins.
+let row: Record<string, unknown> | null = null;
+const kmQuery = vi.fn(async (sql: string) =>
+	/FROM km_share_tokens/.test(sql) && row
+		? { rowCount: 1, rows: [row] }
+		: { rowCount: /UPDATE/.test(sql) ? 1 : 0, rows: [] }
+);
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQuery: (sql: string) => kmQuery(sql),
+	getLayerConfig: vi.fn(async () => ({ levels: [] })),
+	queryLodTrack: vi.fn(async () => ({ positions: [], level: 0, detail: 'x' })),
+	queryLiveTail: vi.fn(async () => []),
+	queryWindowDistanceKm: vi.fn(async () => 1),
+	projectTraccarTail: vi.fn(() => []),
+	prefillDevice: vi.fn(() => []),
+	reachesLiveEdge: vi.fn(() => false)
+}));
+vi.mock('$lib/shared/relayDb', () => ({
+	resolveShareRelay: vi.fn(async () => ({ serverId: 's' }))
+}));
+const audit = vi.fn();
+vi.mock('$lib/server/security/audit', () => ({ audit: (...a: unknown[]) => audit(...a) }));
+
+import { load, actions } from '../../../src/routes/tripshare/[token]/+page.server';
+import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
+import { hashPassword } from '../../../src/lib/server/security/password';
+import { shareUnlockCookieName, shareUnlockValue } from '../../../src/lib/shared/shareUnlock';
+
+const TOKEN = 'tok-123';
+const NAME = shareUnlockCookieName(TOKEN);
+
+function cookies(init: Record<string, string> = {}) {
+	const jar = { ...init };
+	return {
+		jar,
+		get: (n: string) => jar[n],
+		set: vi.fn((n: string, v: string, _o?: Record<string, unknown>) => (jar[n] = v))
+	};
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const call = (fn: any, ev: Record<string, unknown>) => fn(ev);
+const baseRow = (secret_hash: string | null) => ({
+	device_id: '4',
+	server_id: 's',
+	view_from: new Date('2026-01-01'),
+	view_to: new Date('2026-01-02'),
+	secret_hash
+});
+const loadEv = (c: ReturnType<typeof cookies>) => ({
+	params: { token: TOKEN },
+	request: new Request('https://x/'),
+	getClientAddress: () => '1.2.3.4',
+	cookies: c
+});
+const trackEv = (c: ReturnType<typeof cookies>) => ({
+	params: { token: TOKEN },
+	url: new URL('https://x/tripshare/t/track'),
+	cookies: c
+});
+const form = (secret: string) => {
+	const fd = new FormData();
+	fd.set('secret', secret);
+	return new Request('https://x/', { method: 'POST', body: fd });
+};
+const statusOf = async (p: Promise<unknown>) =>
+	p.then(
+		(r) => (r as Response).status ?? 200,
+		(e) => e.status
+	);
+
+describe('share link with a secret', () => {
+	let hash: string;
+	beforeEach(async () => {
+		hash = await hashPassword('s3cret');
+		row = baseRow(hash);
+		audit.mockClear();
+	});
+
+	it('page load serves nothing of the share until unlocked', async () => {
+		const out = await call(load, loadEv(cookies()));
+		expect(out).toEqual({ locked: true });
+		expect(audit).not.toHaveBeenCalled();
+	});
+
+	it('page load opens with the valid cookie', async () => {
+		const out = await call(load, loadEv(cookies({ [NAME]: shareUnlockValue(TOKEN, hash) })));
+		expect(out.locked).toBe(false);
+		expect(out.viewFrom).toBeDefined();
+	});
+
+	it('page load stays locked with another link\'s or a stale cookie', async () => {
+		const stale = shareUnlockValue(TOKEN, 'old-hash');
+		expect((await call(load, loadEv(cookies({ [NAME]: stale })))).locked).toBe(true);
+	});
+
+	it('track is 403 without the cookie and served with it', async () => {
+		expect(await statusOf(call(GET, trackEv(cookies())))).toBe(403);
+		const ok = cookies({ [NAME]: shareUnlockValue(TOKEN, hash) });
+		expect(await statusOf(call(GET, trackEv(ok)))).toBe(200);
+	});
+
+	it('track is 403 after the secret changed', async () => {
+		const c = cookies({ [NAME]: shareUnlockValue(TOKEN, hash) });
+		row = baseRow(await hashPassword('new'));
+		expect(await statusOf(call(GET, trackEv(c)))).toBe(403);
+	});
+
+	it('a wrong secret returns an error and sets no cookie', async () => {
+		const c = cookies();
+		const r = await call(actions.unlock, {
+			params: { token: TOKEN },
+			request: form('nope'),
+			cookies: c
+		});
+		expect(r.status).toBe(403);
+		expect(r.data.unlockError).toBe('Wrong secret.');
+		expect(c.set).not.toHaveBeenCalled();
+		expect(JSON.stringify(audit.mock.calls)).not.toContain('nope');
+	});
+
+	it('an empty secret is refused', async () => {
+		const r = await call(actions.unlock, {
+			params: { token: TOKEN },
+			request: form(''),
+			cookies: cookies()
+		});
+		expect(r.status).toBe(400);
+	});
+
+	it('the right secret sets an HttpOnly Lax cookie on Path=/ that then opens the link', async () => {
+		const c = cookies();
+		const res = await call(actions.unlock, {
+			params: { token: TOKEN },
+			request: form('s3cret'),
+			cookies: c
+		}).catch((e: { status: number }) => e);
+		expect(res.status).toBe(303);
+		const [name, value, opts] = c.set.mock.calls[0];
+		expect(name).toBe(NAME);
+		expect(opts).toMatchObject({ path: '/', httpOnly: true, sameSite: 'lax' });
+		expect((await call(load, loadEv(cookies({ [name]: value })))).locked).toBe(false);
+	});
+});
+
+describe('share link without a secret', () => {
+	it('behaves as before: no cookie needed', async () => {
+		row = baseRow(null);
+		expect((await call(load, loadEv(cookies()))).locked).toBe(false);
+		expect(await statusOf(call(GET, trackEv(cookies())))).toBe(200);
+	});
+
+	it('an unknown link is still a 404', async () => {
+		row = null;
+		expect(await statusOf(call(GET, trackEv(cookies())))).toBe(404);
+	});
+});

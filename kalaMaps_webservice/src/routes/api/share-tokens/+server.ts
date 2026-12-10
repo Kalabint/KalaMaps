@@ -14,7 +14,9 @@ import { logger } from '$lib/logger';
  * against Traccar). No shared secret, no TOTP.
  *
  * Body: { deviceId:number, serverId?:string, viewFrom:string(ISO), viewTo?:string(ISO)|null,
- *         ttlSeconds?:number|null }
+ *         ttlSeconds?:number|null, secret?:string|null }
+ *   secret: optional, free text, non-empty. When set, the /tripshare link asks for it
+ *     before showing anything. Stored only as a hash.
  *   serverId: the connection the device belongs to (device ids repeat across
  *     servers). Omitted => the sole enabled connection; with several enabled it is
  *     required (400). The caller's token is checked against that server's Traccar.
@@ -47,6 +49,7 @@ export async function POST(event: RequestEvent) {
 		viewFrom?: unknown;
 		viewTo?: unknown;
 		ttlSeconds?: unknown;
+		secret?: unknown;
 	};
 	try {
 		body = await event.request.json();
@@ -80,6 +83,13 @@ export async function POST(event: RequestEvent) {
 		ttlSeconds = t === 0 ? null : t;
 	}
 
+	let secret: string | null = null;
+	if (body.secret !== undefined && body.secret !== null) {
+		if (typeof body.secret !== 'string' || body.secret === '')
+			throw error(400, 'secret must be a non-empty string');
+		secret = body.secret;
+	}
+
 	// The device's connection. Without serverId: the sole enabled connection, as
 	// before; with several enabled the caller must say which one.
 	let serverId: string | null = null;
@@ -104,13 +114,15 @@ export async function POST(event: RequestEvent) {
 		serverId,
 		viewFrom,
 		viewTo,
-		ttlSeconds
+		ttlSeconds,
+		secret
 	});
 	const base = shareBase(event.url);
 	logger.info('shareToken: minted', {
 		serverId,
 		deviceId,
-		expiresAt: expiresAt?.toISOString() ?? null
+		expiresAt: expiresAt?.toISOString() ?? null,
+		protected: secret !== null
 	});
 
 	return json({

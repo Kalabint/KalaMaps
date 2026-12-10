@@ -3,6 +3,8 @@ import { env } from '$env/dynamic/public';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { resolveShareRelay } from '$lib/shared/relayDb';
 import { logger } from '$lib/logger';
+import { hashPassword, verifyPassword } from '$lib/server/security/password';
+import { shareUnlockValid, shareUnlockValue } from '$lib/shared/shareUnlock';
 
 /**
  * Read-only "share tokens": a scoped, expiring grant to view ONE device's track
@@ -38,6 +40,8 @@ export interface ShareTokenScope {
 	viewFrom: Date;
 	/** End of the viewable window; null = up to "now" (live). */
 	viewTo: Date | null;
+	/** scrypt hash of the link's secret; null = the link is not protected. */
+	secretHash: string | null;
 }
 
 interface CreateShareTokenArgs {
@@ -53,6 +57,8 @@ interface CreateShareTokenArgs {
 	ttlSeconds?: number | null;
 	/** Absolute expiry (a specific date). Takes precedence over ttlSeconds. */
 	expiresAt?: Date | null;
+	/** Optional secret the viewer must enter first. Free text; stored only as a hash. */
+	secret?: string | null;
 }
 
 /**
@@ -72,11 +78,21 @@ export async function createShareToken(
 			: args.ttlSeconds != null && args.ttlSeconds > 0
 				? new Date(Date.now() + args.ttlSeconds * 1000)
 				: null;
+	const secretHash = args.secret ? await hashPassword(args.secret) : null;
 	await kmQuery(
 		`INSERT INTO km_share_tokens
-		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		[hashToken(token), token, args.serverId, args.deviceId, args.viewFrom, args.viewTo, expiresAt]
+		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at, secret_hash)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		[
+			hashToken(token),
+			token,
+			args.serverId,
+			args.deviceId,
+			args.viewFrom,
+			args.viewTo,
+			expiresAt,
+			secretHash
+		]
 	);
 	return { token, expiresAt };
 }
@@ -86,6 +102,7 @@ interface ShareTokenRow {
 	server_id: string | null;
 	view_from: Date;
 	view_to: Date | null;
+	secret_hash: string | null;
 }
 
 /**
@@ -95,7 +112,7 @@ interface ShareTokenRow {
  */
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
-		`SELECT device_id, server_id, view_from, view_to
+		`SELECT device_id, server_id, view_from, view_to, secret_hash
 		   FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
@@ -108,8 +125,52 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 		deviceId: parseInt(row.device_id),
 		serverId: row.server_id ?? null,
 		viewFrom: row.view_from,
-		viewTo: row.view_to
+		viewTo: row.view_to,
+		secretHash: row.secret_hash ?? null
 	};
+}
+
+/**
+ * Set a link's secret (free text, stored as a scrypt hash) or clear it (null).
+ * Setting or clearing invalidates every unlock cookie issued so far (the cookie is
+ * keyed by the stored hash). Returns true when the row existed.
+ */
+export async function setShareTokenSecret(
+	tokenHash: string,
+	secret: string | null
+): Promise<boolean> {
+	const r = await kmQuery(`UPDATE km_share_tokens SET secret_hash = $2 WHERE token_hash = $1`, [
+		tokenHash,
+		secret ? await hashPassword(secret) : null
+	]);
+	return !!(r.rowCount && r.rowCount > 0);
+}
+
+/**
+ * The one place a candidate secret is checked. Returns the unlock cookie value on a
+ * match, null on a mismatch (or a link without a secret). A per-IP limiter wraps
+ * THIS call (the `unlock` action in tripshare/[token]/+page.server.ts).
+ */
+export async function unlockShare(
+	token: string,
+	secretHash: string | null,
+	candidate: string
+): Promise<string | null> {
+	if (!secretHash) return null;
+	if (!(await verifyPassword(candidate, secretHash))) return null;
+	return shareUnlockValue(token, secretHash);
+}
+
+/**
+ * Whether the request may see this share: true for a link without a secret, else
+ * only with a valid unlock cookie value (see shareUnlockCookieName).
+ */
+export function shareGateOpen(
+	token: string,
+	scope: Pick<ShareTokenScope, 'secretHash'>,
+	cookieValue: string | undefined
+): boolean {
+	return scope.secretHash === null || shareUnlockValid(token, scope.secretHash, cookieValue);
 }
 
 /**

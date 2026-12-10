@@ -61,9 +61,11 @@
 	// the table stays compact.
 	let editWindow: string | null = null;
 	let editValidity: string | null = null;
+	let editSecret: string | null = null;
 	// Close the relevant editor once its submit succeeds (data reloads with the new value).
 	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
 	$: if (form && 'validitySet' in form && form.validitySet) editValidity = null;
+	$: if (form && ('secretSet' in form || 'secretCleared' in form)) editSecret = null;
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
@@ -320,6 +322,15 @@
 	{#if form && 'validitySet' in form && form.validitySet}
 		<p class="form-ok">Validity updated.</p>
 	{/if}
+	{#if form && 'secretError' in form && form.secretError}
+		<p class="form-error">{form.secretError}</p>
+	{/if}
+	{#if form && 'secretSet' in form && form.secretSet}
+		<p class="form-ok">Secret set. Viewers of that link have to enter it again.</p>
+	{/if}
+	{#if form && 'secretCleared' in form && form.secretCleared}
+		<p class="form-ok">Secret removed.</p>
+	{/if}
 	{#if form && 'deleteError' in form && form.deleteError}
 		<p class="form-error">{form.deleteError}</p>
 	{/if}
@@ -484,6 +495,33 @@
 										<span class="nolink" title="Issued before links were stored in plain text"
 											>no link</span
 										>
+									{/if}
+									{#if editSecret === s.tokenHash}
+										<form method="POST" action="?/setSecret" use:enhance class="validity-edit">
+											<input type="hidden" name="tokenHash" value={s.tokenHash} />
+											<input
+												type="text"
+												name="secret"
+												autocomplete="off"
+												placeholder="New secret"
+												aria-label="New secret"
+												required
+											/>
+											<button type="submit" class="setvalidity">Set</button>
+											<button type="button" class="setvalidity" on:click={() => (editSecret = null)}
+												>Cancel</button
+											>
+										</form>
+										{#if s.protected}
+											<form method="POST" action="?/clearSecret" use:enhance>
+												<input type="hidden" name="tokenHash" value={s.tokenHash} />
+												<button type="submit" class="setvalidity">Remove secret</button>
+											</form>
+										{/if}
+									{:else}
+										<button type="button" class="abtn" on:click={() => (editSecret = s.tokenHash)}>
+											Secret
+										</button>
 									{/if}
 									{#if s.revoked}
 										<form method="POST" action="?/reactivate" use:enhance>
@@ -994,6 +1032,11 @@
 	.tag.active {
 		color: #7ed492;
 		background: rgba(76, 175, 80, 0.15);
+	}
+
+	.tag.protected {
+		color: var(--km-text-dim);
+		background: rgba(128, 128, 128, 0.15);
 	}
 
 	.tag.expired,

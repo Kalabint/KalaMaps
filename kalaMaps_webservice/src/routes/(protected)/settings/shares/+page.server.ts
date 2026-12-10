@@ -3,7 +3,7 @@ import { fail } from '@sveltejs/kit';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { createShareToken, shareBase } from '$lib/server/security/shareToken';
+import { createShareToken, setShareTokenSecret, shareBase } from '$lib/server/security/shareToken';
 import { listDevices, serverNames } from '$lib/server/devices';
 import { enabledRelayServerIds } from '$lib/shared/relayDb';
 import { parseDeviceRefKey } from '$lib/deviceRef';
@@ -37,6 +37,7 @@ interface ShareRow {
 	created_at: Date;
 	expired: boolean;
 	revoked: boolean;
+	secret_set: boolean;
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -60,7 +61,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
-		        (t.revoked_at IS NOT NULL) AS revoked
+		        (t.revoked_at IS NOT NULL) AS revoked,
+		        (t.secret_hash IS NOT NULL) AS secret_set
 		   FROM km_share_tokens t
 		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
@@ -92,6 +94,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			createdAt: row.created_at.toISOString(),
 			expired: row.expired,
 			revoked: row.revoked,
+			// whether the link asks for a secret; the secret itself is never readable
+			protected: row.secret_set,
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
@@ -161,20 +165,25 @@ export const actions: Actions = {
 				return fail(400, { createError: 'Validity must be a positive number of seconds.' });
 		}
 
+		// Optional secret, free text exactly as typed; empty = an open link.
+		const secret = String(form.get('secret') ?? '') || null;
+
 		const { token, expiresAt } = await createShareToken({
 			deviceId,
 			serverId,
 			viewFrom,
 			viewTo,
 			ttlSeconds,
-			expiresAt: expiresAtArg
+			expiresAt: expiresAtArg,
+			secret
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			serverId,
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null,
 			ttlSeconds,
-			expiresAt: expiresAtArg?.toISOString() ?? null
+			expiresAt: expiresAtArg?.toISOString() ?? null,
+			protected: secret !== null
 		});
 		return {
 			created: true,
@@ -311,5 +320,36 @@ export const actions: Actions = {
 			viewTo: viewTo?.toISOString() ?? null
 		});
 		return { windowSet: true };
+	},
+
+	// Set (or replace) a link's secret in place. Changing it signs every viewer out
+	// of that link. Empty is refused; clearing is its own action.
+	setSecret: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
+		const secret = String(form.get('secret') ?? '');
+		if (!secret) return fail(400, { secretError: 'Enter a secret.' });
+		if (!(await setShareTokenSecret(tokenHash, secret)))
+			return fail(404, { secretError: 'Share link not found' });
+		await audit(admin, 'share.setsecret', 'share-link', {
+			token_hash_prefix: tokenHash.slice(0, 12)
+		});
+		return { secretSet: true };
+	},
+
+	// Remove a link's secret: the link is open to anyone holding it again.
+	clearSecret: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
+		if (!(await setShareTokenSecret(tokenHash, null)))
+			return fail(404, { secretError: 'Share link not found' });
+		await audit(admin, 'share.clearsecret', 'share-link', {
+			token_hash_prefix: tokenHash.slice(0, 12)
+		});
+		return { secretCleared: true };
 	}
 };

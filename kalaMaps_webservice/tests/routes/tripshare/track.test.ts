@@ -10,7 +10,10 @@ const m = vi.hoisted(() => ({
 	prefill: vi.fn()
 }));
 
-vi.mock('$lib/server/security/shareToken', () => ({ validateShareToken: m.validate }));
+vi.mock('$lib/server/security/shareToken', () => ({
+	validateShareToken: m.validate,
+	shareGateOpen: () => true
+}));
 vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: m.relay }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	queryLodTrack: m.lod,
@@ -30,6 +33,7 @@ const TO = new Date('2026-01-02T00:00:00Z');
 function event(query: string, opts: { peer?: string; socket?: EventEmitter } = {}) {
 	return {
 		params: { token: 'tok' },
+		cookies: { get: () => undefined },
 		url: new URL(`https://maps.example.org/tripshare/tok/track?${query}`),
 		request: new Request('https://maps.example.org/tripshare/tok/track'),
 		getClientAddress: () => opts.peer ?? '192.168.1.5',
