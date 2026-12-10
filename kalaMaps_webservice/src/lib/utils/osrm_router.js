@@ -181,6 +181,16 @@ export function rerouteWithCurrentSettings() {
 	queryOSRMAndDisplayRoute(eps.start, eps.end);
 }
 
+/** The route panel's ETA column settles on 'unavail.' (eta_s undefined, not the null seed). */
+function markEtaUnavailable() {
+	routeInfo.update((info) => {
+		if (!info.length) return info;
+		const updated = [...info];
+		updated[0] = { ...updated[0], eta_s: undefined };
+		return updated;
+	});
+}
+
 /**
  * @param {number[][]} coords
  * @param {number} osrm_duration_s
@@ -188,22 +198,16 @@ export function rerouteWithCurrentSettings() {
  */
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
 	// The ETA reads the fleet-wide statistics: without a device grant the server says 403.
-	if (!get(statsAccess)) return;
+	// Skip the doomed request, but settle the same way a refusal does: eta_s = undefined
+	// ('unavail.'), not the null seed that the panel shows as 'fetching…' for good.
+	if (!get(statsAccess)) return markEtaUnavailable();
 	try {
 		const res = await fetch('/api/route-eta', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ coords, osrm_duration_s, osrm_distance_m })
 		});
-		if (!res.ok) {
-			routeInfo.update((info) => {
-				if (!info.length) return info;
-				const updated = [...info];
-				updated[0] = { ...updated[0], eta_s: undefined };
-				return updated;
-			});
-			return;
-		}
+		if (!res.ok) return markEtaUnavailable();
 
 		const eta = await res.json();
 
