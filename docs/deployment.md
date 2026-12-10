@@ -56,6 +56,17 @@ Set one of these when that assumption does not hold:
 the link must name a different public host than the one that minted it. It does
 not affect anything else the server emits.
 
+### Host names and referrer policy
+
+- Use different host names for the plain-http and the https paths (for example the
+  bare LAN IP and the proxy's domain). Cookies are `Secure` only on https. A browser
+  that holds a `Secure` `km_session` for a host refuses the non-`Secure` one that an
+  http login on the same host sets, so on one shared name the http login bounces back
+  to the login page until the cookie expires or is cleared over https.
+- The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
+  form post then carries `Origin: null`, which the CSRF guard refuses with 403;
+  enhanced forms and fetches are unaffected. `strict-origin-when-cross-origin` is fine.
+
 ### Request identity behind a proxy
 
 The same image answers direct LAN requests over plain http and proxied requests over
