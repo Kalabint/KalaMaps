@@ -7,19 +7,16 @@ import { requestHost } from './requestIdentity';
  * header's host:port with the Host the browser addressed (X-Forwarded-Host through a
  * trusted proxy), which is right for both access paths.
  *
- * Applies to the same requests SvelteKit's check does: state-changing methods with a
- * form content type, or none. A non-safelisted type (application/json) passes: a browser
- * must preflight it, and the app answers no CORS. No Content-Type is checked like a form:
- * sendBeacon or a no-cors fetch with a typeless Blob or byte body sends exactly that
- * cross-origin without a preflight. Anything carrying an Authorization
- * header: a browser cannot add one to a cross-site form, and the bearer share-token
- * API reads its body as JSON whatever content type the client labelled it with.
+ * Applies to every state-changing method. Only application/json skips the check: a
+ * browser must preflight that type cross-origin, and the app answers no CORS. Every
+ * other type is checked, none included, because a browser can send them without a
+ * preflight: forms, sendBeacon or a no-cors fetch with a typeless or byte body, and
+ * types the browser makes up itself (<a ping> sends text/ping, CSP reports
+ * application/csp-report), all with the SameSite=Lax cookie. A Bearer token also skips
+ * it: a browser cannot add one to a cross-site request, and the share-token API reads
+ * its body as JSON whatever type the client labelled it with. Other Authorization
+ * schemes (cached Basic or Negotiate credentials) do not.
  */
-const FORM_TYPES = new Set([
-	'application/x-www-form-urlencoded',
-	'multipart/form-data',
-	'text/plain'
-]);
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 type Event = { request: Request; getClientAddress: () => string };
@@ -28,9 +25,9 @@ type Event = { request: Request; getClientAddress: () => string };
 export function isCrossSiteForm(event: Event): boolean {
 	const { request } = event;
 	if (!STATE_CHANGING.has(request.method)) return false;
-	if (request.headers.has('authorization')) return false;
+	if (/^bearer\s/i.test(request.headers.get('authorization') ?? '')) return false;
 	const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-	if (type !== '' && !FORM_TYPES.has(type)) return false;
+	if (type === 'application/json') return false;
 
 	const origin = request.headers.get('origin');
 	if (!origin) return true;

@@ -67,6 +67,23 @@ describe('isCrossSiteForm, direct access', () => {
 		expect(isCrossSiteForm(ev({ host: 'a:1', origin: 'http://evil.example' }, { typeless: true, method: 'PUT' }))).toBe(true);
 	});
 
+	it.each(['text/ping', 'application/csp-report', 'application/octet-stream', 'text/html'])(
+		'checks %s: <a ping> and report beacons need no preflight',
+		(type) => {
+			const base = { host: '192.0.2.10:27155', 'content-type': type };
+			expect(isCrossSiteForm(ev({ ...base, origin: 'http://192.0.2.10:8080' }))).toBe(true);
+			expect(isCrossSiteForm(ev(base))).toBe(true);
+			expect(isCrossSiteForm(ev({ ...base, origin: 'http://192.0.2.10:27155' }))).toBe(false);
+		}
+	);
+
+	it('lets only a Bearer Authorization skip the check', () => {
+		const bad = { host: 'a:1', origin: 'http://evil.example', 'content-type': 'text/ping' };
+		expect(isCrossSiteForm(ev({ ...bad, authorization: 'Bearer x' }))).toBe(false);
+		expect(isCrossSiteForm(ev({ ...bad, authorization: 'Basic eDp5' }))).toBe(true);
+		expect(isCrossSiteForm(ev({ ...bad, authorization: 'Negotiate abc' }))).toBe(true);
+	});
+
 	it('leaves JSON, GET and other non-form requests alone', () => {
 		const bad = { host: 'a:1', origin: 'http://evil.example' };
 		expect(isCrossSiteForm(ev({ ...bad, 'content-type': 'application/json' }))).toBe(false);
