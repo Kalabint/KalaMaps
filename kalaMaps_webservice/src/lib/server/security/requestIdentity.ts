@@ -53,7 +53,19 @@ function trustedList(): BlockList | null {
 			if (prefix === undefined) list.addAddress(addr, family);
 			else if (prefix < 1 || prefix > (family === 'ipv4' ? 32 : 128)) {
 				throw new Error('prefix out of range');
-			} else list.addSubnet(addr, prefix, family);
+			} else {
+				// By value, not by spelling: an IPv6 range that holds the whole IPv4-mapped
+				// space (::/0, ::ffff:c000:205/32, 0:0:0:0:0:ffff:192.0.2.5/32, ::192.0.2.5/32 ...)
+				// is matched by every IPv4 peer, so it would trust all of them.
+				if (family === 'ipv6') {
+					const probe = new BlockList();
+					probe.addSubnet(addr, prefix, 'ipv6');
+					if (probe.check('0.0.0.0', 'ipv4') && probe.check('255.255.255.255', 'ipv4')) {
+						throw new Error('range covers every IPv4 address');
+					}
+				}
+				list.addSubnet(addr, prefix, family);
+			}
 			any = true;
 		} catch (err) {
 			logger.warn('KM_TRUSTED_PROXIES: ignoring entry', {

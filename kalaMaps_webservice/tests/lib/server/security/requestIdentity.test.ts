@@ -58,7 +58,19 @@ describe('isHttps on a TLS socket (USE_HTTPS)', () => {
 describe('a malformed KM_TRUSTED_PROXIES entry', () => {
 	const forged = { 'x-forwarded-for': '2001:db8:1::1', 'x-forwarded-proto': 'https' };
 
-	it.each(['192.0.2.5/', '192.0.2.5/0', '/16', '192.0.2.5/x', '::ffff:192.0.2.5/32', '::ffff:10.0.0.0/8'])(
+	it.each(['192.0.2.5/', '192.0.2.5/0', '/16', '192.0.2.5/x', '::ffff:192.0.2.5/32',
+		'::ffff:10.0.0.0/8',
+		'0:0:0:0:0:ffff:192.0.2.5/32',
+		'0::ffff:192.0.2.5/32',
+		'::0:ffff:192.0.2.5/32',
+		'::ffff:c000:205/32',
+		'::FFFF:C000:205/32',
+		'::ffff:c000:0205/32',
+		'0000:0000:0000:0000:0000:ffff:c000:0205/48',
+		'::192.0.2.5/32',
+		'::/64',
+		'::/0'
+	])(
 		'%s trusts nobody: a direct client cannot forge its address or scheme',
 		(spec) => {
 			vi.stubEnv('KM_TRUSTED_PROXIES', spec);
