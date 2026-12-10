@@ -18,7 +18,8 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Full dataset visualisation: all historical GPS points, not just recent positions
 - High-performance rendering: DeckGL + WebGL handles millions of points smoothly
 - Real-time integration: live position updates via WebSocket alongside historical data
-- Statistics tools: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), travel-time isochrones, route analysis along a planned route
+- Map tools, layers on `/map`: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), Travel-time isochrones, Fog of war, Heatmap, Passes
+- Statistics tools: Pulse, Drives, route analysis along a planned route, Live delta
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
 

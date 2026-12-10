@@ -496,9 +496,11 @@ Every tick (`pruner.tick_seconds`, default 60):
    heartbeat only.
 3. **Claim** a `pruner.*` job if queued, else run the **incremental slice**:
    per device, read clean `km_positions` (`is_spike = false AND id <=
-   despiked_id`) with `id > last_processed_id` in fixtime order, classify only
-   fixes older than `now() − 300 s` (decision horizon, the undecided tail
+   despiked_id`) for the band from the saved front (`last_fixtime` in
+   `km_pruner_state`, not an id cursor) up to the commit ceiling, `min(now() −
+   300 s, despiked − 300 s of data)` (decision horizon; the undecided tail
    waits for the next tick), run two-state machine → both LOD chains, write.
+   After the band the device's archive check runs (`verify_archive`).
    (Despike is upstream in the loader; the pruner reads `is_spike = false` and
    runs no despike pre-pass, see the despike note above.)
 4. **Write per device-band (built v1)**: reprocess a band with backward
@@ -511,10 +513,20 @@ Every tick (`pruner.tick_seconds`, default 60):
    chain; the persisted-machine-state refinement is the documented next
    increment.
 
-Late arrivals (a backlog landing with fixtimes older than the device's last
-classified fix): **skipped and counted** in `state.late_skipped`; the machine
-never runs time backwards. A `pruner.rebuild` folds them in deterministically.
-v1 rule; revisit if the counter shows real volume.
+Late arrivals (rows landing with fixtimes behind the archive's front, a
+backlog or a tracker's log uploaded afterwards): nothing is skipped or counted.
+The incremental run only moves the front forward; the **archive check**
+(`verify_archive`) finds late rows from the data and re-prunes them. Each bead
+claims the clean rows since the previous bead (count and id sum), and a gap
+whose cached rows differ from its claim is re-pruned: consecutive such gaps as
+one span, plus a tail past the last bead that no run processed. The newest
+window, where late uploads land, is checked every 10 min
+(`KM_PRUNER_VERIFY_RECENT_S`); the whole archive, oldest first in 14-day
+windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`). A gap whose rows the cache
+has already dropped is left alone; late rows into a gap that lost some of its
+rows are caught by the id sum. A completed pass also tells the
+loader what is archived (`verified_to`, `verified_since`), which gates its
+deletion. A `pruner.rebuild` still rebuilds a device deterministically.
 
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
 `settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's
