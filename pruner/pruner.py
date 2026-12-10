@@ -1132,6 +1132,11 @@ def archive_gaps(km, server_id, device, frm, to):
         if hi is None:
             km.commit()
             return []
+        # The newest beads lie past the statistics' histogram, so the planner expects ONE bead
+        # and ONE row and joins them in nested loops: every row scans every bead (46k x 110k,
+        # 15+ min, four workers at once). Hash and merge joins stay linear whatever
+        # the estimate (0.3 s). LOCAL: ends with this transaction's commit below.
+        cur.execute("SET LOCAL enable_nestloop = off")
         cur.execute(
             _GAPS_SQL.format(src=SRC_TABLE),
             {
