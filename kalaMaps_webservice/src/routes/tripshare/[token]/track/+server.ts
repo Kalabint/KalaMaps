@@ -1,6 +1,7 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { resolveShareRelay } from '$lib/shared/relayDb';
-import { validateShareToken } from '$lib/server/security/shareToken';
+import { shareGateOpen, validateShareToken } from '$lib/server/security/shareToken';
+import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import {
 	queryLodTrack,
 	queryLiveTail,
@@ -57,6 +58,9 @@ function parseBbox(raw: string | null): Bbox | null {
 export async function GET(event: RequestEvent) {
 	const scope = await validateShareToken(event.params.token!);
 	if (!scope) throw error(404, 'Not found');
+	// Gate: a link with a secret serves no track without its unlock cookie.
+	const unlock = event.cookies.get(shareUnlockCookieName(event.params.token!));
+	if (!shareGateOpen(event.params.token!, scope, unlock)) throw error(403, 'Locked');
 
 	// Authoritative window from the token row. viewTo null = up to now (live).
 	const windowFrom = scope.viewFrom.getTime();

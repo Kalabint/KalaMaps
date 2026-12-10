@@ -1,7 +1,9 @@
-import { error } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { createHash } from 'node:crypto';
-import type { PageServerLoad } from './$types';
-import { validateShareToken } from '$lib/server/security/shareToken';
+import type { Actions, PageServerLoad } from './$types';
+import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
+import { sessionCookieOptions } from '$lib/server/security/session';
+import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
 
@@ -11,9 +13,15 @@ import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
  * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
  * never-existent one).
  */
-export const load: PageServerLoad = async ({ params, request, getClientAddress }) => {
+export const load: PageServerLoad = async ({ params, request, getClientAddress, cookies }) => {
 	const scope = await validateShareToken(params.token);
 	if (!scope) throw error(404, 'Not found');
+
+	// A link with a secret serves nothing of the share (no device, window or track)
+	// until the unlock cookie is valid; the page then shows only the secret form.
+	if (!shareGateOpen(params.token, scope, cookies.get(shareUnlockCookieName(params.token)))) {
+		return { locked: true as const };
+	}
 
 	// Best-effort per-visit bookkeeping: one audit row + one counter bump per PAGE
 	// open (the /tripshare/[token]/track poll is deliberately NOT counted). A failure here
@@ -41,9 +49,31 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress }
 	}
 
 	return {
+		locked: false as const,
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
 		layerConfig: await getLayerConfig()
 	};
+};
+
+export const actions: Actions = {
+	// Check the secret and, when right, set this link's unlock cookie. The candidate
+	// is never logged or audited. Rate limiting wraps the unlockShare call below.
+	unlock: async ({ params, request, cookies }) => {
+		const scope = await validateShareToken(params.token);
+		if (!scope) throw error(404, 'Not found');
+		const candidate = String((await request.formData()).get('secret') ?? '');
+		if (!candidate) return fail(400, { unlockError: 'Enter the secret.' });
+		const value = await unlockShare(params.token, scope.secretHash, candidate);
+		if (!value) return fail(403, { unlockError: 'Wrong secret.' });
+		cookies.set(shareUnlockCookieName(params.token), value, {
+			path: '/',
+			httpOnly: true,
+			secure: sessionCookieOptions.secure,
+			sameSite: 'lax',
+			maxAge: sessionCookieOptions.maxAge
+		});
+		throw redirect(303, `/tripshare/${encodeURIComponent(params.token)}`);
+	}
 };

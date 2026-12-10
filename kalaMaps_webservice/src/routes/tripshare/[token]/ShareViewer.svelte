@@ -26,7 +26,8 @@
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
 
-	let { data }: { data: PageData } = $props();
+	// Only rendered once the share is open (see +page.svelte).
+	let { data }: { data: Extract<PageData, { locked: false }> } = $props();
 
 	// One fix on the track. Speed is km/h (the /track endpoint already converts;
 	// live WS frames are Traccar-native knots and get converted on ingest below).
