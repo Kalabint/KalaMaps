@@ -1,0 +1,73 @@
+name: ci
+
+# Mirrors the local gate (lint.sh + the unit tests). No secrets, no database:
+# DB-backed tests skip themselves when postgis is unreachable.
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  webservice:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kalaMaps_webservice
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: kalaMaps_webservice/package-lock.json
+      - run: npm ci
+      # lint.sh part 1: prettier --check + eslint
+      - run: npm run lint
+      # lint.sh part 2: svelte-check, errors and warnings both block
+      - run: npm run check -- --fail-on-warnings
+      # lint.sh part 1b: no bare vh heights (keep in step with lint.sh)
+      - name: viewport heights (vh needs a dvh line after it)
+        run: |
+          VH_BAD=$(git ls-files -z -- 'src/*.svelte' 'src/*.css' |
+            xargs -0 awk '
+              FNR == 1 && pend != "" { print pend }
+              FNR == 1 { pend = ""; inc = 0 }
+              {
+                c = inc
+                if ($0 ~ /\/\*/) inc = 1
+                if ($0 ~ /\*\//) inc = 0
+                if (pend != "") { if ($0 !~ /dvh/) print pend; pend = "" }
+                if (!c && $0 ~ /[0-9.]vh([^a-zA-Z]|$)/ && $0 !~ /^[[:space:]]*(\/\*|\/\/)/) pend = FILENAME ":" FNR ": " $0
+                if ($0 ~ /(^|[^-a-z])(min-|max-)?h-screen([^-a-z]|$)/) print FILENAME ":" FNR ": " $0
+              }
+              END { if (pend != "") print pend }')
+          if [ -n "$VH_BAD" ]; then
+            echo "lint: a vh height with no dvh line after it:" >&2
+            echo "$VH_BAD" >&2
+            exit 1
+          fi
+      - run: npm test
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 3.11 matches the services' Dockerfiles (python:3.11-slim)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      # requirements-dev.txt carries ruff, pytest and the service deps the tests import
+      - run: pip install -r requirements-dev.txt
+      # lint.sh part 3: tracked files only
+      - name: ruff
+        run: |
+          mapfile -t PY_FILES < <(git ls-files -- 'loader/*.py' 'pruner/*.py' 'future_position_stats/*.py')
+          ruff check --force-exclude "${PY_FILES[@]}"
+          ruff format --check --force-exclude "${PY_FILES[@]}"
+      - run: python -m pytest -q -rs
