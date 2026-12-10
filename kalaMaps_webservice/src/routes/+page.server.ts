@@ -168,7 +168,8 @@ export const actions: Actions = {
 			// naming the victim as actor would blame them for the attacker's attempts.
 			// The reason stays here; the client message is generic. km_audit has no
 			// retention: rows per source are bounded by the limiter (blocked attempts
-			// write nothing), but the table only grows.
+			// write nothing), but the table only grows, so the typed name is not stored:
+			// for an unknown name it may be a password typed into the wrong field.
 			const reason = !user
 				? 'unknown-user'
 				: !user.passwordHash
@@ -182,7 +183,7 @@ export const actions: Actions = {
 				{ id: null, username: 'anonymous' },
 				'login-failed',
 				user ? `user:${user.id}` : '',
-				{ ip: address, username: username.slice(0, 100), reason }
+				{ ip: address, reason }
 			);
 			return fail(400, { loginError: 'Invalid username or password' });
 		}

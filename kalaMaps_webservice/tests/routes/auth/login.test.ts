@@ -299,8 +299,9 @@ describe('local login action', () => {
 			expect(params.slice(0, 4)).toEqual([null, 'anonymous', 'login-failed', target]);
 			const detail = JSON.parse(params[4] as string);
 			expect(detail).toMatchObject({ ip: '192.168.1.5', reason });
-			expect(detail.username.length).toBeLessThanOrEqual(100);
+			expect(detail).not.toHaveProperty('username');
 			expect(JSON.stringify(params)).not.toContain(pw);
+			expect(JSON.stringify(params)).not.toContain(row ? 'kala' : 'kkkkkkkkkk');
 		}
 	});
 
