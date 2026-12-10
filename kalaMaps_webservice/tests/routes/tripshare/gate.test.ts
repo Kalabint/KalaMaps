@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // The share page load, the unlock action and the track endpoint run for real over a
 // stubbed km_share_tokens row; the DB and the track queries are the only stand-ins.
@@ -172,6 +172,42 @@ describe('share link with a secret', () => {
 		expect(name).toBe(NAME);
 		expect(opts).toMatchObject({ path: '/', httpOnly: true, sameSite: 'lax' });
 		expect((await call(load, loadEv(cookies({ [name]: value })))).locked).toBe(false);
+	});
+});
+
+describe('share.visit audit', () => {
+	afterEach(() => vi.unstubAllEnvs());
+
+	it('records the client behind a trusted proxy, not the proxy', async () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.5');
+		row = baseRow(null);
+		audit.mockClear();
+		await call(load, {
+			params: { token: TOKEN },
+			request: new Request('https://x/', { headers: { 'x-forwarded-for': '203.0.113.7' } }),
+			getClientAddress: () => '::ffff:10.0.0.5',
+			cookies: cookies()
+		});
+		const visit = audit.mock.calls.find((c) => c[1] === 'share.visit');
+		expect(visit?.[3]).toMatchObject({ ip: '203.0.113.7' });
+	});
+
+	it('records a direct visitor in normalised form, and blank when there is no address', async () => {
+		row = baseRow(null);
+		audit.mockClear();
+		const direct = (getClientAddress: () => string) =>
+			call(load, {
+				params: { token: TOKEN },
+				request: new Request('https://x/'),
+				getClientAddress,
+				cookies: cookies()
+			});
+		await direct(() => '::ffff:192.168.1.5');
+		await direct(() => {
+			throw new Error('no address');
+		});
+		const ips = audit.mock.calls.filter((c) => c[1] === 'share.visit').map((c) => c[3].ip);
+		expect(ips).toEqual(['192.168.1.5', '']);
 	});
 });
 

@@ -4,7 +4,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
-import { clientKey } from '$lib/server/security/requestIdentity';
+import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
@@ -15,7 +15,8 @@ import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
  * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
  * never-existent one).
  */
-export const load: PageServerLoad = async ({ params, request, getClientAddress, cookies }) => {
+export const load: PageServerLoad = async (event) => {
+	const { params, request, cookies } = event;
 	const scope = await validateShareToken(params.token);
 	if (!scope) throw error(404, 'Not found');
 
@@ -30,14 +31,9 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress, 
 	// must never break the public view, so the whole block is swallowed.
 	const tokenHash = createHash('sha256').update(params.token).digest('hex');
 	try {
-		let ip = '';
-		try {
-			ip = getClientAddress();
-		} catch {
-			/* no client address available (e.g. prerender) — leave it blank */
-		}
 		await audit({ id: null, username: 'share-link' }, 'share.visit', `device:${scope.deviceId}`, {
-			ip,
+			// the resolved client (trusted proxy's X-Forwarded-For), as login-failed rows record
+			ip: clientAddress(event),
 			user_agent: request.headers.get('user-agent') ?? '',
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
