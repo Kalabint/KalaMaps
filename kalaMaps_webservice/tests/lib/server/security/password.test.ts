@@ -1,4 +1,18 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// Count scrypt calls (the real one still runs): a failed check must always cost exactly one.
+const scryptCalls = vi.hoisted(() => ({ n: 0 }));
+vi.mock('node:crypto', async (orig) => {
+	const real = await orig<typeof import('node:crypto')>();
+	return {
+		...real,
+		scrypt: ((...args: Parameters<typeof real.scrypt>) => {
+			scryptCalls.n++;
+			return (real.scrypt as (...a: unknown[]) => void)(...args);
+		}) as typeof real.scrypt
+	};
+});
+
 import { hashPassword, verifyPassword } from '../../../../src/lib/server/security/password';
 
 describe('password hashing', () => {
@@ -24,5 +38,14 @@ describe('password hashing', () => {
 		expect(await verifyPassword('anything', 'not-a-hash')).toBe(false);
 		expect(await verifyPassword('anything', 'bcrypt:whatever')).toBe(false);
 		expect(await verifyPassword('anything', '')).toBe(false);
+	});
+
+	it('costs exactly one scrypt for every failure path', async () => {
+		const hash = await hashPassword('correct horse battery staple');
+		for (const stored of [null, '', 'not-a-hash', 'bcrypt:whatever', hash]) {
+			scryptCalls.n = 0;
+			expect(await verifyPassword('wrong', stored)).toBe(false);
+			expect(scryptCalls.n).toBe(1);
+		}
 	});
 });
