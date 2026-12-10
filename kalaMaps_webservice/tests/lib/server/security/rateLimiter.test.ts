@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
 	_resetForTests,
 	beginPasswordAttempt,
+	cancelPasswordAttempt,
 	passwordAttemptOk,
 	passwordRetryAfter,
 	rateLimit,
@@ -62,6 +63,27 @@ describe('per-address failure cap', () => {
 		for (let i = 0; i < 5; i++) recordPasswordFailure('ip24999', 'user24999');
 		expect(passwordRetryAfter('x', 'user24999')).toBeGreaterThan(0);
 		expect(passwordRetryAfter('ip0', 'user0')).toBe(0);
+	});
+});
+
+describe('cancelPasswordAttempt', () => {
+	it('takes back this attempt only, keeping earlier failures of the address and the name', () => {
+		const t0 = 6_000_000;
+		for (let i = 0; i < 3; i++) recordPasswordFailure('a', 'kala', t0);
+		beginPasswordAttempt('a', 'kala', t0); // the 4th
+		cancelPasswordAttempt('a', 'kala', t0);
+		expect(beginPasswordAttempt('a', 'kala', t0)).toBe(0); // 4th again, still free
+		expect(beginPasswordAttempt('a', 'kala', t0)).toBe(0); // 5th
+		expect(beginPasswordAttempt('a', 'kala', t0)).toBeGreaterThan(0); // 3 + 2 = 5 failures: blocked
+	});
+
+	it('lifts a block that this attempt alone caused', () => {
+		const t0 = 7_000_000;
+		for (let i = 0; i < 4; i++) recordPasswordFailure('a', 'kala', t0);
+		beginPasswordAttempt('a', 'kala', t0); // 5th: back-off starts
+		expect(passwordRetryAfter('z', 'kala', t0)).toBeGreaterThan(0);
+		cancelPasswordAttempt('a', 'kala', t0);
+		expect(passwordRetryAfter('z', 'kala', t0)).toBe(0);
 	});
 });
 

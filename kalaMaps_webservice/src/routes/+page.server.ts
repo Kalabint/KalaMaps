@@ -25,6 +25,7 @@ import { audit } from '$lib/server/security/audit';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import {
 	beginPasswordAttempt,
+	cancelPasswordAttempt,
 	rateLimit,
 	passwordAttemptOk
 } from '$lib/server/security/rateLimiter';
@@ -158,9 +159,17 @@ export const actions: Actions = {
 			return fail(429, { loginError: TOO_MANY_FAILS });
 		}
 
-		const user = await getUserForLogin(username);
-		// Hash check first and unconditionally: every failure path costs one scrypt.
-		const passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
+		let user: Awaited<ReturnType<typeof getUserForLogin>>;
+		let passwordOk: boolean;
+		try {
+			user = await getUserForLogin(username);
+			// Hash check first and unconditionally: every failure path costs one scrypt.
+			passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
+		} catch (err) {
+			// No verdict was reached (database error): not a failed attempt.
+			cancelPasswordAttempt(ip, subject);
+			throw err;
+		}
 		if (!user || !passwordOk || user.disabled || user.expired) {
 			const address = clientAddress(event);
 			logger.warn('Local login failed', { username, ip: address });
@@ -190,7 +199,13 @@ export const actions: Actions = {
 
 		// Re-checks the account and the hash this login verified under a row lock: a
 		// password change or disable that landed meanwhile refuses the session.
-		const token = await createSession(user.id, user.passwordHash);
+		let token: string | null;
+		try {
+			token = await createSession(user.id, user.passwordHash);
+		} catch (err) {
+			cancelPasswordAttempt(ip, subject);
+			throw err;
+		}
 		if (!token) return fail(400, { loginError: 'Invalid username or password' });
 		passwordAttemptOk(ip, subject);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));

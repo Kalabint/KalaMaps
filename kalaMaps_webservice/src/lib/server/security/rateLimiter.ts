@@ -120,18 +120,38 @@ export function beginPasswordAttempt(ip: string, subject?: string, now = Date.no
 	return wait;
 }
 
+/** Takes back beginPasswordAttempt's count on the address, lifting its block below the cap. */
+function takeBackAddressCount(ip: string, now: number): void {
+	const e = entry(failKey(ip), now);
+	if (!e) return;
+	e.count = Math.max(0, e.count - 1);
+	if (e.count < IP_FAIL_MAX) e.blockedUntil = 0;
+	if (e.count === 0) failures.delete(failKey(ip));
+}
+
 /**
  * The password was right: takes back beginPasswordAttempt's count on the address and
- * clears the subject's (or link's) back-off. Other failures from the address stay.
+ * clears the username's (or link's) back-off. Other failures from the address stay.
  */
 export function passwordAttemptOk(ip: string, subject?: string, now = Date.now()): void {
-	const e = entry(failKey(ip), now);
-	if (e) {
-		e.count = Math.max(0, e.count - 1);
-		if (e.count < IP_FAIL_MAX) e.blockedUntil = 0;
-		if (e.count === 0) failures.delete(failKey(ip));
-	}
+	takeBackAddressCount(ip, now);
 	if (subject !== undefined) failures.delete(userKey(subject));
+}
+
+/**
+ * The attempt never reached a verdict (a database error, say): takes back
+ * beginPasswordAttempt's one count on the address and on the subject, and keeps the
+ * earlier failures of both. The subject's block is lifted only once its count is back
+ * below the free allowance.
+ */
+export function cancelPasswordAttempt(ip: string, subject?: string, now = Date.now()): void {
+	takeBackAddressCount(ip, now);
+	if (subject === undefined) return;
+	const u = entry(userKey(subject), now);
+	if (!u) return;
+	u.count = Math.max(0, u.count - 1);
+	if (u.count === 0) failures.delete(userKey(subject));
+	else if (u.count < USER_FREE_FAILS) u.blockedUntil = 0;
 }
 
 /**

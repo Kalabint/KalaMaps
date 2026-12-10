@@ -161,6 +161,18 @@ describe('local login action', () => {
 		}
 	});
 
+	it('a database error is not counted as a failed attempt, and is rethrown', async () => {
+		kmQueryMock.mockRejectedValue(new Error('db down'));
+		for (let i = 0; i < 25; i++) {
+			const { event } = makeEvent({ username: 'kala', password: 'right-password' });
+			await expect(login(event)).rejects.toThrow('db down');
+		}
+		// 25 errors would have exhausted both the name (5) and the address (20) budgets
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+		const { event } = makeEvent({ username: 'kala', password: 'x-wrong-password' });
+		expect(((await login(event)) as { status: number }).status).toBe(400);
+	});
+
 	it('right logins do not eat the address budget', async () => {
 		const passwordHash = await hashPassword('right-password');
 		kmQueryMock.mockResolvedValue({
