@@ -12,7 +12,7 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	}
 
 	const state = randomUUID();
-	const discovery = await getOidcDiscovery(oidc.internalBase);
+	const discovery = await getOidcDiscovery(oidc.internalBase, oidc.issuer);
 	const authUrl = new URL(discovery.authorization_endpoint);
 
 	authUrl.searchParams.set('client_id', oidc.clientId);

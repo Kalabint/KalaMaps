@@ -1,4 +1,4 @@
-import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
@@ -122,6 +122,33 @@ export async function createUser(fields: {
 	return parseInt(r.rows[0].id);
 }
 
+// Serialises "who is the first user": the first-run setup and the first OIDC login both take
+// it while km_users is empty. A single INSERT ... WHERE NOT EXISTS is not enough, because
+// under READ COMMITTED its snapshot predates the lock wait; the lock and the check are
+// separate statements in one transaction, so the check sees the winner's committed row.
+const FIRST_USER_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('km_users:first', 0))";
+
+/**
+ * Creates the initial admin only if km_users is still empty. Returns the new id, or null
+ * when another account already exists (the caller answers "setup already completed").
+ */
+export async function createFirstAdmin(
+	username: string,
+	passwordHash: string
+): Promise<number | null> {
+	return kmTransaction(async (c) => {
+		await c.query(FIRST_USER_LOCK);
+		const r = await c.query<{ id: string }>(
+			`INSERT INTO km_users (username, name, email, password_hash, is_admin)
+			 SELECT $1, $1, '', $2, true
+			 WHERE NOT EXISTS (SELECT 1 FROM km_users)
+			 RETURNING id`,
+			[username, passwordHash]
+		);
+		return r.rowCount ? parseInt(r.rows[0].id) : null;
+	});
+}
+
 export async function updateUser(
 	id: number,
 	fields: {
@@ -180,26 +207,45 @@ export async function upsertOidcUser(
 	},
 	autoEnable: boolean
 ): Promise<{ id: number; disabled: boolean; created: boolean }> {
-	const count = await kmQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
-	const firstUser = count.rows[0].n === 0;
 	// Approval mode: new accounts arrive disabled unless auto-enable is on.
 	// The conflict path never touches disabled - admin decisions stick.
-	const r = await kmQuery<UserRow & { created: boolean }>(
-		`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
+	const upsert = (
+		q: (text: string, params: unknown[]) => Promise<{ rows: (UserRow & { created: boolean })[] }>,
+		firstUser: boolean
+	) =>
+		q(
+			`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (oidc_issuer, oidc_sub)
 		 DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email
 		 RETURNING *, (xmax = 0) AS created`,
-		[
-			`traccar-${profile.sub}`,
-			profile.name,
-			profile.email,
-			firstUser,
-			!(firstUser || autoEnable),
-			profile.issuer,
-			profile.sub
-		]
-	);
+			[
+				`traccar-${profile.sub}`,
+				profile.name,
+				profile.email,
+				firstUser,
+				!(firstUser || autoEnable),
+				profile.issuer,
+				profile.sub
+			]
+		);
+	let r: { rows: (UserRow & { created: boolean })[] };
+	if ((await userCount()) === 0) {
+		// Possibly the first user (-> admin): count and insert under the same lock as setup.
+		r = await kmTransaction(async (c) => {
+			await c.query(FIRST_USER_LOCK);
+			const n = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
+			return upsert(
+				(text, params) => c.query<UserRow & { created: boolean }>(text, params),
+				n.rows[0].n === 0
+			);
+		});
+	} else {
+		r = await upsert(
+			(text, params) => kmQuery<UserRow & { created: boolean }>(text, params),
+			false
+		);
+	}
 	const row = r.rows[0];
 	return { id: parseInt(row.id), disabled: row.disabled, created: row.created };
 }

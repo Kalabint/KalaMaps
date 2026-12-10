@@ -3,15 +3,36 @@ import type { Redirect } from '@sveltejs/kit';
 
 // The login action talks to kalamaps_db through kmQuery — mock the DB edge only,
 // so the action, user lookup, password verify, and session create code all run for real.
-vi.mock('../../../src/lib/server/storage/kalamapsDb', () => ({
-	kmQuery: vi.fn()
+// kmTransaction runs its callback against a fake client that records every statement.
+const txQueries = vi.hoisted(() => ({
+	calls: [] as { text: string; params?: unknown[] }[],
+	results: [] as unknown[]
 }));
+vi.mock('../../../src/lib/server/storage/kalamapsDb', () => ({
+	kmQuery: vi.fn(),
+	kmTransaction: vi.fn(async (fn: (c: unknown) => Promise<unknown>) =>
+		fn({
+			query: async (text: string, params?: unknown[]) => {
+				txQueries.calls.push({ text, params });
+				const next = txQueries.results.shift();
+				if (next instanceof Error) throw next;
+				return next ?? { rowCount: 0, rows: [] };
+			}
+		})
+	)
+}));
+
+vi.mock('../../../src/lib/server/security/password', async (orig) => {
+	const real = await orig<typeof import('../../../src/lib/server/security/password')>();
+	return { ...real, verifyPassword: vi.fn(real.verifyPassword) };
+});
 
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import { actions } from '../../../src/routes/+page.server';
-import { hashPassword } from '../../../src/lib/server/security/password';
+import { hashPassword, verifyPassword } from '../../../src/lib/server/security/password';
 
 const kmQueryMock = vi.mocked(kmQuery);
+const verifyPasswordMock = vi.mocked(verifyPassword);
 
 function makeEvent(fields: Record<string, string>) {
 	const request = new Request('http://localhost/?/login', {
@@ -38,6 +59,32 @@ const login = actions.login as unknown as LoginAction;
 describe('local login action', () => {
 	beforeEach(() => {
 		kmQueryMock.mockReset();
+		verifyPasswordMock.mockClear();
+		txQueries.calls.length = 0;
+		txQueries.results.length = 0;
+	});
+
+	it('runs verifyPassword once for every kind of failed attempt, with the same 400 body', async () => {
+		const passwordHash = await hashPassword('right-password');
+		const past = new Date(Date.now() - 86400000);
+		const rows: Array<Record<string, unknown> | null> = [
+			null, // unknown (or service) account
+			{ id: '7', password_hash: null, disabled: false }, // hashless, e.g. OIDC
+			{ id: '7', password_hash: 'garbage', disabled: false }, // malformed
+			{ id: '7', password_hash: passwordHash, disabled: false }, // wrong password
+			{ id: '7', password_hash: passwordHash, disabled: true },
+			{ id: '7', password_hash: passwordHash, disabled: false, expires_at: past }
+		];
+		for (const row of rows) {
+			verifyPasswordMock.mockClear();
+			kmQueryMock.mockResolvedValueOnce({ rowCount: row ? 1 : 0, rows: row ? [row] : [] } as never);
+			const pw = row?.disabled || row?.expires_at ? 'right-password' : 'wrong-password';
+			const { event } = makeEvent({ username: 'kala', password: pw });
+			const result = (await login(event)) as { status: number; data: { loginError: string } };
+			expect(result.status).toBe(400);
+			expect(result.data.loginError).toBe('Invalid username or password');
+			expect(verifyPasswordMock).toHaveBeenCalledTimes(1);
+		}
 	});
 
 	it('fails with 400 when fields are missing', async () => {
@@ -124,12 +171,12 @@ describe('local login action', () => {
 		expect(insertArgs[0]).toMatch(/^[0-9a-f]{64}$/);
 	});
 
-	it('first-run setup creates an admin and signs in while km_users is empty', async () => {
-		// 1st: count, 2nd: insert user RETURNING id, 3rd: session insert
+	it('first-run setup takes the lock, then inserts the admin, all in one transaction', async () => {
+		// kmQuery: count, then session insert. Transaction: lock, conditional insert.
 		kmQueryMock
 			.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 0 }] } as never)
-			.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: '1' }] } as never)
 			.mockResolvedValueOnce({ rowCount: 1, rows: [] } as never);
+		txQueries.results.push({ rowCount: 1, rows: [] }, { rowCount: 1, rows: [{ id: '1' }] });
 
 		const { event, setCookies } = makeEvent({
 			username: 'firstadmin',
@@ -145,8 +192,49 @@ describe('local login action', () => {
 
 		expect(redirected?.location).toBe('/map');
 		expect(setCookies['km_session']).toBeTruthy();
-		// the user insert sets is_admin=true
-		expect(kmQueryMock.mock.calls[1][1]).toContain(true);
+		expect(txQueries.calls).toHaveLength(2);
+		expect(txQueries.calls[0].text).toContain('pg_advisory_xact_lock');
+		expect(txQueries.calls[1].text).toContain('WHERE NOT EXISTS (SELECT 1 FROM km_users)');
+		// is_admin is literal true in the conditional insert; the name is the only user input
+		expect(txQueries.calls[1].text).toContain('true');
+		expect(txQueries.calls[1].params?.[0]).toBe('firstadmin');
+	});
+
+	it('first-run setup loses the race: 403, no cookie, no session', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 0 }] } as never);
+		// lock acquired, but another admin committed first: the insert yields no row
+		txQueries.results.push({ rowCount: 1, rows: [] }, { rowCount: 0, rows: [] });
+		const { event, setCookies } = makeEvent({
+			username: 'latecomer',
+			password: 'longenough',
+			confirm: 'longenough'
+		});
+		const result = (await (actions.setup as unknown as LoginAction)(event)) as {
+			status: number;
+			data: { setupError: string };
+		};
+		expect(result.status).toBe(403);
+		expect(result.data.setupError).toBe('Setup is already completed');
+		expect(setCookies['km_session']).toBeUndefined();
+		expect(kmQueryMock).toHaveBeenCalledTimes(1); // the count only: no session insert
+	});
+
+	it('first-run setup maps a username unique violation to 400', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ n: 0 }] } as never);
+		txQueries.results.push(
+			{ rowCount: 1, rows: [] },
+			new Error('duplicate key value violates unique constraint "km_users_username_key"')
+		);
+		const { event, setCookies } = makeEvent({
+			username: 'dup',
+			password: 'longenough',
+			confirm: 'longenough'
+		});
+		const result = (await (actions.setup as unknown as LoginAction)(event)) as {
+			status: number;
+		};
+		expect(result.status).toBe(400);
+		expect(setCookies['km_session']).toBeUndefined();
 	});
 
 	it('first-run setup refuses once a user exists', async () => {

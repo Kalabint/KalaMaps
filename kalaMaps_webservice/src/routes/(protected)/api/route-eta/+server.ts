@@ -23,5 +23,9 @@ export const POST = async (event: RequestEvent) => {
 	}
 	// osrm_* enable fuposta's OSRM-speed gap fallback; the old proxy silently
 	// dropped them, so the fallback never engaged (bp_route_eta.py reads both).
-	return proxyFupostaPost('/api/route-eta', { coords, osrm_duration_s, osrm_distance_m });
+	return proxyFupostaPost(event.locals, '/api/route-eta', {
+		coords,
+		osrm_duration_s,
+		osrm_distance_m
+	});
 };

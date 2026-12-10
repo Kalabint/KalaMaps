@@ -111,3 +111,15 @@ export function requireAdmin(locals: App.Locals): SessionUser {
 	if (!user?.isAdmin) throw error(403, 'Admin only');
 	return user;
 }
+
+/**
+ * Fleet-wide statistics (the h3 aggregates, route stats/ETA, reachability, predict-path)
+ * fold every device together, so there is no per-device filter to apply. Instead the
+ * account must hold at least one effective device grant (allow minus block). Admins pass.
+ * Throws 403 otherwise.
+ */
+export async function requireStatsAccess(locals: App.Locals): Promise<void> {
+	const user = locals.user!;
+	if (user.isAdmin) return;
+	if ((await getUserDeviceRefs(user.id)).length === 0) throw error(403, 'No device access');
+}

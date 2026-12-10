@@ -47,7 +47,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	try {
 		const credentials = Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString('base64');
 
-		const discovery = await getOidcDiscovery(oidc.internalBase);
+		const discovery = await getOidcDiscovery(oidc.internalBase, oidc.issuer);
 		const tokenEndpoint = toInternalUrl(discovery.token_endpoint, oidc.issuer, oidc.internalBase);
 
 		// Exchange authorization code for access token

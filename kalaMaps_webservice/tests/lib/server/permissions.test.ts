@@ -9,7 +9,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { requireDeviceAccess } from '../../../src/lib/server/security/permissions';
+import { requireDeviceAccess, requireStatsAccess } from '../../../src/lib/server/security/permissions';
 
 const kmQueryMock = vi.mocked(kmQuery);
 
@@ -86,5 +86,35 @@ describe('requireDeviceAccess', () => {
 		).rejects.toMatchObject({ status: 403 });
 
 		expect(kmQueryMock).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('requireStatsAccess', () => {
+	it('lets an admin through without a query', async () => {
+		await expect(
+			requireStatsAccess(locals({ id: 1, isAdmin: true }))
+		).resolves.toBeUndefined();
+		expect(kmQueryMock).not.toHaveBeenCalled();
+	});
+
+	it('lets a user with an effective grant through', async () => {
+		kmQueryMock.mockResolvedValueOnce({
+			rowCount: 1,
+			rows: [{ server_id: 'traccar', device_id: '10' }]
+		} as never);
+		await expect(
+			requireStatsAccess(locals({ id: 7, isAdmin: false }))
+		).resolves.toBeUndefined();
+		// allow EXCEPT block, so a blocked device does not count as a grant
+		expect(sqlOf(0)).toContain("kind = 'allow'");
+		expect(sqlOf(0)).toContain('EXCEPT');
+		expect(kmQueryMock.mock.calls[0][1]).toEqual([7]);
+	});
+
+	it('throws 403 for a user whose grant set is empty (none, or all blocked)', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
+		await expect(requireStatsAccess(locals({ id: 7, isAdmin: false }))).rejects.toMatchObject({
+			status: 403
+		});
 	});
 });

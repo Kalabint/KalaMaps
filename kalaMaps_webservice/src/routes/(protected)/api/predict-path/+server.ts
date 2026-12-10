@@ -8,7 +8,7 @@ import { proxyFupostaGet } from '$lib/server/fupostaProxy';
  * Response: { segments: [{lon, lat, speed_kmh, heading, eta_s, tier}], horizon_s }
  */
 export const GET = (event: RequestEvent) =>
-	proxyFupostaGet('/api/predict-path', event.url, {
+	proxyFupostaGet(event.locals, '/api/predict-path', event.url, {
 		required: ['lat', 'lon'],
 		optional: ['course', 'speed', 'horizon', 'steps']
 	});

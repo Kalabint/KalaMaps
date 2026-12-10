@@ -1,6 +1,7 @@
 import { fupostaConfig } from '$lib/server/config';
 import { json, error } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
+import { requireStatsAccess } from '$lib/server/security/permissions';
 
 /**
  * Shared fuposta proxy: the four /api/* endpoints that forward to the Python
@@ -8,12 +9,10 @@ import { logger, genReqId } from '$lib/logger';
  * URL, forward, pass upstream errors through with their status, 502 when the
  * service is unreachable. Route-specific body validation stays in the routes.
  *
- * AUTHZ (by design): these endpoints are session-gated but NOT device-gated.
- * They serve the DEVICE-BLIND h3 aggregates (every device folded together) —
- * a shared, fleet-wide statistical resource, intentionally not isolated per
- * server/tenant. Any authenticated user is entitled to it: logging in (OIDC or
- * local) IS the entitlement. Do not add per-device filtering here (there is no
- * device dimension in the aggregate tables to filter on).
+ * AUTHZ: these endpoints serve the DEVICE-BLIND h3 aggregates (every device
+ * folded together), so there is no per-device filtering to do here. Access is
+ * gated instead on holding at least one device grant (admins always pass):
+ * requireStatsAccess runs in both proxy functions, so no route can skip it.
  */
 
 /**
@@ -22,11 +21,13 @@ import { logger, genReqId } from '$lib/logger';
  * client disconnects — matters for expensive endpoints like reachability.
  */
 export async function proxyFupostaGet(
+	locals: App.Locals,
 	path: string,
 	url: URL,
 	params: { required: string[]; optional?: string[] },
 	signal?: AbortSignal
 ): Promise<Response> {
+	await requireStatsAccess(locals);
 	const target = new URL(fupostaConfig.baseUrl + path);
 	for (const p of params.required) {
 		const v = url.searchParams.get(p);
@@ -41,7 +42,12 @@ export async function proxyFupostaGet(
 }
 
 /** POST proxy: forwards a JSON body to `path`. */
-export async function proxyFupostaPost(path: string, body: unknown): Promise<Response> {
+export async function proxyFupostaPost(
+	locals: App.Locals,
+	path: string,
+	body: unknown
+): Promise<Response> {
+	await requireStatsAccess(locals);
 	return forward(path, fupostaConfig.baseUrl + path, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },

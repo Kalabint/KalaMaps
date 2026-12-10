@@ -6,7 +6,7 @@ nav_order: 4
 
 # Identity & access
 
-> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; h3/stat aggregates are intentionally communal.
+> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant.
 
 How KalaMaps owns its users, why Traccar became optional, and where
 multi-user isolation is enforced. Built on
@@ -107,9 +107,9 @@ and is repeated. An open socket does not extend the session; only HTTP requests 
 
 Per-device **processing consent** gates which devices feed the h3 and
 analytics pipelines (opt-in; opt-out purges that device's derived rows).
-Known, deliberate exception: the h3 heatmap is **communal at read time**,
-stored per device (purgeable) but aggregated across all opted-in devices for
-every viewer. Consent gates contribution, not reads.
+The h3 heatmap is stored per device (purgeable) but **aggregated across all
+opted-in devices at read time**; reading it needs a device grant (see Open
+points).
 
 ## Traccar patterns: adopted and rejected
 
@@ -138,11 +138,11 @@ password (Traccar/OIDC) has nothing to change here.
 ## Open points
 
 - A user approved in approval mode must log in again, no notification.
-- Read-side scoping for the h3 heatmap is **decided: communal, not
-  per-tenant** (2026-07-07). KalaMaps is a single user-group deployment, never
-  multi-tenant SaaS; the h3 aggregates (and the fuposta stat endpoints) are a
-  shared fleet-wide resource; any authenticated session is entitled. Consent
-  gates contribution, not reads. Do not re-open this as a leak.
+- Fleet-wide statistics (h3 cells and cell direction, route cells/stats/ETA,
+  cell stats, fuposta, predict-path, reachability) need an account that holds
+  at least one device grant; admins always pass
+  (`requireStatsAccess`). The aggregates have no device dimension, so a grant
+  is the whole entitlement, not a per-device filter.
 - Deploying this branch invalidates all pre-existing sessions (the Traccar
   token no longer grants identity).
 
