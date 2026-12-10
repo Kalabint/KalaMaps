@@ -200,8 +200,29 @@ export const actions: Actions = {
 		// Re-checks the account and the hash this login verified under a row lock: a
 		// password change or disable that landed meanwhile refuses the session.
 		let token: string | null;
+		let verifiedHash = user.passwordHash;
 		try {
-			token = await createSession(user.id, user.passwordHash);
+			token = await createSession(user.id, verifiedHash);
+			if (!token) {
+				// The row may have moved on while this login verified: the commonest cause is a
+				// second login of an account on an older hash, whose rehash replaced the one
+				// read here. Re-read once; if the account is still usable and only its hash
+				// differs, the password must also match the fresh hash (a real password change
+				// still refuses the old one).
+				const fresh = await getUserForLogin(username);
+				if (
+					fresh &&
+					fresh.id === user.id &&
+					!fresh.disabled &&
+					!fresh.expired &&
+					fresh.passwordHash &&
+					fresh.passwordHash !== verifiedHash &&
+					(await verifyPassword(password, fresh.passwordHash))
+				) {
+					verifiedHash = fresh.passwordHash;
+					token = await createSession(user.id, verifiedHash);
+				}
+			}
 		} catch (err) {
 			cancelPasswordAttempt(ip, subject);
 			throw err;
@@ -214,9 +235,9 @@ export const actions: Actions = {
 
 		// The password is known right now: move a hash made with older, cheaper scrypt
 		// parameters up to the current ones. Best effort, never fails the login.
-		if (needsRehash(user.passwordHash!)) {
+		if (needsRehash(verifiedHash!)) {
 			try {
-				await upgradePasswordHash(user.id, user.passwordHash!, await hashPassword(password));
+				await upgradePasswordHash(user.id, verifiedHash!, await hashPassword(password));
 				logger.info('Password hash upgraded', { userId: user.id });
 			} catch (err) {
 				logger.warn('Password rehash failed', {

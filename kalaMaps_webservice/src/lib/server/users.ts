@@ -178,39 +178,45 @@ export async function updateUser(
 		passwordHash?: string;
 	}
 ): Promise<void> {
-	// `prev` reads the row as it was before this UPDATE (one snapshot for the statement).
-	const r = await kmQuery<{ was_expired: boolean | null }>(
-		`WITH prev AS (SELECT expires_at FROM km_users WHERE id = $1)
-		 UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
-		 readonly = $8, password_hash = COALESCE($7, password_hash)
-		 WHERE id = $1
-		 RETURNING (SELECT expires_at IS NOT NULL AND expires_at <= now() FROM prev) AS was_expired`,
-		[
-			id,
-			fields.name,
-			fields.email,
-			fields.isAdmin,
-			fields.disabled,
-			fields.expiresAt,
-			fields.passwordHash ?? null,
-			fields.readonly
-		]
-	);
-	// A password change, disabling the account or setting its expiry in the past must
-	// not leave sessions (stolen ones included) alive to come back when the account is
-	// enabled again: delete all of the user's sessions. validateSession already refuses
-	// them meanwhile; this ends them for good. Every disable path goes through here.
-	// An account that was already past its expiry before this write (it lapsed on its
-	// own, nothing deleted its sessions) also loses them, so extending or clearing the
-	// expiry cannot bring an old cookie back.
-	if (
-		fields.passwordHash ||
-		fields.disabled ||
-		(fields.expiresAt && fields.expiresAt.getTime() <= Date.now()) ||
-		r.rows[0]?.was_expired
-	) {
-		await kmQuery('DELETE FROM km_sessions WHERE user_id = $1', [id]);
-	}
+	// One transaction: the write and the session deletion become visible together, so no
+	// request is validated between them, and a login's session insert (which waits on the
+	// row lock) lands after the DELETE and sees the new state.
+	await kmTransaction(async (c) => {
+		// `prev` reads the row as it was before this UPDATE (one snapshot for the statement).
+		const r = await c.query<{ was_blocked: boolean | null }>(
+			`WITH prev AS (SELECT disabled, expires_at FROM km_users WHERE id = $1)
+			 UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
+			 readonly = $8, password_hash = COALESCE($7, password_hash)
+			 WHERE id = $1
+			 RETURNING (SELECT disabled OR (expires_at IS NOT NULL AND expires_at <= now()) FROM prev)
+			   AS was_blocked`,
+			[
+				id,
+				fields.name,
+				fields.email,
+				fields.isAdmin,
+				fields.disabled,
+				fields.expiresAt,
+				fields.passwordHash ?? null,
+				fields.readonly
+			]
+		);
+		// A password change, disabling the account or setting its expiry in the past must
+		// not leave sessions (stolen ones included) alive to come back when the account is
+		// enabled again: delete all of the user's sessions. validateSession already refuses
+		// them meanwhile; this ends them for good. Every disable path goes through here.
+		// An account that was already disabled or past its expiry before this write (it
+		// lapsed on its own, or was disabled elsewhere, and nothing deleted its sessions)
+		// also loses them, so re-enabling or extending cannot bring an old cookie back.
+		if (
+			fields.passwordHash ||
+			fields.disabled ||
+			(fields.expiresAt && fields.expiresAt.getTime() <= Date.now()) ||
+			r.rows[0]?.was_blocked
+		) {
+			await c.query('DELETE FROM km_sessions WHERE user_id = $1', [id]);
+		}
+	});
 }
 
 export async function deleteUser(id: number): Promise<void> {

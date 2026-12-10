@@ -387,7 +387,11 @@ describe('local login action', () => {
 				rowCount: 1,
 				rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
 			} as never)
-			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never); // INSERT ... SELECT matched nothing
+			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never) // INSERT ... SELECT matched nothing
+			.mockResolvedValueOnce({
+				rowCount: 1,
+				rows: [{ id: '7', password_hash: passwordHash, disabled: true }] // the re-read: disabled
+			} as never);
 		const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
 		const result = (await login(event)) as { status: number; data: { loginError: string } };
 		expect(result.status).toBe(400);
@@ -398,6 +402,38 @@ describe('local login action', () => {
 		expect(String(insert[0])).toContain('INSERT INTO km_sessions');
 		expect(insert[1]![3]).toBe(passwordHash);
 	});
+
+	it('a second login of a legacy-hash account is not refused when the first one rehashed it', async () => {
+		const oldHash = await hashPassword('right-password');
+		const newHash = await hashPassword('right-password');
+		const row = (h: string) => ({ rowCount: 1, rows: [{ id: '7', password_hash: h, disabled: false }] });
+		kmQueryMock
+			.mockResolvedValueOnce(row(oldHash) as never) // this login read the old hash
+			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never) // insert: hash moved on
+			.mockResolvedValueOnce(row(newHash) as never) // the re-read
+			.mockResolvedValue({ rowCount: 1, rows: [] } as never); // retried insert, audit
+		const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
+		await login(event).catch(() => {});
+		expect(Object.keys(setCookies)).toContain('km_session');
+		const inserts = kmQueryMock.mock.calls.filter((c) => String(c[0]).includes('INSERT INTO km_sessions'));
+		expect(inserts).toHaveLength(2);
+		expect(inserts[1][1]![3]).toBe(newHash);
+	}, 20_000);
+
+	it('a real password change still refuses the old password', async () => {
+		const oldHash = await hashPassword('right-password');
+		const newHash = await hashPassword('changed-password');
+		const row = (h: string) => ({ rowCount: 1, rows: [{ id: '7', password_hash: h, disabled: false }] });
+		kmQueryMock
+			.mockResolvedValueOnce(row(oldHash) as never)
+			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never)
+			.mockResolvedValueOnce(row(newHash) as never)
+			.mockResolvedValue({ rowCount: 1, rows: [] } as never);
+		const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
+		const result = (await login(event)) as { status: number };
+		expect(result.status).toBe(400);
+		expect(setCookies).toEqual({});
+	}, 20_000);
 
 	it('sets the session cookie and redirects to /map on success', async () => {
 		const passwordHash = await hashPassword('right-password');
