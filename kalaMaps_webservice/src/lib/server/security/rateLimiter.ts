@@ -48,17 +48,22 @@ function entry(key: string, now: number): Entry | undefined {
 const threshold = (k: string) =>
 	k.startsWith('user:') ? USER_FREE_FAILS : k.startsWith('fail:') ? IP_FAIL_MAX : Infinity;
 
+/** The key stored last in each map. */
+const previous = new Map<Map<string, Entry>, string>();
+
 function store(key: string, e: Entry, now = Date.now()): void {
 	const entries = mapOf(key);
 	entries.delete(key); // re-insert: Map order = recency, so eviction drops the stalest
 	entries.set(key, e);
+	const before = previous.get(entries);
+	previous.set(entries, key);
 	if (entries.size <= MAX_KEYS) return;
 	// Never the keys just stored (at saturation a new subject or address would then never
 	// be counted). Prefer the stalest entry that blocks nobody and has not yet earned a
 	// back-off (a fresh count-1 entry, cheap to lose); failing that, the one whose block
 	// ends soonest.
-	// The two most recently stored keys are this attempt's address and subject: they stay.
-	const keep = new Set([...entries.keys()].slice(-2));
+	// This key and the one stored just before it (this attempt's address and subject) stay.
+	const keep = new Set([key, before]);
 	let victim: string | undefined;
 	let soonest: string | undefined;
 	for (const [k, v] of entries) {
