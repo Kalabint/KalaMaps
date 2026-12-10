@@ -69,9 +69,9 @@ address. The client address is the socket peer, or the forwarded one only from a
 also refuses a stored row asking for more), at most 2 hashes at once process-wide,
 the timing dummy included. The parameters are stored per hash; a successful local
 login rehashes an older hash (`needsRehash`, compare-and-set on the old hash, no
-session change). Until their next login, accounts on the old N=2^14 verify faster
-than the dummy, so a failed login for such an account is quicker than for an unknown
-one.
+session change). While an account is still on the old N=2^14, a check against its
+hash runs the current-cost dummy alongside (not after), so a failed login takes as
+long as for an unknown username and does not show which accounts exist.
 
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env

@@ -61,8 +61,8 @@ async function dummyScrypt(password: string): Promise<void> {
 
 // A missing or malformed stored hash still costs one scrypt at the current parameters, so a
 // failed login takes the same time whether or not the account exists or has a usable hash.
-// (Accounts still on an older, cheaper hash verify faster until their next login upgrades
-// them, see needsRehash.)
+// An account still on an older, cheaper hash would verify in a fraction of that time (and
+// show it exists), so the dummy runs alongside its check, see needsRehash.
 export async function verifyPassword(password: string, stored: string | null): Promise<boolean> {
 	const parts = stored?.split(':') ?? [];
 	// An empty key would verify anything (zero-length compare), so it counts as malformed.
@@ -75,11 +75,16 @@ export async function verifyPassword(password: string, stored: string | null): P
 	const expected = Buffer.from(hashB64, 'base64url');
 	let key: Buffer;
 	try {
-		key = await scrypt(password, salt, expected.length, {
-			N: parseInt(nStr),
-			r: parseInt(rStr),
-			p: parseInt(pStr)
-		});
+		// Alongside, not after: the check then takes as long as the dummy alone, the
+		// same as for an unknown username (after would overshoot it the other way).
+		[key] = await Promise.all([
+			scrypt(password, salt, expected.length, {
+				N: parseInt(nStr),
+				r: parseInt(rStr),
+				p: parseInt(pStr)
+			}),
+			needsRehash(stored!) ? dummyScrypt(password) : undefined
+		]);
 	} catch {
 		// Garbled or oversized parameters (non-numeric, N*r above MAXMEM, empty key):
 		// a failed login, not a 500.

@@ -1,13 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
 
 // Count scrypt calls (the real one still runs): a failed check must always cost exactly one.
-const scryptCalls = vi.hoisted(() => ({ n: 0, inFlight: 0, maxInFlight: 0 }));
+const scryptCalls = vi.hoisted(() => ({ n: 0, inFlight: 0, maxInFlight: 0, ns: [] as number[] }));
 vi.mock('node:crypto', async (orig) => {
 	const real = await orig<typeof import('node:crypto')>();
 	return {
 		...real,
 		scrypt: ((...args: Parameters<typeof real.scrypt>) => {
 			scryptCalls.n++;
+			scryptCalls.ns.push((args[3] as { N: number }).N);
 			scryptCalls.inFlight++;
 			scryptCalls.maxInFlight = Math.max(scryptCalls.maxInFlight, scryptCalls.inFlight);
 			const cb = args[args.length - 1] as (...a: unknown[]) => void;
@@ -80,6 +81,17 @@ describe('scrypt parameters', () => {
 		expect(await verifyPassword('other', legacy)).toBe(false);
 		expect(needsRehash(legacy)).toBe(true);
 		expect(needsRehash(await hashPassword('x'))).toBe(false);
+	});
+
+	it('a failed check on a legacy hash also runs the current-cost dummy, like an unknown name', async () => {
+		const legacy = legacyHash('old-password');
+		scryptCalls.n = 0;
+		scryptCalls.ns = [];
+		expect(await verifyPassword('other', legacy)).toBe(false);
+		expect(scryptCalls.ns.sort((a, b) => a - b)).toEqual([16384, 131072]);
+		scryptCalls.ns = [];
+		await verifyPassword('other', null);
+		expect(scryptCalls.ns).toEqual([131072]); // the unknown-name path: one scrypt at N=2^17
 	});
 
 	it('needsRehash ignores values it cannot parse', () => {
