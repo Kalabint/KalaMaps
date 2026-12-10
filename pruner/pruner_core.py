@@ -77,6 +77,13 @@ class RobustConfig:
     window_sec: float = 180.0
     speed_gate_kmh: float = 2.778
     keepalive_sec: float = 3840.0  # ~64 min = the finest tier's T
+    # Gap-close keep: when a fix arrives more than keepalive_sec after the previous
+    # raw fix, also keep that previous fix (the last one before the silence). The
+    # keepalive above only fires when a fix arrives, so without this the stretch of
+    # dropped fixes runs across the silence and closes on the first fix after it, and
+    # a value note (value_notes.py) would put the extremes before the silence at the
+    # wrong end of it. Off by default; the pruner turns it on with the notes column.
+    gap_close_keep: bool = False
 
 
 # kept point: (Point, kind, represented) — kind 0=movement 1=bead; represented =
@@ -100,8 +107,13 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
     pending: list = []
     reserve = cfg.exit_budget_m
     calm_since = None
+    prev = points[0]
 
     for cur in points[1:]:
+        if cfg.gap_close_keep and cur.t - prev.t > cfg.keepalive_sec and last.id != prev.id:
+            out.append(Kept(prev, 1 if state == "STOPPED" else 0))
+            last = prev
+        prev = cur
         if state == "STOPPED":
             win.append(cur)
             while len(win) > 1 and cur.t - win[0].t > cfg.window_sec:
