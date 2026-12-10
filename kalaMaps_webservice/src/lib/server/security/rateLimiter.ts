@@ -2,8 +2,12 @@
  * In-memory limiter shared by the login, account-creation, own-password and share-link
  * paths. Single process (src/server.ts), so a Map is enough; state is lost on restart,
  * which only forgives. Keys come from requestIdentity (IPv6 already cut to its /64) or
- * the typed username, so the map is capped (oldest entry evicted) and pruned.
+ * the typed username, so the maps are capped and pruned. Back-off state (fail:, user:)
+ * and the cheap rate: counters live in separate maps: an unauthenticated flood of
+ * rate: keys must not push a blocked address or username out.
  */
+
+import { createHash } from 'node:crypto';
 
 const MAX_KEYS = 20_000;
 const PRUNE_EVERY_MS = 60_000;
@@ -26,9 +30,12 @@ interface Entry {
 	expires: number;
 }
 
-const entries = new Map<string, Entry>();
+const failures = new Map<string, Entry>(); // fail:, user: (back-off state)
+const counters = new Map<string, Entry>(); // rate: (fixed-window counters)
+const mapOf = (key: string) => (key.startsWith('rate:') ? counters : failures);
 
 function entry(key: string, now: number): Entry | undefined {
+	const entries = mapOf(key);
 	const e = entries.get(key);
 	if (e && e.expires <= now) {
 		entries.delete(key);
@@ -37,41 +44,55 @@ function entry(key: string, now: number): Entry | undefined {
 	return e;
 }
 
-function store(key: string, e: Entry): void {
+function store(key: string, e: Entry, now = Date.now()): void {
+	const entries = mapOf(key);
 	entries.delete(key); // re-insert: Map order = recency, so eviction drops the stalest
 	entries.set(key, e);
-	if (entries.size > MAX_KEYS) entries.delete(entries.keys().next().value as string);
+	if (entries.size <= MAX_KEYS) return;
+	// Drop the stalest entry that is not blocking anyone; only when every entry blocks
+	// is the stalest one dropped regardless.
+	let victim: string | undefined;
+	for (const [k, v] of entries) {
+		if (v.blockedUntil <= now) {
+			victim = k;
+			break;
+		}
+	}
+	entries.delete(victim ?? (entries.keys().next().value as string));
 }
 
 function waitS(e: Entry | undefined, now: number): number {
 	return e && e.blockedUntil > now ? Math.ceil((e.blockedUntil - now) / 1000) : 0;
 }
 
-const userKey = (username: string) => `user:${username.trim().toLowerCase().slice(0, 100)}`;
+// The subject is keyed exactly as the DB compares usernames (accounts are case-sensitive),
+// through a fixed-size digest so a long name cannot share a prefix key with another.
+const userKey = (subject: string) =>
+	`user:${createHash('sha256').update(subject).digest('base64url')}`;
 const failKey = (ip: string) => `fail:${ip}`;
 
-/** Seconds to wait before this client/username may try a password again; 0 = go ahead. */
-export function passwordRetryAfter(ip: string, username?: string, now = Date.now()): number {
+/** Seconds to wait before this client/subject may try a password again; 0 = go ahead. */
+export function passwordRetryAfter(ip: string, subject?: string, now = Date.now()): number {
 	const byIp = waitS(entry(failKey(ip), now), now);
-	const byUser = username === undefined ? 0 : waitS(entry(userKey(username), now), now);
+	const byUser = subject === undefined ? 0 : waitS(entry(userKey(subject), now), now);
 	return Math.max(byIp, byUser);
 }
 
 /**
- * Counts one failed password check. The username is counted whether or not the account
- * exists, so a 429 does not tell the two apart. The username gets rising back-off and
+ * Counts one failed password check. The subject is counted whether or not the account
+ * exists, so a 429 does not tell the two apart. The subject gets rising back-off and
  * never a hard lock; the address gets a cap per window.
  */
-export function recordPasswordFailure(ip: string, username?: string, now = Date.now()): void {
+export function recordPasswordFailure(ip: string, subject?: string, now = Date.now()): void {
 	let e = entry(failKey(ip), now);
 	if (!e)
 		e = { count: 0, start: now, blockedUntil: 0, last: now, expires: now + IP_FAIL_WINDOW_MS };
 	e.count++;
 	if (e.count >= IP_FAIL_MAX) e.blockedUntil = e.expires;
-	store(failKey(ip), e);
+	store(failKey(ip), e, now);
 
-	if (username === undefined) return;
-	let u = entry(userKey(username), now);
+	if (subject === undefined) return;
+	let u = entry(userKey(subject), now);
 	if (!u) u = { count: 0, start: now, blockedUntil: 0, last: now, expires: now };
 	u.count++;
 	u.last = now;
@@ -83,7 +104,7 @@ export function recordPasswordFailure(ip: string, username?: string, now = Date.
 		u.blockedUntil = now + delay;
 	}
 	u.expires = Math.max(u.blockedUntil, now + USER_IDLE_MS);
-	store(userKey(username), u);
+	store(userKey(subject), u, now);
 }
 
 /**
@@ -93,24 +114,24 @@ export function recordPasswordFailure(ip: string, username?: string, now = Date.
  * blocked request never reaches the scrypt queue. A blocked attempt is not counted. A
  * correct password takes the count back with passwordAttemptOk.
  */
-export function beginPasswordAttempt(ip: string, username?: string, now = Date.now()): number {
-	const wait = passwordRetryAfter(ip, username, now);
-	if (wait === 0) recordPasswordFailure(ip, username, now);
+export function beginPasswordAttempt(ip: string, subject?: string, now = Date.now()): number {
+	const wait = passwordRetryAfter(ip, subject, now);
+	if (wait === 0) recordPasswordFailure(ip, subject, now);
 	return wait;
 }
 
 /**
  * The password was right: takes back beginPasswordAttempt's count on the address and
- * clears the username's (or link's) back-off. Other failures from the address stay.
+ * clears the subject's (or link's) back-off. Other failures from the address stay.
  */
-export function passwordAttemptOk(ip: string, username?: string, now = Date.now()): void {
+export function passwordAttemptOk(ip: string, subject?: string, now = Date.now()): void {
 	const e = entry(failKey(ip), now);
 	if (e) {
 		e.count = Math.max(0, e.count - 1);
 		if (e.count < IP_FAIL_MAX) e.blockedUntil = 0;
-		if (e.count === 0) entries.delete(failKey(ip));
+		if (e.count === 0) failures.delete(failKey(ip));
 	}
-	if (username !== undefined) entries.delete(userKey(username));
+	if (subject !== undefined) failures.delete(userKey(subject));
 }
 
 /**
@@ -129,15 +150,16 @@ export function rateLimit(
 	if (!e) e = { count: 0, start: now, blockedUntil: 0, last: now, expires: now + windowMs };
 	if (e.count >= max) return Math.ceil((e.expires - now) / 1000);
 	e.count++;
-	store(key, e);
+	store(key, e, now);
 	return 0;
 }
 
 export function _resetForTests(): void {
-	entries.clear();
+	failures.clear();
+	counters.clear();
 }
 
 setInterval(() => {
 	const now = Date.now();
-	for (const [k, e] of entries) if (e.expires <= now) entries.delete(k);
+	for (const m of [failures, counters]) for (const [k, e] of m) if (e.expires <= now) m.delete(k);
 }, PRUNE_EVERY_MS).unref();

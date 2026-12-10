@@ -152,7 +152,9 @@ export const actions: Actions = {
 		// counted as a failure right here, in the same tick as the check, so a parallel
 		// burst cannot all pass it; a correct password takes the count back below.
 		const ip = clientKey(event);
-		if (beginPasswordAttempt(ip, username) > 0) {
+		// Own prefix: the limiter's subject space is shared with the share-link keys.
+		const subject = `login:${username}`;
+		if (beginPasswordAttempt(ip, subject) > 0) {
 			return fail(429, { loginError: TOO_MANY_FAILS });
 		}
 
@@ -185,7 +187,7 @@ export const actions: Actions = {
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
 
-		passwordAttemptOk(ip, username);
+		passwordAttemptOk(ip, subject);
 		const token = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });

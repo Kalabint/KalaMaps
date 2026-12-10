@@ -112,7 +112,7 @@ describe('local login action', () => {
 		kmQueryMock.mockClear();
 		verifyPasswordMock.mockClear();
 		// unknown account: 429 all the same, so the status does not reveal accounts
-		const { event } = makeEvent({ username: 'Ghost', password: 'whatever1' });
+		const { event } = makeEvent({ username: 'ghost', password: 'whatever1' });
 		const result = (await login(event)) as { status: number; data: { loginError: string } };
 		expect(result.status).toBe(429);
 		expect(result.data.loginError).toBe('Too many failed attempts, try again later');
@@ -127,7 +127,7 @@ describe('local login action', () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 		// 20 failures from addresses inside one /64, recorded directly (a real scrypt each
 		// would only slow the test)
-		for (let i = 0; i < 20; i++) recordPasswordFailure(limitKey(`2001:db8:1:2::${i + 1}`), `u${i}`);
+		for (let i = 0; i < 20; i++) recordPasswordFailure(limitKey(`2001:db8:1:2::${i + 1}`), `login:u${i}`);
 		kmQueryMock.mockClear();
 		const { event } = makeEvent(
 			{ username: 'fresh', password: 'whatever1' },

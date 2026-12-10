@@ -25,11 +25,23 @@ describe('per-username back-off', () => {
 		expect(passwordRetryAfter('b', 'kala', t0 + 100_000 + 15 * 60_000)).toBe(0);
 	});
 
-	it('is case-insensitive, counts unknown names alike, and a success clears it', () => {
-		for (let i = 0; i < 5; i++) recordPasswordFailure('a', i % 2 ? 'Kala' : 'kala');
-		expect(passwordRetryAfter('z', ' KALA ')).toBeGreaterThan(0);
+	it('keys the name exactly as accounts are compared: case matters, a success clears only its own', () => {
+		for (let i = 0; i < 5; i++) recordPasswordFailure('a', 'kala');
+		expect(passwordRetryAfter('z', 'kala')).toBeGreaterThan(0);
+		expect(passwordRetryAfter('z', 'Kala')).toBe(0);
+		expect(passwordRetryAfter('z', 'KALA')).toBe(0);
+		// a look-alike account's good login must not wipe the target's back-off
+		passwordAttemptOk('z', 'KALA');
+		expect(passwordRetryAfter('z', 'kala')).toBeGreaterThan(0);
 		passwordAttemptOk('z', 'kala');
 		expect(passwordRetryAfter('z', 'kala')).toBe(0);
+	});
+
+	it('does not merge long names that share their first 100 characters', () => {
+		const a = 'x'.repeat(100) + 'a';
+		for (let i = 0; i < 5; i++) recordPasswordFailure('a', a);
+		expect(passwordRetryAfter('z', a)).toBeGreaterThan(0);
+		expect(passwordRetryAfter('z', 'x'.repeat(100) + 'b')).toBe(0);
 	});
 });
 
@@ -50,6 +62,24 @@ describe('per-address failure cap', () => {
 		for (let i = 0; i < 5; i++) recordPasswordFailure('ip24999', 'user24999');
 		expect(passwordRetryAfter('x', 'user24999')).toBeGreaterThan(0);
 		expect(passwordRetryAfter('ip0', 'user0')).toBe(0);
+	});
+});
+
+describe('flooding with cheap rate counters', () => {
+	it('cannot push a blocked username or address out of the limiter', () => {
+		const t0 = 3_000_000;
+		for (let i = 0; i < 8; i++) recordPasswordFailure('9.9.9.9', 'admin', t0);
+		expect(passwordRetryAfter('1.1.1.1', 'admin', t0)).toBeGreaterThan(0);
+		for (let i = 0; i < 20_001; i++) rateLimit('account-create', `k${i}`, 5, 60_000, t0);
+		expect(passwordRetryAfter('1.1.1.1', 'admin', t0)).toBeGreaterThan(0);
+		expect(passwordRetryAfter('9.9.9.9', undefined, t0)).toBe(0); // 8 < 20: only the name
+	});
+
+	it('when the back-off map overflows, entries that block nobody go first', () => {
+		const t0 = 4_000_000;
+		for (let i = 0; i < 8; i++) recordPasswordFailure('9.9.9.9', 'admin', t0);
+		for (let i = 0; i < 25_000; i++) recordPasswordFailure(`ip${i}`, `user${i}`, t0);
+		expect(passwordRetryAfter('1.1.1.1', 'admin', t0)).toBeGreaterThan(0);
 	});
 });
 
