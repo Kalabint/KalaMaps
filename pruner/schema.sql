@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     skipped_points integer,                              -- input fixes this keep represents
                                                          -- (legacy plpgsql `skipped_points`): density + completeness
     skipped_idsum  bigint,                               -- sum of those fixes' ids; NULL = written before it existed
+    -- Value notes (pruner/value_notes.py): the min/max extremes of the numeric attributes of the
+    -- dropped fixes this row's skipped_points counts, plus their event/alarm values. Declared
+    -- here ONLY: no ALTER TABLE, no migration. A km_pruned made without it keeps working, the
+    -- pruner then writes no notes and no gap-close keep; it gets the column when it is dropped
+    -- and remade. Format: docs/design/contracts.md, "Value notes".
+    att_compressed jsonb,
     PRIMARY KEY (server_id, deviceid, id)
 );
 CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_log2, fixtime);
