@@ -122,7 +122,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 
 **Path:** `GET /api/h3-cells/{z}/{x}/{y}`
 
-**Auth:** Session check only, by design not device-gated: the H3 tables are device/server-blind aggregates (a device's contribution cannot even be subtracted; tdigests don't subtract).
+**Auth:** Needs a device grant (admins pass), `requireStatsAccess`; not filtered per device, because the H3 tables are device/server-blind aggregates (a device's contribution cannot even be subtracted; tdigests don't subtract). `Cache-Control` is `private`.
 
 **Modes:** `km_settings` key `fuposta.h3_mode` (default `light`, cached 5 s). Heavy additionally maintains the fine head `km_h3_stats` (168-bin hour-of-week, per device); in light mode `collapse=none` silently degrades to `day`; the exact week-hour view is heavy-only.
 
@@ -165,7 +165,7 @@ Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_
 
 ## Reachability / Route ETA / Predict Path / Route Stats
 
-Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, the two halves of route-stats (`route-cells`, `cell-stats`), plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: session-gated, not device-gated. Proxy errors: an upstream non-2xx JSON body passes through with its own status; an unreachable or non-JSON upstream → 502.
+Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, the two halves of route-stats (`route-cells`, `cell-stats`), plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: needs a device grant (the check lives in the proxy). Proxy errors: an upstream non-2xx JSON body passes through with its own status; an unreachable or non-JSON upstream → 502.
 
 ### Reachability
 

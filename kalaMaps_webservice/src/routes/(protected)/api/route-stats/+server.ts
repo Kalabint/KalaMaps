@@ -12,8 +12,7 @@ import { proxyFupostaPost } from '$lib/server/fupostaProxy';
  * `accel_edges`); hour_fallback reads `hour` only where the cell supports it and
  * all hours elsewhere (rows from the hour carry hour: true).
  *
- * AUTHZ: session-gated but NOT device-gated, by design — the response is the
- * device-blind h3 aggregate (see the doctrine note in fupostaProxy.ts).
+ * AUTHZ: needs a device grant (admins pass); see fupostaProxy.ts.
  */
 export const POST = async (event: RequestEvent) => {
 	let body: unknown;
@@ -35,7 +34,7 @@ export const POST = async (event: RequestEvent) => {
 		throw error(400, 'coords must be an array of at least 2 [lon, lat] pairs');
 	}
 	// mode/hour/fold/tz are validated upstream; its 4xx {error} passes through.
-	return proxyFupostaPost('/api/route-stats', {
+	return proxyFupostaPost(event.locals, '/api/route-stats', {
 		coords,
 		mode,
 		hour,

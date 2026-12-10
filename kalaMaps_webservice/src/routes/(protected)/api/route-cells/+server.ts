@@ -9,7 +9,7 @@ import { proxyFupostaPost } from '$lib/server/fupostaProxy';
  * so a caller holding distributions by key asks this every rebuild and
  * /api/cell-stats only for what it is missing.
  *
- * AUTHZ: session-gated but NOT device-gated, by design (see fupostaProxy.ts).
+ * AUTHZ: needs a device grant (admins pass); see fupostaProxy.ts.
  */
 export const POST = async (event: RequestEvent) => {
 	let body: unknown;
@@ -22,5 +22,5 @@ export const POST = async (event: RequestEvent) => {
 	if (!Array.isArray(coords) || coords.length < 2) {
 		throw error(400, 'coords must be an array of at least 2 [lon, lat] pairs');
 	}
-	return proxyFupostaPost('/api/route-cells', { coords });
+	return proxyFupostaPost(event.locals, '/api/route-cells', { coords });
 };

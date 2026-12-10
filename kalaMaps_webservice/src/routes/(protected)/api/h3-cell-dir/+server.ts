@@ -1,9 +1,10 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 
-// AUTHZ (by design): session-gated, NOT device-gated. Reads the device-blind h3
-// aggregates — same doctrine as /api/h3-cells (see that endpoint's header).
+// AUTHZ: reads the device-blind h3 aggregates, so it needs a device grant (admins pass),
+// same as /api/h3-cells.
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { requireStatsAccess } from '$lib/server/security/permissions';
 
 /**
  * GET /api/h3-cell-dir?h3=<hex>&resolution=10|12
@@ -17,6 +18,7 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
  * data are absent. Without km_dir_bins (an older fuposta) the answer is 503.
  */
 export async function GET(event: RequestEvent) {
+	await requireStatsAccess(event.locals);
 	const { url } = event;
 
 	const h3 = url.searchParams.get('h3') ?? '';
@@ -53,6 +55,6 @@ export async function GET(event: RequestEvent) {
 	}
 	return new Response(JSON.stringify(result.rows), {
 		status: 200,
-		headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' }
+		headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, max-age=300' }
 	});
 }
