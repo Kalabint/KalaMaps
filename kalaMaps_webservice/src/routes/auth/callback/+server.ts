@@ -204,9 +204,6 @@ export const GET: RequestHandler = async (event) => {
 		// discarded; the live WS relay authenticates upstream with the connection's
 		// service token and filters the feed km-side, so no per-user Traccar
 		// credential is persisted.
-		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
-			provider: 'oidc'
-		});
 		const sessionToken = await createSession(user.id);
 		if (!sessionToken) {
 			// disabled or expired between the check above and now
@@ -218,6 +215,10 @@ export const GET: RequestHandler = async (event) => {
 					)
 			);
 		}
+		// only a login that got a session is audited as one
+		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
+			provider: 'oidc'
+		});
 		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions(event));
 
 		// Check for redirect destination from cookie (set during OIDC start)

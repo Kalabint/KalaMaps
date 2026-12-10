@@ -36,6 +36,9 @@ import {
 import { limitKey } from '../../../src/lib/server/security/requestIdentity';
 import { hashPassword, verifyPassword } from '../../../src/lib/server/security/password';
 
+// Real scrypt at N=2^17 (about 0.3 s each, more under a loaded full run): do not rely on the 5 s default.
+vi.setConfig({ testTimeout: 20_000 });
+
 const kmQueryMock = vi.mocked(kmQuery);
 const verifyPasswordMock = vi.mocked(verifyPassword);
 

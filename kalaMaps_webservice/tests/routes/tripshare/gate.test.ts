@@ -30,6 +30,9 @@ import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { hashPassword } from '../../../src/lib/server/security/password';
 import { shareUnlockCookieName, shareUnlockValue } from '../../../src/lib/shared/shareUnlock';
 
+// Real scrypt at N=2^17 (about 0.3 s each, more under a loaded full run): do not rely on the 5 s default.
+vi.setConfig({ testTimeout: 20_000 });
+
 const TOKEN = 'tok-123';
 const NAME = shareUnlockCookieName(TOKEN);
 

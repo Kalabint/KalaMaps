@@ -63,6 +63,9 @@ describe('password hashing', () => {
 	});
 });
 
+// Real scrypt at N=2^17 (about 0.3 s each, more under a loaded full run): do not rely on the 5 s default.
+vi.setConfig({ testTimeout: 20_000 });
+
 /** A hash made the way the app did before N went to 2^17. */
 function legacyHash(password: string): string {
 	const salt = Buffer.alloc(16, 7);

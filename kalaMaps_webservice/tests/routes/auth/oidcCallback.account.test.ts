@@ -19,7 +19,8 @@ vi.mock('$lib/server/config', () => ({
 vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: vi.fn(async () => false) }));
 vi.mock('$lib/server/devices', () => ({ importDevicesForUser: vi.fn() }));
 vi.mock('$lib/server/userPrefs', () => ({ setUserPrefs: vi.fn() }));
-vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
+const audit = vi.hoisted(() => vi.fn());
+vi.mock('$lib/server/security/audit', () => ({ audit }));
 const upsert = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/users', () => ({ upsertOidcUser: upsert }));
 const createSession = vi.hoisted(() => vi.fn());
@@ -53,6 +54,7 @@ function run() {
 beforeEach(() => {
 	upsert.mockReset();
 	createSession.mockReset().mockResolvedValue('tok');
+	audit.mockReset();
 });
 
 describe('OIDC callback account state', () => {
@@ -72,6 +74,7 @@ describe('OIDC callback account state', () => {
 		const { set, result } = run();
 		expect(await result).toMatchObject({ status: 303 });
 		expect(set).not.toHaveBeenCalled();
+		expect(audit.mock.calls.some((c) => c[1] === 'login')).toBe(false);
 	});
 
 	it('signs a valid account in', async () => {
@@ -79,5 +82,6 @@ describe('OIDC callback account state', () => {
 		const { set, result } = run();
 		expect(await result).toMatchObject({ status: 303, location: '/map' });
 		expect(set).toHaveBeenCalledWith('km_session', 'tok', expect.anything());
+		expect(audit.mock.calls.some((c) => c[1] === 'login')).toBe(true);
 	});
 });
