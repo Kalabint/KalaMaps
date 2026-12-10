@@ -53,6 +53,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import psycopg2
 import psycopg2.extras
 from pruner_core import Point, RobustConfig, assign_levels, prune
+from value_notes import band_notes, encode, sample
 
 logging.basicConfig(
     level=logging.INFO,
@@ -500,6 +501,36 @@ def _point(r):
     )
 
 
+_notes_col = {}  # per process: does km_pruned have the att_compressed column
+
+
+def _has_notes(km):
+    """Value notes (value_notes.py) exist only on a km_pruned that has the att_compressed
+    column, which is part of its CREATE TABLE in schema.sql and is never added by a
+    migration: a km_pruned made before it keeps working exactly as before, with no notes
+    and no gap-close keep (RobustConfig.gap_close_keep), until it is dropped and remade.
+    Read once per process, so a remade table needs a pruner restart."""
+    if "km_pruned" not in _notes_col:
+        with km.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+                "AND table_name = 'km_pruned' AND column_name = 'att_compressed'"
+            )
+            _notes_col["km_pruned"] = cur.fetchone() is not None
+        km.commit()
+        log.info(f"value notes: {'on' if _notes_col['km_pruned'] else 'off (no att_compressed)'}")
+    return _notes_col["km_pruned"]
+
+
+def _sample(r):
+    """A fetched source row as a value_notes Sample."""
+    return sample(r[1], r[5], r[7], r[9], SPEED_FACTOR)
+
+
+def _note_json(note):
+    return json.dumps(encode(note), separators=(",", ":"))
+
+
 def forward_credit(keys, bead_keys):
     """The claim per committed bead: the clean rows since the previous bead, counted FORWARD,
     as (count, sum of their ids). `keys` are the span's own source rows as (fixtime, id) in
@@ -568,6 +599,7 @@ def prune_band(
     so the pruner runs only the robust two-state machine + LOD assignment — no despike
     here. The live-edge 300 s machine horizon still applies, via commit_end
     (process_device_incremental). Returns (kept_committed, max_id, commit_end)."""
+    notes_on = _has_notes(km)
     fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
     src_rows = _fetch_rows(km, server_id, device, fetch_start, commit_end + HORIZON_S)
 
@@ -584,14 +616,27 @@ def prune_band(
             return (r[4], r[0]) > after
         return lo is None or r[4] >= lo
 
+    raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
     commit = []
     if len(src_rows) >= 2:
-        raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
-        kept = prune([_point(r) for r in src_rows], RobustConfig())
+        kept = prune([_point(r) for r in src_rows], RobustConfig(gap_close_keep=notes_on))
         levels = assign_levels(kept, tiers)
         commit = [k for k in kept if in_span(raw[k.p.id])]
     span_keys = [(r[4], r[0]) for r in src_rows if in_span(r)]
     rep, _trailing = forward_credit(span_keys, {(raw[k.p.id][4], k.p.id) for k in commit})
+
+    # Value notes over the same partition as the claim: a bead's note covers exactly the clean
+    # rows its skipped_points counts, so the rows after the span's last bead are the next
+    # bead's (a later run, or close_next below). The bead the span continues from (`after`)
+    # is the first host's neighbour; with none known the first host is compared alone.
+    notes, prev = {}, None
+    if notes_on and after is not None and after[1] in raw and raw[after[1]][4] == after[0]:
+        prev = _sample(raw[after[1]])
+    if notes_on and commit:
+        span = [r for r in src_rows if in_span(r)]
+        host_ids = {k.p.id for k in commit}
+        by_idx = band_notes([_sample(r) for r in span], [r[0] in host_ids for r in span], prev)
+        notes = {span[i][0]: _note_json(n) for i, n in by_idx.items()}
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
     # server_id + the two LOD tags + the claim. r = (id, epoch, lon, lat, fixtime,
@@ -617,6 +662,7 @@ def prune_band(
                 d,
                 t,
                 *rep.get((r[4], r[0]), (0, 0)),
+                *((notes.get(r[0]),) if notes_on else ()),
             )
         )
 
@@ -657,10 +703,12 @@ def prune_band(
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum) "
-                "VALUES %s",
+                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum"
+                + (", att_compressed" if notes_on else "")
+                + ") VALUES %s",
                 rows,
-                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s, %s"
+                + (", %s::jsonb)" if notes_on else ")"),
                 page_size=1000,
             )
         if close_next:
@@ -689,9 +737,35 @@ def prune_band(
                     WHERE (n.server_id, n.deviceid, n.id) = (
                        SELECT server_id, deviceid, id FROM km_pruned
                        WHERE server_id = %s AND deviceid = %s AND {next_sql}
-                       ORDER BY fixtime, id LIMIT 1)""",
+                       ORDER BY fixtime, id LIMIT 1)
+                    RETURNING n.fixtime, n.id""",
                 (*start_args, server_id, device, *next_args),
             )
+            closed = cur.fetchone()
+            if notes_on and closed is not None:
+                # that bead's note covers the same rows as its new claim
+                if commit:
+                    prev = _sample(raw[last[1]])
+                cur.execute(
+                    f"SELECT {_FETCH_COLS} FROM {SRC_TABLE} p WHERE p.server_id = %s "
+                    f"AND p.deviceid = %s AND p.is_spike = false AND {start_sql} "
+                    "AND (p.fixtime, p.id) <= (%s, %s) ORDER BY p.fixtime, p.id",
+                    (server_id, device, *start_args, closed[0], closed[1]),
+                )
+                gap_rows = cur.fetchall()
+                if gap_rows and (gap_rows[-1][4], gap_rows[-1][0]) == tuple(closed):
+                    flags = [False] * (len(gap_rows) - 1) + [True]
+                    got = band_notes([_sample(r) for r in gap_rows], flags, prev)
+                    cur.execute(
+                        "UPDATE km_pruned SET att_compressed = %s::jsonb "
+                        "WHERE (server_id, deviceid, id) = (%s, %s, %s)",
+                        (
+                            _note_json(got[len(gap_rows) - 1]) if got else None,
+                            server_id,
+                            device,
+                            closed[1],
+                        ),
+                    )
     max_id = max((k.p.id for k in commit), default=None)
     return len(commit), max_id, commit_end
 

@@ -485,6 +485,43 @@ The earlier
 single-column `lod_level` draft (`points_schema.sql`) is superseded; the
 T-axis chain remains the one piece without an experiment behind it.
 
+### Value notes
+
+The pruner keeps rows by position, so a dip or peak between two kept rows (an engine
+start's 12 V sag) would vanish from the archive. A **note** keeps it: `km_pruned.att_compressed`
+(`jsonb`) holds, on a kept row, the min/max extremes of the numeric attributes of the
+dropped fixes that row's `skipped_points` counts, so the note covers exactly the same
+rows as the claim (forward credit: the fixes since the previous kept row). No side store
+of values and no extra full rows.
+
+- **What is stored.** Per key, the stretch's min when strictly below the lowest value of
+  the neighbours (the previous kept row and the host row, where they carry the key), the
+  max when strictly above the highest; both when no neighbour carries it. Ties take the
+  earliest fix. Values invalid at capture (`power` under 5 V, a 0 in `io389`/`io402`,
+  `io390` outside litres x10) are skipped, as the readers skip them.
+- **Excluded keys.** `distance` and the accelerometer axes get no note.
+- **Categorical keys.** `event` and `alarm` are codes, not levels, and are never dropped:
+  every distinct value among the dropped fixes that neither neighbour carries is stored
+  at its earliest fix.
+- **Encoding.** Flat, offsets in whole seconds before the host row, `ign` = the extreme
+  fix's ignition (1/0/null): `"key<"` min, `"key>"` max, bare `"key"` when both are the
+  same fix as `[value, seconds_before, ign]`; `"event="` / `"alarm="` as a list of such
+  triples. Code and tests: `pruner/value_notes.py`, `pruner/tests/test_value_notes.py`.
+- **Gap-close keep.** With notes on, the machine also keeps the last fix before a silence
+  longer than `keepalive_sec` (`RobustConfig.gap_close_keep`). Otherwise the stretch runs
+  across the silence and its extremes land on the first fix after it, at the wrong time.
+- **Re-pruning.** Notes are rewritten with the row they belong to: a re-pruned gap
+  (`repair_gap`, a newest-first backfill chunk) writes its beads with fresh notes, and
+  `close_next` recomputes the note of the bead it re-credits together with its claim.
+  Fixes after a span's last bead are the next bead's, in claim and note alike.
+  `_move_credit` (old archives without an id sum) moves counts only and leaves notes.
+- **Column guard.** `att_compressed` is declared in the `CREATE TABLE` in
+  `pruner/schema.sql` only: no `ALTER TABLE`, no migration. The pruner checks once per
+  process whether `km_pruned` has it (`_has_notes`). Without it, no notes and no gap-close
+  keep: the output is what it was before notes existed. Enabling notes therefore means
+  dropping and remaking the `km_pruned` table (`pruner.rebuild` only deletes rows, it does
+  not remake the table), then restarting the pruner and rebuilding.
+
 ### Run loop (behavioral contract)
 
 Every tick (`pruner.tick_seconds`, default 60):
