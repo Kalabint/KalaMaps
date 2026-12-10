@@ -21,7 +21,7 @@ import {
 } from '$lib/server/users';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
-import { clientKey } from '$lib/server/security/requestIdentity';
+import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import {
 	passwordRetryAfter,
 	rateLimit,
@@ -159,7 +159,28 @@ export const actions: Actions = {
 		const passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
 		if (!user || !passwordOk || user.disabled || user.expired) {
 			recordPasswordFailure(ip, username);
-			logger.warn('Local login failed', { username });
+			const address = clientAddress(event);
+			logger.warn('Local login failed', { username, ip: address });
+			// Anonymous actor, the account as target: the actor is not authenticated, so
+			// naming the victim as actor would blame them for the attacker's attempts.
+			// The reason stays here; the client message is generic. km_audit has no
+			// retention: rows per source are bounded by the limiter (blocked attempts
+			// write nothing), but the table only grows.
+			const reason = !user
+				? 'unknown-user'
+				: !user.passwordHash
+					? 'no-password'
+					: !passwordOk
+						? 'bad-password'
+						: user.disabled
+							? 'disabled'
+							: 'expired';
+			await audit(
+				{ id: null, username: 'anonymous' },
+				'login-failed',
+				user ? `user:${user.id}` : '',
+				{ ip: address, username: username.slice(0, 100), reason }
+			);
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
 

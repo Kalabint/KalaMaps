@@ -168,6 +168,46 @@ describe('local login action', () => {
 		expect(kmQueryMock).not.toHaveBeenCalled();
 	});
 
+	it('audits each failed login anonymously, with the reason, and never the password', async () => {
+		const passwordHash = await hashPassword('right-password');
+		const past = new Date(Date.now() - 86400000);
+		const cases: Array<[Record<string, unknown> | null, string, string, string]> = [
+			[null, 'unknown-user', '', 'x-wrong'],
+			[{ id: '7', password_hash: null, disabled: false }, 'no-password', 'user:7', 'x-wrong'],
+			[{ id: '7', password_hash: passwordHash, disabled: false }, 'bad-password', 'user:7', 'x-wrong'],
+			[{ id: '7', password_hash: passwordHash, disabled: true }, 'disabled', 'user:7', 'right-password'],
+			[
+				{ id: '7', password_hash: passwordHash, disabled: false, expires_at: past },
+				'expired',
+				'user:7',
+				'right-password'
+			]
+		];
+		for (const [row, reason, target, pw] of cases) {
+			_resetForTests();
+			kmQueryMock.mockReset();
+			kmQueryMock
+				.mockResolvedValueOnce({ rowCount: row ? 1 : 0, rows: row ? [row] : [] } as never)
+				.mockResolvedValue({ rowCount: 1, rows: [] } as never);
+			const long = 'k'.repeat(300);
+			const { event } = makeEvent({ username: row ? 'kala' : long, password: pw });
+			await login(event);
+			const call = kmQueryMock.mock.calls.find((c) => String(c[0]).includes('INSERT INTO km_audit'));
+			const params = call![1] as unknown[];
+			expect(params.slice(0, 4)).toEqual([null, 'anonymous', 'login-failed', target]);
+			const detail = JSON.parse(params[4] as string);
+			expect(detail).toMatchObject({ ip: '192.168.1.5', reason });
+			expect(detail.username.length).toBeLessThanOrEqual(100);
+			expect(JSON.stringify(params)).not.toContain(pw);
+		}
+	});
+
+	it('writes no audit row for a blocked or incomplete attempt', async () => {
+		const { event: empty } = makeEvent({ username: 'kala' });
+		await login(empty);
+		expect(kmQueryMock).not.toHaveBeenCalled();
+	});
+
 	it('fails with 400 when fields are missing', async () => {
 		const { event } = makeEvent({ username: 'kala' });
 		const result = (await login(event)) as { status: number; data: { loginError: string } };
