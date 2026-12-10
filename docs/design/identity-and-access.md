@@ -65,6 +65,14 @@ address. The client address is the socket peer, or the forwarded one only from a
 `KM_TRUSTED_PROXIES` peer (`security/requestIdentity.ts`, see
 [Deployment](../deployment.md)).
 
+**Password hashes.** scrypt N=2^17, r=8, p=1 (128 MiB per hash, `maxmem` 256 MiB, which
+also refuses a stored row asking for more), at most 2 hashes at once process-wide,
+the timing dummy included. The parameters are stored per hash; a successful local
+login rehashes an older hash (`needsRehash`, compare-and-set on the old hash, no
+session change). Until their next login, accounts on the old N=2^14 verify faster
+than the dummy, so a failed login for such an account is quicker than for an unknown
+one.
+
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env
 seed: `KM_ADMIN_USERNAME`/`KM_ADMIN_PASSWORD`.

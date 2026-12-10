@@ -29,7 +29,11 @@ vi.mock('../../../src/lib/server/security/password', async (orig) => {
 
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import { actions } from '../../../src/routes/+page.server';
-import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
+import {
+	_resetForTests,
+	recordPasswordFailure
+} from '../../../src/lib/server/security/rateLimiter';
+import { limitKey } from '../../../src/lib/server/security/requestIdentity';
 import { hashPassword, verifyPassword } from '../../../src/lib/server/security/password';
 
 const kmQueryMock = vi.mocked(kmQuery);
@@ -121,13 +125,9 @@ describe('local login action', () => {
 
 	it('caps failures per address across usernames, keyed by /64 for IPv6', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
-		for (let i = 0; i < 20; i++) {
-			const { event } = makeEvent(
-				{ username: `user${i}`, password: 'whatever1' },
-				{ peer: `2001:db8:1:2::${i + 1}` }
-			);
-			expect(((await login(event)) as { status: number }).status).toBe(400);
-		}
+		// 20 failures from addresses inside one /64, recorded directly (a real scrypt each
+		// would only slow the test)
+		for (let i = 0; i < 20; i++) recordPasswordFailure(limitKey(`2001:db8:1:2::${i + 1}`), `u${i}`);
 		kmQueryMock.mockClear();
 		const { event } = makeEvent(
 			{ username: 'fresh', password: 'whatever1' },
@@ -166,6 +166,69 @@ describe('local login action', () => {
 		const r = (await (actions.register as unknown as LoginAction)(event)) as { status: number };
 		expect(r.status).toBe(429);
 		expect(kmQueryMock).not.toHaveBeenCalled();
+	});
+
+	describe('rehash on login', () => {
+		const legacyRow = async () => {
+			const { scryptSync } = await import('node:crypto');
+			const salt = Buffer.alloc(16, 3);
+			const key = scryptSync('right-password', salt, 64, { N: 16384, r: 8, p: 1 });
+			return `scrypt:16384:8:1:${salt.toString('base64url')}:${key.toString('base64url')}`;
+		};
+		const sqls = () => kmQueryMock.mock.calls.map((c) => String(c[0]).replace(/\s+/g, ' '));
+
+		it('upgrades a weaker hash after a successful login, without touching sessions', async () => {
+			const old = await legacyRow();
+			kmQueryMock
+				.mockResolvedValueOnce({
+					rowCount: 1,
+					rows: [{ id: '7', password_hash: old, disabled: false }]
+				} as never)
+				.mockResolvedValue({ rowCount: 1, rows: [] } as never);
+			const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
+			await login(event).catch(() => {});
+			expect(setCookies['km_session']).toBeTruthy();
+			const upd = kmQueryMock.mock.calls.find((c) => String(c[0]).includes('SET password_hash = $3'));
+			expect(String(upd![0])).toContain('password_hash = $2');
+			expect((upd![1] as unknown[]).slice(0, 2)).toEqual([7, old]);
+			expect(String((upd![1] as string[])[2])).toMatch(/^scrypt:131072:8:1:/);
+			expect(sqls().some((q) => q.includes('DELETE FROM km_sessions'))).toBe(false);
+		});
+
+		it('a failing upgrade does not fail the login', async () => {
+			const old = await legacyRow();
+			kmQueryMock
+				.mockResolvedValueOnce({
+					rowCount: 1,
+					rows: [{ id: '7', password_hash: old, disabled: false }]
+				} as never)
+				.mockImplementation(async (q: string) => {
+					if (String(q).includes('SET password_hash')) throw new Error('db down');
+					return { rowCount: 1, rows: [] } as never;
+				});
+			const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
+			let redirected: Redirect | null = null;
+			try {
+				await login(event);
+			} catch (err) {
+				redirected = err as Redirect;
+			}
+			expect(redirected?.location).toBe('/map');
+			expect(setCookies['km_session']).toBeTruthy();
+		});
+
+		it('leaves a current hash alone', async () => {
+			const fresh = await hashPassword('right-password');
+			kmQueryMock
+				.mockResolvedValueOnce({
+					rowCount: 1,
+					rows: [{ id: '7', password_hash: fresh, disabled: false }]
+				} as never)
+				.mockResolvedValue({ rowCount: 1, rows: [] } as never);
+			const { event } = makeEvent({ username: 'kala', password: 'right-password' });
+			await login(event).catch(() => {});
+			expect(sqls().some((q) => q.includes('SET password_hash'))).toBe(false);
+		});
 	});
 
 	it('audits each failed login anonymously, with the reason, and never the password', async () => {

@@ -107,6 +107,23 @@ export async function getUserForLogin(username: string): Promise<{
 	};
 }
 
+/**
+ * Swaps a password hash for a stronger one of the same password (login-time rehash).
+ * Compare-and-set on the old hash, so a concurrent admin reset or own-password change
+ * wins; no session is touched (updateUser would sign the user out everywhere).
+ */
+export async function upgradePasswordHash(
+	id: number,
+	oldHash: string,
+	newHash: string
+): Promise<void> {
+	await kmQuery('UPDATE km_users SET password_hash = $3 WHERE id = $1 AND password_hash = $2', [
+		id,
+		oldHash,
+		newHash
+	]);
+}
+
 export async function createUser(fields: {
 	username: string;
 	name: string;

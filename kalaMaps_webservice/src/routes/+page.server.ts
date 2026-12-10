@@ -17,9 +17,10 @@ import {
 	createUser,
 	getUserForLogin,
 	localLoginAvailable,
+	upgradePasswordHash,
 	userCount
 } from '$lib/server/users';
-import { hashPassword, verifyPassword } from '$lib/server/security/password';
+import { hashPassword, needsRehash, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import {
@@ -189,6 +190,20 @@ export const actions: Actions = {
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });
 		await audit({ id: user.id, username }, 'login');
+
+		// The password is known right now: move a hash made with older, cheaper scrypt
+		// parameters up to the current ones. Best effort, never fails the login.
+		if (needsRehash(user.passwordHash!)) {
+			try {
+				await upgradePasswordHash(user.id, user.passwordHash!, await hashPassword(password));
+				logger.info('Password hash upgraded', { userId: user.id });
+			} catch (err) {
+				logger.warn('Password rehash failed', {
+					userId: user.id,
+					message: err instanceof Error ? err.message : String(err)
+				});
+			}
+		}
 
 		throw redirect(303, isValidRedirectPath(redirectPath) ? redirectPath : '/map');
 	},

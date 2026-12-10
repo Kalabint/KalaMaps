@@ -13,7 +13,10 @@ import {
 	ownPasswordState,
 	OWN_PASSWORD_MESSAGES
 } from '../../../../src/lib/server/security/ownPassword';
-import { _resetForTests } from '../../../../src/lib/server/security/rateLimiter';
+import {
+	_resetForTests,
+	recordPasswordFailure
+} from '../../../../src/lib/server/security/rateLimiter';
 import { hashPassword, verifyPassword } from '../../../../src/lib/server/security/password';
 
 const kmQueryMock = vi.mocked(kmQuery);
@@ -133,11 +136,12 @@ describe('changeOwnPassword', () => {
 
 describe('changeOwnPassword limiting', () => {
 	it('stops checking the current password after repeated failures from one address', async () => {
-		for (let i = 0; i < 20; i++) {
-			kmQueryMock.mockResolvedValueOnce(account({ password_hash: oldHash }));
-			const r = await changeOwnPassword(7, 't', 'not-it', 'new-secret', '1.2.3.4');
-			expect(r).toMatchObject({ ok: false, status: 400 });
-		}
+		for (let i = 0; i < 19; i++) recordPasswordFailure('1.2.3.4');
+		kmQueryMock.mockResolvedValueOnce(account({ password_hash: oldHash }));
+		expect(await changeOwnPassword(7, 't', 'not-it', 'new-secret', '1.2.3.4')).toMatchObject({
+			ok: false,
+			status: 400
+		}); // the 20th failure
 		kmQueryMock.mockResolvedValueOnce(account({ password_hash: oldHash }));
 		const blocked = await changeOwnPassword(7, 't', 'old-secret', 'new-secret', '1.2.3.4');
 		expect(blocked).toMatchObject({ ok: false, status: 429 });
