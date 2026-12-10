@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { env } from '$env/dynamic/public';
+import { statsAccess } from '$lib/stores/statsAccess';
 import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 import {
 	routeLayerData,
@@ -186,6 +187,8 @@ export function rerouteWithCurrentSettings() {
  * @param {number} osrm_distance_m
  */
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
+	// The ETA reads the fleet-wide statistics: without a device grant the server says 403.
+	if (!get(statsAccess)) return;
 	try {
 		const res = await fetch('/api/route-eta', {
 			method: 'POST',
