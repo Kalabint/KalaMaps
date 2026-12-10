@@ -21,7 +21,18 @@ nav_order: 9
 - Traffic-map cell inspector, tap-to-pin card with a windrose from
   `km_h3_agg_by_dir`
 - Route analysis, speed and clock-face timing folded along an OSRM route
-- Travel-time isochrones (reachability)
+- Travel-time isochrones (reachability), a mode on `/map`
+- Fog of war, an overlay on `/map` over the picked devices and range, drawn
+  from the track tiles
+- Track heatmap as a `/map` tool, rasterised from `/api/heat`
+- Layers panel on `/map`: the track cloud as a toggle, the tools (Fog of war,
+  Heatmap, Traffic map, Travel-time, Passes) as a list
+- Trip replay, with speed and RPM gauges
+- Trip share links, token-based public replay with minimal data on the socket;
+  managed under Settings
+- Pulse, Drives and Passes, the drive-level statistics tools; Passes is a
+  `/map` tool
+- Live delta and live groove, a live drive against all history on its road
 - Settings & control plane, per-service settings, job queue, LOD tier editor,
   system observability
 - Settings area works on phones; notices module (session/connection banners)
@@ -38,7 +49,5 @@ nav_order: 9
 
 ## Planned
 
-- Fog-of-war coverage layer, points served via the `km_pruned` MVT path,
-  isolated per device and date range
 - Flow-direction layer, nullschool-style particle advection per direction bin
 - Mobility analysis, a side branch, not wired into the main stack
