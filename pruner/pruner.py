@@ -357,6 +357,26 @@ def bootstrap(km):
     log.info("Bootstrap complete")
 
 
+def wait_for_source_table(km):
+    """Block until the loader has created SRC_TABLE. On a fresh volume the pruner
+    bootstraps first, and its first tick would fail on the missing table."""
+    waiting = False
+    while not _stop:
+        with km.cursor() as cur:
+            cur.execute("SELECT to_regclass(%s)", (SRC_TABLE,))
+            present = cur.fetchone()[0] is not None
+        km.commit()
+        if present:
+            if waiting:
+                log.info(f"Source table {SRC_TABLE} present")
+            return True
+        if not waiting:
+            log.info(f"Source table {SRC_TABLE} not present yet — waiting for the loader")
+            waiting = True
+        _sleep_interruptible(2)
+    return False
+
+
 def load_tiers(km):
     with km.cursor() as cur:
         cur.execute("SELECT log2_m, distance_m, time_min FROM km_tiers ORDER BY log2_m DESC")
@@ -1484,6 +1504,9 @@ def main():
     if km is None:
         return
     bootstrap(km)
+    if not wait_for_source_table(km):
+        km.close()
+        return
 
     try:
         while not _stop:
