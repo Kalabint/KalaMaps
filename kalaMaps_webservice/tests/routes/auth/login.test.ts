@@ -7,11 +7,17 @@ vi.mock('../../../src/lib/server/storage/kalamapsDb', () => ({
 	kmQuery: vi.fn()
 }));
 
+vi.mock('../../../src/lib/server/security/password', async (orig) => {
+	const real = await orig<typeof import('../../../src/lib/server/security/password')>();
+	return { ...real, verifyPassword: vi.fn(real.verifyPassword) };
+});
+
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import { actions } from '../../../src/routes/+page.server';
-import { hashPassword } from '../../../src/lib/server/security/password';
+import { hashPassword, verifyPassword } from '../../../src/lib/server/security/password';
 
 const kmQueryMock = vi.mocked(kmQuery);
+const verifyPasswordMock = vi.mocked(verifyPassword);
 
 function makeEvent(fields: Record<string, string>) {
 	const request = new Request('http://localhost/?/login', {
@@ -38,6 +44,30 @@ const login = actions.login as unknown as LoginAction;
 describe('local login action', () => {
 	beforeEach(() => {
 		kmQueryMock.mockReset();
+		verifyPasswordMock.mockClear();
+	});
+
+	it('runs verifyPassword once for every kind of failed attempt, with the same 400 body', async () => {
+		const passwordHash = await hashPassword('right-password');
+		const past = new Date(Date.now() - 86400000);
+		const rows: Array<Record<string, unknown> | null> = [
+			null, // unknown (or service) account
+			{ id: '7', password_hash: null, disabled: false }, // hashless, e.g. OIDC
+			{ id: '7', password_hash: 'garbage', disabled: false }, // malformed
+			{ id: '7', password_hash: passwordHash, disabled: false }, // wrong password
+			{ id: '7', password_hash: passwordHash, disabled: true },
+			{ id: '7', password_hash: passwordHash, disabled: false, expires_at: past }
+		];
+		for (const row of rows) {
+			verifyPasswordMock.mockClear();
+			kmQueryMock.mockResolvedValueOnce({ rowCount: row ? 1 : 0, rows: row ? [row] : [] } as never);
+			const pw = row?.disabled || row?.expires_at ? 'right-password' : 'wrong-password';
+			const { event } = makeEvent({ username: 'kala', password: pw });
+			const result = (await login(event)) as { status: number; data: { loginError: string } };
+			expect(result.status).toBe(400);
+			expect(result.data.loginError).toBe('Invalid username or password');
+			expect(verifyPasswordMock).toHaveBeenCalledTimes(1);
+		}
 	});
 
 	it('fails with 400 when fields are missing', async () => {

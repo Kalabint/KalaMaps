@@ -114,13 +114,9 @@ export const actions: Actions = {
 		}
 
 		const user = await getUserForLogin(username);
-		if (
-			!user ||
-			user.disabled ||
-			user.expired ||
-			!user.passwordHash ||
-			!(await verifyPassword(password, user.passwordHash))
-		) {
+		// Hash check first and unconditionally: every failure path costs one scrypt.
+		const passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
+		if (!user || !passwordOk || user.disabled || user.expired) {
 			logger.warn('Local login failed', { username });
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
