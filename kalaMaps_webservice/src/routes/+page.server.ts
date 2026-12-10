@@ -21,6 +21,13 @@ import {
 } from '$lib/server/users';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
+import { clientKey } from '$lib/server/security/requestIdentity';
+import {
+	passwordRetryAfter,
+	rateLimit,
+	recordLoginSuccess,
+	recordPasswordFailure
+} from '$lib/server/security/rateLimiter';
 import { getSettingOverride } from '$lib/server/settings';
 import { env as privateEnv } from '$env/dynamic/private';
 
@@ -40,6 +47,25 @@ function validateNewAccount(form: FormData): { username: string; password: strin
 	if (password.length < 8) return 'Password must be at least 8 characters';
 	if (password !== confirm) return 'Passwords do not match';
 	return { username, password };
+}
+
+const TOO_MANY_FAILS = 'Too many failed attempts, try again later';
+const TOO_MANY_ATTEMPTS = 'Too many attempts, try again later';
+
+/**
+ * Setup and register each run a scrypt and (register) insert a row per call, so every
+ * attempt counts, per client. 10 an hour: far above one person creating an account,
+ * well below a scripted flood.
+ */
+const ACCOUNT_CREATE_MAX = 10;
+const ACCOUNT_CREATE_WINDOW_MS = 60 * 60_000;
+function accountCreateRetryAfter(event: Parameters<typeof clientKey>[0]): number {
+	return rateLimit(
+		'account-create',
+		clientKey(event),
+		ACCOUNT_CREATE_MAX,
+		ACCOUNT_CREATE_WINDOW_MS
+	);
 }
 
 export const load: PageServerLoad = async (event) => {
@@ -122,14 +148,22 @@ export const actions: Actions = {
 			return fail(400, { loginError: 'Username and password are required' });
 		}
 
+		// Before any DB lookup or scrypt: a blocked guess costs nothing.
+		const ip = clientKey(event);
+		if (passwordRetryAfter(ip, username) > 0) {
+			return fail(429, { loginError: TOO_MANY_FAILS });
+		}
+
 		const user = await getUserForLogin(username);
 		// Hash check first and unconditionally: every failure path costs one scrypt.
 		const passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
 		if (!user || !passwordOk || user.disabled || user.expired) {
+			recordPasswordFailure(ip, username);
 			logger.warn('Local login failed', { username });
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
 
+		recordLoginSuccess(username);
 		const token = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });
@@ -141,6 +175,9 @@ export const actions: Actions = {
 	// First-run only: create the initial admin account while km_users is empty.
 	setup: async (event) => {
 		const { request, cookies } = event;
+		if (accountCreateRetryAfter(event) > 0) {
+			return fail(429, { setupError: TOO_MANY_ATTEMPTS });
+		}
 		const fields = validateNewAccount(await request.formData());
 		if (typeof fields === 'string') return fail(400, { setupError: fields });
 
@@ -173,6 +210,9 @@ export const actions: Actions = {
 	// Traccar's server registration flag).
 	register: async (event) => {
 		const { request, cookies } = event;
+		if (accountCreateRetryAfter(event) > 0) {
+			return fail(429, { registerError: TOO_MANY_ATTEMPTS });
+		}
 		if (!(await registrationEnabled())) {
 			return fail(403, { registerError: 'Registration is disabled' });
 		}

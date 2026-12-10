@@ -29,6 +29,7 @@ vi.mock('../../../src/lib/server/security/password', async (orig) => {
 
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import { actions } from '../../../src/routes/+page.server';
+import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { hashPassword, verifyPassword } from '../../../src/lib/server/security/password';
 
 const kmQueryMock = vi.mocked(kmQuery);
@@ -67,6 +68,7 @@ const login = actions.login as unknown as LoginAction;
 
 describe('local login action', () => {
 	beforeEach(() => {
+		_resetForTests();
 		kmQueryMock.mockReset();
 		verifyPasswordMock.mockClear();
 		txQueries.calls.length = 0;
@@ -85,6 +87,7 @@ describe('local login action', () => {
 			{ id: '7', password_hash: passwordHash, disabled: false, expires_at: past }
 		];
 		for (const row of rows) {
+			_resetForTests(); // six failures for one username would hit the back-off
 			verifyPasswordMock.mockClear();
 			kmQueryMock.mockResolvedValueOnce({ rowCount: row ? 1 : 0, rows: row ? [row] : [] } as never);
 			const pw = row?.disabled || row?.expires_at ? 'right-password' : 'wrong-password';
@@ -94,6 +97,75 @@ describe('local login action', () => {
 			expect(result.data.loginError).toBe('Invalid username or password');
 			expect(verifyPasswordMock).toHaveBeenCalledTimes(1);
 		}
+	});
+
+	it('answers 429 before any lookup or scrypt once a username is backing off', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+		for (let i = 0; i < 5; i++) {
+			const { event } = makeEvent({ username: 'ghost', password: 'whatever1' });
+			expect(((await login(event)) as { status: number }).status).toBe(400);
+		}
+		kmQueryMock.mockClear();
+		verifyPasswordMock.mockClear();
+		// unknown account: 429 all the same, so the status does not reveal accounts
+		const { event } = makeEvent({ username: 'Ghost', password: 'whatever1' });
+		const result = (await login(event)) as { status: number; data: { loginError: string } };
+		expect(result.status).toBe(429);
+		expect(result.data.loginError).toBe('Too many failed attempts, try again later');
+		expect(kmQueryMock).not.toHaveBeenCalled();
+		expect(verifyPasswordMock).not.toHaveBeenCalled();
+		// another username from another address is unaffected
+		const other = makeEvent({ username: 'other', password: 'x1234567' }, { peer: '192.168.1.9' });
+		expect(((await login(other.event)) as { status: number }).status).toBe(400);
+	});
+
+	it('caps failures per address across usernames, keyed by /64 for IPv6', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+		for (let i = 0; i < 20; i++) {
+			const { event } = makeEvent(
+				{ username: `user${i}`, password: 'whatever1' },
+				{ peer: `2001:db8:1:2::${i + 1}` }
+			);
+			expect(((await login(event)) as { status: number }).status).toBe(400);
+		}
+		kmQueryMock.mockClear();
+		const { event } = makeEvent(
+			{ username: 'fresh', password: 'whatever1' },
+			{ peer: '2001:db8:1:2:ffff::9' }
+		);
+		expect(((await login(event)) as { status: number }).status).toBe(429);
+		expect(kmQueryMock).not.toHaveBeenCalled();
+	});
+
+	it('a successful login clears the username back-off', async () => {
+		const passwordHash = await hashPassword('right-password');
+		kmQueryMock.mockResolvedValue({
+			rowCount: 1,
+			rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
+		} as never);
+		for (let i = 0; i < 4; i++) {
+			const { event } = makeEvent({ username: 'kala', password: 'wrong-password' });
+			await login(event);
+		}
+		const { event } = makeEvent({ username: 'kala', password: 'right-password' });
+		await login(event).catch(() => {});
+		const again = makeEvent({ username: 'kala', password: 'wrong-password' });
+		expect(((await login(again.event)) as { status: number }).status).toBe(400);
+	});
+
+	it('limits setup and register attempts per address', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 1, rows: [{ n: 2 }] } as never);
+		for (let i = 0; i < 10; i++) {
+			const { event } = makeEvent({ username: 'x', password: 'y', confirm: 'y' });
+			expect(((await (actions.setup as unknown as LoginAction)(event)) as { status: number }).status).toBe(400);
+		}
+		kmQueryMock.mockClear();
+		const { event } = makeEvent({ username: 'x', password: 'y', confirm: 'y' });
+		const s = (await (actions.setup as unknown as LoginAction)(event)) as { status: number };
+		expect(s.status).toBe(429);
+		const r = (await (actions.register as unknown as LoginAction)(event)) as { status: number };
+		expect(r.status).toBe(429);
+		expect(kmQueryMock).not.toHaveBeenCalled();
 	});
 
 	it('fails with 400 when fields are missing', async () => {

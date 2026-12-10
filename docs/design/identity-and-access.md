@@ -53,6 +53,18 @@ step 10: the old model kept the Traccar token as a data-plane cookie for the
 WS relay: gone; the relay now uses the connection's service token, see
 [Access control](#access-control).)
 
+**Throttling.** `security/rateLimiter.ts`, in memory (single process;
+a restart forgets, which only forgives). Failed password checks (login form and the
+own-password change) count per client address, 20 per 15 minutes, IPv6 keyed by its
+/64; the login form also counts per username with rising back-off (none for 4
+failures, then 15 s doubling to 15 min, forgotten after an hour without a failure),
+never a hard lock. Unknown usernames are counted the same, so 429 versus 400 does
+not reveal accounts. A blocked attempt answers 429 before any DB lookup or scrypt
+and is not itself counted. Setup and register count every attempt, 10 per hour per
+address. The client address is the socket peer, or the forwarded one only from a
+`KM_TRUSTED_PROXIES` peer (`security/requestIdentity.ts`, see
+[Deployment](../deployment.md)).
+
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env
 seed: `KM_ADMIN_USERNAME`/`KM_ADMIN_PASSWORD`.
