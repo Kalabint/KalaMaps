@@ -421,6 +421,27 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 	return pool.query<R>(text, params);
 }
 
+/**
+ * Runs fn on one pooled client inside BEGIN/COMMIT (ROLLBACK on a throw). For work that
+ * needs several statements to see each other, e.g. a lock followed by a conditional insert;
+ * single statements belong on kmQuery.
+ */
+export async function kmTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+	const pool = await getAppPool();
+	const client = await pool.connect();
+	try {
+		await client.query('BEGIN');
+		const result = await fn(client);
+		await client.query('COMMIT');
+		return result;
+	} catch (e) {
+		await client.query('ROLLBACK').catch(() => {});
+		throw e;
+	} finally {
+		client.release();
+	}
+}
+
 interface KmTier {
 	log2_m: number;
 	min_zoom: number;

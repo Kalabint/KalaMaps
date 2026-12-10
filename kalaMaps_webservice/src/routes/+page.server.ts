@@ -11,7 +11,13 @@ import {
 	validateSession,
 	sessionCookieOptions
 } from '$lib/server/security/session';
-import { createUser, getUserForLogin, localLoginAvailable, userCount } from '$lib/server/users';
+import {
+	createFirstAdmin,
+	createUser,
+	getUserForLogin,
+	localLoginAvailable,
+	userCount
+} from '$lib/server/users';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { getSettingOverride } from '$lib/server/settings';
@@ -139,13 +145,18 @@ export const actions: Actions = {
 			return fail(403, { setupError: 'Setup is already completed' });
 		}
 
-		const id = await createUser({
-			username: fields.username,
-			name: fields.username,
-			email: '',
-			passwordHash: await hashPassword(fields.password),
-			isAdmin: true
-		});
+		// Hash before taking a pool client; the insert itself is atomic against a concurrent setup.
+		const passwordHash = await hashPassword(fields.password);
+		let id: number | null;
+		try {
+			id = await createFirstAdmin(fields.username, passwordHash);
+		} catch (err) {
+			if (err instanceof Error && err.message.includes('km_users_username_key')) {
+				return fail(400, { setupError: `Username "${fields.username}" is already taken` });
+			}
+			throw err;
+		}
+		if (id === null) return fail(403, { setupError: 'Setup is already completed' });
 		const token = await createSession(id);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
 		logger.info('First-run setup: admin account created', { id, username: fields.username });
