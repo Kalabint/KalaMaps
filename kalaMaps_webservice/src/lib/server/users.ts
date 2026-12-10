@@ -193,17 +193,17 @@ export async function updateUser(
 			fields.readonly
 		]
 	);
-	// A password change must not leave stolen sessions valid for their 7-day
-	// sliding window — revoke all of the user's sessions on a password write.
-	if (fields.passwordHash) {
+	// A password change, disabling the account or setting its expiry in the past must
+	// not leave sessions (stolen ones included) alive to come back when the account is
+	// enabled again: delete all of the user's sessions. validateSession already refuses
+	// them meanwhile; this ends them for good. Every disable path goes through here.
+	if (
+		fields.passwordHash ||
+		fields.disabled ||
+		(fields.expiresAt && fields.expiresAt.getTime() <= Date.now())
+	) {
 		await kmQuery('DELETE FROM km_sessions WHERE user_id = $1', [id]);
 	}
-}
-
-/** Focused flag update for the inline table toggle — leaves all other fields intact
- * (the full updateUser would blank anything not in a partial submission). */
-export async function setUserDisabled(id: number, disabled: boolean): Promise<void> {
-	await kmQuery('UPDATE km_users SET disabled = $2 WHERE id = $1', [id, disabled]);
 }
 
 export async function deleteUser(id: number): Promise<void> {

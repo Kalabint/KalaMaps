@@ -37,7 +37,7 @@ All identity data lives in `kalamaps_db` (see the
 | Table              | Holds                                                                                                                     | Traccar counterpart |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `km_users`         | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`       | `tc_users`          |
-| `km_sessions`      | sha256-hashed 256-bit tokens, 7-day sliding expiry                                                                        | Traccar sessions    |
+| `km_sessions`      | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                      | Traccar sessions    |
 | `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
 | `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
 | `km_audit`         | append-only log of auth + admin actions, actor denormalised                                                               | `LogAction`         |
@@ -123,7 +123,7 @@ A changed device permission or share window takes effect on the open socket.
 A connection that was disabled, re-pointed or given another service token
 closes the socket with code 1012, and the browser reconnects into the new
 state. A check that fails because the database is unreachable keeps the socket
-and is repeated. An open socket does not extend the session; only HTTP requests do.
+and is repeated. Use never extends a session: its lifetime is fixed at 7 days from login (the cookie's Max-Age, and `expires_at` = `created_at` + 7 days). Disabling an account, or setting its expiry in the past, deletes the user's sessions (`updateUser`, the only disable path), so re-enabling does not revive an old cookie.
 
 Per-device **processing consent** gates which devices feed the h3 and
 analytics pipelines (opt-in; opt-out purges that device's derived rows).

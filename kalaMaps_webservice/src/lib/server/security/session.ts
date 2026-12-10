@@ -52,34 +52,26 @@ interface SessionRow {
 	oidc_sub: string | null;
 	oidc_issuer: string | null;
 	prefs: unknown;
-	expires_at: Date;
 }
 
 /**
  * Returns the session's user, or null when the token is unknown, expired,
- * or the account is disabled. Extends the session (sliding expiry) once it
- * has passed the halfway point of its lifetime.
+ * or the account is disabled. The lifetime is fixed: expires_at is created_at + 7
+ * days, the same as the cookie's Max-Age, and use does not extend it. The
+ * created_at bound also ends rows that an earlier sliding version had pushed past
+ * that (the same predicate is in shared/relayDb.ts sessionUser).
  */
 export async function validateSession(token: string): Promise<SessionUser | null> {
-	const tokenHash = hashToken(token);
 	const r = await kmQuery<SessionRow>(
-		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, u.oidc_issuer, u.prefs, s.expires_at
+		`SELECT u.id, u.username, u.name, u.email, u.is_admin, u.oidc_sub, u.oidc_issuer, u.prefs
 		 FROM km_sessions s
 		 JOIN km_users u ON u.id = s.user_id
-		 WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
-		   AND (u.expires_at IS NULL OR u.expires_at > now())`,
-		[tokenHash]
+		 WHERE s.token_hash = $1 AND s.expires_at > now() AND s.created_at > now() - interval '7 days'
+		   AND NOT u.disabled AND (u.expires_at IS NULL OR u.expires_at > now())`,
+		[hashToken(token)]
 	);
 	if (r.rowCount === 0) return null;
 	const row = r.rows[0];
-
-	const remaining = new Date(row.expires_at).getTime() - Date.now();
-	if (remaining < SESSION_TTL_MS / 2) {
-		await kmQuery('UPDATE km_sessions SET expires_at = $2 WHERE token_hash = $1', [
-			tokenHash,
-			new Date(Date.now() + SESSION_TTL_MS)
-		]);
-	}
 
 	return {
 		id: parseInt(row.id),
