@@ -1,4 +1,5 @@
 import { env } from '$env/dynamic/private';
+import { logger } from '$lib/logger';
 
 // Database configuration
 export const dbConfig = {
@@ -54,20 +55,79 @@ interface OidcDiscovery {
 	jwks_uri: string;
 }
 
-// Discovery docs cached per internal base (DB config can have several providers
+// Discovery docs cached per internal base + issuer (DB config can have several providers
 // over time). bustOidcCache() clears it when a connection is edited.
 const _oidcDiscovery = new Map<string, OidcDiscovery>();
 
-/** Fetch and cache the OIDC discovery document from the given internal base. */
-export async function getOidcDiscovery(internalBase: string): Promise<OidcDiscovery> {
-	const cached = _oidcDiscovery.get(internalBase);
+const trimSlash = (u: string) => u.replace(/\/+$/, '');
+
+/**
+ * Checks a fetched discovery document against the configured issuer: doc.issuer must equal
+ * it (trailing slash ignored, OIDC Discovery 1.0 section 4.3), and the authorization, token
+ * and userinfo endpoints must be http(s) URLs on the issuer's origin, the origin
+ * toInternalUrl assumes when it rewrites them to the internal base. Throws naming the field.
+ */
+function validateOidcDiscovery(doc: Partial<OidcDiscovery> | null, issuer: string): OidcDiscovery {
+	let issuerOrigin: string;
+	try {
+		issuerOrigin = new URL(issuer).origin;
+	} catch {
+		throw new Error(`OIDC discovery rejected: configured issuer "${issuer}" is not a URL`);
+	}
+	if (!doc || typeof doc !== 'object') throw new Error('OIDC discovery rejected: not an object');
+	if (typeof doc.issuer !== 'string' || trimSlash(doc.issuer) !== trimSlash(issuer)) {
+		throw new Error(
+			`OIDC discovery rejected: issuer "${String(doc.issuer)}" differs from configured "${issuer}"`
+		);
+	}
+	for (const field of ['authorization_endpoint', 'token_endpoint', 'userinfo_endpoint'] as const) {
+		const value = doc[field];
+		let u: URL;
+		try {
+			u = new URL(String(value));
+		} catch {
+			throw new Error(`OIDC discovery rejected: ${field} is not a URL`);
+		}
+		if (typeof value !== 'string' || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
+			throw new Error(`OIDC discovery rejected: ${field} is not an http(s) URL`);
+		}
+		if (u.origin !== issuerOrigin) {
+			throw new Error(
+				`OIDC discovery rejected: ${field} origin ${u.origin} differs from issuer origin ${issuerOrigin}`
+			);
+		}
+	}
+	return doc as OidcDiscovery;
+}
+
+/**
+ * Fetch, validate and cache the OIDC discovery document from the given internal base.
+ * Fails closed: a document that does not match the configured issuer is logged, thrown
+ * and not cached.
+ */
+export async function getOidcDiscovery(
+	internalBase: string,
+	issuer: string
+): Promise<OidcDiscovery> {
+	const key = `${internalBase}\n${issuer}`;
+	const cached = _oidcDiscovery.get(key);
 	if (cached) return cached;
 	const resp = await fetch(`${internalBase}/.well-known/openid-configuration`);
 	if (!resp.ok) {
 		throw new Error(`OIDC discovery failed: ${resp.status} ${resp.statusText}`);
 	}
-	const doc = (await resp.json()) as OidcDiscovery;
-	_oidcDiscovery.set(internalBase, doc);
+	let doc: OidcDiscovery;
+	try {
+		doc = validateOidcDiscovery((await resp.json()) as Partial<OidcDiscovery>, issuer);
+	} catch (err) {
+		logger.error('OIDC discovery document refused', {
+			internalBase,
+			issuer,
+			error: err instanceof Error ? err.message : String(err)
+		});
+		throw err;
+	}
+	_oidcDiscovery.set(key, doc);
 	return doc;
 }
 
