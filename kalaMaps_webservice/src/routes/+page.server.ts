@@ -66,7 +66,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	let discovery: Awaited<ReturnType<typeof getOidcDiscovery>> | null = null;
 	if (oidc.enabled) {
 		try {
-			discovery = await getOidcDiscovery(oidc.internalBase);
+			discovery = await getOidcDiscovery(oidc.internalBase, oidc.issuer);
 		} catch {
 			// Discovery failed — OIDC button is hidden, local login still works
 		}
