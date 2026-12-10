@@ -32,6 +32,34 @@ describe('with no trusted proxies', () => {
 	});
 });
 
+describe('a malformed KM_TRUSTED_PROXIES entry', () => {
+	const forged = { 'x-forwarded-for': '2001:db8:1::1', 'x-forwarded-proto': 'https' };
+
+	it.each(['192.0.2.5/', '192.0.2.5/0', '/16', '192.0.2.5/x', '::ffff:192.0.2.5/32', '::ffff:10.0.0.0/8'])(
+		'%s trusts nobody: a direct client cannot forge its address or scheme',
+		(spec) => {
+			vi.stubEnv('KM_TRUSTED_PROXIES', spec);
+			const e = ev('192.168.1.77', forged);
+			expect(clientAddress(e)).toBe('192.168.1.77');
+			expect(isHttps(e)).toBe(false);
+		}
+	);
+
+	it('does not throw, and does not drop the valid entries beside it', () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '192.0.2.5, 172.18.0.0/33, 10.2.0.0/16x');
+		expect(() => clientAddress(ev('192.0.2.5', forged))).not.toThrow();
+		expect(clientAddress(ev('192.0.2.5', { 'x-forwarded-for': '203.0.113.7' }))).toBe('203.0.113.7');
+		expect(clientAddress(ev('172.18.0.9', { 'x-forwarded-for': '203.0.113.7' }))).toBe('172.18.0.9');
+	});
+
+	it('reads a mapped host entry and a mapped /120 as their IPv4 forms', () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '::ffff:192.0.2.5, ::ffff:10.2.0.0/120');
+		expect(clientAddress(ev('192.0.2.5', { 'x-forwarded-for': '203.0.113.7' }))).toBe('203.0.113.7');
+		expect(clientAddress(ev('10.2.0.77', { 'x-forwarded-for': '203.0.113.7' }))).toBe('203.0.113.7');
+		expect(clientAddress(ev('10.2.1.77', { 'x-forwarded-for': '203.0.113.7' }))).toBe('10.2.1.77');
+	});
+});
+
 describe('with KM_TRUSTED_PROXIES', () => {
 	it('reads the right-most untrusted X-Forwarded-For entry from a trusted peer', () => {
 		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.0/8, 172.18.0.2');

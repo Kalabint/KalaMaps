@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import { logger } from '$lib/logger';
 
 /**
  * Who sent this request, and over which scheme.
@@ -30,12 +31,32 @@ function trustedList(): BlockList | null {
 	for (const raw of spec.split(',')) {
 		const entry = raw.trim();
 		if (!entry) continue;
-		const [addr, prefix] = entry.split('/');
-		const family = isIP(addr) === 6 ? 'ipv6' : isIP(addr) === 4 ? 'ipv4' : null;
-		if (!family) continue;
-		if (prefix === undefined) list.addAddress(addr, family);
-		else list.addSubnet(addr, Number(prefix), family);
-		any = true;
+		// One bad entry is skipped (and said so once per spec value): it must neither
+		// widen trust ('192.0.2.5/' read as /0 trusted every IPv4 address) nor throw out
+		// after cachedSpec is set, which would silently drop the valid entries too.
+		try {
+			const m = /^([^/\s]+)(?:\/(\d{1,3}))?$/.exec(entry);
+			if (!m) throw new Error('not address or address/prefix');
+			const addr = normalise(m[1]); // ::ffff:a.b.c.d becomes a.b.c.d
+			const family = isIP(addr) === 6 ? 'ipv6' : isIP(addr) === 4 ? 'ipv4' : null;
+			if (!family) throw new Error('not an IP address');
+			let prefix = m[2] === undefined ? undefined : Number(m[2]);
+			// A mapped entry's prefix counts over the 128-bit form: keep the IPv4 part
+			if (prefix !== undefined && /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(m[1])) {
+				if (prefix < 96) throw new Error('prefix below 96 on a mapped address');
+				prefix -= 96;
+			}
+			if (prefix === undefined) list.addAddress(addr, family);
+			else if (prefix < 1 || prefix > (family === 'ipv4' ? 32 : 128)) {
+				throw new Error('prefix out of range');
+			} else list.addSubnet(addr, prefix, family);
+			any = true;
+		} catch (err) {
+			logger.warn('KM_TRUSTED_PROXIES: ignoring entry', {
+				entry,
+				reason: err instanceof Error ? err.message : String(err)
+			});
+		}
 	}
 	if (any) cachedList = list;
 	return cachedList;
