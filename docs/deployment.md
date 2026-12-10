@@ -56,8 +56,20 @@ Set one of these when that assumption does not hold:
 the link must name a different public host than the one that minted it. It does
 not affect anything else the server emits.
 
-Pinning `ORIGIN` also lets `csrf.checkOrigin` be turned back on in
-`svelte.config.js`, where it is currently disabled for the proxy.
+### Request identity behind a proxy
+
+The same image answers direct LAN requests over plain http and proxied requests over
+https, so no fixed `ORIGIN`, `PROTOCOL_HEADER` or `ADDRESS_HEADER` can serve both (the
+last one also throws when the header is absent). Leave all three unset. The app reads
+the forwarded headers itself, and only from a peer listed in `KM_TRUSTED_PROXIES`.
+
+| Variable | Effect |
+|----------|--------|
+| `KM_TRUSTED_PROXIES` | Comma list of IPs/CIDRs of your reverse proxy (e.g. `192.0.2.5,172.18.0.0/16`). Default empty: nothing is trusted. A request from a listed peer is taken to be https when `X-Forwarded-Proto` says so, has its client address from the right-most `X-Forwarded-For` entry that is not itself listed, and its host from `X-Forwarded-Host`. |
+
+Without it every proxied client shares the proxy's address in login and share-link
+limits, and cookies are not marked `Secure`. Direct requests never honour forwarded
+headers.
 
 ## Backups
 
