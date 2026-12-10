@@ -677,7 +677,9 @@ export async function queryLodTrack(
 	from: Date,
 	to: Date,
 	zoom: number,
-	bbox?: { west: number; south: number; east: number; north: number } | null
+	bbox?: { west: number; south: number; east: number; north: number } | null,
+	/** An abort cancels the running statement (see kmQueryLong). */
+	signal?: AbortSignal
 ): Promise<{ positions: LodTrackPoint[]; level: number; detail: string }> {
 	const { level, tolerance } = await resolvePrunedTier(zoom, null);
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
@@ -714,7 +716,8 @@ export async function queryLodTrack(
 			ORDER BY fixtime
 			LIMIT ${WINDOW_ROW_CAP + 1}
 		`,
-				[serverId, deviceId, from.toISOString(), to.toISOString()]
+				[serverId, deviceId, from.toISOString(), to.toISOString()],
+				{ signal }
 			);
 
 		const { rows, achievedLevel } = await stepDownToCap(runWindowAtLevel, level, WINDOW_ROW_CAP, {
@@ -788,7 +791,8 @@ export async function queryLodTrack(
 			ORDER BY fixtime
 			LIMIT ${BBOX_ROW_CAP + 1}
 		`,
-			baseParams
+			baseParams,
+			{ signal }
 		);
 
 	const { rows, achievedLevel } = await stepDownToCap(runAtLevel, level, BBOX_ROW_CAP, {

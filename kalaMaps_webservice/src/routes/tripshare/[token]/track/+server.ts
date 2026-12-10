@@ -10,6 +10,28 @@ import {
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
+import { clientGone } from '$lib/server/clientGone';
+import { rateLimit } from '$lib/server/security/rateLimiter';
+import { clientKey } from '$lib/server/security/requestIdentity';
+
+/**
+ * Per client address (IPv6 by /64): 300 requests a minute. One viewer's page asks
+ * for the overview every 15 s plus one viewport refine per camera settle, which the
+ * page's burst debounce caps at about 1.4 a second even for a continuously moving
+ * camera (about 85 a minute, most of them answered without a query); 300 is 3.5
+ * times that, so a viewer panning never meets it, and several viewers behind one
+ * NAT still fit. It stops a scripted flood from occupying the shared DB pool.
+ */
+const TRACK_RATE_MAX = 300;
+const TRACK_RATE_WINDOW_MS = 60_000;
+
+/** Highest zoom the tier ladder is asked for (the pyramid is far coarser than this). */
+const ZOOM_MAX = 24;
+/**
+ * Pixels the viewport can show per axis, as the zoom ceiling for a bbox: heat's
+ * 4096 px bound with 4x headroom for the page's 45 degree pitch.
+ */
+const MAX_VIEW_PX = 16384;
 
 type Bbox = { west: number; south: number; east: number; north: number };
 
@@ -28,8 +50,13 @@ function parseBbox(raw: string | null): Bbox | null {
 
 /**
  * Token-gated track data (PUBLIC). Serves ONLY the token's device; the
- * requested from/to/zoom window is CLAMPED server-side to the token's viewable
- * window, so nothing outside the share is reachable.
+ * requested from/to window is CLAMPED server-side to the token's viewable
+ * window, so nothing outside the share is reachable. Cost is bounded separately:
+ * zoom is clamped to [0, 24] and, with a bbox, to the tier its span needs (a
+ * whole-world bbox resolves to zoom 6, never the finest tier), rows are capped by
+ * the LOD query, the whole-window distance is computed only for the overview (no
+ * bbox, zoom <= 6, as /api/trip-replay does), statements are cancelled when the
+ * client goes away, and each client address has a request budget.
  *
  * Same LOD path as /api/trip-replay (shared queryLodTrack over the km_pruned
  * pyramid), so an arbitrary share window — 2 years+ — returns a bounded,
@@ -55,6 +82,14 @@ function parseBbox(raw: string | null): Bbox | null {
  */
 
 export async function GET(event: RequestEvent) {
+	const wait = rateLimit('share-track', clientKey(event), TRACK_RATE_MAX, TRACK_RATE_WINDOW_MS);
+	if (wait > 0) {
+		return json(
+			{ message: 'Too many requests' },
+			{ status: 429, headers: { 'Retry-After': String(wait), 'Cache-Control': 'no-store' } }
+		);
+	}
+
 	const scope = await validateShareToken(event.params.token!);
 	if (!scope) throw error(404, 'Not found');
 
@@ -67,7 +102,7 @@ export async function GET(event: RequestEvent) {
 	const fromParam = url.searchParams.get('from');
 	const toParam = url.searchParams.get('to');
 	const zoomParam = parseInt(url.searchParams.get('zoom') ?? '4');
-	const zoom = isNaN(zoomParam) ? 4 : zoomParam;
+	let zoom = isNaN(zoomParam) ? 4 : Math.max(0, Math.min(ZOOM_MAX, zoomParam));
 
 	const reqFrom = fromParam ? new Date(fromParam).getTime() : windowFrom;
 	const reqTo = toParam ? new Date(toParam).getTime() : windowTo;
@@ -82,6 +117,12 @@ export async function GET(event: RequestEvent) {
 	// window still clamps from/to above — a bbox does not widen the reachable
 	// window.
 	const bbox = parseBbox(url.searchParams.get('bbox'));
+	if (bbox) {
+		// A viewport of span S degrees needs no tier finer than the zoom whose tiles show
+		// it in MAX_VIEW_PX; finer asks for far more rows than a screen can draw.
+		const span = Math.max(bbox.east - bbox.west, bbox.north - bbox.south, 1e-9);
+		zoom = Math.max(0, Math.min(zoom, Math.floor(Math.log2((360 * MAX_VIEW_PX) / (256 * span)))));
+	}
 
 	// The link's own connection; a link without one is served by the sole enabled
 	// connection (same rule as the share WS relay, resolveShareRelay).
@@ -93,6 +134,7 @@ export async function GET(event: RequestEvent) {
 		throw error(503, 'Upstream unavailable');
 	}
 
+	const gone = clientGone(event);
 	try {
 		const { positions, level, detail } = await queryLodTrack(
 			relay.serverId,
@@ -100,7 +142,8 @@ export async function GET(event: RequestEvent) {
 			from,
 			to,
 			zoom,
-			bbox
+			bbox,
+			gone.signal
 		);
 
 		// Live tail: only when the (clamped) request actually reaches the present.
@@ -147,20 +190,25 @@ export async function GET(event: RequestEvent) {
 		// Trip distance for the WHOLE share window (not this LOD sub-request) as the
 		// full-detail track sum, so the client shows one stable figure instead of a
 		// haversine sum over the loaded points that shrinks as you zoom out. Same value on
-		// every response for a fixed window; grows with `now` for a live one. Best-effort:
-		// a failure here must not fail the track load.
+		// every response for a fixed window; grows with `now` for a live one. It scans
+		// every km_pruned row of the window, so only the overview and the 15 s tail
+		// top-up (zoom <= 6, no bbox) pay for it, as in /api/trip-replay; the client
+		// keeps its last figure when a response carries null. Best-effort: a failure
+		// here must not fail the track load.
 		let distanceKm: number | null = null;
-		try {
-			distanceKm = await queryWindowDistanceKm(
-				relay.serverId,
-				scope.deviceId,
-				new Date(windowFrom),
-				new Date(windowTo)
-			);
-		} catch (e) {
-			logger.warn('share track: window distance failed', {
-				message: e instanceof Error ? e.message : String(e)
-			});
+		if (!bbox && zoom <= 6) {
+			try {
+				distanceKm = await queryWindowDistanceKm(
+					relay.serverId,
+					scope.deviceId,
+					new Date(windowFrom),
+					new Date(windowTo)
+				);
+			} catch (e) {
+				logger.warn('share track: window distance failed', {
+					message: e instanceof Error ? e.message : String(e)
+				});
+			}
 		}
 
 		return json(
@@ -171,10 +219,14 @@ export async function GET(event: RequestEvent) {
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);
 	} catch (err) {
+		// The client left: nobody reads the answer, and the query was cancelled.
+		if (gone.signal.aborted) return new Response(null, { status: 499 });
 		logger.error('share track query error', {
 			deviceId: scope.deviceId,
 			message: err instanceof Error ? err.message : String(err)
 		});
 		throw error(500, 'Failed to load track');
+	} finally {
+		gone.done();
 	}
 }
