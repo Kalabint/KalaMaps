@@ -3,6 +3,7 @@ import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
 import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
+import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
@@ -62,6 +63,24 @@ function unauthorized(): Response {
 		headers: { 'content-type': 'application/json' }
 	});
 }
+
+/**
+ * Origin == Host for form posts (see csrfGuard.ts for why SvelteKit's own check is off).
+ * Runs before auth so a cross-site login/setup/register post is refused too.
+ */
+const csrf: Handle = async ({ event, resolve }) => {
+	if (isCrossSiteForm(event)) {
+		logger.warn('Cross-site form post refused', {
+			path: event.url.pathname,
+			origin: event.request.headers.get('origin') ?? ''
+		});
+		return new Response('Cross-site POST form submissions are forbidden', {
+			status: 403,
+			headers: { 'content-type': 'text/plain' }
+		});
+	}
+	return resolve(event);
+};
 
 const auth: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
@@ -146,4 +165,4 @@ const gzip: Handle = async ({ event, resolve }) => {
 	});
 };
 
-export const handle = sequence(gzip, auth);
+export const handle = sequence(csrf, gzip, auth);
