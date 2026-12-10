@@ -3,10 +3,11 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { zoomToResolution } from '$lib/server/h3Resolution';
 
-// AUTHZ (by design): session-gated, NOT device-gated. Reads the device-blind h3
-// aggregates (all devices folded together) — a shared fleet-wide statistical
-// resource, intentionally not per-tenant. Any authenticated session is entitled.
+// AUTHZ: reads the device-blind h3 aggregates (all devices folded together), so it needs
+// a device grant (admins pass). Cache-Control is private so a shared cache cannot hand a
+// granted user's tile to someone without a grant.
 import { kmQuery, kmQueryLong } from '$lib/server/storage/kalamapsDb';
+import { requireStatsAccess } from '$lib/server/security/permissions';
 
 function currentHourOfWeek(): number {
 	const d = new Date();
@@ -47,6 +48,7 @@ const ALL_ROLLUP_RES = new Set([2, 4, 6, 8, 10]);
  * exact week-hour view is a heavy-only feature.
  */
 export async function GET(event: RequestEvent) {
+	await requireStatsAccess(event.locals);
 	const { params, url } = event;
 
 	const z = parseInt(params.z!);
@@ -266,7 +268,7 @@ export async function GET(event: RequestEvent) {
     WHERE n >= ${minN}
   `;
 
-	const cacheControl = collapse === 'all' ? 'public, max-age=3600' : 'public, max-age=300';
+	const cacheControl = collapse === 'all' ? 'private, max-age=3600' : 'private, max-age=300';
 
 	try {
 		logger.debug(`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}`);

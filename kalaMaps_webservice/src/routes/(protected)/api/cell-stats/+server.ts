@@ -8,7 +8,7 @@ import { proxyFupostaPost } from '$lib/server/fupostaProxy';
  * that asked for it, so a caller may hold it; keys the aggregate cannot answer
  * are simply absent, which is the n_floor cut and is worth holding too.
  *
- * AUTHZ: session-gated but NOT device-gated, by design (see fupostaProxy.ts).
+ * AUTHZ: needs a device grant (admins pass); see fupostaProxy.ts.
  */
 export const POST = async (event: RequestEvent) => {
 	let body: unknown;
@@ -22,5 +22,5 @@ export const POST = async (event: RequestEvent) => {
 		throw error(400, 'keys must be a non-empty array of "cell:dbin_a:dbin_b" strings');
 	}
 	// Key shape and the cap are validated upstream; its 4xx {error} passes through.
-	return proxyFupostaPost('/api/cell-stats', { keys, hour });
+	return proxyFupostaPost(event.locals, '/api/cell-stats', { keys, hour });
 };
