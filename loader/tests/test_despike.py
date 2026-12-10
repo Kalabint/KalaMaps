@@ -37,6 +37,7 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "despike_corpus.js
 S6_SPIKE = (
     datetime(2025, 9, 24, 10, 35, 21, tzinfo=timezone.utc).timestamp(),
     datetime(2025, 9, 24, 10, 39, 43, tzinfo=timezone.utc).timestamp(),
+)
 
 
 def _epoch(ts_str):
@@ -135,13 +136,12 @@ def test_s3_circuit_untouched():
 # reference source, save for the two documented, intended additions.           #
 # --------------------------------------------------------------------------- #
 
-# Drift guard against the despike reference source; override with
-# FRAMEWORK_DESPIKE=/path/to/despike.py. Absent -> the test skips below.
-FRAMEWORK_DESPIKE = os.environ.get(
-    "FRAMEWORK_DESPIKE",
-    os.path.join(
-        os.path.dirname(os.path.dirname(LOADER_DIR)), "KalaMaps", "framework", "despike.py"
-    ),
+# Drift guard against the reference source. Opt-in: runs only when REFERENCE_DESPIKE
+# is set explicitly, e.g.
+#   REFERENCE_DESPIKE=/path/to/despike.py pytest loader/tests/test_despike.py
+# There is deliberately no default path: another checkout may hold any version of
+# the file, which would make the result depend on an unrelated directory.
+REFERENCE_DESPIKE = os.environ.get("REFERENCE_DESPIKE")
 LOADER_DESPIKE = os.path.join(LOADER_DIR, "despike.py")
 
 # The loader header documents exactly two intentional deltas vs the reference
@@ -191,6 +191,7 @@ def _algorithmic_defs(path):
                 or [ast.Pass()],
                 decorator_list=node.decorator_list,
                 type_params=getattr(node, "type_params", []),
+            )
             out[node.name] = ast.dump(shell)
             for sub in node.body:
                 if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -201,8 +202,10 @@ def _algorithmic_defs(path):
 def test_vendored_copy_has_not_drifted():
     """Every reference algorithm node must appear verbatim in the loader copy;
     the loader may only add the sanctioned extras."""
+    if not REFERENCE_DESPIKE:
+        pytest.skip("drift check is opt-in: set REFERENCE_DESPIKE=/path/to/despike.py")
     if not os.path.exists(REFERENCE_DESPIKE):
-        pytest.skip(f"framework source absent ({FRAMEWORK_DESPIKE}); cannot check drift")
+        pytest.fail(f"REFERENCE_DESPIKE is set but {REFERENCE_DESPIKE} does not exist")
 
     fw = _algorithmic_defs(REFERENCE_DESPIKE)
     ld = _algorithmic_defs(LOADER_DESPIKE)
@@ -213,6 +216,7 @@ def test_vendored_copy_has_not_drifted():
         assert ld[name] == dump, (
             f"loader despike diverged from reference on {name!r} "
             "(algorithm drift — re-vendor or update the test)"
+        )
 
     # 2. The loader must not have grown unexpected extra nodes. The class node
     #    itself differs because it gained the sanctioned method, so compare the
