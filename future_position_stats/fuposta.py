@@ -8,13 +8,11 @@ from bp_reachability import bp_reachability
 from bp_route_eta import bp_route_eta
 from bp_route_stats import bp_route_stats
 from flask import Flask, g, jsonify
-from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 
 VERSION = "2.0.0"
 
 app = Flask(__name__)
-CORS(app)
 
 log = logging.getLogger("fuposta")
 
@@ -44,9 +42,6 @@ def before_request():
 def after_request(response):
     elapsed = time.time() - g.start_time
     response.headers["X-Total-Response-Time"] = f"{elapsed:.6f}s"
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
-    response.headers["Access-Control-Allow-Methods"] = "GET,PUT,POST,DELETE,OPTIONS"
     return response
 
 
