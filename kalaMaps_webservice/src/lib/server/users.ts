@@ -178,10 +178,13 @@ export async function updateUser(
 		passwordHash?: string;
 	}
 ): Promise<void> {
-	await kmQuery(
-		`UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
+	// `prev` reads the row as it was before this UPDATE (one snapshot for the statement).
+	const r = await kmQuery<{ was_expired: boolean | null }>(
+		`WITH prev AS (SELECT expires_at FROM km_users WHERE id = $1)
+		 UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
 		 readonly = $8, password_hash = COALESCE($7, password_hash)
-		 WHERE id = $1`,
+		 WHERE id = $1
+		 RETURNING (SELECT expires_at IS NOT NULL AND expires_at <= now() FROM prev) AS was_expired`,
 		[
 			id,
 			fields.name,
@@ -197,10 +200,14 @@ export async function updateUser(
 	// not leave sessions (stolen ones included) alive to come back when the account is
 	// enabled again: delete all of the user's sessions. validateSession already refuses
 	// them meanwhile; this ends them for good. Every disable path goes through here.
+	// An account that was already past its expiry before this write (it lapsed on its
+	// own, nothing deleted its sessions) also loses them, so extending or clearing the
+	// expiry cannot bring an old cookie back.
 	if (
 		fields.passwordHash ||
 		fields.disabled ||
-		(fields.expiresAt && fields.expiresAt.getTime() <= Date.now())
+		(fields.expiresAt && fields.expiresAt.getTime() <= Date.now()) ||
+		r.rows[0]?.was_expired
 	) {
 		await kmQuery('DELETE FROM km_sessions WHERE user_id = $1', [id]);
 	}
@@ -223,7 +230,7 @@ export async function upsertOidcUser(
 		email: string;
 	},
 	autoEnable: boolean
-): Promise<{ id: number; disabled: boolean; created: boolean }> {
+): Promise<{ id: number; disabled: boolean; expired: boolean; created: boolean }> {
 	// Approval mode: new accounts arrive disabled unless auto-enable is on.
 	// The conflict path never touches disabled - admin decisions stick.
 	const upsert = (
@@ -264,7 +271,13 @@ export async function upsertOidcUser(
 		);
 	}
 	const row = r.rows[0];
-	return { id: parseInt(row.id), disabled: row.disabled, created: row.created };
+	return {
+		id: parseInt(row.id),
+		disabled: row.disabled,
+		// `<=` matches validateSession's `expires_at > now()`
+		expired: row.expires_at != null && row.expires_at.getTime() <= Date.now(),
+		created: row.created
+	};
 }
 
 export interface UserSyncResult {

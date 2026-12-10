@@ -32,15 +32,31 @@ function hashToken(token: string): string {
 	return createHash('sha256').update(token).digest('hex');
 }
 
-export async function createSession(userId: number): Promise<string> {
+/**
+ * Starts a session, or returns null when the account no longer is what the caller
+ * verified: the INSERT only happens for an account that is enabled, unexpired and, when
+ * `verifiedHash` is given, still holds the password hash the login checked. The user row
+ * is locked FOR SHARE meanwhile, which conflicts with any UPDATE of it: a password
+ * change, reset or disable that races a login in flight either commits first (this
+ * re-check then fails) or waits until this row is committed (the DELETE that follows it
+ * then removes it). Without that, a login that read the old hash before the change
+ * would insert a session after the change had already ended all of them.
+ */
+export async function createSession(
+	userId: number,
+	verifiedHash: string | null = null
+): Promise<string | null> {
 	const token = randomBytes(32).toString('base64url');
 	const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-	await kmQuery('INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)', [
-		hashToken(token),
-		userId,
-		expiresAt
-	]);
-	return token;
+	const r = await kmQuery(
+		`INSERT INTO km_sessions (token_hash, user_id, expires_at)
+		 SELECT $1, id, $3 FROM km_users
+		  WHERE id = $2 AND NOT disabled AND (expires_at IS NULL OR expires_at > now())
+		    AND ($4::text IS NULL OR password_hash = $4)
+		    FOR SHARE`,
+		[hashToken(token), userId, expiresAt, verifiedHash]
+	);
+	return r.rowCount ? token : null;
 }
 
 interface SessionRow {

@@ -54,6 +54,6 @@ describe('upsertOidcUser on an empty km_users', () => {
 		const r = await upsertOidcUser(profile, false);
 		expect(calls.list[0]).toContain('pg_advisory_xact_lock');
 		expect(insertParams[3]).toBe(true); // is_admin
-		expect(r).toEqual({ id: 9, disabled: false, created: true });
+		expect(r).toEqual({ id: 9, disabled: false, expired: false, created: true });
 	});
 });

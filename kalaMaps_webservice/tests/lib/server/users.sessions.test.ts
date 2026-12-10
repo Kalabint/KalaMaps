@@ -50,6 +50,27 @@ describe('updateUser and sessions', () => {
 		expect(deletes()).toHaveLength(0);
 	});
 
+	it('an account that had already expired on its own loses them when its expiry is extended', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ was_expired: true }] } as never);
+		await users.updateUser(4, { ...base, expiresAt: new Date(Date.now() + 86_400_000) });
+		expect(deletes()).toHaveLength(1);
+		kmQueryMock.mockClear();
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ was_expired: true }] } as never);
+		await users.updateUser(4, { ...base, expiresAt: null });
+		expect(deletes()).toHaveLength(1);
+	});
+
+	it('reads the previous expiry in the same statement as the write', async () => {
+		await users.updateUser(4, base);
+		expect(String(kmQueryMock.mock.calls[0][0])).toMatch(/WITH prev AS .*UPDATE km_users/s);
+	});
+
+	it('an extension of a still-valid expiry leaves them alone', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{ was_expired: false }] } as never);
+		await users.updateUser(4, { ...base, expiresAt: new Date(Date.now() + 86_400_000) });
+		expect(deletes()).toHaveLength(0);
+	});
+
 	it('has no second disable path that skips the delete', () => {
 		expect('setUserDisabled' in users).toBe(false);
 	});

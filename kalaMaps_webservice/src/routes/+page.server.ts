@@ -1,6 +1,6 @@
 import { isValidRedirectPath } from '$lib/server/security/redirect';
 import type { Actions, PageServerLoad } from './$types';
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { getOidcDiscovery } from '$lib/server/config';
 import { resolveOidcConfig } from '$lib/server/connections';
 import { env } from '$env/dynamic/public';
@@ -187,8 +187,11 @@ export const actions: Actions = {
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
 
+		// Re-checks the account and the hash this login verified under a row lock: a
+		// password change or disable that landed meanwhile refuses the session.
+		const token = await createSession(user.id, user.passwordHash);
+		if (!token) return fail(400, { loginError: 'Invalid username or password' });
 		passwordAttemptOk(ip, subject);
-		const token = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });
 		await audit({ id: user.id, username }, 'login');
@@ -237,6 +240,7 @@ export const actions: Actions = {
 		}
 		if (id === null) return fail(403, { setupError: 'Setup is already completed' });
 		const token = await createSession(id);
+		if (!token) throw error(500, 'Could not start a session');
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('First-run setup: admin account created', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'setup', `user:${id}`);
@@ -274,6 +278,7 @@ export const actions: Actions = {
 			throw err;
 		}
 		const token = await createSession(id);
+		if (!token) throw error(500, 'Could not start a session');
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Self-registration', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'register', `user:${id}`);

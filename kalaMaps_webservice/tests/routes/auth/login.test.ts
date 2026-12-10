@@ -367,6 +367,25 @@ describe('local login action', () => {
 		expect(result.status).toBe(400);
 	});
 
+	it('refuses the login when the account changed between the check and the session insert', async () => {
+		const passwordHash = await hashPassword('right-password');
+		kmQueryMock
+			.mockResolvedValueOnce({
+				rowCount: 1,
+				rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
+			} as never)
+			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never); // INSERT ... SELECT matched nothing
+		const { event, setCookies } = makeEvent({ username: 'kala', password: 'right-password' });
+		const result = (await login(event)) as { status: number; data: { loginError: string } };
+		expect(result.status).toBe(400);
+		expect(result.data.loginError).toBe('Invalid username or password');
+		expect(setCookies).toEqual({});
+		// the insert is conditional on the hash this login verified
+		const insert = kmQueryMock.mock.calls[1];
+		expect(String(insert[0])).toContain('INSERT INTO km_sessions');
+		expect(insert[1]![3]).toBe(passwordHash);
+	});
+
 	it('sets the session cookie and redirects to /map on success', async () => {
 		const passwordHash = await hashPassword('right-password');
 		// 1st query: user lookup; 2nd query: session insert

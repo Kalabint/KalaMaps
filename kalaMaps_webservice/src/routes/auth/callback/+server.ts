@@ -137,11 +137,13 @@ export const GET: RequestHandler = async (event) => {
 			);
 		}
 
-		if (user.disabled) {
+		if (user.disabled || user.expired) {
 			throw redirect(
 				303,
 				'/?error=' +
-					encodeURIComponent('This account is disabled or awaiting administrator approval.')
+					encodeURIComponent(
+						'This account is disabled, expired or awaiting administrator approval.'
+					)
 			);
 		}
 
@@ -206,6 +208,16 @@ export const GET: RequestHandler = async (event) => {
 			provider: 'oidc'
 		});
 		const sessionToken = await createSession(user.id);
+		if (!sessionToken) {
+			// disabled or expired between the check above and now
+			throw redirect(
+				303,
+				'/?error=' +
+					encodeURIComponent(
+						'This account is disabled, expired or awaiting administrator approval.'
+					)
+			);
+		}
 		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions(event));
 
 		// Check for redirect destination from cookie (set during OIDC start)
