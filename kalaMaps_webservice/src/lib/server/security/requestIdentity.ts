@@ -1,4 +1,6 @@
 import { BlockList, isIP } from 'node:net';
+import type { IncomingMessage } from 'node:http';
+import type { TLSSocket } from 'node:tls';
 import { logger } from '$lib/logger';
 
 /**
@@ -16,6 +18,8 @@ import { logger } from '$lib/logger';
 type Event = {
 	request: Request;
 	getClientAddress: () => string;
+	/** adapter-node passes { req }; read for the socket's own TLS state. */
+	platform?: unknown;
 };
 
 let cachedSpec: string | undefined;
@@ -111,11 +115,21 @@ export function clientAddress(event: Event): string {
 	return peer;
 }
 
-/** True only for a trusted proxy that says the client connection was https. */
+/**
+ * https when a trusted proxy that sent X-Forwarded-Proto says so, else when the request
+ * itself arrived on a TLS socket (src/server.ts with USE_HTTPS). The socket is looked at
+ * only when no forwarded proto is present: a trusted proxy that speaks TLS to the app
+ * while the browser used http must not get Secure cookies.
+ */
 export function isHttps(event: Event): boolean {
-	if (!peerIsTrusted(event)) return false;
-	const proto = (event.request.headers.get('x-forwarded-proto') ?? '').split(',')[0];
-	return proto.trim().toLowerCase() === 'https';
+	if (peerIsTrusted(event)) {
+		const proto = (event.request.headers.get('x-forwarded-proto') ?? '').split(',')[0].trim();
+		if (proto) return proto.toLowerCase() === 'https';
+	}
+	const socket = (event.platform as { req?: IncomingMessage } | undefined)?.req?.socket as
+		| TLSSocket
+		| undefined;
+	return socket?.encrypted === true;
 }
 
 /** The host:port the browser addressed: X-Forwarded-Host from a trusted proxy, else Host. */

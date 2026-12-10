@@ -32,6 +32,29 @@ describe('with no trusted proxies', () => {
 	});
 });
 
+describe('isHttps on a TLS socket (USE_HTTPS)', () => {
+	const tls = (encrypted: boolean) => ({ req: { socket: { encrypted } } });
+
+	it('is true for an encrypted socket with no proxy involved', () => {
+		expect(isHttps({ ...ev('192.168.1.5'), platform: tls(true) })).toBe(true);
+		expect(isHttps({ ...ev('192.168.1.5'), platform: tls(false) })).toBe(false);
+		expect(isHttps({ ...ev('192.168.1.5'), platform: undefined })).toBe(false);
+	});
+
+	it('does not let an untrusted peer claim https, nor a plain socket show it', () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.1');
+		const fwd = { 'x-forwarded-proto': 'https' };
+		expect(isHttps({ ...ev('192.168.1.5', fwd), platform: tls(false) })).toBe(false);
+	});
+
+	it('a trusted proxy that reports http wins over its own TLS hop to the app', () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.1');
+		const e = { ...ev('10.0.0.1', { 'x-forwarded-proto': 'http' }), platform: tls(true) };
+		expect(isHttps(e)).toBe(false);
+		expect(isHttps({ ...ev('10.0.0.1'), platform: tls(true) })).toBe(true);
+	});
+});
+
 describe('a malformed KM_TRUSTED_PROXIES entry', () => {
 	const forged = { 'x-forwarded-for': '2001:db8:1::1', 'x-forwarded-proto': 'https' };
 
