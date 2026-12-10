@@ -150,4 +150,24 @@ describe('changeOwnPassword limiting', () => {
 		const other = await changeOwnPassword(7, 't', 'old-secret', 'new-secret', '5.6.7.8');
 		expect(other.ok).toBe(true);
 	});
+
+	it('counts before the scrypt: 25 parallel wrong guesses get 20 checks and 5 refusals', async () => {
+		kmQueryMock.mockResolvedValue(account({ password_hash: oldHash }));
+		const results = await Promise.all(
+			Array.from({ length: 25 }, (_, i) =>
+				changeOwnPassword(7, 't', `wrong-${i}`, 'new-secret', '1.2.3.4')
+			)
+		);
+		const statuses = results.map((r) => (r.ok ? 200 : r.status));
+		expect(statuses.filter((s) => s === 400)).toHaveLength(20);
+		expect(statuses.filter((s) => s === 429)).toHaveLength(5);
+	}, 30_000);
+
+	it('a right current password leaves the address budget as it was', async () => {
+		kmQueryMock.mockResolvedValue(account({ password_hash: oldHash }));
+		for (let i = 0; i < 18; i++) recordPasswordFailure('1.2.3.4');
+		for (let i = 0; i < 4; i++) {
+			expect((await changeOwnPassword(7, 't', 'old-secret', 'new-secret', '1.2.3.4')).ok).toBe(true);
+		}
+	});
 });

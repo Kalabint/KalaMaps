@@ -24,10 +24,9 @@ import { hashPassword, needsRehash, verifyPassword } from '$lib/server/security/
 import { audit } from '$lib/server/security/audit';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import {
-	passwordRetryAfter,
+	beginPasswordAttempt,
 	rateLimit,
-	recordLoginSuccess,
-	recordPasswordFailure
+	passwordAttemptOk
 } from '$lib/server/security/rateLimiter';
 import { getSettingOverride } from '$lib/server/settings';
 import { env as privateEnv } from '$env/dynamic/private';
@@ -149,9 +148,11 @@ export const actions: Actions = {
 			return fail(400, { loginError: 'Username and password are required' });
 		}
 
-		// Before any DB lookup or scrypt: a blocked guess costs nothing.
+		// Before any DB lookup or scrypt: a blocked guess costs nothing. The attempt is
+		// counted as a failure right here, in the same tick as the check, so a parallel
+		// burst cannot all pass it; a correct password takes the count back below.
 		const ip = clientKey(event);
-		if (passwordRetryAfter(ip, username) > 0) {
+		if (beginPasswordAttempt(ip, username) > 0) {
 			return fail(429, { loginError: TOO_MANY_FAILS });
 		}
 
@@ -159,7 +160,6 @@ export const actions: Actions = {
 		// Hash check first and unconditionally: every failure path costs one scrypt.
 		const passwordOk = await verifyPassword(password, user?.passwordHash ?? null);
 		if (!user || !passwordOk || user.disabled || user.expired) {
-			recordPasswordFailure(ip, username);
 			const address = clientAddress(event);
 			logger.warn('Local login failed', { username, ip: address });
 			// Anonymous actor, the account as target: the actor is not authenticated, so
@@ -185,7 +185,7 @@ export const actions: Actions = {
 			return fail(400, { loginError: 'Invalid username or password' });
 		}
 
-		recordLoginSuccess(username);
+		passwordAttemptOk(ip, username);
 		const token = await createSession(user.id);
 		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });

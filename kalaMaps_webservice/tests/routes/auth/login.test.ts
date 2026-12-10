@@ -137,6 +137,45 @@ describe('local login action', () => {
 		expect(kmQueryMock).not.toHaveBeenCalled();
 	});
 
+	it('a parallel burst of wrong guesses is cut off by the limiter before the scrypt queue', async () => {
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+		verifyPasswordMock.mockImplementation(async () => {
+			await new Promise((r) => setTimeout(r, 20));
+			return false;
+		});
+		try {
+			const results = await Promise.all(
+				Array.from({ length: 30 }, (_, i) =>
+					login(makeEvent({ username: 'admin', password: `guess-${i}` }).event)
+				)
+			);
+			const statuses = results.map((r) => (r as { status: number }).status);
+			expect(statuses.filter((s) => s === 400)).toHaveLength(5); // USER_FREE_FAILS
+			expect(statuses.filter((s) => s === 429)).toHaveLength(25);
+			expect(verifyPasswordMock).toHaveBeenCalledTimes(5);
+		} finally {
+			const real = await vi.importActual<typeof import('../../../src/lib/server/security/password')>(
+				'../../../src/lib/server/security/password'
+			);
+			verifyPasswordMock.mockImplementation(real.verifyPassword);
+		}
+	});
+
+	it('right logins do not eat the address budget', async () => {
+		const passwordHash = await hashPassword('right-password');
+		kmQueryMock.mockResolvedValue({
+			rowCount: 1,
+			rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
+		} as never);
+		for (let i = 0; i < 18; i++) recordPasswordFailure('192.168.1.5', `x${i}`);
+		for (let i = 0; i < 4; i++) {
+			const { event } = makeEvent({ username: `u${i}`, password: 'right-password' });
+			await login(event).catch(() => {});
+		}
+		const { event } = makeEvent({ username: 'next', password: 'wrong-password' });
+		expect(((await login(event)) as { status: number }).status).toBe(400);
+	});
+
 	it('a successful login clears the username back-off', async () => {
 		const passwordHash = await hashPassword('right-password');
 		kmQueryMock.mockResolvedValue({

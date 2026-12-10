@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Actions, PageServerLoad } from './$types';
 import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
 import { sessionCookieOptions } from '$lib/server/security/session';
-import { passwordRetryAfter, recordPasswordFailure } from '$lib/server/security/rateLimiter';
+import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientKey } from '$lib/server/security/requestIdentity';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
@@ -71,13 +71,14 @@ export const actions: Actions = {
 		if (!candidate) return fail(400, { unlockError: 'Enter the secret.' });
 		const ip = clientKey(event);
 		const linkKey = `share:${createHash('sha256').update(params.token).digest('hex').slice(0, 16)}`;
-		if (passwordRetryAfter(ip, linkKey) > 0)
+		// Counted as a failure in the same tick as the check, before the scrypt, so a
+		// parallel burst cannot all pass it; a right secret takes the count back and
+		// clears this link's back-off (the address's other failures stay).
+		if (beginPasswordAttempt(ip, linkKey) > 0)
 			return fail(429, { unlockError: 'Too many wrong attempts, try again later.' });
 		const value = await unlockShare(params.token, scope.secretHash, candidate);
-		if (!value) {
-			recordPasswordFailure(ip, linkKey);
-			return fail(403, { unlockError: 'Wrong secret.' });
-		}
+		if (!value) return fail(403, { unlockError: 'Wrong secret.' });
+		passwordAttemptOk(ip, linkKey);
 		cookies.set(shareUnlockCookieName(params.token), value, sessionCookieOptions(event));
 		throw redirect(303, `/tripshare/${encodeURIComponent(params.token)}`);
 	}

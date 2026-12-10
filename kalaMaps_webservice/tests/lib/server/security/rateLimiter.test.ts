@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
 	_resetForTests,
+	beginPasswordAttempt,
+	passwordAttemptOk,
 	passwordRetryAfter,
 	rateLimit,
-	recordLoginSuccess,
 	recordPasswordFailure
 } from '../../../../src/lib/server/security/rateLimiter';
 
@@ -27,7 +28,7 @@ describe('per-username back-off', () => {
 	it('is case-insensitive, counts unknown names alike, and a success clears it', () => {
 		for (let i = 0; i < 5; i++) recordPasswordFailure('a', i % 2 ? 'Kala' : 'kala');
 		expect(passwordRetryAfter('z', ' KALA ')).toBeGreaterThan(0);
-		recordLoginSuccess('kala');
+		passwordAttemptOk('z', 'kala');
 		expect(passwordRetryAfter('z', 'kala')).toBe(0);
 	});
 });
@@ -60,5 +61,45 @@ describe('rateLimit', () => {
 		expect(rateLimit('s', 'b', 3, 60_000, t0)).toBe(0);
 		expect(rateLimit('other', 'a', 3, 60_000, t0)).toBe(0);
 		expect(rateLimit('s', 'a', 3, 60_000, t0 + 60_000)).toBe(0);
+	});
+});
+
+describe('beginPasswordAttempt', () => {
+	it('counts the attempt in the same call, so the next check already sees it', () => {
+		const t0 = 2_000_000;
+		// no await between the calls: five admitted attempts, then everyone is held back
+		const waits = Array.from({ length: 8 }, () => beginPasswordAttempt('a', 'kala', t0));
+		expect(waits.slice(0, 5)).toEqual([0, 0, 0, 0, 0]);
+		expect(waits.slice(5).every((w) => w > 0)).toBe(true);
+	});
+
+	it('stops the address at its cap whatever the usernames', () => {
+		const waits = Array.from({ length: 25 }, (_, i) => beginPasswordAttempt('a', `u${i}`));
+		expect(waits.filter((w) => w === 0)).toHaveLength(20);
+	});
+
+	it('does not count a blocked attempt', () => {
+		for (let i = 0; i < 5; i++) beginPasswordAttempt('a', 'kala', 1_000);
+		const wait = beginPasswordAttempt('b', 'kala', 1_000);
+		expect(wait).toBeGreaterThan(0);
+		expect(passwordRetryAfter('b', undefined, 1_000)).toBe(0); // b's address was not charged
+	});
+
+	it('a right password takes the count back and clears the name, not the address history', () => {
+		for (let i = 0; i < 3; i++) recordPasswordFailure('a', 'kala'); // earlier wrong guesses
+		beginPasswordAttempt('a', 'kala');
+		passwordAttemptOk('a', 'kala');
+		for (let i = 0; i < 16; i++) expect(beginPasswordAttempt('a', `n${i}`)).toBe(0); // 3 + 16 = 19
+		expect(beginPasswordAttempt('a', 'n16')).toBe(0); // the 20th counted failure
+		expect(beginPasswordAttempt('a', 'n17')).toBeGreaterThan(0);
+		expect(passwordRetryAfter('z', 'kala')).toBe(0);
+	});
+
+	it('undoing the count that tipped the address over the cap lifts its block', () => {
+		for (let i = 0; i < 19; i++) recordPasswordFailure('a');
+		expect(beginPasswordAttempt('a')).toBe(0); // the 20th: blocks
+		expect(passwordRetryAfter('a')).toBeGreaterThan(0);
+		passwordAttemptOk('a');
+		expect(passwordRetryAfter('a')).toBe(0);
 	});
 });

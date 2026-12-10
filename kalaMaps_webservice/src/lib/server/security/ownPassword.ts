@@ -1,7 +1,7 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { hashPassword, verifyPassword } from './password';
 import { endOtherSessions } from './session';
-import { passwordRetryAfter, recordPasswordFailure } from './rateLimiter';
+import { beginPasswordAttempt, passwordAttemptOk } from './rateLimiter';
 
 /** The same minimum the Users page applies. */
 export const PASSWORD_MIN_LENGTH = 8;
@@ -80,14 +80,15 @@ export async function changeOwnPassword(
 	const storedHash = row!.password_hash as string;
 
 	// A stolen session could otherwise guess the current password without limit. Shares
-	// the per-address failure budget with the login form.
-	if (passwordRetryAfter(ip) > 0) {
+	// the per-address failure budget with the login form. Counted before the scrypt, in
+	// the same tick as the check, so parallel guesses cannot all pass it.
+	if (beginPasswordAttempt(ip) > 0) {
 		return { ok: false, status: 429, message: OWN_PASSWORD_MESSAGES.tooMany };
 	}
 	if (!currentPassword || !(await verifyPassword(currentPassword, storedHash))) {
-		recordPasswordFailure(ip);
 		return { ok: false, status: 400, message: OWN_PASSWORD_MESSAGES.wrongCurrent };
 	}
+	passwordAttemptOk(ip);
 	if (newPassword.length < PASSWORD_MIN_LENGTH) {
 		return { ok: false, status: 400, message: OWN_PASSWORD_MESSAGES.tooShort };
 	}

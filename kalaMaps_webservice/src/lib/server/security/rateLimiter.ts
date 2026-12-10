@@ -86,9 +86,31 @@ export function recordPasswordFailure(ip: string, username?: string, now = Date.
 	store(userKey(username), u);
 }
 
-/** A successful login clears that username's back-off (not the address's failure count). */
-export function recordLoginSuccess(username: string): void {
-	entries.delete(userKey(username));
+/**
+ * Check and count in one synchronous step, before any await: the wait in seconds, or 0
+ * after counting this attempt as a failure. Counting up front means a parallel burst sees
+ * its own earlier members, so the caps hold however many requests are in flight and a
+ * blocked request never reaches the scrypt queue. A blocked attempt is not counted. A
+ * correct password takes the count back with passwordAttemptOk.
+ */
+export function beginPasswordAttempt(ip: string, username?: string, now = Date.now()): number {
+	const wait = passwordRetryAfter(ip, username, now);
+	if (wait === 0) recordPasswordFailure(ip, username, now);
+	return wait;
+}
+
+/**
+ * The password was right: takes back beginPasswordAttempt's count on the address and
+ * clears the username's (or link's) back-off. Other failures from the address stay.
+ */
+export function passwordAttemptOk(ip: string, username?: string, now = Date.now()): void {
+	const e = entry(failKey(ip), now);
+	if (e) {
+		e.count = Math.max(0, e.count - 1);
+		if (e.count < IP_FAIL_MAX) e.blockedUntil = 0;
+		if (e.count === 0) entries.delete(failKey(ip));
+	}
+	if (username !== undefined) entries.delete(userKey(username));
 }
 
 /**

@@ -26,6 +26,7 @@ vi.mock('$lib/server/security/audit', () => ({ audit: (...a: unknown[]) => audit
 
 import { load, actions } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
+import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { hashPassword } from '../../../src/lib/server/security/password';
 import { shareUnlockCookieName, shareUnlockValue } from '../../../src/lib/shared/shareUnlock';
 
@@ -121,6 +122,34 @@ describe('share link with a secret', () => {
 		expect(c.set).not.toHaveBeenCalled();
 		expect(JSON.stringify(audit.mock.calls)).not.toContain('nope');
 	});
+
+	it('a parallel burst of wrong secrets is cut off before the scrypt queue', async () => {
+		_resetForTests();
+		const results = await Promise.all(
+			Array.from({ length: 30 }, (_, i) =>
+				call(actions.unlock, {
+					params: { token: TOKEN },
+					request: form(`guess-${i}`),
+					cookies: cookies()
+				})
+			)
+		);
+		const statuses = results.map((r) => r.status);
+		expect(statuses.filter((s) => s === 403)).toHaveLength(5); // free guesses per link
+		expect(statuses.filter((s) => s === 429)).toHaveLength(25);
+	}, 30_000);
+
+	it('a right secret clears the link back-off, so a typo after it is not punished', async () => {
+		_resetForTests();
+		const unlock = (secret: string) =>
+			call(actions.unlock, { params: { token: TOKEN }, request: form(secret), cookies: cookies() }).catch(
+				(e: { status: number }) => e
+			);
+		for (let i = 0; i < 4; i++) expect((await unlock('nope')).status).toBe(403);
+		expect((await unlock('s3cret')).status).toBe(303);
+		// four more wrong ones: without the clear the link would be blocked from the 1st
+		for (let i = 0; i < 4; i++) expect((await unlock('nope')).status).toBe(403);
+	}, 30_000);
 
 	it('an empty secret is refused', async () => {
 		const r = await call(actions.unlock, {
