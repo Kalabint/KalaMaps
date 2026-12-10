@@ -83,7 +83,7 @@ session cookie against the database on every request; Traccar is not
 required for identity. Details and reasoning:
 [Identity & Access](design/identity-and-access.md).
 
-**Important:** `NODE_ENV=development` is required when running over plain HTTP; see the [environment rule](deployment.md#environment), and [Troubleshooting](troubleshooting.md) if login fails.
+**Important:** behind an HTTPS proxy set `KM_TRUSTED_PROXIES`; see the [environment rule](deployment.md#environment), and [Troubleshooting](troubleshooting.md) if login fails.
 
 ## Security
 

@@ -34,23 +34,32 @@ import { hashPassword, verifyPassword } from '../../../src/lib/server/security/p
 const kmQueryMock = vi.mocked(kmQuery);
 const verifyPasswordMock = vi.mocked(verifyPassword);
 
-function makeEvent(fields: Record<string, string>) {
+function makeEvent(
+	fields: Record<string, string>,
+	{ peer = '192.168.1.5', headers = {} as Record<string, string> } = {}
+) {
 	const request = new Request('http://localhost/?/login', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+		headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
 		// A string, not the URLSearchParams itself: under jsdom that class is jsdom's, and
 		// Node's Request (undici 6.29, Node 22.23) rejects one that is not its own.
 		body: new URLSearchParams(fields).toString()
 	});
 	const setCookies: Record<string, string> = {};
+	const cookieOptions: Record<string, { secure?: boolean }> = {};
 	const cookies = {
-		set: (name: string, value: string) => {
+		set: (name: string, value: string, options: { secure?: boolean }) => {
 			setCookies[name] = value;
+			cookieOptions[name] = options;
 		},
 		get: () => undefined,
 		delete: () => {}
 	};
-	return { event: { request, cookies } as never, setCookies };
+	return {
+		event: { request, cookies, getClientAddress: () => peer } as never,
+		setCookies,
+		cookieOptions
+	};
 }
 
 type LoginAction = (event: never) => Promise<{ status?: number; data?: unknown } | never>;
@@ -169,6 +178,38 @@ describe('local login action', () => {
 		const insertArgs = kmQueryMock.mock.calls[1][1] as string[];
 		expect(insertArgs[0]).not.toBe(setCookies['km_session']);
 		expect(insertArgs[0]).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	it('marks the session cookie Secure only behind a trusted proxy that reports https', async () => {
+		const passwordHash = await hashPassword('right-password');
+		const run = async (opts: Parameters<typeof makeEvent>[1]) => {
+			kmQueryMock.mockReset();
+			kmQueryMock
+				.mockResolvedValueOnce({
+					rowCount: 1,
+					rows: [{ id: '7', password_hash: passwordHash, disabled: false }]
+				} as never)
+				.mockResolvedValue({ rowCount: 1, rows: [] } as never);
+			const { event, cookieOptions } = makeEvent(
+				{ username: 'kala', password: 'right-password' },
+				opts
+			);
+			await login(event).catch(() => {});
+			return cookieOptions['km_session'].secure;
+		};
+		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.1');
+		try {
+			// NODE_ENV does not matter any more
+			vi.stubEnv('NODE_ENV', 'production');
+			expect(await run({})).toBe(false);
+			expect(await run({ peer: '192.168.1.5', headers: { 'x-forwarded-proto': 'https' } })).toBe(
+				false
+			);
+			vi.stubEnv('NODE_ENV', 'development');
+			expect(await run({ peer: '10.0.0.1', headers: { 'x-forwarded-proto': 'https' } })).toBe(true);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it('first-run setup takes the lock, then inserts the admin, all in one transaction', async () => {

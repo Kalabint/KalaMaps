@@ -7,9 +7,9 @@ nav_order: 7
 
 ## "Invalid state - possible CSRF attack" on login
 
-**Cause:** `NODE_ENV=production` over HTTP. Production mode marks cookies `Secure`, so the state cookie is not sent back on the OIDC callback.
+**Cause:** the browser did not return the `oidc_state` cookie on the callback, typically because the login started on a different host name than the one in `OIDC_REDIRECT_URI` (cookies are bound to the host).
 
-**Fix:** Set `NODE_ENV=development` in the root `.env` and restart the webservice; see the [environment rule](deployment.md#environment).
+**Fix:** start the login from the host named in `OIDC_REDIRECT_URI`. Cookie flags are decided per request, see the [environment rule](deployment.md#environment).
 
 ```bash
 docker compose restart kalamaps_webservice

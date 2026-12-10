@@ -9,6 +9,7 @@ import {
 	SESSION_COOKIE,
 	createSession,
 	validateSession,
+	cookieOptions,
 	sessionCookieOptions
 } from '$lib/server/security/session';
 import {
@@ -41,7 +42,8 @@ function validateNewAccount(form: FormData): { username: string; password: strin
 	return { username, password };
 }
 
-export const load: PageServerLoad = async ({ cookies, url }) => {
+export const load: PageServerLoad = async (event) => {
+	const { cookies, url } = event;
 	const sessionToken = cookies.get(SESSION_COOKIE);
 	const redirectPath = url.searchParams.get('redirect');
 
@@ -58,7 +60,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		if (user) {
 			throw redirect(303, isValidRedirectPath(redirectPath) ? redirectPath! : '/map');
 		}
-		cookies.delete(SESSION_COOKIE, { path: '/' });
+		cookies.delete(SESSION_COOKIE, cookieOptions(event));
 	}
 
 	// OIDC discovery is optional — local login must work with Traccar absent
@@ -109,7 +111,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 };
 
 export const actions: Actions = {
-	login: async ({ request, cookies }) => {
+	login: async (event) => {
+		const { request, cookies } = event;
 		const form = await request.formData();
 		const username = String(form.get('username') ?? '').trim();
 		const password = String(form.get('password') ?? '');
@@ -128,7 +131,7 @@ export const actions: Actions = {
 		}
 
 		const token = await createSession(user.id);
-		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });
 		await audit({ id: user.id, username }, 'login');
 
@@ -136,7 +139,8 @@ export const actions: Actions = {
 	},
 
 	// First-run only: create the initial admin account while km_users is empty.
-	setup: async ({ request, cookies }) => {
+	setup: async (event) => {
+		const { request, cookies } = event;
 		const fields = validateNewAccount(await request.formData());
 		if (typeof fields === 'string') return fail(400, { setupError: fields });
 
@@ -158,7 +162,7 @@ export const actions: Actions = {
 		}
 		if (id === null) return fail(403, { setupError: 'Setup is already completed' });
 		const token = await createSession(id);
-		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('First-run setup: admin account created', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'setup', `user:${id}`);
 
@@ -167,7 +171,8 @@ export const actions: Actions = {
 
 	// Self-registration of a non-admin account, gated by KM_REGISTRATION (like
 	// Traccar's server registration flag).
-	register: async ({ request, cookies }) => {
+	register: async (event) => {
+		const { request, cookies } = event;
 		if (!(await registrationEnabled())) {
 			return fail(403, { registerError: 'Registration is disabled' });
 		}
@@ -191,7 +196,7 @@ export const actions: Actions = {
 			throw err;
 		}
 		const token = await createSession(id);
-		cookies.set(SESSION_COOKIE, token, sessionCookieOptions);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Self-registration', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'register', `user:${id}`);
 

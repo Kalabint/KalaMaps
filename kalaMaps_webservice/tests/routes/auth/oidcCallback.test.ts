@@ -47,7 +47,9 @@ describe('OIDC callback with a hostile discovery document', () => {
 				set: () => {},
 				delete: () => {}
 			},
-			fetch: fetchMock
+			fetch: fetchMock,
+			request: new Request('http://localhost/auth/callback'),
+			getClientAddress: () => '127.0.0.1'
 		};
 		vi.stubGlobal('fetch', fetchMock);
 

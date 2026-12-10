@@ -1,12 +1,18 @@
-import { redirect, type RequestHandler, type Cookies } from '@sveltejs/kit';
+import { redirect, type RequestHandler, type RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, destroySession, validateSession } from '$lib/server/security/session';
+import {
+	SESSION_COOKIE,
+	cookieOptions,
+	destroySession,
+	validateSession
+} from '$lib/server/security/session';
 import { audit } from '$lib/server/security/audit';
 
 /**
  * Logout endpoint: destroys the KalaMaps session and clears the session cookie.
  */
-async function handleLogout({ cookies }: { cookies: Cookies }): Promise<never> {
+async function handleLogout(event: RequestEvent): Promise<never> {
+	const { cookies } = event;
 	const sessionToken = cookies.get(SESSION_COOKIE);
 	if (sessionToken) {
 		try {
@@ -23,13 +29,7 @@ async function handleLogout({ cookies }: { cookies: Cookies }): Promise<never> {
 	}
 
 	logger.debug('Logout: clearing session cookie');
-	cookies.set(SESSION_COOKIE, '', {
-		path: '/',
-		httpOnly: true,
-		secure: process.env.NODE_ENV === 'production',
-		sameSite: 'lax',
-		maxAge: 0
-	});
+	cookies.set(SESSION_COOKIE, '', cookieOptions(event, { maxAge: 0 }));
 
 	throw redirect(303, '/');
 }

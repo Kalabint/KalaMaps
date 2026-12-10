@@ -2,16 +2,31 @@ import { createHash, randomBytes } from 'node:crypto';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import type { SessionUser } from '$lib/types';
 import { normalizeUserPrefs } from '$lib/userPrefs';
+import { isHttps } from './requestIdentity';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const sessionCookieOptions = {
-	path: '/',
-	httpOnly: true,
-	secure: process.env.NODE_ENV === 'production',
-	sameSite: 'lax' as const,
-	maxAge: SESSION_TTL_MS / 1000
-};
+type CookieEvent = Parameters<typeof isHttps>[0];
+
+/**
+ * Attributes for every cookie the app sets or clears (session, oidc_state,
+ * oidc_redirect). `Secure` follows the request's scheme as the trusted proxy reports
+ * it (isHttps): direct requests are plain http, where a Secure cookie would be
+ * dropped, and NODE_ENV says nothing about which path a request took.
+ */
+export function cookieOptions(event: CookieEvent, extra: { maxAge?: number } = {}) {
+	return {
+		path: '/',
+		httpOnly: true,
+		secure: isHttps(event),
+		sameSite: 'lax' as const,
+		...extra
+	};
+}
+
+export function sessionCookieOptions(event: CookieEvent) {
+	return cookieOptions(event, { maxAge: SESSION_TTL_MS / 1000 });
+}
 
 function hashToken(token: string): string {
 	return createHash('sha256').update(token).digest('hex');

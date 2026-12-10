@@ -15,9 +15,9 @@ docker compose up -d
 
 ## Environment
 
-Set `NODE_ENV=production` only when serving over HTTPS. With `production`, the session cookie (and the OIDC state cookie) are marked `Secure`; the browser never sends them over plain HTTP, so every login fails right after the redirect, local and OIDC alike.
+`NODE_ENV` no longer decides cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
 
-For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root `.env`; the template ships `production`. This is the canonical statement of the rule; other docs link here.
+`NODE_ENV=development` additionally enables the dev position simulator; compose defaults to it.
 
 ## Ports
 
