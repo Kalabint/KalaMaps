@@ -105,6 +105,31 @@ describe('flooding with cheap rate counters', () => {
 	});
 });
 
+describe('a saturated back-off map', () => {
+	const fill = (t0: number) => {
+		// 20,000 entries that all block: addresses at their cap
+		for (let i = 0; i < 20_000; i++) for (let j = 0; j < 20; j++) recordPasswordFailure(`b${i}`, undefined, t0);
+	};
+
+	it('still counts a new subject and a new address', () => {
+		const t0 = 8_000_000;
+		fill(t0);
+		const waits = Array.from({ length: 8 }, () => beginPasswordAttempt('new-ip', 'login:alice', t0));
+		expect(waits.slice(0, 5)).toEqual([0, 0, 0, 0, 0]);
+		expect(waits[5]).toBeGreaterThan(0); // alice's back-off built up although the map is full
+		expect(passwordRetryAfter('other', 'login:alice', t0)).toBeGreaterThan(0);
+	});
+
+	it('a flood of new names after a lapse does not reset a name at the ceiling', () => {
+		const t0 = 9_500_000;
+		for (let i = 0; i < 25; i++) recordPasswordFailure('x', 'login:admin', t0); // at the ceiling
+		const later = t0 + 16 * 60_000; // the 15 min block has lapsed, the count is still held
+		for (let i = 0; i < 25_000; i++) recordPasswordFailure(`ip${i}`, `login:u${i}`, later);
+		expect(beginPasswordAttempt('y', 'login:admin', later)).toBe(0); // lapsed: may try
+		expect(passwordRetryAfter('z', 'login:admin', later)).toBe(15 * 60); // next block is the ceiling again
+	});
+});
+
 describe('rateLimit', () => {
 	it('allows max calls per window, then reports the wait, per scope and address', () => {
 		const t0 = 9_000_000;

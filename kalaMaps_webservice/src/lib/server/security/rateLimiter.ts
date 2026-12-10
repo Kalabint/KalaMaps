@@ -44,21 +44,32 @@ function entry(key: string, now: number): Entry | undefined {
 	return e;
 }
 
+/** Failures a key may hold before it starts to block (rate: counters never block). */
+const threshold = (k: string) =>
+	k.startsWith('user:') ? USER_FREE_FAILS : k.startsWith('fail:') ? IP_FAIL_MAX : Infinity;
+
 function store(key: string, e: Entry, now = Date.now()): void {
 	const entries = mapOf(key);
 	entries.delete(key); // re-insert: Map order = recency, so eviction drops the stalest
 	entries.set(key, e);
 	if (entries.size <= MAX_KEYS) return;
-	// Drop the stalest entry that is not blocking anyone; only when every entry blocks
-	// is the stalest one dropped regardless.
+	// Never the keys just stored (at saturation a new subject or address would then never
+	// be counted). Prefer the stalest entry that blocks nobody and has not yet earned a
+	// back-off (a fresh count-1 entry, cheap to lose); failing that, the one whose block
+	// ends soonest.
+	// The two most recently stored keys are this attempt's address and subject: they stay.
+	const keep = new Set([...entries.keys()].slice(-2));
 	let victim: string | undefined;
+	let soonest: string | undefined;
 	for (const [k, v] of entries) {
-		if (v.blockedUntil <= now) {
+		if (keep.has(k)) continue;
+		if (v.blockedUntil <= now && v.count < threshold(k)) {
 			victim = k;
 			break;
 		}
+		if (soonest === undefined || v.blockedUntil < entries.get(soonest)!.blockedUntil) soonest = k;
 	}
-	entries.delete(victim ?? (entries.keys().next().value as string));
+	entries.delete((victim ?? soonest)!);
 }
 
 function waitS(e: Entry | undefined, now: number): number {
