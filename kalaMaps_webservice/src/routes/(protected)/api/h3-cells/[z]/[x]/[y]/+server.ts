@@ -7,6 +7,7 @@ import { zoomToResolution } from '$lib/server/h3Resolution';
 // a device grant (admins pass). Cache-Control is private so a shared cache cannot hand a
 // granted user's tile to someone without a grant.
 import { kmQuery, kmQueryLong } from '$lib/server/storage/kalamapsDb';
+import { clientGone } from '$lib/server/clientGone';
 import { requireStatsAccess } from '$lib/server/security/permissions';
 
 function currentHourOfWeek(): number {
@@ -270,15 +271,18 @@ export async function GET(event: RequestEvent) {
 
 	const cacheControl = collapse === 'all' ? 'private, max-age=3600' : 'private, max-age=300';
 
+	const gone = clientGone(event);
 	try {
 		logger.debug(`H3 cells [${z}/${x}/${y}] res=${resolution} collapse=${collapse} mode=${mode}`);
 		// kmQueryLong → kalamaps_db, with SET LOCAL statement_timeout=30s + work_mem
-		const result = await kmQueryLong(sql, queryParams);
+		const result = await kmQueryLong(sql, queryParams, { signal: gone.signal });
 		return new Response(JSON.stringify(result.rows), {
 			status: 200,
 			headers: { 'Content-Type': 'application/json', 'Cache-Control': cacheControl }
 		});
 	} catch (err) {
+		// The client dropped the tile; nobody reads the answer.
+		if (gone.signal.aborted) return new Response(null, { status: 499 });
 		const pgErr = err as { message?: string; hint?: string };
 		// h3_polygon_to_cells throws a domain error on extreme viewports (e.g. a quarter-world
 		// polygon at world zoom). That's not a server fault — there are simply no tileable cells
@@ -292,5 +296,7 @@ export async function GET(event: RequestEvent) {
 		}
 		logger.error('H3 cells tile error', { error: pgErr.message, hint: pgErr.hint, z, x, y });
 		throw error(500, 'Failed to generate H3 cells');
+	} finally {
+		gone.done();
 	}
 }
