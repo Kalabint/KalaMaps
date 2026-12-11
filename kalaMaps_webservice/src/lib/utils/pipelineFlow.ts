@@ -25,6 +25,8 @@ export interface PipelineStatus {
 	workers: FlowWorker[];
 	tables: FlowTable[];
 	connections: { working: number; failing: number };
+	/** OsmAnd phones: enabled ones, and registered-but-disabled ones that never sent a fix. */
+	phones: { enabled: number; pending: number };
 	devices: {
 		/** Devices that are not disabled. */
 		enabled: number;
@@ -328,18 +330,21 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 	const { working, failing } = status.connections;
 	const d = status.devices;
 
-	const traccar: FlowStation = {
+	const { enabled: phones, pending } = status.phones;
+	const sources: FlowStation = {
 		id: 'traccar',
-		title: 'Traccar',
+		title: 'Data sources',
 		internal: '',
-		state: working + failing === 0 || failing > 0 ? (working > 0 ? 'warn' : 'off') : 'ok',
-		word: working + failing === 0 ? 'no connection' : '',
+		state: working + phones === 0 ? 'off' : failing > 0 ? 'warn' : 'ok',
+		word: working + phones > 0 ? '' : failing > 0 ? 'failing' : 'none connected',
 		busy: false,
 		flowing: false,
 		href: '/settings/connections',
 		rows: [
-			{ label: 'Working', value: String(working) },
-			{ label: 'Failing', value: String(failing), tone: failing > 0 ? 'off' : undefined }
+			{ label: 'Traccar', value: String(working) },
+			...(failing > 0 ? [{ label: 'Failing', value: String(failing), tone: 'off' as const }] : []),
+			{ label: 'Phones', value: String(phones) },
+			...(pending > 0 ? [{ label: 'Pending', value: String(pending) }] : [])
 		],
 		feeds: null
 	};
@@ -376,7 +381,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 	const noH3 = d.h3Enabled === 0;
 
 	return [
-		traccar,
+		sources,
 		station({
 			svc: 'loader',
 			title: 'Loader',

@@ -41,6 +41,7 @@ const status: PipelineStatus = {
 		{ name: 'km_h3_agg', rows: 4825, latestFixtime: '2026-05-10T11:00:00Z', written: 90 }
 	],
 	connections: { working: 2, failing: 0 },
+	phones: { enabled: 0, pending: 0 },
 	devices: {
 		enabled: 5,
 		withData: 4,
@@ -86,11 +87,11 @@ describe('buildFlow', () => {
 
 	it('lists the source and each worker with its store', () => {
 		const flow = buildFlow(status, []);
-		expect(flow.map((s) => s.title)).toEqual(['Traccar', 'Loader', 'Pruner', 'H3 ingestor']);
+		expect(flow.map((s) => s.title)).toEqual(['Data sources', 'Loader', 'Pruner', 'H3 ingestor']);
 		expect(flow.map((s) => s.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
 		expect(flow[0].rows).toEqual([
-			{ label: 'Working', value: '2' },
-			{ label: 'Failing', value: '0', tone: undefined }
+			{ label: 'Traccar', value: '2' },
+			{ label: 'Phones', value: '0' }
 		]);
 		expect(flow[1].rows.map((r) => `${r.label}: ${r.value}`)).toEqual([
 			'Last run: 12s ago',
@@ -136,15 +137,65 @@ describe('buildFlow', () => {
 		expect(flow[1].flowing).toBe(false);
 	});
 
-	it('counts failing connections and warns without a working one', () => {
-		const some = buildFlow({ ...status, connections: { working: 2, failing: 1 } }, []);
-		expect(some[0]).toMatchObject({ state: 'warn' });
-		expect(some[0].rows[1]).toEqual({ label: 'Failing', value: '1', tone: 'off' });
-		const none = buildFlow({ ...status, connections: { working: 0, failing: 0 } }, []);
-		expect(none[0]).toMatchObject({ state: 'off', word: 'no connection' });
-		expect(none[1].state).toBe('ok');
-		expect(linkState(none[0], none[1])).toBe('off');
-		expect(linkState(none[1], none[2])).toBe('ok');
+	describe('data sources station', () => {
+		const src = (
+			connections: PipelineStatus['connections'],
+			phones: PipelineStatus['phones']
+		) => buildFlow({ ...status, connections, phones }, [])[0];
+		const labels = (rows: { label: string }[]) => rows.map((r) => r.label);
+
+		it('reads off and "none connected" with nothing set up', () => {
+			const s = src({ working: 0, failing: 0 }, { enabled: 0, pending: 0 });
+			expect(s).toMatchObject({
+				title: 'Data sources',
+				state: 'off',
+				word: 'none connected',
+				href: '/settings/connections'
+			});
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '0' },
+				{ label: 'Phones', value: '0' }
+			]);
+			const flow = buildFlow(
+				{ ...status, connections: { working: 0, failing: 0 }, phones: { enabled: 0, pending: 0 } },
+				[]
+			);
+			expect(linkState(flow[0], flow[1])).toBe('off');
+			expect(linkState(flow[1], flow[2])).toBe('ok');
+		});
+
+		it('is ok with Traccar only, without a Failing row', () => {
+			const s = src({ working: 2, failing: 0 }, { enabled: 0, pending: 0 });
+			expect(s).toMatchObject({ state: 'ok', word: '' });
+			expect(labels(s.rows)).toEqual(['Traccar', 'Phones']);
+			expect(s.rows[0].value).toBe('2');
+		});
+
+		it('is ok with phones only, and shows pending only when there are any', () => {
+			const s = src({ working: 0, failing: 0 }, { enabled: 3, pending: 0 });
+			expect(s).toMatchObject({ state: 'ok', word: '' });
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '0' },
+				{ label: 'Phones', value: '3' }
+			]);
+			const p = src({ working: 0, failing: 0 }, { enabled: 3, pending: 2 });
+			expect(p.rows[2]).toEqual({ label: 'Pending', value: '2' });
+		});
+
+		it('warns on a failing Traccar connection while something works; off when only failing', () => {
+			const s = src({ working: 1, failing: 1 }, { enabled: 2, pending: 1 });
+			expect(s.state).toBe('warn');
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '1' },
+				{ label: 'Failing', value: '1', tone: 'off' },
+				{ label: 'Phones', value: '2' },
+				{ label: 'Pending', value: '1' }
+			]);
+			expect(src({ working: 0, failing: 1 }, { enabled: 0, pending: 0 })).toMatchObject({
+				state: 'off',
+				word: 'failing'
+			});
+		});
 	});
 
 	it('says what remains while history is caught up', () => {

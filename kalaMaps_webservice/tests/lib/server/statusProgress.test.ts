@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 
 // deviceProgress is pure; the DB edge is mocked only so the module loads.
-vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: vi.fn() }));
+const kmQuery = vi.hoisted(() => vi.fn());
+vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery }));
 
-import { deviceProgress } from '$lib/server/status';
+import { deviceProgress, phoneHealth } from '$lib/server/status';
 import type { StageLags } from '$lib/utils/stageLag';
 
 const H = 3600;
@@ -123,5 +124,16 @@ describe('deviceProgress: statistics', () => {
 
 	it('is off for a device without h3', () => {
 		expect(progress({ h3_enabled: false }).h3).toBe('off');
+	});
+});
+
+describe('phoneHealth', () => {
+	it('maps the counts and reads only OsmAnd devices in one query', async () => {
+		kmQuery.mockResolvedValueOnce({ rows: [{ enabled: '3', pending: '2' }] });
+		expect(await phoneHealth()).toEqual({ enabled: 3, pending: 2 });
+		expect(kmQuery).toHaveBeenCalledTimes(1);
+		const sql = String(kmQuery.mock.calls[0][0]);
+		expect(sql).toContain("source = 'osmand'");
+		expect(sql).toContain('disabled AND last_fixtime IS NULL');
 	});
 });
