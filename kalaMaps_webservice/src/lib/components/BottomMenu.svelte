@@ -89,6 +89,14 @@
 	<!-- Account Menu Dropdown -->
 	{#if accountMenuOpen}
 		<div class="account-menu" class:mobile={isMobileView} transition:fade>
+			{#if $page.data.user}
+				<div class="account-who" title="Signed in as {$page.data.user.username}">
+					<span class="account-name">{$page.data.user.name || $page.data.user.username}</span>
+					{#if $page.data.user.name && $page.data.user.name !== $page.data.user.username}
+						<span class="account-username">{$page.data.user.username}</span>
+					{/if}
+				</div>
+			{/if}
 			<button
 				type="button"
 				class="account-menu-item"
@@ -191,6 +199,26 @@
 		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
 		overflow: hidden;
 		z-index: 1000;
+	}
+
+	.account-who {
+		display: flex;
+		flex-direction: column;
+		padding: 10px 24px 8px;
+		border-bottom: 1px solid #444;
+		cursor: default;
+	}
+
+	.account-name {
+		color: #fff;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+
+	.account-username {
+		color: #999;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 
 	.account-menu.mobile {
