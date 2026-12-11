@@ -79,11 +79,16 @@ describe('POST /api/devices/[id]/dismiss', () => {
 	});
 
 	it('admin: ok, audited', async () => {
-		dismissMock.mockResolvedValue('ok');
+		dismissMock.mockResolvedValue({ name: 'Kala phone', uniqueId: 'abc' });
 		const res = await dismiss(ev(true, { serverId: 'osmand' }, { id: '3' }));
 		expect(res.status).toBe(200);
 		expect(dismissMock).toHaveBeenCalledWith(3, 'osmand');
-		expect(audit).toHaveBeenCalled();
+		expect(audit).toHaveBeenCalledWith(
+			expect.anything(),
+			'phone-dismiss',
+			'device:osmand:3',
+			{ name: 'Kala phone', uniqueId: 'abc' }
+		);
 	});
 
 	it('409 when the device has data or is not a pending OsmAnd one; 404 when missing', async () => {

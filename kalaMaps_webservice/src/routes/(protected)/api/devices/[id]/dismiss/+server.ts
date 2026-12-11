@@ -22,6 +22,9 @@ export async function POST(event: RequestEvent) {
 	if (r === 'missing') throw error(404, 'No such device');
 	if (r === 'refused')
 		throw error(409, 'Only a pending OsmAnd device that never stored data can be dismissed');
-	await audit(admin, 'phone-dismiss', `device:${serverId}:${id}`);
+	await audit(admin, 'phone-dismiss', `device:${serverId}:${id}`, {
+		name: r.name,
+		uniqueId: r.uniqueId
+	});
 	return json({ ok: true });
 }

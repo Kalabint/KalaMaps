@@ -32,6 +32,7 @@
 	async function addPhone() {
 		adding = true;
 		addError = '';
+		created = null; // a failed add must not leave the previous phone's panel and QR
 		try {
 			const res = await fetch('/api/devices/phone', {
 				method: 'POST',
@@ -53,7 +54,8 @@
 	}
 
 	let toggleError = '';
-	async function setAutoRegister(on: boolean) {
+	async function setAutoRegister(box: HTMLInputElement) {
+		const on = box.checked;
 		toggleError = '';
 		const res = await fetch('/api/settings/osmand.auto_register', {
 			method: 'PUT',
@@ -63,7 +65,7 @@
 		if (res?.ok) autoRegister = on;
 		else {
 			toggleError = res ? await errorOf(res) : 'The request failed.';
-			autoRegister = !on; // the checkbox follows the stored state
+			box.checked = autoRegister = !on; // the checkbox follows the stored state
 		}
 	}
 
@@ -173,7 +175,7 @@
 			type="checkbox"
 			data-testid="phone-flag"
 			checked={autoRegister}
-			on:change={(e) => setAutoRegister(e.currentTarget.checked)}
+			on:change={(e) => setAutoRegister(e.currentTarget)}
 		/>
 		Let unknown phones register (pending until you enable them)
 	</label>

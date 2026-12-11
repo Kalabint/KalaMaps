@@ -95,6 +95,38 @@ describe('PhoneGuide', () => {
 		vi.unstubAllGlobals();
 	});
 
+	it('the flag box goes back when the PUT fails, with the error shown', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: 'nope' }), { status: 500 }))
+		);
+		const { getByTestId, findByText } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
+		const box = getByTestId('phone-flag') as HTMLInputElement;
+		await fireEvent.click(box);
+		await findByText('nope');
+		expect(box.checked).toBe(false);
+		expect(getByTestId('phone-next')).toHaveTextContent('Phones must be added here');
+		vi.unstubAllGlobals();
+	});
+
+	it('a failed add clears the previous phone panel and QR', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(new Response('{}', { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'exists' }), { status: 409 }));
+		vi.stubGlobal('fetch', fetchMock);
+		const { getByTestId, queryByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
+		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'A' } });
+		await fireEvent.click(getByTestId('phone-add'));
+		await waitFor(() => expect(getByTestId('phone-created')).toBeInTheDocument());
+		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'B' } });
+		await fireEvent.click(getByTestId('phone-add'));
+		await waitFor(() => expect(getByTestId('phone-add-error')).toHaveTextContent('exists'));
+		expect(queryByTestId('phone-created')).toBeNull();
+		expect(queryByTestId('phone-qr')).toBeNull();
+		vi.unstubAllGlobals();
+	});
+
 	it('shows the server error when adding fails', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: 'A device with this identifier already exists' }), { status: 409 })));
 		const { getByTestId, queryByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });

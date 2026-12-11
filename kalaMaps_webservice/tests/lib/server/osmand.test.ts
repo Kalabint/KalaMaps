@@ -5,11 +5,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
 // The admin's switch (osmand.auto_register) and the coverage setter are mocked edges.
 vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: vi.fn() }));
-vi.mock('$lib/server/devices', () => ({ setCoverage: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('$lib/server/devices', () => ({ coverageWindowDays: vi.fn().mockResolvedValue(180) }));
 
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
-import { setCoverage } from '$lib/server/devices';
 import {
 	ParseError,
 	parseTimestamp,
@@ -28,7 +27,6 @@ import { GET, POST } from '../../../src/routes/api/osmand/+server';
 
 const txMock = vi.mocked(kmTransaction);
 const settingMock = vi.mocked(getEffectiveSetting);
-const coverageMock = vi.mocked(setCoverage);
 const flag = (on: boolean) => settingMock.mockResolvedValue(on);
 
 const ms = (s: unknown) => parseTimestamp(s);
@@ -360,8 +358,8 @@ describe('ingest', () => {
 		expect(calls[1].params).toEqual(['osmand_register:osmand']);
 		const insert = calls[4];
 		expect(insert.sql).toContain('INSERT INTO km_devices');
-		expect(insert.params).toEqual(['osmand', 'newphone', 'newphone', true]); // disabled
-		expect(insert.sql).toContain("'osmand', false"); // h3_enabled off
+		expect(insert.params).toEqual(['osmand', 'newphone', 'newphone', true, null]); // disabled, no window
+		expect(insert.sql).toContain("'osmand', false, make_interval"); // h3_enabled off
 	});
 
 	it('flag off: unknown id is refused and nothing is inserted', async () => {
@@ -378,6 +376,14 @@ describe('ingest', () => {
 		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] });
 		expect(await ingest('x', [])).toBe('unknown');
 		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
+	});
+
+	it('disabled device: the switch is read too (same cost as unknown), no registration', async () => {
+		flag(true);
+		script(disabled);
+		expect(await ingest('a', [])).toBe('disabled');
+		expect(settingMock).toHaveBeenCalledTimes(1);
+		expect(txMock).toHaveBeenCalledTimes(1);
 	});
 
 	it('a greenlit (enabled) device is not looked up against the flag', async () => {
@@ -561,6 +567,39 @@ describe('refused-request limit', () => {
 		expect((await refuse('192.0.2.2')).status).toBe(400);
 	});
 
+	it('counts at the gate: a concurrent burst past the cap gets 429 before any DB call', async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		txMock.mockImplementation(async (fn) => {
+			await gate;
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			return fn({ query: async () => ({ rows: [] }) } as any);
+		});
+		const statuses: number[] = [];
+		const all = Array.from({ length: 350 }, () =>
+			Promise.resolve(GET(from('192.0.2.9', '?id=ghost&lat=1&lon=2'))).then((r) => statuses.push(r.status))
+		);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(statuses).toEqual(Array(50).fill(429)); // beyond the cap, answered with the DB still blocked
+		expect(txMock.mock.calls.length).toBeLessThanOrEqual(8); // slot-limited, not 300
+		release();
+		await Promise.all(all);
+		expect(statuses.filter((s) => s === 400)).toHaveLength(300);
+	});
+
+	it('accepted (200) and 503 requests leave the count unchanged', async () => {
+		for (let i = 0; i < 350; i++) {
+			script(enabled, { rows: [] });
+			expect((await GET(from('192.0.2.7', '?id=a&lat=1&lon=2'))).status).toBe(200);
+		}
+		txMock.mockReset();
+		txMock.mockRejectedValue(new Error('db down'));
+		for (let i = 0; i < 350; i++)
+			expect((await GET(from('192.0.2.7', '?id=a&lat=1&lon=2'))).status).toBe(503);
+		script(enabled, { rows: [] });
+		expect((await GET(from('192.0.2.7', '?id=a&lat=1&lon=2'))).status).toBe(200);
+	});
+
 	it('counts unknown and disabled devices, not accepted fixes', async () => {
 		for (let i = 0; i < 400; i++) {
 			script(enabled, { rows: [] });
@@ -579,24 +618,22 @@ describe('refused-request limit', () => {
 describe('createPhone', () => {
 	beforeEach(() => {
 		txMock.mockReset();
-		coverageMock.mockClear();
 		delete process.env.OSMAND_SERVER_ID;
 	});
 
-	it('inserts an enabled-by-coverage device under the register lock', async () => {
+	it('inserts an enabled device with the window in the one locked transaction', async () => {
 		script({ rows: [] }, { rows: [] }, { rows: [{ device_id: '9' }] });
 		expect(await createPhone('Kala phone', 'abc123')).toEqual({ deviceId: 9 });
+		expect(calls).toHaveLength(3);
 		expect(calls[0].params).toEqual(['osmand_register:osmand']); // same lock as register()
-		expect(calls[2].sql).toContain('COALESCE(max(device_id), 0) + 1');
-		expect(calls[2].params).toEqual(['osmand', 'Kala phone', 'abc123', true]);
-		expect(coverageMock).toHaveBeenCalledWith('osmand', 9, 'window');
+		expect(calls[2].sql).toContain('GREATEST(COALESCE(max(device_id), 0) + 1');
+		expect(calls[2].params).toEqual(['osmand', 'Kala phone', 'abc123', false, 180]);
 	});
 
 	it('existing unique id (pending or not) gives null and writes nothing', async () => {
 		script({ rows: [] }, disabled);
 		expect(await createPhone('n', 'abc123')).toBeNull();
 		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
-		expect(coverageMock).not.toHaveBeenCalled();
 	});
 
 	it('concurrent adds take the lock and allocate max+1 inside one statement', async () => {
@@ -638,13 +675,24 @@ describe('dismissPhone', () => {
 		delete process.env.OSMAND_SERVER_ID;
 	});
 
-	it('deletes the row and its access rows when the guards pass', async () => {
-		script({ rows: [] }, { rows: [], rowCount: 1 } as never, { rows: [] });
-		expect(await dismissPhone(5)).toBe('ok');
+	const gone = { rows: [{ name: 'Kala phone', unique_id: 'abc' }], rowCount: 1 } as never;
+
+	it('deletes the row and its access rows when the guards pass; returns who it was', async () => {
+		script({ rows: [] }, gone, { rows: [] }, { rows: [] });
+		expect(await dismissPhone(5)).toEqual({ name: 'Kala phone', uniqueId: 'abc' });
 		const del = calls[1].sql;
-		for (const guard of ["source = 'osmand'", 'd.disabled', 'last_fixtime IS NULL', 'FROM km_positions', 'FROM km_pruned'])
+		for (const guard of [
+			"source = 'osmand'",
+			'd.disabled',
+			'last_fixtime IS NULL',
+			'FROM km_positions',
+			'FROM km_pruned',
+			'RETURNING d.name, d.unique_id'
+		])
 			expect(del).toContain(guard);
 		expect(calls[2].sql).toContain('DELETE FROM km_device_access');
+		expect(calls[3].sql).toContain("setval('km_osmand_device_seq'");
+		expect(calls[3].params).toEqual([5]);
 	});
 
 	it('refuses a device the guards exclude, and reports a missing one', async () => {
@@ -653,5 +701,40 @@ describe('dismissPhone', () => {
 		expect(calls.some((c) => c.sql.includes('km_device_access'))).toBe(false);
 		script({ rows: [] }, { rows: [], rowCount: 0 } as never, { rows: [], rowCount: 0 } as never);
 		expect(await dismissPhone(5)).toBe('missing');
+	});
+});
+
+describe('device id allocation is monotonic', () => {
+	it('a dismissed highest id is not handed to the next phone', async () => {
+		delete process.env.OSMAND_SERVER_ID;
+		// a fake km_devices + sequence honouring the SQL rules: id = GREATEST(max+1, nextval)
+		const rows = new Map<number, string>([[1, 'a'], [2, 'b']]);
+		let seq = 0;
+		txMock.mockImplementation(async (fn) => {
+			const client = {
+				query: async (sql: string, params?: unknown[]) => {
+					if (sql.includes('FROM km_devices WHERE server_id = $1 AND unique_id'))
+						return { rows: [] };
+					if (sql.startsWith('INSERT INTO km_devices')) {
+						const id = Math.max(Math.max(0, ...rows.keys()) + 1, ++seq);
+						rows.set(id, params![2] as string);
+						return { rows: [{ device_id: String(id) }] };
+					}
+					if (sql.startsWith('DELETE FROM km_devices')) {
+						rows.delete(params![1] as number);
+						return { rows: [{ name: 'n', unique_id: 'u' }], rowCount: 1 };
+					}
+					if (sql.includes('setval'))
+						seq = Math.max(seq, params![0] as number);
+					return { rows: [], rowCount: 0 };
+				}
+			};
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			return fn(client as any);
+		});
+		const first = await createPhone('x', 'x1');
+		expect(first).toEqual({ deviceId: 3 });
+		await dismissPhone(3);
+		expect(await createPhone('y', 'y1')).toEqual({ deviceId: 4 });
 	});
 });

@@ -303,6 +303,11 @@ export async function setProcessingFlag(
 	]);
 }
 
+/** Length of the rolling coverage window in days (loader.coverage_window_days, 180 when unset). */
+export async function coverageWindowDays(): Promise<number> {
+	return Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+}
+
 // Set the device's coverage demand. 'all' = full history (coverage_window NULL);
 // 'window' = rolling last N days; 'disabled' = off. The loader/pruner reconcile
 // to this on their next tick — this is the declarative demand, no job needed.
@@ -324,8 +329,7 @@ export async function setCoverage(
 	} else {
 		// window = a fixed rolling length, configurable via loader.coverage_window_days
 		// (no per-device picker). Baked into coverage_window at set-time.
-		const days =
-			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+		const days = await coverageWindowDays();
 		await kmQuery(
 			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $3)
 			 WHERE server_id = $1 AND device_id = $2`,

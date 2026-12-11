@@ -202,6 +202,15 @@ export function rateLimit(
 	return 0;
 }
 
+/** Takes back one rateLimit count (a request that ended in a way the cap is not meant for). */
+export function rateUncount(scope: string, ip: string, now = Date.now()): void {
+	const key = `rate:${scope}:${ip}`;
+	const e = entry(key, now);
+	if (!e) return;
+	e.count = Math.max(0, e.count - 1);
+	if (e.count === 0) counters.delete(key);
+}
+
 /** Read-only look at a rateLimit counter: seconds until its window ends once `max` is reached, else 0. */
 export function rateWait(scope: string, ip: string, max: number, now = Date.now()): number {
 	const e = entry(`rate:${scope}:${ip}`, now);

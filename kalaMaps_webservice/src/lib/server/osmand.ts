@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
-import { setCoverage } from '$lib/server/devices';
+import { coverageWindowDays } from '$lib/server/devices';
 import { publishPush, type PushEvent } from '$lib/shared/pushBus';
 
 /**
@@ -370,8 +370,8 @@ export function serverId(): string {
 }
 /**
  * The admin's switch (km_settings osmand.auto_register, default off). Not cached: it is
- * read only for an unknown id, a request that is refused anyway and counted by the
- * per-address limiter, so it never sits on the accepted-fix path.
+ * read on every refused result (unknown and disabled alike, so both cost the same), which
+ * the per-address limiter has already counted; accepted fixes never read it.
  */
 export async function autoRegister(): Promise<boolean> {
 	return (await getEffectiveSetting('osmand.auto_register')) === true;
@@ -423,20 +423,27 @@ async function lookup(db: Db, sid: string, uid: string) {
 const registerLock = (db: Db, sid: string) =>
 	db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['osmand_register:' + sid]);
 
-/** Next device_id on the server; call under registerLock so ids stay unique. */
+/**
+ * Insert the device under registerLock. device_id = GREATEST(max+1, nextval(seq)): the
+ * sequence only moves up (dismissPhone raises it too), so a dismissed id is not reused,
+ * and an install whose ids predate it continues above its current max.
+ * coverageDays null = no coverage window.
+ */
 async function insertDevice(
 	db: Db,
 	sid: string,
 	uid: string,
 	name: string,
-	disabled: boolean
+	disabled: boolean,
+	coverageDays: number | null = null
 ): Promise<number> {
 	const r = await db.query(
-		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, source, h3_enabled)
-		 SELECT $1::text, COALESCE(max(device_id), 0) + 1, $2::text, $3::text, $4::boolean, 'osmand', false
+		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, source, h3_enabled, coverage_window)
+		 SELECT $1::text, GREATEST(COALESCE(max(device_id), 0) + 1, nextval('km_osmand_device_seq')),
+		        $2::text, $3::text, $4::boolean, 'osmand', false, make_interval(days => $5::int)
 		 FROM km_devices WHERE server_id = $1::text
 		 RETURNING device_id`,
-		[sid, name, uid, disabled]
+		[sid, name, uid, disabled, coverageDays]
 	);
 	return Number(r.rows[0].device_id);
 }
@@ -461,14 +468,13 @@ async function register(db: Db, sid: string, uid: string): Promise<boolean> {
  */
 export async function createPhone(name: string, uid: string): Promise<{ deviceId: number } | null> {
 	const sid = serverId();
+	const days = await coverageWindowDays(); // before the lock: one pool client while it is held
 	const deviceId = await kmTransaction(async (db) => {
 		await registerLock(db, sid);
 		if (await lookup(db, sid, uid)) return null;
-		return insertDevice(db, sid, uid, name, true);
+		return insertDevice(db, sid, uid, name, false, days); // enabled with the rolling window
 	});
-	if (deviceId === null) return null;
-	await setCoverage(sid, deviceId, 'window'); // enables it with the rolling window
-	return { deviceId };
+	return deviceId === null ? null : { deviceId };
 }
 
 /**
@@ -479,7 +485,7 @@ export async function createPhone(name: string, uid: string): Promise<{ deviceId
 export async function dismissPhone(
 	deviceId: number,
 	sid: string = serverId()
-): Promise<'ok' | 'refused' | 'missing'> {
+): Promise<'refused' | 'missing' | { name: string; uniqueId: string | null }> {
 	return kmTransaction(async (db) => {
 		await registerLock(db, sid);
 		const del = await db.query(
@@ -487,7 +493,8 @@ export async function dismissPhone(
 			 WHERE d.server_id = $1 AND d.device_id = $2 AND d.source = 'osmand'
 			   AND d.disabled AND d.last_fixtime IS NULL
 			   AND NOT EXISTS (SELECT 1 FROM km_positions p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id)
-			   AND NOT EXISTS (SELECT 1 FROM km_pruned p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id)`,
+			   AND NOT EXISTS (SELECT 1 FROM km_pruned p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id)
+			 RETURNING d.name, d.unique_id`,
 			[sid, deviceId]
 		);
 		if (del.rowCount === 0) {
@@ -501,7 +508,13 @@ export async function dismissPhone(
 			sid,
 			deviceId
 		]);
-		return 'ok';
+		// the id must never come back: lift the allocation sequence to at least this id
+		await db.query(
+			`SELECT setval('km_osmand_device_seq', GREATEST($1::bigint, (SELECT last_value FROM km_osmand_device_seq)))`,
+			[deviceId]
+		);
+		const row = del.rows[0] as { name: string; unique_id: string | null };
+		return { name: row.name, uniqueId: row.unique_id };
 	});
 }
 
@@ -579,9 +592,10 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 		}).catch((e: unknown) => {
 			throw new StoreError(e instanceof Error ? e.message : String(e));
 		});
-		if (result === 'unknown') {
+		if (result === 'unknown' || result === 'disabled') {
+			// the switch is read for both refusals so they cost the same
 			const registered = await (async () => {
-				if (!(await autoRegister())) return false;
+				if (!(await autoRegister()) || result === 'disabled') return false;
 				return kmTransaction((db) => register(db, sid, uid));
 			})().catch((e: unknown) => {
 				throw new StoreError(e instanceof Error ? e.message : String(e));
