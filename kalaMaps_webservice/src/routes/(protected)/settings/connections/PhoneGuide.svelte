@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { phoneSetup, generatePhoneId } from './phoneSetup';
+	import { renderSVG } from 'uqr';
+	import { phoneSetup, phoneQrUrl, generatePhoneId } from './phoneSetup';
 
 	export let origin: string;
 	export let autoRegister: boolean;
@@ -14,6 +15,10 @@
 	let addError = '';
 	let created: { name: string; uniqueId: string } | null = null;
 	$: createdSetup = created ? phoneSetup(origin, created.uniqueId) : null;
+	// Generated here from our own string (the id is validated server-side to [A-Za-z0-9._-]).
+	$: qrSvg = created
+		? renderSVG(phoneQrUrl(origin, created.uniqueId), { border: 4, ecc: 'M' })
+		: '';
 	onMount(() => (uniqueId = generatePhoneId()));
 
 	async function errorOf(res: Response): Promise<string> {
@@ -130,6 +135,11 @@
 					>{label('cuid', copied)}</button
 				>
 			</dd>
+			<dd>Traccar Client: scan this</dd>
+			<dd>
+				<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr output for our own validated string -->
+				<div class="qr" data-testid="phone-qr">{@html qrSvg}</div>
+			</dd>
 			<dd>
 				OsmAnd, web address:
 				<code data-testid="phone-created-osmand" bind:this={boxes.cosmand}
@@ -223,6 +233,16 @@
 		display: flex;
 		flex-direction: column;
 		font-size: 0.85rem;
+	}
+	.qr {
+		width: 220px;
+		max-width: 100%;
+		background: #fff;
+	}
+	.qr :global(svg) {
+		display: block;
+		width: 100%;
+		height: auto;
 	}
 	.flag {
 		display: block;

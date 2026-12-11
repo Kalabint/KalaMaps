@@ -8,6 +8,17 @@ export function phoneSetup(origin: string, uniqueId = '<device id>') {
 	};
 }
 
+/**
+ * What Traccar Client reads from a scanned QR (configuration_service.dart applyUri): the
+ * server URL is origin + path, the query sets the id and the tracking defaults, which
+ * mirror the client's own defaults (preferences.dart). The id is encoded; ints and the
+ * 'true'/'false' booleans are in the formats the client parses.
+ */
+export function phoneQrUrl(origin: string, uniqueId: string): string {
+	const q = `id=${encodeURIComponent(uniqueId)}&accuracy=highest&distance=1&interval=1&angle=15&heartbeat=3000&wakelock=true&stop_detection=false`;
+	return `${origin}/api/osmand?${q}`;
+}
+
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 /** 12 crypto-random lowercase letters and digits (rejection sampling: no modulo bias). */

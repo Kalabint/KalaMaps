@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import PhoneGuide from '../../../src/routes/(protected)/settings/connections/PhoneGuide.svelte';
-import { phoneSetup, generatePhoneId } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
+import { phoneSetup, phoneQrUrl, generatePhoneId } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
 
 describe('phoneSetup', () => {
 	it('builds both addresses from the origin', () => {
@@ -10,6 +10,27 @@ describe('phoneSetup', () => {
 		expect(s.osmand).toBe(
 			'https://km.example/api/osmand?id=<device id>&lat={0}&lon={1}&timestamp={2}&hdop={3}&altitude={4}&speed={5}'
 		);
+	});
+});
+
+describe('phoneQrUrl', () => {
+	it('carries the id and the client defaults in the formats the client parses', () => {
+		const u = new URL(phoneQrUrl('https://km.example', 'ab.c_1-Z'));
+		expect(u.origin + u.pathname).toBe('https://km.example/api/osmand');
+		expect(Object.fromEntries(u.searchParams)).toEqual({
+			id: 'ab.c_1-Z',
+			accuracy: 'highest',
+			distance: '1',
+			interval: '1',
+			angle: '15',
+			heartbeat: '3000',
+			wakelock: 'true',
+			stop_detection: 'false'
+		});
+	});
+
+	it('encodes the id', () => {
+		expect(phoneQrUrl('http://h', 'a b&c')).toContain('id=a%20b%26c&accuracy=');
 	});
 });
 
@@ -67,6 +88,7 @@ describe('PhoneGuide', () => {
 			'/api/devices/phone',
 			expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'Kala phone', uniqueId: chosen }) })
 		);
+		expect(getByTestId('phone-qr').querySelector('svg')).not.toBeNull();
 		expect(getByTestId('phone-created-uid')).toHaveTextContent(chosen);
 		expect(getByTestId('phone-created-url')).toHaveTextContent('http://h/api/osmand');
 		expect(getByTestId('phone-created-osmand')).toHaveTextContent(`/api/osmand?id=${chosen}&lat=`);
