@@ -1,0 +1,40 @@
+---
+title: OsmAnd ingest
+parent: Design
+nav_order: 12
+---
+
+# OsmAnd-protocol ingest
+
+Phones and trackers push fixes straight into `km_positions` without Traccar. Code is the authority; this records the decisions.
+
+## Split
+
+- **Receiver: webservice, `/api/osmand`.** Public route; the device's unique id is the credential. Only this exact path is served (a trailing slash gets a 308 to it); Traccar's decoder accepts any path, so a client set up for Traccar needs `/api/osmand` added to its server URL. Bodies are capped by adapter-node's `BODY_SIZE_LIMIT` (512 KB): JSON parsing blocks the event loop for every UI user, and a 50-fix batch is about 20 KB. Rows go in with `source='osmand'` devices under a `server_id` that has no data-source row in `km_connections`, so the loader never fetches for it.
+- **Housekeeping: loader, push units.** A push unit is an enabled `km_devices` row with `source <> 'traccar'` whose `server_id` has no enabled data source (`push_units` in `loader/loader.py`). Rows arrive with `is_spike` NULL and the pruner reads only despiked rows, so the loader despikes them, publishes the frontier, sets `last_fixtime` and trims/reaps like for Traccar devices.
+- **Runs in the spawn pool.** Despike is pure Python; inline in the supervisor it would stall Traccar dispatch. A push unit enters the normal tier of the `run_tick` scan when the device has pending rows, shares the one-in-flight/eviction bookkeeping, and has cursor equal to target so it is never requeued within a pass. Priority Traccar units go first.
+- The main loop ticks when there is a Traccar source or a push unit, and idles otherwise.
+
+## Protocol parity
+
+Same as Traccar's OsmAnd decoder, except the path (see above).
+
+- Query, or form body when the query is empty: `id`/`deviceid` is `km_devices.unique_id`; `lat`+`lon` or `location=lat,lon`; `speed` in knots, stored verbatim; `bearing`/`heading`; `batt` is `batteryLevel`; other keys become attributes (numeric to float, `true`/`false` to bool). `valid` is not stored, invalid fixes are kept.
+- `timestamp`: numeric below 2147483647 is seconds, above is ms; text with `T` is ISO 8601 (naive = UTC); otherwise `yyyy-MM-dd HH:mm:ss`, taken as UTC (Traccar uses its server zone); missing = now.
+- JSON body (`Content-Type: application/json`): `device_id`, `location` as object or batch list. `coords.speed` is m/s, converted to knots, NULL when negative; negative heading is NULL. Fields Transistorsoft puts in `location` are also read from the root.
+- A request without coordinates is acknowledged and stores nothing (no last-known-location fallback). `(0,0)` is dropped like `loader._row`.
+
+## Decisions
+
+- **CSRF-exempt, rate-limited.** `csrfGuard` skips exactly `/api/osmand`: a phone app posts forms without an Origin and carries no cookie session, so there is nothing to forge. Refused requests (parse errors, unknown or disabled device) are counted per client address (`clientKey`, trusted-proxy aware): 300 per 10 minutes, then 429 for that address until the window ends, accepted fixes included. Accepted requests are not counted, so an enabled device never fills it; the cost is that a legitimate phone behind the same address as a guesser waits out the window.
+
+- **id = epoch ms of the fix.** A client retry hits the primary key and `ON CONFLICT DO NOTHING` makes it idempotent. Cost: two fixes in the same millisecond collapse to one. Ids of late uploads sit below the despiked frontier, so `push_chunk` also runs the fixtime-block despike over late pending rows; `despike_device` alone commits only ids above the frontier.
+- **200 only after commit.** DB error gives 503 (clients retry), parse error 400. Unknown or disabled device is a 4xx and stores nothing, so the client keeps its buffer until an admin enables the device.
+- **Auto-registration disabled and capped.** An unknown unique id becomes a `km_devices` row (`source='osmand'`, `disabled=true`, name = unique id) only while fewer than the cap of disabled devices exist for the server_id. Like a new Traccar device it starts with no pipeline opted in (`h3_enabled` false, no coverage window). It is enabled on the Devices page, which sets the coverage window.
+- **No per-request `km_devices` write.** A `last_fixtime` UPDATE takes a row lock per device and serialises concurrent requests. The loader sets it forward-only once per tick, so it lags by up to one tick.
+- **Retention is the loader's.** Coverage-window trim and opt-in retention use `reap_below` for push units too, gated on the pruner having archived the rows.
+
+## Known gaps
+
+- No live relay: the live layer reads Traccar, so these devices appear on the map only after the pruner archives them.
+- With no Traccar source and every push device disabled, the loader idles, so `reconcile_disabled` does not purge those devices' raw rows until something is enabled again.
