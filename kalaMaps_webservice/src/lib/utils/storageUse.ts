@@ -130,9 +130,11 @@ export interface StorageSegment {
 export interface StorageSummary {
 	segments: StorageSegment[];
 	totalBytes: number;
-	/** Part of "rest" in core tables (loader state, h3 todo, users, ...) and in everything else. */
+	/** Part of "rest" in core tables (loader state, users, jobs, ...) and in everything else. */
 	restCoreBytes: number;
 	restOtherBytes: number;
+	/** The core km_h3_* tables the H3 segment sums, largest first. */
+	h3Tables: string[];
 }
 
 /**
@@ -146,7 +148,8 @@ export function summariseStorage(g: StorageGroups): StorageSummary {
 	const one = (n: string) => g.core.find((t) => t.name === n)?.totalBytes ?? 0;
 	const positions = one('km_positions');
 	const pruned = one('km_pruned');
-	const h3 = sum(g.core.filter((t) => t.name.startsWith('km_h3_')));
+	const h3Core = g.core.filter((t) => t.name.startsWith('km_h3_'));
+	const h3 = sum(h3Core);
 	const restCoreBytes = g.coreBytes - positions - pruned - h3;
 	const restOtherBytes = g.otherBytes;
 	const totalBytes = g.coreBytes + g.otherBytes;
@@ -171,9 +174,12 @@ export function summariseStorage(g: StorageGroups): StorageSummary {
 		segments: raw.map(([key, label, bytes], i) => ({ key, label, bytes, pct: floors[i] / 10 })),
 		totalBytes,
 		restCoreBytes,
-		restOtherBytes
+		restOtherBytes,
+		h3Tables: h3Core.map((t) => t.name)
 	};
 }
 
-/** Gigabytes with one decimal, for the Summary legend. */
-export const formatGB = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+/** Used share of the host disk from which it counts as nearly full. */
+export const DISK_WARN_PCT = 90;
+
+export const diskNearlyFull = (d: DiskUse) => d.usedPct >= DISK_WARN_PCT;

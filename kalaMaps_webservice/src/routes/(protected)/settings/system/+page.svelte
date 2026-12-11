@@ -13,13 +13,19 @@
 	import { onMount } from 'svelte';
 	import { turboHex } from '$lib/utils/colormap';
 	import {
+		diskNearlyFull,
 		formatBytes,
-		formatGB,
 		summariseStorage,
 		type SegmentKey,
 		type StorageUse
 	} from '$lib/utils/storageUse';
-	import { parseStorageView, STORAGE_VIEW_KEY, type StorageView } from '$lib/utils/storageView';
+	import {
+		barParts,
+		parseStorageView,
+		storageRows,
+		STORAGE_VIEW_KEY,
+		type StorageView
+	} from '$lib/utils/storageView';
 
 	export let data;
 
@@ -40,19 +46,26 @@
 		}
 		storageBusy = false;
 	}
-	// Segment colours: four stops of the app's Turbo table (blue, green, yellow, orange).
+	// Segment colours: four stops of the app's Turbo table (blue, teal green, yellow, orange).
+	// km_pruned sits at 0.35, not 0.4: beside the yellow, 0.4 falls below the colour-blind
+	// separation target (protanopia), 0.35 clears it.
 	const SEGMENT_COLOURS: Record<SegmentKey, string> = {
 		positions: turboHex(0.2),
-		pruned: turboHex(0.4),
+		pruned: turboHex(0.35),
 		h3: turboHex(0.6),
 		rest: turboHex(0.7)
 	};
+	// A nearly full host disk: Turbo's red end, the last stop that keeps 3:1 on the page.
+	const DISK_WARN_COLOUR = turboHex(0.8);
 	let storageView: StorageView = 'summary';
 	function setStorageView(v: StorageView) {
 		storageView = v;
 		localStorage.setItem(STORAGE_VIEW_KEY, v);
 	}
 	$: summary = storage ? summariseStorage(storage) : null;
+	$: bar = summary ? barParts(summary) : [];
+	$: disk = storage?.disk ?? null;
+	$: diskFull = disk ? diskNearlyFull(disk) : false;
 	onMount(() => {
 		storageView = parseStorageView(localStorage.getItem(STORAGE_VIEW_KEY));
 		if (data.isAdmin) loadStorage();
@@ -64,6 +77,8 @@
 	let status: PipelineStatus | null = null;
 	$: tables = status?.tables ?? [];
 	$: workers = status?.workers ?? [];
+	// The Summary rows: live columns from status/tables, size and share (admins) from storage.
+	$: tableRows = storageRows(tables, summary, data.isAdmin);
 	$: loaded = status !== null;
 
 	let errorMsg = '';
@@ -271,56 +286,19 @@
 		<PipelineFlow bind:status links={data.isAdmin} />
 	</div>
 
-	<!-- Tables -->
-	<div class="blk internal">
+	<!-- Tables and storage. Admins always see it: size and share of the database tables
+	     (/api/storage is admin-only) beside each table's live rows and freshness, and the
+	     host disk. Others see only the live columns, under "Show internal names", as the
+	     Tables block that this replaces showed them. -->
+	<div class="blk" class:internal={!data.isAdmin} data-testid="storage-use">
 		<div class="blk-head">
 			<div class="lhs">
-				<h4>Tables</h4>
-				<span class="src">status/tables · row counts &amp; freshness</span>
+				<h4>{data.isAdmin ? 'Tables and storage' : 'Tables'}</h4>
+				<span class="src"
+					>status/tables{data.isAdmin ? ' · pg_class sizes · statfs of the host disk' : ''}</span
+				>
 			</div>
-		</div>
-		<div class="tscroll">
-			<table class="dtable">
-				<thead>
-					<tr
-						><th>Table</th><th class="num">Rows (est.)</th><th>Latest fixtime</th><th
-							style="width:140px">Freshness</th
-						></tr
-					>
-				</thead>
-				<tbody>
-					{#if !loaded}
-						<tr><td colspan="4" class="stub">Loading…</td></tr>
-					{/if}
-					{#each tables as t (t.name)}
-						<tr>
-							<td class="mono">{t.name}</td>
-							<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
-							<td class="mono" style="font-size:12px">
-								{t.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
-							</td>
-							<td>
-								{#if fresh(t.latestFixtime)}
-									<span class="freshpill {fresh(t.latestFixtime)}">● {ago(t.latestFixtime)}</span>
-								{:else}
-									<span style="color:var(--km-text-dim)">—</span>
-								{/if}
-							</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-	</div>
-
-	<!-- Storage (admin-only) -->
-	{#if data.isAdmin}
-		<div class="blk" data-testid="storage-use">
-			<div class="blk-head">
-				<div class="lhs">
-					<h4>Storage</h4>
-					<span class="src">pg_class · sizes, rows are planner estimates</span>
-				</div>
+			{#if data.isAdmin}
 				<span class="rhs st-ctl">
 					<div class="seg" role="tablist" aria-label="Storage view">
 						{#each ['summary', 'details'] as v (v)}
@@ -337,67 +315,19 @@
 					</div>
 					<button class="revert" disabled={storageBusy} on:click={loadStorage}>refresh</button>
 				</span>
+			{/if}
+		</div>
+		{#if data.isAdmin && storageError}
+			<div class="notice warn" style="margin:0 0 12px">
+				<span class="material-icons">error_outline</span><span>{storageError}</span>
 			</div>
-			{#if storageError}
-				<div class="notice warn">
-					<span class="material-icons">error_outline</span><span>{storageError}</span>
-				</div>
-			{:else if !storage}
+		{/if}
+		{#if data.isAdmin && storageView === 'details'}
+			{#if !storage && !storageError}
 				<div class="stub">Loading…</div>
-			{:else if storageView === 'summary' && summary}
-				<div class="tscroll">
-					<table class="dtable" data-testid="storage-summary">
-						<thead>
-							<tr
-								><th>Part</th><th class="num">Size</th><th style="width:40%">Share of database</th
-								></tr
-							>
-						</thead>
-						<tbody>
-							{#each summary.segments as s (s.key)}
-								<tr>
-									<td class="mono">{s.label}</td>
-									<td class="num">{formatGB(s.bytes)}</td>
-									<td>
-										<span class="st-share">
-											<span class="st-track"
-												><span
-													class="st-fill"
-													style="width:{s.pct}%; background:{SEGMENT_COLOURS[s.key]}"
-												></span></span
-											>
-											<span class="st-pct">{s.pct.toFixed(1)}%</span>
-										</span>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-				<p class="st-note" style="margin-top:10px" data-testid="storage-rest">
-					rest: {formatGB(summary.restCoreBytes)} core, {formatGB(summary.restOtherBytes)} other tables
-				</p>
-				{#if storage.disk}
-					<div class="st-disk" data-testid="storage-disk">
-						<div class="st-diskbar">
-							<div style="width:{storage.disk.usedPct}%"></div>
-						</div>
-						<span class="st-note">
-							Host disk: used {formatGB(storage.disk.usedBytes)} ({storage.disk.usedPct}%) · free
-							{formatGB(storage.disk.freeBytes)}
-						</span>
-					</div>
-				{/if}
-			{:else}
+			{:else if storage}
 				<p class="ch-sub" style="margin-bottom:12px">
 					Database {formatBytes(storage.dbBytes)} · core tables {formatBytes(storage.coreBytes)}
-					{#if storage.disk}
-						<br />Host disk (as seen by the webservice container): {formatBytes(
-							storage.disk.sizeBytes
-						)} · used {formatBytes(storage.disk.usedBytes)} ({storage.disk.usedPct}%) · free {formatBytes(
-							storage.disk.freeBytes
-						)}
-					{/if}
 				</p>
 				<div class="tscroll">
 					<table class="dtable">
@@ -451,8 +381,126 @@
 					</details>
 				{/if}
 			{/if}
-		</div>
-	{/if}
+		{:else}
+			{#if data.isAdmin}
+				<!-- One whole split four ways: a thin segmented bar, its figures in the table
+				     below, where each row's swatch names its part. -->
+				<div class="st-total">
+					{#if storage && summary}
+						{formatBytes(summary.totalBytes)} in database tables · {formatBytes(storage.coreBytes)}
+						of it in core tables
+					{:else}
+						Database tables{storageError ? '' : ' …'}
+					{/if}
+				</div>
+				<div
+					class="st-bar"
+					class:empty={bar.length === 0}
+					role="img"
+					aria-label={bar.length
+						? 'Share of the database tables: ' +
+							bar.map((p) => `${p.label} ${p.pct.toFixed(1)}%`).join(', ')
+						: 'Share of the database tables: not read'}
+					data-testid="storage-bar"
+				>
+					{#each bar as p (p.key)}
+						<span
+							style="flex:{p.width} 1 0; background:{SEGMENT_COLOURS[p.key]}"
+							title="{p.label}: {formatBytes(p.bytes)}, {p.pct.toFixed(1)}%"
+						></span>
+					{/each}
+				</div>
+			{/if}
+			<div class="tscroll">
+				<table class="dtable st-table" data-testid="storage-summary">
+					<thead>
+						<tr>
+							<th>Table</th>
+							{#if data.isAdmin}
+								<th class="num">Size</th>
+								<th class="num">Share</th>
+							{/if}
+							<th>Freshness</th>
+							<th class="num">Rows (est.)</th>
+							<th>Latest fixtime</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each tableRows as r (r.key)}
+							{@const t = r.live}
+							<tr>
+								<td>
+									<div class="st-name">
+										{#if data.isAdmin}
+											<i class="st-swatch" style="background:{SEGMENT_COLOURS[r.key]}"></i>
+										{/if}
+										<div>
+											<div class="mono">{r.label}</div>
+											{#if r.note}<div class="st-sub">{r.note}</div>{/if}
+										</div>
+									</div>
+								</td>
+								{#if data.isAdmin}
+									<td class="num"
+										>{r.bytes !== null ? formatBytes(r.bytes) : storageError ? '—' : '…'}</td
+									>
+									<td class="num">{r.pct !== null ? `${r.pct.toFixed(1)}%` : ''}</td>
+								{/if}
+								{#if r.liveName === null}
+									<td></td><td></td><td></td>
+								{:else if !loaded}
+									<td class="dim">…</td><td class="num dim">…</td><td class="dim">…</td>
+								{:else}
+									<td class="nowrap">
+										{#if t && fresh(t.latestFixtime)}
+											<span class="freshpill {fresh(t.latestFixtime)}"
+												>● {ago(t.latestFixtime)}</span
+											>
+										{:else}
+											<span class="dim">—</span>
+										{/if}
+									</td>
+									<td class="num">
+										{t && t.rows !== null ? t.rows.toLocaleString('en-CH') : '—'}
+									</td>
+									<td class="mono nowrap" style="font-size:12px">
+										{t?.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
+									</td>
+								{/if}
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+		{#if data.isAdmin && disk}
+			<!-- The host disk is a different whole from the shares above: its own meter. -->
+			<div
+				class="st-disk"
+				class:full={diskFull}
+				style={diskFull
+					? `--st-disk:${DISK_WARN_COLOUR}; --st-disk-track:${DISK_WARN_COLOUR}2e`
+					: undefined}
+				data-testid="storage-disk"
+			>
+				<div class="st-disk-head">
+					Host disk <span>· the whole filesystem the database lives on</span>
+				</div>
+				<div class="st-meter" role="img" aria-label="Host disk {disk.usedPct}% used">
+					<span style="width:{Math.min(100, disk.usedPct)}%"></span>
+				</div>
+				<div class="st-disk-line">
+					{#if diskFull}
+						<span class="material-icons" aria-hidden="true">warning</span>
+					{/if}
+					<strong>{formatBytes(disk.freeBytes)} free</strong>
+					<span>
+						{diskFull ? '· nearly full: ' : '· '}{formatBytes(disk.usedBytes)} used ({disk.usedPct}%)
+					</span>
+				</div>
+			</div>
+		{/if}
+	</div>
 
 	<!-- Env (read-only, redacted) -->
 	<div class="blk internal">
@@ -506,47 +554,102 @@
 		gap: 10px;
 		flex-wrap: wrap;
 	}
-	.st-share {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-	.st-track {
-		flex: 1;
-		height: 10px;
-		border-radius: 5px;
-		background: var(--km-surface-sunk);
-		overflow: hidden;
-	}
-	.st-fill {
-		display: block;
-		height: 100%;
-	}
-	.st-pct {
-		min-width: 48px;
-		text-align: right;
-		font-variant-numeric: tabular-nums;
+	.dim {
 		color: var(--km-text-dim);
 	}
-	.st-note {
+	.nowrap {
+		white-space: nowrap;
+	}
+	/* Share bar: thin, rounded ends, a 2px gap of the page between parts. */
+	.st-total {
 		font-size: 12px;
-		color: var(--km-text-dim);
-		margin: 0;
+		color: var(--km-text-muted);
+		margin-bottom: 6px;
 	}
+	.st-bar {
+		display: flex;
+		gap: 2px;
+		height: 8px;
+		border-radius: 4px;
+		overflow: hidden;
+		margin-bottom: 12px;
+	}
+	.st-bar.empty {
+		background: var(--km-surface-sunk);
+	}
+	.st-bar > span {
+		min-width: 0;
+	}
+	.st-name {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+	}
+	.st-swatch {
+		flex: none;
+		width: 10px;
+		height: 10px;
+		margin-top: 3px;
+		border-radius: 2px;
+	}
+	.st-sub {
+		font-size: 11px;
+		color: var(--km-text-dim);
+		margin-top: 2px;
+	}
+	.st-table td.num {
+		white-space: nowrap;
+	}
+	/* Host disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
 	.st-disk {
-		margin-top: 14px;
+		--st-disk: var(--km-text-dim);
+		--st-disk-track: var(--km-surface-sunk);
+		margin-top: 18px;
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
 	}
-	.st-diskbar {
-		height: 6px;
-		border-radius: 3px;
-		background: var(--km-surface-sunk);
+	.st-disk-head {
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.st-disk-head span {
+		color: var(--km-text-dim);
+	}
+	.st-meter {
+		height: 8px;
+		border-radius: 4px;
+		background: var(--st-disk-track);
 		overflow: hidden;
 	}
-	.st-diskbar > div {
+	.st-meter > span {
+		display: block;
 		height: 100%;
-		background: var(--km-text-dim);
+		background: var(--st-disk);
+	}
+	.st-disk-line {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 4px 6px;
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.st-disk-line strong {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--km-text-strong);
+	}
+	.st-disk-line .material-icons {
+		font-size: 18px;
+		color: var(--st-disk);
+	}
+	/* Phone: Table, Size, Share and Freshness fit without scrolling; rows and the
+	   fixtime scroll in. */
+	@media (max-width: 640px) {
+		.st-table th,
+		.st-table td {
+			padding: 8px 6px;
+		}
 	}
 </style>
