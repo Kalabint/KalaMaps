@@ -143,7 +143,8 @@ describe('isCrossSiteForm, /api/osmand', () => {
 		expect(isCrossSiteForm(ev({ host: 'a:1' }, { path: '/api/osmand', typeless: true }))).toBe(
 			false
 		);
-		expect(isCrossSiteForm(ev(h, { path: '/api/osmand/' }))).toBe(true);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand/' }))).toBe(false);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand//' }))).toBe(true);
 		expect(isCrossSiteForm(ev(h, { path: '/api/osmand2' }))).toBe(true);
 		expect(isCrossSiteForm(ev(h, { path: '/api/devices' }))).toBe(true);
 	});

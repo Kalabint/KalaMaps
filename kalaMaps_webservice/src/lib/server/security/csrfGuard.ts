@@ -17,7 +17,8 @@ import { requestHost } from './requestIdentity';
  * its body as JSON whatever type the client labelled it with. Other Authorization
  * schemes (cached Basic or Negotiate credentials) do not.
  */
-const OSMAND_PATH = '/api/osmand';
+// The trailing-slash form is exempt too: the router would 308 it to the bare path.
+const OSMAND_PATHS = new Set(['/api/osmand', '/api/osmand/']);
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 type Event = { request: Request; getClientAddress: () => string };
@@ -27,7 +28,7 @@ export function isCrossSiteForm(event: Event): boolean {
 	const { request } = event;
 	if (!STATE_CHANGING.has(request.method)) return false;
 	// The phone-app receiver: no cookie session, the device id is the credential, so there is nothing to forge.
-	if (new URL(request.url).pathname === OSMAND_PATH) return false;
+	if (OSMAND_PATHS.has(new URL(request.url).pathname)) return false;
 	if (/^bearer\s/i.test(request.headers.get('authorization') ?? '')) return false;
 	const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
 	if (type === 'application/json') return false;
