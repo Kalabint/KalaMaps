@@ -68,6 +68,12 @@ not affect anything else the server emits.
 - The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
   form post then carries `Origin: null`, which the CSRF guard refuses with 403;
   enhanced forms and fetches are unaffected. `strict-origin-when-cross-origin` is fine.
+- Share tokens are bearer secrets carried in URLs. A proxy or CDN access log records
+  them in the path of `/tripshare/<token>` (also `/track` and `/__data.json`) and of
+  `/api/share-tokens/<token>`, in the `/ws/traccar?token=` query, and in the `Referer`
+  of every request the share page makes. Mask or drop those fields. Point share links
+  at the https host with `PUBLIC_SHARE_BASE`, not at the plain-http port. The app's own
+  logs mask the token in the paths it logs.
 
 ### Request identity behind a proxy
 
