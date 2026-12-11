@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseStorageView } from '$lib/utils/storageView';
 import {
 	CORE_TABLES,
+	DISK_WARN_PCT,
+	diskNearlyFull,
 	diskUse,
 	formatBytes,
-	formatGB,
 	groupTables,
 	summariseStorage,
 	type TableSizeRow
@@ -104,6 +104,9 @@ describe('summariseStorage', () => {
 		expect(seg('positions').bytes).toBe(6000);
 		expect(seg('pruned').bytes).toBe(3000);
 	});
+	it('names the H3 tables it sums, largest first', () => {
+		expect(s.h3Tables).toEqual(['km_h3_agg', 'km_h3_stats']);
+	});
 	it('puts non-core h3 variants and other core tables in rest, split core/other', () => {
 		expect(s.restCoreBytes).toBe(200);
 		expect(s.restOtherBytes).toBe(1300);
@@ -128,14 +131,12 @@ describe('summariseStorage', () => {
 	});
 });
 
-describe('formatGB', () => {
-	it('uses one decimal', () => expect(formatGB(319.7e9)).toBe('319.7 GB'));
-});
-
-describe('parseStorageView', () => {
-	it('defaults to summary and keeps details', () => {
-		expect(parseStorageView(null)).toBe('summary');
-		expect(parseStorageView('junk')).toBe('summary');
-		expect(parseStorageView('details')).toBe('details');
+describe('diskNearlyFull', () => {
+	const at = (usedPct: number) => ({ sizeBytes: 0, usedBytes: 0, freeBytes: 0, usedPct });
+	it('warns from DISK_WARN_PCT used', () => {
+		expect(DISK_WARN_PCT).toBe(90);
+		expect(diskNearlyFull(at(89.9))).toBe(false);
+		expect(diskNearlyFull(at(90))).toBe(true);
+		expect(diskNearlyFull(at(93.6))).toBe(true);
 	});
 });

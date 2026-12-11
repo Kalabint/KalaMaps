@@ -40,10 +40,10 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 	// Users / Connections / Services are admin-only. Connections sits with the pages a
 	// new admin needs first: nothing else has content before a Traccar is connected.
 	const main: SettingsNavItem[] = [
+		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' },
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
 		...(isAdmin ? [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }] : []),
-		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' },
-		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' }
+		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' }
 	];
 	if (isAdmin) {
 		main.push({ href: '/settings/users', label: 'Users', icon: 'group', badge: 'disabledUsers' });
