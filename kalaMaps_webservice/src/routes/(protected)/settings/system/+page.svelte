@@ -167,8 +167,8 @@
 		<span class="build" title="The git commit this container was built from">{data.build}</span>
 	</div>
 	<p class="ch-sub">
-		{#if data.isAdmin}General settings, and the state of the background workers.{:else}The state of
-			the background workers.{/if}
+		{#if data.isAdmin}The state of the background workers and the database, and general settings.{:else}The
+			state of the background workers.{/if}
 		<span class="internal"
 			>A worker is marked dead when now − last_seen exceeds 3× its tick interval.</span
 		>
@@ -177,110 +177,6 @@
 	{#if errorMsg}
 		<div class="notice warn">
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
-		</div>
-	{/if}
-
-	<!-- Webservice setting (admin-only editor) -->
-	{#if data.isAdmin}
-		<div class="blk">
-			<div class="blk-head">
-				<div class="lhs">
-					<h4>General</h4>
-					<span class="src">km_settings · webservice.*</span>
-				</div>
-				<span class="rhs internal"
-					><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
-				>
-			</div>
-			{#if centreSchema.length}
-				<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
-					<div class="set-info">
-						<div class="keyline">
-							<span class="kkey">Default map centre</span>
-							<span class="ikey internal"
-								>webservice.map_center_lat · webservice.map_center_lon</span
-							>
-							<span class="cbadge">webservice</span>
-						</div>
-						<div class="desc">
-							Where the map opens for everyone without a view of their own. Paste “latitude,
-							longitude” from a map app.
-						</div>
-						<div class="desc internal">{MAP_CENTRE_DESCRIPTION}</div>
-					</div>
-					<div class="set-ctl">
-						<input
-							class="paramctl"
-							style="width:200px"
-							value={centreText}
-							disabled={busy}
-							on:change={saveCentre}
-						/>
-						<span class="state">
-							{#if centreOverridden}
-								<span class="override">Changed</span> ·
-								<button class="revert" on:click={revertCentre}>reset</button>
-							{:else}
-								Default: {centreDefault}
-							{/if}
-						</span>
-					</div>
-				</div>
-			{/if}
-			{#each rows as s (s.key)}
-				{@const o = overrideFor(s.key)}
-				<div class="set-row" class:overridden={!!o}>
-					<div class="set-info">
-						<div class="keyline">
-							<span class="kkey">{s.label}</span>
-							<span class="ikey internal">{s.key}</span>
-							<span class="cbadge">{s.consumer}</span>
-						</div>
-						<div class="desc">{s.help}</div>
-						<div class="desc internal">{s.description}</div>
-					</div>
-					<div class="set-ctl">
-						{#if s.type === 'boolean'}
-							<label class="toggle">
-								<input
-									type="checkbox"
-									checked={effective(s.key) === true}
-									disabled={busy}
-									on:change={(e) =>
-										api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
-											value: e.currentTarget.checked
-										})}
-								/>
-								<span class="track"></span><span class="thumb"></span>
-							</label>
-						{:else if s.type === 'number'}
-							<input
-								class="num"
-								type="number"
-								step="any"
-								min={s.min}
-								max={s.max}
-								value={effective(s.key)}
-								disabled={busy}
-								on:change={(e) => saveNumber(s.key, e)}
-							/>
-						{/if}
-						<span class="state">
-							{#if o}
-								<span class="override">Changed</span> ·
-								<button
-									class="revert"
-									on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
-								>
-									reset
-								</button>
-							{:else}
-								Default: {plainValue(s.default)}
-							{/if}
-						</span>
-					</div>
-				</div>
-			{/each}
 		</div>
 	{/if}
 
@@ -492,10 +388,8 @@
 					: undefined}
 				data-testid="storage-disk"
 			>
-				<div class="st-disk-head">
-					Host disk <span>· the whole filesystem the database lives on</span>
-				</div>
-				<div class="st-meter" role="img" aria-label="Host disk {disk.usedPct}% used">
+				<div class="st-disk-head">System disk</div>
+				<div class="st-meter" role="img" aria-label="System disk {disk.usedPct}% used">
 					<span style="width:{Math.min(100, disk.usedPct)}%"></span>
 				</div>
 				<div class="st-disk-line">
@@ -510,6 +404,110 @@
 			</div>
 		{/if}
 	</div>
+
+	<!-- Webservice setting (admin-only editor) -->
+	{#if data.isAdmin}
+		<div class="blk">
+			<div class="blk-head">
+				<div class="lhs">
+					<h4>General</h4>
+					<span class="src">km_settings · webservice.*</span>
+				</div>
+				<span class="rhs internal"
+					><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
+				>
+			</div>
+			{#if centreSchema.length}
+				<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
+					<div class="set-info">
+						<div class="keyline">
+							<span class="kkey">Default map centre</span>
+							<span class="ikey internal"
+								>webservice.map_center_lat · webservice.map_center_lon</span
+							>
+							<span class="cbadge">webservice</span>
+						</div>
+						<div class="desc">
+							Where the map opens for everyone without a view of their own. Paste “latitude,
+							longitude” from a map app.
+						</div>
+						<div class="desc internal">{MAP_CENTRE_DESCRIPTION}</div>
+					</div>
+					<div class="set-ctl">
+						<input
+							class="paramctl"
+							style="width:200px"
+							value={centreText}
+							disabled={busy}
+							on:change={saveCentre}
+						/>
+						<span class="state">
+							{#if centreOverridden}
+								<span class="override">Changed</span> ·
+								<button class="revert" on:click={revertCentre}>reset</button>
+							{:else}
+								Default: {centreDefault}
+							{/if}
+						</span>
+					</div>
+				</div>
+			{/if}
+			{#each rows as s (s.key)}
+				{@const o = overrideFor(s.key)}
+				<div class="set-row" class:overridden={!!o}>
+					<div class="set-info">
+						<div class="keyline">
+							<span class="kkey">{s.label}</span>
+							<span class="ikey internal">{s.key}</span>
+							<span class="cbadge">{s.consumer}</span>
+						</div>
+						<div class="desc">{s.help}</div>
+						<div class="desc internal">{s.description}</div>
+					</div>
+					<div class="set-ctl">
+						{#if s.type === 'boolean'}
+							<label class="toggle">
+								<input
+									type="checkbox"
+									checked={effective(s.key) === true}
+									disabled={busy}
+									on:change={(e) =>
+										api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
+											value: e.currentTarget.checked
+										})}
+								/>
+								<span class="track"></span><span class="thumb"></span>
+							</label>
+						{:else if s.type === 'number'}
+							<input
+								class="num"
+								type="number"
+								step="any"
+								min={s.min}
+								max={s.max}
+								value={effective(s.key)}
+								disabled={busy}
+								on:change={(e) => saveNumber(s.key, e)}
+							/>
+						{/if}
+						<span class="state">
+							{#if o}
+								<span class="override">Changed</span> ·
+								<button
+									class="revert"
+									on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
+								>
+									reset
+								</button>
+							{:else}
+								Default: {plainValue(s.default)}
+							{/if}
+						</span>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
 
 	<!-- Env (read-only, redacted) -->
 	<div class="blk internal">
@@ -609,7 +607,7 @@
 	.st-table td.num {
 		white-space: nowrap;
 	}
-	/* Host disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
+	/* System disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
 	.st-disk {
 		--st-disk: var(--km-text-dim);
 		--st-disk-track: var(--km-surface-sunk);
@@ -621,9 +619,6 @@
 	.st-disk-head {
 		font-size: 12px;
 		color: var(--km-text-muted);
-	}
-	.st-disk-head span {
-		color: var(--km-text-dim);
 	}
 	.st-meter {
 		height: 8px;
