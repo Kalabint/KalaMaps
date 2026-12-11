@@ -2,6 +2,8 @@ import type pg from 'pg';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { getEffectiveSetting } from '$lib/server/settings';
+import { setCoverage } from '$lib/server/devices';
 import { publishPush, type PushEvent } from '$lib/shared/pushBus';
 
 /**
@@ -363,11 +365,16 @@ export function storable(f: Fix): boolean {
 
 // ── storage ────────────────────────────────────────────────────────────────────
 
-function serverId(): string {
+export function serverId(): string {
 	return env.OSMAND_SERVER_ID || 'osmand';
 }
-export function autoRegister(): boolean {
-	return !['0', '', 'false', 'False'].includes(env.OSMAND_AUTO_REGISTER ?? '1');
+/**
+ * The admin's switch (km_settings osmand.auto_register, default off). Not cached: it is
+ * read only for an unknown id, a request that is refused anyway and counted by the
+ * per-address limiter, so it never sits on the accepted-fix path.
+ */
+export async function autoRegister(): Promise<boolean> {
+	return (await getEffectiveSetting('osmand.auto_register')) === true;
 }
 function maxPending(): number {
 	const n = parseInt(env.OSMAND_MAX_PENDING ?? '', 10);
@@ -413,22 +420,89 @@ async function lookup(db: Db, sid: string, uid: string) {
 	return r.rows[0] as { device_id: string; disabled: boolean } | undefined;
 }
 
+const registerLock = (db: Db, sid: string) =>
+	db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['osmand_register:' + sid]);
+
+/** Next device_id on the server; call under registerLock so ids stay unique. */
+async function insertDevice(
+	db: Db,
+	sid: string,
+	uid: string,
+	name: string,
+	disabled: boolean
+): Promise<number> {
+	const r = await db.query(
+		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, source, h3_enabled)
+		 SELECT $1::text, COALESCE(max(device_id), 0) + 1, $2::text, $3::text, $4::boolean, 'osmand', false
+		 FROM km_devices WHERE server_id = $1::text
+		 RETURNING device_id`,
+		[sid, name, uid, disabled]
+	);
+	return Number(r.rows[0].device_id);
+}
+
 /** Insert uid as a disabled device with no pipeline opted in (like a new Traccar device) unless the pending cap is reached. Serialised per server_id so ids stay unique. */
 async function register(db: Db, sid: string, uid: string): Promise<boolean> {
-	await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['osmand_register:' + sid]);
+	await registerLock(db, sid);
 	if (await lookup(db, sid, uid)) return false;
 	const c = await db.query(
 		'SELECT count(*)::int AS n FROM km_devices WHERE server_id = $1 AND disabled',
 		[sid]
 	);
 	if ((c.rows[0].n as number) >= maxPending()) return false;
-	await db.query(
-		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, source, h3_enabled)
-		 SELECT $1::text, COALESCE(max(device_id), 0) + 1, $2::text, $2::text, true, 'osmand', false
-		 FROM km_devices WHERE server_id = $1::text`,
-		[sid, uid]
-	);
+	await insertDevice(db, sid, uid, uid, true);
 	return true;
+}
+
+/**
+ * Admin adds a phone: the device row for uid, greenlit (enabled, default coverage window;
+ * h3 stays opt-in). Same lock as register(), so concurrent adds and auto-registrations
+ * never share a device_id. Returns null when uid already exists on the server (pending or not).
+ */
+export async function createPhone(name: string, uid: string): Promise<{ deviceId: number } | null> {
+	const sid = serverId();
+	const deviceId = await kmTransaction(async (db) => {
+		await registerLock(db, sid);
+		if (await lookup(db, sid, uid)) return null;
+		return insertDevice(db, sid, uid, name, true);
+	});
+	if (deviceId === null) return null;
+	await setCoverage(sid, deviceId, 'window'); // enables it with the rolling window
+	return { deviceId };
+}
+
+/**
+ * Remove a pending OsmAnd device that never stored anything. The checks sit in the
+ * DELETE itself, so a row with any km_positions/km_pruned data (or a fix time) is never
+ * removed. 'refused' = exists but is not removable; 'missing' = no such device.
+ */
+export async function dismissPhone(
+	deviceId: number,
+	sid: string = serverId()
+): Promise<'ok' | 'refused' | 'missing'> {
+	return kmTransaction(async (db) => {
+		await registerLock(db, sid);
+		const del = await db.query(
+			`DELETE FROM km_devices d
+			 WHERE d.server_id = $1 AND d.device_id = $2 AND d.source = 'osmand'
+			   AND d.disabled AND d.last_fixtime IS NULL
+			   AND NOT EXISTS (SELECT 1 FROM km_positions p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id)
+			   AND NOT EXISTS (SELECT 1 FROM km_pruned p WHERE p.server_id = d.server_id AND p.deviceid = d.device_id)`,
+			[sid, deviceId]
+		);
+		if (del.rowCount === 0) {
+			const ex = await db.query(
+				'SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2',
+				[sid, deviceId]
+			);
+			return ex.rowCount ? 'refused' : 'missing';
+		}
+		await db.query('DELETE FROM km_device_access WHERE server_id = $1 AND device_id = $2', [
+			sid,
+			deviceId
+		]);
+		return 'ok';
+	});
 }
 
 /** The stored fixes in Traccar's position shape (speed in knots as stored) for the live relay. */
@@ -469,16 +543,15 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 	await acquireSlot();
 	let stored = null as PushEvent | null; // set inside the transaction, published after the commit
 	try {
-		const [result, registered] = await kmTransaction(
-			async (db): Promise<[IngestResult, boolean]> => {
-				const row = await lookup(db, sid, uid);
-				if (!row) return ['unknown', autoRegister() && (await register(db, sid, uid))];
-				if (row.disabled) return ['disabled', false];
-				const rows = fixes.filter(storable);
-				stored = null;
-				if (rows.length) {
-					await db.query(
-						`INSERT INTO km_positions
+		const result = await kmTransaction(async (db): Promise<IngestResult> => {
+			const row = await lookup(db, sid, uid);
+			if (!row) return 'unknown';
+			if (row.disabled) return 'disabled';
+			const rows = fixes.filter(storable);
+			stored = null;
+			if (rows.length) {
+				await db.query(
+					`INSERT INTO km_positions
 					   (server_id, id, deviceid, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
 					 SELECT $1::text, t.id, $2::bigint, t.fixtime, t.lon, t.lat, t.speed, t.course,
 					        t.altitude, t.accuracy, t.attributes
@@ -486,29 +559,36 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 					             $8::float8[], $9::float8[], $10::float8[], $11::text[])
 					   AS t(id, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
 					 ON CONFLICT (server_id, deviceid, id) DO NOTHING`,
-						[
-							sid,
-							row.device_id,
-							rows.map((f) => String(f.ms)),
-							rows.map((f) => naiveUtc(f.ms)),
-							rows.map((f) => f.lon),
-							rows.map((f) => f.lat),
-							rows.map((f) => f.speed),
-							rows.map((f) => f.course),
-							rows.map((f) => f.altitude),
-							rows.map((f) => f.accuracy),
-							rows.map((f) => JSON.stringify(f.attributes))
-						]
-					);
-					stored = pushEvent(sid, Number(row.device_id), rows);
-				}
-				return ['ok', false];
+					[
+						sid,
+						row.device_id,
+						rows.map((f) => String(f.ms)),
+						rows.map((f) => naiveUtc(f.ms)),
+						rows.map((f) => f.lon),
+						rows.map((f) => f.lat),
+						rows.map((f) => f.speed),
+						rows.map((f) => f.course),
+						rows.map((f) => f.altitude),
+						rows.map((f) => f.accuracy),
+						rows.map((f) => JSON.stringify(f.attributes))
+					]
+				);
+				stored = pushEvent(sid, Number(row.device_id), rows);
 			}
-		).catch((e: unknown) => {
+			return 'ok';
+		}).catch((e: unknown) => {
 			throw new StoreError(e instanceof Error ? e.message : String(e));
 		});
-		if (registered)
-			logger.info(`osmand: registered new device ${JSON.stringify(uid)} on ${sid} (disabled)`);
+		if (result === 'unknown') {
+			const registered = await (async () => {
+				if (!(await autoRegister())) return false;
+				return kmTransaction((db) => register(db, sid, uid));
+			})().catch((e: unknown) => {
+				throw new StoreError(e instanceof Error ? e.message : String(e));
+			});
+			if (registered)
+				logger.info(`osmand: registered new device ${JSON.stringify(uid)} on ${sid} (disabled)`);
+		}
 		// Only after the commit: the live relay must never show a fix that was rolled back.
 		if (stored) publishPush(stored);
 		return result;

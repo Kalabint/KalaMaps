@@ -163,6 +163,16 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		description:
 			'May users move the h3 gate on their own devices, in either direction. Off = admin-only: users can neither opt in nor opt out (the ingestor is data-heavy and opting out purges). Admins are never bound by it.',
 		consumer: 'fuposta'
+	},
+	{
+		key: 'osmand.auto_register',
+		label: 'Let unknown phones register',
+		help: 'Off: phones are added by an administrator under Connections. On: an unknown phone id appears as a pending device under Devices until you enable it.',
+		type: 'boolean',
+		default: false,
+		description:
+			'OsmAnd receiver (/api/osmand): create a pending (disabled) device for an unknown unique id, capped by OSMAND_MAX_PENDING. Off = an unknown id is refused and no row is created. Read per unknown-id request, not cached.',
+		consumer: 'webservice'
 	}
 ];
 

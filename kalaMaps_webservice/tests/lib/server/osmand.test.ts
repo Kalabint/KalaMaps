@@ -3,8 +3,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // The DB edge is mocked: kmTransaction runs the callback against a fake client that
 // records SQL + params and answers from a scripted queue.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
+// The admin's switch (osmand.auto_register) and the coverage setter are mocked edges.
+vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: vi.fn() }));
+vi.mock('$lib/server/devices', () => ({ setCoverage: vi.fn().mockResolvedValue(undefined) }));
 
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { getEffectiveSetting } from '$lib/server/settings';
+import { setCoverage } from '$lib/server/devices';
 import {
 	ParseError,
 	parseTimestamp,
@@ -13,13 +18,18 @@ import {
 	naiveUtc,
 	asBool,
 	storable,
-	ingest
+	ingest,
+	createPhone,
+	dismissPhone
 } from '../../../src/lib/server/osmand';
 import { subscribePush, type PushEvent } from '../../../src/lib/shared/pushBus';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { GET, POST } from '../../../src/routes/api/osmand/+server';
 
 const txMock = vi.mocked(kmTransaction);
+const settingMock = vi.mocked(getEffectiveSetting);
+const coverageMock = vi.mocked(setCoverage);
+const flag = (on: boolean) => settingMock.mockResolvedValue(on);
 
 const ms = (s: unknown) => parseTimestamp(s);
 
@@ -301,7 +311,8 @@ const disabled = { rows: [{ device_id: '7', disabled: true }] };
 describe('ingest', () => {
 	beforeEach(() => {
 		txMock.mockReset();
-		delete process.env.OSMAND_AUTO_REGISTER;
+		settingMock.mockReset();
+		flag(false);
 		delete process.env.OSMAND_MAX_PENDING;
 		delete process.env.OSMAND_SERVER_ID;
 	});
@@ -339,28 +350,41 @@ describe('ingest', () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	it('unknown device auto-registers disabled under the advisory lock', async () => {
-		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] }, { rows: [] });
+	it('flag on: unknown device registers pending under the advisory lock', async () => {
+		flag(true);
+		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] }, { rows: [{ device_id: '4' }] });
 		const [uid, fixes] = parseQuery({ id: 'newphone', lat: '1', lon: '2' });
 		expect(await ingest(uid, fixes)).toBe('unknown');
+		expect(settingMock).toHaveBeenCalledWith('osmand.auto_register');
 		expect(calls[1].sql).toContain('pg_advisory_xact_lock');
 		expect(calls[1].params).toEqual(['osmand_register:osmand']);
 		const insert = calls[4];
-		expect(insert.sql).toContain("INSERT INTO km_devices");
-		expect(insert.sql).toContain("true, 'osmand', false"); // disabled, h3_enabled off
-		expect(insert.params).toEqual(['osmand', 'newphone']);
+		expect(insert.sql).toContain('INSERT INTO km_devices');
+		expect(insert.params).toEqual(['osmand', 'newphone', 'newphone', true]); // disabled
+		expect(insert.sql).toContain("'osmand', false"); // h3_enabled off
 	});
 
-	it('no registration at the pending cap or with auto-register off', async () => {
+	it('flag off: unknown id is refused and nothing is inserted', async () => {
+		flag(false);
+		script({ rows: [] });
+		expect(await ingest('x', [])).toBe('unknown');
+		expect(calls).toHaveLength(1);
+		expect(txMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('flag on: no registration at the pending cap', async () => {
+		flag(true);
 		process.env.OSMAND_MAX_PENDING = '3';
 		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] });
 		expect(await ingest('x', [])).toBe('unknown');
 		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
+	});
 
-		process.env.OSMAND_AUTO_REGISTER = '0';
-		script({ rows: [] });
-		expect(await ingest('x', [])).toBe('unknown');
-		expect(calls).toHaveLength(1);
+	it('a greenlit (enabled) device is not looked up against the flag', async () => {
+		script(enabled, { rows: [] });
+		const [uid, fixes] = parseQuery({ id: 'a', lat: '1', lon: '2', timestamp: '5' });
+		expect(await ingest(uid, fixes)).toBe('ok');
+		expect(settingMock).not.toHaveBeenCalled();
 	});
 
 	it('uses OSMAND_SERVER_ID for the lookup', async () => {
@@ -446,8 +470,9 @@ const statusOf = async (h: typeof GET, e: ReturnType<typeof ev>) => {
 describe('handler status codes', () => {
 	beforeEach(() => {
 		txMock.mockReset();
+		settingMock.mockReset();
+		flag(false);
 		delete process.env.OSMAND_SERVER_ID;
-		delete process.env.OSMAND_AUTO_REGISTER;
 		delete process.env.OSMAND_MAX_PENDING;
 	});
 
@@ -515,6 +540,8 @@ describe('handler status codes', () => {
 describe('refused-request limit', () => {
 	beforeEach(() => {
 		txMock.mockReset();
+		settingMock.mockReset();
+		flag(false);
 		_resetForTests();
 		delete process.env.OSMAND_SERVER_ID;
 	});
@@ -546,5 +573,85 @@ describe('refused-request limit', () => {
 		txMock.mockReset();
 		expect((await GET(from('192.0.2.3', '?id=a&lat=1&lon=2'))).status).toBe(429);
 		expect(txMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('createPhone', () => {
+	beforeEach(() => {
+		txMock.mockReset();
+		coverageMock.mockClear();
+		delete process.env.OSMAND_SERVER_ID;
+	});
+
+	it('inserts an enabled-by-coverage device under the register lock', async () => {
+		script({ rows: [] }, { rows: [] }, { rows: [{ device_id: '9' }] });
+		expect(await createPhone('Kala phone', 'abc123')).toEqual({ deviceId: 9 });
+		expect(calls[0].params).toEqual(['osmand_register:osmand']); // same lock as register()
+		expect(calls[2].sql).toContain('COALESCE(max(device_id), 0) + 1');
+		expect(calls[2].params).toEqual(['osmand', 'Kala phone', 'abc123', true]);
+		expect(coverageMock).toHaveBeenCalledWith('osmand', 9, 'window');
+	});
+
+	it('existing unique id (pending or not) gives null and writes nothing', async () => {
+		script({ rows: [] }, disabled);
+		expect(await createPhone('n', 'abc123')).toBeNull();
+		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
+		expect(coverageMock).not.toHaveBeenCalled();
+	});
+
+	it('concurrent adds take the lock and allocate max+1 inside one statement', async () => {
+		// Two adds with one lock: the second sees the first one's row after the lock is released.
+		let held = Promise.resolve();
+		const rows: string[] = [];
+		txMock.mockImplementation(async (fn) => {
+			const prev = held;
+			let release!: () => void;
+			held = new Promise<void>((r) => (release = r));
+			await prev; // models pg_advisory_xact_lock: one transaction at a time
+			try {
+				const client = {
+					query: async (sql: string, params?: unknown[]) => {
+						if (sql.includes('FROM km_devices WHERE server_id = $1 AND unique_id'))
+							return { rows: rows.includes(params![1] as string) ? [{ device_id: '1', disabled: true }] : [] };
+						if (sql.startsWith('INSERT')) {
+							rows.push(params![2] as string);
+							return { rows: [{ device_id: String(rows.length) }] };
+						}
+						return { rows: [] };
+					}
+				};
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				return await fn(client as any);
+			} finally {
+				release();
+			}
+		});
+		const out = await Promise.all([createPhone('a', 'same'), createPhone('b', 'same'), createPhone('c', 'other')]);
+		expect(out.filter((x) => x === null)).toHaveLength(1);
+		expect(out.filter(Boolean).map((x) => x!.deviceId).sort()).toEqual([1, 2]);
+	});
+});
+
+describe('dismissPhone', () => {
+	beforeEach(() => {
+		txMock.mockReset();
+		delete process.env.OSMAND_SERVER_ID;
+	});
+
+	it('deletes the row and its access rows when the guards pass', async () => {
+		script({ rows: [] }, { rows: [], rowCount: 1 } as never, { rows: [] });
+		expect(await dismissPhone(5)).toBe('ok');
+		const del = calls[1].sql;
+		for (const guard of ["source = 'osmand'", 'd.disabled', 'last_fixtime IS NULL', 'FROM km_positions', 'FROM km_pruned'])
+			expect(del).toContain(guard);
+		expect(calls[2].sql).toContain('DELETE FROM km_device_access');
+	});
+
+	it('refuses a device the guards exclude, and reports a missing one', async () => {
+		script({ rows: [] }, { rows: [], rowCount: 0 } as never, { rows: [{}], rowCount: 1 } as never);
+		expect(await dismissPhone(5)).toBe('refused');
+		expect(calls.some((c) => c.sql.includes('km_device_access'))).toBe(false);
+		script({ rows: [] }, { rows: [], rowCount: 0 } as never, { rows: [], rowCount: 0 } as never);
+		expect(await dismissPhone(5)).toBe('missing');
 	});
 });

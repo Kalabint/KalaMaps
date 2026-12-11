@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/svelte';
+import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import PhoneGuide from '../../../src/routes/(protected)/settings/connections/PhoneGuide.svelte';
-import { phoneSetup } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
+import { phoneSetup, generatePhoneId } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
 
 describe('phoneSetup', () => {
 	it('builds both addresses from the origin', () => {
@@ -13,16 +13,74 @@ describe('phoneSetup', () => {
 	});
 });
 
+describe('generatePhoneId', () => {
+	it('is 12 lowercase letters and digits, different each time', () => {
+		const ids = new Set(Array.from({ length: 50 }, () => generatePhoneId()));
+		expect(ids.size).toBe(50);
+		for (const id of ids) expect(id).toMatch(/^[a-z0-9]{12}$/);
+	});
+});
+
 describe('PhoneGuide', () => {
-	it('shows the receiver URL and the enable-it hint when auto-register is on', () => {
+	it('shows the receiver URL and the pending hint when unknown phones may register', () => {
 		const { getByTestId } = render(PhoneGuide, { origin: 'http://192.0.2.10:27155', autoRegister: true });
 		expect(getByTestId('phone-url')).toHaveTextContent('http://192.0.2.10:27155/api/osmand');
-		expect(getByTestId('phone-next')).toHaveTextContent('as disabled after its first fix');
+		expect(getByTestId('phone-next')).toHaveTextContent('appears under');
+		expect(getByTestId('phone-next')).toHaveTextContent('as pending');
+		expect((getByTestId('phone-flag') as HTMLInputElement).checked).toBe(true);
 	});
 
-	it('says phones cannot add themselves when auto-register is off', () => {
+	it('says phones must be added here when the flag is off', () => {
 		const { getByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
-		expect(getByTestId('phone-next')).toHaveTextContent('phones cannot add themselves');
+		expect(getByTestId('phone-next')).toHaveTextContent('Phones must be added here');
+		expect((getByTestId('phone-flag') as HTMLInputElement).checked).toBe(false);
+	});
+
+	it('the flag switch PUTs the setting and swaps the text', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+		vi.stubGlobal('fetch', fetchMock);
+		const { getByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
+		await fireEvent.click(getByTestId('phone-flag'));
+		await waitFor(() => expect(getByTestId('phone-next')).toHaveTextContent('as pending'));
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/settings/osmand.auto_register',
+			expect.objectContaining({ method: 'PUT', body: JSON.stringify({ value: true }) })
+		);
+		vi.unstubAllGlobals();
+	});
+
+	it('generates an id, adds the phone and shows its own settings', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 201 }));
+		vi.stubGlobal('fetch', fetchMock);
+		const { getByTestId, queryByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
+		const uid = getByTestId('phone-uid') as HTMLInputElement;
+		expect(uid.value).toMatch(/^[a-z0-9]{12}$/);
+		const first = uid.value;
+		await fireEvent.click(getByTestId('phone-generate'));
+		expect(uid.value).not.toBe(first);
+		const chosen = uid.value;
+		expect(queryByTestId('phone-created')).toBeNull();
+		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'Kala phone' } });
+		await fireEvent.click(getByTestId('phone-add'));
+		await waitFor(() => expect(getByTestId('phone-created')).toBeInTheDocument());
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/devices/phone',
+			expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'Kala phone', uniqueId: chosen }) })
+		);
+		expect(getByTestId('phone-created-uid')).toHaveTextContent(chosen);
+		expect(getByTestId('phone-created-url')).toHaveTextContent('http://h/api/osmand');
+		expect(getByTestId('phone-created-osmand')).toHaveTextContent(`/api/osmand?id=${chosen}&lat=`);
+		vi.unstubAllGlobals();
+	});
+
+	it('shows the server error when adding fails', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: 'A device with this identifier already exists' }), { status: 409 })));
+		const { getByTestId, queryByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
+		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'p' } });
+		await fireEvent.click(getByTestId('phone-add'));
+		await waitFor(() => expect(getByTestId('phone-add-error')).toHaveTextContent('already exists'));
+		expect(queryByTestId('phone-created')).toBeNull();
+		vi.unstubAllGlobals();
 	});
 
 	it('copies by the clipboard API when there is one', async () => {

@@ -34,6 +34,8 @@ export interface KmDevicePolicy extends KmDevice {
 	h3: boolean;
 	coverage: CoverageMode;
 	coverageDays: number | null; // window length when coverage === 'window'
+	/** A pending OsmAnd device with no fix time: the Devices page offers Dismiss (the server re-checks for data). */
+	dismissable: boolean;
 }
 
 interface DeviceRow {
@@ -44,6 +46,7 @@ interface DeviceRow {
 	h3_enabled?: boolean;
 	unique_id?: string | null;
 	coverage_days?: number | null;
+	dismissable?: boolean;
 	last_fixtime?: string | Date | null;
 }
 
@@ -245,7 +248,8 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 		userId === null
 			? await kmQuery<DeviceRow>(
 					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id,
-					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
+					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days,
+					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
@@ -268,7 +272,8 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 		serverId: row.server_id!,
 		h3: row.h3_enabled!,
 		coverage: row.disabled ? 'disabled' : row.coverage_days == null ? 'all' : 'window',
-		coverageDays: row.coverage_days ?? null
+		coverageDays: row.coverage_days ?? null,
+		dismissable: row.dismissable === true
 	}));
 }
 
