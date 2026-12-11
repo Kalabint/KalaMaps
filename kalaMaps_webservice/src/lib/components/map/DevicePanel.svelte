@@ -32,7 +32,7 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import { searchDevices } from '$lib/utils/deviceSearch';
@@ -42,10 +42,12 @@
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
-	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { deviceInfo, liveServerId, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceDetail } from '$lib/types';
+	import { statusColor, statusText } from '$lib/utils/deviceStatus';
+	import { followedRowKey, scrollRowIntoView } from '$lib/utils/deviceListScroll';
 
 	/** The track range, the page's. */
 	export let t_start: Date;
@@ -135,6 +137,17 @@
 
 	$: currentFollowedDeviceId = $followDevice;
 
+	// A device becoming followed (marker or row) scrolls its row into view. The panel
+	// is not mounted while closed, so on a phone this runs when it is next opened.
+	// Tied to the follow, the live server (which settles the row when ids collide across
+	// servers) and the list element only: typing in the search never moves it.
+	let listEl: HTMLDivElement | undefined;
+	$: if (listEl) void showFollowed(currentFollowedDeviceId, $liveServerId);
+	async function showFollowed(followed: number | null, serverId: string | null) {
+		await tick();
+		scrollRowIntoView(listEl, followedRowKey(shown, followed, serverId));
+	}
+
 	// --- Row detail (status / battery / the configurable field) -----------------
 	// Live detail comes from ONE upstream (the relay's server), so it is applied
 	// only to that server's devices — ids collide across servers.
@@ -152,71 +165,7 @@
 		return state.serverId === null || state.serverId === dev.serverId;
 	}
 
-	const SECOND_MS = 1_000;
-	const MINUTE_MS = 60 * SECOND_MS;
-
-	/**
-	 * Relative age, Traccar's shape: "2 minutes ago", "3 days ago". Built on
-	 * Intl.RelativeTimeFormat with the locale PINNED -- the browser default renders a
-	 * different string per machine, and this column has to read the same for everyone
-	 * looking at the same fleet.
-	 *
-	 * Unit is chosen here rather than by Intl: it has no notion of "pick the sensible
-	 * one", so the ladder below is the same succession dayjs's fromNow walks (seconds
-	 * to minutes at a minute, to hours at an hour, to days at a day, then months and
-	 * years). Coarse on purpose -- past a few minutes nobody reads the seconds, and a
-	 * value that changes every second is a value the eye cannot rest on.
-	 */
-	const RELATIVE = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto' });
-	const LADDER: [Intl.RelativeTimeFormatUnit, number][] = [
-		['second', 60],
-		['minute', 60],
-		['hour', 24],
-		['day', 30],
-		['month', 12],
-		['year', Infinity]
-	];
-
-	function fromNow(iso: string, now: number): string {
-		// Clamp: a device whose clock runs ahead would otherwise report a future time.
-		let value = Math.max(0, Math.round((now - new Date(iso).getTime()) / SECOND_MS));
-		for (const [unit, span] of LADDER) {
-			if (value < span || span === Infinity) return RELATIVE.format(-value, unit);
-			value = Math.round(value / span);
-		}
-		return RELATIVE.format(-value, 'year');
-	}
-
-	/**
-	 * Status column, following Traccar's own rule (traccar-web DeviceRow.jsx): an
-	 * ONLINE device shows the WORD, not a time, and only a device that is not online
-	 * shows how long ago it was last heard from. A device with no timestamp at all
-	 * falls back to the word too, since there is nothing to count from.
-	 *
-	 * The reason the word beats a number for a live device: a running counter on a
-	 * healthy row invites the reader to interpret its magnitude, and the magnitude of
-	 * "time since last packet" is meaningless while packets are arriving -- a
-	 * five-hour counter reads as five hours of DRIVING. "Online"
-	 * cannot be misread. The number is kept for exactly the case where its magnitude is
-	 * the point: the device has stopped, and how long ago it stopped is the question.
-	 */
-	function statusText(info: DeviceDetail, now: number): string {
-		if (info.status === 'online' || !info.lastUpdate) {
-			return info.status.charAt(0).toUpperCase() + info.status.slice(1);
-		}
-		return fromNow(info.lastUpdate, now);
-	}
-
-	/**
-	 * Colour from Traccar's status, matching its own palette (getStatusColor): online
-	 * green, offline red, anything else neutral. This replaces colouring by AGE -- the
-	 * two disagreed, and a row that showed a green age while Traccar called the
-	 * device online was making a claim about freshness the flag was not making. One
-	 * source now answers both what the column says and what colour it says it in.
-	 */
-	function statusColor(status: string): 'online' | 'offline' | 'unknown' {
-		return status === 'online' ? 'online' : status === 'offline' ? 'offline' : 'unknown';
-	}
+	const MINUTE_MS = 60_000;
 
 	/**
 	 * Relative readings change at minute granularity at the finest, so a wake a minute
@@ -331,7 +280,11 @@
 			<span class="material-icons">search</span>
 		</div>
 	</div>
-	<div class="device-list-container km-scroll flex-1 overflow-y-auto pb-14" hidden={open === false}>
+	<div
+		bind:this={listEl}
+		class="device-list-container km-scroll flex-1 overflow-y-auto pb-14"
+		hidden={open === false}
+	>
 		{#if disabledCount > 0}
 			<!-- Session-only peek past the hideDisabledDevices pref; the pref itself
 			     lives in /settings/preferences and stays untouched. -->
@@ -353,6 +306,7 @@
 				{@const power = powerReadout(info)}
 				<button
 					type="button"
+					data-key={deviceRefKey(getDeviceRef(device))}
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
 					class:followed={onpick

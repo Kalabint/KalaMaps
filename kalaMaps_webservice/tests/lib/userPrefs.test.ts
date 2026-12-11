@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeUserPrefs, prefsFromTraccarUser, USER_PREFS_GUARDS } from '$lib/userPrefs';
+import {
+	normalizeUserPrefs,
+	parsePositionItems,
+	prefsFromTraccarUser,
+	USER_PREFS_GUARDS
+} from '$lib/userPrefs';
 
 describe('mainDevice pref', () => {
 	it('accepts a device key or null, rejects anything else', () => {
@@ -61,5 +66,28 @@ describe('prefsFromTraccarUser', () => {
 		expect(at('motion')).toBeUndefined();
 		expect(at('')).toBeUndefined();
 		expect(prefsFromTraccarUser({}).deviceSecondary).toBeUndefined();
+	});
+});
+
+describe('positionItems pref', () => {
+	it('defaults to Traccar’s items and survives a stored blob', () => {
+		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,totalDistance');
+		expect(normalizeUserPrefs({ positionItems: 'speed,sat' }).positionItems).toBe('speed,sat');
+	});
+	it('rejects anything that is not a plain list of keys', () => {
+		const ok = USER_PREFS_GUARDS.positionItems;
+		expect(ok('')).toBe(true);
+		expect(ok('a.b,c-d, e_f')).toBe(true);
+		expect(ok('<b>')).toBe(false);
+		expect(ok('x'.repeat(301))).toBe(false);
+		expect(ok(['speed'])).toBe(false);
+		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
+			'fixTime,address,speed,totalDistance'
+		);
+	});
+	it('parses to ordered unique keys, empty falling back to the default', () => {
+		expect(parsePositionItems(' speed, sat ,,speed')).toEqual(['speed', 'sat']);
+		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
+		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
 	});
 });

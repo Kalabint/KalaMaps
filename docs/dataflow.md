@@ -386,12 +386,15 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `deviceSecondary` | `none`, `uniqueId`, `phone`, `model`, `contact`, `category` | `uniqueId` | Field on the second line of a sidebar device row |
 | `deviceBatteryText` | boolean | `true` | Numeric charge under the battery icon |
 | `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |
+| `positionItems` | comma-separated keys of word characters, `.`, `-`, up to 300 characters | `fixTime,address,speed,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default |
 | `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
 | `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
 
 `USER_PREFS_GUARDS` in `src/lib/userPrefs.ts` is the single statement of what is valid: this endpoint rejects with it and renders repair with it.
 
 **Response:** 200 with the full normalised prefs object after the merge. 400: body not parseable JSON (`Body must be a JSON object of preferences`), a known key with an invalid value (`Invalid <key>: <value>`, first failing key in registry order), or no known key (`No known preference in body`). A truthy non-object JSON body (a number, a non-empty string, `true`) is not guarded: the key scan throws and the route answers 500.
+
+**Device card:** selecting a device on `/map` (a live marker or a list row: the camera follow) opens a floating card, as Traccar's does, listing the `positionItems` keys the position has as a field or attribute; any other key shows raw, a missing value is left out, never 0. Footer links: Replay, Drives (`?device=serverId:id`), Device settings. Close hides the card only: the follow runs on until the device is clicked again, and the next selection shows the card again. The list scrolls to the followed row; a closed phone panel scrolls when it opens. Known keys: `src/lib/utils/deviceCardRows.ts`.
 
 **Gotcha:** `mapDefault`, and `deviceSecondary` when Traccar holds a field this build can show, are rewritten from the user's Traccar record on OIDC login (`routes/auth/callback/+server.ts`) and on connection Sync (`lib/server/users.ts`); Traccar wins, so a PUT of those can be overwritten.
 
