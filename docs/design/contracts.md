@@ -26,8 +26,10 @@ Every contract has two faces:
   but workers never authenticate users. **The webservice
   is the only door**: worker ports stay docker-network-only (never
   host-published), and user reads reach them solely through webservice proxy
-  routes that enforce the session and inject the device scope
-  (`X-Allowed-Devices` from `km_device_access`). fuposta complies today.
+  routes that enforce the session: `requireStatsAccess` lets a request
+  through when the user holds at least one effective device grant (admins always
+  pass); it does not filter by device. Consent is applied inside fuposta
+  (opted-in devices only). fuposta complies today. (When the
   trip-analytics side branch returns it must land
   behind the proxy with its port unpublished.)
 

@@ -33,6 +33,8 @@ MAX_SPEED_CELLS = 20000
 # exactly that many source fixes (their times collapse onto the kept row's fixtime —
 # a <= keepalive-interval smear, acceptable at 15 s bins for corridor peaks).
 # course filter: within +-90 degrees of the route bearing at that cell.
+# Consent: only devices the h3 ingestor also reads (h3_enabled, not disabled; same
+# join as ingestor.sql), so an opted-out device never reaches this read.
 SQL_FOLD = """
 WITH route_cells(pos, cell, bearing, cum_km) AS (VALUES {values})
 SELECT rc.pos,
@@ -44,6 +46,9 @@ JOIN   km_pruned p
            ON ST_Intersects(
                 p.geom,
                 ST_SetSRID(h3_cell_to_boundary((rc.cell)::h3index)::geometry, 4326))
+JOIN   km_devices d
+           ON d.server_id = p.server_id AND d.device_id = p.deviceid
+          AND d.h3_enabled AND NOT d.disabled
 WHERE  p.speed >= %(min_speed)s
   AND  p.course IS NOT NULL
   AND  cos(radians(p.course - rc.bearing)) > 0

@@ -30,6 +30,8 @@ PostGIS is published on the loopback interface only; the other services reach it
 
 The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports; their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
 
+Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks nothing). Never publish it to the host, and do not attach untrusted containers to `kalamaps_network`; anything that can reach it bypasses the webservice's session and grant checks.
+
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
 
