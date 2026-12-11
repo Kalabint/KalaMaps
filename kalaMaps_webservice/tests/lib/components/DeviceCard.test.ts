@@ -52,6 +52,41 @@ describe('DeviceCard', () => {
 		expect(queryByTestId('device-card')).toHaveTextContent('Device 8');
 	});
 
+	it('a double click on the header or body closes the card like the x; a later follow change shows it', async () => {
+		const { queryByTestId, getByTestId } = render(DeviceCard, { devices, prefs });
+		const follow = () => {
+			let v: string | null = null;
+			followDevice.subscribe((x) => (v = x))();
+			return v;
+		};
+		followDevice.set('a1b2:7');
+		await tick();
+		await fireEvent.dblClick(getByTestId('device-card').querySelector('.dc-name')!);
+		expect(queryByTestId('device-card')).toBeNull();
+		expect(follow()).toBe('a1b2:7');
+		followDevice.set('a1b2:8');
+		await tick();
+		await fireEvent.dblClick(getByTestId('device-card').querySelector('[data-row=speed] td')!);
+		expect(queryByTestId('device-card')).toBeNull();
+		expect(follow()).toBe('a1b2:8');
+		followDevice.set('a1b2:7');
+		await tick();
+		expect(queryByTestId('device-card')).not.toBeNull();
+	});
+
+	it('a double click never reaches the map; on an action link it does not close the card', async () => {
+		const { queryByTestId, getByTestId } = render(DeviceCard, { devices, prefs });
+		followDevice.set('a1b2:7');
+		await tick();
+		let seen = 0;
+		document.body.addEventListener('dblclick', () => seen++);
+		await fireEvent.dblClick(getByTestId('device-card').querySelector('[data-action=Drives]')!);
+		expect(queryByTestId('device-card')).not.toBeNull();
+		await fireEvent.dblClick(getByTestId('device-card').querySelector('.dc-name')!);
+		expect(queryByTestId('device-card')).toBeNull();
+		expect(seen).toBe(0);
+	});
+
 	it('closes when the follow is cleared', async () => {
 		const { queryByTestId } = render(DeviceCard, { devices, prefs });
 		followDevice.set('a1b2:7');
