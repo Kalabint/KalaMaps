@@ -37,6 +37,12 @@ export interface UserPrefs {
 	 * technical descriptions beside the plain labels.
 	 */
 	showInternalNames: boolean;
+	/**
+	 * The rows of the map's device card, comma-separated keys in order: Traccar's
+	 * `positionItems` (its Preferences page), same default. A key shows when the
+	 * position has it as a field or an attribute; see parsePositionItems.
+	 */
+	positionItems: string;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
@@ -64,6 +70,30 @@ function isMapView(v: unknown): v is MapView {
 	);
 }
 
+/** Traccar's own default for positionItems. */
+export const DEFAULT_POSITION_ITEMS = 'fixTime,address,speed,totalDistance';
+
+/**
+ * positionItems -> the keys, in order, trimmed and de-duplicated. Empty (or
+ * only separators) falls back to the default, as Traccar's `||` does.
+ */
+export function parsePositionItems(v: string | null | undefined): string[] {
+	const keys = [
+		...new Set(
+			(v ?? '')
+				.split(',')
+				.map((k) => k.trim())
+				.filter(Boolean)
+		)
+	];
+	return keys.length ? keys : DEFAULT_POSITION_ITEMS.split(',');
+}
+
+/** Attribute names are word characters, dots and dashes; the length keeps the blob small. */
+function isPositionItems(v: unknown): v is string {
+	return typeof v === 'string' && v.length <= 300 && /^[\w.\- ,]*$/.test(v);
+}
+
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
@@ -73,6 +103,7 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// the day-to-day view. The pref exists for the moments it is not.
 	hideDisabledDevices: true,
 	showInternalNames: false,
+	positionItems: DEFAULT_POSITION_ITEMS,
 	mainDevice: null,
 	mapDefault: null
 };
@@ -93,6 +124,7 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
 	showInternalNames: (v): v is boolean => typeof v === 'boolean',
+	positionItems: isPositionItems,
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v)

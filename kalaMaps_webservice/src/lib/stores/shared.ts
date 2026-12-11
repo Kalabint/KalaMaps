@@ -23,6 +23,12 @@ export interface TraccarPosition {
 	fixTime?: string;
 	speed?: number;
 	course?: number;
+	/** metres */
+	altitude?: number;
+	/** metres */
+	accuracy?: number;
+	address?: string | null;
+	valid?: boolean;
 	attributes?: Record<string, unknown>;
 }
 

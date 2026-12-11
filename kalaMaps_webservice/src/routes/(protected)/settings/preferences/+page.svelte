@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
-	import type { DeviceSecondaryField } from '$lib/userPrefs';
+	import { parsePositionItems, type DeviceSecondaryField } from '$lib/userPrefs';
+	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
 
 	export let data;
 
@@ -13,6 +14,14 @@
 		const r = await apiFetch('PUT', '/api/user/prefs', patch);
 		busy = false;
 		errorMsg = r.message;
+	}
+
+	let positionItems = data.prefs.positionItems as string;
+	/** Appends a known key to the field and saves, unless the list has it already. */
+	function addItem(key: string) {
+		if (parsePositionItems(positionItems).includes(key) && positionItems.trim()) return;
+		positionItems = positionItems.trim() ? `${positionItems.trim()},${key}` : key;
+		void save({ positionItems });
 	}
 
 	const PASSWORD_MIN = 8;
@@ -126,6 +135,34 @@
 					/>
 					<span class="track"></span><span class="thumb"></span>
 				</label>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Device card rows</span></div>
+				<div class="desc">
+					Rows of the card that opens when a device is selected on the map, comma-separated, in
+					order. A row shows only when the device reports it; any other key is read as a position
+					field or attribute and shown raw. Empty restores the default.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<input
+					class="pw-input"
+					type="text"
+					aria-label="Device card rows"
+					disabled={busy}
+					bind:value={positionItems}
+					on:change={() => save({ positionItems: positionItems.trim() })}
+				/>
+				<div class="chips">
+					{#each KNOWN_POSITION_ITEMS as k (k.key)}
+						<button type="button" class="chip" title={k.label} on:click={() => addItem(k.key)}
+							>{k.key}</button
+						>
+					{/each}
+				</div>
 			</div>
 		</div>
 	</div>
@@ -264,6 +301,25 @@
 
 	.pw-result.bad {
 		color: #d9be7e;
+	}
+
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin-top: 6px;
+	}
+	.chip {
+		background: rgba(255, 255, 255, 0.04);
+		color: var(--km-text-dim);
+		border: 1px solid var(--km-border);
+		border-radius: var(--km-r-sm);
+		padding: 2px 7px;
+		font-size: 11px;
+		cursor: pointer;
+	}
+	.chip:hover {
+		color: var(--km-text-strong);
 	}
 
 	.pref-select:disabled {
