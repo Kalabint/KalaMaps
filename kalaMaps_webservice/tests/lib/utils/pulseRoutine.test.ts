@@ -9,6 +9,8 @@ import {
 	clusterPoints,
 	tripEnds,
 	tripsVsUsual,
+	computeRoutine,
+	baselineThin,
 	lengthBin,
 	median,
 	DAY_MS,
@@ -231,5 +233,52 @@ describe('trips vs usual', () => {
 		expect(r.binsW).toEqual([1, 0, 1, 0, 1, 0]);
 		expect(r.binsB).toEqual([0, 2, 0, 0, 0, 0]);
 		expect(tripsVsUsual([], []).medianKmW).toBeNull();
+	});
+});
+
+describe('thin baseline (one rule for all cards)', () => {
+	const trip = (startedAt: number, km: number): RoutineTrip => ({
+		startedAt,
+		distanceM: km * 1000,
+		startLon: 8,
+		startLat: 47,
+		endLon: 8.1,
+		endLat: 47.1
+	});
+	const w0 = NOW - 7 * DAY_MS;
+	const trips = [trip(NOW - DAY_MS, 2), trip(NOW - 2 * DAY_MS, 5), trip(w0 - DAY_MS, 3)];
+	const utc = (t: number) => new Date(t).getUTCHours();
+
+	it('baselineThin is the 80 h rule', () => {
+		expect(baselineThin(79)).toBe(true);
+		expect(baselineThin(80)).toBe(false);
+	});
+	it('tripsVsUsual(thin) keeps this week and drops every usual figure', () => {
+		const r = tripsVsUsual(trips.slice(0, 2), trips.slice(2), true);
+		expect(r.countW).toBe(2);
+		expect(r.medianKmW).toBe(3.5);
+		expect(r.binsW.reduce((a, b) => a + b, 0)).toBe(2);
+		expect(r.usualPerWeek).toBeNull();
+		expect(r.medianKmB).toBeNull();
+		expect(r.binsB).toBeNull();
+	});
+	it('computeRoutine with a thin B hides trip comparison and trip ends, as routine and places do', () => {
+		const rows = hours(NOW - 14 * DAY_MS, 40, () => ['a']);
+		const r = computeRoutine(rows, trips, NOW, utc);
+		expect(r.thin).toBe(true);
+		expect(r.routine.score).toBeNull();
+		expect(r.places).toBeNull();
+		expect(r.ends).toBeNull();
+		expect(r.trips.usualPerWeek).toBeNull();
+		expect(r.trips.binsB).toBeNull();
+		expect(r.trips.countW).toBe(2);
+	});
+	it('computeRoutine with a full B keeps every comparison', () => {
+		const rows = hours(NOW - 63 * DAY_MS, 56 * 24, () => ['a']);
+		const r = computeRoutine(rows, trips, NOW, utc);
+		expect(r.thin).toBe(false);
+		expect(r.ends).not.toBeNull();
+		expect(r.trips.usualPerWeek).toBeCloseTo(1 / 8);
+		expect(r.trips.binsB).not.toBeNull();
 	});
 });

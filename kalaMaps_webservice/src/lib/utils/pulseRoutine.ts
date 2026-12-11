@@ -22,6 +22,8 @@ export const HISTORY_DAYS = W_DAYS * 9 + B_DAYS;
 export const MIN_HOURS_W = 10;
 export const MIN_HOURS_B = 80;
 export const MIN_HOURS_BLOCK = 5;
+/** The one baseline rule: B with fewer logged hours has no "usual" to compare against. */
+export const baselineThin = (hoursB: number) => hoursB < MIN_HOURS_B;
 export const THIN_FRACTION = 0.5;
 export const BLOCKS: readonly [number, number][] = [
 	[0, 6],
@@ -274,16 +276,21 @@ export function lengthBin(km: number): number {
 
 export interface TripsVsUsual {
 	countW: number;
-	/** count(B) / 8 */
-	usualPerWeek: number;
+	/** count(B) / 8; null when the baseline is thin. */
+	usualPerWeek: number | null;
 	medianKmW: number | null;
+	/** Null when the baseline is thin. */
 	medianKmB: number | null;
 	binsW: number[];
-	/** Per week. */
-	binsB: number[];
+	/** Per week; null when the baseline is thin. */
+	binsB: number[] | null;
 }
 
-export function tripsVsUsual(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripsVsUsual {
+export function tripsVsUsual(
+	tripsW: RoutineTrip[],
+	tripsB: RoutineTrip[],
+	thin = false
+): TripsVsUsual {
 	const bins = (ts: RoutineTrip[]) => {
 		const h = LENGTH_LABELS.map(() => 0);
 		for (const t of ts) h[lengthBin(t.distanceM / 1000)]++;
@@ -291,11 +298,11 @@ export function tripsVsUsual(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): Trip
 	};
 	return {
 		countW: tripsW.length,
-		usualPerWeek: tripsB.length / B_WEEKS,
+		usualPerWeek: thin ? null : tripsB.length / B_WEEKS,
 		medianKmW: median(tripsW.map((t) => t.distanceM / 1000)),
-		medianKmB: median(tripsB.map((t) => t.distanceM / 1000)),
+		medianKmB: thin ? null : median(tripsB.map((t) => t.distanceM / 1000)),
 		binsW: bins(tripsW),
-		binsB: bins(tripsB).map((v) => v / B_WEEKS)
+		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS)
 	};
 }
 
@@ -303,7 +310,10 @@ export interface PulseRoutine {
 	routine: RoutineScore & { range: UsualRange | null };
 	blocks: BlockScore[];
 	trips: TripsVsUsual;
-	ends: TripEnds;
+	/** Null when the baseline is thin: no usual places to test against. */
+	ends: TripEnds | null;
+	/** True when B has under MIN_HOURS_B logged hours. */
+	thin: boolean;
 	places: UsualPlaces | null;
 }
 
@@ -322,11 +332,13 @@ export function computeRoutine(
 	const tb = trips.filter((t) => t.startedAt >= b0 && t.startedAt < w0);
 	const bs = buildShare(rows, B[0], B[1]);
 	const ws = buildShare(rows, W[0], W[1]);
+	const thin = baselineThin(bs.hours);
 	return {
 		routine: { ...routineScore(rows, W, B), range: usualRange(rows, now) },
 		blocks: blockScores(rows, W, B, localHour),
-		trips: tripsVsUsual(tw, tb),
-		ends: tripEnds(tw, tb),
-		places: bs.hours >= MIN_HOURS_B ? usualPlaces(bs.share, ws.share) : null
+		trips: tripsVsUsual(tw, tb, thin),
+		ends: thin ? null : tripEnds(tw, tb),
+		thin,
+		places: !thin ? usualPlaces(bs.share, ws.share) : null
 	};
 }

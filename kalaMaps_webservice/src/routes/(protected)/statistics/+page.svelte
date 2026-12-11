@@ -88,13 +88,14 @@
 		blocks: (RoutineScore & { from: number; to: number; possible: number })[];
 		trips: {
 			countW: number;
-			usualPerWeek: number;
+			usualPerWeek: number | null;
 			medianKmW: number | null;
 			medianKmB: number | null;
 			binsW: number[];
-			binsB: number[];
+			binsB: number[] | null;
 		};
-		ends: { known: number; endsKnown: number; tripsW: number; top: number[] };
+		ends: { known: number; endsKnown: number; tripsW: number; top: number[] } | null;
+		thin: boolean;
 		places: { size: number; visited: number; top: number[] } | null;
 	}
 	interface Detail {
@@ -857,32 +858,48 @@
 							</div>
 							<div class="explore-row">
 								<b>{rt.trips.countW}</b>
-								<span class="cmp">{rt.trips.usualPerWeek.toFixed(1)} usual</span>
+								{#if rt.trips.usualPerWeek !== null}
+									<span class="cmp">{rt.trips.usualPerWeek.toFixed(1)} usual</span>
+								{:else}
+									<span class="cmp">no usual yet</span>
+								{/if}
 							</div>
 							<div class="kv two">
 								<span>median</span>
-								<b>{kmText(rt.trips.medianKmW)} <small>vs {kmText(rt.trips.medianKmB)}</small></b>
+								<b
+									>{kmText(rt.trips.medianKmW)}
+									{#if rt.trips.binsB}<small>vs {kmText(rt.trips.medianKmB)}</small>{/if}</b
+								>
 							</div>
 							<div class="kv bins">
+								<span></span>
+								<b class="hd">7 d</b>
+								{#if rt.trips.binsB}<small>usual / wk</small>{/if}
 								{#each LENGTH_LABELS as l, i (l)}
 									<span>{l} km</span>
 									<b>{rt.trips.binsW[i]}</b>
-									<small>{rt.trips.binsB[i].toFixed(1)}</small>
+									{#if rt.trips.binsB}<small>{rt.trips.binsB[i].toFixed(1)}</small>{/if}
 								{/each}
 							</div>
 						</section>
 						<section class="card">
 							<div class="card-head">
 								<h3>trip ends</h3>
-								<span class="muted">{rt.ends.known} known places</span>
+								{#if rt.ends}<span class="muted">{rt.ends.known} known places</span>{/if}
 							</div>
-							<div class="explore-row">
-								<b>{rt.ends.endsKnown} / {rt.ends.tripsW}</b>
-								<span class="cmp">ended at a known place</span>
-							</div>
-							{#if rt.ends.top.length}
-								<div class="kv two">
-									<span>top places</span><b>{rt.ends.top.join(' · ')}</b>
+							{#if rt.ends}
+								<div class="explore-row">
+									<b>{rt.ends.endsKnown} / {rt.ends.tripsW}</b>
+									<span class="cmp">ended at a known place</span>
+								</div>
+								{#if rt.ends.top.length}
+									<div class="kv two">
+										<span>top places · ends per place</span><b>{rt.ends.top.join(' · ')}</b>
+									</div>
+								{/if}
+							{:else}
+								<div class="explore-row">
+									<b>—</b><span class="cmp">no usual places yet</span>
 								</div>
 							{/if}
 						</section>
@@ -1475,6 +1492,10 @@
 	}
 	.kv.bins {
 		margin-top: 6px;
+	}
+	.kv b.hd {
+		color: #9e9e9e;
+		font-weight: normal;
 	}
 	.cmp {
 		color: #9e9e9e;
