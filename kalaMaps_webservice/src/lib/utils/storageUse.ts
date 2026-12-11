@@ -116,3 +116,64 @@ export function diskUse(blocks: number, bfree: number, bavail: number, bsize: nu
 		usedPct: denom > 0 ? Math.round((usedBytes / denom) * 1000) / 10 : 0
 	};
 }
+
+export type SegmentKey = 'positions' | 'pruned' | 'h3' | 'rest';
+
+export interface StorageSegment {
+	key: SegmentKey;
+	label: string;
+	bytes: number;
+	/** Share of the database, one decimal. Largest-remainder rounded, so the four add to 100.0. */
+	pct: number;
+}
+
+export interface StorageSummary {
+	segments: StorageSegment[];
+	totalBytes: number;
+	/** Part of "rest" in core tables (loader state, h3 todo, users, ...) and in everything else. */
+	restCoreBytes: number;
+	restOtherBytes: number;
+}
+
+/**
+ * The four-way split of the database for the Summary bar, from the grouped catalog rows.
+ * H3 = core tables named km_h3_*; non-core variants (km_h3_*_bu, ...) are
+ * "rest", so the bar follows what the services actually own. Percentages use the largest
+ * remainder method on tenths, so they add to exactly 100.0.
+ */
+export function summariseStorage(g: StorageGroups): StorageSummary {
+	const sum = (l: TableSize[]) => l.reduce((s, t) => s + t.totalBytes, 0);
+	const one = (n: string) => g.core.find((t) => t.name === n)?.totalBytes ?? 0;
+	const positions = one('km_positions');
+	const pruned = one('km_pruned');
+	const h3 = sum(g.core.filter((t) => t.name.startsWith('km_h3_')));
+	const restCoreBytes = g.coreBytes - positions - pruned - h3;
+	const restOtherBytes = g.otherBytes;
+	const totalBytes = g.coreBytes + g.otherBytes;
+	const raw: [SegmentKey, string, number][] = [
+		['positions', 'km_positions', positions],
+		['pruned', 'km_pruned', pruned],
+		['h3', 'H3', h3],
+		['rest', 'rest', restCoreBytes + restOtherBytes]
+	];
+	const tenths = raw.map(([, , b]) => (totalBytes > 0 ? (b / totalBytes) * 1000 : 0));
+	const floors = tenths.map(Math.floor);
+	let left = totalBytes > 0 ? 1000 - floors.reduce((a, b) => a + b, 0) : 0;
+	const order = tenths
+		.map((v, i) => ({ i, f: v - Math.floor(v) }))
+		.sort((a, b) => b.f - a.f || a.i - b.i);
+	for (const { i } of order) {
+		if (left <= 0) break;
+		floors[i]++;
+		left--;
+	}
+	return {
+		segments: raw.map(([key, label, bytes], i) => ({ key, label, bytes, pct: floors[i] / 10 })),
+		totalBytes,
+		restCoreBytes,
+		restOtherBytes
+	};
+}
+
+/** Gigabytes with one decimal, for the Summary legend. */
+export const formatGB = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
