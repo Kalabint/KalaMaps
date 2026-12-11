@@ -102,9 +102,7 @@
 	function updateApiData() {
 		const liveData = get(LiveData);
 		const followDeviceId = get(followDevice);
-		const latestPosition = Object.values(liveData.positions || {}).find(
-			(pos) => pos.deviceId === followDeviceId
-		);
+		const latestPosition = followDeviceId ? liveData.positions?.[followDeviceId] : undefined;
 		if (!latestPosition) return;
 		const { latitude: lat, longitude: lon, course, speed } = latestPosition || {};
 		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
@@ -120,9 +118,7 @@
 		lastPlotUpdate = now;
 		const liveData = get(LiveData);
 		const followDeviceId = get(followDevice);
-		const latestPosition = Object.values(liveData.positions || {}).find(
-			(pos) => pos.deviceId === followDeviceId
-		);
+		const latestPosition = followDeviceId ? liveData.positions?.[followDeviceId] : undefined;
 		if (!latestPosition) return;
 		const { speed } = latestPosition || {};
 		if (speed === undefined) return;

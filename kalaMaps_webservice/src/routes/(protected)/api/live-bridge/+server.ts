@@ -7,6 +7,7 @@ import {
 	fetchTraccarWindow
 } from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { deviceRefKey } from '$lib/deviceRef';
 import { bridgeWindow } from '$lib/shared/liveTrail';
 
 /**
@@ -36,6 +37,8 @@ import { bridgeWindow } from '$lib/shared/liveTrail';
  */
 interface BridgePosition {
 	deviceId: number;
+	/** the upstream's server id: a device id alone is unique only within one server */
+	serverId: string;
 	latitude: number;
 	longitude: number;
 	fixTime: string;
@@ -61,9 +64,13 @@ export async function GET(event: RequestEvent) {
 	const allowed = await allowedDeviceIds(target.serverId, user.id, user.isAdmin);
 	// The live markers' icons: one /devices read, the viewer's devices only.
 	const categories = Object.fromEntries(
-		Object.entries(await fetchTraccarCategories(target)).filter(
-			([id]) => allowed === null || allowed.has(Number(id))
-		)
+		Object.entries(await fetchTraccarCategories(target))
+			.filter(([id]) => allowed === null || allowed.has(Number(id)))
+			// keyed by deviceRefKey, like every live-layer store
+			.map(([id, category]) => [
+				deviceRefKey({ serverId: target.serverId, deviceId: Number(id) }),
+				category
+			])
 	);
 	const r = await kmQuery<{ device_id: string }>(
 		`SELECT device_id FROM km_devices
@@ -81,6 +88,7 @@ export async function GET(event: RequestEvent) {
 	const positions: BridgePosition[] = raw
 		.map((p) => ({
 			deviceId: p.deviceId,
+			serverId: target.serverId,
 			latitude: p.latitude,
 			longitude: p.longitude,
 			fixTime: p.fixTime,

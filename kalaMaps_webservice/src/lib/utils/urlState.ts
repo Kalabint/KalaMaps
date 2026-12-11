@@ -117,17 +117,21 @@ export function linkedTrip(
 }
 
 /**
- * The device a live page follows on arrival: the URL's (linkedTrip), when it is
- * on the live server. The follow is that server's bare device id, and ids
- * collide across servers, so a device of another server names nobody here.
+ * The device a live page follows on arrival: the URL's (linkedTrip), as its
+ * deviceRefKey, when it is live: on the live Traccar upstream, or holding a live
+ * position of any server (`livePositions`, LiveData.positions). Anything else
+ * names nobody here.
  */
 export function linkedFollow(
 	url: URL | undefined,
 	devices: readonly { serverId: string; id: number }[],
-	liveServerId: string
-): number | null {
+	liveServerId: string,
+	livePositions: Readonly<Record<string, unknown>> = {}
+): string | null {
 	const device = linkedTrip(url, devices)?.device;
-	return device && device.serverId === liveServerId ? device.deviceId : null;
+	if (!device) return null;
+	const key = deviceRefKey(device);
+	return device.serverId === liveServerId || key in livePositions ? key : null;
 }
 
 /** The row holding `at`, a linked window's midpoint (linkedTrip). */

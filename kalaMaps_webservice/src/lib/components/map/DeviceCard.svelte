@@ -16,8 +16,8 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { deviceInfo, liveServerId } from '$lib/stores/deviceInfo';
-	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceInfo } from '$lib/stores/deviceInfo';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
 	import { clampOffset } from '$lib/utils/cardPlacement';
@@ -59,21 +59,19 @@
 	let name = $derived.by(() => {
 		if (id === null) return '';
 		const listed = devices.find(
-			(d) => (d.deviceId ?? d.id) === id && ($liveServerId === null || d.serverId === $liveServerId)
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
 		);
-		return listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${id}`;
+		return (
+			listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
+		);
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
 	let rows = $derived(
 		buildCardRows(parsePositionItems(prefs.positionItems), { position, info, now })
 	);
-	// The follow is the live server's bare id; the pages take a device as server:id.
-	let ref = $derived(
-		id !== null && $liveServerId !== null
-			? deviceRefKey({ serverId: $liveServerId, deviceId: id })
-			: null
-	);
+	// The follow is already a deviceRefKey, the form the pages take as ?device=.
+	let ref = $derived(id);
 	let actions = $derived([
 		...(ref
 			? [

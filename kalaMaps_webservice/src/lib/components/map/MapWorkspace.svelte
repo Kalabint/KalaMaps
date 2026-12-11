@@ -101,7 +101,7 @@
 	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
-	import { liveServerId, loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import {
 		routingMode,
@@ -358,15 +358,12 @@
 
 	// deviceData names the devices this surface was given: the live layer skips ids
 	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
-	// Keyed by bare Traccar id, which collides across servers, so once the live
-	// server is known only its devices are taken; the live plane is that one server.
+	// Keyed by deviceRefKey: a device shows once it has live data, whatever its server.
 	$effect(() => {
-		const names: Record<number, TraccarDevice> = {};
-		const live = $liveServerId;
+		const names: Record<string, TraccarDevice> = {};
 		for (const d of devices) {
-			if (live !== null && d.serverId !== live) continue;
 			const id = (d.id ?? d.deviceId) as number;
-			names[id] = { id, name: d.name };
+			names[deviceRefKey({ serverId: d.serverId, deviceId: id })] = { id, name: d.name };
 		}
 		deviceData.set(names);
 	});

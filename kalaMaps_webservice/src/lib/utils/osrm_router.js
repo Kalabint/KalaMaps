@@ -43,10 +43,10 @@ export function handleMapClick(info, _event) {
 	const isRouting = get(routingMode);
 	if (!isRouting) return;
 
-	const followedDeviceId = get(followDevice);
+	const followedKey = get(followDevice);
 	const $LiveData = get(LiveData);
 
-	const followedPos = followedDeviceId !== null ? $LiveData.positions[followedDeviceId] : null;
+	const followedPos = followedKey !== null ? $LiveData.positions[followedKey] : null;
 	if (followedPos?.latitude != null) {
 		/** @type {[number, number]} */
 		const start = [followedPos.longitude, followedPos.latitude];

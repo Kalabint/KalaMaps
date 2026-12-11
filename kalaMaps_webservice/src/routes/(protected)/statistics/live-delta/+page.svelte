@@ -19,6 +19,7 @@
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
 	import { linkedFollow } from '$lib/utils/urlState';
 	import { LiveData, followDevice } from '$lib/stores/shared';
+	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
 	import { mergeByTime } from '$lib/utils/flybyCorridor';
@@ -126,11 +127,12 @@
 		}
 	});
 
-	/** The followed device's row: the live server's when known (ids collide across servers). */
-	$: followed = followedRow(data.authorizedDevices, $followDevice, $liveServerId);
+	/** The followed device's row: the one whose own (server, id) is the follow. */
+	$: followed = followedRow(data.authorizedDevices, $followDevice);
 	$: liveLabel =
 		$followDevice !== null
-			? (followedName(followed, $followDevice, $LiveData.devices) ?? `Device ${$followDevice}`)
+			? (followedName(followed, $followDevice, $LiveData.devices) ??
+				`Device ${parseDeviceRefKey($followDevice)?.deviceId ?? $followDevice}`)
 			: null;
 
 	// ── Derived: cells, the drive so far, now, ahead ───────────────────────────
@@ -469,8 +471,8 @@
 		return liveServerId.subscribe((live) => {
 			if (decided || live === null) return;
 			decided = true;
-			const id = linkedFollow(url, data.authorizedDevices ?? [], live);
-			if (id !== null && get(followDevice) === null) followDevice.set(id);
+			const key = linkedFollow(url, data.authorizedDevices ?? [], live, get(LiveData).positions);
+			if (key !== null && get(followDevice) === null) followDevice.set(key);
 		});
 	});
 	onDestroy(() => {

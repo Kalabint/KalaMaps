@@ -381,12 +381,12 @@ const LIVE_DRIVES = [
 
 /**
  * A recorded drive's raw fixes from km_positions, oldest first, shaped as the
- * relay sends them (speed in knots). Bounded by device and fixtime, as every read
+ * relay sends them (speed in knots), each with its serverId: feedLive tags the frame with it, as the relay does. Bounded by device and fixtime, as every read
  * of the archive is. `from`/`to` are ISO strings in UTC.
  */
 function recordedDrive(serverId, deviceId, from, to) {
 	const q =
-		"SELECT json_agg(json_build_object('id', id, 'deviceId', deviceid, 'latitude', lat, " +
+		"SELECT json_agg(json_build_object('id', id, 'serverId', server_id, 'deviceId', deviceid, 'latitude', lat, " +
 		"'longitude', lon, 'altitude', altitude, 'speed', speed, 'course', course, 'fixTime', " +
 		`to_char(fixtime, 'YYYY-MM-DD\\"T\\"HH24:MI:SS.MS\\"Z\\"')) ORDER BY fixtime) ` +
 		`FROM km_positions WHERE server_id = '${serverId}' AND deviceid = ${Number(deviceId)} ` +
@@ -405,7 +405,7 @@ async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) 
 	for (let i = 0; i < fixes.length; i++) {
 		const t = Date.parse(fixes[i].fixTime);
 		if (t - t0 > untilMs) break;
-		const open = await page.evaluate((p) => window.__liveFeed({ positions: [p] }), fixes[i]);
+		const open = await page.evaluate((p) => window.__liveFeed({ serverId: p.serverId, positions: [p] }), fixes[i]);
 		if (!open) throw new Error('no relay socket open to feed');
 		fed++;
 		const next = fixes[i + 1] ? Date.parse(fixes[i + 1].fixTime) : t;

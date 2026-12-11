@@ -10,24 +10,26 @@ const DEVICES = [
 ];
 
 describe('followedRow / followedName', () => {
-	it('picks the live server device when ids collide', () => {
-		expect(followedRow(DEVICES, 1, 20)?.name).toBe('Live server');
-		expect(followedRow(DEVICES, 1, 10)?.name).toBe('Other server');
-	});
-	it('takes the first row while the live server is unknown', () => {
-		expect(followedRow(DEVICES, 1, null)?.name).toBe('Other server');
+	it('picks the row of the followed ref when ids collide', () => {
+		expect(followedRow(DEVICES, '20:1')?.name).toBe('Live server');
+		expect(followedRow(DEVICES, '10:1')?.name).toBe('Other server');
 	});
 	it('is null for no device, an unknown id or a server without it', () => {
-		expect(followedRow(DEVICES, null, 20)).toBeNull();
-		expect(followedRow(DEVICES, 9, 20)).toBeNull();
-		expect(followedRow(DEVICES, 2, 10)).toBeNull();
-		expect(followedRow(undefined, 1, 20)).toBeNull();
+		expect(followedRow(DEVICES, null)).toBeNull();
+		expect(followedRow(DEVICES, '20:9')).toBeNull();
+		expect(followedRow(DEVICES, '10:2')).toBeNull();
+		expect(followedRow(undefined, '20:1')).toBeNull();
 	});
 	it('names from the row, then the live frame, else null', () => {
-		expect(followedName(DEVICES[1], 1, { 1: { name: 'Frame' } })).toBe('Live server');
-		expect(followedName(null, 1, { 1: { name: 'Frame' } })).toBe('Frame');
-		expect(followedName(null, 1, {})).toBeNull();
+		expect(followedName(DEVICES[1], '20:1', { '20:1': { name: 'Frame' } })).toBe('Live server');
+		expect(followedName(null, '20:1', { '20:1': { name: 'Frame' } })).toBe('Frame');
+		expect(followedName(null, '20:1', {})).toBeNull();
 		expect(followedName(DEVICES[1], null, {})).toBeNull();
+	});
+	it('keeps the same id on two servers apart in the live frame names', () => {
+		const frames = { '10:1': { name: 'A frame' }, '20:1': { name: 'B frame' } };
+		expect(followedName(null, '10:1', frames)).toBe('A frame');
+		expect(followedName(null, '20:1', frames)).toBe('B frame');
 	});
 });
 
@@ -35,9 +37,11 @@ function fakeFly() {
 	return { reset: vi.fn(), seed: vi.fn(), tick: vi.fn() };
 }
 const asFly = (f: ReturnType<typeof fakeFly>) => f as unknown as FlyByEngine;
-const pos = (deviceId: number, t = 1) => ({ deviceId, fixTime: t }) as never;
-const fix = (deviceId: number, t: number) => ({ deviceId, t, lon: 8, lat: 47 }) as never;
-function live(positions: Record<number, unknown>) {
+const SRV = 's';
+const pos = (deviceId: number, t = 1) => ({ deviceId, serverId: SRV, fixTime: t }) as never;
+const fix = (deviceId: number, t: number, serverId = SRV) =>
+	({ deviceId, serverId, t, lon: 8, lat: 47 }) as never;
+function live(positions: Record<string, unknown>) {
 	LiveData.set({ devices: {}, positions, events: [] } as never);
 }
 
@@ -51,17 +55,17 @@ describe('createLiveFeed', () => {
 	it('feeds nothing and calls nothing before start()', () => {
 		const fly = fakeFly();
 		const onDeviceChange = vi.fn();
-		followDevice.set(5);
+		followDevice.set('s:5');
 		liveBridge.set({ seq: 1, positions: [fix(5, 1)] });
-		live({ 5: pos(5) });
+		live({ 's:5': pos(5) });
 		const feed = createLiveFeed(asFly(fly), { onDeviceChange });
-		followDevice.set(6);
+		followDevice.set('s:6');
 		expect(fly.reset).not.toHaveBeenCalled();
 		expect(fly.seed).not.toHaveBeenCalled();
 		expect(fly.tick).not.toHaveBeenCalled();
 		expect(onDeviceChange).not.toHaveBeenCalled();
 		const stop = feed.start();
-		expect(onDeviceChange).toHaveBeenCalledWith(6);
+		expect(onDeviceChange).toHaveBeenCalledWith('s:6');
 		stop();
 	});
 
@@ -72,10 +76,10 @@ describe('createLiveFeed', () => {
 		const stop = feed.start();
 		fly.reset.mockClear();
 		onDeviceChange.mockClear();
-		followDevice.set(5);
+		followDevice.set('s:5');
 		expect(fly.reset).toHaveBeenCalledTimes(1);
-		expect(onDeviceChange).toHaveBeenCalledWith(5);
-		live({ 5: pos(5), 6: pos(6) });
+		expect(onDeviceChange).toHaveBeenCalledWith('s:5');
+		live({ 's:5': pos(5), 's:6': pos(6) });
 		expect(fly.tick).toHaveBeenLastCalledWith(pos(5));
 		stop();
 	});
@@ -84,12 +88,12 @@ describe('createLiveFeed', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly));
 		const stop = feed.start();
-		followDevice.set(5);
+		followDevice.set('s:5');
 		liveBridge.set({ seq: 1, positions: [fix(5, 1), fix(6, 2), fix(5, 3)] });
 		expect(fly.seed).toHaveBeenCalledTimes(1);
 		expect(fly.seed).toHaveBeenLastCalledWith([fix(5, 1), fix(5, 3)]);
-		live({ 5: pos(5) });
-		live({ 5: pos(5, 2) });
+		live({ 's:5': pos(5) });
+		live({ 's:5': pos(5, 2) });
 		expect(fly.seed).toHaveBeenCalledTimes(1);
 		liveBridge.set({ seq: 2, positions: [fix(5, 4)] });
 		expect(fly.seed).toHaveBeenCalledTimes(2);
@@ -102,7 +106,7 @@ describe('createLiveFeed', () => {
 		const feed = createLiveFeed(asFly(fly));
 		const stop = feed.start();
 		expect(fly.seed).not.toHaveBeenCalled();
-		followDevice.set(5);
+		followDevice.set('s:5');
 		expect(fly.seed).toHaveBeenCalledTimes(1);
 		stop();
 	});
@@ -111,8 +115,8 @@ describe('createLiveFeed', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly), { enabled: false });
 		const stop = feed.start();
-		followDevice.set(5);
-		live({ 5: pos(5) });
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
 		expect(fly.reset).not.toHaveBeenCalled();
 		expect(fly.tick).not.toHaveBeenCalled();
 		feed.setEnabled(true);
@@ -122,7 +126,7 @@ describe('createLiveFeed', () => {
 		feed.setEnabled(true);
 		expect(fly.reset).toHaveBeenCalledTimes(1);
 		feed.setEnabled(false);
-		followDevice.set(7);
+		followDevice.set('s:7');
 		expect(fly.reset).toHaveBeenCalledTimes(1);
 		feed.setEnabled(true);
 		expect(fly.reset).toHaveBeenCalledTimes(2);
@@ -133,15 +137,27 @@ describe('createLiveFeed', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly));
 		const stop = feed.start();
-		followDevice.set(5);
+		followDevice.set('s:5');
 		stop();
 		fly.reset.mockClear();
 		fly.tick.mockClear();
-		followDevice.set(6);
-		live({ 6: pos(6) });
+		followDevice.set('s:6');
+		live({ 's:6': pos(6) });
 		liveBridge.set({ seq: 9, positions: [fix(6, 1)] });
 		expect(fly.reset).not.toHaveBeenCalled();
 		expect(fly.tick).not.toHaveBeenCalled();
 		expect(fly.seed).not.toHaveBeenCalledWith([fix(6, 1)]);
+	});
+
+	it('seeds and ticks only the followed server\'s device when two servers share an id', () => {
+		const fly = fakeFly();
+		const stop = createLiveFeed(asFly(fly)).start();
+		followDevice.set('t:5');
+		liveBridge.set({ seq: 1, positions: [fix(5, 1, 's'), fix(5, 2, 't'), fix(5, 3, 's')] });
+		expect(fly.seed).toHaveBeenLastCalledWith([fix(5, 2, 't')]);
+		const other = { deviceId: 5, serverId: 't', fixTime: 9 } as never;
+		live({ 's:5': pos(5), 't:5': other });
+		expect(fly.tick).toHaveBeenLastCalledWith(other);
+		stop();
 	});
 });

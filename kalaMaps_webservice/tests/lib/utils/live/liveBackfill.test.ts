@@ -15,7 +15,7 @@ const { startLiveBackfill, OVERLAP_MS } = await import('$lib/utils/live/liveBack
 /** One answer per request, resolved by the test: the in-flight rule is under test. */
 interface Pending {
 	url: string;
-	answer: (positions: { deviceId: number; fixTime: string }[]) => Promise<void>;
+	answer: (positions: { deviceId: number; serverId?: string; fixTime: string }[]) => Promise<void>;
 	fail: () => Promise<void>;
 }
 let requests: Pending[] = [];
@@ -36,7 +36,7 @@ function stubFetch() {
 						answer: async (positions) => {
 							resolve(
 								new Response(
-									JSON.stringify({ positions, categories: { [positions[0]?.deviceId ?? 0]: 'car' } })
+									JSON.stringify({ positions, categories: { [`s:${positions[0]?.deviceId ?? 0}`]: 'car' } })
 								)
 							);
 							await flush();
@@ -65,8 +65,8 @@ function hold(...fixes: [deviceId: number, t: number][]) {
 		devices: {},
 		positions: Object.fromEntries(
 			fixes.map(([deviceId, t]) => [
-				deviceId,
-				{ id: t, deviceId, longitude: 8, latitude: 47, fixTime: iso(t) }
+				`s:${deviceId}`,
+				{ id: t, deviceId, serverId: 's', longitude: 8, latitude: 47, fixTime: iso(t) }
 			])
 		),
 		events: []
@@ -101,10 +101,10 @@ describe('startLiveBackfill', () => {
 		const before = get(LiveData);
 		stop = startLiveBackfill();
 		expect(requests.map((r) => r.url)).toEqual(['/api/live-bridge']);
-		const batch = [{ deviceId: 1, fixTime: iso(T - 5000) }];
+		const batch = [{ deviceId: 1, serverId: 's', fixTime: iso(T - 5000) }];
 		await requests[0].answer(batch);
 		expect(get(liveBridge)).toEqual({ seq: 1, positions: batch });
-		expect(get(deviceCategories)).toEqual({ 1: 'car' });
+		expect(get(deviceCategories)).toEqual({ 's:1': 'car' });
 		expect(seedTrail).toHaveBeenCalledWith(batch);
 		expect(get(LiveData)).toBe(before);
 	});

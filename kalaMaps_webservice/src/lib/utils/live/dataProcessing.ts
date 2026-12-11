@@ -2,6 +2,7 @@ import { LiveData, deviceData } from '$lib/stores/shared';
 import { get } from 'svelte/store';
 import { scatterplot_data, iconLayer_data, type IconEntry } from '$lib/stores/shared';
 import { LIVE_TRAIL_MAX_AGE_MS as MAX_TRAIL_AGE_MS } from '$lib/shared/liveTrail';
+import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 
 // Entrypoint for the data processing script.
 // Camera follow for the live page is driven by a buffered playback tick in
@@ -35,16 +36,16 @@ function toTrailPoint(p: { longitude: number; latitude: number; fixTime?: string
 const PRUNE_INTERVAL_MS = 30_000;
 let _lastPrune = 0;
 
-// Fix times on the trail per device, epoch ms. A bridge batch overlaps what the
+// Fix times on the trail per device (deviceRefKey), epoch ms. A bridge batch overlaps what the
 // socket or an earlier batch already put on the trail; only fixes not in here
 // append. Pruned with the trail.
-const _onTrail = new Map<number, Set<number>>();
+const _onTrail = new Map<string, Set<number>>();
 
 /** Record a device's fix as on the trail; false when it already was. */
-function markOnTrail(deviceId: number, fixTime: string): boolean {
+function markOnTrail(deviceKey: string, fixTime: string): boolean {
 	const t = Date.parse(fixTime);
-	let seen = _onTrail.get(deviceId);
-	if (!seen) _onTrail.set(deviceId, (seen = new Set()));
+	let seen = _onTrail.get(deviceKey);
+	if (!seen) _onTrail.set(deviceKey, (seen = new Set()));
 	if (seen.has(t)) return false;
 	seen.add(t);
 	return true;
@@ -88,14 +89,24 @@ function appendTrailPoints(newPoints: TrailPoint[]) {
 // LiveData tick used to re-append EVERY device's latest point, moved or not;
 // the trail grew by fleet-size per frame. Only changed fixes are looked at now.
 // Written by the socket path only: whether a fix is on the trail is _onTrail's.
-const _lastAppended: Record<number, string> = {};
+const _lastAppended: Record<string, string> = {};
 
 export function seedTrail(
-	positions: { deviceId?: number; longitude: number; latitude: number; fixTime?: string }[]
+	positions: {
+		deviceId?: number;
+		serverId?: string;
+		longitude: number;
+		latitude: number;
+		fixTime?: string;
+	}[]
 ): void {
 	if (!positions?.length) return;
 	const fresh = positions.filter(
-		(p) => p.deviceId == null || !p.fixTime || markOnTrail(p.deviceId, p.fixTime)
+		(p) =>
+			p.deviceId == null ||
+			!p.serverId ||
+			!p.fixTime ||
+			markOnTrail(deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }), p.fixTime)
 	);
 	if (fresh.length) appendTrailPoints(fresh.map(toTrailPoint));
 }
@@ -109,13 +120,13 @@ function updateScatterplotData() {
 
 	// Look only at devices whose fix changed since the last tick; append those a
 	// bridge batch has not already put on the trail.
-	const changed = Object.values(currentLiveData.positions).filter(
-		(p) => p.fixTime && _lastAppended[p.deviceId] !== p.fixTime
+	const changed = Object.entries(currentLiveData.positions).filter(
+		([key, p]) => p.fixTime && _lastAppended[key] !== p.fixTime
 	);
 	if (changed.length === 0) return;
-	for (const p of changed) _lastAppended[p.deviceId] = p.fixTime!;
-	const fresh = changed.filter((p) => markOnTrail(p.deviceId, p.fixTime!));
-	if (fresh.length) appendTrailPoints(fresh.map(toTrailPoint));
+	for (const [key, p] of changed) _lastAppended[key] = p.fixTime!;
+	const fresh = changed.filter(([key, p]) => markOnTrail(key, p.fixTime!));
+	if (fresh.length) appendTrailPoints(fresh.map(([, p]) => toTrailPoint(p)));
 }
 
 function extractLatLonPerDevice() {
@@ -124,7 +135,7 @@ function extractLatLonPerDevice() {
 
 	const processedData: Record<string, IconEntry> = Object.create(null);
 
-	Object.values(currentLiveData.positions || {}).forEach((position) => {
+	Object.entries(currentLiveData.positions || {}).forEach(([key, position]) => {
 		// Ensure position object and coordinates are valid before proceeding
 		if (
 			!position ||
@@ -135,31 +146,29 @@ function extractLatLonPerDevice() {
 			return; // Skip this iteration
 		}
 
-		const deviceId = position.deviceId;
-		const deviceIdStr = String(deviceId);
-
 		// deviceData is seeded from the map page's visible-device list, so a device
 		// hidden there (e.g. disabled + hideDisabledDevices) gets no live marker
 		// even if the relay still carries a cached position for it.
-		if (!currentDeviceData?.[deviceId]) return;
+		if (!currentDeviceData?.[key]) return;
 
 		const deviceEntry: IconEntry = {
 			coordinates: [position.longitude, position.latitude],
 			icon: 'marker',
 			size: 20,
 			color: [0, 128, 0, 255],
-			deviceId: deviceId,
+			deviceId: position.deviceId,
+			serverId: position.serverId ?? parseDeviceRefKey(key)?.serverId ?? '',
 			category: 'default',
 			name: undefined,
 			timestamp: position.fixTime
 		};
 
-		if (currentDeviceData?.[deviceId]?.name) {
-			deviceEntry.name = currentDeviceData[deviceId].name;
+		if (currentDeviceData?.[key]?.name) {
+			deviceEntry.name = currentDeviceData[key].name;
 		}
 
-		// Overwrite entry for the deviceId (always use the latest)
-		processedData[deviceIdStr] = deviceEntry;
+		// Overwrite entry for the device ref (always use the latest)
+		processedData[key] = deviceEntry;
 	});
 
 	const processedDataArray = Object.values(processedData);

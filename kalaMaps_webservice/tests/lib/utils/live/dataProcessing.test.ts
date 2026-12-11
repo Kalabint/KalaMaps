@@ -13,8 +13,12 @@ beforeEach(async () => {
 
 /** Fixes of one device, `s` seconds before the test's clock. */
 function fixesOf(deviceId: number, now: number, ...s: number[]) {
+	return fixesOn('srv', deviceId, now, ...s);
+}
+function fixesOn(serverId: string, deviceId: number, now: number, ...s: number[]) {
 	return s.map((ago) => ({
 		id: ago,
+		serverId,
 		deviceId,
 		longitude: 8 + ago * 1e-4,
 		latitude: 47,
@@ -46,10 +50,10 @@ describe('seedTrail', () => {
 		const now = Date.now();
 		const [a1, a2, a3] = fixesOf(1, now, 30, 20, 10);
 		dp.seedTrail([a1, a2]);
-		stores.LiveData.update((d) => ({ ...d, positions: { 1: a2 } }));
+		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a2 } }));
 		dp.processData();
 		expect(get(stores.scatterplot_data)).toHaveLength(2);
-		stores.LiveData.update((d) => ({ ...d, positions: { 1: a3 } }));
+		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a3 } }));
 		dp.processData();
 		expect(get(stores.scatterplot_data)).toHaveLength(3);
 		dp.seedTrail([a2, a3]);
@@ -59,7 +63,7 @@ describe('seedTrail', () => {
 	it('a batch ending on an older fix does not make the socket re-append its newest', () => {
 		const now = Date.now();
 		const [old, a1, a2] = fixesOf(1, now, 60, 20, 10);
-		stores.LiveData.update((d) => ({ ...d, positions: { 1: a2 } }));
+		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a2 } }));
 		dp.seedTrail([a1, a2]);
 		dp.processData();
 		expect(get(stores.scatterplot_data)).toHaveLength(2);
@@ -68,5 +72,39 @@ describe('seedTrail', () => {
 		dp.processData();
 		dp.processData();
 		expect(get(stores.scatterplot_data)).toHaveLength(3);
+	});
+});
+
+describe('the same device id on two servers', () => {
+	it('keeps trail dedupe apart: a fix time on one server does not hide the other\'s', () => {
+		const now = Date.now();
+		const [a] = fixesOn('srv', 1, now, 30);
+		const [b] = fixesOn('osm', 1, now, 30);
+		dp.seedTrail([a]);
+		dp.seedTrail([b]);
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		dp.seedTrail([a, b]);
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+	});
+
+	it('makes one marker per ref, named from its own deviceData row, none without a row', () => {
+		const now = Date.now();
+		const [a] = fixesOn('srv', 1, now, 5);
+		const [b] = fixesOn('osm', 1, now, 5);
+		stores.LiveData.set({
+			devices: {},
+			positions: { 'srv:1': a, 'osm:1': b },
+			events: []
+		} as never);
+		stores.deviceData.set({ 'srv:1': { id: 1, name: 'Traccar one' }, 'osm:1': { id: 1, name: 'Phone one' } });
+		dp.processData();
+		const icons = get(stores.iconLayer_data);
+		expect(icons.map((i) => [i.serverId, i.deviceId, i.name]).sort()).toEqual([
+			['osm', 1, 'Phone one'],
+			['srv', 1, 'Traccar one']
+		]);
+		stores.deviceData.set({ 'osm:1': { id: 1, name: 'Phone one' } });
+		dp.processData();
+		expect(get(stores.iconLayer_data).map((i) => i.serverId)).toEqual(['osm']);
 	});
 });

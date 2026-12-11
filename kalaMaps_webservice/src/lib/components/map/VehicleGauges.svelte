@@ -180,9 +180,7 @@
 			applyRpm(rpmShouldDisplay, Boolean(ignition), rpm);
 		} else if (followDeviceValue && liveDataValue) {
 			// Live tracking mode: read from stores
-			const latestPosition = Object.values(liveDataValue.positions || {}).find(
-				(pos) => pos.deviceId === followDeviceValue
-			);
+			const latestPosition = liveDataValue.positions?.[followDeviceValue];
 
 			if (latestPosition) {
 				const speedKmH = Math.round((latestPosition.speed || 0) * KNOTS_TO_KMH);

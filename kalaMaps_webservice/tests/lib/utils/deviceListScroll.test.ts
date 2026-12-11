@@ -8,14 +8,13 @@ const devs = [
 ];
 
 describe('followedRowKey', () => {
-	it('disambiguates a colliding id by the live server', () => {
-		expect(followedRowKey(devs, 1, 'b')).toBe('b:1');
-		expect(followedRowKey(devs, 1, 'a')).toBe('a:1');
-		expect(followedRowKey(devs, 1, null)).toBe('a:1');
+	it('names the row of the followed ref when ids collide', () => {
+		expect(followedRowKey(devs, 'b:1')).toBe('b:1');
+		expect(followedRowKey(devs, 'a:1')).toBe('a:1');
 	});
 	it('is null with no follow or no such device', () => {
-		expect(followedRowKey(devs, null, 'a')).toBeNull();
-		expect(followedRowKey(devs, 2, 'a')).toBeNull();
+		expect(followedRowKey(devs, null)).toBeNull();
+		expect(followedRowKey(devs, 'a:2')).toBeNull();
 	});
 });
 

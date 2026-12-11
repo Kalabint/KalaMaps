@@ -293,12 +293,12 @@
 	const dayTrips = $derived((detail?.trips ?? []).filter((t) => t.day === selDay));
 
 	// Live: the tail from the last pruned row, then every relay fix for the
-	// selected device. The relay feed is keyed by device id only (one Traccar
-	// source), so the server is not checked.
+	// selected device. LiveData is keyed by deviceRefKey, so the selected
+	// (server, device) reads its own entry.
 	let liveFixes = $state<LiveFix[]>([]);
 	$effect(() => {
 		const ref = selected ? parseDeviceRefKey(selected) : null;
-		const p = ref ? $LiveData.positions?.[ref.deviceId] : undefined;
+		const p = ref ? $LiveData.positions?.[deviceRefKey(ref)] : undefined;
 		const t = p?.fixTime ? Date.parse(p.fixTime) : NaN;
 		if (!p || !Number.isFinite(t) || devLoading) return;
 		const last = untrack(() => liveFixes[liveFixes.length - 1]?.t ?? devRow?.lastFixMs ?? 0);

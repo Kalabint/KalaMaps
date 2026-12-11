@@ -80,7 +80,7 @@ export function startLiveBackfill(): () => void {
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
 			const body = (await res.json()) as {
 				positions?: BridgeFix[];
-				categories?: Record<number, string>;
+				categories?: Record<string, string>;
 			};
 			const positions = body.positions ?? [];
 			liveBridge.set({ seq: get(liveBridge).seq + 1, positions });
