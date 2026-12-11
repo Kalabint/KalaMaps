@@ -10,7 +10,32 @@
 		parseLatLon
 	} from '$lib/utils/mapCentre';
 
+	import { onMount } from 'svelte';
+	import { formatBytes, type StorageUse } from '$lib/utils/storageUse';
+
 	export let data;
+
+	// Admin-only storage use, fetched client-side so the page does not wait on the
+	// catalog query; the refresh button re-reads it.
+	let storage: StorageUse | null = null;
+	let storageError = '';
+	let storageBusy = false;
+	async function loadStorage() {
+		storageBusy = true;
+		try {
+			const r = await fetch('/api/storage');
+			if (!r.ok) throw new Error(`HTTP ${r.status}`);
+			storage = await r.json();
+			storageError = '';
+		} catch (e) {
+			storageError = `Could not read storage use: ${(e as Error).message}`;
+		}
+		storageBusy = false;
+	}
+	onMount(() => {
+		if (data.isAdmin) loadStorage();
+	});
+	const rowsText = (n: number | null) => (n === null ? '—' : Math.round(n).toLocaleString('en-CH'));
 
 	// Live telemetry is not server-rendered: the pipeline panel polls it and hands
 	// its status up, for the worker count and the table list below.
@@ -209,6 +234,90 @@
 					</div>
 				</div>
 			{/each}
+		</div>
+	{/if}
+
+	<!-- Storage (admin-only) -->
+	{#if data.isAdmin}
+		<div class="blk" data-testid="storage-use">
+			<div class="blk-head">
+				<div class="lhs">
+					<h4>Storage</h4>
+					<span class="src">pg_class · sizes, rows are planner estimates</span>
+				</div>
+				<span class="rhs">
+					<button class="revert" disabled={storageBusy} on:click={loadStorage}>refresh</button>
+				</span>
+			</div>
+			{#if storageError}
+				<div class="notice warn">
+					<span class="material-icons">error_outline</span><span>{storageError}</span>
+				</div>
+			{:else if !storage}
+				<div class="stub">Loading…</div>
+			{:else}
+				<p class="ch-sub" style="margin-bottom:12px">
+					Database {formatBytes(storage.dbBytes)} · core tables {formatBytes(storage.coreBytes)}
+					{#if storage.disk}
+						<br />Host disk (as seen by the webservice container): {formatBytes(
+							storage.disk.sizeBytes
+						)} · used {formatBytes(storage.disk.usedBytes)} ({storage.disk.usedPct}%) · free {formatBytes(
+							storage.disk.freeBytes
+						)}
+					{/if}
+				</p>
+				<div class="tscroll">
+					<table class="dtable">
+						<thead>
+							<tr
+								><th>Core table</th><th class="num">Total</th><th class="num">Table</th><th
+									class="num">Indexes</th
+								><th class="num">Rows (est.)</th></tr
+							>
+						</thead>
+						<tbody>
+							{#each storage.core as t (t.name)}
+								<tr>
+									<td class="mono">{t.name}</td>
+									<td class="num">{formatBytes(t.totalBytes)}</td>
+									<td class="num">{formatBytes(t.tableBytes)}</td>
+									<td class="num">{formatBytes(t.indexBytes)}</td>
+									<td class="num">{rowsText(t.rowsEst)}</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				{#if storage.other.length}
+					<details style="margin-top:12px">
+						<summary>
+							Other tables: {storage.other.length} · {formatBytes(storage.otherBytes)}
+						</summary>
+						<div class="tscroll">
+							<table class="dtable">
+								<thead>
+									<tr
+										><th>Table</th><th class="num">Total</th><th class="num">Table</th><th
+											class="num">Indexes</th
+										><th class="num">Rows (est.)</th></tr
+									>
+								</thead>
+								<tbody>
+									{#each storage.other as t (t.name)}
+										<tr>
+											<td class="mono">{t.name}</td>
+											<td class="num">{formatBytes(t.totalBytes)}</td>
+											<td class="num">{formatBytes(t.tableBytes)}</td>
+											<td class="num">{formatBytes(t.indexBytes)}</td>
+											<td class="num">{rowsText(t.rowsEst)}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					</details>
+				{/if}
+			{/if}
 		</div>
 	{/if}
 
