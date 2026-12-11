@@ -202,6 +202,12 @@ export function rateLimit(
 	return 0;
 }
 
+/** Read-only look at a rateLimit counter: seconds until its window ends once `max` is reached, else 0. */
+export function rateWait(scope: string, ip: string, max: number, now = Date.now()): number {
+	const e = entry(`rate:${scope}:${ip}`, now);
+	return e && e.count >= max ? Math.ceil((e.expires - now) / 1000) : 0;
+}
+
 /** Entries held per map, for tests. */
 export function _sizesForTests() {
 	return { failures: failures.size, counters: counters.size };

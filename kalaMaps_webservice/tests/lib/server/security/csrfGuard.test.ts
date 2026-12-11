@@ -6,11 +6,12 @@ function ev(
 	{
 		method = 'POST',
 		peer = '192.168.1.5',
-		typeless = false
-	}: { method?: string; peer?: string; typeless?: boolean } = {}
+		typeless = false,
+		path = '/?/login'
+	}: { method?: string; peer?: string; typeless?: boolean; path?: string } = {}
 ) {
 	return {
-		request: new Request('http://192.0.2.10:27155/?/login', {
+		request: new Request('http://192.0.2.10:27155' + path, {
 			method,
 			headers,
 			// a string body makes Request label itself text/plain; bytes leave no Content-Type
@@ -131,5 +132,20 @@ describe('isCrossSiteForm, behind a trusted proxy', () => {
 				)
 			)
 		).toBe(false);
+	});
+});
+
+describe('isCrossSiteForm, /api/osmand', () => {
+	it('lets a phone app form or query post through without an Origin, on that path only', () => {
+		const h = { host: 'a:1', 'content-type': FORM };
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand' }))).toBe(false);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand?id=1&lat=1&lon=2' }))).toBe(false);
+		expect(isCrossSiteForm(ev({ host: 'a:1' }, { path: '/api/osmand', typeless: true }))).toBe(
+			false
+		);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand/' }))).toBe(false);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand//' }))).toBe(true);
+		expect(isCrossSiteForm(ev(h, { path: '/api/osmand2' }))).toBe(true);
+		expect(isCrossSiteForm(ev(h, { path: '/api/devices' }))).toBe(true);
 	});
 });

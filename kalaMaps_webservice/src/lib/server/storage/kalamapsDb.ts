@@ -431,16 +431,20 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 export async function kmTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
 	const pool = await getAppPool();
 	const client = await pool.connect();
+	let broken: Error | undefined;
 	try {
 		await client.query('BEGIN');
 		const result = await fn(client);
 		await client.query('COMMIT');
 		return result;
 	} catch (e) {
-		await client.query('ROLLBACK').catch(() => {});
+		// A failed ROLLBACK leaves the connection in an unknown state: destroy it.
+		await client.query('ROLLBACK').catch((r: Error) => {
+			broken = r;
+		});
 		throw e;
 	} finally {
-		client.release();
+		client.release(broken);
 	}
 }
 
@@ -537,6 +541,7 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 			.catch(() => {});
 	};
 	signal?.addEventListener('abort', cancel, { once: true });
+	let broken: Error | undefined;
 	try {
 		// One round trip: a simple query may carry several statements.
 		await client.query(
@@ -553,12 +558,15 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 		await client.query('COMMIT');
 		return r;
 	} catch (e) {
-		await client.query('ROLLBACK').catch(() => {});
+		// A failed ROLLBACK leaves the connection in an unknown state: destroy it.
+		await client.query('ROLLBACK').catch((r: Error) => {
+			broken = r;
+		});
 		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 		throw e;
 	} finally {
 		signal?.removeEventListener('abort', cancel);
-		client.release();
+		client.release(broken);
 	}
 }
 
