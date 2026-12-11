@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseStorageView } from '$lib/utils/storageView';
 import {
 	CORE_TABLES,
 	diskUse,
 	formatBytes,
+	formatGB,
 	groupTables,
+	summariseStorage,
 	type TableSizeRow
 } from '$lib/utils/storageUse';
 
@@ -77,5 +80,62 @@ describe.skipIf(!existsSync(resolve(root, 'loader/schema.sql')))('CORE_TABLES', 
 				derived.add(m[1]);
 		}
 		expect([...CORE_TABLES].sort()).toEqual([...derived].sort());
+	});
+});
+
+describe('summariseStorage', () => {
+	const g = groupTables([
+		row('km_positions', 6000, 4000, 1),
+		row('km_pruned', 3000, 2000, 1),
+		row('km_h3_agg', 1000, 800, 1),
+		row('km_h3_stats', 500, 400, 1),
+		row('km_jobs', 200, 200, 1),
+		row('km_h3_agg_bu', 700, 500, 1),
+		row('km_h3_agg_osm', 300, 200, 1),
+		row('snap_2026', 300, 300, 1)
+	]);
+	const s = summariseStorage(g);
+	const seg = (k: string) => s.segments.find((x) => x.key === k)!;
+	it('orders the segments positions, pruned, H3, rest', () => {
+		expect(s.segments.map((x) => x.key)).toEqual(['positions', 'pruned', 'h3', 'rest']);
+	});
+	it('counts only core km_h3_* tables as H3', () => {
+		expect(seg('h3').bytes).toBe(1500);
+		expect(seg('positions').bytes).toBe(6000);
+		expect(seg('pruned').bytes).toBe(3000);
+	});
+	it('puts non-core h3 variants and other core tables in rest, split core/other', () => {
+		expect(s.restCoreBytes).toBe(200);
+		expect(s.restOtherBytes).toBe(1300);
+		expect(seg('rest').bytes).toBe(1500);
+	});
+	it('segments sum to the total', () => {
+		expect(s.totalBytes).toBe(12000);
+		expect(s.segments.reduce((a, x) => a + x.bytes, 0)).toBe(12000);
+	});
+	it('percentages carry one decimal and add to 100', () => {
+		expect(s.segments.map((x) => x.pct)).toEqual([50, 25, 12.5, 12.5]);
+		const t = summariseStorage(
+			groupTables([row('km_positions', 1, 1, 1), row('km_pruned', 1, 1, 1), row('x', 1, 1, 1)])
+		);
+		expect(t.segments.map((x) => x.pct)).toEqual([33.4, 33.3, 0, 33.3]);
+		expect(Math.round(t.segments.reduce((a, x) => a + x.pct, 0) * 10)).toBe(1000);
+	});
+	it('an empty catalog gives zeros', () => {
+		const e = summariseStorage(groupTables([]));
+		expect(e.totalBytes).toBe(0);
+		expect(e.segments.every((x) => x.pct === 0)).toBe(true);
+	});
+});
+
+describe('formatGB', () => {
+	it('uses one decimal', () => expect(formatGB(319.7e9)).toBe('319.7 GB'));
+});
+
+describe('parseStorageView', () => {
+	it('defaults to summary and keeps details', () => {
+		expect(parseStorageView(null)).toBe('summary');
+		expect(parseStorageView('junk')).toBe('summary');
+		expect(parseStorageView('details')).toBe('details');
 	});
 });

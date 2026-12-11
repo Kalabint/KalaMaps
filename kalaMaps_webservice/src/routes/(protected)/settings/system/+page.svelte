@@ -11,7 +11,15 @@
 	} from '$lib/utils/mapCentre';
 
 	import { onMount } from 'svelte';
-	import { formatBytes, type StorageUse } from '$lib/utils/storageUse';
+	import { turboHex } from '$lib/utils/colormap';
+	import {
+		formatBytes,
+		formatGB,
+		summariseStorage,
+		type SegmentKey,
+		type StorageUse
+	} from '$lib/utils/storageUse';
+	import { parseStorageView, STORAGE_VIEW_KEY, type StorageView } from '$lib/utils/storageView';
 
 	export let data;
 
@@ -32,7 +40,21 @@
 		}
 		storageBusy = false;
 	}
+	// Segment colours: four stops of the app's Turbo table (blue, green, yellow, orange).
+	const SEGMENT_COLOURS: Record<SegmentKey, string> = {
+		positions: turboHex(0.2),
+		pruned: turboHex(0.4),
+		h3: turboHex(0.6),
+		rest: turboHex(0.7)
+	};
+	let storageView: StorageView = 'summary';
+	function setStorageView(v: StorageView) {
+		storageView = v;
+		localStorage.setItem(STORAGE_VIEW_KEY, v);
+	}
+	$: summary = storage ? summariseStorage(storage) : null;
 	onMount(() => {
+		storageView = parseStorageView(localStorage.getItem(STORAGE_VIEW_KEY));
 		if (data.isAdmin) loadStorage();
 	});
 	const rowsText = (n: number | null) => (n === null ? '—' : Math.round(n).toLocaleString('en-CH'));
@@ -237,6 +259,60 @@
 		</div>
 	{/if}
 
+	<!-- Workers -->
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Pipeline</h4>
+				<span class="src">km_workers · liveness</span>
+			</div>
+			<span class="rhs">{aliveCount} running · {deadCount} stopped</span>
+		</div>
+		<PipelineFlow bind:status links={data.isAdmin} />
+	</div>
+
+	<!-- Tables -->
+	<div class="blk internal">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Tables</h4>
+				<span class="src">status/tables · row counts &amp; freshness</span>
+			</div>
+		</div>
+		<div class="tscroll">
+			<table class="dtable">
+				<thead>
+					<tr
+						><th>Table</th><th class="num">Rows (est.)</th><th>Latest fixtime</th><th
+							style="width:140px">Freshness</th
+						></tr
+					>
+				</thead>
+				<tbody>
+					{#if !loaded}
+						<tr><td colspan="4" class="stub">Loading…</td></tr>
+					{/if}
+					{#each tables as t (t.name)}
+						<tr>
+							<td class="mono">{t.name}</td>
+							<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
+							<td class="mono" style="font-size:12px">
+								{t.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
+							</td>
+							<td>
+								{#if fresh(t.latestFixtime)}
+									<span class="freshpill {fresh(t.latestFixtime)}">● {ago(t.latestFixtime)}</span>
+								{:else}
+									<span style="color:var(--km-text-dim)">—</span>
+								{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	</div>
+
 	<!-- Storage (admin-only) -->
 	{#if data.isAdmin}
 		<div class="blk" data-testid="storage-use">
@@ -245,7 +321,20 @@
 					<h4>Storage</h4>
 					<span class="src">pg_class · sizes, rows are planner estimates</span>
 				</div>
-				<span class="rhs">
+				<span class="rhs st-ctl">
+					<div class="seg" role="tablist" aria-label="Storage view">
+						{#each ['summary', 'details'] as v (v)}
+							<button
+								role="tab"
+								aria-selected={storageView === v}
+								class:on={storageView === v}
+								data-testid="storage-view-{v}"
+								on:click={() => setStorageView(v as StorageView)}
+							>
+								{v === 'summary' ? 'Summary' : 'Details'}
+							</button>
+						{/each}
+					</div>
 					<button class="revert" disabled={storageBusy} on:click={loadStorage}>refresh</button>
 				</span>
 			</div>
@@ -255,6 +344,50 @@
 				</div>
 			{:else if !storage}
 				<div class="stub">Loading…</div>
+			{:else if storageView === 'summary' && summary}
+				<div class="tscroll">
+					<table class="dtable" data-testid="storage-summary">
+						<thead>
+							<tr
+								><th>Part</th><th class="num">Size</th><th style="width:40%">Share of database</th
+								></tr
+							>
+						</thead>
+						<tbody>
+							{#each summary.segments as s (s.key)}
+								<tr>
+									<td class="mono">{s.label}</td>
+									<td class="num">{formatGB(s.bytes)}</td>
+									<td>
+										<span class="st-share">
+											<span class="st-track"
+												><span
+													class="st-fill"
+													style="width:{s.pct}%; background:{SEGMENT_COLOURS[s.key]}"
+												></span></span
+											>
+											<span class="st-pct">{s.pct.toFixed(1)}%</span>
+										</span>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				<p class="st-note" style="margin-top:10px" data-testid="storage-rest">
+					rest: {formatGB(summary.restCoreBytes)} core, {formatGB(summary.restOtherBytes)} other tables
+				</p>
+				{#if storage.disk}
+					<div class="st-disk" data-testid="storage-disk">
+						<div class="st-diskbar">
+							<div style="width:{storage.disk.usedPct}%"></div>
+						</div>
+						<span class="st-note">
+							Host disk: used {formatGB(storage.disk.usedBytes)} ({storage.disk.usedPct}%) · free
+							{formatGB(storage.disk.freeBytes)}
+						</span>
+					</div>
+				{/if}
 			{:else}
 				<p class="ch-sub" style="margin-bottom:12px">
 					Database {formatBytes(storage.dbBytes)} · core tables {formatBytes(storage.coreBytes)}
@@ -321,60 +454,6 @@
 		</div>
 	{/if}
 
-	<!-- Workers -->
-	<div class="blk">
-		<div class="blk-head">
-			<div class="lhs">
-				<h4>Pipeline</h4>
-				<span class="src">km_workers · liveness</span>
-			</div>
-			<span class="rhs">{aliveCount} running · {deadCount} stopped</span>
-		</div>
-		<PipelineFlow bind:status links={data.isAdmin} />
-	</div>
-
-	<!-- Tables -->
-	<div class="blk internal">
-		<div class="blk-head">
-			<div class="lhs">
-				<h4>Tables</h4>
-				<span class="src">status/tables · row counts &amp; freshness</span>
-			</div>
-		</div>
-		<div class="tscroll">
-			<table class="dtable">
-				<thead>
-					<tr
-						><th>Table</th><th class="num">Rows (est.)</th><th>Latest fixtime</th><th
-							style="width:140px">Freshness</th
-						></tr
-					>
-				</thead>
-				<tbody>
-					{#if !loaded}
-						<tr><td colspan="4" class="stub">Loading…</td></tr>
-					{/if}
-					{#each tables as t (t.name)}
-						<tr>
-							<td class="mono">{t.name}</td>
-							<td class="num">{t.rows === null ? '—' : t.rows.toLocaleString('en-CH')}</td>
-							<td class="mono" style="font-size:12px">
-								{t.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
-							</td>
-							<td>
-								{#if fresh(t.latestFixtime)}
-									<span class="freshpill {fresh(t.latestFixtime)}">● {ago(t.latestFixtime)}</span>
-								{:else}
-									<span style="color:var(--km-text-dim)">—</span>
-								{/if}
-							</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-	</div>
-
 	<!-- Env (read-only, redacted) -->
 	<div class="blk internal">
 		<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
@@ -420,5 +499,54 @@
 		border: 1px solid var(--km-border);
 		padding: 2px 8px;
 		border-radius: 10px;
+	}
+	.st-ctl {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	.st-share {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.st-track {
+		flex: 1;
+		height: 10px;
+		border-radius: 5px;
+		background: var(--km-surface-sunk);
+		overflow: hidden;
+	}
+	.st-fill {
+		display: block;
+		height: 100%;
+	}
+	.st-pct {
+		min-width: 48px;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+		color: var(--km-text-dim);
+	}
+	.st-note {
+		font-size: 12px;
+		color: var(--km-text-dim);
+		margin: 0;
+	}
+	.st-disk {
+		margin-top: 14px;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.st-diskbar {
+		height: 6px;
+		border-radius: 3px;
+		background: var(--km-surface-sunk);
+		overflow: hidden;
+	}
+	.st-diskbar > div {
+		height: 100%;
+		background: var(--km-text-dim);
 	}
 </style>
