@@ -11,7 +11,8 @@
  * time including the waits a cell usually has (a red light's stop mass). A
  * median would put a light cell's usual speed near 0 and read every green as a
  * gain; a distance-weighted reference would drop the waits and read every light
- * as a loss.
+ * as a loss. The mean is floored at MIN_TRAVERSAL_KMH, so a stretch someone stood
+ * still on (a phone left by the road) cannot price as hours.
  *
  * Usual speed (the band) is the time-weighted distribution above MOVING_KMH,
  * so a live 1 Hz sample, itself a time sample, lands on its own percentile; the
@@ -24,6 +25,8 @@ import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
 export const MOVING_KMH = 5;
+/** Floor on a cell's mean speed when pricing, km/h: the route ETA's own (bp_route_eta.py), so standing history costs at most 720 s/km. */
+export const MIN_TRAVERSAL_KMH = 5;
 /** Length of a delta piece, metres. */
 export const PIECE_M = 100;
 /** Share of a piece that must have history before it is priced. */
@@ -153,10 +156,12 @@ export function cellsFrom(
 		// Exact when route-stats sent the sum; the CDF's bucket midpoints otherwise.
 		const mean = p.sum_speed !== undefined && p.t > 0 ? p.sum_speed / p.t : meanKmh(p.cdf, edges);
 		const total = p.cdf[p.cdf.length - 1];
+		// History (seconds, or a CDF mean) prices; a mean of 0 with seconds behind it is standing.
+		const priced = Number.isFinite(mean) && (p.t > 0 || mean > 0);
 		return {
 			km0: p.cum_km,
 			km1,
-			paceS: mean > 0 ? 3600 / mean : Infinity,
+			paceS: priced ? 3600 / Math.max(mean, MIN_TRAVERSAL_KMH) : Infinity,
 			stopShare: total > 0 ? cdfAt(p.cdf, edges, MOVING_KMH) / total : 0,
 			q10: movingQuantile(p.cdf, edges, 0.1),
 			q50: movingQuantile(p.cdf, edges, 0.5),
