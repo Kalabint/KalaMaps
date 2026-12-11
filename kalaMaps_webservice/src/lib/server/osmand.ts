@@ -366,7 +366,7 @@ export function storable(f: Fix): boolean {
 function serverId(): string {
 	return env.OSMAND_SERVER_ID || 'osmand';
 }
-function autoRegister(): boolean {
+export function autoRegister(): boolean {
 	return !['0', '', 'false', 'False'].includes(env.OSMAND_AUTO_REGISTER ?? '1');
 }
 function maxPending(): number {

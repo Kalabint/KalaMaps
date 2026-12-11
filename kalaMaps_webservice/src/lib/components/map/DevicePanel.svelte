@@ -416,13 +416,16 @@
 			{/each}
 		{:else}
 			{#if devices.length === 0 && Object.keys($page.data.serverNames ?? {}).length === 0}
-				<!-- First run: nothing can appear here before a Traccar is connected. -->
+				<!-- First run: nothing can appear here before a Traccar is connected or a phone pushes. -->
 				<div class="first-run">
-					<p>No Traccar connected.</p>
+					<p>No devices yet.</p>
 					{#if $page.data.user?.isAdmin}
-						<a href="/settings/connections?guide=1">Connect Traccar</a>
+						<div class="actions">
+							<a href="/settings/connections?guide=1">Connect Traccar</a>
+							<a href="/settings/connections?guide=phone">Add a phone</a>
+						</div>
 					{:else}
-						<p class="who">An administrator has to connect Traccar.</p>
+						<p class="who">An administrator has to connect Traccar or add a phone.</p>
 					{/if}
 				</div>
 			{:else}
@@ -444,6 +447,12 @@
 	.first-run .who {
 		color: #a3a3a3;
 		font-size: 0.875rem;
+	}
+	.first-run .actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0.5rem;
 	}
 	.first-run a {
 		display: inline-block;
