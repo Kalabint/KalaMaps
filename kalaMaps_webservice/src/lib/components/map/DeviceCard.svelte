@@ -12,6 +12,9 @@
   desktop. `bottomInset` is how far the layout's bottom slot reaches up over
   the map (phone: the menu and the drive card); the wrapper stops above it, and
   only the card itself takes pointer events, so the markers stay clickable.
+  A double click anywhere on the card closes it, like the × (and never reaches
+  the map, so no zoom); on the action links and buttons it only stops there, so
+  a navigation is not doubled by a close.
   Dragged by its header with plain pointer events, kept inside that wrapper.
 -->
 <script lang="ts">
@@ -139,6 +142,23 @@
 	function drop() {
 		drag = null;
 	}
+	// Bound here, not as a template handler: the dialog is not a focus stop, and a
+	// mouse-only shortcut must not make it one (the × is the keyboard way).
+	$effect(() => {
+		const el = cardEl;
+		if (!el) return;
+		el.addEventListener('dblclick', dbl);
+		return () => el.removeEventListener('dblclick', dbl);
+	});
+	function close() {
+		dismissed = true;
+	}
+	function dbl(e: MouseEvent) {
+		e.stopPropagation();
+		if ((e.target as HTMLElement).closest('a, button')) return;
+		drag = null;
+		close();
+	}
 </script>
 
 {#if open}
@@ -165,7 +185,7 @@
 					class="dc-close"
 					title="Close the card (the map keeps following)"
 					aria-label="Close the card"
-					onclick={() => (dismissed = true)}
+					onclick={close}
 				>
 					<span class="material-icons">close</span>
 				</button>
