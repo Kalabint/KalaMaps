@@ -97,3 +97,8 @@ export function niceStep(max: number, ticks = 4): number {
 export function fmtKm(km: number): string {
 	return km < 100 ? km.toFixed(1) : String(Math.round(km));
 }
+
+/** Plot width inside the margins. A container measured at 0 px (hidden, mid-switch) gives 0, never negative. */
+export function plotWidth(w: number, ml: number, mr: number): number {
+	return Math.max(0, w - ml - mr);
+}
