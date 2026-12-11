@@ -73,6 +73,30 @@ export function filterFrame(
 	return any ? JSON.stringify(out) : null;
 }
 
+/**
+ * Tag a forwarded frame with the upstream's server id: `{"serverId":"…", ...frame}`.
+ * A device id is unique only within one server, so the client keys by (serverId,
+ * deviceId). A frame that is a JSON object (starts with `{`) is tagged by string
+ * splice, so an admin's unparsed fast path stays unparsed; anything else is parsed
+ * once and tagged if it turns out to be an object, else forwarded unchanged.
+ */
+export function tagFrame(raw: string, serverId: string): string {
+	const tag = `"serverId":${JSON.stringify(serverId)}`;
+	if (raw.startsWith('{')) {
+		const rest = raw.slice(1);
+		return /^\s*\}/.test(rest) ? `{${tag}${rest}` : `{${tag},${rest}`;
+	}
+	try {
+		const data: unknown = JSON.parse(raw);
+		if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+			return JSON.stringify({ serverId, ...(data as Record<string, unknown>) });
+		}
+	} catch {
+		// not JSON: forward as received
+	}
+	return raw;
+}
+
 const SHARE_POSITION_KEYS = [
 	'fixTime',
 	'latitude',
