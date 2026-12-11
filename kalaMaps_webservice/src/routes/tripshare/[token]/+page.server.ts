@@ -1,7 +1,11 @@
-import { error } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { createHash } from 'node:crypto';
-import type { PageServerLoad } from './$types';
-import { validateShareToken } from '$lib/server/security/shareToken';
+import type { Actions, PageServerLoad } from './$types';
+import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
+import { sessionCookieOptions } from '$lib/server/security/session';
+import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
+import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
+import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
 
@@ -11,23 +15,25 @@ import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
  * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
  * never-existent one).
  */
-export const load: PageServerLoad = async ({ params, request, getClientAddress }) => {
+export const load: PageServerLoad = async (event) => {
+	const { params, request, cookies } = event;
 	const scope = await validateShareToken(params.token);
 	if (!scope) throw error(404, 'Not found');
+
+	// A link with a secret serves nothing of the share (no device, window or track)
+	// until the unlock cookie is valid; the page then shows only the secret form.
+	if (!shareGateOpen(params.token, scope, cookies.get(shareUnlockCookieName(params.token)))) {
+		return { locked: true as const };
+	}
 
 	// Best-effort per-visit bookkeeping: one audit row + one counter bump per PAGE
 	// open (the /tripshare/[token]/track poll is deliberately NOT counted). A failure here
 	// must never break the public view, so the whole block is swallowed.
 	const tokenHash = createHash('sha256').update(params.token).digest('hex');
 	try {
-		let ip = '';
-		try {
-			ip = getClientAddress();
-		} catch {
-			/* no client address available (e.g. prerender) — leave it blank */
-		}
 		await audit({ id: null, username: 'share-link' }, 'share.visit', `device:${scope.deviceId}`, {
-			ip,
+			// the resolved client (trusted proxy's X-Forwarded-For), as login-failed rows record
+			ip: clientAddress(event),
 			user_agent: request.headers.get('user-agent') ?? '',
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
@@ -41,9 +47,35 @@ export const load: PageServerLoad = async ({ params, request, getClientAddress }
 	}
 
 	return {
+		locked: false as const,
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
 		layerConfig: await getLayerConfig()
 	};
+};
+
+export const actions: Actions = {
+	// Check the secret and, when right, set this link's unlock cookie. The candidate
+	// is never logged or audited. Wrong secrets count in the shared password-failure
+	// limiter: per client IP, plus a back-off per link (keyed by the token's hash).
+	unlock: async (event) => {
+		const { params, request, cookies } = event;
+		const scope = await validateShareToken(params.token);
+		if (!scope) throw error(404, 'Not found');
+		const candidate = String((await request.formData()).get('secret') ?? '');
+		if (!candidate) return fail(400, { unlockError: 'Enter the secret.' });
+		const ip = clientKey(event);
+		const linkKey = `share:${createHash('sha256').update(params.token).digest('hex').slice(0, 16)}`;
+		// Counted as a failure in the same tick as the check, before the scrypt, so a
+		// parallel burst cannot all pass it; a right secret takes the count back and
+		// clears this link's back-off (the address's other failures stay).
+		if (beginPasswordAttempt(ip, linkKey) > 0)
+			return fail(429, { unlockError: 'Too many wrong attempts, try again later.' });
+		const value = await unlockShare(params.token, scope.secretHash, candidate);
+		if (!value) return fail(403, { unlockError: 'Wrong secret.' });
+		passwordAttemptOk(ip, linkKey);
+		cookies.set(shareUnlockCookieName(params.token), value, sessionCookieOptions(event));
+		throw redirect(303, `/tripshare/${encodeURIComponent(params.token)}`);
+	}
 };

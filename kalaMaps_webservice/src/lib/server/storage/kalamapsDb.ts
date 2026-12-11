@@ -229,7 +229,9 @@ DO $$
 DECLARE c text[];
 BEGIN
 	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_share_tokens', 'server_id', 'text']] LOOP
+		['km_share_tokens', 'server_id', 'text'],
+		-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
+		['km_share_tokens', 'secret_hash', 'text']] LOOP
 		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
 		                  AND attname = c[2] AND NOT attisdropped) THEN
 			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
@@ -677,7 +679,9 @@ export async function queryLodTrack(
 	from: Date,
 	to: Date,
 	zoom: number,
-	bbox?: { west: number; south: number; east: number; north: number } | null
+	bbox?: { west: number; south: number; east: number; north: number } | null,
+	/** An abort cancels the running statement (see kmQueryLong). */
+	signal?: AbortSignal
 ): Promise<{ positions: LodTrackPoint[]; level: number; detail: string }> {
 	const { level, tolerance } = await resolvePrunedTier(zoom, null);
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
@@ -714,7 +718,8 @@ export async function queryLodTrack(
 			ORDER BY fixtime
 			LIMIT ${WINDOW_ROW_CAP + 1}
 		`,
-				[serverId, deviceId, from.toISOString(), to.toISOString()]
+				[serverId, deviceId, from.toISOString(), to.toISOString()],
+				{ signal }
 			);
 
 		const { rows, achievedLevel } = await stepDownToCap(runWindowAtLevel, level, WINDOW_ROW_CAP, {
@@ -788,7 +793,8 @@ export async function queryLodTrack(
 			ORDER BY fixtime
 			LIMIT ${BBOX_ROW_CAP + 1}
 		`,
-			baseParams
+			baseParams,
+			{ signal }
 		);
 
 	const { rows, achievedLevel } = await stepDownToCap(runAtLevel, level, BBOX_ROW_CAP, {

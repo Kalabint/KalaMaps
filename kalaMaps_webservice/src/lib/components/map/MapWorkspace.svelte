@@ -111,6 +111,7 @@
 		mapClickHeld,
 		setMapMode
 	} from '$lib/stores/ui';
+	import { statsAccess } from '$lib/stores/statsAccess';
 	import { layerSet } from '$lib/utils/urlState';
 	import {
 		clearPointRoute,
@@ -934,7 +935,7 @@
 				<TopBar
 					devicesOpen={devicePanelOpen}
 					routing={$routingMode}
-					fuposta={$followDevice !== null ? $fupostaVisible : null}
+					fuposta={$followDevice !== null && $statsAccess ? $fupostaVisible : null}
 					on:toggleFuposta={() => fupostaVisible.update((v) => !v)}
 					layersOpen={layersPanelOpen}
 					tabs={tools

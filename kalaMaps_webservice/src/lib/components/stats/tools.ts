@@ -8,6 +8,8 @@ export interface StatsTool {
 	icon: string;
 	name: string;
 	desc: string;
+	/** Fleet-wide statistics: the server refuses them (403) to an account with no device grant. */
+	needsStats?: boolean;
 }
 
 export const STATS_TOOLS: StatsTool[] = [
@@ -27,15 +29,22 @@ export const STATS_TOOLS: StatsTool[] = [
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',
-		desc: 'Speed heatmap along a route'
+		desc: 'Speed heatmap along a route',
+		needsStats: true
 	},
 	{
 		href: '/statistics/live-delta',
 		icon: 'speed',
 		name: 'Live delta',
-		desc: 'Prototype: live travel against all history'
+		desc: 'Prototype: live travel against all history',
+		needsStats: true
 	}
 ];
+
+/** The tools this account can use (see shared/statsAccess.ts). */
+export function visibleStatsTools(access: boolean): StatsTool[] {
+	return access ? STATS_TOOLS : STATS_TOOLS.filter((t) => !t.needsStats);
+}
 
 const LAST_TOOL_KEY = 'km_stats_last_tool';
 

@@ -37,7 +37,7 @@ All identity data lives in `kalamaps_db` (see the
 | Table              | Holds                                                                                                                     | Traccar counterpart |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `km_users`         | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`       | `tc_users`          |
-| `km_sessions`      | sha256-hashed 256-bit tokens, 7-day sliding expiry                                                                        | Traccar sessions    |
+| `km_sessions`      | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                      | Traccar sessions    |
 | `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
 | `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
 | `km_audit`         | append-only log of auth + admin actions, actor denormalised                                                               | `LogAction`         |
@@ -52,6 +52,35 @@ the DB; Traccar can be down or absent. (Superseded / isolation
 step 10: the old model kept the Traccar token as a data-plane cookie for the
 WS relay: gone; the relay now uses the connection's service token, see
 [Access control](#access-control).)
+
+**Throttling.** `security/rateLimiter.ts`, in memory (single process;
+a restart forgets, which only forgives). Failed password checks (login form and the
+own-password change) count per client address, 20 per 15 minutes, IPv6 keyed by its
+/64; the login form also counts per username with rising back-off (none for 4
+failures, then 15 s doubling to 15 min, forgotten after an hour without a failure),
+never a hard lock. Unknown usernames are counted the same, so 429 versus 400 does
+not reveal accounts. An attempt is counted as a failure in the same synchronous
+step as its check, before any await (`beginPasswordAttempt`), so a parallel burst
+cannot pass the check together and a blocked request never reaches the scrypt
+queue; a correct password takes its count back and clears the username's back-off
+(`passwordAttemptOk`). A blocked attempt answers 429 before any DB lookup or scrypt
+and is not itself counted. The username key is the exact name (accounts are
+case-sensitive) through a digest, so a look-alike account's good login cannot clear
+it. The share-link unlock uses the same calls with a per-link subject. Back-off
+state and the cheap `rate:` counters live in separate capped maps, so unauthenticated
+setup/register traffic cannot evict a block. Setup and register count every attempt, 10 per hour per
+address. The client address is the socket peer, or the forwarded one only from a
+`KM_TRUSTED_PROXIES` peer (`security/requestIdentity.ts`, see
+[Deployment](../deployment.md)).
+
+**Password hashes.** scrypt N=2^17, r=8, p=1 (128 MiB per hash, `maxmem` 256 MiB, which
+also refuses a stored row asking for more), at most 2 scrypt slots process-wide,
+the timing dummy included. The parameters are stored per hash; a successful local
+login rehashes an older hash (`needsRehash`, compare-and-set on the old hash, no
+session change). While an account is still on the old N=2^14, a check against its
+hash runs the current-cost dummy alongside (not after) inside the same slot, so a
+failed login takes as long as for an unknown username, holds as many slots, and does
+not show which accounts exist.
 
 **Bootstrap.** Empty `km_users` → the front page offers create-admin-account
 (first user is admin; same rule applies to a first OIDC login). Optional env
@@ -103,7 +132,7 @@ A changed device permission or share window takes effect on the open socket.
 A connection that was disabled, re-pointed or given another service token
 closes the socket with code 1012, and the browser reconnects into the new
 state. A check that fails because the database is unreachable keeps the socket
-and is repeated. An open socket does not extend the session; only HTTP requests do.
+and is repeated. Use never extends a session: its lifetime is fixed at 7 days from login (the cookie's Max-Age, and `expires_at` = `created_at` + 7 days). Disabling an account, or setting its expiry in the past, deletes the user's sessions (`updateUser`, the only disable path), so re-enabling does not revive an old cookie. An account that lapsed on its own also loses its sessions at its next edit (`updateUser` reads the previous expiry), so extending the expiry cannot revive them. `createSession` inserts only for an enabled, unexpired account that still holds the password hash the login verified (row locked `FOR SHARE`), so a login in flight cannot outlive a password change, reset or disable; the OIDC callback also refuses an expired account.
 
 Per-device **processing consent** gates which devices feed the h3 and
 analytics pipelines (opt-in; opt-out purges that device's derived rows).
@@ -143,6 +172,10 @@ password (Traccar/OIDC) has nothing to change here.
   at least one device grant; admins always pass
   (`requireStatsAccess`). The aggregates have no device dimension, so a grant
   is the whole entitlement, not a per-device filter.
+  The UI hides those tools for an account without that entitlement (traffic and
+  travel-time layers, route ETA, the fuposta card, the Route analysis and Live
+  delta tools) by the same rule, `shared/statsAccess.ts`, so it does not trigger
+  403s; the server check stays the authority.
 - Deploying this branch invalidates all pre-existing sessions (the Traccar
   token no longer grants identity).
 

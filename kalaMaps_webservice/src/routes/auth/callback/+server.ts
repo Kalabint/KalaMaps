@@ -4,7 +4,12 @@ import type { RequestHandler } from './$types';
 import { traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
 import { resolveOidcConfig } from '$lib/server/connections';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, createSession, sessionCookieOptions } from '$lib/server/security/session';
+import {
+	SESSION_COOKIE,
+	createSession,
+	cookieOptions,
+	sessionCookieOptions
+} from '$lib/server/security/session';
 import { upsertOidcUser } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { importDevicesForUser } from '$lib/server/devices';
@@ -12,7 +17,8 @@ import { setUserPrefs } from '$lib/server/userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import { audit } from '$lib/server/security/audit';
 
-export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
+export const GET: RequestHandler = async (event) => {
+	const { url, cookies, fetch } = event;
 	const oidc = await resolveOidcConfig();
 	if (!oidc.enabled) {
 		throw error(404, 'OIDC is not enabled');
@@ -31,7 +37,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 
 	// Validate state parameter to prevent login CSRF attacks
 	if (!state || state !== storedState) {
-		cookies.delete('oidc_state', { path: '/' });
+		cookies.delete('oidc_state', cookieOptions(event));
 		throw redirect(
 			303,
 			'/?error=' +
@@ -42,7 +48,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 	}
 
 	// Clean up state cookie after successful validation
-	cookies.delete('oidc_state', { path: '/' });
+	cookies.delete('oidc_state', cookieOptions(event));
 
 	try {
 		const credentials = Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString('base64');
@@ -131,11 +137,13 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 			);
 		}
 
-		if (user.disabled) {
+		if (user.disabled || user.expired) {
 			throw redirect(
 				303,
 				'/?error=' +
-					encodeURIComponent('This account is disabled or awaiting administrator approval.')
+					encodeURIComponent(
+						'This account is disabled, expired or awaiting administrator approval.'
+					)
 			);
 		}
 
@@ -196,11 +204,22 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 		// discarded; the live WS relay authenticates upstream with the connection's
 		// service token and filters the feed km-side, so no per-user Traccar
 		// credential is persisted.
+		const sessionToken = await createSession(user.id);
+		if (!sessionToken) {
+			// disabled or expired between the check above and now
+			throw redirect(
+				303,
+				'/?error=' +
+					encodeURIComponent(
+						'This account is disabled, expired or awaiting administrator approval.'
+					)
+			);
+		}
+		// only a login that got a session is audited as one
 		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
 			provider: 'oidc'
 		});
-		const sessionToken = await createSession(user.id);
-		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions);
+		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions(event));
 
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect') ?? null;
@@ -208,7 +227,7 @@ export const GET: RequestHandler = async ({ url, cookies, fetch }) => {
 
 		// Clean up redirect cookie
 		if (redirectParam) {
-			cookies.delete('oidc_redirect', { path: '/' });
+			cookies.delete('oidc_redirect', cookieOptions(event));
 		}
 
 		throw redirect(303, destination);

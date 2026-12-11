@@ -28,7 +28,7 @@ cp .env.template .env    # set KM_ADMIN_PASSWORD and POSTGRES_PASSWORD
 docker compose up -d
 ```
 
-Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. The template sets `NODE_ENV=production`, which needs HTTPS; for plain HTTP set `NODE_ENV=development` in `.env`.
+Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
 
 For routing, please set up your own OSRM instance and add its URL as `PUBLIC_OSRM_BASE_URL` in `.env`.
 

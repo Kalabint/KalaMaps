@@ -645,6 +645,12 @@ Replace-all keeps the pyramid consistent, no per-row PATCH.
 | `GET /api/jobs/{id}`         | n/a                                  | `{ job: Job }`: UI polls this for progress                                                                      |
 | `POST /api/jobs/{id}/cancel` | n/a                                  | `200`; only from queued/running; cooperative                                                                     |
 
+A scripted cookie-authenticated write (POST, PUT, PATCH, DELETE) must send
+`Content-Type: application/json` or an `Origin` equal to the host it addresses; the
+CSRF guard answers 403 to anything else, including a bodiless `POST .../cancel`
+from `curl` with a session cookie. Browsers send `Origin` on every such request.
+A `Bearer` token skips the check.
+
 ```ts
 interface Job {
   id: number;
