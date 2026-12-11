@@ -1,0 +1,118 @@
+// Storage-use grouping for Settings > System. Pure: the catalog rows and the disk
+// numbers come from $lib/server/storage/storageUse.ts.
+
+/**
+ * Tables the services create in their schema files (loader, pruner, fuposta, webservice).
+ * Everything else in the public schema is a bench, snapshot or test table.
+ * tests/lib/utils/storageUse.test.ts derives this list from the schema files and fails
+ * on drift, so a new core table has to be added here.
+ */
+export const CORE_TABLES: readonly string[] = [
+	'km_positions',
+	'km_loader_state',
+	'km_pruned',
+	'km_pruner_state',
+	'km_tiers',
+	'km_device_hour_cells',
+	'km_h3_todo',
+	'km_h3_prep',
+	'km_h3_todo_failed',
+	'km_h3_stats',
+	'km_h3_agg',
+	'km_h3_agg_all',
+	'km_h3_agg_by_dir',
+	'system_cursors',
+	'km_users',
+	'km_audit',
+	'km_sessions',
+	'km_share_tokens',
+	'km_devices',
+	'km_device_access',
+	'km_settings',
+	'km_connections',
+	'km_jobs',
+	'km_workers'
+];
+
+export interface TableSizeRow {
+	name: string;
+	total_bytes: number;
+	table_bytes: number;
+	rows_est: number | null;
+}
+
+export interface TableSize {
+	name: string;
+	totalBytes: number;
+	tableBytes: number;
+	indexBytes: number;
+	/** reltuples estimate; null when the table was never analysed (reltuples < 0). */
+	rowsEst: number | null;
+}
+
+export interface StorageGroups {
+	core: TableSize[];
+	other: TableSize[];
+	coreBytes: number;
+	otherBytes: number;
+}
+
+export interface DiskUse {
+	sizeBytes: number;
+	usedBytes: number;
+	freeBytes: number;
+	usedPct: number;
+}
+
+export interface StorageUse extends StorageGroups {
+	dbBytes: number;
+	disk: DiskUse | null;
+}
+
+const bySize = (a: TableSize, b: TableSize) =>
+	b.totalBytes - a.totalBytes || a.name.localeCompare(b.name);
+
+export function groupTables(
+	rows: TableSizeRow[],
+	core: readonly string[] = CORE_TABLES
+): StorageGroups {
+	const coreSet = new Set(core);
+	const tables: TableSize[] = rows.map((r) => ({
+		name: r.name,
+		totalBytes: r.total_bytes,
+		tableBytes: r.table_bytes,
+		indexBytes: Math.max(0, r.total_bytes - r.table_bytes),
+		rowsEst: r.rows_est === null || r.rows_est < 0 ? null : r.rows_est
+	}));
+	const c = tables.filter((t) => coreSet.has(t.name)).sort(bySize);
+	const o = tables.filter((t) => !coreSet.has(t.name)).sort(bySize);
+	const sum = (l: TableSize[]) => l.reduce((s, t) => s + t.totalBytes, 0);
+	return { core: c, other: o, coreBytes: sum(c), otherBytes: sum(o) };
+}
+
+/** Metric (1000-based) units, one decimal: "12.3 MB", "1.2 GB". */
+export function formatBytes(n: number): string {
+	if (n < 1000) return `${n} B`;
+	const units = ['kB', 'MB', 'GB', 'TB'];
+	let v = n / 1000;
+	let i = 0;
+	while (v >= 999.95 && i < units.length - 1) {
+		v /= 1000;
+		i++;
+	}
+	return `${v.toFixed(1)} ${units[i]}`;
+}
+
+export function diskUse(blocks: number, bfree: number, bavail: number, bsize: number): DiskUse {
+	const sizeBytes = blocks * bsize;
+	const freeBytes = bavail * bsize;
+	const usedBytes = (blocks - bfree) * bsize;
+	// df convention: used / (used + available to unprivileged users)
+	const denom = usedBytes + freeBytes;
+	return {
+		sizeBytes,
+		usedBytes,
+		freeBytes,
+		usedPct: denom > 0 ? Math.round((usedBytes / denom) * 1000) / 10 : 0
+	};
+}
