@@ -9,6 +9,7 @@ import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
 import { SESSION_COOKIE } from './lib/shared/cookies.js';
+import { shareUnlockCookieName, shareUnlockValid } from './lib/shared/shareUnlock.js';
 import {
 	sessionUser,
 	resolveTraccarRelay,
@@ -278,6 +279,12 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			reject(socket, 401, 'Unauthorized', clientIp);
 			return;
 		}
+		// A link with a secret needs this link's unlock cookie on the upgrade too.
+		const unlockCookie = parseCookies(req.headers.cookie)[shareUnlockCookieName(shareTokenParam)];
+		if (share.secretHash && !shareUnlockValid(shareTokenParam, share.secretHash, unlockCookie)) {
+			reject(socket, 401, 'Unauthorized', clientIp);
+			return;
+		}
 		// A fixed-window token still gets the live feed, but capped at view_to
 		// (undefined = null view_to = live / unbounded).
 		let viewToMs = share.viewTo ? share.viewTo.getTime() : undefined;
@@ -293,6 +300,9 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			recheckSocket(clientWs, async () => {
 				const now = await shareTokenDevice(shareTokenParam);
 				if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
+				// The secret was changed or cleared: this socket's unlock cookie is stale.
+				if (now.secretHash && !shareUnlockValid(shareTokenParam, now.secretHash, unlockCookie))
+					return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
 				// The link's connection disabled, removed, re-pointed or given a new token:
 				// the open backend socket belongs to the old one.
 				if (!sameUpstream(relayTarget, await resolveShareRelay(now.serverId))) {

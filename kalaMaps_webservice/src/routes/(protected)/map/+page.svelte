@@ -23,6 +23,7 @@
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
+	import { statsAccess } from '$lib/stores/statsAccess';
 	import {
 		clearPointRoute,
 		destroyPointRoute,
@@ -276,6 +277,8 @@
 	$: passes.setRange(t_start, t_end);
 	onDestroy(() => passes.destroy());
 
+	// Their endpoints (h3 cells, reachability) answer 403 without a device grant.
+	const STATS_TOOL_NAMES = new Set(['traffic', 'travel']);
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -407,7 +410,7 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen || $passesMode }}
-	{tools}
+	tools={$statsAccess ? tools : tools.filter((t) => !STATS_TOOL_NAMES.has(t.name))}
 	bind:viewport
 	onmapready={setupMap}
 >
@@ -416,7 +419,7 @@
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
-		{#if $fupostaVisible}
+		{#if $statsAccess && $fupostaVisible}
 			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
 		{/if}
 		<RouteEtaOverlay />

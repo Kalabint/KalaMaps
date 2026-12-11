@@ -143,7 +143,7 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 
 ### Environment
 
-`NODE_ENV=development` is required for HTTP; see the [environment rule](deployment.md#environment).
+`NODE_ENV=development` enables the dev position simulator; it no longer affects cookies, see the [environment rule](deployment.md#environment).
 
 ## Database Access
 

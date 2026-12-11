@@ -91,3 +91,29 @@ describe('POST /api/share-tokens: which connection', () => {
 		expect(await status(POST(event({ ...BASE, serverId: 3 })))).toBe(400);
 	});
 });
+
+describe('POST /api/share-tokens: secret', () => {
+	beforeEach(() => {
+		createMock.mockClear();
+		canMock.mockResolvedValue(true);
+		enabledMock.mockResolvedValue(['alpha']);
+	});
+
+	it('passes a free-text secret through as typed', async () => {
+		expect(await status(POST(event({ ...BASE, secret: ' a b\u00e4 ' })))).toBe(200);
+		expect(createMock.mock.calls[0][0].secret).toBe(' a b\u00e4 ');
+	});
+
+	it('without a secret (or null) the link is open', async () => {
+		await POST(event(BASE));
+		await POST(event({ ...BASE, secret: null }));
+		expect(createMock.mock.calls[0][0].secret).toBeNull();
+		expect(createMock.mock.calls[1][0].secret).toBeNull();
+	});
+
+	it('refuses an empty or non-string secret', async () => {
+		expect(await status(POST(event({ ...BASE, secret: '' })))).toBe(400);
+		expect(await status(POST(event({ ...BASE, secret: 5 })))).toBe(400);
+		expect(createMock).not.toHaveBeenCalled();
+	});
+});

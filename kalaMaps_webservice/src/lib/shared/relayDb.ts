@@ -44,7 +44,7 @@ export interface RelayUser {
 /**
  * Validate a km_session token — same sha256 scheme and validity predicate as the
  * app's security/session.ts (unknown/expired token, disabled or expired user all
- * return null). Read-only: no sliding-expiry write; the HTTP path owns that.
+ * return null). Read-only. Sessions have a fixed 7-day life (see validateSession).
  */
 export async function sessionUser(token: string): Promise<RelayUser | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
@@ -52,7 +52,8 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
 		`SELECT u.id, u.is_admin, u.oidc_issuer
 		   FROM km_sessions s
 		   JOIN km_users u ON u.id = s.user_id
-		  WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
+		  WHERE s.token_hash = $1 AND s.expires_at > now() AND s.created_at > now() - interval '7 days'
+		    AND NOT u.disabled
 		    AND (u.expires_at IS NULL OR u.expires_at > now())`,
 		[tokenHash]
 	);
@@ -83,10 +84,12 @@ export async function shareTokenDevice(token: string): Promise<{
 	serverId: string | null;
 	viewFrom: Date;
 	viewTo: Date | null;
+	/** scrypt hash of the link's secret; null = the link is not protected. */
+	secretHash: string | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, server_id, view_from, view_to FROM km_share_tokens
+		`SELECT device_id, server_id, view_from, view_to, secret_hash FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
 		    AND (expires_at IS NULL OR expires_at > now())`,
@@ -97,7 +100,8 @@ export async function shareTokenDevice(token: string): Promise<{
 		deviceId: Number(r.rows[0].device_id),
 		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
-		viewTo: r.rows[0].view_to ?? null
+		viewTo: r.rows[0].view_to ?? null,
+		secretHash: r.rows[0].secret_hash ?? null
 	};
 }
 

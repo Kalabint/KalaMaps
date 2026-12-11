@@ -35,4 +35,10 @@ describe('isValidRedirectPath', () => {
 		expect(isValidRedirectPath('/\\\\evil.com')).toBe(false);
 		expect(isValidRedirectPath('/path\\..\\x')).toBe(false);
 	});
+
+	it('rejects control characters and spaces (the URL parser strips tab/CR/LF)', () => {
+		for (const p of ['/\t/evil.com', '/\n/evil.com', '/\r/evil.com', '/ /evil.com', '/map\n', '/\x00x'])
+			expect(isValidRedirectPath(p)).toBe(false);
+		expect(isValidRedirectPath('/map?q=a%20b%09c')).toBe(true);
+	});
 });

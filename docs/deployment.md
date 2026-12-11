@@ -15,9 +15,9 @@ docker compose up -d
 
 ## Environment
 
-Set `NODE_ENV=production` only when serving over HTTPS. With `production`, the session cookie (and the OIDC state cookie) are marked `Secure`; the browser never sends them over plain HTTP, so every login fails right after the redirect, local and OIDC alike.
+`NODE_ENV` no longer decides cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
 
-For HTTP-only deployments (internal/dev), set `NODE_ENV=development` in the root `.env`; the template ships `production`. This is the canonical statement of the rule; other docs link here.
+`NODE_ENV=development` additionally enables the dev position simulator; compose defaults to it.
 
 ## Ports
 
@@ -56,8 +56,31 @@ Set one of these when that assumption does not hold:
 the link must name a different public host than the one that minted it. It does
 not affect anything else the server emits.
 
-Pinning `ORIGIN` also lets `csrf.checkOrigin` be turned back on in
-`svelte.config.js`, where it is currently disabled for the proxy.
+### Host names and referrer policy
+
+- Use different host names for the plain-http and the https paths (for example the
+  bare LAN IP and the proxy's domain). Cookies are `Secure` only on https. A browser
+  that holds a `Secure` `km_session` for a host refuses the non-`Secure` one that an
+  http login on the same host sets, so on one shared name the http login bounces back
+  to the login page until the cookie expires or is cleared over https.
+- The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
+  form post then carries `Origin: null`, which the CSRF guard refuses with 403;
+  enhanced forms and fetches are unaffected. `strict-origin-when-cross-origin` is fine.
+
+### Request identity behind a proxy
+
+The same image answers direct LAN requests over plain http and proxied requests over
+https, so no fixed `ORIGIN`, `PROTOCOL_HEADER` or `ADDRESS_HEADER` can serve both (the
+last one also throws when the header is absent). Leave all three unset. The app reads
+the forwarded headers itself, and only from a peer listed in `KM_TRUSTED_PROXIES`.
+
+| Variable | Effect |
+|----------|--------|
+| `KM_TRUSTED_PROXIES` | Comma list of IPs/CIDRs of your reverse proxy (e.g. `192.0.2.5`). Default empty: nothing is trusted. List the proxy's own address, not a Docker bridge range: the range holds its gateway `x.x.0.1`, which is the source of every connection docker-proxy relays to the published port (IPv6 clients, clients on the Docker host), and those could then forge the forwarded headers. A malformed entry is skipped with a logged warning, never widened. A request from a listed peer is taken to be https when `X-Forwarded-Proto` says so (without that header, or from an unlisted peer, a TLS socket from `USE_HTTPS=true` counts), has its client address from the right-most `X-Forwarded-For` entry that is not itself listed, and its host from `X-Forwarded-Host`. |
+
+Without it every proxied client shares the proxy's address in login and share-link
+limits, and cookies are not marked `Secure`. Direct requests never honour forwarded
+headers.
 
 ## Backups
 

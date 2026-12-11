@@ -10,13 +10,19 @@
 	import BottomDock from '$lib/components/BottomDock.svelte';
 	import StatsMenuSheet from './StatsMenuSheet.svelte';
 	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
-	import { STATS_TOOLS } from './tools';
+	import { visibleStatsTools } from './tools';
+	import { statsAccess } from '$lib/stores/statsAccess';
 
-	const TOOL_GROUPS = [
+	const TOOL_GROUPS = $derived([
 		{
-			items: STATS_TOOLS.map((t) => ({ href: t.href, icon: t.icon, label: t.name, title: t.desc }))
+			items: visibleStatsTools($statsAccess).map((t) => ({
+				href: t.href,
+				icon: t.icon,
+				label: t.name,
+				title: t.desc
+			}))
 		}
-	];
+	]);
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
 	const MINI_KEY = 'km_stats_rail_mini';
