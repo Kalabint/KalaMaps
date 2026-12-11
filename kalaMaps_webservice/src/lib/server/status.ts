@@ -172,15 +172,42 @@ export interface TableStatus {
 // (km_h3_stats is heavy-mode only and would read empty in light).
 const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
 
+export interface TableStatRow {
+	n_live_tup: string | number;
+	reltuples: number;
+	relpages: number;
+	/** Current heap size in blocks (pg_relation_size / block_size). */
+	pages: number;
+	/** No vacuum or analyse timestamp survives: the statistics were wiped. */
+	counters_reset: boolean;
+	written: string;
+}
+
+/**
+ * The table's live row count. n_live_tup is kept current as rows are written, while
+ * pg_class.reltuples moves only on vacuum/analyse (weeks on a large table). Crash recovery
+ * wipes the cumulative statistics (n_live_tup, n_tup_ins, every last_* timestamp); n_live_tup
+ * then counts only net inserts since, a tiny positive number, so it is not trusted until a
+ * vacuum or analyse has run. Meanwhile the planner's own extrapolation stands in:
+ * reltuples / relpages x current pages. A never-analysed table (reltuples -1) has no
+ * estimate, so it keeps n_live_tup.
+ */
+export function estimateRows(r: TableStatRow): number {
+	const live = Number(r.n_live_tup);
+	if (r.counters_reset && r.reltuples > 0 && r.relpages > 0)
+		return Math.round((r.reltuples / r.relpages) * r.pages);
+	return live > 0 ? live : Math.max(Math.round(r.reltuples), 0);
+}
+
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
-		// The live row count, kept current as rows are written. pg_class.reltuples moves
-		// only when the table is vacuumed or analysed (weeks on a large table); it stands
-		// in only when the counters were reset (an unclean database restart reads 0).
-		// `written` is the insert counter the rate is taken from.
-		const est = await kmQuery<{ rows: string; written: string }>(
-			`SELECT CASE WHEN s.n_live_tup > 0 THEN s.n_live_tup
-			             ELSE greatest(c.reltuples, 0)::bigint END AS rows,
+		// `written` is the insert counter the rate is taken from; a reset shows as a drop,
+		// which writeRate (pipelineFlow) already treats as no rate.
+		const est = await kmQuery<TableStatRow>(
+			`SELECT s.n_live_tup, c.reltuples::float8 AS reltuples, c.relpages,
+			        pg_relation_size(c.oid) / current_setting('block_size')::float8 AS pages,
+			        (s.last_vacuum IS NULL AND s.last_autovacuum IS NULL
+			         AND s.last_analyze IS NULL AND s.last_autoanalyze IS NULL) AS counters_reset,
 			        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
 			 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
 			 WHERE c.relname = $1`,
@@ -205,7 +232,7 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		}
 		return {
 			name,
-			rows: parseInt(est.rows[0].rows),
+			rows: estimateRows(est.rows[0]),
 			latestFixtime: latest,
 			written: parseInt(est.rows[0].written)
 		};
