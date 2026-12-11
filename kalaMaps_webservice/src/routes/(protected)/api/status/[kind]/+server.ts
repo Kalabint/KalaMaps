@@ -1,5 +1,6 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { getUserDeviceRefs } from '$lib/server/devices';
+import { requireAdmin } from '$lib/server/security/permissions';
 import {
 	workerStatus,
 	tableStatus,
@@ -10,10 +11,12 @@ import {
 } from '$lib/server/status';
 
 // GET-only, all kinds read-only and visible to any logged-in user (the hooks-level
-// auth already gated this route to a valid session):
+// auth already gated this route to a valid session; config is the exception):
 //   progress — per-device backfill, scoped to the caller's granted devices
 //   workers / tables / health / pipeline — system liveness (counts only, no secrets)
-//   config — the env panel; envStatus() REDACTS SECRET/PASSWORD/TOKEN/KEY to ••••••••
+//   config — admin only: the env list (DB user/host, Traccar URL); envStatus() REDACTS
+//     SECRET/PASSWORD/TOKEN/KEY to ••••••••. No UI fetches it; the System page gets
+//     envStatus() from its own server load.
 // The admin-only surface is the km_settings EDITOR (the /api/settings PUT/DELETE
 // routes + the System page editor), NOT this read-only status feed.
 export async function GET(event: RequestEvent) {
@@ -37,6 +40,7 @@ export async function GET(event: RequestEvent) {
 		case 'pipeline':
 			return json(await pipelineStatus());
 		case 'config':
+			requireAdmin(event.locals);
 			return json({ env: envStatus() });
 		default:
 			throw error(404, 'Unknown status kind');
