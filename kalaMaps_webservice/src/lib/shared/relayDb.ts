@@ -9,9 +9,11 @@
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
+//   - latestPushPositions()  newest fix of every enabled push device (initial live state)
 
 import { createHash } from 'node:crypto';
 import pg from 'pg';
+import type { PushLatestRow } from './pushRelay.js';
 
 let _pool: pg.Pool | null = null;
 
@@ -242,6 +244,66 @@ export async function allowedDeviceIds(
 	}
 	for (const b of block) allow.delete(b);
 	return allow;
+}
+
+/**
+ * The newest clean fix of every enabled push device: km_devices.source <> 'traccar'
+ * on a server_id without an enabled data source (the loader's push_units rule).
+ * One index probe per device on km_positions (server_id, deviceid, fixtime); no
+ * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
+ * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
+ */
+export async function latestPushPositions(): Promise<PushLatestRow[]> {
+	const iso = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+	const r = await pool().query(
+		`SELECT d.server_id, d.device_id, d.name,
+		        p.id, ${iso('p.fixtime')} AS fix_time,
+		        ${iso("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
+		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
+		   FROM km_devices d
+		   LEFT JOIN LATERAL (
+		        SELECT * FROM km_positions q
+		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		           AND q.is_spike IS NOT TRUE
+		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
+		  WHERE NOT d.disabled AND d.source <> 'traccar'
+		    AND NOT EXISTS (SELECT 1 FROM km_connections c
+		                     WHERE c.server_id = d.server_id AND c.enabled
+		                       AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)
+		  ORDER BY d.server_id, d.device_id`
+	);
+	return r.rows.map((row): PushLatestRow => {
+		const serverId = String(row.server_id);
+		const deviceId = Number(row.device_id);
+		let position: PushLatestRow['position'] = null;
+		if (row.id !== null && row.id !== undefined) {
+			let attributes: Record<string, unknown> = {};
+			try {
+				const a: unknown = row.attributes ? JSON.parse(row.attributes) : {};
+				if (a !== null && typeof a === 'object' && !Array.isArray(a))
+					attributes = a as Record<string, unknown>;
+			} catch {
+				/* unreadable attributes: none */
+			}
+			const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+			position = {
+				id: Number(row.id),
+				deviceId,
+				fixTime: row.fix_time,
+				deviceTime: row.fix_time,
+				serverTime: row.server_time,
+				latitude: Number(row.lat),
+				longitude: Number(row.lon),
+				speed: num(row.speed),
+				course: num(row.course),
+				altitude: num(row.altitude),
+				accuracy: num(row.accuracy),
+				attributes,
+				valid: true
+			};
+		}
+		return { serverId, deviceId, name: String(row.name), position };
+	});
 }
 
 // Bounded fan-out batch size: per-device REST reads run in groups of this many,

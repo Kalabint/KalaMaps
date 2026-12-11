@@ -16,11 +16,14 @@ import {
 	resolveSoleTraccarRelay,
 	resolveShareRelay,
 	allowedDeviceIds,
+	latestPushPositions,
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
+import { subscribePush } from './lib/shared/pushBus.js';
+import { createPushRelay } from './lib/shared/pushRelay.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -118,6 +121,7 @@ function toUtf8(message: Buffer | ArrayBuffer | Buffer[]): string {
 
 /** What a session socket may receive. Resolved at the upgrade and again at every re-check. */
 interface SessionScope {
+	userId: number;
 	isAdmin: boolean;
 	/** The live upstream; null = none, the socket stays open and idle. */
 	target: RelayTarget | null;
@@ -156,6 +160,7 @@ async function sessionScope(
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
 	const scope: SessionScope = {
+		userId: user.id,
 		isAdmin: user.isAdmin,
 		target,
 		allowed: target ? await allowedDeviceIds(target.serverId, user.id, user.isAdmin) : null,
@@ -394,6 +399,31 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// link can end while the socket is open.
 		let scope = initial;
 		const target = initial.target;
+		// Push devices (OsmAnd receiver) have no upstream: their fixes arrive over the
+		// in-process bus, authorised per event against km_device_access. This runs with or
+		// without a Traccar upstream, so a socket that idles on Traccar still gets them.
+		const push = createPushRelay({
+			subscribe: subscribePush,
+			loadAllowed: (serverId) => allowedDeviceIds(serverId, scope.userId, scope.isAdmin),
+			loadLatest: latestPushPositions,
+			send: (frame) => {
+				if (clientWs.readyState === WebSocket.OPEN) clientWs.send(frame);
+			},
+			view: () => ({
+				viewToMs: scope.viewToMs,
+				viewFromMs: scope.viewFromMs,
+				shareScoped: scope.shareScoped
+			})
+		});
+		clientWs.on('close', () => push.dispose());
+		push
+			.sendInitial()
+			.catch((err) =>
+				console.error(
+					`WSS: push initial state failed (client: ${clientIp}):`,
+					err instanceof Error ? err.message : String(err)
+				)
+			);
 		recheckSocket(clientWs, async () => {
 			const now = await sessionScope(sessionToken, shareTokenParam);
 			if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Session no longer valid' };
@@ -406,6 +436,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			// old one. Close so the client reconnects into the new one.
 			if (!sameUpstream(target, now.target)) return { code: 1012, reason: 'Upstream changed' };
 			scope = now;
+			await push.refresh();
 			return null;
 		});
 

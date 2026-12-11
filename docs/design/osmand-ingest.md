@@ -34,7 +34,14 @@ Same as Traccar's OsmAnd decoder, except the path (see above).
 - **No per-request `km_devices` write.** A `last_fixtime` UPDATE takes a row lock per device and serialises concurrent requests. The loader sets it forward-only once per tick, so it lags by up to one tick.
 - **Retention is the loader's.** Coverage-window trim and opt-in retention use `reap_below` for push units too, gated on the pruner having archived the rows.
 
+## Live relay
+
+- **In-process push, no polling.** After `ingest()` commits (never before), the receiver emits one event per request on an `EventEmitter` kept on `globalThis` under `Symbol.for('kalamaps.pushPositionBus')` (`src/lib/shared/pushBus.ts`). The receiver and `src/server.ts` are separate bundles of one process, so the registry symbol is what they share. Nothing listening (vite dev without `server.ts`) is a no-op.
+- **Every session socket subscribes** (`createPushRelay`, `src/lib/shared/pushRelay.ts`) and checks each event against `allowedDeviceIds(serverId, user)` for the event's `server_id`; admins see all. The allowed set is cached per server for the socket and reloaded at the socket's re-check, so a revoked grant stops delivery within `KM_WS_RECHECK_S`. This works with no Traccar upstream. There is deliberately no `km_connections` row for the push server: a second enabled connection would make `resolveSoleTraccarRelay` return null and end the Traccar feed of local accounts.
+- **Initial state on connect** like Traccar's: one frame per push server with a `devices` array (id, name, status, lastUpdate) and the newest fix of each visible device (`latestPushPositions`, `src/lib/shared/relayDb.ts`; the loader's push-unit rule, one index probe per device).
+- Frames are `{"serverId":"osmand","positions":[...]}` in Traccar's position shape (speed in knots as stored), the same tag the Traccar feed carries, so the client keys them as `osmand:<id>`.
+
 ## Known gaps
 
-- No live relay: the live layer reads Traccar, so these devices appear on the map only after the pruner archives them.
+- Live relay, what it does not cover: no history backfill for push devices (`/api/live-bridge` reads Traccar), so the live trail and live delta start from the first fix received after the page opened; the `/api/devices/details` snapshot is Traccar-only, so status and `lastUpdate` for push devices come only from the initial frame and the position stream. Trip-share sockets carry no push frames. The initial frame marks a device online when its newest fix is under 5 minutes old.
 - With no Traccar source and every push device disabled, the loader idles, so `reconcile_disabled` does not purge those devices' raw rows until something is enabled again.

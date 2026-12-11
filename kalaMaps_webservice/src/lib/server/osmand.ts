@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { publishPush, type PushEvent } from '$lib/shared/pushBus';
 
 /**
  * OsmAnd-protocol ingest: phones and trackers send fixes straight into km_positions.
@@ -430,6 +431,33 @@ async function register(db: Db, sid: string, uid: string): Promise<boolean> {
 	return true;
 }
 
+/** The stored fixes in Traccar's position shape (speed in knots as stored) for the live relay. */
+function pushEvent(sid: string, deviceId: number, rows: Fix[]): PushEvent {
+	const serverTime = new Date().toISOString();
+	return {
+		serverId: sid,
+		deviceId,
+		positions: rows.map((f) => {
+			const t = new Date(f.ms).toISOString();
+			return {
+				id: f.ms,
+				deviceId,
+				fixTime: t,
+				deviceTime: t,
+				serverTime,
+				latitude: f.lat as number,
+				longitude: f.lon as number,
+				speed: f.speed,
+				course: f.course,
+				altitude: f.altitude,
+				accuracy: f.accuracy,
+				attributes: { ...f.attributes },
+				valid: true
+			};
+		})
+	};
+}
+
 /**
  * Store fixes for device uid. 'ok' only after the commit; throws StoreError on any DB
  * failure (nothing committed). The transaction is lookup + insert only:
@@ -439,6 +467,7 @@ async function register(db: Db, sid: string, uid: string): Promise<boolean> {
 export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 	const sid = serverId();
 	await acquireSlot();
+	let stored = null as PushEvent | null; // set inside the transaction, published after the commit
 	try {
 		const [result, registered] = await kmTransaction(
 			async (db): Promise<[IngestResult, boolean]> => {
@@ -446,6 +475,7 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 				if (!row) return ['unknown', autoRegister() && (await register(db, sid, uid))];
 				if (row.disabled) return ['disabled', false];
 				const rows = fixes.filter(storable);
+				stored = null;
 				if (rows.length) {
 					await db.query(
 						`INSERT INTO km_positions
@@ -470,6 +500,7 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 							rows.map((f) => JSON.stringify(f.attributes))
 						]
 					);
+					stored = pushEvent(sid, Number(row.device_id), rows);
 				}
 				return ['ok', false];
 			}
@@ -478,6 +509,8 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 		});
 		if (registered)
 			logger.info(`osmand: registered new device ${JSON.stringify(uid)} on ${sid} (disabled)`);
+		// Only after the commit: the live relay must never show a fix that was rolled back.
+		if (stored) publishPush(stored);
 		return result;
 	} finally {
 		releaseSlot();
