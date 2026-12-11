@@ -36,7 +36,11 @@ function stubFetch() {
 						answer: async (positions) => {
 							resolve(
 								new Response(
-									JSON.stringify({ positions, categories: { [`s:${positions[0]?.deviceId ?? 0}`]: 'car' } })
+									JSON.stringify({
+										serverId: 's',
+										positions,
+										categories: { [positions[0]?.deviceId ?? 0]: 'car' }
+									})
 								)
 							);
 							await flush();
@@ -101,11 +105,14 @@ describe('startLiveBackfill', () => {
 		const before = get(LiveData);
 		stop = startLiveBackfill();
 		expect(requests.map((r) => r.url)).toEqual(['/api/live-bridge']);
-		const batch = [{ deviceId: 1, serverId: 's', fixTime: iso(T - 5000) }];
+		const batch = [{ deviceId: 1, fixTime: iso(T - 5000) }];
 		await requests[0].answer(batch);
-		expect(get(liveBridge)).toEqual({ seq: 1, positions: batch });
+		expect(get(liveBridge)).toEqual({
+			seq: 1,
+			positions: batch.map((p) => ({ ...p, serverId: 's' }))
+		});
 		expect(get(deviceCategories)).toEqual({ 's:1': 'car' });
-		expect(seedTrail).toHaveBeenCalledWith(batch);
+		expect(seedTrail).toHaveBeenCalledWith(batch.map((p) => ({ ...p, serverId: 's' })));
 		expect(get(LiveData)).toBe(before);
 	});
 

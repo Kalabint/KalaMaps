@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
@@ -16,6 +16,8 @@ const row = (container: HTMLElement, key: string) =>
 	container.querySelector(`[data-key="${key}"]`) as HTMLElement;
 
 beforeEach(() => {
+	// jsdom has no scrollIntoView; the panel scrolls the followed row into view.
+	Element.prototype.scrollIntoView = vi.fn();
 	followDevice.set(null);
 	LiveData.set({ devices: {}, positions: {}, events: [] });
 });

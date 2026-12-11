@@ -15,7 +15,13 @@ export function groupPoints<Id extends number | string>(
 	px: number,
 	alone: Set<Id>
 ): Id[][] {
-	const sorted = [...points].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	// Numbers by value; string ref keys with numeric collation, so one server's
+	// keys order by device id ("s:2" before "s:10"), as bare ids did.
+	const sorted = [...points].sort((a, b) =>
+		typeof a.id === 'number' && typeof b.id === 'number'
+			? a.id - b.id
+			: String(a.id).localeCompare(String(b.id), 'en', { numeric: true })
+	);
 	const taken = new Set<Id>();
 	const out: Id[][] = [];
 	for (const p of sorted) {

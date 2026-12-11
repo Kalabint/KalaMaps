@@ -21,6 +21,8 @@ import {
 	websocket_connection_lost,
 	type BridgeFix
 } from '$lib/stores/shared';
+import { deviceRefKey } from '$lib/deviceRef';
+import { liveServerId } from '$lib/stores/deviceInfo';
 import { seedTrail } from './dataProcessing';
 
 /**
@@ -78,13 +80,23 @@ export function startLiveBackfill(): () => void {
 		try {
 			const res = await fetch(url, { signal: ctl.signal });
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			// Fixes and categories carry bare device ids of the one upstream the answer
+			// names; the refs are built here, as for /api/devices/details.
 			const body = (await res.json()) as {
-				positions?: BridgeFix[];
+				serverId?: string | null;
+				positions?: Omit<BridgeFix, 'serverId'>[];
 				categories?: Record<string, string>;
 			};
-			const positions = body.positions ?? [];
+			const serverId = body.serverId ?? get(liveServerId);
+			const positions: BridgeFix[] = serverId
+				? (body.positions ?? []).map((p) => ({ ...p, serverId }))
+				: [];
+			const categories: Record<string, string> = {};
+			if (serverId)
+				for (const [id, c] of Object.entries(body.categories ?? {}))
+					categories[deviceRefKey({ serverId, deviceId: Number(id) })] = c;
 			liveBridge.set({ seq: get(liveBridge).seq + 1, positions });
-			deviceCategories.set(body.categories ?? {});
+			deviceCategories.set(categories);
 			seedTrail(positions);
 			if (from !== null) {
 				console.log(

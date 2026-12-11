@@ -7,7 +7,6 @@ import {
 	fetchTraccarWindow
 } from '$lib/shared/relayDb';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { deviceRefKey } from '$lib/deviceRef';
 import { bridgeWindow } from '$lib/shared/liveTrail';
 
 /**
@@ -37,8 +36,6 @@ import { bridgeWindow } from '$lib/shared/liveTrail';
  */
 interface BridgePosition {
 	deviceId: number;
-	/** the upstream's server id: a device id alone is unique only within one server */
-	serverId: string;
 	latitude: number;
 	longitude: number;
 	fixTime: string;
@@ -55,7 +52,7 @@ export async function GET(event: RequestEvent) {
 	const target =
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
-	if (!target) return json({ positions: [], categories: {} });
+	if (!target) return json({ serverId: null, positions: [], categories: {} });
 
 	const { from, to } = bridgeWindow(event.url.searchParams.get('from'));
 
@@ -64,13 +61,9 @@ export async function GET(event: RequestEvent) {
 	const allowed = await allowedDeviceIds(target.serverId, user.id, user.isAdmin);
 	// The live markers' icons: one /devices read, the viewer's devices only.
 	const categories = Object.fromEntries(
-		Object.entries(await fetchTraccarCategories(target))
-			.filter(([id]) => allowed === null || allowed.has(Number(id)))
-			// keyed by deviceRefKey, like every live-layer store
-			.map(([id, category]) => [
-				deviceRefKey({ serverId: target.serverId, deviceId: Number(id) }),
-				category
-			])
+		Object.entries(await fetchTraccarCategories(target)).filter(
+			([id]) => allowed === null || allowed.has(Number(id))
+		)
 	);
 	const r = await kmQuery<{ device_id: string }>(
 		`SELECT device_id FROM km_devices
@@ -79,7 +72,7 @@ export async function GET(event: RequestEvent) {
 		allowed === null ? [target.serverId, from] : [target.serverId, from, [...allowed]]
 	);
 	const deviceIds = r.rows.map((row) => parseInt(row.device_id));
-	if (deviceIds.length === 0) return json({ positions: [], categories });
+	if (deviceIds.length === 0) return json({ serverId: target.serverId, positions: [], categories });
 
 	// Shared bounded-window Traccar fetch (batched fan-out, from/to-only bound —
 	// never a limit). Project to the few fields the map needs, then one
@@ -88,7 +81,6 @@ export async function GET(event: RequestEvent) {
 	const positions: BridgePosition[] = raw
 		.map((p) => ({
 			deviceId: p.deviceId,
-			serverId: target.serverId,
 			latitude: p.latitude,
 			longitude: p.longitude,
 			fixTime: p.fixTime,
@@ -96,5 +88,5 @@ export async function GET(event: RequestEvent) {
 			altitude: p.altitude
 		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
-	return json({ positions, categories });
+	return json({ serverId: target.serverId, positions, categories });
 }
