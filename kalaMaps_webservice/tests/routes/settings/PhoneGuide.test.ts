@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, fireEvent } from '@testing-library/svelte';
 import PhoneGuide from '../../../src/routes/(protected)/settings/connections/PhoneGuide.svelte';
 import { phoneSetup } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
 
@@ -20,8 +20,36 @@ describe('PhoneGuide', () => {
 		expect(getByTestId('phone-next')).toHaveTextContent('as disabled after its first fix');
 	});
 
-	it('says unknown ids are refused when auto-register is off', () => {
+	it('says phones cannot add themselves when auto-register is off', () => {
 		const { getByTestId } = render(PhoneGuide, { origin: 'http://h', autoRegister: false });
-		expect(getByTestId('phone-next')).toHaveTextContent('unknown ids are refused');
+		expect(getByTestId('phone-next')).toHaveTextContent('phones cannot add themselves');
+	});
+
+	it('copies by the clipboard API when there is one', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+		const { getAllByText, findByText } = render(PhoneGuide, { origin: 'http://h', autoRegister: true });
+		await fireEvent.click(getAllByText('Copy')[0]);
+		expect(writeText).toHaveBeenCalledWith('http://h/api/osmand');
+		await findByText('Copied');
+	});
+
+	it('falls back to selection and execCommand without the clipboard API', async () => {
+		Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+		const exec = vi.fn().mockReturnValue(true);
+		document.execCommand = exec;
+		const { getAllByText, findByText } = render(PhoneGuide, { origin: 'http://h', autoRegister: true });
+		await fireEvent.click(getAllByText('Copy')[0]);
+		expect(exec).toHaveBeenCalledWith('copy');
+		expect(window.getSelection()?.toString()).toBe('http://h/api/osmand');
+		await findByText('Copied');
+	});
+
+	it('asks for Ctrl+C when nothing can copy', async () => {
+		Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+		document.execCommand = vi.fn().mockReturnValue(false);
+		const { getAllByText, findByText } = render(PhoneGuide, { origin: 'http://h', autoRegister: true });
+		await fireEvent.click(getAllByText('Copy')[0]);
+		await findByText('Press Ctrl+C');
 	});
 });
