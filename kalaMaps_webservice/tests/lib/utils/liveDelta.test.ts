@@ -5,6 +5,7 @@ import {
 	advanceLedger,
 	cdfAt,
 	cellsFrom,
+	usualOver,
 	emptyLedger,
 	kmAtTime,
 	driveState,
@@ -117,19 +118,41 @@ describe('CDF helpers', () => {
 
 describe('usual time', () => {
 	it('a red-light cell is priced at its mean, waits included, not at a near-zero median', () => {
-		// Two passes of a 20 m cell: one waits 30 s and crosses in 2 s at 36 km/h,
-		// one crosses in 2 s. 34 s in the cell, 4 of them at 36: sum_speed = 144.
-		const cdf = speedCdf({ 0: 30 / 34, 37: 4 / 34 });
+		// Two passes of a 20 m cell: one waits 20 s and crosses in 2 s at 36 km/h,
+		// one crosses in 2 s. 24 s in the cell, 4 of them at 36: sum_speed = 144,
+		// a mean of 6 km/h (above the pricing floor).
+		const cdf = speedCdf({ 0: 20 / 24, 37: 4 / 24 });
 		const [cell] = cellsFrom(
-			corridor(1, cdf, { t: 34 }).map((r) => ({ ...r, sum_speed: 4 * 36 })),
+			corridor(1, cdf, { t: 24 }).map((r) => ({ ...r, sum_speed: 4 * 36 })),
 			SPEED_EDGES
 		);
-		// The average traversal, (32 + 2) / 2 = 17 s; the median speed is 0.
-		expect(0.02 * cell.paceS).toBeCloseTo(17, 5);
-		expect(cell.stopShare).toBeCloseTo(30 / 34, 2);
-		// Without the sum, the CDF's bucket midpoints price the 30 s wait at 1 km/h.
-		const [fromCdf] = cellsFrom(corridor(1, cdf, { t: 34 }), SPEED_EDGES);
-		expect(0.02 * fromCdf.paceS).toBeLessThan(17);
+		// The average traversal, (22 + 2) / 2 = 12 s; the median speed is 0.
+		expect(0.02 * cell.paceS).toBeCloseTo(12, 5);
+		expect(cell.stopShare).toBeCloseTo(20 / 24, 2);
+		// Without the sum, the CDF's bucket midpoints price the 20 s wait at 1 km/h.
+		const [fromCdf] = cellsFrom(corridor(1, cdf, { t: 24 }), SPEED_EDGES);
+		expect(0.02 * fromCdf.paceS).toBeLessThan(12);
+	});
+
+	it('floors a cell mean at 5 km/h: standing history prices at 720 s/km', () => {
+		const stood = (sum: number, t: number) =>
+			cellsFrom(
+				corridor(2, speedCdf({ 0: 1 }), { t }).map((r) => ({ ...r, sum_speed: sum })),
+				SPEED_EDGES
+			);
+		// 31 891 s at a mean of 0.04 km/h, and a mean of exactly 0.
+		expect(stood(0.04 * 31891, 31891)[0].paceS).toBeCloseTo(720, 9);
+		expect(stood(0, 10)[0].paceS).toBeCloseTo(720, 9);
+		const [normal] = cellsFrom(
+			corridor(1, speedCdf({ 44: 1 }), { t: 10 }).map((r) => ({ ...r, sum_speed: 440 })),
+			SPEED_EDGES
+		);
+		expect(normal.paceS).toBeCloseTo(3600 / 44, 9);
+		// No history: unpriced.
+		const [none] = cellsFrom(corridor(1, speedCdf({}), { t: 0 }), SPEED_EDGES);
+		expect(none.paceS).toBe(Infinity);
+		const cells = stood(0.04 * 31891, 31891);
+		expect(usualOver(cells, 0, 0.023).s).toBeCloseTo(16.56, 9);
 	});
 
 	it('cells end where the next unrolled cell starts, gaps split evenly', () => {
