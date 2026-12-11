@@ -178,6 +178,8 @@
 	import { get } from 'svelte/store';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
+	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
+	import { coveredBottom } from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
@@ -403,6 +405,28 @@
 	// scroll themselves and dock flush, so the column drops its 12px 16px padding
 	// and its own scroll while one of them is up.
 	let columnScrolls = $derived(scrollablePanel && !devicePanelOpen && !layersPanelOpen && !tabTool);
+
+	// How far the sidebar layout's bottom slot (phone: the menu, the drive card, the
+	// band) reaches up over the map; the device card sits above it. Measured, because
+	// the slot's height is its content's. Zero on desktop, where the slot is a side column.
+	let cardInset = $state(0);
+	$effect(() => {
+		void isMobileView;
+		void mapInsetBottom;
+		const slot = sidebarEl?.querySelector('.bottom-slot');
+		const container = sidebarEl?.parentElement?.querySelector('.map-container');
+		if (!slot || !container) {
+			cardInset = 0;
+			return;
+		}
+		const measure = () =>
+			(cardInset = coveredBottom(container.getBoundingClientRect(), slot.getBoundingClientRect()));
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(slot);
+		ro.observe(container);
+		return () => ro.disconnect();
+	});
 
 	/** Opens the tab of `name` (the others close), or closes it when it is open. */
 	function toggleTab(name: string): void {
@@ -905,6 +929,7 @@
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
+		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 

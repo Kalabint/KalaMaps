@@ -1,0 +1,318 @@
+<!--
+  The selected device's card on /map, after Traccar's StatusCard: a floating
+  card with the device's name, its position items (the positionItems pref) and
+  the actions. "Selected" is the camera follow (followDevice), set from a live
+  marker or a list row; the card is a view of it.
+
+  Close hides the card only: the follow goes on until the device is clicked
+  again. Any change of the follow (another device, the same one after a click
+  off) shows the card again at its home place; clearing the follow removes it.
+
+  Placement: bottom centre of the map area, right of the sidebar column on
+  desktop. `bottomInset` is how far the layout's bottom slot reaches up over
+  the map (phone: the menu and the drive card); the wrapper stops above it, and
+  only the card itself takes pointer events, so the markers stay clickable.
+  Dragged by its header with plain pointer events, kept inside that wrapper.
+-->
+<script lang="ts">
+	import { LiveData, followDevice } from '$lib/stores/shared';
+	import { deviceInfo, liveServerId } from '$lib/stores/deviceInfo';
+	import { deviceRefKey } from '$lib/deviceRef';
+	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { buildCardRows } from '$lib/utils/deviceCardRows';
+	import { clampOffset } from '$lib/utils/cardPlacement';
+
+	let {
+		devices = [],
+		prefs = USER_PREFS_DEFAULTS,
+		bottomInset = 0
+	}: {
+		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
+		prefs?: UserPrefs;
+		bottomInset?: number;
+	} = $props();
+
+	let dismissed = $state(false);
+	let off = $state({ x: 0, y: 0 });
+	let now = $state(Date.now());
+	let wrapEl = $state<HTMLDivElement>();
+	let cardEl = $state<HTMLDivElement>();
+
+	// Each change of the follow is a fresh selection: the card is back, at home.
+	$effect(() => {
+		void $followDevice;
+		dismissed = false;
+		off = { x: 0, y: 0 };
+	});
+
+	let id = $derived($followDevice);
+	let open = $derived(id !== null && !dismissed);
+
+	// The relative times move on a clock tick, only while the card is up.
+	$effect(() => {
+		if (!open) return;
+		now = Date.now();
+		const t = setInterval(() => (now = Date.now()), 30_000);
+		return () => clearInterval(t);
+	});
+
+	let name = $derived.by(() => {
+		if (id === null) return '';
+		const listed = devices.find(
+			(d) => (d.deviceId ?? d.id) === id && ($liveServerId === null || d.serverId === $liveServerId)
+		);
+		return listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${id}`;
+	});
+	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
+	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
+	let rows = $derived(
+		buildCardRows(parsePositionItems(prefs.positionItems), { position, info, now })
+	);
+	// The follow is the live server's bare id; the pages take a device as server:id.
+	let ref = $derived(
+		id !== null && $liveServerId !== null
+			? deviceRefKey({ serverId: $liveServerId, deviceId: id })
+			: null
+	);
+	let actions = $derived([
+		...(ref
+			? [
+					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay?device=${ref}` },
+					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives?device=${ref}` }
+				]
+			: []),
+		{ icon: 'settings', label: 'Device settings', href: '/settings/devices' }
+	]);
+
+	// The map's attribution strip lies along the container's bottom edge: the card
+	// clears it, wherever MapLibre puts it (it grows when expanded).
+	let attribH = $state(0);
+	$effect(() => {
+		if (!open || !wrapEl) return;
+		const map = wrapEl.parentElement;
+		const attrib = map?.querySelector('.maplibregl-ctrl-attrib');
+		if (!map || !attrib) {
+			attribH = 0;
+			return;
+		}
+		const measure = () =>
+			(attribH = Math.max(
+				0,
+				Math.round(map.getBoundingClientRect().bottom - attrib.getBoundingClientRect().top)
+			));
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(attrib);
+		ro.observe(map);
+		return () => ro.disconnect();
+	});
+
+	let drag: {
+		px: number;
+		py: number;
+		ox: number;
+		oy: number;
+		home: DOMRect;
+		bounds: DOMRect;
+	} | null = null;
+
+	function grab(e: PointerEvent) {
+		if (e.button !== 0 || !cardEl || !wrapEl || (e.target as HTMLElement).closest('button')) return;
+		const rect = cardEl.getBoundingClientRect();
+		drag = {
+			px: e.clientX,
+			py: e.clientY,
+			ox: off.x,
+			oy: off.y,
+			// The card's box with no translation.
+			home: new DOMRect(rect.left - off.x, rect.top - off.y, rect.width, rect.height),
+			bounds: wrapEl.getBoundingClientRect()
+		};
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+	}
+	function move(e: PointerEvent) {
+		if (!drag) return;
+		off = clampOffset(
+			{ x: drag.ox + e.clientX - drag.px, y: drag.oy + e.clientY - drag.py },
+			drag.home,
+			drag.bounds
+		);
+	}
+	function drop() {
+		drag = null;
+	}
+</script>
+
+{#if open}
+	<div class="dc-wrap" bind:this={wrapEl} style:bottom="{Math.max(bottomInset, attribH)}px">
+		<div
+			class="dc"
+			data-testid="device-card"
+			role="dialog"
+			aria-label="{name} details"
+			bind:this={cardEl}
+			style:transform="translate({off.x}px, {off.y}px)"
+		>
+			<div
+				class="dc-head"
+				role="presentation"
+				onpointerdown={grab}
+				onpointermove={move}
+				onpointerup={drop}
+				onpointercancel={drop}
+			>
+				<span class="dc-name" title={name}>{name}</span>
+				<button
+					type="button"
+					class="dc-close"
+					title="Close the card (the map keeps following)"
+					aria-label="Close the card"
+					onclick={() => (dismissed = true)}
+				>
+					<span class="material-icons">close</span>
+				</button>
+			</div>
+			<div class="dc-body km-scroll">
+				{#if rows.length}
+					<table>
+						<tbody>
+							{#each rows as r (r.key)}
+								<tr data-row={r.key}><th scope="row">{r.label}</th><td>{r.value}</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				{:else}
+					<p class="dc-empty">No position data for this device yet.</p>
+				{/if}
+			</div>
+			<div class="dc-foot">
+				{#each actions as a (a.label)}
+					<a href={a.href} title={a.label} aria-label={a.label} data-action={a.label}>
+						<span class="material-icons">{a.icon}</span>
+					</a>
+				{/each}
+			</div>
+		</div>
+	</div>
+{/if}
+
+<style>
+	/* The area the card may sit in: the map's, above the layout's bottom slot, and on
+	   desktop right of the sidebar column (40 px margin + 400 px + gap). */
+	.dc-wrap {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		/* Above the follow-mode gauges (500) that sit bottom right. */
+		z-index: 600;
+		display: flex;
+		justify-content: center;
+		align-items: flex-end;
+		padding: 0 8px 8px;
+		box-sizing: border-box;
+		pointer-events: none;
+	}
+	@media (min-width: 1024px) {
+		.dc-wrap {
+			left: 450px;
+			padding-bottom: 16px;
+		}
+	}
+	.dc {
+		pointer-events: auto;
+		width: 100%;
+		max-width: 360px;
+		max-height: 100%;
+		display: flex;
+		flex-direction: column;
+		background: #1e1e1e;
+		color: #eee;
+		border: 1px solid #374151;
+		border-radius: 8px;
+		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+		overflow: hidden;
+	}
+	.dc-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 6px 6px 12px;
+		background: #2a2a2a;
+		border-bottom: 1px solid #374151;
+		cursor: grab;
+		touch-action: none;
+		user-select: none;
+	}
+	.dc-head:active {
+		cursor: grabbing;
+	}
+	.dc-name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 14px;
+		font-weight: 600;
+	}
+	.dc-close,
+	.dc-foot a {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: #bbb;
+		cursor: pointer;
+		text-decoration: none;
+	}
+	.dc-close:hover,
+	.dc-foot a:hover {
+		background: rgba(255, 255, 255, 0.08);
+		color: #fff;
+	}
+	.dc-close .material-icons,
+	.dc-foot .material-icons {
+		font-size: 20px;
+	}
+	.dc-body {
+		overflow-y: auto;
+		min-height: 0;
+		padding: 4px 0;
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 13px;
+	}
+	th,
+	td {
+		padding: 4px 12px;
+		vertical-align: top;
+		text-align: left;
+	}
+	th {
+		width: 38%;
+		font-weight: 400;
+		color: #999;
+	}
+	td {
+		overflow-wrap: anywhere;
+	}
+	.dc-empty {
+		margin: 0;
+		padding: 8px 12px;
+		font-size: 13px;
+		color: #999;
+	}
+	.dc-foot {
+		display: flex;
+		gap: 2px;
+		padding: 4px 6px;
+		border-top: 1px solid #374151;
+	}
+</style>

@@ -1,0 +1,46 @@
+/** Geometry for the map's floating device card. */
+
+export interface Box {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * The translation that keeps a dragged card inside `bounds`. `home` is the card's
+ * box with no translation; a card larger than the bounds sits on their top-left.
+ */
+export function clampOffset(
+	want: { x: number; y: number },
+	home: Box,
+	bounds: Box
+): { x: number; y: number } {
+	const loX = bounds.left - home.left;
+	const hiX = bounds.right - home.right;
+	const loY = bounds.top - home.top;
+	const hiY = bounds.bottom - home.bottom;
+	return {
+		x: hiX < loX ? loX : clamp(want.x, loX, hiX),
+		y: hiY < loY ? loY : clamp(want.y, loY, hiY)
+	};
+}
+
+/** True when `slot` reaches across the middle of `container`: full width on a phone, a side column on desktop. */
+function spansMiddle(container: Box, slot: Box): boolean {
+	const mid = (container.left + container.right) / 2;
+	return slot.left <= mid && slot.right >= mid;
+}
+
+/**
+ * How far up from the map container's bottom edge the layout's bottom slot (the
+ * bottom menu, the drive card, the phone's band) reaches over its middle. Zero
+ * when there is no slot, when it lies below the container (the container is
+ * already inset past it) or when it is only a side column (the desktop sidebar).
+ */
+export function coveredBottom(container: Box, slot: Box | null | undefined): number {
+	if (!slot || !spansMiddle(container, slot)) return 0;
+	return Math.max(0, Math.round(container.bottom - slot.top));
+}
