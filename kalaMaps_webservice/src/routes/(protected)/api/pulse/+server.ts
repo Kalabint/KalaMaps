@@ -13,6 +13,7 @@ import {
 	zonedMidnight,
 	isoDate
 } from '$lib/server/storage/pulse';
+import { queryPulseRoutine } from '$lib/server/storage/pulseRoutine';
 import {
 	clampDays,
 	groupByDeviceKey,
@@ -125,13 +126,16 @@ export async function GET(event: RequestEvent) {
 					'cellDiscovery',
 					queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
 				),
-				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
-			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
+				part('tail', queryPulseTail(primary.serverId, primary.deviceId)),
+				// Rolling 7 d vs the 56 d before (not the page's day range).
+				part('routine', queryPulseRoutine(primary.serverId, primary.deviceId, timeZone, now))
+			]).then(([trips, series, speedBands, cellDiscovery, tail, routine]) => ({
 				trips,
 				series,
 				speedBands,
 				cellDiscovery,
-				tail
+				tail,
+				routine
 			}))
 		: Promise.resolve(null);
 
