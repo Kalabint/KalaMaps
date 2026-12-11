@@ -170,6 +170,10 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	PRIMARY KEY (server_id, device_id)
 );
 
+-- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
+-- phone (allocation is GREATEST(max+1, nextval), under the register lock).
+CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
+
 -- Per-user device authz. kind = allow | block; effective access = allow MINUS
 -- block (deny-overrides). Traccar grants land as allow rows (synced per login /
 -- on schedule); blocks are KalaMaps-owned and never clobbered by a sync.

@@ -134,6 +134,19 @@
 		await api('PUT', `/api/devices/${d.id}/coverage`, { mode, serverId: d.serverId });
 	}
 
+	// A pending OsmAnd device that never stored data: remove its row. The server checks
+	// again that no position rows exist.
+	async function dismiss(d: Dev) {
+		const ok = await askConfirm({
+			title: `Dismiss “${d.name}”?`,
+			body: 'The pending phone is removed. It can register or be added again later.',
+			confirm: 'Dismiss',
+			danger: true
+		});
+		if (!ok) return;
+		await api('POST', `/api/devices/${d.id}/dismiss`, { serverId: d.serverId });
+	}
+
 	// ── For every device shown: what the map's tick-all box is to its list ──
 	const plural = (n: number) => `${n} device${n === 1 ? '' : 's'}`;
 
@@ -377,7 +390,13 @@
 										title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
 										aria-label={`Load a period again for ${d.name}`}
 										><span class="material-icons">history</span></a
-									></td
+									>{#if data.isAdmin && d.dismissable}<button
+											type="button"
+											class="dev-dismiss"
+											disabled={busy}
+											title="Remove this pending phone; it never stored a fix"
+											on:click={() => dismiss(d)}>Dismiss</button
+										>{/if}</td
 								>
 								<td class="cov-cell" data-l="History">
 									<div class="seg" role="group" aria-label="History">
@@ -574,6 +593,12 @@
 	}
 	.dev-load .material-icons {
 		font-size: 16px;
+	}
+	.dev-dismiss {
+		width: auto;
+		margin: 0 0 0 0.6rem;
+		padding: 0.1rem 0.5rem;
+		font-size: 11px;
 	}
 	.dev-load:hover {
 		color: var(--km-text-strong);

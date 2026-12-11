@@ -1,6 +1,6 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { rateLimit, rateWait } from '$lib/server/security/rateLimiter';
+import { rateLimit, rateUncount } from '$lib/server/security/rateLimiter';
 import { clientKey } from '$lib/server/security/requestIdentity';
 import { ingest, parseJson, parseQuery, ParseError, StoreError } from '$lib/server/osmand';
 
@@ -16,9 +16,12 @@ const MAX_BODY = 512 * 1024;
 /**
  * Per client address (IPv6 by /64): 300 refused requests (unparseable, unknown or disabled
  * device) per 10 minutes, then 429 for everything from that address until the window ends,
- * accepted fixes included. Accepted requests are never counted, so a phone with an enabled
- * device cannot reach it; a phone waiting for its device to be enabled retries well below
- * 0.5 requests a second. Unique ids are often IMEIs, so this is what slows id guessing.
+ * accepted fixes included. Every request is counted at the gate, before any await, so a
+ * parallel burst sees its own earlier members and cannot reach the DB past the cap; the
+ * count is given back when the request ends 200 (accepted) or 503 (our fault). Accepted
+ * requests thus net to zero, so a phone with an enabled device cannot reach the cap; a
+ * phone waiting for its device to be enabled retries well below 0.5 requests a second.
+ * Unique ids are often IMEIs, so this is what slows id guessing.
  */
 const REFUSED_MAX = 300;
 const REFUSED_WINDOW_MS = 10 * 60_000;
@@ -30,14 +33,15 @@ const handle =
 	async (event) => {
 		const { request, url } = event;
 		const key = clientKey(event);
-		const wait = rateWait('osmand-refused', key, REFUSED_MAX);
+		const wait = rateLimit('osmand-refused', key, REFUSED_MAX, REFUSED_WINDOW_MS);
 		if (wait > 0)
 			return new Response(null, {
 				status: 429,
 				headers: { 'Retry-After': String(wait), 'Cache-Control': 'no-store' }
 			});
-		const refused = (status: number) => {
-			rateLimit('osmand-refused', key, REFUSED_MAX, REFUSED_WINDOW_MS);
+		const refused = reply; // already counted at the gate
+		const uncounted = (status: number) => {
+			rateUncount('osmand-refused', key);
 			return reply(status);
 		};
 		let uid: string;
@@ -71,7 +75,7 @@ const handle =
 		}
 		try {
 			const result = await ingest(uid, fixes);
-			if (result === 'ok') return reply(200);
+			if (result === 'ok') return uncounted(200);
 			// unknown or disabled: 4xx so the client keeps its buffer
 			return refused(isJson ? 404 : 400);
 		} catch (e) {
@@ -79,7 +83,7 @@ const handle =
 				logger.error('osmand: unexpected ingest failure', {
 					error: e instanceof Error ? e.message : String(e)
 				});
-			return reply(503);
+			return uncounted(503);
 		}
 	};
 
