@@ -3,9 +3,12 @@
  * Validation lives here (where the API lives); the actual default lives in
  * the consuming worker. Adding a setting = one entry here + one worker default.
  */
+import { DEFAULT_QR_PARAMS, validateQrParams } from '$lib/shared/phoneQr';
+
 export interface SettingSchema {
 	key: string;
-	type: 'boolean' | 'number' | 'string' | 'enum';
+	/** object: a JSON object, checked by its validator in OBJECT_VALIDATORS. */
+	type: 'boolean' | 'number' | 'string' | 'enum' | 'object';
 	default: unknown;
 	enum?: string[];
 	min?: number;
@@ -173,8 +176,23 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		description:
 			'OsmAnd receiver (/api/osmand): create a pending (disabled) device for an unknown unique id, capped by OSMAND_MAX_PENDING. Off = an unknown id is refused and no row is created. Read per unknown-id request, not cached.',
 		consumer: 'webservice'
+	},
+	{
+		key: 'osmand.qr_params',
+		label: 'Phone setup QR',
+		help: 'The Traccar Client settings a phone takes over when it scans its setup QR under Connections.',
+		type: 'object',
+		default: DEFAULT_QR_PARAMS,
+		description:
+			'Query parameters of the Traccar Client setup QR besides url and id (configuration_service.dart applyParameters): accuracy, distance, interval, angle, heartbeat, wakelock, stop_detection, buffer, prefer_platform_providers. A key left out keeps the client default; unknown keys are refused.',
+		consumer: 'webservice'
 	}
 ];
+
+/** Validators of the object-typed settings; plain functions stay out of the registry, which is sent to pages as data. */
+const OBJECT_VALIDATORS: Record<string, (value: unknown) => string | null> = {
+	'osmand.qr_params': validateQrParams
+};
 
 export function getSettingSchema(key: string): SettingSchema | undefined {
 	return SETTINGS_REGISTRY.find((s) => s.key === key);
@@ -198,5 +216,10 @@ export function validateSettingValue(schema: SettingSchema, value: unknown): str
 			if (typeof value !== 'string' || !schema.enum?.includes(value))
 				return `Expected one of: ${schema.enum?.join(', ')}`;
 			return null;
+		case 'object': {
+			const check = OBJECT_VALIDATORS[schema.key];
+			if (!check) return `No validator for ${schema.key}`;
+			return check(value);
+		}
 	}
 }

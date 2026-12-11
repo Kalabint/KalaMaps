@@ -74,6 +74,14 @@ export async function listDevices(): Promise<KmDevice[]> {
 	return r.rows.map(rowToDevice);
 }
 
+/** The phones: devices that send over the OsmAnd protocol (Settings > Connections). */
+export async function listPhones(): Promise<KmDevice[]> {
+	const r = await kmQuery<DeviceRow>(
+		"SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices WHERE source = 'osmand' ORDER BY server_id, device_id"
+	);
+	return r.rows.map(rowToDevice);
+}
+
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
 		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime, m.unique_id

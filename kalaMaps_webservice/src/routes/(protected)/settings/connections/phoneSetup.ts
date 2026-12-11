@@ -1,3 +1,5 @@
+import { qrQuery, type QrParams } from '$lib/shared/phoneQr';
+
 /** What a phone needs to push to the public OsmAnd receiver (/api/osmand). */
 export function phoneSetup(origin: string, uniqueId = '<device id>') {
 	const url = `${origin}/api/osmand`;
@@ -10,13 +12,12 @@ export function phoneSetup(origin: string, uniqueId = '<device id>') {
 
 /**
  * What Traccar Client reads from a scanned QR (configuration_service.dart applyUri): the
- * server URL is origin + path, the query sets the id and the tracking defaults, which
- * mirror the client's own defaults (preferences.dart). The id is encoded; ints and the
- * 'true'/'false' booleans are in the formats the client parses.
+ * server URL is origin + path, the query sets the id and the settings in params (the
+ * saved osmand.qr_params); a setting left out keeps the client's own value.
  */
-export function phoneQrUrl(origin: string, uniqueId: string): string {
-	const q = `id=${encodeURIComponent(uniqueId)}&accuracy=highest&distance=1&interval=1&angle=15&heartbeat=3000&wakelock=true&stop_detection=false`;
-	return `${origin}/api/osmand?${q}`;
+export function phoneQrUrl(origin: string, uniqueId: string, params: QrParams): string {
+	const q = qrQuery(params);
+	return `${origin}/api/osmand?id=${encodeURIComponent(uniqueId)}${q ? `&${q}` : ''}`;
 }
 
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -31,4 +32,13 @@ export function generatePhoneId(length = 12): string {
 		}
 	}
 	return id;
+}
+
+/** The message of a failed API answer: SvelteKit's { message }, else the status line. */
+export async function errorOf(res: Response): Promise<string> {
+	return res
+		.json()
+		.then((e) => e?.message ?? e?.error)
+		.catch(() => null)
+		.then((m) => m ?? `${res.status} ${res.statusText}`);
 }
