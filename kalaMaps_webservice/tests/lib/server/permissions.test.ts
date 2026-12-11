@@ -30,14 +30,24 @@ beforeEach(() => {
 });
 
 describe('requireDeviceAccess', () => {
-	it('throws 404 for an unknown device (existence query returns no rows)', async () => {
-		// First kmQuery = the km_devices existence check.
+	it('non-admin, unknown device: 403 (same as ungranted) after exactly one access query', async () => {
+		// No grant row exists for a device that does not exist.
 		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
 
 		await expect(
 			requireDeviceAccess(locals({ id: 1, isAdmin: false }), 'traccar', 999)
+		).rejects.toMatchObject({ status: 403, body: { message: 'No access to this device' } });
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+		expect(sqlOf(0)).toContain('FROM km_device_access');
+		expect(sqlOf(0)).not.toContain('FROM km_devices');
+	});
+
+	it('admin, unknown device: 404 Unknown device', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never);
+
+		await expect(
+			requireDeviceAccess(locals({ id: 1, isAdmin: true }), 'traccar', 999)
 		).rejects.toMatchObject({ status: 404 });
-		// It must not have reached the access check.
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 		expect(sqlOf(0)).toContain('FROM km_devices');
 	});
@@ -56,36 +66,32 @@ describe('requireDeviceAccess', () => {
 		expect(allSql).not.toContain('km_device_access');
 	});
 
-	it('non-admin WITH access: existence ok + access query returns a row -> resolves', async () => {
-		kmQueryMock
-			.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never) // exists
-			.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never); // has grant
+	it('non-admin WITH access: one access query returns a row -> resolves', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never); // has grant
 
 		await expect(
 			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 'traccar', 10)
 		).resolves.toBeUndefined();
 
-		expect(kmQueryMock).toHaveBeenCalledTimes(2);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 
 		// The access check is the deny-overrides query: allow grant AND NOT EXISTS block.
-		const accessSql = sqlOf(1);
+		const accessSql = sqlOf(0);
 		expect(accessSql).toContain('FROM km_device_access');
 		expect(accessSql).toContain("kind = 'allow'");
 		expect(accessSql).toContain('NOT EXISTS');
 		expect(accessSql).toContain("kind = 'block'");
-		expect(kmQueryMock.mock.calls[1][1]).toEqual([7, 'traccar', 10]);
+		expect(kmQueryMock.mock.calls[0][1]).toEqual([7, 'traccar', 10]);
 	});
 
-	it('non-admin WITHOUT access: existence ok + access query empty -> throws 403', async () => {
-		kmQueryMock
-			.mockResolvedValueOnce({ rowCount: 1, rows: [{}] } as never) // exists
-			.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never); // no grant (or blocked)
+	it('non-admin WITHOUT access: access query empty -> throws 403', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rowCount: 0, rows: [] } as never); // no grant (or blocked)
 
 		await expect(
 			requireDeviceAccess(locals({ id: 7, isAdmin: false }), 'traccar', 10)
 		).rejects.toMatchObject({ status: 403 });
 
-		expect(kmQueryMock).toHaveBeenCalledTimes(2);
+		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 	});
 });
 
