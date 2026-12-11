@@ -458,7 +458,7 @@ export function deviceProgress(row: Record<string, any>, lags: StageLags): Devic
 }
 
 /** Enabled position sources (the loader's own gate), by whether Traccar accepts the token. */
-async function connectionHealth(): Promise<PipelineStatus['connections']> {
+export async function connectionHealth(): Promise<PipelineStatus['connections']> {
 	const r = await kmQuery<{ working: string; failing: string }>(
 		`SELECT count(*) FILTER (WHERE last_auth_error IS NULL) AS working,
 		        count(*) FILTER (WHERE last_auth_error IS NOT NULL) AS failing
@@ -468,7 +468,17 @@ async function connectionHealth(): Promise<PipelineStatus['connections']> {
 	return { working: parseInt(r.rows[0].working), failing: parseInt(r.rows[0].failing) };
 }
 
-/** Everything the pipeline panel shows, in one read: counts only, no names. */
+/** OsmAnd phones (km_devices.source): the enabled ones, and the pending ones the auto-register
+ *  switch added (disabled, no fix yet: the test dismissPhone uses). km_devices is small. */
+export async function phoneHealth(): Promise<PipelineStatus['phones']> {
+	const r = await kmQuery<{ enabled: string; pending: string }>(
+		`SELECT count(*) FILTER (WHERE NOT disabled) AS enabled,
+		        count(*) FILTER (WHERE disabled AND last_fixtime IS NULL) AS pending
+		 FROM km_devices WHERE source = 'osmand'`
+	);
+	return { enabled: parseInt(r.rows[0].enabled), pending: parseInt(r.rows[0].pending) };
+}
+
 /** The statistics' cell queue: the rules note on km_h3_agg ('rules N', 'rules N rolling',
  *  'rules N preparing'), the cells waiting and those set aside after failing. Nulls while
  *  the ingestor's tables are missing (a fresh volume, an older ingestor). */
@@ -492,11 +502,13 @@ async function h3Queue(): Promise<PipelineStatus['h3']> {
 	}
 }
 
+/** Everything the pipeline panel shows, in one read: counts only, no names. */
 export async function pipelineStatus(): Promise<PipelineStatus> {
-	const [workers, tables, connections, progress, h3] = await Promise.all([
+	const [workers, tables, connections, phones, progress, h3] = await Promise.all([
 		workerStatus(),
 		tableStatus(),
 		connectionHealth(),
+		phoneHealth(),
 		backfillProgress(),
 		h3Queue()
 	]);
@@ -505,6 +517,7 @@ export async function pipelineStatus(): Promise<PipelineStatus> {
 		workers,
 		tables,
 		connections,
+		phones,
 		devices: {
 			enabled: active.length,
 			withData: progress.aggregate.devices,
