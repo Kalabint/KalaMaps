@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
 	createPushRelay,
+	PUSH_ONLINE_MS,
 	pushEventFrame,
 	pushInitialFrames,
 	type PushLatestRow,
@@ -34,7 +35,15 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 	let listener: ((e: PushEvent) => void) | null = null;
 	const sent: string[] = [];
 	const grants = over.grants ?? { current: new Set([1]) };
+	let tick: () => void = () => {};
+	let stopped = false;
 	const relay = createPushRelay({
+		every: (fn) => {
+			tick = fn;
+			return () => {
+				stopped = true;
+			};
+		},
 		subscribe: (l) => {
 			listener = l;
 			return () => {
@@ -51,7 +60,15 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 		listener?.(e);
 		await new Promise((r) => setTimeout(r, 0));
 	};
-	return { relay, sent, emit, grants, listening: () => listener !== null };
+	return {
+		relay,
+		sent,
+		emit,
+		grants,
+		listening: () => listener !== null,
+		tick: () => tick(),
+		timerStopped: () => stopped
+	};
 }
 
 describe('pushEventFrame', () => {
@@ -204,6 +221,44 @@ describe('initial state', () => {
 		expect(f.positions[0].deviceId).toBe(1);
 	});
 
+	it('sendInitial reaches an admin (null = all devices) with and without stored fixes', async () => {
+		const h = harness({
+			grants: { current: null },
+			loadLatest: async () => rows,
+			now: () => now
+		});
+		await h.relay.sendInitial();
+		const frames = h.sent.map((f) => JSON.parse(f));
+		expect(frames.map((f) => f.serverId)).toEqual(['osmand', 'phones']);
+		expect(frames[0].devices.map((d: { id: number }) => d.id)).toEqual([1, 2, 3]);
+		const noFix = harness({
+			grants: { current: null },
+			loadLatest: async () => [rows[2]],
+			now: () => now
+		});
+		await noFix.relay.sendInitial();
+		expect(JSON.parse(noFix.sent[0]).devices).toHaveLength(1);
+	});
+
+	it('sendInitial gives a granted user only the granted devices, an ungranted server nothing', async () => {
+		const h = harness({
+			grants: { current: new Set([2]) },
+			loadLatest: async () => rows,
+			now: () => now
+		});
+		await h.relay.sendInitial();
+		expect(h.sent).toHaveLength(1);
+		const f = h.sent.map((x) => JSON.parse(x));
+		expect(f[0].devices.map((d: { id: number }) => d.id)).toEqual([2]);
+		const none = harness({
+			loadAllowed: async () => new Set<number>(),
+			loadLatest: async () => rows,
+			now: () => now
+		});
+		await none.relay.sendInitial();
+		expect(none.sent).toEqual([]);
+	});
+
 	it('a share-scoped socket gets no initial frame', async () => {
 		const h = harness({
 			loadLatest: async () => rows,
@@ -211,5 +266,65 @@ describe('initial state', () => {
 		});
 		await h.relay.sendInitial();
 		expect(h.sent).toEqual([]);
+	});
+});
+
+describe('push device status', () => {
+	const T0 = Date.parse('2025-01-01T00:00:00.000Z');
+
+	it('each event frame marks the device online with its newest fix and no name', () => {
+		const ev: PushEvent = {
+			serverId: 'osmand',
+			deviceId: 1,
+			positions: [pos(1, '2025-01-01T00:00:05.000Z'), pos(1, '2025-01-01T00:00:09.000Z')]
+		};
+		const f = JSON.parse(pushEventFrame(ev, null) as string);
+		expect(f.devices).toEqual([
+			{ id: 1, status: 'online', lastUpdate: '2025-01-01T00:00:09.000Z' }
+		]);
+	});
+
+	it('goes offline once after PUSH_ONLINE_MS without a fix, online again on the next fix', async () => {
+		let t = T0;
+		const h = harness({ grants: { current: null }, now: () => t });
+		await h.emit(event(1, '2025-01-01T00:00:00.000Z'));
+		expect(h.sent).toHaveLength(1);
+		t = T0 + PUSH_ONLINE_MS - 1;
+		h.tick();
+		expect(h.sent).toHaveLength(1);
+		t = T0 + PUSH_ONLINE_MS;
+		h.tick();
+		expect(h.sent).toHaveLength(2);
+		expect(JSON.parse(h.sent[1])).toEqual({
+			serverId: 'osmand',
+			devices: [{ id: 1, status: 'offline' }]
+		});
+		h.tick();
+		expect(h.sent).toHaveLength(2);
+		await h.emit(event(1, '2025-01-01T00:06:00.000Z'));
+		expect(h.sent).toHaveLength(3);
+		t = T0 + 6 * 60_000 + PUSH_ONLINE_MS;
+		h.tick();
+		expect(h.sent).toHaveLength(4);
+	});
+
+	it('an online device from the initial frame goes offline too; dispose stops the timer', async () => {
+		let t = Date.parse('2025-01-01T00:10:00.000Z');
+		const h = harness({
+			grants: { current: null },
+			loadLatest: async () => [
+				{ serverId: 'osmand', deviceId: 1, name: 'A', position: pos(1, '2025-01-01T00:08:00.000Z') },
+				{ serverId: 'osmand', deviceId: 2, name: 'B', position: pos(2, '2025-01-01T00:01:00.000Z') }
+			],
+			now: () => t
+		});
+		await h.relay.sendInitial();
+		expect(h.sent).toHaveLength(1);
+		t += 3 * 60_000;
+		h.tick();
+		expect(h.sent).toHaveLength(2);
+		expect(JSON.parse(h.sent[1]).devices).toEqual([{ id: 1, status: 'offline' }]);
+		h.relay.dispose();
+		expect(h.timerStopped()).toBe(true);
 	});
 });

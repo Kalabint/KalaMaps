@@ -39,7 +39,12 @@ export interface PushRelayDeps {
 	send: (frame: string) => void;
 	view: () => PushWindow;
 	now?: () => number;
+	/** Calls fn every ms until the returned stop function runs. Default: setInterval. */
+	every?: (fn: () => void, ms: number) => () => void;
 }
+
+/** How often a socket checks its push devices for going quiet. */
+export const PUSH_OFFLINE_CHECK_MS = 60_000;
 
 export interface PushRelay {
 	/** Reload every cached allowed set (call from the socket's re-check). */
@@ -68,7 +73,17 @@ export function pushEventFrame(
 	if (allowed !== null && !allowed.has(ev.deviceId)) return null;
 	const positions = ev.positions.filter((p) => inWindow(p, w));
 	if (!positions.length) return null;
-	return tagFrame(JSON.stringify({ positions }), ev.serverId);
+	// A fix means the device is online. No name: the client merges device entries,
+	// so the name from the initial frame stays.
+	const newest = newestFix(positions);
+	const devices = [{ id: ev.deviceId, status: 'online', lastUpdate: newest.fixTime }];
+	return tagFrame(JSON.stringify({ devices, positions }), ev.serverId);
+}
+
+function newestFix(positions: PushPosition[]): PushPosition {
+	let best = positions[0];
+	for (const p of positions) if (Date.parse(p.fixTime) > Date.parse(best.fixTime)) best = p;
+	return best;
 }
 
 /** The Traccar `devices` entry of a push device; online while the last fix is recent. */
@@ -110,9 +125,38 @@ export function pushInitialFrames(
 	return out;
 }
 
+function defaultEvery(fn: () => void, ms: number): () => void {
+	const h = setInterval(fn, ms);
+	return () => clearInterval(h);
+}
+
 export function createPushRelay(deps: PushRelayDeps): PushRelay {
 	const cache = new Map<string, Promise<Set<number> | null>>();
 	let disposed = false;
+	const now = () => (deps.now ?? Date.now)();
+
+	// Newest fix time of every push device this socket has sent as online; an entry
+	// leaves when its offline frame goes out and returns with the next fix.
+	const online = new Map<string, { serverId: string; deviceId: number; fixMs: number }>();
+	const track = (serverId: string, deviceId: number, fixTime: string) => {
+		const fixMs = Date.parse(fixTime);
+		if (!Number.isFinite(fixMs)) return;
+		const key = `${serverId}\u0000${deviceId}`;
+		const cur = online.get(key);
+		if (!cur || fixMs > cur.fixMs) online.set(key, { serverId, deviceId, fixMs });
+	};
+	const sweep = () => {
+		if (disposed) return;
+		const t = now();
+		for (const [key, d] of online) {
+			if (t - d.fixMs < PUSH_ONLINE_MS) continue;
+			online.delete(key);
+			deps.send(
+				tagFrame(JSON.stringify({ devices: [{ id: d.deviceId, status: 'offline' }] }), d.serverId)
+			);
+		}
+	};
+	const stopTimer = (deps.every ?? defaultEvery)(sweep, PUSH_OFFLINE_CHECK_MS);
 
 	const allowedFor = (serverId: string): Promise<Set<number> | null> => {
 		let p = cache.get(serverId);
@@ -133,7 +177,11 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 				const allowed = await allowedFor(ev.serverId);
 				if (disposed) return;
 				const frame = pushEventFrame(ev, allowed, deps.view());
-				if (frame !== null) deps.send(frame);
+				if (frame !== null) {
+					deps.send(frame);
+					const newest = newestFix(ev.positions.filter((p) => inWindow(p, deps.view())));
+					track(ev.serverId, ev.deviceId, newest.fixTime);
+				}
 			} catch (err) {
 				// Authorisation unknown: deny this event, never send unchecked.
 				console.error(
@@ -166,12 +214,25 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 			const sets = new Map<string, Set<number> | null>();
 			for (const s of servers) sets.set(s, await allowedFor(s));
 			if (disposed) return;
-			const now = (deps.now ?? Date.now)();
-			for (const f of pushInitialFrames(rows, (s) => sets.get(s) ?? new Set(), now, deps.view()))
-				deps.send(f);
+			// null = all devices (admin); a server without an entry has no grant.
+			const allowedBy = (s: string) =>
+				sets.has(s) ? (sets.get(s) as Set<number> | null) : new Set<number>();
+			const t = now();
+			for (const f of pushInitialFrames(rows, allowedBy, t, deps.view())) deps.send(f);
+			for (const r of rows) {
+				const a = allowedBy(r.serverId);
+				if (
+					r.position &&
+					(a === null || a.has(r.deviceId)) &&
+					t - Date.parse(r.position.fixTime) < PUSH_ONLINE_MS
+				)
+					track(r.serverId, r.deviceId, r.position.fixTime);
+			}
 		},
 		dispose() {
 			disposed = true;
+			stopTimer();
+			online.clear();
 			unsubscribe();
 			cache.clear();
 		}
