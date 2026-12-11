@@ -50,6 +50,18 @@ import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
+/**
+ * Postgres JIT costs these queries a fixed 0.5-0.85 s of compile time and only
+ * pays off on very large plans. Fleet-list days query (PULSE_DAYS_SQL, all
+ * devices), JIT on vs off:
+ *   7 d,  88k rows, plan cost 1.84M: 1.48 s vs 0.53 s
+ *   31 d (API cap), 421k rows, cost 9.5M: 4.5 s vs 3.1 s
+ *   90 d, 1.2M rows, cost 29.9M: no difference within noise
+ * JIT stays off below the 90 d plan's cost; above it (a much bigger fleet) it
+ * was not measured to lose, so Postgres may use it.
+ */
+export const PULSE_JIT_ABOVE_COST = 30_000_000;
+
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
 export const TRIP_GAP_S = 15 * 60;
 
@@ -291,16 +303,20 @@ export async function queryPulseDays(
 		rows: number;
 		last_fix_ms: number;
 		trips: number;
-	}>(PULSE_DAYS_SQL, [
-		timeZone,
-		serverId,
-		deviceIds,
-		from.toISOString(),
-		to.toISOString(),
-		TRIP_GAP_S,
-		MOVING_KMH,
-		MIN_TRIP_EXTENT_M
-	]);
+	}>(
+		PULSE_DAYS_SQL,
+		[
+			timeZone,
+			serverId,
+			deviceIds,
+			from.toISOString(),
+			to.toISOString(),
+			TRIP_GAP_S,
+			MOVING_KMH,
+			MIN_TRIP_EXTENT_M
+		],
+		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
+	);
 	return r.rows.map((row) => ({
 		serverId: String(row.server_id),
 		deviceId: Number(row.deviceid),
@@ -333,16 +349,20 @@ export async function queryPulseTrips(
 		duration_s: number;
 		distance_m: number;
 		max_kmh: number;
-	}>(PULSE_TRIPS_SQL, [
-		timeZone,
-		serverId,
-		[deviceId],
-		from.toISOString(),
-		to.toISOString(),
-		TRIP_GAP_S,
-		MIN_TRIP_EXTENT_M,
-		SPEED_ACC_M
-	]);
+	}>(
+		PULSE_TRIPS_SQL,
+		[
+			timeZone,
+			serverId,
+			[deviceId],
+			from.toISOString(),
+			to.toISOString(),
+			TRIP_GAP_S,
+			MIN_TRIP_EXTENT_M,
+			SPEED_ACC_M
+		],
+		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
+	);
 	return r.rows.map((row) => ({
 		day: String(row.day),
 		startedAt: Math.round(Number(row.started_at)),
@@ -403,15 +423,19 @@ export async function queryPulseSeries(
 	from: Date,
 	to: Date
 ): Promise<[number, number][]> {
-	const r = await kmQueryLong<{ t: number; m: number }>(PULSE_SERIES_SQL, [
-		timeZone,
-		serverId,
-		[deviceId],
-		from.toISOString(),
-		to.toISOString(),
-		TRIP_GAP_S,
-		SERIES_BUCKET_S
-	]);
+	const r = await kmQueryLong<{ t: number; m: number }>(
+		PULSE_SERIES_SQL,
+		[
+			timeZone,
+			serverId,
+			[deviceId],
+			from.toISOString(),
+			to.toISOString(),
+			TRIP_GAP_S,
+			SERIES_BUCKET_S
+		],
+		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
+	);
 	return r.rows.map((row) => [Number(row.t), Math.round(Number(row.m))]);
 }
 
@@ -445,15 +469,11 @@ export async function queryPulseSpeedBands(
 		            AND kmh >= ${b.minKmh} AND kmh < ${Number.isFinite(b.maxKmh) ? b.maxKmh : '1e9'}))::float8 AS band_${i}`
 		).join(',\n\t\t')}
 		FROM seq`;
-	const r = await kmQueryLong<Record<string, number | null>>(sql, [
-		timeZone,
-		serverId,
-		[deviceId],
-		from.toISOString(),
-		to.toISOString(),
-		TRIP_GAP_S,
-		MOVING_KMH
-	]);
+	const r = await kmQueryLong<Record<string, number | null>>(
+		sql,
+		[timeZone, serverId, [deviceId], from.toISOString(), to.toISOString(), TRIP_GAP_S, MOVING_KMH],
+		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
+	);
 	const row = r.rows[0] ?? {};
 	return SPEED_BANDS.map((b, i) => ({
 		label: b.label,

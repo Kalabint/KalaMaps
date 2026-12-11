@@ -6,7 +6,7 @@
  */
 
 import { kmQueryLong } from './kalamapsDb';
-import { PULSE_TRIPS_SQL, SPEED_ACC_M, TRIP_GAP_S } from './pulse';
+import { PULSE_JIT_ABOVE_COST, PULSE_TRIPS_SQL, SPEED_ACC_M, TRIP_GAP_S } from './pulse';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import {
 	computeRoutine,
@@ -57,16 +57,20 @@ export async function queryRoutineTrips(
 		start_lat: number;
 		end_lon: number;
 		end_lat: number;
-	}>(PULSE_TRIPS_SQL, [
-		'UTC',
-		serverId,
-		[deviceId],
-		from.toISOString(),
-		to.toISOString(),
-		TRIP_GAP_S,
-		MIN_TRIP_EXTENT_M,
-		SPEED_ACC_M
-	]);
+	}>(
+		PULSE_TRIPS_SQL,
+		[
+			'UTC',
+			serverId,
+			[deviceId],
+			from.toISOString(),
+			to.toISOString(),
+			TRIP_GAP_S,
+			MIN_TRIP_EXTENT_M,
+			SPEED_ACC_M
+		],
+		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
+	);
 	return r.rows.map((row) => ({
 		startedAt: Number(row.started_at),
 		distanceM: Number(row.distance_m),
