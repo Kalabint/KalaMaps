@@ -6,6 +6,7 @@
 	import { formatDistanceToNow } from 'date-fns';
 	import type { PageData, ActionData } from './$types';
 	import TraccarGuide from './TraccarGuide.svelte';
+	import PhoneGuide from './PhoneGuide.svelte';
 	import TokenTestResult from './TokenTestResult.svelte';
 	import { TOKEN_WARN_DAYS, day, daysLeft } from './tokenExpiry';
 
@@ -101,7 +102,10 @@
 	}
 	// ?guide=1 (the map's and the empty pages' "Connect Traccar") opens the guide at once.
 	onMount(() => {
-		if ($page.url.searchParams.get('guide') === '1') startGuide(null);
+		const g = $page.url.searchParams.get('guide');
+		if (g === '1') startGuide(null);
+		// ?guide=phone (the map's "Add a phone") scrolls to the phone section.
+		if (g === 'phone') document.getElementById('phone')?.scrollIntoView();
 	});
 	/** Whether a row's token is rejected, expired or close to its expiry. */
 	function tokenNeedsRenewal(c: ConnView): boolean {
@@ -478,6 +482,8 @@
 			</form>
 		</section>
 	{/if}
+
+	<PhoneGuide origin={$page.url.origin} autoRegister={data.autoRegister} />
 </div>
 
 <style>

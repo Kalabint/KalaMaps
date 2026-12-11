@@ -448,10 +448,11 @@
 							><td colspan={4} style="color:var(--km-text-dim)"
 								>No devices yet.
 								{#if data.isAdmin}
-									<a href="/settings/connections?guide=1">Connect Traccar</a>, or run Sync under
-									<a href="/settings/connections">Connections</a>.
+									<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
+									<a href="/settings/connections">Connections</a>, or
+									<a href="/settings/connections?guide=phone">add a phone</a>.
 								{:else}
-									An administrator has to connect Traccar.
+									An administrator has to connect Traccar or add a phone.
 								{/if}</td
 							></tr
 						>

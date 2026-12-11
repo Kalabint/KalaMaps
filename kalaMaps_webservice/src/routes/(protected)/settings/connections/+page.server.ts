@@ -12,11 +12,16 @@ import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { autoRegister } from '$lib/server/osmand';
 import { probeTraccar, testTraccarToken } from '$lib/server/traccarToken';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
-	return { connections: await listConnections(), duplicates: await duplicateServerPairs() };
+	return {
+		connections: await listConnections(),
+		duplicates: await duplicateServerPairs(),
+		autoRegister: autoRegister()
+	};
 };
 
 const SLUG = /^[a-z0-9][a-z0-9_-]*$/;
