@@ -98,7 +98,6 @@
 		places: { size: number; visited: number; top: number[] } | null;
 	}
 	interface Detail {
-		routine?: Routine | null;
 		trips: Trip[];
 		series: [number, number][];
 		/** [epoch ms, lon, lat, km/h] from the last pruned row on; null when it failed. */
@@ -139,6 +138,8 @@
 	let devDays = $state<string[]>([]);
 	let devRow = $state<DeviceRow | null>(null);
 	let detail = $state<Detail | null>(null);
+	/** Its own request: the 63-day trip query must not hold up the other cards. */
+	let routine = $state<Routine | null>(null);
 	let day = $state<string | null>(null);
 	let hoverTrip = $state<Trip | null>(null);
 	let nowMs = $state(Date.now());
@@ -175,6 +176,24 @@
 	}
 
 	let devReq = 0;
+	// Keyed on the device alone: a range change reloads the detail, not this.
+	let routineReq = 0;
+	let routineKey: string | null = null;
+	async function loadRoutine(key: string) {
+		if (routineKey === key) return;
+		routineKey = key;
+		routine = null;
+		const req = ++routineReq;
+		try {
+			const res = await fetch(`/api/pulse/routine?${new URLSearchParams({ tz, device: key })}`);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const body = (await res.json()) as Routine;
+			if (req === routineReq) routine = body;
+		} catch {
+			// The five cards stay hidden; a later load may retry.
+			if (req === routineReq) routineKey = null;
+		}
+	}
 	async function loadDevice() {
 		const key = selected;
 		if (!key) return;
@@ -182,6 +201,7 @@
 		devLoading = true;
 		liveFixes = [];
 		devError = null;
+		void loadRoutine(key);
 		try {
 			const body = await fetchPulse(range, key);
 			if (req !== devReq) return;
@@ -798,8 +818,8 @@
 						</section>
 					{/if}
 
-					{#if detail?.routine}
-						{@const rt = detail.routine}
+					{#if routine}
+						{@const rt = routine}
 						<section class="card">
 							<div class="card-head">
 								<h3>routine · 7 d</h3>

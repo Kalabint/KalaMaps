@@ -1,7 +1,7 @@
-import { json, error, type RequestEvent } from '@sveltejs/kit';
+import { json, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
-import { getUserDeviceRefs, getAllDeviceRefs } from '$lib/server/devices';
-import { parseDeviceRefKey, deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { resolvePulseScope } from '$lib/server/pulseScope';
+import { deviceRefKey } from '$lib/deviceRef';
 import {
 	queryPulseDays,
 	queryPulseTrips,
@@ -13,7 +13,6 @@ import {
 	zonedMidnight,
 	isoDate
 } from '$lib/server/storage/pulse';
-import { queryPulseRoutine } from '$lib/server/storage/pulseRoutine';
 import {
 	clampDays,
 	groupByDeviceKey,
@@ -47,29 +46,9 @@ export async function GET(event: RequestEvent) {
 	const user = event.locals.user;
 	const reqId = genReqId();
 
-	const granted: DeviceRef[] = user!.isAdmin
-		? await getAllDeviceRefs()
-		: await getUserDeviceRefs(user!.id);
-	if (granted.length === 0) {
-		return json({ tz: 'UTC', from: null, to: null, days: [], devices: [], today: null });
-	}
-
 	const timeZone = sanitiseZone(url.searchParams.get('tz'));
-	const serverFilter = url.searchParams.get('server');
 	const deviceParam = url.searchParams.get('device');
-
-	// Narrow the GRANT, never widen it.
-	let scope = granted;
-	if (serverFilter) scope = scope.filter((d) => d.serverId === serverFilter);
-	if (deviceParam) {
-		const ref = parseDeviceRefKey(deviceParam);
-		// A bare "12" also selects it, matching the other device APIs.
-		const match = ref
-			? scope.filter((d) => d.serverId === ref.serverId && d.deviceId === ref.deviceId)
-			: scope.filter((d) => d.deviceId === Number(deviceParam));
-		if (match.length === 0) throw error(403, 'Not authorised for this device');
-		scope = match;
-	}
+	const scope = await resolvePulseScope(user!, url.searchParams.get('server'), deviceParam);
 	if (scope.length === 0) {
 		return json({ tz: timeZone, from: null, to: null, days: [], devices: [], today: null });
 	}
@@ -126,16 +105,13 @@ export async function GET(event: RequestEvent) {
 					'cellDiscovery',
 					queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
 				),
-				part('tail', queryPulseTail(primary.serverId, primary.deviceId)),
-				// Rolling 7 d vs the 56 d before (not the page's day range).
-				part('routine', queryPulseRoutine(primary.serverId, primary.deviceId, timeZone, now))
-			]).then(([trips, series, speedBands, cellDiscovery, tail, routine]) => ({
+				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
+			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
 				trips,
 				series,
 				speedBands,
 				cellDiscovery,
-				tail,
-				routine
+				tail
 			}))
 		: Promise.resolve(null);
 
