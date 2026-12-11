@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { filterFrame, filterShareFrame } from '$lib/shared/relayFilter';
+import { filterFrame, filterShareFrame, tagFrame } from '$lib/shared/relayFilter';
 
 // The relay authenticates upstream with a shared service token, so the raw feed
 // carries EVERY device on the server. filterFrame is the boundary that strips a
@@ -161,5 +161,44 @@ describe('filterShareFrame', () => {
 
 	it('returns null for invalid JSON', () => {
 		expect(filterShareFrame('not json', 7)).toBeNull();
+	});
+});
+
+describe('tagFrame', () => {
+	it('splices the server id into a raw object frame without reparsing it', () => {
+		const raw = '{"positions":[{"deviceId":1}]}';
+		expect(tagFrame(raw, 'srvA')).toBe('{"serverId":"srvA","positions":[{"deviceId":1}]}');
+		expect(JSON.parse(tagFrame(raw, 'srvA'))).toEqual({
+			serverId: 'srvA',
+			positions: [{ deviceId: 1 }]
+		});
+	});
+
+	it('tags an empty object without a dangling comma', () => {
+		expect(JSON.parse(tagFrame('{}', 'srvA'))).toEqual({ serverId: 'srvA' });
+		expect(JSON.parse(tagFrame('{ }', 'srvA'))).toEqual({ serverId: 'srvA' });
+	});
+
+	it('tags an object frame that does not start at the first byte by parsing it', () => {
+		const out = JSON.parse(tagFrame('  {"devices":[{"id":4}]}', 'srvA'));
+		expect(out).toEqual({ serverId: 'srvA', devices: [{ id: 4 }] });
+	});
+
+	it('forwards non-object and non-JSON frames unchanged', () => {
+		expect(tagFrame('[1,2]', 'srvA')).toBe('[1,2]');
+		expect(tagFrame('ping', 'srvA')).toBe('ping');
+	});
+
+	it('tags the output of a non-admin filter and an admin raw frame alike', () => {
+		const raw = frame({ positions: [{ deviceId: 1 }, { deviceId: 2 }] });
+		const scoped = JSON.parse(tagFrame(filterFrame(raw, new Set([2]))!, 'srvA'));
+		expect(scoped).toEqual({ serverId: 'srvA', positions: [{ deviceId: 2 }] });
+		const admin = JSON.parse(tagFrame(filterFrame(raw, null)!, 'srvA'));
+		expect(admin.serverId).toBe('srvA');
+		expect(admin.positions).toHaveLength(2);
+	});
+
+	it('escapes the server id', () => {
+		expect(JSON.parse(tagFrame('{}', 'a"b')).serverId).toBe('a"b');
 	});
 });

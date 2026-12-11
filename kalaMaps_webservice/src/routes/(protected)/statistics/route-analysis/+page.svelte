@@ -26,7 +26,6 @@
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
-	import { liveServerId } from '$lib/stores/deviceInfo';
 	import {
 		createTripDetail,
 		markerAt,
@@ -255,7 +254,7 @@
 
 	// One source at a time: following a device drops the trip, picking a trip
 	// drops the follow.
-	let prevFollow: number | null = null;
+	let prevFollow: string | null = null;
 	$: {
 		if ($followDevice !== null && $followDevice !== prevFollow && mounted) clearPointRoute();
 		prevFollow = $followDevice;
@@ -276,7 +275,7 @@
 	// The socket names a device only in a `devices` frame, which Traccar sends on a
 	// status change, so most ids never arrive with one; the (protected) layout has
 	// already fetched the names this user may see.
-	$: followed = followedRow(data.authorizedDevices, $followDevice, $liveServerId);
+	$: followed = followedRow(data.authorizedDevices, $followDevice);
 	$: liveLabel = followedName(followed, $followDevice, $LiveData.devices) ?? SOURCE_NAME.live;
 
 	// A trip thinned once (tripViews), so geometry, timeline and trace cannot disagree.

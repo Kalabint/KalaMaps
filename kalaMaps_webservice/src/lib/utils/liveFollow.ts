@@ -4,6 +4,7 @@
 import { derived, writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
+import { deviceRefKey } from '$lib/deviceRef';
 import type { FlyByEngine } from '$lib/utils/flybyEngine';
 
 interface DeviceRow {
@@ -13,19 +14,20 @@ interface DeviceRow {
 }
 
 /**
- * The followed device's row. `followDevice` is the live server's bare device id and
- * ids collide across servers, so the row must be the live server's. While that is
- * still unknown (`liveServerId` null) the first row with the id is taken.
+ * The followed device's row. `followDevice` is a deviceRefKey and ids collide
+ * across servers, so the row is the one whose own (server, id) is that ref.
  */
 export function followedRow<T extends DeviceRow>(
 	devices: readonly T[] | null | undefined,
-	deviceId: number | null,
-	serverId: number | string | null
+	follow: string | null
 ): T | null {
-	if (deviceId === null) return null;
+	if (follow === null) return null;
 	return (
-		devices?.find((d) => d.id === deviceId && (serverId === null || d.serverId === serverId)) ??
-		null
+		devices?.find(
+			(d) =>
+				d.serverId != null &&
+				deviceRefKey({ serverId: String(d.serverId), deviceId: d.id }) === follow
+		) ?? null
 	);
 }
 
@@ -36,18 +38,18 @@ export function followedRow<T extends DeviceRow>(
  */
 export function followedName(
 	row: DeviceRow | null,
-	deviceId: number | null,
-	liveDevices: Record<number, { name?: string }> | null | undefined
+	follow: string | null,
+	liveDevices: Record<string, { name?: string }> | null | undefined
 ): string | null {
-	if (deviceId === null) return null;
-	return row?.name ?? liveDevices?.[deviceId]?.name ?? null;
+	if (follow === null) return null;
+	return row?.name ?? liveDevices?.[follow]?.name ?? null;
 }
 
 export interface LiveFeedOptions {
 	/** Feed while true; default true. Switching it off keeps the device being fed. */
 	enabled?: boolean;
 	/** The followed device changed while on; the fly-by is already reset. */
-	onDeviceChange?: (device: number | null) => void;
+	onDeviceChange?: (device: string | null) => void;
 }
 
 type FeedBridge = Parameters<typeof liveBridge.set>[0];
@@ -70,9 +72,9 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 	const setEnabled = (on: boolean) => enabled.set(on);
 	if (!browser) return { setEnabled, start: () => () => {} };
 
-	let device: number | null = null;
+	let device: string | null = null;
 	let seededSeq = 0;
-	let prevFollow: number | null | undefined;
+	let prevFollow: string | null | undefined;
 	let prevSeq: number | undefined;
 	let prevLive: unknown;
 	let prevOn = false;
@@ -80,7 +82,7 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 	const inputs = derived([enabled, followDevice, liveBridge, LiveData], (v) => v);
 	const handle = ([on, follow, bridge, live]: [
 		boolean,
-		number | null,
+		string | null,
 		FeedBridge,
 		LiveSnapshot
 	]) => {
@@ -100,7 +102,11 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 		}
 		if (seqChanged && device !== null && bridge.seq !== seededSeq) {
 			seededSeq = bridge.seq;
-			fly.seed(bridge.positions.filter((p) => p.deviceId === device));
+			fly.seed(
+				bridge.positions.filter(
+					(p) => deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }) === device
+				)
+			);
 		}
 		if (liveChanged && live && follow !== null) fly.tick(live.positions[follow]);
 	};

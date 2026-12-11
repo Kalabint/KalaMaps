@@ -20,7 +20,7 @@ import {
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
-import { filterFrame, filterShareFrame } from './lib/shared/relayFilter.js';
+import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -450,11 +450,17 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// messages are intentionally NOT forwarded.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
 			if (clientWs.readyState !== WebSocket.OPEN) return;
-			const filtered =
-				scope.shareDeviceId !== undefined
-					? filterShareFrame(toUtf8(message), scope.shareDeviceId, scope.viewToMs, scope.viewFromMs)
-					: filterFrame(toUtf8(message), scope.allowed, scope.viewToMs, scope.viewFromMs);
-			if (filtered !== null) clientWs.send(filtered);
+			// The share-narrowed frame stays minimal (no ids); every other frame is
+			// tagged with the upstream's server id so the client can key by (server, device).
+			const raw = toUtf8(message);
+			let out: string | null;
+			if (scope.shareDeviceId !== undefined) {
+				out = filterShareFrame(raw, scope.shareDeviceId, scope.viewToMs, scope.viewFromMs);
+			} else {
+				out = filterFrame(raw, scope.allowed, scope.viewToMs, scope.viewFromMs);
+				if (out !== null) out = tagFrame(out, target.serverId);
+			}
+			if (out !== null) clientWs.send(out);
 		});
 
 		// --- Error Handling ---

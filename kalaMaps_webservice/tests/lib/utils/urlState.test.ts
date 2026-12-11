@@ -52,12 +52,20 @@ describe('tripHref and linkedTrip', () => {
 describe('linkedFollow: the device a live page follows on arrival', () => {
 	const devices = [...DEVICES, { serverId: 'c3d4', id: 1 }];
 
-	it('follows the URL device of the live server by its bare id', () => {
-		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe(30);
+	it('follows the URL device of the live server, as its ref key', () => {
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe('a1b2:30');
 	});
 
-	it('follows nobody for a device of another server, although the id exists on the live one', () => {
+	it('follows nobody for a device of another server without live data', () => {
 		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2')).toBeNull();
+	});
+
+	it('follows a device of another server once it has live data, keeping its own server', () => {
+		const live = { 'c3d4:1': {} };
+		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2', live)).toBe(
+			'c3d4:1'
+		);
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:1'), devices, 'x', live)).toBeNull();
 	});
 
 	it('follows nobody without a device, or with one the viewer is not authorised for', () => {

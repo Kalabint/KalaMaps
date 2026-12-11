@@ -1,5 +1,6 @@
 import { derived, writable } from 'svelte/store';
 import { LiveData } from '$lib/stores/shared';
+import { deviceRefKey } from '$lib/deviceRef';
 import type { DeviceDetail } from '$lib/types';
 
 /**
@@ -16,7 +17,8 @@ import type { DeviceDetail } from '$lib/types';
 
 interface Snapshot {
 	serverId: string | null;
-	byDevice: Record<number, DeviceDetail>;
+	/** keyed by deviceRefKey */
+	byDevice: Record<string, DeviceDetail>;
 }
 
 const snapshot = writable<Snapshot>({ serverId: null, byDevice: {} });
@@ -40,8 +42,12 @@ async function fetchDetails(): Promise<void> {
 		const res = await fetch('/api/devices/details');
 		if (!res.ok) return;
 		const body = (await res.json()) as { serverId: string | null; devices: DeviceDetail[] };
-		const byDevice: Record<number, DeviceDetail> = {};
-		for (const d of body.devices ?? []) byDevice[d.deviceId] = d;
+		const byDevice: Record<string, DeviceDetail> = {};
+		if (body.serverId) {
+			for (const d of body.devices ?? []) {
+				byDevice[deviceRefKey({ serverId: body.serverId, deviceId: d.deviceId })] = d;
+			}
+		}
 		snapshot.set({ serverId: body.serverId ?? null, byDevice });
 	} catch {
 		/* keep whatever the sidebar already has */
@@ -68,7 +74,7 @@ function blank(deviceId: number): DeviceDetail {
 }
 
 /**
- * Snapshot merged with the live feed, keyed by Traccar device id. The WS wins on
+ * Snapshot merged with the live feed, keyed by deviceRefKey. The WS wins on
  * every field it carries: a device frame updates status/lastUpdate, a position
  * frame updates the power readout.
  *
@@ -82,24 +88,22 @@ function blank(deviceId: number): DeviceDetail {
  * loader detects as a late upload (loader.py late_upload_span).
  */
 export const deviceInfo = derived([snapshot, LiveData], ([$snap, $live]) => {
-	const byDevice: Record<number, DeviceDetail> = { ...$snap.byDevice };
+	const byDevice: Record<string, DeviceDetail> = { ...$snap.byDevice };
 
-	for (const [id, dev] of Object.entries($live.devices ?? {})) {
-		const deviceId = Number(id);
-		const base = byDevice[deviceId];
+	for (const [key, dev] of Object.entries($live.devices ?? {})) {
+		const base = byDevice[key];
 		if (!base && !dev.status) continue; // name-only frame — nothing to show yet
-		byDevice[deviceId] = {
-			...(base ?? blank(deviceId)),
+		byDevice[key] = {
+			...(base ?? blank(dev.id)),
 			status: dev.status ?? base?.status ?? 'unknown',
 			lastUpdate: dev.lastUpdate ?? base?.lastUpdate ?? null
 		};
 	}
 
-	for (const [id, pos] of Object.entries($live.positions ?? {})) {
-		const deviceId = Number(id);
+	for (const [key, pos] of Object.entries($live.positions ?? {})) {
 		const attrs = pos.attributes ?? {};
-		const base = byDevice[deviceId] ?? blank(deviceId);
-		byDevice[deviceId] = {
+		const base = byDevice[key] ?? blank(pos.deviceId);
+		byDevice[key] = {
 			...base,
 			battery: numOrNull(attrs.batteryLevel) ?? base.battery,
 			charging: typeof attrs.charge === 'boolean' ? attrs.charge : base.charging,

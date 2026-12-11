@@ -11,6 +11,7 @@
 	import { onDestroy } from 'svelte';
 	import maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
+	import { deviceRefKey } from '$lib/deviceRef';
 	import {
 		deviceCategories,
 		followDevice,
@@ -67,13 +68,14 @@
 		name: HTMLSpanElement;
 		root: HTMLDivElement;
 	}
-	const shown = new Map<number, Shown>();
+	/** Keyed by deviceRefKey: a device id alone is unique only within one server. */
+	const shown = new Map<string, Shown>();
 
 	const GROUP_PX = 40;
 	const GROUP_MAX_ZOOM = 17;
-	/** Group markers by their sorted member ids. */
+	/** Group markers by their sorted member ref keys (comma-joined; a key has no comma). */
 	const groups = new Map<string, { marker: maplibregl.Marker; root: HTMLDivElement }>();
-	let followedId: number | null = null;
+	let followedId: string | null = null;
 
 	function groupMarker(key: string, m: maplibregl.Map) {
 		const root = document.createElement('div');
@@ -87,7 +89,7 @@
 			ev.stopPropagation();
 			const b = new maplibregl.LngLatBounds();
 			for (const id of key.split(',')) {
-				const s = shown.get(Number(id));
+				const s = shown.get(id);
 				if (s) b.extend(s.marker.getLngLat());
 			}
 			if (b.isEmpty()) return;
@@ -171,7 +173,8 @@
 			root.addEventListener(type, (ev) => ev.stopPropagation());
 		root.addEventListener('click', (ev) => {
 			ev.stopPropagation();
-			followDevice.update((id) => (id === e.deviceId ? null : e.deviceId));
+			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
+			followDevice.update((cur) => (cur === key ? null : key));
 		});
 		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
 			.setLngLat(e.coordinates as [number, number])
@@ -187,20 +190,21 @@
 		const categories = $deviceCategories;
 		const followed = $followDevice;
 		followedId = followed;
-		const seen = new Set<number>();
+		const seen = new Set<string>();
 		for (const e of entries) {
-			seen.add(e.deviceId);
-			const s = shown.get(e.deviceId) ?? create(e, m);
-			shown.set(e.deviceId, s);
+			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
+			seen.add(key);
+			const s = shown.get(key) ?? create(e, m);
+			shown.set(key, s);
 			s.marker.setLngLat(e.coordinates as [number, number]);
 			const label = e.name ?? String(e.deviceId);
 			if (s.name.textContent !== label) s.name.textContent = label;
-			const category = status?.[e.deviceId]?.category ?? categories[e.deviceId] ?? e.category;
+			const category = status?.[key]?.category ?? categories[key] ?? e.category;
 			const glyph = ICONS[category ?? ''] ?? DEFAULT_ICON;
 			if (s.icon.textContent !== glyph) s.icon.textContent = glyph;
-			s.icon.style.color = STATUS[status?.[e.deviceId]?.status ?? ''] ?? NEUTRAL;
-			s.root.classList.toggle('followed', followed === e.deviceId);
-			s.root.title = followed === e.deviceId ? `${label}: stop following` : `${label}: follow`;
+			s.icon.style.color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
+			s.root.classList.toggle('followed', followed === key);
+			s.root.title = followed === key ? `${label}: stop following` : `${label}: follow`;
 		}
 		for (const [id, s] of shown) {
 			if (seen.has(id)) continue;

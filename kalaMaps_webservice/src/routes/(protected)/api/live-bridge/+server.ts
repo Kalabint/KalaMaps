@@ -52,7 +52,7 @@ export async function GET(event: RequestEvent) {
 	const target =
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
-	if (!target) return json({ positions: [], categories: {} });
+	if (!target) return json({ serverId: null, positions: [], categories: {} });
 
 	const { from, to } = bridgeWindow(event.url.searchParams.get('from'));
 
@@ -72,7 +72,7 @@ export async function GET(event: RequestEvent) {
 		allowed === null ? [target.serverId, from] : [target.serverId, from, [...allowed]]
 	);
 	const deviceIds = r.rows.map((row) => parseInt(row.device_id));
-	if (deviceIds.length === 0) return json({ positions: [], categories });
+	if (deviceIds.length === 0) return json({ serverId: target.serverId, positions: [], categories });
 
 	// Shared bounded-window Traccar fetch (batched fan-out, from/to-only bound —
 	// never a limit). Project to the few fields the map needs, then one
@@ -88,5 +88,5 @@ export async function GET(event: RequestEvent) {
 			altitude: p.altitude
 		}))
 		.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
-	return json({ positions, categories });
+	return json({ serverId: target.serverId, positions, categories });
 }

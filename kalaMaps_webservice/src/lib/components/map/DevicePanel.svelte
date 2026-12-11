@@ -42,7 +42,7 @@
 	import { followDevice } from '$lib/stores/shared';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
-	import { deviceInfo, liveServerId, loadDeviceDetails } from '$lib/stores/deviceInfo';
+	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceDetail } from '$lib/types';
@@ -130,39 +130,37 @@
 		return m;
 	}
 
-	function toggleFollow(deviceId: number) {
-		followDevice.set($followDevice === deviceId ? null : deviceId);
+	/** Follows the row's own (server, id): the same id on two servers is two devices. */
+	function toggleFollow(key: string) {
+		followDevice.set($followDevice === key ? null : key);
 	}
-	const rowClick = (d: Dev) => (onpick ? onpick(getDeviceRef(d)) : toggleFollow(getDeviceId(d)));
+	const rowClick = (d: Dev) =>
+		onpick ? onpick(getDeviceRef(d)) : toggleFollow(deviceRefKey(getDeviceRef(d)));
 
 	$: currentFollowedDeviceId = $followDevice;
 
 	// A device becoming followed (marker or row) scrolls its row into view. The panel
 	// is not mounted while closed, so on a phone this runs when it is next opened.
-	// Tied to the follow, the live server (which settles the row when ids collide across
-	// servers) and the list element only: typing in the search never moves it.
+	// Tied to the follow and the list element only: typing in the search never moves it.
 	let listEl: HTMLDivElement | undefined;
-	$: if (listEl) void showFollowed(currentFollowedDeviceId, $liveServerId);
-	async function showFollowed(followed: number | null, serverId: string | null) {
+	$: if (listEl) void showFollowed(currentFollowedDeviceId);
+	async function showFollowed(followed: string | null) {
 		await tick();
-		scrollRowIntoView(listEl, followedRowKey(shown, followed, serverId));
+		scrollRowIntoView(listEl, followedRowKey(shown, followed));
 	}
 
 	// --- Row detail (status / battery / the configurable field) -----------------
-	// Live detail comes from ONE upstream (the relay's server), so it is applied
-	// only to that server's devices — ids collide across servers.
+	// Live detail is keyed by deviceRefKey, so a device only ever reads its own server's.
 	// The store value is passed IN, not read from the closure: the template must
 	// reference $deviceInfo itself, or the rows never re-render when it updates.
-	type DeviceInfoState = { serverId: string | null; byDevice: Record<number, DeviceDetail> };
+	type DeviceInfoState = { serverId: string | null; byDevice: Record<string, DeviceDetail> };
 	function infoFor(dev: Dev, state: DeviceInfoState): DeviceDetail | null {
-		if (state.serverId !== dev.serverId) return null;
-		return state.byDevice[getDeviceId(dev)] ?? null;
+		return state.byDevice[deviceRefKey(getDeviceRef(dev))] ?? null;
 	}
 
-	/** The followed row: the follow is the live server's bare id, so only that server's row wears it. */
-	function isFollowed(dev: Dev, followed: number | null, state: DeviceInfoState): boolean {
-		if (followed !== getDeviceId(dev)) return false;
-		return state.serverId === null || state.serverId === dev.serverId;
+	/** The followed row: the follow is a deviceRefKey, so only that server's row wears it. */
+	function isFollowed(dev: Dev, followed: string | null): boolean {
+		return followed !== null && followed === deviceRefKey(getDeviceRef(dev));
 	}
 
 	const MINUTE_MS = 60_000;
@@ -309,9 +307,7 @@
 					data-key={deviceRefKey(getDeviceRef(device))}
 					class="device-item group w-full text-left p-0 border-0 bg-transparent cursor-pointer"
 					class:selected
-					class:followed={onpick
-						? selected
-						: isFollowed(device, currentFollowedDeviceId, $deviceInfo)}
+					class:followed={onpick ? selected : isFollowed(device, currentFollowedDeviceId)}
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Devices'

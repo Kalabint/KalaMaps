@@ -5,7 +5,10 @@ import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 import { LiveData, followDevice } from '$lib/stores/shared';
 import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 
-const devices = [{ serverId: 'a1b2', id: 7, name: 'Kala phone' }];
+const devices = [
+	{ serverId: 'a1b2', id: 7, name: 'Kala phone' },
+	{ serverId: 'osm', id: 7, name: 'OsmAnd phone' }
+];
 const prefs = { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address' };
 
 beforeEach(() => {
@@ -13,8 +16,9 @@ beforeEach(() => {
 	LiveData.set({
 		devices: {},
 		positions: {
-			7: { id: 1, deviceId: 7, latitude: 46, longitude: 7, speed: 4, address: 'Bern' },
-			8: { id: 2, deviceId: 8, latitude: 46, longitude: 7, speed: 0 }
+			'a1b2:7': { id: 1, deviceId: 7, latitude: 46, longitude: 7, speed: 4, address: 'Bern' },
+			'a1b2:8': { id: 2, deviceId: 8, latitude: 46, longitude: 7, speed: 0 },
+			'osm:7': { id: 3, deviceId: 7, latitude: 47, longitude: 8, speed: 10, address: 'Zug' }
 		},
 		events: []
 	});
@@ -24,45 +28,68 @@ describe('DeviceCard', () => {
 	it('opens on a followed device, with its name and rows, and follows live updates', async () => {
 		const { queryByTestId, getByTestId } = render(DeviceCard, { devices, prefs });
 		expect(queryByTestId('device-card')).toBeNull();
-		followDevice.set(7);
+		followDevice.set('a1b2:7');
 		await tick();
 		const card = getByTestId('device-card');
 		expect(card).toHaveTextContent('Kala phone');
 		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('7.4 km/h');
-		LiveData.update((d) => ({ ...d, positions: { ...d.positions, 7: { ...d.positions[7], speed: 20 } } }));
+		LiveData.update((d) => ({ ...d, positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], speed: 20 } } }));
 		await tick();
 		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('37 km/h');
 	});
 
 	it('close hides the card only; the follow stays, and a new selection shows it again', async () => {
 		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
-		followDevice.set(7);
+		followDevice.set('a1b2:7');
 		await tick();
 		await fireEvent.click(getByLabelText('Close the card'));
 		expect(queryByTestId('device-card')).toBeNull();
-		let v: number | null = null;
+		let v: string | null = null;
 		followDevice.subscribe((x) => (v = x))();
-		expect(v).toBe(7);
-		followDevice.set(8);
+		expect(v).toBe('a1b2:7');
+		followDevice.set('a1b2:8');
 		await tick();
 		expect(queryByTestId('device-card')).toHaveTextContent('Device 8');
 	});
 
 	it('closes when the follow is cleared', async () => {
 		const { queryByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set(7);
+		followDevice.set('a1b2:7');
 		await tick();
 		followDevice.set(null);
 		await tick();
 		expect(queryByTestId('device-card')).toBeNull();
 	});
 
-	it('offers Device settings without a known live server, and the pages once it is known', async () => {
+	it('offers the pages of the followed ref, and Device settings', async () => {
 		const { getByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set(7);
+		followDevice.set('a1b2:7');
 		await tick();
 		const actions = [...getByTestId('device-card').querySelectorAll('[data-action]')];
-		expect(actions.map((a) => a.getAttribute('data-action'))).toEqual(['Device settings']);
-		expect(actions[0].getAttribute('href')).toBe('/settings/devices');
+		expect(actions.map((a) => a.getAttribute('data-action'))).toEqual([
+			'Replay',
+			'Drives',
+			'Device settings'
+		]);
+		expect(actions[0].getAttribute('href')).toBe('/trip-replay?device=a1b2:7');
+		expect(actions[2].getAttribute('href')).toBe('/settings/devices');
+	});
+
+	it('the same id on two servers: each name, row values and page link stay its own', async () => {
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		followDevice.set('osm:7');
+		await tick();
+		const card = getByTestId('device-card');
+		expect(card).toHaveTextContent('OsmAnd phone');
+		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('19 km/h');
+		expect(card.querySelector('[data-action=Replay]')?.getAttribute('href')).toBe(
+			'/trip-replay?device=osm:7'
+		);
+		followDevice.set('a1b2:7');
+		await tick();
+		expect(getByTestId('device-card')).toHaveTextContent('Kala phone');
+		expect(getByTestId('device-card').querySelector('[data-row=speed] td')?.textContent).toBe(
+			'7.4 km/h'
+		);
 	});
 });

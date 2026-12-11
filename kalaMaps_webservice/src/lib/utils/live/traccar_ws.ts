@@ -1,8 +1,13 @@
 // Imports
 import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
 import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
+import { deviceRefKey } from '$lib/deviceRef';
+import { get } from 'svelte/store';
+import { liveServerId } from '$lib/stores/deviceInfo';
 
 interface TraccarWSData {
+	/** The relay tags every frame with its upstream's server id. */
+	serverId?: string;
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
 	events?: TraccarEvent[];
@@ -92,19 +97,24 @@ function onWebSocketMessage(event: MessageEvent): void {
 
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
+	// A frame from a relay that predates the tag (rolling restart) belongs to the
+	// live Traccar upstream when that is known; without either it cannot be keyed.
+	const serverId = data.serverId ?? get(liveServerId);
+	if (!serverId) return;
 	try {
 		LiveData.update((currentData) => {
 			const currentDevices = currentData?.devices ?? {};
 			const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
 			const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
-			const updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
-			const updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
+			const updatedDevices: Record<string, TraccarDevice> = { ...currentDevices };
+			const updatedPositions: Record<string, TraccarPosition> = { ...currentPositions }; // Keyed by deviceRefKey
 			const updatedEvents: TraccarEvent[] = [...currentEvents];
 
 			if (data.devices) {
 				data.devices.forEach((device) => {
-					updatedDevices[device.id] = { ...(updatedDevices[device.id] || {}), ...device };
+					const key = deviceRefKey({ serverId, deviceId: device.id });
+					updatedDevices[key] = { ...(updatedDevices[key] || {}), ...device, serverId };
 				});
 			}
 
@@ -114,12 +124,13 @@ function processParsedData(data: TraccarWSData): void {
 
 			if (data.positions) {
 				data.positions.forEach((newPosition) => {
-					// Use deviceId as the key, overwriting previous entry for this device
-					updatedPositions[newPosition.deviceId] = newPosition;
+					// Key by the device's ref, overwriting previous entry for this device
+					const key = deviceRefKey({ serverId, deviceId: newPosition.deviceId });
+					updatedPositions[key] = { ...newPosition, serverId };
 
 					// Update positionId on the corresponding device (if it exists)
-					if (updatedDevices[newPosition.deviceId]) {
-						updatedDevices[newPosition.deviceId].positionId = newPosition.id;
+					if (updatedDevices[key]) {
+						updatedDevices[key].positionId = newPosition.id;
 					}
 				});
 			}

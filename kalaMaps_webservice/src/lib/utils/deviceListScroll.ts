@@ -1,29 +1,23 @@
 /**
  * Bringing the followed device's row into view in the device list. The follow
- * is a bare Traccar id of the live server and ids collide across servers, so
- * the row is found the way DevicePanel highlights it: by that server's key.
+ * is a deviceRefKey (ids collide across servers), the same key the rows carry.
  */
 import { deviceRefKey } from '$lib/deviceRef';
 
 /** Rows carry this as `data-key` (deviceRefKey). */
 export const ROW_KEY_ATTR = 'data-key';
 
-/**
- * deviceRefKey of the listed device the follow names, or null. With the live
- * server not yet known (null) the first device of that id matches, as the
- * row highlight does.
- */
+/** The followed deviceRefKey when the list holds that device, else null. */
 export function followedRowKey(
 	devices: readonly { serverId: string; deviceId?: number; id?: number }[],
-	followed: number | null,
-	liveServerId: string | null
+	followed: string | null
 ): string | null {
 	if (followed === null) return null;
 	for (const d of devices) {
 		const id = d.deviceId ?? d.id;
-		if (id !== followed) continue;
-		if (liveServerId === null || liveServerId === d.serverId)
-			return deviceRefKey({ serverId: d.serverId, deviceId: id });
+		if (id === undefined) continue;
+		const key = deviceRefKey({ serverId: d.serverId, deviceId: id });
+		if (key === followed) return key;
 	}
 	return null;
 }

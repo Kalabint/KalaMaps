@@ -5,6 +5,8 @@ import { writable } from 'svelte/store';
 
 export interface TraccarDevice {
 	id: number;
+	/** Upstream server the relay tagged the frame with (live entries only). */
+	serverId?: string;
 	positionId?: number;
 	name?: string;
 	/** Traccar's device category (car, person, ...): the live marker's icon. */
@@ -18,6 +20,8 @@ export interface TraccarDevice {
 export interface TraccarPosition {
 	id: number;
 	deviceId: number;
+	/** Upstream server the relay tagged the frame with (live entries only). */
+	serverId?: string;
 	longitude: number;
 	latitude: number;
 	fixTime?: string;
@@ -39,21 +43,22 @@ export interface TraccarEvent {
 
 // --- Live Data Stores ---
 
-// Holds raw data from WebSocket
+// Holds raw data from WebSocket. devices/positions are keyed by deviceRefKey
+// ("serverId:deviceId"): a device id is unique only within one server.
 export const LiveData = writable<{
-	devices: Record<number, TraccarDevice>;
-	positions: Record<number, TraccarPosition>;
+	devices: Record<string, TraccarDevice>;
+	positions: Record<string, TraccarPosition>;
 	events: TraccarEvent[];
 }>({ devices: {}, positions: {}, events: [] });
 
-// Holds supplementary device data (e.g., from initial API load)
-export const deviceData = writable<Record<number, TraccarDevice>>({});
+// Holds supplementary device data (e.g., from initial API load), keyed by deviceRefKey
+export const deviceData = writable<Record<string, TraccarDevice>>({});
 
 // Flag for WebSocket connection status
 export const websocket_connection_lost = writable<boolean>(false);
 
-// ID of the device to follow, or null
-export const followDevice = writable<number | null>(null);
+// deviceRefKey ("serverId:deviceId") of the device to follow, or null
+export const followDevice = writable<string | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
@@ -73,14 +78,15 @@ export interface IconEntry {
 	size: number;
 	color: number[];
 	deviceId: number;
+	serverId: string;
 	category: string;
 	name: string | undefined;
 	timestamp: string | undefined;
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
 
-/** Traccar's category per device id, read with each /api/live-bridge answer; the socket's device updates carry it too. */
-export const deviceCategories = writable<Record<number, string>>({});
+/** Traccar's category per deviceRefKey, read with each /api/live-bridge answer; the socket's device updates carry it too. */
+export const deviceCategories = writable<Record<string, string>>({});
 
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
 export const routeLayerData = writable<Record<string, unknown>[]>([]);
@@ -123,6 +129,7 @@ export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]
 /** One /api/live-bridge fix. */
 export interface BridgeFix {
 	deviceId: number;
+	serverId: string;
 	longitude: number;
 	latitude: number;
 	fixTime: string;

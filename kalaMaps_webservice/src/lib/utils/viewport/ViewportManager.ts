@@ -113,7 +113,7 @@ export class ViewportManager {
 	private followActive = false;
 	private followRaf: number | null = null;
 	private storeDriven = false; // session came from the followDevice store
-	private storeDeviceId: number | null = null; // subscription dedupe
+	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
 	// Map pointer is pressed. The per-frame jumpTo calls _stop(false) →
 	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
@@ -141,7 +141,7 @@ export class ViewportManager {
 		viewStateStore.set(initialViewState);
 
 		this.unsubscribers.push(
-			followDevice.subscribe((deviceId: number | null) => {
+			followDevice.subscribe((deviceId: string | null) => {
 				if (deviceId === this.storeDeviceId) return;
 				// Tear down the previous follow before starting a new one, so a direct
 				// switch A→B behaves like A→null→B (no stale follow state from A).
