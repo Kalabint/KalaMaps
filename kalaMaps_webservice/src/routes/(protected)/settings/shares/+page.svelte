@@ -280,6 +280,10 @@
 						<input name="expiresAt" type="datetime-local" required />
 					</label>
 				{/if}
+				<label class="fld">
+					<span>Secret <em>(optional)</em></span>
+					<input name="secret" type="text" autocomplete="off" placeholder="open link" />
+				</label>
 				<button type="submit" class="create-btn">Create</button>
 			</div>
 			<p class="quick">
@@ -382,6 +386,7 @@
 								<span class="dev-name">{s.deviceName ?? 'Unknown device'}</span>
 								<span class="dev-id internal">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
+								{#if s.protected}<span class="tag protected">secret</span>{/if}
 								{#if data.multiServer && s.serverId}
 									<span class="dev-server">{serverLabel(s.serverId)}</span>
 								{/if}
