@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
 	_resetForTests,
+	_sizesForTests,
 	beginPasswordAttempt,
 	cancelPasswordAttempt,
 	passwordAttemptOk,
@@ -57,12 +58,15 @@ describe('per-address failure cap', () => {
 		expect(passwordRetryAfter('1.1.1.1', 'new', t0 + 15 * 60_000)).toBe(0);
 	});
 
-	it('keeps a bounded map under many distinct keys', () => {
-		for (let i = 0; i < 25_000; i++) recordPasswordFailure(`ip${i}`, `user${i}`);
-		// the oldest keys were evicted, the newest are still tracked
-		for (let i = 0; i < 5; i++) recordPasswordFailure('ip24999', 'user24999');
-		expect(passwordRetryAfter('x', 'user24999')).toBeGreaterThan(0);
-		expect(passwordRetryAfter('ip0', 'user0')).toBe(0);
+	it('keeps a bounded map under many distinct keys, and keeps the entries it holds', () => {
+		const t0 = 1_500_000;
+		for (let i = 0; i < 25_000; i++) recordPasswordFailure(`ip${i}`, `user${i}`, t0);
+		expect(_sizesForTests().failures).toBeLessThanOrEqual(20_000);
+		// entries already held keep counting; none was displaced by the flood
+		for (let i = 0; i < 4; i++) recordPasswordFailure('ip0', 'user0', t0);
+		expect(passwordRetryAfter('x', 'user0', t0)).toBeGreaterThan(0);
+		// once the held entries have idled for a whole window they make room again
+		expect(recordPasswordFailure('ip-late', 'user-late', t0 + 16 * 60_000)).toBe(true);
 	});
 });
 
@@ -105,19 +109,55 @@ describe('flooding with cheap rate counters', () => {
 	});
 });
 
+describe('cancel at a standing back-off', () => {
+	it('drops the block of the cancelled attempt, whatever the name already held', () => {
+		const t0 = 6_500_000;
+		for (let i = 0; i < 5; i++) recordPasswordFailure('a', 'kala', t0);
+		const later = t0 + 16_000; // the 15 s block is over
+		expect(passwordRetryAfter('z', 'kala', later)).toBe(0);
+		expect(beginPasswordAttempt('a', 'kala', later)).toBe(0); // 6th: arms a 30 s block
+		expect(passwordRetryAfter('z', 'kala', later)).toBe(30);
+		cancelPasswordAttempt('a', 'kala', later);
+		expect(passwordRetryAfter('z', 'kala', later)).toBe(0);
+		// the earlier failures still count: the next real failure re-arms the delay
+		recordPasswordFailure('a', 'kala', later);
+		expect(passwordRetryAfter('z', 'kala', later)).toBe(30);
+	});
+});
+
 describe('a saturated back-off map', () => {
+	/** 20,000 live entries: addresses at their cap, each blocking until t0 + 15 min. */
 	const fill = (t0: number) => {
-		// 20,000 entries that all block: addresses at their cap
-		for (let i = 0; i < 20_000; i++) for (let j = 0; j < 20; j++) recordPasswordFailure(`b${i}`, undefined, t0);
+		for (let i = 0; i < 20_000; i++)
+			for (let j = 0; j < 20; j++) recordPasswordFailure(`b${i}`, undefined, t0);
 	};
 
-	it('still counts a new subject and a new address', () => {
+	it('refuses a new subject or address rather than counting it nowhere, and stays bounded', () => {
 		const t0 = 8_000_000;
 		fill(t0);
-		const waits = Array.from({ length: 8 }, () => beginPasswordAttempt('new-ip', 'login:alice', t0));
-		expect(waits.slice(0, 5)).toEqual([0, 0, 0, 0, 0]);
-		expect(waits[5]).toBeGreaterThan(0); // alice's back-off built up although the map is full
-		expect(passwordRetryAfter('other', 'login:alice', t0)).toBeGreaterThan(0);
+		expect(beginPasswordAttempt('new-ip', 'login:alice', t0)).toBe(15);
+		expect(_sizesForTests().failures).toBe(20_000);
+	});
+
+	it('alternating names and rotating addresses never get through uncounted', () => {
+		const t0 = 8_500_000;
+		fill(t0);
+		const waits: number[] = [];
+		for (let i = 0; i < 30; i++) {
+			waits.push(beginPasswordAttempt('one-ip', i % 2 ? 'login:alice' : 'login:bob', t0));
+			waits.push(beginPasswordAttempt(`rot${i % 3}`, undefined, t0));
+			waits.push(beginPasswordAttempt(`fresh${i}`, i % 2 ? 'login:alice' : 'login:bob', t0));
+		}
+		expect(waits.every((w) => w > 0)).toBe(true);
+	});
+
+	it('a running block survives a fill of later-ending blocks', () => {
+		const t0 = 8_800_000;
+		for (let i = 0; i < 8; i++) recordPasswordFailure('9.9.9.9', 'login:admin', t0);
+		const wait = passwordRetryAfter('z', 'login:admin', t0);
+		expect(wait).toBeGreaterThan(0);
+		fill(t0 + 1000); // blocks that end later than admin's
+		expect(passwordRetryAfter('z', 'login:admin', t0 + 1000)).toBeGreaterThan(0);
 	});
 
 	it('a flood of new names after a lapse does not reset a name at the ceiling', () => {
@@ -125,8 +165,12 @@ describe('a saturated back-off map', () => {
 		for (let i = 0; i < 25; i++) recordPasswordFailure('x', 'login:admin', t0); // at the ceiling
 		const later = t0 + 16 * 60_000; // the 15 min block has lapsed, the count is still held
 		for (let i = 0; i < 25_000; i++) recordPasswordFailure(`ip${i}`, `login:u${i}`, later);
-		expect(beginPasswordAttempt('y', 'login:admin', later)).toBe(0); // lapsed: may try
-		expect(passwordRetryAfter('z', 'login:admin', later)).toBe(15 * 60); // next block is the ceiling again
+		// the full map cannot count a new address: refused briefly, nothing reset
+		expect(beginPasswordAttempt('y', 'login:admin', later)).toBe(15);
+		// once room frees up, the name is still at the ceiling, not back at the start
+		const muchLater = later + 16 * 60_000;
+		expect(beginPasswordAttempt('y', 'login:admin', muchLater)).toBe(0);
+		expect(passwordRetryAfter('z', 'login:admin', muchLater)).toBe(15 * 60);
 	});
 });
 

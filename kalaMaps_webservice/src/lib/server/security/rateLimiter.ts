@@ -10,6 +10,8 @@
 import { createHash } from 'node:crypto';
 
 const MAX_KEYS = 20_000;
+/** Entries looked at when making room in a full failures map. */
+const EVICT_SCAN = 64;
 const PRUNE_EVERY_MS = 60_000;
 
 /** Per-address cap on failed password checks (login and own-password change together). */
@@ -48,33 +50,38 @@ function entry(key: string, now: number): Entry | undefined {
 const threshold = (k: string) =>
 	k.startsWith('user:') ? USER_FREE_FAILS : k.startsWith('fail:') ? IP_FAIL_MAX : Infinity;
 
-/** The key stored last in each map. */
-const previous = new Map<Map<string, Entry>, string>();
-
-function store(key: string, e: Entry, now = Date.now()): void {
+/**
+ * Stores an entry; false when the map is full and nothing may make room. A live
+ * back-off must not be evicted by a flood of new keys (that would clear it), so in the
+ * failures map a new key displaces only the stalest entry that blocks nobody, is below
+ * its threshold and has been idle for a whole address window; when there is none the key
+ * is not stored and the caller refuses the attempt instead of letting it through
+ * uncounted. The rate: counters may drop their oldest entry.
+ */
+function store(key: string, e: Entry, now = Date.now()): boolean {
 	const entries = mapOf(key);
+	const known = entries.has(key);
+	if (!known && entries.size >= MAX_KEYS) {
+		let victim: string | undefined;
+		if (entries === counters) victim = entries.keys().next().value;
+		else {
+			// The map is in recency order, so a qualifying entry is among the first few;
+			// scanning no further keeps a flood against a full map cheap.
+			let scanned = 0;
+			for (const [k, v] of entries) {
+				if (++scanned > EVICT_SCAN) break;
+				if (v.blockedUntil <= now && v.count < threshold(k) && now - v.last >= IP_FAIL_WINDOW_MS) {
+					victim = k;
+					break;
+				}
+			}
+		}
+		if (victim === undefined) return false;
+		entries.delete(victim);
+	}
 	entries.delete(key); // re-insert: Map order = recency, so eviction drops the stalest
 	entries.set(key, e);
-	const before = previous.get(entries);
-	previous.set(entries, key);
-	if (entries.size <= MAX_KEYS) return;
-	// Never the keys just stored (at saturation a new subject or address would then never
-	// be counted). Prefer the stalest entry that blocks nobody and has not yet earned a
-	// back-off (a fresh count-1 entry, cheap to lose); failing that, the one whose block
-	// ends soonest.
-	// This key and the one stored just before it (this attempt's address and subject) stay.
-	const keep = new Set([key, before]);
-	let victim: string | undefined;
-	let soonest: string | undefined;
-	for (const [k, v] of entries) {
-		if (keep.has(k)) continue;
-		if (v.blockedUntil <= now && v.count < threshold(k)) {
-			victim = k;
-			break;
-		}
-		if (soonest === undefined || v.blockedUntil < entries.get(soonest)!.blockedUntil) soonest = k;
-	}
-	entries.delete((victim ?? soonest)!);
+	return true;
 }
 
 function waitS(e: Entry | undefined, now: number): number {
@@ -97,17 +104,19 @@ export function passwordRetryAfter(ip: string, subject?: string, now = Date.now(
 /**
  * Counts one failed password check. The subject is counted whether or not the account
  * exists, so a 429 does not tell the two apart. The subject gets rising back-off and
- * never a hard lock; the address gets a cap per window.
+ * never a hard lock; the address gets a cap per window. False when the limiter's map is
+ * full of live entries and could not hold this one.
  */
-export function recordPasswordFailure(ip: string, subject?: string, now = Date.now()): void {
+export function recordPasswordFailure(ip: string, subject?: string, now = Date.now()): boolean {
 	let e = entry(failKey(ip), now);
 	if (!e)
 		e = { count: 0, start: now, blockedUntil: 0, last: now, expires: now + IP_FAIL_WINDOW_MS };
 	e.count++;
+	e.last = now;
 	if (e.count >= IP_FAIL_MAX) e.blockedUntil = e.expires;
-	store(failKey(ip), e, now);
+	const stored = store(failKey(ip), e, now);
 
-	if (subject === undefined) return;
+	if (subject === undefined) return stored;
 	let u = entry(userKey(subject), now);
 	if (!u) u = { count: 0, start: now, blockedUntil: 0, last: now, expires: now };
 	u.count++;
@@ -120,7 +129,7 @@ export function recordPasswordFailure(ip: string, subject?: string, now = Date.n
 		u.blockedUntil = now + delay;
 	}
 	u.expires = Math.max(u.blockedUntil, now + USER_IDLE_MS);
-	store(userKey(subject), u, now);
+	return store(userKey(subject), u, now) && stored;
 }
 
 /**
@@ -132,8 +141,10 @@ export function recordPasswordFailure(ip: string, subject?: string, now = Date.n
  */
 export function beginPasswordAttempt(ip: string, subject?: string, now = Date.now()): number {
 	const wait = passwordRetryAfter(ip, subject, now);
-	if (wait === 0) recordPasswordFailure(ip, subject, now);
-	return wait;
+	if (wait > 0) return wait;
+	// A full map of live entries cannot hold this attempt's count: refuse it for a short
+	// while rather than let it through uncounted.
+	return recordPasswordFailure(ip, subject, now) ? 0 : USER_BACKOFF_BASE_MS / 1000;
 }
 
 /** Takes back beginPasswordAttempt's count on the address, lifting its block below the cap. */
@@ -157,8 +168,9 @@ export function passwordAttemptOk(ip: string, subject?: string, now = Date.now()
 /**
  * The attempt never reached a verdict (a database error, say): takes back
  * beginPasswordAttempt's one count on the address and on the subject, and keeps the
- * earlier failures of both. The subject's block is lifted only once its count is back
- * below the free allowance.
+ * earlier failures of both. The subject's block is dropped whatever its count: an attempt
+ * is admitted only while the subject is not blocked, so the block standing now is this
+ * attempt's own, and the next real failure re-arms the delay.
  */
 export function cancelPasswordAttempt(ip: string, subject?: string, now = Date.now()): void {
 	takeBackAddressCount(ip, now);
@@ -167,7 +179,7 @@ export function cancelPasswordAttempt(ip: string, subject?: string, now = Date.n
 	if (!u) return;
 	u.count = Math.max(0, u.count - 1);
 	if (u.count === 0) failures.delete(userKey(subject));
-	else if (u.count < USER_FREE_FAILS) u.blockedUntil = 0;
+	else u.blockedUntil = 0;
 }
 
 /**
@@ -188,6 +200,11 @@ export function rateLimit(
 	e.count++;
 	store(key, e, now);
 	return 0;
+}
+
+/** Entries held per map, for tests. */
+export function _sizesForTests() {
+	return { failures: failures.size, counters: counters.size };
 }
 
 export function _resetForTests(): void {

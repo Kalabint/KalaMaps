@@ -176,6 +176,21 @@ describe('local login action', () => {
 		expect(((await login(event)) as { status: number }).status).toBe(400);
 	});
 
+	it('a session insert that throws is not counted either', async () => {
+		const passwordHash = await hashPassword('right-password');
+		const row = { rowCount: 1, rows: [{ id: '7', password_hash: passwordHash, disabled: false }] };
+		for (let i = 0; i < 8; i++) {
+			kmQueryMock.mockReset();
+			kmQueryMock.mockResolvedValueOnce(row as never).mockRejectedValueOnce(new Error('db down'));
+			const { event } = makeEvent({ username: 'kala', password: 'right-password' });
+			await expect(login(event)).rejects.toThrow('db down');
+		}
+		kmQueryMock.mockReset();
+		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
+		const { event } = makeEvent({ username: 'kala', password: 'x-wrong-password' });
+		expect(((await login(event)) as { status: number }).status).toBe(400);
+	});
+
 	it('right logins do not eat the address budget', async () => {
 		const passwordHash = await hashPassword('right-password');
 		kmQueryMock.mockResolvedValue({
