@@ -30,11 +30,14 @@
 	export let data;
 
 	// Admin-only storage use, fetched client-side so the page does not wait on the
-	// catalog query; the refresh button re-reads it.
+	// catalog query, then re-read every STORAGE_POLL_MS while the tab is visible. Sizes
+	// move slowly; the rows and freshness columns come from the pipeline feed (5 s).
+	const STORAGE_POLL_MS = 60_000;
 	let storage: StorageUse | null = null;
 	let storageError = '';
 	let storageBusy = false;
 	async function loadStorage() {
+		if (storageBusy || document.hidden) return;
 		storageBusy = true;
 		try {
 			const r = await fetch('/api/storage');
@@ -68,7 +71,14 @@
 	$: diskFull = disk ? diskNearlyFull(disk) : false;
 	onMount(() => {
 		storageView = parseStorageView(localStorage.getItem(STORAGE_VIEW_KEY));
-		if (data.isAdmin) loadStorage();
+		if (!data.isAdmin) return;
+		loadStorage();
+		const id = setInterval(loadStorage, STORAGE_POLL_MS);
+		document.addEventListener('visibilitychange', loadStorage);
+		return () => {
+			clearInterval(id);
+			document.removeEventListener('visibilitychange', loadStorage);
+		};
 	});
 	const rowsText = (n: number | null) => (n === null ? '—' : Math.round(n).toLocaleString('en-CH'));
 
@@ -313,7 +323,6 @@
 							</button>
 						{/each}
 					</div>
-					<button class="revert" disabled={storageBusy} on:click={loadStorage}>refresh</button>
 				</span>
 			{/if}
 		</div>
