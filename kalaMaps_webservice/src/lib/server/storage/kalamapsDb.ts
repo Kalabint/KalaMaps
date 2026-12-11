@@ -517,13 +517,18 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	text: string,
 	params?: unknown[],
 	/**
-	 * jit: false sets `jit = off` for this query only. signal: an abort cancels the
+	 * jit: false sets `jit = off` for this query only (wins over jitAboveCost).
+	 * jitAboveCost raises jit_above_cost for this query only (non-negative integer). signal: an abort cancels the
 	 * running statement on the server (pg_cancel_backend) and rejects with an AbortError;
 	 * without it a client gone away left the query running to its end.
 	 */
-	opts: { jit?: boolean; signal?: AbortSignal } = {}
+	opts: { jit?: boolean; jitAboveCost?: number; signal?: AbortSignal } = {}
 ): Promise<pg.QueryResult<R>> {
 	const { signal } = opts;
+	const { jitAboveCost } = opts;
+	if (jitAboveCost !== undefined && !(Number.isInteger(jitAboveCost) && jitAboveCost >= 0)) {
+		throw new RangeError(`jitAboveCost must be a non-negative integer, got ${jitAboveCost}`);
+	}
 	if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 	const pool = await getAppPool();
 	const client = await pool.connect();
@@ -545,7 +550,7 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	try {
 		// One round trip: a simple query may carry several statements.
 		await client.query(
-			`BEGIN; SET LOCAL statement_timeout = '30s'; SET LOCAL application_name = '${tag}'${opts.jit === false ? '; SET LOCAL jit = off' : ''}`
+			`BEGIN; SET LOCAL statement_timeout = '30s'; SET LOCAL application_name = '${tag}'${opts.jit === false ? '; SET LOCAL jit = off' : jitAboveCost !== undefined ? `; SET LOCAL jit_above_cost = ${jitAboveCost}` : ''}`
 		);
 		// An abort before the name was set found nothing to cancel.
 		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');

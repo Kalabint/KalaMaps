@@ -16,6 +16,11 @@ import {
 	zonedMidnight,
 	pulseDayLabels,
 	queryPulseCellDiscovery,
+	queryPulseDays,
+	queryPulseTrips,
+	queryPulseSeries,
+	queryPulseSpeedBands,
+	PULSE_JIT_ABOVE_COST,
 	SEQ_CTE,
 	PULSE_DAYS_SQL,
 	PULSE_TRIPS_SQL,
@@ -246,5 +251,28 @@ describe('queryPulseCellDiscovery', () => {
 		kmQueryLongMock.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
 		const r = await queryPulseCellDiscovery('cf008b929030', 999, 'Europe/Zurich', '2026-09-26');
 		expect(r).toEqual({ newToday: 0, newThisWeek: 0, newLastWeek: 0, totalEver: 0 });
+	});
+});
+
+describe('pulse queries keep JIT off below PULSE_JIT_ABOVE_COST', () => {
+	const from = new Date('2026-09-01T00:00:00Z');
+	const to = new Date('2026-09-08T00:00:00Z');
+	beforeEach(() => {
+		kmQueryLongMock.mockReset();
+		kmQueryLongMock.mockResolvedValue({ rows: [], rowCount: 0 } as never);
+	});
+
+	it('is 30M, the 90 d fleet plan', () => {
+		expect(PULSE_JIT_ABOVE_COST).toBe(30_000_000);
+	});
+
+	it.each([
+		['queryPulseDays', () => queryPulseDays('UTC', 's', [1], from, to)],
+		['queryPulseTrips', () => queryPulseTrips('UTC', 's', 1, from, to)],
+		['queryPulseSeries', () => queryPulseSeries('UTC', 's', 1, from, to)],
+		['queryPulseSpeedBands', () => queryPulseSpeedBands('UTC', 's', 1, from, to)]
+	])('%s passes jitAboveCost', async (_n, run) => {
+		await run();
+		expect(kmQueryLongMock.mock.calls[0][2]).toEqual({ jitAboveCost: PULSE_JIT_ABOVE_COST });
 	});
 });

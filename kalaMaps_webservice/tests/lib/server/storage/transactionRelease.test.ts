@@ -81,3 +81,33 @@ describe('kmQueryLong release', () => {
 		expect((h.release.mock.calls[0][0] as Error).message).toBe('ROLLBACK failed');
 	});
 });
+
+describe('kmQueryLong jit options', () => {
+	const begin = () => h.queries.find((q) => q.startsWith('BEGIN')) ?? '';
+
+	it('adds no jit statement by default', async () => {
+		await kmQueryLong('SELECT 1');
+		expect(begin()).not.toMatch(/jit/);
+	});
+
+	it('jit: false emits jit = off', async () => {
+		await kmQueryLong('SELECT 1', [], { jit: false });
+		expect(begin()).toMatch(/SET LOCAL jit = off/);
+	});
+
+	it('jitAboveCost emits jit_above_cost in the BEGIN round trip', async () => {
+		await kmQueryLong('SELECT 1', [], { jitAboveCost: 30_000_000 });
+		expect(begin()).toMatch(/^BEGIN;.*; SET LOCAL jit_above_cost = 30000000$/);
+	});
+
+	it('jit: false wins over jitAboveCost', async () => {
+		await kmQueryLong('SELECT 1', [], { jit: false, jitAboveCost: 30_000_000 });
+		expect(begin()).toMatch(/SET LOCAL jit = off/);
+		expect(begin()).not.toMatch(/jit_above_cost/);
+	});
+
+	it.each([1.5, -1, NaN, Infinity])('rejects jitAboveCost %s before touching the pool', async (n) => {
+		await expect(kmQueryLong('SELECT 1', [], { jitAboveCost: n })).rejects.toThrow(RangeError);
+		expect(h.queries).toEqual([]);
+	});
+});
