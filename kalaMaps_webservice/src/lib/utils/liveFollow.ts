@@ -50,19 +50,25 @@ export interface LiveFeedOptions {
 	onDeviceChange?: (device: number | null) => void;
 }
 
+type FeedBridge = Parameters<typeof liveBridge.set>[0];
+type LiveSnapshot = Parameters<typeof LiveData.set>[0];
+
 export interface LiveFeed {
 	setEnabled(on: boolean): void;
-	destroy(): void;
+	/** Subscribe and feed; returns the unsubscribe. Nothing is fed or called back before it. */
+	start(): () => void;
 }
 
 /**
  * Feeds `fly` from the stores while enabled: reset when the followed device differs
  * from the one fed, seed once per live-bridge batch with that device's fixes, tick
- * with its position on every LiveData change. Subscribes only in the browser.
+ * with its position on every LiveData change. Subscribes only in `start()`, so a
+ * callback never fires during the page's own init (its state may not exist yet).
  */
 export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): LiveFeed {
 	const enabled = writable(opts.enabled ?? true);
-	if (!browser) return { setEnabled: (on) => enabled.set(on), destroy() {} };
+	const setEnabled = (on: boolean) => enabled.set(on);
+	if (!browser) return { setEnabled, start: () => () => {} };
 
 	let device: number | null = null;
 	let seededSeq = 0;
@@ -72,7 +78,12 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 	let prevOn = false;
 
 	const inputs = derived([enabled, followDevice, liveBridge, LiveData], (v) => v);
-	const unsub = inputs.subscribe(([on, follow, bridge, live]) => {
+	const handle = ([on, follow, bridge, live]: [
+		boolean,
+		number | null,
+		FeedBridge,
+		LiveSnapshot
+	]) => {
 		const followChanged = follow !== prevFollow || on !== prevOn;
 		const seqChanged = bridge.seq !== prevSeq || followChanged;
 		const liveChanged = live !== prevLive || followChanged;
@@ -92,6 +103,9 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 			fly.seed(bridge.positions.filter((p) => p.deviceId === device));
 		}
 		if (liveChanged && live && follow !== null) fly.tick(live.positions[follow]);
-	});
-	return { setEnabled: (on) => enabled.set(on), destroy: unsub };
+	};
+	return {
+		setEnabled,
+		start: () => inputs.subscribe(handle)
+	};
 }

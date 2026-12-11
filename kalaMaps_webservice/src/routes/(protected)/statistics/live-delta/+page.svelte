@@ -457,8 +457,10 @@
 		: 'no acceleration history at this spot';
 
 	// ── Lifecycle ───────────────────────────────────────────────────────────────
+	let stopFeed = () => {};
 	onMount(() => {
 		setFuturePathHorizon(HORIZON_S);
+		stopFeed = feed.start();
 		// ?device=server:id, the app-wide device selection, is followed here once the
 		// live server is known, unless a device is followed already (the map's
 		// follow comes along).
@@ -472,7 +474,7 @@
 		});
 	});
 	onDestroy(() => {
-		feed.destroy();
+		stopFeed();
 		fly.destroy();
 		if (browser) setFuturePathHorizon(null);
 	});

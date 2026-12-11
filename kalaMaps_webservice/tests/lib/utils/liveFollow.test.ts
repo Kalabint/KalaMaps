@@ -48,10 +48,28 @@ describe('createLiveFeed', () => {
 		live({});
 	});
 
+	it('feeds nothing and calls nothing before start()', () => {
+		const fly = fakeFly();
+		const onDeviceChange = vi.fn();
+		followDevice.set(5);
+		liveBridge.set({ seq: 1, positions: [fix(5, 1)] });
+		live({ 5: pos(5) });
+		const feed = createLiveFeed(asFly(fly), { onDeviceChange });
+		followDevice.set(6);
+		expect(fly.reset).not.toHaveBeenCalled();
+		expect(fly.seed).not.toHaveBeenCalled();
+		expect(fly.tick).not.toHaveBeenCalled();
+		expect(onDeviceChange).not.toHaveBeenCalled();
+		const stop = feed.start();
+		expect(onDeviceChange).toHaveBeenCalledWith(6);
+		stop();
+	});
+
 	it('resets on a device change, calls back, and ticks that device', () => {
 		const fly = fakeFly();
 		const onDeviceChange = vi.fn();
 		const feed = createLiveFeed(asFly(fly), { onDeviceChange });
+		const stop = feed.start();
 		fly.reset.mockClear();
 		onDeviceChange.mockClear();
 		followDevice.set(5);
@@ -59,12 +77,13 @@ describe('createLiveFeed', () => {
 		expect(onDeviceChange).toHaveBeenCalledWith(5);
 		live({ 5: pos(5), 6: pos(6) });
 		expect(fly.tick).toHaveBeenLastCalledWith(pos(5));
-		feed.destroy();
+		stop();
 	});
 
 	it('seeds once per bridge batch with only the followed device fixes', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly));
+		const stop = feed.start();
 		followDevice.set(5);
 		liveBridge.set({ seq: 1, positions: [fix(5, 1), fix(6, 2), fix(5, 3)] });
 		expect(fly.seed).toHaveBeenCalledTimes(1);
@@ -74,22 +93,24 @@ describe('createLiveFeed', () => {
 		expect(fly.seed).toHaveBeenCalledTimes(1);
 		liveBridge.set({ seq: 2, positions: [fix(5, 4)] });
 		expect(fly.seed).toHaveBeenCalledTimes(2);
-		feed.destroy();
+		stop();
 	});
 
 	it('seeds an existing batch when the device is picked, once', () => {
 		const fly = fakeFly();
 		liveBridge.set({ seq: 3, positions: [fix(5, 1)] });
 		const feed = createLiveFeed(asFly(fly));
+		const stop = feed.start();
 		expect(fly.seed).not.toHaveBeenCalled();
 		followDevice.set(5);
 		expect(fly.seed).toHaveBeenCalledTimes(1);
-		feed.destroy();
+		stop();
 	});
 
 	it('does nothing while disabled, and does not reset on off/on with the same device', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly), { enabled: false });
+		const stop = feed.start();
 		followDevice.set(5);
 		live({ 5: pos(5) });
 		expect(fly.reset).not.toHaveBeenCalled();
@@ -105,14 +126,15 @@ describe('createLiveFeed', () => {
 		expect(fly.reset).toHaveBeenCalledTimes(1);
 		feed.setEnabled(true);
 		expect(fly.reset).toHaveBeenCalledTimes(2);
-		feed.destroy();
+		stop();
 	});
 
-	it('stops feeding after destroy', () => {
+	it('stops feeding after the unsubscribe', () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly));
+		const stop = feed.start();
 		followDevice.set(5);
-		feed.destroy();
+		stop();
 		fly.reset.mockClear();
 		fly.tick.mockClear();
 		followDevice.set(6);

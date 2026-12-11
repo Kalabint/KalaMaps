@@ -771,7 +771,9 @@
 	const frameDrive = createDriveFramer();
 	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
+	let stopFeed = () => {};
 	onMount(() => {
+		stopFeed = feed.start();
 		// A trip named in the URL is a deliberate arrival: load it before anything
 		// else can claim the source. /extent resolves the trip around an instant, so
 		// a window spanning several trips analyses the one at its midpoint.
@@ -814,7 +816,7 @@
 		resizeObs?.disconnect();
 		abort?.abort();
 		seriesCtl?.abort();
-		feed.destroy();
+		stopFeed();
 		fly.destroy();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
