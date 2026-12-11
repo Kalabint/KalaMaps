@@ -1,9 +1,10 @@
-import type { Handle, RequestEvent } from '@sveltejs/kit';
+import type { Handle, HandleServerError, RequestEvent } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
 import { SESSION_COOKIE, cookieOptions, validateSession } from '$lib/server/security/session';
 import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
+import { redactToken } from '$lib/server/security/redactToken';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
@@ -71,7 +72,7 @@ function unauthorized(): Response {
 const csrf: Handle = async ({ event, resolve }) => {
 	if (isCrossSiteForm(event)) {
 		logger.warn('Cross-site form post refused', {
-			path: event.url.pathname,
+			path: redactToken(event.url.pathname),
 			origin: event.request.headers.get('origin') ?? ''
 		});
 		return new Response('Cross-site POST form submissions are forbidden', {
@@ -166,3 +167,15 @@ const gzip: Handle = async ({ event, resolve }) => {
 };
 
 export const handle = sequence(csrf, gzip, auth);
+
+/**
+ * Same line as SvelteKit's default error logging, with share tokens masked in the
+ * path (the default prints event.url.pathname raw). Returns nothing, so the message
+ * the client sees is unchanged.
+ */
+export const handleError: HandleServerError = ({ error, event, status }) => {
+	const head = `[${status}] ${event.request.method} ${redactToken(event.url.pathname)}`;
+	console.error(
+		status === 404 ? head : `${head}\n${error instanceof Error ? error.stack : String(error)}`
+	);
+};

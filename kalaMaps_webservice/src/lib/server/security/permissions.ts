@@ -70,8 +70,11 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 }
 
 /**
- * Per-device access check: admins pass; others need a km_device_access grant.
- * Throws 404 for unknown devices, 403 without a grant.
+ * Per-device access check: admins pass for any known device (404 'Unknown device'
+ * otherwise); non-admins need an effective km_device_access grant. A non-admin gets
+ * the same 403 for unknown and ungranted devices, so the response does not reveal
+ * which device ids exist. A grant implies the km_devices row (FK, ON DELETE CASCADE),
+ * so non-admins need no existence query (which would also differ in timing).
  */
 export async function requireDeviceAccess(
 	locals: App.Locals,
@@ -79,12 +82,14 @@ export async function requireDeviceAccess(
 	deviceId: number
 ): Promise<void> {
 	const user = locals.user!;
-	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2', [
-		serverId,
-		deviceId
-	]);
-	if (exists.rowCount === 0) throw error(404, 'Unknown device');
-	if (user.isAdmin) return;
+	if (user.isAdmin) {
+		const exists = await kmQuery(
+			'SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2',
+			[serverId, deviceId]
+		);
+		if (exists.rowCount === 0) throw error(404, 'Unknown device');
+		return;
+	}
 	// Effective access = an allow grant AND no block (deny-overrides). Same rule
 	// as getUserDeviceRefs, for the single-device path.
 	const access = await kmQuery(

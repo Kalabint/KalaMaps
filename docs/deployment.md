@@ -17,8 +17,6 @@ docker compose up -d
 
 `NODE_ENV` no longer decides cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
 
-`NODE_ENV=development` additionally enables the dev position simulator; compose defaults to it.
-
 ## Ports
 
 | Service | External Port | Internal Port |
@@ -29,6 +27,8 @@ docker compose up -d
 PostGIS is published on the loopback interface only; the other services reach it as `kalamaps_postgis:5432` on the compose network.
 
 The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports; their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
+
+Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks nothing). Never publish it to the host, and do not attach untrusted containers to `kalamaps_network`; anything that can reach it bypasses the webservice's session and grant checks.
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
@@ -66,6 +66,12 @@ not affect anything else the server emits.
 - The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
   form post then carries `Origin: null`, which the CSRF guard refuses with 403;
   enhanced forms and fetches are unaffected. `strict-origin-when-cross-origin` is fine.
+- Share tokens are bearer secrets carried in URLs. A proxy or CDN access log records
+  them in the path of `/tripshare/<token>` (also `/track` and `/__data.json`) and of
+  `/api/share-tokens/<token>`, in the `/ws/traccar?token=` query, and in the `Referer`
+  of every request the share page makes. Mask or drop those fields. Point share links
+  at the https host with `PUBLIC_SHARE_BASE`, not at the plain-http port. The app's own
+  logs mask the token in the paths it logs.
 
 ### Request identity behind a proxy
 

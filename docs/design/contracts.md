@@ -26,8 +26,10 @@ Every contract has two faces:
   but workers never authenticate users. **The webservice
   is the only door**: worker ports stay docker-network-only (never
   host-published), and user reads reach them solely through webservice proxy
-  routes that enforce the session and inject the device scope
-  (`X-Allowed-Devices` from `km_device_access`). fuposta complies today.
+  routes that enforce the session: `requireStatsAccess` lets a request
+  through when the user holds at least one effective device grant (admins always
+  pass); it does not filter by device. Consent is applied inside fuposta
+  (opted-in devices only). fuposta complies today. (When the
   trip-analytics side branch returns it must land
   behind the proxy with its port unpublished.)
 
@@ -694,7 +696,7 @@ audited).
 | `GET /api/status/tables`  | `{ tables: [{name, rows, latestFixtime, written}] }`: `km_positions` + `km_pruned` + `km_h3_agg` freshness (`status.ts:KM_HEALTH_TABLES`; `km_h3_agg` not `km_h3_stats`, since the heavy-only fine head reads empty in light mode; the legacy `traccar_db` / 9-LOD tables are retired and not shown) |
 | `GET /api/status/pipeline` | `{ workers, tables, connections: {working, failing}, devices: {enabled, withData, loaderDone, prunerDone, loadedFrac, prunedFrac, h3Enabled, h3Behind} }`: one read for the pipeline panel of the settings pages (`status.ts:pipelineStatus`), counts only. Each stage counts as done once it is within its lag limit of its input, from what the services report in their heartbeats (`stageLag.ts`, two runs of slack each): a device is loaded within one device poll (`DEVICE_POLL_MS`) plus two loader runs of its target, `km_devices.last_fixtime`, which is Traccar's `lastUpdate` and can be later than the last fix; pruned once the loader is done and either `km_positions` holds no clean or undespiked row past the pruner's front or that front is within the pruner's hold-back plus two runs of the loader's; `h3Behind` once the ingest lags the device's newest pruned bead by more than two ingestor runs. A limit a service does not report counts as 0. The panel's Newest rows use the same limits (the pruner's adds its keepalive). `tables[].written` is the table's write counter from `pg_stat_user_tables`; the panel derives the write rate from two reads. |
 | `GET /api/status/progress` | per-device backfill progress (`status.ts:backfillProgress`): floor/target/loader-front/pruner-front per device, scoped to the caller's granted devices, the UI progress bars |
-| `GET /api/status/config`  | `{ env: [{key, value, redacted}] }`: env-class display; `SECRET`/`PASSWORD`/`TOKEN`/`KEY` values masked. Read-only by contract (class 1).              |
+| `GET /api/status/config`  | `{ env: [{key, value, redacted}] }`: env-class display; `SECRET`/`PASSWORD`/`TOKEN`/`KEY` values masked. Admin only; read-only by contract (class 1).          |
 | `GET /api/storage` | Admin only. `{ dbBytes, core[], other[], coreBytes, otherBytes, disk }` for Settings > System > Storage: one `pg_class` catalog query (sizes, `reltuples` row estimates, no COUNT), `statfs('/')` for the host disk. Core = the tables the schema files create (`CORE_TABLES`, drift-tested against them); everything else is scratch and listed apart. |
 
 ### Webservice changes when the data plane shipped
