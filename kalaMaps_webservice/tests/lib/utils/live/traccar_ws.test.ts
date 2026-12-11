@@ -86,4 +86,20 @@ describe('traccar_ws frames to LiveData keys', () => {
 		expect(byDevice['trc:1'].status).toBe('offline');
 		expect(byDevice['osm:1'].status).toBe('online');
 	});
+
+	it('an osmand frame keeps its device card fields across position-only frames', () => {
+		deliver({ serverId: 'trc', devices: [{ id: 1, name: 'T', status: 'online' }], positions: [pos(1, 1)] });
+		deliver({
+			serverId: 'osmand',
+			devices: [{ id: 1, name: 'Phone', status: 'online', lastUpdate: '2025-01-01T00:00:00.000Z' }],
+			positions: [{ ...pos(1, 5), attributes: { batteryLevel: 80 } }]
+		});
+		deliver({ serverId: 'osmand', positions: [pos(1, 7)] });
+		const live = get(stores.LiveData);
+		expect(live.devices['osmand:1']).toMatchObject({ name: 'Phone', status: 'online', serverId: 'osmand' });
+		expect(live.devices['osmand:1'].positionId).toBe(7);
+		expect(live.positions['osmand:1'].speed).toBe(7);
+		expect(live.positions['trc:1'].speed).toBe(1);
+		expect(live.devices['trc:1'].name).toBe('T');
+	});
 });

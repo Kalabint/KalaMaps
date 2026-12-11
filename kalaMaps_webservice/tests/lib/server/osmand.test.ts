@@ -15,6 +15,7 @@ import {
 	storable,
 	ingest
 } from '../../../src/lib/server/osmand';
+import { subscribePush, type PushEvent } from '../../../src/lib/shared/pushBus';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { GET, POST } from '../../../src/routes/api/osmand/+server';
 
@@ -367,6 +368,65 @@ describe('ingest', () => {
 		script(disabled);
 		await ingest('a', []);
 		expect(calls[0].params).toEqual(['phones', 'a']);
+	});
+});
+
+describe('live push event', () => {
+	beforeEach(() => {
+		txMock.mockReset();
+		delete process.env.OSMAND_SERVER_ID;
+	});
+
+	it('is published once per request after the commit, in Traccar position shape', async () => {
+		script(enabled, { rows: [] });
+		const got: PushEvent[] = [];
+		const off = subscribePush((e) => got.push(e));
+		const [uid, fixes] = parseJson({
+			device_id: 'phone',
+			location: [body().location, { ...body().location, timestamp: '2025-01-01T00:00:01Z' }]
+		});
+		await ingest(uid, fixes);
+		off();
+		expect(got).toHaveLength(1);
+		expect(got[0].serverId).toBe('osmand');
+		expect(got[0].deviceId).toBe(7);
+		expect(got[0].positions.map((p) => p.id)).toEqual([1735689600000, 1735689601000]);
+		expect(got[0].positions[0]).toMatchObject({
+			deviceId: 7,
+			fixTime: '2025-01-01T00:00:00.000Z',
+			latitude: 47,
+			longitude: 8,
+			valid: true
+		});
+		expect(got[0].positions[0].speed).toBeCloseTo(19.43844, 9);
+		expect(typeof got[0].positions[0].serverTime).toBe('string');
+	});
+
+	it('is not published when the transaction fails, for a disabled device or with nothing storable', async () => {
+		const got: PushEvent[] = [];
+		const off = subscribePush((e) => got.push(e));
+		const [uid, fixes] = parseJson({ device_id: 'phone', location: body().location });
+		txMock.mockImplementation(async (fn) => {
+			const client = {
+				query: async () => ({ rows: [{ device_id: '7', disabled: false }] })
+			};
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			await fn(client as any);
+			throw new Error('commit failed');
+		});
+		await expect(ingest(uid, fixes)).rejects.toThrow();
+		script(disabled);
+		await ingest(uid, fixes);
+		script(enabled);
+		await ingest(...parseQuery({ id: 'a', timestamp: '5' }));
+		off();
+		expect(got).toEqual([]);
+	});
+
+	it('no listener is no error', async () => {
+		script(enabled, { rows: [] });
+		const [uid, fixes] = parseJson({ device_id: 'phone', location: body().location });
+		expect(await ingest(uid, fixes)).toBe('ok');
 	});
 });
 
