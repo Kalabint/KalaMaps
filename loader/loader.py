@@ -416,6 +416,61 @@ def data_sources(km):
     return [{"server_id": r[0], "api_url": r[1], "token": r[2]} for r in rows]
 
 
+_push_failed = False  # log the push-unit failure once per transition, not every tick
+
+
+def push_units(km):
+    """(server_id, device_id) of enabled devices whose rows are pushed into km_positions by
+    another component (km_devices.source <> 'traccar', e.g. the webservice OsmAnd receiver)
+    and whose server_id has no Traccar data source. They get the same housekeeping as
+    Traccar devices (despike, frontier, trim, retention) but nothing is fetched."""
+    global _push_failed
+    try:
+        rows = _push_units_query(km)
+    except psycopg2.Error as e:
+        km.rollback()
+        if not _push_failed:
+            _push_failed = True
+            log.error(f"push_units failed, push devices skipped: {e!r}")
+        return []
+    _push_failed = False
+    return rows
+
+
+def _push_units_query(km):
+    with km.cursor() as cur:
+        cur.execute(
+            """SELECT d.server_id, d.device_id FROM km_devices d
+               WHERE NOT d.disabled AND d.source <> 'traccar'
+                 AND NOT EXISTS (SELECT 1 FROM km_connections c
+                                 WHERE c.server_id = d.server_id AND c.enabled
+                                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)
+               ORDER BY d.server_id, d.device_id"""
+        )
+        rows = cur.fetchall()
+    km.commit()
+    return [(r[0], r[1]) for r in rows]
+
+
+def has_pending(km, server_id, device):
+    """True when the device has unresolved rows (is_spike IS NULL); index-only probe on
+    km_positions_pending_idx."""
+    try:
+        with km.cursor() as cur:
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM km_positions "
+                "WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL)",
+                (server_id, device),
+            )
+            found = cur.fetchone()[0]
+        km.commit()
+    except psycopg2.Error as e:
+        km.rollback()
+        log.error(f"{server_id}/{device}: has_pending failed: {e!r}")
+        return False
+    return found
+
+
 def server_devices(km, server_id):
     """ENABLED devices only. A disabled device (coverage off) is not loaded — newly
     synced devices default to disabled, so an export only starts once the operator
@@ -733,17 +788,23 @@ def _despike_window(km, server_id, device, horizon):
     return len(clean_ids), len(spike_ids), Counter(reason_by_id[pid] for pid in spike_ids), True
 
 
-def despike_device(km, server_id, device, now_ts):
+def _out_of_budget(deadline):
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def despike_device(km, server_id, device, now_ts, budget_s=None):
     """Classify pending rows (is_spike IS NULL) older than the 300 s horizon and
     set is_spike, in bounded row windows (see _despike_window) so a cold full-history
     pass stays within DESPIKE_WINDOW_ROWS in RAM. Loops until a window resolves
     nothing — the live edge, or out of data (the frontier strictly advances each
     committed window, so this terminates). Flagged rows STAY (is_spike=true, audit);
-    consumers read is_spike=false at or below the despiked edge."""
+    consumers read is_spike=false at or below the despiked edge. budget_s (None = unbounded)
+    stops starting new windows once spent; leftovers stay pending for the next call."""
     horizon = now_ts - HORIZON_S
+    deadline = None if budget_s is None else time.monotonic() + budget_s
     total_clean = total_spike = 0
     counts = Counter()
-    while not _stop:
+    while not _stop and not _out_of_budget(deadline):
         c, s, wc, advanced = _despike_window(km, server_id, device, horizon)
         total_clean += c
         total_spike += s
@@ -1205,6 +1266,61 @@ def update_despiked_frontier(km, server_id, device):
     km.commit()
 
 
+def late_pending_span(km, server_id, device):
+    """(lo, hi) naive fixtime bounds of pending rows that sit below the resolved frontier
+    (late uploads: older than rows already despiked), or None. despike_device only commits
+    ids above the frontier, so these need the fixtime-block path."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT min(fixtime), max(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+            "AND is_spike IS NULL AND fixtime < (SELECT max(fixtime) FROM km_positions "
+            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL)",
+            (server_id, device, server_id, device),
+        )
+        lo, hi = cur.fetchone()
+    km.commit()
+    return (lo, hi) if lo is not None else None
+
+
+def touch_last_fixtime(km, server_id, device):
+    """km_devices.last_fixtime = newest stored fix, only ever forward (NULL = -infinity).
+    Push receivers do not write it per request (a row lock per device would serialise
+    concurrent requests), so it lags by up to one tick."""
+    with km.cursor() as cur:
+        cur.execute(
+            """UPDATE km_devices d SET last_fixtime = sub.m
+               FROM (SELECT max(fixtime) AT TIME ZONE 'UTC' AS m FROM km_positions
+                     WHERE server_id=%s AND deviceid=%s) sub
+               WHERE d.server_id=%s AND d.device_id=%s AND sub.m IS NOT NULL
+                 AND sub.m > COALESCE(d.last_fixtime, '-infinity'::timestamptz)""",
+            (server_id, device, server_id, device),
+        )
+    km.commit()
+
+
+def push_chunk(km, server_id, device, now_ts):
+    """Housekeeping for one push device: despike pending rows past the frontier, then the
+    late rows below it (ids are epoch ms, so a late upload sorts under the frontier), publish
+    the frontier, move last_fixtime forward. Returns rows resolved by the forward despike
+    (late-block rows are not counted)."""
+    deadline = time.monotonic() + BACKFILL_DRAIN_S  # one budget shared by both passes
+    clean, spikes = despike_device(km, server_id, device, now_ts, budget_s=BACKFILL_DRAIN_S)
+    left = deadline - time.monotonic()
+    span = late_pending_span(km, server_id, device) if left > 0 else None
+    if span:
+        _despike_pending_blocks(
+            km,
+            server_id,
+            device,
+            span[0].replace(tzinfo=timezone.utc),
+            (span[1] + timedelta(seconds=1)).replace(tzinfo=timezone.utc),
+            budget_s=left,
+        )
+    update_despiked_frontier(km, server_id, device)
+    touch_last_fixtime(km, server_id, device)
+    return clean + spikes
+
+
 def catch_up_chunk(km, conn, device, now_ts, cursor, target):
     """Load + inline-despike ONE chunk [cursor, min(cursor+window, target)] and advance
     the cursor (reuses _backfill_chunk: one fetch, per-block despike/commit — crash-safe
@@ -1343,6 +1459,9 @@ def _device_catch_up(args):
     km = None  # connect() inside the try: a transient worker DB failure must surface as
     try:  # this unit's "err", not escape through ar.get() into main's 60 s DB-recovery path
         km = connect()
+        if conn.get("push"):  # push unit: housekeeping only, cursor == target (never requeued)
+            rows = push_chunk(km, server_id, device, now_ts)
+            return (server_id, device), rows, cursor, cursor, target, None
         rows = catch_up_chunk(km, conn, device, now_ts, cursor, target)
         st = load_state(km, server_id, device)
         new_cursor = st["backfill_at"] if (st and st["backfill_at"] is not None) else cursor
@@ -1400,6 +1519,17 @@ def run_tick(km, now_ts):
                 raise
             if cursor is not None and cursor < target:
                 scan.append((0 if prio else 1, conn["server_id"], device, conn, cursor, target))
+
+    # Push units (rows written by another component): housekeeping in the pool, normal tier.
+    # cursor == target, so the fold's "advanced, still behind" requeue is false for them.
+    pnow = _to_naive(now_aware)
+    for sid, device in push_units(km):
+        if _stop:
+            return 0, False
+        if (sid, device) in _in_flight or (sid, device) in _evicted:
+            continue
+        if has_pending(km, sid, device):
+            scan.append((1, sid, device, {"server_id": sid, "push": True}, pnow, pnow))
 
     prio_q, norm_q = deque(), deque()  # dispatch queues: (conn, device, cursor, target)
     # Least-recently-served first (tier still wins). The queues are rebuilt every pass, so
@@ -1518,6 +1648,12 @@ def trim_windows(km):
             if cov is None:
                 continue
             total += reap_below(km, conn["server_id"], device, now_naive - cov - TRIM_TRAIL)
+    for sid, device in push_units(km):
+        if _stop:
+            return total
+        cov = coverage_window(km, sid, device)
+        if cov is not None:
+            total += reap_below(km, sid, device, now_naive - cov - TRIM_TRAIL)
     if total:
         log.info(f"trim_windows: reaped {total} rows below rolling window starts")
     return total
@@ -1536,6 +1672,10 @@ def retention(km, retention_days):
             if _stop:
                 break
             total += reap_below(km, conn["server_id"], device, cutoff)
+    for sid, device in push_units(km):
+        if _stop:
+            break
+        total += reap_below(km, sid, device, cutoff)
     if total:
         log.info(
             f"retention: reaped {total} rows (fixtime >{retention_days:.0f}d old, archived in km_pruned)"
@@ -1796,12 +1936,14 @@ def _count_window(km, server_id, device, frm_aware, to_aware):
     return n
 
 
-def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
+def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware, budget_s=None):
     """Fixtime-window despike of every PROCESS_BLOCK in [frm, to) that still has
     unresolved rows — the demand-path counterpart of the frontier queue, able to
     reach a backfilled burst whose Traccar ids sit below the already-resolved
     frontier. Blocks with no pending rows are skipped up front, so a full_history
-    job doesn't walk years of empty windows."""
+    job doesn't walk years of empty windows. budget_s (None = unbounded) stops starting
+    new blocks once spent."""
+    deadline = None if budget_s is None else time.monotonic() + budget_s
     step = PROCESS_BLOCK.total_seconds()
     with km.cursor() as cur:
         cur.execute(
@@ -1814,7 +1956,7 @@ def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
         blocks = sorted(r[0] for r in cur.fetchall())
     km.commit()
     for b in blocks:
-        if _stop:
+        if _stop or _out_of_budget(deadline):
             break
         lo = datetime.fromtimestamp(b * step, timezone.utc).replace(tzinfo=None)
         hi = lo + PROCESS_BLOCK
@@ -1823,7 +1965,7 @@ def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware):
         # to re-load those rows, so beyond DESPIKE_LOOKBACK_S of the next populated block they
         # strand NULL forever. Re-enter from that start (the continuation is now in the
         # lead-out) until the block closes or stops progressing.
-        while lo < hi and not _stop:
+        while lo < hi and not _stop and not _out_of_budget(deadline):
             advance = _despike_block(km, server_id, device, lo, hi, advance_cursor=False)
             _tick()
             if advance <= lo:  # no forward progress (excursion start at/before lo)
@@ -1856,11 +1998,13 @@ def main():
 
                 job = claim_job(km)
                 srcs = data_sources(km)
+                pushed = push_units(km)
                 heartbeat(
                     km,
                     {
                         "tick_s": settings["tick_s"],
                         "sources": len(srcs),
+                        "push_units": len(pushed),
                         "current_job": job[0] if job else None,
                         **_busy(),
                     },
@@ -1883,8 +2027,8 @@ def main():
                     # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
-                if not srcs:
-                    time.sleep(settings["tick_s"])  # idle: no enabled data source
+                if not (srcs or pushed):
+                    time.sleep(settings["tick_s"])  # idle: no data source, no push unit
                     continue
 
                 t0 = time.perf_counter()

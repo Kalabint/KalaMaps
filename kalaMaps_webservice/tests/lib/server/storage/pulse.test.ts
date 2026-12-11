@@ -192,6 +192,14 @@ describe('pulse SQL parameter numbering', () => {
 		}
 	});
 
+	it('returns the trip\'s start and end points from the non-bead fixes', () => {
+		// The routine tiles reuse this SQL; a second trip definition would drift.
+		for (const col of ['start_lon', 'start_lat', 'end_lon', 'end_lat']) {
+			expect(PULSE_TRIPS_SQL).toContain(col);
+		}
+		expect(PULSE_TRIPS_SQL).toMatch(/ORDER BY t_log2 IS NOT NULL, fixtime DESC\) AS g1/);
+	});
+
 	it('returns each trip\'s own end instant, not a duration the client re-adds', () => {
 		// The map fetches geometry for [startedAt, endedAt], so this is a real
 		// output column, not something to reconstruct from startedAt+durationS.

@@ -7,7 +7,8 @@ import {
 	localMidnight,
 	medianCurve,
 	movingStreak,
-	niceStep
+	niceStep,
+	plotWidth
 } from '$lib/utils/pulseCurves';
 
 const H = 3_600_000;
@@ -83,5 +84,13 @@ describe('niceStep / fmtKm', () => {
 	it('formats km', () => {
 		expect(fmtKm(4.24)).toBe('4.2');
 		expect(fmtKm(123.4)).toBe('123');
+	});
+});
+
+describe('plotWidth', () => {
+	it('is never negative: a 0 px container is a legitimate transient', () => {
+		expect(plotWidth(640, 34, 52)).toBe(554);
+		expect(plotWidth(0, 34, 52)).toBe(0);
+		expect(plotWidth(40, 34, 52)).toBe(0);
 	});
 });

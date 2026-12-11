@@ -1,0 +1,344 @@
+/**
+ * Pulse "about you" maths: how much the last 7 days look like the 8 weeks
+ * before. Pure functions; the queries live in server/storage/pulseRoutine.ts.
+ *
+ * TIME SHARE. Each logged hour counts 1 and is split over its cells (1/n
+ * each). Counting every cell-hour as 1 lets one driving hour (many cells)
+ * outweigh a dwell hour ~30:1 and makes a quiet week read as a break in routine.
+ * Routine = 1 - JSD(share(W), share(B)), base-2 JSD, so the score is in [0, 1].
+ *
+ * WINDOWS are rolling instants: W = [now - 7 d, now), B = [now - 63 d, now - 7 d).
+ * An hour row's instant is its UTC day + hod; only the time-of-day blocks look at
+ * local time.
+ */
+
+export const DAY_MS = 86_400_000;
+export const W_DAYS = 7;
+export const B_DAYS = 56;
+export const B_WEEKS = B_DAYS / W_DAYS;
+/** Oldest history the usual range needs: 8 earlier weeks plus their own 56 days. */
+export const HISTORY_DAYS = W_DAYS * 9 + B_DAYS;
+/** Thin rules: fewer logged hours than this and the score is not shown. */
+export const MIN_HOURS_W = 10;
+export const MIN_HOURS_B = 80;
+export const MIN_HOURS_BLOCK = 5;
+/** The one baseline rule: B with fewer logged hours has no "usual" to compare against. */
+export const baselineThin = (hoursB: number) => hoursB < MIN_HOURS_B;
+export const THIN_FRACTION = 0.5;
+export const BLOCKS: readonly [number, number][] = [
+	[0, 6],
+	[6, 12],
+	[12, 18],
+	[18, 24]
+];
+export const PLACE_RADIUS_M = 300;
+export const KNOWN_MIN_ENDS = 2;
+export const USUAL_SHARE = 0.9;
+export const LENGTH_BINS_KM: readonly number[] = [0, 1, 3, 10, 30, 100];
+export const LENGTH_LABELS = ['<1', '1–3', '3–10', '10–30', '30–100', '100+'] as const;
+
+/** One logged hour: its UTC hour start (epoch ms) and the res-9 cells touched. */
+export interface HourRow {
+	t: number;
+	cells: string[];
+}
+export interface RoutineTrip {
+	startedAt: number;
+	distanceM: number;
+	startLon: number;
+	startLat: number;
+	endLon: number;
+	endLat: number;
+}
+export type Share = Map<string, number>;
+
+/** Per-cell time share over the hour rows in [from, to) passing `keep`; hours = rows used. */
+export function buildShare(
+	rows: HourRow[],
+	from: number,
+	to: number,
+	keep?: (r: HourRow) => boolean
+): { share: Share; hours: number } {
+	const share: Share = new Map();
+	let hours = 0;
+	for (const r of rows) {
+		if (r.t < from || r.t >= to || r.cells.length === 0) continue;
+		if (keep && !keep(r)) continue;
+		hours++;
+		const w = 1 / r.cells.length;
+		for (const c of r.cells) share.set(c, (share.get(c) ?? 0) + w);
+	}
+	return { share, hours };
+}
+
+/** Base-2 Jensen-Shannon divergence of two (unnormalised) shares, in [0, 1]. */
+export function jsd(P: Share, Q: Share): number {
+	let sp = 0;
+	let sq = 0;
+	for (const v of P.values()) sp += v;
+	for (const v of Q.values()) sq += v;
+	if (sp <= 0 || sq <= 0) return NaN;
+	let s = 0;
+	const keys = new Set([...P.keys(), ...Q.keys()]);
+	for (const k of keys) {
+		const p = (P.get(k) ?? 0) / sp;
+		const q = (Q.get(k) ?? 0) / sq;
+		const m = (p + q) / 2;
+		if (p > 0) s += 0.5 * p * Math.log2(p / m);
+		if (q > 0) s += 0.5 * q * Math.log2(q / m);
+	}
+	return Math.min(1, Math.max(0, s));
+}
+
+export interface RoutineScore {
+	/** 1 - JSD in [0, 1]; null when thin. */
+	score: number | null;
+	hoursW: number;
+	hoursB: number;
+	/** Usual logged hours per week: hoursB / 8. */
+	usualHours: number;
+}
+
+/** The routine score of W against B, under the thin rule for `minW`/`minB`. */
+export function routineScore(
+	rows: HourRow[],
+	w: [number, number],
+	b: [number, number],
+	opts: { minW?: number; minB?: number; keep?: (r: HourRow) => boolean } = {}
+): RoutineScore {
+	const minW = opts.minW ?? MIN_HOURS_W;
+	const minB = opts.minB ?? MIN_HOURS_B;
+	const W = buildShare(rows, w[0], w[1], opts.keep);
+	const B = buildShare(rows, b[0], b[1], opts.keep);
+	const usualHours = B.hours / B_WEEKS;
+	const thin =
+		W.hours < Math.max(minW, THIN_FRACTION * usualHours) || B.hours < minB || B.hours === 0;
+	const d = thin ? NaN : jsd(W.share, B.share);
+	return {
+		score: Number.isNaN(d) ? null : 1 - d,
+		hoursW: W.hours,
+		hoursB: B.hours,
+		usualHours
+	};
+}
+
+export interface UsualRange {
+	min: number;
+	median: number;
+	max: number;
+	/** How many of the 8 earlier weeks had a score. */
+	n: number;
+}
+
+/** Scores of the 8 earlier 7-day windows W_k (k = 1..8), each vs its own 56 days. */
+export function usualRange(rows: HourRow[], now: number): UsualRange | null {
+	const scores: number[] = [];
+	for (let k = 1; k <= 8; k++) {
+		const w1 = now - W_DAYS * k * DAY_MS;
+		const w0 = w1 - W_DAYS * DAY_MS;
+		const s = routineScore(rows, [w0, w1], [w0 - B_DAYS * DAY_MS, w0]).score;
+		if (s !== null) scores.push(s);
+	}
+	if (scores.length === 0) return null;
+	scores.sort((a, b) => a - b);
+	return {
+		min: scores[0],
+		median: median(scores)!,
+		max: scores[scores.length - 1],
+		n: scores.length
+	};
+}
+
+export function median(xs: number[]): number | null {
+	if (xs.length === 0) return null;
+	const s = [...xs].sort((a, b) => a - b);
+	const m = s.length >> 1;
+	return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+export interface BlockScore extends RoutineScore {
+	/** First local hour of the block, inclusive. */
+	from: number;
+	/** Last local hour, exclusive. */
+	to: number;
+	/** Hours the block holds in a week. */
+	possible: number;
+}
+
+/** The routine score per local time-of-day block. `localHour` maps an instant to 0..23. */
+export function blockScores(
+	rows: HourRow[],
+	w: [number, number],
+	b: [number, number],
+	localHour: (t: number) => number
+): BlockScore[] {
+	return BLOCKS.map(([from, to]) => {
+		const keep = (r: HourRow) => {
+			const h = localHour(r.t);
+			return h >= from && h < to;
+		};
+		const s = routineScore(rows, w, b, { minW: MIN_HOURS_BLOCK, minB: 1, keep });
+		return { ...s, from, to, possible: (to - from) * W_DAYS };
+	});
+}
+
+export interface UsualPlaces {
+	/** Cells holding USUAL_SHARE of the baseline time. */
+	size: number;
+	/** Of those, cells with any time in W. */
+	visited: number;
+	/** The biggest cells' share of the baseline, in [0, 1]. */
+	top: number[];
+}
+
+/** Baseline cells by share until USUAL_SHARE is reached. */
+export function usualPlaces(B: Share, W: Share): UsualPlaces | null {
+	let total = 0;
+	for (const v of B.values()) total += v;
+	if (total <= 0) return null;
+	const sorted = [...B].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+	const usual: [string, number][] = [];
+	let acc = 0;
+	for (const e of sorted) {
+		if (acc / total >= USUAL_SHARE) break;
+		usual.push(e);
+		acc += e[1];
+	}
+	return {
+		size: usual.length,
+		visited: usual.filter(([c]) => (W.get(c) ?? 0) > 0).length,
+		top: usual.slice(0, 2).map(([, v]) => v / total)
+	};
+}
+
+export function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
+	const r = Math.PI / 180;
+	const a =
+		Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
+		Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
+	return 12_742_000 * Math.asin(Math.sqrt(a));
+}
+
+export interface Place {
+	lon: number;
+	lat: number;
+	ends: number;
+}
+
+/** Greedy clustering in input order: a point joins the first place within radius, else founds one. */
+export function clusterPoints(points: [number, number][], radiusM = PLACE_RADIUS_M): Place[] {
+	const places: Place[] = [];
+	for (const [lon, lat] of points) {
+		const hit = places.find((p) => haversineM(p.lat, p.lon, lat, lon) < radiusM);
+		if (hit) hit.ends++;
+		else places.push({ lon, lat, ends: 1 });
+	}
+	return places;
+}
+
+export interface TripEnds {
+	/** Places with at least KNOWN_MIN_ENDS baseline starts+ends. */
+	known: number;
+	/** W trips whose end lies within the radius of a known place. */
+	endsKnown: number;
+	tripsW: number;
+	/** Biggest places' start+end counts, descending. */
+	top: number[];
+}
+
+/** B's trip starts and ends (time order) cluster into places; W's trip ends are tested against them. */
+export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds {
+	const pts: [number, number][] = [];
+	for (const t of [...tripsB].sort((a, b) => a.startedAt - b.startedAt)) {
+		pts.push([t.startLon, t.startLat], [t.endLon, t.endLat]);
+	}
+	const places = clusterPoints(pts);
+	const known = places.filter((p) => p.ends >= KNOWN_MIN_ENDS);
+	const endsKnown = tripsW.filter((t) =>
+		known.some((p) => haversineM(p.lat, p.lon, t.endLat, t.endLon) < PLACE_RADIUS_M)
+	).length;
+	return {
+		known: known.length,
+		endsKnown,
+		tripsW: tripsW.length,
+		top: [...places]
+			.sort((a, b) => b.ends - a.ends)
+			.slice(0, 4)
+			.map((p) => p.ends)
+	};
+}
+
+export function lengthBin(km: number): number {
+	let i = 0;
+	while (i + 1 < LENGTH_BINS_KM.length && km >= LENGTH_BINS_KM[i + 1]) i++;
+	return i;
+}
+
+export interface TripsVsUsual {
+	countW: number;
+	/** count(B) / 8; null when the baseline is thin. */
+	usualPerWeek: number | null;
+	medianKmW: number | null;
+	/** Null when the baseline is thin. */
+	medianKmB: number | null;
+	binsW: number[];
+	/** Per week; null when the baseline is thin. */
+	binsB: number[] | null;
+}
+
+export function tripsVsUsual(
+	tripsW: RoutineTrip[],
+	tripsB: RoutineTrip[],
+	thin = false
+): TripsVsUsual {
+	const bins = (ts: RoutineTrip[]) => {
+		const h = LENGTH_LABELS.map(() => 0);
+		for (const t of ts) h[lengthBin(t.distanceM / 1000)]++;
+		return h;
+	};
+	return {
+		countW: tripsW.length,
+		usualPerWeek: thin ? null : tripsB.length / B_WEEKS,
+		medianKmW: median(tripsW.map((t) => t.distanceM / 1000)),
+		medianKmB: thin ? null : median(tripsB.map((t) => t.distanceM / 1000)),
+		binsW: bins(tripsW),
+		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS)
+	};
+}
+
+export interface PulseRoutine {
+	routine: RoutineScore & { range: UsualRange | null };
+	blocks: BlockScore[];
+	trips: TripsVsUsual;
+	/** Null when the baseline is thin: no usual places to test against. */
+	ends: TripEnds | null;
+	/** True when B has under MIN_HOURS_B logged hours. */
+	thin: boolean;
+	places: UsualPlaces | null;
+}
+
+/** Everything the five tiles show, for W = [now - 7 d, now) and B the 56 days before. */
+export function computeRoutine(
+	rows: HourRow[],
+	trips: RoutineTrip[],
+	now: number,
+	localHour: (t: number) => number
+): PulseRoutine {
+	const w0 = now - W_DAYS * DAY_MS;
+	const b0 = w0 - B_DAYS * DAY_MS;
+	const W: [number, number] = [w0, now];
+	const B: [number, number] = [b0, w0];
+	const tw = trips.filter((t) => t.startedAt >= w0 && t.startedAt < now);
+	const tb = trips.filter((t) => t.startedAt >= b0 && t.startedAt < w0);
+	const bs = buildShare(rows, B[0], B[1]);
+	const ws = buildShare(rows, W[0], W[1]);
+	const thin = baselineThin(bs.hours);
+	return {
+		routine: { ...routineScore(rows, W, B), range: usualRange(rows, now) },
+		blocks: blockScores(rows, W, B, localHour),
+		trips: tripsVsUsual(tw, tb, thin),
+		ends: thin ? null : tripEnds(tw, tb),
+		thin,
+		places: !thin ? usualPlaces(bs.share, ws.share) : null
+	};
+}

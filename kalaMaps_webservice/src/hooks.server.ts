@@ -22,13 +22,15 @@ startDevicePoller();
  */
 
 // Public routes that don't require authentication
+// /api/osmand: the device's unique id is the credential (Traccar OsmAnd-port model).
 const PUBLIC_ROUTES = [
 	'/',
 	'/login',
 	'/auth/callback',
 	'/auth/logout',
 	'/auth/oidc',
-	'/api/health'
+	'/api/health',
+	'/api/osmand'
 ];
 
 // Public route SUBTREES (dynamic paths). Share tokens carry their own

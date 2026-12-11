@@ -4,7 +4,14 @@
   median dashed.
 -->
 <script lang="ts">
-	import { cumAt, fmtKm, medianCurve, niceStep, type Curve } from '$lib/utils/pulseCurves';
+	import {
+		cumAt,
+		plotWidth,
+		fmtKm,
+		medianCurve,
+		niceStep,
+		type Curve
+	} from '$lib/utils/pulseCurves';
 
 	interface Span {
 		startedAt: number;
@@ -57,7 +64,8 @@
 		return out;
 	});
 
-	const px = (h: number) => ML + (h / 24) * (W - ML - MR);
+	const PW = $derived(plotWidth(W, ML, MR));
+	const px = (h: number) => ML + (h / 24) * PW;
 	const py = (km: number) => MT + (1 - km / yMax) * (H - MT - MB);
 	const pathOf = (c: Curve) =>
 		c.map(([h, km], i) => `${i ? 'L' : 'M'}${px(h).toFixed(1)},${py(km).toFixed(1)}`).join('');
@@ -81,7 +89,7 @@
 
 	function onMove(e: PointerEvent) {
 		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
-		hoverH = Math.min(24, Math.max(0, ((e.clientX - r.left - ML) / (W - ML - MR)) * 24));
+		hoverH = Math.min(24, Math.max(0, PW > 0 ? ((e.clientX - r.left - ML) / PW) * 24 : 0));
 	}
 
 	const clock = (h: number) => {
@@ -112,7 +120,7 @@
 	>
 		<defs>
 			<clipPath id="pc-clip">
-				<rect x={ML} y={MT - 1} width={W - ML - MR} height={H - MT - MB + 2} />
+				<rect x={ML} y={MT - 1} width={PW} height={H - MT - MB + 2} />
 			</clipPath>
 			<linearGradient id="pc-fill" x1="0" y1="0" x2="0" y2="1">
 				<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35" />

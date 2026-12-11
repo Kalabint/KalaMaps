@@ -61,7 +61,7 @@ const MOVING_KMH = 3;
  * phone waking from a stop reports its first fixes at 30-45 m with single speed
  * spikes past 20 km/h. Trackers that report accuracy 0 or none always pass.
  */
-const SPEED_ACC_M = 20;
+export const SPEED_ACC_M = 20;
 
 export interface PulseDay {
 	/** Local calendar day (YYYY-MM-DD) in the caller's timezone. */
@@ -204,11 +204,17 @@ export const PULSE_TRIPS_SQL = `
 		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
 		FROM seq s
 	), anchored AS (
+		-- g0/g1: the first and last fix that is not a dwell bead, the trip's start
+		-- and end points (a run's own first/last row may be the bead of the stop).
 		SELECT t.*, first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
-		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0
+		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0,
+		       first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
+		                               ORDER BY t_log2 IS NOT NULL, fixtime DESC) AS g1
 		FROM tripped t
 	), agg AS (
 		SELECT trip_no,
+		       min(ST_X(g0)) AS start_lon, min(ST_Y(g0)) AS start_lat,
+		       min(ST_X(g1)) AS end_lon, min(ST_Y(g1)) AS end_lat,
 		       -- Without the dwell beads at either end (t_log2 set): a run opens on
 		       -- the bead of the stop before it whenever the silence after that bead
 		       -- is shorter than the trip gap. Not by reported speed: phones walk
@@ -228,7 +234,8 @@ export const PULSE_TRIPS_SQL = `
 	       (extract(epoch FROM ended_at) * 1000)::float8 AS ended_at,
 	       GREATEST(EXTRACT(EPOCH FROM (ended_at - started_at)), 0)::float8 AS duration_s,
 	       GREATEST(m, 0)::float8 AS distance_m,
-	       COALESCE(max_kmh, 0)::float8 AS max_kmh
+	       COALESCE(max_kmh, 0)::float8 AS max_kmh,
+	       start_lon::float8, start_lat::float8, end_lon::float8, end_lat::float8
 	FROM agg
 	-- A trip goes somewhere (MIN_TRIP_EXTENT_M); a bead or a drifting phone does not.
 	WHERE extent_m >= $7

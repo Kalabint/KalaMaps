@@ -75,6 +75,29 @@
 		byDay: DayCell[];
 		lastFixMs: number | null;
 	}
+	interface RoutineScore {
+		score: number | null;
+		hoursW: number;
+		hoursB: number;
+		usualHours: number;
+	}
+	interface Routine {
+		routine: RoutineScore & {
+			range: { min: number; median: number; max: number; n: number } | null;
+		};
+		blocks: (RoutineScore & { from: number; to: number; possible: number })[];
+		trips: {
+			countW: number;
+			usualPerWeek: number | null;
+			medianKmW: number | null;
+			medianKmB: number | null;
+			binsW: number[];
+			binsB: number[] | null;
+		};
+		ends: { known: number; endsKnown: number; tripsW: number; top: number[] } | null;
+		thin: boolean;
+		places: { size: number; visited: number; top: number[] } | null;
+	}
 	interface Detail {
 		trips: Trip[];
 		series: [number, number][];
@@ -116,6 +139,8 @@
 	let devDays = $state<string[]>([]);
 	let devRow = $state<DeviceRow | null>(null);
 	let detail = $state<Detail | null>(null);
+	/** Its own request: the 63-day trip query must not hold up the other cards. */
+	let routine = $state<Routine | null>(null);
 	let day = $state<string | null>(null);
 	let hoverTrip = $state<Trip | null>(null);
 	let nowMs = $state(Date.now());
@@ -152,6 +177,24 @@
 	}
 
 	let devReq = 0;
+	// Keyed on the device alone: a range change reloads the detail, not this.
+	let routineReq = 0;
+	let routineKey: string | null = null;
+	async function loadRoutine(key: string) {
+		if (routineKey === key) return;
+		routineKey = key;
+		routine = null;
+		const req = ++routineReq;
+		try {
+			const res = await fetch(`/api/pulse/routine?${new URLSearchParams({ tz, device: key })}`);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const body = (await res.json()) as Routine;
+			if (req === routineReq) routine = body;
+		} catch {
+			// The five cards stay hidden; a later load may retry.
+			if (req === routineReq) routineKey = null;
+		}
+	}
 	async function loadDevice() {
 		const key = selected;
 		if (!key) return;
@@ -159,6 +202,7 @@
 		devLoading = true;
 		liveFixes = [];
 		devError = null;
+		void loadRoutine(key);
 		try {
 			const body = await fetchPulse(range, key);
 			if (req !== devReq) return;
@@ -370,6 +414,10 @@
 		}
 		return { longest, fastest, busiest };
 	});
+
+	const LENGTH_LABELS = ['<1', '1–3', '3–10', '10–30', '30–100', '100+'];
+	const pct = (x: number) => `${Math.round(x * 100)}%`;
+	const kmText = (x: number | null) => (x === null ? '—' : `${x.toFixed(1)} km`);
 
 	const bandTotal = $derived((detail?.speedBands ?? []).reduce((a, b) => a + b.seconds, 0));
 	function bandCss(label: string): string {
@@ -769,6 +817,107 @@
 								</span>
 							</div>
 						</section>
+					{/if}
+
+					{#if routine}
+						{@const rt = routine}
+						<section class="card">
+							<div class="card-head">
+								<h3>routine · 7 d</h3>
+								<span class="muted">{rt.routine.hoursW} h logged</span>
+							</div>
+							<div class="explore-row">
+								{#if rt.routine.score !== null}
+									<b>{pct(rt.routine.score)}</b>
+									{#if rt.routine.range}
+										<span class="cmp">
+											usual {pct(rt.routine.range.min)}–{pct(rt.routine.range.max)}, median {pct(
+												rt.routine.range.median
+											)}
+										</span>
+									{/if}
+								{:else}
+									<b>—</b><span class="cmp">few hours logged</span>
+								{/if}
+							</div>
+						</section>
+						<section class="card">
+							<div class="card-head"><h3>by time of day</h3></div>
+							<div class="kv">
+								{#each rt.blocks as b (b.from)}
+									<span>{b.from}–{b.to}</span>
+									<b>{b.score === null ? '—' : pct(b.score)}</b>
+									<small>{b.score === null ? 'few hours' : `${b.hoursW}/${b.possible} h`}</small>
+								{/each}
+							</div>
+						</section>
+						<section class="card">
+							<div class="card-head">
+								<h3>trips vs usual</h3>
+								<span class="muted">per week</span>
+							</div>
+							<div class="explore-row">
+								<b>{rt.trips.countW}</b>
+								{#if rt.trips.usualPerWeek !== null}
+									<span class="cmp">{rt.trips.usualPerWeek.toFixed(1)} usual</span>
+								{:else}
+									<span class="cmp">no usual yet</span>
+								{/if}
+							</div>
+							<div class="kv two">
+								<span>median</span>
+								<b
+									>{kmText(rt.trips.medianKmW)}
+									{#if rt.trips.binsB}<small>vs {kmText(rt.trips.medianKmB)}</small>{/if}</b
+								>
+							</div>
+							<div class="kv bins">
+								<span></span>
+								<b class="hd">7 d</b>
+								{#if rt.trips.binsB}<small>usual / wk</small>{/if}
+								{#each LENGTH_LABELS as l, i (l)}
+									<span>{l} km</span>
+									<b>{rt.trips.binsW[i]}</b>
+									{#if rt.trips.binsB}<small>{rt.trips.binsB[i].toFixed(1)}</small>{/if}
+								{/each}
+							</div>
+						</section>
+						<section class="card">
+							<div class="card-head">
+								<h3>trip ends</h3>
+								{#if rt.ends}<span class="muted">{rt.ends.known} known places</span>{/if}
+							</div>
+							{#if rt.ends}
+								<div class="explore-row">
+									<b>{rt.ends.endsKnown} / {rt.ends.tripsW}</b>
+									<span class="cmp">ended at a known place</span>
+								</div>
+								{#if rt.ends.top.length}
+									<div class="kv two">
+										<span>top places · ends per place</span><b>{rt.ends.top.join(' · ')}</b>
+									</div>
+								{/if}
+							{:else}
+								<div class="explore-row">
+									<b>—</b><span class="cmp">no usual places yet</span>
+								</div>
+							{/if}
+						</section>
+						{#if rt.places}
+							<section class="card">
+								<div class="card-head">
+									<h3>usual places</h3>
+									<span class="muted">90% of the time</span>
+								</div>
+								<div class="explore-row">
+									<b>{rt.places.visited} / {rt.places.size}</b>
+									<span class="cmp">visited</span>
+								</div>
+								<div class="kv two">
+									<span>top two</span><b>{rt.places.top.map(pct).join(' · ')}</b>
+								</div>
+							</section>
+						{/if}
 					{/if}
 				</aside>
 			{/if}
@@ -1321,6 +1470,32 @@
 	}
 	.explore-row b {
 		font-size: 28px;
+	}
+	.kv {
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		gap: 2px 10px;
+		align-items: baseline;
+		margin-top: 8px;
+		font-size: 13px;
+	}
+	.kv.two {
+		grid-template-columns: auto 1fr;
+	}
+	.kv b {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+	.kv span,
+	.kv small {
+		color: #9e9e9e;
+	}
+	.kv.bins {
+		margin-top: 6px;
+	}
+	.kv b.hd {
+		color: #9e9e9e;
+		font-weight: normal;
 	}
 	.cmp {
 		color: #9e9e9e;
