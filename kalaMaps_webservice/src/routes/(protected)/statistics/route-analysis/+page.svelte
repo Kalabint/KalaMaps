@@ -14,13 +14,7 @@
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
 	import { formatPeriod, linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
-	import {
-		LiveData,
-		followDevice,
-		liveBridge,
-		routeInfo,
-		routeEndpoints
-	} from '$lib/stores/shared';
+	import { LiveData, followDevice, routeInfo, routeEndpoints } from '$lib/stores/shared';
 	import {
 		clearPointRoute,
 		createDriveFramer,
@@ -31,6 +25,8 @@
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
+	import { liveServerId } from '$lib/stores/deviceInfo';
 	import {
 		createTripDetail,
 		markerAt,
@@ -268,7 +264,6 @@
 
 	const fly = createFlyBy();
 	const flyStatus = fly.status;
-	let flyDevice: number | null = null;
 	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
 	// the stretch it is on. A source with no cursor can only be Whole.
 	let windowMode: 'section' | 'follow' | 'whole' = 'follow';
@@ -281,11 +276,8 @@
 	// The socket names a device only in a `devices` frame, which Traccar sends on a
 	// status change, so most ids never arrive with one; the (protected) layout has
 	// already fetched the names this user may see.
-	$: liveLabel =
-		($followDevice !== null
-			? (data.authorizedDevices?.find((d) => d.id === $followDevice)?.name ??
-				$LiveData.devices?.[$followDevice]?.name)
-			: null) ?? SOURCE_NAME.live;
+	$: followed = followedRow(data.authorizedDevices, $followDevice, $liveServerId);
+	$: liveLabel = followedName(followed, $followDevice, $LiveData.devices) ?? SOURCE_NAME.live;
 
 	// A trip thinned once (tripViews), so geometry, timeline and trace cannot disagree.
 	$: trip = $pointRoutePath.length > 1 ? tripViews($pointRoutePath) : null;
@@ -310,20 +302,8 @@
 
 	// The live source is the only one that needs feeding; the other two are stores
 	// that already hold their whole answer.
-	$: if (browser && source === 'live' && $followDevice !== flyDevice) {
-		flyDevice = $followDevice;
-		fly.reset();
-		seededSeq = 0;
-	}
-	// The same history the map's live dots get: the load window, then each stretch
-	// the page missed while away, one live-bridge batch at a time.
-	let seededSeq = 0;
-	$: if (browser && source === 'live' && flyDevice !== null && $liveBridge.seq !== seededSeq) {
-		seededSeq = $liveBridge.seq;
-		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
-	}
-	$: if (browser && source === 'live' && $LiveData && $followDevice !== null)
-		fly.tick($LiveData.positions[$followDevice]);
+	const feed = createLiveFeed(fly, { enabled: false });
+	$: feed.setEnabled(source === 'live');
 
 	// The geometry under the chart, whichever source produced it. One array, so
 	// the stats request, the map path and the chart-cursor marker cannot disagree.
@@ -791,7 +771,9 @@
 	const frameDrive = createDriveFramer();
 	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
+	let stopFeed = () => {};
 	onMount(() => {
+		stopFeed = feed.start();
 		// A trip named in the URL is a deliberate arrival: load it before anything
 		// else can claim the source. /extent resolves the trip around an instant, so
 		// a window spanning several trips analyses the one at its midpoint.
@@ -834,6 +816,7 @@
 		resizeObs?.disconnect();
 		abort?.abort();
 		seriesCtl?.abort();
+		stopFeed();
 		fly.destroy();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.

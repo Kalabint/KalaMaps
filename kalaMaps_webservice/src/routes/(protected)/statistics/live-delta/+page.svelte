@@ -18,8 +18,9 @@
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
 	import { linkedFollow } from '$lib/utils/urlState';
-	import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
+	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
 	import { mergeByTime } from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
 	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
@@ -117,33 +118,19 @@
 		statsBody: (fix) => ({ accel: true, hour: new Date(fix.t).getUTCHours(), hour_fallback: true })
 	});
 	const flyStatus = fly.status;
-	let flyDevice: number | null = null;
-	/** The live-bridge batch last fed to the fly-by; 0: none since the device was picked. */
-	let seededSeq = 0;
 	let ledger: Ledger = emptyLedger();
-
-	$: if (browser && $followDevice !== flyDevice) {
-		flyDevice = $followDevice;
-		fly.reset();
-		seededSeq = 0;
-		ledger = emptyLedger();
-		resetGroove();
-	}
-	// Every batch: the load window, then each stretch the page missed while away.
-	$: if (browser && flyDevice !== null && $liveBridge.seq !== seededSeq) {
-		seededSeq = $liveBridge.seq;
-		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
-	}
-	$: if (browser && $LiveData && $followDevice !== null)
-		fly.tick($LiveData.positions[$followDevice]);
+	const feed = createLiveFeed(fly, {
+		onDeviceChange: () => {
+			ledger = emptyLedger();
+			resetGroove();
+		}
+	});
 
 	/** The followed device's row: the live server's when known (ids collide across servers). */
-	$: followed = data.authorizedDevices?.find(
-		(d) => d.id === $followDevice && ($liveServerId === null || d.serverId === $liveServerId)
-	);
+	$: followed = followedRow(data.authorizedDevices, $followDevice, $liveServerId);
 	$: liveLabel =
 		$followDevice !== null
-			? (followed?.name ?? $LiveData.devices?.[$followDevice]?.name ?? `Device ${$followDevice}`)
+			? (followedName(followed, $followDevice, $LiveData.devices) ?? `Device ${$followDevice}`)
 			: null;
 
 	// ── Derived: cells, the drive so far, now, ahead ───────────────────────────
@@ -470,8 +457,10 @@
 		: 'no acceleration history at this spot';
 
 	// ── Lifecycle ───────────────────────────────────────────────────────────────
+	let stopFeed = () => {};
 	onMount(() => {
 		setFuturePathHorizon(HORIZON_S);
+		stopFeed = feed.start();
 		// ?device=server:id, the app-wide device selection, is followed here once the
 		// live server is known, unless a device is followed already (the map's
 		// follow comes along).
@@ -485,6 +474,7 @@
 		});
 	});
 	onDestroy(() => {
+		stopFeed();
 		fly.destroy();
 		if (browser) setFuturePathHorizon(null);
 	});
