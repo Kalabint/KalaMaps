@@ -184,7 +184,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		type: 'object',
 		default: DEFAULT_QR_PARAMS,
 		description:
-			'Query parameters of the Traccar Client setup QR besides url and id (configuration_service.dart applyParameters): accuracy, distance, interval, angle, heartbeat, wakelock, stop_detection, buffer, prefer_platform_providers. A key left out keeps the client default; unknown keys are refused.',
+			'Query parameters of the Traccar Client setup QR besides url and id (configuration_service.dart applyParameters): accuracy, distance, interval, angle, heartbeat, wakelock, stop_detection, buffer, prefer_platform_providers. Only buffer and prefer_platform_providers may be left out (the client keeps its own value); the other seven are required; unknown keys are refused.',
 		consumer: 'webservice'
 	}
 ];

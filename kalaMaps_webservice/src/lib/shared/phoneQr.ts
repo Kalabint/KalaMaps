@@ -2,7 +2,8 @@
  * The Traccar Client settings a setup QR carries besides the server URL and the id: exactly
  * the keys the default app (upstream traccar/traccar-client, lib/configuration_service.dart
  * applyParameters) reads, and nothing else. The client applies every key present and keeps
- * its own value for a key left out. Stored as the km_settings
+ * its own value for a key left out; a stored value must carry all but buffer and
+ * prefer_platform_providers. Stored as the km_settings
  * value osmand.qr_params; validated here for the settings API and the form alike.
  */
 
@@ -68,6 +69,17 @@ export const DEFAULT_QR_PARAMS: QrParams = {
 	stop_detection: false
 };
 
+/** A stored value must carry these; only buffer and prefer_platform_providers may be left out (the client keeps its own). */
+const QR_REQUIRED: QrParamKey[] = [
+	'accuracy',
+	'distance',
+	'interval',
+	'angle',
+	'heartbeat',
+	'wakelock',
+	'stop_detection'
+];
+
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** An error message for a value that is not valid QrParams, or null. Unknown keys are refused. */
@@ -87,6 +99,7 @@ export function validateQrParams(value: unknown): string | null {
 			if (typeof v !== 'boolean') return `${k} must be true or false`;
 		} else return `Unknown QR parameter: ${k}`;
 	}
+	for (const k of QR_REQUIRED) if (!has(value, k)) return `${k} is required`;
 	return null;
 }
 

@@ -8,10 +8,8 @@ import { getSettingSchema, validateSettingValue } from '../../../src/lib/server/
 import { setSetting } from '../../../src/lib/server/settings';
 
 describe('validateQrParams', () => {
-	it('takes the defaults, a subset, every key, and nothing', () => {
+	it('takes the defaults and every key', () => {
 		expect(validateQrParams(DEFAULT_QR_PARAMS)).toBeNull();
-		expect(validateQrParams({ interval: 30 })).toBeNull();
-		expect(validateQrParams({})).toBeNull();
 		expect(
 			validateQrParams({
 				accuracy: 'low',
@@ -27,6 +25,16 @@ describe('validateQrParams', () => {
 		).toBeNull();
 	});
 
+	it('requires the seven keys; only buffer and prefer_platform_providers may be left out', () => {
+		expect(validateQrParams({ interval: 30 })).toBe('accuracy is required');
+		expect(validateQrParams({})).toBe('accuracy is required');
+		const { wakelock: _w, ...noWakelock } = DEFAULT_QR_PARAMS;
+		expect(validateQrParams(noWakelock)).toBe('wakelock is required');
+		const { stop_detection: _s, ...noStop } = DEFAULT_QR_PARAMS;
+		expect(validateQrParams(noStop)).toBe('stop_detection is required');
+		expect(validateQrParams({ ...DEFAULT_QR_PARAMS, buffer: true })).toBeNull();
+	});
+
 	it('refuses an accuracy the client does not know', () => {
 		expect(validateQrParams({ accuracy: 'best' })).toBe('accuracy must be one of: highest, high, medium, low');
 	});
@@ -37,7 +45,7 @@ describe('validateQrParams', () => {
 		expect(validateQrParams({ angle: '15' })).toMatch(/^angle must be a whole number/);
 		expect(validateQrParams({ angle: 361 })).toMatch(/^angle must be a whole number/);
 		expect(validateQrParams({ heartbeat: 30 })).toBe('heartbeat must be 0 (off) or at least 60');
-		expect(validateQrParams({ heartbeat: 60 })).toBeNull();
+		expect(validateQrParams({ ...DEFAULT_QR_PARAMS, heartbeat: 60 })).toBeNull();
 	});
 
 	it('refuses booleans given as text', () => {
@@ -83,7 +91,8 @@ describe('osmand.qr_params in the settings registry', () => {
 	});
 
 	it('validates through validateQrParams', () => {
-		expect(validateSettingValue(schema, { interval: 5 })).toBeNull();
+		expect(validateSettingValue(schema, { ...DEFAULT_QR_PARAMS, interval: 5 })).toBeNull();
+		expect(validateSettingValue(schema, { interval: 5 })).toBe('accuracy is required');
 		expect(validateSettingValue(schema, { bogus: 1 })).toBe('Unknown QR parameter: bogus');
 		expect(validateSettingValue(schema, 'x')).toBe('Expected an object');
 	});
@@ -96,7 +105,8 @@ describe('osmand.qr_params in the settings registry', () => {
 		);
 		expect(q).not.toHaveBeenCalled();
 		q.mockResolvedValueOnce({ rows: [], rowCount: 1 } as never);
-		expect(await setSetting('osmand.qr_params', { buffer: false }, 1)).toBeNull();
-		expect(q.mock.calls[0][1]).toEqual(['osmand.qr_params', '{"buffer":false}', 1]);
+		const full = { ...DEFAULT_QR_PARAMS, buffer: false };
+		expect(await setSetting('osmand.qr_params', full, 1)).toBeNull();
+		expect(q.mock.calls[0][1]).toEqual(['osmand.qr_params', JSON.stringify(full), 1]);
 	});
 });

@@ -101,7 +101,7 @@
 
 	let shown = $derived(panel?.kind === 'setup' ? panel : null);
 	let shownSetup = $derived(shown ? phoneSetup(origin, shown.uniqueId) : null);
-	// Rendered here from our own string (ids are validated server-side to [A-Za-z0-9._-]).
+	// Rendered here from our own string (the id is URL-encoded).
 	let qrSvg = $derived(
 		shown ? renderSVG(phoneQrUrl(origin, shown.uniqueId, params), { border: 4, ecc: 'M' }) : ''
 	);

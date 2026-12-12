@@ -30,6 +30,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('phoneSetup', () => {
+	it('encodes a real id, so # & = and spaces cannot change the address', () => {
+		const s = phoneSetup('https://km.example', 'a#b&lat=0 x');
+		expect(s.osmand).toBe(
+			'https://km.example/api/osmand?id=a%23b%26lat%3D0%20x&lat={0}&lon={1}&timestamp={2}&hdop={3}&altitude={4}&speed={5}'
+		);
+		expect(new URL(s.osmand.replace(/\{\d\}/g, '1')).searchParams.get('id')).toBe('a#b&lat=0 x');
+	});
+
 	it('builds both addresses from the origin', () => {
 		const s = phoneSetup('https://km.example');
 		expect(s.url).toBe('https://km.example/api/osmand');
@@ -288,6 +296,23 @@ describe('PhoneGuide: QR settings', () => {
 		await fireEvent.click(getByTestId('qr-save'));
 		await findByText('heartbeat must be 0 (off) or at least 60');
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('an emptied number field shows an error and blocks Save', async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		const { getByText, getByTestId, queryByTestId, findByTestId } = render(PhoneGuide, { origin: 'http://h' });
+		await fireEvent.click(getByText('QR settings'));
+		expect(queryByTestId('qr-interval-error')).toBeNull();
+		await fireEvent.input(getByTestId('qr-interval'), { target: { value: '' } });
+		expect((await findByTestId('qr-interval-error')).textContent).toBe('Enter a number');
+		const save = getByTestId('qr-save') as HTMLButtonElement;
+		expect(save.disabled).toBe(true);
+		await fireEvent.submit(save.closest('form')!);
+		expect(fetchMock).not.toHaveBeenCalled();
+		await fireEvent.input(getByTestId('qr-interval'), { target: { value: '5' } });
+		expect(queryByTestId('qr-interval-error')).toBeNull();
+		expect(save.disabled).toBe(false);
 	});
 
 	it('shows the server error inline', async () => {

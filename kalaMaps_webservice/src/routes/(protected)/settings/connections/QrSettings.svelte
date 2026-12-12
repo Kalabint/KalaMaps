@@ -1,7 +1,8 @@
 <!--
   The Traccar Client settings every setup QR carries (km_settings osmand.qr_params),
   saved through the settings API. Accuracy, the four numbers and the two switches are
-  always in the QR; the last three only when set, otherwise the app keeps its own.
+  required and always in the QR (an empty number field blocks Save); the last two only
+  when set, otherwise the app keeps its own.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -59,16 +60,20 @@
 
 	function valueOf(): QrParams {
 		const v: Record<string, unknown> = { accuracy: draft.accuracy };
-		for (const k of INTS) v[k] = draft.ints[k] ?? undefined;
+		for (const k of INTS) v[k] = draft.ints[k];
 		for (const k of SWITCHES) v[k] = draft.switches[k];
 		for (const k of OPTIONAL) if (draft.optional[k] !== 'app') v[k] = draft.optional[k] === 'on';
 		return v as QrParams;
 	}
 
+	/** An emptied number input binds to null; a stored value needs the number. */
+	const empty = (k: QrIntKey) => draft.ints[k] === null || draft.ints[k] === undefined;
+
 	let busy = $state(false);
 	let status = $state<{ ok: boolean; text: string } | null>(null);
 
 	async function save() {
+		if (INTS.some(empty)) return;
 		const value = valueOf();
 		const bad = validateQrParams(value);
 		if (bad) {
@@ -139,6 +144,8 @@
 						/>
 						<span class="unit">{QR_INTS[k].unit}</span>
 					</span>
+					{#if empty(k)}<span class="form-error" data-testid="qr-{k}-error">Enter a number</span
+						>{/if}
 					{#if k === 'heartbeat'}<span class="hint">0 = off, else at least 60</span>{/if}
 				</label>
 			{/each}
@@ -178,8 +185,11 @@
 		</div>
 
 		<div class="acts">
-			<button type="submit" class="btn btn-accent" data-testid="qr-save" disabled={busy}
-				>{busy ? 'Saving…' : 'Save'}</button
+			<button
+				type="submit"
+				class="btn btn-accent"
+				data-testid="qr-save"
+				disabled={busy || INTS.some(empty)}>{busy ? 'Saving…' : 'Save'}</button
 			>
 			<button
 				type="button"
