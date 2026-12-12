@@ -5,6 +5,7 @@
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { askConfirm } from '$lib/confirm/store';
+	import { shouldSetCoverage, windowChoice } from '$lib/utils/coverageWindowLabel';
 
 	export let data;
 
@@ -416,21 +417,26 @@
 											class:active={d.coverage === 'all'}
 											disabled={busy || !data.isAdmin}
 											title="Load the whole history"
-											on:click={() => setCoverage(d, 'all')}>Everything</button
+											on:click={() => shouldSetCoverage(d.coverage, 'all') && setCoverage(d, 'all')}
+											>Everything</button
 										><button
 											type="button"
 											class="seg-btn"
 											class:active={d.coverage === 'window'}
 											disabled={busy || !data.isAdmin}
-											title="Load the last {data.windowDays} days and keep it at that"
-											on:click={() => setCoverage(d, 'window')}>Last {data.windowDays} days</button
+											title={windowChoice(d.coverage, d.coverageDays, data.windowDays).title}
+											on:click={() =>
+												shouldSetCoverage(d.coverage, 'window') && setCoverage(d, 'window')}
+											>{windowChoice(d.coverage, d.coverageDays, data.windowDays).label}</button
 										><button
 											type="button"
 											class="seg-btn off"
 											class:active={d.coverage === 'disabled'}
 											disabled={busy || !data.isAdmin}
 											title="Stop loading this device"
-											on:click={() => setCoverage(d, 'disabled')}>Off</button
+											on:click={() =>
+												shouldSetCoverage(d.coverage, 'disabled') && setCoverage(d, 'disabled')}
+											>Off</button
 										>
 									</div>
 								</td>
