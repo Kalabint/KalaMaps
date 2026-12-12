@@ -250,17 +250,22 @@ export function buildPlan(
 ): PlanBlock[] {
 	const plan: PlanBlock[] = [];
 	let run: PulseShownWidget[] = [];
+	// A column block is keyed by its ordinal among the column blocks, a full-width block by its
+	// widget (the prefixes cannot collide). A reorder inside a block, or removing a full-width
+	// card above the only column block, keeps the key. An edit that adds or removes a column block
+	// ahead renumbers the later blocks and remounts their cards.
+	let ordinal = 0;
 	const flush = () => {
 		if (!run.length) return;
 		const weights = run.map((w) => {
 			const h = heights[w.def.id] ?? fallback;
 			return h > 0 ? h + gap : 0;
 		});
-		plan.push({
-			key: `c:${run[0].def.id}`,
-			kind: 'cols',
-			columns: partitionRuns(weights, k).map((idx) => idx.map((i) => run[i]))
-		});
+		const columns = partitionRuns(weights, k).map((idx) => idx.map((i) => run[i]));
+		// Always k equal columns: a short run leaves the trailing ones empty, so a lone
+		// column-width card is one column wide, not the whole row.
+		while (columns.length < Math.max(1, Math.trunc(k))) columns.push([]);
+		plan.push({ key: `c:${ordinal++}`, kind: 'cols', columns });
 		run = [];
 	};
 	for (const w of shown) {
@@ -295,10 +300,68 @@ export function measureState(
 }
 
 /**
- * Heights are re-measured when the layout, device, range or column count changes, and when
- * the data settles. Not on a day pick, a hover, a live fix or other later height changes:
- * the split must not move under the reader.
+ * Heights are measured once the device's data has settled, and only then: when it has just
+ * settled, or when the layout, device, range or column count changed while settled. Never
+ * from cards that are still empty, and not on a day pick, a hover, a live fix or other later
+ * height changes: the split must not move under the reader. While the data is unsettled the
+ * previous split stays.
  */
 export function remeasureNeeded(prev: MeasureState | null, next: MeasureState): boolean {
-	return !prev || prev.key !== next.key || (next.settled && !prev.settled);
+	return next.settled && (!prev || !prev.settled || prev.key !== next.key);
+}
+
+/** The list with one widget moved so it lands at `index` of the list without it. */
+export function moveShown(
+	shown: readonly PulseShownWidget[],
+	id: string,
+	index: number
+): PulseShownWidget[] {
+	const item = shown.find((w) => w.def.id === id);
+	if (!item) return [...shown];
+	const rest = shown.filter((w) => w !== item);
+	const at = Math.max(0, Math.min(rest.length, Math.trunc(index)));
+	return [...rest.slice(0, at), item, ...rest.slice(at)];
+}
+
+/**
+ * The index a drop on `target` (before it, or after it) gives in the list without the dragged
+ * widget, or null when the drop would change nothing (the widget's own slot, or the index it
+ * already has). The insert line is drawn from this same answer.
+ */
+export function dropIndexFor(
+	ids: readonly string[],
+	id: string,
+	target: { id: string; after: boolean }
+): number | null {
+	if (target.id === id) return null;
+	const at = ids.filter((x) => x !== id).indexOf(target.id);
+	const index = at + (target.after ? 1 : 0);
+	return at < 0 || index === ids.indexOf(id) ? null : index;
+}
+
+/**
+ * A measurement that came due while the container was gone is made when it is back, but only
+ * once the data has settled; otherwise it stays pending and the settle measures.
+ */
+export const shouldMeasureOnMount = (
+	skipped: boolean,
+	mounted: boolean,
+	settled: boolean
+): boolean => skipped && mounted && settled;
+
+/**
+ * Whether a just-dropped card needs scrolling to, and how: only when its top is not in view
+ * (above the visible scroll area, or within 48 px of its bottom edge, too low to show the
+ * title and edit pill). A card taller than the visible area aligns its top to the start, so its
+ * title stays visible; any other card scrolls the least needed. Null when the top is in view.
+ */
+export function revealScroll(
+	card: { top: number; height: number },
+	box: { top: number; bottom: number },
+	viewportHeight: number
+): 'start' | 'nearest' | null {
+	const top = Math.max(box.top, 0);
+	const bottom = Math.min(box.bottom, viewportHeight);
+	if (card.top >= top && card.top <= bottom - 48) return null;
+	return card.height > bottom - top ? 'start' : 'nearest';
 }

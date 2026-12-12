@@ -3,6 +3,9 @@ import {
 	addWidget,
 	buildPlan,
 	columnCount,
+	dropIndexFor,
+	shouldMeasureOnMount,
+	moveShown,
 	measureState,
 	partitionRuns,
 	remeasureNeeded,
@@ -14,6 +17,7 @@ import {
 	parseEntry,
 	partsParam,
 	removeWidget,
+	revealScroll,
 	reorderWidget,
 	resolveLayout,
 	serializeLayout,
@@ -376,9 +380,9 @@ const b = buildPlan(list, { a: 100, b: 0, c: 100 }, 2)[0];
 		expect(b.kind === 'cols' && b.columns.flat().map((x) => x.def.id)).toEqual(['a', 'b', 'c']);
 		expect(b.kind === 'cols' && b.columns.length).toBe(2);
 	});
-	it('keys blocks by their first widget so a column change does not rekey them', () => {
+	it('keys column blocks by ordinal and full-width blocks by their widget', () => {
 		const list = [w('a'), w('h', true), w('c')];
-		expect(buildPlan(list, {}, 2).map((b) => b.key)).toEqual(['c:a', 'f:h', 'c:c']);
+		expect(buildPlan(list, {}, 2).map((b) => b.key)).toEqual(['c:0', 'f:h', 'c:1']);
 	});
 });
 
@@ -397,7 +401,7 @@ describe('when the split is recomputed', () => {
 		const a = { shown, editing: false, k: 2, device: 'd:1', range: 7, settled: true, ...o };
 		return measureState(a.shown, a.editing, a.k, a.device, a.range, a.settled);
 	};
-	it('on the first look', () => {
+	it('on the first look at settled data', () => {
 		expect(remeasureNeeded(null, st())).toBe(true);
 	});
 	it('on a layout, edit-mode, column-count, device or range change', () => {
@@ -413,6 +417,15 @@ describe('when the split is recomputed', () => {
 		expect(remeasureNeeded(st({ settled: false }), st({ settled: true }))).toBe(true);
 		expect(remeasureNeeded(st({ settled: true }), st({ settled: false }))).toBe(false);
 	});
+	it('never while unsettled: no split from empty cards, whatever else changed', () => {
+		const u = (o = {}) => st({ settled: false, ...o });
+		expect(remeasureNeeded(null, u())).toBe(false);
+		expect(remeasureNeeded(st(), u({ device: 'd:2' }))).toBe(false);
+		expect(remeasureNeeded(u(), u({ range: 14 }))).toBe(false);
+		expect(remeasureNeeded(u(), u({ k: 3 }))).toBe(false);
+		// the change made while unsettled is picked up when the data settles
+		expect(remeasureNeeded(u({ device: 'd:2' }), st({ device: 'd:2' }))).toBe(true);
+	});
 	it('not on anything else: the same state is the same, so a day pick or hover moves nothing', () => {
 		expect(remeasureNeeded(st(), st())).toBe(false);
 		expect(remeasureNeeded(st({ settled: false }), st({ settled: false }))).toBe(false);
@@ -420,4 +433,118 @@ describe('when the split is recomputed', () => {
 	function toggleShown() {
 		return resolveLayout(['b:col', 'a', 'c', 'e'], DEFS);
 	}
+});
+
+describe('plan identity and placement', () => {
+	const w = (id: string, full = false) => ({ def: def({ id }), full });
+	const H = { a: 100, b: 100, c: 100, d: 100, e: 100 };
+
+	it('always renders k columns: a short run leaves the trailing ones empty', () => {
+		const lone = buildPlan([w('h', true), w('a'), w('f', true)], H, 3);
+		const b = lone[1];
+		expect(b.kind === 'cols' && b.columns.map((c) => c.map((x) => x.def.id))).toEqual([['a'], [], []]);
+		const two = buildPlan([w('a'), w('b')], H, 3)[0];
+		expect(two.kind === 'cols' && two.columns.length).toBe(3);
+	});
+	it('a reorder inside a block keeps its key and the cards that stay in their column', () => {
+		const list = ['a', 'b', 'c', 'd'].map((i) => w(i));
+		const col = (p: ReturnType<typeof buildPlan>) => {
+			const b = p[0];
+			return b.kind === 'cols' ? b.columns.map((c) => c.map((x) => x.def.id)) : [];
+		};
+		const before = buildPlan(list, H, 2);
+		const after = buildPlan(moveShown(list, 'a', 3), H, 2); // b c d a
+		expect(before[0].key).toBe(after[0].key);
+		expect(col(before)).toEqual([['a', 'b'], ['c', 'd']]);
+		expect(col(after)).toEqual([['b', 'c'], ['d', 'a']]);
+	});
+	it('moveShown lands at an index of the list without the card', () => {
+		const list = ['a', 'b', 'c'].map((i) => w(i));
+		expect(moveShown(list, 'a', 2).map((x) => x.def.id)).toEqual(['b', 'c', 'a']);
+		expect(moveShown(list, 'c', 0).map((x) => x.def.id)).toEqual(['c', 'a', 'b']);
+		expect(moveShown(list, 'zz', 0).map((x) => x.def.id)).toEqual(['a', 'b', 'c']);
+	});
+	it('a full-width card removed or swapped above a block keeps the block key and members', () => {
+		const rest = ['a', 'b', 'c', 'd'].map((i) => w(i));
+		const members = (p: ReturnType<typeof buildPlan>) => {
+			const b = p.find((x) => x.kind === 'cols');
+			return b?.kind === 'cols' ? [b.key, b.columns.map((c) => c.map((x) => x.def.id))] : null;
+		};
+		const withFull = buildPlan([w('h', true), ...rest], H, 2);
+		expect(members(buildPlan(rest, H, 2))).toEqual(members(withFull)); // removed
+		expect(members(buildPlan([w('x', true), ...rest], H, 2))).toEqual(members(withFull)); // another full card in its place
+	});
+	it('no widget id can collide with a block key', () => {
+		const plan = buildPlan([w('start'), w('h', true), w('c0'), w('f')], H, 2);
+		const keys = plan.map((b) => b.key);
+		expect(new Set(keys).size).toBe(keys.length);
+		expect(keys).toEqual(['c:0', 'f:h', 'c:1']);
+	});
+});
+
+describe('the insert line and the drop index', () => {
+	const ids = ['a', 'b', 'c', 'd'];
+	it('is before a target for its top half and after it for its bottom half', () => {
+		expect(dropIndexFor(ids, 'a', { id: 'c', after: false })).toBe(1); // b a c d
+		expect(dropIndexFor(ids, 'a', { id: 'c', after: true })).toBe(2); // b c a d
+		expect(dropIndexFor(ids, 'd', { id: 'b', after: false })).toBe(1);
+	});
+	it('is null, so no line and no change, for the own slot and for the index it already has', () => {
+		expect(dropIndexFor(ids, 'b', { id: 'b', after: true })).toBeNull();
+		expect(dropIndexFor(ids, 'b', { id: 'a', after: true })).toBeNull(); // already right after a
+		expect(dropIndexFor(ids, 'b', { id: 'c', after: false })).toBeNull(); // already right before c
+		expect(dropIndexFor(ids, 'b', { id: 'zz', after: false })).toBeNull();
+	});
+	it('agrees with reorderWidget: the index it gives lands the card there', () => {
+		const t = { id: 'c', after: true };
+		const i = dropIndexFor(DEFAULT, 'b', t);
+		expect(reorderWidget(null, DEFS, 'b', i!).map((e) => e.split(':')[0])).toEqual([
+			'a',
+			'c',
+			'b',
+			'e'
+		]);
+	});
+});
+
+describe('measuring on mount', () => {
+	it('only when a measurement was skipped, the container is back and the data has settled', () => {
+		expect(shouldMeasureOnMount(true, true, true)).toBe(true);
+		expect(shouldMeasureOnMount(false, true, true)).toBe(false); // a return keeps the split
+		expect(shouldMeasureOnMount(true, false, true)).toBe(false);
+		expect(shouldMeasureOnMount(true, true, false)).toBe(false); // the settle measures instead
+	});
+});
+
+describe('block keys when a full-width card is added', () => {
+	const w = (id: string, full = false) => ({ def: def({ id }), full });
+	it('a full card added between two column blocks renumbers the later ones', () => {
+		const H2 = { a: 100, b: 100, c: 100, d: 100 };
+		const before = buildPlan(['a', 'b', 'c', 'd'].map((i) => w(i)), H2, 2).map((b) => b.key);
+		const after = buildPlan([w('a'), w('b'), w('h', true), w('c'), w('d')], H2, 2).map((b) => b.key);
+		expect(before).toEqual(['c:0']);
+		expect(after).toEqual(['c:0', 'f:h', 'c:1']);
+	});
+});
+
+
+describe('revealScroll', () => {
+	const box = { top: 60, bottom: 860 };
+	it('leaves a card whose top is in view alone, even one crossing the bottom edge', () => {
+		expect(revealScroll({ top: 400, height: 300 }, box, 900)).toBeNull();
+		expect(revealScroll({ top: 700, height: 300 }, box, 900)).toBeNull();
+	});
+	it('aligns the top of a card taller than the area, so its title stays in view', () => {
+		expect(revealScroll({ top: -200, height: 2000 }, box, 900)).toBe('start');
+		expect(revealScroll({ top: 400, height: 2000 }, box, 900)).toBeNull();
+	});
+	it('scrolls the least for a card whose top is above, or too near the bottom', () => {
+		expect(revealScroll({ top: 10, height: 300 }, box, 900)).toBe('nearest');
+		expect(revealScroll({ top: 830, height: 300 }, box, 900)).toBe('nearest');
+	});
+	it('clips the area to the viewport', () => {
+		expect(revealScroll({ top: 760, height: 300 }, { top: -50, bottom: 2000 }, 800)).toBe(
+			'nearest'
+		);
+	});
 });

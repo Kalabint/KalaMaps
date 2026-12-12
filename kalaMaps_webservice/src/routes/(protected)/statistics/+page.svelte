@@ -10,6 +10,9 @@
 		buildPlan,
 		columnCount,
 		hiddenWidgets,
+		dropIndexFor,
+		revealScroll,
+		shouldMeasureOnMount,
 		measureState,
 		remeasureNeeded,
 		moveWidget,
@@ -407,8 +410,14 @@
 	const plan = $derived(buildPlan(shown, heights, colCount));
 
 	function measureHeights() {
+		// While the container is unmounted (another tab) the last measurements and split are kept.
+		if (!widgetsEl) {
+			measureSkipped = true;
+			return;
+		}
+		measureSkipped = false;
 		const next: Record<string, number> = {};
-		for (const el of widgetsEl?.querySelectorAll<HTMLElement>('[data-wid]') ?? [])
+		for (const el of widgetsEl.querySelectorAll<HTMLElement>('[data-wid]'))
 			next[el.dataset.wid!] = el.offsetHeight;
 		const same =
 			Object.keys(next).length === Object.keys(heights).length &&
@@ -420,22 +429,57 @@
 		pendingMeasure = tick().then(measureHeights);
 		return pendingMeasure;
 	}
-	// The recompute events (the container mounting, when the tab is switched to, counts as one): the layout (edit, drop, width, reset, add, remove), the device or
-	// range, the column count (resize), and the device's data having settled.
+	// The recompute events: the layout (edit, drop, width, reset, add, remove), the device or
+	// range, the column count (resize) and the container mounting (the tab switched to) all
+	// re-measure, but only once the device's data has settled, so never from empty cards; until
+	// then the previous split stays. The data settling re-measures too.
 	const settled = $derived(!!selected && !devLoading && detail !== null && !routineBusy);
 	let lastState: MeasureState | null = null;
+	/** A live drag defers re-measuring (a re-split under the pointer); finish() runs it. */
+	let dragLive = false;
+	let measureDeferred = false;
+	/** A measurement came due while the container was gone (another tab): done when it returns. */
+	let measureSkipped = false;
+	/** A card dropped before the data settled: revealed after the settle, not at an interim position. */
+	let pendingReveal: string | null = null;
 	$effect(() => {
-		const next = measureState(
-			shown,
-			editing,
-			colCount,
-			widgetsEl ? selected : null,
-			range,
-			settled
-		);
+		const [mounted, ok] = [!!widgetsEl, settled];
+		if (
+			shouldMeasureOnMount(
+				untrack(() => measureSkipped),
+				mounted,
+				ok
+			)
+		) {
+			if (dragLive) measureDeferred = true;
+			else void remeasure();
+		}
+	});
+	$effect(() => {
+		const next = measureState(shown, editing, colCount, selected, range, settled);
 		untrack(() => {
-			if (remeasureNeeded(lastState, next)) void remeasure();
+			if (remeasureNeeded(lastState, next)) {
+				if (dragLive) measureDeferred = true;
+				else void remeasure();
+			}
 			lastState = next;
+		});
+	});
+	// A drop made while the data was loading is revealed once the settle's re-split has rendered.
+	$effect(() => {
+		if (!settled) return;
+		untrack(() => {
+			const id = pendingReveal;
+			pendingReveal = null;
+			if (id && !dragLive) void revealMoved(id);
+		});
+	});
+	// A drag does not outlive the mode, device, range or tab it started in.
+	$effect(() => {
+		void [editing, selected, range, tab, saving];
+		untrack(() => {
+			pendingReveal = null;
+			endDrag?.(false);
 		});
 	});
 
@@ -476,6 +520,20 @@
 		return best;
 	}
 
+	/**
+	 * The insert line: on the pointer side of the card under the pointer (top half = before it,
+	 * bottom half = after it), as wide as that card, and none for a drop that changes nothing.
+	 */
+	function insertLine(id: string, t: { id: string; after: boolean; rect: DOMRect }) {
+		return dropIndexFor(
+			shown.map((w) => w.def.id),
+			id,
+			t
+		) === null
+			? null
+			: { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width };
+	}
+
 	function startDrag(e: PointerEvent, id: string) {
 		if (saving || endDrag || e.button > 0 || e.ctrlKey || e.metaKey || !mainEl) return;
 		e.preventDefault();
@@ -483,7 +541,7 @@
 		const handle = e.currentTarget as HTMLElement;
 		const pid = e.pointerId;
 		handle.setPointerCapture?.(pid);
-		const [startX, startY] = [e.clientX, e.clientY];
+		const [startX, startY, scrollAtDown] = [e.clientX, e.clientY, scroller.scrollTop];
 		let [px, py, raf, last] = [startX, startY, 0, 0];
 		let live = false;
 		let [startScroll, own] = [0, new DOMRect()];
@@ -494,6 +552,7 @@
 		// Past the threshold the drag is live: the card follows, auto-scroll may start.
 		const goLive = () => {
 			live = true;
+			dragLive = true;
 			startScroll = scroller.scrollTop;
 			own = widgetsEl!.querySelector<HTMLElement>(`[data-wid="${id}"]`)!.getBoundingClientRect();
 			drag = { id, dx: 0, dy: 0, line: null };
@@ -517,11 +576,9 @@
 			drag = {
 				id,
 				dx: px - startX,
-				dy: py - startY + scrolled,
-				line:
-					t && t.id !== id
-						? { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width }
-						: null
+				// The card keeps its grip under the pointer: scroll since the press counts, from the press.
+				dy: py - startY + (scroller.scrollTop - scrollAtDown),
+				line: t ? insertLine(id, t) : null
 			};
 			raf = requestAnimationFrame(tick);
 		};
@@ -552,13 +609,20 @@
 			endDrag = null;
 			const [t, wasLive] = [target, live];
 			drag = null;
-			if (!commit || !wasLive || !t || t.id === id) return;
-			const ids = shown.map((w) => w.def.id);
-			const rest = ids.filter((x) => x !== id);
-			const at = rest.indexOf(t.id);
-			const index = at + (t.after ? 1 : 0);
-			if (at >= 0 && index !== ids.indexOf(id))
-				draft = reorderWidget(draft, WIDGET_DEFS, id, index);
+			dragLive = false;
+			if (measureDeferred) {
+				measureDeferred = false;
+				if (settled) void remeasure();
+			}
+			if (!commit || !wasLive || !t) return;
+			const index = dropIndexFor(
+				shown.map((w) => w.def.id),
+				id,
+				t
+			);
+			if (index === null) return;
+			draft = reorderWidget(draft, WIDGET_DEFS, id, index);
+			void revealMoved(id);
 		};
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
@@ -569,6 +633,30 @@
 		endDrag = finish;
 	}
 	onDestroy(() => endDrag?.(false));
+
+	/** The card that was just dropped: marked briefly, and scrolled into view if the split moved it away. */
+	let movedId = $state<string | null>(null);
+	let movedTimer: ReturnType<typeof setTimeout> | undefined;
+	async function revealMoved(id: string) {
+		if (!settled) {
+			pendingReveal = id;
+			return;
+		}
+		await tick();
+		await pendingMeasure;
+		await tick();
+		// Only the latest reveal clears the mark; nulling first restarts the CSS animation.
+		clearTimeout(movedTimer);
+		movedId = null;
+		await tick();
+		movedId = id;
+		const el = widgetsEl?.querySelector<HTMLElement>(`[data-wid="${id}"]`);
+		const box = mainEl?.getBoundingClientRect();
+		const r = el?.getBoundingClientRect();
+		const block = el && r && box ? revealScroll(r, box, window.innerHeight) : null;
+		if (block) el!.scrollIntoView({ block, behavior: 'smooth' });
+		movedTimer = setTimeout(() => (movedId = null), 1600);
+	}
 
 	/** Up or down; the layout re-splits, so focus goes back to the same control of the same card. */
 	async function moveBy(id: string, dir: -1 | 1) {
@@ -787,6 +875,7 @@
 								{#each hidden as d (d.id)}
 									<button
 										class="row add"
+										disabled={saving}
 										onclick={() => (draft = addWidget(draft, WIDGET_DEFS, d.id))}
 									>
 										<span class="material-icons">add</span>
@@ -867,6 +956,7 @@
 						class:wide={w.full}
 						class:editing
 						class:dragging={drag?.id === w.def.id}
+						class:moved={movedId === w.def.id}
 						data-wid={w.def.id}
 						style:transform={drag?.id === w.def.id ? `translate(${drag.dx}px, ${drag.dy}px)` : null}
 					>
@@ -880,7 +970,7 @@
 						{#if block.kind === 'full'}
 							{@render card(block.item)}
 						{:else}
-							<div class="cols">
+							<div class="cols" data-block={block.key}>
 								{#each block.columns as col, ci (ci)}
 									<div class="col">
 										{#each col as w (w.def.id)}
@@ -1239,6 +1329,21 @@
 		outline: 1px dashed #4a5a78;
 		outline-offset: 4px;
 		border-radius: 10px;
+	}
+	.slot.moved {
+		animation: moved-fade 1.5s ease-out;
+	}
+	@keyframes moved-fade {
+		from {
+			box-shadow:
+				0 0 0 3px #3b82f6,
+				0 0 22px #3b82f6;
+		}
+		to {
+			box-shadow:
+				0 0 0 3px transparent,
+				0 0 0 transparent;
+		}
 	}
 	.slot.dragging {
 		z-index: 40;
