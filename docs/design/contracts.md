@@ -211,9 +211,13 @@ Worker protocol (every loop tick):
    `cancel_requested` stop cleanly and set `cancelled`. No kill semantics.
 4. **Terminal guarantee**: a success terminal (`done`: the fuposta ingestor
    writes `succeeded`) or `failed` (+`finished_at`) is always written
-   (try/finally). A job stuck in `running` with a stale worker heartbeat is
-   surfaced by the UI as orphaned; re-queue is a human decision, no
-   auto-retry in v1.
+   (try/finally); the pruner writes it on a fresh connection when the job
+   lost its own. The UI does not detect orphans: a job left `running` by a
+   dead worker is cleaned up by its service. The loader requeues an orphaned
+   `loader.fetch` at startup (a fetch is idempotent). The pruner marks its
+   own `failed` (`abandoned: worker restarted or lost its connection`) at
+   startup and between jobs, never requeued: re-queue is a human decision,
+   and an unattended second `pruner.rebuild` would wipe the archive again.
 
 Workers may enqueue jobs themselves (`requested_by = NULL`); that is the
 demand path between services.
