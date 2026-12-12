@@ -311,9 +311,21 @@ export async function backfillProgress(
 		[r, lags] = await Promise.all([
 			kmQuery(
 				`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
-		        d.h3_enabled,
+		        d.h3_enabled, d.source,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
+		        -- a pushed device (nothing to fetch, so no loader state) with whole-history
+		        -- coverage: its oldest stored fix. Two index-ordered LIMIT 1 probes on
+		        -- (server_id, deviceid, fixtime); Traccar devices skip them.
+		        CASE WHEN d.source <> 'traccar' AND d.coverage_window IS NULL THEN
+		          EXTRACT(EPOCH FROM least(
+		            (SELECT a.fixtime FROM km_positions a
+		              WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		              ORDER BY a.fixtime LIMIT 1),
+		            (SELECT b.fixtime FROM km_pruned b
+		              WHERE b.server_id = d.server_id AND b.deviceid = d.device_id
+		              ORDER BY b.fixtime LIMIT 1)))
+		        END                                             AS push_earliest,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
 		        EXTRACT(EPOCH FROM (
@@ -403,12 +415,24 @@ const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function deviceProgress(row: Record<string, any>, lags: StageLags): DeviceProgress {
 	const target = num(row.target);
-	const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
+	// A pushed device (position source other than Traccar) has nothing to fetch and no
+	// loader state: whatever is stored is loaded. Its whole-history floor is its oldest fix.
+	const pushed = row.source != null && row.source !== 'traccar';
+	const floor =
+		row.coverage_window != null
+			? num(row.window_floor)
+			: pushed
+				? num(row.push_earliest)
+				: num(row.earliest);
 	const hasData = floor != null && target != null && target > floor;
 	const span = hasData ? Math.max(target! - floor!, 1) : 0;
 	// loader frontier, never below the floor; null state = nothing loaded yet = floor
 	const lf = num(row.loader_front);
-	const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
+	const loaderFront = hasData
+		? pushed
+			? target!
+			: Math.max(lf != null ? lf : floor!, floor!)
+		: null;
 	// A live device is always a little behind its last contact: the device poll moves the
 	// target, the loader takes it on its next run. Within that it is loaded.
 	const loaderDone = hasData && loaderFront! >= target! - (lags.loaderS ?? 0);

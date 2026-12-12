@@ -102,6 +102,53 @@ describe('deviceProgress: pruned', () => {
 	});
 });
 
+describe('deviceProgress: pushed devices', () => {
+	const pushed = {
+		source: 'osmand',
+		loader_front: null,
+		earliest: null,
+		coverage_window: null,
+		window_floor: null,
+		push_earliest: FLOOR
+	};
+
+	it('reads 100% / 100% and done when the pruner has seen the newest fix', () => {
+		const d = progress({ ...pushed, pruner_seen: TARGET });
+		expect(d.hasData).toBe(true);
+		expect([d.loadedFrac, d.prunedFrac]).toEqual([1, 1]);
+		expect([d.loaderDone, d.prunerDone]).toEqual([true, true]);
+	});
+
+	it('is loaded but not fully pruned while positions are past the pruner', () => {
+		const d = progress({
+			...pushed,
+			pruner_seen: FLOOR + 10 * DAY,
+			unpruned: true
+		});
+		expect(d.loadedFrac).toBe(1);
+		expect(d.prunedFrac).toBeGreaterThan(0);
+		expect(d.prunedFrac).toBeLessThan(1);
+		expect(d.prunerDone).toBe(false);
+	});
+
+	it('takes the floor of a whole-history unit from its oldest fix', () => {
+		const d = progress({ ...pushed, pruner_seen: TARGET });
+		expect(d.earliest).toBe(new Date(FLOOR * 1000).toISOString());
+		expect(progress({ ...pushed, push_earliest: null }).hasData).toBe(false);
+	});
+
+	it('keeps window_floor for a windowed unit', () => {
+		const d = progress({ ...pushed, coverage_window: '30 days', window_floor: FLOOR + DAY });
+		expect(d.earliest).toBe(new Date((FLOOR + DAY) * 1000).toISOString());
+	});
+
+	it('leaves a Traccar device without loader state at 0% loaded', () => {
+		const d = progress({ source: 'traccar', loader_front: null });
+		expect(d.loadedFrac).toBe(0);
+		expect(d.loaderDone).toBe(false);
+	});
+});
+
 describe('deviceProgress: statistics', () => {
 	it('measures the backlog against the newest pruned bead, not lastUpdate', () => {
 		// lastUpdate is 14 h past the last fix; the ingest is 60 s behind its source
