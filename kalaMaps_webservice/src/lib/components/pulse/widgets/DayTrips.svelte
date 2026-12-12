@@ -5,7 +5,6 @@
 		id: 'day-trips',
 		title: 'Trips of the day',
 		description: 'The selected day’s trips, each linking to its replay.',
-		area: 'main',
 		needs: ['detail'],
 		defaultOn: true,
 		order: 40

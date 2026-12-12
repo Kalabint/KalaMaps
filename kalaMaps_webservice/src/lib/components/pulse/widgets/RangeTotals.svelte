@@ -6,10 +6,9 @@
 		title: 'Full days',
 		description:
 			'Distance, days moving, trips, moving time and streak over the range, today left out.',
-		area: 'side',
 		needs: [],
 		defaultOn: true,
-		order: 10
+		order: 50
 	};
 </script>
 

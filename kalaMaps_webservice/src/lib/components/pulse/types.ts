@@ -59,9 +59,6 @@ export interface Detail {
 	} | null;
 }
 
-export const WIDGET_AREAS = ['main', 'side'] as const;
-export type WidgetArea = (typeof WIDGET_AREAS)[number];
-
 /**
  * What a widget reads. `detail` (trips, series, tail) is loaded for every layout,
  * so it costs nothing to name; `speedBands` and `cellDiscovery` are the optional
@@ -76,12 +73,11 @@ export interface PulseWidgetDef {
 	title: string;
 	/** One line for the Add widget list. */
 	description: string;
-	area: WidgetArea;
 	needs: readonly WidgetNeed[];
 	defaultOn: boolean;
-	/** Default position within the area. */
+	/** Default position in the list. */
 	order: number;
-	/** Main area only: spans the full page width instead of the left column. */
+	/** Default width: spans every column instead of sitting in one. The user can override it. */
 	wide?: boolean;
 }
 
@@ -117,4 +113,10 @@ export type PulseWidgetComponent = Component<{ ctx: PulseWidgetCtx }>;
 export interface PulseWidgetEntry {
 	def: PulseWidgetDef;
 	component: PulseWidgetComponent;
+}
+
+/** A widget as shown: its definition and the width it resolved to. */
+export interface PulseShownWidget {
+	def: PulseWidgetDef;
+	full: boolean;
 }

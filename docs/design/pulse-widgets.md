@@ -20,35 +20,52 @@ A widget that has nothing to show (no routine yet, no speed data) renders nothin
 
 Each file exports `widget: PulseWidgetDef` from `<script module>`:
 
-| Field                  | Meaning                                                                                                                                                                                                                 |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                   | kebab-case, `^[a-z][a-z0-9-]{0,39}$`, stable: it is what a saved layout stores. Renaming drops the widget from every saved layout                                                                                       |
-| `title`, `description` | Edit-mode bar and the one-line entry in the Add widget list                                                                                                                                                             |
-| `area`                 | `main` (left column, or the full width when `wide`) or `side`                                                                                                                                                           |
-| `needs`                | subset of `detail`, `speedBands`, `cellDiscovery`, `routine`                                                                                                                                                            |
-| `defaultOn`            | in the default layout                                                                                                                                                                                                   |
-| `order`                | default position within the area                                                                                                                                                                                        |
-| `wide`                 | optional, `main` only: spans the full page width. Not in the original field list: the hero, vehicle and km-per-day cards span both columns today, the trips card does not, and the default layout has to look as before |
+| Field                  | Meaning                                                                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                   | kebab-case, `^[a-z][a-z0-9-]{0,39}$`, stable: it is what a saved layout stores. Renaming drops the widget from every saved layout |
+| `title`, `description` | Edit-mode label and the one-line entry in the Add widget list                                                                     |
+| `needs`                | subset of `detail`, `speedBands`, `cellDiscovery`, `routine`                                                                      |
+| `defaultOn`            | in the default layout                                                                                                             |
+| `order`                | default position in the list (ties by id)                                                                                         |
+| `wide`                 | optional: the default width is full (spans every column) instead of one column. The user can override it per widget               |
+
+There is no area: the page is one list, and the columns are made by the browser (below).
 
 ## Registry
 
-`pulse/registry.ts` collects `./widgets/*.svelte` with `import.meta.glob(..., { eager: true })`: a new widget type is a new file, nothing else. `validateWidgetDefs` (`pulse/layout.ts`) throws at import on a duplicate or malformed id, an unknown area or need, a missing title or description, or a `wide` side widget. The build does not evaluate the registry, so a bad definition surfaces as `/statistics` failing at request time; `tests/lib/pulse/widgets.test.ts` imports the registry and is the guard that catches it before then.
+`pulse/registry.ts` collects `./widgets/*.svelte` with `import.meta.glob(..., { eager: true })`: a new widget type is a new file, nothing else. `validateWidgetDefs` (`pulse/layout.ts`) throws at import on a duplicate or malformed id, an unknown need, or a missing title or description. The build does not evaluate the registry, so a bad definition surfaces as `/statistics` failing at request time; `tests/lib/pulse/widgets.test.ts` imports the registry and is the guard that catches it before then.
+
+## Layout model
+
+One container with CSS multi-column (`column-width: 380px`) holds every widget in list order. A widget is `break-inside: avoid`; a full-width widget is `column-span: all`. At a 1400 px viewport that makes 2 columns, at 1920 px 3 (the page content is capped at 1240 px, so 380 px is what puts the third column at about 1900 px), on a phone 1.
+
+The list order is the user's and is never changed automatically. The browser only chooses where each column breaks, so the columns come out near equal height instead of one stacking everything while the other stays short. That is the "within reason": automatic balance, preference kept. The cost is that reading order runs down the first column, then the next, and that a tall card can leave a gap at a column bottom (bounded by the tallest card). A full-width widget splits the list into blocks that balance separately.
+
+One container, keyed by widget id, so a reflow or a width change never remounts a widget (the Vehicle fetch and the chart state survive).
 
 ## Layout pref
 
-`pulseWidgets: string[] | null` in `km_users.prefs` (`src/lib/userPrefs.ts`), written through `PUT /api/user/prefs`. Guard: `null`, or at most 50 unique ids matching the id pattern. Default `null`. It is not rendered on `/settings/preferences`, which lists its prefs by hand, not from the registry.
+`pulseWidgets: string[] | null` in `km_users.prefs` (`src/lib/userPrefs.ts`), written through `PUT /api/user/prefs`. Default `null`. It is not rendered on `/settings/preferences`, which lists its prefs by hand, not from the registry.
 
-`resolveLayout(ids, defs)`:
+Entries are `id` (the definition's default width) or `id:full` / `id:col` (explicit width). Guard: `null`, or at most 50 entries matching `^[a-z][a-z0-9-]{0,39}(:(full|col))?$` whose ids are unique (a width does not make an id new). Arrays written before widths existed (bare ids) stay valid and read as the default width.
 
-- `null`: the `defaultOn` widgets, `main` before `side`, then `order` (ties by id).
-- a list: its own order; ids with no definition and repeats are dropped, so a layout survives a deleted widget file. Each area keeps the relative order of the list.
+`resolveLayout(entries, defs)`:
+
+- `null`: the `defaultOn` widgets by `order`, each at its default width.
+- a list: its own order; ids with no definition, malformed entries and repeats (the first wins) are dropped, so a layout survives a deleted widget file.
 - `[]` is a valid layout and shows nothing, which is not the same as `null`.
 
-A saved layout is a snapshot: a widget added later does not appear in it, but is offered in Add widget. Under `null` a new `defaultOn` widget appears at its `order`. Edits (add, remove, move) first materialise `null` into the default list; Reset to default sets the draft back to `null`. Done stores `null` whenever the draft resolves to the default layout (same ids, same order; `layoutToStore`), so a no-op edit or a reset never freezes a snapshot and later defaults flow in. Add appends to the end of the widget's area. Move swaps with the neighbour in the same area.
+`serializeLayout` writes a width suffix only where it differs from the definition's default, so toggling a width twice returns to the bare id.
+
+A saved layout is a snapshot: a widget added later does not appear in it, but is offered in Add widget. Under `null` a new `defaultOn` widget appears at its `order`. Edits (add, remove, move, drop, width) first materialise `null` into the default list; Reset to default sets the draft back to `null`. Done stores `null` whenever the draft equals the default layout, widths included (`layoutToStore`), so a no-op edit or a reset never freezes a snapshot and later defaults flow in. Add appends to the end at the default width.
 
 ## Editing
 
-`Edit` in the header (Device tab, device selected). The draft is local; nothing is written until Done. Done PUTs the draft and leaves edit mode; the value sent is captured before the request and the edit controls are disabled while it runs; on failure the error shows in the panel and edit mode stays. Cancel discards. The shown set in edit mode is the draft, so adding a widget fetches the data it needs at once. Move is a pair of buttons within the area, not drag.
+`Edit` in the header (Device tab, device selected). The draft is local; nothing is written until Done. Done PUTs the draft and leaves edit mode; the value sent is captured before the request and the edit controls are disabled while it runs; on failure the error shows in the panel and edit mode stays. Cancel discards. The shown set in edit mode is the draft, so adding a widget fetches the data it needs at once.
+
+Each card carries a compact pill of controls on its top edge, half over the border (the slot's top padding holds the upper half, because a column clips what pokes out above its first card): a grip, a width toggle (full or column), move up, move down, remove. A widget whose body is empty shows its title in the bar instead, so it can still be found. Up and down move one place in list order and are the keyboard route.
+
+Drag and drop uses pointer events, so mouse and touch share one path. The grip starts a drag (`touch-action: none` on the grip only, so the page still scrolls elsewhere). The card follows the pointer by a transform and nothing reflows until the drop; a line marks the insert position, the card under the pointer taking the drop before it (top half) or after it (bottom half), and the nearest card when the pointer is in a gap. Near the top or bottom of the scroll area the page scrolls. Escape or a cancelled pointer abandons the drag. A drop is `reorderWidget(entries, defs, id, index)`, where `index` is a position in the list without the dragged widget.
 
 ## Needs and query cost
 

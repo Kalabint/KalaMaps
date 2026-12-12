@@ -5,10 +5,9 @@
 		id: 'trip-ends',
 		title: 'Trip ends',
 		description: 'How many trips ended at a known place, and the top places.',
-		area: 'side',
 		needs: ['routine'],
 		defaultOn: true,
-		order: 80
+		order: 120
 	};
 </script>
 

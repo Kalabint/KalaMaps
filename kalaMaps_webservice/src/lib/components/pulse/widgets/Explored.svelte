@@ -5,10 +5,9 @@
 		id: 'explored',
 		title: 'Explored',
 		description: 'New map cells this week against the week before.',
-		area: 'side',
 		needs: ['detail', 'cellDiscovery'],
 		defaultOn: true,
-		order: 40
+		order: 80
 	};
 </script>
 

@@ -6,7 +6,6 @@
 		title: 'Vehicle',
 		description:
 			'OBD figures of a car: readings, fuel, battery and engine. Blank for other devices.',
-		area: 'main',
 		needs: [],
 		defaultOn: true,
 		order: 20,

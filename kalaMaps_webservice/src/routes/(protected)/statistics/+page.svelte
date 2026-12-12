@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
@@ -13,14 +13,16 @@
 		needsRoutine,
 		partsParam,
 		removeWidget,
+		reorderWidget,
 		resolveLayout,
+		toggleWidgetWidth,
 		unionNeeds
 	} from '$lib/components/pulse/layout';
 	import type {
 		DayCell,
 		Detail,
 		PulseWidgetCtx,
-		PulseWidgetDef,
+		PulseShownWidget,
 		Routine,
 		Trip
 	} from '$lib/components/pulse/types';
@@ -380,11 +382,103 @@
 	);
 
 	// ── Layout editing ──────────────────────────────────────────────────────
-	const inArea = (list: PulseWidgetDef[], area: 'main' | 'side') =>
-		list.filter((d) => d.area === area);
-	const mainShown = $derived(inArea(shown, 'main'));
-	const sideShown = $derived(inArea(shown, 'side'));
-	const hasColumn = $derived(mainShown.some((d) => !d.wide));
+	let mainEl = $state<HTMLElement>();
+	let widgetsEl = $state<HTMLElement>();
+
+	// Drag and drop (pointer events: mouse and touch). The dragged card follows the pointer by a
+	// transform, so nothing reflows until the drop; the insert line shows where it will land.
+	interface DragState {
+		id: string;
+		dx: number;
+		dy: number;
+		line: { left: number; top: number; width: number } | null;
+	}
+	let drag = $state<DragState | null>(null);
+	let endDrag: ((commit: boolean) => void) | null = null;
+	const AUTOSCROLL_ZONE = 90;
+	const AUTOSCROLL_MAX = 22;
+
+	/** The visible card nearest the pointer, and whether the pointer is in its lower half. */
+	function dropTarget(id: string, x: number, y: number) {
+		let best: { id: string; after: boolean; rect: DOMRect } | null = null;
+		let bestDist = Infinity;
+		for (const el of widgetsEl?.querySelectorAll<HTMLElement>('[data-wid]') ?? []) {
+			if (el.dataset.wid === id || el.offsetParent === null) continue;
+			const r = el.getBoundingClientRect();
+			const dist = Math.hypot(
+				Math.max(r.left - x, 0, x - r.right),
+				Math.max(r.top - y, 0, y - r.bottom)
+			);
+			if (dist < bestDist) {
+				bestDist = dist;
+				best = { id: el.dataset.wid!, after: y > (r.top + r.bottom) / 2, rect: r };
+			}
+		}
+		return best;
+	}
+
+	function startDrag(e: PointerEvent, id: string) {
+		if (saving || drag || e.button > 0 || !mainEl) return;
+		e.preventDefault();
+		const scroller = mainEl;
+		(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+		const [startX, startY, startScroll] = [e.clientX, e.clientY, scroller.scrollTop];
+		let [px, py, raf] = [startX, startY, 0];
+		let target: { id: string; after: boolean } | null = null;
+		const userSelect = document.body.style.userSelect;
+		document.body.style.userSelect = 'none';
+		drag = { id, dx: 0, dy: 0, line: null };
+
+		const tick = () => {
+			const r = scroller.getBoundingClientRect();
+			const [top, bottom] = [Math.max(r.top, 0), Math.min(r.bottom, window.innerHeight)];
+			let v = 0;
+			if (py < top + AUTOSCROLL_ZONE)
+				v = -Math.ceil(((top + AUTOSCROLL_ZONE - py) / AUTOSCROLL_ZONE) * AUTOSCROLL_MAX);
+			else if (py > bottom - AUTOSCROLL_ZONE)
+				v = Math.ceil(((py - (bottom - AUTOSCROLL_ZONE)) / AUTOSCROLL_ZONE) * AUTOSCROLL_MAX);
+			if (v) scroller.scrollTop += v;
+			const t = dropTarget(id, px, py);
+			target = t && { id: t.id, after: t.after };
+			drag = {
+				id,
+				dx: px - startX,
+				dy: py - startY + (scroller.scrollTop - startScroll),
+				line: t
+					? { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width }
+					: null
+			};
+			raf = requestAnimationFrame(tick);
+		};
+		const move = (ev: PointerEvent) => ([px, py] = [ev.clientX, ev.clientY]);
+		const up = () => finish(true);
+		const cancel = () => finish(false);
+		const key = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') finish(false);
+		};
+		const finish = (commit: boolean) => {
+			cancelAnimationFrame(raf);
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', cancel);
+			window.removeEventListener('keydown', key);
+			document.body.style.userSelect = userSelect;
+			endDrag = null;
+			const t = target;
+			drag = null;
+			if (!commit || !t) return;
+			const rest = shown.map((w) => w.def.id).filter((x) => x !== id);
+			const at = rest.indexOf(t.id);
+			if (at >= 0) draft = reorderWidget(draft, WIDGET_DEFS, id, at + (t.after ? 1 : 0));
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', cancel);
+		window.addEventListener('keydown', key);
+		endDrag = finish;
+		raf = requestAnimationFrame(tick);
+	}
+	onDestroy(() => endDrag?.(false));
 
 	function startEdit() {
 		draft = saved;
@@ -464,7 +558,12 @@
 
 <StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
-<main class="pulse km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
+<main
+	class="pulse km-scroll"
+	bind:this={mainEl}
+	style:left="{insetLeft}px"
+	style:bottom="{insetBottom}px"
+>
 	<div class="wrap">
 		<header class="top">
 			<div class="seg" role="tablist">
@@ -615,10 +714,29 @@
 					</section>
 				{/if}
 
-				{#snippet bar(d: PulseWidgetDef)}
+				{#snippet bar(w: PulseShownWidget)}
+					{@const d = w.def}
 					<div class="edit-bar">
 						<span class="t">{d.title}</span>
-						<div class="seg">
+						<div class="seg pill">
+							<button
+								class="grip"
+								aria-label="Drag {d.title}"
+								title="Drag to move"
+								disabled={saving}
+								onpointerdown={(e) => startDrag(e, d.id)}
+								><span class="material-icons">drag_indicator</span></button
+							>
+							<button
+								aria-label={w.full ? `Make ${d.title} column width` : `Make ${d.title} full width`}
+								title={w.full
+									? 'Full width: click for column width'
+									: 'Column width: click for full width'}
+								disabled={saving}
+								onclick={() => (draft = toggleWidgetWidth(draft, WIDGET_DEFS, d.id))}
+								><span class="material-icons">{w.full ? 'view_stream' : 'view_column'}</span
+								></button
+							>
 							<button
 								aria-label="Move {d.title} up"
 								title="Move up"
@@ -644,24 +762,31 @@
 					</div>
 				{/snippet}
 
-				{#each mainShown as d (d.id)}
-					{@const W = widgetComponent(d.id)}
-					<div class="slot" class:wide={d.wide} class:col={!d.wide} class:editing>
-						{#if editing}{@render bar(d)}{/if}
-						{#if W && ctx}<W {ctx} />{/if}
-					</div>
-				{/each}
-
-				{#if sideShown.length}
-					<aside class="side" class:full={!hasColumn}>
-						{#each sideShown as d (d.id)}
-							{@const W = widgetComponent(d.id)}
-							<div class="slot" class:editing>
-								{#if editing}{@render bar(d)}{/if}
-								{#if W && ctx}<W {ctx} />{/if}
-							</div>
-						{/each}
-					</aside>
+				<div class="widgets" bind:this={widgetsEl}>
+					{#each shown as w (w.def.id)}
+						{@const W = widgetComponent(w.def.id)}
+						<div
+							class="slot"
+							class:wide={w.full}
+							class:editing
+							class:dragging={drag?.id === w.def.id}
+							data-wid={w.def.id}
+							style:transform={drag?.id === w.def.id
+								? `translate(${drag.dx}px, ${drag.dy}px)`
+								: null}
+						>
+							{#if editing}{@render bar(w)}{/if}
+							{#if W && ctx}<W {ctx} />{/if}
+						</div>
+					{/each}
+				</div>
+				{#if drag?.line}
+					<div
+						class="drop-line"
+						style:left="{drag.line.left}px"
+						style:top="{drag.line.top - 2}px"
+						style:width="{drag.line.width}px"
+					></div>
 				{/if}
 			{/if}
 		{:else}
@@ -753,36 +878,29 @@
 	.top {
 		grid-column: 1 / -1;
 	}
-	.side.full {
+	/* One multi-column container: the list order is the user's, the browser only picks where
+	   each column breaks, so the columns fill evenly. A full-width widget spans every column. */
+	.widgets {
 		grid-column: 1 / -1;
-		grid-row: auto;
+		column-width: 380px;
+		column-gap: 14px;
+		margin-bottom: -14px;
 	}
-	.side {
-		grid-column: 2;
-		grid-row: span 3;
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
+	.slot {
+		position: relative;
+		break-inside: avoid;
+		margin-bottom: 14px;
 	}
-	.col {
-		grid-column: 1;
-		align-self: start;
+	.slot.wide {
+		column-span: all;
 	}
 	.slot:not(:has(*)) {
 		display: none;
-	}
-	.slot.wide {
-		grid-column: 1 / -1;
 	}
 	@media (max-width: 900px) {
 		.wrap {
 			grid-template-columns: minmax(0, 1fr);
 			padding: 10px 10px 24px;
-		}
-		.side,
-		.col {
-			grid-column: 1;
-			grid-row: auto;
 		}
 	}
 
@@ -1000,16 +1118,36 @@
 		cursor: pointer;
 	}
 	.slot.editing {
-		padding: 6px;
-		border: 1px dashed #4a5a78;
-		border-radius: 12px;
+		padding-top: 14px; /* room for the controls: a column clips what pokes out above its top card */
+		margin-bottom: 20px;
+		outline: 1px dashed #4a5a78;
+		outline-offset: 4px;
+		border-radius: 10px;
 	}
+	.slot.dragging {
+		z-index: 40;
+		opacity: 0.92;
+		outline-color: #3b82f6;
+		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+	}
+	.drop-line {
+		position: fixed;
+		z-index: 60;
+		height: 4px;
+		background: #3b82f6;
+		border-radius: 2px;
+		box-shadow: 0 0 8px #3b82f6;
+		pointer-events: none;
+	}
+	/* The controls sit on the card's top edge, half over its border (the slot's padding holds the top half). */
 	.edit-bar {
+		position: absolute;
+		top: 0;
+		right: 12px;
+		z-index: 5;
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		gap: 8px;
-		margin-bottom: 6px;
 	}
 	/* The title only labels a widget whose body is empty; a rendered card has its own head. */
 	.edit-bar .t {
@@ -1021,17 +1159,34 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.slot.editing:not(:has(> :not(.edit-bar))) {
+		padding-top: 0;
+	}
+	.slot.editing:not(:has(> :not(.edit-bar))) .edit-bar {
+		position: static;
+		justify-content: space-between;
+		padding: 2px 0;
+	}
 	.slot.editing:not(:has(> :not(.edit-bar))) .edit-bar .t {
 		display: block;
 	}
-	.edit-bar .seg {
+	.edit-bar .pill {
 		margin-left: auto;
+		background: #1b1b1b;
+		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
 	}
-	.edit-bar .seg button {
+	.edit-bar .pill button {
 		display: inline-flex;
-		padding: 4px 8px;
+		padding: 2px 5px;
 	}
 	.edit-bar .material-icons {
-		font-size: 18px;
+		font-size: 17px;
+	}
+	.edit-bar .grip {
+		cursor: grab;
+		touch-action: none;
+	}
+	.slot.dragging .grip {
+		cursor: grabbing;
 	}
 </style>

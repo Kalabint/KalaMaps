@@ -5,10 +5,9 @@
 		id: 'records',
 		title: 'Records',
 		description: 'The busiest day, longest trip and top speed of the range.',
-		area: 'side',
 		needs: ['detail'],
 		defaultOn: true,
-		order: 20
+		order: 60
 	};
 </script>
 

@@ -5,10 +5,9 @@
 		id: 'trips-vs-usual',
 		title: 'Trips vs usual',
 		description: 'Trips of the last 7 days against a usual week, by length.',
-		area: 'side',
 		needs: ['routine'],
 		defaultOn: true,
-		order: 70
+		order: 110
 	};
 </script>
 

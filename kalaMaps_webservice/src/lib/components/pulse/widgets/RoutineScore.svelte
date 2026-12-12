@@ -5,10 +5,9 @@
 		id: 'routine-score',
 		title: 'Routine',
 		description: 'How much of the last 7 days was logged against the usual share.',
-		area: 'side',
 		needs: ['routine'],
 		defaultOn: true,
-		order: 50
+		order: 90
 	};
 </script>
 

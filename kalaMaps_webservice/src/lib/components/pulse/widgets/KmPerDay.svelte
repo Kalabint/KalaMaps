@@ -5,7 +5,6 @@
 		id: 'km-per-day',
 		title: 'km per day',
 		description: 'Distance for each day of the range; pick a day to show it in the other widgets.',
-		area: 'main',
 		needs: [],
 		defaultOn: true,
 		order: 30,

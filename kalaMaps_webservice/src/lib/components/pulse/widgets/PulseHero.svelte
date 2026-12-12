@@ -5,7 +5,6 @@
 		id: 'pulse-hero',
 		title: 'Day overview',
 		description: 'The day’s distance against a typical day, with the distance-by-time chart.',
-		area: 'main',
 		needs: ['detail', 'cellDiscovery'],
 		defaultOn: true,
 		order: 10,
