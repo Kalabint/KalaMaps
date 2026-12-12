@@ -288,6 +288,18 @@ export interface BackfillProgress {
 // (km_loader_state.backfill_at, or now once merged) and the pruner's historical
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
+/**
+ * Where the loader's opt-in retention cuts raw (loader.py retention): rows older than its
+ * retention_days are deleted while km_pruned keeps them, so raw missing below it is by design.
+ * The loader publishes retention_days in its heartbeat (null while the cap is off), so its
+ * env fallback is not re-derived here. A naive UTC timestamp string, like km_positions.fixtime.
+ */
+export function retentionCutoff(days: unknown, now = Date.now()): string | null {
+	const d = days == null || days === '' ? NaN : Number(days);
+	if (!Number.isFinite(d) || d <= 0) return null;
+	return new Date(now - d * 86400_000).toISOString().replace('Z', '');
+}
+
 export async function backfillProgress(
 	deviceIds: number[] | null = null
 ): Promise<BackfillProgress> {
@@ -308,7 +320,12 @@ export async function backfillProgress(
 	let r;
 	let lags: StageLags;
 	try {
-		[r, lags] = await Promise.all([
+		const workers = await kmQuery<{ name: string; detail: Record<string, unknown> }>(
+			`SELECT name, detail FROM km_workers`
+		);
+		lags = stageLags(workers.rows, DEVICE_POLL_S);
+		const cutoff = retentionCutoff(workerOf(workers.rows, 'loader')?.detail.retention_days);
+		[r] = await Promise.all([
 			kmQuery(
 				`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
 		        d.h3_enabled, d.source,
@@ -326,6 +343,19 @@ export async function backfillProgress(
 		              WHERE b.server_id = d.server_id AND b.deviceid = d.device_id
 		              ORDER BY b.fixtime LIMIT 1)))
 		        END                                             AS push_earliest,
+		        -- the oldest raw row, and whether the archive reaches below it inside the
+		        -- coverage: then raw positions are missing there (trimmed in window mode,
+		        -- say) whatever the loader cursor says. With loader retention on, raw below its
+		        -- cutoff is deleted by design: $2 lifts the floor to it (null: off). Two LIMIT 1 / EXISTS probes on
+		        -- (server_id, deviceid, fixtime); pushed devices skip them.
+		        EXTRACT(EPOCH FROM raw.raw_min)                 AS raw_min,
+		        (raw.raw_min IS NOT NULL AND EXISTS (SELECT 1 FROM km_pruned g
+		          WHERE g.server_id = d.server_id AND g.deviceid = d.device_id
+		            AND g.fixtime >= greatest($2::timestamp,
+		                  CASE WHEN d.coverage_window IS NOT NULL
+		                  THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
+		                  ELSE ls.earliest_fixtime END)
+		            AND g.fixtime < raw.raw_min))               AS pruned_below_raw,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
 		        EXTRACT(EPOCH FROM (
@@ -364,15 +394,22 @@ export async function backfillProgress(
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
+		 LEFT JOIN LATERAL (
+		   SELECT CASE WHEN d.source = 'traccar' THEN
+		     (SELECT a.fixtime FROM km_positions a
+		       WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		         AND a.fixtime >= coalesce(greatest($2::timestamp,
+		               CASE WHEN d.coverage_window IS NOT NULL
+		               THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
+		               ELSE ls.earliest_fixtime END), '-infinity')
+		       ORDER BY a.fixtime LIMIT 1) END AS raw_min
+		 ) raw ON true
 		 LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
 		   AND sc.server_id = d.server_id AND sc.device_id = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
-				[deviceIds]
-			),
-			kmQuery<{ name: string; detail: Record<string, unknown> }>(
-				`SELECT name, detail FROM km_workers`
-			).then((w) => stageLags(w.rows, DEVICE_POLL_S))
+				[deviceIds, cutoff]
+			)
 		]);
 	} catch (err) {
 		// 42P01 undefined_table: fresh volume, the pruner/fuposta bootstraps haven't
@@ -433,9 +470,13 @@ export function deviceProgress(row: Record<string, any>, lags: StageLags): Devic
 			? target!
 			: Math.max(lf != null ? lf : floor!, floor!)
 		: null;
+	// Raw positions missing below the oldest one kept while the archive holds rows there
+	// (probed in backfillProgress): the cursor claims coverage the cache no longer has.
+	const rawMin = num(row.raw_min);
+	const rawMissing = hasData && !!row.pruned_below_raw && rawMin != null;
 	// A live device is always a little behind its last contact: the device poll moves the
 	// target, the loader takes it on its next run. Within that it is loaded.
-	const loaderDone = hasData && loaderFront! >= target! - (lags.loaderS ?? 0);
+	const loaderDone = hasData && !rawMissing && loaderFront! >= target! - (lags.loaderS ?? 0);
 	const seen = loaderDone ? num(row.pruner_seen) : null;
 	const pf = Math.max(num(row.pruner_front) ?? -Infinity, Math.min(seen ?? -Infinity, target ?? 0));
 	// The target is Traccar's lastUpdate: the last contact, which can be later than the
@@ -447,8 +488,19 @@ export function deviceProgress(row: Record<string, any>, lags: StageLags): Devic
 	// the loader's front, the device is pruned.
 	const prunerDone =
 		prunedOut || (loaderDone && loaderFront! - prunerFront! <= (lags.prunerS ?? 0));
-	const loadedFrac = hasData ? (loaderDone ? 1 : clamp((loaderFront! - floor!) / span)) : 0;
-	const prunedFrac = hasData ? (prunerDone ? 1 : clamp((prunerFront! - floor!) / span)) : 0;
+	const loadedFrac = !hasData
+		? 0
+		: loaderDone
+			? 1
+			: rawMissing
+				? clamp((Math.min(loaderFront!, target!) - rawMin!) / span)
+				: clamp((loaderFront! - floor!) / span);
+	// never above loaded: with raw missing, loaded counts from raw_min, pruned from the floor
+	const prunedFrac = hasData
+		? prunerDone
+			? 1
+			: Math.min(loadedFrac, clamp((prunerFront! - floor!) / span))
+		: 0;
 	// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
 	// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
 	// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device

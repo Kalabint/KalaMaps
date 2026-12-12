@@ -38,13 +38,6 @@ export function prunerLagS(pruner: LagWorker | null): number | null {
 	return hold !== null && tick !== null ? hold + 2 * tick : null;
 }
 
-/** The pruner's newest kept point behind the loader: besides, it keeps one at least every keepalive_s. */
-export function prunerKeptLagS(pruner: LagWorker | null): number | null {
-	const keep = reported(pruner, 'keepalive_s');
-	const work = prunerLagS(pruner);
-	return keep !== null && work !== null ? keep + work : null;
-}
-
 /** The statistics behind the pruner: the ingestor reads the kept points once per run. */
 export function h3LagS(ingestor: LagWorker | null): number | null {
 	const tick = reported(ingestor, 'tick_s');

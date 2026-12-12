@@ -1775,9 +1775,10 @@ def main():
                         "enabled": settings["enabled"],
                         "current_job": current_job,
                         **_busy(),
-                        # how far behind the input cache its newest point may be: a point
-                        # kept at least every keepalive_s, holdback_s after the fix at the
-                        # earliest (the status panel's "Newest" judges by these)
+                        # a point is kept at least every keepalive_s, holdback_s after the
+                        # fix at the earliest; the status panel judges "behind" on the
+                        # processed front (holdback_s + 2 ticks), not on the newest kept
+                        # point's age, which a parked device lets reach keepalive_s and more
                         "keepalive_s": RobustConfig().keepalive_sec,
                         "holdback_s": HORIZON_S,
                     },
