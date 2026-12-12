@@ -505,10 +505,10 @@ export interface PulseCellDiscovery {
  * ingestor's cursor can process any device's backlog at any pace), which a
  * read-time diff never has to worry about.
  *
- * `km_device_hour_cells` is maintained by `future_position_stats`'s
- * cell_discovery worker (cell_discovery.sql), a SIBLING to the h3 ingestor —
- * not this webservice. This is a plain read against a table another service
- * owns, the same relationship pulse.ts already has with km_pruned itself.
+ * `km_device_hour_cells` is written by `future_position_stats`'s h3 ingestor
+ * (km_h3_ingest_chunk calls km_device_hours_add, cell_discovery.sql), in the
+ * same transaction as the statistics. This is a plain read against a table
+ * another service owns, the same relationship pulse.ts has with km_pruned.
  */
 export async function queryPulseCellDiscovery(
 	serverId: string,
