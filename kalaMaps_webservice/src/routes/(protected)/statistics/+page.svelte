@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
@@ -7,8 +7,11 @@
 	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
 	import {
 		addWidget,
+		buildPlan,
+		columnCount,
 		hiddenWidgets,
-		layoutToStore,
+		measureState,
+		remeasureNeeded,
 		moveWidget,
 		needsRoutine,
 		partsParam,
@@ -18,6 +21,8 @@
 		toggleWidgetWidth,
 		unionNeeds
 	} from '$lib/components/pulse/layout';
+	import { persistLayout } from '$lib/components/pulse/save';
+	import type { MeasureState } from '$lib/components/pulse/layout';
 	import type {
 		DayCell,
 		Detail,
@@ -153,6 +158,7 @@
 
 	let devReq = 0;
 	// Keyed on the device alone: a range change reloads the detail, not this.
+	let routineBusy = $state(false);
 	let routineReq = 0;
 	let routineKey: string | null = null;
 	async function loadRoutine(key: string) {
@@ -160,6 +166,7 @@
 		routineKey = key;
 		routine = null;
 		const req = ++routineReq;
+		routineBusy = true;
 		try {
 			const res = await fetch(`/api/pulse/routine?${new URLSearchParams({ tz, device: key })}`);
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -168,6 +175,8 @@
 		} catch {
 			// The five cards stay hidden; a later load may retry.
 			if (req === routineReq) routineKey = null;
+		} finally {
+			if (req === routineReq) routineBusy = false;
 		}
 	}
 	async function loadDevice() {
@@ -381,10 +390,56 @@
 			: null
 	);
 
-	// ── Layout editing ──────────────────────────────────────────────────────
+	// ── Columns ─────────────────────────────────────────────────────────────
 	let mainEl = $state<HTMLElement>();
 	let widgetsEl = $state<HTMLElement>();
+	let widgetsWidth = $state(0);
+	/** Before the container is measured: the page's own cap and padding. */
+	const estimatedWidth = () =>
+		mainEl ? Math.min(1240, mainEl.clientWidth) - (window.innerWidth <= 900 ? 20 : 36) : 0;
+	const colCount = $derived(columnCount(widgetsWidth || estimatedWidth()));
+	/**
+	 * Card heights as last measured. They change only at the events below, so the column split
+	 * stays put while the page is read: a day pick, a hover or a live fix re-flows cards inside
+	 * their column and never moves one to another.
+	 */
+	let heights = $state<Record<string, number>>({});
+	const plan = $derived(buildPlan(shown, heights, colCount));
 
+	function measureHeights() {
+		const next: Record<string, number> = {};
+		for (const el of widgetsEl?.querySelectorAll<HTMLElement>('[data-wid]') ?? [])
+			next[el.dataset.wid!] = el.offsetHeight;
+		const same =
+			Object.keys(next).length === Object.keys(heights).length &&
+			Object.entries(next).every(([k, v]) => heights[k] === v);
+		if (!same) heights = next;
+	}
+	let pendingMeasure: Promise<void> = Promise.resolve();
+	function remeasure() {
+		pendingMeasure = tick().then(measureHeights);
+		return pendingMeasure;
+	}
+	// The recompute events (the container mounting, when the tab is switched to, counts as one): the layout (edit, drop, width, reset, add, remove), the device or
+	// range, the column count (resize), and the device's data having settled.
+	const settled = $derived(!!selected && !devLoading && detail !== null && !routineBusy);
+	let lastState: MeasureState | null = null;
+	$effect(() => {
+		const next = measureState(
+			shown,
+			editing,
+			colCount,
+			widgetsEl ? selected : null,
+			range,
+			settled
+		);
+		untrack(() => {
+			if (remeasureNeeded(lastState, next)) void remeasure();
+			lastState = next;
+		});
+	});
+
+	// ── Layout editing ──────────────────────────────────────────────────────
 	// Drag and drop (pointer events: mouse and touch). The dragged card follows the pointer by a
 	// transform, so nothing reflows until the drop; the insert line shows where it will land.
 	interface DragState {
@@ -395,16 +450,20 @@
 	}
 	let drag = $state<DragState | null>(null);
 	let endDrag: ((commit: boolean) => void) | null = null;
+	const DRAG_THRESHOLD_PX = 6;
 	const AUTOSCROLL_ZONE = 90;
-	const AUTOSCROLL_MAX = 22;
+	const AUTOSCROLL_PX_PER_S = 900;
 
-	/** The visible card nearest the pointer, and whether the pointer is in its lower half. */
-	function dropTarget(id: string, x: number, y: number) {
+	/**
+	 * The visible card nearest the pointer and whether the pointer is in its lower half.
+	 * The dragged card's own slot counts too, at the rect it had before the drag (`own`).
+	 */
+	function dropTarget(id: string, x: number, y: number, own: DOMRect) {
 		let best: { id: string; after: boolean; rect: DOMRect } | null = null;
 		let bestDist = Infinity;
 		for (const el of widgetsEl?.querySelectorAll<HTMLElement>('[data-wid]') ?? []) {
-			if (el.dataset.wid === id || el.offsetParent === null) continue;
-			const r = el.getBoundingClientRect();
+			if (el.offsetParent === null) continue;
+			const r = el.dataset.wid === id ? own : el.getBoundingClientRect();
 			const dist = Math.hypot(
 				Math.max(r.left - x, 0, x - r.right),
 				Math.max(r.top - y, 0, y - r.bottom)
@@ -418,41 +477,65 @@
 	}
 
 	function startDrag(e: PointerEvent, id: string) {
-		if (saving || drag || e.button > 0 || !mainEl) return;
+		if (saving || endDrag || e.button > 0 || e.ctrlKey || e.metaKey || !mainEl) return;
 		e.preventDefault();
 		const scroller = mainEl;
-		(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-		const [startX, startY, startScroll] = [e.clientX, e.clientY, scroller.scrollTop];
-		let [px, py, raf] = [startX, startY, 0];
+		const handle = e.currentTarget as HTMLElement;
+		const pid = e.pointerId;
+		handle.setPointerCapture?.(pid);
+		const [startX, startY] = [e.clientX, e.clientY];
+		let [px, py, raf, last] = [startX, startY, 0, 0];
+		let live = false;
+		let [startScroll, own] = [0, new DOMRect()];
 		let target: { id: string; after: boolean } | null = null;
 		const userSelect = document.body.style.userSelect;
 		document.body.style.userSelect = 'none';
-		drag = { id, dx: 0, dy: 0, line: null };
 
-		const tick = () => {
+		// Past the threshold the drag is live: the card follows, auto-scroll may start.
+		const goLive = () => {
+			live = true;
+			startScroll = scroller.scrollTop;
+			own = widgetsEl!.querySelector<HTMLElement>(`[data-wid="${id}"]`)!.getBoundingClientRect();
+			drag = { id, dx: 0, dy: 0, line: null };
+			last = performance.now();
+			raf = requestAnimationFrame(tick);
+		};
+		const tick = (now: number) => {
+			const dt = Math.min(0.05, (now - last) / 1000);
+			last = now;
 			const r = scroller.getBoundingClientRect();
 			const [top, bottom] = [Math.max(r.top, 0), Math.min(r.bottom, window.innerHeight)];
 			let v = 0;
-			if (py < top + AUTOSCROLL_ZONE)
-				v = -Math.ceil(((top + AUTOSCROLL_ZONE - py) / AUTOSCROLL_ZONE) * AUTOSCROLL_MAX);
+			if (py < top + AUTOSCROLL_ZONE) v = -(top + AUTOSCROLL_ZONE - py) / AUTOSCROLL_ZONE;
 			else if (py > bottom - AUTOSCROLL_ZONE)
-				v = Math.ceil(((py - (bottom - AUTOSCROLL_ZONE)) / AUTOSCROLL_ZONE) * AUTOSCROLL_MAX);
-			if (v) scroller.scrollTop += v;
-			const t = dropTarget(id, px, py);
+				v = (py - (bottom - AUTOSCROLL_ZONE)) / AUTOSCROLL_ZONE;
+			if (v) scroller.scrollTop += Math.max(-1, Math.min(1, v)) * AUTOSCROLL_PX_PER_S * dt;
+			const scrolled = scroller.scrollTop - startScroll;
+			const ownNow = new DOMRect(own.x, own.y - scrolled, own.width, own.height);
+			const t = dropTarget(id, px, py, ownNow);
 			target = t && { id: t.id, after: t.after };
 			drag = {
 				id,
 				dx: px - startX,
-				dy: py - startY + (scroller.scrollTop - startScroll),
-				line: t
-					? { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width }
-					: null
+				dy: py - startY + scrolled,
+				line:
+					t && t.id !== id
+						? { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width }
+						: null
 			};
 			raf = requestAnimationFrame(tick);
 		};
-		const move = (ev: PointerEvent) => ([px, py] = [ev.clientX, ev.clientY]);
-		const up = () => finish(true);
-		const cancel = () => finish(false);
+		// Only the pointer that started the drag steers it.
+		const move = (ev: PointerEvent) => {
+			if (ev.pointerId !== pid) return;
+			if (ev.buttons === 0) return finish(false);
+			[px, py] = [ev.clientX, ev.clientY];
+			if (!live && Math.hypot(px - startX, py - startY) > DRAG_THRESHOLD_PX) goLive();
+		};
+		const up = (ev: PointerEvent) => ev.pointerId === pid && finish(true);
+		const cancel = (ev: PointerEvent) => ev.pointerId === pid && finish(false);
+		const lost = () => finish(false);
+		const blur = () => finish(false);
 		const key = (ev: KeyboardEvent) => {
 			if (ev.key === 'Escape') finish(false);
 		};
@@ -462,23 +545,41 @@
 			window.removeEventListener('pointerup', up);
 			window.removeEventListener('pointercancel', cancel);
 			window.removeEventListener('keydown', key);
+			window.removeEventListener('blur', blur);
+			handle.removeEventListener('lostpointercapture', lost);
+			handle.releasePointerCapture?.(pid);
 			document.body.style.userSelect = userSelect;
 			endDrag = null;
-			const t = target;
+			const [t, wasLive] = [target, live];
 			drag = null;
-			if (!commit || !t) return;
-			const rest = shown.map((w) => w.def.id).filter((x) => x !== id);
+			if (!commit || !wasLive || !t || t.id === id) return;
+			const ids = shown.map((w) => w.def.id);
+			const rest = ids.filter((x) => x !== id);
 			const at = rest.indexOf(t.id);
-			if (at >= 0) draft = reorderWidget(draft, WIDGET_DEFS, id, at + (t.after ? 1 : 0));
+			const index = at + (t.after ? 1 : 0);
+			if (at >= 0 && index !== ids.indexOf(id))
+				draft = reorderWidget(draft, WIDGET_DEFS, id, index);
 		};
 		window.addEventListener('pointermove', move);
 		window.addEventListener('pointerup', up);
 		window.addEventListener('pointercancel', cancel);
 		window.addEventListener('keydown', key);
+		window.addEventListener('blur', blur);
+		handle.addEventListener('lostpointercapture', lost);
 		endDrag = finish;
-		raf = requestAnimationFrame(tick);
 	}
 	onDestroy(() => endDrag?.(false));
+
+	/** Up or down; the layout re-splits, so focus goes back to the same control of the same card. */
+	async function moveBy(id: string, dir: -1 | 1) {
+		draft = moveWidget(draft, WIDGET_DEFS, id, dir);
+		await tick();
+		await pendingMeasure;
+		await tick();
+		widgetsEl
+			?.querySelector<HTMLElement>(`[data-wid="${id}"] [data-action="${dir < 0 ? 'up' : 'down'}"]`)
+			?.focus();
+	}
 
 	function startEdit() {
 		draft = saved;
@@ -490,29 +591,23 @@
 		draft = null;
 		saveError = null;
 	}
+	/** Done, and the header Edit button while editing: save, then leave; on a failure stay and say so. */
 	async function saveLayout() {
+		if (saving) return;
 		saving = true;
 		saveError = null;
-		// What is sent is what is kept; the controls are disabled meanwhile.
-		const sent = layoutToStore(draft, WIDGET_DEFS);
-		try {
-			const res = await fetch('/api/user/prefs', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ pulseWidgets: sent })
-			});
-			if (!res.ok) {
-				const body = await res.json().catch(() => null);
-				throw new Error(body?.message ?? `HTTP ${res.status}`);
-			}
-			saved = sent;
+		const r = await persistLayout(draft, WIDGET_DEFS);
+		if (r.ok) {
+			saved = r.stored;
 			editing = false;
 			draft = null;
-		} catch (e) {
-			saveError = e instanceof Error ? e.message : String(e);
-		} finally {
-			saving = false;
-		}
+		} else saveError = r.error;
+		saving = false;
+	}
+	/** Restore default layout: saves the default (null) and leaves edit mode in one step. */
+	function resetLayout() {
+		draft = null;
+		return saveLayout();
 	}
 
 	// ── All devices tab ─────────────────────────────────────────────────────
@@ -643,9 +738,9 @@
 						class="edit-btn"
 						class:on={editing}
 						aria-pressed={editing}
-						title="Edit the dashboard"
-						onclick={startEdit}
-						disabled={editing}
+						title={editing ? 'Save the layout and leave edit mode' : 'Edit the dashboard'}
+						onclick={editing ? saveLayout : startEdit}
+						disabled={saving}
 						><span class="material-icons">edit</span><span class="lbl">Edit</span></button
 					>
 				</div>
@@ -673,9 +768,9 @@
 							<h3>Edit dashboard</h3>
 							<div class="seg">
 								<button
-									onclick={() => (draft = null)}
+									onclick={resetLayout}
 									disabled={saving}
-									title="Back to the default layout">Reset to default</button
+									title="Save the default layout and leave edit mode">Reset to default</button
 								>
 								<button onclick={cancelEdit} disabled={saving}>Cancel</button>
 								<button class="on" onclick={saveLayout} disabled={saving}>Done</button>
@@ -721,7 +816,8 @@
 						<div class="seg pill">
 							<button
 								class="grip"
-								aria-label="Drag {d.title}"
+								tabindex="-1"
+								aria-hidden="true"
 								title="Drag to move"
 								disabled={saving}
 								onpointerdown={(e) => startDrag(e, d.id)}
@@ -739,16 +835,18 @@
 							>
 							<button
 								aria-label="Move {d.title} up"
+								data-action="up"
 								title="Move up"
 								disabled={saving}
-								onclick={() => (draft = moveWidget(draft, WIDGET_DEFS, d.id, -1))}
+								onclick={() => moveBy(d.id, -1)}
 								><span class="material-icons">arrow_upward</span></button
 							>
 							<button
 								aria-label="Move {d.title} down"
+								data-action="down"
 								title="Move down"
 								disabled={saving}
-								onclick={() => (draft = moveWidget(draft, WIDGET_DEFS, d.id, 1))}
+								onclick={() => moveBy(d.id, 1)}
 								><span class="material-icons">arrow_downward</span></button
 							>
 							<button
@@ -762,22 +860,36 @@
 					</div>
 				{/snippet}
 
-				<div class="widgets" bind:this={widgetsEl}>
-					{#each shown as w (w.def.id)}
-						{@const W = widgetComponent(w.def.id)}
-						<div
-							class="slot"
-							class:wide={w.full}
-							class:editing
-							class:dragging={drag?.id === w.def.id}
-							data-wid={w.def.id}
-							style:transform={drag?.id === w.def.id
-								? `translate(${drag.dx}px, ${drag.dy}px)`
-								: null}
-						>
-							{#if editing}{@render bar(w)}{/if}
-							{#if W && ctx}<W {ctx} />{/if}
-						</div>
+				{#snippet card(w: PulseShownWidget)}
+					{@const W = widgetComponent(w.def.id)}
+					<div
+						class="slot"
+						class:wide={w.full}
+						class:editing
+						class:dragging={drag?.id === w.def.id}
+						data-wid={w.def.id}
+						style:transform={drag?.id === w.def.id ? `translate(${drag.dx}px, ${drag.dy}px)` : null}
+					>
+						{#if editing}{@render bar(w)}{/if}
+						{#if W && ctx}<W {ctx} />{/if}
+					</div>
+				{/snippet}
+
+				<div class="widgets" bind:this={widgetsEl} bind:clientWidth={widgetsWidth}>
+					{#each plan as block (block.key)}
+						{#if block.kind === 'full'}
+							{@render card(block.item)}
+						{:else}
+							<div class="cols">
+								{#each block.columns as col, ci (ci)}
+									<div class="col">
+										{#each col as w (w.def.id)}
+											{@render card(w)}
+										{/each}
+									</div>
+								{/each}
+							</div>
+						{/if}
 					{/each}
 				</div>
 				{#if drag?.line}
@@ -878,21 +990,25 @@
 	.top {
 		grid-column: 1 / -1;
 	}
-	/* One multi-column container: the list order is the user's, the browser only picks where
-	   each column breaks, so the columns fill evenly. A full-width widget spans every column. */
+	/* The widgets are cut into blocks at each full-width card; a block is a row of flex columns
+	   whose split is computed in script (buildPlan) from measured heights and kept until the
+	   layout, the device, the column count or the data changes. */
 	.widgets {
 		grid-column: 1 / -1;
-		column-width: 380px;
-		column-gap: 14px;
 		margin-bottom: -14px;
+	}
+	.cols {
+		display: flex;
+		align-items: flex-start;
+		gap: 14px;
+	}
+	.col {
+		flex: 1 1 0;
+		min-width: 0;
 	}
 	.slot {
 		position: relative;
-		break-inside: avoid;
 		margin-bottom: 14px;
-	}
-	.slot.wide {
-		column-span: all;
 	}
 	.slot:not(:has(*)) {
 		display: none;

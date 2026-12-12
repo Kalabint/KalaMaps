@@ -114,7 +114,8 @@ describe('pulseWidgets pref', () => {
 		expect(ok(['a:full:col'])).toBe(false);
 		expect(ok(['a'.repeat(41)])).toBe(false);
 		expect(ok([1])).toBe(false);
-		expect(ok(Array.from({ length: 51 }, (_, i) => `w${'x'.repeat(i + 1)}`))).toBe(false);
+		expect(ok(Array.from({ length: 50 }, (_, i) => `w-${i}`))).toBe(true);
+		expect(ok(Array.from({ length: 51 }, (_, i) => `w-${i}`))).toBe(false);
 		expect(ok('records')).toBe(false);
 		expect(ok(undefined)).toBe(false);
 	});

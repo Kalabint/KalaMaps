@@ -29,7 +29,7 @@ Each file exports `widget: PulseWidgetDef` from `<script module>`:
 | `order`                | default position in the list (ties by id)                                                                                         |
 | `wide`                 | optional: the default width is full (spans every column) instead of one column. The user can override it per widget               |
 
-There is no area: the page is one list, and the columns are made by the browser (below).
+There is no area: the page is one list, and the columns are computed in script (below).
 
 ## Registry
 
@@ -37,11 +37,23 @@ There is no area: the page is one list, and the columns are made by the browser 
 
 ## Layout model
 
-One container with CSS multi-column (`column-width: 380px`) holds every widget in list order. A widget is `break-inside: avoid`; a full-width widget is `column-span: all`. At a 1400 px viewport that makes 2 columns, at 1920 px 3 (the page content is capped at 1240 px, so 380 px is what puts the third column at about 1900 px), on a phone 1.
+The list is cut into blocks at each full-width widget. A block of column-width widgets is a row of flex columns; `buildPlan` (`pulse/layout.ts`) splits the block's list into k contiguous runs, one per column, so that the tallest column is as short as possible (a linear partition over the measured card heights). Order is kept: down column 1, then column 2. A full-width widget is a block of its own. On a phone k is 1 and the page is the list order.
 
-The list order is the user's and is never changed automatically. The browser only chooses where each column breaks, so the columns come out near equal height instead of one stacking everything while the other stays short. That is the "within reason": automatic balance, preference kept. The cost is that reading order runs down the first column, then the next, and that a tall card can leave a gap at a column bottom (bounded by the tallest card). A full-width widget splits the list into blocks that balance separately.
+k comes from the container width: as many columns as keep each at least 380 px with 14 px gaps (`columnCount`), so a container of 774 px gets 2 and one of 1168 px gets 3. The page content is capped at 1240 px, which caps k at 3; how that maps to a viewport depends on the navigation rail, so no viewport widths are stated here.
 
-One container, keyed by widget id, so a reflow or a width change never remounts a widget (the Vehicle fetch and the chart state survive).
+The user's order is never changed automatically; only the split into columns is computed. That is the "within reason": the columns come out near equal height and the preference is kept. A tall card can still leave a gap at a column bottom, and a column can run uneven after the data changes, until the next recompute.
+
+**Why the split stays put.** CSS multi-column was tried first: it balances well, but the browser re-breaks the columns on any height change, so a day pick (the trips card changes height) or the routine data landing moved cards, including links the reader was about to click, into another column. The split is therefore computed in script from heights measured at a few events, and rendered as explicit columns:
+
+- the layout changes (edit mode entered or left, add, remove, drop, move, width toggle, reset);
+- the device or the range changes;
+- the column count changes (resize);
+- the device's data has settled (detail loaded, and the routine if a shown widget needs it);
+- the container mounts (switching to the Device tab).
+
+Nothing else re-measures: not a day pick, a hover, a live fix or a later height change. Before the first measurement the split is by count. The measurement runs after the render and before the paint, so a re-split does not flash. A card that moves to another column is remounted, which is why it happens only at these events; a card that stays in its column is not. A widget with its own fetch (Vehicle) therefore refetches only if a recompute moves it. Vehicle is full width by default and does not move.
+
+Widgets are keyed by id inside their column; blocks are keyed by their first widget.
 
 ## Layout pref
 
@@ -61,11 +73,13 @@ A saved layout is a snapshot: a widget added later does not appear in it, but is
 
 ## Editing
 
-`Edit` in the header (Device tab, device selected). The draft is local; nothing is written until Done. Done PUTs the draft and leaves edit mode; the value sent is captured before the request and the edit controls are disabled while it runs; on failure the error shows in the panel and edit mode stays. Cancel discards. The shown set in edit mode is the draft, so adding a widget fetches the data it needs at once.
+`Edit` in the header (Device tab, device selected). The draft is local; nothing is written until Done. Done PUTs the draft and leaves edit mode; the value sent is captured before the request and the edit controls are disabled while it runs; on failure the error shows in the panel and edit mode stays. Cancel discards the edits and leaves. The header Edit button toggles: while editing, a click is Done (save, then leave). Reset to default is "restore default layout": it saves the default (`null`) and leaves in one step, with no confirmation. All three save paths share `persistLayout` (`pulse/save.ts`): on a failed save edit mode stays and the error shows. The shown set in edit mode is the draft, so adding a widget fetches the data it needs at once.
 
-Each card carries a compact pill of controls on its top edge, half over the border (the slot's top padding holds the upper half, because a column clips what pokes out above its first card): a grip, a width toggle (full or column), move up, move down, remove. A widget whose body is empty shows its title in the bar instead, so it can still be found. Up and down move one place in list order and are the keyboard route.
+Each card carries a compact pill of controls on its top edge, half over the border (the slot's top padding holds the upper half, because a column clips what pokes out above its first card): a grip, a width toggle (full or column), move up, move down, remove. The grip is for pointers only (`tabindex=-1`, hidden from assistive technology); up and down are the keyboard route, and focus returns to the same control after the card has moved. A widget whose body is empty shows its title in the bar instead, so it can still be found. Up and down move one place in list order and are the keyboard route.
 
-Drag and drop uses pointer events, so mouse and touch share one path. The grip starts a drag (`touch-action: none` on the grip only, so the page still scrolls elsewhere). The card follows the pointer by a transform and nothing reflows until the drop; a line marks the insert position, the card under the pointer taking the drop before it (top half) or after it (bottom half), and the nearest card when the pointer is in a gap. Near the top or bottom of the scroll area the page scrolls. Escape or a cancelled pointer abandons the drag. A drop is `reorderWidget(entries, defs, id, index)`, where `index` is a position in the list without the dragged widget.
+Drag and drop uses pointer events, so mouse and touch share one path. The grip starts a press; the drag goes live only once the pointer has moved more than 6 px, so a click, or a drop back on its own slot, changes nothing (the card's own slot is a target that keeps its index, and a drop that resolves to the current index is dropped). `touch-action: none` is on the grip only, so the page still scrolls elsewhere. Only the pointer that started the drag steers it; the drag is abandoned on Escape, a cancelled pointer, a lost pointer capture, a window blur or a move with no button down. A Ctrl- or Meta-press does not start one.
+
+Once live, the card follows the pointer by a transform and nothing reflows until the drop; a line marks the insert position, the card under the pointer taking the drop before it (top half) or after it (bottom half), and the nearest card when the pointer is in a gap. Near the top or bottom of the scroll area the page scrolls, at up to 900 px/s and by elapsed time, and only while the drag is live. A drop is `reorderWidget(entries, defs, id, index)`, where `index` is a position in the list without the dragged widget; the split is then recomputed like any layout change.
 
 ## Needs and query cost
 

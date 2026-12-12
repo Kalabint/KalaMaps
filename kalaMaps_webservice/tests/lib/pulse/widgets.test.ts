@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
 	addWidget,
+	buildPlan,
+	columnCount,
+	measureState,
+	partitionRuns,
+	remeasureNeeded,
 	hiddenWidgets,
 	layoutEntries,
 	layoutToStore,
@@ -273,4 +278,146 @@ describe('needs and query gating', () => {
 		expect(partsParam(unionNeeds(without('time-at-speed', 'explored')))).toBe('cellDiscovery');
 		expect(partsParam(unionNeeds(without('time-at-speed', 'explored', 'pulse-hero')))).toBe('');
 	});
+});
+
+// ── columns ────────────────────────────────────────────────────────────────
+
+const sumOf = (w: number[], run: number[]) => run.reduce((a, i) => a + w[i], 0);
+const maxRun = (w: number[], runs: number[][]) => Math.max(...runs.map((r) => sumOf(w, r)));
+
+/** Every way to cut n items into exactly m contiguous non-empty runs, for the optimum. */
+function bestMax(w: number[], m: number): number {
+	let best = Infinity;
+	const go = (from: number, left: number, cur: number) => {
+		if (left === 1) return void (best = Math.min(best, Math.max(cur, w.slice(from).reduce((a, b) => a + b, 0))));
+		for (let cut = from + 1; cut <= w.length - (left - 1); cut++)
+			go(cut, left - 1, Math.max(cur, w.slice(from, cut).reduce((a, b) => a + b, 0)));
+	};
+	go(0, m, 0);
+	return best;
+}
+
+describe('columnCount', () => {
+	it('is the number of 380 px columns that fit with the 14 px gaps, at least 1', () => {
+		expect(columnCount(0)).toBe(1);
+		expect(columnCount(370)).toBe(1);
+		expect(columnCount(773)).toBe(1);
+		expect(columnCount(774)).toBe(2);
+		expect(columnCount(1084)).toBe(2);
+		expect(columnCount(1167)).toBe(2);
+		expect(columnCount(1168)).toBe(3);
+		expect(columnCount(1204)).toBe(3);
+	});
+});
+
+describe('partitionRuns', () => {
+	it('keeps the order, contiguous, covering every index once', () => {
+		const runs = partitionRuns([5, 1, 8, 2, 2, 9, 3], 3);
+		expect(runs.flat()).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		for (const r of runs) expect(r.every((v, i) => i === 0 || v === r[i - 1] + 1)).toBe(true);
+	});
+	it('minimises the tallest run (against brute force on small cases)', () => {
+		const cases = [
+			[5, 1, 8, 2, 2, 9, 3],
+			[3, 3, 3, 3],
+			[10, 1, 1, 1, 1, 10],
+			[1, 2, 3, 4, 5, 6, 7, 8, 9],
+			[7, 0, 0, 7, 3],
+			[4, 4, 4, 4, 4, 4, 4]
+		];
+		for (const w of cases)
+			for (const k of [1, 2, 3, 4]) {
+				const runs = partitionRuns(w, k);
+				expect(runs.length).toBe(Math.min(k, w.length));
+				expect(maxRun(w, runs)).toBe(bestMax(w, runs.length));
+			}
+	});
+	it('k = 1 is one run; more columns than cards gives one card each; empty is empty', () => {
+		expect(partitionRuns([4, 5, 6], 1)).toEqual([[0, 1, 2]]);
+		expect(partitionRuns([4, 5, 6], 5)).toEqual([[0], [1], [2]]);
+		expect(partitionRuns([], 3)).toEqual([]);
+	});
+});
+
+describe('buildPlan', () => {
+	const w = (id: string, full = false) => ({ def: def({ id }), full });
+	const idsIn = (b: ReturnType<typeof buildPlan>[number]) =>
+		b.kind === 'full' ? b.item.def.id : b.columns.map((c) => c.map((x) => x.def.id));
+
+	it('cuts at each full-width widget and splits the runs between into k columns', () => {
+		const list = [w('a'), w('b'), w('h', true), w('c'), w('d'), w('e'), w('f', true)];
+		const plan = buildPlan(list, { a: 100, b: 100, c: 100, d: 100, e: 300 }, 2);
+		expect(plan.map(idsIn)).toEqual([[['a'], ['b']], 'h', [['c', 'd'], ['e']], 'f']);
+	});
+	it('keeps the list order down the columns', () => {
+		const list = ['a', 'b', 'c', 'd', 'e'].map((i) => w(i));
+		const plan = buildPlan(list, { a: 50, b: 300, c: 50, d: 50, e: 50 }, 2);
+		expect(plan.flatMap((b) => (b.kind === 'cols' ? b.columns.flat().map((x) => x.def.id) : []))).toEqual([
+			'a',
+			'b',
+			'c',
+			'd',
+			'e'
+		]);
+		expect(idsIn(plan[0])).toEqual([['a', 'b'], ['c', 'd', 'e']]);
+	});
+	it('uses one column on a phone, and a count split before anything is measured', () => {
+		const list = ['a', 'b', 'c', 'd'].map((i) => w(i));
+		expect(idsIn(buildPlan(list, {}, 1)[0])).toEqual([['a', 'b', 'c', 'd']]);
+		expect(idsIn(buildPlan(list, {}, 2)[0])).toEqual([
+			['a', 'b'],
+			['c', 'd']
+		]);
+	});
+	it('gives an empty widget no weight and survives an empty list', () => {
+		const list = ['a', 'b', 'c'].map((i) => w(i));
+		expect(buildPlan([], {}, 3)).toEqual([]);
+const b = buildPlan(list, { a: 100, b: 0, c: 100 }, 2)[0];
+		expect(b.kind === 'cols' && b.columns.flat().map((x) => x.def.id)).toEqual(['a', 'b', 'c']);
+		expect(b.kind === 'cols' && b.columns.length).toBe(2);
+	});
+	it('keys blocks by their first widget so a column change does not rekey them', () => {
+		const list = [w('a'), w('h', true), w('c')];
+		expect(buildPlan(list, {}, 2).map((b) => b.key)).toEqual(['c:a', 'f:h', 'c:c']);
+	});
+});
+
+describe('when the split is recomputed', () => {
+	const shown = resolveLayout(null, DEFS);
+	const st = (
+		o: Partial<{
+			shown: ReturnType<typeof resolveLayout>;
+			editing: boolean;
+			k: number;
+			device: string | null;
+			range: number;
+			settled: boolean;
+		}> = {}
+	) => {
+		const a = { shown, editing: false, k: 2, device: 'd:1', range: 7, settled: true, ...o };
+		return measureState(a.shown, a.editing, a.k, a.device, a.range, a.settled);
+	};
+	it('on the first look', () => {
+		expect(remeasureNeeded(null, st())).toBe(true);
+	});
+	it('on a layout, edit-mode, column-count, device or range change', () => {
+		const base = st();
+		expect(remeasureNeeded(base, st({ shown: resolveLayout(['a', 'c'], DEFS) }))).toBe(true);
+		expect(remeasureNeeded(base, st({ shown: toggleShown() }))).toBe(true);
+		expect(remeasureNeeded(base, st({ editing: true }))).toBe(true);
+		expect(remeasureNeeded(base, st({ k: 3 }))).toBe(true);
+		expect(remeasureNeeded(base, st({ device: 'd:2' }))).toBe(true);
+		expect(remeasureNeeded(base, st({ range: 14 }))).toBe(true);
+	});
+	it('when the data settles, not when it starts loading', () => {
+		expect(remeasureNeeded(st({ settled: false }), st({ settled: true }))).toBe(true);
+		expect(remeasureNeeded(st({ settled: true }), st({ settled: false }))).toBe(false);
+	});
+	it('not on anything else: the same state is the same, so a day pick or hover moves nothing', () => {
+		expect(remeasureNeeded(st(), st())).toBe(false);
+		expect(remeasureNeeded(st({ settled: false }), st({ settled: false }))).toBe(false);
+	});
+	function toggleShown() {
+		return resolveLayout(['b:col', 'a', 'c', 'e'], DEFS);
+	}
 });

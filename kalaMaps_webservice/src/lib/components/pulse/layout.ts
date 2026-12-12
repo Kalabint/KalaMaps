@@ -188,3 +188,117 @@ export function partsParam(needs: ReadonlySet<WidgetNeed>): string {
 }
 
 export const needsRoutine = (needs: ReadonlySet<WidgetNeed>): boolean => needs.has('routine');
+
+// ── Columns ────────────────────────────────────────────────────────────────
+
+/** The narrowest a column may get, and the gap between columns (px). */
+export const MIN_COLUMN_PX = 380;
+export const COLUMN_GAP_PX = 14;
+
+/** How many columns fit a container: as many as keep each at least MIN_COLUMN_PX, at least one. */
+export function columnCount(widthPx: number, min = MIN_COLUMN_PX, gap = COLUMN_GAP_PX): number {
+	return widthPx > 0 ? Math.max(1, Math.floor((widthPx + gap) / (min + gap))) : 1;
+}
+
+/**
+ * Splits weights into min(k, n) contiguous non-empty runs so that the heaviest run is as
+ * light as possible (linear partition). Returns the runs as index lists; the order is kept.
+ */
+export function partitionRuns(weights: readonly number[], k: number): number[][] {
+	const n = weights.length;
+	if (n === 0) return [];
+	const m = Math.max(1, Math.min(Math.trunc(k) || 1, n));
+	const pre = [0];
+	for (const w of weights) pre.push(pre[pre.length - 1] + w);
+	const cost = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(Infinity));
+	const cut = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+	cost[0][0] = 0;
+	for (let j = 1; j <= m; j++)
+		for (let i = j; i <= n; i++)
+			for (let t = j - 1; t < i; t++) {
+				const c = Math.max(cost[j - 1][t], pre[i] - pre[t]);
+				if (c < cost[j][i]) {
+					cost[j][i] = c;
+					cut[j][i] = t;
+				}
+			}
+	const runs: number[][] = [];
+	for (let j = m, i = n; j >= 1; j--) {
+		const t = cut[j][i];
+		runs.unshift(Array.from({ length: i - t }, (_, x) => t + x));
+		i = t;
+	}
+	return runs;
+}
+
+export type PlanBlock =
+	| { key: string; kind: 'full'; item: PulseShownWidget }
+	| { key: string; kind: 'cols'; columns: PulseShownWidget[][] };
+
+/**
+ * The explicit layout: the list in order, cut into blocks at each full-width widget, and
+ * each run of column-width widgets split into k contiguous columns from the measured
+ * heights (an unmeasured widget weighs `fallback`, an empty one nothing). Order is kept:
+ * down column 1, then column 2.
+ */
+export function buildPlan(
+	shown: readonly PulseShownWidget[],
+	heights: Readonly<Record<string, number>>,
+	k: number,
+	gap = COLUMN_GAP_PX,
+	fallback = 200
+): PlanBlock[] {
+	const plan: PlanBlock[] = [];
+	let run: PulseShownWidget[] = [];
+	const flush = () => {
+		if (!run.length) return;
+		const weights = run.map((w) => {
+			const h = heights[w.def.id] ?? fallback;
+			return h > 0 ? h + gap : 0;
+		});
+		plan.push({
+			key: `c:${run[0].def.id}`,
+			kind: 'cols',
+			columns: partitionRuns(weights, k).map((idx) => idx.map((i) => run[i]))
+		});
+		run = [];
+	};
+	for (const w of shown) {
+		if (w.full) {
+			flush();
+			plan.push({ key: `f:${w.def.id}`, kind: 'full', item: w });
+		} else run.push(w);
+	}
+	flush();
+	return plan;
+}
+
+// ── When the column split is recomputed ───────────────────────────────────
+
+export interface MeasureState {
+	/** layout, edit mode, column count, device and range, joined. */
+	key: string;
+	/** The device's data has landed (detail, and the routine if a shown widget needs it). */
+	settled: boolean;
+}
+
+export function measureState(
+	shown: readonly PulseShownWidget[],
+	editing: boolean,
+	k: number,
+	device: string | null,
+	range: number,
+	settled: boolean
+): MeasureState {
+	const layout = shown.map((w) => w.def.id + (w.full ? '!' : '')).join(',');
+	return { key: [layout, editing, k, device, range].join('|'), settled };
+}
+
+/**
+ * Heights are re-measured when the layout, device, range or column count changes, and when
+ * the data settles. Not on a day pick, a hover, a live fix or other later height changes:
+ * the split must not move under the reader.
+ */
+export function remeasureNeeded(prev: MeasureState | null, next: MeasureState): boolean {
+	return !prev || prev.key !== next.key || (next.settled && !prev.settled);
+}

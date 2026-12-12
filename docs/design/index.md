@@ -20,7 +20,7 @@ says what comes next; these say how and why.
 - [Track LOD viewport patches](track-lod-viewport-patches.html): trip-replay/tripshare refinement: bbox+zoom fetch unit, bounded patch cache over the coarse skeleton, why the time-window scheme couldn't serve corridors
 - [Reachability flood benchmark](reachability-flood-bench.html): `/api/reachability` before/after — the batched-pop Dijkstra defect, the `km_h3_agg_by_dir` index shape, and why coarse-first / fast-skeleton-first search was rejected
 - [OsmAnd ingest](osmand-ingest.html): phones/trackers into `km_positions` without Traccar; Traccar-parity protocol, id = epoch ms, 200 only after commit, auto-registration as disabled and capped; receiver in the webservice, housekeeping in the loader
-- [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the multi-column layout (list order kept, browser-balanced columns), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
+- [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into
