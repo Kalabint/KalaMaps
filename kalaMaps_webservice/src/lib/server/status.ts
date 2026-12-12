@@ -15,8 +15,8 @@ export interface WorkerStatus {
 	// Data-freshness axis, SEPARATE from liveness (alive/lastSeen). Set on the fuposta
 	// ingestor — overlaid on its km_workers heartbeat, or synthesised if it is down — to
 	// show how far its h3 output trails the live edge: 'fresh' → green, 'behind' → orange,
-	// 'stale' → grey. Other workers leave it undefined (heartbeat liveness is enough).
-	health?: 'fresh' | 'behind' | 'stale';
+	// 'idle' → grey (nothing to ingest: no device has Statistics on). Other workers leave it undefined (heartbeat liveness is enough).
+	health?: 'fresh' | 'behind' | 'idle';
 }
 
 export async function workerStatus(): Promise<WorkerStatus[]> {
@@ -37,7 +37,7 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 
 	// The fuposta (h3) ingestor heartbeats km_workers for LIVENESS (last_seen / alive).
 	// Its output can legitimately trail the live edge during a backfill, so overlay that
-	// data-lag as a SEPARATE `health` axis (green/orange/grey) — "behind" must never read
+	// data-lag as a SEPARATE `health` axis (green/orange/grey; undefined if it cannot be read) — "behind" must never read
 	// as "last seen". If no heartbeat exists (ingestor down) synthesise a row whose
 	// liveness is unknown (alive=false) but still surface the data-lag.
 	const fup = workerOf(workers, 'fuposta');
@@ -72,11 +72,11 @@ const H3_FRONT_SQL = `(SELECT max(c.last_fixtime) FROM system_cursors c WHERE c.
 // against the newest pruned bead of the devices it ingests (h3 on, not disabled: its source). Not against
 // km_devices.last_fixtime: that is Traccar's lastUpdate, the last contact, which can be
 // later than any fix. fresh = within limitS of that target (stageLag: the ingestor's own
-// runs); behind = lagging; stale = no enabled devices or no h3 output. The newest processed
+// runs); behind = lagging, or devices on but no h3 output yet; idle = no enabled devices. The newest processed
 // fix comes from H3_FRONT_SQL. Returned as a `health` axis to overlay on the ingestor's
 // km_workers heartbeat — liveness is the heartbeat's job, not this.
-async function fupostaDataLag(limitS: number | null): Promise<{
-	health: 'fresh' | 'behind' | 'stale';
+export async function fupostaDataLag(limitS: number | null): Promise<{
+	health: 'fresh' | 'behind' | 'idle' | undefined;
 	detail: Record<string, unknown>;
 }> {
 	try {
@@ -90,9 +90,11 @@ async function fupostaDataLag(limitS: number | null): Promise<{
 		const h3Front = r.rows[0]?.h3_front != null ? parseFloat(r.rows[0].h3_front) : null;
 		const target = r.rows[0]?.target != null ? parseFloat(r.rows[0].target) : null;
 		const enabled = parseInt(r.rows[0]?.n ?? '0');
-		let health: 'fresh' | 'behind' | 'stale';
-		if (enabled === 0 || h3Front == null) {
-			health = 'stale';
+		let health: 'fresh' | 'behind' | 'idle';
+		if (enabled === 0) {
+			health = 'idle';
+		} else if (h3Front == null) {
+			health = 'behind';
 		} else if (target != null && target - h3Front <= (limitS ?? 0)) {
 			health = 'fresh';
 		} else {
@@ -110,7 +112,7 @@ async function fupostaDataLag(limitS: number | null): Promise<{
 		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { health: 'stale', detail: { source: 'derived · h3 ingest cursors' } };
+		return { health: undefined, detail: { source: 'derived · h3 ingest cursors' } };
 	}
 }
 

@@ -12,7 +12,7 @@ export interface FlowWorker {
 	version: string;
 	ageS: number;
 	alive: boolean;
-	health?: 'fresh' | 'behind' | 'stale';
+	health?: 'fresh' | 'behind' | 'idle';
 	detail: Record<string, unknown>;
 }
 export interface FlowTable {
@@ -167,9 +167,10 @@ interface Verdict {
  * A worker in a word. It reports at every run, so the age of its last report
  * tells: delayed once a run is overdue, not responding once the server gives it up.
  */
-function schedule(w: FlowWorker | null, switchedOff = false): Verdict {
+function schedule(w: FlowWorker | null, switchedOff = false, idleWord?: string): Verdict {
 	if (!w) return { state: 'off', word: 'not started', overdue: false };
 	if (!w.alive) return { state: 'off', word: 'not responding', overdue: true };
+	if (idleWord) return { state: 'off', word: idleWord, overdue: false };
 	if (switchedOff) return { state: 'warn', word: 'switched off', overdue: false };
 	const t = Number(w.detail.tick_s);
 	return Number.isFinite(t) && t > 0 && w.ageS > 2 * t
@@ -186,6 +187,8 @@ interface Stage {
 	unit: string;
 	rate: number | null;
 	switchedOff?: boolean;
+	/** Alive but with nothing to do: grey, with this word. */
+	idleWord?: string;
 	history: FlowRow | null;
 	remaining: FlowRow;
 	devices: number;
@@ -280,7 +283,7 @@ function station(s: Stage): FlowStation {
 	const job = s.worker?.detail.current_job;
 	const busy = job !== null && job !== undefined && job !== '';
 	const t = Number(s.worker?.detail.tick_s);
-	const { state, word, overdue } = schedule(s.worker, s.switchedOff);
+	const { state, word, overdue } = schedule(s.worker, s.switchedOff, s.idleWord);
 	return {
 		state,
 		word,
@@ -417,6 +420,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
 			lag: h3Lag,
+			idleWord: noH3 ? 'Statistics off' : undefined,
 			history: remakingRow(status.h3, drainRate(samples)),
 			remaining:
 				d.h3Behind > 0

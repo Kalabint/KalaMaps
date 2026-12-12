@@ -212,6 +212,22 @@ describe('buildFlow', () => {
 		expect(row(flow[3].rows, 'Remaining')).toBe('1 device');
 	});
 
+	it('shows the H3 ingestor grey with "Statistics off" while no device has Statistics on', () => {
+		const w = status.workers;
+		const off = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 0 } }, []);
+		expect(off[3]).toMatchObject({ state: 'off', word: 'Statistics off' });
+		const dead = buildFlow(
+			{
+				...status,
+				workers: [w[0], w[1], { ...w[2], alive: false }],
+				devices: { ...status.devices, h3Enabled: 0 }
+			},
+			[]
+		);
+		expect(dead[3]).toMatchObject({ state: 'off', word: 'not responding' });
+		expect(buildFlow(status, [])[3]).toMatchObject({ state: 'ok', word: 'on schedule' });
+	});
+
 	it('shows a pruner switched off, a running job, and a worker delayed, silent or missing', () => {
 		const w = status.workers;
 		const paused = buildFlow(
