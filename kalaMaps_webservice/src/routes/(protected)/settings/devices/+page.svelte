@@ -247,7 +247,7 @@
 	</div>
 	<p class="ch-sub">
 		Which devices KalaMaps loads, how much of their history, and whether they take part in the
-		traffic statistics. Names come from Traccar.
+		traffic statistics. Names come from Traccar; a phone's name is set under Connections.
 		<span class="internal"
 			>A locked gate is admin-only: users can move it in neither direction. Switching a gate off
 			purges that device's data for it. Workers honour the policy at run start (snapshot rule).</span
@@ -382,15 +382,25 @@
 							<tr>
 								<td
 									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
-									>{#if d.uniqueId}<span class="dev-uid" title="Identifier in Traccar"
-											>{d.uniqueId}</span
-										>{/if}<a
-										class="dev-load"
-										href={`/settings/services/loader?fetch=${d.id}#fetch`}
-										title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
-										aria-label={`Load a period again for ${d.name}`}
-										><span class="material-icons">history</span></a
-									>{#if data.isAdmin && d.dismissable}<button
+									>{#if d.uniqueId}<span
+											class="dev-uid"
+											title={d.source === 'traccar'
+												? 'Identifier in Traccar'
+												: d.source === 'osmand'
+													? 'Identifier the phone sends'
+													: 'Identifier'}>{d.uniqueId}</span
+										>{/if}{#if d.source === 'traccar'}<a
+											class="dev-load"
+											href={`/settings/services/loader?fetch=${d.id}#fetch`}
+											title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
+											aria-label={`Load a period again for ${d.name}`}
+											><span class="material-icons">history</span></a
+										>{:else if d.source === 'osmand' && data.isAdmin}<a
+											class="dev-load dev-edit"
+											href={`/settings/connections?edit=${d.id}#phone`}
+											title="Edit name and identifier"
+											aria-label={`Edit ${d.name}`}><span class="material-icons">edit</span></a
+										>{/if}{#if data.isAdmin && d.dismissable}<button
 											type="button"
 											class="dev-dismiss"
 											disabled={busy}

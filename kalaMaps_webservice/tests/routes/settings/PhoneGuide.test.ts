@@ -286,6 +286,19 @@ describe('PhoneGuide: editing a phone', () => {
 		expect(onedited).toHaveBeenCalledOnce();
 	});
 
+	it('startEditId (?edit=<id>) opens the matching phone Edit card at once', () => {
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES, startEditId: 2 });
+		expect((r.getByTestId('phone-name') as HTMLInputElement).value).toBe('Stranger');
+		expect((r.getByTestId('phone-uid') as HTMLInputElement).value).toBe('zz9');
+		expect(r.getByTestId('phone-save')).toBeInTheDocument();
+		expect(document.activeElement).toBe(r.getByTestId('phone-name'));
+	});
+
+	it('an unknown ?edit id opens nothing', () => {
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES, startEditId: 99 });
+		expect(r.queryByTestId('phone-save')).toBeNull();
+	});
+
 	it('shows a 409 on the identifier field and stays open', async () => {
 		vi.stubGlobal(
 			'fetch',

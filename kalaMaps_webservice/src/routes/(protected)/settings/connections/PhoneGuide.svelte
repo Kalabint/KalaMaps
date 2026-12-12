@@ -27,6 +27,7 @@
 		phones = [],
 		qrParams = DEFAULT_QR_PARAMS,
 		startAdding = false,
+		startEditId = null,
 		onadded,
 		onedited
 	}: {
@@ -37,6 +38,8 @@
 		qrParams?: QrParams;
 		/** Open the add panel at once (?guide=phone). */
 		startAdding?: boolean;
+		/** Open this phone's Edit card at once (?edit=<device id>, from the Devices page). */
+		startEditId?: number | null;
 		/** After a phone is added: reload the page data, so the list shows it. */
 		onadded?: () => void;
 		/** After a phone's name or identifier is saved: reload the page data. */
@@ -52,14 +55,29 @@
 		| { kind: 'edit'; serverId: string; id: number; name: string; uniqueId: string }
 		| { kind: 'setup'; name: string; uniqueId: string; renamed?: boolean }
 		| null;
-	let panel = $state<Panel>(untrack(() => (startAdding ? { kind: 'add' } : null)));
+	const editStart = untrack(() => phones.find((p) => p.id === startEditId));
+	let panel = $state<Panel>(
+		untrack(() =>
+			editStart
+				? {
+						kind: 'edit',
+						serverId: editStart.serverId,
+						id: editStart.id,
+						name: editStart.name,
+						uniqueId: editStart.uniqueId ?? ''
+					}
+				: startAdding
+					? { kind: 'add' }
+					: null
+		)
+	);
 	let showQr = $state(false);
 	// Saved here, so a save shows in the open QR at once.
 	let params = $state<QrParams>(untrack(() => qrParams));
 
 	// The add form. The id is generated in the browser (crypto), never during SSR.
-	let name = $state('');
-	let uniqueId = $state('');
+	let name = $state(editStart?.name ?? '');
+	let uniqueId = $state(editStart?.uniqueId ?? '');
 	let adding = $state(false);
 	let addError = $state('');
 	let nameError = $state('');
@@ -95,6 +113,7 @@
 		showQr = true;
 	}
 	onMount(() => {
+		if (panel?.kind === 'edit') nameInput?.focus({ preventScroll: true });
 		if (panel?.kind !== 'add') return;
 		if (!uniqueId) uniqueId = generatePhoneId();
 		nameInput?.focus({ preventScroll: true }); // the page scrolls to the block itself
