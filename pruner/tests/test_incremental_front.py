@@ -1,6 +1,6 @@
 """Unit tests for pruner.process_device_incremental — the front decision table.
 
-Pins the earlier fixes plus the data-axis holdback so none regress:
+Pins the 2026-07-09 fixes plus the 2026-07-20 data-axis holdback so none regress:
 
   - despiked None            -> NO-OP (no band, no state write). "No cap" here let a
                                 rebuild-race first-touch commit an empty band at the
@@ -32,6 +32,7 @@ monkeypatched (plain module functions); calls are recorded for assertion.
 
 import os
 import sys
+from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -110,7 +111,7 @@ def test_advancing_despiked_holds_back_horizon_of_data(monkeypatch):
 
 
 def test_idle_escape_commits_the_final_tail(monkeypatch):
-    dead = HORIZON - 400 * 86400
+    dead = HORIZON - 400 * 86400 + 0.123456  # a fixtime with microseconds
     state = {
         "last_fixtime": dead - HOLD,  # armed at the held ceiling
         "despiked_seen": dead,
@@ -119,8 +120,60 @@ def test_idle_escape_commits_the_final_tail(monkeypatch):
     (kept, behind, ceiling), calls = _run(monkeypatch, despiked=dead, state=state)
     assert kept == 5
     assert behind is False
-    assert ceiling == dead
-    assert calls["prune_band"] == [(dead - HOLD, dead)]
+    assert calls["prune_band"] == [(dead - HOLD, ceiling)]
+    # despiked is the newest row's fixtime; the band is half-open (fixtime < commit_end), so
+    # it must end one microsecond past that row: the row is in, nothing newer can be
+    newest, end = pruner._ts(dead), pruner._ts(ceiling)
+    assert end - newest == timedelta(microseconds=1)
+    assert calls["save_state"][0][0] == ceiling
+
+
+class _RecKm:
+    """Accepts prune_band's DELETE; the INSERT goes through execute_values (captured)."""
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        pass
+
+    def commit(self):
+        pass
+
+
+def test_idle_escape_band_commits_the_newest_row(monkeypatch):
+    # The stream ends on a keepalive bead: parked, a fix every 600 s, the bead on the last one
+    # (a keepalive bead was committed only once a much later fix
+    # arrived). The idle band must write that bead now.
+    t0 = 1_765_499_000.25
+    rows = []
+    for i in range(8):
+        t = t0 + 600 * i
+        rows.append((i + 1, t, 8.0, 47.0, pruner._ts(t), 0.0, 0.0, 500.0, 5.0, "{}"))
+    despiked = rows[-1][1]
+    state = {
+        "last_fixtime": despiked - HOLD,
+        "despiked_seen": despiked,
+        "despiked_seen_at": NOW - pruner.IDLE_S,
+    }
+    ceiling, _seen, _seen_at = pruner.commit_ceiling(despiked, state, NOW)
+    got = {}
+    monkeypatch.setattr(pruner, "_fetch_rows", lambda km, s, d, a, b: [r for r in rows if r[1] < b])
+    monkeypatch.setattr(pruner, "_has_notes", lambda km: False)
+    monkeypatch.setattr(
+        pruner.psycopg2.extras, "execute_values", lambda cur, sql, v, **kw: got.update(rows=v)
+    )
+    finest = [{"log2_m": 3, "distance_m": 8, "time_min": 64}]
+    n, _max_id, _end = pruner.prune_band(_RecKm(), "srv", 1, despiked - HOLD, ceiling, finest)
+    # stored row: (server, id, dev, fixtime, lon, lat, speed, course, alt, acc, attrs, d_log2,
+    # t_log2, ...); a t_log2 marks a bead
+    assert n == 1 and [(r[1], r[12]) for r in got["rows"]] == [(8, 3)]
 
 
 def test_holdback_noop_before_idle_does_not_write(monkeypatch):

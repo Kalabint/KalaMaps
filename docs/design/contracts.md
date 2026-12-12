@@ -211,9 +211,13 @@ Worker protocol (every loop tick):
    `cancel_requested` stop cleanly and set `cancelled`. No kill semantics.
 4. **Terminal guarantee**: a success terminal (`done`: the fuposta ingestor
    writes `succeeded`) or `failed` (+`finished_at`) is always written
-   (try/finally). A job stuck in `running` with a stale worker heartbeat is
-   surfaced by the UI as orphaned; re-queue is a human decision, no
-   auto-retry in v1.
+   (try/finally); the pruner writes it on a fresh connection when the job
+   lost its own. The UI does not detect orphans: a job left `running` by a
+   dead worker is cleaned up by its service. The loader requeues an orphaned
+   `loader.fetch` at startup (a fetch is idempotent). The pruner marks its
+   own `failed` (`abandoned: worker restarted or lost its connection`) at
+   startup and between jobs, never requeued: re-queue is a human decision,
+   and an unattended second `pruner.rebuild` would wipe the archive again.
 
 Workers may enqueue jobs themselves (`requested_by = NULL`); that is the
 demand path between services.
@@ -539,6 +543,10 @@ Every tick (`pruner.tick_seconds`, default 60):
    `km_pruner_state`, not an id cursor) up to the commit ceiling, `min(now() −
    300 s, despiked − 300 s of data)` (decision horizon; the undecided tail
    waits for the next tick), run two-state machine → both LOD chains, write.
+   Idle escape: once `despiked` has not moved for `KM_PRUNER_IDLE_S` (900 s)
+   the stream has ended and the ceiling is the newest clean row itself,
+   included (one microsecond past its fixtime, the band being half-open); new
+   data re-opens the last 300 s below the front.
    After the band the device's archive check runs (`verify_archive`).
    (Despike is upstream in the loader; the pruner reads `is_spike = false` and
    runs no despike pre-pass, see the despike note above.)
@@ -563,7 +571,11 @@ window, where late uploads land, is checked every 10 min
 (`KM_PRUNER_VERIFY_RECENT_S`); the whole archive, oldest first in 14-day
 windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`). A gap whose rows the cache
 has already dropped is left alone; late rows into a gap that lost some of its
-rows are caught by the id sum. A completed pass also tells the
+rows are caught by the id sum. While the loader is still sweeping rows in
+below the archive's newest bead (`backfill_at < last_fixtime`, a Traccar
+device whose coverage was widened and is swept again from its floor), both
+checks wait: a gap at the sweep front holds only part of its rows, and
+re-pruning it would rewrite the archive from them. A completed pass also tells the
 loader what is archived (`verified_to`, `verified_since`), which gates its
 deletion. A `pruner.rebuild` still rebuilds a device deterministically.
 
