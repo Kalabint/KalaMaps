@@ -164,7 +164,9 @@
 <div class="settings-content">
 	<div class="ch">
 		<h3>System</h3>
-		<span class="build" title="The git commit this container was built from">{data.build}</span>
+		<span class="build" title="The KalaMaps version this container was built as"
+			>KalaMaps {data.build}</span
+		>
 	</div>
 	<p class="ch-sub">
 		{#if data.isAdmin}The state of the background workers and the database, and general settings.{:else}The
