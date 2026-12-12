@@ -34,6 +34,23 @@ export interface SettingsNavInput {
 
 const SERVICES = ['loader', 'pruner', 'fuposta'] as const;
 
+/** What the user reads for each service; the key stays the internal name (URLs, workers, jobs). */
+export const SERVICE_LABELS: Record<(typeof SERVICES)[number], string> = {
+	loader: 'Loader',
+	pruner: 'Pruner',
+	fuposta: 'H3 ingestor'
+};
+
+/** A service's display label; an unknown key shows as given. */
+export function serviceLabel(svc: string): string {
+	return (SERVICE_LABELS as Record<string, string>)[svc] ?? svc;
+}
+
+/** A worker's display name: the fuposta workers (fuposta, fuposta-ingestor) read as the H3 ingestor. */
+export function workerLabel(name: string): string {
+	return name === 'fuposta' || name.startsWith('fuposta-') ? SERVICE_LABELS.fuposta : name;
+}
+
 export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
 	// Devices and Preferences (the viewer's own UI settings) are everyone's.
@@ -58,7 +75,7 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 		icon: 'storage',
 		items: SERVICES.map((svc) => ({
 			href: `/settings/services/${svc}`,
-			label: svc.charAt(0).toUpperCase() + svc.slice(1),
+			label: SERVICE_LABELS[svc],
 			worker: svc
 		}))
 	});

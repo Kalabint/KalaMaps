@@ -13,6 +13,7 @@
 		type PipelineStatus
 	} from '$lib/utils/pipelineFlow';
 	import { technicalRows } from '$lib/utils/workerDetail';
+	import { workerLabel } from '$lib/settingsNav';
 
 	export let current: FlowService | null = null;
 	/** Station titles link to their pages (administrators). */
@@ -103,7 +104,7 @@
 			<div class="foot internal">
 				{#each technical as w (w.name)}
 					<span>
-						{w.name}:
+						{workerLabel(w.name)}:
 						{#each w.rows as r, i (r.key)}{i ? ', ' : ''}{r.key} {r.value}{/each}
 					</span>
 				{/each}

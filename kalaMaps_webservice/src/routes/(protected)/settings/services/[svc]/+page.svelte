@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
+	import { serviceLabel } from '$lib/settingsNav';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService, PipelineStatus } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
@@ -213,7 +214,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
+			'The H3 ingestor container runs the continuous ingest plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
 	};
 
 	const KIND_DESC: Record<string, string> = {
@@ -230,13 +231,13 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Services · {data.svc}</title>
+	<title>KalaMaps - Services · {serviceLabel(data.svc)}</title>
 </svelte:head>
 
 <div class="settings-content">
 	<div class="ch">
 		<h3>
-			Services <span class="dim">· {data.svc.charAt(0).toUpperCase() + data.svc.slice(1)}</span>
+			Services <span class="dim">· {serviceLabel(data.svc)}</span>
 		</h3>
 	</div>
 	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
@@ -494,9 +495,9 @@
 			<div class="notice">
 				<span class="material-icons">autorenew</span>
 				<span>
-					fuposta runs itself — it refreshes its materialized views on the ingestor's own internal
-					timer and reconciles device opt-outs on its devscan. A device that leaves the statistics
-					queues the full rebuild by itself; the same rebuild can be queued above.
+					The H3 ingestor runs itself — it refreshes its materialized views on the ingestor's own
+					internal timer and reconciles device opt-outs on its devscan. A device that leaves the
+					statistics queues the full rebuild by itself; the same rebuild can be queued above.
 				</span>
 			</div>
 		</div>

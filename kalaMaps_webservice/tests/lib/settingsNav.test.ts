@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildSettingsNav } from '$lib/settingsNav';
+import { buildSettingsNav, serviceLabel, workerLabel } from '$lib/settingsNav';
 
 describe('buildSettingsNav', () => {
 	it('lists System first in the main group, for admins and others', () => {
@@ -8,5 +8,33 @@ describe('buildSettingsNav', () => {
 			expect(labels[0]).toBe('System');
 			expect(labels[1]).toBe('Devices');
 		}
+	});
+
+	it('labels the Services group Loader, Pruner and H3 ingestor, keeping the fuposta URL', () => {
+		const services = buildSettingsNav({ isAdmin: true }).find((g) => g.label === 'Services')!;
+		expect(services.items.map((i) => [i.label, i.href, i.worker])).toEqual([
+			['Loader', '/settings/services/loader', 'loader'],
+			['Pruner', '/settings/services/pruner', 'pruner'],
+			['H3 ingestor', '/settings/services/fuposta', 'fuposta']
+		]);
+	});
+
+	it('has no Services group for non-admins', () => {
+		expect(buildSettingsNav({ isAdmin: false }).some((g) => g.label === 'Services')).toBe(false);
+	});
+});
+
+describe('serviceLabel / workerLabel', () => {
+	it('gives the service page header text', () => {
+		expect(serviceLabel('loader')).toBe('Loader');
+		expect(serviceLabel('pruner')).toBe('Pruner');
+		expect(serviceLabel('fuposta')).toBe('H3 ingestor');
+	});
+
+	it('maps the fuposta workers only', () => {
+		expect(workerLabel('fuposta')).toBe('H3 ingestor');
+		expect(workerLabel('fuposta-ingestor')).toBe('H3 ingestor');
+		expect(workerLabel('loader')).toBe('loader');
+		expect(workerLabel('pruner')).toBe('pruner');
 	});
 });
