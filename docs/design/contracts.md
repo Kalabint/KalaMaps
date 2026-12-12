@@ -582,7 +582,11 @@ deletion. A `pruner.rebuild` still rebuilds a device deterministically.
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
 `settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's
 `DespikeConfig` thresholds) are **code, not settings**, validated on recorded data;
-changing them silently would desynchronize archive eras. The runtime-tunable surface is `km_tiers` plus the
+changing them silently would desynchronize archive eras. Era
+marker: the settle test's window now starts at the newest fix at
+or before `settle_sec` back (it used to drop every fix older, so only a fix
+exactly 60 s back could settle); rows pruned before that date and not rebuilt
+come from the old test. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
 mixed-era rule and needs `pruner.rebuild` for uniform output.
 
