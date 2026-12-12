@@ -267,21 +267,22 @@ describe('Newest lag', () => {
 		)
 	});
 
-	it('judges by the limit the workers report, and says why', () => {
-		// input cache newest 11:59; limit 3840 + 300 + 2 x 60 = 4260 s = 71 min
-		const onTime = buildFlow(withLimits('2026-05-10T10:50:00Z'), []);
-		const r = onTime[2].rows.find((x) => x.label === 'Newest')!;
+	it('judges the pruner on the work processed, not the age of its newest kept point', () => {
+		// a parked device: newest kept point 2 h 29 min behind the cache, but processed to its front
+		const parked = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
+		const r = parked[2].rows.find((x) => x.label === 'Newest')!;
 		expect(r.tone).toBeUndefined();
-		expect(r.value).toMatch(/, on time$/);
-		expect(r.title).toBe(
-			'On time up to 71 min behind the input cache: a point is kept at least every 64 min, 5 min after the fix at the earliest, by a run every 60 s.'
+		expect(r.value).toMatch(/ ago$/);
+		expect(r.title).toContain('a device standing still keeps one only every 64 min');
+		expect(r.title).toContain('more than 7 min');
+		// a device whose processed front lags the loader's
+		const lagging = buildFlow(
+			{ ...withLimits('2026-05-10T11:58:00Z'), devices: { ...status.devices, prunerDone: 3 } },
+			[]
 		);
-		const late = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
-		const l = late[2].rows.find((x) => x.label === 'Newest')!;
+		const l = lagging[2].rows.find((x) => x.label === 'Newest')!;
 		expect(l.tone).toBe('warn');
-		expect(l.value).toMatch(/, 2 h 29 min behind$/);
-		const far = buildFlow(withLimits('2026-03-11T11:59:00Z'), []);
-		expect(far[2].rows.find((x) => x.label === 'Newest')!.value).toMatch(/, 60 d behind$/);
+		expect(l.value).toMatch(/ ago, 1 device behind$/);
 	});
 
 	it('has no limit when the workers do not report one', () => {

@@ -102,6 +102,61 @@ describe('deviceProgress: pruned', () => {
 	});
 });
 
+describe('deviceProgress: raw positions missing', () => {
+	const RAW_MIN = TARGET - 2 * H;
+
+	it('leaves an intact device unchanged', () => {
+		const d = progress({ raw_min: FLOOR + 1, pruned_below_raw: false });
+		expect(d.loaderDone).toBe(true);
+		expect(d.loadedFrac).toBe(1);
+	});
+
+	it('is not loaded where the archive reaches below the oldest raw row', () => {
+		const d = progress({ raw_min: RAW_MIN, pruned_below_raw: true });
+		expect(d.loaderDone).toBe(false);
+		expect(d.prunerDone).toBe(false);
+		expect(d.loadedFrac).toBeCloseTo((TARGET - RAW_MIN) / (TARGET - FLOOR), 10);
+	});
+
+	it('applies to a whole-history device, measured from raw_min', () => {
+		const d = progress({
+			coverage_window: null,
+			earliest: TARGET - 730 * DAY,
+			raw_min: TARGET - 20 * 60,
+			pruned_below_raw: true
+		});
+		expect(d.loaderDone).toBe(false);
+		expect(d.loadedFrac).toBeCloseTo((20 * 60) / (730 * DAY), 10);
+	});
+
+	it('leaves a pushed device as it was', () => {
+		const d = progress({
+			source: 'osmand',
+			loader_front: null,
+			coverage_window: null,
+			push_earliest: FLOOR,
+			pruner_seen: TARGET,
+			raw_min: null,
+			pruned_below_raw: false
+		});
+		expect([d.loaderDone, d.loadedFrac]).toEqual([true, 1]);
+	});
+});
+
+describe('deviceProgress: parked device and the pruner front', () => {
+	it('is pruned when processed to its front, however old its newest kept row', () => {
+		// parked 3 h: the newest kept row is old, the pruner has seen every fix
+		const seen = TARGET - 3 * H;
+		const d = progress({ pruner_front: seen - 2 * H, pruner_seen: seen, unpruned: false });
+		expect(d.prunerDone).toBe(true);
+	});
+
+	it('is behind when the processed front lags with fixes waiting', () => {
+		const d = progress({ pruner_front: TARGET - 3 * H, pruner_seen: TARGET - 3 * H, unpruned: true });
+		expect(d.prunerDone).toBe(false);
+	});
+});
+
 describe('deviceProgress: pushed devices', () => {
 	const pushed = {
 		source: 'osmand',

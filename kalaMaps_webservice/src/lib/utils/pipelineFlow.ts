@@ -5,7 +5,7 @@
  * sampled from it.
  */
 import { ago, agoSeconds } from '$lib/utils/settingsPage';
-import { h3LagS, prunerKeptLagS, reported, workerOf } from '$lib/utils/stageLag';
+import { h3LagS, prunerLagS, reported, workerOf } from '$lib/utils/stageLag';
 
 export interface FlowWorker {
 	name: string;
@@ -194,7 +194,13 @@ interface Stage {
 	devices: number;
 	detail?: string;
 	/** How far behind the stage before it this one's newest may be, and why. */
-	lag?: { from: FlowTable | null; limitS: number; why: string } | null;
+	lag?: {
+		from: FlowTable | null;
+		limitS: number;
+		why: string;
+		/** Judged on the work done, not the age: devices whose processing lags their input. */
+		behindDevices?: number;
+	} | null;
 	feeds: string | null;
 }
 
@@ -265,6 +271,16 @@ function remakingRow(h3: PipelineStatus['h3'], rate: number | null): FlowRow | n
 function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
 	const own = table?.latestFixtime ?? null;
 	const row: FlowRow = { label: 'Newest', value: ago(own) };
+	if (lag?.behindDevices !== undefined) {
+		// The newest kept point of a parked device legitimately trails its newest fix, so
+		// the age says nothing about lag; the devices whose processing trails do.
+		row.title = lag.why;
+		if (lag.behindDevices > 0) {
+			row.value = `${ago(own)}, ${devices(lag.behindDevices)} behind`;
+			row.tone = 'warn';
+		}
+		return row;
+	}
 	const up = lag?.from?.latestFixtime ?? null;
 	if (!lag || !own || !up) return row;
 	const behind = (Date.parse(up) - Date.parse(own)) / 1000;
@@ -355,17 +371,22 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 	const switchedOff = pruner?.alive === true && pruner.detail.enabled === false;
 
 	// How far each stage may lag the one before it, from what the workers report (stageLag).
-	const pLimit = prunerKeptLagS(pruner);
+	// The pruner is judged on the work it has processed (km_pruner_state front against the
+	// loader's), not on its newest kept point: a parked device keeps one only every keepalive.
+	// prunerDone implies loaderDone, so the gap is the loaded devices the pruner trails.
+	const pLimit = prunerLagS(pruner);
 	const prunerLag =
 		pLimit !== null
 			? {
 					from: table('km_positions'),
 					limitS: pLimit,
+					behindDevices: Math.max(d.loaderDone - d.prunerDone, 0),
 					why:
-						`On time up to ${span(pLimit)} behind the input cache: a point is kept at ` +
-						`least every ${span(reported(pruner, 'keepalive_s')!)}, ` +
-						`${span(reported(pruner, 'holdback_s')!)} after the fix at the earliest, ` +
-						`by a run every ${span(reported(pruner, 'tick_s')!)}.`
+						`Newest kept point: a device standing still keeps one only every ` +
+						`${span(reported(pruner, 'keepalive_s') ?? 0)}, so its age is not lag. Behind is a ` +
+						`device whose processed fixes trail the loader's by more than ` +
+						`${span(pLimit)} (hold-back ${span(reported(pruner, 'holdback_s')!)}, ` +
+						`a run every ${span(reported(pruner, 'tick_s')!)}).`
 				}
 			: null;
 	// Only while every device with data takes part: otherwise the newest pruned point can
