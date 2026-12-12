@@ -2,8 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 
 // deviceProgress is pure; the DB edge is mocked only so the module loads.
 const kmQuery = vi.hoisted(() => vi.fn());
-const getEffectiveSetting = vi.hoisted(() => vi.fn());
-vi.mock('$lib/server/settings', () => ({ getEffectiveSetting }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery }));
 
 import { deviceProgress, fupostaDataLag, phoneHealth, retentionCutoff, backfillProgress } from '$lib/server/status';
@@ -269,27 +267,38 @@ describe('fupostaDataLag: health', () => {
 describe('loader retention and the missing-raw probe', () => {
 	const NOW = Date.UTC(2026, 11, 12);
 
-	it('lifts the probe floor to the retention cutoff only while the cap is on', () => {
-		expect(retentionCutoff(true, 365, NOW)).toBe('2025-12-12T00:00:00.000');
-		expect(retentionCutoff(false, 365, NOW)).toBeNull();
-		expect(retentionCutoff(true, 'x', NOW)).toBeNull();
+	it('lifts the probe floor to the cutoff the loader reports, none while the cap is off', () => {
+		expect(retentionCutoff(365, NOW)).toBe('2025-12-12T00:00:00.000');
+		expect(retentionCutoff('30', NOW)).toBe('2026-11-12T00:00:00.000');
+		expect(retentionCutoff(null, NOW)).toBeNull();
+		expect(retentionCutoff(undefined, NOW)).toBeNull();
+		expect(retentionCutoff(0, NOW)).toBeNull();
 	});
 
 	it('passes the cutoff to the probe query, and null with retention off', async () => {
-		kmQuery.mockReset();
-		const settings = (on: boolean) =>
-			getEffectiveSetting.mockImplementation(async (k: string) =>
-				k === 'loader.retention_enabled' ? on : 365
-			);
-		kmQuery.mockResolvedValue({ rows: [] });
-		settings(true);
-		await backfillProgress();
-		const sql = String(kmQuery.mock.calls[0][0]);
-		expect(sql).toContain('g.fixtime >= greatest($2::timestamp');
-		expect(kmQuery.mock.calls[0][1][1]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+$/);
-		kmQuery.mockClear();
-		settings(false);
-		await backfillProgress();
-		expect(kmQuery.mock.calls[0][1][1]).toBeNull();
+		const run = async (retention_days: unknown) => {
+			kmQuery.mockReset();
+			kmQuery
+				.mockResolvedValueOnce({
+					rows: [{ name: 'loader', detail: { tick_s: 60, retention_days } }]
+				})
+				.mockResolvedValueOnce({ rows: [] });
+			await backfillProgress();
+			return kmQuery.mock.calls[1];
+		};
+		const on = await run(365);
+		expect(String(on[0])).toContain('g.fixtime >= greatest($2::timestamp');
+		expect(String(on[0])).toContain('a.fixtime >= coalesce(greatest($2::timestamp');
+		expect(on[1][1]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+$/);
+		expect((await run(null))[1][1]).toBeNull();
+	});
+});
+
+describe('deviceProgress: pruned never above loaded', () => {
+	it('caps the pruned fraction at the loaded one while raw is missing', () => {
+		const d = progress({ raw_min: TARGET - 2 * H, pruned_below_raw: true, pruner_front: TARGET - 60 });
+		expect(d.loaderDone).toBe(false);
+		expect(d.prunedFrac).toBeLessThanOrEqual(d.loadedFrac);
+		expect(d.prunedFrac).toBeGreaterThan(0);
 	});
 });

@@ -4,7 +4,6 @@ import { logger } from '$lib/logger';
 import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 import { h3LagS, stageLags, workerOf, type StageLags } from '$lib/utils/stageLag';
 import { DEVICE_POLL_S } from '$lib/server/devicePoller';
-import { getEffectiveSetting } from '$lib/server/settings';
 
 export interface WorkerStatus {
 	name: string;
@@ -290,13 +289,14 @@ export interface BackfillProgress {
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
 /**
- * Where the loader's opt-in retention cuts raw (loader.py retention): rows older than
+ * Where the loader's opt-in retention cuts raw (loader.py retention): rows older than its
  * retention_days are deleted while km_pruned keeps them, so raw missing below it is by design.
- * Null while the cap is off. As a naive UTC timestamp string, like km_positions.fixtime.
+ * The loader publishes retention_days in its heartbeat (null while the cap is off), so its
+ * env fallback is not re-derived here. A naive UTC timestamp string, like km_positions.fixtime.
  */
-export function retentionCutoff(enabled: unknown, days: unknown, now = Date.now()): string | null {
-	const d = Number(days);
-	if (enabled !== true || !Number.isFinite(d) || d <= 0) return null;
+export function retentionCutoff(days: unknown, now = Date.now()): string | null {
+	const d = days == null || days === '' ? NaN : Number(days);
+	if (!Number.isFinite(d) || d <= 0) return null;
 	return new Date(now - d * 86400_000).toISOString().replace('Z', '');
 }
 
@@ -320,11 +320,12 @@ export async function backfillProgress(
 	let r;
 	let lags: StageLags;
 	try {
-		const cutoff = retentionCutoff(
-			await getEffectiveSetting('loader.retention_enabled'),
-			await getEffectiveSetting('loader.retention_days')
+		const workers = await kmQuery<{ name: string; detail: Record<string, unknown> }>(
+			`SELECT name, detail FROM km_workers`
 		);
-		[r, lags] = await Promise.all([
+		lags = stageLags(workers.rows, DEVICE_POLL_S);
+		const cutoff = retentionCutoff(workerOf(workers.rows, 'loader')?.detail.retention_days);
+		[r] = await Promise.all([
 			kmQuery(
 				`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
 		        d.h3_enabled, d.source,
@@ -397,6 +398,10 @@ export async function backfillProgress(
 		   SELECT CASE WHEN d.source = 'traccar' THEN
 		     (SELECT a.fixtime FROM km_positions a
 		       WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		         AND a.fixtime >= coalesce(greatest($2::timestamp,
+		               CASE WHEN d.coverage_window IS NOT NULL
+		               THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
+		               ELSE ls.earliest_fixtime END), '-infinity')
 		       ORDER BY a.fixtime LIMIT 1) END AS raw_min
 		 ) raw ON true
 		 LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
@@ -404,10 +409,7 @@ export async function backfillProgress(
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
 				[deviceIds, cutoff]
-			),
-			kmQuery<{ name: string; detail: Record<string, unknown> }>(
-				`SELECT name, detail FROM km_workers`
-			).then((w) => stageLags(w.rows, DEVICE_POLL_S))
+			)
 		]);
 	} catch (err) {
 		// 42P01 undefined_table: fresh volume, the pruner/fuposta bootstraps haven't
@@ -493,7 +495,12 @@ export function deviceProgress(row: Record<string, any>, lags: StageLags): Devic
 			: rawMissing
 				? clamp((Math.min(loaderFront!, target!) - rawMin!) / span)
 				: clamp((loaderFront! - floor!) / span);
-	const prunedFrac = hasData ? (prunerDone ? 1 : clamp((prunerFront! - floor!) / span)) : 0;
+	// never above loaded: with raw missing, loaded counts from raw_min, pruned from the floor
+	const prunedFrac = hasData
+		? prunerDone
+			? 1
+			: Math.min(loadedFrac, clamp((prunerFront! - floor!) / span))
+		: 0;
 	// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
 	// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
 	// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
