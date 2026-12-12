@@ -337,12 +337,20 @@ def test_retention_never_touches_grow_floor(monkeypatch):
     assert not any("grow_floor" in sql for sql, _ in km.executed)
 
 
-class HealKm:
-    """Applies HEAL_GROW_FLOOR_SQL's semantics to {dev: (grow_floor, raw_min, pruned_fixtimes)}."""
+NOW = T(2026, 12, 12)
+WINDOW = timedelta(days=30)
 
-    def __init__(self, devs):
+
+class HealKm:
+    """Applies HEAL_GROW_FLOOR_SQL's semantics to
+    {dev: (grow_floor, raw_min, pruned_fixtimes, coverage_window)}; `missing` = tables absent."""
+
+    def __init__(self, devs, missing=False):
         self.devs = devs
+        self.missing = missing
         self.rows = []
+        self.queried_heal = False
+        self._last = None
 
     def cursor(self):
         return self
@@ -354,15 +362,24 @@ class HealKm:
         return False
 
     def execute(self, sql, params=None):
-        assert sql is loader.HEAL_GROW_FLOOR_SQL
+        if "to_regclass" in sql:
+            self._last = (None, None, None) if self.missing else ("a", "b", "c")
+            return
+        assert sql is loader.HEAL_GROW_FLOOR_SQL and not self.missing
+        self.queried_heal = True
         self.rows = []
-        for dev, (gf, raw_min, pruned) in self.devs.items():
-            if raw_min is None or (gf is not None and raw_min <= gf):
+        for dev, (gf, raw_min, pruned, cov) in self.devs.items():
+            if cov is None or raw_min is None:
                 continue
-            if any(p < raw_min and (gf is None or p >= gf) for p in pruned):
-                new = raw_min if gf is None else max(gf, raw_min)
-                self.rows.append(("traccar", dev, gf, new))
-                self.devs[dev] = (new, raw_min, pruned)
+            to = min(raw_min, NOW - cov - params[0])
+            if gf is not None and to <= gf:
+                continue
+            if any(p < to and (gf is None or p >= gf) for p in pruned):
+                self.rows.append(("traccar", dev, gf, to))
+                self.devs[dev] = (to, raw_min, pruned, cov)
+
+    def fetchone(self):
+        return self._last
 
     def fetchall(self):
         return self.rows
@@ -371,12 +388,12 @@ class HealKm:
         pass
 
 
-def test_heal_raises_trimmed_device_and_is_idempotent():
+def test_heal_raises_trimmed_window_device_and_is_idempotent():
     km = HealKm(
         {
-            31: (T(2023, 6, 25), PROC, [T(2023, 7, 1), T(2024, 1, 1)]),  # trimmed
-            32: (T(2023, 6, 25), T(2023, 6, 25), [T(2023, 7, 1)]),  # untrimmed
-            33: (T(2024, 8, 1), PROC, [T(2023, 7, 1)]),  # archive only below grow_floor
+            31: (T(2023, 6, 25), PROC, [T(2023, 7, 1), T(2024, 1, 1)], WINDOW),  # trimmed
+            32: (T(2023, 6, 25), T(2023, 6, 25), [T(2023, 7, 1)], WINDOW),  # untrimmed
+            33: (T(2024, 8, 1), PROC, [T(2023, 7, 1)], WINDOW),  # archive only below grow_floor
         }
     )
     assert [r[1] for r in loader.heal_grow_floor(km)] == [31]
@@ -384,6 +401,47 @@ def test_heal_raises_trimmed_device_and_is_idempotent():
     assert loader.heal_grow_floor(km) == []
 
 
-def test_heal_sql_shape():
-    sql = " ".join(loader.HEAL_GROW_FLOOR_SQL.split())
-    assert "ORDER BY fixtime LIMIT 1" in sql and "GREATEST(s.grow_floor, r.raw_min)" in sql
+def test_heal_leaves_all_device_with_retention_alone(monkeypatch):
+    # an All device whose raw retention() reaped: km_pruned below raw_min by design
+    all_dev = (T(2023, 6, 25), PROC, [T(2023, 7, 1)], None)
+    km = HealKm({40: all_dev})
+    assert loader.heal_grow_floor(km) == [] and km.devs[40] == all_dev
+    assert loader.heal_grow_floor(km) == []  # and on a second start
+
+
+def test_heal_caps_at_trim_bound_so_no_grow_after_a_data_gap(monkeypatch):
+    # raw_min sits far above the window floor (data gap): heal must not exceed the trim bound
+    raw_min = NOW - timedelta(days=5)
+    km = HealKm({41: (T(2023, 6, 25), raw_min, [T(2023, 7, 1)], WINDOW)})
+    rows = loader.heal_grow_floor(km)
+    bound = NOW - WINDOW - loader.TRIM_TRAIL
+    assert rows[0][3] == bound < NOW - WINDOW  # healed value below the window floor
+    # the next resolve for that window floor fires no grow
+    sim = SimKm(bound)
+    assert _resolve_sim(monkeypatch, sim, raw_min, NOW - WINDOW) == HIGH
+
+
+def test_heal_returns_empty_when_archive_table_missing():
+    km = HealKm({31: (T(2023, 6, 25), PROC, [T(2023, 7, 1)], WINDOW)}, missing=True)
+    assert loader.heal_grow_floor(km) == [] and not km.queried_heal
+
+
+def test_retention_all_device_no_grow_across_restart(monkeypatch):
+    # retention reaps (grow_floor untouched), heal skips All devices: resolve stays armed
+    km = SimKm(T(2023, 6, 25))
+    monkeypatch.setattr(loader, "data_sources", lambda k: [{"server_id": "traccar"}])
+    monkeypatch.setattr(loader, "server_devices", lambda k, s: [1])
+    monkeypatch.setattr(loader, "push_units", lambda k: [])
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (6, PROC))
+    loader.retention(km, 30)
+    assert km.grow_floor == T(2023, 6, 25)
+    assert _resolve_sim(monkeypatch, km, PROC, T(2023, 6, 25)) == HIGH
+
+
+def test_heartbeat_detail_carries_retention_days(monkeypatch):
+    monkeypatch.setattr(loader, "_busy", lambda: {})
+    on = {"tick_s": 5.0, "retention_enabled": True, "retention_days": 365.0}
+    off = {"tick_s": 5.0, "retention_enabled": False, "retention_days": 365.0}
+    assert loader.heartbeat_detail(on, [1], [], None)["retention_days"] == 365.0
+    d = loader.heartbeat_detail(off, [1], [], (7, "k", {}))
+    assert d["retention_days"] is None and d["current_job"] == 7

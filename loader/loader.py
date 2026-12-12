@@ -368,23 +368,30 @@ def _apply_sql(conn, texts):
             time.sleep(5)
 
 
-# Devices whose raw rows were trimmed before trim_windows stamped grow_floor: a km_pruned row
-# exists in [grow_floor, MIN(km_positions.fixtime)), so grow_floor claims a sweep that raw no
-# longer holds. One ORDER BY fixtime LIMIT 1 probe on km_positions and one range LIMIT 1
+# Window devices whose raw rows were trimmed before trim_windows kept grow_floor honest: a
+# km_pruned row exists in [grow_floor, heal_to), so grow_floor claims a sweep that raw no
+# longer holds. heal_to = LEAST(MIN(km_positions.fixtime), now - window - TRIM_TRAIL): what
+# trim_windows itself would have stamped, so it stays below the current window floor (a data
+# gap above the trim bound cannot fire a grow). Window devices only: an All device's raw is
+# reaped by retention() by design, and raising its floor would re-fire a full-history grow
+# at every start. One ORDER BY fixtime LIMIT 1 probe on km_positions and one range LIMIT 1
 # probe on km_pruned per device, both on the (server_id, deviceid, fixtime) indexes.
-# Idempotent: afterwards grow_floor = raw_min, so no km_pruned row is left in the range. A
-# window device's floor is above raw_min, so it still fires no grow.
+# Idempotent: afterwards grow_floor = heal_to, so no km_pruned row is left in the range.
 HEAL_GROW_FLOOR_SQL = """
-    UPDATE km_loader_state s SET grow_floor = GREATEST(s.grow_floor, r.raw_min), updated_at = now()
-    FROM (SELECT ls.server_id, ls.deviceid, ls.grow_floor AS old_floor, m.raw_min
+    UPDATE km_loader_state s SET grow_floor = GREATEST(s.grow_floor, r.heal_to), updated_at = now()
+    FROM (SELECT ls.server_id, ls.deviceid, ls.grow_floor AS old_floor, h.heal_to
             FROM km_loader_state ls
+            JOIN km_devices d ON d.server_id = ls.server_id AND d.device_id = ls.deviceid
+                             AND d.coverage_window IS NOT NULL
             CROSS JOIN LATERAL (SELECT fixtime AS raw_min FROM km_positions p
                                  WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid
                                  ORDER BY fixtime LIMIT 1) m
-           WHERE (ls.grow_floor IS NULL OR m.raw_min > ls.grow_floor)
+            CROSS JOIN LATERAL (SELECT LEAST(m.raw_min, (now() AT TIME ZONE 'UTC')
+                                                         - d.coverage_window - %s) AS heal_to) h
+           WHERE (ls.grow_floor IS NULL OR h.heal_to > ls.grow_floor)
              AND EXISTS (SELECT 1 FROM km_pruned q
                           WHERE q.server_id = ls.server_id AND q.deviceid = ls.deviceid
-                            AND q.fixtime < m.raw_min
+                            AND q.fixtime < h.heal_to
                             AND (ls.grow_floor IS NULL OR q.fixtime >= ls.grow_floor)
                           LIMIT 1)) r
     WHERE s.server_id = r.server_id AND s.deviceid = r.deviceid
@@ -393,11 +400,21 @@ HEAL_GROW_FLOOR_SQL = """
 
 
 def heal_grow_floor(km):
-    """One-off at startup: raise grow_floor to MIN(km_positions.fixtime) for devices trimmed
-    before trim_windows kept it honest, so widening their coverage fires a grow. Logs the
-    devices it raised (a no-op on later runs)."""
+    """One-off at startup: raise grow_floor for window devices trimmed before trim_windows
+    kept it honest, so widening their coverage fires a grow. Logs the devices it raised (a
+    no-op on later runs). km_pruned is the pruner's table: without it (fresh volume, pruner
+    never started) nothing can have been trimmed, so return before querying it."""
     with km.cursor() as cur:
-        cur.execute(HEAL_GROW_FLOOR_SQL)
+        cur.execute(
+            "SELECT to_regclass('km_pruned'), to_regclass('km_loader_state'), "
+            "to_regclass('km_devices')"
+        )
+        present = all(cur.fetchone())
+    km.commit()
+    if not present:
+        return []
+    with km.cursor() as cur:
+        cur.execute(HEAL_GROW_FLOOR_SQL, (TRIM_TRAIL,))
         rows = cur.fetchall()
     km.commit()
     for sid, dev, old, new in rows:
@@ -522,6 +539,20 @@ def server_devices(km, server_id):
         rows = cur.fetchall()
     km.commit()
     return [r[0] for r in rows]
+
+
+def heartbeat_detail(settings, srcs, pushed, job):
+    """The km_workers.detail payload. retention_days is the effective cap (settings, else the
+    LOADER_RETENTION_DAYS env default) or None when retention is off, so the status page reads
+    the cutoff here instead of re-deriving it."""
+    return {
+        "tick_s": settings["tick_s"],
+        "sources": len(srcs),
+        "push_units": len(pushed),
+        "current_job": job[0] if job else None,
+        "retention_days": settings["retention_days"] if settings["retention_enabled"] else None,
+        **_busy(),
+    }
 
 
 def bump_heartbeat(km):
@@ -2056,16 +2087,7 @@ def main():
                 job = claim_job(km)
                 srcs = data_sources(km)
                 pushed = push_units(km)
-                heartbeat(
-                    km,
-                    {
-                        "tick_s": settings["tick_s"],
-                        "sources": len(srcs),
-                        "push_units": len(pushed),
-                        "current_job": job[0] if job else None,
-                        **_busy(),
-                    },
-                )
+                heartbeat(km, heartbeat_detail(settings, srcs, pushed, job))
 
                 if job:
                     job_id, _kind, params = job
