@@ -4,6 +4,7 @@ import { logger } from '$lib/logger';
 import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 import { h3LagS, stageLags, workerOf, type StageLags } from '$lib/utils/stageLag';
 import { DEVICE_POLL_S } from '$lib/server/devicePoller';
+import { getEffectiveSetting } from '$lib/server/settings';
 
 export interface WorkerStatus {
 	name: string;
@@ -288,6 +289,17 @@ export interface BackfillProgress {
 // (km_loader_state.backfill_at, or now once merged) and the pruner's historical
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
+/**
+ * Where the loader's opt-in retention cuts raw (loader.py retention): rows older than
+ * retention_days are deleted while km_pruned keeps them, so raw missing below it is by design.
+ * Null while the cap is off. As a naive UTC timestamp string, like km_positions.fixtime.
+ */
+export function retentionCutoff(enabled: unknown, days: unknown, now = Date.now()): string | null {
+	const d = Number(days);
+	if (enabled !== true || !Number.isFinite(d) || d <= 0) return null;
+	return new Date(now - d * 86400_000).toISOString().replace('Z', '');
+}
+
 export async function backfillProgress(
 	deviceIds: number[] | null = null
 ): Promise<BackfillProgress> {
@@ -308,6 +320,10 @@ export async function backfillProgress(
 	let r;
 	let lags: StageLags;
 	try {
+		const cutoff = retentionCutoff(
+			await getEffectiveSetting('loader.retention_enabled'),
+			await getEffectiveSetting('loader.retention_days')
+		);
 		[r, lags] = await Promise.all([
 			kmQuery(
 				`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
@@ -328,14 +344,16 @@ export async function backfillProgress(
 		        END                                             AS push_earliest,
 		        -- the oldest raw row, and whether the archive reaches below it inside the
 		        -- coverage: then raw positions are missing there (trimmed in window mode,
-		        -- say) whatever the loader cursor says. Two LIMIT 1 / EXISTS probes on
+		        -- say) whatever the loader cursor says. With loader retention on, raw below its
+		        -- cutoff is deleted by design: $2 lifts the floor to it (null: off). Two LIMIT 1 / EXISTS probes on
 		        -- (server_id, deviceid, fixtime); pushed devices skip them.
 		        EXTRACT(EPOCH FROM raw.raw_min)                 AS raw_min,
 		        (raw.raw_min IS NOT NULL AND EXISTS (SELECT 1 FROM km_pruned g
 		          WHERE g.server_id = d.server_id AND g.deviceid = d.device_id
-		            AND g.fixtime >= CASE WHEN d.coverage_window IS NOT NULL
+		            AND g.fixtime >= greatest($2::timestamp,
+		                  CASE WHEN d.coverage_window IS NOT NULL
 		                  THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
-		                  ELSE ls.earliest_fixtime END
+		                  ELSE ls.earliest_fixtime END)
 		            AND g.fixtime < raw.raw_min))               AS pruned_below_raw,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
@@ -385,7 +403,7 @@ export async function backfillProgress(
 		   AND sc.server_id = d.server_id AND sc.device_id = d.device_id
 		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
 		 ORDER BY d.server_id, d.device_id`,
-				[deviceIds]
+				[deviceIds, cutoff]
 			),
 			kmQuery<{ name: string; detail: Record<string, unknown> }>(
 				`SELECT name, detail FROM km_workers`

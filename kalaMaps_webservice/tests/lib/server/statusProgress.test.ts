@@ -2,9 +2,11 @@ import { describe, it, expect, vi } from 'vitest';
 
 // deviceProgress is pure; the DB edge is mocked only so the module loads.
 const kmQuery = vi.hoisted(() => vi.fn());
+const getEffectiveSetting = vi.hoisted(() => vi.fn());
+vi.mock('$lib/server/settings', () => ({ getEffectiveSetting }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery }));
 
-import { deviceProgress, fupostaDataLag, phoneHealth } from '$lib/server/status';
+import { deviceProgress, fupostaDataLag, phoneHealth, retentionCutoff, backfillProgress } from '$lib/server/status';
 import type { StageLags } from '$lib/utils/stageLag';
 
 const H = 3600;
@@ -261,5 +263,33 @@ describe('fupostaDataLag: health', () => {
 	it('leaves health undefined when the query throws', async () => {
 		kmQuery.mockRejectedValueOnce(new Error('down'));
 		expect((await fupostaDataLag(120)).health).toBeUndefined();
+	});
+});
+
+describe('loader retention and the missing-raw probe', () => {
+	const NOW = Date.UTC(2026, 11, 12);
+
+	it('lifts the probe floor to the retention cutoff only while the cap is on', () => {
+		expect(retentionCutoff(true, 365, NOW)).toBe('2025-12-12T00:00:00.000');
+		expect(retentionCutoff(false, 365, NOW)).toBeNull();
+		expect(retentionCutoff(true, 'x', NOW)).toBeNull();
+	});
+
+	it('passes the cutoff to the probe query, and null with retention off', async () => {
+		kmQuery.mockReset();
+		const settings = (on: boolean) =>
+			getEffectiveSetting.mockImplementation(async (k: string) =>
+				k === 'loader.retention_enabled' ? on : 365
+			);
+		kmQuery.mockResolvedValue({ rows: [] });
+		settings(true);
+		await backfillProgress();
+		const sql = String(kmQuery.mock.calls[0][0]);
+		expect(sql).toContain('g.fixtime >= greatest($2::timestamp');
+		expect(kmQuery.mock.calls[0][1][1]).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+$/);
+		kmQuery.mockClear();
+		settings(false);
+		await backfillProgress();
+		expect(kmQuery.mock.calls[0][1][1]).toBeNull();
 	});
 });
