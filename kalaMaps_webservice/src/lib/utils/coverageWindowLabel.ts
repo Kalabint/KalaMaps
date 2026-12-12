@@ -1,7 +1,8 @@
 /**
  * The "Last N days" choice of a device's History segment. The window is stored per
- * device (baked in when set), while a click always sets the global length, so the
- * active segment shows the device's own days and the title says what a click does.
+ * device (baked in when set), while a click always sets the global length. The active
+ * segment therefore shows the device's own days and is inert (a click would shrink it
+ * to the global N); only an inactive segment sets coverage.
  */
 export interface WindowChoice {
 	label: string;
@@ -17,8 +18,13 @@ export function windowChoice(
 	return {
 		label: `Last ${days} days`,
 		title:
-			days === globalDays
-				? `Load the last ${globalDays} days and keep it at that`
-				: `Switch to the last ${globalDays} days`
+			coverage === 'window'
+				? `This device keeps the last ${days} days`
+				: `Load the last ${globalDays} days and keep it at that`
 	};
+}
+
+/** A click on the segment that is already active changes nothing. */
+export function shouldSetCoverage(current: string, clicked: string): boolean {
+	return current !== clicked;
 }
