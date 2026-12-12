@@ -28,6 +28,8 @@ PostGIS is published on the loopback interface only; the other services reach it
 
 The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) publish no host ports; their APIs are reached only through the webservice proxy, and the loader/pruner health endpoints (`:5003` / `:5002`) serve the compose healthchecks in-container.
 
+`kalamaps_fuposta` checks `GET :5000/api/health` the same way: 200 `{"status":"ok","ingestor_age_s":n}`, else 503 with `stale` (ingestor's `km_workers` row older than 1800 s, or absent) or `db_error` (3 s statement timeout). 1800 s is twice the ingestor's own 900 s chunk-stall limit, because its beat only pauses while it waits for in-flight chunks; an idle ingestor still beats every 5 s. `FUPOSTA_HEALTH_STALE_S` overrides. `start_period` is 120 s: a fresh volume reaches the first beat once the pruner has created `km_pruned`. A restored dump with diverged pre-rolls can take longer and shows unhealthy until the first beat; Docker does not restart on unhealthy.
+
 Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks nothing). Never publish it to the host, and do not attach untrusted containers to `kalamaps_network`; anything that can reach it bypasses the webservice's session and grant checks.
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the

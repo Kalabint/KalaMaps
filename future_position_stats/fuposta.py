@@ -1,16 +1,28 @@
 import logging
+import os
 import time
 
+import psycopg2
 import psycopg2.errors
 from bp_predict_path import bp_predict_path
 from bp_query import bp_query
 from bp_reachability import bp_reachability
 from bp_route_eta import bp_route_eta
 from bp_route_stats import bp_route_stats
+from db import get_conn
 from flask import Flask, g, jsonify
 from werkzeug.exceptions import HTTPException
 
 VERSION = "2.0.0"
+
+# /api/health: the ingestor counts as stale when its km_workers row is older than this.
+# The beat comes from the ingestor's main loop (every INGESTOR_SLEEP_S = 5 s). That loop
+# blocks only while it waits for in-flight chunks (a mode switch, a dropped device, a
+# rebuild's TRUNCATE) and during one maintenance pass; the ingestor itself calls a chunk
+# stalled at INGESTOR_STALL_S = 900 s. Twice that clears the longest legitimate gap.
+HEALTH_STALE_S = float(os.environ.get("FUPOSTA_HEALTH_STALE_S", 1800))
+HEALTH_DB_TIMEOUT = "3s"
+INGESTOR_WORKER = "fuposta-ingestor"  # ingestor.py KM_WORKER_NAME
 
 app = Flask(__name__)
 
@@ -48,6 +60,30 @@ def after_request(response):
 @app.route("/api/test")
 def test():
     return "test success"
+
+
+@app.route("/api/health")
+def health():
+    """Docker healthcheck (same contract as the pruner's /health): 200 ok, 503 otherwise.
+    Unauthenticated; the webservice proxies fixed paths only, so this stays in-network."""
+    try:
+        with get_conn() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"SET LOCAL statement_timeout = '{HEALTH_DB_TIMEOUT}'")
+                    cur.execute(
+                        "SELECT EXTRACT(EPOCH FROM now() - last_seen) FROM km_workers WHERE name = %s",
+                        (INGESTOR_WORKER,),
+                    )
+                    row = cur.fetchone()
+            finally:
+                conn.rollback()
+    except psycopg2.Error as e:
+        log.warning("health: db error: %r", e)
+        return jsonify({"status": "db_error", "ingestor_age_s": None}), 503
+    age = round(float(row[0]), 1) if row and row[0] is not None else None
+    ok = age is not None and age < HEALTH_STALE_S
+    return jsonify({"status": "ok" if ok else "stale", "ingestor_age_s": age}), 200 if ok else 503
 
 
 @app.route("/api/version")
