@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
     PRIMARY KEY (server_id, deviceid)
 );
 
--- grow_floor: the lowest coverage floor a bottom sweep was ever launched from.
+-- grow_floor: the lowest coverage floor swept from whose rows are still held. A bottom
+-- sweep stamps it down (LEAST); trim_windows raises it to the bound it reaped below
+-- (GREATEST), so widening coverage after a trim fires one grow. retention() never raises it.
 -- The grow reset (_resolve_cursor) fires only when coverage extends BELOW this
 -- mark. Without it, a window floor inside a data gap re-fires the grow every
 -- tick forever: the re-sweep inserts nothing, so MIN(fixtime) never drops to

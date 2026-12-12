@@ -22,7 +22,7 @@ plain module functions) and `km` records the persist INSERT's params.
 
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -198,3 +198,192 @@ def test_sliding_window_floor_above_grow_floor_never_refires(monkeypatch):
     }
     cursor, _ = _resolve(monkeypatch, state, extent_lo=MID, window_start=later_floor, real_low=None)
     assert cursor == HIGH
+
+
+# --- grow_floor after a trim (trim_windows / retention / bootstrap healing) ---------------
+
+PROC = T(2024, 8, 24, 11, 54, 48)  # reap bound of a trimmed device
+
+
+class SimKm:
+    """A tiny in-memory km_loader_state for one device: just grow_floor, with the
+    UPDATE ... GREATEST statement of _trim_one and the INSERT of _resolve_cursor applied."""
+
+    def __init__(self, grow_floor):
+        self.grow_floor = grow_floor
+        self.updates = 0
+        self.commits = 0
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        sql = " ".join(sql.split())
+        if sql.startswith("UPDATE km_loader_state SET grow_floor = GREATEST"):
+            self.updates += 1
+            upto = params[1]
+            self.grow_floor = upto if self.grow_floor is None else max(self.grow_floor, upto)
+        elif "INSERT INTO km_loader_state" in sql:
+            launched = params[3]
+            if launched is not None:
+                self.grow_floor = (
+                    launched if self.grow_floor is None else min(self.grow_floor, launched)
+                )
+
+    def commit(self):
+        self.commits += 1
+
+
+def _state(grow_floor):
+    return {
+        "backfill_at": HIGH,
+        "despiked_fixtime": HIGH,
+        "despiked_id": 7,
+        "earliest_fixtime": None,
+        "grow_floor": grow_floor,
+    }
+
+
+def _resolve_sim(monkeypatch, km, extent_lo, floor):
+    monkeypatch.setattr(loader, "load_state", lambda k, s, d: _state(km.grow_floor))
+    monkeypatch.setattr(loader, "position_extent", lambda k, s, d: (extent_lo, None))
+    return loader._resolve_cursor(km, "traccar", 1, floor, None)
+
+
+def test_trim_then_widen_fires_exactly_one_grow(monkeypatch):
+    loaded_from = T(2023, 6, 25)
+    km = SimKm(loaded_from)  # all-loaded: swept from the device's real start
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (10, PROC))
+    assert loader._trim_one(km, "traccar", 1, PROC) == 10
+    assert km.grow_floor == PROC
+    # back to "all": floor = real_low, raw MIN is now above PROC -> one grow
+    assert _resolve_sim(monkeypatch, km, PROC, loaded_from) == loaded_from
+    assert km.grow_floor == loaded_from
+    # the re-sweep refilled to the floor: no second grow, cursor stays armed
+    assert _resolve_sim(monkeypatch, km, loaded_from, loaded_from) == HIGH
+
+
+def test_sliding_window_after_trim_fires_no_grow(monkeypatch):
+    km = SimKm(T(2023, 6, 25))
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (10, PROC))
+    loader._trim_one(km, "traccar", 1, PROC)
+    window_floor = PROC + timedelta(days=7)  # window floor stays above the reap bound
+    assert _resolve_sim(monkeypatch, km, PROC, window_floor) == HIGH
+    assert km.grow_floor == PROC
+
+
+def test_trim_without_deletion_leaves_grow_floor(monkeypatch):
+    km = SimKm(T(2023, 6, 25))
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (0, PROC))
+    loader._trim_one(km, "traccar", 1, PROC)
+    assert km.updates == 0 and km.grow_floor == T(2023, 6, 25)
+
+
+def test_trim_never_lowers_grow_floor_and_fills_null(monkeypatch):
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (3, PROC))
+    km = SimKm(T(2025, 1, 1))
+    loader._trim_one(km, "traccar", 1, PROC)
+    assert km.grow_floor == T(2025, 1, 1)
+    km = SimKm(None)
+    loader._trim_one(km, "traccar", 1, PROC)
+    assert km.grow_floor == PROC
+
+
+def test_push_unit_trim_touches_no_loader_state(monkeypatch):
+    km = SimKm(None)
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (5, PROC))
+    assert loader._trim_one(km, "push", 9, PROC, push=True) == 5
+    assert km.updates == 0
+
+
+def test_reap_below_returns_count_and_bound(monkeypatch):
+    class Cur(FakeCursor):
+        rowcount = 4
+
+        def fetchone(self):
+            return (T(2024, 1, 1).replace(tzinfo=timezone.utc).timestamp(), 1.0)
+
+    class Km(FakeKm):
+        def cursor(self):
+            return Cur(self.executed)
+
+    n, upto = loader.reap_below(Km(), "traccar", 1, T(2025, 1, 1))
+    assert (n, upto) == (4, T(2024, 1, 1))  # min(cutoff, verified_to)
+
+    class NoRow(Cur):
+        def fetchone(self):
+            return None
+
+    class Km2(FakeKm):
+        def cursor(self):
+            return NoRow(self.executed)
+
+    assert loader.reap_below(Km2(), "traccar", 1, T(2025, 1, 1)) == (0, None)
+
+
+def test_retention_never_touches_grow_floor(monkeypatch):
+    km = FakeKm()
+    monkeypatch.setattr(loader, "data_sources", lambda k: [{"server_id": "traccar"}])
+    monkeypatch.setattr(loader, "server_devices", lambda k, s: [1])
+    monkeypatch.setattr(loader, "push_units", lambda k: [("push", 2)])
+    monkeypatch.setattr(loader, "reap_below", lambda *a: (6, PROC))
+    loader.retention(km, 30)
+    assert not any("grow_floor" in sql for sql, _ in km.executed)
+
+
+class HealKm:
+    """Applies HEAL_GROW_FLOOR_SQL's semantics to {dev: (grow_floor, raw_min, pruned_fixtimes)}."""
+
+    def __init__(self, devs):
+        self.devs = devs
+        self.rows = []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        assert sql is loader.HEAL_GROW_FLOOR_SQL
+        self.rows = []
+        for dev, (gf, raw_min, pruned) in self.devs.items():
+            if raw_min is None or (gf is not None and raw_min <= gf):
+                continue
+            if any(p < raw_min and (gf is None or p >= gf) for p in pruned):
+                new = raw_min if gf is None else max(gf, raw_min)
+                self.rows.append(("traccar", dev, gf, new))
+                self.devs[dev] = (new, raw_min, pruned)
+
+    def fetchall(self):
+        return self.rows
+
+    def commit(self):
+        pass
+
+
+def test_heal_raises_trimmed_device_and_is_idempotent():
+    km = HealKm(
+        {
+            31: (T(2023, 6, 25), PROC, [T(2023, 7, 1), T(2024, 1, 1)]),  # trimmed
+            32: (T(2023, 6, 25), T(2023, 6, 25), [T(2023, 7, 1)]),  # untrimmed
+            33: (T(2024, 8, 1), PROC, [T(2023, 7, 1)]),  # archive only below grow_floor
+        }
+    )
+    assert [r[1] for r in loader.heal_grow_floor(km)] == [31]
+    assert km.devs[31][0] == PROC
+    assert loader.heal_grow_floor(km) == []
+
+
+def test_heal_sql_shape():
+    sql = " ".join(loader.HEAL_GROW_FLOOR_SQL.split())
+    assert "ORDER BY fixtime LIMIT 1" in sql and "GREATEST(s.grow_floor, r.raw_min)" in sql
