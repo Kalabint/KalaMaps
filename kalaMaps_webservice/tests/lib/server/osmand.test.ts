@@ -19,6 +19,7 @@ import {
 	storable,
 	ingest,
 	createPhone,
+	editPhone,
 	dismissPhone
 } from '../../../src/lib/server/osmand';
 import { subscribePush, type PushEvent } from '../../../src/lib/shared/pushBus';
@@ -666,6 +667,49 @@ describe('createPhone', () => {
 		const out = await Promise.all([createPhone('a', 'same'), createPhone('b', 'same'), createPhone('c', 'other')]);
 		expect(out.filter((x) => x === null)).toHaveLength(1);
 		expect(out.filter(Boolean).map((x) => x!.deviceId).sort()).toEqual([1, 2]);
+	});
+});
+
+describe('editPhone', () => {
+	beforeEach(() => {
+		txMock.mockReset();
+		delete process.env.OSMAND_SERVER_ID;
+	});
+	const cur = (source = 'osmand') => ({ rows: [{ name: 'Old', unique_id: 'old1', source }] }) as never;
+
+	it('takes the register lock, checks the identifier on the server, then updates in place', async () => {
+		script({ rows: [] }, cur(), { rows: [] }, { rows: [] });
+		expect(await editPhone(3, 'osmand', { name: 'New', uniqueId: 'new1' })).toEqual({
+			old: { name: 'Old', uniqueId: 'old1' },
+			name: 'New',
+			uniqueId: 'new1'
+		});
+		expect(calls[0].params).toEqual(['osmand_register:osmand']); // same lock as register()/createPhone()
+		expect(calls[1].sql).toContain('FOR UPDATE');
+		expect(calls[2].sql).toContain('unique_id = $2 AND device_id <> $3');
+		expect(calls[2].params).toEqual(['osmand', 'new1', 3]);
+		expect(calls[3].sql).toContain('UPDATE km_devices SET name = $3, unique_id = $4');
+		expect(calls[3].params).toEqual(['osmand', 3, 'New', 'new1']); // device_id is only the key
+	});
+
+	it('a name-only edit skips the duplicate check and keeps the identifier', async () => {
+		script({ rows: [] }, cur(), { rows: [] });
+		expect(await editPhone(3, 'osmand', { name: 'New' })).toMatchObject({ name: 'New', uniqueId: 'old1' });
+		expect(calls.some((c) => c.sql.includes('device_id <>'))).toBe(false);
+	});
+
+	it('taken: another row (pending too) has the identifier; nothing is updated', async () => {
+		script({ rows: [] }, cur(), { rows: [{ '?column?': 1 }], rowCount: 1 } as never);
+		expect(await editPhone(3, 'osmand', { uniqueId: 'new1' })).toBe('taken');
+		expect(calls.some((c) => c.sql.startsWith('UPDATE'))).toBe(false);
+	});
+
+	it('refuses a non-osmand row and reports a missing one', async () => {
+		script({ rows: [] }, cur('traccar'));
+		expect(await editPhone(3, 'osmand', { name: 'x' })).toBe('refused');
+		expect(calls.some((c) => c.sql.startsWith('UPDATE'))).toBe(false);
+		script({ rows: [] }, { rows: [] });
+		expect(await editPhone(3, 'osmand', { name: 'x' })).toBe('missing');
 	});
 });
 

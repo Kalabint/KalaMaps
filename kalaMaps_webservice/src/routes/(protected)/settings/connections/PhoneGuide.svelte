@@ -1,6 +1,6 @@
 <!--
-  The Phones block of Connections: the phones on the OsmAnd receiver, adding one (the
-  panel then turns into its setup: QR and values), the QR settings, the auto-register
+  The Phones block of Connections: the phones on the OsmAnd receiver, adding or editing one
+  (the panel then turns into its setup: QR and values), the QR settings, the auto-register
   switch and the generic addresses for a manual setup.
 -->
 <script lang="ts">
@@ -27,7 +27,9 @@
 		phones = [],
 		qrParams = DEFAULT_QR_PARAMS,
 		startAdding = false,
-		onadded
+		startEditId = null,
+		onadded,
+		onedited
 	}: {
 		origin: string;
 		autoRegister?: boolean;
@@ -36,22 +38,46 @@
 		qrParams?: QrParams;
 		/** Open the add panel at once (?guide=phone). */
 		startAdding?: boolean;
+		/** Open this phone's Edit card at once (?edit=<device id>, from the Devices page). */
+		startEditId?: number | null;
 		/** After a phone is added: reload the page data, so the list shows it. */
 		onadded?: () => void;
+		/** After a phone's name or identifier is saved: reload the page data. */
+		onedited?: () => void;
 	} = $props();
 
 	let setup = $derived(phoneSetup(origin));
 
-	// One panel at a time: the add form, or a phone's setup (QR and values).
-	type Panel = { kind: 'add' } | { kind: 'setup'; name: string; uniqueId: string } | null;
-	let panel = $state<Panel>(untrack(() => (startAdding ? { kind: 'add' } : null)));
+	// One panel at a time: the add or edit form, or a phone's setup (QR and values). The setup
+	// after an identifier change carries `renamed`: the phone still sends the old one.
+	type Panel =
+		| { kind: 'add' }
+		| { kind: 'edit'; serverId: string; id: number; name: string; uniqueId: string }
+		| { kind: 'setup'; name: string; uniqueId: string; renamed?: boolean }
+		| null;
+	const editStart = untrack(() => phones.find((p) => p.id === startEditId));
+	let panel = $state<Panel>(
+		untrack(() =>
+			editStart
+				? {
+						kind: 'edit',
+						serverId: editStart.serverId,
+						id: editStart.id,
+						name: editStart.name,
+						uniqueId: editStart.uniqueId ?? ''
+					}
+				: startAdding
+					? { kind: 'add' }
+					: null
+		)
+	);
 	let showQr = $state(false);
 	// Saved here, so a save shows in the open QR at once.
 	let params = $state<QrParams>(untrack(() => qrParams));
 
 	// The add form. The id is generated in the browser (crypto), never during SSR.
-	let name = $state('');
-	let uniqueId = $state('');
+	let name = $state(editStart?.name ?? '');
+	let uniqueId = $state(editStart?.uniqueId ?? '');
 	let adding = $state(false);
 	let addError = $state('');
 	let nameError = $state('');
@@ -67,15 +93,37 @@
 		await tick();
 		nameInput?.focus();
 	}
+	async function openEdit(p: Phone) {
+		showQr = false;
+		panel = {
+			kind: 'edit',
+			serverId: p.serverId,
+			id: p.id,
+			name: p.name,
+			uniqueId: p.uniqueId ?? ''
+		};
+		name = p.name;
+		uniqueId = p.uniqueId ?? '';
+		addError = nameError = uidError = '';
+		await tick();
+		nameInput?.focus();
+	}
+	function openQr() {
+		if (panel?.kind === 'add' || panel?.kind === 'edit') panel = null;
+		showQr = true;
+	}
 	onMount(() => {
+		if (panel?.kind === 'edit') nameInput?.focus({ preventScroll: true });
 		if (panel?.kind !== 'add') return;
 		if (!uniqueId) uniqueId = generatePhoneId();
 		nameInput?.focus({ preventScroll: true }); // the page scrolls to the block itself
 	});
 
 	async function addPhone() {
+		const cur = panel;
 		const uid = uniqueId.trim();
-		nameError = name.trim() ? '' : 'Enter a name.';
+		const nm = name.trim();
+		nameError = nm ? '' : 'Enter a name.';
 		uidError = UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
 		if (nameError || uidError) return;
 		adding = true;
@@ -84,16 +132,61 @@
 			const res = await fetch('/api/devices/phone', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ name, uniqueId: uid })
+				body: JSON.stringify({ name: nm, uniqueId: uid })
 			});
 			if (!res.ok) {
-				addError = await errorOf(res);
+				const msg = await errorOf(res);
+				if (panel === cur) addError = msg; // not into another card
 				return;
 			}
-			panel = { kind: 'setup', name: name.trim(), uniqueId: uid };
+			if (panel === cur) panel = { kind: 'setup', name: nm, uniqueId: uid };
 			onadded?.();
 		} catch {
-			addError = 'The request failed.';
+			if (panel === cur) addError = 'The request failed.';
+		} finally {
+			adding = false;
+		}
+	}
+
+	async function savePhone() {
+		if (panel?.kind !== 'edit') return;
+		const cur = panel;
+		const uid = uniqueId.trim();
+		const nm = name.trim();
+		nameError = nm ? '' : 'Enter a name.';
+		// An unchanged identifier is not checked: the receiver also accepts ones the add rule
+		// refuses (auto-registered 'Pixel 7'), and such a phone must still be renamable.
+		const uidChanged = uid !== cur.uniqueId;
+		uidError = !uidChanged || UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
+		if (nameError || uidError) return;
+		const change: { name?: string; uniqueId?: string } = {};
+		if (nm !== cur.name) change.name = nm;
+		if (uidChanged) change.uniqueId = uid;
+		if (!change.name && !change.uniqueId) {
+			panel = null;
+			return;
+		}
+		adding = true;
+		addError = '';
+		try {
+			const res = await fetch(`/api/devices/${cur.id}/phone`, {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ serverId: cur.serverId, ...change })
+			});
+			if (!res.ok) {
+				const msg = await errorOf(res);
+				if (panel === cur) {
+					if (res.status === 409) uidError = msg;
+					else addError = msg;
+				}
+				return;
+			}
+			if (panel === cur)
+				panel = change.uniqueId ? { kind: 'setup', name: nm, uniqueId: uid, renamed: true } : null;
+			onedited?.();
+		} catch {
+			if (panel === cur) addError = 'The request failed.';
 		} finally {
 			adding = false;
 		}
@@ -173,11 +266,15 @@
 									<button
 										type="button"
 										class="abtn"
+										disabled={adding}
 										onclick={() =>
 											(panel = { kind: 'setup', name: p.name, uniqueId: p.uniqueId ?? '' })}
 										>Setup</button
 									>
 								{/if}
+								<button type="button" class="abtn" disabled={adding} onclick={() => openEdit(p)}
+									>Edit</button
+								>
 							</td>
 						</tr>
 					{/each}
@@ -186,10 +283,11 @@
 		</div>
 	{/if}
 
-	{#if panel?.kind === 'add'}
-		<section class="card" aria-label="Add a phone">
+	{#if panel?.kind === 'add' || panel?.kind === 'edit'}
+		{@const editing = panel.kind === 'edit'}
+		<section class="card" aria-label={editing ? 'Edit a phone' : 'Add a phone'}>
 			<div class="card-head">
-				<h2>Add a phone</h2>
+				<h2>{editing ? 'Edit phone' : 'Add a phone'}</h2>
 				<button
 					type="button"
 					class="card-x"
@@ -202,7 +300,8 @@
 				novalidate
 				onsubmit={(e) => {
 					e.preventDefault();
-					addPhone();
+					if (editing) savePhone();
+					else addPhone();
 				}}
 			>
 				<div class="fields">
@@ -248,8 +347,12 @@
 				</div>
 				{#if addError}<p class="form-error" data-testid="phone-add-error">{addError}</p>{/if}
 				<div class="acts">
-					<button type="submit" class="btn btn-accent" data-testid="phone-add" disabled={adding}
-						>{adding ? 'Adding…' : 'Add'}</button
+					<button
+						type="submit"
+						class="btn btn-accent"
+						data-testid={editing ? 'phone-save' : 'phone-add'}
+						disabled={adding}
+						>{editing ? (adding ? 'Saving…' : 'Save') : adding ? 'Adding…' : 'Add'}</button
 					>
 					<button type="button" class="btn btn-ghost" onclick={() => (panel = null)}>Cancel</button>
 				</div>
@@ -286,6 +389,13 @@
 					/>
 				</div>
 			</div>
+			{#if shown.renamed}
+				<p class="renamed" data-testid="phone-renamed">
+					The phone keeps sending the old identifier until it scans this QR or the identifier is
+					changed in the app. Those fixes are refused, or with auto-register on they re-appear as a
+					pending device: Dismiss it, do not enable it.
+				</p>
+			{/if}
 			<div class="acts">
 				<button type="button" class="btn btn-accent" onclick={() => (panel = null)}>Done</button>
 				{#if !showQr}
@@ -303,11 +413,15 @@
 
 	{#if !panel}
 		<div class="acts starts">
-			<button type="button" class="btn btn-accent" data-testid="phone-open" onclick={openAdd}
-				>Add a phone</button
+			<button
+				type="button"
+				class="btn btn-accent"
+				data-testid="phone-open"
+				disabled={adding}
+				onclick={openAdd}>Add a phone</button
 			>
 			{#if !showQr}
-				<button type="button" class="btn btn-ghost" onclick={() => (showQr = true)}
+				<button type="button" class="btn btn-ghost" disabled={adding} onclick={openQr}
 					>QR settings</button
 				>
 			{/if}
@@ -382,6 +496,11 @@
 	.mini-badge.pend {
 		color: #e3b341;
 		background: rgba(227, 179, 65, 0.14);
+	}
+	.renamed {
+		margin: 12px 0 0;
+		font-size: 0.8125rem;
+		color: var(--km-text-muted);
 	}
 	.starts {
 		margin-top: 14px;

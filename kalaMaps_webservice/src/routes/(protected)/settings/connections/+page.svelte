@@ -99,7 +99,8 @@
 		const g = $page.url.searchParams.get('guide');
 		if (g === '1') startGuide(null);
 		// ?guide=phone (the map's "Add a phone") opens the phone form (startAdding) and scrolls to it.
-		if (g === 'phone') document.getElementById('phone')?.scrollIntoView();
+		if (g === 'phone' || $page.url.searchParams.has('edit'))
+			document.getElementById('phone')?.scrollIntoView();
 	});
 	/** Whether a row's token is rejected, expired or close to its expiry. */
 	function tokenNeedsRenewal(c: ConnView): boolean {
@@ -544,7 +545,9 @@
 		phones={data.phones}
 		qrParams={data.qrParams}
 		startAdding={$page.url.searchParams.get('guide') === 'phone'}
+		startEditId={parseInt($page.url.searchParams.get('edit') ?? '', 10) || null}
 		onadded={() => invalidateAll()}
+		onedited={() => invalidateAll()}
 	/>
 </div>
 

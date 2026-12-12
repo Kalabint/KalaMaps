@@ -2,8 +2,7 @@ import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { requireAdmin } from '$lib/server/security/permissions';
 import { createPhone, serverId } from '$lib/server/osmand';
 import { audit } from '$lib/server/security/audit';
-
-const UNIQUE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+import { phoneNameError, phoneUniqueIdError } from '$lib/shared/phoneFields';
 
 /**
  * POST /api/devices/phone  { name, uniqueId }
@@ -18,9 +17,8 @@ export async function POST(event: RequestEvent) {
 	const body = await event.request.json().catch(() => null);
 	const name = typeof body?.name === 'string' ? body.name.trim() : '';
 	const uniqueId = typeof body?.uniqueId === 'string' ? body.uniqueId : '';
-	if (name.length < 1 || name.length > 100) throw error(400, 'Name must be 1-100 characters');
-	if (!UNIQUE_ID.test(uniqueId))
-		throw error(400, 'Identifier must be 1-64 characters of letters, digits, . _ -');
+	const bad = phoneNameError(name) ?? phoneUniqueIdError(uniqueId);
+	if (bad) throw error(400, bad);
 
 	const created = await createPhone(name, uniqueId);
 	if (!created) throw error(409, 'A device with this identifier already exists');
