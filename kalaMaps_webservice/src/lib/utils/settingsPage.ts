@@ -63,3 +63,21 @@ export async function apiFetch(
 	await invalidateAll();
 	return result;
 }
+
+export type WorkerDot = 'alive' | 'behind' | 'dead' | 'unknown';
+
+/**
+ * The sidebar dot of a worker. A dead heartbeat is red whatever the data says; the
+ * ingestor's data-lag health then picks green, orange or grey (idle: nothing to ingest).
+ * Without a health (loader, pruner, or an unreadable lag) the heartbeat alone decides.
+ */
+export function workerDotOf(w: {
+	alive: boolean;
+	health?: 'fresh' | 'behind' | 'idle';
+}): WorkerDot {
+	if (!w.alive) return 'dead';
+	if (w.health === 'fresh') return 'alive';
+	if (w.health === 'behind') return 'behind';
+	if (w.health === 'idle') return 'unknown';
+	return 'alive';
+}

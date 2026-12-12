@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 const kmQuery = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery }));
 
-import { deviceProgress, phoneHealth } from '$lib/server/status';
+import { deviceProgress, fupostaDataLag, phoneHealth } from '$lib/server/status';
 import type { StageLags } from '$lib/utils/stageLag';
 
 const H = 3600;
@@ -135,5 +135,29 @@ describe('phoneHealth', () => {
 		const sql = String(kmQuery.mock.calls[0][0]);
 		expect(sql).toContain("source = 'osmand'");
 		expect(sql).toContain('disabled AND last_fixtime IS NULL');
+	});
+});
+
+describe('fupostaDataLag: health', () => {
+	const q = (h3_front: string | null, target: string | null, n: string) =>
+		kmQuery.mockResolvedValueOnce({ rows: [{ h3_front, target, n }] });
+
+	it('is idle when no device has Statistics on', async () => {
+		q(null, null, '0');
+		expect((await fupostaDataLag(120)).health).toBe('idle');
+	});
+	it('is behind when devices are on but the ingestor has produced nothing', async () => {
+		q(null, '1000', '2');
+		expect((await fupostaDataLag(120)).health).toBe('behind');
+	});
+	it('is fresh within the limit and behind past it', async () => {
+		q('900', '1000', '1');
+		expect((await fupostaDataLag(120)).health).toBe('fresh');
+		q('800', '1000', '1');
+		expect((await fupostaDataLag(120)).health).toBe('behind');
+	});
+	it('leaves health undefined when the query throws', async () => {
+		kmQuery.mockRejectedValueOnce(new Error('down'));
+		expect((await fupostaDataLag(120)).health).toBeUndefined();
 	});
 });
