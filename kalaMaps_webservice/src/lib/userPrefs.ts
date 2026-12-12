@@ -48,6 +48,11 @@ export interface UserPrefs {
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
 	mapDefault: MapView | null;
+	/**
+	 * Ordered widget ids of the Pulse Device tab; null = the default layout (the
+	 * widgets' own defaultOn and order). See docs/design/pulse-widgets.md.
+	 */
+	pulseWidgets: string[] | null;
 }
 
 export interface MapView {
@@ -94,6 +99,20 @@ function isPositionItems(v: unknown): v is string {
 	return typeof v === 'string' && v.length <= 300 && /^[\w.\- ,]*$/.test(v);
 }
 
+/** A Pulse widget id: kebab-case, starts with a letter. */
+export const PULSE_WIDGET_ID = /^[a-z][a-z0-9-]{0,39}$/;
+const PULSE_WIDGETS_MAX = 50;
+
+function isPulseWidgets(v: unknown): v is string[] | null {
+	return (
+		v === null ||
+		(Array.isArray(v) &&
+			v.length <= PULSE_WIDGETS_MAX &&
+			v.every((x) => typeof x === 'string' && PULSE_WIDGET_ID.test(x)) &&
+			new Set(v).size === v.length)
+	);
+}
+
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
@@ -105,7 +124,8 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	showInternalNames: false,
 	positionItems: DEFAULT_POSITION_ITEMS,
 	mainDevice: null,
-	mapDefault: null
+	mapDefault: null,
+	pulseWidgets: null
 };
 
 /** True for a value this build still knows. */
@@ -127,7 +147,8 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	positionItems: isPositionItems,
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
-	mapDefault: (v): v is MapView | null => v === null || isMapView(v)
+	mapDefault: (v): v is MapView | null => v === null || isMapView(v),
+	pulseWidgets: isPulseWidgets
 };
 
 export const USER_PREFS_KEYS = Object.keys(USER_PREFS_GUARDS) as (keyof UserPrefs)[];

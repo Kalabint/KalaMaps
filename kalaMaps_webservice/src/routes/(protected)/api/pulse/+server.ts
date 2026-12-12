@@ -1,4 +1,4 @@
-import { json, type RequestEvent } from '@sveltejs/kit';
+import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 import { resolvePulseScope } from '$lib/server/pulseScope';
 import { deviceRefKey } from '$lib/deviceRef';
@@ -21,6 +21,17 @@ import {
 	sanitiseZone
 } from '$lib/utils/pulseWindow';
 
+const DETAIL_PARTS = ['speedBands', 'cellDiscovery'] as const;
+
+/** `parts` param -> the set to read. Absent means all of them (the original behaviour). */
+function parseParts(raw: string | null): Set<string> {
+	if (raw === null) return new Set(DETAIL_PARTS);
+	const names = raw.split(',').filter(Boolean);
+	const bad = names.find((n) => !(DETAIL_PARTS as readonly string[]).includes(n));
+	if (bad) throw error(400, `Unknown parts value: ${bad}`);
+	return new Set(names);
+}
+
 /**
  * GET /api/pulse — the activity summary behind /statistics.
  *
@@ -34,6 +45,9 @@ import {
  *   device    narrow to one device. Omitted ⇒ every authorized device, which
  *             is what the page's per-device list needs.
  *   days      window length, default 7, capped at 31.
+ *   parts     comma list of the optional detail parts to read: speedBands,
+ *             cellDiscovery. Absent = both; empty = neither; an unknown name is
+ *             a 400. A part not asked for is null in `detail`. Only with `device`.
  *
  * AUTHZ: the scope is the session user's authorized devices (admins see all),
  * intersected with whatever the params ask for — a device the user cannot see
@@ -47,6 +61,7 @@ export async function GET(event: RequestEvent) {
 	const reqId = genReqId();
 
 	const timeZone = sanitiseZone(url.searchParams.get('tz'));
+	const parts = parseParts(url.searchParams.get('parts'));
 	const deviceParam = url.searchParams.get('device');
 	const scope = await resolvePulseScope(user!, url.searchParams.get('server'), deviceParam);
 	if (scope.length === 0) {
@@ -97,14 +112,18 @@ export async function GET(event: RequestEvent) {
 		? Promise.all([
 				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
 				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
-				part(
-					'speedBands',
-					queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
-				),
-				part(
-					'cellDiscovery',
-					queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
-				),
+				parts.has('speedBands')
+					? part(
+							'speedBands',
+							queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
+						)
+					: Promise.resolve(null),
+				parts.has('cellDiscovery')
+					? part(
+							'cellDiscovery',
+							queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
+						)
+					: Promise.resolve(null),
 				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
 			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
 				trips,

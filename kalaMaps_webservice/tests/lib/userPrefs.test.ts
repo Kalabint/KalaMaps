@@ -91,3 +91,35 @@ describe('positionItems pref', () => {
 		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
 	});
 });
+
+describe('pulseWidgets pref', () => {
+	const ok = USER_PREFS_GUARDS.pulseWidgets;
+	it('accepts null or a short list of unique kebab-case ids', () => {
+		expect(ok(null)).toBe(true);
+		expect(ok([])).toBe(true);
+		expect(ok(['records', 'km-per-day', 'a1'])).toBe(true);
+		expect(ok(Array.from({ length: 50 }, (_, i) => `w-${String.fromCharCode(97 + (i % 26))}${i}`))).toBe(
+			true
+		);
+	});
+	it('rejects duplicates, bad ids, too many ids and non-lists', () => {
+		expect(ok(['a', 'a'])).toBe(false);
+		expect(ok(['Records'])).toBe(false);
+		expect(ok(['1a'])).toBe(false);
+		expect(ok(['a_b'])).toBe(false);
+		expect(ok(['a'.repeat(41)])).toBe(false);
+		expect(ok([1])).toBe(false);
+		expect(ok(Array.from({ length: 51 }, (_, i) => `w${i}`.replace(/\d/g, 'x') + i))).toBe(false);
+		expect(ok('records')).toBe(false);
+		expect(ok(undefined)).toBe(false);
+	});
+	it('defaults to null and normalizeUserPrefs repairs a bad stored value', () => {
+		expect(normalizeUserPrefs({}).pulseWidgets).toBeNull();
+		expect(normalizeUserPrefs({ pulseWidgets: ['records', 'vehicle'] }).pulseWidgets).toEqual([
+			'records',
+			'vehicle'
+		]);
+		expect(normalizeUserPrefs({ pulseWidgets: ['Bad id'] }).pulseWidgets).toBeNull();
+		expect(normalizeUserPrefs({ pulseWidgets: 'records' }).pulseWidgets).toBeNull();
+	});
+});

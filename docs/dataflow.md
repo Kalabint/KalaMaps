@@ -294,7 +294,7 @@ All session-gated in `src/hooks.server.ts`: a request under `/api/` without a va
 
 ### Pulse
 
-**Path:** `GET /api/pulse?tz=&server=&device=&days=`, the activity summary behind `/statistics`. Reads `km_pruned` directly, not a day rollup: `km_day_log_dev1` covers one device only and no service writes it.
+**Path:** `GET /api/pulse?tz=&server=&device=&days=&parts=`, the activity summary behind `/statistics`. Reads `km_pruned` directly, not a day rollup: `km_day_log_dev1` covers a single device only and no service writes it.
 
 **Auth:** Session; does **not** use `authorizeDevices()` and takes no `device_ids`. Scope = the caller's grants (`getUserDeviceRefs`, admins `getAllDeviceRefs`), narrowed by `server` / `device`, never widened. `device` outside the scope → 403. No grants, or an empty scope after `server` → 200 with empty `days`/`devices` and null `from`/`to`/`today`; `tz` is the sanitised zone as on any other answer.
 
@@ -304,6 +304,7 @@ All session-gated in `src/hooks.server.ts`: a request under `/api/` without a va
 | `server` | all | Restrict scope to one `server_id` |
 | `device` | all in scope | `serverId:deviceId`, or a bare id (matches that id on every in-scope server). Present → `detail` is filled, for the first match only |
 | `days` | 7 | Local days ending today, clamped 1–31 (a cost bound, not a display preference); non-numeric → 7 |
+| `parts` | both | Comma list of the optional `detail` parts to read: `speedBands`, `cellDiscovery`. Absent = both; present and empty = neither; an unknown name → 400. A part not asked for is `null` in `detail`, as a failed one is, and its query does not run. Only meaningful with `device`; `trips`, `series` and `tail` always load. The Pulse page sends the union of what its shown widgets need ([Pulse widgets](design/pulse-widgets.html)) |
 
 **Window:** `from` = local midnight of (today − (`days` − 1)), `to` = local midnight of tomorrow, exclusive, so today is whole. Neither bound is a "now" instant.
 
@@ -323,15 +324,15 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 - `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. Start and end are the first and last fix that is not a dwell bead. `distanceM` leaves out the chord from the previous run's last fix into the trip (it spans the silence that opened the run), so the trips of a day sum to less than `byDay.distanceM`. `maxKmh` ignores fixes with accuracy over 20 m.
 - `series`: `[[bucket start epoch ms, metres]]`, 5-minute buckets keyed on the segment's first fix; empty buckets are absent.
-- `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band.
-- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The week is today and the six days before it.
+- `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band. `null` when not in `parts`.
+- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The week is today and the six days before it. `null` when not in `parts`.
 - `tail`: `[[epoch ms, lon, lat, km/h]]`, the stretch the pruner has not reached: the device's last `km_pruned` row followed by every non-spike `km_positions` row after it. Empty when that last pruned row is older than 2 h (`TAIL_MAX_H`).
 
 **Gotcha, day labels:** `day` is `((fixtime AT TIME ZONE 'UTC') AT TIME ZONE tz)::date`: `fixtime` is naive UTC, so it is first marked as UTC, then shown in `tz`. `km_device_hour_cells.day` is a UTC date and is compared against the local `today` label, so `newToday` covers a UTC day around local midnight.
 
 ### Pulse routine
 
-**Path:** `GET /api/pulse/routine?device=&tz=&server=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request: the 63-day trip query must not hold up `/api/pulse`.
+**Path:** `GET /api/pulse/routine?device=&tz=&server=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request, sent only while a shown widget needs `routine`: the 63-day trip query must not hold up `/api/pulse`.
 
 **Auth:** same scope rule as `/api/pulse`. `device` is required (400); outside the scope, or an empty scope, → 403 (not the empty 200 of `/api/pulse`). A query error → 500.
 
@@ -409,6 +410,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |
 | `positionItems` | comma-separated keys of word characters, `.`, `-`, up to 300 characters | `fixTime,address,speed,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default |
 | `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
+| `pulseWidgets` | `null`, or up to 50 unique ids matching `^[a-z][a-z0-9-]{0,39}$` | `null` | Ordered widgets of the Pulse Device tab; `null` = the default layout. Ids no widget file defines are accepted (a layout outlives a removed widget) and dropped on render; see [Pulse widgets](design/pulse-widgets.html) |
 | `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
 
 `USER_PREFS_GUARDS` in `src/lib/userPrefs.ts` is the single statement of what is valid: this endpoint rejects with it and renders repair with it.
