@@ -221,7 +221,7 @@
 		const ok = await askConfirm({
 			title: `Switch Statistics ${next ? 'on' : 'off'} for ${plural(list.length)}?`,
 			body: next
-				? 'fuposta processes their positions into the traffic statistics.'
+				? 'The H3 ingestor processes their positions into the traffic statistics.'
 				: 'Their traffic statistics are deleted. Switching Statistics back on builds them again from their positions.',
 			confirm: next ? 'Switch on' : 'Switch off',
 			danger: !next,
