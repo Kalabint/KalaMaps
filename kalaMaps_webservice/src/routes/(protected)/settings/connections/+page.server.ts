@@ -7,13 +7,14 @@ import {
 	deleteConnection,
 	getDataSource
 } from '$lib/server/connections';
-import { syncServerDevices, setCoverage, setProcessingFlag } from '$lib/server/devices';
+import { syncServerDevices, setCoverage, setProcessingFlag, listPhones } from '$lib/server/devices';
 import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
 import { autoRegister, serverId } from '$lib/server/osmand';
 import { probeTraccar, testTraccarToken } from '$lib/server/traccarToken';
+import type { QrParams } from '$lib/shared/phoneQr';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
@@ -21,7 +22,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 		connections: await listConnections(),
 		duplicates: await duplicateServerPairs(),
 		autoRegister: await autoRegister(),
-		phoneServerId: serverId()
+		phoneServerId: serverId(),
+		phones: await listPhones(),
+		qrParams: (await getEffectiveSetting('osmand.qr_params')) as QrParams
 	};
 };
 

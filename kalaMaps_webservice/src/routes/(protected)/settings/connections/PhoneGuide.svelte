@@ -1,51 +1,97 @@
+<!--
+  The Phones block of Connections: the phones on the OsmAnd receiver, adding one (the
+  panel then turns into its setup: QR and values), the QR settings, the auto-register
+  switch and the generic addresses for a manual setup.
+-->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { renderSVG } from 'uqr';
-	import { phoneSetup, phoneQrUrl, generatePhoneId } from './phoneSetup';
+	import { DEFAULT_QR_PARAMS, type QrParams } from '$lib/shared/phoneQr';
+	import { phoneSetup, phoneQrUrl, generatePhoneId, errorOf } from './phoneSetup';
+	import { ago } from './ago';
+	import CopyField from './CopyField.svelte';
+	import QrSettings from './QrSettings.svelte';
 
-	export let origin: string;
-	export let autoRegister: boolean;
+	type Phone = {
+		serverId: string;
+		id: number;
+		name: string;
+		disabled: boolean;
+		lastFixtime: string | null;
+		uniqueId?: string;
+	};
 
-	$: setup = phoneSetup(origin);
+	let {
+		origin,
+		autoRegister = false,
+		phones = [],
+		qrParams = DEFAULT_QR_PARAMS,
+		startAdding = false,
+		onadded
+	}: {
+		origin: string;
+		autoRegister?: boolean;
+		phones?: Phone[];
+		/** The saved osmand.qr_params every QR is built from. */
+		qrParams?: QrParams;
+		/** Open the add panel at once (?guide=phone). */
+		startAdding?: boolean;
+		/** After a phone is added: reload the page data, so the list shows it. */
+		onadded?: () => void;
+	} = $props();
 
-	// Add a phone: the admin names it and picks its identifier (generated, or the phone's own).
-	let name = '';
-	let uniqueId = '';
-	let adding = false;
-	let addError = '';
-	let created: { name: string; uniqueId: string } | null = null;
-	$: createdSetup = created ? phoneSetup(origin, created.uniqueId) : null;
-	// Generated here from our own string (the id is validated server-side to [A-Za-z0-9._-]).
-	$: qrSvg = created
-		? renderSVG(phoneQrUrl(origin, created.uniqueId), { border: 4, ecc: 'M' })
-		: '';
-	onMount(() => (uniqueId = generatePhoneId()));
+	let setup = $derived(phoneSetup(origin));
 
-	async function errorOf(res: Response): Promise<string> {
-		return res
-			.json()
-			.then((e) => e?.message ?? e?.error)
-			.catch(() => null)
-			.then((m) => m ?? `${res.status} ${res.statusText}`);
+	// One panel at a time: the add form, or a phone's setup (QR and values).
+	type Panel = { kind: 'add' } | { kind: 'setup'; name: string; uniqueId: string } | null;
+	let panel = $state<Panel>(untrack(() => (startAdding ? { kind: 'add' } : null)));
+	let showQr = $state(false);
+	// Saved here, so a save shows in the open QR at once.
+	let params = $state<QrParams>(untrack(() => qrParams));
+
+	// The add form. The id is generated in the browser (crypto), never during SSR.
+	let name = $state('');
+	let uniqueId = $state('');
+	let adding = $state(false);
+	let addError = $state('');
+	let nameError = $state('');
+	let uidError = $state('');
+	let nameInput: HTMLInputElement | undefined = $state();
+	const UNIQUE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+	async function openAdd() {
+		panel = { kind: 'add' };
+		name = '';
+		uniqueId = generatePhoneId();
+		addError = nameError = uidError = '';
+		await tick();
+		nameInput?.focus();
 	}
+	onMount(() => {
+		if (panel?.kind !== 'add') return;
+		if (!uniqueId) uniqueId = generatePhoneId();
+		nameInput?.focus({ preventScroll: true }); // the page scrolls to the block itself
+	});
 
 	async function addPhone() {
+		const uid = uniqueId.trim();
+		nameError = name.trim() ? '' : 'Enter a name.';
+		uidError = UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
+		if (nameError || uidError) return;
 		adding = true;
 		addError = '';
-		created = null; // a failed add must not leave the previous phone's panel and QR
 		try {
 			const res = await fetch('/api/devices/phone', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ name, uniqueId: uniqueId.trim() })
+				body: JSON.stringify({ name, uniqueId: uid })
 			});
 			if (!res.ok) {
 				addError = await errorOf(res);
 				return;
 			}
-			created = { name: name.trim(), uniqueId: uniqueId.trim() };
-			name = '';
-			uniqueId = generatePhoneId();
+			panel = { kind: 'setup', name: name.trim(), uniqueId: uid };
+			onadded?.();
 		} catch {
 			addError = 'The request failed.';
 		} finally {
@@ -53,7 +99,14 @@
 		}
 	}
 
-	let toggleError = '';
+	let shown = $derived(panel?.kind === 'setup' ? panel : null);
+	let shownSetup = $derived(shown ? phoneSetup(origin, shown.uniqueId) : null);
+	// Rendered here from our own string (the id is URL-encoded).
+	let qrSvg = $derived(
+		shown ? renderSVG(phoneQrUrl(origin, shown.uniqueId, params), { border: 4, ecc: 'M' }) : ''
+	);
+
+	let toggleError = $state('');
 	async function setAutoRegister(box: HTMLInputElement) {
 		const on = box.checked;
 		toggleError = '';
@@ -65,194 +118,424 @@
 		if (res?.ok) autoRegister = on;
 		else {
 			toggleError = res ? await errorOf(res) : 'The request failed.';
-			box.checked = autoRegister = !on; // the checkbox follows the stored state
+			box.checked = autoRegister = !on; // the box follows the stored state
 		}
 	}
-
-	let copied = '';
-	const boxes: Record<string, HTMLElement> = {};
-	function select(el: HTMLElement) {
-		const sel = window.getSelection();
-		const r = document.createRange();
-		r.selectNodeContents(el);
-		sel?.removeAllRanges();
-		sel?.addRange(r);
-	}
-	// navigator.clipboard needs a secure context; on plain http (a LAN address) fall back
-	// to selecting the text and execCommand, and ask for Ctrl+C if that fails too.
-	async function copy(key: string, text: string) {
-		let ok = false;
-		try {
-			await navigator.clipboard.writeText(text);
-			ok = true;
-		} catch {
-			select(boxes[key]);
-			try {
-				ok = document.execCommand('copy');
-			} catch {
-				ok = false;
-			}
-		}
-		copied = ok ? key : `${key}!`;
-		if (ok) setTimeout(() => (copied = ''), 1500);
-	}
-	const label = (key: string, c: string) =>
-		c === key ? 'Copied' : c === `${key}!` ? 'Press Ctrl+C' : 'Copy';
 </script>
 
-<section class="phone" id="phone">
-	<h2>Phones (OsmAnd protocol)</h2>
-	<form class="add" on:submit|preventDefault={addPhone}>
-		<label>Name <input data-testid="phone-name" bind:value={name} maxlength="100" required /></label
-		>
-		<label
-			>Identifier
-			<input
-				data-testid="phone-uid"
-				bind:value={uniqueId}
-				maxlength="64"
-				pattern="[A-Za-z0-9._\-]+"
-				required
-			/></label
-		>
-		<button
-			type="button"
-			data-testid="phone-generate"
-			on:click={() => (uniqueId = generatePhoneId())}>Generate</button
-		>
-		<button type="submit" data-testid="phone-add" disabled={adding}>Add a phone</button>
-		{#if addError}<span class="err" data-testid="phone-add-error">{addError}</span>{/if}
-	</form>
-	{#if created && createdSetup}
-		<dl data-testid="phone-created">
-			<dt>{created.name}</dt>
-			<dd>Added and enabled. Traccar Client: server URL and device identifier</dd>
-			<dd>
-				<code data-testid="phone-created-url" bind:this={boxes.curl}>{createdSetup.url}</code>
-				<button type="button" on:click={() => copy('curl', createdSetup.url)}
-					>{label('curl', copied)}</button
-				>
-				<code data-testid="phone-created-uid" bind:this={boxes.cuid}>{created.uniqueId}</code>
-				<button type="button" on:click={() => copy('cuid', created?.uniqueId ?? '')}
-					>{label('cuid', copied)}</button
-				>
-			</dd>
-			<dd>Traccar Client: scan this</dd>
-			<dd>
-				<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr output for our own validated string -->
-				<div class="qr" data-testid="phone-qr">{@html qrSvg}</div>
-			</dd>
-			<dd>
-				OsmAnd, web address:
-				<code data-testid="phone-created-osmand" bind:this={boxes.cosmand}
-					>{createdSetup.osmand}</code
-				>
-				<button type="button" on:click={() => copy('cosmand', createdSetup.osmand)}
-					>{label('cosmand', copied)}</button
-				>
-			</dd>
-		</dl>
-	{/if}
-	<dl>
-		<dt>Receiver URL</dt>
-		<dd>
-			<code data-testid="phone-url" bind:this={boxes.url}>{setup.url}</code>
-			<button type="button" on:click={() => copy('url', setup.url)}>{label('url', copied)}</button>
-		</dd>
-		<dt>Traccar Client</dt>
-		<dd>Server URL: the receiver URL above. Device identifier: the phone's id.</dd>
-		<dt>OsmAnd</dt>
-		<dd>
-			Trip recording, online tracking, web address:
-			<code data-testid="phone-osmand" bind:this={boxes.osmand}>{setup.osmand}</code>
-			<button type="button" on:click={() => copy('osmand', setup.osmand)}
-				>{label('osmand', copied)}</button
-			>
-		</dd>
-	</dl>
-	<label class="flag">
-		<input
-			type="checkbox"
-			data-testid="phone-flag"
-			checked={autoRegister}
-			on:change={(e) => setAutoRegister(e.currentTarget)}
-		/>
-		Let unknown phones register (pending until you enable them)
-	</label>
-	{#if toggleError}<span class="err">{toggleError}</span>{/if}
-	<p data-testid="phone-next">
-		{#if autoRegister}
-			An unknown phone appears under <a href="/settings/devices">Settings &gt; Devices</a> as pending
-			after its first fix. Enable it there, or Dismiss it.
-		{:else}
-			Phones must be added here; an unknown identifier is refused.
-		{/if}
+<div class="blk" id="phone">
+	<div class="blk-head">
+		<div class="lhs">
+			<h4>Phones</h4>
+			<span class="src">km_devices · source osmand</span>
+		</div>
+		<span class="rhs"><span>{phones.length} phone{phones.length === 1 ? '' : 's'}</span></span>
+	</div>
+	<p class="blk-desc">
+		Phones that send positions straight to KalaMaps over the OsmAnd protocol (Traccar Client,
+		OsmAnd).
 	</p>
-</section>
+
+	{#if phones.length > 0}
+		<div class="tscroll km-scroll">
+			<table class="dtable phones" data-testid="phone-list">
+				<thead>
+					<tr>
+						<th>Phone</th>
+						<th>Identifier</th>
+						<th>State</th>
+						<th>Last fix</th>
+						<th><span class="sr-only">Setup</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each phones as p (`${p.serverId}:${p.id}`)}
+						<tr>
+							<td class="c-name">
+								<span class="dev-name">{p.name}</span>
+								<span class="dev-id internal">#{p.id}</span>
+							</td>
+							<td class="c-uid">
+								{#if p.uniqueId}<span class="uid">{p.uniqueId}</span>{/if}
+							</td>
+							<td class="c-state">
+								{#if p.disabled}
+									<span class="mini-badge pend" title="Enable it under Settings > Devices"
+										>Pending</span
+									>
+								{:else}
+									<span class="mini-badge on">Enabled</span>
+								{/if}
+							</td>
+							<td class="c-fix">{p.lastFixtime ? ago(p.lastFixtime) : 'no fix yet'}</td>
+							<td class="c-act">
+								{#if p.uniqueId}
+									<button
+										type="button"
+										class="abtn"
+										onclick={() =>
+											(panel = { kind: 'setup', name: p.name, uniqueId: p.uniqueId ?? '' })}
+										>Setup</button
+									>
+								{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
+
+	{#if panel?.kind === 'add'}
+		<section class="card" aria-label="Add a phone">
+			<div class="card-head">
+				<h2>Add a phone</h2>
+				<button
+					type="button"
+					class="card-x"
+					onclick={() => (panel = null)}
+					aria-label="Close the form">✕</button
+				>
+			</div>
+			<form
+				class="add"
+				novalidate
+				onsubmit={(e) => {
+					e.preventDefault();
+					addPhone();
+				}}
+			>
+				<div class="fields">
+					<label class="fld f-name">
+						<span>Name</span>
+						<input
+							data-testid="phone-name"
+							bind:this={nameInput}
+							bind:value={name}
+							oninput={() => (nameError = '')}
+							maxlength="100"
+							autocomplete="off"
+							aria-invalid={nameError ? 'true' : undefined}
+						/>
+						{#if nameError}<span class="fld-err">{nameError}</span>{/if}
+					</label>
+					<div class="fld f-uid">
+						<label for="phone-uid">Identifier</label>
+						<div class="uid-row">
+							<input
+								id="phone-uid"
+								class="mono"
+								data-testid="phone-uid"
+								bind:value={uniqueId}
+								oninput={() => (uidError = '')}
+								maxlength="64"
+								autocomplete="off"
+								spellcheck="false"
+								aria-invalid={uidError ? 'true' : undefined}
+							/>
+							<button
+								type="button"
+								class="btn btn-ghost"
+								data-testid="phone-generate"
+								onclick={() => {
+									uniqueId = generatePhoneId();
+									uidError = '';
+								}}>New id</button
+							>
+						</div>
+						{#if uidError}<span class="fld-err">{uidError}</span>{/if}
+					</div>
+				</div>
+				{#if addError}<p class="form-error" data-testid="phone-add-error">{addError}</p>{/if}
+				<div class="acts">
+					<button type="submit" class="btn btn-accent" data-testid="phone-add" disabled={adding}
+						>{adding ? 'Adding…' : 'Add'}</button
+					>
+					<button type="button" class="btn btn-ghost" onclick={() => (panel = null)}>Cancel</button>
+				</div>
+			</form>
+		</section>
+	{:else if shown && shownSetup}
+		<section class="card" data-testid="phone-created" aria-label="Set up {shown.name}">
+			<div class="card-head">
+				<h2>{shown.name}</h2>
+				<button
+					type="button"
+					class="card-x"
+					onclick={() => (panel = null)}
+					aria-label="Close the setup">✕</button
+				>
+			</div>
+			<div class="setup">
+				<figure class="qr-tile">
+					<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr output for our own validated string -->
+					<div class="qr" data-testid="phone-qr">{@html qrSvg}</div>
+					<figcaption>Scan with Traccar Client</figcaption>
+				</figure>
+				<div class="values">
+					<CopyField label="Identifier" value={shown.uniqueId} testid="phone-created-uid" />
+					<CopyField
+						label="Server URL (Traccar Client)"
+						value={shownSetup.url}
+						testid="phone-created-url"
+					/>
+					<CopyField
+						label="Web address (OsmAnd online tracking)"
+						value={shownSetup.osmand}
+						testid="phone-created-osmand"
+					/>
+				</div>
+			</div>
+			<div class="acts">
+				<button type="button" class="btn btn-accent" onclick={() => (panel = null)}>Done</button>
+				{#if !showQr}
+					<button type="button" class="btn btn-ghost" onclick={() => (showQr = true)}
+						>QR settings</button
+					>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
+	{#if showQr}
+		<QrSettings {params} onsaved={(p) => (params = p)} onclose={() => (showQr = false)} />
+	{/if}
+
+	{#if !panel}
+		<div class="acts starts">
+			<button type="button" class="btn btn-accent" data-testid="phone-open" onclick={openAdd}
+				>Add a phone</button
+			>
+			{#if !showQr}
+				<button type="button" class="btn btn-ghost" onclick={() => (showQr = true)}
+					>QR settings</button
+				>
+			{/if}
+		</div>
+	{/if}
+
+	<div class="set-row autoreg">
+		<div class="set-info">
+			<div class="keyline">
+				<label class="kkey" for="phone-flag">Let unknown phones register</label>
+				<span class="ikey internal">osmand.auto_register</span>
+			</div>
+			<div class="desc" data-testid="phone-next">
+				{#if autoRegister}
+					An unknown phone appears under <a href="/settings/devices">Settings &gt; Devices</a> as pending
+					after its first fix.
+				{:else}
+					Phones must be added here; an unknown identifier is refused.
+				{/if}
+			</div>
+			{#if toggleError}<div class="desc err">{toggleError}</div>{/if}
+		</div>
+		<div class="set-ctl">
+			<label class="toggle">
+				<input
+					id="phone-flag"
+					type="checkbox"
+					data-testid="phone-flag"
+					checked={autoRegister}
+					onchange={(e) => setAutoRegister(e.currentTarget)}
+				/>
+				<span class="track"></span><span class="thumb"></span>
+			</label>
+		</div>
+	</div>
+
+	<details class="manual">
+		<summary>Manual setup</summary>
+		<div class="manual-body">
+			<CopyField label="Server URL (Traccar Client)" value={setup.url} testid="phone-url" />
+			<CopyField
+				label="Web address (OsmAnd online tracking)"
+				value={setup.osmand}
+				testid="phone-osmand"
+			/>
+		</div>
+	</details>
+</div>
 
 <style>
-	.phone {
-		margin-top: 1.5rem;
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
-	dl {
-		margin: 0;
-	}
-	dt {
-		font-weight: 600;
-		margin-top: 0.6rem;
-	}
-	dd {
-		margin: 0.2rem 0 0;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.4rem;
-	}
-	code {
-		display: block;
-		max-width: 100%;
+	.phones .uid {
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 12.5px;
+		color: var(--km-text);
 		overflow-wrap: anywhere;
-		padding: 0.35rem 0.5rem;
-		border-radius: 6px;
-		background: rgba(128, 128, 128, 0.15);
-		font-size: 0.8rem;
 	}
-	button {
-		width: auto;
-		margin: 0;
-		padding: 0.25rem 0.7rem;
+	.phones .c-fix {
+		color: var(--km-text-muted);
+		white-space: nowrap;
 	}
-	p {
-		font-size: 0.9rem;
+	.phones .c-act {
+		text-align: right;
 	}
-	.add {
+	.mini-badge.pend {
+		color: #e3b341;
+		background: rgba(227, 179, 65, 0.14);
+	}
+	.starts {
+		margin-top: 14px;
+	}
+	.fields {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: end;
-		gap: 0.5rem;
+		gap: 12px 16px;
 	}
-	.add label {
+	/* .fields in the selector: it must outrank connections.css' field width. */
+	.fields .f-name {
+		flex: 1 1 14rem;
+		max-width: 24rem;
+	}
+	.fields .f-uid {
+		flex: 1 1 18rem;
+		max-width: 28rem;
+	}
+	.uid-row {
+		display: flex;
+		gap: 8px;
+	}
+	.uid-row input {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.uid-row .btn {
+		padding: 0 14px;
+		white-space: nowrap;
+	}
+	.setup {
+		display: flex;
+		align-items: flex-start;
+		gap: 22px;
+	}
+	.qr-tile {
+		flex: 0 0 auto;
+		margin: 0;
 		display: flex;
 		flex-direction: column;
-		font-size: 0.85rem;
+		align-items: center;
+		gap: 8px;
 	}
 	.qr {
 		width: 220px;
 		max-width: 100%;
+		padding: 6px;
+		border-radius: var(--km-r-sm);
 		background: #fff;
+		box-sizing: border-box;
 	}
 	.qr :global(svg) {
 		display: block;
 		width: 100%;
 		height: auto;
 	}
-	.flag {
-		display: block;
-		margin-top: 0.8rem;
-		font-size: 0.9rem;
+	figcaption {
+		font-size: 0.8125rem;
+		color: var(--km-text-dim);
 	}
-	.err {
-		color: var(--km-danger, #d9534f);
-		font-size: 0.85rem;
+	.values {
+		flex: 1 1 auto;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		max-width: 46rem;
+	}
+	.autoreg {
+		margin-top: 18px;
+	}
+	.autoreg .kkey {
+		cursor: pointer;
+	}
+	.autoreg .desc a {
+		color: inherit;
+	}
+	.autoreg .desc.err {
+		color: var(--km-danger);
+	}
+	.manual {
+		margin-top: 12px;
+	}
+	.manual summary {
+		cursor: pointer;
+		font-size: 12.5px;
+		color: var(--km-text-muted);
+	}
+	.manual summary:hover {
+		color: var(--km-text-strong);
+	}
+	.manual-body {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		margin-top: 12px;
+		max-width: 46rem;
+	}
+
+	@media (max-width: 1023px) {
+		/* Each phone is a block: name and state, identifier, last fix and Setup. */
+		.phones,
+		.phones tbody {
+			display: block;
+		}
+		.phones thead {
+			display: none;
+		}
+		.phones tbody tr {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas: 'name state' 'uid uid' 'fix act';
+			gap: 0.4rem 1rem;
+			align-items: center;
+			padding: 0.75rem 0.875rem;
+			border-bottom: 1px solid var(--km-divider-soft);
+		}
+		.phones tbody tr:last-child {
+			border-bottom: none;
+		}
+		.phones tbody td {
+			display: block;
+			padding: 0;
+			border: 0;
+		}
+		.c-name {
+			grid-area: name;
+		}
+		.c-state {
+			grid-area: state;
+		}
+		.c-uid {
+			grid-area: uid;
+		}
+		.c-fix {
+			grid-area: fix;
+		}
+		.c-act {
+			grid-area: act;
+		}
+		.fields .f-name,
+		.fields .f-uid {
+			flex-basis: 100%;
+			max-width: none;
+		}
+		.uid-row .btn {
+			min-height: 36px;
+		}
+		.setup {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		.qr-tile {
+			align-self: center;
+		}
 	}
 </style>
