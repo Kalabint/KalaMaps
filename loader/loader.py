@@ -368,9 +368,64 @@ def _apply_sql(conn, texts):
             time.sleep(5)
 
 
+# Window devices whose raw rows were trimmed before trim_windows kept grow_floor honest: a
+# km_pruned row exists in [grow_floor, heal_to), so grow_floor claims a sweep that raw no
+# longer holds. heal_to = LEAST(MIN(km_positions.fixtime), now - window - TRIM_TRAIL): what
+# trim_windows itself would have stamped, so it stays below the current window floor (a data
+# gap above the trim bound cannot fire a grow). Window devices only: an All device's raw is
+# reaped by retention() by design, and raising its floor would re-fire a full-history grow
+# at every start. One ORDER BY fixtime LIMIT 1 probe on km_positions and one range LIMIT 1
+# probe on km_pruned per device, both on the (server_id, deviceid, fixtime) indexes.
+# Idempotent: afterwards grow_floor = heal_to, so no km_pruned row is left in the range.
+HEAL_GROW_FLOOR_SQL = """
+    UPDATE km_loader_state s SET grow_floor = GREATEST(s.grow_floor, r.heal_to), updated_at = now()
+    FROM (SELECT ls.server_id, ls.deviceid, ls.grow_floor AS old_floor, h.heal_to
+            FROM km_loader_state ls
+            JOIN km_devices d ON d.server_id = ls.server_id AND d.device_id = ls.deviceid
+                             AND d.coverage_window IS NOT NULL
+            CROSS JOIN LATERAL (SELECT fixtime AS raw_min FROM km_positions p
+                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid
+                                 ORDER BY fixtime LIMIT 1) m
+            CROSS JOIN LATERAL (SELECT LEAST(m.raw_min, (now() AT TIME ZONE 'UTC')
+                                                         - d.coverage_window - %s) AS heal_to) h
+           WHERE (ls.grow_floor IS NULL OR h.heal_to > ls.grow_floor)
+             AND EXISTS (SELECT 1 FROM km_pruned q
+                          WHERE q.server_id = ls.server_id AND q.deviceid = ls.deviceid
+                            AND q.fixtime < h.heal_to
+                            AND (ls.grow_floor IS NULL OR q.fixtime >= ls.grow_floor)
+                          LIMIT 1)) r
+    WHERE s.server_id = r.server_id AND s.deviceid = r.deviceid
+    RETURNING s.server_id, s.deviceid, r.old_floor, s.grow_floor
+"""
+
+
+def heal_grow_floor(km):
+    """One-off at startup: raise grow_floor for window devices trimmed before trim_windows
+    kept it honest, so widening their coverage fires a grow. Logs the devices it raised (a
+    no-op on later runs). km_pruned is the pruner's table: without it (fresh volume, pruner
+    never started) nothing can have been trimmed, so return before querying it."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT to_regclass('km_pruned'), to_regclass('km_loader_state'), "
+            "to_regclass('km_devices')"
+        )
+        present = all(cur.fetchone())
+    km.commit()
+    if not present:
+        return []
+    with km.cursor() as cur:
+        cur.execute(HEAL_GROW_FLOOR_SQL, (TRIM_TRAIL,))
+        rows = cur.fetchall()
+    km.commit()
+    for sid, dev, old, new in rows:
+        log.info(f"grow_floor healed {sid}/{dev}: {old} -> {new} (raw trimmed below it)")
+    return rows
+
+
 def bootstrap(km):
     with open(SCHEMA_FILE) as f:
         _apply_sql(km, [f.read()])
+    heal_grow_floor(km)
     log.info("Bootstrap complete")
 
 
@@ -484,6 +539,20 @@ def server_devices(km, server_id):
         rows = cur.fetchall()
     km.commit()
     return [r[0] for r in rows]
+
+
+def heartbeat_detail(settings, srcs, pushed, job):
+    """The km_workers.detail payload. retention_days is the effective cap (settings, else the
+    LOADER_RETENTION_DAYS env default) or None when retention is off, so the status page reads
+    the cutoff here instead of re-deriving it."""
+    return {
+        "tick_s": settings["tick_s"],
+        "sources": len(srcs),
+        "push_units": len(pushed),
+        "current_job": job[0] if job else None,
+        "retention_days": settings["retention_days"] if settings["retention_enabled"] else None,
+        **_busy(),
+    }
 
 
 def bump_heartbeat(km):
@@ -1603,8 +1672,8 @@ def reap_below(km, server_id, device, cutoff_naive):
     (verify_archive): clean rows below verified_to that were in the cache by verified_since
     are archived. So rows older than both the cutoff and verified_to, ingested before
     verified_since, go (spikes among them too); a late row waits for the next check, and
-    without those values nothing is deleted. At most REAP_CAP rows per call. Returns rows
-    deleted."""
+    without those values nothing is deleted. At most REAP_CAP rows per call. Returns
+    (rows deleted, the bound used) — (0, None) when nothing could be deleted."""
     with km.cursor() as cur:
         cur.execute(
             "SELECT (state->>'verified_to')::float, (state->>'verified_since')::float "
@@ -1614,7 +1683,7 @@ def reap_below(km, server_id, device, cutoff_naive):
         row = cur.fetchone()
     km.commit()
     if row is None or row[0] is None or row[1] is None:
-        return 0
+        return 0, None
     upto = min(cutoff_naive, datetime.fromtimestamp(row[0], tz=timezone.utc).replace(tzinfo=None))
     with km.cursor() as cur:
         cur.execute(
@@ -1627,6 +1696,19 @@ def reap_below(km, server_id, device, cutoff_naive):
         )
         n = cur.rowcount
     km.commit()
+    return n, upto
+
+
+def _trim_one(km, server_id, device, cutoff_naive, push=False):
+    n, upto = reap_below(km, server_id, device, cutoff_naive)
+    if n and not push:  # push units have no km_loader_state row (no sweep, no grow)
+        with km.cursor() as cur:
+            cur.execute(
+                "UPDATE km_loader_state SET grow_floor = GREATEST(COALESCE(grow_floor, %s), %s) "
+                "WHERE server_id=%s AND deviceid=%s",
+                (upto, upto, server_id, device),
+            )
+        km.commit()
     return n
 
 
@@ -1637,7 +1719,13 @@ def trim_windows(km):
     lets the cursor stay derived (no swept_floor / clamp-jump). now-all devices
     (coverage_window NULL) keep full raw history; only the opt-in retention() caps their
     buffer. Safe by construction (reap_below drops only archived bands), so the
-    warn-on-shrink is a UI nicety, not a correctness gate."""
+    warn-on-shrink is a UI nicety, not a correctness gate.
+
+    A trim also raises grow_floor to the bound it reaped below (never lowers it), so
+    grow_floor stays "the lowest floor swept from whose rows are still held": widening the
+    window (or back to all) later puts the floor below it and fires exactly one grow. The
+    window floor stays above that bound, so a sliding window fires none. retention() does
+    not do this: a whole-history device would re-fetch what the cap reaps, forever."""
     now_naive = _to_naive(datetime.now(timezone.utc))
     total = 0
     for conn in data_sources(km):
@@ -1647,13 +1735,13 @@ def trim_windows(km):
             cov = coverage_window(km, conn["server_id"], device)
             if cov is None:
                 continue
-            total += reap_below(km, conn["server_id"], device, now_naive - cov - TRIM_TRAIL)
+            total += _trim_one(km, conn["server_id"], device, now_naive - cov - TRIM_TRAIL)
     for sid, device in push_units(km):
         if _stop:
             return total
         cov = coverage_window(km, sid, device)
         if cov is not None:
-            total += reap_below(km, sid, device, now_naive - cov - TRIM_TRAIL)
+            total += _trim_one(km, sid, device, now_naive - cov - TRIM_TRAIL, push=True)
     if total:
         log.info(f"trim_windows: reaped {total} rows below rolling window starts")
     return total
@@ -1671,11 +1759,11 @@ def retention(km, retention_days):
         for device in server_devices(km, conn["server_id"]):
             if _stop:
                 break
-            total += reap_below(km, conn["server_id"], device, cutoff)
+            total += reap_below(km, conn["server_id"], device, cutoff)[0]
     for sid, device in push_units(km):
         if _stop:
             break
-        total += reap_below(km, sid, device, cutoff)
+        total += reap_below(km, sid, device, cutoff)[0]
     if total:
         log.info(
             f"retention: reaped {total} rows (fixtime >{retention_days:.0f}d old, archived in km_pruned)"
@@ -1999,16 +2087,7 @@ def main():
                 job = claim_job(km)
                 srcs = data_sources(km)
                 pushed = push_units(km)
-                heartbeat(
-                    km,
-                    {
-                        "tick_s": settings["tick_s"],
-                        "sources": len(srcs),
-                        "push_units": len(pushed),
-                        "current_job": job[0] if job else None,
-                        **_busy(),
-                    },
-                )
+                heartbeat(km, heartbeat_detail(settings, srcs, pushed, job))
 
                 if job:
                     job_id, _kind, params = job

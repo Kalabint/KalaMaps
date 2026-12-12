@@ -6,18 +6,18 @@ nav_order: 6
 
 # Loader & control plane: current design
 
-> **Status:** BUILT, including the per-device-parallel catch-up pool,
+> **Status (2026-07-10):** BUILT, including the per-device-parallel catch-up pool,
 > `km_connections`/`km_device_access`, and full `server_id` composite keys (state
 > ledger near the end). This doc owns the control-plane table roster and, since
-> the decision appendix salvaged from the retired
+> 2026-07-10, the decision appendix salvaged from the retired
 > pipeline-coordination.md.
 
 Working design as of 2026-06-19, **reconciled
-to the built loader** (the derive-rework). **This supersedes the
+to the built loader 2026-06-21** (the derive-rework). **This supersedes the
 "Loader contract" section in [service contracts](contracts.html).** Source of
 truth for anything below: `loader/loader.py` + `loader/schema.sql`.
 
-**Reconciled with the built code.** The cursor section was updated to
+**Reconciled with the built code (2026-06-21).** The cursor section was updated to
 match the derive-rework: `km_loader_state` is **kept** (the earlier "drop it" call
 was overturned) but only stores what is not derivable (`backfill_at`, the despike
 edge, and the `real_low` cache) with the backward edge derived from
@@ -118,7 +118,7 @@ derive-rework (the backward edge derives from `MIN(km_positions.fixtime)`, but
 `backfill_at` + the despike edge + the `real_low` cache still live in the table; see
 the cursor section).
 
-### The cursor: `km_loader_state` kept, backward edge derived
+### The cursor: `km_loader_state` kept, backward edge derived (updated 2026-06-21)
 
 The "drop `km_loader_state` entirely" plan in an earlier draft was overturned by
 the **derive-rework** in `loader/loader.py` + `loader/schema.sql`: `km_loader_state`
@@ -135,9 +135,15 @@ stays, but only carries what is NOT derivable from `km_positions`.
   a *shrink* is `trim_windows` drop-on-shrink (raw below the window start, MIN rises).
   Together these replace the removed stored `swept_floor` / `history_from` /
   `last_fixtime` / `last_id` cursors.
-- **`grow_floor`, the grow-reset edge trigger:** the lowest coverage floor a bottom
-  sweep was ever launched from; a grow reset fires only when the new floor is *below*
-  it. Without it a window floor landing inside a data gap re-fires the grow every tick
+- **`grow_floor`, the grow-reset edge trigger:** the lowest coverage floor swept from
+  whose rows are still held; a grow reset fires only when the new floor is *below*
+  it. A sweep from the floor lowers it (`LEAST`); `trim_windows` raises it to the bound
+  it reaped below (`GREATEST`), so widening a trimmed device fires exactly one grow
+  (the sliding window floor stays above that bound, so shrinking or sliding fires none).
+  `retention()` does not raise it: a whole-history device would re-fetch what the cap
+  reaps, forever. At startup the loader raises `grow_floor` to `MIN(km_positions.fixtime)`
+  for devices trimmed before this rule (a `km_pruned` row exists in
+  `[grow_floor, MIN(fixtime))`); idempotent. Push units have no `km_loader_state` row. Without it a window floor landing inside a data gap re-fires the grow every tick
   forever; the re-sweep inserts nothing, so `MIN(fixtime)` never drops to the floor
   and a purely level-triggered check never settles.
 - **Despike edge, stored, not derived:** `km_loader_state.despiked_fixtime` /
@@ -252,7 +258,7 @@ pass, which archives it first.
 (opt-in `loader.retention_enabled`) caps the now-all buffer.
 
 **Coverage shrink (all→window, window→smaller, off): raw only, warn + grace
-** Shrinking coverage moves the coverage start up; the loader reaps
+(2026-06-20).** Shrinking coverage moves the coverage start up; the loader reaps
 `km_positions` below the new coverage start, but **only the raw buffer**. `km_pruned` (archive, never
 trimmed), `km_h3_stats`, and any later derived output are left intact: they are compact
 derived layers that carry full history cheaply, so there is no reason to drop them
@@ -312,7 +318,7 @@ container (only an exited one), and a GIL/lock-wedged process can't serve
 | **Resolved** | authz: allow−block, deny-overrides, per-login **+ scheduled** sync, direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; keep `km_loader_state` (derive-rework: `backfill_at` forward cursor + stored despike edge + `real_low` cache, backward edge derived from `MIN(km_positions.fixtime)`); `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
 | **Deferred** | secret encryption (AES later); multi-IdP selection UI; RLS for read-plane authz; the aggregate privacy-unit decision |
 
-## Decision appendix
+## Decision appendix (salvaged from pipeline-coordination.md, retired 2026-07-10)
 
 The rest of the retired coordination doc was superseded by the built loader and
 `pipeline-lifecycle.md`; these four decisions had no other home.
