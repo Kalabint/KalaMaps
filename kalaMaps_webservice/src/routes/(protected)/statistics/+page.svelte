@@ -3,35 +3,45 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
-	import PulseChart from '$lib/components/stats/PulseChart.svelte';
-	import VehiclePanel from '$lib/components/stats/VehiclePanel.svelte';
+	import '$lib/components/pulse/widgets.css';
+	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
+	import {
+		addWidget,
+		hiddenWidgets,
+		layoutToStore,
+		moveWidget,
+		needsRoutine,
+		partsParam,
+		removeWidget,
+		resolveLayout,
+		unionNeeds
+	} from '$lib/components/pulse/layout';
+	import type {
+		DayCell,
+		Detail,
+		PulseWidgetCtx,
+		PulseWidgetDef,
+		Routine,
+		Trip
+	} from '$lib/components/pulse/types';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
-	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
+	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice, fleetFigures } from '$lib/utils/pulseWindow';
-	import { clockAt, dayLabel, longDay, whenLabel } from '$lib/utils/dateLabels';
-	import { SPEED_BANDS, speedBandColor } from '$lib/utils/speedBands';
-	import {
-		cumAt,
-		dayCurves,
-		fmtKm,
-		localMidnight,
-		medianCurve,
-		movingStreak
-	} from '$lib/utils/pulseCurves';
+	import { fmtKm } from '$lib/utils/pulseCurves';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
-			user?: { prefs?: { mainDevice?: string | null } };
+			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
 		};
 	} = $props();
 
@@ -53,64 +63,11 @@
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
 
-	interface DayCell {
-		day: string;
-		distanceM: number;
-		movingS: number;
-		rows: number;
-		trips: number;
-		lastFixMs: number | null;
-	}
-	interface Trip {
-		day: string;
-		startedAt: number;
-		endedAt: number;
-		durationS: number;
-		distanceM: number;
-		maxKmh: number;
-	}
 	interface DeviceRow {
 		key: string;
 		deviceId: number;
 		byDay: DayCell[];
 		lastFixMs: number | null;
-	}
-	interface RoutineScore {
-		score: number | null;
-		hoursW: number;
-		hoursB: number;
-		usualHours: number;
-	}
-	interface Routine {
-		routine: RoutineScore & {
-			range: { min: number; median: number; max: number; n: number } | null;
-		};
-		blocks: (RoutineScore & { from: number; to: number; possible: number })[];
-		trips: {
-			countW: number;
-			usualPerWeek: number | null;
-			medianKmW: number | null;
-			medianKmB: number | null;
-			binsW: number[];
-			binsB: number[] | null;
-		};
-		ends: { known: number; endsKnown: number; tripsW: number; top: number[] } | null;
-		thin: boolean;
-		places: { size: number; visited: number; top: number[] } | null;
-	}
-	interface Detail {
-		trips: Trip[];
-		series: [number, number][];
-		/** [epoch ms, lon, lat, km/h] from the last pruned row on; null when it failed. */
-		tail?: [number, number, number, number][] | null;
-		/** null when that query failed: the card is left out. */
-		speedBands: { label: string; seconds: number }[] | null;
-		cellDiscovery: {
-			newToday: number;
-			newThisWeek: number;
-			newLastWeek: number;
-			totalEver: number;
-		} | null;
 	}
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
@@ -145,14 +102,30 @@
 	let hoverTrip = $state<Trip | null>(null);
 	let nowMs = $state(Date.now());
 
+	// Layout: `saved` is the persisted list (null = default), `draft` the one being edited.
+	let saved = $state<string[] | null>(untrack(() => data.user?.prefs?.pulseWidgets ?? null));
+	let editing = $state(false);
+	let draft = $state<string[] | null>(null);
+	let saving = $state(false);
+	let saveError = $state<string | null>(null);
+	const shown = $derived(resolveLayout(editing ? draft : saved, WIDGET_DEFS));
+	const hidden = $derived(hiddenWidgets(shown, WIDGET_DEFS));
+	const needs = $derived(unionNeeds(shown));
+	// A string, so the effects below only re-run when the wanted parts change.
+	const wantedParts = $derived(partsParam(needs));
+	const wantsRoutine = $derived(needsRoutine(needs));
+	/** The `parts` the last detail load asked for, set when it starts: a failed load must not retry by itself. */
+	let attemptedParts: string | null = null;
+
 	function lastFixOf(byDay: DayCell[]): number | null {
 		const last = byDay.reduce((a, c) => Math.max(a, c.lastFixMs ?? 0), 0);
 		return last > 0 ? last : null;
 	}
 
-	async function fetchPulse(days: number, device?: string) {
+	async function fetchPulse(days: number, device?: string, parts?: string) {
 		const qs = new URLSearchParams({ tz, days: String(days) });
 		if (device) qs.set('device', device);
+		if (device && parts !== undefined) qs.set('parts', parts);
 		const res = await fetch(`/api/pulse?${qs}`);
 		if (!res.ok) throw new Error(`HTTP ${res.status}`);
 		return res.json();
@@ -202,9 +175,11 @@
 		devLoading = true;
 		liveFixes = [];
 		devError = null;
-		void loadRoutine(key);
+		if (wantsRoutine) void loadRoutine(key);
+		const parts = wantedParts;
+		attemptedParts = parts;
 		try {
-			const body = await fetchPulse(range, key);
+			const body = await fetchPulse(range, key, parts);
 			if (req !== devReq) return;
 			devDays = body.days ?? [];
 			todayLabel = body.today ?? todayLabel;
@@ -264,6 +239,27 @@
 	$effect(() => {
 		if (!deviceChecked) return;
 		pulseUrl.write({ device: selected });
+	});
+
+	// Query cost follows the layout: the routine is read only while a shown widget
+	// needs it, and the detail is read again only when a part it lacks becomes wanted.
+	$effect(() => {
+		const key = selected;
+		if (key && wantsRoutine && deviceChecked) untrack(() => void loadRoutine(key));
+	});
+	$effect(() => {
+		// All reactive state is read first, so the check runs again when a load lands.
+		const parts = wantedParts;
+		const [key, ready, loading] = [selected, deviceChecked, devLoading];
+		if (!key || !ready || loading || attemptedParts === null) return;
+		const have = new Set(attemptedParts.split(',').filter(Boolean));
+		if (
+			parts
+				.split(',')
+				.filter(Boolean)
+				.some((p) => !have.has(p))
+		)
+			untrack(() => void loadDevice());
 	});
 
 	const ranked = $derived(
@@ -327,14 +323,8 @@
 	const selIdx = $derived(selected ? deviceOrder.indexOf(selected) : -1);
 
 	// ── Device tab ──────────────────────────────────────────────────────────
-	const cells = $derived.by(() => {
-		const by = new Map((devRow?.byDay ?? []).map((c) => [c.day, c]));
-		return devDays.map((d) => by.get(d) ?? null);
-	});
 	const selDay = $derived(day ?? todayLabel ?? '');
-	const selCell = $derived(cells[devDays.indexOf(selDay)] ?? null);
 	const isToday = $derived(selDay === todayLabel);
-	const dayTrips = $derived((detail?.trips ?? []).filter((t) => t.day === selDay));
 
 	// Live: the tail from the last pruned row, then every relay fix for the
 	// selected device. LiveData is keyed by deviceRefKey, so the selected
@@ -357,89 +347,79 @@
 	});
 	const liveExtra = $derived(liveSeries(liveFixes));
 	const series = $derived(mergeSeries(detail?.series ?? [], liveExtra));
-	const liveTodayM = $derived(
-		todayLabel
-			? liveExtra.reduce((a, [t, m]) => (t >= localMidnight(todayLabel!) ? a + m : a), 0)
-			: 0
-	);
-
-	const curves = $derived(dayCurves(devDays, series, todayLabel ? nowMs : null));
-	const selCurve = $derived(curves.get(selDay) ?? []);
-	const otherCurves = $derived(
-		devDays.filter((d) => d !== selDay && d !== todayLabel).map((d) => curves.get(d) ?? [])
-	);
-	const typical = $derived(otherCurves.length >= 2 ? medianCurve(otherCurves) : []);
-
-	/** km vs the other days' median at the same time of day; at 24:00 for a past day. */
-	const vsTypical = $derived.by(() => {
-		if (!typical.length || !selCurve.length) return null;
-		const h = isToday ? (nowMs - localMidnight(selDay)) / 3_600_000 : 24;
-		return { delta: cumAt(selCurve, h) - cumAt(typical, h), typ: cumAt(typical, h) };
-	});
-
 	const lastFix = $derived(
 		Math.max(
 			devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0,
 			liveFixes[liveFixes.length - 1]?.t ?? 0
 		) || null
 	);
-	const stale = $derived(isToday && (lastFix ?? 0) < nowMs - 48 * 3_600_000);
 
-	const closedCells = $derived(
-		devDays.map((d, i) => ({ d, c: cells[i] })).filter((x) => x.d !== todayLabel)
-	);
-	const rangeTotals = $derived({
-		km: closedCells.reduce((a, x) => a + (x.c?.distanceM ?? 0), 0) / 1000,
-		active: closedCells.filter((x) => (x.c?.distanceM ?? 0) > 0).length,
-		days: closedCells.length,
-		trips: closedCells.reduce((a, x) => a + (x.c?.trips ?? 0), 0),
-		movingS: closedCells.reduce((a, x) => a + (x.c?.movingS ?? 0), 0)
-	});
-	const streak = $derived(movingStreak(cells.map((c) => c?.distanceM ?? 0)));
-	const peakM = $derived(Math.max(1000, ...cells.map((c) => c?.distanceM ?? 0)));
-	const dayTripMax = $derived(Math.max(1, ...dayTrips.map((t) => t.distanceM)));
-
-	const records = $derived.by(() => {
-		const trips = detail?.trips ?? [];
-		let longest: Trip | null = null;
-		let fastest: Trip | null = null;
-		for (const t of trips) {
-			if (!longest || t.distanceM > longest.distanceM) longest = t;
-			if (!fastest || t.maxKmh > fastest.maxKmh) fastest = t;
-		}
-		let busiest: { day: string; m: number } | null = null;
-		for (let i = 0; i < devDays.length; i++) {
-			const m = cells[i]?.distanceM ?? 0;
-			if (m > 0 && (!busiest || m > busiest.m)) busiest = { day: devDays[i], m };
-		}
-		return { longest, fastest, busiest };
-	});
-
-	const LENGTH_LABELS = ['<1', '1–3', '3–10', '10–30', '30–100', '100+'];
-	const pct = (x: number) => `${Math.round(x * 100)}%`;
-	const kmText = (x: number | null) => (x === null ? '—' : `${x.toFixed(1)} km`);
-
-	const bandTotal = $derived((detail?.speedBands ?? []).reduce((a, b) => a + b.seconds, 0));
-	function bandCss(label: string): string {
-		const band = SPEED_BANDS.find((b) => b.label === label);
-		if (!band) return '#3b82f6';
-		const [r, g, b] = speedBandColor(band);
-		return `rgb(${r}, ${g}, ${b})`;
-	}
-
-	function replayHref(from: number, to: number): string {
-		const p = new URLSearchParams({
-			device: selected ?? '',
-			from: new Date(from).toISOString(),
-			to: new Date(to).toISOString()
-		});
-		return `/trip-replay?${p}`;
-	}
-	const dayReplay = $derived(
-		dayTrips.length
-			? replayHref(dayTrips[0].startedAt, dayTrips[dayTrips.length - 1].endedAt)
+	/** The one prop every widget gets. */
+	const ctx = $derived<PulseWidgetCtx | null>(
+		selected
+			? {
+					device: { key: selected, name: devices.get(selected)?.name ?? selected },
+					tz,
+					range,
+					days: devDays,
+					byDay: devRow?.byDay ?? [],
+					todayLabel,
+					day: selDay,
+					isToday,
+					nowMs,
+					lastFixMs: lastFix,
+					detail,
+					routine,
+					series,
+					liveExtra,
+					hoverTrip,
+					selectDay: (d: string) => (day = d),
+					setHoverTrip: (t: Trip | null) => (hoverTrip = t)
+				}
 			: null
 	);
+
+	// ── Layout editing ──────────────────────────────────────────────────────
+	const inArea = (list: PulseWidgetDef[], area: 'main' | 'side') =>
+		list.filter((d) => d.area === area);
+	const mainShown = $derived(inArea(shown, 'main'));
+	const sideShown = $derived(inArea(shown, 'side'));
+	const hasColumn = $derived(mainShown.some((d) => !d.wide));
+
+	function startEdit() {
+		draft = saved;
+		saveError = null;
+		editing = true;
+	}
+	function cancelEdit() {
+		editing = false;
+		draft = null;
+		saveError = null;
+	}
+	async function saveLayout() {
+		saving = true;
+		saveError = null;
+		// What is sent is what is kept; the controls are disabled meanwhile.
+		const sent = layoutToStore(draft, WIDGET_DEFS);
+		try {
+			const res = await fetch('/api/user/prefs', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ pulseWidgets: sent })
+			});
+			if (!res.ok) {
+				const body = await res.json().catch(() => null);
+				throw new Error(body?.message ?? `HTTP ${res.status}`);
+			}
+			saved = sent;
+			editing = false;
+			draft = null;
+		} catch (e) {
+			saveError = e instanceof Error ? e.message : String(e);
+		} finally {
+			saving = false;
+		}
+	}
 
 	// ── All devices tab ─────────────────────────────────────────────────────
 	const fleetRows = $derived.by(() => {
@@ -558,6 +538,19 @@
 					{/if}
 				</div>
 			{/if}
+			{#if tab === 'personal' && selected}
+				<div class="seg edit-seg">
+					<button
+						class="edit-btn"
+						class:on={editing}
+						aria-pressed={editing}
+						title="Edit the dashboard"
+						onclick={startEdit}
+						disabled={editing}
+						><span class="material-icons">edit</span><span class="lbl">Edit</span></button
+					>
+				</div>
+			{/if}
 			<div class="status">
 				{#if busy}
 					<span class="spinner"></span>
@@ -575,351 +568,101 @@
 						: 'No device reported in the last 24 h. Pick one above.'}
 				</p>
 			{:else}
-				<section class="card hero wide">
-					<div class="hero-top">
-						<div>
-							<div class="eyebrow">
-								{isToday ? 'today' : longDay(selDay)}
-								{#if lastFix}· last fix {whenLabel(lastFix, todayLabel)}{/if}
-							</div>
-							{#if stale || (!selCell && !(isToday && liveTodayM > 0))}
-								<!-- No rows that day, or the read failed (the header names it): no figure, not 0. -->
-								<div class="big quiet">–</div>
-							{:else}
-								<div class="big">
-									{fmtKm(((selCell?.distanceM ?? 0) + (isToday ? liveTodayM : 0)) / 1000)}<span
-										class="unit">km</span
-									>
-								</div>
-								{#if vsTypical}
-									<div
-										class="delta"
-										class:up={vsTypical.delta > 0.05}
-										class:down={vsTypical.delta < -0.05}
-									>
-										{vsTypical.delta >= 0 ? '▲' : '▼'}
-										{fmtKm(Math.abs(vsTypical.delta))} km vs typical
-										{isToday ? `by ${clockAt(nowMs)}` : 'day'}
-										<span class="muted">({fmtKm(vsTypical.typ)} km)</span>
-									</div>
-								{/if}
-							{/if}
-						</div>
-						<div class="hero-tiles">
-							<div class="mini">
-								<span>moving</span><b>{selCell ? fmtDuration(selCell.movingS) : '–'}</b>
-							</div>
-							<div class="mini"><span>trips</span><b>{detail ? dayTrips.length : '–'}</b></div>
-							<div class="mini">
-								<span>top speed</span><b
-									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : '–'}
-									{#if dayTrips.length}<small>km/h</small>{/if}</b
+				{#if editing}
+					<section class="card wide edit-panel" aria-label="Edit dashboard">
+						<div class="card-head">
+							<h3>Edit dashboard</h3>
+							<div class="seg">
+								<button
+									onclick={() => (draft = null)}
+									disabled={saving}
+									title="Back to the default layout">Reset to default</button
 								>
+								<button onclick={cancelEdit} disabled={saving}>Cancel</button>
+								<button class="on" onclick={saveLayout} disabled={saving}>Done</button>
 							</div>
-							{#if isToday && detail?.cellDiscovery}
-								<div class="mini accent">
-									<span>new cells</span><b>{detail.cellDiscovery.newToday}</b>
-								</div>
-							{/if}
 						</div>
-					</div>
-					{#if detail}
-						<PulseChart
-							curve={selCurve}
-							others={otherCurves}
-							dayStartMs={localMidnight(selDay)}
-							tripEnds={dayTrips.map((t) => t.endedAt)}
-							live={isToday && !stale}
-							highlight={hoverTrip}
-						/>
-					{:else}
-						<div class="chart-ph"></div>
-					{/if}
-				</section>
-
-				{#if devDays.length}
-					<VehiclePanel
-						device={selected}
-						from={devDays[0]}
-						to={devDays[devDays.length - 1]}
-						today={todayLabel}
-					/>
+						{#if saveError}
+							<p class="err" role="alert">Not saved: {saveError}</p>
+						{/if}
+						<div class="add-head">Add widget</div>
+						{#if hidden.length === 0}
+							<p class="hint">Every widget is shown.</p>
+						{:else}
+							<div class="list">
+								{#each hidden as d (d.id)}
+									<button
+										class="row add"
+										onclick={() => (draft = addWidget(draft, WIDGET_DEFS, d.id))}
+									>
+										<span class="material-icons">add</span>
+										<span class="rl">{d.title}<small>{d.description}</small></span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</section>
 				{/if}
 
-				<section class="card wide" aria-label="Distance per day">
-					<div class="card-head">
-						<h3>km per day</h3>
-						<span class="muted">pick a day</span>
-					</div>
-					<div class="bars" style:--n={devDays.length}>
-						{#each devDays as d, i (d)}
-							{@const m = cells[i]?.distanceM ?? 0}
-							<button
-								class="bar-col"
-								class:sel={d === selDay}
-								class:today={d === todayLabel}
-								onclick={() => (day = d)}
-								title="{longDay(d)}: {fmtDistance(m)}"
-							>
-								<span class="bar-km">{m > 0 ? fmtKm(m / 1000) : ''}</span>
-								<span class="bar-track">
-									<span class="bar" style:height="{m > 0 ? Math.max(4, (m / peakM) * 100) : 0}%"
-									></span>
-								</span>
-								<span class="bar-day">{devDays.length > 14 ? Number(d.slice(8)) : dayLabel(d)}</span
-								>
-							</button>
-						{/each}
-					</div>
-				</section>
-
-				<section class="card trips">
-					<div class="card-head">
-						<h3>{isToday ? 'today' : longDay(selDay)} · trips</h3>
-						{#if dayReplay}
-							<a class="act" href={dayReplay}
-								><span class="material-icons">play_circle</span>Replay the day</a
-							>
+				{#if shown.length === 0}
+					<section class="card wide">
+						<div class="card-head"><h3>No widgets</h3></div>
+						{#if !editing}
+							<p class="hint">
+								<button class="link" onclick={startEdit}>Add widget</button> to fill this page.
+							</p>
 						{/if}
-					</div>
-					{#if dayTrips.length === 0}
-						<p class="hint">{detail ? 'No trips on this day.' : ''}</p>
-					{:else}
-						<div class="list">
-							{#each dayTrips as t (t.startedAt)}
-								<a
-									class="row trip"
-									href={replayHref(t.startedAt, t.endedAt)}
-									title="Open in replay"
-									onpointerenter={() => (hoverTrip = t)}
-									onpointerleave={() => (hoverTrip = null)}
-								>
-									<span class="when">{clockAt(t.startedAt)}–{clockAt(t.endedAt)}</span>
-									<span class="meter"
-										><i style:width="{Math.max(4, (t.distanceM / dayTripMax) * 100)}%"></i></span
-									>
-									<span class="dur">{fmtDuration(t.durationS)}</span>
-									<span class="km">{fmtDistance(t.distanceM)}</span>
-									<span class="kmh">{t.maxKmh} km/h</span>
-									<span class="material-icons go">play_arrow</span>
-								</a>
-							{/each}
-						</div>
-					{/if}
-				</section>
-
-				<aside class="side">
-					<section class="card">
-						<div class="card-head"><h3>last {rangeTotals.days} full days</h3></div>
-						<div class="grid2">
-							<div class="stat"><span>distance</span><b>{fmtKm(rangeTotals.km)} km</b></div>
-							<div class="stat">
-								<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
-							</div>
-							<div class="stat"><span>trips</span><b>{rangeTotals.trips}</b></div>
-							<div class="stat"><span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b></div>
-							<div class="stat">
-								<span>per active day</span><b
-									>{fmtKm(rangeTotals.active ? rangeTotals.km / rangeTotals.active : 0)} km</b
-								>
-							</div>
-							<div class="stat streak" class:hot={streak >= 3}>
-								<span>streak</span><b
-									><span class="material-icons">local_fire_department</span>{streak}
-									{streak === 1 ? 'day' : 'days'}</b
-								>
-							</div>
-						</div>
 					</section>
+				{/if}
 
-					{#if records.longest || records.busiest}
-						<section class="card">
-							<div class="card-head"><h3>records · {range} d</h3></div>
-							<div class="list">
-								{#if records.busiest}
-									{@const b = records.busiest}
-									<button class="row rec" onclick={() => (day = b.day)}>
-										<span class="material-icons">calendar_today</span>
-										<span class="rl">busiest day<small>{longDay(b.day)}</small></span>
-										<b>{fmtDistance(b.m)}</b>
-									</button>
-								{/if}
-								{#if records.longest}
-									{@const t = records.longest}
-									<a class="row rec" href={replayHref(t.startedAt, t.endedAt)}>
-										<span class="material-icons">straighten</span>
-										<span class="rl"
-											>longest trip<small>{dayLabel(t.day)} {clockAt(t.startedAt)}</small></span
-										>
-										<b>{fmtDistance(t.distanceM)}</b>
-									</a>
-								{/if}
-								{#if records.fastest}
-									{@const t = records.fastest}
-									<a class="row rec" href={replayHref(t.startedAt, t.endedAt)}>
-										<span class="material-icons">speed</span>
-										<span class="rl"
-											>top speed<small>{dayLabel(t.day)} {clockAt(t.startedAt)}</small></span
-										>
-										<b>{t.maxKmh} km/h</b>
-									</a>
-								{/if}
-							</div>
-						</section>
-					{/if}
+				{#snippet bar(d: PulseWidgetDef)}
+					<div class="edit-bar">
+						<span class="t">{d.title}</span>
+						<div class="seg">
+							<button
+								aria-label="Move {d.title} up"
+								title="Move up"
+								disabled={saving}
+								onclick={() => (draft = moveWidget(draft, WIDGET_DEFS, d.id, -1))}
+								><span class="material-icons">arrow_upward</span></button
+							>
+							<button
+								aria-label="Move {d.title} down"
+								title="Move down"
+								disabled={saving}
+								onclick={() => (draft = moveWidget(draft, WIDGET_DEFS, d.id, 1))}
+								><span class="material-icons">arrow_downward</span></button
+							>
+							<button
+								aria-label="Remove {d.title}"
+								title="Remove"
+								disabled={saving}
+								onclick={() => (draft = removeWidget(draft, WIDGET_DEFS, d.id))}
+								><span class="material-icons">close</span></button
+							>
+						</div>
+					</div>
+				{/snippet}
 
-					{#if detail && bandTotal > 0}
-						<section class="card">
-							<div class="card-head"><h3>time at speed · km/h</h3></div>
-							<div class="bandbar">
-								{#each detail.speedBands ?? [] as b (b.label)}
-									{#if b.seconds > 0}
-										<div
-											style:width="{(b.seconds / bandTotal) * 100}%"
-											style:background={bandCss(b.label)}
-											title="{b.label} km/h: {fmtDuration(b.seconds)}"
-										></div>
-									{/if}
-								{/each}
-							</div>
-							<div class="legend">
-								{#each detail.speedBands ?? [] as b (b.label)}
-									<span
-										><i style:background={bandCss(b.label)}></i>{b.label}
-										<small>{Math.round((b.seconds / bandTotal) * 100)}%</small></span
-									>
-								{/each}
-							</div>
-						</section>
-					{/if}
+				{#each mainShown as d (d.id)}
+					{@const W = widgetComponent(d.id)}
+					<div class="slot" class:wide={d.wide} class:col={!d.wide} class:editing>
+						{#if editing}{@render bar(d)}{/if}
+						{#if W && ctx}<W {ctx} />{/if}
+					</div>
+				{/each}
 
-					{#if detail?.cellDiscovery}
-						{@const cd = detail.cellDiscovery}
-						<section class="card explore">
-							<div class="card-head">
-								<h3>explored · 7 d</h3>
-								<span class="muted">{cd.totalEver.toLocaleString()} cells ever</span>
+				{#if sideShown.length}
+					<aside class="side" class:full={!hasColumn}>
+						{#each sideShown as d (d.id)}
+							{@const W = widgetComponent(d.id)}
+							<div class="slot" class:editing>
+								{#if editing}{@render bar(d)}{/if}
+								{#if W && ctx}<W {ctx} />{/if}
 							</div>
-							<div class="explore-row">
-								<b>{cd.newThisWeek}</b>
-								<span>new cells</span>
-								<span
-									class="cmp"
-									class:up={cd.newThisWeek > cd.newLastWeek}
-									class:down={cd.newThisWeek < cd.newLastWeek}
-								>
-									{cd.newThisWeek > cd.newLastWeek
-										? '▲'
-										: cd.newThisWeek < cd.newLastWeek
-											? '▼'
-											: '='}
-									{cd.newLastWeek} the week before
-								</span>
-							</div>
-						</section>
-					{/if}
-
-					{#if routine}
-						{@const rt = routine}
-						<section class="card">
-							<div class="card-head">
-								<h3>routine · 7 d</h3>
-								<span class="muted">{rt.routine.hoursW} h logged</span>
-							</div>
-							<div class="explore-row">
-								{#if rt.routine.score !== null}
-									<b>{pct(rt.routine.score)}</b>
-									{#if rt.routine.range}
-										<span class="cmp">
-											usual {pct(rt.routine.range.min)}–{pct(rt.routine.range.max)}, median {pct(
-												rt.routine.range.median
-											)}
-										</span>
-									{/if}
-								{:else}
-									<b>—</b><span class="cmp">few hours logged</span>
-								{/if}
-							</div>
-						</section>
-						<section class="card">
-							<div class="card-head"><h3>by time of day</h3></div>
-							<div class="kv">
-								{#each rt.blocks as b (b.from)}
-									<span>{b.from}–{b.to}</span>
-									<b>{b.score === null ? '—' : pct(b.score)}</b>
-									<small>{b.score === null ? 'few hours' : `${b.hoursW}/${b.possible} h`}</small>
-								{/each}
-							</div>
-						</section>
-						<section class="card">
-							<div class="card-head">
-								<h3>trips vs usual</h3>
-								<span class="muted">per week</span>
-							</div>
-							<div class="explore-row">
-								<b>{rt.trips.countW}</b>
-								{#if rt.trips.usualPerWeek !== null}
-									<span class="cmp">{rt.trips.usualPerWeek.toFixed(1)} usual</span>
-								{:else}
-									<span class="cmp">no usual yet</span>
-								{/if}
-							</div>
-							<div class="kv two">
-								<span>median</span>
-								<b
-									>{kmText(rt.trips.medianKmW)}
-									{#if rt.trips.binsB}<small>vs {kmText(rt.trips.medianKmB)}</small>{/if}</b
-								>
-							</div>
-							<div class="kv bins">
-								<span></span>
-								<b class="hd">7 d</b>
-								{#if rt.trips.binsB}<small>usual / wk</small>{/if}
-								{#each LENGTH_LABELS as l, i (l)}
-									<span>{l} km</span>
-									<b>{rt.trips.binsW[i]}</b>
-									{#if rt.trips.binsB}<small>{rt.trips.binsB[i].toFixed(1)}</small>{/if}
-								{/each}
-							</div>
-						</section>
-						<section class="card">
-							<div class="card-head">
-								<h3>trip ends</h3>
-								{#if rt.ends}<span class="muted">{rt.ends.known} known places</span>{/if}
-							</div>
-							{#if rt.ends}
-								<div class="explore-row">
-									<b>{rt.ends.endsKnown} / {rt.ends.tripsW}</b>
-									<span class="cmp">ended at a known place</span>
-								</div>
-								{#if rt.ends.top.length}
-									<div class="kv two">
-										<span>top places · ends per place</span><b>{rt.ends.top.join(' · ')}</b>
-									</div>
-								{/if}
-							{:else}
-								<div class="explore-row">
-									<b>—</b><span class="cmp">no usual places yet</span>
-								</div>
-							{/if}
-						</section>
-						{#if rt.places}
-							<section class="card">
-								<div class="card-head">
-									<h3>usual places</h3>
-									<span class="muted">90% of the time</span>
-								</div>
-								<div class="explore-row">
-									<b>{rt.places.visited} / {rt.places.size}</b>
-									<span class="cmp">visited</span>
-								</div>
-								<div class="kv two">
-									<span>top two</span><b>{rt.places.top.map(pct).join(' · ')}</b>
-								</div>
-							</section>
-						{/if}
-					{/if}
-				</aside>
+						{/each}
+					</aside>
+				{/if}
 			{/if}
 		{:else}
 			<section class="card wide fleet-sum">
@@ -1010,6 +753,10 @@
 	.top {
 		grid-column: 1 / -1;
 	}
+	.side.full {
+		grid-column: 1 / -1;
+		grid-row: auto;
+	}
 	.side {
 		grid-column: 2;
 		grid-row: span 3;
@@ -1017,9 +764,15 @@
 		flex-direction: column;
 		gap: 14px;
 	}
-	.trips {
+	.col {
 		grid-column: 1;
 		align-self: start;
+	}
+	.slot:not(:has(*)) {
+		display: none;
+	}
+	.slot.wide {
+		grid-column: 1 / -1;
 	}
 	@media (max-width: 900px) {
 		.wrap {
@@ -1027,7 +780,7 @@
 			padding: 10px 10px 24px;
 		}
 		.side,
-		.trips {
+		.col {
 			grid-column: 1;
 			grid-row: auto;
 		}
@@ -1081,14 +834,6 @@
 			grid-column: 3;
 			justify-self: end;
 		}
-		.hero-tiles {
-			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
-			width: 100%;
-		}
-		.mini {
-			min-width: 0;
-		}
 	}
 	.star {
 		display: flex;
@@ -1125,198 +870,6 @@
 		}
 	}
 
-	.card {
-		min-width: 0;
-		padding: 12px 14px;
-		background: #222;
-		border: 1px solid #353535;
-		border-radius: 10px;
-	}
-	.card-head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 8px;
-		margin-bottom: 8px;
-	}
-	h3 {
-		margin: 0;
-		color: #9e9e9e;
-		font-size: 11px;
-		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.6px;
-	}
-	.muted {
-		color: #777;
-		font-size: 11px;
-	}
-	.hint {
-		margin: 4px 0;
-		color: #888;
-		font-size: 13px;
-	}
-
-	.hero {
-		background: linear-gradient(160deg, #1f2a3d 0%, #222 45%);
-		border-color: #2d3f5e;
-	}
-	.hero-top {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 12px;
-		margin-bottom: 6px;
-	}
-	.eyebrow {
-		color: #9fb3d1;
-		font-size: 12px;
-	}
-	.big {
-		color: #fff;
-		font-size: 44px;
-		font-weight: 700;
-		line-height: 1.1;
-		font-variant-numeric: tabular-nums;
-	}
-	.big .unit {
-		margin-left: 6px;
-		color: #9fb3d1;
-		font-size: 18px;
-		font-weight: 500;
-	}
-	.big.quiet {
-		color: #666;
-	}
-	.delta {
-		color: #bbb;
-		font-size: 12.5px;
-		font-variant-numeric: tabular-nums;
-	}
-	.delta.up {
-		color: #4ade80;
-	}
-	.delta.down {
-		color: #fca5a5;
-	}
-	.hero-tiles {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: flex-start;
-		gap: 8px;
-	}
-	.mini {
-		display: flex;
-		flex-direction: column;
-		min-width: 78px;
-		padding: 7px 10px;
-		background: rgba(0, 0, 0, 0.25);
-		border: 1px solid #3a4a66;
-		border-radius: 8px;
-	}
-	.mini span {
-		color: #9e9e9e;
-		font-size: 10.5px;
-	}
-	.mini b {
-		font-size: 17px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.mini small {
-		color: #9e9e9e;
-		font-size: 10px;
-		font-weight: 400;
-	}
-	.mini.accent {
-		border-color: #2c5e38;
-	}
-	.chart-ph {
-		height: 248px;
-	}
-
-	.bars {
-		display: grid;
-		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-		gap: 4px;
-		height: 128px;
-	}
-	.bar-col {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 3px;
-		min-width: 0;
-		padding: 2px 0;
-		background: none;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		color: #9e9e9e;
-		font: inherit;
-		cursor: pointer;
-	}
-	.bar-col:hover {
-		background: #2a2a2a;
-	}
-	.bar-col.sel {
-		background: #1f2a3d;
-		border-color: #3b82f6;
-	}
-	.bar-km {
-		min-height: 13px;
-		color: #ddd;
-		font-size: 10.5px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.bar-track {
-		flex: 1;
-		display: flex;
-		align-items: flex-end;
-		width: 70%;
-		max-width: 34px;
-		border-bottom: 1px solid #444;
-	}
-	.bar {
-		width: 100%;
-		background: linear-gradient(180deg, #60a5fa, #2563eb);
-		border-radius: 3px 3px 0 0;
-	}
-	.bar-col.today .bar {
-		background: linear-gradient(180deg, #93c5fd, #3b82f6);
-	}
-	.bar-day {
-		font-size: 10.5px;
-	}
-	.bar-col.today .bar-day {
-		color: #fff;
-		font-weight: 700;
-	}
-
-	.list {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-	.row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		width: 100%;
-		padding: 8px 10px;
-		background: #2a2a2a;
-		border: 1px solid #383838;
-		border-radius: 7px;
-		color: #eee;
-		font: inherit;
-		font-size: 12.5px;
-		text-align: left;
-		text-decoration: none;
-		cursor: pointer;
-	}
-	.row:hover {
-		border-color: #3b82f6;
-	}
 	.row.head {
 		padding: 0 10px;
 		background: none;
@@ -1326,186 +879,6 @@
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
 		cursor: default;
-	}
-	.trip .when {
-		min-width: 92px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.trip .meter {
-		flex: 1;
-		min-width: 30px;
-		height: 6px;
-		background: #333;
-		border-radius: 3px;
-		overflow: hidden;
-	}
-	.trip .meter i {
-		display: block;
-		height: 100%;
-		background: #3b82f6;
-	}
-	.trip .dur,
-	.trip .kmh {
-		color: #9e9e9e;
-		font-size: 11.5px;
-		white-space: nowrap;
-	}
-	.trip .km {
-		min-width: 58px;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-		white-space: nowrap;
-	}
-	.go {
-		color: #666;
-		font-size: 18px;
-	}
-	.row:hover .go {
-		color: #3b82f6;
-	}
-	@media (max-width: 520px) {
-		.trip .kmh,
-		.trip .meter {
-			display: none;
-		}
-	}
-	.act {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		color: #93c5fd;
-		font-size: 12px;
-		text-decoration: none;
-	}
-	.act .material-icons {
-		font-size: 17px;
-	}
-
-	.grid2 {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 8px;
-	}
-	.stat {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		padding: 8px 10px;
-		background: #2a2a2a;
-		border-radius: 7px;
-	}
-	.stat span {
-		color: #9e9e9e;
-		font-size: 10.5px;
-	}
-	.stat b {
-		display: flex;
-		align-items: center;
-		gap: 3px;
-		font-size: 17px;
-		font-variant-numeric: tabular-nums;
-	}
-	.streak .material-icons {
-		color: #666;
-		font-size: 18px;
-	}
-	.streak.hot .material-icons {
-		color: #fb923c;
-	}
-	.rec .material-icons {
-		color: #93c5fd;
-		font-size: 18px;
-	}
-	.rec .rl {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-	}
-	.rec small {
-		color: #8a8a8a;
-		font-size: 10.5px;
-	}
-	.rec b {
-		font-variant-numeric: tabular-nums;
-	}
-	.bandbar {
-		display: flex;
-		height: 14px;
-		background: #1a1a1a;
-		border-radius: 5px;
-		overflow: hidden;
-	}
-	.legend {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 10px;
-		margin-top: 6px;
-		color: #bbb;
-		font-size: 11px;
-	}
-	.legend span {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-	.legend i {
-		width: 9px;
-		height: 9px;
-		border-radius: 2px;
-	}
-	.legend small {
-		color: #777;
-	}
-	.explore {
-		background: linear-gradient(160deg, #1d2a20 0%, #222 60%);
-		border-color: #2c5e38;
-	}
-	.explore-row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 8px;
-	}
-	.explore-row b {
-		font-size: 28px;
-	}
-	.kv {
-		display: grid;
-		grid-template-columns: auto 1fr auto;
-		gap: 2px 10px;
-		align-items: baseline;
-		margin-top: 8px;
-		font-size: 13px;
-	}
-	.kv.two {
-		grid-template-columns: auto 1fr;
-	}
-	.kv b {
-		text-align: right;
-		font-variant-numeric: tabular-nums;
-	}
-	.kv span,
-	.kv small {
-		color: #9e9e9e;
-	}
-	.kv.bins {
-		margin-top: 6px;
-	}
-	.kv b.hd {
-		color: #9e9e9e;
-		font-weight: normal;
-	}
-	.cmp {
-		color: #9e9e9e;
-		font-size: 12px;
-	}
-	.cmp.up {
-		color: #4ade80;
-	}
-	.cmp.down {
-		color: #fca5a5;
 	}
 
 	.fleet-sum {
@@ -1571,5 +944,94 @@
 	}
 	.idle .name {
 		color: #aaa;
+	}
+
+	.edit-seg {
+		justify-self: start;
+	}
+	.top .seg button.edit-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.top .seg .edit-btn .material-icons {
+		font-size: 16px;
+	}
+	.edit-panel {
+		border-color: #3b82f6;
+	}
+	.edit-panel .seg button:disabled,
+	.edit-bar .seg button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.edit-panel .err {
+		margin: 0 0 8px;
+		font-size: 12.5px;
+	}
+	.add-head {
+		margin-bottom: 6px;
+		color: #9e9e9e;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.6px;
+		text-transform: uppercase;
+	}
+	.row.add .material-icons {
+		color: #93c5fd;
+		font-size: 18px;
+	}
+	.row.add .rl {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.row.add small {
+		color: #8a8a8a;
+		font-size: 10.5px;
+	}
+	.link {
+		padding: 0;
+		background: none;
+		border: none;
+		color: #93c5fd;
+		font: inherit;
+		cursor: pointer;
+	}
+	.slot.editing {
+		padding: 6px;
+		border: 1px dashed #4a5a78;
+		border-radius: 12px;
+	}
+	.edit-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-bottom: 6px;
+	}
+	/* The title only labels a widget whose body is empty; a rendered card has its own head. */
+	.edit-bar .t {
+		display: none;
+		min-width: 0;
+		overflow: hidden;
+		color: #777;
+		font-size: 12px;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.slot.editing:not(:has(> :not(.edit-bar))) .edit-bar .t {
+		display: block;
+	}
+	.edit-bar .seg {
+		margin-left: auto;
+	}
+	.edit-bar .seg button {
+		display: inline-flex;
+		padding: 4px 8px;
+	}
+	.edit-bar .material-icons {
+		font-size: 18px;
 	}
 </style>

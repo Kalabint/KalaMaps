@@ -1,0 +1,120 @@
+/* Card chrome and list/figure styles shared by the Pulse widgets and the All devices tab. */
+.pulse .card {
+	min-width: 0;
+	padding: 12px 14px;
+	background: #222;
+	border: 1px solid #353535;
+	border-radius: 10px;
+}
+.pulse .card-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.pulse h3 {
+	margin: 0;
+	color: #9e9e9e;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.6px;
+}
+.pulse .muted {
+	color: #777;
+	font-size: 11px;
+}
+.pulse .hint {
+	margin: 4px 0;
+	color: #888;
+	font-size: 13px;
+}
+.pulse .list {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+.pulse .row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 8px 10px;
+	background: #2a2a2a;
+	border: 1px solid #383838;
+	border-radius: 7px;
+	color: #eee;
+	font: inherit;
+	font-size: 12.5px;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+.pulse .row:hover {
+	border-color: #3b82f6;
+}
+.pulse .stat {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 8px 10px;
+	background: #2a2a2a;
+	border-radius: 7px;
+}
+.pulse .stat span {
+	color: #9e9e9e;
+	font-size: 10.5px;
+}
+.pulse .stat b {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 17px;
+	font-variant-numeric: tabular-nums;
+}
+.pulse .explore-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 8px;
+}
+.pulse .explore-row b {
+	font-size: 28px;
+}
+.pulse .kv {
+	display: grid;
+	grid-template-columns: auto 1fr auto;
+	gap: 2px 10px;
+	align-items: baseline;
+	margin-top: 8px;
+	font-size: 13px;
+}
+.pulse .kv.two {
+	grid-template-columns: auto 1fr;
+}
+.pulse .kv b {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.pulse .kv span,
+.pulse .kv small {
+	color: #9e9e9e;
+}
+.pulse .kv.bins {
+	margin-top: 6px;
+}
+.pulse .kv b.hd {
+	color: #9e9e9e;
+	font-weight: normal;
+}
+.pulse .cmp {
+	color: #9e9e9e;
+	font-size: 12px;
+}
+.pulse .cmp.up {
+	color: #4ade80;
+}
+.pulse .cmp.down {
+	color: #fca5a5;
+}
