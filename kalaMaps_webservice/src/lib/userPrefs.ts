@@ -49,8 +49,8 @@ export interface UserPrefs {
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
 	mapDefault: MapView | null;
 	/**
-	 * Ordered widget ids of the Pulse Device tab; null = the default layout (the
-	 * widgets' own defaultOn and order). See docs/design/pulse-widgets.md.
+	 * Ordered entries of the Pulse Device tab, `id` or `id:full` / `id:col`; null = the
+	 * default layout (the widgets' own defaultOn, order and width). See docs/design/pulse-widgets.md.
 	 */
 	pulseWidgets: string[] | null;
 }
@@ -101,16 +101,20 @@ function isPositionItems(v: unknown): v is string {
 
 /** A Pulse widget id: kebab-case, starts with a letter. */
 export const PULSE_WIDGET_ID = /^[a-z][a-z0-9-]{0,39}$/;
+/** A saved entry: the id alone (the definition's default width) or `id:full` / `id:col`. */
+export const PULSE_WIDGET_ENTRY = /^([a-z][a-z0-9-]{0,39})(?::(full|col))?$/;
 const PULSE_WIDGETS_MAX = 50;
 
 function isPulseWidgets(v: unknown): v is string[] | null {
-	return (
-		v === null ||
-		(Array.isArray(v) &&
-			v.length <= PULSE_WIDGETS_MAX &&
-			v.every((x) => typeof x === 'string' && PULSE_WIDGET_ID.test(x)) &&
-			new Set(v).size === v.length)
-	);
+	if (v === null) return true;
+	if (!Array.isArray(v) || v.length > PULSE_WIDGETS_MAX) return false;
+	const ids = new Set<string>();
+	for (const x of v) {
+		const m = typeof x === 'string' ? PULSE_WIDGET_ENTRY.exec(x) : null;
+		if (!m || ids.has(m[1])) return false;
+		ids.add(m[1]);
+	}
+	return true;
 }
 
 export const USER_PREFS_DEFAULTS: UserPrefs = {

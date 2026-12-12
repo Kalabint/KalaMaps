@@ -5,10 +5,9 @@
 		id: 'time-at-speed',
 		title: 'Time at speed',
 		description: 'Share of the range spent in each speed band.',
-		area: 'side',
 		needs: ['detail', 'speedBands'],
 		defaultOn: true,
-		order: 30
+		order: 70
 	};
 </script>
 

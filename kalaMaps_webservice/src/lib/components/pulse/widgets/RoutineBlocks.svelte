@@ -5,10 +5,9 @@
 		id: 'routine-blocks',
 		title: 'By time of day',
 		description: 'The routine score for each block of the day.',
-		area: 'side',
 		needs: ['routine'],
 		defaultOn: true,
-		order: 60
+		order: 100
 	};
 </script>
 

@@ -5,10 +5,9 @@
 		id: 'usual-places',
 		title: 'Usual places',
 		description: 'How many of the usual places were visited, and the share of the top two.',
-		area: 'side',
 		needs: ['routine'],
 		defaultOn: true,
-		order: 90
+		order: 130
 	};
 </script>
 
