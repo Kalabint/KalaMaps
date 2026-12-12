@@ -84,6 +84,7 @@ HORIZON_S = 300.0
 # a 1-2 point stub (100 clean rows -> 2 kept). IDLE_S is the
 # escape hatch: despiked static this long = the stream ended, its tail is final.
 IDLE_S = float(os.environ.get("KM_PRUNER_IDLE_S", 900))
+FIXTIME_RES_S = 1e-6  # fixtime resolution (timestamp, microseconds)
 LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
@@ -804,15 +805,20 @@ def commit_ceiling(despiked, state, now_ts):
     ZERO future context and a band cut mid motion-onset drops the whole pending run as a
     stub (never re-detected, skipped_points folds the dropped rows
     into the last bead so recon balances). data_cap holds HORIZON_S back while despiked
-    advances and releases to despiked once it has been static for IDLE_S (the stream ended,
-    its tail is final). Returns (ceiling, seen, seen_at): process_device_incremental persists
-    seen/seen_at as the idle clock, run_reprune uses only the ceiling to bound its span."""
+    advances and releases to just past despiked, its last row included, once it has been
+    static for IDLE_S (the stream ended, its tail is final). Returns (ceiling, seen,
+    seen_at): process_device_incremental persists seen/seen_at as the idle clock,
+    run_reprune uses only the ceiling to bound its span."""
     prev_seen, prev_seen_at = state.get("despiked_seen"), state.get("despiked_seen_at")
     if prev_seen is None or despiked > prev_seen:
         seen, seen_at = despiked, now_ts
     else:
         seen, seen_at = prev_seen, prev_seen_at if prev_seen_at is not None else now_ts
-    data_cap = despiked if now_ts - seen_at >= IDLE_S else despiked - HORIZON_S
+    # despiked is the newest clean row's own fixtime and a band is half-open (prune_band:
+    # fixtime < commit_end), so the escape ends one microsecond (the column's resolution)
+    # past it: a cap AT despiked left the stream's last row uncommitted until a newer fix
+    # arrived (a keepalive bead waited for a much later fix).
+    data_cap = despiked + FIXTIME_RES_S if now_ts - seen_at >= IDLE_S else despiked - HORIZON_S
     return min(now_ts - HORIZON_S, data_cap), seen, seen_at
 
 
@@ -1069,6 +1075,33 @@ def loader_despiked(km, server_id, device):
         r = cur.fetchone()
     km.commit()
     return float(r[0]) if r and r[0] is not None else None
+
+
+def loader_sweeping_archive(km, server_id, device):
+    """Whether the loader is still sweeping rows in below the archive's newest bead. The
+    loader is catching up by its own test (run_tick: cursor < target): cursor =
+    km_loader_state.backfill_at, or the despiked frontier while it is unarmed
+    (_resolve_cursor), target = km_devices.last_fixtime. Rows from the cursor up are not all
+    loaded yet (a first load, a widened coverage swept again from its floor), so a gap there
+    holds only part of its rows. Every gap ends at or below the newest bead: with that bead
+    below the cursor (a live device a poll behind its target, a first load the pruner
+    follows) every gap is whole. A push unit (source <> 'traccar') is never swept."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT d.source, coalesce(s.backfill_at, s.despiked_fixtime), "
+            "d.last_fixtime AT TIME ZONE 'UTC', (SELECT max(p.fixtime) FROM km_pruned p "
+            "WHERE p.server_id = d.server_id AND p.deviceid = d.device_id) FROM km_devices d "
+            "LEFT JOIN km_loader_state s ON s.server_id = d.server_id AND s.deviceid = d.device_id "
+            "WHERE d.server_id = %s AND d.device_id = %s",
+            (server_id, device),
+        )
+        row = cur.fetchone()
+    km.commit()
+    if row is None:
+        return False
+    source, cursor, target, newest = row
+    catching_up = source == "traccar" and None not in (cursor, target) and cursor < target
+    return catching_up and newest is not None and newest >= cursor
 
 
 def run_reprune(km, job_id, params, tiers, now_ts):
@@ -1381,7 +1414,13 @@ def verify_archive(km, server_id, device, tiers, now_ts):
     (written before it existed) are checked by count. Archives written before credit
     ran forward have a span's trailing rows credited to its last bead: a gap short by what
     the gap before it holds too much (rows of both present) gets that credit moved instead
-    of a re-prune. Returns (kept, more): more = a repair was cut short by the time budget."""
+    of a re-prune. Nothing is checked while the loader is still sweeping rows in below the
+    archive's newest bead (loader_sweeping_archive): a gap at its sweep front holds only the
+    rows loaded so far, and re-pruning it would rewrite the archive from part of its rows.
+    Both checks resume where they stopped once the sweep has passed. Returns (kept, more):
+    more = a repair was cut short by the time budget."""
+    if loader_sweeping_archive(km, server_id, device):
+        return 0, False
     _, state = load_state(km, server_id, device)
     deadline = time.monotonic() + GAP_DRAIN_S
     window = VERIFY_WINDOW_DAYS * 86400
