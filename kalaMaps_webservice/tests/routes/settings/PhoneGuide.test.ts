@@ -240,6 +240,83 @@ describe('PhoneGuide: adding a phone', () => {
 	});
 });
 
+describe('PhoneGuide: editing a phone', () => {
+	const open = async (i = 0) => {
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES });
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[i]);
+		return r;
+	};
+
+	it('Edit opens the card pre-filled with the name and identifier', async () => {
+		const { getByTestId, queryByTestId } = await open();
+		expect((getByTestId('phone-name') as HTMLInputElement).value).toBe('Kala phone');
+		expect((getByTestId('phone-uid') as HTMLInputElement).value).toBe('kp1');
+		expect(getByTestId('phone-generate')).toBeInTheDocument();
+		expect(queryByTestId('phone-add')).toBeNull();
+	});
+
+	it('a name-only save PATCHes just the name, closes the card and reloads', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(ok());
+		vi.stubGlobal('fetch', fetchMock);
+		const onedited = vi.fn();
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES, onedited });
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'Renamed' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.queryByTestId('phone-name')).toBeNull());
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/devices/1/phone',
+			expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ serverId: 'osmand', name: 'Renamed' }) })
+		);
+		expect(r.queryByTestId('phone-created')).toBeNull();
+		expect(onedited).toHaveBeenCalledOnce();
+	});
+
+	it('a new identifier turns the card into the setup panel for it, with the re-provision note', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok()));
+		const onedited = vi.fn();
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES, onedited });
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'fresh-id' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.getByTestId('phone-created')).toBeInTheDocument());
+		expect(qrUrl().searchParams.get('id')).toBe('fresh-id');
+		expect(r.getByTestId('phone-created-uid')).toHaveTextContent('fresh-id');
+		expect(r.getByTestId('phone-renamed')).toHaveTextContent('old identifier');
+		expect(onedited).toHaveBeenCalledOnce();
+	});
+
+	it('shows a 409 on the identifier field and stays open', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(ok(409, JSON.stringify({ message: 'A device with this identifier already exists' })))
+		);
+		const r = await open();
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'zz9' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await r.findByText('A device with this identifier already exists');
+		expect(r.getByTestId('phone-uid')).toHaveAttribute('aria-invalid', 'true');
+		expect(r.queryByTestId('phone-created')).toBeNull();
+	});
+
+	it('one card at a time: Edit replaces Add, Setup and QR settings, and the reverse', async () => {
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES, startAdding: true });
+		expect(r.getByLabelText('Add a phone', { selector: 'section' })).toBeInTheDocument();
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[1]);
+		expect(r.queryByLabelText('Add a phone', { selector: 'section' })).toBeNull();
+		expect((r.getByTestId('phone-name') as HTMLInputElement).value).toBe('Stranger');
+		await fireEvent.click(r.getAllByRole('button', { name: 'Setup' })[0]);
+		expect(r.queryByTestId('phone-save')).toBeNull();
+		expect(r.getByTestId('phone-created')).toBeInTheDocument();
+		await fireEvent.click(r.getByText('QR settings'));
+		expect(r.getByTestId('qr-save')).toBeInTheDocument();
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		expect(r.queryByTestId('phone-created')).toBeNull();
+		expect(r.queryByTestId('qr-save')).toBeNull();
+		expect(r.getByTestId('phone-save')).toBeInTheDocument();
+	});
+});
+
 describe('PhoneGuide: QR settings', () => {
 	it('builds the QR from the saved settings', async () => {
 		const { getAllByRole } = render(PhoneGuide, {

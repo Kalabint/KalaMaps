@@ -545,6 +545,7 @@
 		qrParams={data.qrParams}
 		startAdding={$page.url.searchParams.get('guide') === 'phone'}
 		onadded={() => invalidateAll()}
+		onedited={() => invalidateAll()}
 	/>
 </div>
 

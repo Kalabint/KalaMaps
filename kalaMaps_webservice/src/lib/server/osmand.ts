@@ -478,6 +478,51 @@ export async function createPhone(name: string, uid: string): Promise<{ deviceId
 }
 
 /**
+ * Admin edits an OsmAnd phone's name and/or identifier. device_id never changes, so
+ * positions, km_pruned, access rows and the live relay stay valid. Under the same lock as
+ * register()/createPhone(), so an identifier is never taken by two rows at once; 'taken'
+ * when another row on the server (pending included) has it. 'refused' = not source
+ * 'osmand' (Traccar's sync would overwrite an edit); 'missing' = no such device.
+ */
+export async function editPhone(
+	deviceId: number,
+	sid: string,
+	change: { name?: string; uniqueId?: string }
+): Promise<
+	| 'missing'
+	| 'refused'
+	| 'taken'
+	| { old: { name: string; uniqueId: string | null }; name: string; uniqueId: string | null }
+> {
+	return kmTransaction(async (db) => {
+		await registerLock(db, sid);
+		const cur = await db.query(
+			'SELECT name, unique_id, source FROM km_devices WHERE server_id = $1 AND device_id = $2 FOR UPDATE',
+			[sid, deviceId]
+		);
+		const row = cur.rows[0] as
+			| { name: string; unique_id: string | null; source: string }
+			| undefined;
+		if (!row) return 'missing';
+		if (row.source !== 'osmand') return 'refused';
+		const name = change.name ?? row.name;
+		const uniqueId = change.uniqueId ?? row.unique_id;
+		if (change.uniqueId !== undefined && change.uniqueId !== row.unique_id) {
+			const dup = await db.query(
+				'SELECT 1 FROM km_devices WHERE server_id = $1 AND unique_id = $2 AND device_id <> $3 LIMIT 1',
+				[sid, change.uniqueId, deviceId]
+			);
+			if (dup.rowCount) return 'taken';
+		}
+		await db.query(
+			'UPDATE km_devices SET name = $3, unique_id = $4 WHERE server_id = $1 AND device_id = $2',
+			[sid, deviceId, name, uniqueId]
+		);
+		return { old: { name: row.name, uniqueId: row.unique_id }, name, uniqueId };
+	});
+}
+
+/**
  * Remove a pending OsmAnd device that never stored anything. The checks sit in the
  * DELETE itself, so a row with any km_positions/km_pruned data (or a fix time) is never
  * removed. 'refused' = exists but is not removable; 'missing' = no such device.
