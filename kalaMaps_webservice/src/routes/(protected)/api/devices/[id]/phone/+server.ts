@@ -11,7 +11,9 @@ import { phoneNameError, phoneUniqueIdError } from '$lib/shared/phoneFields';
  * stored data and grants follow. Only source='osmand' rows (Traccar's sync would overwrite
  * an edit there): 404 for none, 400 for a non-OsmAnd device. 409 when another row on the
  * server already has the identifier (pending auto-registered rows included). The phone
- * keeps sending the old identifier until it is re-provisioned, and those fixes are refused.
+ * keeps sending the old identifier until it is re-provisioned: those fixes are refused, or with
+ * osmand.auto_register on the old identifier re-registers as a pending device (Dismiss it, do
+ * not enable it: that would split the phone's history).
  */
 export async function PATCH(event: RequestEvent) {
 	const admin = requireAdmin(event.locals);

@@ -120,8 +120,10 @@
 	});
 
 	async function addPhone() {
+		const cur = panel;
 		const uid = uniqueId.trim();
-		nameError = name.trim() ? '' : 'Enter a name.';
+		const nm = name.trim();
+		nameError = nm ? '' : 'Enter a name.';
 		uidError = UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
 		if (nameError || uidError) return;
 		adding = true;
@@ -130,16 +132,17 @@
 			const res = await fetch('/api/devices/phone', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ name, uniqueId: uid })
+				body: JSON.stringify({ name: nm, uniqueId: uid })
 			});
 			if (!res.ok) {
-				addError = await errorOf(res);
+				const msg = await errorOf(res);
+				if (panel === cur) addError = msg; // not into another card
 				return;
 			}
-			panel = { kind: 'setup', name: name.trim(), uniqueId: uid };
+			if (panel === cur) panel = { kind: 'setup', name: nm, uniqueId: uid };
 			onadded?.();
 		} catch {
-			addError = 'The request failed.';
+			if (panel === cur) addError = 'The request failed.';
 		} finally {
 			adding = false;
 		}
@@ -151,11 +154,14 @@
 		const uid = uniqueId.trim();
 		const nm = name.trim();
 		nameError = nm ? '' : 'Enter a name.';
-		uidError = UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
+		// An unchanged identifier is not checked: the receiver also accepts ones the add rule
+		// refuses (auto-registered 'Pixel 7'), and such a phone must still be renamable.
+		const uidChanged = uid !== cur.uniqueId;
+		uidError = !uidChanged || UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
 		if (nameError || uidError) return;
 		const change: { name?: string; uniqueId?: string } = {};
 		if (nm !== cur.name) change.name = nm;
-		if (uid !== cur.uniqueId) change.uniqueId = uid;
+		if (uidChanged) change.uniqueId = uid;
 		if (!change.name && !change.uniqueId) {
 			panel = null;
 			return;
@@ -170,14 +176,17 @@
 			});
 			if (!res.ok) {
 				const msg = await errorOf(res);
-				if (res.status === 409) uidError = msg;
-				else addError = msg;
+				if (panel === cur) {
+					if (res.status === 409) uidError = msg;
+					else addError = msg;
+				}
 				return;
 			}
-			panel = change.uniqueId ? { kind: 'setup', name: nm, uniqueId: uid, renamed: true } : null;
+			if (panel === cur)
+				panel = change.uniqueId ? { kind: 'setup', name: nm, uniqueId: uid, renamed: true } : null;
 			onedited?.();
 		} catch {
-			addError = 'The request failed.';
+			if (panel === cur) addError = 'The request failed.';
 		} finally {
 			adding = false;
 		}
@@ -257,12 +266,15 @@
 									<button
 										type="button"
 										class="abtn"
+										disabled={adding}
 										onclick={() =>
 											(panel = { kind: 'setup', name: p.name, uniqueId: p.uniqueId ?? '' })}
 										>Setup</button
 									>
 								{/if}
-								<button type="button" class="abtn" onclick={() => openEdit(p)}>Edit</button>
+								<button type="button" class="abtn" disabled={adding} onclick={() => openEdit(p)}
+									>Edit</button
+								>
 							</td>
 						</tr>
 					{/each}
@@ -379,8 +391,9 @@
 			</div>
 			{#if shown.renamed}
 				<p class="renamed" data-testid="phone-renamed">
-					The phone keeps sending to the old identifier, and those fixes are refused, until it scans
-					this QR or the identifier is changed in the app.
+					The phone keeps sending the old identifier until it scans this QR or the identifier is
+					changed in the app. Those fixes are refused, or with auto-register on they re-appear as a
+					pending device: Dismiss it, do not enable it.
 				</p>
 			{/if}
 			<div class="acts">
@@ -400,11 +413,17 @@
 
 	{#if !panel}
 		<div class="acts starts">
-			<button type="button" class="btn btn-accent" data-testid="phone-open" onclick={openAdd}
-				>Add a phone</button
+			<button
+				type="button"
+				class="btn btn-accent"
+				data-testid="phone-open"
+				disabled={adding}
+				onclick={openAdd}>Add a phone</button
 			>
 			{#if !showQr}
-				<button type="button" class="btn btn-ghost" onclick={openQr}>QR settings</button>
+				<button type="button" class="btn btn-ghost" disabled={adding} onclick={openQr}
+					>QR settings</button
+				>
 			{/if}
 		</div>
 	{/if}

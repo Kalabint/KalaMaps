@@ -299,6 +299,37 @@ describe('PhoneGuide: editing a phone', () => {
 		expect(r.queryByTestId('phone-save')).toBeNull();
 	});
 
+	it('renames a phone whose identifier the add rule refuses, sending only the name', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(ok());
+		vi.stubGlobal('fetch', fetchMock);
+		const phones = [{ ...PHONES[0], uniqueId: 'Pixel 7' }];
+		const r = render(PhoneGuide, { origin: 'http://h', phones });
+		await fireEvent.click(r.getByRole('button', { name: 'Edit' }));
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'Renamed' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.queryByTestId('phone-name')).toBeNull());
+		expect(fetchMock).toHaveBeenCalledWith(
+			'/api/devices/1/phone',
+			expect.objectContaining({ body: JSON.stringify({ serverId: 'osmand', name: 'Renamed' }) })
+		);
+	});
+
+	it('a late 409 does not land in another card; the row buttons wait for the request', async () => {
+		let answer!: (r: Response) => void;
+		vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise<Response>((res) => (answer = res))));
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES });
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'zz9' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.getAllByRole('button', { name: 'Edit' })[0]).toBeDisabled());
+		await fireEvent.click(r.getByLabelText('Close the form'));
+		answer(ok(409, JSON.stringify({ message: 'taken' })));
+		await waitFor(() => expect(r.getAllByRole('button', { name: 'Edit' })[1]).toBeEnabled());
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[1]);
+		expect(r.queryByText('taken')).toBeNull();
+		expect(r.getByTestId('phone-uid')).not.toHaveAttribute('aria-invalid');
+	});
+
 	it('shows a 409 on the identifier field and stays open', async () => {
 		vi.stubGlobal(
 			'fetch',
