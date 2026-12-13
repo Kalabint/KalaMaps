@@ -15,16 +15,18 @@ vi.mock('$lib/server/devices', () => ({
 	listPhones: vi.fn()
 }));
 vi.mock('$lib/server/users', () => ({ syncServerUsers: vi.fn() }));
+vi.mock('$lib/server/config', () => ({ getOidcDiscovery: vi.fn() }));
 vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: vi.fn() }));
 vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/osmand', () => ({ autoRegister: vi.fn(), serverId: vi.fn() }));
 vi.mock('$lib/server/traccarToken', () => ({ probeTraccar: vi.fn(), testTraccarToken: vi.fn() }));
 
-import { listConnections, duplicateServerPairs } from '$lib/server/connections';
+import { listConnections, duplicateServerPairs, upsertConnection } from '$lib/server/connections';
+import { getOidcDiscovery } from '$lib/server/config';
 import { listPhones } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { autoRegister, serverId } from '$lib/server/osmand';
-import { load } from '../../../src/routes/(protected)/settings/connections/+page.server';
+import { actions, load } from '../../../src/routes/(protected)/settings/connections/+page.server';
 
 const PHONE = { serverId: 'osmand', id: 3, name: 'Kala phone', disabled: false, lastFixtime: null, uniqueId: 'kp1' };
 const QR = { accuracy: 'high', interval: 5 };
@@ -51,5 +53,41 @@ describe('/settings/connections load', () => {
 	it('is admin only: a non-admin reads nothing', async () => {
 		await expect(load({ locals: { user: { isAdmin: false } } } as never)).rejects.toMatchObject({ status: 403 });
 		expect(listPhones).not.toHaveBeenCalled();
+	});
+});
+
+describe('/settings/connections save', () => {
+	const ISSUER = 'https://traccar.example/api/oidc';
+	const save = (fields: Record<string, string>) => {
+		const body = new FormData();
+		for (const [k, v] of Object.entries({ serverId: 'abc', ...fields })) body.set(k, v);
+		return actions.save({
+			request: new Request('http://localhost/', { method: 'POST', body }),
+			locals: { user: { isAdmin: true } }
+		} as never);
+	};
+
+	beforeEach(() => {
+		vi.mocked(upsertConnection).mockReset();
+		vi.mocked(getOidcDiscovery).mockReset();
+	});
+
+	it('checks discovery at the internal base and reports no error when it passes', async () => {
+		const r = await save({ oidcIssuer: ISSUER, internalBase: 'http://traccar:8082', oidcEnabled: 'on' });
+		expect(getOidcDiscovery).toHaveBeenCalledWith('http://traccar:8082', ISSUER);
+		expect(r).toEqual({ saved: 'abc', oidcError: null });
+	});
+
+	it('saves and reports a refused discovery document', async () => {
+		vi.mocked(getOidcDiscovery).mockRejectedValue(new Error('issuer differs'));
+		const r = await save({ oidcIssuer: ISSUER, oidcEnabled: 'on' });
+		expect(getOidcDiscovery).toHaveBeenCalledWith(ISSUER, ISSUER);
+		expect(upsertConnection).toHaveBeenCalledOnce();
+		expect(r).toEqual({ saved: 'abc', oidcError: 'issuer differs' });
+	});
+
+	it('does not check a connection whose login is off', async () => {
+		await save({ oidcIssuer: ISSUER });
+		expect(getOidcDiscovery).not.toHaveBeenCalled();
 	});
 });

@@ -112,7 +112,9 @@ export async function getOidcDiscovery(
 	const key = `${internalBase}\n${issuer}`;
 	const cached = _oidcDiscovery.get(key);
 	if (cached) return cached;
-	const resp = await fetch(`${internalBase}/.well-known/openid-configuration`);
+	const resp = await fetch(`${trimSlash(internalBase)}/.well-known/openid-configuration`, {
+		signal: AbortSignal.timeout(10_000)
+	});
 	if (!resp.ok) {
 		throw new Error(`OIDC discovery failed: ${resp.status} ${resp.statusText}`);
 	}

@@ -195,6 +195,15 @@
 		{#if form?.syncError}<p class="msg err">{form.syncError}</p>{/if}
 		{#if form?.coverageError}<p class="msg err">{form.coverageError}</p>{/if}
 		{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
+		{#if form?.oidcError}
+			<div class="msg err">
+				<p>Login through this connection does not work: {form.oidcError}</p>
+				<p class="quiet">
+					Accounts are tied to the issuer. Before changing it, read “Traccar login button missing”
+					in the troubleshooting guide, or everyone gets a new account at the next login.
+				</p>
+			</div>
+		{/if}
 		{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
 		{#if form?.synced}
 			{#if form.userSyncError}
@@ -469,7 +478,7 @@
 							<input
 								name="oidcIssuer"
 								bind:value={draft.oidcIssuer}
-								placeholder="https://traccar.example"
+								placeholder="https://traccar.example/api/oidc"
 								autocomplete="off"
 							/>
 						</label>
