@@ -16,6 +16,12 @@ export interface ConfirmQuestion {
 	danger?: boolean;
 	/** The confirm button stays blocked this long after the dialog opens. */
 	holdSeconds?: number;
+	/**
+	 * Plain links the dialog shows above its buttons, e.g. the export downloads the
+	 * delete dialog offers before the destructive confirm. The browser follows them;
+	 * the dialog stays open.
+	 */
+	links?: { label: string; href: string }[];
 }
 
 export interface OpenQuestion extends ConfirmQuestion {

@@ -46,6 +46,11 @@
 	{#if q}
 		<h4 id="km-confirm-title">{q.title}</h4>
 		<p>{q.body}</p>
+		{#if q.links?.length}
+			<div class="links">
+				{#each q.links as l (l.href)}<a href={l.href}>{l.label}</a>{/each}
+			</div>
+		{/if}
 		<div class="actions">
 			<!-- svelte-ignore a11y_autofocus -->
 			<button type="button" class="cancel" autofocus onclick={() => q?.answer(false)}>Cancel</button
@@ -89,6 +94,28 @@
 		line-height: 1.45;
 		color: #ccc;
 		white-space: pre-line;
+	}
+	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
+	.links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin: 0 0 16px;
+	}
+	.links a {
+		font: inherit;
+		font-size: 13px;
+		font-weight: 600;
+		padding: 7px 14px;
+		border-radius: 6px;
+		border: 1px solid #555;
+		background: #3a3a3a;
+		color: #eee;
+		text-decoration: none;
+	}
+	.links a:hover {
+		border-color: #777;
+		color: #fff;
 	}
 	.actions {
 		display: flex;

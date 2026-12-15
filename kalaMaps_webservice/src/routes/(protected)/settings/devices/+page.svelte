@@ -6,6 +6,12 @@
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { askConfirm } from '$lib/confirm/store';
 	import { shouldSetCoverage, windowChoice } from '$lib/utils/coverageWindowLabel';
+	import {
+		canUndoMarker,
+		markerLabel,
+		markerStateLabel,
+		type DeletedMarkerLike
+	} from '$lib/utils/deletedDevices';
 
 	export let data;
 
@@ -71,11 +77,14 @@
 		return () => clearInterval(id);
 	});
 
+	// Returns the API result so callers that need to know (the delete, for its
+	// background-purge note) can; the others ignore it.
 	async function api(method: string, path: string, body?: unknown) {
 		busy = true;
 		const r = await apiFetch(method, path, body);
 		busy = false;
 		errorMsg = r.message;
+		return r;
 	}
 
 	// Opt-out purges the device's derived data, so it gets a 5s regret countdown with
@@ -214,6 +223,74 @@
 		);
 	}
 
+	// ── Delete a device (admin) ──
+	// Destructive and irreversible, so the same hold-to-confirm the services page's
+	// rebuilds use. The export downloads come first: export, then
+	// delete all. The delete itself is one short request; the loader removes the
+	// device's positions afterwards, so the note says they are going in the background.
+	const DELETE_HOLD_S = 5;
+
+	// The inline note after a delete, until it is dismissed or replaced.
+	let purgeNote = '';
+	// Per-marker inline errors from Undo, e.g. the 409 while the purge still runs.
+	let undoError: Record<string, string> = {};
+	const mkey = (m: DeletedMarkerLike) => `${m.serverId}:${m.deviceId}`;
+
+	const exportUrl = (d: Dev, format: 'gpx' | 'csv') =>
+		`/api/devices/${d.id}/export?serverId=${encodeURIComponent(d.serverId)}&format=${format}`;
+
+	async function removeDevice(d: Dev) {
+		const ok = await askConfirm({
+			title: `Delete “${d.name}”?`,
+			body:
+				'All its positions are removed, including the thinned positions. This cannot be undone.' +
+				(d.source === 'traccar'
+					? ' The device stays out of the sync until the marker under Deleted devices is lifted.'
+					: ''),
+			confirm: 'Delete',
+			danger: true,
+			holdSeconds: DELETE_HOLD_S,
+			links: [
+				{ label: 'Download GPX', href: exportUrl(d, 'gpx') },
+				{ label: 'Download CSV', href: exportUrl(d, 'csv') }
+			]
+		});
+		if (!ok) return;
+		const r = await api('DELETE', `/api/devices/${d.id}`, { serverId: d.serverId });
+		if (r.ok) {
+			purgeNote = `“${d.name}” is deleted. Its positions are being removed in the background.`;
+		}
+	}
+
+	// Lift a deleted-device marker. The 409 text (the purge still running) shows on
+	// the marker's own row; a lifted marker leaves the list on the reload apiFetch does.
+	async function undoDelete(m: DeletedMarkerLike) {
+		const key = mkey(m);
+		busy = true;
+		const r = await apiFetch(
+			'DELETE',
+			`/api/devices/deleted/${encodeURIComponent(m.serverId)}/${m.deviceId}`
+		);
+		busy = false;
+		if (r.ok) {
+			const next = { ...undoError };
+			delete next[key];
+			undoError = next;
+		} else {
+			undoError = { ...undoError, [key]: r.message };
+		}
+	}
+
+	// Day-first date/time for the marker's "deleted when", as on the shares page.
+	const whenFmt = new Intl.DateTimeFormat('en-GB', {
+		day: '2-digit',
+		month: '2-digit',
+		year: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit'
+	});
+	const fmtWhen = (iso: string) => whenFmt.format(new Date(iso));
+
 	// No 5 s undo after the run, as a single device has: the blocked dialog before it
 	// is the regret window.
 	async function setStatisticsShown(next: boolean) {
@@ -258,6 +335,21 @@
 	{#if errorMsg}
 		<div class="notice warn">
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
+		</div>
+	{/if}
+
+	{#if purgeNote}
+		<div class="notice">
+			<span class="material-icons">info</span>
+			<span>{purgeNote}</span>
+			<button
+				type="button"
+				class="note-close"
+				aria-label="Hide the note"
+				on:click={() => (purgeNote = '')}
+			>
+				<span class="material-icons">close</span>
+			</button>
 		</div>
 	{/if}
 
@@ -407,6 +499,12 @@
 											disabled={busy}
 											title="Remove this pending phone; it never stored a fix"
 											on:click={() => dismiss(d)}>Dismiss</button
+										>{/if}{#if data.isAdmin}<button
+											type="button"
+											class="dev-delete"
+											disabled={busy}
+											title="Delete this device and all its positions"
+											on:click={() => removeDevice(d)}>Delete</button
 										>{/if}</td
 								>
 								<td class="cov-cell" data-l="History">
@@ -525,6 +623,39 @@
 			</span>
 		</div>
 	</div>
+	{#if data.isAdmin && data.deleted.length > 0}
+		<div class="blk">
+			<details class="deleted-blk">
+				<summary>Deleted devices · {data.deleted.length}</summary>
+				<p class="deleted-help">
+					Undo lifts the marker: the next sync may bring the device back, as a new disabled one.
+				</p>
+				<ul class="deleted-list">
+					{#each data.deleted as m (m.serverId + ':' + m.deviceId)}
+						<li>
+							<span class="dev-name">{markerLabel(m)}</span>
+							<span class="del-when"
+								>Deleted {fmtWhen(m.deletedAt)}{m.deletedBy ? ` by ${m.deletedBy}` : ''}</span
+							>
+							<span class="del-state" class:removing={m.purgedAt === null}>
+								{markerStateLabel(m)}
+							</span>
+							<button
+								type="button"
+								class="undo-del"
+								disabled={busy || !canUndoMarker(m)}
+								title={canUndoMarker(m)
+									? 'Lift the marker: the next sync may bring the device back'
+									: 'Undo is available once the positions are removed'}
+								on:click={() => undoDelete(m)}>Undo</button
+							>
+							{#if undoError[mkey(m)]}<span class="del-err">{undoError[mkey(m)]}</span>{/if}
+						</li>
+					{/each}
+				</ul>
+			</details>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -615,6 +746,104 @@
 		margin: 0 0 0 0.6rem;
 		padding: 0.1rem 0.5rem;
 		font-size: 11px;
+	}
+	/* The row's Delete: like Dismiss in size, red because it is final. */
+	.dev-delete {
+		width: auto;
+		margin: 0 0 0 0.4rem;
+		padding: 0.1rem 0.5rem;
+		font-size: 11px;
+		background: transparent;
+		border: 1px solid rgba(255, 107, 107, 0.4);
+		border-radius: 4px;
+		color: #e08a8a;
+		cursor: pointer;
+	}
+	.dev-delete:hover:not(:disabled) {
+		background: rgba(255, 107, 107, 0.12);
+		color: var(--km-danger);
+	}
+	.dev-delete:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	/* The close button of the inline note after a delete. */
+	.note-close {
+		margin-left: auto;
+		padding: 0;
+		border: none;
+		background: transparent;
+		color: var(--km-text-muted);
+		cursor: pointer;
+		line-height: 0;
+	}
+	.note-close .material-icons {
+		font-size: 14px;
+	}
+	.note-close:hover {
+		color: var(--km-text-strong);
+	}
+	/* Deleted devices: the collapsed list of markers that keep deleted devices out
+	   of the sync. Each row: identifier, when and by whom, state, Undo. */
+	.deleted-blk > summary {
+		cursor: pointer;
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--km-text-strong);
+		margin-bottom: 8px;
+		padding-bottom: 8px;
+		border-bottom: 1px solid var(--km-divider);
+	}
+	.deleted-help {
+		margin: 0 0 10px;
+		font-size: 12px;
+		color: var(--km-text-dim);
+	}
+	.deleted-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.deleted-list li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.4rem 1rem;
+		padding: 0.45rem 0;
+		border-bottom: 1px solid var(--km-divider-soft);
+		font-size: 0.8125rem;
+	}
+	.deleted-list li:last-child {
+		border-bottom: none;
+	}
+	.del-when {
+		color: var(--km-text-dim);
+	}
+	.del-state.removing {
+		color: #e0922f;
+	}
+	.undo-del {
+		margin-left: auto;
+		padding: 0.15rem 0.6rem;
+		font-size: 11px;
+		background: transparent;
+		border: 1px solid var(--km-border);
+		border-radius: 999px;
+		color: inherit;
+		cursor: pointer;
+	}
+	.undo-del:hover:not(:disabled) {
+		border-color: var(--km-accent);
+		color: var(--km-text-strong);
+	}
+	.undo-del:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.del-err {
+		flex-basis: 100%;
+		font-size: 11.5px;
+		color: var(--km-danger);
 	}
 	.dev-load:hover {
 		color: var(--km-text-strong);
