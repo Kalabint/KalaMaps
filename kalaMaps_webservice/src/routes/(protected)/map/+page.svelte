@@ -24,6 +24,7 @@
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { setLayerLoading } from '$lib/stores/mapLoading';
 	import {
 		clearPointRoute,
 		destroyPointRoute,
@@ -273,13 +274,31 @@
 		viewport: () => viewport,
 		// MapWorkspace draws the open drive (point-route line) while the tool is on.
 		drawSelected: false,
-		onlayers: (l) => (passesLayers = l)
+		onlayers: (l) => (passesLayers = l),
+		onloading: (on) => setLayerLoading('Passes', on)
 	});
 	$: passes.setRange(t_start, t_end);
 	onDestroy(() => passes.destroy());
 	// The tab's device list starts open: the query needs a selection, and the
 	// fold line then keeps the selection in view once it is folded.
 	let passesDevicesOpen = true;
+
+	// ── What is loading, for the map's own indicator (MapLoadingChip) ─────────
+	// Each overlay's loading state as it already keeps it, reported by the name
+	// the chip shows. Every line reads only its own layer's state, so it runs
+	// when that changes and nowhere else; Passes says so itself (onloading).
+	$: setLayerLoading('Heatmap', (heatStatus?.loading ?? 0) + (heatStatus?.queued ?? 0) > 0);
+	// Only the foreground prefetches: the warmer runs for minutes over bins no
+	// one is looking at, and the indicator would never come down.
+	$: setLayerLoading('Traffic', (trafficState?.prefetching ?? 0) > 0);
+	$: setLayerLoading('Travel-time', travelState?.loading ?? false);
+	// The reports end with the page: the store outlives it, and a layer left
+	// mid-load would otherwise name itself on the next map.
+	onDestroy(() => {
+		setLayerLoading('Heatmap', false);
+		setLayerLoading('Traffic', false);
+		setLayerLoading('Travel-time', false);
+	});
 
 	// Their endpoints (h3 cells, reachability) answer 403 without a device grant.
 	const STATS_TOOL_NAMES = new Set(['traffic', 'travel']);

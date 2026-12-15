@@ -95,6 +95,8 @@ export interface PassesOptions {
 	drawSelected?: boolean;
 	/** Called with the deck layer configs whenever they change (for a host that cannot read `layers`). */
 	onlayers?: (configs: unknown[]) => void;
+	/** Called whenever the search's loading state changes (for a host that shows it somewhere else). */
+	onloading?: (on: boolean) => void;
 }
 
 export class PassesController {
@@ -143,6 +145,10 @@ export class PassesController {
 			$effect(() => {
 				const l = this.layers;
 				untrack(() => this.#opts.onlayers?.(l));
+			});
+			$effect(() => {
+				const on = this.loading;
+				untrack(() => this.#opts.onloading?.(on));
 			});
 		});
 	}
@@ -635,5 +641,8 @@ export class PassesController {
 		this.#more?.abort();
 		this.#refineScheduler.cancel();
 		this.#dropLoaders();
+		// The effects that would have said so are stopped, and a search left in
+		// flight ends after them: nothing is loading any more.
+		this.#opts.onloading?.(false);
 	}
 }

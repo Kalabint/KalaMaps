@@ -119,6 +119,7 @@
 		selectPointRoute,
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
+	import { setLayerLoading } from '$lib/stores/mapLoading';
 	import { tilePoints, tileTrip } from '$lib/utils/tileTrail';
 	import {
 		pulse,
@@ -178,6 +179,7 @@
 	import { get } from 'svelte/store';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
+	import MapLoadingChip from '$lib/components/map/MapLoadingChip.svelte';
 	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 	import { coveredBottom } from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
@@ -730,6 +732,15 @@
 	});
 	$effect(() => stopPulse);
 
+	// The trip's own loading state, on the map's loading indicator (MapLoadingChip)
+	// for as long as this surface is up: a trip left in flight by leaving the page
+	// is aborted, and its store keeps the flag up, so letting go here is what stops
+	// it loading the next surface's indicator.
+	$effect(() => {
+		setLayerLoading('Trip', $pointRouteLoading);
+		return () => setLayerLoading('Trip', false);
+	});
+
 	// ── Live follow session ──────────────────────────────────────────────────────
 	// The camera that flies to a followed device is the ViewportManager's, fed from
 	// the Traccar relay. Both belong to the `live` group: a page that asks for the
@@ -926,6 +937,7 @@
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
+		<MapLoadingChip />
 		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
