@@ -18,6 +18,8 @@ export interface LiveTable {
 export interface StorageRow {
 	key: SegmentKey;
 	label: string;
+	/** The table behind a plain-named label, shown beside it; '' where the label is the table. */
+	table: string;
 	/** What the row's figures cover, where the label alone would overstate it; '' if nothing. */
 	note: string;
 	/** The status/tables entry the live columns read; null for rest, which has none. */
@@ -44,21 +46,35 @@ export function storageRows(
 	const s = isAdmin ? summary : null;
 	const n = s?.h3Tables.length;
 	const base: Omit<StorageRow, 'live' | 'bytes' | 'pct'>[] = [
-		{ key: 'positions', label: 'km_positions', note: '', liveName: 'km_positions' },
-		{ key: 'pruned', label: 'km_pruned', note: '', liveName: 'km_pruned' },
+		{
+			key: 'positions',
+			label: 'Input cache',
+			table: 'km_positions',
+			note: '',
+			liveName: 'km_positions'
+		},
+		{
+			key: 'pruned',
+			label: 'Thinned positions',
+			table: 'km_pruned',
+			note: '',
+			liveName: 'km_pruned'
+		},
 		isAdmin
 			? {
 					key: 'h3',
 					label: 'H3',
+					table: '',
 					note: `${n ? `size of ${n} core km_h3_* tables; ` : ''}rows and fixtime of km_h3_agg`,
 					liveName: 'km_h3_agg'
 				}
-			: { key: 'h3', label: 'km_h3_agg', note: '', liveName: 'km_h3_agg' }
+			: { key: 'h3', label: 'km_h3_agg', table: '', note: '', liveName: 'km_h3_agg' }
 	];
 	if (isAdmin)
 		base.push({
 			key: 'rest',
 			label: 'rest',
+			table: '',
 			note: s
 				? `core ${formatBytes(s.restCoreBytes)} · other tables ${formatBytes(s.restOtherBytes)}`
 				: '',

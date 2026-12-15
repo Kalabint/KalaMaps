@@ -398,7 +398,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 					from: table('km_pruned'),
 					limitS: iLimit,
 					why:
-						`On time up to ${span(iLimit)} behind the pruned positions: the ingestor ` +
+						`On time up to ${span(iLimit)} behind the thinned positions: the ingestor ` +
 						`reads them once per run, every ${span(reported(ingestor, 'tick_s')!)}.`
 				}
 			: null;
@@ -423,7 +423,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			title: 'Pruner',
 			worker: pruner,
 			table: table('km_pruned'),
-			store: 'Pruned positions',
+			store: 'Thinned positions',
 			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
 			lag: prunerLag,

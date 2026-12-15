@@ -292,11 +292,11 @@ describe('Newest lag', () => {
 		expect(r.tone).toBeUndefined();
 	});
 
-	it('judges the H3 database against the pruned positions by the ingestor run', () => {
+	it('judges the H3 database against the thinned positions by the ingestor run', () => {
 		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 4 } }, []);
 		const r = flow[3].rows.find((x) => x.label === 'Newest')!;
 		expect(r.title).toBe(
-			'On time up to 2 min behind the pruned positions: the ingestor reads them once per run, every 60 s.'
+			'On time up to 2 min behind the thinned positions: the ingestor reads them once per run, every 60 s.'
 		);
 	});
 

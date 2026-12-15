@@ -115,7 +115,7 @@
 							title: 'Rebuild the statistics?',
 							body:
 								'The traffic statistics of all devices are deleted and built again from the ' +
-								'pruned positions. This runs long.'
+								'thinned positions. This runs long.'
 						};
 			const ok = await askConfirm({
 				...question,
@@ -174,7 +174,7 @@
 		loader: 'Fetches new positions from Traccar into the input cache.',
 		pruner: 'Picks from the input cache the positions the map draws at each zoom level.',
 		fuposta:
-			'Builds the traffic statistics (h3) from the pruned positions of devices that take part.'
+			'Builds the traffic statistics (h3) from the thinned positions of devices that take part.'
 	};
 	/** A job's plain title and what it does; the kind and KIND_DESC are the internal texts. */
 	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
@@ -194,19 +194,19 @@
 		'pruner.backfill': {
 			title: 'Prune a range again',
 			help:
-				'Replaces the pruned positions step by step, newest first. Without a date it starts at the ' +
+				'Replaces the thinned positions step by step, newest first. Without a date it starts at the ' +
 				'first position, without devices it takes all of them.'
 		},
 		'pruner.rebuild': {
-			title: 'Rebuild the pruned positions',
+			title: 'Rebuild the thinned positions',
 			help:
-				'Deletes the pruned positions and prunes the input cache again: from the date on, or ' +
+				'Deletes the thinned positions and prunes the input cache again: from the date on, or ' +
 				'from the beginning without one; without devices, for all of them. What lies before ' +
 				'the date or is no longer in the input cache is gone from the map. Runs long.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
-			help: 'Deletes the traffic statistics and builds them again from the pruned positions. Runs long.'
+			help: 'Deletes the traffic statistics and builds them again from the thinned positions. Runs long.'
 		}
 	};
 
@@ -597,7 +597,7 @@
 			<div class="notice">
 				<span class="material-icons">info</span>
 				<span>
-					Changes apply from the next run. Run “Rebuild the pruned positions” afterwards: positions
+					Changes apply from the next run. Run “Rebuild the thinned positions” afterwards: positions
 					pruned before the change keep the old tiers.
 				</span>
 			</div>

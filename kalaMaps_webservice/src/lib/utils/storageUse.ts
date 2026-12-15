@@ -154,8 +154,8 @@ export function summariseStorage(g: StorageGroups): StorageSummary {
 	const restOtherBytes = g.otherBytes;
 	const totalBytes = g.coreBytes + g.otherBytes;
 	const raw: [SegmentKey, string, number][] = [
-		['positions', 'km_positions', positions],
-		['pruned', 'km_pruned', pruned],
+		['positions', 'Input cache', positions],
+		['pruned', 'Thinned positions', pruned],
 		['h3', 'H3', h3],
 		['rest', 'rest', restCoreBytes + restOtherBytes]
 	];

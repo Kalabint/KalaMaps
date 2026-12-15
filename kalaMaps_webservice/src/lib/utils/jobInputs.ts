@@ -124,20 +124,20 @@ export function activeJobsOf<T extends { kind: string; status: string }>(
 	);
 }
 
-/** The question before rebuilding the pruned positions, naming the chosen dates and devices. */
+/** The question before rebuilding the thinned positions, naming the chosen dates and devices. */
 export function rebuildQuestion(from: string, devices: number): { title: string; body: string } {
 	const who = devices ? `${devices} ${devices === 1 ? 'device' : 'devices'}` : 'all devices';
-	const their = devices ? 'Their pruned positions' : 'All pruned positions';
+	const their = devices ? 'Their thinned positions' : 'All thinned positions';
 	const day = dayText(from);
 	return day
 		? {
-				title: `Rebuild the pruned positions of ${who} from ${day}?`,
+				title: `Rebuild the thinned positions of ${who} from ${day}?`,
 				body:
 					`${their} are deleted, and only those from ${day} on that are still in the input ` +
 					'cache are built again. This runs long.'
 			}
 		: {
-				title: `Rebuild the pruned positions of ${who} from the beginning?`,
+				title: `Rebuild the thinned positions of ${who} from the beginning?`,
 				body:
 					`${their} are deleted and built again from the input cache; what is no longer in ` +
 					'it is lost. This runs long.'

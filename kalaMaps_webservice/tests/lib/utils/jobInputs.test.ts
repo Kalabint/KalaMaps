@@ -87,12 +87,12 @@ describe('fetchParams', () => {
 describe('rebuildQuestion', () => {
 	it('names all devices and the beginning when empty', () => {
 		const q = rebuildQuestion('', 0);
-		expect(q.title).toBe('Rebuild the pruned positions of all devices from the beginning?');
+		expect(q.title).toBe('Rebuild the thinned positions of all devices from the beginning?');
 		expect(q.body).toContain('what is no longer in it is lost');
 	});
 	it('names the date and the device count', () => {
 		const q = rebuildQuestion('2026-05-01', 2);
-		expect(q.title).toBe('Rebuild the pruned positions of 2 devices from 1 May 2026?');
+		expect(q.title).toBe('Rebuild the thinned positions of 2 devices from 1 May 2026?');
 		expect(q.body).toContain('from 1 May 2026 on that are still in the input cache are built again');
 		expect(rebuildQuestion('', 1).title).toContain('of 1 device from');
 	});
