@@ -168,13 +168,6 @@
 			>KalaMaps {data.build}</span
 		>
 	</div>
-	<p class="ch-sub">
-		{#if data.isAdmin}The state of the background workers and the database, and general settings.{:else}The
-			state of the background workers.{/if}
-		<span class="internal"
-			>A worker is marked dead when now − last_seen exceeds 3× its tick interval.</span
-		>
-	</p>
 
 	{#if errorMsg}
 		<div class="notice warn">

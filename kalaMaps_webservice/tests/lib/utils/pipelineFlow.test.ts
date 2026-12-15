@@ -96,7 +96,7 @@ describe('buildFlow', () => {
 		expect(flow[1].rows.map((r) => `${r.label}: ${r.value}`)).toEqual([
 			'Last run: 12s ago',
 			'Rate: —',
-			`Input cache: ${n(56000)} positions`,
+			`Input cache: ${n(56000)}`,
 			'Newest: 1m ago',
 			'History: 100% loaded',
 			'Remaining: none',
@@ -123,7 +123,7 @@ describe('buildFlow', () => {
 		]);
 		expect(flow[1]).toMatchObject({ word: 'on schedule', internal: 'loader 0.2.0, every 60 s' });
 		expect(flow[2].feeds).toBe('Map, Replay, Share links');
-		expect(row(flow[3].rows, 'H3 database')).toBe(`${n(4825)} rows`);
+		expect(row(flow[3].rows, 'H3 database')).toBe(n(4825));
 		expect(row(flow[3].rows, 'Detail')).toBe('light');
 		expect(flow[3]).toMatchObject({ word: 'on schedule', feeds: 'Statistics' });
 	});
