@@ -6,11 +6,14 @@ emit (tier, direction_bin, ...). UNION ALL is positional and takes names from
 the FIRST branch, so the whole CTE came back name-swapped — "tier" carried
 direction-bin values (KeyError: 0 in bp_query, HTTP 500, empty HUD fields).
 A string assertion on the generated SQL would just re-encode the mistake, so
-these tests EXECUTE the SQL against a postgis with synthetic rows inside
-a rolled-back transaction. Negative h3 indexes cannot collide with real cells.
+the execution tests run the SQL against postgis with synthetic rows
+inside a rolled-back transaction. Negative h3 indexes cannot collide with real
+cells. The tier/table routing checks below DO assert on the generated SQL text:
+routing is which table each tier scans, which an executed query only shows
+indirectly, and these run without a database.
 
 Run host-side:  .venv/bin/python -m pytest future_position_stats/tests/ -q
-Skips (not fails) when the test postgis isn't reachable.
+Execution tests skip (not fail) when postgis isn't reachable.
 """
 
 import os
@@ -28,6 +31,7 @@ from stats import (  # noqa: E402
     _params_mode_b,
     _params_mode_c,
     derive_stats,
+    sql_mode_a,
     sql_mode_b,
     sql_mode_c,
 )
@@ -37,6 +41,33 @@ from stats import (  # noqa: E402
 CELL = 0x8C70494AB02A9FF
 HOUR = 14
 TIME_BIN = 3 * 24 + HOUR  # Thursday 14:xx
+
+
+# Tier/table routing (generated SQL text, no database needed). The tier split:
+# week-hour tiers 1/4 scan the fine head km_h3_stats and fire in heavy only; every other
+# tier (2/3/5/6) scans the device-blind km_h3_agg in BOTH modes. Counts per generated
+# query: mode a has tier 1 x2 and tier 4 x2 on the fine head (each tier-4 branch wraps
+# _nbr_rows), tiers 2/3/5/6 x cur/nxt on km_h3_agg; modes b/c have tier 1 and tier 4 on
+# the fine head, tiers 2/3/5/6 once each on km_h3_agg.
+def test_heavy_week_hour_tiers_scan_fine_head_others_scan_agg():
+    assert sql_mode_a("heavy").count("km_h3_stats") == 4
+    assert sql_mode_a("heavy").count("km_h3_agg") == 8
+    assert sql_mode_b("heavy").count("km_h3_stats") == 2
+    assert sql_mode_b("heavy").count("km_h3_agg") == 4
+    assert sql_mode_c("heavy").count("km_h3_stats") == 2
+    assert sql_mode_c("heavy").count("km_h3_agg") == 4
+
+
+def test_light_has_no_fine_head_and_week_hour_tiers_fire_nowhere():
+    for fn in (sql_mode_a, sql_mode_b, sql_mode_c):
+        light = fn("light")
+        # tier 1/4 are refused: nothing touches the fine head or filters time_bin
+        assert "km_h3_stats" not in light
+        assert "time_bin" not in light
+    # the hour-of-day fallback is intact: tiers 2/3/5/6 still read km_h3_agg
+    assert sql_mode_a("light").count("km_h3_agg") == 8
+    assert sql_mode_b("light").count("km_h3_agg") == 4
+    assert sql_mode_c("light").count("km_h3_agg") == 4
 
 
 def _password():
@@ -144,6 +175,21 @@ def test_mode_b_light_single_row_best_tier(db):
     assert r["tier"] == 2 and r["n"] == 200  # both direction bins folded
     s = derive_stats(r, TIER_LABELS[r["tier"]])
     assert abs(s["mean_speed"] - 20.0) < 0.01
+
+
+def test_mode_b_heavy_serves_hour_of_day_from_agg(db):
+    """Heavy reads tiers 2/3/5/6 from km_h3_agg too (2026-12 split): with only the
+    aggregate seeded, heavy must still return tier 2. Before the split, heavy scanned
+    km_h3_stats for tier 2 and this came back empty."""
+    cur = db.cursor()
+    _seed_light(cur)
+    cur.execute(sql_mode_b("heavy"), _params_mode_b(CELL, [CELL], TIME_BIN, HOUR))
+    row = cur.fetchone()
+
+    assert row is not None, "expected heavy to serve tier 2 from km_h3_agg"
+    r = dict(zip(_COLS_B, row))
+    # no km_h3_stats rows here, so the fine head's tier 1 cannot fire; tier 2 wins
+    assert r["tier"] == 2 and r["n"] == 200
 
 
 # two neighbouring cells on either side of a base-cell boundary, where H3's frame turns: the
