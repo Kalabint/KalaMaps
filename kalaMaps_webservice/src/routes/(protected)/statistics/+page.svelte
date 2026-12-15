@@ -43,7 +43,7 @@
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
-	import { defaultPulseDevice, fleetFigures } from '$lib/utils/pulseWindow';
+	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 
 	let {
@@ -97,6 +97,8 @@
 
 	let fleetLoading = $state(true);
 	let fleetError = $state<string | null>(null);
+	/** The fleet read has landed once, so opening the All devices tab again does not repeat it. */
+	let fleetLoaded = $state(false);
 	let fleetDays = $state<string[]>([]);
 	let todayLabel = $state<string | null>(null);
 	let fleet = $state<DeviceRow[]>([]);
@@ -141,7 +143,11 @@
 		return res.json();
 	}
 
+	/** Plain, not state: blocks a second read while one is in flight (the same guard shape as loadRoutine). */
+	let fleetBusy = false;
 	async function loadFleet() {
+		if (fleetBusy || fleetLoaded) return;
+		fleetBusy = true;
 		fleetLoading = true;
 		fleetError = null;
 		try {
@@ -152,9 +158,11 @@
 				...d,
 				lastFixMs: lastFixOf(d.byDay)
 			}));
+			fleetLoaded = true;
 		} catch (e) {
 			fleetError = e instanceof Error ? e.message : String(e);
 		} finally {
+			fleetBusy = false;
 			fleetLoading = false;
 		}
 	}
@@ -241,14 +249,24 @@
 		mainDevice = data.user?.prefs?.mainDevice ?? null;
 		if (linked && devices.has(linked)) selected = linked;
 		else if (mainDevice && devices.has(mainDevice)) selected = mainDevice;
-		const fleetP = loadFleet();
-		if (selected) void loadDevice();
-		await fleetP;
-		if (!selected) {
-			selected = defaultPulseDevice(ranked)?.key ?? null;
+		// The fleet read waits for the moment it is read: with no device selected it
+		// picks the default, and the All devices tab lists it. A Device tab load with
+		// a selected device does not pay for it (fleetLoadWanted).
+		if (selected) {
+			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
 			void loadDevice();
+		} else {
+			await loadFleet();
+			selected = defaultPulseDevice(ranked)?.key ?? null;
+			if (selected) void loadDevice();
 		}
 	});
+
+	/** Tab switch: opening All devices reads the fleet list once, if it is not read yet. */
+	function showTab(t: 'personal' | 'general') {
+		tab = t;
+		if (fleetLoadWanted(selected, t === 'general', fleetLoaded)) void loadFleet();
+	}
 
 	$effect(() => {
 		if (!deviceChecked) return;
@@ -754,13 +772,13 @@
 					role="tab"
 					class:on={tab === 'personal'}
 					aria-selected={tab === 'personal'}
-					onclick={() => (tab = 'personal')}>Device</button
+					onclick={() => showTab('personal')}>Device</button
 				>
 				<button
 					role="tab"
 					class:on={tab === 'general'}
 					aria-selected={tab === 'general'}
-					onclick={() => (tab = 'general')}>All devices</button
+					onclick={() => showTab('general')}>All devices</button
 				>
 			</div>
 			{#if tab === 'personal'}

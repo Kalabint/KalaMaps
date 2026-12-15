@@ -183,6 +183,20 @@ export function fleetFigures(
 		});
 }
 
+/**
+ * Whether the fleet read (/api/pulse over every device) is wanted now. It feeds
+ * the All devices tab, and it picks the default device while none is selected.
+ * A load with a device already selected needs neither, so it skips the read
+ * until one of those two wants it; once it has landed, it is not read again.
+ */
+export function fleetLoadWanted(
+	device: string | null,
+	onFleetTab: boolean,
+	fleetLoaded: boolean
+): boolean {
+	return !fleetLoaded && (device === null || onFleetTab);
+}
+
 /** An IANA zone name, or the server's own. A bad name would make Intl throw. */
 export function sanitiseZone(raw: string | null): string {
 	if (!raw) return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
