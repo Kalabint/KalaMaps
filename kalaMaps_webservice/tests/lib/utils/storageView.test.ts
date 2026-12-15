@@ -75,7 +75,7 @@ describe('storageRows for an admin', () => {
 describe('storageRows for a non-admin', () => {
 	const rows = storageRows(live, summary, false);
 	it('has no rest row and names H3 by the table it reads', () => {
-		expect(rows.map((x) => x.label)).toEqual(['km_positions', 'km_pruned', 'km_h3_agg']);
+		expect(rows.map((x) => x.label)).toEqual(['Input cache', 'Thinned positions', 'km_h3_agg']);
 		expect(rows.every((x) => x.note === '')).toBe(true);
 	});
 	it('carries no size or share, even when a summary is at hand', () => {

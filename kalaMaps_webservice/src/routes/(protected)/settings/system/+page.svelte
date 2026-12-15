@@ -342,7 +342,9 @@
 											<i class="st-swatch" style="background:{SEGMENT_COLOURS[r.key]}"></i>
 										{/if}
 										<div>
-											<div class="mono">{r.label}</div>
+											<div class:mono={!r.table}>
+												{r.label}{#if r.table}<span class="st-tbl">{r.table}</span>{/if}
+											</div>
 											{#if r.note}<div class="st-sub">{r.note}</div>{/if}
 										</div>
 									</div>
@@ -600,6 +602,12 @@
 		height: 10px;
 		margin-top: 3px;
 		border-radius: 2px;
+	}
+	.st-tbl {
+		margin-left: 6px;
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 11px;
+		color: var(--km-text-dim);
 	}
 	.st-sub {
 		font-size: 11px;

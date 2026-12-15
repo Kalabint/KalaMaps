@@ -423,7 +423,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			title: 'Pruner',
 			worker: pruner,
 			table: table('km_pruned'),
-			store: 'Pruned positions',
+			store: 'Thinned positions',
 			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
 			lag: prunerLag,
