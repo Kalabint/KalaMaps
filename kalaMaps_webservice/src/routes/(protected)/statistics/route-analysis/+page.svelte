@@ -1235,7 +1235,7 @@
 		</div>
 		{#if mode === 'speed' && source !== 'live'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
-			<select class="hour-select" bind:value={hour} title="Hour filter">
+			<select class="km-select" bind:value={hour} title="Hour filter">
 				<option value={null}>All hours</option>
 				{#each HOURS as h (h)}
 					<option value={h}>{String(h).padStart(2, '0')}:00</option>
@@ -1377,9 +1377,6 @@
 		min-width: 0;
 		font-size: 11px;
 	}
-	.dock-bar .hour-select {
-		width: auto;
-	}
 	.dock-source {
 		font-size: 12px;
 		color: #ccc;
@@ -1428,17 +1425,6 @@
 	.btn:disabled {
 		color: #666;
 		cursor: default;
-	}
-
-	.hour-select {
-		width: 100%;
-		padding: 4px 6px;
-		background: #2a2a2a;
-		color: #ccc;
-		border: 1px solid #444;
-		border-radius: 4px;
-		font-size: 12px;
-		cursor: pointer;
 	}
 
 	/* ── Chart ── */

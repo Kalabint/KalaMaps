@@ -10,6 +10,38 @@
 	/* Selection fill of the shared .km-bar strip and the active FoldLine row: the one
 	   place this colour is set. */
 	--km-selected: #525252;
+	/* The default menu width: every dropdown and menu popup that has no reason of its
+	   own sizes to this. Set here, once; the others inherit it. */
+	--km-menu-width: 200px;
+}
+
+/* The app's default dropdown: the one look and the one default width for every
+   select, so the menus stop disagreeing. Wear it on a <select> (or on a field
+   that picks from a list) that fills no fixed column and anchors to no field.
+   A select with a real reason to differ keeps that one rule of its own: the
+   phone sheet flush on the bar, a list anchored under its search field, a
+   settings control column, an in-table editor. */
+.km-select {
+	min-width: var(--km-menu-width);
+	box-sizing: border-box;
+	padding: 7px 9px;
+	background: #1e1e1e;
+	color: #eee;
+	border: 1px solid #444;
+	border-radius: 4px;
+	font-size: 13px;
+	color-scheme: dark;
+}
+.km-select:focus {
+	border-color: #3b82f6;
+	outline: none;
+}
+/* The native options popup does NOT inherit the control's colours; it renders
+   on the UA default (light), which swallowed the dark text. Options carry
+   their own solid colours, set here once for every dropdown. */
+.km-select option {
+	background: #1e1e1e;
+	color: #eee;
 }
 
 /* The app's scrollbar, for any panel scrolling on a dark surface — without it the
