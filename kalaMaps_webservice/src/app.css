@@ -157,3 +157,124 @@
 	outline: 2px solid #6ab0ff;
 	outline-offset: -2px;
 }
+
+/* The map's address search (addressSearchControl.ts), the one map control the app
+   builds itself. It sits in the same top-right group as MapLibre's navigation
+   control, so its button is that control's size (29px) and the box that opens
+   under it wears the app's dark chrome rather than MapLibre's light default. */
+.km-place {
+	position: relative;
+}
+/* An author display beats the UA's [hidden], so the box's open and closed states
+   are hidden explicitly rather than left to the attribute. */
+.km-place [hidden] {
+	display: none;
+}
+/* Named classes, not `.km-place button`: a class-plus-type selector would
+   out-specify the result rows below and hold them at the 29px square. The hover
+   rules are scoped under `.km-place` and repeat `:not(:disabled)` because MapLibre's
+   `.maplibregl-ctrl button:not(:disabled):hover` (0,3,1) paints a 5% black
+   background over any bare `.km-place-*:hover` (0,2,0), which turns these dark
+   buttons transparent (the white icon then vanishes on the light map, and on touch
+   the hover sticks after a tap). Scoped, the selectors reach (0,4,0) and win
+   without !important. */
+.km-place-open,
+.km-place-close {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	width: 29px;
+	height: 29px;
+	padding: 0;
+	background: #1e1e1e;
+	border: 1px solid #2a2a2a;
+	border-radius: 4px;
+	color: #eee;
+	font: inherit;
+	cursor: pointer;
+}
+.km-place .km-place-open:not(:disabled):hover,
+.km-place .km-place-close:not(:disabled):hover {
+	background: #2c2c2c;
+}
+.km-place .material-icons {
+	font-size: 18px;
+}
+.km-place :focus-visible {
+	outline: 2px solid #6ab0ff;
+	outline-offset: 1px;
+}
+.km-place-panel {
+	width: 260px;
+	max-width: calc(100vw - 20px);
+	margin-top: 4px;
+	background: #1e1e1e;
+	border: 1px solid #2a2a2a;
+	border-radius: 4px;
+	overflow: hidden;
+}
+.km-place-bar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px;
+}
+.km-place-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 29px;
+	padding: 0 6px;
+	background: none;
+	border: none;
+	color: #fff;
+	font: inherit;
+	font-size: 13px;
+	color-scheme: dark;
+	outline: none;
+}
+/* The rule under the box belongs to whatever is under the bar, so an empty box
+   is a box and not a bar with a line under it. */
+.km-place-list,
+.km-place-note {
+	border-top: 1px solid #2a2a2a;
+}
+.km-place-list {
+	max-height: 240px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+}
+.km-place-list > li + li {
+	border-top: 1px solid #2a2a2a;
+}
+/* A result is one line: Nominatim's name is cut to two parts by addressSearch.ts,
+   and what is still too long for the box is cut here. */
+.km-place-result {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	padding: 7px 9px;
+	background: none;
+	border: 0;
+	border-radius: 0;
+	color: #eee;
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.35;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.km-place .km-place-result:not(:disabled):hover {
+	background: #2c2c2c;
+}
+.km-place-note {
+	margin: 0;
+	padding: 7px 9px;
+	color: #888;
+	font-size: 12px;
+}
