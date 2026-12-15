@@ -563,6 +563,20 @@ def bump_heartbeat(km):
     km.commit()
 
 
+HEARTBEAT_MIN_S = 5.0  # throttle for beat(): the catch-up drain loop beats at the same cadence
+_last_beat = 0.0  # monotonic time of the last beat()
+
+
+def beat(km):
+    """bump_heartbeat at most once per HEARTBEAT_MIN_S. For code that runs a long job in the
+    main loop (run_fetch) and calls it per step and per batch."""
+    global _last_beat
+    now = time.monotonic()
+    if now - _last_beat >= HEARTBEAT_MIN_S:
+        bump_heartbeat(km)
+        _last_beat = now
+
+
 def heartbeat(km, detail):
     with km.cursor() as cur:
         cur.execute(
@@ -679,7 +693,7 @@ def fetch_range(km, conn, device, frm_aware, to_aware, step=None):
     batch before fetching the next — bounded memory regardless of range size.
     `step(lo)` is told where each slice starts; it returning False stops the range (a
     cancelled job). Returns rows fetched (pre-dedup; the trailing overlap re-fetches a
-    little)."""
+    little). Each batch beats the heartbeat (throttled): one slice can take minutes."""
     total = 0
     lo = frm_aware
     while lo < to_aware:
@@ -689,6 +703,7 @@ def fetch_range(km, conn, device, frm_aware, to_aware, step=None):
         for batch in fetch_window(conn, device, lo, hi):
             total += _upsert_batch(km, conn["server_id"], device, batch)
             _tick()
+            beat(km)
         lo = hi
     return total
 
@@ -1972,6 +1987,7 @@ def run_fetch(km, job_id, params, now_ts):
             # cancel takes effect within the device, not only after it.
             done = (i + (lo - dev_frm).total_seconds() / span) / len(units)
             job_progress(km, job_id, {"pct": int(100 * done), "device": device})
+            beat(km)  # a job longer than 3 ticks must not read "not responding"
             return not job_cancelled(km, job_id)
 
         before = _count_window(km, conn["server_id"], device, dev_frm, hi_aware) if late else 0

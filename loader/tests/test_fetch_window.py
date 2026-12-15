@@ -123,5 +123,6 @@ def test_fetch_range_upserts_every_batch(monkeypatch):
 
     monkeypatch.setattr(loader, "_upsert_batch", upsert)
     monkeypatch.setattr(loader, "_tick", lambda: None)
+    monkeypatch.setattr(loader, "beat", lambda km: None)
     loader.fetch_range(None, CONN, 7, T0, T0 + timedelta(days=18))
     assert seen == {p["id"] for p in stored}
