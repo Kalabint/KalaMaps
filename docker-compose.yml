@@ -1,3 +1,11 @@
+# Docker's default json-file driver has no size limit; an unbounded container log
+# can fill the host disk. 400m x 5 files = 2 GB per container at most.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "400m"
+    max-file: "5"
+
 services:
   kalamaps_postgis:
     build: ./postgis/build
@@ -31,6 +39,7 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
+    logging: *default-logging
 
   kalamaps_webservice:
     build: ./kalaMaps_webservice
@@ -60,6 +69,7 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-kalamaps_db}
       - TRACCAR_URL=${TRACCAR_URL:-http://traccar_server:8082}
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       - kalamaps_postgis
 
@@ -79,6 +89,7 @@ services:
     networks:
       - kalamaps_network
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health', timeout=5)\""]
       interval: 60s
@@ -97,6 +108,7 @@ services:
     networks:
       - kalamaps_network
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5002/health', timeout=5)\""]
       interval: 60s
@@ -115,6 +127,7 @@ services:
       - kalamaps_network
       - kalamaps_backend
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5003/health', timeout=5)\""]
       interval: 60s
