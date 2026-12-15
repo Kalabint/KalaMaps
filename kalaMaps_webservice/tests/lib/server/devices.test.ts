@@ -6,7 +6,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // and params each function issues. A regression that drops the block-scoping
 // (e.g. an unscoped DELETE, or a missing EXCEPT) changes that shape and fails here.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
-	kmQuery: vi.fn()
+	kmQuery: vi.fn(),
+	kmTransaction: vi.fn()
 }));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
@@ -156,6 +157,12 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		const upsertSql = sqlOf(0);
 		expect(upsertSql).toContain('INSERT INTO km_devices');
 		expect(upsertSql).toContain('ON CONFLICT (server_id, device_id)');
+		// A deleted device must not come back with the sync: the marker filter is in
+		// the INSERT itself (not a pre-check), so a sync racing a delete cannot
+		// re-create the row.
+		expect(upsertSql).toContain('WHERE NOT EXISTS');
+		expect(upsertSql).toContain('FROM km_deleted_devices m');
+		expect(upsertSql).toContain('m.server_id = $1 AND m.device_id = ids.id');
 		// disabled is the operator's coverage decision: new rows enter disabled=true
 		// and the conflict path must never write it (the disabled-clobber bug).
 		expect(upsertSql).toContain(

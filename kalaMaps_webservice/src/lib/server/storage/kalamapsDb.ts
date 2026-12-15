@@ -170,6 +170,44 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	PRIMARY KEY (server_id, device_id)
 );
 
+-- Deleted-device markers: the admin Delete removes the km_devices row and leaves this
+-- marker so the device does not come back while the source still has it. The big
+-- tables are NOT deleted in that request: the loader's reconcile_deleted walks each
+-- marker whose purged_at IS NULL, purges the device's km_positions / km_pruned rows in
+-- capped batches per tick, and stamps purged_at (dropping the loader/pruner cursors)
+-- once both are empty. The Traccar sync (upsertDevices) skips marked (server_id,
+-- device_id) pairs; the OsmAnd auto-registration skips markers whose unique_id the
+-- phone sends (an id is never reused). Traccar itself is never written to. An admin
+-- lifts a marker (DELETE /api/devices/deleted/[serverId]/[deviceId]) once purged_at is
+-- stamped; the next sync then re-imports the device as a new, disabled one.
+CREATE TABLE IF NOT EXISTS km_deleted_devices (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	-- the device's unique_id at deletion: the OsmAnd auto-registration matches
+	-- markers by identifier, the device_id alone would not (a new phone gets a new id)
+	unique_id text,
+	deleted_at timestamptz NOT NULL DEFAULT now(),
+	deleted_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- NULL = the loader's purge of the device's km_positions / km_pruned rows is
+	-- pending; stamped when it finishes (undo only after the stamp)
+	purged_at timestamptz,
+	PRIMARY KEY (server_id, device_id)
+);
+-- Backfill purged_at onto a km_deleted_devices created before the column existed.
+-- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
+-- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
+DO $$
+DECLARE c text[];
+BEGIN
+	FOREACH c SLICE 1 IN ARRAY ARRAY[
+		['km_deleted_devices', 'purged_at', 'timestamptz']] LOOP
+		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
+		                  AND attname = c[2] AND NOT attisdropped) THEN
+			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
+		END IF;
+	END LOOP;
+END $$;
+
 -- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;

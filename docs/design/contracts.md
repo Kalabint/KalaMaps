@@ -743,6 +743,16 @@ removed).
    Reinforced by the coverage-shrink decision (`loader-control-plane.md`
    retention): `km_pruned` is never auto-purged; dropping the archive is always
    an explicit reprune, never a side effect of opt-out or coverage change.
+   **One exception** (admin device deletion, decided: "export, then
+   delete all"): `DELETE /api/devices/[id]` deletes ONE named device's rows,
+   `km_pruned` included. Still an explicit per-device admin action, never
+   automatic. The delete is two-phase: the webservice's short transaction writes a
+   `km_deleted_devices` marker (`purged_at` NULL) and removes the registry row,
+   grants and tokens; the loader's `reconcile_deleted` then purges the device's
+   `km_positions` / `km_pruned` rows in capped batches per tick (the
+   `reconcile_disabled` shape, one commit per tick) and stamps `purged_at` when
+   both are empty. Undo waits for the stamp. Semantics and why:
+   [identity-and-access.md](identity-and-access.html).
 1. **Source-units vs the loader's "convert at the door": RESOLVED (verbatim
    chain).** As built (`loader/schema.sql`, `pruner/schema.sql`): the loader keeps
    source units, **speed in knots**, **fixtime naive UTC**, no conversion; `geom`
@@ -760,7 +770,8 @@ removed).
    holds full-fidelity raw history (a Traccar without cleanup config keeps
    it forever; KalaMaps assumes upstream retains raw);
    (2) **`km_pruned` is KalaMaps's durable derived archive** (never auto-dropped; only
-   `pruner.rebuild` deletes it), but its historical DEPTH = the deepest coverage the
+   `pruner.rebuild` and the admin per-device delete of open point 0 delete it),
+   but its historical DEPTH = the deepest coverage the
    device was EVER set to. It is a full-history backup ONLY where **coverage=full** ran
    at least once; under windowed-only coverage it holds just the accumulated window
    (no deep past; that history was never fetched). So `km_pruned` is what backups
