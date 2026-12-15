@@ -41,11 +41,10 @@ _PCTS = (
 )
 
 
-# Heavy reads the fine head km_h3_stats (the only place with the 168-bin time_bin and the
-# per-(server,device) split). Light reads the device/server-blind km_h3_agg, which carries
-# hour_of_day, NOT time_bin — so the tier 1 / tier 4 sub-queries (time_bin filter) cannot
-# fire in light, and are replaced with empty SELECTs of the right column shape. The dashboard
-# then naturally degrades to tier 2 / tier 5 (hour_of_day) as the most refined tier available.
+# km_h3_stats is the only place with the 168-bin time_bin and the per-(server,device) split,
+# so the tier 1 / tier 4 sub-queries (time_bin filter) fire in heavy only; in light they are
+# replaced with empty SELECTs of the right column shape. The dashboard then naturally degrades
+# to tier 2 / tier 5 (hour_of_day) as the most refined tier available. See _AGG_TBL below.
 def _filter_week_hour(mode: str, col_h3: str, val_h3: str, time_bin_param: str, dir_pair: str):
     """tier 1/4: filter by time_bin (week-hour). Heavy only; light returns 0 rows."""
     if mode == "heavy":
@@ -93,41 +92,44 @@ def _nbr_rows(tbl: str) -> str:
     )
 
 
-def _tbl(mode: str) -> str:
-    return "km_h3_stats" if mode == "heavy" else "km_h3_agg"
-
-
-def _hour_col(mode: str) -> str:
-    """Column for hour-of-day in tier 2/5. Heavy stores time_bin[168] (use modulo);
-    light stores hour_of_day directly."""
-    return "(time_bin %% 24)" if mode == "heavy" else "hour_of_day"
+# Tier source split: the week-hour tiers (1 hour_of_week, 4 grid_disk/hour_of_week) need
+# time_bin[168] and the per-(server,device) split, so they read the fine head km_h3_stats
+# and fire in heavy only; light replaces their sub-queries with the empty-row SELECTs above
+# and the dashboard degrades to hour-of-day. Every other tier (2 hour_of_day, 3 all_time,
+# 5 grid_disk/hour_of_day, 6 grid_disk/all_time) needs no week-hour grain, so it reads the
+# device/server-blind km_h3_agg in BOTH modes: heavy derives km_h3_agg from the fine head
+# every tick, so the population is the same and results differ only by floating-point
+# rounding and tdigest merge order.
+_AGG_TBL = "km_h3_agg"
+_FINE_TBL = "km_h3_stats"
+_HOUR_COL = "hour_of_day"
 
 
 def sql_mode_a(mode: str) -> str:
     """Two-cell (cur, nxt) directional 6-tier query. In light, tiers 1 and 4 are no-ops."""
-    tbl = _tbl(mode)
-    hcol = _hour_col(mode)
     # Tier 1 (time_bin filter, dir pair, single cell)
     if mode == "heavy":
         t1_cur = (
             f"SELECT 'cur'::text AS cid, 1::smallint AS tier, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = %s AND time_bin = %s AND direction_bin IN (%s, %s) "
+            f"FROM {_FINE_TBL} WHERE h3_index = %s AND time_bin = %s "
+            f"AND direction_bin IN (%s, %s) "
             f"HAVING SUM(n) >= {T1}"
         )
         t1_nxt = (
             f"SELECT 'nxt'::text, 1, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = %s AND time_bin = %s AND direction_bin IN (%s, %s) "
+            f"FROM {_FINE_TBL} WHERE h3_index = %s AND time_bin = %s "
+            f"AND direction_bin IN (%s, %s) "
             f"HAVING SUM(n) >= {T1}"
         )
         # Tier 4 (time_bin filter, grid_disk neighbours)
         t4_cur = (
             f"SELECT 'cur', 4, {_AGG} "
-            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s AND cbin IN (%s, %s) "
+            f"FROM {_nbr_rows(_FINE_TBL)} WHERE time_bin = %s AND cbin IN (%s, %s) "
             f"HAVING SUM(n) >= {T4}"
         )
         t4_nxt = (
             f"SELECT 'nxt', 4, {_AGG} "
-            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s AND cbin IN (%s, %s) "
+            f"FROM {_nbr_rows(_FINE_TBL)} WHERE time_bin = %s AND cbin IN (%s, %s) "
             f"HAVING SUM(n) >= {T4}"
         )
     else:
@@ -143,41 +145,41 @@ WITH tiers AS (
     {t1_cur}
   UNION ALL
     SELECT 'cur', 2, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND {hcol} = %s AND direction_bin IN (%s, %s)
+      FROM {_AGG_TBL} WHERE h3_index = %s AND {_HOUR_COL} = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 'cur', 3, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND direction_bin IN (%s, %s)
+      FROM {_AGG_TBL} WHERE h3_index = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T3}
   UNION ALL
     {t4_cur}
   UNION ALL
     SELECT 'cur', 5, {_AGG}
-      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s AND cbin IN (%s, %s)
+      FROM {_nbr_rows(_AGG_TBL)} WHERE {_HOUR_COL} = %s AND cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'cur', 6, {_AGG}
-      FROM {_nbr_rows(tbl)} WHERE cbin IN (%s, %s)
+      FROM {_nbr_rows(_AGG_TBL)} WHERE cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     {t1_nxt}
   UNION ALL
     SELECT 'nxt', 2, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND {hcol} = %s AND direction_bin IN (%s, %s)
+      FROM {_AGG_TBL} WHERE h3_index = %s AND {_HOUR_COL} = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 'nxt', 3, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND direction_bin IN (%s, %s)
+      FROM {_AGG_TBL} WHERE h3_index = %s AND direction_bin IN (%s, %s)
       HAVING SUM(n) >= {T3}
   UNION ALL
     {t4_nxt}
   UNION ALL
     SELECT 'nxt', 5, {_AGG}
-      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s AND cbin IN (%s, %s)
+      FROM {_nbr_rows(_AGG_TBL)} WHERE {_HOUR_COL} = %s AND cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 'nxt', 6, {_AGG}
-      FROM {_nbr_rows(tbl)} WHERE cbin IN (%s, %s)
+      FROM {_nbr_rows(_AGG_TBL)} WHERE cbin IN (%s, %s)
       HAVING SUM(n) >= {T4}
 ),
 best AS (
@@ -191,16 +193,15 @@ FROM best
 
 def sql_mode_b(mode: str) -> str:
     """Single-cell 6-tier query (no direction). Tiers 1 and 4 are no-ops in light."""
-    tbl = _tbl(mode)
-    hcol = _hour_col(mode)
     if mode == "heavy":
         t1 = (
             f"SELECT 1::smallint AS tier, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = %s AND time_bin = %s HAVING SUM(n) >= {T1}"
+            f"FROM {_FINE_TBL} WHERE h3_index = %s AND time_bin = %s HAVING SUM(n) >= {T1}"
         )
         t4 = (
             f"SELECT 4, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = ANY(%s) AND time_bin = %s HAVING SUM(n) >= {T4}"
+            f"FROM {_FINE_TBL} WHERE h3_index = ANY(%s) AND time_bin = %s "
+            f"HAVING SUM(n) >= {T4}"
         )
     else:
         t1 = f"SELECT tier, n, t, sum_speed, m2, sum_cos, sum_sin, td FROM ({_empty_row_b()}) e_t1 WHERE (%s, %s) IS NOT NULL OR true"
@@ -210,21 +211,21 @@ WITH tiers AS (
     {t1}
   UNION ALL
     SELECT 2, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND {hcol} = %s
+      FROM {_AGG_TBL} WHERE h3_index = %s AND {_HOUR_COL} = %s
       HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 3, {_AGG}
-      FROM {tbl} WHERE h3_index = %s
+      FROM {_AGG_TBL} WHERE h3_index = %s
       HAVING SUM(n) >= {T3}
   UNION ALL
     {t4}
   UNION ALL
     SELECT 5, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s) AND {hcol} = %s
+      FROM {_AGG_TBL} WHERE h3_index = ANY(%s) AND {_HOUR_COL} = %s
       HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 6, {_AGG}
-      FROM {tbl} WHERE h3_index = ANY(%s)
+      FROM {_AGG_TBL} WHERE h3_index = ANY(%s)
       HAVING SUM(n) >= {T4}
 )
 SELECT tier, n, t, sum_speed, m2, sum_cos, sum_sin, {_PCTS}
@@ -234,17 +235,15 @@ FROM tiers ORDER BY tier LIMIT 1
 
 def sql_mode_c(mode: str) -> str:
     """Per-direction-bin 6-tier query for a single cell + neighbours, in the cell's bins."""
-    tbl = _tbl(mode)
-    hcol = _hour_col(mode)
     if mode == "heavy":
         t1 = (
             f"SELECT 1::smallint AS tier, direction_bin, {_AGG} "
-            f"FROM {tbl} WHERE h3_index = %s AND time_bin = %s "
+            f"FROM {_FINE_TBL} WHERE h3_index = %s AND time_bin = %s "
             f"GROUP BY direction_bin HAVING SUM(n) >= {T1}"
         )
         t4 = (
             f"SELECT 4, cbin, {_AGG} "
-            f"FROM {_nbr_rows(tbl)} WHERE time_bin = %s "
+            f"FROM {_nbr_rows(_FINE_TBL)} WHERE time_bin = %s "
             f"GROUP BY cbin HAVING SUM(n) >= {T4}"
         )
     else:
@@ -258,21 +257,21 @@ WITH tiers AS (
     {t1}
   UNION ALL
     SELECT 2, direction_bin, {_AGG}
-      FROM {tbl} WHERE h3_index = %s AND {hcol} = %s
+      FROM {_AGG_TBL} WHERE h3_index = %s AND {_HOUR_COL} = %s
       GROUP BY direction_bin HAVING SUM(n) >= {T2}
   UNION ALL
     SELECT 3, direction_bin, {_AGG}
-      FROM {tbl} WHERE h3_index = %s
+      FROM {_AGG_TBL} WHERE h3_index = %s
       GROUP BY direction_bin HAVING SUM(n) >= {T3}
   UNION ALL
     {t4}
   UNION ALL
     SELECT 5, cbin, {_AGG}
-      FROM {_nbr_rows(tbl)} WHERE {hcol} = %s
+      FROM {_nbr_rows(_AGG_TBL)} WHERE {_HOUR_COL} = %s
       GROUP BY cbin HAVING SUM(n) >= {T4}
   UNION ALL
     SELECT 6, cbin, {_AGG}
-      FROM {_nbr_rows(tbl)}
+      FROM {_nbr_rows(_AGG_TBL)}
       GROUP BY cbin HAVING SUM(n) >= {T4}
 ),
 best AS (
