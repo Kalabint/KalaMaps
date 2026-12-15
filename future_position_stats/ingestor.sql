@@ -551,6 +551,27 @@ BEGIN
     ALTER TABLE km_h3_todo ADD COLUMN tries smallint NOT NULL DEFAULT 0;
   END IF;
 END $$;
+-- w: what remaking the entry costs, which is the data stored under the cell (km_h3_cell_weight:
+-- 1 for the entry plus the points under it), not how many entries a step carries. Added only
+-- when missing: an ADD COLUMN, even IF NOT EXISTS, takes an ACCESS EXCLUSIVE lock and queues
+-- every reader of the table behind it while it waits.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
+                    AND attname = 'w' AND NOT attisdropped) THEN
+    ALTER TABLE km_h3_todo ADD COLUMN w bigint NOT NULL DEFAULT 1;
+  END IF;
+END $$;
+-- ord: the place the entry's res-6 region takes in its remake (km_h3_region_ord), the same
+-- number for every entry of that region. NULL for an entry queued outside a remake: those keep
+-- the spatial order and go ahead of the remake's. Added only when missing, as w is.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
+                    AND attname = 'ord' AND NOT attisdropped) THEN
+    ALTER TABLE km_h3_todo ADD COLUMN ord double precision NULL;
+  END IF;
+END $$;
 -- km_h3_prep: the steps of a rules set-up ("preparing") already done, so one cut short goes
 -- on where it stopped (ingestor.py start_rolling).
 CREATE TABLE IF NOT EXISTS km_h3_prep (server_id text NOT NULL, device_id bigint NOT NULL,
@@ -558,6 +579,112 @@ CREATE TABLE IF NOT EXISTS km_h3_prep (server_id text NOT NULL, device_id bigint
 CREATE TABLE IF NOT EXISTS km_h3_todo_failed (cell9 bigint NOT NULL, hod smallint NOT NULL,
                                               error text, failed_at timestamptz NOT NULL DEFAULT now(),
                                               PRIMARY KEY (hod, cell9));
+-- The queue's episode, one row: the work queued since the queue last stood empty. w_total is
+-- the sum of the weights every enqueue actually inserted, since when the episode started.
+-- "% done" is 1 - (the weight still in the queue) / w_total; the step that finds the queue
+-- empty resets it. seed is the remake under way's order number (km_h3_rolling_start draws a
+-- new one, km_h3_rolling_device reads this one), and outlives the reset: what a remake drew
+-- belongs to that remake, not to how far it got.
+CREATE TABLE IF NOT EXISTS km_h3_todo_episode (
+    id      smallint    NOT NULL DEFAULT 1 PRIMARY KEY,  -- one row: a constant key
+    w_total bigint      NOT NULL DEFAULT 0,
+    since   timestamptz NOT NULL DEFAULT now(),
+    seed    bigint      NOT NULL DEFAULT 0
+);
+
+-- The episode's queued weight: what the enqueues since the reset added. Nothing inserted (an
+-- entry already in the queue keeps its row) adds nothing, and so touches no row.
+CREATE OR REPLACE FUNCTION km_h3_episode_add(p_w bigint) RETURNS bigint LANGUAGE plpgsql AS $ea$
+BEGIN
+  IF coalesce(p_w, 0) > 0 THEN
+    INSERT INTO km_h3_todo_episode (id, w_total) VALUES (1, p_w)
+      ON CONFLICT (id) DO UPDATE SET w_total = km_h3_todo_episode.w_total + EXCLUDED.w_total;
+  END IF;
+  RETURN coalesce(p_w, 0);
+END $ea$;
+
+-- ── what a queued cell weighs ──
+-- The measured cost of a queue step spans 659x for the same number of entries and follows the
+-- data stored under the cells, not the entries (the correlation with entries per step is 0.36).
+-- So the queue carries a weight per entry, and km_h3_cell_weight is what it is: 1 for the
+-- entry itself plus the points stored under the cell.
+--   hod -1 (every hour of the day): the res-10 rollups of the cell's 7 res-10 children, one
+--     primary-key lookup each in km_h3_agg_all.
+--   hod 0-23: the stored counts in km_h3_agg for that hour of the day over the cell's res-12
+--     children. A cell's descendants are one contiguous range of ids (H3 orders children by
+--     their digits), so this is an index range over the primary key, not a scan.
+-- The cells of every entry holding statistics, for every hour of the day, with the same weight:
+-- grouped over km_h3_agg, so the weight is the stored count summed once per cell rather than
+-- km_h3_cell_weight called per res-12 row.
+-- p_hod is an integer as everywhere else in this file (km_h3_remake, km_h3_segments): an hour
+-- of the day arrives as a plain integer from callers, and Postgres resolves a function's
+-- signature before it casts, so a smallint parameter would leave every call with an integer
+-- literal (the -1 of km_h3_drop and the rest) unresolvable.
+DROP FUNCTION IF EXISTS km_h3_cell_weight(bigint, smallint);
+CREATE OR REPLACE FUNCTION km_h3_cell_weight(p_cell9 bigint, p_hod integer)
+RETURNS bigint LANGUAGE sql STABLE AS $cw$
+  SELECT 1 + coalesce(CASE WHEN p_hod < 0 THEN
+           (SELECT sum(a.n)::bigint FROM km_h3_agg_all a
+             WHERE a.resolution = 10
+               AND a.cell = ANY(ARRAY(SELECT h3_cell_to_children(p_cell9::h3index, 10)::bigint)))
+         ELSE
+           (SELECT sum(a.n)::bigint FROM km_h3_agg a
+             WHERE a.hour_of_day = p_hod
+               AND a.h3_index BETWEEN (SELECT min(x::bigint) FROM h3_cell_to_children(p_cell9::h3index, 12) x)
+                               AND (SELECT max(x::bigint) FROM h3_cell_to_children(p_cell9::h3index, 12) x)
+               AND h3_cell_to_parent(a.h3_index::h3index, 9)::bigint = p_cell9)
+         END, 0)
+$cw$;
+
+DROP FUNCTION IF EXISTS km_h3_cells9_weighted();
+CREATE OR REPLACE FUNCTION km_h3_cells9_weighted()
+RETURNS TABLE(cell9 bigint, w bigint) LANGUAGE sql STABLE AS $c9$
+  SELECT s.cell9, 1 + s.w FROM (
+    SELECT h3_cell_to_parent(h3_index::h3index, 9)::bigint cell9, sum(n) w
+      FROM km_h3_agg GROUP BY h3_cell_to_parent(h3_index::h3index, 9)) s
+$c9$;
+
+-- ── the claim's guard on the region ──
+-- A remake rewrites a whole res-6 region at once, so the claim must not hand two workers part
+-- of the same one: each would re-read the region's surroundings and the two would write over
+-- each other's work. The claim therefore takes the region's lock BEFORE it takes an entry, and
+-- passes an entry over when another worker holds it. The lock is the one km_h3_lock_regions
+-- takes for a remake (the same key, exclusive, for the transaction), so the remake the claim
+-- goes on to run re-takes a lock its transaction already holds and never waits on itself.
+-- An entry that is not a cell has no region (test_ingestor.sql T13 puts one there on purpose):
+-- there is nothing to guard and it is claimed as before, to fail on its own remake.
+DROP FUNCTION IF EXISTS km_h3_region_take(bigint);
+CREATE OR REPLACE FUNCTION km_h3_region_take(p_cell9 bigint) RETURNS boolean
+LANGUAGE plpgsql VOLATILE AS $rt$
+DECLARE v_key bigint;
+BEGIN
+  BEGIN
+    -- the same key km_h3_lock_regions builds for the same res-6 cell
+    v_key := hashtextextended('h3r:' || h3_cell_to_parent(p_cell9::h3index, 6)::bigint::text, 0);
+  EXCEPTION
+    WHEN OTHERS THEN RETURN true;
+  END;
+  RETURN pg_try_advisory_xact_lock(v_key);
+END $rt$;
+
+-- ── the order a remake works its regions in ──
+-- A change of the rules makes every stored cell wrong, which counts as a rebuild: the work it
+-- queues should lie evenly over the map rather than fill one corner, so that what is left
+-- when it is cut short (or still running alongside the ingest) is spread out instead of a
+-- finished half and an untouched half. Each res-6 region therefore draws its number from the
+-- remake's seed and its own id (km_h3_region_ord, into [0, 1)), and the claim takes them
+-- lowest first. Every entry of one region draws the same number, so a claim still takes the
+-- region whole and the guard above stays what it was. Entries queued outside a remake carry no
+-- number and are worked first: they are live-ish work and must not wait behind a whole remake.
+DROP FUNCTION IF EXISTS km_h3_region_ord(bigint, bigint);
+CREATE OR REPLACE FUNCTION km_h3_region_ord(p_seed bigint, p_cell9 bigint)
+RETURNS double precision LANGUAGE sql STABLE AS $ro$
+  -- the hash's sign bit cleared, then scaled: the same number for one region under one seed,
+  -- a different one under another seed, and nothing to sort by but the number itself
+  SELECT (hashtextextended('h3o:' || coalesce(p_seed, 0)::text || ':'
+                           || h3_cell_to_parent(p_cell9::h3index, 6)::bigint::text, 0)
+          & 9223372036854775807)::double precision / 9223372036854775808.0
+$ro$;
 
 -- km_h3_queue_changed(server, device, hours[], all_hours): the device's changed hours: its
 -- hour rows of those hours are made again (km_device_hours_set), and the cells they touched
@@ -572,7 +699,8 @@ DROP FUNCTION IF EXISTS km_h3_queue_changed(text, bigint, timestamp[], boolean);
 CREATE OR REPLACE FUNCTION km_h3_queue_changed(p_server text, p_device bigint, p_hours timestamp[],
                                                p_all_hours boolean DEFAULT false)
 RETURNS bigint LANGUAGE plpgsql AS $qc$
-DECLARE h int; v_all timestamp[]; v_hours timestamp[]; v_old bigint[]; v_cnt bigint := 0; v_n bigint;
+DECLARE h int; v_all timestamp[]; v_hours timestamp[]; v_old bigint[]; v_cnt bigint := 0;
+        v_n bigint; v_w bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
   v_all := ARRAY(
@@ -591,19 +719,64 @@ BEGIN
      WHERE server_id = p_server AND deviceid = p_device
        AND day + make_interval(hours => hod) = ANY(v_hours);
     PERFORM km_device_hours_set(p_server, p_device, x, x + interval '1 hour') FROM unnest(v_hours) x;
-    INSERT INTO km_h3_todo (cell9, hod)
-    SELECT DISTINCT k::bigint, CASE WHEN p_all_hours THEN -1 ELSE h END
-      FROM (SELECT unnest(v_old) c
-            UNION SELECT c FROM km_device_hour_cells, unnest(cells) c
-                   WHERE server_id = p_server AND deviceid = p_device
-                     AND day + make_interval(hours => hod) = ANY(v_hours)) x,
-           h3_grid_disk(c::h3index, 1) k
-    ON CONFLICT DO NOTHING;
-    GET DIAGNOSTICS v_n = ROW_COUNT;
+    WITH src AS (
+      SELECT DISTINCT k::bigint cell9,
+             CASE WHEN p_all_hours THEN -1::smallint ELSE h::smallint END hod
+        FROM (SELECT unnest(v_old) c
+              UNION SELECT c FROM km_device_hour_cells, unnest(cells) c
+                     WHERE server_id = p_server AND deviceid = p_device
+                       AND day + make_interval(hours => hod) = ANY(v_hours)) x,
+             h3_grid_disk(c::h3index, 1) k),
+    ins AS (
+      INSERT INTO km_h3_todo (cell9, hod, w)
+      SELECT cell9, hod, km_h3_cell_weight(cell9, hod) FROM src
+      ON CONFLICT DO NOTHING
+      RETURNING w)
+    SELECT count(*), coalesce(sum(w), 0)::bigint INTO v_n, v_w FROM ins;
     v_cnt := v_cnt + v_n;
+    PERFORM km_h3_episode_add(v_w);
   END LOOP;
   RETURN v_cnt;
 END $qc$;
+
+-- km_h3_todo_claim(retry): the entry to claim next, out of zero or one. The candidates are
+-- walked in claim order — hour of the day, then the remake's draw with NULL first
+-- (km_h3_region_ord), then the cell; retry: failed entries' tries lowest first — and each
+-- candidate's region guard (km_h3_region_take) is tried only as its entry comes up, the walk
+-- stopping at the first region taken. Taking the guard inside the claim's WHERE instead ran
+-- it on EVERY queue row before the sort (no index serves the order) and held, until the step
+-- ended, every free region's transaction lock: one step locked the whole queue, serialising
+-- the workers and putting thousands of advisory locks into one transaction. Now at most one
+-- region lock is held per step, plus the failed tries, which hold nothing. The entry row is
+-- locked for update with SKIP LOCKED once its region is got; one another worker took or holds
+-- it meanwhile is passed over, and the walk goes on.
+-- No index serves this order yet is not wanted: measured on a queue of 10,000 entries across
+-- 1,000 regions, walking the queue in order takes about 8ms of a ~17ms step, and neither a plain
+-- (hod, ord, cell9) index (which cannot serve NULLS FIRST order, so the planner kept the
+-- sequential scan and the sort) nor an index on coalesce(ord, -infinity) with the order
+-- rewritten to match changed the plan or the time.
+DROP FUNCTION IF EXISTS km_h3_todo_claim(boolean);
+CREATE OR REPLACE FUNCTION km_h3_todo_claim(p_retry boolean)
+RETURNS TABLE(hod smallint, cell9 bigint, w bigint) LANGUAGE plpgsql AS $cl$
+DECLARE r record; v_locked boolean;
+BEGIN
+  FOR r IN
+    SELECT t.hod, t.cell9, t.w FROM km_h3_todo t
+     WHERE (t.tries > 0) = p_retry
+     ORDER BY (CASE WHEN p_retry THEN t.tries END), t.hod, t.ord NULLS FIRST, t.cell9
+  LOOP
+    IF NOT km_h3_region_take(r.cell9) THEN
+      CONTINUE;
+    END IF;
+    SELECT true INTO v_locked FROM km_h3_todo t
+     WHERE t.hod = r.hod AND t.cell9 = r.cell9
+     FOR UPDATE SKIP LOCKED;
+    IF v_locked IS NOT NULL THEN
+      RETURN QUERY SELECT r.hod, r.cell9, r.w;
+      EXIT;  -- the walk stops here: one region per call, however long the queue is
+    END IF;
+  END LOOP;
+END $cl$;
 
 -- km_h3_todo_step(n, mode): claim the queued entries of one region (a res-6 cell, about
 -- 36 km2; up to n) for one hour of the day or all (FOR UPDATE SKIP LOCKED: workers and
@@ -611,20 +784,29 @@ END $qc$;
 -- transaction. A whole region at once: the remake reads every bead within 2.1 km of its
 -- cells, so small scattered batches would read the same beads again and again. With
 -- nothing to claim and the queue empty, what it was waiting for is finished: the hour rows of
--- devices that left the statistics (km_h3_drop took their cursor) go. Returns the entries
--- remade (0: nothing to claim).
+-- devices that left the statistics (km_h3_drop took their cursor) go, and the queue's episode
+-- is over. Returns the entries remade and their weight (0: nothing to claim).
+-- The claim takes the region's lock before it takes an entry, so two workers never take part
+-- of one region and re-read its surroundings twice, trying the guards in claim order and
+-- taking at most one region per step (km_h3_todo_claim). The order over the
+-- queue is the hour of the day, then the remake's own order: entries with no number (queued
+-- outside a remake) come first, in cell order as always, and a remake's regions follow in the
+-- order they drew. Its batch is unchanged: the rest of the first entry's res-6 region, which
+-- is the one this transaction holds.
 DROP FUNCTION IF EXISTS km_h3_todo_step(int, text);
-CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light')
-RETURNS int LANGUAGE plpgsql AS $ts$
-DECLARE v_hods smallint[]; v_cells bigint[]; h int; v_hod smallint; v_c bigint; v_p h3index;
-        v_retry boolean := false; v_err text;
+CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light',
+                                           OUT remade bigint, OUT weight bigint)
+LANGUAGE plpgsql AS $ts$
+DECLARE v_hods smallint[]; v_cells bigint[]; h int; v_hod smallint; v_c bigint; v_w bigint;
+        v_p h3index; v_retry boolean := false; v_err text;
 BEGIN
-  -- the first entry not yet failed; failed ones only when nothing else is left, one at a time
-  SELECT hod, cell9 INTO v_hod, v_c FROM km_h3_todo
-   WHERE tries = 0 ORDER BY hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED;
+  remade := 0; weight := 0;
+  -- the first entry not yet failed whose region no other worker holds; failed ones only when
+  -- nothing else is left, one at a time. A remake's entries (ord set) come after the ones with
+  -- no number: they are worked in the order the remake drew its regions in (km_h3_region_ord).
+  SELECT c.hod, c.cell9, c.w INTO v_hod, v_c, v_w FROM km_h3_todo_claim(false) c;
   IF v_hod IS NULL THEN
-    SELECT hod, cell9 INTO v_hod, v_c FROM km_h3_todo
-     WHERE tries > 0 ORDER BY tries, hod, cell9 LIMIT 1 FOR UPDATE SKIP LOCKED;
+    SELECT c.hod, c.cell9, c.w INTO v_hod, v_c, v_w FROM km_h3_todo_claim(true) c;
     v_retry := v_hod IS NOT NULL;
   END IF;
   IF v_hod IS NULL THEN
@@ -634,24 +816,29 @@ BEGIN
                             AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
          AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
                             AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+      UPDATE km_h3_todo_episode SET w_total = 0, since = now() WHERE w_total > 0;
     END IF;
-    RETURN 0;
+    RETURN;
   END IF;
-  v_hods := ARRAY[v_hod]; v_cells := ARRAY[v_c];
+  v_hods := ARRAY[v_hod]; v_cells := ARRAY[v_c]; weight := v_w;
   BEGIN
     IF NOT v_retry THEN
       -- the rest of its res-6 region: the res-9 cells under a res-6 cell are one range of ids
-      -- (H3 orders children by their digits), so the entries are read off the primary key
+      -- (H3 orders children by their digits), so the entries are read off the primary key.
+      -- Its region is the one this transaction already holds. Both kinds of that region go
+      -- together: the batch is one region, and what a remake drew an order for is only which
+      -- region comes next.
       v_p := h3_cell_to_parent(v_c::h3index, 6);
-      WITH c AS (SELECT t.hod, t.cell9 FROM km_h3_todo t
+      WITH c AS (SELECT t.hod, t.cell9, t.w FROM km_h3_todo t
                   WHERE t.hod = v_hod AND t.tries = 0
                     AND t.cell9 BETWEEN (SELECT min(x::bigint) FROM h3_cell_to_children(v_p, 9) x)
                                     AND (SELECT max(x::bigint) FROM h3_cell_to_children(v_p, 9) x)
                     AND h3_cell_to_parent(t.cell9::h3index, 6) = v_p
                   ORDER BY t.cell9 LIMIT p_n FOR UPDATE OF t SKIP LOCKED)
-      SELECT array_agg(hod), array_agg(cell9) INTO v_hods, v_cells FROM c;
+      SELECT array_agg(hod), array_agg(cell9), coalesce(sum(w), 0)::bigint
+        INTO v_hods, v_cells, weight FROM c;
       IF v_cells IS NULL OR NOT v_c = ANY(v_cells) THEN
-        v_hods := v_hods || v_hod; v_cells := v_cells || v_c;
+        v_hods := v_hods || v_hod; v_cells := v_cells || v_c; weight := weight + v_w;
       END IF;
     END IF;
     FOR h IN SELECT DISTINCT x FROM unnest(v_hods) x ORDER BY 1 LOOP
@@ -659,11 +846,13 @@ BEGIN
                            CASE WHEN h = -1 THEN NULL ELSE h END, p_mode);
     END LOOP;
     DELETE FROM km_h3_todo t USING unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
-    RETURN cardinality(v_cells);
+    remade := cardinality(v_cells);
+    RETURN;
   EXCEPTION WHEN OTHERS THEN
     -- the batch is rolled back to here; its entries count a failure, and an entry that
     -- failed three times alone goes aside with its error
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
+    remade := 0; weight := 0;
     UPDATE km_h3_todo t SET tries = tries + 1
       FROM unnest(v_hods, v_cells) u(o, c) WHERE t.hod = u.o AND t.cell9 = u.c;
     IF v_retry THEN
@@ -674,7 +863,7 @@ BEGIN
     END IF;
     RAISE WARNING 'cell queue: % entries failed (%): %', cardinality(v_cells),
       CASE WHEN v_retry THEN 'alone' ELSE 'batch' END, v_err;
-    RETURN 0;
+    RETURN;
   END;
 END $ts$;
 
@@ -686,14 +875,18 @@ END $ts$;
 DROP FUNCTION IF EXISTS km_h3_drop(text, bigint);
 CREATE OR REPLACE FUNCTION km_h3_drop(p_server text, p_device bigint)
 RETURNS bigint LANGUAGE plpgsql AS $dr$
-DECLARE v_cnt bigint;
+DECLARE v_cnt bigint; v_w bigint;
 BEGIN
   DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device;
-  INSERT INTO km_h3_todo (cell9, hod)
-  SELECT DISTINCT k::bigint, -1 FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
-   WHERE server_id = p_server AND deviceid = p_device
-  ON CONFLICT DO NOTHING;
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  WITH ins AS (
+    INSERT INTO km_h3_todo (cell9, hod, w)
+    SELECT DISTINCT k::bigint, -1::smallint, km_h3_cell_weight(k::bigint, -1)
+      FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
+     WHERE server_id = p_server AND deviceid = p_device
+    ON CONFLICT DO NOTHING
+    RETURNING w)
+  SELECT count(*), coalesce(sum(w), 0)::bigint INTO v_cnt, v_w FROM ins;
+  PERFORM km_h3_episode_add(v_w);
   RETURN v_cnt;
 END $dr$;
 
@@ -703,9 +896,11 @@ END $dr$;
 -- rules), and every cell holding statistics is queued. The devices' hour rows are made again
 -- next (km_h3_rolling_device), their cells queued too. One instance runs it, before any
 -- instance ingests (the ingestor holds a session lock and marks the rules "preparing").
+-- The remake counts as a rebuild, so the cells go in a random region order (km_h3_region_ord)
+-- off a seed drawn here and kept with the queue's episode for km_h3_rolling_device to use.
 DROP FUNCTION IF EXISTS km_h3_rolling_start();
 CREATE OR REPLACE FUNCTION km_h3_rolling_start() RETURNS bigint LANGUAGE plpgsql AS $rs$
-DECLARE v_cnt bigint;
+DECLARE v_cnt bigint; v_w bigint; v_seed bigint;
 BEGIN
   INSERT INTO system_cursors (worker_name, server_id, device_id, last_pos_id, last_fixtime)
   SELECT 'h3', d.server_id, d.device_id, b.id, b.fixtime
@@ -715,27 +910,42 @@ BEGIN
    WHERE d.h3_enabled AND NOT d.disabled
   ON CONFLICT (worker_name, server_id, device_id)
   DO UPDATE SET last_pos_id = EXCLUDED.last_pos_id, last_fixtime = EXCLUDED.last_fixtime;
-  INSERT INTO km_h3_todo (cell9, hod)
-  SELECT DISTINCT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg
-  ON CONFLICT DO NOTHING;
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  -- the remake's own number: when this set-up started, down to the millisecond, which no two
+  -- set-ups share. It stays with the episode through a cut-short set-up resumed later.
+  v_seed := trunc(extract(epoch from clock_timestamp()) * 1000)::bigint;
+  INSERT INTO km_h3_todo_episode (id, seed) VALUES (1, v_seed)
+  ON CONFLICT (id) DO UPDATE SET seed = EXCLUDED.seed;
+  WITH ins AS (
+    INSERT INTO km_h3_todo (cell9, hod, w, ord)
+    SELECT cell9, -1::smallint, w, km_h3_region_ord(v_seed, cell9) FROM km_h3_cells9_weighted()
+    ON CONFLICT DO NOTHING
+    RETURNING w)
+  SELECT count(*), coalesce(sum(w), 0)::bigint INTO v_cnt, v_w FROM ins;
+  PERFORM km_h3_episode_add(v_w);
   RETURN v_cnt;
 END $rs$;
 
 -- km_h3_rolling_device(server, device): the device's hour rows made again over its whole
 -- history up to its cursor, with the current rules, and their cells (with neighbours) queued.
+-- Their place in the remake is the number km_h3_rolling_start drew for the remake.
 DROP FUNCTION IF EXISTS km_h3_rolling_device(text, bigint);
 CREATE OR REPLACE FUNCTION km_h3_rolling_device(p_server text, p_device bigint)
 RETURNS bigint LANGUAGE plpgsql AS $rd$
-DECLARE v_cnt bigint;
+DECLARE v_cnt bigint; v_w bigint; v_seed bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
   PERFORM km_device_hours_set(p_server, p_device, '-infinity'::timestamp, 'infinity'::timestamp);
-  INSERT INTO km_h3_todo (cell9, hod)
-  SELECT DISTINCT k::bigint, -1 FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
-   WHERE server_id = p_server AND deviceid = p_device
-  ON CONFLICT DO NOTHING;
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  v_seed := coalesce((SELECT seed FROM km_h3_todo_episode WHERE id = 1), 0);
+  WITH ins AS (
+    INSERT INTO km_h3_todo (cell9, hod, w, ord)
+    SELECT DISTINCT k::bigint, -1::smallint, km_h3_cell_weight(k::bigint, -1),
+           km_h3_region_ord(v_seed, k::bigint)
+      FROM km_device_hour_cells, unnest(cells) c, h3_grid_disk(c::h3index, 1) k
+     WHERE server_id = p_server AND deviceid = p_device
+    ON CONFLICT DO NOTHING
+    RETURNING w)
+  SELECT count(*), coalesce(sum(w), 0)::bigint INTO v_cnt, v_w FROM ins;
+  PERFORM km_h3_episode_add(v_w);
   RETURN v_cnt;
 END $rd$;
 
@@ -744,16 +954,21 @@ END $rd$;
 -- change under way) every cell holding statistics and every device's cells.
 DROP FUNCTION IF EXISTS km_h3_todo_refill(boolean);
 CREATE OR REPLACE FUNCTION km_h3_todo_refill(p_all boolean) RETURNS bigint LANGUAGE plpgsql AS $rf$
-DECLARE v_cnt bigint;
+DECLARE v_cnt bigint; v_w bigint;
 BEGIN
-  INSERT INTO km_h3_todo (cell9, hod)
-  SELECT k::bigint, -1 FROM km_device_hour_cells h, unnest(h.cells) c, h3_grid_disk(c::h3index, 1) k
-   WHERE p_all OR NOT EXISTS (SELECT 1 FROM system_cursors s WHERE s.worker_name = 'h3'
-                                 AND s.server_id = h.server_id AND s.device_id = h.deviceid)
-  UNION
-  SELECT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg WHERE p_all
-  ON CONFLICT DO NOTHING;
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  WITH src AS (
+    SELECT k::bigint cell9, -1::smallint hod, km_h3_cell_weight(k::bigint, -1) w
+      FROM km_device_hour_cells h, unnest(h.cells) c, h3_grid_disk(c::h3index, 1) k
+     WHERE p_all OR NOT EXISTS (SELECT 1 FROM system_cursors s WHERE s.worker_name = 'h3'
+                                  AND s.server_id = h.server_id AND s.device_id = h.deviceid)
+    UNION
+    SELECT cell9, -1::smallint, w FROM km_h3_cells9_weighted() WHERE p_all),
+  ins AS (
+    INSERT INTO km_h3_todo (cell9, hod, w) SELECT cell9, hod, w FROM src
+    ON CONFLICT DO NOTHING
+    RETURNING w)
+  SELECT count(*), coalesce(sum(w), 0)::bigint INTO v_cnt, v_w FROM ins;
+  PERFORM km_h3_episode_add(v_w);
   RETURN v_cnt;
 END $rf$;
 

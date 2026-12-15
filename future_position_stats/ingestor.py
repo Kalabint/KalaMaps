@@ -32,8 +32,11 @@ Environment:
     INGESTOR_QUEUE_WORKERS (default 2 — pool workers that also work the cell queue)
 
 Several ingestor instances may run against one database: chunks serialize per device
-(try-lock: a busy device is skipped), remakes lock res-5 regions, queue entries are claimed
-with SKIP LOCKED, and a rules change is prepared by one instance under a session lock.
+(try-lock: a busy device is skipped), remakes lock res-6 regions, a queue claim takes the
+region's lock before it takes an entry (a region another worker holds is passed over) and
+then claims with SKIP LOCKED — entries queued outside a rules change first, a rules change's
+remake in the random order its regions drew — and a rules change is prepared by one instance
+under a session lock.
 """
 
 import json
@@ -112,7 +115,7 @@ HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
     "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo, "
-    "km_h3_todo_failed, km_h3_prep"
+    "km_h3_todo_failed, km_h3_todo_episode, km_h3_prep"
 )
 
 # The rules the stored statistics were made with (segment classes, what each books, the
@@ -810,17 +813,24 @@ def device_task(server_id, device_id, mode):
 
 def queue_task(mode):
     """One batch of the cell queue (km_h3_todo_step) + commit on this worker's connection.
-    Returns a result dict like device_task: cells remade (0: nothing to claim)."""
-    res = {"key": None, "ok": True, "skipped": False, "cells": 0}
+    Returns a result dict like device_task: cells remade and their weight (0: nothing to
+    claim). The weight is what the batch stands for — the data stored under the cells — which
+    is what a step's cost follows, not the number of entries."""
+    res = {"key": None, "ok": True, "skipped": False, "cells": 0, "weight": 0}
     conn = None if _stop else _worker_conn()
     if conn is None:
         res["skipped"] = True
         return res
     try:
         t0 = time.perf_counter()
-        res["cells"] = _chunk_call(
-            conn, "SELECT km_h3_todo_step(%s, %s)", (TODO_BATCH, mode), "-", "-", "queue"
-        )[0]
+        res["cells"], res["weight"] = _chunk_call(
+            conn,
+            "SELECT remade, weight FROM km_h3_todo_step(%s, %s)",
+            (TODO_BATCH, mode),
+            "-",
+            "-",
+            "queue",
+        )
         res["elapsed"] = time.perf_counter() - t0
     except psycopg2.Error as e:
         log.error(f"queue DB error: {e!r}")
@@ -895,7 +905,10 @@ def main():
         if key in QUEUE_KEYS:
             if not r["skipped"] and r["ok"] and r["cells"]:
                 did_work = True
-                log.info(f"queue | {r['cells']} cells remade | {r['elapsed'] * 1000:.0f}ms")
+                log.info(
+                    f"queue | {r['cells']} cells remade | {r['weight']} weight "
+                    f"| {r['elapsed'] * 1000:.0f}ms"
+                )
         elif not r["skipped"] and r["ok"]:
             server_id, device_id = r["key"]
             groups, new_cursor, beads = r["groups"], r["new_cursor"], r["beads"]
