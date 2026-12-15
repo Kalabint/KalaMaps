@@ -254,7 +254,7 @@ BEGIN
   hrs := ARRAY(SELECT hour FROM km_device_hours_changed('__test__', 999, NULL));
   ASSERT hrs = ARRAY['2026-01-01 08:00'::timestamp], format('T9 changed hours %s', hrs);
   PERFORM km_h3_queue_changed('__test__', 999, hrs);
-  LOOP EXIT WHEN km_h3_todo_step(50) = 0; END LOOP;
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(50)) = 0; END LOOP;
   SELECT count(*) INTO nh FROM km_device_hours_changed('__test__', 999, NULL);
   ASSERT nh = 0, format('T9 %s hours still changed after the recompute', nh);
   CREATE TEMP TABLE t9_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
@@ -291,7 +291,7 @@ BEGIN
   UPDATE km_devices SET h3_enabled = false WHERE server_id='__test__' AND device_id=998;
   SELECT km_h3_drop('__test__', 998) INTO n;
   ASSERT n > 0, 'T10 nothing queued for the dropped device';
-  LOOP EXIT WHEN km_h3_todo_step(2) = 0; END LOOP;   -- small batches: several steps
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(2)) = 0; END LOOP;   -- small batches: several steps
   SELECT count(*) INTO left_rows FROM km_device_hour_cells WHERE server_id='__test__' AND deviceid=998;
   ASSERT left_rows = 0, format('T10 %s hour rows of the dropped device left', left_rows);
   CREATE TEMP TABLE t10_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
@@ -331,7 +331,7 @@ BEGIN
   PERFORM km_h3_rolling_device('__test__', 999);
   ASSERT (SELECT last_fixtime FROM system_cursors WHERE worker_name='h3' AND server_id='__test__' AND device_id=999)
          = '2026-01-01 09:03:23', 'T11 cursor not at the newest bead';
-  LOOP EXIT WHEN km_h3_todo_step(1) = 0; steps := steps + 1; END LOOP;
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(1)) = 0; steps := steps + 1; END LOOP;
   SELECT count(*) INTO bad FROM km_h3_agg i FULL JOIN t11_ref f USING (h3_index, hour_of_day, direction_bin)
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
   ASSERT bad = 0, format('T11 %s km_h3_agg rows differ from a fresh ingest after the merge', bad);

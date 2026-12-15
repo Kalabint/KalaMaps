@@ -152,6 +152,18 @@ for one worker). `INGESTOR_QUEUE_WORKERS` pool workers (default 2) work the
 queue alongside the chunk workers. The queue is derived: missing at start, it
 is made again from the data (`km_h3_todo_refill`).
 
+The claim reads the queue in the order (hour of the day, `ord`): the entries
+queued outside a remake come first within an hour, in cell order as always.
+What a change of the rules queued carries a number too (`ord`), drawn from
+that remake's seed and its res-6 region, and those follow, lowest number
+first. A change of the rules counts as a rebuild, so what is left of one lies
+evenly over the map rather than filling one corner, and every entry of a
+region draws the same number, so a claim still takes a region whole. The
+claim walks the queue in that order, trying each candidate's region guard as
+its entry comes up and stopping at the first region it gets: one step holds
+at most one region lock, so workers pass held regions over instead of one
+step locking the whole queue.
+
 An entry whose remake fails holds nothing up: the step rolls its batch back to
 a savepoint and counts a failure on each entry (`tries`). An entry that failed
 is claimed again only when no other entry is left, and alone, so one bad cell

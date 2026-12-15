@@ -15,6 +15,7 @@ export const CORE_TABLES: readonly string[] = [
 	'km_tiers',
 	'km_device_hour_cells',
 	'km_h3_todo',
+	'km_h3_todo_episode',
 	'km_h3_prep',
 	'km_h3_todo_failed',
 	'km_h3_stats',
