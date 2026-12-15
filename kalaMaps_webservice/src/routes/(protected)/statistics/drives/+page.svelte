@@ -3,12 +3,15 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
-	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
+	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
+	import { rowsBetween, summarizeDrives } from '$lib/utils/driveSummary';
+	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
+	import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 
 	let {
 		data
@@ -50,6 +53,18 @@
 	let devices = $state(new Map<string, Device>());
 	let selected = $state<string | null>(null);
 	let err = $state<string | null>(null);
+
+	/**
+	 * The selection: the drives ticked into it (Ctrl/Cmd-click, a row's tick box, or
+	 * a Shift-click range), keyed by startedAt so the rows survive a list reload.
+	 * A plain click leaves it as the one row clicked, as before. More than one: the
+	 * summary above the list.
+	 */
+	let picked = $state(new Map<number, Drive>());
+	/** The row a Shift-click extends from. */
+	let anchor = $state<number | null>(null);
+	/** The list's loaded drives, for the Shift-click range to read. */
+	let feed = $state<DriveFeed | null>(null);
 
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
@@ -99,9 +114,12 @@
 		selected = linked ?? (main && devices.has(main) ? main : (newest?.[0] ?? null));
 	});
 
-	// The device changed: the URL names it.
+	// The device changed: the URL names it, and the selection was the old device's.
 	$effect(() => {
-		if (selected) tripUrl.write({ device: selected });
+		if (selected) {
+			tripUrl.write({ device: selected });
+			clearPick();
+		}
 	});
 
 	/** The open row is the page's trip window in the URL: written on open, cleared as a pair. */
@@ -113,9 +131,53 @@
 		});
 	}
 
-	async function toggle(d: Drive): Promise<void> {
-		setOpen(open === d.startedAt ? null : d);
-		if (open === null || series.has(d.startedAt) || !selectedRef) return;
+	/** The selection's summary, once more than one drive is in it; null below that. */
+	const summary = $derived(picked.size > 1 ? summarizeDrives([...picked.values()]) : null);
+	const todayLabel = isoLocal(new Date());
+	/** The listed device's name: the selection can only span this device's drives. */
+	const deviceName = $derived(selected ? (devices.get(selected)?.name ?? null) : null);
+
+	function clearPick(): void {
+		picked = new Map();
+		anchor = null;
+	}
+
+	/** Ctrl/Cmd-click or a tick box: the drive joins or leaves the selection. */
+	function togglePick(d: Drive): void {
+		const next = new Map(picked);
+		if (next.has(d.startedAt)) next.delete(d.startedAt);
+		else next.set(d.startedAt, d);
+		picked = next;
+		anchor = d.startedAt;
+	}
+
+	/** Shift-click: every loaded drive from the anchor to this one, the anchor kept. */
+	function selectRange(d: Drive): void {
+		const rows = feed?.drives ?? [];
+		const span = anchor === null ? null : rowsBetween(rows, anchor, d.startedAt);
+		if (!span) return togglePick(d);
+		picked = new Map(span.map((r) => [r.startedAt, r]));
+	}
+
+	function onKeydown(e: KeyboardEvent): void {
+		if (e.key === 'Escape' && picked.size) clearPick();
+	}
+
+	async function toggle(d: Drive, e?: MouseEvent): Promise<void> {
+		if (e?.shiftKey) {
+			selectRange(d);
+			return;
+		}
+		if (e && (e.ctrlKey || e.metaKey)) {
+			togglePick(d);
+			return;
+		}
+		// A plain click: the row opens or closes as before, and the selection is this drive alone.
+		const wasOpen = open === d.startedAt;
+		setOpen(wasOpen ? null : d);
+		picked = wasOpen ? new Map() : new Map([[d.startedAt, d]]);
+		anchor = d.startedAt;
+		if (wasOpen || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
 		const [s, cmp] = await Promise.all([driveSeries(t), fetch(tripHref('/api/drives/compare', t))]);
 		if (s) series = new Map(series).set(d.startedAt, s);
@@ -141,6 +203,8 @@
 	<title>KalaMaps - Statistics · Drives</title>
 </svelte:head>
 
+<svelte:window onkeydown={onKeydown} />
+
 <StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
@@ -163,12 +227,32 @@
 			{#if err}<span class="status err">{err}</span>{/if}
 		</header>
 
+		{#if summary}
+			<section class="sel">
+				<div class="sel-head">
+					<h3>{summary.n} drives selected</h3>
+					<button onclick={clearPick}>Clear</button>
+				</div>
+				<p class="sel-stats">
+					{fmtDistance(summary.m)} · {fmtDuration(summary.s)} driving
+					{#if summary.movingS !== null}· {fmtDuration(summary.movingS)} moving{/if}
+					{#if summary.avgKmh !== null}· Ø {summary.avgKmh} km/h{/if}
+					{#if summary.topKmh !== null}· max {summary.topKmh} km/h{/if}
+					· {whenLabel(summary.firstStart, todayLabel)} to {whenLabel(summary.lastEnd, todayLabel)}
+					{#if deviceName}· {deviceName}{/if}
+				</p>
+			</section>
+		{/if}
+
 		<DriveList
 			device={selected}
 			{open}
 			{focus}
 			onselect={toggle}
 			onopen={(d) => (d ? toggle(d) : setOpen(null))}
+			onstate={(s) => (feed = s)}
+			isPicked={(d) => picked.has(d.startedAt)}
+			onpick={togglePick}
 		>
 			{#snippet detail(d)}
 				{@const t = selectedRef && { ...selectedRef, from: d.startedAt, to: d.endedAt }}
@@ -248,6 +332,45 @@
 	}
 	.err {
 		color: #f87171;
+	}
+	.sel {
+		padding: 10px 14px;
+		background: #1e2632;
+		border: 1px solid #33415a;
+		border-radius: 10px;
+	}
+	.sel-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.sel-head h3 {
+		margin: 0;
+		color: #9e9e9e;
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.6px;
+	}
+	.sel-head button {
+		padding: 2px 8px;
+		background: none;
+		border: 1px solid #3a3a3a;
+		border-radius: 6px;
+		color: #9e9e9e;
+		font: inherit;
+		font-size: 12px;
+		cursor: pointer;
+	}
+	.sel-head button:hover {
+		color: #eee;
+		border-color: #6ab0ff;
+	}
+	.sel-stats {
+		margin: 6px 0 0;
+		font-size: 13px;
+		line-height: 1.5;
 	}
 	.muted {
 		color: #777;
