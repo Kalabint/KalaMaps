@@ -74,7 +74,9 @@
 		onopen,
 		onstate,
 		detail,
-		marks
+		marks,
+		isPicked,
+		onpick
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
@@ -96,8 +98,8 @@
 		 * holding it once that range's first load is in.
 		 */
 		focus?: number | null;
-		/** A row was clicked. */
-		onselect: (d: Drive) => void;
+		/** A row was clicked; the event rides along for the host's Ctrl/Shift handling. */
+		onselect: (d: Drive, e: MouseEvent) => void;
 		/** The list's own: focus's row (null: none), and null when a new range drops the open row. */
 		onopen?: (d: Drive | null) => void;
 		/**
@@ -109,6 +111,10 @@
 		detail?: Snippet<[Drive]>;
 		/** Rows marked by tap and slide (DriveRows), instead of onselect. */
 		marks?: DriveMarks<Drive>;
+		/** Whether a row is in the page's selection (DriveRows' tick box). */
+		isPicked?: (d: Drive) => boolean;
+		/** A row's tick box was toggled (DriveRows), beside onselect. */
+		onpick?: (d: Drive) => void;
 	} = $props();
 
 	/** One request's window, days. */
@@ -281,7 +287,15 @@
 				{#if !done}· loaded so far{/if}
 			</span>
 		</div>
-		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} {marks} />
+		<DriveRows
+			{drives}
+			isOpen={(d) => open === d.startedAt}
+			{onselect}
+			{detail}
+			{marks}
+			{isPicked}
+			{onpick}
+		/>
 		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
 		<LoadSentinel
 			load={loadMore}
