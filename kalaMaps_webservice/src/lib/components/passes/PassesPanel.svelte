@@ -1,6 +1,7 @@
 <!--
-  Passes' controls and list for the /map tool: the scope toggle, the radius, the
-  count line and the drive list with scroll-to-load and marks. `compact`: inside
+  Passes' controls and list for the /map tool: the radius, the count line and
+  the drive list with scroll-to-load and marks. The devices are the shared
+  DevicePanel selection, shown by the host above this panel. `compact`: inside
   the Layers panel's own padding, so the rows do not bleed to the edge.
 -->
 <script lang="ts">
@@ -14,10 +15,6 @@
 
 <div class="passes" class:compact>
 	<div class="ctl">
-		<label class="row">
-			<input type="checkbox" bind:checked={ctrl.allDevices} />
-			<span>All devices I can see (not just the selected)</span>
-		</label>
 		<label class="row">
 			<span>Radius</span>
 			<input type="number" min="1" max={RADIUS_MAX_M} step="1" bind:value={ctrl.radius} />
@@ -37,7 +34,7 @@
 				<button class="link" onclick={ctrl.clearSpot}>clear</button>
 			</div>
 			{#if ctrl.noScope}
-				<p class="hint">Select a device, or tick all devices.</p>
+				<p class="hint">Pick the devices to search in the device list above.</p>
 			{/if}
 			{#if ctrl.error}<p class="err">{ctrl.error}</p>{/if}
 			{#if ctrl.unresolved}

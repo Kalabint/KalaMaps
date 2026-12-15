@@ -12,7 +12,7 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
-	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
@@ -262,7 +262,8 @@
 	$: travel?.budget(travelMinutes);
 
 	// ── Passes: a mode (MapTool.mode); a click on the empty map is the spot ─────
-	// Scoped to the map's own range (setRange) and selected devices, unless "all devices" is ticked.
+	// Scoped to the map's own range (setRange) and the shared device selection,
+	// which the tab's DevicePanel changes.
 	// Its open drive (card and line) shows while the mode is on: the mode ends with
 	// the click on the tab, the tool's cleanup only after its layers have faded.
 	let passesLayers: unknown[] = [];
@@ -276,6 +277,9 @@
 	});
 	$: passes.setRange(t_start, t_end);
 	onDestroy(() => passes.destroy());
+	// The tab's device list starts open: the query needs a selection, and the
+	// fold line then keeps the selection in view once it is folded.
+	let passesDevicesOpen = true;
 
 	// Their endpoints (h3 cells, reachability) answer 403 without a device grant.
 	const STATS_TOOL_NAMES = new Set(['traffic', 'travel']);
@@ -451,6 +455,18 @@
 {/snippet}
 
 {#snippet passesControls()}
+	<!-- The shared selector, as a fold step of the tab's column: the date range
+	     already tops the panel above it (MapWorkspace), so the panel hides its own. -->
+	<DevicePanel
+		devices={visibleDevices}
+		serverNames={data.serverNames ?? {}}
+		{prefs}
+		{disabledCount}
+		showRange={false}
+		bind:t_start
+		bind:t_end
+		bind:open={passesDevicesOpen}
+	/>
 	<PassesPanel ctrl={passes} />
 {/snippet}
 
