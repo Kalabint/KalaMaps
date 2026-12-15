@@ -7,7 +7,7 @@ nav_order: 5
 
 ## Prerequisites
 
-- Node.js 22 (the version the image runs)
+- Node.js 26 (the version the image runs)
 - Docker + Docker Compose
 - Git
 

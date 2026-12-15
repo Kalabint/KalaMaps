@@ -45,7 +45,7 @@ npm run preview
 
 ## Prerequisites
 
-- Node.js 22 (the version the image runs)
+- Node.js 26 (the version the image runs)
 - npm 9+
 - A running KalaMaps stack (`docker compose up -d` at the repository root) and a Traccar server
 
