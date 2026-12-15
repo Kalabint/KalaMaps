@@ -164,6 +164,7 @@
 	} from '$lib/stores/shared';
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
+	import { AddressSearchControl } from '$lib/utils/addressSearchControl';
 	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
 	import { layerScope, type LayerScope } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -790,6 +791,14 @@
 			viewportManager.coveredNoted();
 		}
 		viewport = viewportManager;
+		// The address search joins the navigation control in the top-right group. A
+		// picked place is framed through the camera authority above, by its settled
+		// fit: the framing is dropped when the camera has been taken in the meantime
+		// (a gesture, a follow) rather than fought for.
+		const search = new AddressSearchControl(({ bounds, fit }) =>
+			viewportManager?.fitBoundsSettled(bounds, fit)
+		);
+		m.addControl(search, 'top-right');
 		// Without the live group there is no ViewportManager to keep the camera:
 		// each settled move goes to viewStateStore and the URL here instead.
 		const keepCamera = () => {
@@ -813,6 +822,7 @@
 		return () => {
 			m.off('moveend', keepCamera);
 			// Now, not in the effect: the map is removed right after this returns.
+			m.removeControl(search);
 			unmountTools();
 			mapUp = null;
 			darkening = null;
