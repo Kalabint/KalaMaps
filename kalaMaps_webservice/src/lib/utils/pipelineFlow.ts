@@ -184,7 +184,6 @@ interface Stage {
 	worker: FlowWorker | null;
 	table: FlowTable | null;
 	store: string;
-	unit: string;
 	rate: number | null;
 	switchedOff?: boolean;
 	/** Alive but with nothing to do: grey, with this word. */
@@ -325,7 +324,7 @@ function station(s: Stage): FlowStation {
 			{ label: 'Rate', value: rateText(s.rate) },
 			{
 				label: s.store,
-				value: `${count(s.table?.rows ?? null)} ${s.unit}`,
+				value: count(s.table?.rows ?? null),
 				internal: s.table?.name
 			},
 			newestRow(s.table, s.lag),
@@ -412,7 +411,6 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			worker: loader,
 			table: table('km_positions'),
 			store: 'Input cache',
-			unit: 'positions',
 			rate: writeRate(samples, 'km_positions'),
 			...progress(d.loaderDone, d.withData, d.loadedFrac, 'loaded'),
 			devices: d.enabled,
@@ -424,7 +422,6 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			worker: pruner,
 			table: table('km_pruned'),
 			store: 'Thinned positions',
-			unit: 'positions',
 			rate: writeRate(samples, 'km_pruned'),
 			lag: prunerLag,
 			switchedOff,
@@ -438,7 +435,6 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			worker: ingestor,
 			table: table('km_h3_agg'),
 			store: 'H3 database',
-			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
 			lag: h3Lag,
 			idleWord: noH3 ? 'Statistics off' : undefined,
