@@ -724,6 +724,34 @@
 	background: var(--km-accent);
 	animation: km-pulse-b 1.6s infinite;
 }
+.run-now.other {
+	color: var(--km-text-dim);
+}
+.run-now .for,
+.job-line .for {
+	color: var(--km-text-dim);
+	font-family: inherit;
+}
+.run-now .for::before,
+.job-line .for::before {
+	content: '· ';
+}
+.job-line {
+	font-size: 11.5px;
+	font-family: ui-monospace, Menlo, monospace;
+	color: var(--km-text-dim);
+	text-align: right;
+}
+.job-line.done {
+	color: #8fd19e;
+}
+.job-line.failed,
+.job-note {
+	color: #f0a39e;
+}
+.job-note {
+	font-size: 11.5px;
+}
 @keyframes km-pulse-b {
 	0% {
 		opacity: 1;

@@ -10,6 +10,14 @@
 	import { plainValue } from '$lib/utils/workerDetail';
 	import { askConfirm } from '$lib/confirm/store';
 	import {
+		conflictText,
+		isActive,
+		jobOutcome,
+		jobStateText,
+		jobSubject,
+		listedJobs
+	} from '$lib/utils/jobStatus';
+	import {
 		activeJobsOf,
 		deviceChoices,
 		deviceCount,
@@ -51,19 +59,33 @@
 	// loaded once more, for what the job changed.
 	let activeJobs = data.activeJobs;
 	$: activeJobs = data.activeJobs;
-	function runningJob(kind: string) {
-		return activeJobs.find((j: { kind: string }) => j.kind === kind);
-	}
+	// The job the user queued last from this form, kept after it ends with its outcome until
+	// they queue another or leave the page.
+	type PageJob = (typeof data.activeJobs)[number];
+	let myJob: PageJob | null = null;
+	/** Messages beside a row's button: the refusal of an identical job. */
+	let rowNote: Record<string, string> = {};
+	$: names = Object.fromEntries(choices.map((c) => [c.id, c.name]));
 	async function pollJobs() {
 		const r = await fetch('/api/jobs?limit=100').catch(() => null);
 		if (!r?.ok) return;
-		const { jobs } = await r.json();
-		activeJobs = activeJobsOf(jobs as typeof data.activeJobs, data.svc);
+		const { jobs } = (await r.json()) as { jobs: PageJob[] };
+		activeJobs = activeJobsOf(jobs, data.svc);
+		if (myJob) {
+			const now = jobs.find((j) => j.id === myJob!.id);
+			if (now) myJob = now;
+			else {
+				// older than the list's window
+				const one = await fetch(`/api/jobs/${myJob.id}`).catch(() => null);
+				if (one?.ok) myJob = (await one.json()).job;
+			}
+		}
 		if (activeJobs.length === 0) await invalidateAll();
 	}
 	let poll: ReturnType<typeof setInterval> | null = null;
-	$: if (activeJobs.length > 0 && !poll) poll = setInterval(pollJobs, 5000);
-	$: if (activeJobs.length === 0 && poll) {
+	$: watching = activeJobs.length > 0 || (myJob !== null && isActive(myJob));
+	$: if (watching && !poll) poll = setInterval(pollJobs, 5000);
+	$: if (!watching && poll) {
 		clearInterval(poll);
 		poll = null;
 	}
@@ -125,7 +147,26 @@
 			});
 			if (!ok) return;
 		}
-		await api('POST', '/api/jobs', { kind, params: p.params });
+		busy = true;
+		const res = await fetch('/api/jobs', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ kind, params: p.params })
+		}).catch(() => null);
+		busy = false;
+		errorMsg = '';
+		rowNote = {};
+		const body = await res?.json().catch(() => null);
+		if (res?.ok) {
+			myJob = body.job;
+			// the new job is not in activeJobs until the page's load returns
+			activeJobs = [...activeJobs, body.job];
+		} else if (res?.status === 409 && body?.existing) {
+			rowNote = { [kind]: conflictText(body.existing) };
+		} else {
+			errorMsg = body?.message ?? (res ? `${res.status} ${res.statusText}` : 'Request failed');
+		}
+		await invalidateAll();
 	}
 
 	// ---- tiers (pruner only) ----
@@ -351,7 +392,11 @@
 			<span class="rhs internal"><span>POST /api/jobs</span></span>
 		</div>
 		{#each visibleKinds as k (k.kind)}
-			{@const running = runningJob(k.kind)}
+			{@const mine = myJob?.kind === k.kind ? myJob : null}
+			{@const others = listedJobs(
+				activeJobs.filter((j) => j.kind === k.kind),
+				mine?.id
+			)}
 			<div class="act-row" id={k.kind === 'loader.fetch' ? 'fetch' : undefined}>
 				<div class="act-info">
 					<div class="act-kind">
@@ -438,16 +483,7 @@
 					{/if}
 				</div>
 				<div class="act-ctl">
-					{#if running}
-						<span class="run-now">
-							<span class="dot"></span>{running.status === 'running' ? 'Running' : 'Queued'}
-							#{running.id}
-							{#if running.progress?.pct !== undefined}· {running.progress.pct}%{/if}
-						</span>
-						<button class="btn btn-run" disabled title="Already queued or running">
-							Queued / running
-						</button>
-					{:else if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
+					{#if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
@@ -459,6 +495,29 @@
 						<button class="btn btn-run" disabled={busy} on:click={() => queueJob(k.kind)}>
 							<span class="material-icons">play_arrow</span>Queue
 						</button>
+					{/if}
+					{#if rowNote[k.kind]}<span class="job-note">{rowNote[k.kind]}</span>{/if}
+					{#if mine}
+						{@const out = jobOutcome(mine)}
+						{#if out}
+							<span class="job-line {out.tone}"
+								>#{mine.id} · {out.text}<span class="for">{jobSubject(mine, names)}</span></span
+							>
+						{:else}
+							<span class="run-now">
+								<span class="dot"></span>{jobStateText(mine, activeJobs)}
+								<span class="for">{jobSubject(mine, names)}</span>
+							</span>
+						{/if}
+					{/if}
+					{#each others.shown as j (j.id)}
+						<span class="run-now other">
+							<span class="dot"></span>{jobStateText(j, activeJobs)}
+							<span class="for">{jobSubject(j, names)}</span>
+						</span>
+					{/each}
+					{#if others.moreAutomatic}
+						<span class="run-now other">and {others.moreAutomatic} more automatic</span>
 					{/if}
 				</div>
 			</div>
