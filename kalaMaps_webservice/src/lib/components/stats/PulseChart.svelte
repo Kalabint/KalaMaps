@@ -69,6 +69,8 @@
 	const py = (km: number) => MT + (1 - km / yMax) * (H - MT - MB);
 	const pathOf = (c: Curve) =>
 		c.map(([h, km], i) => `${i ? 'L' : 'M'}${px(h).toFixed(1)},${py(km).toFixed(1)}`).join('');
+	/** The chosen day's path, built once: the area and the line both draw it. */
+	const mePath = $derived(curve.length ? pathOf(curve) : '');
 
 	const labels = $derived.by(() => {
 		const out: { x: number; y: number; text: string }[] = [];
@@ -163,10 +165,10 @@
 		{#if curve.length}
 			<path
 				class="area"
-				d={`${pathOf(curve)}L${px(endH)},${py(0)}L${px(0)},${py(0)}Z`}
+				d={`${mePath}L${px(endH)},${py(0)}L${px(0)},${py(0)}Z`}
 				fill="url(#pc-fill)"
 			/>
-			<path class="me" d={pathOf(curve)} />
+			<path class="me" d={mePath} />
 			{#each labels as l (l.x)}
 				<circle class="tick-dot" cx={l.x} cy={l.y} r="2.5" />
 				<text class="trip" x={l.x} y={l.y - 7} text-anchor="middle">{l.text}</text>

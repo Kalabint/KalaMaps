@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fleetFigures } from '$lib/utils/pulseWindow';
+import { fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 
 const days = ['2026-09-25', '2026-09-26', '2026-09-27'];
 const all = new Set(['s:1', 's:2']);
@@ -50,5 +50,25 @@ describe('fleetFigures', () => {
 			new Set(['s:1'])
 		);
 		expect(f.map((x) => x.key)).toEqual(['s:1']);
+	});
+});
+
+describe('fleetLoadWanted', () => {
+	it('skips the fleet read on a Device tab load with a device selected', () => {
+		expect(fleetLoadWanted('s:1', false, false)).toBe(false);
+	});
+
+	it('reads it while no device is selected, on either tab: the default pick needs it', () => {
+		expect(fleetLoadWanted(null, false, false)).toBe(true);
+		expect(fleetLoadWanted(null, true, false)).toBe(true);
+	});
+
+	it('reads it when the All devices tab opens and it has not been read', () => {
+		expect(fleetLoadWanted('s:1', true, false)).toBe(true);
+	});
+
+	it('never reads it a second time once it has landed', () => {
+		expect(fleetLoadWanted('s:1', true, true)).toBe(false);
+		expect(fleetLoadWanted(null, false, true)).toBe(false);
 	});
 });
