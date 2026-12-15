@@ -264,7 +264,7 @@
 				</label>
 				<label class="fld">
 					<span>Validity</span>
-					<select name="ttlSeconds" bind:value={validity}>
+					<select class="km-select" name="ttlSeconds" bind:value={validity}>
 						<option value="">unlimited</option>
 						<option value="86400">1 day</option>
 						<option value="604800">7 days (default)</option>
@@ -725,7 +725,8 @@
 		font-size: 0.75rem;
 	}
 
-	.fld select,
+	/* The form's fields (the datetime inputs); the Validity select wears the
+	   shared .km-select (app.css) instead. */
 	.fld input {
 		padding: 0.5rem;
 		border: 1px solid var(--km-border);
@@ -737,7 +738,6 @@
 		color-scheme: dark;
 	}
 
-	.fld select:focus,
 	.fld input:focus {
 		border-color: var(--km-accent);
 		outline: none;
@@ -1007,7 +1007,6 @@
 	   was legible. `color-scheme: dark` on the select alone did NOT fix it: the popup
 	   kept the light system background while the option text inherited the dark
 	   theme's near-white. Paint the options themselves. */
-	.fld select option,
 	.validity-edit select option {
 		background: var(--km-surface-sunk);
 		color: var(--km-text-strong);

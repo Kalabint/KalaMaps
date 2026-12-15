@@ -53,7 +53,7 @@
 		{@render slider('jitter m', 'jitterM', 0, 10, 0.5)}
 		<label>
 			<span>ramp</span>
-			<select bind:value={settings.ramp}>
+			<select class="km-select" bind:value={settings.ramp}>
 				{#each RAMPS as r (r)}
 					<option value={r}>{r}</option>
 				{/each}

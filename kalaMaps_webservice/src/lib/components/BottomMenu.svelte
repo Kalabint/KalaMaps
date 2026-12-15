@@ -194,6 +194,8 @@
 		position: absolute;
 		bottom: 56px;
 		right: 16px;
+		/* The app's default menu width (app.css); a long username may still grow it. */
+		min-width: var(--km-menu-width);
 		background-color: #2a2a2a;
 		border-radius: 4px;
 		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);

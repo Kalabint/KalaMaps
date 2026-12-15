@@ -798,6 +798,7 @@
 						>
 					</div>
 					<select
+						class="km-select"
 						value={selected ?? ''}
 						onchange={(e) => pickDevice(e.currentTarget.value)}
 						aria-label="Device"
@@ -1147,15 +1148,10 @@
 		opacity: 0.35;
 		cursor: default;
 	}
+	/* The look and the default width come from .km-select (app.css). Device names
+	   run long, so this one keeps a cap on how wide the control may grow. */
 	.device-picker select {
-		min-width: 200px;
 		max-width: 60vw;
-		padding: 7px 8px;
-		background: #232323;
-		color: #eee;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		font-size: 13px;
 	}
 	@media (max-width: 600px) {
 		.top {

@@ -348,8 +348,7 @@
 						</div>
 					{:else if s.type === 'enum'}
 						<select
-							class="paramctl"
-							style="width:200px"
+							class="km-select"
 							disabled={busy}
 							value={effective(s.key) ?? s.default}
 							on:change={(e) => saveSetting(s.key, e.currentTarget.value)}

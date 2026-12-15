@@ -83,7 +83,7 @@
 			</div>
 			<div class="set-ctl">
 				<select
-					class="pref-select"
+					class="km-select"
 					disabled={busy}
 					value={data.prefs.deviceSecondary}
 					on:change={(e) =>
@@ -148,8 +148,10 @@
 				</div>
 			</div>
 			<div class="set-ctl">
+				<!-- The rows field wears the shared menu style, the same class as the
+				     Device detail select above it. -->
 				<input
-					class="pw-input"
+					class="km-select"
 					type="text"
 					aria-label="Device card rows"
 					disabled={busy}
@@ -268,14 +270,12 @@
 </div>
 
 <style>
-	.pref-select {
+	/* The settings control column is a fixed width: the row's controls fill it. */
+	.set-ctl .km-select {
 		width: 100%;
-		background: rgba(255, 255, 255, 0.04);
-		color: var(--km-text-strong);
-		border: 1px solid var(--km-border);
-		border-radius: var(--km-r-sm);
-		padding: 7px 9px;
-		font-size: 13px;
+	}
+	.km-select:disabled {
+		opacity: 0.6;
 	}
 
 	.pw-input {
@@ -320,17 +320,5 @@
 	}
 	.chip:hover {
 		color: var(--km-text-strong);
-	}
-
-	.pref-select:disabled {
-		opacity: 0.6;
-	}
-
-	/* The native options popup does NOT inherit the control's translucent
-	   backdrop — it renders on the UA default (white), which turned the light
-	   text invisible. Options must carry their own solid colours. */
-	.pref-select option {
-		background: #1e1e1e;
-		color: #eee;
 	}
 </style>
