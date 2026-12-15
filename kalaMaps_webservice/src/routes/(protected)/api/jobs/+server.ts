@@ -22,7 +22,9 @@ export async function POST(event: RequestEvent) {
 
 	const result = await createJob(body.kind, body.params ?? {}, admin.id);
 	if (result.invalid) throw error(400, result.invalid);
-	if (result.conflict) throw error(409, result.conflict);
+	// The existing job rides along so the caller can name it.
+	if (result.conflict)
+		return json({ message: result.conflict, existing: result.existing }, { status: 409 });
 
 	await audit(admin, 'job-create', `job:${result.job!.id}`, {
 		kind: body.kind,

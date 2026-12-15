@@ -97,7 +97,7 @@ export async function createJob(
 	kind: string,
 	params: Record<string, unknown>,
 	userId: number
-): Promise<{ job?: Job; conflict?: string; invalid?: string }> {
+): Promise<{ job?: Job; conflict?: string; existing?: Job; invalid?: string }> {
 	if (!KNOWN_KINDS[kind]) return { invalid: `Unknown job kind: ${kind}` };
 	const dup = await kmQuery<JobRow>(
 		`SELECT * FROM km_jobs WHERE kind = $1 AND params = $2::jsonb
@@ -105,7 +105,10 @@ export async function createJob(
 		[kind, JSON.stringify(params)]
 	);
 	if ((dup.rowCount ?? 0) > 0) {
-		return { conflict: `Job #${dup.rows[0].id} (${kind}) is already ${dup.rows[0].status}` };
+		return {
+			conflict: `Job #${dup.rows[0].id} (${kind}) is already ${dup.rows[0].status}`,
+			existing: rowToJob(dup.rows[0])
+		};
 	}
 	const r = await kmQuery<JobRow>(
 		`INSERT INTO km_jobs (kind, params, requested_by) VALUES ($1, $2, $3) RETURNING *`,
