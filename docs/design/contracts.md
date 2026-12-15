@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS km_jobs (
     created_at    timestamptz NOT NULL DEFAULT now(),
     started_at    timestamptz,
     finished_at   timestamptz,
-    progress      jsonb NOT NULL DEFAULT '{}',  -- {"pct":40,"message":"loading","rows":123456}
+    progress      jsonb NOT NULL DEFAULT '{}',  -- {"pct":40,"message":"device 12","rows":123456}
     result        jsonb NOT NULL DEFAULT '{}'   -- summary on done, {"error": "..."} on failed
 );
 CREATE INDEX IF NOT EXISTS km_jobs_status_idx ON km_jobs (status, kind);
@@ -582,7 +582,11 @@ deletion. A `pruner.rebuild` still rebuilds a device deterministically.
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
 `settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's
 `DespikeConfig` thresholds) are **code, not settings**, validated on recorded data;
-changing them silently would desynchronize archive eras. The runtime-tunable surface is `km_tiers` plus the
+changing them silently would desynchronize archive eras. Era
+marker, 2026-12-12: the settle test's window now starts at the newest fix at
+or before `settle_sec` back (it used to drop every fix older, so only a fix
+exactly 60 s back could settle); rows pruned before that date and not rebuilt
+come from the old test. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
 mixed-era rule and needs `pruner.rebuild` for uniform output.
 

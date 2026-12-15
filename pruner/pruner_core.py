@@ -196,7 +196,13 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                 out.append(Kept(cur, 0))
                 last = cur
             win.append(cur)
-            while len(win) > 1 and cur.t - win[0].t > cfg.settle_sec:
+            # The window's oldest fix is the newest one at or before cur.t - settle_sec, so the
+            # span test asks for settle_sec of history inside the radius whatever the spacing.
+            # Dropping every fix older than settle_sec left a long enough span only when a fix
+            # lay exactly settle_sec back: 1 Hz integer-second fixes settled, 45/61/90/3600 s
+            # or 1.3 s spacing never did (a parked tracker with hourly fixes, stayed MOVING
+            # and kept no bead for days; MOVING has no keepalive).
+            while len(win) > 1 and cur.t - win[1].t >= cfg.settle_sec:
                 win.popleft()
             if cur.t - win[0].t >= cfg.settle_sec:
                 slat = median(p.lat for p in win)

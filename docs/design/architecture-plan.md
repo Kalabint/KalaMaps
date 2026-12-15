@@ -124,7 +124,12 @@ available, go ahead"). Rationale and protocol: the
   (flag-in-place, not a separate audit table). See the loader contract.
 - **Two-state machine**: MOVING → seeded-dither decimation; STOPPED →
   frozen-ref exit (300 s window), sustained-speed confirm, confident-calm reset,
-  unconditional keepalive bead. Retroactive onset flush → M1 = 0.
+  unconditional keepalive bead. Retroactive onset flush → M1 = 0. MOVING has no
+  keepalive; it returns to STOPPED through the settle test only: `settle_sec`
+  (60 s) of history, from the newest fix at or before 60 s back to the current
+  one, all within `min_scatter_m` (8 m) of its median. Any fix spacing settles
+  (hourly fixes of a parked tracker, 1.3 s phone fixes); movement slower than
+  about 16 m per 60 s settles too.
 - **Chained nested LOD levels**: each tier decimates the tier below →
   subset property (coarse ⊆ fine) → zoom fades points, never swaps. One table
   (`km_pruned`) + the two `d_log2`/`t_log2` axes, not 9 tables.

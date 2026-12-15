@@ -8,6 +8,7 @@ traces so a silent divergence or edit breaks loudly:
   - a single-fix teleport (unconfirmed excursion) is never kept
   - sustained movement confirms, flushes the pending run, and decimates at D
   - arrival settles back to STOPPED and dwell noise stays suppressed
+  - a park settles whatever the fix spacing; a device walking on does not settle
   - represented-count conservation: sum(represented+1) == input count
   - output ids are unique (bead-then-movement dedup) and position-preserving
   - assign_levels: nested distance chain is deterministic and monotone;
@@ -19,6 +20,8 @@ All traces are deterministic (fixed jitter cycle, no RNG).
 import math
 import os
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -217,6 +220,51 @@ def test_arrival_settles_and_dwell_stays_suppressed():
     cfg = RobustConfig()
     late = [k for k in kept if k.p.t > arrival_t + cfg.settle_sec + 10.0]
     assert late == [], "dwell noise after settle leaked into the output"
+
+
+@pytest.mark.parametrize("dt", [1.0, 45.0, 61.0, 90.0, 3600.0, 1.3])
+def test_parked_after_a_drive_settles_whatever_the_spacing(dt):
+    # MOVING returns to STOPPED only through the settle test and keeps no beads, so a park
+    # that never settles keeps nothing for as long as it lasts. The test asks for settle_sec
+    # of history inside the radius; it used to ask for a fix exactly settle_sec back, so of
+    # these spacings only the integer 1 s one settled (a parked tracker with hourly fixes).
+    cfg = RobustConfig()
+    tr = Trace().stationary(60).drive_east(40)
+    park_start = tr.t
+    tr.stationary(int(4 * 3600 / dt) + 1, dt=dt)
+    kept = prune(tr.points, cfg)
+    _assert_core_invariants(tr.points, kept)
+
+    parked = [k for k in kept if k.p.t >= park_start]
+    beads = [k for k in parked if k.kind == 1]
+    assert beads, "the park never settled: no keepalive bead"
+    # STOPPED from the settle fix on: the rest is beads, at most one per keepalive gap
+    assert all(k.kind == 1 for k in parked[1:])
+    assert len(beads) <= 4 * 3600 / cfg.keepalive_sec
+
+
+@pytest.mark.parametrize("dt", [45.0, 61.0, 90.0, 3600.0, 1.3])
+def test_a_moving_device_does_not_settle(dt):
+    # Walking pace (5 km/h) after a drive, whatever the spacing: the fixes spread over far
+    # more than the radius in any settle_sec, so the machine stays MOVING. A false settle is
+    # made visible by pinning the reference exit (infinite budget) and a device reporting no
+    # speed: back in STOPPED nothing could confirm an exit again, and the walk would stop
+    # being kept.
+    cfg = RobustConfig(exit_budget_m=math.inf)
+    tr = Trace().stationary(60).drive_east(40)
+    first_walk_id = tr.next_id
+    step = 5 / 3.6 * dt
+    tr.drive_east(int(2 * 3600 / dt) + 2, step_m=step, dt=dt, speed=0.0)
+    kept = prune(tr.points, cfg)
+    _assert_core_invariants(tr.points, kept)
+
+    walk = [k for k in kept if k.p.id >= first_walk_id]
+    assert all(k.kind == 0 for k in walk)
+    n = len(tr.points) - first_walk_id + 1
+    # every fix past decimate_m from the last keep is kept: all of them, or every
+    # ceil(decimate_m / step)-th one on dense spacing
+    assert len(walk) >= n // math.ceil(cfg.decimate_m / step) - 1
+    assert walk[-1].p.t >= tr.points[-1].t - 2 * dt
 
 
 def test_represented_conservation():
