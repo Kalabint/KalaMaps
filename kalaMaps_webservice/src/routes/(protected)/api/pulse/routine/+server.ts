@@ -2,13 +2,14 @@ import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 import { resolvePulseScope } from '$lib/server/pulseScope';
 import { queryPulseRoutine } from '$lib/server/storage/pulseRoutine';
-import { sanitiseZone } from '$lib/utils/pulseWindow';
+import { clampDays, sanitiseZone } from '$lib/utils/pulseWindow';
 
 /**
- * GET /api/pulse/routine?device=<server:id>&tz=<zone> — the five "about you"
- * tiles for one device: the rolling last 7 days against the 56 before. Its own
- * request because the 63-day trip query takes ~1 s and must not hold up
- * /api/pulse. Same grant rule as /api/pulse (resolvePulseScope).
+ * GET /api/pulse/routine?device=<server:id>&tz=<zone>&days=<n> — the five "about
+ * you" tiles for one device: the chosen range (`days`, same parsing and cap as
+ * /api/pulse, default 7) against the 56 days before it. Its own request because
+ * the multi-week trip query takes ~1 s and must not hold up /api/pulse. Same
+ * grant rule as /api/pulse (resolvePulseScope).
  */
 export async function GET(event: RequestEvent) {
 	const { url } = event;
@@ -26,7 +27,8 @@ export async function GET(event: RequestEvent) {
 		const routine = await queryPulseRoutine(
 			dev.serverId,
 			dev.deviceId,
-			sanitiseZone(url.searchParams.get('tz'))
+			sanitiseZone(url.searchParams.get('tz')),
+			clampDays(url.searchParams.get('days'))
 		);
 		return json(routine);
 	} catch (e) {

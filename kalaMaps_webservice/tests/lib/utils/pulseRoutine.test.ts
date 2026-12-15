@@ -264,7 +264,7 @@ describe('thin baseline (one rule for all cards)', () => {
 	});
 	it('computeRoutine with a thin B hides trip comparison and trip ends, as routine and places do', () => {
 		const rows = hours(NOW - 14 * DAY_MS, 40, () => ['a']);
-		const r = computeRoutine(rows, trips, NOW, utc);
+		const r = computeRoutine(rows, trips, [w0, NOW], [NOW - 63 * DAY_MS, w0], utc);
 		expect(r.thin).toBe(true);
 		expect(r.routine.score).toBeNull();
 		expect(r.places).toBeNull();
@@ -275,10 +275,21 @@ describe('thin baseline (one rule for all cards)', () => {
 	});
 	it('computeRoutine with a full B keeps every comparison', () => {
 		const rows = hours(NOW - 63 * DAY_MS, 56 * 24, () => ['a']);
-		const r = computeRoutine(rows, trips, NOW, utc);
+		const r = computeRoutine(rows, trips, [w0, NOW], [NOW - 63 * DAY_MS, w0], utc);
 		expect(r.thin).toBe(false);
 		expect(r.ends).not.toBeNull();
 		expect(r.trips.usualPerWeek).toBeCloseTo(1 / 8);
 		expect(r.trips.binsB).not.toBeNull();
+	});
+	it('follows the chosen window: a 14-day W counts both weeks of trips and scales the blocks', () => {
+		const w0 = NOW - 14 * DAY_MS;
+		const b0 = w0 - 56 * DAY_MS;
+		const rows = hours(b0, 70 * 24, () => ['a']);
+		// One trip yesterday and one ten days back: inside W only for a 14-day window.
+		const ts = [trip(NOW - DAY_MS, 2), trip(NOW - 10 * DAY_MS, 5)];
+		const r = computeRoutine(rows, ts, [w0, NOW], [b0, w0], utc);
+		expect(r.thin).toBe(false);
+		expect(r.trips.countW).toBe(2);
+		expect(r.blocks.map((b) => b.possible)).toEqual([84, 84, 84, 84]);
 	});
 });

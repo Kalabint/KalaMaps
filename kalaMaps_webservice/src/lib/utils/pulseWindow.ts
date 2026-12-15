@@ -39,7 +39,8 @@ export function clampDays(raw: string | null): number {
  */
 export function shiftDay(timeZone: string, day: string, offset: number): string {
 	let label = day;
-	// Bounded: |offset| <= 31 (clampDays), and each step moves a whole day.
+	// Bounded: each step moves a whole day, so the walk needs at most |offset|
+	// passes whatever the caller's window length (ranges reach back months).
 	for (let i = 0; i < Math.abs(offset) + 4; i++) {
 		if (dayDelta(day, label) === offset) return label;
 		label = dayDelta(day, label) < offset ? nextLocalDay(timeZone, label) : prevLocalDay(label);

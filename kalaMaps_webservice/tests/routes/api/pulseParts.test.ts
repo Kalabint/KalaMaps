@@ -16,7 +16,7 @@ import * as pulse from '$lib/server/storage/pulse';
 import { GET } from '../../../src/routes/(protected)/api/pulse/+server';
 
 const bands = [{ label: '0-5', seconds: 10 }];
-const cells = { newToday: 1, newThisWeek: 2, newLastWeek: 3, totalEver: 4 };
+const cells = { newToday: 1, newRange: 2, prevRange: 3, totalEver: 4 };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const call = (qs: string) =>

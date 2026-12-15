@@ -4,7 +4,7 @@
 	export const widget: PulseWidgetDef = {
 		id: 'trips-vs-usual',
 		title: 'Trips vs usual',
-		description: 'Trips of the last 7 days against a usual week, by length.',
+		description: 'Trips of the chosen range against a usual week, by length.',
 		needs: ['routine'],
 		defaultOn: true,
 		order: 110
@@ -13,6 +13,7 @@
 
 <script lang="ts">
 	import '../widgets.css';
+	import { rangeLabel } from '../helpers';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
@@ -45,7 +46,7 @@
 		</div>
 		<div class="kv bins">
 			<span></span>
-			<b class="hd">7 d</b>
+			<b class="hd">{rangeLabel(ctx.range)}</b>
 			{#if rt.trips.binsB}<small>usual / wk</small>{/if}
 			{#each LENGTH_LABELS as l, i (l)}
 				<span>{l} km</span>

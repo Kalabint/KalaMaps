@@ -108,7 +108,7 @@
 	let devDays = $state<string[]>([]);
 	let devRow = $state<DeviceRow | null>(null);
 	let detail = $state<Detail | null>(null);
-	/** Its own request: the 63-day trip query must not hold up the other cards. */
+	/** Its own request: the routine's multi-week trip query must not hold up the other cards. */
 	let routine = $state<Routine | null>(null);
 	let day = $state<string | null>(null);
 	let hoverTrip = $state<Trip | null>(null);
@@ -168,18 +168,22 @@
 	}
 
 	let devReq = 0;
-	// Keyed on the device alone: a range change reloads the detail, not this.
+	// The tiles follow the page's range: keyed on device AND range, so a pair
+	// already loaded is not fetched again when either alone repeats.
 	let routineBusy = $state(false);
 	let routineReq = 0;
 	let routineKey: string | null = null;
-	async function loadRoutine(key: string) {
-		if (routineKey === key) return;
-		routineKey = key;
+	async function loadRoutine(key: string, days: number) {
+		const rk = `${key}|${days}`;
+		if (routineKey === rk) return;
+		routineKey = rk;
 		routine = null;
 		const req = ++routineReq;
 		routineBusy = true;
 		try {
-			const res = await fetch(`/api/pulse/routine?${new URLSearchParams({ tz, device: key })}`);
+			const res = await fetch(
+				`/api/pulse/routine?${new URLSearchParams({ tz, device: key, days: String(days) })}`
+			);
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
 			const body = (await res.json()) as Routine;
 			if (req === routineReq) routine = body;
@@ -197,7 +201,7 @@
 		devLoading = true;
 		liveFixes = [];
 		devError = null;
-		if (wantsRoutine) void loadRoutine(key);
+		if (wantsRoutine) void loadRoutine(key, range);
 		const parts = wantedParts;
 		attemptedParts = parts;
 		try {
@@ -274,10 +278,11 @@
 	});
 
 	// Query cost follows the layout: the routine is read only while a shown widget
-	// needs it, and the detail is read again only when a part it lacks becomes wanted.
+	// needs it, for the current range, and the detail is read again only when a
+	// part it lacks becomes wanted.
 	$effect(() => {
-		const key = selected;
-		if (key && wantsRoutine && deviceChecked) untrack(() => void loadRoutine(key));
+		const [key, days] = [selected, range];
+		if (key && wantsRoutine && deviceChecked) untrack(() => void loadRoutine(key, days));
 	});
 	$effect(() => {
 		// All reactive state is read first, so the check runs again when a load lands.
