@@ -506,35 +506,37 @@
 		</div>
 	{/if}
 
-	<!-- Env (read-only, redacted) -->
-	<div class="blk internal">
-		<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
-		<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
-			status/config · class 1 · read-only
+	<!-- Env (read-only, redacted): admin-only, so non-admins get [] and see no section -->
+	{#if data.env.length}
+		<div class="blk internal">
+			<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
+			<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
+				status/config · class 1 · read-only
+			</div>
+			<div class="tscroll">
+				<table class="dtable">
+					<thead><tr><th>Key</th><th>Value</th></tr></thead>
+					<tbody>
+						{#each data.env as e (e.key)}
+							<tr>
+								<td class="mono" style="font-size:12px">{e.key}</td>
+								<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
 		</div>
-		<div class="tscroll">
-			<table class="dtable">
-				<thead><tr><th>Key</th><th>Value</th></tr></thead>
-				<tbody>
-					{#each data.env as e (e.key)}
-						<tr>
-							<td class="mono" style="font-size:12px">{e.key}</td>
-							<td><span class="envval" class:masked={e.redacted}>{e.value}</span></td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-	</div>
 
-	<div class="notice internal">
-		<span class="material-icons">shield</span>
-		<span>
-			Restart-bound knobs show here read-only — they belong to the <code>.env</code> class and
-			cannot graduate to editable <code>km_settings</code>. Keys matching SECRET / PASSWORD are
-			masked server-side.
-		</span>
-	</div>
+		<div class="notice internal">
+			<span class="material-icons">shield</span>
+			<span>
+				Restart-bound knobs show here read-only — they belong to the <code>.env</code> class and
+				cannot graduate to editable <code>km_settings</code>. Keys matching SECRET / PASSWORD are
+				masked server-side.
+			</span>
+		</div>
+	{/if}
 </div>
 
 <style>
