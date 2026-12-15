@@ -1,4 +1,5 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
+import { clientGone } from '$lib/server/clientGone';
 import { requireDeviceParam } from '$lib/server/security/permissions';
 import { queryAnchorPasses } from '$lib/server/storage/groove';
 import { grooveFor, thinAnchors, type Anchor } from '$lib/utils/liveGroove';
@@ -12,21 +13,31 @@ const MAX_BODY_ANCHORS = 2000;
  * The drive so far as anchorsFrom's anchors (t epoch ms ascending, lon, lat,
  * heading h, metres m), against the device's own grooves on that path
  * (liveGroove.grooveFor). History is km_pruned before the first anchor.
+ *
+ * The read is cancelled when the browser goes away. event.request.signal will
+ * not do it: it aborts only while the body is still arriving, and this body is
+ * read before the query, so from then on a cancelled fetch aborts nothing.
  */
 export async function POST(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
-	let body: unknown;
+	const gone = clientGone(event);
 	try {
-		body = await event.request.json();
-	} catch {
-		throw error(400, 'Request body must be JSON');
+		const body: unknown = await event.request.json().catch(() => {
+			throw error(400, 'Request body must be JSON');
+		});
+		const anchors = thinAnchors(parseAnchors((body as { anchors?: unknown })?.anchors));
+		const rows =
+			anchors.length >= 2
+				? await queryAnchorPasses(serverId, deviceId, anchors, anchors[0].t, gone.signal)
+				: [];
+		return json(grooveFor(anchors, rows));
+	} catch (e) {
+		// The client went away: nobody reads the answer, and the query was cancelled.
+		if (gone.signal.aborted) return new Response(null, { status: 499 });
+		throw e;
+	} finally {
+		gone.done();
 	}
-	const anchors = thinAnchors(parseAnchors((body as { anchors?: unknown })?.anchors));
-	const rows =
-		anchors.length >= 2
-			? await queryAnchorPasses(serverId, deviceId, anchors, anchors[0].t, event.request.signal)
-			: [];
-	return json(grooveFor(anchors, rows));
 }
 
 function parseAnchors(raw: unknown): Anchor[] {
