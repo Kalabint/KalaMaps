@@ -782,7 +782,7 @@
 				>
 			</div>
 			{#if tab === 'personal'}
-				<div class="seg" role="group" aria-label="Range">
+				<div class="seg range-seg" role="group" aria-label="Range">
 					{#each RANGES as n (n)}
 						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
 					{/each}
@@ -1158,6 +1158,17 @@
 			display: grid;
 			grid-template-columns: auto auto 1fr;
 			gap: 8px;
+		}
+		/* The Edit button shares the range's line: the tabs and the range already fill
+		   the first one at this width, so the button had nowhere to sit and fell to a
+		   line of its own. */
+		.range-seg {
+			grid-row: 2;
+			grid-column: 1;
+		}
+		.edit-seg {
+			grid-row: 2;
+			grid-column: 2;
 		}
 		.device-picker {
 			grid-column: 1 / -1;
