@@ -351,13 +351,14 @@ describe('ingest', () => {
 
 	it('flag on: unknown device registers pending under the advisory lock', async () => {
 		flag(true);
-		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] }, { rows: [{ device_id: '4' }] });
+		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] }, { rows: [{ device_id: '4' }] });
 		const [uid, fixes] = parseQuery({ id: 'newphone', lat: '1', lon: '2' });
 		expect(await ingest(uid, fixes)).toBe('unknown');
 		expect(settingMock).toHaveBeenCalledWith('osmand.auto_register');
 		expect(calls[1].sql).toContain('pg_advisory_xact_lock');
 		expect(calls[1].params).toEqual(['osmand_register:osmand']);
-		const insert = calls[4];
+		expect(calls[3].sql).toContain('FROM km_deleted_devices'); // marker check, no row
+		const insert = calls[5];
 		expect(insert.sql).toContain('INSERT INTO km_devices');
 		expect(insert.params).toEqual(['osmand', 'newphone', 'newphone', true, null]); // disabled, no window
 		expect(insert.sql).toContain("'osmand', false, make_interval"); // h3_enabled off
@@ -374,9 +375,20 @@ describe('ingest', () => {
 	it('flag on: no registration at the pending cap', async () => {
 		flag(true);
 		process.env.OSMAND_MAX_PENDING = '3';
-		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] });
+		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ n: 3 }] });
 		expect(await ingest('x', [])).toBe('unknown');
 		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
+	});
+
+	it('flag on: a deleted device is not auto-registered again', async () => {
+		flag(true);
+		// ingest lookup, register lock, lookup, marker check (a row: the admin deleted it)
+		script({ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{}], rowCount: 1 } as never);
+		expect(await ingest('gone', [])).toBe('unknown');
+		expect(calls.some((c) => c.sql.startsWith('INSERT'))).toBe(false);
+		const marker = calls[3];
+		expect(marker.sql).toContain('FROM km_deleted_devices');
+		expect(marker.params).toEqual(['osmand', 'gone']);
 	});
 
 	it('disabled device: the switch is read too (same cost as unknown), no registration', async () => {

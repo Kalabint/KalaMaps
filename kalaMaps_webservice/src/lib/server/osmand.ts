@@ -448,10 +448,21 @@ async function insertDevice(
 	return Number(r.rows[0].device_id);
 }
 
-/** Insert uid as a disabled device with no pipeline opted in (like a new Traccar device) unless the pending cap is reached. Serialised per server_id so ids stay unique. */
+/**
+ * Insert uid as a disabled device with no pipeline opted in (like a new Traccar device)
+ * unless the pending cap is reached. Serialised per server_id so ids stay unique.
+ * A uid the admin DELETED (a marker in km_deleted_devices) is never auto-registered:
+ * the phone stays refused as unknown until an admin lifts the marker or adds the
+ * identifier back by hand (createPhone is a deliberate act and is not blocked).
+ */
 async function register(db: Db, sid: string, uid: string): Promise<boolean> {
 	await registerLock(db, sid);
 	if (await lookup(db, sid, uid)) return false;
+	const marked = await db.query(
+		'SELECT 1 FROM km_deleted_devices WHERE server_id = $1 AND unique_id = $2 LIMIT 1',
+		[sid, uid]
+	);
+	if (marked.rowCount) return false;
 	const c = await db.query(
 		'SELECT count(*)::int AS n FROM km_devices WHERE server_id = $1 AND disabled',
 		[sid]

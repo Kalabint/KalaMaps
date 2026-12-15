@@ -6,10 +6,10 @@ nav_order: 4
 
 # Identity & access
 
-> **Status:** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant.
+> **Status (2026-07-07):** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant (2026-12-10).
 
 How KalaMaps owns its users, why Traccar became optional, and where
-multi-user isolation is enforced. Built on
+multi-user isolation is enforced. Built 2026-06-11/12 on
 `feat/user-management`.
 
 ## Why
@@ -21,7 +21,7 @@ Traccar a hard runtime dependency for identity, against the decoupling
 direction now codified in the [architecture plan](architecture-plan.html)
 (principle 5: only the loader talks to Traccar).
 
-Decision: **full independence from Traccar, optional OIDC
+Decision (2026-06-11): **full independence from Traccar, optional OIDC
 login**. KalaMaps owns identity; Traccar is one login provider among
 (potentially) others, and the daily identity source when configured,
 but never required.
@@ -40,6 +40,7 @@ All identity data lives in `kalamaps_db` (see the
 | `km_sessions`      | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                      | Traccar sessions    |
 | `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
 | `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
+| `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
 | `km_audit`         | append-only log of auth + admin actions, actor denormalised                                                               | `LogAction`         |
 
 **Login paths.** Local: username/password form action on `/`. OIDC: the
@@ -48,12 +49,12 @@ Traccar device list into `km_devices` + `km_device_access` and their prefs
 (see Synced from Traccar), then **discards** the Traccar access token (used
 only for those imports). No Traccar token is
 persisted anywhere. Every request validates the `km_session` cookie against
-the DB; Traccar can be down or absent. (Superseded / isolation
+the DB; Traccar can be down or absent. (Superseded 2026-07-07 / isolation
 step 10: the old model kept the Traccar token as a data-plane cookie for the
 WS relay: gone; the relay now uses the connection's service token, see
 [Access control](#access-control).)
 
-**Throttling.** `security/rateLimiter.ts`, in memory (single process;
+**Throttling (2026-12-10).** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
 own-password change) count per client address, 20 per 15 minutes, IPv6 keyed by its
 /64; the login form also counts per username with rising back-off (none for 4
@@ -106,6 +107,29 @@ their next login. Never synced: `is_admin` and `disabled`; an IdP must not
 promote an account without a KalaMaps admin knowing.
 Local accounts sync nothing. They are the way in when OIDC is off, so a
 person who uses both has two accounts.
+
+**Deleting a device** (admin, `DELETE /api/devices/[id]`). The dialog offers the
+device's thinned positions as a GPX/CSV download first (`GET /api/devices/[id]/export`;
+it needs the `km_devices` row, so it exists only before the delete). The delete is two
+phases. The webservice's one short transaction locks the registry row, cancels the
+device's queued/running jobs (queued -> cancelled, running -> cancel_requested, the job
+row stays), deletes its access grants and share tokens, deletes the `km_devices` row and
+writes the `km_deleted_devices` marker (pair, `unique_id`, `deleted_at`, `deleted_by`,
+`purged_at` NULL). The loader's `reconcile_deleted` then purges the device's
+`km_positions` and `km_pruned` rows in capped batches, one commit per tick (the
+`reconcile_disabled` shape), and stamps `purged_at` once both are empty, dropping the
+loader and pruner cursors with them: one request could not delete tens of millions of
+rows without holding row locks and the WAL for the length of the request. The h3 tables
+are the ingestor's: the deleted `km_devices` row leaves the ingestor's desired set
+(`h3_enabled AND NOT disabled`), so its `reconcile_dropped` takes the cursor, queues the
+remake of the device-blind aggregates, and the hour rows go with it once its queue is
+empty. The marker keeps the device out: the Traccar sync skips marked pairs and OsmAnd
+auto-registration skips marked identifiers, so the device does not come back while
+Traccar (or the phone) still has it; Traccar itself is never written to. An admin lifts a
+marker (`DELETE /api/devices/deleted/[serverId]/[deviceId]`, listed by
+`GET /api/devices/deleted`, which shows `purged_at`), but only once `purged_at` is
+stamped: before that the answer is 409, the device is still being removed. After the
+lift, the next sync re-imports the device as a new, disabled one.
 
 ## Access control
 

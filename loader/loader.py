@@ -1835,6 +1835,91 @@ def reconcile_disabled(km):
     return pos >= cap
 
 
+# Markers whose purge this run has started (logged once per device, not per tick).
+# A loader restart re-logs "started" for a purge already under way; the rows purged
+# so far are unaffected (the purge itself is driven by purged_at, never by this set).
+_deleted_purge_started: set = set()
+
+
+def reconcile_deleted(km):
+    """DELETED = purge the rows of the devices the admin deleted. The webservice's
+    deleteDevice writes a km_deleted_devices marker (purged_at NULL) in one short
+    transaction; this walks each such marker and deletes the device's km_positions and
+    km_pruned rows in capped ctid batches — the reconcile_disabled shape and cap, per
+    device keyed on the (server_id, deviceid, ...) indexes, one commit per tick, so a
+    tens-of-millions-of-rows device spreads over ticks instead of stalling one. Once
+    both tables are empty for a device (the emptiness predicate guards the statements),
+    its km_loader_state and km_pruner_state rows go and purged_at is stamped: undo
+    waits for that stamp, the list endpoint shows it. h3 is NOT touched here: deleting
+    the km_devices row took the device out of the ingestor's desired set
+    (h3_enabled AND NOT disabled), so the ingestor's reconcile_dropped frees its cursor
+    and queues the remake of the device-blind aggregates. Logs once per device when
+    its purge starts and when it ends. Returns True while work remains (busy)."""
+    cap = 500000
+    pending = 0  # markers this tick did not finish
+    with km.cursor() as cur:
+        # The webservice creates the marker table (ensureSchema); a loader that starts
+        # first, or runs beside an older webservice, has nothing to purge yet.
+        cur.execute("SELECT to_regclass('km_deleted_devices') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            return False
+        cur.execute(
+            "SELECT server_id, device_id FROM km_deleted_devices"
+            " WHERE purged_at IS NULL ORDER BY server_id, device_id"
+        )
+        markers = cur.fetchall()
+        used = 0
+        # The emptiness predicate: both big tables gone for the device. It guards the
+        # cursor drops and the stamp, so they fire on the tick that empties the last
+        # row even if an earlier tick already drained part of the device.
+        gone = (
+            "NOT EXISTS (SELECT 1 FROM km_positions p WHERE p.server_id = %s AND p.deviceid = %s)"
+            " AND NOT EXISTS (SELECT 1 FROM km_pruned p WHERE p.server_id = %s AND p.deviceid = %s)"
+        )
+        for server_id, device_id in markers:
+            if used >= cap:
+                pending += 1
+                continue
+            key = (server_id, device_id)
+            gone_args = (server_id, device_id, server_id, device_id)  # the 4 placeholders of `gone`
+            if key not in _deleted_purge_started:
+                _deleted_purge_started.add(key)
+                log.info(f"reconcile_deleted: server={server_id} dev={device_id} purge started")
+            cur.execute(
+                """DELETE FROM km_positions WHERE ctid IN (
+                     SELECT ctid FROM km_positions
+                     WHERE server_id = %s AND deviceid = %s
+                     LIMIT %s)""",
+                (server_id, device_id, cap - used),
+            )
+            used += cur.rowcount
+            cur.execute(
+                """DELETE FROM km_pruned WHERE ctid IN (
+                     SELECT ctid FROM km_pruned
+                     WHERE server_id = %s AND deviceid = %s
+                     LIMIT %s)""",
+                (server_id, device_id, cap - used),
+            )
+            used += cur.rowcount
+            for table in ("km_loader_state", "km_pruner_state"):
+                cur.execute(
+                    f"DELETE FROM {table} WHERE server_id = %s AND deviceid = %s AND {gone}",
+                    (server_id, device_id) + gone_args,
+                )
+            cur.execute(
+                f"""UPDATE km_deleted_devices SET purged_at = now()
+                    WHERE server_id = %s AND device_id = %s AND {gone}""",
+                (server_id, device_id) + gone_args,
+            )
+            if cur.rowcount == 1:
+                _deleted_purge_started.discard(key)
+                log.info(f"reconcile_deleted: server={server_id} dev={device_id} purge finished")
+            else:
+                pending += 1
+    km.commit()
+    return pending > 0
+
+
 # ── jobs (loader.fetch demand path) ────────────────────────────────────────────
 
 
@@ -2130,6 +2215,7 @@ def main():
                 inserted, busy = run_tick(km, now_ts)
                 trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
                 purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
+                purging = reconcile_deleted(km) or purging  # DELETED = purge marked devices' rows
                 if settings["retention_enabled"]:
                     retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
                 log.info(
