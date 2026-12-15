@@ -12,9 +12,12 @@
  * over rows marks drives, and all marked drives are drawn and framed together.
  *
  * The host owns what the query is scoped to: the time range (setRange) and,
- * through the `selectedDevices` store, the devices. attach() binds a map: the
- * click that sets the spot or picks a drawn drive, and the moveend refinement of
- * the loaders. Nothing is queried or loaded while no map is attached.
+ * through the `selectedDevices` store (the shared DevicePanel selection), the
+ * devices; a burst of selection changes commits once (passesScope). With no
+ * device selected there is no scope and nothing is queried. attach() binds a
+ * map: the click that sets the spot or picks a drawn drive, and the moveend
+ * refinement of the loaders. Nothing is queried or loaded while no map is
+ * attached.
  */
 import { tick, untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
@@ -40,7 +43,8 @@ import {
 import { casingLayer, coreLayer } from '$lib/utils/trackLine';
 import { markerLayer } from '$lib/utils/mapMarker';
 import { deviceCss } from '$lib/utils/deviceColor';
-import { deviceRefKey } from '$lib/deviceRef';
+import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
+import { createScopeDebouncer } from '$lib/components/passes/passesScope';
 import { applySweep, type DriveMarks } from '$lib/utils/driveMarks';
 import { FIT_ZOOM, fetchTrackWindow } from '$lib/utils/tripReplayApi';
 import { LodTrackLoader } from '$lib/utils/follow/trackLod';
@@ -96,7 +100,6 @@ export interface PassesOptions {
 export class PassesController {
 	// ── Query inputs ──────────────────────────────────────────────────────────
 	radius = $state(15);
-	allDevices = $state(false);
 	spot = $state<{ lng: number; lat: number } | null>(null);
 	range = $state({ from: new Date(), to: new Date() });
 
@@ -118,6 +121,10 @@ export class PassesController {
 
 	#opts: PassesOptions;
 	#devices = fromStore(selectedDevices);
+	// The query's device scope: the shared selection as a `device_ids` CSV,
+	// committed after a burst of selection changes quiets (see passesScope).
+	#scope = $state(encodeDeviceRefs(this.#devices.current));
+	#scopePush = createScopeDebouncer((ids) => (this.#scope = ids));
 	#path = fromStore(pointRoutePath);
 	#stats = fromStore(pointRouteStats);
 	#loadingRoute = fromStore(pointRouteLoading);
@@ -128,6 +135,7 @@ export class PassesController {
 	constructor(opts: PassesOptions) {
 		this.#opts = opts;
 		this.#stop = $effect.root(() => {
+			$effect(() => this.#scopePush.push(this.#devices.current));
 			$effect(() => this.#requery());
 			$effect(() => this.#syncLoaders());
 			$effect(() => this.#frameMarks());
@@ -149,9 +157,9 @@ export class PassesController {
 		`Device ${r.deviceId}`;
 	colorOf = (r: Row) => deviceCss(r);
 
-	/** No scope to search in: nothing selected and "all devices" off. */
+	/** No scope to search in: the shared selection is empty. */
 	get noScope(): boolean {
-		return !this.allDevices && this.#devices.current.length === 0;
+		return this.#scope === '';
 	}
 
 	// One row per drive: passes of the same run resolve to the same one.
@@ -189,8 +197,9 @@ export class PassesController {
 			limit: String(PAGE),
 			offset: String(offset)
 		});
-		// No device_ids = everything the viewer may see (authorizeDevices).
-		if (!this.allDevices) q.set('device_ids', this.#devices.current.map(deviceRefKey).join(','));
+		// Always scoped to the shared selection; an empty selection is noScope, and
+		// the query does not run.
+		q.set('device_ids', this.#scope);
 		return fetch(`/api/passes?${q}`, { cache: 'no-store', signal });
 	}
 
@@ -622,6 +631,7 @@ export class PassesController {
 	/** Stops the effects and everything in flight (the host page going). */
 	destroy(): void {
 		this.#stop();
+		this.#scopePush.cancel();
 		this.#more?.abort();
 		this.#refineScheduler.cancel();
 		this.#dropLoaders();
