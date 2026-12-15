@@ -497,6 +497,18 @@ export class ViewportManager {
 	private lastCovered: number | null = null;
 
 	/**
+	 * The view the running panel transition started from: the camera before the
+	 * first toggle, the covered width it belonged to, and the user-move count at
+	 * that moment. A toggle that arrives while the transition still runs is
+	 * measured against this start, not against the half-way live camera, so an
+	 * even number of toggles lands back on the original view. It retires when the
+	 * transition ends or is cancelled, and a real gesture since the capture
+	 * (userMoves moved on) retires it too — the next toggle then measures the
+	 * live camera again, yielding to the gesture as it always did.
+	 */
+	private coveredBase: { camera: CameraOptions; covered: number; userMoves: number } | null = null;
+
+	/**
 	 * Records the covered width and leaves the camera: for the panel state a page
 	 * arrives with, and for one that changes with the layout, not at the user's hand.
 	 */
@@ -504,42 +516,88 @@ export class ViewportManager {
 		this.lastCovered = this.coveredLeft();
 	}
 
+	/** The map's current camera as jumpTo options. */
+	private cameraOptions(): CameraOptions {
+		return {
+			center: this.map.getCenter(),
+			zoom: this.map.getZoom(),
+			bearing: this.map.getBearing(),
+			pitch: this.map.getPitch()
+		};
+	}
+
+	/**
+	 * The view the canvas asks for when the panel-covered width goes from
+	 * `fromCovered` to `toCovered`, computed against the camera the map reads
+	 * right now: the part of the canvas beside the panel is the map's surface,
+	 * what it showed before is shown in what is free now, so zoom and centre move
+	 * together. The point at the middle of the free part stays at its middle; the
+	 * canvas centre after the change is where, today, the screen x below lies.
+	 * Null when too little of the map is left to scale by.
+	 */
+	private coveredView(fromCovered: number, toCovered: number): Partial<ViewState> | null {
+		const canvas = this.map.getCanvas();
+		const w = canvas.clientWidth;
+		const h = canvas.clientHeight;
+		const freeBefore = w - fromCovered;
+		const freeNow = w - toCovered;
+		// Too little left of the map to scale by.
+		if (freeBefore < 50 || freeNow < 50) return null;
+		const scale = freeNow / freeBefore;
+		const middle = fromCovered + freeBefore / 2;
+		const x = middle + (w / 2 - (toCovered - fromCovered) / 2 - middle) / scale;
+		const centre = this.map.unproject([x, h / 2]);
+		return {
+			longitude: centre.lng,
+			latitude: centre.lat,
+			zoom: this.map.getZoom() + Math.log2(scale)
+		};
+	}
+
 	/**
 	 * To be called when the user opens or closes the panel over the map's left.
 	 * The part of the canvas beside the panel is the map's surface: what it showed
 	 * before is shown in what is free now, so zoom and centre move together.
 	 * Nothing that was in view goes under an opening panel, and closing it gives
-	 * the earlier view back. A camera that is followed, held or already moving
-	 * is left alone.
+	 * the earlier view back.
+	 *
+	 * A toggle that arrives while a panel transition is still running is measured
+	 * against the camera that transition started from, not against the half-way
+	 * live camera (which would repeat the same move from a new position): the
+	 * start view is restored onto the map for the measurement, the live camera is
+	 * put back, and the new move eases from there to the view the new covered
+	 * width asks for from that start. An even number of toggles therefore always
+	 * lands back on the original view, however fast they come.
+	 *
+	 * A camera that is followed or held is left alone, as is one a gesture has
+	 * taken since the start view was captured.
 	 */
 	public coveredChanged(): void {
 		const now = this.coveredLeft();
 		const prev = this.lastCovered;
 		this.lastCovered = now;
+		// The width did not change: nothing to measure, whoever the camera belongs to.
 		if (prev === null || prev === now) return;
+		const base = this.coveredBase;
+		if (base && base.userMoves === this.userMoves && !this.followActive && !this.pointerDown) {
+			const live = this.cameraOptions();
+			this.map.jumpTo(base.camera);
+			const view = this.coveredView(base.covered, now);
+			this.map.jumpTo(live);
+			if (!view) return;
+			this.goTo(view, ViewportPriority.URL_SYNC);
+			// The retargeted transition starts from the same view; when it ends,
+			// the start view retires with it.
+			this.coveredBase = base;
+			return;
+		}
 		if (this.followActive || this.pointerDown || this.map.isMoving()) return;
-		const canvas = this.map.getCanvas();
-		const w = canvas.clientWidth;
-		const h = canvas.clientHeight;
-		const freeBefore = w - prev;
-		const freeNow = w - now;
-		// Too little left of the map to scale by.
-		if (freeBefore < 50 || freeNow < 50) return;
-		const scale = freeNow / freeBefore;
-		// The point at the middle of the free part stays at its middle. The canvas
-		// centre after the change is where, today, the screen x below lies.
-		const middle = prev + freeBefore / 2;
-		const x = middle + (w / 2 - (now - prev) / 2 - middle) / scale;
-		const centre = this.map.unproject([x, h / 2]);
+		const view = this.coveredView(prev, now);
+		if (!view) return;
+		const start = { camera: this.cameraOptions(), covered: prev, userMoves: this.userMoves };
 		this.cancelCurrentTransition();
-		this.goTo(
-			{
-				longitude: centre.lng,
-				latitude: centre.lat,
-				zoom: this.map.getZoom() + Math.log2(scale)
-			},
-			ViewportPriority.URL_SYNC
-		);
+		this.goTo(view, ViewportPriority.URL_SYNC);
+		this.coveredBase = start;
 	}
 
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
@@ -628,6 +686,9 @@ export class ViewportManager {
 			this.isTransitioning = false;
 			this.currentPriority = null;
 			this.isUpdatingFromManager = false;
+			// The panel transition this camera belongs to is over: the next toggle
+			// measures the settled camera, not a start view from before.
+			this.coveredBase = null;
 
 			if (this.followActive) {
 				this.state = ViewportState.FOLLOWING;
@@ -680,6 +741,9 @@ export class ViewportManager {
 	 * detaching our bookkeeping is all that's needed.
 	 */
 	private cancelCurrentTransition(stopCamera = true): void {
+		// Whatever transition is running is over; a start view captured for one
+		// does not survive it (coveredChanged assigns a fresh one after moving).
+		this.coveredBase = null;
 		if (this.transitionTimeout) {
 			clearTimeout(this.transitionTimeout);
 			this.transitionTimeout = null;

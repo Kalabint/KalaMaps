@@ -69,6 +69,60 @@ class MockMap {
 	}
 }
 
+// A fake map with a camera the test can place anywhere, and a projection consistent
+// with it: unproject reads the current camera, as the real map does, so a view the
+// manager targets from one camera lands back exactly on it. 1 px = 0.001 deg at
+// zoom 10, canvas 400 x 300.
+class CameraMap {
+	private cam = { lng: 0, lat: 0, zoom: 10 };
+	private listeners: { [event: string]: (() => void)[] } = {};
+	moving = false;
+	flyTo = vi.fn((_options: { center: number[]; zoom: number }) => {
+		this.moving = true;
+	});
+	jumpTo = vi.fn((o: { center: { lng: number; lat: number } | number[]; zoom?: number }) => {
+		const c = Array.isArray(o.center) ? { lng: o.center[0], lat: o.center[1] } : o.center;
+		this.cam = { lng: c.lng, lat: c.lat, zoom: o.zoom ?? this.cam.zoom };
+		this.emit('moveend'); // a real jumpTo fires moveend
+	});
+	stop = vi.fn(() => {
+		this.moving = false;
+	});
+	getCenter = vi.fn(() => ({ lng: this.cam.lng, lat: this.cam.lat }));
+	getZoom = vi.fn(() => this.cam.zoom);
+	getPitch = vi.fn(() => 0);
+	getBearing = vi.fn(() => 0);
+	redraw = vi.fn();
+	scrollZoom = { isActive: vi.fn(() => false) };
+	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
+	isMoving = vi.fn(() => this.moving);
+	unproject = vi.fn(([x, y]: [number, number]) => {
+		const k = 0.001 * 2 ** (10 - this.cam.zoom);
+		return { lng: this.cam.lng + (x - 200) * k, lat: this.cam.lat - (y - 150) * k };
+	});
+	/** Places the camera, as an in-flight animation would carry it. */
+	setCamera(lng: number, lat: number, zoom: number): void {
+		this.cam = { lng, lat, zoom };
+	}
+
+	on(event: string, handler: () => void) {
+		if (!this.listeners[event]) this.listeners[event] = [];
+		this.listeners[event].push(handler);
+	}
+
+	off(event: string, handler: () => void) {
+		if (this.listeners[event]) {
+			this.listeners[event] = this.listeners[event].filter((h) => h !== handler);
+		}
+	}
+
+	emit(event: string) {
+		if (this.listeners[event]) {
+			this.listeners[event].forEach((handler) => handler());
+		}
+	}
+}
+
 describe('ViewportManager Priority System', () => {
 	let mockMap: MockMap;
 	let viewportManager: ViewportManager;
@@ -333,18 +387,6 @@ describe('ViewportManager Priority System', () => {
 			expect(last().center[1]).toBeCloseTo(-150 * 0.001, 9);
 		});
 
-		it('gives the earlier view back when the panel closes', () => {
-			still();
-			viewportManager.coveredLeft = () => 100;
-			viewportManager.coveredChanged();
-			viewportManager.coveredLeft = () => 0;
-			viewportManager.coveredChanged();
-			// 300 px free become 400: scale 4/3 about the old free middle (x 250),
-			// which lands at x 200: the canvas centre is what lay at x 250.
-			expect(last().zoom).toBeCloseTo(10 + Math.log2(4 / 3), 6);
-			expect(last().center[0]).toBeCloseTo(250 * 0.001, 9);
-		});
-
 		it('a noted width moves nothing, and is what the next change starts from', () => {
 			still();
 			viewportManager.coveredLeft = () => 100;
@@ -365,6 +407,94 @@ describe('ViewportManager Priority System', () => {
 			still();
 			viewportManager.coveredChanged();
 			expect(mockMap.flyTo).not.toHaveBeenCalled();
+		});
+	});
+
+	// Toggles that arrive while the panel transition still runs are measured against
+	// the camera it started from, so an even number of them lands back on the
+	// original view however fast they come.
+	describe('coveredChanged while a transition runs', () => {
+		let map: CameraMap;
+		let vm: ViewportManager;
+		const lastFly = () => map.flyTo.mock.calls.at(-1)![0];
+		const toggle = (covered: number) => {
+			vm.coveredLeft = () => covered;
+			vm.coveredChanged();
+		};
+
+		beforeEach(() => {
+			map = new CameraMap();
+			vm = new ViewportManager(map as unknown as Map, {
+				longitude: 0,
+				latitude: 0,
+				zoom: 10,
+				pitch: 0,
+				bearing: 0
+			});
+			vm.coveredLeft = () => 0;
+			vm.coveredNoted();
+		});
+
+		it('two fast toggles return to the start view', () => {
+			toggle(100);
+			expect(lastFly().zoom).toBeCloseTo(10 + Math.log2(0.75), 9);
+			// Half-way through that animation the panel toggles back.
+			map.setCamera(-0.05, 0.01, 9.8);
+			toggle(0);
+			expect(map.flyTo).toHaveBeenCalledTimes(2);
+			// The second move is measured from the start view, not from the half-way
+			// camera: the target is the original view, and the camera eases back from
+			// where the viewer sees it.
+			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			expect(lastFly().center[0]).toBeCloseTo(0, 9);
+			expect(lastFly().center[1]).toBeCloseTo(0, 9);
+			expect(map.getZoom()).toBeCloseTo(9.8, 9);
+		});
+
+		it('four fast toggles do not drift', () => {
+			toggle(100);
+			map.setCamera(-0.05, 0.01, 9.7);
+			toggle(0);
+			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			map.setCamera(0.02, -0.01, 10.4);
+			toggle(100);
+			expect(lastFly().zoom).toBeCloseTo(10 + Math.log2(0.75), 9);
+			expect(lastFly().center[0]).toBeCloseTo(-0.066667, 6);
+			map.setCamera(-0.03, 0.02, 9.9);
+			toggle(0);
+			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			expect(lastFly().center[0]).toBeCloseTo(0, 9);
+			expect(lastFly().center[1]).toBeCloseTo(0, 9);
+			expect(map.flyTo).toHaveBeenCalledTimes(4);
+		});
+
+		it('a slow pair still works: the next toggle measures the settled camera', () => {
+			toggle(100);
+			const opened = lastFly();
+			// The animation lands and settles, ending the transition.
+			map.setCamera(opened.center[0], opened.center[1], opened.zoom);
+			map.moving = false;
+			map.emit('moveend');
+			toggle(0);
+			// No start view to measure against: the settled camera is what moves.
+			expect(map.jumpTo).not.toHaveBeenCalled();
+			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			expect(lastFly().center[0]).toBeCloseTo(0, 9);
+			expect(lastFly().center[1]).toBeCloseTo(0, 9);
+		});
+
+		it('a gesture during the transition retires the start view', () => {
+			toggle(100);
+			map.emit('dragstart');
+			map.emit('dragend');
+			map.moving = false;
+			map.setCamera(0.05, 0.02, 12);
+			toggle(0);
+			// Measured from the camera the gesture left, not from the retired start.
+			expect(map.jumpTo).not.toHaveBeenCalled();
+			expect(lastFly().zoom).toBeCloseTo(12 + Math.log2(4 / 3), 9);
+			expect(lastFly().center[0]).toBeCloseTo(0.0625, 9);
+			expect(lastFly().center[1]).toBeCloseTo(0.02, 9);
 		});
 	});
 
