@@ -1,15 +1,16 @@
 /**
- * Pulse "about you" maths: how much the last 7 days look like the 8 weeks
- * before. Pure functions; the queries live in server/storage/pulseRoutine.ts.
+ * Pulse "about you" maths: how much the chosen range looks like the usual weeks
+ * before it. Pure functions; the queries live in server/storage/pulseRoutine.ts.
  *
  * TIME SHARE. Each logged hour counts 1 and is split over its cells (1/n
  * each). Counting every cell-hour as 1 lets one driving hour (many cells)
  * outweigh a dwell hour ~30:1 and makes a quiet week read as a break in routine.
  * Routine = 1 - JSD(share(W), share(B)), base-2 JSD, so the score is in [0, 1].
  *
- * WINDOWS are rolling instants: W = [now - 7 d, now), B = [now - 63 d, now - 7 d).
- * An hour row's instant is its UTC day + hod; only the time-of-day blocks look at
- * local time.
+ * WINDOWS come from the caller: W = the chosen range (its local days ending
+ * today), B = the 56 days before W. The default is 7 days (W_DAYS); the tiles
+ * follow the page's range. An hour row's instant is its UTC day + hod; only the
+ * time-of-day blocks look at local time.
  */
 
 export const DAY_MS = 86_400_000;
@@ -130,11 +131,15 @@ export interface UsualRange {
 	n: number;
 }
 
-/** Scores of the 8 earlier 7-day windows W_k (k = 1..8), each vs its own 56 days. */
-export function usualRange(rows: HourRow[], now: number): UsualRange | null {
+/**
+ * Scores of the 8 earlier 7-day windows before `anchor` (W_k, k = 1..8), each vs
+ * its own 56 days: the spread a routine score is read against, whatever the
+ * chosen range's length.
+ */
+export function usualRange(rows: HourRow[], anchor: number): UsualRange | null {
 	const scores: number[] = [];
 	for (let k = 1; k <= 8; k++) {
-		const w1 = now - W_DAYS * k * DAY_MS;
+		const w1 = anchor - W_DAYS * k * DAY_MS;
 		const w0 = w1 - W_DAYS * DAY_MS;
 		const s = routineScore(rows, [w0, w1], [w0 - B_DAYS * DAY_MS, w0]).score;
 		if (s !== null) scores.push(s);
@@ -165,12 +170,17 @@ export interface BlockScore extends RoutineScore {
 	possible: number;
 }
 
-/** The routine score per local time-of-day block. `localHour` maps an instant to 0..23. */
+/**
+ * The routine score per local time-of-day block. `localHour` maps an instant to
+ * 0..23; `days` is W's length in days, so `possible` is the hours the block
+ * holds across all of W.
+ */
 export function blockScores(
 	rows: HourRow[],
 	w: [number, number],
 	b: [number, number],
-	localHour: (t: number) => number
+	localHour: (t: number) => number,
+	days = W_DAYS
 ): BlockScore[] {
 	return BLOCKS.map(([from, to]) => {
 		const keep = (r: HourRow) => {
@@ -178,7 +188,7 @@ export function blockScores(
 			return h >= from && h < to;
 		};
 		const s = routineScore(rows, w, b, { minW: MIN_HOURS_BLOCK, minB: 1, keep });
-		return { ...s, from, to, possible: (to - from) * W_DAYS };
+		return { ...s, from, to, possible: (to - from) * days };
 	});
 }
 
@@ -317,25 +327,28 @@ export interface PulseRoutine {
 	places: UsualPlaces | null;
 }
 
-/** Everything the five tiles show, for W = [now - 7 d, now) and B the 56 days before. */
+/**
+ * Everything the five tiles show, for the caller's windows: W = the chosen
+ * range, B = the 56 days before it. Both are half-open instants, [from, to).
+ */
 export function computeRoutine(
 	rows: HourRow[],
 	trips: RoutineTrip[],
-	now: number,
+	w: [number, number],
+	b: [number, number],
 	localHour: (t: number) => number
 ): PulseRoutine {
-	const w0 = now - W_DAYS * DAY_MS;
-	const b0 = w0 - B_DAYS * DAY_MS;
-	const W: [number, number] = [w0, now];
-	const B: [number, number] = [b0, w0];
-	const tw = trips.filter((t) => t.startedAt >= w0 && t.startedAt < now);
-	const tb = trips.filter((t) => t.startedAt >= b0 && t.startedAt < w0);
-	const bs = buildShare(rows, B[0], B[1]);
-	const ws = buildShare(rows, W[0], W[1]);
+	const tw = trips.filter((t) => t.startedAt >= w[0] && t.startedAt < w[1]);
+	const tb = trips.filter((t) => t.startedAt >= b[0] && t.startedAt < w[0]);
+	const bs = buildShare(rows, b[0], b[1]);
+	const ws = buildShare(rows, w[0], w[1]);
 	const thin = baselineThin(bs.hours);
+	// The usual range's 7-day windows sit before the chosen range, whatever its
+	// length; the blocks' `possible` follows the same length.
+	const spanDays = Math.max(1, Math.round((w[1] - w[0]) / DAY_MS));
 	return {
-		routine: { ...routineScore(rows, W, B), range: usualRange(rows, now) },
-		blocks: blockScores(rows, W, B, localHour),
+		routine: { ...routineScore(rows, w, b), range: usualRange(rows, w[0]) },
+		blocks: blockScores(rows, w, b, localHour, spanDays),
 		trips: tripsVsUsual(tw, tb, thin),
 		ends: thin ? null : tripEnds(tw, tb),
 		thin,

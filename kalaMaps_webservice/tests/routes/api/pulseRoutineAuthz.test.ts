@@ -40,7 +40,7 @@ describe('GET /api/pulse/routine authz', () => {
 	it('answers for a granted device', async () => {
 		const res = await call('device=srv:1&tz=UTC', { id: 5, isAdmin: false });
 		expect(res.status).toBe(200);
-		expect(query).toHaveBeenCalledWith('srv', 1, 'UTC');
+		expect(query).toHaveBeenCalledWith('srv', 1, 'UTC', 7);
 	});
 	it('403s an ungranted device without querying', async () => {
 		expect(await status(call('device=srv:2', { id: 5, isAdmin: false }))).toBe(403);
@@ -53,9 +53,27 @@ describe('GET /api/pulse/routine authz', () => {
 	});
 	it('lets an admin read any device', async () => {
 		expect(await status(call('device=srv:2', { id: 1, isAdmin: true }))).toBe(200);
-		expect(query).toHaveBeenCalledWith('srv', 2, expect.any(String));
+		expect(query).toHaveBeenCalledWith('srv', 2, expect.any(String), 7);
 	});
 	it('needs a device', async () => {
 		expect(await status(call('tz=UTC', { id: 1, isAdmin: true }))).toBe(400);
+	});
+});
+
+describe('GET /api/pulse/routine days', () => {
+	const ok = async (qs: string) => {
+		await call(qs, { id: 1, isAdmin: true });
+		return vi.mocked(query).mock.calls.at(-1)?.[3];
+	};
+	it('defaults to the 7-day window when absent', async () => {
+		expect(await ok('device=srv:1&tz=UTC')).toBe(7);
+	});
+	it('passes the requested range through', async () => {
+		expect(await ok('device=srv:1&tz=UTC&days=14')).toBe(14);
+	});
+	it('clamps like /api/pulse: over the cap and unparseable both settle inside it', async () => {
+		expect(await ok('device=srv:1&tz=UTC&days=900')).toBe(31);
+		expect(await ok('device=srv:1&tz=UTC&days=nonsense')).toBe(7);
+		expect(await ok('device=srv:1&tz=UTC&days=-5')).toBe(1);
 	});
 });

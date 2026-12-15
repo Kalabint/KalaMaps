@@ -1,12 +1,21 @@
 /**
  * Queries behind the Pulse "about you" tiles (lib/utils/pulseRoutine.ts has the
  * maths). Two reads: the device's hour rows from km_device_hour_cells (the
- * rollup that makes 119 days affordable; km_pruned would not) and its trips
- * over 63 days from PULSE_TRIPS_SQL, the one definition of a trip.
+ * rollup that makes months affordable; km_pruned would not) and its trips from
+ * PULSE_TRIPS_SQL, the one definition of a trip, over the range plus the 56-day
+ * baseline before it.
  */
 
 import { kmQueryLong } from './kalamapsDb';
-import { PULSE_JIT_ABOVE_COST, PULSE_TRIPS_SQL, SPEED_ACC_M, TRIP_GAP_S } from './pulse';
+import {
+	PULSE_JIT_ABOVE_COST,
+	PULSE_TRIPS_SQL,
+	SPEED_ACC_M,
+	TRIP_GAP_S,
+	pulseWindowBounds,
+	zonedMidnight
+} from './pulse';
+import { shiftDay } from '$lib/utils/pulseWindow';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import {
 	computeRoutine,
@@ -87,17 +96,36 @@ export function localHourFn(timeZone: string): (t: number) => number {
 	return (t) => Number(fmt.format(new Date(t))) % 24;
 }
 
-/** The five tiles for one device, W = [now - 7 d, now). */
+/**
+ * The five tiles for one device. W = `days` local days ending today (the page's
+ * range), B = the 56 days before it; the hour rows reach deep enough for the
+ * usual range's earlier weeks as well.
+ */
 export async function queryPulseRoutine(
 	serverId: string,
 	deviceId: number,
 	timeZone: string,
+	days: number = W_DAYS,
 	now: Date = new Date()
 ): Promise<PulseRoutine> {
-	const t = now.getTime();
+	const bounds = pulseWindowBounds(timeZone, days, now);
+	// Exact local midnights for the labels behind the instants, so B and the
+	// history start land on day boundaries in `timeZone`, not by whole-day
+	// arithmetic across a DST change.
+	const zonedDay = (offset: number): Date =>
+		zonedMidnight(timeZone, shiftDay(timeZone, bounds.firstDay, offset)) ??
+		new Date(bounds.from.getTime() + offset * DAY_MS);
+	const baselineStart = zonedDay(-B_DAYS);
+	const historyStart = zonedDay(-HISTORY_DAYS);
 	const [rows, trips] = await Promise.all([
-		queryRoutineHours(serverId, deviceId, new Date(t - HISTORY_DAYS * DAY_MS), now),
-		queryRoutineTrips(serverId, deviceId, new Date(t - (W_DAYS + B_DAYS) * DAY_MS), now)
+		queryRoutineHours(serverId, deviceId, historyStart, bounds.to),
+		queryRoutineTrips(serverId, deviceId, baselineStart, bounds.to)
 	]);
-	return computeRoutine(rows, trips, t, localHourFn(timeZone));
+	return computeRoutine(
+		rows,
+		trips,
+		[bounds.from.getTime(), bounds.to.getTime()],
+		[baselineStart.getTime(), bounds.from.getTime()],
+		localHourFn(timeZone)
+	);
 }

@@ -4,7 +4,7 @@
 	export const widget: PulseWidgetDef = {
 		id: 'explored',
 		title: 'Explored',
-		description: 'New map cells this week against the week before.',
+		description: 'New map cells in the chosen range against the equally long window before.',
 		needs: ['detail', 'cellDiscovery'],
 		defaultOn: true,
 		order: 80
@@ -13,6 +13,7 @@
 
 <script lang="ts">
 	import '../widgets.css';
+	import { rangeLabel } from '../helpers';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
@@ -23,19 +24,19 @@
 {#if cd}
 	<section class="card explore">
 		<div class="card-head">
-			<h3>explored · 7 d</h3>
+			<h3>explored · {rangeLabel(ctx.range)}</h3>
 			<span class="muted">{cd.totalEver.toLocaleString()} cells ever</span>
 		</div>
 		<div class="explore-row">
-			<b>{cd.newThisWeek}</b>
+			<b>{cd.newRange}</b>
 			<span>new cells</span>
 			<span
 				class="cmp"
-				class:up={cd.newThisWeek > cd.newLastWeek}
-				class:down={cd.newThisWeek < cd.newLastWeek}
+				class:up={cd.newRange > cd.prevRange}
+				class:down={cd.newRange < cd.prevRange}
 			>
-				{cd.newThisWeek > cd.newLastWeek ? '▲' : cd.newThisWeek < cd.newLastWeek ? '▼' : '='}
-				{cd.newLastWeek} the week before
+				{cd.newRange > cd.prevRange ? '▲' : cd.newRange < cd.prevRange ? '▼' : '='}
+				{cd.prevRange} the {rangeLabel(ctx.range)} before
 			</span>
 		</div>
 	</section>

@@ -16,6 +16,7 @@ import {
 	zonedMidnight,
 	pulseDayLabels,
 	queryPulseCellDiscovery,
+	pulseWindowBounds,
 	queryPulseDays,
 	queryPulseTrips,
 	queryPulseSeries,
@@ -217,11 +218,45 @@ describe('pulse SQL parameter numbering', () => {
 	});
 });
 
+describe('pulseWindowBounds', () => {
+	it('covers exactly `days` local days ending today, both bounds local midnights', () => {
+		// Midday UTC 2026-09-26 is afternoon in Zurich (UTC+2 in summer).
+		const b = pulseWindowBounds(ZRH, 7, new Date('2026-09-26T12:00:00Z'));
+		expect(b.today).toBe('2026-09-26');
+		expect(b.firstDay).toBe('2026-09-20');
+		expect(isoDate(ZRH, b.from)).toBe('2026-09-20');
+		expect(isoDate(ZRH, b.to)).toBe('2026-09-27'); // exclusive: today whole
+		expect(pulseDayLabels(ZRH, b.from, b.to)).toEqual([
+			'2026-09-20',
+			'2026-09-21',
+			'2026-09-22',
+			'2026-09-23',
+			'2026-09-24',
+			'2026-09-25',
+			'2026-09-26'
+		]);
+	});
+	it('keeps every label across a DST transition the window spans', () => {
+		// Zurich springs forward 2026-03-29, inside the 7 days ending 2026-03-30.
+		const b = pulseWindowBounds(ZRH, 7, new Date('2026-03-30T10:00:00Z'));
+		const labels = pulseDayLabels(ZRH, b.from, b.to);
+		expect(labels[0]).toBe('2026-03-24');
+		expect(labels[labels.length - 1]).toBe('2026-03-30');
+		expect(labels).toHaveLength(7);
+	});
+	it('cuts the day where the zone says, not where UTC does', () => {
+		// Kathmandu is UTC+05:45: 18:20Z is already 2026-09-27 local.
+		const b = pulseWindowBounds(KATH, 7, new Date('2026-09-26T18:20:00Z'));
+		expect(b.today).toBe('2026-09-27');
+		expect(isoDate(KATH, b.from)).toBe('2026-09-21');
+	});
+});
+
 describe('queryPulseCellDiscovery', () => {
 	beforeEach(() => {
 		kmQueryLongMock.mockReset();
 		kmQueryLongMock.mockResolvedValue({
-			rows: [{ new_today: '3', new_this_week: '12', new_last_week: '9', total_ever: '406' }],
+			rows: [{ new_today: '3', new_range: '12', prev_range: '9', total_ever: '406' }],
 			rowCount: 1
 		} as never);
 	});
@@ -233,24 +268,32 @@ describe('queryPulseCellDiscovery', () => {
 		expect(params?.[1]).toBe(30);
 	});
 
-	it('derives the week and prior-week boundaries as 7-day windows ending on today', async () => {
-		// 2026-09-26 minus 6 days = 2026-09-20 (this week), minus 7 more = 2026-09-13.
+	it('derives the range and prior-range boundaries as equal-length windows ending on today', async () => {
+		// Default 7: 2026-09-26 minus 6 days = 2026-09-20 (the range), minus 7 more = 2026-09-13.
 		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
 		const [, params] = kmQueryLongMock.mock.calls[0];
 		expect(params?.[2]).toBe('2026-09-26'); // today
-		expect(params?.[3]).toBe('2026-09-20'); // week start
-		expect(params?.[4]).toBe('2026-09-13'); // prior week start
+		expect(params?.[3]).toBe('2026-09-20'); // range start
+		expect(params?.[4]).toBe('2026-09-13'); // prior range start
+	});
+
+	it('walks the prior window back by the chosen length, not a fixed 7', async () => {
+		// 14 days ending 2026-09-26: start 2026-09-13, and 14 more days before that = 2026-08-30.
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26', 14);
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[3]).toBe('2026-09-13');
+		expect(params?.[4]).toBe('2026-08-30');
 	});
 
 	it('maps the row through to the typed result, coercing string counts', async () => {
 		const r = await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
-		expect(r).toEqual({ newToday: 3, newThisWeek: 12, newLastWeek: 9, totalEver: 406 });
+		expect(r).toEqual({ newToday: 3, newRange: 12, prevRange: 9, totalEver: 406 });
 	});
 
 	it('defaults to zero when the device has no rows at all', async () => {
 		kmQueryLongMock.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
 		const r = await queryPulseCellDiscovery('cf008b929030', 999, 'Europe/Zurich', '2026-09-26');
-		expect(r).toEqual({ newToday: 0, newThisWeek: 0, newLastWeek: 0, totalEver: 0 });
+		expect(r).toEqual({ newToday: 0, newRange: 0, prevRange: 0, totalEver: 0 });
 	});
 });
 

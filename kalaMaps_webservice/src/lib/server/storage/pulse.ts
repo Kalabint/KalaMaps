@@ -484,10 +484,10 @@ export async function queryPulseSpeedBands(
 export interface PulseCellDiscovery {
 	/** Distinct cells first logged on `day` (today, in the caller's zone). */
 	newToday: number;
-	/** Distinct cells first logged in [weekStart, day]. */
-	newThisWeek: number;
-	/** The same count for the PRIOR 7-day window — the gamify comparison. */
-	newLastWeek: number;
+	/** Distinct cells first logged in the chosen range, [rangeStart, day]. */
+	newRange: number;
+	/** The same count for the equally long window just before the range. */
+	prevRange: number;
 	/** Distinct cells ever logged for this device, as of the end of `day`. */
 	totalEver: number;
 }
@@ -514,14 +514,17 @@ export async function queryPulseCellDiscovery(
 	serverId: string,
 	deviceId: number,
 	timeZone: string,
-	today: string
+	today: string,
+	days = 7
 ): Promise<PulseCellDiscovery> {
-	const weekStart = zonedMidnight(timeZone, today) ? shiftDay(timeZone, today, -6) : today;
-	const prevWeekStart = shiftDay(timeZone, weekStart, -7);
+	const rangeStart = zonedMidnight(timeZone, today)
+		? shiftDay(timeZone, today, -(days - 1))
+		: today;
+	const prevStart = shiftDay(timeZone, rangeStart, -days);
 	const r = await kmQueryLong<{
 		new_today: string;
-		new_this_week: string;
-		new_last_week: string;
+		new_range: string;
+		prev_range: string;
 		total_ever: string;
 	}>(
 		// One pass: each cell's first day. NOT IN against the history list is
@@ -535,17 +538,17 @@ export async function queryPulseCellDiscovery(
 			GROUP BY c
 		)
 		SELECT count(*) FILTER (WHERE first_day = $3::date) AS new_today,
-		       count(*) FILTER (WHERE first_day >= $4::date) AS new_this_week,
-		       count(*) FILTER (WHERE first_day >= $5::date AND first_day < $4::date) AS new_last_week,
+		       count(*) FILTER (WHERE first_day >= $4::date) AS new_range,
+		       count(*) FILTER (WHERE first_day >= $5::date AND first_day < $4::date) AS prev_range,
 		       count(*) AS total_ever
 		FROM first_seen`,
-		[serverId, deviceId, today, weekStart, prevWeekStart]
+		[serverId, deviceId, today, rangeStart, prevStart]
 	);
 	const row = r.rows[0];
 	return {
 		newToday: Number(row?.new_today ?? 0),
-		newThisWeek: Number(row?.new_this_week ?? 0),
-		newLastWeek: Number(row?.new_last_week ?? 0),
+		newRange: Number(row?.new_range ?? 0),
+		prevRange: Number(row?.prev_range ?? 0),
 		totalEver: Number(row?.total_ever ?? 0)
 	};
 }
@@ -630,6 +633,31 @@ export function pulseDayLabels(timeZone: string, from: Date, to: Date): string[]
 		cursor = zonedMidnight(timeZone, next);
 	}
 	return labels;
+}
+
+/**
+ * The window behind a `days` request, shared by /api/pulse and /api/pulse/routine
+ * so both cut the same days: `days` LOCAL days ending today, both bounds local
+ * midnights (today whole). Neither bound is a "now" instant; passing the "now"
+ * instant instead would make the last day partial and drop today from the label
+ * walk.
+ */
+export function pulseWindowBounds(
+	timeZone: string,
+	days: number,
+	now: Date = new Date()
+): { from: Date; to: Date; today: string; firstDay: string } {
+	const today = isoDate(timeZone, now);
+	const firstDay = shiftDay(timeZone, today, -(days - 1));
+	return {
+		from: zonedMidnight(timeZone, firstDay) ?? new Date(now.getTime() - days * 86_400_000),
+		// Upper bound is the END of today, not its start: today's data must be in.
+		to:
+			zonedMidnight(timeZone, nextLocalDay(timeZone, today)) ??
+			new Date(now.getTime() + 86_400_000),
+		today,
+		firstDay
+	};
 }
 
 export { nextLocalDay };

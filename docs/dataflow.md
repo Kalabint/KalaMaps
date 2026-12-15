@@ -325,27 +325,27 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 - `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. Start and end are the first and last fix that is not a dwell bead. `distanceM` leaves out the chord from the previous run's last fix into the trip (it spans the silence that opened the run), so the trips of a day sum to less than `byDay.distanceM`. `maxKmh` ignores fixes with accuracy over 20 m.
 - `series`: `[[bucket start epoch ms, metres]]`, 5-minute buckets keyed on the segment's first fix; empty buckets are absent.
 - `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band. `null` when not in `parts`.
-- `cellDiscovery`: `{newToday, newThisWeek, newLastWeek, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The week is today and the six days before it. `null` when not in `parts`.
+- `cellDiscovery`: `{newToday, newRange, prevRange, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The period follows `days`: today back to (today − (`days` − 1)), compared against the equally long window just before it. `null` when not in `parts`.
 - `tail`: `[[epoch ms, lon, lat, km/h]]`, the stretch the pruner has not reached: the device's last `km_pruned` row followed by every non-spike `km_positions` row after it. Empty when that last pruned row is older than 2 h (`TAIL_MAX_H`).
 
 **Gotcha, day labels:** `day` is `((fixtime AT TIME ZONE 'UTC') AT TIME ZONE tz)::date`: `fixtime` is naive UTC, so it is first marked as UTC, then shown in `tz`. `km_device_hour_cells.day` is a UTC date and is compared against the local `today` label, so `newToday` covers a UTC day around local midnight.
 
 ### Pulse routine
 
-**Path:** `GET /api/pulse/routine?device=&tz=&server=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request, sent only while a shown widget needs `routine`: the 63-day trip query must not hold up `/api/pulse`.
+**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
 
 **Auth:** same scope rule as `/api/pulse`. `device` is required (400); outside the scope, or an empty scope, → 403 (not the empty 200 of `/api/pulse`). A query error → 500.
 
-**Windows:** rolling instants, not calendar weeks: W = the last 7 days, B = the 56 days before. `tz` only places the hour rows in the four local time-of-day blocks.
+**Windows:** W = the chosen range, `days` local days ending today (both bounds local midnights, as on `/api/pulse`); B = the 56 days before the range starts. `tz` only places the hour rows in the four local time-of-day blocks.
 
-**Reads:** `km_device_hour_cells` rows with at least one cell over the last 119 days (the usual range scores 8 earlier weeks against their own 56 days), and the `/api/pulse` trip query over `km_pruned` for the last 63 days. A device without H3 statistics has no hour rows, so its scores read thin while its trips still count. The maths is `src/lib/utils/pulseRoutine.ts`.
+**Reads:** `km_device_hour_cells` rows with at least one cell reaching 119 days back from the range start (the usual range scores the 8 earlier 7-day weeks against their own 56 days), and the `/api/pulse` trip query over `km_pruned` across the range plus the 56 days before it. A device without H3 statistics has no hour rows, so its scores read thin while its trips still count. The maths is `src/lib/utils/pulseRoutine.ts`.
 
 **Response:** `{routine, blocks, trips, ends, thin, places}`.
 
 | Field | Meaning |
 |-------|---------|
 | `routine` | `{score, hoursW, hoursB, usualHours, range}`. `score` = 1 − base-2 Jensen-Shannon divergence between W's and B's time share over res-9 cells, 0..1. Each logged hour counts 1, split evenly over its cells, so a driving hour does not outweigh a home hour. Null when W has under 10 logged hours or under half the usual weekly hours, or B has under 80. `range` = `{min, median, max, n}` of the same score for the 8 earlier weeks, null when none scored |
-| `blocks` | The score per local block 0–6, 6–12, 12–18, 18–24, with `possible` = block hours × 7. Its own thin rule: in the block W ≥ 5 h and ≥ half the block's usual weekly hours, B ≥ 1 h; the 80 h baseline rule does not apply |
+| `blocks` | The score per local block 0–6, 6–12, 12–18, 18–24, with `possible` = block hours × the range's days. Its own thin rule: in the block W ≥ 5 h and ≥ half the block's usual weekly hours, B ≥ 1 h; the 80 h baseline rule does not apply |
 | `trips` | `{countW, usualPerWeek, medianKmW, medianKmB, binsW, binsB}`, bins < 1, 1–3, 3–10, 10–30, 30–100, 100+ km; `usualPerWeek` and `binsB` are B ÷ 8 (per week); the B figures are null when `thin` |
 | `ends` | `{known, endsKnown, tripsW, top}`: B's trip starts and ends clustered greedily within 300 m; a place with ≥ 2 is known; `endsKnown` = W trips ending within 300 m of one. Null when `thin` |
 | `thin` | B has under 80 logged hours: no usual to compare against |

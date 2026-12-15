@@ -88,7 +88,7 @@ Once live, the card follows the pointer by a transform and nothing reflows until
 
 The page sends the union of the shown widgets' `needs`:
 
-- `/api/pulse/routine` is requested only while a shown widget needs `routine`.
+- `/api/pulse/routine` is requested only while a shown widget needs `routine`, for the page's chosen range: the tiles follow the range like the rest of the page, and the read is made again only when the range or the device changes.
 - `/api/pulse` gets `parts` (`speedBands`, `cellDiscovery`) for the ones needed; see [Pulse](../dataflow.html). Absent means both on the API, but the page always sends the list, empty when neither is needed.
 - `detail` (trips, series, tail) is always loaded: it carries the chart's data and the live extension. Naming it in `needs` documents the dependency; it does not gate a query.
 - Removing a widget never reloads. Adding one whose part the last detail load did not ask for reloads the detail once. The parts attempted are recorded when a load starts, so a failed load does not retry by itself; the error stays until the device, range or wanted parts change.

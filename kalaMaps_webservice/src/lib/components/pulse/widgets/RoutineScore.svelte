@@ -4,7 +4,7 @@
 	export const widget: PulseWidgetDef = {
 		id: 'routine-score',
 		title: 'Routine',
-		description: 'How much of the last 7 days was logged against the usual share.',
+		description: 'How much of the chosen range was logged against the usual share.',
 		needs: ['routine'],
 		defaultOn: true,
 		order: 90
@@ -13,7 +13,7 @@
 
 <script lang="ts">
 	import '../widgets.css';
-	import { pct } from '../helpers';
+	import { pct, rangeLabel } from '../helpers';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
@@ -23,7 +23,7 @@
 	{@const rt = ctx.routine}
 	<section class="card">
 		<div class="card-head">
-			<h3>routine · 7 d</h3>
+			<h3>routine · {rangeLabel(ctx.range)}</h3>
 			<span class="muted">{rt.routine.hoursW} h logged</span>
 		</div>
 		<div class="explore-row">

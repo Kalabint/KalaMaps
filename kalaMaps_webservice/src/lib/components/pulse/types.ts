@@ -53,8 +53,10 @@ export interface Detail {
 	/** null when not asked for (`parts`) or when that query failed. */
 	cellDiscovery: {
 		newToday: number;
-		newThisWeek: number;
-		newLastWeek: number;
+		/** Cells first logged in the chosen range. */
+		newRange: number;
+		/** The equally long window just before the range. */
+		prevRange: number;
 		totalEver: number;
 	} | null;
 }

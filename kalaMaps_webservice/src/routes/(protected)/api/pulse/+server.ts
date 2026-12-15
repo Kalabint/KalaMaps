@@ -10,16 +10,9 @@ import {
 	queryPulseCellDiscovery,
 	queryPulseSpeedBands,
 	pulseDayLabels,
-	zonedMidnight,
-	isoDate
+	pulseWindowBounds
 } from '$lib/server/storage/pulse';
-import {
-	clampDays,
-	groupByDeviceKey,
-	shiftDay,
-	nextLocalDay,
-	sanitiseZone
-} from '$lib/utils/pulseWindow';
+import { clampDays, groupByDeviceKey, sanitiseZone } from '$lib/utils/pulseWindow';
 
 const DETAIL_PARTS = ['speedBands', 'cellDiscovery'] as const;
 
@@ -69,18 +62,9 @@ export async function GET(event: RequestEvent) {
 	}
 
 	const days = clampDays(url.searchParams.get('days'));
-	const now = new Date();
-	// The window covers `days` LOCAL days ending today. Both bounds are local
-	// midnights, so the label walk spans exactly `days` entries: passing the
-	// "now" instant instead would make the last day partial and (as measured)
-	// emit days-1 labels while dropping today entirely.
-	const todayLabel = isoDate(timeZone, now);
-	const firstDay = shiftDay(timeZone, todayLabel, -(days - 1));
-	const from = zonedMidnight(timeZone, firstDay) ?? new Date(now.getTime() - days * 86400_000);
-	// Upper bound is the END of today, not its start: today's data must be in.
-	const to =
-		zonedMidnight(timeZone, nextLocalDay(timeZone, todayLabel)) ??
-		new Date(now.getTime() + 86_400_000);
+	// The window covers `days` LOCAL days ending today; pulseWindowBounds is the
+	// one definition of those bounds, shared with /api/pulse/routine.
+	const { from, to, today: todayLabel } = pulseWindowBounds(timeZone, days);
 
 	logger.debug(`API /api/pulse [${reqId}]`, {
 		userId: user!.id,
@@ -121,7 +105,13 @@ export async function GET(event: RequestEvent) {
 				parts.has('cellDiscovery')
 					? part(
 							'cellDiscovery',
-							queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
+							queryPulseCellDiscovery(
+								primary.serverId,
+								primary.deviceId,
+								timeZone,
+								todayLabel,
+								days
+							)
 						)
 					: Promise.resolve(null),
 				part('tail', queryPulseTail(primary.serverId, primary.deviceId))

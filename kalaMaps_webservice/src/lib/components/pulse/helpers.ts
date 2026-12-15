@@ -16,3 +16,6 @@ export function replayHref(device: string, from: number, to: number): string {
 }
 
 export const pct = (x: number): string => `${Math.round(x * 100)}%`;
+
+/** The range as a card label ("7 d"), so the tiles name the range they follow. */
+export const rangeLabel = (range: number): string => `${range} d`;

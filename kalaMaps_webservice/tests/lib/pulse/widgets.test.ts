@@ -27,6 +27,7 @@ import {
 	validateWidgetDefs
 } from '$lib/components/pulse/layout';
 import { WIDGET_DEFS, WIDGETS } from '$lib/components/pulse/registry';
+import { rangeLabel } from '$lib/components/pulse/helpers';
 import type { PulseWidgetDef } from '$lib/components/pulse/types';
 
 const def = (o: Partial<PulseWidgetDef> & { id: string }): PulseWidgetDef => ({
@@ -546,5 +547,12 @@ describe('revealScroll', () => {
 		expect(revealScroll({ top: 760, height: 300 }, { top: -50, bottom: 2000 }, 800)).toBe(
 			'nearest'
 		);
+	});
+});
+
+describe('rangeLabel', () => {
+	it('names the range a tile follows, in the unit the page shows', () => {
+		expect(rangeLabel(7)).toBe('7 d');
+		expect(rangeLabel(30)).toBe('30 d');
 	});
 });
