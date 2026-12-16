@@ -286,6 +286,34 @@
 			? haversineM(place.lat, place.lon, data.places[j].lat, data.places[j].lon) / 1000
 			: null;
 	const header = $derived(data ? placesHeader(data.cells, data.newCells, data.totalEver) : '');
+	// The header's parts, so the new-ground one can be a button.
+	const headerParts = $derived(header ? header.split(' · ') : []);
+
+	/** New ground is usually outside the default frame (place plus top destination). */
+	function fitNew() {
+		if (!map || !data?.newCells.length) return;
+		selKey = null;
+		let w = 180,
+			s = 90,
+			e = -180,
+			n = -90;
+		for (const id of data.newCells) {
+			for (const [lon, lat] of cellToBoundary(id, true)) {
+				w = Math.min(w, lon);
+				e = Math.max(e, lon);
+				s = Math.min(s, lat);
+				n = Math.max(n, lat);
+			}
+		}
+		// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
+		map.fitBounds(
+			[
+				[w, s],
+				[e, n]
+			],
+			{ padding: 30, maxZoom: 15, duration: 0 }
+		);
+	}
 	const label = (i: number) => `place ${i + 1}`;
 
 	// Hour strip: W over B, scaled to the busiest hour.
@@ -311,7 +339,14 @@
 		<p class="hint">No known places yet: a place needs two trip starts or ends.</p>
 	{/if}
 	{#if data}
-		<div class="hdr">{header}</div>
+		<div class="hdr">
+			{#each headerParts as part, i (i)}
+				{#if i > 0}<span>&nbsp;·&nbsp;</span>{/if}
+				{#if data.newCells.length && part.endsWith('new ground')}
+					<button type="button" class="link" onclick={fitNew}>{part}</button>
+				{:else}{part}{/if}
+			{/each}
+		</div>
 		<div class="chart-key">
 			{#if data.cells}<span><i style="background:#3b82f6"></i>usual places</span>{/if}
 			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
@@ -402,6 +437,18 @@
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
+	}
+	.link {
+		padding: 0;
+		background: none;
+		border: 0;
+		border-radius: 0;
+		color: #3b82f6;
+		font: inherit;
+		cursor: pointer;
+	}
+	.link:hover {
+		text-decoration: underline;
 	}
 	.hdr {
 		color: #9e9e9e;
