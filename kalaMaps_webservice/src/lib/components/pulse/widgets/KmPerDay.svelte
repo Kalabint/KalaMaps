@@ -52,6 +52,47 @@
 		return ctx.days.length > 7 ? String(Math.round(m / 1000)) : `${fmtKm(m / 1000)} km`;
 	}
 
+	let barsEl = $state<HTMLDivElement>();
+	/** A touch press on the bars; `on` once it has moved sideways into a drag. */
+	let press: { x: number; y: number; on: boolean } | null = null;
+	let dragged = false;
+
+	/** The day under a viewport x, clamped to the range. */
+	function dayAt(clientX: number): string {
+		const r = barsEl!.getBoundingClientRect();
+		const i = Math.floor(((clientX - r.left) / r.width) * ctx.days.length);
+		return ctx.days[Math.min(ctx.days.length - 1, Math.max(0, i))];
+	}
+
+	// At 30 days a column is ~9 px wide on a phone, too narrow to tap: a finger dragged
+	// sideways along the bars picks the day under it. A vertical swipe still scrolls the
+	// page (touch-action: pan-y) and a tap stays a click.
+	function onDown(e: PointerEvent) {
+		dragged = false;
+		press = e.pointerType === 'mouse' ? null : { x: e.clientX, y: e.clientY, on: false };
+	}
+
+	function onMove(e: PointerEvent) {
+		if (!press) return;
+		if (!press.on) {
+			const dx = Math.abs(e.clientX - press.x);
+			if (dx < 6 || dx < Math.abs(e.clientY - press.y)) return;
+			press.on = dragged = true;
+		}
+		const d = dayAt(e.clientX);
+		if (d !== ctx.day) ctx.selectDay(d);
+	}
+
+	function onEnd() {
+		press = null;
+	}
+
+	/** A click that ends a drag is not a pick; a keyboard click (detail 0) always is. */
+	function pick(e: MouseEvent, d: string) {
+		if (dragged && e.detail > 0) return;
+		ctx.selectDay(d);
+	}
+
 	/** Keep the dense labels inside the card at the first/last columns. */
 	function anchor(i: number): string {
 		if (!dense) return 'mid';
@@ -66,14 +107,24 @@
 		<h3>km per day</h3>
 		<span class="muted">pick a day</span>
 	</div>
-	<div class="bars" style:--n={ctx.days.length}>
+	<div
+		class="bars"
+		role="group"
+		aria-label="Days of the range"
+		style:--n={ctx.days.length}
+		bind:this={barsEl}
+		onpointerdown={onDown}
+		onpointermove={onMove}
+		onpointerup={onEnd}
+		onpointercancel={onEnd}
+	>
 		{#each ctx.days as d, i (d)}
 			{@const m = cells[i]?.distanceM ?? 0}
 			<button
 				class="bar-col"
 				class:sel={d === ctx.day}
 				class:today={d === ctx.todayLabel}
-				onclick={() => ctx.selectDay(d)}
+				onclick={(e) => pick(e, d)}
 				title="{longDay(d)}: {fmtDistance(m)}"
 			>
 				<span class="bar-km"><span class="km-text {anchor(i)}">{kmText(i, m)}</span></span>
@@ -92,6 +143,7 @@
 		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
 		gap: 2px;
 		height: 128px;
+		touch-action: pan-y;
 	}
 	.bar-col {
 		display: flex;
@@ -107,8 +159,10 @@
 		font: inherit;
 		cursor: pointer;
 	}
-	.bar-col:hover {
-		background: #2a2a2a;
+	@media (hover: hover) {
+		.bar-col:hover {
+			background: #2a2a2a;
+		}
 	}
 	.bar-col.sel {
 		background: #1c2230;
@@ -123,9 +177,11 @@
 		line-height: 13px;
 		white-space: nowrap;
 	}
+	/* Labels overhang the neighbouring columns; taps there belong to the column under them. */
 	.km-text {
 		position: absolute;
 		bottom: 0;
+		pointer-events: none;
 	}
 	.km-text.mid {
 		left: 50%;
