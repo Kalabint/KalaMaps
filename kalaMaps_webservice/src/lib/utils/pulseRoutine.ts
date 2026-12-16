@@ -14,6 +14,7 @@
  */
 
 export const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 export const W_DAYS = 7;
 export const B_DAYS = 56;
 export const B_WEEKS = B_DAYS / W_DAYS;
@@ -192,6 +193,52 @@ export function blockScores(
 	});
 }
 
+export interface HourlyScores {
+	/** Local day labels of W, oldest first. */
+	days: string[];
+	/** scores[day][local hour 0..23]; null = not logged, or no usual for that hour of day. */
+	scores: (number | null)[][];
+}
+
+/**
+ * One routine score per local day x local hour of W: 1 - JSD(that hour's cells,
+ * the baseline's cells for the same local hour of day). Missing stays null: no
+ * hour row, or a baseline hour of day with under MIN_HOURS_BLOCK hours. The 24
+ * baselines are built once.
+ */
+export function hourlyScores(
+	rows: HourRow[],
+	w: [number, number],
+	b: [number, number],
+	localHour: (t: number) => number,
+	localDay: (t: number) => string
+): HourlyScores {
+	const base = Array.from({ length: 24 }, (_, h) =>
+		buildShare(rows, b[0], b[1], (r) => localHour(r.t) === h)
+	);
+	const byT = new Map<number, HourRow>();
+	for (const r of rows) if (r.t >= w[0] && r.t < w[1]) byT.set(r.t, r);
+	const days: string[] = [];
+	const scores: (number | null)[][] = [];
+	// Hour starts are whole UTC hours, so stepping an hour from w[0] visits every
+	// local hour of W, DST included.
+	for (let t = w[0]; t < w[1]; t += HOUR_MS) {
+		const d = localDay(t);
+		let i = days.indexOf(d);
+		if (i < 0) {
+			i = days.push(d) - 1;
+			scores.push(Array<number | null>(24).fill(null));
+		}
+		const r = byT.get(t);
+		const h = localHour(t);
+		if (!r || r.cells.length === 0 || base[h].hours < MIN_HOURS_BLOCK) continue;
+		const one = buildShare([r], t, t + 1);
+		const dv = jsd(one.share, base[h].share);
+		if (!Number.isNaN(dv)) scores[i][h] = 1 - dv;
+	}
+	return { days, scores };
+}
+
 export interface UsualPlaces {
 	/** Cells holding USUAL_SHARE of the baseline time. */
 	size: number;
@@ -264,6 +311,31 @@ export function clusterPoints(points: [number, number][], radiusM = PLACE_RADIUS
 	return places;
 }
 
+/** Shown places in the node plot: at most this many, biggest first. */
+export const MAX_NODES = 8;
+
+export interface EndNode {
+	/** Rank by baseline ends, 0 = biggest. */
+	id: number;
+	/** Metres east / north of the centroid of the shown nodes. Relative only, never absolute. */
+	x: number;
+	y: number;
+	/** Baseline starts + ends. */
+	ends: number;
+	/** Range trips that started and ended here. */
+	loops: number;
+	/** Range trips with one end here and the other at no shown node. */
+	elsewhere: number;
+}
+
+export interface TripsBetween {
+	/** Node ids, a < b. */
+	a: number;
+	b: number;
+	/** Range trips between the two, either direction. */
+	n: number;
+}
+
 export interface TripEnds {
 	/** Places with at least KNOWN_MIN_ENDS baseline starts+ends. */
 	known: number;
@@ -272,7 +344,14 @@ export interface TripEnds {
 	tripsW: number;
 	/** Biggest places' start+end counts, descending. */
 	top: number[];
+	nodes: EndNode[];
+	/** Only pairs with at least one range trip. */
+	edges: TripsBetween[];
+	/** Range trips with neither end at a shown node. */
+	neither: number;
 }
+
+const M_PER_DEG = 111_320;
 
 /** B's trip starts and ends (time order) cluster into places; W's trip ends are tested against them. */
 export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds {
@@ -285,6 +364,49 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 	const endsKnown = tripsW.filter((t) =>
 		known.some((p) => haversineM(p.lat, p.lon, t.endLat, t.endLon) < PLACE_RADIUS_M)
 	).length;
+
+	const shown = [...known].sort((a, b) => b.ends - a.ends).slice(0, MAX_NODES);
+	const lon0 = shown.reduce((s, p) => s + p.lon, 0) / (shown.length || 1);
+	const lat0 = shown.reduce((s, p) => s + p.lat, 0) / (shown.length || 1);
+	const kx = Math.cos((lat0 * Math.PI) / 180) * M_PER_DEG;
+	const nodes: EndNode[] = shown.map((p, id) => ({
+		id,
+		x: Math.round((p.lon - lon0) * kx),
+		y: Math.round((p.lat - lat0) * M_PER_DEG),
+		ends: p.ends,
+		loops: 0,
+		elsewhere: 0
+	}));
+	/** Nearest shown place within the radius, or -1. */
+	const at = (lat: number, lon: number): number => {
+		let best = -1;
+		let bestD = PLACE_RADIUS_M;
+		shown.forEach((p, i) => {
+			const d = haversineM(p.lat, p.lon, lat, lon);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		});
+		return best;
+	};
+	const pair = new Map<number, number>();
+	let neither = 0;
+	for (const t of tripsW) {
+		const s = at(t.startLat, t.startLon);
+		const e = at(t.endLat, t.endLon);
+		if (s < 0 && e < 0) neither++;
+		else if (s >= 0 && s === e) nodes[s].loops++;
+		else if (s >= 0 && e >= 0) {
+			const k = Math.min(s, e) * MAX_NODES + Math.max(s, e);
+			pair.set(k, (pair.get(k) ?? 0) + 1);
+		} else nodes[Math.max(s, e)].elsewhere++;
+	}
+	const edges = [...pair].map(([k, n]) => ({
+		a: Math.floor(k / MAX_NODES),
+		b: k % MAX_NODES,
+		n
+	}));
 	return {
 		known: known.length,
 		endsKnown,
@@ -292,9 +414,14 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 		top: [...places]
 			.sort((a, b) => b.ends - a.ends)
 			.slice(0, 4)
-			.map((p) => p.ends)
+			.map((p) => p.ends),
+		nodes,
+		edges,
+		neither
 	};
 }
+
+const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 export function lengthBin(km: number): number {
 	let i = 0;
@@ -312,12 +439,27 @@ export interface TripsVsUsual {
 	binsW: number[];
 	/** Per week; null when the baseline is thin. */
 	binsB: number[] | null;
+	/** One [local start hour 0..24, km, local day] per range trip. */
+	pointsW: [number, number, string][];
+	/** One [local start hour 0..24, km] per baseline trip; null when the baseline is thin. */
+	pointsB: [number, number][] | null;
 }
+
+/** Smallest km a scatter point carries: the plot's y axis is log, so 0 has no place on it. */
+export const MIN_POINT_KM = 0.1;
+const pointKm = (t: RoutineTrip) => Math.max(MIN_POINT_KM, Math.round(t.distanceM / 100) / 10);
+const hourRound = (h: number) => Math.round(h * 100) / 100;
+const utcClock = (t: number) => {
+	const d = new Date(t);
+	return d.getUTCHours() + d.getUTCMinutes() / 60;
+};
 
 export function tripsVsUsual(
 	tripsW: RoutineTrip[],
 	tripsB: RoutineTrip[],
-	thin = false
+	thin = false,
+	localClock: (t: number) => number = utcClock,
+	localDay: (t: number) => string = utcDay
 ): TripsVsUsual {
 	const bins = (ts: RoutineTrip[]) => {
 		const h = LENGTH_LABELS.map(() => 0);
@@ -330,13 +472,20 @@ export function tripsVsUsual(
 		medianKmW: median(tripsW.map((t) => t.distanceM / 1000)),
 		medianKmB: thin ? null : median(tripsB.map((t) => t.distanceM / 1000)),
 		binsW: bins(tripsW),
-		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS)
+		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS),
+		pointsW: tripsW.map((t) => [
+			hourRound(localClock(t.startedAt)),
+			pointKm(t),
+			localDay(t.startedAt)
+		]),
+		pointsB: thin ? null : tripsB.map((t) => [hourRound(localClock(t.startedAt)), pointKm(t)])
 	};
 }
 
 export interface PulseRoutine {
 	routine: RoutineScore & { range: UsualRange | null };
 	blocks: BlockScore[];
+	hourly: HourlyScores;
 	trips: TripsVsUsual;
 	/** Null when the baseline is thin: no usual places to test against. */
 	ends: TripEnds | null;
@@ -354,7 +503,9 @@ export function computeRoutine(
 	trips: RoutineTrip[],
 	w: [number, number],
 	b: [number, number],
-	localHour: (t: number) => number
+	localHour: (t: number) => number,
+	localDay: (t: number) => string = utcDay,
+	localClock: (t: number) => number = (t) => localHour(t) + new Date(t).getUTCMinutes() / 60
 ): PulseRoutine {
 	const tw = trips.filter((t) => t.startedAt >= w[0] && t.startedAt < w[1]);
 	const tb = trips.filter((t) => t.startedAt >= b[0] && t.startedAt < w[0]);
@@ -367,7 +518,8 @@ export function computeRoutine(
 	return {
 		routine: { ...routineScore(rows, w, b), range: usualRange(rows, w[0]) },
 		blocks: blockScores(rows, w, b, localHour, spanDays),
-		trips: tripsVsUsual(tw, tb, thin),
+		hourly: hourlyScores(rows, w, b, localHour, localDay),
+		trips: tripsVsUsual(tw, tb, thin, localClock, localDay),
 		ends: thin ? null : tripEnds(tw, tb),
 		thin,
 		places: !thin ? usualPlaces(bs.share, ws.share) : null

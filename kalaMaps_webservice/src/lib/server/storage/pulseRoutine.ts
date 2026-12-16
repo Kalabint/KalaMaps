@@ -12,6 +12,7 @@ import {
 	PULSE_TRIPS_SQL,
 	SPEED_ACC_M,
 	TRIP_GAP_S,
+	isoDate,
 	pulseWindowBounds,
 	zonedMidnight
 } from './pulse';
@@ -96,6 +97,20 @@ export function localHourFn(timeZone: string): (t: number) => number {
 	return (t) => Number(fmt.format(new Date(t))) % 24;
 }
 
+/** The local time of day (0..24, fractional) an instant falls at, in `timeZone`. */
+export function localClockFn(timeZone: string): (t: number) => number {
+	const fmt = new Intl.DateTimeFormat('en-GB', {
+		timeZone,
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23'
+	});
+	return (t) => {
+		const [h, m] = fmt.format(new Date(t)).split(':').map(Number);
+		return (h % 24) + m / 60;
+	};
+}
+
 /**
  * The windows every Pulse routine query shares. W = `days` local days ending
  * today (the page's range), B = the 56 days before it. Exact local midnights for
@@ -139,6 +154,8 @@ export async function queryPulseRoutine(
 		trips,
 		[bounds.from.getTime(), bounds.to.getTime()],
 		[baselineStart.getTime(), bounds.from.getTime()],
-		localHourFn(timeZone)
+		localHourFn(timeZone),
+		(t) => isoDate(timeZone, new Date(t)),
+		localClockFn(timeZone)
 	);
 }

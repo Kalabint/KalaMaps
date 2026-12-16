@@ -21,6 +21,27 @@
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
 	const dayTrips = $derived((ctx.detail?.trips ?? []).filter((t) => t.day === ctx.day));
+	const hm = $derived(
+		new Intl.DateTimeFormat('en-GB', {
+			timeZone: ctx.tz,
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23'
+		})
+	);
+	/** Share of the device-local day (0..1) at an instant. */
+	function dayShare(ms: number): number {
+		const p = hm.formatToParts(ms);
+		const n = (t: string) => Number(p.find((x) => x.type === t)?.value ?? 0);
+		return (n('hour') * 60 + n('minute')) / 1440;
+	}
+	const strip = $derived(
+		dayTrips.map((t) => {
+			const left = dayShare(t.startedAt);
+			return { t, left, width: Math.min((t.endedAt - t.startedAt) / 86_400_000, 1 - left) };
+		})
+	);
+	const TICKS = [0, 6, 12, 18, 24];
 	const dayTripMax = $derived(Math.max(1, ...dayTrips.map((t) => t.distanceM)));
 	const dayReplay = $derived(
 		dayTrips.length
@@ -41,6 +62,21 @@
 	{#if dayTrips.length === 0}
 		<p class="hint">{ctx.detail ? 'No trips on this day.' : ''}</p>
 	{:else}
+		<div class="strip" role="img" aria-label="Trips on the 24 hour day">
+			{#each strip as s (s.t.startedAt)}
+				<i
+					class:hot={ctx.hoverTrip?.startedAt === s.t.startedAt}
+					style:left="{s.left * 100}%"
+					style:width="{s.width * 100}%"
+				></i>
+			{/each}
+		</div>
+		<div class="ticks">
+			{#each TICKS as h (h)}
+				<span style:left="{(h / 24) * 100}%" class:first={h === 0} class:last={h === 24}>{h} h</span
+				>
+			{/each}
+		</div>
 		<div class="list">
 			{#each dayTrips as t (t.startedAt)}
 				<a
@@ -65,6 +101,42 @@
 </section>
 
 <style>
+	.strip {
+		position: relative;
+		height: 14px;
+		background: #2a2a2a;
+		border-bottom: 1px solid #444;
+	}
+	.strip i {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		min-width: 2px;
+		background: #3b82f6;
+	}
+	.strip i.hot {
+		background: #93c5fd;
+	}
+	.ticks {
+		position: relative;
+		height: 14px;
+		margin-bottom: 8px;
+		color: #777;
+		font-size: 10px;
+		font-variant-numeric: tabular-nums;
+	}
+	.ticks span {
+		position: absolute;
+		top: 2px;
+		transform: translateX(-50%);
+		white-space: nowrap;
+	}
+	.ticks span.first {
+		transform: none;
+	}
+	.ticks span.last {
+		transform: translateX(-100%);
+	}
 	.trip .when {
 		min-width: 92px;
 		font-variant-numeric: tabular-nums;

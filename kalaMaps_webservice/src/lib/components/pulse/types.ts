@@ -1,4 +1,5 @@
 import type { Component } from 'svelte';
+import type { TripEnds } from '$lib/utils/pulseRoutine';
 
 export interface DayCell {
 	day: string;
@@ -30,6 +31,7 @@ export interface Routine {
 		range: { min: number; median: number; max: number; n: number } | null;
 	};
 	blocks: (RoutineScore & { from: number; to: number; possible: number })[];
+	hourly: { days: string[]; scores: (number | null)[][] };
 	trips: {
 		countW: number;
 		usualPerWeek: number | null;
@@ -37,8 +39,10 @@ export interface Routine {
 		medianKmB: number | null;
 		binsW: number[];
 		binsB: number[] | null;
+		pointsW: [number, number, string][];
+		pointsB: [number, number][] | null;
 	};
-	ends: { known: number; endsKnown: number; tripsW: number; top: number[] } | null;
+	ends: TripEnds | null;
 	thin: boolean;
 	places: { size: number; visited: number; top: number[] } | null;
 }

@@ -40,5 +40,55 @@
 				<b>—</b><span class="cmp">few hours logged</span>
 			{/if}
 		</div>
+		<div class="bullet" role="img" aria-label="Routine score against the usual range">
+			{#if rt.routine.range}
+				<i
+					class="band"
+					style:left="{rt.routine.range.min * 100}%"
+					style:width="{(rt.routine.range.max - rt.routine.range.min) * 100}%"
+				></i>
+				<i class="med" style:left="{rt.routine.range.median * 100}%"></i>
+			{/if}
+			{#if rt.routine.score !== null}
+				<i class="now" style:width="{rt.routine.score * 100}%"></i>
+			{/if}
+		</div>
+		<div class="ends"><span>0 %</span><span>100 %</span></div>
 	</section>
 {/if}
+
+<style>
+	.bullet {
+		position: relative;
+		height: 16px;
+		margin-top: 10px;
+		background: #2a2a2a;
+	}
+	.bullet i {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+	}
+	.band {
+		background: #444;
+	}
+	.med {
+		width: 2px;
+		margin-left: -1px;
+		background: #9e9e9e;
+	}
+	.now {
+		top: 5px !important;
+		bottom: 5px !important;
+		left: 0;
+		background: #3b82f6;
+	}
+	.ends {
+		display: flex;
+		justify-content: space-between;
+		margin-top: 3px;
+		color: #777;
+		font-size: 10px;
+		font-variant-numeric: tabular-nums;
+	}
+</style>
