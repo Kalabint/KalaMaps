@@ -32,18 +32,39 @@
 		trips: closedCells.reduce((a, x) => a + (x.c?.trips ?? 0), 0),
 		movingS: closedCells.reduce((a, x) => a + (x.c?.movingS ?? 0), 0)
 	});
+	const perDay = $derived({
+		km: closedCells.map((x) => (x.c ? x.c.distanceM : null)),
+		trips: closedCells.map((x) => (x.c ? x.c.trips : null)),
+		moving: closedCells.map((x) => (x.c ? x.c.movingS : null))
+	});
+	/** Tallest day of a row; a day with no row (null) draws nothing. */
+	const peak = (v: (number | null)[]) => Math.max(1, ...v.map((x) => x ?? 0));
 	const streak = $derived(movingStreak(cells.map((c) => c?.distanceM ?? 0)));
 </script>
 
 <section class="card">
 	<div class="card-head"><h3>last {rangeTotals.days} full days</h3></div>
 	<div class="grid2">
-		<div class="stat"><span>distance</span><b>{fmtKm(rangeTotals.km)} km</b></div>
+		<div class="stat">
+			<span>distance</span><b>{fmtKm(rangeTotals.km)} km</b>
+			{@render spark(perDay.km)}
+		</div>
 		<div class="stat">
 			<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
+			<div class="squares" role="img" aria-label="Days the device moved">
+				{#each closedCells as x (x.d)}
+					<i class:on={(x.c?.distanceM ?? 0) > 0} class:gap={!x.c} title={x.d}></i>
+				{/each}
+			</div>
 		</div>
-		<div class="stat"><span>trips</span><b>{rangeTotals.trips}</b></div>
-		<div class="stat"><span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b></div>
+		<div class="stat">
+			<span>trips</span><b>{rangeTotals.trips}</b>
+			{@render spark(perDay.trips)}
+		</div>
+		<div class="stat">
+			<span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b>
+			{@render spark(perDay.moving)}
+		</div>
 		<div class="stat">
 			<span>per active day</span><b
 				>{fmtKm(rangeTotals.active ? rangeTotals.km / rangeTotals.active : 0)} km</b
@@ -58,7 +79,48 @@
 	</div>
 </section>
 
+{#snippet spark(v: (number | null)[])}
+	{@const top = peak(v)}
+	<div class="spark" aria-hidden="true">
+		{#each v as x, i (i)}
+			<i style:height={x === null ? '0' : x > 0 ? `${Math.max(8, (x / top) * 100)}%` : '1px'}></i>
+		{/each}
+	</div>
+{/snippet}
+
 <style>
+	.spark {
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: 16px;
+		margin-top: 3px;
+		border-bottom: 1px solid #444;
+	}
+	.spark i {
+		flex: 1;
+		min-width: 1px;
+		background: #3b82f6;
+	}
+	.squares {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px;
+		margin-top: 3px;
+	}
+	.squares i {
+		box-sizing: border-box;
+		width: 8px;
+		height: 8px;
+		border: 1px solid #555;
+	}
+	.squares i.on {
+		background: #3b82f6;
+		border-color: #3b82f6;
+	}
+	.squares i.gap {
+		border: 1px dashed #333;
+	}
 	.grid2 {
 		display: grid;
 		grid-template-columns: 1fr 1fr;

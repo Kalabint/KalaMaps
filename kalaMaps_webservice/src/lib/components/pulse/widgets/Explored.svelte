@@ -14,15 +14,17 @@
 <script lang="ts">
 	import '../widgets.css';
 	import { rangeLabel } from '../helpers';
+	import HBar from '../HBar.svelte';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
 	const cd = $derived(ctx.detail?.cellDiscovery ?? null);
+	const peak = $derived(Math.max(1, cd?.newRange ?? 0, cd?.prevRange ?? 0));
 </script>
 
 {#if cd}
-	<section class="card explore">
+	<section class="card">
 		<div class="card-head">
 			<h3>explored · {rangeLabel(ctx.range)}</h3>
 			<span class="muted">{cd.totalEver.toLocaleString()} cells ever</span>
@@ -30,21 +32,20 @@
 		<div class="explore-row">
 			<b>{cd.newRange}</b>
 			<span>new cells</span>
-			<span
-				class="cmp"
-				class:up={cd.newRange > cd.prevRange}
-				class:down={cd.newRange < cd.prevRange}
-			>
-				{cd.newRange > cd.prevRange ? '▲' : cd.newRange < cd.prevRange ? '▼' : '='}
-				{cd.prevRange} the {rangeLabel(ctx.range)} before
-			</span>
+			<span class="cmp">{cd.prevRange} the {rangeLabel(ctx.range)} before</span>
+		</div>
+		<div class="bars">
+			<HBar label={rangeLabel(ctx.range)} f={cd.newRange / peak} text={cd.newRange} valueW={40} />
+			<HBar label="before" f={cd.prevRange / peak} text={cd.prevRange} tone="#93c5fd" valueW={40} />
 		</div>
 	</section>
 {/if}
 
 <style>
-	.explore {
-		background: linear-gradient(160deg, #1d2a20 0%, #222 60%);
-		border-color: #2c5e38;
+	.bars {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin-top: 8px;
 	}
 </style>

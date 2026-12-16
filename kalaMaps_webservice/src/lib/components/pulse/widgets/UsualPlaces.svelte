@@ -21,6 +21,11 @@
 
 {#if ctx.routine?.places}
 	{@const pl = ctx.routine.places}
+	{@const top = pl.top.slice(0, 2)}
+	{@const parts = [
+		...top.map((share, i) => ({ label: `place ${i + 1}`, share, tone: i ? '#93c5fd' : '#2563eb' })),
+		{ label: 'rest', share: Math.max(0, 1 - top.reduce((a, b) => a + b, 0)), tone: '#444' }
+	]}
 	<section class="card">
 		<div class="card-head">
 			<h3>usual places</h3>
@@ -30,8 +35,22 @@
 			<b>{pl.visited} / {pl.size}</b>
 			<span class="cmp">visited</span>
 		</div>
-		<div class="kv two">
-			<span>top two</span><b>{pl.top.map(pct).join(' · ')}</b>
+		<div class="share-bar" role="img" aria-label="Share of time at the top two places">
+			{#each parts as p (p.label)}
+				<i style:width="{p.share * 100}%" style:background={p.tone}></i>
+			{/each}
+		</div>
+		<div class="chart-key">
+			{#each parts as p (p.label)}
+				<span><i style:background={p.tone}></i>{p.label} <small>{pct(p.share)}</small></span>
+			{/each}
 		</div>
 	</section>
 {/if}
+
+<style>
+	.share-bar i {
+		display: block;
+		height: 100%;
+	}
+</style>
