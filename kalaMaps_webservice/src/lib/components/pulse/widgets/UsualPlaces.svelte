@@ -6,7 +6,7 @@
 		title: 'Usual places',
 		description: 'How many of the usual places were visited, and the share of the top two.',
 		needs: ['routine'],
-		defaultOn: true,
+		defaultOn: false,
 		order: 130
 	};
 </script>

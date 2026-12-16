@@ -6,7 +6,7 @@
 		title: 'Explored',
 		description: 'New map cells in the chosen range against the equally long window before.',
 		needs: ['detail', 'cellDiscovery'],
-		defaultOn: true,
+		defaultOn: false,
 		order: 80
 	};
 </script>

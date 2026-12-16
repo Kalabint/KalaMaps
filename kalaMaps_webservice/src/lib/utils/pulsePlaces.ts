@@ -10,6 +10,7 @@
  * of W and B together; the hour strip keeps the two apart.
  */
 
+import { cellArea } from 'h3-js';
 import {
 	KNOWN_MIN_ENDS,
 	PLACE_RADIUS_M,
@@ -50,7 +51,19 @@ export interface PulsePlaces {
 	places: PulsePlace[];
 	/** Usual cells; null when the baseline is thin. */
 	cells: PulseCell[] | null;
+	/** Cells whose first logged day for the device falls in the range; hex ids. */
+	newCells: string[];
+	/** Cells first logged in the equally long window before the range. */
+	newPrev: number;
+	/** Distinct cells ever logged. */
+	totalEver: number;
 }
+
+/** What computePlaces knows from trips and hour rows; the new-ground fields come from their own query. */
+export type PulsePlacesCore = Pick<PulsePlaces, 'places' | 'cells'>;
+
+/** Mean res-9 cell area, km2 (101,088 m2 measured for one cell); only for counts with no ids. */
+export const RES9_KM2 = 0.105;
 
 export const round = (v: number, dp: number): number => {
 	const f = 10 ** dp;
@@ -86,7 +99,7 @@ export function computePlaces(
 	w: [number, number],
 	b: [number, number],
 	localHour: (t: number) => number
-): PulsePlaces {
+): PulsePlacesCore {
 	const ordered = [...trips].sort((x, y) => x.startedAt - y.startedAt);
 	const pts: [number, number][] = [];
 	for (const t of ordered) pts.push([t.startLon, t.startLat], [t.endLon, t.endLat]);
@@ -132,4 +145,31 @@ export function computePlaces(
 				visited: c.visited
 			})) ?? null
 	};
+}
+
+/** Area of the given res-9 cells in km2, each at its own latitude. */
+export function newGroundKm2(ids: readonly string[]): number {
+	let m2 = 0;
+	for (const id of ids) m2 += cellArea(id, 'm2');
+	return m2 / 1e6;
+}
+
+/** km2 with as many decimals as keep two significant figures below 10. */
+const fmtKm2 = (v: number): string =>
+	v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? v.toFixed(0) : v.toFixed(1);
+
+/** The places card's header: usual places visited, new ground, ground ever. */
+export function placesHeader(
+	cells: readonly PulseCell[] | null,
+	newCells: readonly string[],
+	totalEver: number
+): string {
+	const parts: string[] = [];
+	if (cells) parts.push(`${cells.filter((c) => c.visited).length} / ${cells.length} usual places`);
+	parts.push(
+		newCells.length ? `${fmtKm2(newGroundKm2(newCells))} km² new ground` : 'no new ground'
+	);
+	// Average area: summing cellArea over every cell ever would be tens of thousands of calls.
+	parts.push(`${fmtKm2(totalEver * RES9_KM2)} km² ever`);
+	return parts.join(' · ');
 }

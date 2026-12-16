@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { isValidCell, latLngToCell } from 'h3-js';
-import { computePlaces, nearestPlace } from '$lib/utils/pulsePlaces';
+import {
+	computePlaces,
+	nearestPlace,
+	newGroundKm2,
+	placesHeader,
+	RES9_KM2,
+	type PulseCell
+} from '$lib/utils/pulsePlaces';
 import {
 	usualCells,
 	usualPlaces,
@@ -178,5 +185,27 @@ describe('usualCells', () => {
 		const got = computePlaces(rows, [], W, B, hourUtc).cells!;
 		expect(got[0].id).toBe(hex);
 		expect(isValidCell(got[0].id)).toBe(true);
+	});
+});
+
+describe('newGroundKm2 and placesHeader', () => {
+	const ids = [latLngToCell(46.95, 7.44, 9), latLngToCell(46.96, 7.45, 9)];
+	const cells: PulseCell[] = [
+		{ id: ids[0], share: 0.6, visited: true },
+		{ id: ids[1], share: 0.4, visited: false }
+	];
+	it('sums each cell at its own latitude, near the res-9 average', () => {
+		const km2 = newGroundKm2(ids);
+		expect(km2).toBeGreaterThan(0.18);
+		expect(km2).toBeLessThan(0.24);
+		expect(newGroundKm2([])).toBe(0);
+	});
+	it('joins usual places, new ground and ground ever', () => {
+		const h = placesHeader(cells, ids, 100_000);
+		expect(h).toMatch(/^1 \/ 2 usual places · 0\.\d km² new ground · 10,500 km² ever$/);
+		expect(100_000 * RES9_KM2).toBe(10_500);
+	});
+	it('says so when nothing is new, and drops usual places on a thin baseline', () => {
+		expect(placesHeader(null, [], 1000)).toBe('no new ground · 105 km² ever');
 	});
 });

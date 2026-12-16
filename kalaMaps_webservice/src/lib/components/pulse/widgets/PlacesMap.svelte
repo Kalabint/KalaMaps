@@ -3,12 +3,12 @@
 
 	export const widget: PulseWidgetDef = {
 		id: 'places-map',
-		title: 'places map',
+		title: 'places',
 		description:
-			'Prototype: where trips start and end, on a map; tap a place for the drives from it.',
+			'Usual places and new ground on a map, and where trips start and end; tap a place for the drives from it.',
 		needs: [],
-		defaultOn: false,
-		order: 125,
+		defaultOn: true,
+		order: 130,
 		wide: true
 	};
 </script>
@@ -19,15 +19,19 @@
 	import { onDestroy, tick } from 'svelte';
 	import type maplibregl from 'maplibre-gl';
 	import { cellToBoundary } from 'h3-js';
+	import { turboHex } from '$lib/utils/colormap';
 	import { createKalaMap } from '$lib/utils/mapInit';
+	import { rangeLabel } from '../helpers';
 	import { haversineM } from '$lib/utils/pulseRoutine';
-	import type { PulsePlaces } from '$lib/utils/pulsePlaces';
+	import { placesHeader, type PulsePlaces } from '$lib/utils/pulsePlaces';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
 	// Above the sidebar and the bottom bar's account popup (both z-index 1000).
 	const FULL_Z = 1100;
+	/** New ground sits at Turbo's hot end, the one place the map uses that scale. */
+	const NEW_FILL = turboHex(0.85);
 	/** Destination rows shown; the rest fold into one line. */
 	const TOP = 5;
 
@@ -113,13 +117,29 @@
 		m.on('load', () => {
 			if (dead) return;
 			m.addSource('pm-cells', { type: 'geojson', data: empty() });
+			m.addSource('pm-new', { type: 'geojson', data: empty() });
 			m.addSource('pm-links', { type: 'geojson', data: empty() });
 			m.addSource('pm-places', { type: 'geojson', data: empty() });
 			m.addLayer({
 				id: 'pm-cells',
 				type: 'fill',
 				source: 'pm-cells',
-				paint: { 'fill-color': '#2563eb', 'fill-opacity': ['get', 'op'] }
+				filter: ['get', 'visited'],
+				paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
+			});
+			// Usual cells not visited in the range: outline only.
+			m.addLayer({
+				id: 'pm-cells-out',
+				type: 'line',
+				source: 'pm-cells',
+				filter: ['!', ['get', 'visited']],
+				paint: { 'line-color': '#3b82f6', 'line-width': 1 }
+			});
+			m.addLayer({
+				id: 'pm-new',
+				type: 'fill',
+				source: 'pm-new',
+				paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
 			});
 			m.addLayer({
 				id: 'pm-links',
@@ -167,7 +187,7 @@
 				const base = 0.1 + 0.5 * Math.sqrt(c.share / top);
 				cellFeatures.push({
 					type: 'Feature',
-					properties: { op: c.visited ? base : base * 0.4 },
+					properties: { op: base, visited: c.visited },
 					geometry: { type: 'Polygon', coordinates: [cellToBoundary(c.id, true)] }
 				});
 			}
@@ -175,6 +195,14 @@
 		(map.getSource('pm-cells') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
 			features: cellFeatures
+		});
+		(map.getSource('pm-new') as maplibregl.GeoJSONSource).setData({
+			type: 'FeatureCollection',
+			features: (d?.newCells ?? []).map((id) => ({
+				type: 'Feature',
+				properties: {},
+				geometry: { type: 'Polygon', coordinates: [cellToBoundary(id, true)] }
+			}))
 		});
 		(map.getSource('pm-places') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
@@ -257,6 +285,7 @@
 		place && data
 			? haversineM(place.lat, place.lon, data.places[j].lat, data.places[j].lon) / 1000
 			: null;
+	const header = $derived(data ? placesHeader(data.cells, data.newCells, data.totalEver) : '');
 	const label = (i: number) => `place ${i + 1}`;
 
 	// Hour strip: W over B, scaled to the busiest hour.
@@ -266,9 +295,9 @@
 
 <section class="card pm" class:full style:--pm-z={FULL_Z} aria-label="Places map">
 	<div class="card-head">
-		<h3>places map</h3>
+		<h3>places</h3>
 		<span class="head-r">
-			<span class="muted">prototype</span>
+			<span class="muted">{rangeLabel(ctx.range)}</span>
 			<button type="button" class="txt" onclick={() => (full = !full)}>
 				{full ? 'Close' : 'Full screen'}
 			</button>
@@ -280,6 +309,13 @@
 		<p class="hint">Places could not be loaded.</p>
 	{:else if status === 'ok' && data && data.places.length === 0}
 		<p class="hint">No known places yet: a place needs two trip starts or ends.</p>
+	{/if}
+	{#if data}
+		<div class="hdr">{header}</div>
+		<div class="chart-key">
+			{#if data.cells}<span><i style="background:#3b82f6"></i>usual places</span>{/if}
+			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
+		</div>
 	{/if}
 	<div class="map" bind:this={mapEl}></div>
 	{#if place && data}
@@ -367,8 +403,14 @@
 		font-size: 12px;
 		cursor: pointer;
 	}
+	.hdr {
+		color: #9e9e9e;
+		font-size: 12px;
+		line-height: 1.4;
+	}
 	.map {
 		height: 260px;
+		margin-top: 8px;
 		background: #1a1a1a;
 	}
 	.detail {

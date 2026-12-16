@@ -553,6 +553,57 @@ export async function queryPulseCellDiscovery(
 	};
 }
 
+export interface PulseNewGround {
+	/** Cells first logged inside the range, as hex H3 indexes (h3-js reads hex). */
+	newCells: string[];
+	/** Cells first logged in the equally long window before the range. */
+	newPrev: number;
+	/** Distinct cells ever logged, as of `today`. */
+	totalEver: number;
+}
+
+/**
+ * The cells behind queryPulseCellDiscovery's counts: same first_seen pass, but
+ * the range's new cells come back as ids for the places map. The rollup's bigint
+ * cells arrive as decimal strings; h3-js reads hex.
+ */
+export async function queryPulseNewGround(
+	serverId: string,
+	deviceId: number,
+	timeZone: string,
+	today: string,
+	days = 7
+): Promise<PulseNewGround> {
+	const rangeStart = zonedMidnight(timeZone, today)
+		? shiftDay(timeZone, today, -(days - 1))
+		: today;
+	const prevStart = shiftDay(timeZone, rangeStart, -days);
+	const r = await kmQueryLong<{
+		new_cells: string[] | null;
+		prev_range: string;
+		total_ever: string;
+	}>(
+		`
+		WITH first_seen AS (
+			SELECT c, min(day) AS first_day
+			FROM km_device_hour_cells, unnest(cells) AS c
+			WHERE server_id = $1 AND deviceid = $2 AND day <= $3::date
+			GROUP BY c
+		)
+		SELECT array_agg(c) FILTER (WHERE first_day >= $4::date) AS new_cells,
+		       count(*) FILTER (WHERE first_day >= $5::date AND first_day < $4::date) AS prev_range,
+		       count(*) AS total_ever
+		FROM first_seen`,
+		[serverId, deviceId, today, rangeStart, prevStart]
+	);
+	const row = r.rows[0];
+	return {
+		newCells: (row?.new_cells ?? []).map((c) => BigInt(c).toString(16)),
+		newPrev: Number(row?.prev_range ?? 0),
+		totalEver: Number(row?.total_ever ?? 0)
+	};
+}
+
 /** YYYY-MM-DD of an instant, as seen in `timeZone`. */
 export function isoDate(timeZone: string, at: Date): string {
 	return new Intl.DateTimeFormat('en-CA', {
