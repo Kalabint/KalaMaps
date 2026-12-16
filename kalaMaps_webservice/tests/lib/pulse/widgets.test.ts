@@ -74,7 +74,7 @@ describe('the widget files', () => {
 		expect(() => validateWidgetDefs(WIDGET_DEFS)).not.toThrow();
 		expect(WIDGETS.every((w) => typeof w.component === 'function')).toBe(true);
 	});
-	it('the default layout is the Device tab as it was: order and widths', () => {
+	it('the default layout: order and widths, the places card in place of explored and usual places', () => {
 		expect(resolveLayout(null, WIDGET_DEFS).map((w) => [w.def.id, w.full])).toEqual([
 			['pulse-hero', true],
 			['vehicle', true],
@@ -83,12 +83,11 @@ describe('the widget files', () => {
 			['range-totals', false],
 			['records', false],
 			['time-at-speed', false],
-			['explored', false],
 			['routine-score', false],
 			['routine-blocks', false],
 			['trips-vs-usual', false],
 			['trip-ends', false],
-			['usual-places', false]
+			['places-map', true]
 		]);
 	});
 });
