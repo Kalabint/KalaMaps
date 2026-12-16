@@ -421,6 +421,8 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 	};
 }
 
+const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+
 export function lengthBin(km: number): number {
 	let i = 0;
 	while (i + 1 < LENGTH_BINS_KM.length && km >= LENGTH_BINS_KM[i + 1]) i++;
@@ -437,12 +439,27 @@ export interface TripsVsUsual {
 	binsW: number[];
 	/** Per week; null when the baseline is thin. */
 	binsB: number[] | null;
+	/** One [local start hour 0..24, km, local day] per range trip. */
+	pointsW: [number, number, string][];
+	/** One [local start hour 0..24, km] per baseline trip; null when the baseline is thin. */
+	pointsB: [number, number][] | null;
 }
+
+/** Smallest km a scatter point carries: the plot's y axis is log, so 0 has no place on it. */
+export const MIN_POINT_KM = 0.1;
+const pointKm = (t: RoutineTrip) => Math.max(MIN_POINT_KM, Math.round(t.distanceM / 100) / 10);
+const hourRound = (h: number) => Math.round(h * 100) / 100;
+const utcClock = (t: number) => {
+	const d = new Date(t);
+	return d.getUTCHours() + d.getUTCMinutes() / 60;
+};
 
 export function tripsVsUsual(
 	tripsW: RoutineTrip[],
 	tripsB: RoutineTrip[],
-	thin = false
+	thin = false,
+	localClock: (t: number) => number = utcClock,
+	localDay: (t: number) => string = utcDay
 ): TripsVsUsual {
 	const bins = (ts: RoutineTrip[]) => {
 		const h = LENGTH_LABELS.map(() => 0);
@@ -455,11 +472,15 @@ export function tripsVsUsual(
 		medianKmW: median(tripsW.map((t) => t.distanceM / 1000)),
 		medianKmB: thin ? null : median(tripsB.map((t) => t.distanceM / 1000)),
 		binsW: bins(tripsW),
-		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS)
+		binsB: thin ? null : bins(tripsB).map((v) => v / B_WEEKS),
+		pointsW: tripsW.map((t) => [
+			hourRound(localClock(t.startedAt)),
+			pointKm(t),
+			localDay(t.startedAt)
+		]),
+		pointsB: thin ? null : tripsB.map((t) => [hourRound(localClock(t.startedAt)), pointKm(t)])
 	};
 }
-
-const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 export interface PulseRoutine {
 	routine: RoutineScore & { range: UsualRange | null };
@@ -483,7 +504,8 @@ export function computeRoutine(
 	w: [number, number],
 	b: [number, number],
 	localHour: (t: number) => number,
-	localDay: (t: number) => string = utcDay
+	localDay: (t: number) => string = utcDay,
+	localClock: (t: number) => number = (t) => localHour(t) + new Date(t).getUTCMinutes() / 60
 ): PulseRoutine {
 	const tw = trips.filter((t) => t.startedAt >= w[0] && t.startedAt < w[1]);
 	const tb = trips.filter((t) => t.startedAt >= b[0] && t.startedAt < w[0]);
@@ -497,7 +519,7 @@ export function computeRoutine(
 		routine: { ...routineScore(rows, w, b), range: usualRange(rows, w[0]) },
 		blocks: blockScores(rows, w, b, localHour, spanDays),
 		hourly: hourlyScores(rows, w, b, localHour, localDay),
-		trips: tripsVsUsual(tw, tb, thin),
+		trips: tripsVsUsual(tw, tb, thin, localClock, localDay),
 		ends: thin ? null : tripEnds(tw, tb),
 		thin,
 		places: !thin ? usualPlaces(bs.share, ws.share) : null

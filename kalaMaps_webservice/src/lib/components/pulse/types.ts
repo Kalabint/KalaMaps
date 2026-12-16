@@ -39,6 +39,8 @@ export interface Routine {
 		medianKmB: number | null;
 		binsW: number[];
 		binsB: number[] | null;
+		pointsW: [number, number, string][];
+		pointsB: [number, number][] | null;
 	};
 	ends: TripEnds | null;
 	thin: boolean;

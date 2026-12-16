@@ -282,6 +282,25 @@ describe('trips vs usual', () => {
 	});
 });
 
+describe('trip scatter points', () => {
+	it('gives [local hour, km, day] for W and [local hour, km] for B', () => {
+		const t = (startedAt: number, km: number): RoutineTrip => ({
+			startedAt,
+			distanceM: km * 1000,
+			startLon: 0,
+			startLat: 0,
+			endLon: 0,
+			endLat: 0
+		});
+		const at = Date.UTC(2026, 0, 6, 21, 40);
+		const clock = (x: number) => (new Date(x).getUTCHours() + 2 + new Date(x).getUTCMinutes() / 60) % 24;
+		const r = tripsVsUsual([t(at, 80.34)], [t(at - DAY_MS, 0.02)], false, clock, () => 'D');
+		expect(r.pointsW).toEqual([[23.67, 80.3, 'D']]);
+		expect(r.pointsB).toEqual([[23.67, 0.1]]);
+		expect(tripsVsUsual([], [t(at, 1)], true).pointsB).toBeNull();
+	});
+});
+
 describe('thin baseline (one rule for all cards)', () => {
 	const trip = (startedAt: number, km: number): RoutineTrip => ({
 		startedAt,
