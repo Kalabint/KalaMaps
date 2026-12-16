@@ -340,12 +340,13 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Reads:** `km_device_hour_cells` rows with at least one cell reaching 119 days back from the range start (the usual range scores the 8 earlier 7-day weeks against their own 56 days), and the `/api/pulse` trip query over `km_pruned` across the range plus the 56 days before it. A device without H3 statistics has no hour rows, so its scores read thin while its trips still count. The maths is `src/lib/utils/pulseRoutine.ts`.
 
-**Response:** `{routine, blocks, trips, ends, thin, places}`.
+**Response:** `{routine, blocks, hourly, trips, ends, thin, places}`.
 
 | Field | Meaning |
 |-------|---------|
 | `routine` | `{score, hoursW, hoursB, usualHours, range}`. `score` = 1 − base-2 Jensen-Shannon divergence between W's and B's time share over res-9 cells, 0..1. Each logged hour counts 1, split evenly over its cells, so a driving hour does not outweigh a home hour. Null when W has under 10 logged hours or under half the usual weekly hours, or B has under 80. `range` = `{min, median, max, n}` of the same score for the 8 earlier weeks, null when none scored |
 | `blocks` | The score per local block 0–6, 6–12, 12–18, 18–24, with `possible` = block hours × the range's days. Its own thin rule: in the block W ≥ 5 h and ≥ half the block's usual weekly hours, B ≥ 1 h; the 80 h baseline rule does not apply |
+| `hourly` | `{days, scores}`: `days` = the range's local day labels, oldest first; `scores[day][hour]` = 1 − JSD between that single logged hour's cells and B's cells for the same local hour of day. Null (never 0) when the hour has no row or no cells, or B holds under 5 hours for that hour of day |
 | `trips` | `{countW, usualPerWeek, medianKmW, medianKmB, binsW, binsB}`, bins < 1, 1–3, 3–10, 10–30, 30–100, 100+ km; `usualPerWeek` and `binsB` are B ÷ 8 (per week); the B figures are null when `thin` |
 | `ends` | `{known, endsKnown, tripsW, top}`: B's trip starts and ends clustered greedily within 300 m; a place with ≥ 2 is known; `endsKnown` = W trips ending within 300 m of one. Null when `thin` |
 | `thin` | B has under 80 logged hours: no usual to compare against |

@@ -5,6 +5,7 @@ import {
 	routineScore,
 	usualRange,
 	blockScores,
+	hourlyScores,
 	usualPlaces,
 	clusterPoints,
 	tripEnds,
@@ -153,6 +154,27 @@ describe('blockScores', () => {
 		expect(bs[2].score).toBeCloseTo(0);
 		const thin = blockScores(rows.filter((r) => r.t < w0 + 3 * H), [w0, NOW], [b0, w0], localHour);
 		expect(thin.every((b) => b.score === null)).toBe(true);
+	});
+});
+
+describe('hourlyScores', () => {
+	it('scores one hour against its hour-of-day baseline; missing stays null', () => {
+		const w0 = Date.UTC(2026, 11, 1);
+		const w1 = w0 + 2 * DAY_MS;
+		const b0 = w0 - 56 * DAY_MS;
+		const utcH = (t: number) => new Date(t).getUTCHours();
+		const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+		const rows: HourRow[] = hours(b0, 56 * 24, () => ['home']).concat(
+			hours(w0, 48, (i) => (i === 3 ? ['away'] : i === 5 ? [] : ['home'])).filter((_, i) => i !== 7)
+		);
+		const r = hourlyScores(rows, [w0, w1], [b0, w0], utcH, day);
+		expect(r.days).toEqual(['2026-12-01', '2026-12-02']);
+		expect(r.scores[0][2]).toBeCloseTo(1);
+		expect(r.scores[0][3]).toBeCloseTo(0);
+		expect(r.scores[0][5]).toBeNull();
+		expect(r.scores[0][7]).toBeNull();
+		const thin = hourlyScores(rows.filter((x) => x.t >= w0), [w0, w1], [b0, w0], utcH, day);
+		expect(thin.scores.flat().every((v) => v === null)).toBe(true);
 	});
 });
 

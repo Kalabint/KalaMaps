@@ -14,6 +14,7 @@
  */
 
 export const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 export const W_DAYS = 7;
 export const B_DAYS = 56;
 export const B_WEEKS = B_DAYS / W_DAYS;
@@ -192,6 +193,52 @@ export function blockScores(
 	});
 }
 
+export interface HourlyScores {
+	/** Local day labels of W, oldest first. */
+	days: string[];
+	/** scores[day][local hour 0..23]; null = not logged, or no usual for that hour of day. */
+	scores: (number | null)[][];
+}
+
+/**
+ * One routine score per local day x local hour of W: 1 - JSD(that hour's cells,
+ * the baseline's cells for the same local hour of day). Missing stays null: no
+ * hour row, or a baseline hour of day with under MIN_HOURS_BLOCK hours. The 24
+ * baselines are built once.
+ */
+export function hourlyScores(
+	rows: HourRow[],
+	w: [number, number],
+	b: [number, number],
+	localHour: (t: number) => number,
+	localDay: (t: number) => string
+): HourlyScores {
+	const base = Array.from({ length: 24 }, (_, h) =>
+		buildShare(rows, b[0], b[1], (r) => localHour(r.t) === h)
+	);
+	const byT = new Map<number, HourRow>();
+	for (const r of rows) if (r.t >= w[0] && r.t < w[1]) byT.set(r.t, r);
+	const days: string[] = [];
+	const scores: (number | null)[][] = [];
+	// Hour starts are whole UTC hours, so stepping an hour from w[0] visits every
+	// local hour of W, DST included.
+	for (let t = w[0]; t < w[1]; t += HOUR_MS) {
+		const d = localDay(t);
+		let i = days.indexOf(d);
+		if (i < 0) {
+			i = days.push(d) - 1;
+			scores.push(Array<number | null>(24).fill(null));
+		}
+		const r = byT.get(t);
+		const h = localHour(t);
+		if (!r || r.cells.length === 0 || base[h].hours < MIN_HOURS_BLOCK) continue;
+		const one = buildShare([r], t, t + 1);
+		const dv = jsd(one.share, base[h].share);
+		if (!Number.isNaN(dv)) scores[i][h] = 1 - dv;
+	}
+	return { days, scores };
+}
+
 export interface UsualPlaces {
 	/** Cells holding USUAL_SHARE of the baseline time. */
 	size: number;
@@ -334,9 +381,12 @@ export function tripsVsUsual(
 	};
 }
 
+const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+
 export interface PulseRoutine {
 	routine: RoutineScore & { range: UsualRange | null };
 	blocks: BlockScore[];
+	hourly: HourlyScores;
 	trips: TripsVsUsual;
 	/** Null when the baseline is thin: no usual places to test against. */
 	ends: TripEnds | null;
@@ -354,7 +404,8 @@ export function computeRoutine(
 	trips: RoutineTrip[],
 	w: [number, number],
 	b: [number, number],
-	localHour: (t: number) => number
+	localHour: (t: number) => number,
+	localDay: (t: number) => string = utcDay
 ): PulseRoutine {
 	const tw = trips.filter((t) => t.startedAt >= w[0] && t.startedAt < w[1]);
 	const tb = trips.filter((t) => t.startedAt >= b[0] && t.startedAt < w[0]);
@@ -367,6 +418,7 @@ export function computeRoutine(
 	return {
 		routine: { ...routineScore(rows, w, b), range: usualRange(rows, w[0]) },
 		blocks: blockScores(rows, w, b, localHour, spanDays),
+		hourly: hourlyScores(rows, w, b, localHour, localDay),
 		trips: tripsVsUsual(tw, tb, thin),
 		ends: thin ? null : tripEnds(tw, tb),
 		thin,
