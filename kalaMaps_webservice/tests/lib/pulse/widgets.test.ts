@@ -70,7 +70,7 @@ describe('validateWidgetDefs', () => {
 
 describe('the widget files', () => {
 	it('the registry holds one validated definition and component per file', () => {
-		expect(WIDGETS.length).toBe(13);
+		expect(WIDGETS.length).toBe(14);
 		expect(() => validateWidgetDefs(WIDGET_DEFS)).not.toThrow();
 		expect(WIDGETS.every((w) => typeof w.component === 'function')).toBe(true);
 	});

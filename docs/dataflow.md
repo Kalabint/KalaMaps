@@ -351,6 +351,12 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 | `thin` | B has under 80 logged hours: no usual to compare against |
 | `places` | `{size, visited, top}`: the cells holding 90 % of B's time, how many W visited, the top two shares. Null when `thin` |
 
+### Pulse places
+
+**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, behind the prototype places-map widget. Parsing, scope rule and errors are `/api/pulse/routine`'s; the windows are the same (W = the range, B = the 56 days before it), and trips and hour rows both read over B plus W.
+
+**Response:** `{places, cells}`. `places` = the known places (at least 2 trip starts or ends within 300 m), most ends first: `{lon, lat, ends, w, b, to, elsewhere}`. `w` and `b` are 24 departures per local hour of day (`tz`), for trips starting in W and in B. A trip starts at, and ends at, the nearest known place within 300 m, else it is "elsewhere" and not listed. `to` = `[place index, trips]` for the trips leaving the place, W and B together; `elsewhere` = those that ended outside every known place. `cells` = `[{id, share, visited}]` (`id` = the hex H3 index, as h3-js reads it), the H3 cells holding 90 % of B's time (the cells of `places` in `/api/pulse/routine`), `null` when B is thin. Coordinates have 5 decimals, shares 4.
+
 ### Live Bridge
 
 **Path:** `GET /api/live-bridge[?from=<epoch ms>]`. The recent positions the map is blind to: on load, newer than the pruned/MVT layer and older than the first live WebSocket frame; after a socket loss, a hidden page or going offline, the fixes sent while the page was away. Seeds the client's live trail. The client's only caller is `src/lib/utils/live/liveBackfill.ts`: no `from` on load, then on the socket opening again, the page showing again or coming online, `from` = the newest `fixTime` the socket had delivered when the gap opened, minus `OVERLAP_MS` (60 s).
