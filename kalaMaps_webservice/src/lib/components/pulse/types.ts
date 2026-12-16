@@ -1,4 +1,5 @@
 import type { Component } from 'svelte';
+import type { TripEnds } from '$lib/utils/pulseRoutine';
 
 export interface DayCell {
 	day: string;
@@ -39,7 +40,7 @@ export interface Routine {
 		binsW: number[];
 		binsB: number[] | null;
 	};
-	ends: { known: number; endsKnown: number; tripsW: number; top: number[] } | null;
+	ends: TripEnds | null;
 	thin: boolean;
 	places: { size: number; visited: number; top: number[] } | null;
 }

@@ -228,6 +228,30 @@ describe('clustering and trip ends', () => {
 		expect(r.tripsW).toBe(3);
 		expect(r.top.slice(0, 2)).toEqual([3, 2]);
 	});
+	it('gives nodes, edges between them and trips leaving to nowhere', () => {
+		const trip = (s: number, e: number, t = 0): RoutineTrip => ({
+			startedAt: t,
+			distanceM: 5000,
+			startLon: 8,
+			startLat: 47 + s,
+			endLon: 8,
+			endLat: 47 + e
+		});
+		// A at 0 (3 baseline points), B at 0.05 (2); 0.5 is no place.
+		const B = [trip(0, 0.05, 1), trip(0, 0.05, 2), trip(0, 0, 3)];
+		const W = [trip(0, 0.05), trip(0.05, 0), trip(0, 0.5), trip(0.0001, 0.0002), trip(0.4, 0.5)];
+		const r = tripEnds(W, B);
+				expect(r.nodes).toHaveLength(2);
+		expect(r.edges).toEqual([{ a: 0, b: 1, n: 2 }]);
+		expect(r.nodes[0].elsewhere).toBe(1);
+		expect(r.nodes[1].elsewhere).toBe(0);
+		expect(r.nodes[0].loops).toBe(1);
+		expect(r.neither).toBe(1);
+		// Relative layout: B lies 0.05 deg (about 5.6 km) north of A, centred on the pair.
+		expect(r.nodes[0].x).toBe(0);
+		expect(r.nodes[1].y - r.nodes[0].y).toBeCloseTo(5566, -1);
+		expect(r.nodes[0].y + r.nodes[1].y).toBe(0);
+	});
 });
 
 describe('trips vs usual', () => {

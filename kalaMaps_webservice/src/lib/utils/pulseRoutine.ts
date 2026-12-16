@@ -311,6 +311,31 @@ export function clusterPoints(points: [number, number][], radiusM = PLACE_RADIUS
 	return places;
 }
 
+/** Shown places in the node plot: at most this many, biggest first. */
+export const MAX_NODES = 8;
+
+export interface EndNode {
+	/** Rank by baseline ends, 0 = biggest. */
+	id: number;
+	/** Metres east / north of the centroid of the shown nodes. Relative only, never absolute. */
+	x: number;
+	y: number;
+	/** Baseline starts + ends. */
+	ends: number;
+	/** Range trips that started and ended here. */
+	loops: number;
+	/** Range trips with one end here and the other at no shown node. */
+	elsewhere: number;
+}
+
+export interface TripsBetween {
+	/** Node ids, a < b. */
+	a: number;
+	b: number;
+	/** Range trips between the two, either direction. */
+	n: number;
+}
+
 export interface TripEnds {
 	/** Places with at least KNOWN_MIN_ENDS baseline starts+ends. */
 	known: number;
@@ -319,7 +344,14 @@ export interface TripEnds {
 	tripsW: number;
 	/** Biggest places' start+end counts, descending. */
 	top: number[];
+	nodes: EndNode[];
+	/** Only pairs with at least one range trip. */
+	edges: TripsBetween[];
+	/** Range trips with neither end at a shown node. */
+	neither: number;
 }
+
+const M_PER_DEG = 111_320;
 
 /** B's trip starts and ends (time order) cluster into places; W's trip ends are tested against them. */
 export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds {
@@ -332,6 +364,49 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 	const endsKnown = tripsW.filter((t) =>
 		known.some((p) => haversineM(p.lat, p.lon, t.endLat, t.endLon) < PLACE_RADIUS_M)
 	).length;
+
+	const shown = [...known].sort((a, b) => b.ends - a.ends).slice(0, MAX_NODES);
+	const lon0 = shown.reduce((s, p) => s + p.lon, 0) / (shown.length || 1);
+	const lat0 = shown.reduce((s, p) => s + p.lat, 0) / (shown.length || 1);
+	const kx = Math.cos((lat0 * Math.PI) / 180) * M_PER_DEG;
+	const nodes: EndNode[] = shown.map((p, id) => ({
+		id,
+		x: Math.round((p.lon - lon0) * kx),
+		y: Math.round((p.lat - lat0) * M_PER_DEG),
+		ends: p.ends,
+		loops: 0,
+		elsewhere: 0
+	}));
+	/** Nearest shown place within the radius, or -1. */
+	const at = (lat: number, lon: number): number => {
+		let best = -1;
+		let bestD = PLACE_RADIUS_M;
+		shown.forEach((p, i) => {
+			const d = haversineM(p.lat, p.lon, lat, lon);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		});
+		return best;
+	};
+	const pair = new Map<number, number>();
+	let neither = 0;
+	for (const t of tripsW) {
+		const s = at(t.startLat, t.startLon);
+		const e = at(t.endLat, t.endLon);
+		if (s < 0 && e < 0) neither++;
+		else if (s >= 0 && s === e) nodes[s].loops++;
+		else if (s >= 0 && e >= 0) {
+			const k = Math.min(s, e) * MAX_NODES + Math.max(s, e);
+			pair.set(k, (pair.get(k) ?? 0) + 1);
+		} else nodes[Math.max(s, e)].elsewhere++;
+	}
+	const edges = [...pair].map(([k, n]) => ({
+		a: Math.floor(k / MAX_NODES),
+		b: k % MAX_NODES,
+		n
+	}));
 	return {
 		known: known.length,
 		endsKnown,
@@ -339,7 +414,10 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 		top: [...places]
 			.sort((a, b) => b.ends - a.ends)
 			.slice(0, 4)
-			.map((p) => p.ends)
+			.map((p) => p.ends),
+		nodes,
+		edges,
+		neither
 	};
 }
 
