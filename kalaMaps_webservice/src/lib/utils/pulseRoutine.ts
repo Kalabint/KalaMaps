@@ -201,23 +201,41 @@ export interface UsualPlaces {
 	top: number[];
 }
 
-/** Baseline cells by share until USUAL_SHARE is reached. */
-export function usualPlaces(B: Share, W: Share): UsualPlaces | null {
+export interface UsualCell {
+	cell: string;
+	/** Share of the baseline time, in [0, 1]. */
+	share: number;
+	/** Any time in W. */
+	visited: boolean;
+}
+
+/**
+ * Baseline cells by share until USUAL_SHARE is reached, biggest first; null when
+ * the baseline holds no time. The one selection behind the usual-places card and
+ * the places map, so both count the same cells.
+ */
+export function usualCells(B: Share, W: Share): UsualCell[] | null {
 	let total = 0;
 	for (const v of B.values()) total += v;
 	if (total <= 0) return null;
 	const sorted = [...B].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-	const usual: [string, number][] = [];
+	const usual: UsualCell[] = [];
 	let acc = 0;
-	for (const e of sorted) {
+	for (const [cell, v] of sorted) {
 		if (acc / total >= USUAL_SHARE) break;
-		usual.push(e);
-		acc += e[1];
+		usual.push({ cell, share: v / total, visited: (W.get(cell) ?? 0) > 0 });
+		acc += v;
 	}
+	return usual;
+}
+
+export function usualPlaces(B: Share, W: Share): UsualPlaces | null {
+	const usual = usualCells(B, W);
+	if (!usual) return null;
 	return {
 		size: usual.length,
-		visited: usual.filter(([c]) => (W.get(c) ?? 0) > 0).length,
-		top: usual.slice(0, 2).map(([, v]) => v / total)
+		visited: usual.filter((c) => c.visited).length,
+		top: usual.slice(0, 2).map((c) => c.share)
 	};
 }
 

@@ -97,6 +97,27 @@ export function localHourFn(timeZone: string): (t: number) => number {
 }
 
 /**
+ * The windows every Pulse routine query shares. W = `days` local days ending
+ * today (the page's range), B = the 56 days before it. Exact local midnights for
+ * the labels behind the instants, so B and the history start land on day
+ * boundaries in `timeZone`, not by whole-day arithmetic across a DST change.
+ */
+export function routineWindows(timeZone: string, days: number, now: Date) {
+	const bounds = pulseWindowBounds(timeZone, days, now);
+	const zonedDay = (offset: number): Date =>
+		zonedMidnight(timeZone, shiftDay(timeZone, bounds.firstDay, offset)) ??
+		new Date(bounds.from.getTime() + offset * DAY_MS);
+	return {
+		/** W: [bounds.from, bounds.to). */
+		bounds,
+		/** B: [baselineStart, bounds.from). */
+		baselineStart: zonedDay(-B_DAYS),
+		/** Hour rows reach this far back for the usual range's earlier weeks. */
+		historyStart: zonedDay(-HISTORY_DAYS)
+	};
+}
+
+/**
  * The five tiles for one device. W = `days` local days ending today (the page's
  * range), B = the 56 days before it; the hour rows reach deep enough for the
  * usual range's earlier weeks as well.
@@ -108,15 +129,7 @@ export async function queryPulseRoutine(
 	days: number = W_DAYS,
 	now: Date = new Date()
 ): Promise<PulseRoutine> {
-	const bounds = pulseWindowBounds(timeZone, days, now);
-	// Exact local midnights for the labels behind the instants, so B and the
-	// history start land on day boundaries in `timeZone`, not by whole-day
-	// arithmetic across a DST change.
-	const zonedDay = (offset: number): Date =>
-		zonedMidnight(timeZone, shiftDay(timeZone, bounds.firstDay, offset)) ??
-		new Date(bounds.from.getTime() + offset * DAY_MS);
-	const baselineStart = zonedDay(-B_DAYS);
-	const historyStart = zonedDay(-HISTORY_DAYS);
+	const { bounds, baselineStart, historyStart } = routineWindows(timeZone, days, now);
 	const [rows, trips] = await Promise.all([
 		queryRoutineHours(serverId, deviceId, historyStart, bounds.to),
 		queryRoutineTrips(serverId, deviceId, baselineStart, bounds.to)
