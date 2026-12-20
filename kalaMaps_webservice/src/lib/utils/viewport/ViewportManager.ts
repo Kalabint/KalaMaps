@@ -529,37 +529,25 @@ export class ViewportManager {
 	/**
 	 * The view the canvas asks for when the panel-covered width goes from
 	 * `fromCovered` to `toCovered`, computed against the camera the map reads
-	 * right now: the part of the canvas beside the panel is the map's surface,
-	 * what it showed before is shown in what is free now, so zoom and centre move
-	 * together. The point at the middle of the free part stays at its middle; the
-	 * canvas centre after the change is where, today, the screen x below lies.
-	 * Null when too little of the map is left to scale by.
+	 * right now. Only the centre moves: the map slides sideways by the change in
+	 * covered width, so the canvas centre becomes what lies that far to the other
+	 * side of it on screen today. Zoom, bearing and pitch stay as they are; the
+	 * zoom does not change when the panel opens or closes.
 	 */
-	private coveredView(fromCovered: number, toCovered: number): Partial<ViewState> | null {
+	private coveredView(fromCovered: number, toCovered: number): Partial<ViewState> {
 		const canvas = this.map.getCanvas();
-		const w = canvas.clientWidth;
-		const h = canvas.clientHeight;
-		const freeBefore = w - fromCovered;
-		const freeNow = w - toCovered;
-		// Too little left of the map to scale by.
-		if (freeBefore < 50 || freeNow < 50) return null;
-		const scale = freeNow / freeBefore;
-		const middle = fromCovered + freeBefore / 2;
-		const x = middle + (w / 2 - (toCovered - fromCovered) / 2 - middle) / scale;
-		const centre = this.map.unproject([x, h / 2]);
-		return {
-			longitude: centre.lng,
-			latitude: centre.lat,
-			zoom: this.map.getZoom() + Math.log2(scale)
-		};
+		const x = canvas.clientWidth / 2 - (toCovered - fromCovered);
+		const centre = this.map.unproject([x, canvas.clientHeight / 2]);
+		return { longitude: centre.lng, latitude: centre.lat };
 	}
 
 	/**
 	 * To be called when the user opens or closes the panel over the map's left.
-	 * The part of the canvas beside the panel is the map's surface: what it showed
-	 * before is shown in what is free now, so zoom and centre move together.
-	 * Nothing that was in view goes under an opening panel, and closing it gives
-	 * the earlier view back.
+	 * The zoom does not change here, so the view only pans: content moves
+	 * right by the change in covered width when the panel opens, which keeps what
+	 * was in view out from under it (content at the right edge slides out of view
+	 * instead), and back left by the same amount when it closes. Zoom, bearing and
+	 * pitch stay exactly as they are, and closing gives the earlier view back.
 	 *
 	 * A toggle that arrives while a panel transition is still running is measured
 	 * against the camera that transition started from, not against the half-way
@@ -584,7 +572,6 @@ export class ViewportManager {
 			this.map.jumpTo(base.camera);
 			const view = this.coveredView(base.covered, now);
 			this.map.jumpTo(live);
-			if (!view) return;
 			this.goTo(view, ViewportPriority.URL_SYNC);
 			// The retargeted transition starts from the same view; when it ends,
 			// the start view retires with it.
@@ -593,7 +580,6 @@ export class ViewportManager {
 		}
 		if (this.followActive || this.pointerDown || this.map.isMoving()) return;
 		const view = this.coveredView(prev, now);
-		if (!view) return;
 		const start = { camera: this.cameraOptions(), covered: prev, userMoves: this.userMoves };
 		this.cancelCurrentTransition();
 		this.goTo(view, ViewportPriority.URL_SYNC);
