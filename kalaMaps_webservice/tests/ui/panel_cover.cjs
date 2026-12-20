@@ -25,14 +25,14 @@ h.run(async ({ page, check, base }) => {
 	await h.cameraSettled(page); await h.sleep(1500); await h.cameraSettled(page);
 	let b = await box(page, pts); line('A  /map, trip link, panel as it arrives', b);
 	check(b.x0 >= b.panelRight, 'A: the trip lies beside the open panel');
-	// B. close the panel: the view spreads over the whole map.
+	// B. close the panel: the view pans left by the panel's width, the zoom stays.
 	const a = b;
 	await page.click('[aria-label="Toggle devices"]');
 	await h.sleep(900);
 	await h.cameraSettled(page);
 	b = await box(page, pts);
 	line('B  panel closed', b);
-	check(b.x0 < a.x0 && b.zoom > a.zoom, 'B: closing the panel gives the trip the freed width', `x0 ${a.x0} -> ${b.x0}, zoom ${a.zoom} -> ${b.zoom}`);
+	check(Math.abs(b.zoom - a.zoom) < 0.01 && Math.abs(a.x0 - b.x0 - a.panelRight) <= 2, 'B: closing the panel pans the trip left by the panel width, same zoom', `x0 ${a.x0} -> ${b.x0}, panel ${a.panelRight}, zoom ${a.zoom} -> ${b.zoom}`);
 	check(b.x0 >= 0 && b.x1 <= b.w, 'B: the trip is still whole on the map');
 	// C. open it again: nothing that was in view goes under it, and the first view is back.
 	await page.click('[aria-label="Toggle devices"]');
