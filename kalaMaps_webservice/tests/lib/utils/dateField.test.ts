@@ -5,6 +5,7 @@ import {
 	endOfDay,
 	isoText,
 	localDayText,
+	placePicker,
 	startOfDay
 } from '$lib/utils/dateField';
 
@@ -81,5 +82,42 @@ describe('startOfDay / endOfDay', () => {
 		const d = new Date(2026, 5, 1, 9, 30);
 		expect(d >= startOfDay(d) && d <= endOfDay(d)).toBe(true);
 		expect(startOfDay(d) <= endOfDay(d)).toBe(true);
+	});
+});
+
+describe('placePicker', () => {
+	const picker = { width: 280, height: 300 };
+	const vp = { width: 1400, height: 900 };
+
+	it('opens under the input when it fits', () => {
+		expect(placePicker({ top: 100, bottom: 130, left: 200 }, picker, vp)).toEqual({
+			top: 134,
+			left: 200
+		});
+	});
+
+	it('opens above when there is no room below', () => {
+		expect(placePicker({ top: 670, bottom: 700, left: 200 }, picker, vp)).toEqual({
+			top: 670 - 300 - 4,
+			left: 200
+		});
+	});
+
+	it('is pinned to the top edge when neither side has room', () => {
+		expect(
+			placePicker({ top: 100, bottom: 130, left: 200 }, { width: 280, height: 700 }, { width: 1400, height: 600 })
+		).toEqual({ top: 4, left: 200 });
+	});
+
+	it('shifts left when the right edge would overflow', () => {
+		expect(placePicker({ top: 100, bottom: 130, left: 1300 }, picker, vp).left).toBe(1400 - 280 - 4);
+	});
+
+	it('keeps the calendar on a 390 px viewport', () => {
+		const phone = { width: 390, height: 800 };
+		const r = placePicker({ top: 400, bottom: 430, left: 300 }, picker, phone);
+		expect(r.left).toBe(390 - 280 - 4);
+		expect(r.left).toBeGreaterThanOrEqual(4);
+		expect(r.top + 300).toBeLessThanOrEqual(800);
 	});
 });

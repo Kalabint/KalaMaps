@@ -421,6 +421,7 @@
 							<label class="pdate"
 								><span>From</span><KmDateInput
 									dateOnly
+									width="150px"
 									bind:value={fetchFromD}
 									max={endOfDay(fetchToD ?? new Date())}
 									disabled={fetchWhole}
@@ -429,6 +430,7 @@
 							<label class="pdate"
 								><span>To</span><KmDateInput
 									dateOnly
+									width="150px"
 									bind:value={fetchToD}
 									min={fetchFromD ? startOfDay(fetchFromD) : undefined}
 									max={endOfToday()}
@@ -455,6 +457,7 @@
 							<label class="pdate"
 								><span>From</span><KmDateInput
 									dateOnly
+									width="150px"
 									bind:value={backfillFromD}
 									max={endOfToday()}
 								/></label
@@ -474,6 +477,7 @@
 							<label class="pdate"
 								><span>From</span><KmDateInput
 									dateOnly
+									width="150px"
 									bind:value={rebuildFromD}
 									max={endOfToday()}
 								/></label

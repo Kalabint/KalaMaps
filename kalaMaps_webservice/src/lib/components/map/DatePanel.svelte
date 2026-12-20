@@ -215,11 +215,11 @@
 	<div class="date-inputs border-t border-neutral-600 px-4 py-2">
 		<label class="flex items-center justify-between gap-2">
 			Start:
-			<KmDateInput bind:value={startVal} placeholder="Start date/time" />
+			<KmDateInput bind:value={startVal} width="150px" placeholder="Start date/time" />
 		</label>
 		<label class="flex items-center justify-between gap-2">
 			End:
-			<KmDateInput bind:value={endVal} placeholder="End date/time" />
+			<KmDateInput bind:value={endVal} width="150px" placeholder="End date/time" />
 		</label>
 	</div>
 

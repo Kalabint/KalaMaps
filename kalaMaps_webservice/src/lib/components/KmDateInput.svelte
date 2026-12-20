@@ -8,7 +8,7 @@
 
 <script lang="ts">
 	import { DateInput } from 'date-picker-svelte';
-	import { localDayText, isoText } from '$lib/utils/dateField';
+	import { localDayText, isoText, placePicker } from '$lib/utils/dateField';
 
 	let {
 		value = $bindable(null),
@@ -20,7 +20,7 @@
 		required = false,
 		min = DATE_FLOOR,
 		max,
-		dynamicPositioning = true,
+		width = '100%',
 		closeOnSelection = false
 	}: {
 		value?: Date | null;
@@ -38,7 +38,8 @@
 		min?: Date;
 		/** Left out, the library's own default applies: 31 Dec of the current year. */
 		max?: Date;
-		dynamicPositioning?: boolean;
+		/** Width of the text field: a CSS length. Fills its container by default. */
+		width?: string;
 		closeOnSelection?: boolean;
 	} = $props();
 
@@ -63,10 +64,50 @@
 		}
 	});
 
+	// The calendar is position: fixed, so it escapes scrolling panels and table wrappers.
+	// DateInput's own dynamicPositioning assumes an absolute popup and misplaces a fixed
+	// one, so it is off and the popup is placed here whenever it is open.
+	let root: HTMLElement | undefined = $state();
+
+	function place() {
+		const picker = root?.querySelector<HTMLElement>('.picker');
+		const field = root?.querySelector<HTMLElement>('input:not([type="hidden"])');
+		if (!root || !picker || !field) return;
+		const r = field.getBoundingClientRect();
+		const { top, left } = placePicker(
+			{ top: r.top, bottom: r.bottom, left: r.left },
+			{ width: picker.offsetWidth, height: picker.offsetHeight },
+			{ width: window.innerWidth, height: window.innerHeight }
+		);
+		root.style.setProperty('--km-pick-top', `${top}px`);
+		root.style.setProperty('--km-pick-left', `${left}px`);
+	}
+
+	$effect(() => {
+		if (!root) return;
+		let tracking = false;
+		const sync = () => {
+			const open = !!root!.querySelector('.picker');
+			if (open) place();
+			if (open === tracking) return;
+			tracking = open;
+			const act = open ? 'addEventListener' : 'removeEventListener';
+			window[act]('scroll', place, true);
+			window[act]('resize', place);
+		};
+		const mo = new MutationObserver(sync);
+		mo.observe(root, { childList: true, subtree: true });
+		return () => {
+			mo.disconnect();
+			window.removeEventListener('scroll', place, true);
+			window.removeEventListener('resize', place);
+		};
+	});
+
 	const hidden = $derived(dateOnly ? localDayText(value) : isoText(value));
 </script>
 
-<div class="km-date" class:is-disabled={disabled}>
+<div class="km-date" class:is-disabled={disabled} bind:this={root} style:--date-input-width={width}>
 	<DateInput
 		bind:value={inner}
 		timePrecision={dateOnly ? null : 'minute'}
@@ -77,7 +118,7 @@
 		{required}
 		{min}
 		{max}
-		{dynamicPositioning}
+		dynamicPositioning={false}
 		{closeOnSelection}
 	/>
 	{#if name}<input type="hidden" {name} value={hidden} />{/if}
@@ -97,20 +138,6 @@
 		--date-picker-foreground: #9ca3af;
 	}
 
-	@media (max-width: 1023px) {
-		.km-date :global(.date-picker-calendar-container) {
-			right: 0 !important;
-			left: auto !important;
-			transform: translateX(0) !important;
-		}
-
-		.km-date :global(.picker) {
-			right: 0 !important;
-			left: auto !important;
-			transform: translateX(0) !important;
-		}
-	}
-
 	.km-date :global(.date-picker-calendar-container) {
 		z-index: 1000 !important;
 		position: fixed !important;
@@ -118,8 +145,12 @@
 		max-width: none !important;
 	}
 
+	/* Placed by the script above (--km-pick-*), in viewport coordinates. */
 	.km-date :global(.picker) {
 		position: fixed !important;
+		top: var(--km-pick-top, auto) !important;
+		left: var(--km-pick-left, auto) !important;
+		bottom: auto !important;
 		z-index: 1001 !important;
 		max-width: none !important;
 		width: auto !important;
