@@ -52,7 +52,7 @@
 		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
-		/** The selected drive's details: fixed above the bottom menu, outside the scroll. Keeps the rail wide, where the menu is. */
+		/** The selected drive's details: fixed above the bottom menu, outside the scroll. On desktop it sits in the rail and is hidden while the rail is collapsed. */
 		dock?: Snippet;
 		filtersOpen?: boolean;
 		/** A result is on screen; the rail collapses to its icons when this turns true. */
@@ -67,8 +67,9 @@
 	let filtersH = $state(0);
 	let dockH = $state(0);
 	let storedMini = $state(false);
-	// The dock sits in the rail above the menu, so a dock page keeps the rail wide.
-	let mini = $derived(storedMini && !dock);
+	// The stored choice rules, dock or not. The desktop dock sits in the rail above
+	// the menu, so it is hidden while the rail is collapsed and back on expanding.
+	let mini = $derived(storedMini);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
 	let hasPanel = $derived(!isMobile && panel !== undefined);
 	let panelHidden = $state(false);
@@ -102,7 +103,8 @@
 
 	let wasBusy = false;
 	$effect(() => {
-		if (busy && !wasBusy) storedMini = true;
+		// A dock page keeps its rail: collapsing would hide the dock the result fills.
+		if (busy && !wasBusy && !dock) storedMini = true;
 		wasBusy = busy;
 	});
 </script>
@@ -169,11 +171,13 @@
 				groups={TOOL_GROUPS}
 				active={(href) => href === current}
 				{mini}
-				onToggle={dock ? undefined : toggleMini}
+				onToggle={toggleMini}
 			/>
 		</div>
-		{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
-		{#if !mini}<BottomMenu anchored />{/if}
+		{#if !mini}
+			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
+			<BottomMenu anchored />
+		{/if}
 	</div>
 {/if}
 
