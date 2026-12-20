@@ -5,8 +5,10 @@
   marker or a list row; the card is a view of it.
 
   Close hides the card only: the follow goes on until the device is clicked
-  again. Any change of the follow (another device, the same one after a click
-  off) shows the card again at its home place; clearing the follow removes it.
+  again. A closed card stays closed across page changes (the state lives in
+  cardDismissed, not here) until the follow changes: another device, or the
+  same one after a click off, shows the card again at its home place; clearing
+  the follow removes it. A full page reload forgets the close.
 
   Placement: bottom centre of the map area, right of the sidebar column on
   desktop. `bottomInset` is how far the layout's bottom slot reaches up over
@@ -19,6 +21,7 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
+	import { cardDismissed } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
@@ -35,21 +38,20 @@
 		bottomInset?: number;
 	} = $props();
 
-	let dismissed = $state(false);
 	let off = $state({ x: 0, y: 0 });
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
 	let cardEl = $state<HTMLDivElement>();
 
-	// Each change of the follow is a fresh selection: the card is back, at home.
+	// Each change of the follow is a fresh selection: the card is back, at home
+	// (cardDismissed resets itself; the drag offset starts at home on every mount).
 	$effect(() => {
 		void $followDevice;
-		dismissed = false;
 		off = { x: 0, y: 0 };
 	});
 
 	let id = $derived($followDevice);
-	let open = $derived(id !== null && !dismissed);
+	let open = $derived(id !== null && !$cardDismissed);
 
 	// The relative times move on a clock tick, only while the card is up.
 	$effect(() => {
@@ -151,7 +153,7 @@
 		return () => el.removeEventListener('dblclick', dbl);
 	});
 	function close() {
-		dismissed = true;
+		cardDismissed.close();
 	}
 	function dbl(e: MouseEvent) {
 		e.stopPropagation();
