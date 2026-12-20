@@ -12,6 +12,7 @@ vi.mock('$app/stores', async () => {
 import { page as pageStore } from '$app/stores';
 import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 import { LiveData, followDevice } from '$lib/stores/shared';
+import { cardOpen } from '$lib/stores/cardDismissed';
 import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 
 const page = pageStore as unknown as Writable<{ url: URL; data: object }>;
@@ -21,6 +22,12 @@ const devices = [
 	{ serverId: 'osm', id: 7, name: 'OsmAnd phone' }
 ];
 const prefs = { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address' };
+
+// A user selection: the follow, then the card (what a marker or list click does).
+const pick = (key: string) => {
+	followDevice.set(key);
+	cardOpen.show();
+};
 
 beforeEach(() => {
 	page.set({ url: new URL('http://km.test/map'), data: {} });
@@ -37,10 +44,17 @@ beforeEach(() => {
 });
 
 describe('DeviceCard', () => {
+	it('a follow set by code leaves the card closed', async () => {
+		const { queryByTestId } = render(DeviceCard, { devices, prefs });
+		followDevice.set('a1b2:7');
+		await tick();
+		expect(queryByTestId('device-card')).toBeNull();
+	});
+
 	it('opens on a followed device, with its name and rows, and follows live updates', async () => {
 		const { queryByTestId, getByTestId } = render(DeviceCard, { devices, prefs });
 		expect(queryByTestId('device-card')).toBeNull();
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		const card = getByTestId('device-card');
 		expect(card).toHaveTextContent('Kala phone');
@@ -52,14 +66,14 @@ describe('DeviceCard', () => {
 
 	it('close hides the card only; the follow stays, and a new selection shows it again', async () => {
 		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		await fireEvent.click(getByLabelText('Close the card'));
 		expect(queryByTestId('device-card')).toBeNull();
 		let v: string | null = null;
 		followDevice.subscribe((x) => (v = x))();
 		expect(v).toBe('a1b2:7');
-		followDevice.set('a1b2:8');
+		pick('a1b2:8');
 		await tick();
 		expect(queryByTestId('device-card')).toHaveTextContent('Device 8');
 	});
@@ -71,24 +85,24 @@ describe('DeviceCard', () => {
 			followDevice.subscribe((x) => (v = x))();
 			return v;
 		};
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		await fireEvent.dblClick(getByTestId('device-card').querySelector('.dc-name')!);
 		expect(queryByTestId('device-card')).toBeNull();
 		expect(follow()).toBe('a1b2:7');
-		followDevice.set('a1b2:8');
+		pick('a1b2:8');
 		await tick();
 		await fireEvent.dblClick(getByTestId('device-card').querySelector('[data-row=speed] td')!);
 		expect(queryByTestId('device-card')).toBeNull();
 		expect(follow()).toBe('a1b2:8');
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		expect(queryByTestId('device-card')).not.toBeNull();
 	});
 
 	it('a double click never reaches the map; on an action link it does not close the card', async () => {
 		const { queryByTestId, getByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		let seen = 0;
 		document.body.addEventListener('dblclick', () => seen++);
@@ -101,7 +115,7 @@ describe('DeviceCard', () => {
 
 	it('closes when the follow is cleared', async () => {
 		const { queryByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		followDevice.set(null);
 		await tick();
@@ -110,7 +124,7 @@ describe('DeviceCard', () => {
 
 	it('offers the pages of the followed ref, and Device settings', async () => {
 		const { getByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		const actions = [...getByTestId('device-card').querySelectorAll('[data-action]')];
 		expect(actions.map((a) => a.getAttribute('data-action'))).toEqual([
@@ -134,7 +148,7 @@ describe('DeviceCard', () => {
 			data: { user: { isAdmin: false }, authorizedDevices: [] }
 		});
 		const { getByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		const names = [...getByTestId('device-card').querySelectorAll('[data-action]')].map((a) =>
 			a.getAttribute('data-action')
@@ -144,7 +158,7 @@ describe('DeviceCard', () => {
 
 	it('the same id on two servers: each name, row values and page link stay its own', async () => {
 		const { getByTestId } = render(DeviceCard, { devices, prefs });
-		followDevice.set('osm:7');
+		pick('osm:7');
 		await tick();
 		const card = getByTestId('device-card');
 		expect(card).toHaveTextContent('OsmAnd phone');
@@ -152,7 +166,7 @@ describe('DeviceCard', () => {
 		expect(card.querySelector('[data-action=Replay]')?.getAttribute('href')).toBe(
 			'/trip-replay?device=osm%3A7'
 		);
-		followDevice.set('a1b2:7');
+		pick('a1b2:7');
 		await tick();
 		expect(getByTestId('device-card')).toHaveTextContent('Kala phone');
 		expect(getByTestId('device-card').querySelector('[data-row=speed] td')?.textContent).toBe(
