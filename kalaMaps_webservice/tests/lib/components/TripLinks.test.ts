@@ -12,7 +12,7 @@ import { page as pageStore } from '$app/stores';
 import TripLinks from '$lib/components/TripLinks.svelte';
 import { tripHref } from '$lib/utils/urlState';
 
-const page = pageStore as unknown as Writable<{ url: URL }>;
+const page = pageStore as unknown as Writable<{ url: URL; data?: object }>;
 
 const TRIP = {
 	serverId: 'a1b2',
@@ -29,7 +29,7 @@ const PAGES: [string, string, string, string][] = [
 
 describe('TripLinks', () => {
 	it.each(PAGES)('on %s: four views in order, this one active, the others links', (path) => {
-		page.set({ url: new URL(`http://km.test${path}?device=a1b2:30`) });
+		page.set({ url: new URL(`http://km.test${path}?device=a1b2:30`), data: {} });
 		const { container } = render(TripLinks, { trip: TRIP });
 		const entries = [...container.querySelectorAll('[data-view]')];
 		expect(entries.map((e) => e.getAttribute('data-view'))).toEqual(PAGES.map(([p]) => p));
@@ -50,5 +50,19 @@ describe('TripLinks', () => {
 			}
 		});
 		expect(container.querySelectorAll('[aria-current="page"]').length).toBe(1);
+	});
+
+	it('Route analysis is not a link for an account without stats access', () => {
+		page.set({
+			url: new URL('http://km.test/map?device=a1b2:30'),
+			data: { user: { isAdmin: false }, authorizedDevices: [] }
+		});
+		const { container } = render(TripLinks, { trip: TRIP });
+		const e = container.querySelector('[data-view="/statistics/route-analysis"]')!;
+		expect(e.tagName).toBe('SPAN');
+		expect(e.classList.contains('off')).toBe(true);
+		expect(e.getAttribute('href')).toBeNull();
+		expect(e.getAttribute('title')).toBe('Route analysis is not available for this account');
+		expect(container.querySelector('[data-view="/trip-replay"]')?.tagName).toBe('A');
 	});
 });

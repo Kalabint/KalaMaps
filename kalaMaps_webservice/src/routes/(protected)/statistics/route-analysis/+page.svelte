@@ -20,6 +20,8 @@
 		createDriveFramer,
 		pointRoutePath,
 		pointRouteStats,
+		pointRouteLoading,
+		pointRouteError,
 		selectPointRoute,
 		type PointRouteStats
 	} from '$lib/stores/pointRoute';
@@ -227,6 +229,10 @@
 	const tripUrl = urlSlice('trip');
 	// Until mount has read the link, writing would erase it.
 	let mounted = false;
+	// The page opened on a linked trip. Its from/to are still the URL's while that
+	// trip loads or shows its error (no stats is not "no trip"); stats arriving,
+	// the card closing or the source switching ends it.
+	let linkPending = false;
 	function writeUrl(): void {
 		if (!mounted) return;
 		const t = src === 'device' ? get(pointRouteStats) : null;
@@ -243,6 +249,10 @@
 				device: deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId })
 			});
 		}
+		if (linkPending && src === 'device' && !t) {
+			if (get(pointRouteLoading) || get(pointRouteError) !== null) return;
+		}
+		linkPending = false;
 		tripUrl.write({
 			from: t ? new Date(t.from).toISOString() : null,
 			to: t ? new Date(t.to).toISOString() : null
@@ -251,6 +261,8 @@
 	// A loaded trip is part of the link, so it can be sent and reopened.
 	$: if ($pointRouteStats !== undefined) writeUrl();
 	$: if (t_start && t_end) writeUrl();
+	// Closing an error card (error -> null) is what ends a failed link's hold.
+	$: if ($pointRouteLoading || $pointRouteError === null) writeUrl();
 
 	// One source at a time: following a device drops the trip, picking a trip
 	// drops the follow.
@@ -791,6 +803,7 @@
 		setSrc(q.src === 'route' ? 'route' : 'device', false);
 		if (link?.window) {
 			linkedOpen = true;
+			linkPending = true;
 			void selectPointRoute(
 				link.device.deviceId,
 				link.device.serverId,

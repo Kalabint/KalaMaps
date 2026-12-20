@@ -201,3 +201,36 @@ describe('Devices page: delete (admin only)', () => {
 		);
 	});
 });
+
+describe('Devices page: a linked ?device=', () => {
+	const rows = [dev({ serverId: 'tc', id: 1, name: 'Car' }), dev({ serverId: 'tc', id: 2, name: 'Bike' })];
+	const arrive = (qs: string) => history.replaceState(null, '', `/settings/devices${qs}`);
+	const scrolled = vi.fn();
+	Element.prototype.scrollIntoView = scrolled;
+
+	it('marks and scrolls to the named row', async () => {
+		scrolled.mockClear();
+		arrive('?device=tc%3A2');
+		const { container } = render(DevicesPage, { data: page(true, rows) });
+		await tick();
+		await tick();
+		const marked = container.querySelectorAll('tr.asked');
+		expect(marked.length).toBe(1);
+		expect(marked[0].textContent).toContain('Bike');
+		expect(scrolled).toHaveBeenCalledTimes(1);
+		expect(scrolled.mock.contexts[0]).toBe(marked[0]);
+	});
+
+	it.each(['?device=tc%3A99', '?device=zz%3A1', '?device=nonsense', ''])(
+		'does nothing for %s',
+		async (qs) => {
+			scrolled.mockClear();
+			arrive(qs);
+			const { container } = render(DevicesPage, { data: page(true, rows) });
+			await tick();
+			await tick();
+			expect(container.querySelector('tr.asked')).toBeNull();
+			expect(scrolled).not.toHaveBeenCalled();
+		}
+	);
+});

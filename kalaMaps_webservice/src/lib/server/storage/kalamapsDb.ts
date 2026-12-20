@@ -919,9 +919,10 @@ export async function queryWindowDistanceKm(
  * own edge as its start. Both clip a real trip and neither can tell that it did.
  *
  * Here a gap is an absence of fixes at FULL detail, which is what "stopped"
- * actually means. Dwell beads carry t_log2 only and the d_log2 axis is what all
- * these reads filter on, so a parked vehicle produces no rows and reads as the
- * silence it is.
+ * actually means. A parked vehicle still leaves dwell beads (t_log2 set), so
+ * gaps are measured over every row, as PULSE_TRIPS_SQL does; but the extent
+ * returned is the run's first and last row that is not a bead, as the Drives
+ * row reports it (a bead less than the gap before departure is not the start).
  *
  * Scans expand outward (SPAN_STEPS) rather than opening one wide window: the
  * (server_id, deviceid, fixtime) index makes a bounded range cheap, and most
@@ -1016,14 +1017,21 @@ export async function resolveTripExtent(
 ): Promise<{ from: Date; to: Date; truncated: boolean } | null> {
 	const sql = `
 		WITH w AS (
-			SELECT fixtime,
+			SELECT fixtime, t_log2,
 			       fixtime - lag(fixtime) OVER (ORDER BY fixtime) AS gap
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
 			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 		)
 		SELECT b.*,
-		       (SELECT max(fixtime) FROM w WHERE b.next_start IS NULL OR fixtime < b.next_start) AS run_end
+		       (SELECT max(fixtime) FROM w WHERE b.next_start IS NULL OR fixtime < b.next_start) AS run_end,
+		       -- First / last row of the run that is not a dwell bead (null: beads only).
+		       (SELECT min(fixtime) FROM w WHERE t_log2 IS NULL
+		          AND (b.run_start IS NULL OR fixtime >= b.run_start)
+		          AND (b.next_start IS NULL OR fixtime < b.next_start)) AS first_move,
+		       (SELECT max(fixtime) FROM w WHERE t_log2 IS NULL
+		          AND (b.run_start IS NULL OR fixtime >= b.run_start)
+		          AND (b.next_start IS NULL OR fixtime < b.next_start)) AS last_move
 		FROM (SELECT
 			-- a row whose preceding gap exceeds the threshold STARTS a run
 			(SELECT max(fixtime) FROM w WHERE fixtime <= $5::timestamptz AND gap > $6 * interval '1s') AS run_start,
@@ -1041,6 +1049,8 @@ export async function resolveTripExtent(
 			win_first: Date | null;
 			win_last: Date | null;
 			run_end: Date | null;
+			first_move: Date | null;
+			last_move: Date | null;
 		}>(sql, [serverId, deviceId, lo.toISOString(), hi.toISOString(), at.toISOString(), gapS]);
 		const row = r.rows[0];
 		if (!row?.win_first || !row.win_last) return null;
@@ -1057,9 +1067,13 @@ export async function resolveTripExtent(
 		const last = i === EXTENT_SPAN_STEPS_H.length - 1;
 		if (!last && !(startResolved && endResolved)) continue;
 
+		// The run edges decide `truncated` above; the answer is trimmed to the
+		// non-bead rows inside them, falling back to the edge for a beads-only run.
+		const runFrom = row.run_start ? new Date(row.run_start) : winFirst;
+		const runTo = row.run_end ? new Date(row.run_end) : winLast;
 		return {
-			from: row.run_start ? new Date(row.run_start) : winFirst,
-			to: row.run_end ? new Date(row.run_end) : winLast,
+			from: row.first_move ? new Date(row.first_move) : runFrom,
+			to: row.last_move ? new Date(row.last_move) : runTo,
 			truncated: !startResolved || !endResolved
 		};
 	}

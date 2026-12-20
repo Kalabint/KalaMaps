@@ -11,6 +11,7 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { tripHref } from '$lib/utils/urlState';
+	import { statsAccess } from '$lib/stores/statsAccess';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 	/** Undefined while the drive is still loading: the strip shows as a shell of the same size. */
@@ -45,11 +46,14 @@
 				>
 					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
 				</span>
-			{:else if path === '/statistics/route-analysis' && !routeAnalysis}
+			{:else if path === '/statistics/route-analysis' && (!routeAnalysis || !$statsAccess)}
+				<!-- Without stats access the page redirects to /statistics and the drive is lost. -->
 				<span
 					class="off"
 					data-view={path}
-					title="Route analysis takes a single drive: pick one drive"
+					title={$statsAccess
+						? 'Route analysis takes a single drive: pick one drive'
+						: 'Route analysis is not available for this account'}
 				>
 					<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
 				</span>

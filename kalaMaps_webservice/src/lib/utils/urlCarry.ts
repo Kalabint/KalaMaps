@@ -1,9 +1,10 @@
 /**
- * What a link between pages takes along: the URL's `device` and `layers` and
- * the in-session camera, for the pages that read them on arrival, and whether
- * the followed device comes along (keepsFollow). `layers` is
- * /map's alone; it rides through the other pages so that a bare link back to
- * /map keeps what was switched on. A link that has its own query keeps it.
+ * What a link between pages takes along: the URL's `device` and `layers`, its
+ * trip window (`from`/`to`, only with a device and both ends) and the in-session
+ * camera, for the pages that read them on arrival, and whether the followed
+ * device comes along (keepsFollow). `layers` is /map's alone; it rides through
+ * the other pages so that a bare link back to /map keeps what was switched on.
+ * A link that has its own query keeps it.
  */
 import { get } from 'svelte/store';
 import { viewStateStore } from '$lib/stores/viewState';
@@ -30,8 +31,13 @@ export function keepsFollow(path: string): boolean {
 export function carryQuery(path: string, from: URL): URLSearchParams {
 	const q = new URLSearchParams();
 	if (!carries(path)) return q;
-	const { device } = urlSlice('trip').read(from);
-	if (device) q.set('device', device);
+	const trip = urlSlice('trip').read(from);
+	if (trip.device) q.set('device', trip.device);
+	// A window alone names no trip, and only a pair names one: carry both or none.
+	if (trip.device && trip.from && trip.to) {
+		q.set('from', trip.from);
+		q.set('to', trip.to);
+	}
 	// Empty is a value: everything switched off (layerSet).
 	const { layers } = urlSlice('layers').read(from);
 	if (layers !== null) q.set('layers', layers);

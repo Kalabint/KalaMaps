@@ -1,9 +1,20 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import type { Writable } from 'svelte/store';
+
+// The Route analysis action follows statsAccess, which reads the layout data from $page.
+vi.mock('$app/stores', async () => {
+	const { writable } = await import('svelte/store');
+	return { page: writable({ url: new URL('http://km.test/map'), data: {} }) };
+});
+
+import { page as pageStore } from '$app/stores';
 import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 import { LiveData, followDevice } from '$lib/stores/shared';
 import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
+
+const page = pageStore as unknown as Writable<{ url: URL; data: object }>;
 
 const devices = [
 	{ serverId: 'a1b2', id: 7, name: 'Kala phone' },
@@ -12,6 +23,7 @@ const devices = [
 const prefs = { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address' };
 
 beforeEach(() => {
+	page.set({ url: new URL('http://km.test/map'), data: {} });
 	followDevice.set(null);
 	LiveData.set({
 		devices: {},
@@ -104,10 +116,30 @@ describe('DeviceCard', () => {
 		expect(actions.map((a) => a.getAttribute('data-action'))).toEqual([
 			'Replay',
 			'Drives',
+			'Route analysis',
 			'Device settings'
 		]);
-		expect(actions[0].getAttribute('href')).toBe('/trip-replay?device=a1b2:7');
-		expect(actions[2].getAttribute('href')).toBe('/settings/devices');
+		expect(actions.map((a) => a.getAttribute('href'))).toEqual([
+			'/trip-replay?device=a1b2%3A7',
+			'/statistics/drives?device=a1b2%3A7',
+			'/statistics/route-analysis?device=a1b2%3A7',
+			'/settings/devices?device=a1b2%3A7'
+		]);
+		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('route');
+	});
+
+	it('an account without stats access gets no Route analysis action', async () => {
+		page.set({
+			url: new URL('http://km.test/map'),
+			data: { user: { isAdmin: false }, authorizedDevices: [] }
+		});
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		followDevice.set('a1b2:7');
+		await tick();
+		const names = [...getByTestId('device-card').querySelectorAll('[data-action]')].map((a) =>
+			a.getAttribute('data-action')
+		);
+		expect(names).toEqual(['Replay', 'Drives', 'Device settings']);
 	});
 
 	it('the same id on two servers: each name, row values and page link stay its own', async () => {
@@ -118,7 +150,7 @@ describe('DeviceCard', () => {
 		expect(card).toHaveTextContent('OsmAnd phone');
 		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('19 km/h');
 		expect(card.querySelector('[data-action=Replay]')?.getAttribute('href')).toBe(
-			'/trip-replay?device=osm:7'
+			'/trip-replay?device=osm%3A7'
 		);
 		followDevice.set('a1b2:7');
 		await tick();

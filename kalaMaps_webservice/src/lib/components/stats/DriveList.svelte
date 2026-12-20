@@ -62,7 +62,7 @@
 	import LoadSentinel from '$lib/components/stats/LoadSentinel.svelte';
 	import type { DriveMarks } from '$lib/utils/driveMarks';
 	import { localMidnight } from '$lib/utils/pulseCurves';
-	import { fullDate, isoLocal } from '$lib/utils/dateLabels';
+	import { fullDate, isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 
 	let {
@@ -94,12 +94,16 @@
 		/**
 		 * A time (epoch ms) in the first device listed: its range ends on the local
 		 * day holding it instead of the last active day, and onopen gets the row
-		 * holding it once that range's first load is in.
+		 * holding it once that range's first load is in. When no row holds it, the
+		 * list says so and onopen is not called, so the host keeps the window.
 		 */
 		focus?: number | null;
 		/** A row was clicked; the event rides along for the host's Ctrl/Shift handling. */
 		onselect: (d: Drive, e: MouseEvent) => void;
-		/** The list's own: focus's row (null: none), and null when a new range drops the open row. */
+		/**
+		 * The list's own: focus's row, and null when a new range drops the open row
+		 * (or the unmatched focus), or when the focus could not be looked for.
+		 */
 		onopen?: (d: Drive | null) => void;
 		/**
 		 * Reports the list's loaded drives (newest first), whether more are to load,
@@ -142,6 +146,8 @@
 	let done = $state(false);
 	let loading = $state(false);
 	let err = $state<string | null>(null);
+	/** The focus (epoch ms) that no listed drive holds, until a row opens or the range changes. */
+	let missed = $state<number | null>(null);
 	let gen = 0;
 	let root = $state<HTMLDivElement>();
 
@@ -161,6 +167,7 @@
 		}
 		timeline = null;
 		drives = [];
+		missed = null;
 		void (async () => {
 			try {
 				const qs = new URLSearchParams({ device: key, tz });
@@ -184,7 +191,8 @@
 		if (!timeline || lo === null || hi === null || !device) return;
 		gen++;
 		drives = [];
-		if (untrack(() => open) !== null) onopen?.(null);
+		if (untrack(() => open) !== null || untrack(() => missed) !== null) onopen?.(null);
+		missed = null;
 		err = null;
 		cursor = hi;
 		done = false;
@@ -236,16 +244,21 @@
 		} finally {
 			if (my === gen) loading = false;
 		}
-		// The focus, once the range it set has loaded: the row holding it, or none.
+		// The focus, once the range it set has loaded: the row holding it, or none
+		// (said in the list, not by dropping the window the host holds).
 		const focusRow = my === gen && pending?.key === device ? rowAt(drives, pending.at) : null;
 		if (my === gen && pending) {
+			if (focusRow || err) onopen?.(focusRow ?? null);
+			else missed = pending.at;
 			pending = null;
-			onopen?.(focusRow ?? null);
 		}
 		await tick();
 		if (focusRow) root?.querySelector('.row.open')?.scrollIntoView({ block: 'nearest' });
 	}
 
+	$effect(() => {
+		if (open !== null) missed = null;
+	});
 	$effect(() => {
 		const s = { drives, done, loading, err, more: loadMore };
 		untrack(() => onstate?.(s));
@@ -282,8 +295,13 @@
 				{#if !done}· loaded so far{/if}
 			</span>
 		</div>
+		{#if missed !== null}
+			<p class="muted">No drive holds {whenLabel(missed, isoLocal(new Date()))}.</p>
+		{/if}
 		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} {marks} />
-		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
+		{#if !drives.length && done && !loading && missed === null}<p class="muted">
+				No drives in this range.
+			</p>{/if}
 		<LoadSentinel
 			load={loadMore}
 			allowed={!loading && !done && !err && !!timeline}
