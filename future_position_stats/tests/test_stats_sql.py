@@ -1,6 +1,6 @@
 """DB-backed tests for the stats.py tier queries (sql_mode_a/b/c).
 
-Regression net for the light-mode C column swap: the tier-1/4
+Regression net for the light-mode C column swap (2026-07-06): the tier-1/4
 placeholder branches emitted (direction_bin, tier, ...) while the real branches
 emit (tier, direction_bin, ...). UNION ALL is positional and takes names from
 the FIRST branch, so the whole CTE came back name-swapped — "tier" carried
@@ -25,9 +25,12 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from stats import (  # noqa: E402
+    _ALL_SERVERS,
+    _COLS_A,
     _COLS_B,
     _COLS_C,
     TIER_LABELS,
+    _params_mode_a,
     _params_mode_b,
     _params_mode_c,
     derive_stats,
@@ -50,11 +53,12 @@ TIME_BIN = 3 * 24 + HOUR  # Thursday 14:xx
 # _nbr_rows), tiers 2/3/5/6 x cur/nxt on km_h3_agg; modes b/c have tier 1 and tier 4 on
 # the fine head, tiers 2/3/5/6 once each on km_h3_agg.
 def test_heavy_week_hour_tiers_scan_fine_head_others_scan_agg():
-    assert sql_mode_a("heavy").count("km_h3_stats") == 4
+    # plus two mentions in the CTE that lists the servers (see _SERVERS_CTE)
+    assert sql_mode_a("heavy").count("km_h3_stats") == 4 + 2
     assert sql_mode_a("heavy").count("km_h3_agg") == 8
-    assert sql_mode_b("heavy").count("km_h3_stats") == 2
+    assert sql_mode_b("heavy").count("km_h3_stats") == 2 + 2
     assert sql_mode_b("heavy").count("km_h3_agg") == 4
-    assert sql_mode_c("heavy").count("km_h3_stats") == 2
+    assert sql_mode_c("heavy").count("km_h3_stats") == 2 + 2
     assert sql_mode_c("heavy").count("km_h3_agg") == 4
 
 
@@ -190,6 +194,95 @@ def test_mode_b_heavy_serves_hour_of_day_from_agg(db):
     r = dict(zip(_COLS_B, row))
     # no km_h3_stats rows here, so the fine head's tier 1 cannot fire; tier 2 wins
     assert r["tier"] == 2 and r["n"] == 200
+
+
+def _seed_fine(cur, cell, servers, bins=(0, 3), n=100):
+    """km_h3_stats rows for one cell, one device per server, with values that differ per row."""
+    for i, server in enumerate(servers):
+        for b in bins:
+            cur.execute(
+                """INSERT INTO km_h3_stats
+                     (server_id, h3_index, time_bin, direction_bin, device_id, n, t,
+                      sum_speed, m2, sum_cos, sum_sin, lowest_fixtime, highest_fixtime,
+                      highest_pos_id, t_digest_state)
+                   VALUES (%s, %s, %s, %s, 999, %s, 500.0, %s, 50.0, 400.0, 100.0, now(), now(), 1,
+                           (SELECT tdigest(v, 100) FROM unnest(ARRAY[15.0, 20.0, 25.0]) v))""",
+                (server, cell, TIME_BIN, b, n, 10000.0 + 1000 * i + 100 * b),
+            )
+
+
+def _queries():
+    """(sql, params, columns) of every heavy mode, for CELL with M and N as its neighbours"""
+    pair_next = (M, [CELL, N], 0, 3)
+    return (
+        (
+            sql_mode_a("heavy"),
+            _params_mode_a(CELL, [M, N], TIME_BIN, HOUR, 0, 3, *pair_next),
+            _COLS_A,
+        ),
+        (sql_mode_b("heavy"), _params_mode_b(CELL, [M, N], TIME_BIN, HOUR), _COLS_B),
+        (sql_mode_c("heavy"), _params_mode_c(CELL, [M, N], TIME_BIN, HOUR), _COLS_C),
+    )
+
+
+@pytest.mark.parametrize("own_n, tier", [(100, 1), (4, 4)])
+def test_heavy_folds_every_server_like_a_read_without_the_server_condition(db, own_n, tier):
+    """The server condition is there for the index only: the same rows must come back
+    without it. own_n = 4 (24 in all) is under tier 1's gate, so the neighbours' tier 4 answers."""
+    cur = db.cursor()
+    servers = ("__a__", "__b__", "zz-last")
+    _seed_fine(cur, CELL, servers, n=own_n)
+    for cell in (M, N):
+        _seed_fine(cur, cell, servers, bins=range(6))
+    for sql, params, cols in _queries():
+        assert _ALL_SERVERS in sql
+        plain = sql.replace(f" AND x.{_ALL_SERVERS}", "").replace(f"{_ALL_SERVERS} AND ", "")
+        assert _ALL_SERVERS not in plain
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+        cur.execute(plain, params)
+        assert rows == cur.fetchall()
+        assert tier in {dict(zip(cols, r))["tier"] for r in rows}, rows
+    cur.execute(sql_mode_b("heavy"), _params_mode_b(CELL, [M, N], TIME_BIN, HOUR))
+    row = dict(zip(_COLS_B, cur.fetchone()))
+    # every server counted: 3 servers x 2 bins of CELL, or x 6 bins of two neighbours
+    assert row["n"] == (3 * 2 * own_n if tier == 1 else 3 * 6 * 2 * 100)
+
+
+def test_heavy_on_an_empty_fine_head_returns_no_rows(db):
+    cur = db.cursor()
+    cur.execute("DELETE FROM km_h3_stats")
+    for sql, params, _cols in _queries():
+        cur.execute(sql, params)
+        assert cur.fetchall() == []
+
+
+def test_heavy_reads_the_fine_head_through_the_index_from_its_first_column(db):
+    """Regression net for 2026-12-20: without server_id the planner could only walk the
+    whole index or table. Every node on km_h3_stats must be an index probe that starts with
+    server_id, whatever the table's size."""
+    cur = db.cursor()
+    _seed_fine(cur, CELL, ("__a__", "__b__"))
+    cur.execute("SET LOCAL enable_seqscan = off")
+
+    def nodes(p):
+        yield p
+        for c in p.get("Plans", []):
+            yield from nodes(c)
+
+    for sql, params, _cols in _queries():
+        cur.execute("EXPLAIN (FORMAT JSON) " + sql, params)
+        reads = [
+            p
+            for p in nodes(cur.fetchone()[0][0]["Plan"])
+            if p.get("Relation Name") == "km_h3_stats" and "Index Only" not in p["Node Type"]
+        ]
+        assert reads
+        for p in reads:
+            cond = p.get("Index Cond") or " ".join(
+                c.get("Index Cond", "") for c in p.get("Plans", [])
+            )
+            assert "server_id = ANY" in cond, p
 
 
 # two neighbouring cells on either side of a base-cell boundary, where H3's frame turns: the
