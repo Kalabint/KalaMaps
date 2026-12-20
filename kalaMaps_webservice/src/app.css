@@ -205,6 +205,17 @@
 	outline: 2px solid #6ab0ff;
 	outline-offset: 1px;
 }
+/* While the box is open its corner paints above the speed gauges. Stacking: the
+   page container (position: fixed) is the stacking context; the map element and
+   .map-container form none, so MapLibre's corner (`.maplibregl-ctrl-top-right`,
+   z-index 2) and the gauges (a sibling overlay, z-index 500) compete directly,
+   and the gauges win. With the keyboard up the bottom-anchored gauges rise into
+   the box. Only the corner holding an open box is raised, one above the gauges,
+   so the gauges and everything else keep their order; closed, nothing changes.
+   `:has` follows the panel's `hidden`, so no open/close state is mirrored. */
+.maplibregl-ctrl-top-right:has(.km-place-panel:not([hidden])) {
+	z-index: 501;
+}
 .km-place-panel {
 	width: 260px;
 	max-width: calc(100vw - 20px);
