@@ -77,24 +77,18 @@
 	flex-direction: column;
 }
 .settings-content {
-	/* The one limit for label + description + control rows (and the headings above them).
-	   Change it here; pages do not set their own. */
-	--set-row-max: 1000px;
-	max-width: 1000px;
+	/* The one switch for the width of every settings page and every section on it:
+	   1000px = limited column, none = full width. Pages do not set their own. */
+	--settings-width: 1000px;
+	max-width: var(--settings-width);
 	width: 100%;
 	margin: 32px auto 0;
 	padding: 0 32px 48px;
 	box-sizing: border-box;
 }
-/* Wide pages fill the width (tables, and pages that opted in). Setting rows stay limited
-   by --set-row-max, so the page is wide but the rows are not. */
-.settings-content.wide {
-	max-width: none;
-}
 /* Wide tables (users, share-links) scroll inside their own wrapper instead of
-   forcing page-level horizontal scroll — pages wrap their table in .tscroll. This
-   was mobile-only, so on desktop the tables spilled straight out of the centred
-   content column and ran off the right of the page. */
+   forcing page-level horizontal scroll. Pages wrap every table in .tscroll, on desktop
+   too, so a wide table scrolls inside its box instead of spilling out of the column. */
 .tscroll {
 	overflow-x: auto;
 	-webkit-overflow-scrolling: touch;
@@ -137,10 +131,6 @@
 	margin-bottom: 12px;
 	padding-bottom: 8px;
 	border-bottom: 1px solid var(--km-divider);
-}
-/* A heading that opens a group of setting rows ends where the rows end. */
-.blk-head:has(+ .set-row) {
-	max-width: var(--set-row-max);
 }
 .blk-head .lhs {
 	display: flex;
@@ -189,7 +179,6 @@
 
 /* Setting rows */
 .set-row {
-	max-width: var(--set-row-max);
 	display: grid;
 	grid-template-columns: 1fr 220px;
 	gap: 20px;

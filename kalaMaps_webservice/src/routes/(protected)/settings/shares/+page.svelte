@@ -153,7 +153,7 @@
 	<title>KalaMaps - Share links</title>
 </svelte:head>
 
-<div class="settings-content wide shares-page">
+<div class="settings-content shares-page">
 	<div class="ch">
 		<h3>Share links</h3>
 	</div>

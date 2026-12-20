@@ -155,7 +155,7 @@
 	<title>KalaMaps - Users</title>
 </svelte:head>
 
-<div class="settings-content wide users-page">
+<div class="settings-content users-page">
 	<div class="ch">
 		<h3>Users</h3>
 	</div>

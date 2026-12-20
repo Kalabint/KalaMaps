@@ -275,7 +275,7 @@
 	<title>KalaMaps - Services · {serviceLabel(data.svc)}</title>
 </svelte:head>
 
-<div class="settings-content wide">
+<div class="settings-content">
 	<div class="ch">
 		<h3>
 			Services <span class="dim">· {serviceLabel(data.svc)}</span>
