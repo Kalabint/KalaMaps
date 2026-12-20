@@ -51,6 +51,33 @@
 	let currentSpeed = 0;
 	let lastPlotUpdate = 0;
 
+	// The answer depends on the place, the course and the hour. While none of them changes
+	// there is nothing new to ask, so `answered` holds what the last answer was for.
+	let answered: string | null = null;
+	let request: AbortController | null = null;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	// Failed requests are repeated at doubling intervals up to this, not every 2 s.
+	const RETRY_MAX_MS = 60000;
+	let retryMs: number = futurePositionStatsConfig.plotUpdateThrottleMs;
+
+	function queryKey(lat: number, lon: number, course: number) {
+		return `${lat},${lon},${course},${Math.floor(Date.now() / 3600000)}`;
+	}
+
+	function schedule(ms: number) {
+		clearTimeout(timer);
+		timer = setTimeout(updateApiData, ms);
+	}
+
+	function stop() {
+		clearTimeout(timer);
+		request?.abort();
+		request = null;
+		isFetching = false;
+		answered = null;
+		retryMs = futurePositionStatsConfig.plotUpdateThrottleMs;
+	}
+
 	// Show a small "no data" symbol (instead of the boxplot) once the backend
 	// returns 404 for enough distinct cells in a row — a single sparse cell
 	// shouldn't blank the stats.
@@ -61,14 +88,18 @@
 	async function fetchApiData(lat: number, lon: number, course: number) {
 		if (isFetching) return;
 		isFetching = true;
+		const key = queryKey(lat, lon, course);
+		const own = (request = new AbortController());
+		let got = false;
 		try {
 			const url =
 				`/api/fuposta?lat=${lat}&lon=${lon}` +
 				(course !== null && course !== undefined ? `&course=${course}` : '');
-			const response = await fetch(url);
+			const response = await fetch(url, { signal: own.signal });
 			if (response.ok) {
 				// eslint-disable-next-line svelte/infinite-reactive-loop -- async update; apiData is not a dependency of any $: block
 				apiData = await response.json();
+				got = true;
 				// Normalise fuposta v4 response → flat stats object
 				const stats = apiData?.stats ?? apiData?.current ?? null;
 				if (stats) {
@@ -79,6 +110,7 @@
 					renderBoxplot(stats, currentSpeed);
 				}
 			} else if (response.status === 404) {
+				got = true;
 				// no stats for this cell; count distinct cells and hide the display
 				// once at least NOT_FOUND_CELL_LIMIT in a row come back empty
 				const body = await response.json().catch(() => ({}));
@@ -94,8 +126,14 @@
 		} catch (_) {
 			// ignore network errors silently
 		} finally {
-			isFetching = false;
-			setTimeout(updateApiData, futurePositionStatsConfig.plotUpdateThrottleMs);
+			// after stop() this request is no longer the current one: it must not touch the state
+			if (request === own) {
+				isFetching = false;
+				const throttle = futurePositionStatsConfig.plotUpdateThrottleMs;
+				answered = got ? key : null;
+				retryMs = got ? throttle : Math.min(retryMs * 2, RETRY_MAX_MS);
+				schedule(retryMs);
+			}
 		}
 	}
 
@@ -108,6 +146,10 @@
 		if (lat === undefined || lon === undefined || course === undefined || speed === undefined)
 			return;
 		currentSpeed = speed * KNOTS_TO_KMH;
+		if (queryKey(lat, lon, course) === answered) {
+			schedule(futurePositionStatsConfig.plotUpdateThrottleMs);
+			return;
+		}
 		// eslint-disable-next-line svelte/infinite-reactive-loop -- updates apiData/currentSpeed, neither a dependency of the calling $: block
 		fetchApiData(lat, lon, course);
 	}
@@ -273,7 +315,10 @@
 		const unsubscribe = LiveData.subscribe(() => {
 			updatePlotWithLiveData();
 		});
-		return () => unsubscribe();
+		return () => {
+			unsubscribe();
+			stop();
+		};
 	});
 
 	// Replay mode: fetch when position prop changes (caller throttles the rate)
@@ -288,6 +333,7 @@
 			// eslint-disable-next-line svelte/infinite-reactive-loop -- updates non-dependency vars; block depends only on replayPos/$followDevice
 			updateApiData();
 		} else {
+			stop();
 			cleanupBoxplot();
 			apiData = null;
 			currentSpeed = 0;
