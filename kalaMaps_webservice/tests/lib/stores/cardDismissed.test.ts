@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { get, writable } from 'svelte/store';
-import { createCardOpen } from '$lib/stores/cardDismissed';
+import { createCardOpen, clickAction } from '$lib/stores/cardDismissed';
 
 function setup() {
 	const follow = writable<string | null>(null);
@@ -59,5 +59,20 @@ describe('createCardOpen', () => {
 		card.show();
 		follow.set('1:7');
 		expect(get(card)).toBe(true);
+	});
+});
+
+describe('clickAction', () => {
+	it('follows a device that is not followed', () => {
+		expect(clickAction(null, '1:7', false)).toBe('follow');
+		expect(clickAction('1:8', '1:7', true)).toBe('follow');
+	});
+
+	it('shows the closed card of the followed device', () => {
+		expect(clickAction('1:7', '1:7', false)).toBe('show');
+	});
+
+	it('clears the follow when the followed device card is open', () => {
+		expect(clickAction('1:7', '1:7', true)).toBe('unfollow');
 	});
 });

@@ -40,7 +40,7 @@
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { followDevice } from '$lib/stores/shared';
-	import { cardOpen } from '$lib/stores/cardDismissed';
+	import { selectDevice } from '$lib/stores/cardDismissed';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
@@ -133,8 +133,7 @@
 
 	/** Follows the row's own (server, id): the same id on two servers is two devices. */
 	function toggleFollow(key: string) {
-		followDevice.set($followDevice === key ? null : key);
-		if ($followDevice !== null) cardOpen.show();
+		selectDevice(key);
 	}
 	const rowClick = (d: Dev) =>
 		onpick ? onpick(getDeviceRef(d)) : toggleFollow(deviceRefKey(getDeviceRef(d)));
