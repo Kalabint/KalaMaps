@@ -3,13 +3,14 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
-	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
+	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
-	import { rowsBetween, summarizeDrives } from '$lib/utils/driveSummary';
+	import { summarizeDrives } from '$lib/utils/driveSummary';
+	import { applySweep, tapMarks, type DriveMarks } from '$lib/utils/driveMarks';
 	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 
@@ -55,16 +56,21 @@
 	let err = $state<string | null>(null);
 
 	/**
-	 * The selection: the drives ticked into it (Ctrl/Cmd-click, a row's tick box, or
-	 * a Shift-click range), keyed by startedAt so the rows survive a list reload.
-	 * A plain click leaves it as the one row clicked, as before. More than one: the
-	 * summary above the list.
+	 * The selection, as on Replay: marked drives, keyed by startedAt so they survive
+	 * a list reload. A plain click marks the one row (and opens it); a modifier-click,
+	 * a slide over rows or a click while 2+ are marked toggles rows in or out. The
+	 * open row follows the last mark. 2+ marks: the summary above the list.
 	 */
-	let picked = $state(new Map<number, Drive>());
-	/** The row a Shift-click extends from. */
-	let anchor = $state<number | null>(null);
-	/** The list's loaded drives, for the Shift-click range to read. */
-	let feed = $state<DriveFeed | null>(null);
+	interface Mark {
+		key: string;
+		d: Drive;
+	}
+	let marks = $state<Mark[]>([]);
+	/** A slide is under way: its rows show marked even if they are the only ones. */
+	let sliding = $state(false);
+	/** The marks as they stood when the slide began. */
+	let slideBase: Mark[] | null = null;
+	const markOf = (d: Drive): Mark => ({ key: String(d.startedAt), d });
 
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
@@ -118,7 +124,7 @@
 	$effect(() => {
 		if (selected) {
 			tripUrl.write({ device: selected });
-			clearPick();
+			marks = [];
 		}
 	});
 
@@ -131,58 +137,60 @@
 		});
 	}
 
-	/** The selection's summary, once more than one drive is in it; null below that. */
-	const summary = $derived(picked.size > 1 ? summarizeDrives([...picked.values()]) : null);
+	/** The marks' summary, once more than one drive is marked; null below that. */
+	const summary = $derived(marks.length > 1 ? summarizeDrives(marks.map((m) => m.d)) : null);
 	const todayLabel = isoLocal(new Date());
-	/** The listed device's name: the selection can only span this device's drives. */
+	/** The listed device's name: the marks can only span this device's drives. */
 	const deviceName = $derived(selected ? (devices.get(selected)?.name ?? null) : null);
 
-	function clearPick(): void {
-		picked = new Map();
-		anchor = null;
-	}
-
-	/** Ctrl/Cmd-click or a tick box: the drive joins or leaves the selection. */
-	function togglePick(d: Drive): void {
-		const next = new Map(picked);
-		if (next.has(d.startedAt)) next.delete(d.startedAt);
-		else next.set(d.startedAt, d);
-		picked = next;
-		anchor = d.startedAt;
-	}
-
-	/** Shift-click: every loaded drive from the anchor to this one, the anchor kept. */
-	function selectRange(d: Drive): void {
-		const rows = feed?.drives ?? [];
-		const span = anchor === null ? null : rowsBetween(rows, anchor, d.startedAt);
-		if (!span) return togglePick(d);
-		picked = new Map(span.map((r) => [r.startedAt, r]));
+	/** The marks shrink to the open row alone (none without one). */
+	function resetMarks(): void {
+		marks = openDrive ? [markOf(openDrive)] : [];
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape' && picked.size) clearPick();
+		if (e.key === 'Escape' && marks.length) resetMarks();
 	}
 
-	async function toggle(d: Drive, e?: MouseEvent): Promise<void> {
-		if (e?.shiftKey) {
-			selectRange(d);
-			return;
-		}
-		if (e && (e.ctrlKey || e.metaKey)) {
-			togglePick(d);
-			return;
-		}
-		// A plain click: the row opens or closes as before, and the selection is this drive alone.
-		const wasOpen = open === d.startedAt;
-		setOpen(wasOpen ? null : d);
-		picked = wasOpen ? new Map() : new Map([[d.startedAt, d]]);
-		anchor = d.startedAt;
-		if (wasOpen || series.has(d.startedAt) || !selectedRef) return;
+	/** Opens `d` (null: closes the open row), fetching its series and earlier passes once. */
+	async function show(d: Drive | null): Promise<void> {
+		if ((d?.startedAt ?? null) === open) return;
+		setOpen(d);
+		if (!d || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
 		const [s, cmp] = await Promise.all([driveSeries(t), fetch(tripHref('/api/drives/compare', t))]);
 		if (s) series = new Map(series).set(d.startedAt, s);
 		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 	}
+
+	/** A row's tap, as on Replay: see tapMarks. Clicking the open row again closes it. */
+	function tap(d: Drive, e: MouseEvent): void {
+		const r = tapMarks(marks, markOf(d), e, open === null ? null : String(open));
+		marks = r.marks;
+		void show(r.open?.d ?? null);
+	}
+
+	/** A slide over rows, or a day header: marks (on) or unmarks them; end: the pointer is up. */
+	function slide(rows: Drive[], on: boolean, end: boolean): void {
+		slideBase ??= marks;
+		const next = applySweep(slideBase, rows.map(markOf), on);
+		marks = next;
+		if (!end) {
+			sliding = true;
+			return;
+		}
+		sliding = false;
+		slideBase = null;
+		void show(next[next.length - 1]?.d ?? null);
+	}
+
+	/** Marked rows show green with 2+ marks, or during a slide (Replay's rule). */
+	const shown = $derived(new Set(marks.length > 1 || sliding ? marks.map((m) => m.key) : []));
+	const driveMarks: DriveMarks<Drive> = {
+		on: (d) => shown.has(String(d.startedAt)),
+		tap,
+		slide
+	};
 
 	const selectedRef = $derived(selected ? parseDeviceRefKey(selected) : null);
 
@@ -232,7 +240,7 @@
 			<section class="sel">
 				<div class="sel-head">
 					<h3>{summary.n} drives selected</h3>
-					<button onclick={clearPick}>Clear</button>
+					<button onclick={resetMarks}>Clear</button>
 				</div>
 				<p class="sel-stats">
 					{fmtDistance(summary.m)} · {fmtDuration(summary.s)} driving
@@ -249,11 +257,17 @@
 			device={selected}
 			{open}
 			{focus}
-			onselect={toggle}
-			onopen={(d) => (d ? toggle(d) : setOpen(null))}
-			onstate={(s) => (feed = s)}
-			isPicked={(d) => picked.has(d.startedAt)}
-			onpick={togglePick}
+			onselect={(d) => {
+				marks = [markOf(d)];
+				void show(d);
+			}}
+			onopen={(d) => {
+				if (d) {
+					marks = [markOf(d)];
+					void show(d);
+				} else setOpen(null);
+			}}
+			marks={driveMarks}
 		>
 			{#snippet detail(d)}
 				{@const t = selectedRef && { ...selectedRef, from: d.startedAt, to: d.endedAt }}

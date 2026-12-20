@@ -2,8 +2,9 @@
   One device's drives: its timeline strip picks a day range, or the page hands
   one in (range), and the range's drives list newest first in day groups, the
   next windows loading as the list scrolls. What a row does is the page's
-  (onselect), and so is what shows under the open row (detail): Drives opens
-  the drive's detail, Replay loads it.
+  (onselect, or `marks` when the page marks drives by tap and slide), and so is
+  what shows under the open row (detail): Drives opens the drive's detail,
+  Replay loads it.
 -->
 <script lang="ts" module>
 	export interface Drive {
@@ -74,9 +75,7 @@
 		onopen,
 		onstate,
 		detail,
-		marks,
-		isPicked,
-		onpick
+		marks
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
@@ -111,10 +110,6 @@
 		detail?: Snippet<[Drive]>;
 		/** Rows marked by tap and slide (DriveRows), instead of onselect. */
 		marks?: DriveMarks<Drive>;
-		/** Whether a row is in the page's selection (DriveRows' tick box). */
-		isPicked?: (d: Drive) => boolean;
-		/** A row's tick box was toggled (DriveRows), beside onselect. */
-		onpick?: (d: Drive) => void;
 	} = $props();
 
 	/** One request's window, days. */
@@ -287,15 +282,7 @@
 				{#if !done}· loaded so far{/if}
 			</span>
 		</div>
-		<DriveRows
-			{drives}
-			isOpen={(d) => open === d.startedAt}
-			{onselect}
-			{detail}
-			{marks}
-			{isPicked}
-			{onpick}
-		/>
+		<DriveRows {drives} isOpen={(d) => open === d.startedAt} {onselect} {detail} {marks} />
 		{#if !drives.length && done && !loading}<p class="muted">No drives in this range.</p>{/if}
 		<LoadSentinel
 			load={loadMore}
