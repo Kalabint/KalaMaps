@@ -319,7 +319,7 @@
 	<title>KalaMaps - Devices</title>
 </svelte:head>
 
-<div class="settings-content wide">
+<div class="settings-content">
 	<div class="ch">
 		<h3>Devices</h3>
 	</div>

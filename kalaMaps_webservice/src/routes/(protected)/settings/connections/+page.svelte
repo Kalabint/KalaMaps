@@ -154,7 +154,7 @@
 	<title>KalaMaps - Connections</title>
 </svelte:head>
 
-<div class="settings-content wide page conn-page">
+<div class="settings-content page conn-page">
 	<div class="ch">
 		<h3>Connections</h3>
 	</div>
