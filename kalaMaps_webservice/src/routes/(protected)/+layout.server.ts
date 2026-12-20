@@ -1,11 +1,13 @@
-import type { RequestEvent } from '@sveltejs/kit';
+import type { LayoutServerLoad } from './$types';
 import { logger, genReqId } from '$lib/logger';
 import { fetchAuthorizedDevices } from './layout-helpers';
 import { serverNames } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 
-export const load = async (event: RequestEvent) => {
-	const { fetch, locals } = event;
+export const load: LayoutServerLoad = async (event) => {
+	const { fetch, locals, depends } = event;
+	// The map re-runs this load when a live position names a device it does not list.
+	depends('app:devices');
 	const reqId = genReqId();
 	const user = locals.user!;
 

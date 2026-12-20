@@ -763,6 +763,13 @@
 		});
 	}
 
+	// A device list that grows (a late device's refresh) draws its icon without
+	// waiting for the next frame: processData reads deviceData non-reactively.
+	$effect(() => {
+		void $deviceData;
+		if (browser && g.live) processData();
+	});
+
 	$effect(() => {
 		if (!browser || !g.live || !$LiveData) return;
 		processData();
