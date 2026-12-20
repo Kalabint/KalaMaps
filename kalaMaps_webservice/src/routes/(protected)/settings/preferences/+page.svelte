@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
-	import { parsePositionItems, type DeviceSecondaryField } from '$lib/userPrefs';
+	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import {
+		DEFAULT_POSITION_ITEMS,
+		parsePositionItems,
+		type DeviceSecondaryField
+	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
 
 	export let data;
@@ -11,17 +16,35 @@
 
 	async function save(patch: Record<string, unknown>) {
 		busy = true;
-		const r = await apiFetch('PUT', '/api/user/prefs', patch);
-		busy = false;
-		errorMsg = r.message;
+		try {
+			errorMsg = (await apiFetch('PUT', '/api/user/prefs', patch)).message;
+		} catch {
+			// A dropped request must not leave every control on the page disabled.
+			errorMsg = 'Could not reach the server.';
+		} finally {
+			busy = false;
+		}
 	}
 
-	let positionItems = data.prefs.positionItems as string;
-	/** Appends a known key to the field and saves, unless the list has it already. */
-	function addItem(key: string) {
-		if (parsePositionItems(positionItems).includes(key) && positionItems.trim()) return;
-		positionItems = positionItems.trim() ? `${positionItems.trim()},${key}` : key;
-		void save({ positionItems });
+	// The stored value is one comma-separated string; the picker holds the keys in that
+	// order, and a newly ticked key goes to the end. Empty saves '' (the default).
+	let rowKeys = parsePositionItems(data.prefs.positionItems as string);
+	const LABELS = new Map(KNOWN_POSITION_ITEMS.map((k) => [k.key, k.label]));
+	// The known keys, then any other key in use (read as a position field or attribute).
+	$: rowItems = [
+		...KNOWN_POSITION_ITEMS.map(
+			(k): Item => ({ id: k.key, label: k.label, hint: k.key, hintInternal: true })
+		),
+		...rowKeys.filter((k) => !LABELS.has(k)).map((k): Item => ({ id: k, label: k }))
+	];
+	// Traccar's rule for a key typed in: word characters, dots and dashes (userPrefs.ts).
+	const asKey = (t: string) => (/^[\w.-]+$/.test(t) ? t : null);
+	const DEFAULT_LABEL = DEFAULT_POSITION_ITEMS.split(',')
+		.map((k) => LABELS.get(k) ?? k)
+		.join(', ');
+	function onRowsChange(e: CustomEvent<(string | number)[]>) {
+		rowKeys = e.detail.map(String);
+		void save({ positionItems: rowKeys.join(',') });
 	}
 
 	const PASSWORD_MIN = 8;
@@ -56,7 +79,7 @@
 	<title>KalaMaps - Preferences</title>
 </svelte:head>
 
-<div class="settings-content">
+<div class="settings-content wide">
 	<div class="ch">
 		<h3>Preferences</h3>
 	</div>
@@ -138,33 +161,26 @@
 			</div>
 		</div>
 
-		<div class="set-row">
+		<div class="set-row rows-row">
 			<div class="set-info">
 				<div class="keyline"><span class="kkey">Device card rows</span></div>
 				<div class="desc">
-					Rows of the card that opens when a device is selected on the map, comma-separated, in
-					order. A row shows only when the device reports it; any other key is read as a position
-					field or attribute and shown raw. Empty restores the default.
+					Rows of the card that opens when a device is selected on the map, in the order picked. A
+					row shows only when the device reports it; a typed key that is not in the list is read as
+					a position field or attribute and shown raw. Empty restores the default.
 				</div>
 			</div>
 			<div class="set-ctl">
-				<!-- The rows field wears the shared menu style, the same class as the
-				     Device detail select above it. -->
-				<input
-					class="km-select"
-					type="text"
-					aria-label="Device card rows"
+				<MultiSelect
+					items={rowItems}
+					selected={rowKeys}
 					disabled={busy}
-					bind:value={positionItems}
-					on:change={() => save({ positionItems: positionItems.trim() })}
+					custom={asKey}
+					noun="row"
+					filterPlaceholder="Filter by name or key, or type a key"
+					placeholder={`Empty: default (${DEFAULT_LABEL})`}
+					on:change={onRowsChange}
 				/>
-				<div class="chips">
-					{#each KNOWN_POSITION_ITEMS as k (k.key)}
-						<button type="button" class="chip" title={k.label} on:click={() => addItem(k.key)}
-							>{k.key}</button
-						>
-					{/each}
-				</div>
 			</div>
 		</div>
 	</div>
@@ -270,6 +286,12 @@
 </div>
 
 <style>
+	/* The rows picker needs more than the 220px control column: it holds chips. */
+	@media (min-width: 1024px) {
+		.set-row.rows-row {
+			grid-template-columns: 1fr minmax(220px, 26rem);
+		}
+	}
 	/* The settings control column is a fixed width: the row's controls fill it. */
 	.set-ctl .km-select {
 		width: 100%;
@@ -301,24 +323,5 @@
 
 	.pw-result.bad {
 		color: #d9be7e;
-	}
-
-	.chips {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-		margin-top: 6px;
-	}
-	.chip {
-		background: rgba(255, 255, 255, 0.04);
-		color: var(--km-text-dim);
-		border: 1px solid var(--km-border);
-		border-radius: var(--km-r-sm);
-		padding: 2px 7px;
-		font-size: 11px;
-		cursor: pointer;
-	}
-	.chip:hover {
-		color: var(--km-text-strong);
 	}
 </style>
