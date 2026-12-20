@@ -564,6 +564,17 @@
 		return d ? deviceRefKey({ serverId: d.serverId, deviceId: d.id }) : null;
 	}
 
+	// Route analysis opens ONE trip, so a window holding several drives (a Pulse
+	// "Replay the day" link) cannot hand over. The count is of the drives the
+	// device's list has listed so far; a list not there yet counts none, so the
+	// segment stays on rather than guessing, and turns off when the list arrives.
+	function drivesIn(l: NonNullable<typeof loaded>, all: typeof feeds): number {
+		return (all[deviceRefKey(l)]?.drives ?? []).filter(
+			(d) => d.startedAt < l.to && d.endedAt > l.from
+		).length;
+	}
+	$: loadedDrives = loaded ? drivesIn(loaded, feeds) : 0;
+
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
 		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false);
@@ -1125,7 +1136,7 @@
 				<div class="trip">
 					<TripLinks
 						trip={loading ? undefined : (loaded ?? undefined)}
-						routeAnalysis={!loaded?.range && playWindows.length <= 1}
+						routeAnalysis={!loaded?.range && playWindows.length <= 1 && loadedDrives <= 1}
 					/>
 				</div>
 			{/if}

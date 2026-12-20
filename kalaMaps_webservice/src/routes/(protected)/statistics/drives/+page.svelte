@@ -8,6 +8,7 @@
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { statsAccess } from '$lib/stores/statsAccess';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
 	import { summarizeDrives } from '$lib/utils/driveSummary';
 	import { applySweep, tapMarks, type DriveMarks } from '$lib/utils/driveMarks';
@@ -96,8 +97,12 @@
 				disabled?: boolean;
 				lastFixtime?: string | null;
 			}[] = res.ok ? await res.json() : [];
-			const shown = list.filter((d) => !d.disabled);
-			link = linkedTrip(arrival, shown);
+			// A linked device is shown even when disabled: the link names it.
+			link = linkedTrip(arrival, list);
+			const linkedKey = link && deviceRefKey(link.device);
+			const shown = list.filter(
+				(d) => !d.disabled || deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === linkedKey
+			);
 			devices = new Map(
 				shown.map((d) => [
 					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
@@ -221,7 +226,11 @@
 			<select
 				class="km-select"
 				value={selected ?? ''}
-				onchange={(e) => (selected = e.currentTarget.value)}
+				onchange={(e) => {
+					selected = e.currentTarget.value;
+					// A linked window that matched no drive is the old device's.
+					tripUrl.write({ from: null, to: null });
+				}}
 				aria-label="Device"
 			>
 				<option value="" disabled>Select a device</option>
@@ -284,8 +293,10 @@
 						{#if compare.has(d.startedAt)}
 							{@const c = compare.get(d.startedAt)}
 							<p class="cmp">
-								<a
-									href={tripHref('/statistics/route-analysis', t)}
+								<!-- Route analysis redirects an account without stats access, so it gets the text only. -->
+								<svelte:element
+									this={$statsAccess ? 'a' : 'span'}
+									href={$statsAccess ? tripHref('/statistics/route-analysis', t) : undefined}
 									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
 										'–'} km/h"
 								>
@@ -296,7 +307,7 @@
 									{:else}
 										No earlier pass of this route in this direction at this pace.
 									{/if}
-								</a>
+								</svelte:element>
 							</p>
 						{/if}
 					{/if}
@@ -396,6 +407,7 @@
 	}
 	.cmp {
 		margin: 0;
+		color: #c8c8c8;
 		font-size: 13px;
 	}
 	.cmp a {

@@ -27,6 +27,7 @@
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
 	import { clampOffset } from '$lib/utils/cardPlacement';
+	import { statsAccess } from '$lib/stores/statsAccess';
 
 	let {
 		devices = [],
@@ -77,14 +78,25 @@
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
+	// The ref holds a colon, so it goes through URLSearchParams as tripHref does.
+	let device = $derived(ref ? `?${new URLSearchParams({ device: ref })}` : '');
 	let actions = $derived([
 		...(ref
 			? [
-					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay?device=${ref}` },
-					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives?device=${ref}` }
+					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay${device}` },
+					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives${device}` },
+					...($statsAccess
+						? [
+								{
+									icon: 'route',
+									label: 'Route analysis',
+									href: `/statistics/route-analysis${device}`
+								}
+							]
+						: [])
 				]
 			: []),
-		{ icon: 'settings', label: 'Device settings', href: '/settings/devices' }
+		{ icon: 'settings', label: 'Device settings', href: `/settings/devices${device}` }
 	]);
 
 	// The map's attribution strip lies along the container's bottom edge: the card

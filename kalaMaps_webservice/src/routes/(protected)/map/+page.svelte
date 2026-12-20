@@ -172,8 +172,11 @@
 		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000));
 	});
 
+	// A camera in the URL is the user's (menu navigation carries it with the trip,
+	// urlCarry.ts): the card opens, the frame stays out of its way.
+	const hasCamera = Object.values(urlSlice('camera').read(get(page).url)).some((v) => v !== null);
 	const frameDrive = createDriveFramer();
-	$: if (driveOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
+	$: if (driveOpen && !hasCamera) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;

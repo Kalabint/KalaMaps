@@ -1,9 +1,11 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { urlSlice } from '$lib/utils/urlState';
 	import { askConfirm } from '$lib/confirm/store';
 	import { shouldSetCoverage, windowChoice } from '$lib/utils/coverageWindowLabel';
 	import {
@@ -71,7 +73,22 @@
 	// a found row keeps saying which server it is on.
 	$: showSections = new Set(data.devices.map((d) => d.serverId)).size > 1;
 
+	// The device a link asked for (?device=, the trip slice's key): its row is marked
+	// and brought into view once. An unlisted or foreign key matches no row.
+	let asked: string | null = null;
 	onMount(() => {
+		const ref = parseDeviceRefKey(
+			urlSlice('trip').read(new URL(window.location.href)).device ?? ''
+		);
+		const key = ref && deviceRefKey(ref);
+		if (
+			key &&
+			data.devices.some((d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === key)
+		) {
+			asked = key;
+			// Centred, so the row clears the page's edges, the phone's bottom bar included.
+			tick().then(() => document.querySelector('tr.asked')?.scrollIntoView({ block: 'center' }));
+		}
 		refreshProgress();
 		const id = setInterval(refreshProgress, POLL_MS);
 		return () => clearInterval(id);
@@ -472,7 +489,7 @@
 						{/if}
 						{#each devices as d (d.serverId + ':' + d.id)}
 							{@const p = progress[d.serverId + ':' + d.id]}
-							<tr>
+							<tr class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}>
 								<td
 									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
 									>{#if d.uniqueId}<span
@@ -722,6 +739,11 @@
 	.bulk button:disabled {
 		opacity: 0.5;
 		cursor: default;
+	}
+	/* The row a link asked for (?device=). */
+	.dtable tbody tr.asked {
+		background: var(--km-surface-raised);
+		box-shadow: inset 3px 0 0 var(--km-accent);
 	}
 	/* The identifier the search also reads, so a row found by it shows why. */
 	.dev-uid {
