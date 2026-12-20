@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rowsBetween, summarizeDrives, type SummaryDrive } from '$lib/utils/driveSummary';
+import { summarizeDrives, type SummaryDrive } from '$lib/utils/driveSummary';
 
 const drive = (o: Partial<SummaryDrive> = {}): SummaryDrive => ({
 	startedAt: 0,
@@ -8,23 +8,6 @@ const drive = (o: Partial<SummaryDrive> = {}): SummaryDrive => ({
 	distanceM: null,
 	maxKmh: null,
 	...o
-});
-
-describe('rowsBetween: the rows a Shift-click spans', () => {
-	const rows = [drive({ startedAt: 30 }), drive({ startedAt: 20 }), drive({ startedAt: 10 })];
-	it('takes both ends, in list order, clicking downwards', () => {
-		expect(rowsBetween(rows, 30, 10)?.map((r) => r.startedAt)).toEqual([30, 20, 10]);
-	});
-	it('takes both ends, in list order, clicking upwards', () => {
-		expect(rowsBetween(rows, 10, 30)?.map((r) => r.startedAt)).toEqual([30, 20, 10]);
-	});
-	it('is the one row when both ends are the same', () => {
-		expect(rowsBetween(rows, 20, 20)?.map((r) => r.startedAt)).toEqual([20]);
-	});
-	it('is null when the list holds neither end, for the caller to fall back', () => {
-		expect(rowsBetween(rows, 99, 10)).toBeNull();
-		expect(rowsBetween(rows, 30, 99)).toBeNull();
-	});
 });
 
 describe('summarizeDrives: an empty selection', () => {

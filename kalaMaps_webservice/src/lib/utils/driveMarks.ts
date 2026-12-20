@@ -35,3 +35,30 @@ export function applySweep<T extends { key: string }>(
 	}
 	return rest.length || !base.length ? rest : [base[base.length - 1]];
 }
+
+/** What a tap on a row is: toggling it in the marks (a modifier key, or 2+ marked), else a plain pick. */
+export function isToggleTap(
+	e: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+	marked: number
+): boolean {
+	return e.ctrlKey || e.metaKey || e.shiftKey || marked > 1;
+}
+
+/**
+ * A tap on a page that opens one row at a time (Statistics > Drives): the marks
+ * after it, and the row that is open then. The open row follows the last mark.
+ * A plain tap marks that row alone and opens it, or, on the row already open,
+ * closes it and clears the marks; a toggling tap adds or removes the row, and
+ * the marks never end up empty (applySweep).
+ */
+export function tapMarks<T extends { key: string }>(
+	marks: readonly T[],
+	m: T,
+	e: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+	openKey: string | null
+): { marks: T[]; open: T | null } {
+	if (!isToggleTap(e, marks.length))
+		return m.key === openKey ? { marks: [], open: null } : { marks: [m], open: m };
+	const next = applySweep(marks, [m], !marks.some((x) => x.key === m.key));
+	return { marks: next, open: next[next.length - 1] ?? null };
+}

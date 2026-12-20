@@ -1,7 +1,6 @@
 /**
- * A set of selected drives: how a range is formed from two rows, and what the
- * selection adds up to, both computed from the drive rows the list already
- * has. Values a drive does not carry (null, undefined or not a number) are
+ * A set of marked drives: what they add up to, computed from the drive rows
+ * the list already has. Values a drive does not carry (null, undefined or not a number) are
  * left out of their sums rather than counted as zero, and a figure nothing
  * could be computed from is null, not zero.
  */
@@ -35,23 +34,6 @@ export interface DriveSummary {
 }
 
 const num = (v: unknown): v is number => typeof v === 'number' && isFinite(v);
-
-/**
- * The rows from one drive to another in the list, both ends included and in
- * list order, whatever direction the click came in; null when the list holds
- * neither key (a row that is no longer loaded).
- */
-export function rowsBetween<T extends SummaryDrive>(
-	rows: readonly T[],
-	from: number,
-	to: number
-): T[] | null {
-	const a = rows.findIndex((r) => r.startedAt === from);
-	const b = rows.findIndex((r) => r.startedAt === to);
-	if (a < 0 || b < 0) return null;
-	const [lo, hi] = a <= b ? [a, b] : [b, a];
-	return rows.slice(lo, hi + 1);
-}
 
 /** The selection's summary, or null for an empty selection. */
 export function summarizeDrives(drives: readonly SummaryDrive[]): DriveSummary | null {
