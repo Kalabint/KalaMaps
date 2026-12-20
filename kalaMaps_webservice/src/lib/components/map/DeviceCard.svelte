@@ -5,10 +5,10 @@
   marker or a list row; the card is a view of it.
 
   The card opens only on a user selection: a click on a live marker or a list
-  row calls cardOpen.show() after setting the follow. A follow set by code
+  row goes through selectDevice (cardDismissed.ts): it follows and shows the card. A follow set by code
   (/statistics/live picking a device for its stats) leaves it closed.
   Close hides the card only: the follow goes on until the device is clicked
-  again. A closed card stays closed across page changes (the state lives in
+  again (that click shows the card; clicking with the card open clears the follow). A closed card stays closed across page changes (the state lives in
   cardOpen, not here); any change of the follow closes it, and a click shows
   it again at its home place; clearing the follow removes it. A full page
   reload forgets.

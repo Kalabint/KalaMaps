@@ -9,8 +9,7 @@
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { get } from 'svelte/store';
-	import { cardOpen } from '$lib/stores/cardDismissed';
+	import { selectDevice } from '$lib/stores/cardDismissed';
 	import maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
@@ -176,9 +175,7 @@
 		root.addEventListener('click', (ev) => {
 			ev.stopPropagation();
 			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
-			const selecting = get(followDevice) !== key;
-			followDevice.set(selecting ? key : null);
-			if (selecting) cardOpen.show();
+			selectDevice(key);
 		});
 		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
 			.setLngLat(e.coordinates as [number, number])
