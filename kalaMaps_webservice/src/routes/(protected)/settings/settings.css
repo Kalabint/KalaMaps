@@ -27,7 +27,8 @@
 	--km-text-dim: #999;
 	--km-cta: #4caf50;
 	--km-cta-hover: #45a049;
-	--km-accent: #3b82f6;
+	--km-accent: #4a90e2;
+	--km-accent-hover: #5a9fe8;
 	--km-danger: #ff6b6b;
 	--km-r-xs: 3px;
 	--km-r-sm: 4px;
@@ -822,7 +823,7 @@
 	color: #fff;
 }
 .settings-shell .btn-accent:hover {
-	background: #2f6dc4;
+	background: var(--km-accent-hover);
 }
 .settings-shell .btn-run {
 	background: var(--km-surface-raised);

@@ -534,7 +534,7 @@
 	}
 
 	button:hover {
-		background: #2f6dc4;
+		background: var(--km-accent-hover);
 	}
 
 	button.ghost {
