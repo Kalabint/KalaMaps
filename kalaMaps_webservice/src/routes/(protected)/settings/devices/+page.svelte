@@ -729,7 +729,10 @@
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
 		color: var(--km-text-dim);
-		white-space: nowrap;
+		white-space: normal;
+	}
+	.dtable tbody td:first-child {
+		overflow-wrap: anywhere;
 	}
 	/* To the loader's "Fetch positions", with this device chosen. */
 	.dev-load {
@@ -990,10 +993,6 @@
 		}
 		.dtable tbody td:first-child {
 			grid-area: dev;
-			overflow-wrap: anywhere;
-		}
-		.dev-uid {
-			white-space: normal;
 		}
 		.cov-cell {
 			grid-area: cov;
