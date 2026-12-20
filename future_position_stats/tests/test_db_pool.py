@@ -52,7 +52,8 @@ class FakeConn:
 class FakePool:
     """Hands out queued connections; records every putconn."""
 
-    def __init__(self, *_args, **_kwargs):
+    def __init__(self, *_args, **kwargs):
+        self.kwargs = kwargs
         self.queue = []
         self.returned = []  # (conn, close)
 
@@ -70,6 +71,12 @@ def db():
         module = importlib.import_module("db")
     yield module
     sys.modules.pop("db", None)
+
+
+def test_connections_carry_a_statement_timeout_below_gunicorns(db):
+    """gunicorn kills a worker after 30 s but not its query; PostgreSQL must give up first."""
+    assert db._pool.kwargs["options"] == "-c statement_timeout=25000"
+    assert db.STATEMENT_TIMEOUT_MS < 30000
 
 
 def test_checkout_discards_dead_connections(db):

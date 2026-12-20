@@ -10,7 +10,7 @@ from bp_reachability import bp_reachability
 from bp_route_eta import bp_route_eta
 from bp_route_stats import bp_route_stats
 from db import get_conn
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 VERSION = "2.0.0"
@@ -41,6 +41,9 @@ def json_error(err):
     if isinstance(err, psycopg2.errors.UndefinedTable):
         log.warning("bootstrapping: %r", err)
         return jsonify({"error": "bootstrapping", "detail": str(err).split("\n")[0]}), 503
+    if isinstance(err, psycopg2.errors.QueryCanceled):
+        log.warning("query timed out: %s", request.path)
+        return jsonify({"error": "timeout", "detail": "the statistics query took too long"}), 504
     log.exception("unhandled error")
     return jsonify({"error": "internal_error", "detail": str(err).split("\n")[0]}), 500
 

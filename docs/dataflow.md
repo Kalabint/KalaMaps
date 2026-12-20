@@ -165,7 +165,7 @@ Direction rollups exist only at r10 (`km_h3_agg_by_dir`, all-time) and r12 (`km_
 
 ## Reachability / Route ETA / Predict Path / Route Stats
 
-Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, the two halves of route-stats (`route-cells`, `cell-stats`), plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: needs a device grant (the check lives in the proxy). Proxy errors: an upstream non-2xx JSON body passes through with its own status; an unreachable or non-JSON upstream → 502.
+Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta.py`, shared proxy `src/lib/server/fupostaProxy.ts`): the four below, the two halves of route-stats (`route-cells`, `cell-stats`), plus `GET /api/fuposta?lat=&lon=&course=&detail=` → fuposta `/api/query` (`bp_query.py`, per-cell stats for one point, tiered fallback week-hour → hour-of-day → all; the week-hour tier is heavy-only). Same auth model as H3 cells: needs a device grant (the check lives in the proxy). Proxy errors: an upstream non-2xx JSON body passes through with its own status; an unreachable or non-JSON upstream → 502. fuposta's API connections give up on a statement after `FUPOSTA_STATEMENT_TIMEOUT_MS` (default 25000, below gunicorn's 30 s worker timeout) and answer 504. The map's forecast card asks `/api/fuposta` only when position, course or hour changed, and repeats a failed request at growing intervals.
 
 ### Reachability
 

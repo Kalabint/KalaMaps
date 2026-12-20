@@ -14,7 +14,13 @@ DB_CONFIG = {
 
 POOL_MAX = 20
 
-_pool = psycopg2.pool.ThreadedConnectionPool(1, POOL_MAX, **DB_CONFIG)
+# Below gunicorn's 30 s worker timeout (start.sh): gunicorn kills the worker, not the query, and
+# PostgreSQL finishes a query whose client is gone. Without this limit abandoned queries pile up.
+STATEMENT_TIMEOUT_MS = int(os.environ.get("FUPOSTA_STATEMENT_TIMEOUT_MS", 25000))
+
+_pool = psycopg2.pool.ThreadedConnectionPool(
+    1, POOL_MAX, options=f"-c statement_timeout={STATEMENT_TIMEOUT_MS}", **DB_CONFIG
+)
 
 
 def _checkout():
