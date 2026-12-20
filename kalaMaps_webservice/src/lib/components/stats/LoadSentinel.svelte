@@ -1,6 +1,6 @@
 <!--
   The foot of a list that pages itself: it loads the next page once it scrolls
-  into view (loadOnVisible), shows a spinner while that runs or the error that
+  into view, or within `ahead` scroller heights of it (loadOnVisible), shows a spinner while that runs or the error that
   stopped it, else the fallback button (`label`, a click loads too) or the
   caller's closing note (`children`).
 -->
@@ -14,6 +14,7 @@
 		loading,
 		err,
 		label = null,
+		ahead,
 		children
 	}: {
 		load: () => void;
@@ -23,11 +24,13 @@
 		err: string | null;
 		/** The fallback button's text; null: no button. */
 		label?: string | null;
+		/** Scroller heights to load ahead of the foot; 0 opts out. Default: loadOnVisible's. */
+		ahead?: number;
 		children?: Snippet;
 	} = $props();
 </script>
 
-<div class="sentinel" use:loadOnVisible={{ load, allowed }}>
+<div class="sentinel" use:loadOnVisible={{ load, allowed, ahead }}>
 	{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
 	{:else if label}<button class="more" onclick={load}>{label}</button>
 	{:else}{@render children?.()}{/if}
