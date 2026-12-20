@@ -4,6 +4,7 @@
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
+	import { invalidate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -66,7 +67,9 @@
 	} from '$lib/utils/travelTimeLayer';
 
 	// *** Live Data Imports ***
-	import { followDevice } from '$lib/stores/shared';
+	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { deviceRefKey } from '$lib/deviceRef';
+	import { createUnknownDeviceWatch } from '$lib/utils/live/unknownDevices';
 	import type { SessionUser } from '$lib/types';
 	import type { ZoomBracketRange } from '$lib/utils/follow/trackLod';
 
@@ -113,6 +116,50 @@
 			for (const d of (data.authorizedDevices ?? []).filter((d) => d.disabled))
 				selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, false);
 		}
+	}
+
+	// A live position for a device this page does not list (added after the layout
+	// loaded) re-runs the layout load once. The list is the FULL authorised one:
+	// a hidden disabled device is known, so it never costs a refresh.
+	const unknownWatch = createUnknownDeviceWatch();
+	let unknownTimer: ReturnType<typeof setTimeout> | null = null;
+	function refreshIfUnknown(): void {
+		if (!browser || unknownTimer) return;
+		const known = new Set(
+			(data.authorizedDevices ?? []).map((d) =>
+				deviceRefKey({ serverId: d.serverId, deviceId: d.id })
+			)
+		);
+		const { refresh, waitMs } = unknownWatch.check(
+			known,
+			Object.keys(get(LiveData).positions ?? {}),
+			Date.now()
+		);
+		if (refresh) void invalidate('app:devices');
+		if (waitMs !== null)
+			unknownTimer = setTimeout(() => {
+				unknownTimer = null;
+				refreshIfUnknown();
+			}, waitMs);
+	}
+	$: if ($LiveData) refreshIfUnknown();
+	onDestroy(() => {
+		if (unknownTimer) clearTimeout(unknownTimer);
+	});
+
+	// MapWorkspace seeds the selection once from the load-time list; a device that
+	// shows up later joins it (enabled ones only, as the seed does). Others keep
+	// the user's choices.
+	let listed = new Set(
+		(data.authorizedDevices ?? []).map((d) =>
+			deviceRefKey({ serverId: d.serverId, deviceId: d.id })
+		)
+	);
+	$: for (const d of data.authorizedDevices ?? []) {
+		const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+		if (listed.has(key)) continue;
+		listed.add(key);
+		if (!d.disabled) selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
