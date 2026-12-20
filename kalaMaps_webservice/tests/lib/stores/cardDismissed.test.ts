@@ -1,50 +1,63 @@
 import { describe, it, expect } from 'vitest';
 import { get, writable } from 'svelte/store';
-import { createCardDismissal } from '$lib/stores/cardDismissed';
+import { createCardOpen } from '$lib/stores/cardDismissed';
 
 function setup() {
 	const follow = writable<string | null>(null);
-	const dismissal = createCardDismissal(follow);
-	return { follow, dismissal };
+	const card = createCardOpen(follow);
+	return { follow, card };
 }
 
-describe('createCardDismissal', () => {
-	it('starts open', () => {
-		expect(get(setup().dismissal)).toBe(false);
+describe('createCardOpen', () => {
+	it('starts closed', () => {
+		expect(get(setup().card)).toBe(false);
 	});
 
-	it('stays closed across a re-subscribe (remount)', () => {
-		const { follow, dismissal } = setup();
+	it('a follow set by code leaves the card closed', () => {
+		const { follow, card } = setup();
 		follow.set('1:7');
-		dismissal.close();
-		const unsub = dismissal.subscribe(() => {});
+		expect(get(card)).toBe(false);
+	});
+
+	it('a follow then show opens it', () => {
+		const { follow, card } = setup();
+		follow.set('1:7');
+		card.show();
+		expect(get(card)).toBe(true);
+	});
+
+	it('close stays closed across a re-subscribe (remount)', () => {
+		const { follow, card } = setup();
+		follow.set('1:7');
+		card.show();
+		card.close();
+		const unsub = card.subscribe(() => {});
 		unsub();
-		expect(get(dismissal)).toBe(true);
+		expect(get(card)).toBe(false);
 		expect(get(follow)).toBe('1:7');
 	});
 
-	it('opens when the follow changes to another device', () => {
-		const { follow, dismissal } = setup();
+	it('a new follow without show closes it', () => {
+		const { follow, card } = setup();
 		follow.set('1:7');
-		dismissal.close();
+		card.show();
 		follow.set('1:8');
-		expect(get(dismissal)).toBe(false);
+		expect(get(card)).toBe(false);
 	});
 
-	it('opens for the same device again after the follow was cleared', () => {
-		const { follow, dismissal } = setup();
+	it('clearing the follow closes it', () => {
+		const { follow, card } = setup();
 		follow.set('1:7');
-		dismissal.close();
+		card.show();
 		follow.set(null);
-		follow.set('1:7');
-		expect(get(dismissal)).toBe(false);
+		expect(get(card)).toBe(false);
 	});
 
-	it('stays closed when the follow is set to the value it already has', () => {
-		const { follow, dismissal } = setup();
+	it('setting the follow to the value it already has changes nothing', () => {
+		const { follow, card } = setup();
 		follow.set('1:7');
-		dismissal.close();
+		card.show();
 		follow.set('1:7');
-		expect(get(dismissal)).toBe(true);
+		expect(get(card)).toBe(true);
 	});
 });

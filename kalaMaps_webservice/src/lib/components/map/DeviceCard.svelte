@@ -4,11 +4,14 @@
   the actions. "Selected" is the camera follow (followDevice), set from a live
   marker or a list row; the card is a view of it.
 
+  The card opens only on a user selection: a click on a live marker or a list
+  row calls cardOpen.show() after setting the follow. A follow set by code
+  (/statistics/live picking a device for its stats) leaves it closed.
   Close hides the card only: the follow goes on until the device is clicked
   again. A closed card stays closed across page changes (the state lives in
-  cardDismissed, not here) until the follow changes: another device, or the
-  same one after a click off, shows the card again at its home place; clearing
-  the follow removes it. A full page reload forgets the close.
+  cardOpen, not here); any change of the follow closes it, and a click shows
+  it again at its home place; clearing the follow removes it. A full page
+  reload forgets.
 
   Placement: bottom centre of the map area, right of the sidebar column on
   desktop. `bottomInset` is how far the layout's bottom slot reaches up over
@@ -21,7 +24,7 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { cardDismissed } from '$lib/stores/cardDismissed';
+	import { cardOpen } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
@@ -44,15 +47,15 @@
 	let wrapEl = $state<HTMLDivElement>();
 	let cardEl = $state<HTMLDivElement>();
 
-	// Each change of the follow is a fresh selection: the card is back, at home
-	// (cardDismissed resets itself; the drag offset starts at home on every mount).
+	// Each change of the follow is a fresh selection: the card starts at home
+	// (cardOpen closes itself on it, a click shows it; the drag offset starts at home on every mount).
 	$effect(() => {
 		void $followDevice;
 		off = { x: 0, y: 0 };
 	});
 
 	let id = $derived($followDevice);
-	let open = $derived(id !== null && !$cardDismissed);
+	let open = $derived(id !== null && $cardOpen);
 
 	// The relative times move on a clock tick, only while the card is up.
 	$effect(() => {
@@ -165,7 +168,7 @@
 		return () => el.removeEventListener('dblclick', dbl);
 	});
 	function close() {
-		cardDismissed.close();
+		cardOpen.close();
 	}
 	function dbl(e: MouseEvent) {
 		e.stopPropagation();
