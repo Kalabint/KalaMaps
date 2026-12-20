@@ -43,7 +43,8 @@ describe('getOidcDiscovery caching + bustOidcCache', () => {
 		const doc = await getOidcDiscovery('http://traccar_server:8082', 'http://traccar_server:8082');
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		expect(fetchMock).toHaveBeenCalledWith(
-			'http://traccar_server:8082/.well-known/openid-configuration'
+			'http://traccar_server:8082/.well-known/openid-configuration',
+			expect.anything()
 		);
 		expect(doc.token_endpoint).toBe('http://traccar_server:8082/token');
 	});
