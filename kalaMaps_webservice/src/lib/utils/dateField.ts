@@ -43,3 +43,29 @@ export function startOfDay(d: Date): Date {
 export function endOfDay(d: Date): Date {
 	return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 }
+
+export interface PickerRect {
+	top: number;
+	bottom: number;
+	left: number;
+}
+
+/**
+ * Where a fixed-position calendar goes (viewport coordinates): under its input if it
+ * fits, else above it, else pinned to the top edge; left edge on the input's, pulled
+ * back so the calendar stays on screen.
+ */
+export function placePicker(
+	input: PickerRect,
+	picker: { width: number; height: number },
+	viewport: { width: number; height: number },
+	gap = 4
+): { top: number; left: number } {
+	let top = input.bottom + gap;
+	if (top + picker.height + gap > viewport.height) {
+		const above = input.top - picker.height - gap;
+		top = above >= gap ? above : gap;
+	}
+	const left = Math.max(gap, Math.min(input.left, viewport.width - picker.width - gap));
+	return { top, left };
+}
