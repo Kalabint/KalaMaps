@@ -374,16 +374,14 @@ describe('ViewportManager Priority System', () => {
 			expect(mockMap.flyTo).not.toHaveBeenCalled();
 		});
 
-		it('shows what the free part held in what is free now', () => {
+		it('pans by the covered delta and keeps the zoom', () => {
 			still();
 			viewportManager.coveredChanged();
 			viewportManager.coveredLeft = () => 100;
 			viewportManager.coveredChanged();
-			// 400 px free become 300: scale 0.75. The middle of the old free part
-			// (x 200) lands at the middle of the new one (x 250), so the canvas centre
-			// is what lay at x 200 - 50 / 0.75.
-			expect(last().zoom).toBeCloseTo(10 + Math.log2(0.75), 6);
-			expect(last().center[0]).toBeCloseTo((200 - 50 / 0.75) * 0.001, 9);
+			// Content moves 100 px right: the canvas centre becomes what lay at x 100.
+			expect(last().zoom).toBeUndefined();
+			expect(last().center[0]).toBeCloseTo(100 * 0.001, 9);
 			expect(last().center[1]).toBeCloseTo(-150 * 0.001, 9);
 		});
 
@@ -395,7 +393,9 @@ describe('ViewportManager Priority System', () => {
 			expect(mockMap.flyTo).not.toHaveBeenCalled();
 			viewportManager.coveredLeft = () => 0;
 			viewportManager.coveredChanged();
-			expect(last().zoom).toBeCloseTo(10 + Math.log2(4 / 3), 6);
+			// Closing pans back: the centre becomes what lay 100 px right of it.
+			expect(last().zoom).toBeUndefined();
+			expect(last().center[0]).toBeCloseTo(300 * 0.001, 9);
 		});
 
 		it('leaves a moving camera alone and still records the width', () => {
@@ -437,48 +437,51 @@ describe('ViewportManager Priority System', () => {
 
 		it('two fast toggles return to the start view', () => {
 			toggle(100);
-			expect(lastFly().zoom).toBeCloseTo(10 + Math.log2(0.75), 9);
+			// Content moves 100 px right: the centre is what lay 100 px left of it.
+			expect(lastFly().zoom).toBeUndefined();
+			expect(lastFly().center[0]).toBeCloseTo(-0.1, 9);
+			expect(lastFly().center[1]).toBeCloseTo(0, 9);
 			// Half-way through that animation the panel toggles back.
-			map.setCamera(-0.05, 0.01, 9.8);
+			map.setCamera(-0.05, 0.01, 10);
 			toggle(0);
 			expect(map.flyTo).toHaveBeenCalledTimes(2);
 			// The second move is measured from the start view, not from the half-way
 			// camera: the target is the original view, and the camera eases back from
 			// where the viewer sees it.
-			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			expect(lastFly().zoom).toBeUndefined();
 			expect(lastFly().center[0]).toBeCloseTo(0, 9);
 			expect(lastFly().center[1]).toBeCloseTo(0, 9);
-			expect(map.getZoom()).toBeCloseTo(9.8, 9);
+			expect(map.getCenter().lng).toBeCloseTo(-0.05, 9);
+			expect(map.getZoom()).toBe(10);
 		});
 
 		it('four fast toggles do not drift', () => {
 			toggle(100);
-			map.setCamera(-0.05, 0.01, 9.7);
+			map.setCamera(-0.05, 0.01, 10);
 			toggle(0);
-			expect(lastFly().zoom).toBeCloseTo(10, 9);
-			map.setCamera(0.02, -0.01, 10.4);
+			expect(lastFly().center[0]).toBeCloseTo(0, 9);
+			map.setCamera(0.02, -0.01, 10);
 			toggle(100);
-			expect(lastFly().zoom).toBeCloseTo(10 + Math.log2(0.75), 9);
-			expect(lastFly().center[0]).toBeCloseTo(-0.066667, 6);
-			map.setCamera(-0.03, 0.02, 9.9);
+			expect(lastFly().center[0]).toBeCloseTo(-0.1, 9);
+			map.setCamera(-0.03, 0.02, 10);
 			toggle(0);
-			expect(lastFly().zoom).toBeCloseTo(10, 9);
 			expect(lastFly().center[0]).toBeCloseTo(0, 9);
 			expect(lastFly().center[1]).toBeCloseTo(0, 9);
 			expect(map.flyTo).toHaveBeenCalledTimes(4);
+			expect(map.getZoom()).toBe(10);
 		});
 
 		it('a slow pair still works: the next toggle measures the settled camera', () => {
 			toggle(100);
 			const opened = lastFly();
 			// The animation lands and settles, ending the transition.
-			map.setCamera(opened.center[0], opened.center[1], opened.zoom);
+			map.setCamera(opened.center[0], opened.center[1], 10);
 			map.moving = false;
 			map.emit('moveend');
 			toggle(0);
 			// No start view to measure against: the settled camera is what moves.
 			expect(map.jumpTo).not.toHaveBeenCalled();
-			expect(lastFly().zoom).toBeCloseTo(10, 9);
+			expect(lastFly().zoom).toBeUndefined();
 			expect(lastFly().center[0]).toBeCloseTo(0, 9);
 			expect(lastFly().center[1]).toBeCloseTo(0, 9);
 		});
@@ -492,8 +495,8 @@ describe('ViewportManager Priority System', () => {
 			toggle(0);
 			// Measured from the camera the gesture left, not from the retired start.
 			expect(map.jumpTo).not.toHaveBeenCalled();
-			expect(lastFly().zoom).toBeCloseTo(12 + Math.log2(4 / 3), 9);
-			expect(lastFly().center[0]).toBeCloseTo(0.0625, 9);
+			expect(lastFly().zoom).toBeUndefined();
+			expect(lastFly().center[0]).toBeCloseTo(0.05 + 100 * 0.001 * 2 ** (10 - 12), 9);
 			expect(lastFly().center[1]).toBeCloseTo(0.02, 9);
 		});
 	});
