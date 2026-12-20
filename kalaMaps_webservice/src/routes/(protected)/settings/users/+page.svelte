@@ -3,6 +3,8 @@
 	import { enhance } from '$app/forms';
 	import { confirmSubmit } from '$lib/utils/forms';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { DATE_CEILING, dateFromDayText } from '$lib/utils/dateField';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -325,10 +327,11 @@
 													</label>
 													<label>
 														Expires (empty = never)
-														<input
+														<KmDateInput
+															dateOnly
 															name="expiresAt"
-															type="date"
-															value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+															value={dateFromDayText(user.expiresAt)}
+															max={DATE_CEILING}
 														/>
 													</label>
 													<div class="flags">

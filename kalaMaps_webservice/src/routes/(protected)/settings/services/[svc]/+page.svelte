@@ -4,6 +4,8 @@
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService, PipelineStatus } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { localDayText, startOfDay, endOfDay } from '$lib/utils/dateField';
 	import { page } from '$app/stores';
 	import { onDestroy, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
@@ -90,10 +92,20 @@
 		poll = null;
 	}
 	onDestroy(() => poll && clearInterval(poll));
-	// Job inputs: days from native date fields, devices by number (see jobInputs).
-	let fetchFrom = '';
+	// Job inputs: days from the calendar fields, devices by number (see jobInputs). The
+	// fields hold Dates; jobInputs reads YYYY-MM-DD days, so the *Day strings below follow
+	// them (empty field = empty string, the same meaning as before).
+	let fetchFromD: Date | null = null;
 	let fetchWhole = false;
-	let fetchTo = '';
+	let fetchToD: Date | null = null;
+	let backfillFromD: Date | null = null;
+	let rebuildFromD: Date | null = null;
+	$: fetchFrom = localDayText(fetchFromD);
+	$: fetchTo = localDayText(fetchToD);
+	$: backfillFrom = localDayText(backfillFromD);
+	$: rebuildFrom = localDayText(rebuildFromD);
+	// Job fields take no future day; the From/To pair limit each other (same day allowed).
+	const endOfToday = () => endOfDay(new Date());
 	// The Devices page links here with ?fetch=<device> to load a period of that device again.
 	let fetchDevices: number[] = [Number($page.url.searchParams.get('fetch'))].filter(
 		(id) => Number.isInteger(id) && id > 0
@@ -106,9 +118,7 @@
 		jumped = true;
 		tick().then(() => document.getElementById('fetch')?.scrollIntoView());
 	}
-	let backfillFrom = '';
 	let backfillDevices: number[] = [];
-	let rebuildFrom = '';
 	let rebuildDevices: number[] = [];
 	$: choices = deviceChoices(data.devices, data.serverNames);
 
@@ -409,20 +419,19 @@
 					{#if k.kind === 'loader.fetch'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={fetchFrom}
-									max={fetchTo || undefined}
+								><span>From</span><KmDateInput
+									dateOnly
+									bind:value={fetchFromD}
+									max={endOfDay(fetchToD ?? new Date())}
 									disabled={fetchWhole}
 								/></label
 							>
 							<label class="pdate"
-								><span>To</span><input
-									class="paramctl"
-									type="date"
-									bind:value={fetchTo}
-									min={fetchFrom || undefined}
+								><span>To</span><KmDateInput
+									dateOnly
+									bind:value={fetchToD}
+									min={fetchFromD ? startOfDay(fetchFromD) : undefined}
+									max={endOfToday()}
 									disabled={fetchWhole}
 								/></label
 							>
@@ -444,10 +453,10 @@
 					{:else if k.kind === 'pruner.backfill'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={backfillFrom}
+								><span>From</span><KmDateInput
+									dateOnly
+									bind:value={backfillFromD}
+									max={endOfToday()}
 								/></label
 							>
 							<div class="pdevices">
@@ -463,10 +472,10 @@
 					{:else if k.kind === 'pruner.rebuild'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={rebuildFrom}
+								><span>From</span><KmDateInput
+									dateOnly
+									bind:value={rebuildFromD}
+									max={endOfToday()}
 								/></label
 							>
 							<div class="pdevices">
