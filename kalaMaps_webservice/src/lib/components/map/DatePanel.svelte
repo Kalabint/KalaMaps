@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { DateInput } from 'date-picker-svelte';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
 	import {
 		subDays,
 		subHours,
@@ -100,9 +100,6 @@
 		setDates(startOfYesterday(), endOfYesterday());
 		activePreset = 'yesterday';
 	}
-
-	// DateInput defaults min to (currentYear - 20), which creeps forward a year at a time.
-	const DATE_FLOOR = new Date(1980, 0, 1);
 
 	function setAll() {
 		setDates(ALL_FROM, new Date());
@@ -218,25 +215,11 @@
 	<div class="date-inputs border-t border-neutral-600 px-4 py-2">
 		<label class="flex items-center justify-between gap-2">
 			Start:
-			<DateInput
-				bind:value={startVal}
-				timePrecision="minute"
-				format="yyyy-MM-dd HH:mm"
-				placeholder="Start date/time"
-				min={DATE_FLOOR}
-				dynamicPositioning={true}
-			/>
+			<KmDateInput bind:value={startVal} placeholder="Start date/time" />
 		</label>
 		<label class="flex items-center justify-between gap-2">
 			End:
-			<DateInput
-				bind:value={endVal}
-				timePrecision="minute"
-				format="yyyy-MM-dd HH:mm"
-				placeholder="End date/time"
-				min={DATE_FLOOR}
-				dynamicPositioning={true}
-			/>
+			<KmDateInput bind:value={endVal} placeholder="End date/time" />
 		</label>
 	</div>
 
@@ -464,49 +447,5 @@
 		flex: 1 1 auto;
 		min-width: 35px;
 		white-space: nowrap;
-	}
-
-	/* Date inputs dark background */
-	:global(.date-picker-svelte-input) {
-		background-color: #1f2937; /* gray-800 */
-		color: #f9fafb; /* gray-100 */
-		border-color: #374151; /* gray-700 */
-	}
-
-	:global(.date-picker-svelte-input:disabled) {
-		background-color: #eee;
-	}
-
-	@media (max-width: 1023px) {
-		:global(.date-picker-calendar-container) {
-			right: 0 !important;
-			left: auto !important;
-			transform: translateX(0) !important;
-		}
-
-		:global(.picker) {
-			right: 0 !important;
-			left: auto !important;
-			transform: translateX(0) !important;
-		}
-	}
-
-	:global(.date-picker-calendar-container) {
-		z-index: 1000 !important;
-		position: fixed !important;
-		width: auto !important;
-		max-width: none !important;
-	}
-
-	:global(.picker) {
-		position: fixed !important;
-		z-index: 1001 !important;
-		max-width: none !important;
-		width: auto !important;
-	}
-
-	:global(.date-time-picker) {
-		position: relative !important;
-		z-index: 1002 !important;
 	}
 </style>

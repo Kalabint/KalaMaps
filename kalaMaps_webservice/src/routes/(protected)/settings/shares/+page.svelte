@@ -5,6 +5,8 @@
 	import { confirmSubmit } from '$lib/utils/forms';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { DATE_CEILING, dateFromIso } from '$lib/utils/dateField';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -33,33 +35,18 @@
 		return s.expired ? 'expired' : 'active';
 	}
 
-	// Prefill for the datetime-local editor, in browser-local wall-clock — the same tz the
-	// read-only Window column renders in (fmt uses the browser locale), so the editor
-	// shows the admin the same times they see in the row.
-	function toLocalInput(iso: string | null): string {
-		if (!iso) return '';
-		const d = new Date(iso);
-		if (isNaN(d.getTime())) return '';
-		const p = (n: number) => String(n).padStart(2, '0');
-		return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-	}
-
-	// A datetime-local value is a naive wall-clock with no zone; new Date() reads it in the
-	// BROWSER's zone. Convert to an absolute ISO instant here, on the client, before it is
-	// posted — so the server stores the exact instant the admin picked regardless of the
-	// server's own timezone, and the value round-trips with the browser-local prefill/
-	// display above (an unedited save changes nothing).
-	const windowToIso = ({ formData }: { formData: FormData }) => {
-		for (const k of ['viewFrom', 'viewTo', 'expiresAt']) {
-			const v = String(formData.get(k) ?? '').trim();
-			if (v) formData.set(k, new Date(v).toISOString());
-		}
-	};
-
 	// Which row's window / validity is being edited (tokenHash), or null. Both editors
 	// reveal on demand — click the displayed value — instead of sitting in every row, so
 	// the table stays compact.
 	let editWindow: string | null = null;
+	// The open row editor's window (one at a time), prefilled from the stored instants.
+	let editFrom: Date | null = null;
+	let editTo: Date | null = null;
+	function openWindow(s: Share) {
+		editFrom = dateFromIso(s.viewFrom);
+		editTo = dateFromIso(s.viewTo);
+		editWindow = s.tokenHash;
+	}
 	let editValidity: string | null = null;
 	let editSecret: string | null = null;
 	// Close the relevant editor once its submit succeeds (data reloads with the new value).
@@ -71,8 +58,15 @@
 	$: created = form && 'created' in form && form.created ? form : null;
 
 	// The create form's From: now, set in the browser (its clock and zone, not the server's).
-	let viewFrom = '';
-	const setFrom = (d: Date) => (viewFrom = toLocalInput(d.toISOString()));
+	let viewFrom: Date | null = null;
+	let viewTo: Date | null = null;
+	let expiresAt: Date | null = null;
+	// The field works to the minute, so a preset's seconds are dropped.
+	const setFrom = (d: Date) => {
+		const m = new Date(d);
+		m.setSeconds(0, 0);
+		viewFrom = m;
+	};
 	const startOfToday = () => {
 		const d = new Date();
 		d.setHours(0, 0, 0, 0);
@@ -188,15 +182,15 @@
 		<form
 			method="POST"
 			action="?/create"
-			use:enhance={(input) => {
-				// The picked wall-clock times become instants here, in the browser's zone.
-				windowToIso(input);
+			use:enhance={() => {
 				return async ({ result, update }) => {
 					await update();
 					setFrom(new Date());
 					if (result.type === 'success') {
 						picked = null;
 						devQuery = '';
+						viewTo = null;
+						expiresAt = null;
 					}
 				};
 			}}
@@ -256,11 +250,11 @@
 				</div>
 				<label class="fld">
 					<span>From</span>
-					<input name="viewFrom" type="datetime-local" required bind:value={viewFrom} />
+					<KmDateInput name="viewFrom" required bind:value={viewFrom} max={DATE_CEILING} />
 				</label>
 				<label class="fld">
 					<span>To <em>(empty = live)</em></span>
-					<input name="viewTo" type="datetime-local" />
+					<KmDateInput name="viewTo" bind:value={viewTo} max={DATE_CEILING} />
 				</label>
 				<label class="fld">
 					<span>Validity</span>
@@ -277,7 +271,7 @@
 				{#if validity === 'date'}
 					<label class="fld">
 						<span>Expiry date</span>
-						<input name="expiresAt" type="datetime-local" required />
+						<KmDateInput name="expiresAt" required bind:value={expiresAt} max={DATE_CEILING} />
 					</label>
 				{/if}
 				<label class="fld">
@@ -397,25 +391,20 @@
 
 							<td class="window">
 								{#if editWindow === s.tokenHash}
-									<form
-										method="POST"
-										action="?/setWindow"
-										use:enhance={windowToIso}
-										class="window-edit"
-									>
+									<form method="POST" action="?/setWindow" use:enhance class="window-edit">
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
 										<label>
 											<span>From</span>
-											<input
-												type="datetime-local"
+											<KmDateInput
 												name="viewFrom"
-												value={toLocalInput(s.viewFrom)}
 												required
+												bind:value={editFrom}
+												max={DATE_CEILING}
 											/>
 										</label>
 										<label>
 											<span>To <em>(empty = live)</em></span>
-											<input type="datetime-local" name="viewTo" value={toLocalInput(s.viewTo)} />
+											<KmDateInput name="viewTo" bind:value={editTo} max={DATE_CEILING} />
 										</label>
 										<div class="window-actions">
 											<button type="submit" class="setvalidity">Save</button>
@@ -433,7 +422,7 @@
 										type="button"
 										class="cell-edit"
 										title="Click to edit the window"
-										on:click={() => (editWindow = s.tokenHash)}
+										on:click={() => openWindow(s)}
 									>
 										<span>{fmt(s.viewFrom)}</span>
 										<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
