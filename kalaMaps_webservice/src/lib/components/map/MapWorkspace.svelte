@@ -155,6 +155,7 @@
 		routeLayerData,
 		futurePathData,
 		scatterplot_data,
+		pendingTrail_data,
 		type ScatterEntry
 	} from '$lib/stores/shared';
 	import {
@@ -636,6 +637,18 @@
 						pickable: false,
 						props: {
 							data: $scatterplot_data,
+							getPosition: (d: ScatterEntry) => d.position,
+							getRadius: (d: ScatterEntry) => d.size ?? 1,
+							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
+							radiusMinPixels: 2
+						}
+					},
+					{
+						id: 'live-track-pending-scatterplot-layer',
+						type: 'ScatterplotLayer',
+						pickable: false,
+						props: {
+							data: $pendingTrail_data,
 							getPosition: (d: ScatterEntry) => d.position,
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
 							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],

@@ -70,6 +70,9 @@ export interface ScatterEntry {
 	timestamp: string | undefined;
 }
 export const scatterplot_data = writable<ScatterEntry[]>([]);
+// Trail points queued but not yet flushed into scatterplot_data (about one second of
+// points): drawn by their own small layer so the trail still advances per fix.
+export const pendingTrail_data = writable<ScatterEntry[]>([]);
 
 // Data formatted for IconLayer (produced by live/dataProcessing.ts)
 export interface IconEntry {
