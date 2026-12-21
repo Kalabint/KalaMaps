@@ -1,19 +1,24 @@
 /**
  * Assembles the corridor the fly-by flies, for a device that is simply moving.
  *
- * The x-axis is distance along [where the device has been] ++ [where predict-path
- * says it is going], so the device sits exactly at the junction and needs no
- * planned route. Both halves are priced by one /api/route-stats call, the same
- * endpoint the route-analysis page uses.
+ * The x-axis is the distance the device has driven, read from its own feed
+ * (feedDistance.ts). The geometry priced is [where the device has been] ++
+ * [where predict-path says it is going], posted to /api/route-stats, the same
+ * endpoint the route-analysis page uses; the response is measured along that
+ * polyline and is laid onto the axis by a piecewise-linear map built from the
+ * posted vertices (a trail vertex is its fix's x, a predicted vertex is the
+ * newest fix's x plus the path length from the device). Columns are laid on a
+ * fixed 20 m lattice of the axis, so a rebuild does not shift the history
+ * already on screen, and the cursor is never placed by the geometry at all.
  *
  * Rebuild is gated on movement, not on a timer: REFRESH_M of travel is one POST,
  * which at motorway speed is a request every few seconds and at a standstill is
- * none at all. Between rebuilds the position advances along the corridor that is
- * already loaded, by snapping forward from the previous index.
+ * none at all.
  */
 import {
 	bakeStrip,
 	buildCorridor,
+	DEFAULT_COL_M,
 	sectionsFromProfile,
 	type Corridor,
 	type Section
@@ -24,18 +29,20 @@ const EARTH_R = 6_371_000;
 /** Movement that triggers a rebuild of the corridor. */
 export const REFRESH_M = 250;
 /**
- * Snap distance past which the corridor is taken to be the wrong road.
+ * Distance from the corridor ahead past which the corridor is taken to be the
+ * wrong road.
  *
- * Replaying a recorded 82 km journey through this loop, the snap sits at p50
- * 9 m and p90 16-20 m, so anything past ~60 m is not GPS scatter: it is the
- * predicted path having committed to another branch, or a straight chord across
- * a fix gap. Snapping onto it anyway pins the marker at the point where the two
- * diverge, and it then stalls while the speed readout keeps moving.
+ * Replaying a recorded 82 km journey through this loop, the distance to the
+ * corridor sits at p50 9 m and p90 16-20 m, so anything past ~60 m is not GPS
+ * scatter: it is the predicted path having committed to another branch, or a
+ * straight chord across a fix gap.
  */
 export const OFF_CORRIDOR_M = 60;
-/** Least time between two rebuilds forced by the snap, so a device that is
- * genuinely nowhere near any corridor cannot rebuild on every fix. */
+/** Least time between two rebuilds forced by leaving the corridor, so a device that is
+ * genuinely nowhere near any corridor (or is reversing) cannot rebuild on every fix. */
 export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
+/** Vertices this far behind the device on the axis still count as ahead of it, m. */
+export const AHEAD_BACK_M = 25;
 
 /**
  * How far the predicted path may start from the device before it is disowned.
@@ -48,25 +55,31 @@ export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
  */
 export const MAX_PREDICTION_GAP_M = 500;
 
-export type RebuildReason = 'first' | 'moved' | 'off-corridor';
+export type RebuildReason = 'first' | 'moved' | 'off-corridor' | 'past-end';
 
 /**
  * Whether this fix should rebuild the corridor, and what asked for it.
  *
- * Movement is the usual trigger. The snap is the second one: the corridor ahead
- * of the device is a prediction, and a prediction that took the other branch at
- * a fork is not a corridor the device is on at all.
+ * Movement is the usual trigger. The other two are about the prediction: the
+ * corridor ahead of the device is a prediction, and one that took the other
+ * branch at a fork is not a corridor the device is on at all; one the device
+ * has outrun prices nothing beyond it.
  */
 export function rebuildReason(o: {
 	hasCorridor: boolean;
-	movedM: number;
+	/** Axis distance since the last build, km. */
+	movedKm: number;
+	/** Distance to the corridor ahead of the device; null when there is none. */
 	offM: number | null;
 	sinceForcedMs: number;
+	/** The device's x is past the end of a corridor that had a prediction in it. */
+	pastEnd: boolean;
 }): RebuildReason | null {
 	if (!o.hasCorridor) return 'first';
-	if (o.movedM >= REFRESH_M) return 'moved';
+	if (o.movedKm * 1000 >= REFRESH_M) return 'moved';
 	if (o.offM != null && o.offM > OFF_CORRIDOR_M && o.sinceForcedMs >= OFF_CORRIDOR_COOLDOWN_MS)
 		return 'off-corridor';
+	if (o.pastEnd && o.sinceForcedMs >= OFF_CORRIDOR_COOLDOWN_MS) return 'past-end';
 	return null;
 }
 /** How much of the device's own past to keep on the chart. */
@@ -87,30 +100,31 @@ export interface Fix {
 	lon: number;
 	lat: number;
 	kmh: number;
+	/** Fix time, epoch ms. */
 	t: number;
+	/** Distance driven on the feed's axis, km (feedDistance.ts). */
+	x: number;
 }
 
 export interface FlyByState {
 	corridor: Corridor | null;
 	strip: HTMLCanvasElement | null;
 	sections: Section[];
+	/** The newest fix's x, km on the axis. */
 	positionKm: number;
-	/**
-	 * Index into `coords` of the device, so later fixes snap forward from the same
-	 * point the position was read at rather than from a guess about it.
-	 */
-	positionIdx: number;
 	speedKmh: number;
 	/**
-	 * The device's own fixes on the corridor; t is the fix time, epoch ms. lon/lat
-	 * are the fix as reported: km is snapped, so it cannot tell standing from moving.
+	 * The device's own fixes, oldest first: km is the fix's x on the axis, t its
+	 * fix time (epoch ms), lon/lat as reported. Held by the engine per fix, not by
+	 * a rebuild, so it is as new as the feed.
 	 */
 	trail: { km: number; kmh: number; t: number; lon: number; lat: number }[];
+	/** Where the prediction begins on the axis, km; null when the corridor has none. */
 	predictionFromKm: number | null;
 	cellsMatched: number;
 	cellsTotal: number;
 	error: string | null;
-	/** The posted geometry and its cumulative metres, for snapping later fixes onto it. */
+	/** The posted geometry, and each vertex's axis position in metres (corridor.originKm and past). */
 	coords: [number, number][];
 	cumM: number[];
 	/**
@@ -119,7 +133,7 @@ export interface FlyByState {
 	 * at the last vertex; empty when the corridor has no prediction in it.
 	 */
 	predictedKmh: (number | null)[];
-	/** route-stats' priced positions as they came, and the edges their CDFs are sampled at. */
+	/** route-stats' priced positions, cum_km on the axis, and the edges their CDFs are sampled at. */
 	positions: SpeedPositionRow[];
 	edges: number[];
 	/** Present when the request asked for `accel`. */
@@ -132,7 +146,6 @@ export function emptyState(): FlyByState {
 		strip: null,
 		sections: [],
 		positionKm: 0,
-		positionIdx: 0,
 		speedKmh: 0,
 		trail: [],
 		predictionFromKm: null,
@@ -166,31 +179,29 @@ export function cumulativeM(coords: [number, number][]): number[] {
 }
 
 /**
- * Nearest point of the corridor to a position, searched forward from `fromIdx`.
+ * Distance from a position to the corridor ahead of the device, metres: the
+ * nearest vertex whose axis position is at or past x (less AHEAD_BACK_M of slack).
+ * Null when no vertex is ahead, which is a corridor with no prediction in it.
  *
- * Scanning the whole corridor picks the wrong end of a route that doubles back on
- * itself, and the position then jumps between the two passes. Travel is forward,
- * so the search is too, with a small backward allowance for GPS scatter.
+ * Judged on the axis, not on a search of the geometry: a device reversing or
+ * turning on the spot has a position that doubles back, its x does not.
  */
-export function snapForward(
-	coords: [number, number][],
-	cumM: number[],
+export function offAheadM(
+	coords: readonly [number, number][],
+	cumM: readonly number[],
+	xKm: number,
 	lon: number,
 	lat: number,
-	fromIdx: number,
-	backTolerance = 12
-): { idx: number; km: number; offM: number } {
-	const start = Math.max(0, fromIdx - backTolerance);
-	let best = start;
-	let bestD = Infinity;
-	for (let i = start; i < coords.length; i++) {
+	backM = AHEAD_BACK_M
+): number | null {
+	const from = xKm * 1000 - backM;
+	let best: number | null = null;
+	for (let i = 0; i < coords.length; i++) {
+		if (cumM[i] < from) continue;
 		const d = haversineM(coords[i][0], coords[i][1], lon, lat);
-		if (d < bestD) {
-			bestD = d;
-			best = i;
-		}
+		if (best === null || d < best) best = d;
 	}
-	return { idx: best, km: cumM[best] / 1000, offM: bestD };
+	return best;
 }
 
 /**
@@ -271,14 +282,16 @@ export function firstAhead(p: [number, number], path: [number, number][]): numbe
 	return first;
 }
 
-/** The most recent TRAIL_KM of fixes, oldest first. */
-export function trimTrail(fixes: Fix[], trailKm = TRAIL_KM): Fix[] {
-	let run = 0;
-	for (let i = fixes.length - 1; i > 0; i--) {
-		run += haversineM(fixes[i - 1].lon, fixes[i - 1].lat, fixes[i].lon, fixes[i].lat);
-		if (run > trailKm * 1000) return fixes.slice(i);
-	}
-	return fixes.slice();
+/** A standing car's counter does not advance, so the km trim alone keeps every fix; this bounds the per-tick work. */
+export const TRAIL_MAX_FIXES = 10_000;
+
+/** The most recent `trailKm` of axis distance, at most TRAIL_MAX_FIXES fixes, oldest first. */
+export function trimTrail<T extends { x: number }>(fixes: T[], trailKm = TRAIL_KM): T[] {
+	if (!fixes.length) return [];
+	const from = fixes[fixes.length - 1].x - trailKm;
+	let i = fixes.length - 1;
+	while (i > 0 && fixes[i - 1].x >= from) i--;
+	return fixes.slice(Math.max(i, fixes.length - TRAIL_MAX_FIXES));
 }
 
 /**
@@ -307,6 +320,26 @@ interface RouteStatsSpeed {
 }
 
 /**
+ * `ys` at `v`, linear between the points (xs[k], ys[k]); xs ascending, ends clamped.
+ * Where xs repeats the later y wins, so a map built from a path that stood still
+ * stays a function.
+ */
+export function piecewiseLinear(xs: readonly number[], ys: readonly number[], v: number): number {
+	if (!xs.length) return v;
+	if (v <= xs[0]) return ys[0];
+	if (v >= xs[xs.length - 1]) return ys[ys.length - 1];
+	let lo = 0;
+	let hi = xs.length - 1;
+	while (hi - lo > 1) {
+		const mid = (lo + hi) >> 1;
+		if (xs[mid] <= v) lo = mid;
+		else hi = mid;
+	}
+	const d = xs[hi] - xs[lo];
+	return d > 0 ? ys[lo] + ((ys[hi] - ys[lo]) * (v - xs[lo])) / d : ys[hi];
+}
+
+/**
  * Price an arbitrary polyline: coords → route-stats → corridor, strip, sections.
  *
  * Nothing below this line knows where the geometry came from. The fly-by passes
@@ -314,6 +347,12 @@ interface RouteStatsSpeed {
  * of input, so a cursor other than a live device reuses this rather than the
  * wrapper below. The returned state carries no cursor: `positionKm` is 0 and
  * `trail` empty until a caller places one.
+ *
+ * `axisKm`, one value per coord ascending, lays the polyline onto another axis
+ * (the feed's distance): route-stats' cum_km is mapped through it, the columns
+ * start on the 20 m lattice at or before axisKm[0] (`corridor.originKm`), and
+ * coords' `cumM` comes out in axis metres. Without it the corridor starts at 0
+ * and the axis is the polyline's own length.
  *
  * `floorKmh` raises the top of the speed axis, so a corridor whose history is all
  * slow still has room for a cursor moving faster than any of it. `extra` is
@@ -324,7 +363,8 @@ export async function buildCorridorState(
 	floorKmh = 0,
 	fetchImpl: typeof fetch = fetch,
 	alreadyDecimated = false,
-	extra: Record<string, unknown> = {}
+	extra: Record<string, unknown> = {},
+	axisKm?: readonly number[]
 ): Promise<FlyByState> {
 	const state = emptyState();
 	const coords = alreadyDecimated ? rawCoords.slice() : decimate(rawCoords);
@@ -346,33 +386,61 @@ export async function buildCorridorState(
 	const stats = payload as RouteStatsSpeed;
 
 	const cum = cumulativeM(coords);
-	state.coords = coords;
-	state.cumM = cum;
-	const routeKm = cum[cum.length - 1] / 1000;
-	if (!(routeKm >= MIN_CORRIDOR_KM)) {
+	const polyKm = cum[cum.length - 1] / 1000;
+	if (!(polyKm >= MIN_CORRIDOR_KM)) {
 		state.error = 'not enough track yet';
 		return state;
 	}
 
-	const corridor = buildCorridor(stats.positions, stats.edges, routeKm, undefined, floorKmh);
+	// Polyline km → axis km. Identity without an axis.
+	const polyKms = cum.map((m) => m / 1000);
+	const toAxis =
+		axisKm && axisKm.length === coords.length
+			? (km: number) => piecewiseLinear(polyKms, axisKm, km)
+			: (km: number) => km;
+	let origin = 0;
+	let routeKm = polyKm;
+	if (axisKm && axisKm.length === coords.length) {
+		const colKm = DEFAULT_COL_M / 1000;
+		origin = Math.floor(axisKm[0] / colKm) * colKm;
+		routeKm = Math.max(1, Math.ceil((axisKm[axisKm.length - 1] - origin) / colKm - 1e-9)) * colKm;
+	}
+
+	state.coords = coords;
+	state.cumM = cum.map((m) => toAxis(m / 1000) * 1000);
+	const positions = stats.positions.map((p) => ({ ...p, cum_km: toAxis(p.cum_km) }));
+	const corridor = buildCorridor(
+		positions.map((p) => ({ ...p, cum_km: p.cum_km - origin })),
+		stats.edges,
+		routeKm,
+		undefined,
+		floorKmh
+	);
+	corridor.originKm = origin;
 	state.corridor = corridor;
 	state.strip = bakeStrip(corridor.grid);
-	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM);
+	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM).map(
+		(sec) => ({ ...sec, km0: sec.km0 + origin, km1: sec.km1 + origin })
+	);
 	state.cellsMatched = stats.cells_matched;
 	state.cellsTotal = stats.cells_total;
-	state.positions = stats.positions;
+	state.positions = positions;
 	state.edges = stats.edges;
 	state.accelEdges = stats.accel_edges ?? null;
 	return state;
 }
 
 /**
- * One rebuild: trail ++ prediction → a corridor with the device on it.
+ * One rebuild: trail ++ prediction → a corridor on the feed's axis.
  *
  * `predictedPath` is future_path.js's segments in order; pass an empty array and
  * the corridor is the trail alone, which is what a stationary device has.
  * `predictedKmh` is their speed_kmh, the step from vertex k to k + 1; it comes
  * out as the state's `predictedKmh`, on the corridor's own vertices.
+ *
+ * Each trail fix carries its x. The newest fix is the junction: the prediction
+ * lies beyond it by its own path length. The state's trail is the fixes given;
+ * the engine replaces it with its live one.
  */
 export async function buildFlyByState(
 	trail: Fix[],
@@ -388,17 +456,12 @@ export async function buildFlyByState(
 	const maxKmh = trail.reduce((m, f) => Math.max(m, f.kmh), 0);
 
 	// Thin the two halves separately so the device keeps an index of its own in
-	// the result. Thinning the concatenation merges points across the junction,
-	// which leaves the device's distance-along and the array it is snapped onto
-	// measured two different ways: on rebuild the position then moves by the
-	// difference, which showed up as a 7.1 px jump every 10 s in a 90 s replay
-	// against 0.19 px on an ordinary frame.
+	// the result: thinning the concatenation merges points across the junction.
 	// Thin the trail from the device backwards, not from its far end forwards.
 	// trimTrail cuts the far end at whichever fix crosses TRAIL_KM, so that end
 	// moves every rebuild; anchoring the thinning there shifts the whole 15 m grid
-	// under the device and its distance-along changes by up to COORD_STEP_M for no
-	// movement. Anchored at the device instead, the points near it are the same
-	// ones before and after, and only the far end churns.
+	// under the device. Anchored at the device instead, the points near it are the
+	// same ones before and after, and only the far end churns.
 	const n = trailCoords.length;
 	// Indices into the trail of the vertices kept, ascending.
 	const kept = decimateIdx([...trailCoords].reverse())
@@ -407,7 +470,18 @@ export async function buildFlyByState(
 	const dTrail = kept.map((i) => trailCoords[i]);
 	const aheadKept = ahead.length ? decimateIdx(ahead) : [];
 	const dAhead = aheadKept.map((i) => ahead[i]);
-	const state = await buildCorridorState([...dTrail, ...dAhead], maxKmh, fetchImpl, true, extra);
+
+	// Axis position of every posted vertex: a trail vertex is its fix's x; a
+	// predicted one is the newest fix's x plus the path length from the device.
+	const all = [...dTrail, ...dAhead];
+	const cum = cumulativeM(all);
+	const junction = Math.max(0, dTrail.length - 1);
+	const xNew = trail.length ? trail[trail.length - 1].x : 0;
+	const axisKm = all.map((_, i) =>
+		i < dTrail.length ? trail[kept[i]].x : xNew + (cum[i] - cum[junction]) / 1000
+	);
+
+	const state = await buildCorridorState(all, maxKmh, fetchImpl, true, extra, axisKm);
 	if (!state.corridor) return state;
 
 	if (dAhead.length) {
@@ -421,49 +495,14 @@ export async function buildFlyByState(
 		state.predictedKmh = kmh;
 	}
 
-	// The device sits where the trail ends, which is where the prediction begins.
-	// Read off the same cumulative array that snapForward reads, so a rebuild does
-	// not change how the position is measured, only what it is measured against.
-	const idx = Math.max(0, dTrail.length - 1);
-	state.positionIdx = idx;
-	state.positionKm = state.cumM[idx] / 1000;
-	state.predictionFromKm = dAhead.length ? state.positionKm : null;
+	state.positionKm = xNew;
+	state.predictionFromKm = dAhead.length ? xNew : null;
 	state.speedKmh = trail.length ? trail[trail.length - 1].kmh : 0;
-	// Trail km on the corridor's own cumM, the scale of the columns and the cursor.
-	// The corridor behind the device IS the thinned trail, so each fix's km is read
-	// off its own path: the kept vertex before it plus its share, by path length,
-	// of the hop to the next kept vertex. Snapping to the nearest vertex instead
-	// put a fix of an out-and-back drive on the return leg of the same road, 1.35
-	// km further along, and every later fix of the outbound leg stayed there.
-	state.trail = trailKm(trail, kept, state.cumM).map((km, i) => ({
-		km,
-		kmh: trail[i].kmh,
-		t: trail[i].t,
-		lon: trail[i].lon,
-		lat: trail[i].lat
-	}));
+	state.trail = trail.map((f) => ({ km: f.x, kmh: f.kmh, t: f.t, lon: f.lon, lat: f.lat }));
 	return state;
 }
 
-/**
- * Each fix's km along the thinned trail: `kept` are the trail indices of the
- * thinned vertices (first and last included), `cumM` their cumulative metres.
- * Non-decreasing by construction.
- */
-export function trailKm(trail: Fix[], kept: number[], cumM: number[]): number[] {
-	const out = new Array<number>(trail.length).fill(0);
-	for (let j = 0; j < kept.length; j++) {
-		const a = kept[j];
-		const b = j + 1 < kept.length ? kept[j + 1] : a;
-		let run = 0;
-		const step: number[] = [0];
-		for (let i = a + 1; i <= b; i++) {
-			run += haversineM(trail[i - 1].lon, trail[i - 1].lat, trail[i].lon, trail[i].lat);
-			step.push(run);
-		}
-		const span = (cumM[j + 1] ?? cumM[j]) - cumM[j];
-		for (let i = a; i <= b; i++)
-			out[i] = (cumM[j] + (run > 0 ? (step[i - a] / run) * span : 0)) / 1000;
-	}
-	return out;
+/** Axis km at the end of the corridor's columns. */
+export function corridorEndKm(c: Corridor): number {
+	return (c.originKm ?? 0) + c.routeKm;
 }

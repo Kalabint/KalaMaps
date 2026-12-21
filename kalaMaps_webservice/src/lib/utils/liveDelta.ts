@@ -2,8 +2,10 @@
  * Live delta: a moving device against the history of the road it is on.
  *
  * Input is what the fly-by already holds: route-stats' priced positions along
- * the corridor (trail ++ prediction), and the device's own fixes snapped onto
- * it. Everything here is pure, so the page only draws.
+ * the corridor (trail ++ prediction) and the device's own fixes, both on the
+ * feed's distance axis (feedDistance.ts): a fix's km is the distance it has
+ * driven, not a position snapped onto the corridor, and the cells' km lie on
+ * the same axis. Everything here is pure, so the page only draws.
  *
  * Usual time is time-weighted: the per-cell speed digest weights each speed by
  * the seconds spent at it, so total time over total distance in a cell is
@@ -49,7 +51,7 @@ export const ACCEL_MIN_KMH = 2;
 /** Cells either side merged into the acceleration reference. */
 export const ACCEL_POOL = 2;
 
-/** One live fix: km along the corridor (snapped), speed, fix time (epoch ms), position as reported. */
+/** One live fix: km on the distance axis, speed, fix time (epoch ms), position as reported. */
 export interface TrailFix {
 	km: number;
 	kmh: number;
@@ -435,7 +437,12 @@ export function advanceLedger(
 	cells: readonly Cell[],
 	trail: readonly TrailFix[],
 	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
-	drive: DriveState = driveState(trail, led.startT ?? -Infinity)
+	drive: DriveState = driveState(trail, led.startT ?? -Infinity),
+	/**
+	 * Axis km up to which the corridor is priced. Pieces past it wait for the next
+	 * rebuild: banking them now would fix them as unpriced for good.
+	 */
+	pricedUntilKm = Infinity
 ): Ledger {
 	if (trail.length < 2 || !drive.moving) return led;
 	let next = led;
@@ -447,7 +454,10 @@ export function advanceLedger(
 	if (next.endT! >= trail[trail.length - 1].t) return next;
 	// Banked past the trail's start (trimmed off): carry on from where the trail begins.
 	const fromKm = next.endT! < trail[0].t ? trail[0].km : kmAtTime(trail, next.endT!)!;
-	const nowKm = trail.reduce((m, f) => Math.max(m, f.km), -Infinity);
+	const nowKm = Math.min(
+		pricedUntilKm,
+		trail.reduce((m, f) => Math.max(m, f.km), -Infinity)
+	);
 	const fresh = piecesAlong(cells, trail, fromKm, nowKm, geom, undefined, next.endT!);
 	if (!fresh.length) return next;
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };

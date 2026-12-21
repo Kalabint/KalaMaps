@@ -22,7 +22,7 @@
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
-	import { mergeByTime } from '$lib/utils/flybyCorridor';
+	import { corridorEndKm, mergeByTime } from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
 	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
 	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
@@ -152,9 +152,12 @@
 		// ledger moves on with the state found.
 		drive = driveState(trail, ledger.startT ?? -Infinity);
 		if ($fly.corridor && trail.length > 1)
-			ledger = advanceLedger(ledger, cells, trail, geom, drive);
+			ledger = advanceLedger(ledger, cells, trail, geom, drive, corridorEndKm($fly.corridor));
 	}
 	$: moving = drive.moving;
+	/** Axis km where the priced corridor ends; the chart's right edge, or the device if it has outrun it. */
+	$: endKm = $fly.corridor ? corridorEndKm($fly.corridor) : 0;
+	$: originKm = $fly.corridor?.originKm ?? 0;
 	$: lastFix = trail.length ? trail[trail.length - 1] : null;
 
 	/** From the ledger's end to the device: not a whole piece yet, counted in the totals. */
@@ -179,7 +182,7 @@
 	$: pace = paceRatio(ledger.pieces);
 	$: ahead =
 		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? projectAhead(cells, $fly.positionKm, $fly.corridor.routeKm, pace.ratio)
+			? projectAhead(cells, $fly.positionKm, endKm, pace.ratio)
 			: null;
 	$: arrival = ahead && lastFix ? lastFix.t + ahead.projectedS * 1000 : null;
 	$: deltaAtArrival = ahead ? totals.deltaS + (ahead.projectedS - ahead.usualS) : null;
@@ -366,7 +369,7 @@
 			? {
 					km0: $fly.positionKm,
 					v0: totals.deltaS,
-					km1: $fly.corridor.routeKm,
+					km1: endKm,
 					v1: deltaAtArrival!
 				}
 			: null;
@@ -390,18 +393,10 @@
 	// different path beside these.
 	$: aheadSegments =
 		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? segmentsBetween(
-					$fly.coords,
-					$fly.cumM,
-					$fly.predictedKmh,
-					$fly.positionKm,
-					$fly.corridor.routeKm
-				)
+			? segmentsBetween($fly.coords, $fly.cumM, $fly.predictedKmh, $fly.positionKm, endKm)
 			: [];
 	$: endPoint =
-		ahead && $fly.corridor
-			? pathBetween($fly.coords, $fly.cumM, $fly.corridor.routeKm, $fly.corridor.routeKm)[0]
-			: null;
+		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;
 	$: deckLayerConfigs = [
 		...(ledger.pieces.length
 			? trackLineLayers({
@@ -660,7 +655,9 @@
 				{projection}
 				positionKm={$fly.positionKm}
 				aheadFromKm={$fly.predictionFromKm}
-				routeKm={$fly.corridor.routeKm}
+				{originKm}
+				routeKm={Math.max(endKm, $fly.positionKm) - originKm}
+				playback={fly.playback}
 				{river}
 				{riverToday}
 				{riverLabel}

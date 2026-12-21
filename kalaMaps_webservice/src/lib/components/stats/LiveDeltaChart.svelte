@@ -27,6 +27,7 @@
 
 <script lang="ts">
 	import { kde } from '$lib/utils/liveGroove';
+	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	let {
 		speedBand,
@@ -36,6 +37,8 @@
 		positionKm,
 		aheadFromKm,
 		routeKm,
+		originKm = 0,
+		playback = null,
 		river = [],
 		riverToday = [],
 		riverLabel = '',
@@ -48,9 +51,19 @@
 		delta: { km: number; v: number }[];
 		/** Delta now and at the end of the stretch ahead. */
 		projection: { km0: number; v0: number; km1: number; v1: number } | null;
+		/** The newest fix's x on the distance axis: the readout's km; the line itself follows `playback`. */
 		positionKm: number | null;
 		aheadFromKm: number | null;
+		/** Length of the km axis, from `originKm`. */
 		routeKm: number;
+		/** Axis km at the left edge of the plot. */
+		originKm?: number;
+		/**
+		 * The live cursor's sampler: the now line and the speed dot follow it every
+		 * animation frame, by moving those two elements only. Null: the line stands
+		 * at positionKm.
+		 */
+		playback?: Playback | null;
 		/** The groove along the drive; empty without one. */
 		river?: RiverPoint[];
 		/** Today's clock, s after the groove's centre minute. */
@@ -76,7 +89,7 @@
 	let W = $state(600);
 	let hoverKm = $state<number | null>(null);
 
-	const x = (km: number) => ML + (km / Math.max(routeKm, 1e-6)) * (W - ML - MR);
+	const x = (km: number) => ML + ((km - originKm) / Math.max(routeKm, 1e-6)) * (W - ML - MR);
 	const top = (i: number) =>
 		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 2 ? CLOCK_HEAD : 0);
 
@@ -287,7 +300,8 @@
 	const ticks = $derived.by(() => {
 		const step = routeKm > 12 ? 2 : routeKm > 5 ? 1 : routeKm > 2 ? 0.5 : 0.2;
 		const out: number[] = [];
-		for (let k = 0; k <= routeKm + 1e-9; k += step) out.push(Math.round(k * 10) / 10);
+		for (let k = Math.ceil(originKm / step) * step; k <= originKm + routeKm + 1e-9; k += step)
+			out.push(Math.round(k * 10) / 10);
 		return out;
 	});
 
@@ -307,8 +321,37 @@
 	function onMove(e: PointerEvent) {
 		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
 		const px = e.clientX - r.left;
-		hoverKm = px < ML || px > W - MR ? null : ((px - ML) / (W - ML - MR)) * routeKm;
+		hoverKm = px < ML || px > W - MR ? null : originKm + ((px - ML) / (W - ML - MR)) * routeKm;
 	}
+	// The now line, the speed dot and the clip that ends the own line at them move per
+	// frame; nothing else on the chart does. Re-run when what places them changes.
+	let nowEl: SVGLineElement | undefined = $state();
+	let dotEl: SVGCircleElement | undefined = $state();
+	let clipEl: SVGRectElement | undefined = $state();
+	function place(km: number, kmh: number) {
+		const px = Math.max(ML, Math.min(W - MR, x(km)));
+		nowEl?.setAttribute('x1', String(px));
+		nowEl?.setAttribute('x2', String(px));
+		dotEl?.setAttribute('cx', String(px));
+		dotEl?.setAttribute('cy', String(yIn(0, speedDom, kmh)));
+		clipEl?.setAttribute('width', String(Math.max(0, px - ML)));
+	}
+	$effect(() => {
+		if (!playback || positionKm === null) return;
+		// Read so that a new fix, a resize or a new corridor restarts the loop.
+		void [positionKm, W, originKm, routeKm, speedDom];
+		let raf = 0;
+		const frame = () => {
+			const s = playback.sample(performance.now());
+			if (s) {
+				place(s.x, s.kmh);
+				if (s.settled) return;
+			}
+			raf = requestAnimationFrame(frame);
+		};
+		frame();
+		return () => cancelAnimationFrame(raf);
+	});
 	const f0 = (v: number) => Math.round(v).toString();
 	const f1 = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1);
 	/** Seconds → "+m:ss". */
@@ -358,7 +401,20 @@
 		<!-- Speed -->
 		<path class="band" d={bandPath(speedBand, 0, speedDom)} />
 		<path class="mid" d={midPath(speedBand, 0, speedDom)} />
-		<path class="own" d={linePath(speed, 0, speedDom)} />
+		<clipPath id="ldc-own-clip"
+			><rect
+				bind:this={clipEl}
+				x={ML}
+				y={top(0)}
+				width={playback ? 0 : Math.max(0, W - ML - MR)}
+				height={ROWS[0].h}
+			/></clipPath
+		>
+		<path
+			class="own"
+			d={linePath(speed, 0, speedDom)}
+			clip-path={playback ? 'url(#ldc-own-clip)' : null}
+		/>
 		<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
 		<text class="tick-y" x={ML - 3} y={top(0) + ROWS[0].h}>{f0(Math.max(0, speedDom[0]))}</text>
 
@@ -401,7 +457,21 @@
 		{/if}
 
 		{#if positionKm !== null}
-			<line class="now" x1={x(positionKm)} x2={x(positionKm)} y1={0} y2={H - AXIS} />
+			<line
+				bind:this={nowEl}
+				class="now"
+				x1={x(positionKm)}
+				x2={x(positionKm)}
+				y1={0}
+				y2={H - AXIS}
+			/>
+			<circle
+				bind:this={dotEl}
+				class="dot"
+				cx={x(positionKm)}
+				cy={yIn(0, speedDom, speed.length ? speed[speed.length - 1].v : 0)}
+				r="3.5"
+			/>
 		{/if}
 		{#if hoverKm !== null}
 			<line class="hover" x1={x(hoverKm)} x2={x(hoverKm)} y1={0} y2={H - AXIS} />
@@ -527,6 +597,11 @@
 		stroke: #fff;
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
+	}
+	.dot {
+		fill: #fff;
+		stroke: rgba(0, 0, 0, 0.8);
+		stroke-width: 1.2;
 	}
 	.hover {
 		stroke: rgba(255, 255, 255, 0.6);

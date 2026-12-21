@@ -37,7 +37,7 @@
 	} from '$lib/utils/tripRefine';
 	import { trackLineLayers } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
-	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
+	import { OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
@@ -331,6 +331,11 @@
 					: null;
 	$: activeCum =
 		source === 'trip' && trip ? trip.cum : activeCoords ? cumulativeKm(activeCoords) : null;
+	// A live corridor's chart axis is the feed's distance; stats, fold and map geometry
+	// stay on the polyline's own km (activeCum), and this takes one to the other.
+	$: liveAxisKm = source === 'live' ? $fly.cumM.map((m) => m / 1000) : null;
+	const toPolyKm = (km: number): number =>
+		liveAxisKm && activeCum ? piecewiseLinear(liveAxisKm, Array.from(activeCum), km) : km;
 	$: route =
 		activeCoords && activeCum
 			? { coords: activeCoords, distanceKm: activeCum[activeCum.length - 1] }
@@ -459,7 +464,15 @@
 	// Chart <-> map linking: hovering the chart at a distance shows that point on
 	// the map; on a trip, on the drawn line at the time of that km (markerAt).
 	$: hoverPoint =
-		hoverKm !== null ? markerAt(hoverKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
+		hoverKm !== null
+			? markerAt(
+					source === 'live' ? toPolyKm(hoverKm) : hoverKm,
+					markerTrip,
+					drawnTrip,
+					activeCoords,
+					activeCum
+				)
+			: null;
 
 	/** Fold chart: pointer height as a fraction of the value axis, 0 = bottom. */
 	let hoverFoldY: number | null = null;
@@ -925,7 +938,7 @@
 		const live = source === 'live' && $fly.corridor;
 		const own =
 			live || source === 'trip'
-				? panelTrail.map((p) => [p.km, 't' in p ? p.t : p.ts] as const)
+				? panelTrail.map((p) => [live ? toPolyKm(p.km) : p.km, 't' in p ? p.t : p.ts] as const)
 				: [];
 		if (own.length > 1) {
 			const pts = own.map(([km, t]) => [x(km), y(foldAt(t, kind))] as const);
@@ -963,7 +976,7 @@
 			ctx.lineTo(mL + plotW, ny);
 			ctx.stroke();
 			ctx.setLineDash([]);
-			const nx = x(Math.min($fly.positionKm, routeKm));
+			const nx = x(Math.min(toPolyKm($fly.positionKm), routeKm));
 			ctx.fillStyle = '#fff';
 			ctx.strokeStyle = '#000';
 			ctx.lineWidth = 2;
@@ -1040,15 +1053,20 @@
 	// What IS this page's own: the live fly-by corridor, which is geometry the
 	// engine holds and nothing else has, and the two cursors. The cursors are the
 	// point of the page, tying a place in the chart to a place on the map.
-	$: cursorPoint =
-		markerKm != null ? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
+	// A live cursor is the newest fix itself: the corridor's geometry ends where it was
+	// last built, the device does not.
+	$: liveFix = source === 'live' && $fly.trail.length ? $fly.trail[$fly.trail.length - 1] : null;
+	$: cursorPoint = liveFix
+		? ([liveFix.lon, liveFix.lat] as [number, number])
+		: markerKm != null
+			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
+			: null;
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, up to the device.
 		// The part ahead is the map's prediction layer.
 		...(source === 'live' && activeCoords && $fly.corridor
 			? (() => {
-					// Up to the cursor, not to where the corridor was built: fixes since
-					// then snap forward along it.
+					// Up to the newest fix, not to where the corridor was built.
 					const upTo = $fly.positionKm * 1000;
 					const behind = activeCoords.filter((_, i) => $fly.cumM[i] <= upTo);
 					if (behind.length < 2) return [];
@@ -1148,6 +1166,7 @@
 				sections={hasCursor ? sections : []}
 				positionKm={cursorKm}
 				speedKmh={cursorKmh}
+				playback={source === 'live' ? fly.playback : null}
 				trail={panelTrail}
 				gapSpeed={panelGapSpeed}
 				predictionFromKm={source === 'live' ? $fly.predictionFromKm : null}
