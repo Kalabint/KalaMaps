@@ -18,39 +18,11 @@
 --   the device's hour rows in km_device_hour_cells (cell_discovery.sql) -> cursor.
 -- km_h3_rebuild_all(mode,chunk): full rebuild driver, COMMIT per chunk.
 -- Tests: future_position_stats/test_ingestor.sql
---
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['km_h3_agg', 'a_digest_state', 'tdigest'],
-    ['km_h3_stats', 'a_digest_state', 'tdigest']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;
 
 -- The cursor walks each device's beads FORWARD in (fixtime, id), like the pruner: an id order
 -- is not time order (late uploads, history loaded again), and a segment joins two beads
 -- consecutive in time. A bead that appears or changes behind the cursor is found by the
 -- fingerprint in km_device_hour_cells, not by the cursor.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['system_cursors', 'last_fixtime', 'timestamp']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;
 
 -- ── the direction bins, one definition: each cell's own geometry ──
 -- A cell's bins point at its neighbours' centres (one per edge; id = H3's direction digit of
@@ -142,10 +114,7 @@ $$;
 --   gap  : the rest: the tracker sent nothing usable, the path is unknown; it books nothing.
 -- az is the true bearing (on the sphere), the one the readers bin with: a bearing taken on
 -- lon/lat degrees is stretched by latitude (40 deg read as 50.5 deg at 46.5 deg N).
-DROP FUNCTION IF EXISTS km_h3_agg_chunk(text,bigint,bigint,bigint);
-DROP FUNCTION IF EXISTS km_h3_agg_chunk(text,bigint,timestamp,bigint,timestamp,bigint);
 DROP FUNCTION IF EXISTS km_h3_agg_chunk(text,bigint,timestamp,bigint,timestamp,bigint,geometry,int,bigint[]);
-DROP FUNCTION IF EXISTS km_h3_segments(text,bigint,timestamp,bigint,timestamp,bigint);
 DROP FUNCTION IF EXISTS km_h3_segments(text,bigint,timestamp,bigint,timestamp,bigint,geometry,int);
 CREATE OR REPLACE FUNCTION km_h3_segments(p_server text, p_device bigint,
     p_lo_t timestamp, p_lo_i bigint, p_hi_t timestamp, p_hi_i bigint,
@@ -271,7 +240,6 @@ $fn$;
 --         rollup upsert; a remake EXCLUSIVE for its last step only (res 4 and 2 from res 6).
 -- Order: device, then regions (sorted), then coarse; a chunk holding coarse holds all its
 -- regions, so no one waits in a circle.
-DROP FUNCTION IF EXISTS km_h3_lock_all();
 DROP FUNCTION IF EXISTS km_h3_lock_regions(bigint[], boolean);
 CREATE OR REPLACE FUNCTION km_h3_lock_regions(p_cells bigint[], p_exclusive boolean)
 RETURNS void LANGUAGE plpgsql AS $lr$
@@ -288,8 +256,6 @@ END $lr$;
 
 -- ── transactional chunk ingest: compute once -> upsert agg (+stats in heavy) -> pre-rolls ->
 -- the device's hour rows (cells and fingerprint) -> cursor, one transaction ──
-DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int);
-DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int,text);
 DROP FUNCTION IF EXISTS km_h3_ingest_chunk(text,bigint,int,text,boolean);
 CREATE OR REPLACE FUNCTION km_h3_ingest_chunk(p_server text, p_device bigint, p_chunk int DEFAULT 50000,
                                                  p_mode text DEFAULT 'light', p_try boolean DEFAULT false)
@@ -532,46 +498,19 @@ BEGIN
 END $rm$;
 
 -- The queue of res-9 cells to make again, for one hour of the day (hod 0-23) or all (-1).
-DO $$
-BEGIN
-  IF to_regclass('km_h3_todo') IS NOT NULL AND NOT EXISTS (
-       SELECT 1 FROM information_schema.columns WHERE table_name = 'km_h3_todo' AND column_name = 'hod') THEN
-    DROP TABLE km_h3_todo;  -- the shape before the hour of the day; derived, refilled from the data
-  END IF;
-END $$;
-CREATE TABLE IF NOT EXISTS km_h3_todo (cell9 bigint NOT NULL, hod smallint NOT NULL,
-                                       PRIMARY KEY (hod, cell9));
 -- tries: failed remakes of the entry. An entry that failed is claimed alone, after the others,
 -- and set aside into km_h3_todo_failed after the third failure, with the error: one cell that
 -- always fails must not hold up the queue, nor take its batch with it.
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
-                    AND attname = 'tries' AND NOT attisdropped) THEN
-    ALTER TABLE km_h3_todo ADD COLUMN tries smallint NOT NULL DEFAULT 0;
-  END IF;
-END $$;
 -- w: what remaking the entry costs, which is the data stored under the cell (km_h3_cell_weight:
--- 1 for the entry plus the points under it), not how many entries a step carries. Added only
--- when missing: an ADD COLUMN, even IF NOT EXISTS, takes an ACCESS EXCLUSIVE lock and queues
--- every reader of the table behind it while it waits.
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
-                    AND attname = 'w' AND NOT attisdropped) THEN
-    ALTER TABLE km_h3_todo ADD COLUMN w bigint NOT NULL DEFAULT 1;
-  END IF;
-END $$;
+-- 1 for the entry plus the points under it), not how many entries a step carries.
 -- ord: the place the entry's res-6 region takes in its remake (km_h3_region_ord), the same
 -- number for every entry of that region. NULL for an entry queued outside a remake: those keep
--- the spatial order and go ahead of the remake's. Added only when missing, as w is.
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'km_h3_todo'::regclass
-                    AND attname = 'ord' AND NOT attisdropped) THEN
-    ALTER TABLE km_h3_todo ADD COLUMN ord double precision NULL;
-  END IF;
-END $$;
+-- the spatial order and go ahead of the remake's.
+CREATE TABLE IF NOT EXISTS km_h3_todo (cell9 bigint NOT NULL, hod smallint NOT NULL,
+                                       tries smallint NOT NULL DEFAULT 0,
+                                       w bigint NOT NULL DEFAULT 1,
+                                       ord double precision NULL,
+                                       PRIMARY KEY (hod, cell9));
 -- km_h3_prep: the steps of a rules set-up ("preparing") already done, so one cut short goes
 -- on where it stopped (ingestor.py start_rolling).
 CREATE TABLE IF NOT EXISTS km_h3_prep (server_id text NOT NULL, device_id bigint NOT NULL,
@@ -620,7 +559,6 @@ END $ea$;
 -- of the day arrives as a plain integer from callers, and Postgres resolves a function's
 -- signature before it casts, so a smallint parameter would leave every call with an integer
 -- literal (the -1 of km_h3_drop and the rest) unresolvable.
-DROP FUNCTION IF EXISTS km_h3_cell_weight(bigint, smallint);
 CREATE OR REPLACE FUNCTION km_h3_cell_weight(p_cell9 bigint, p_hod integer)
 RETURNS bigint LANGUAGE sql STABLE AS $cw$
   SELECT 1 + coalesce(CASE WHEN p_hod < 0 THEN
@@ -693,8 +631,6 @@ $ro$;
 -- for every hour, when there are many). The hour of the bead before each changed hour comes
 -- along: the segment into the hour starts there (a dwell can start hours earlier). Returns
 -- the queue entries added.
-DROP FUNCTION IF EXISTS km_h3_recompute(text, bigint, timestamp[], text);
-DROP FUNCTION IF EXISTS km_h3_recompute(text, bigint, timestamp[], text, boolean);
 DROP FUNCTION IF EXISTS km_h3_queue_changed(text, bigint, timestamp[], boolean);
 CREATE OR REPLACE FUNCTION km_h3_queue_changed(p_server text, p_device bigint, p_hours timestamp[],
                                                p_all_hours boolean DEFAULT false)

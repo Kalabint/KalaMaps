@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS km_h3_stats (
     highest_fixtime TIMESTAMP   NOT NULL,
     highest_pos_id  BIGINT      NOT NULL,             -- audit; cursor is system_cursors
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,   -- line-hex occupancy + acceleration, see below
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,                          -- signed accel, see ingestor.sql
     PRIMARY KEY (server_id, h3_index, time_bin, direction_bin, device_id)
 );
 
@@ -77,6 +82,11 @@ CREATE TABLE IF NOT EXISTS km_h3_agg (
     lowest_fixtime  TIMESTAMP   NOT NULL,
     highest_fixtime TIMESTAMP   NOT NULL,
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,
     PRIMARY KEY (h3_index, hour_of_day, direction_bin)
 );
 -- day-view viewport reads at the fast zooms (z8/z10): hour filter + parent-cell match
@@ -99,6 +109,11 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_all (
     sum_speed       FLOAT8      NOT NULL DEFAULT 0,
     m2              FLOAT8      NOT NULL DEFAULT 0,   -- speed-lookup cv²
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,                          -- signed accel, rolled up too
     PRIMARY KEY (resolution, cell)
 );
 CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
@@ -108,31 +123,16 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     n               INT         NOT NULL DEFAULT 0,
     t               FLOAT8      NOT NULL DEFAULT 0,
     sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
     PRIMARY KEY (resolution, direction_bin, cell)
 );
 
 -- ── Forward-compat accumulators (line-hex occupancy + acceleration) ──────────
 -- Additive (merge by '+', like sum_speed), default 0 so they are INERT until the
--- line-integrated ingestor path populates them — adding them now means that path never
--- needs a schema rebuild. Idempotent ADD COLUMN IF NOT EXISTS = fast metadata-only add on
--- the existing tables. Derivations: Edie space-mean = sum_dist / t; mean accel =
--- sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below
--- the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
--- Added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an ACCESS EXCLUSIVE lock
--- and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE tbl text; col text;
-BEGIN
-    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all','km_h3_agg_by_dir'] LOOP
-        FOREACH col IN ARRAY CASE WHEN tbl = 'km_h3_agg_by_dir' THEN ARRAY['sum_dist']
-                                  ELSE ARRAY['sum_dist','sum_a_dt','sum_a2_dt','brake_t'] END LOOP
-            IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = tbl::regclass
-                              AND attname = col AND NOT attisdropped) THEN
-                EXECUTE format('ALTER TABLE %I ADD COLUMN %I FLOAT8 NOT NULL DEFAULT 0', tbl, col);
-            END IF;
-        END LOOP;
-    END LOOP;
-END $$;
+-- line-integrated ingestor path populates them. Derivations: Edie space-mean = sum_dist / t;
+-- mean accel = sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with
+-- accel below the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+-- (Columns sum_dist .. brake_t, a_digest_state: the tables above, after t_digest_state.)
 
 -- ── Per-(server,device) ingestion cursor ────────────────────────────────────
 -- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
@@ -144,5 +144,6 @@ CREATE TABLE IF NOT EXISTS system_cursors (
     server_id       TEXT        NOT NULL DEFAULT 'traccar',
     device_id       BIGINT      NOT NULL DEFAULT 0,
     last_pos_id     BIGINT      NOT NULL DEFAULT 0,
+    last_fixtime    TIMESTAMP,                        -- the cursor's time half, see ingestor.sql
     PRIMARY KEY (worker_name, server_id, device_id)
 );

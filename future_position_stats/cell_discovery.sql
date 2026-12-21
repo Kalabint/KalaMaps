@@ -43,28 +43,12 @@ CREATE TABLE IF NOT EXISTS km_device_hour_cells (
     hod       SMALLINT NOT NULL,   -- hour of day, 0-23, UTC
     n_cells   INT      NOT NULL,
     cells     BIGINT[] NOT NULL,   -- distinct res-9 H3 indices touched that hour
+    n_points  INT      NOT NULL DEFAULT 0,  -- fingerprint: count of the hour's beads taken in
+    sum_ids   BIGINT   NOT NULL DEFAULT 0,  -- fingerprint: their ids' sum
     PRIMARY KEY (server_id, deviceid, day, hod)
 );
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['km_device_hour_cells', 'n_points', 'INT NOT NULL DEFAULT 0'],
-    ['km_device_hour_cells', 'sum_ids', 'BIGINT NOT NULL DEFAULT 0']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;
 -- Per-device day-range scan: the read query's WHERE server_id=$1 AND deviceid=$2
 -- AND day < / >= $3 is exactly the PK prefix, so no extra index is needed.
-
--- The separate cell-discovery pass and its cursor are gone (folded into the ingest).
-DROP FUNCTION IF EXISTS km_cell_discovery_chunk(text, bigint, int);
-DELETE FROM system_cursors WHERE worker_name = 'cell_discovery';
 
 -- km_h3_cells9(server, device, lo, hi): the res-9 cells of the beads in the key range
 -- (lo, hi] and of the moving segments ending there, each at the time it is booked at.

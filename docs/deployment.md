@@ -105,6 +105,8 @@ docker compose up -d --build
 
 This rebuilds every image, Postgres included, and each service brings the database up to its code at start:
 
+Each service keeps the steps that convert an older database in one file: `kalaMaps_webservice/src/lib/server/storage/migrations.ts`, `loader/migrations.sql`, `pruner/migrations.sql`, `future_position_stats/migrations.sql`. It runs before that service's schema, which describes only the current shape. A step is deleted once every deployment has started on a build that contains it and no backup older than that build is still to be restored.
+
 - Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). The schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
 

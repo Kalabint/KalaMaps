@@ -127,6 +127,7 @@ BUSY_SLEEP_S = float(os.environ.get("KM_PRUNER_BUSY_SLEEP_S", 1.0))
 SLICE_STALL_S = float(os.environ.get("KM_PRUNER_SLICE_STALL_S", 1800))
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
+MIGRATIONS_FILE = os.path.join(os.path.dirname(__file__), "migrations.sql")
 SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
 
 # (log2_m, distance_m, time_min, min_zoom). Keyed by the threshold's exponent so
@@ -346,8 +347,13 @@ def _apply_sql(conn, texts):
 
 
 def bootstrap(km):
-    with open(SCHEMA_FILE) as f:
-        _apply_sql(km, [f.read()])
+    """Migrations first (an older database to the current shape), then the schema, in one
+    transaction under one lock timeout."""
+    texts = []
+    for path in (MIGRATIONS_FILE, SCHEMA_FILE):
+        with open(path) as f:
+            texts.append(f.read())
+    _apply_sql(km, texts)
     with km.cursor() as cur:
         cur.execute("SELECT count(*) FROM km_tiers")
         if cur.fetchone()[0] == 0:

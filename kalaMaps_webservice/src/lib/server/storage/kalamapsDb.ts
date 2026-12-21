@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
+import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 
 /**
@@ -39,19 +40,6 @@ CREATE TABLE IF NOT EXISTS km_users (
 	created_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (oidc_issuer, oidc_sub)
 );
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_users', 'prefs', 'jsonb NOT NULL DEFAULT ''{}''::jsonb']] LOOP
-		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-		                  AND attname = c[2] AND NOT attisdropped) THEN
-			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-		END IF;
-	END LOOP;
-END $$;
 
 -- Append-only audit of auth and admin actions (actor_username denormalized so
 -- rows survive user deletion)
@@ -98,52 +86,15 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- per-visit stats for the admin panel; bumped once per /w page open (not per poll)
 	visit_count integer NOT NULL DEFAULT 0,
 	last_visit_at timestamptz,
-	created_at timestamptz NOT NULL DEFAULT now()
+	created_at timestamptz NOT NULL DEFAULT now(),
+	-- a share link belongs to one connection: device_id repeats across servers.
+	-- NULL = a link from before this column; it is served by the sole enabled
+	-- connection (resolveShareRelay)
+	server_id text,
+	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
+	secret_hash text
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
--- Backfill the token/visit columns onto a km_share_tokens created before they
--- existed (the table predates this migration on already-bootstrapped databases).
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_share_tokens', 'token', 'text NOT NULL DEFAULT '''''],
-		['km_share_tokens', 'visit_count', 'integer NOT NULL DEFAULT 0'],
-		['km_share_tokens', 'last_visit_at', 'timestamptz']] LOOP
-		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-		                  AND attname = c[2] AND NOT attisdropped) THEN
-			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-		END IF;
-	END LOOP;
-END $$;
--- Eternal-validity migration: expires_at was mandatory (NOT NULL); now NULL =
--- never expires. Guarded so it only fires while the column is still NOT NULL.
-DO $$
-BEGIN
-	IF EXISTS (
-		SELECT 1 FROM information_schema.columns
-		WHERE table_name = 'km_share_tokens'
-		  AND column_name = 'expires_at' AND is_nullable = 'NO'
-	) THEN
-		ALTER TABLE km_share_tokens ALTER COLUMN expires_at DROP NOT NULL;
-	END IF;
-END $$;
--- Soft-delete revoke column for already-bootstrapped databases.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_share_tokens', 'revoked_at', 'timestamptz']] LOOP
-		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-		                  AND attname = c[2] AND NOT attisdropped) THEN
-			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-		END IF;
-	END LOOP;
-END $$;
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
@@ -193,21 +144,6 @@ CREATE TABLE IF NOT EXISTS km_deleted_devices (
 	purged_at timestamptz,
 	PRIMARY KEY (server_id, device_id)
 );
--- Backfill purged_at onto a km_deleted_devices created before the column existed.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_deleted_devices', 'purged_at', 'timestamptz']] LOOP
-		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-		                  AND attname = c[2] AND NOT attisdropped) THEN
-			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-		END IF;
-	END LOOP;
-END $$;
-
 -- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
@@ -259,35 +195,6 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	last_auth_error timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now()
 );
-
--- A share link belongs to one connection: device_id repeats across servers.
--- NULL = a link from before this column; it is served by the sole enabled
--- connection (resolveShareRelay). Such rows are given that connection while
--- exactly one enabled data connection exists, the only unambiguous case;
--- otherwise they stay NULL.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-	FOREACH c SLICE 1 IN ARRAY ARRAY[
-		['km_share_tokens', 'server_id', 'text'],
-		-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
-		['km_share_tokens', 'secret_hash', 'text']] LOOP
-		IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-		                  AND attname = c[2] AND NOT attisdropped) THEN
-			EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-		END IF;
-	END LOOP;
-END $$;
-UPDATE km_share_tokens
-   SET server_id = (SELECT c.server_id FROM km_connections c
-                     WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-                       AND COALESCE(c.internal_base, c.api_url) IS NOT NULL)
- WHERE server_id IS NULL
-   AND (SELECT count(*) FROM km_connections c
-         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
 
 -- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
 -- 15 = 32768 m coarsest .. 3 = 8 m finest, so HIGH is coarse.
@@ -425,7 +332,8 @@ async function bootstrap(): Promise<pg.Pool> {
 	// Idle clients emit here when the DB goes away; without a handler that is a
 	// fatal Unhandled 'error' event (crashed the whole webservice on DB restart).
 	pool.on('error', (err) => logger.error('kalamapsDb pool error', { error: err.message }));
-	await pool.query(SCHEMA_SQL);
+	// One query: the multi-statement simple protocol runs it as a single transaction
+	await pool.query(migrationsSql('before-schema') + SCHEMA_SQL + migrationsSql('after-schema'));
 	await seedAdmin(pool);
 	await seedTiers(pool);
 	logger.info(`kalamapsDb: ready (${APP_DB_NAME})`);

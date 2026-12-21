@@ -182,6 +182,7 @@ HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DE
 KNOTS_TO_KMH = 1.852
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
+MIGRATIONS_FILE = os.path.join(os.path.dirname(__file__), "migrations.sql")
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness; updated each loop + per device
@@ -423,8 +424,13 @@ def heal_grow_floor(km):
 
 
 def bootstrap(km):
-    with open(SCHEMA_FILE) as f:
-        _apply_sql(km, [f.read()])
+    """Migrations first (an older database to the current shape), then the schema, in one
+    transaction under one lock timeout."""
+    texts = []
+    for path in (MIGRATIONS_FILE, SCHEMA_FILE):
+        with open(path) as f:
+            texts.append(f.read())
+    _apply_sql(km, texts)
     heal_grow_floor(km)
     log.info("Bootstrap complete")
 
