@@ -36,7 +36,7 @@
 	let speedGauge: JustGageInstance | null = null;
 	let rpmGauge: JustGageInstance | null = null;
 	// Skip a gauge refresh when its rounded value is unchanged. Each refresh() kicks
-	// off a 660ms Raphael needle+counter animation that forces a layout reflow every
+	// off a 660ms Raphael needle+arc animation that forces a layout reflow every
 	// frame, so redrawing to the SAME value — a stationary device, or a $LiveData tick
 	// for another device — is pure waste. Real value changes still refresh.
 	let lastSpeedVal: number | null = null;
@@ -117,7 +117,7 @@
 				customSectors: justGaugeTurboRamp,
 				showMinMax: false,
 				gaugeWidthScale: 1,
-				counter: true,
+				counter: false,
 				relativeGaugeSize: true,
 				hideInnerShadow: true,
 				pointer: true,
@@ -149,7 +149,7 @@
 				label: '',
 				showMinMax: false,
 				gaugeWidthScale: 1,
-				counter: true,
+				counter: false,
 				relativeGaugeSize: true,
 				hideInnerShadow: true,
 				pointer: true,
