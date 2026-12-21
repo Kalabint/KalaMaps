@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import {
 	createPushRelay,
 	PUSH_ONLINE_MS,
+	PUSH_OFFLINE_CHECK_MS,
+	PUSH_OTHERS_INTERVAL_MS,
+	PUSH_FOLLOW_MAX_BYTES,
 	pushEventFrame,
 	pushInitialFrames,
 	type PushLatestRow,
@@ -35,13 +38,14 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 	let listener: ((e: PushEvent) => void) | null = null;
 	const sent: string[] = [];
 	const grants = over.grants ?? { current: new Set([1]) };
-	let tick: () => void = () => {};
-	let stopped = false;
+	const ticks = new Map<number, () => void>();
+	let stopped = 0;
 	const relay = createPushRelay({
-		every: (fn) => {
-			tick = fn;
+		every: (fn, ms) => {
+			ticks.set(ms, fn);
 			return () => {
-				stopped = true;
+				stopped++;
+				ticks.delete(ms);
 			};
 		},
 		subscribe: (l) => {
@@ -56,6 +60,8 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 		view: () => ({ shareScoped: false }),
 		...over
 	});
+	// Device 1 is the followed one unless a test says otherwise: it is delivered at once.
+	relay.onClientMessage(JSON.stringify({ follow: 'osmand:1' }));
 	const emit = async (e: PushEvent) => {
 		listener?.(e);
 		await new Promise((r) => setTimeout(r, 0));
@@ -66,8 +72,9 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 		emit,
 		grants,
 		listening: () => listener !== null,
-		tick: () => tick(),
-		timerStopped: () => stopped
+		/** The offline sweep by default, the others-flush with PUSH_OTHERS_INTERVAL_MS. */
+		tick: (ms = PUSH_OFFLINE_CHECK_MS) => ticks.get(ms)?.(),
+		timerStopped: () => stopped === 2
 	};
 }
 
@@ -326,5 +333,165 @@ describe('push device status', () => {
 		expect(JSON.parse(h.sent[1]).devices).toEqual([{ id: 1, status: 'offline' }]);
 		h.relay.dispose();
 		expect(h.timerStopped()).toBe(true);
+	});
+});
+
+describe('throttled feed', () => {
+	const follow = (f: string | null) => JSON.stringify({ follow: f });
+	const ev = (id: number, sec: number, serverId = 'osmand'): PushEvent => ({
+		serverId,
+		deviceId: id,
+		positions: [pos(id, `2025-01-01T00:00:${String(sec).padStart(2, '0')}.000Z`)]
+	});
+	const flush = PUSH_OTHERS_INTERVAL_MS;
+	const frames = (h: { sent: string[] }) => h.sent.map((f) => JSON.parse(f));
+
+	it('the followed device is sent at once, every event', async () => {
+		const h = harness({ grants: { current: null } });
+		h.relay.onClientMessage(follow('osmand:1'));
+		await h.emit(ev(1, 1));
+		await h.emit(ev(1, 2));
+		expect(h.sent).toHaveLength(2);
+		expect(frames(h)[1].positions[0].fixTime).toBe('2025-01-01T00:00:02.000Z');
+	});
+
+	it('other devices: 10 events in one interval give one frame per server, newest per device', async () => {
+		const h = harness({ grants: { current: null } });
+		h.relay.onClientMessage(follow('osmand:1'));
+		for (let i = 1; i <= 10; i++) {
+			await h.emit(ev(2, i));
+			await h.emit(ev(3, i));
+			await h.emit(ev(4, i, 'other'));
+		}
+		expect(h.sent).toHaveLength(0);
+		h.tick(flush);
+		const fs = frames(h);
+		expect(fs).toHaveLength(2);
+		const osm = fs.find((f) => f.serverId === 'osmand');
+		expect(osm.positions.map((p: PushPosition) => [p.deviceId, p.fixTime])).toEqual([
+			[2, '2025-01-01T00:00:10.000Z'],
+			[3, '2025-01-01T00:00:10.000Z']
+		]);
+		expect(osm.devices).toEqual([
+			{ id: 2, status: 'online', lastUpdate: '2025-01-01T00:00:10.000Z' },
+			{ id: 3, status: 'online', lastUpdate: '2025-01-01T00:00:10.000Z' }
+		]);
+		expect(fs.find((f) => f.serverId === 'other').positions).toHaveLength(1);
+		h.tick(flush);
+		expect(h.sent).toHaveLength(2);
+	});
+
+	it('an older fix does not replace a newer one held for the device', async () => {
+		const h = harness({ grants: { current: null } });
+		await h.emit(ev(2, 9));
+		await h.emit(ev(2, 5));
+		h.tick(flush);
+		expect(frames(h)[0].positions[0].fixTime).toBe('2025-01-01T00:00:09.000Z');
+	});
+
+	it('follow null (the default) coalesces everything', async () => {
+		const h = harness({ grants: { current: null } });
+		h.relay.onClientMessage(follow('osmand:1'));
+		h.relay.onClientMessage(follow(null));
+		await h.emit(ev(1, 1));
+		await h.emit(ev(1, 2));
+		expect(h.sent).toHaveLength(0);
+		h.tick(flush);
+		expect(h.sent).toHaveLength(1);
+	});
+
+	it('switching follow moves a device between the paths; a held fix goes out first', async () => {
+		const h = harness({ grants: { current: null } });
+		await h.emit(ev(2, 1));
+		h.relay.onClientMessage(follow('osmand:2'));
+		expect(h.sent).toHaveLength(1);
+		await h.emit(ev(2, 2));
+		expect(h.sent).toHaveLength(2);
+		h.tick(flush);
+		expect(h.sent).toHaveLength(2);
+		h.relay.onClientMessage(follow('osmand:5'));
+		await h.emit(ev(2, 3));
+		expect(h.sent).toHaveLength(2);
+		h.tick(flush);
+		expect(h.sent).toHaveLength(3);
+	});
+
+	it('a follow naming a device the viewer may not see delivers nothing for it', async () => {
+		const h = harness({ grants: { current: new Set([1]) } });
+		h.relay.onClientMessage(follow('osmand:2'));
+		await h.emit(ev(2, 1));
+		h.tick(flush);
+		expect(h.sent).toHaveLength(0);
+	});
+
+	it('a follow does not lift the view window, immediate or coalesced', async () => {
+		const to = Date.parse('2025-01-01T00:00:05.000Z');
+		const h = harness({
+			grants: { current: null },
+			view: () => ({ shareScoped: false, viewToMs: to })
+		});
+		h.relay.onClientMessage(follow('osmand:1'));
+		await h.emit(ev(1, 9));
+		await h.emit(ev(2, 9));
+		h.tick(flush);
+		expect(h.sent).toHaveLength(0);
+		await h.emit(ev(2, 4));
+		h.tick(flush);
+		expect(h.sent).toHaveLength(1);
+	});
+
+	it('a share-scoped socket gets nothing from either path', async () => {
+		const h = harness({ grants: { current: null }, view: () => ({ shareScoped: true }) });
+		h.relay.onClientMessage(follow('osmand:1'));
+		await h.emit(ev(1, 1));
+		await h.emit(ev(2, 1));
+		h.tick(flush);
+		expect(h.sent).toHaveLength(0);
+	});
+
+	it('malformed, oversized and mistyped follow messages are ignored without throwing', async () => {
+		const h = harness({ grants: { current: null } });
+		h.relay.onClientMessage(follow('osmand:1'));
+		const junk: unknown[] = [
+			'not json',
+			'',
+			'{"follow":',
+			'null',
+			'[]',
+			'{"follow":5}',
+			'{"follow":{"a":1}}',
+			'{"other":"osmand:2"}',
+			JSON.stringify({ follow: 'x'.repeat(PUSH_FOLLOW_MAX_BYTES) }),
+			undefined,
+			null,
+			42,
+			{ follow: 'osmand:2' },
+			Buffer.from('{"follow":null}')
+		];
+		for (const j of junk) expect(() => h.relay.onClientMessage(j)).not.toThrow();
+		// Still following device 1.
+		await h.emit(ev(1, 1));
+		expect(h.sent).toHaveLength(1);
+	});
+
+	it('coalesced devices still go offline after PUSH_ONLINE_MS', async () => {
+		let t = Date.parse('2025-01-01T00:00:00.000Z');
+		const h = harness({ grants: { current: null }, now: () => t });
+		await h.emit(ev(2, 0));
+		h.tick(flush);
+		expect(h.sent).toHaveLength(1);
+		t += PUSH_ONLINE_MS;
+		h.tick();
+		expect(JSON.parse(h.sent[1]).devices).toEqual([{ id: 2, status: 'offline' }]);
+	});
+
+	it('dispose stops both timers; nothing is sent afterwards', async () => {
+		const h = harness({ grants: { current: null } });
+		await h.emit(ev(2, 1));
+		h.relay.dispose();
+		expect(h.timerStopped()).toBe(true);
+		h.tick(flush);
+		h.relay.onClientMessage(follow('osmand:2'));
+		expect(h.sent).toHaveLength(0);
 	});
 });

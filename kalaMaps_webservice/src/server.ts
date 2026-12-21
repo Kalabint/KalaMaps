@@ -23,7 +23,7 @@ import {
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
 import { subscribePush } from './lib/shared/pushBus.js';
-import { createPushRelay } from './lib/shared/pushRelay.js';
+import { createPushRelay, PUSH_FOLLOW_MAX_BYTES } from './lib/shared/pushRelay.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -416,6 +416,13 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			})
 		});
 		clientWs.on('close', () => push.dispose());
+		// The browser's one client frame: which device it follows (sets the push feed
+		// rate only). Handled here and never forwarded to the Traccar backend socket,
+		// which no client frame ever reaches. Binary frames are not follow messages.
+		clientWs.on('message', (data: unknown, isBinary: boolean) => {
+			if (isBinary || !Buffer.isBuffer(data) || data.length > PUSH_FOLLOW_MAX_BYTES) return;
+			push.onClientMessage(data.toString('utf8'));
+		});
 		push
 			.sendInitial()
 			.catch((err) =>
