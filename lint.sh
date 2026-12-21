@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Pre-commit lint gate (run by .githooks/pre-commit). Three parts:
+# Pre-commit lint gate (run by .githooks/pre-commit). Four parts:
 #   1. webservice (JS/TS/Svelte): prettier --check + eslint
 #   2. webservice types: svelte-check, errors AND warnings block (baseline is 0/0)
-#   3. Python services (loader/pruner/fuposta): ruff check + ruff format --check
-#      via the pinned tooling venv (.venv; see requirements-dev.txt).
+#   3. Python services (loader/pruner/fuposta) and lint_migrations.py: ruff check +
+#      ruff format --check via the pinned tooling venv (.venv; see requirements-dev.txt).
+#   4. conversion steps: no ALTER/DROP/column probe outside a service's migrations file
+#      (lint_migrations.py), so a step that converts an older database cannot slip back
+#      into a schema file, where it would run forever and hide what the current shape is.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
@@ -45,6 +48,9 @@ fi
 # commit and must not block one. --force-exclude keeps ruff.toml excludes honoured
 # for explicitly passed paths.
 PY_DIRS=(loader pruner future_position_stats)
-mapfile -t PY_FILES < <(cd "$ROOT" && git ls-files -- "${PY_DIRS[@]/%//*.py}")
+mapfile -t PY_FILES < <(cd "$ROOT" && git ls-files -- "${PY_DIRS[@]/%//*.py}" lint_migrations.py tests/test_lint_migrations.py)
 (cd "$ROOT" && "$RUFF" check --force-exclude "${PY_FILES[@]}" &&
 	"$RUFF" format --check --force-exclude "${PY_FILES[@]}")
+
+# 4. conversion steps live only in the migrations files (see the header above).
+python3 "$ROOT/lint_migrations.py" "$ROOT"
