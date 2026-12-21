@@ -526,6 +526,7 @@ def _has_notes(km):
     if "km_pruned" not in _notes_col:
         with km.cursor() as cur:
             cur.execute(
+                # migrations-lint: allow (run-time _has_notes check, not a conversion step; see "Not here" in migrations.sql)
                 "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
                 "AND table_name = 'km_pruned' AND column_name = 'att_compressed'"
             )

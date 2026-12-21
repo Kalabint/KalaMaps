@@ -9,6 +9,7 @@ SET max_parallel_workers_per_gather=0;
 \echo '===== june move-segment count (for throughput) ====='
 SELECT count(*) FROM km_pruned WHERE server_id='traccar' AND deviceid=1;
 \echo '===== TRUE line-hex integrator (timed) ====='
+-- migrations-lint: allow (dev prototype, run by hand; no service or Dockerfile step runs it, so it converts no database)
 DROP TABLE IF EXISTS zz_h3_dev1_int_full;
 CREATE TABLE zz_h3_dev1_int_full AS
 WITH seg AS (
