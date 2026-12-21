@@ -1,5 +1,5 @@
 // Imports
-import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
+import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/shared';
 import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import { get } from 'svelte/store';
@@ -34,6 +34,12 @@ export function openTRCWebSocket(): void {
 			if (document.visibilityState === 'visible') wake();
 		});
 		window.addEventListener('online', wake);
+		// The first call is the current value, which the open handler sends.
+		let first = true;
+		followDevice.subscribe((key) => {
+			if (first) first = false;
+			else sendFollow(key);
+		});
 	}
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
 		gaveUp = false;
@@ -60,11 +66,21 @@ function wake(): void {
 	openTRCWebSocket();
 }
 
+/**
+ * Tell the relay which device is followed: it sends that device's fixes as they
+ * arrive and every other push device at a lower rate. The relay forgets it with
+ * the socket, so every open sends it again.
+ */
+function sendFollow(key: string | null): void {
+	if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ follow: key }));
+}
+
 function onWebSocketOpen(): void {
 	console.log('WebSocket connection opened');
 	// The store is the live open/closed signal: open = works, closed = issue.
 	websocket_connection_lost.set(false);
 	firstAttemptTime = null; // next outage gets a fresh 30-min reconnect window
+	sendFollow(get(followDevice));
 }
 
 function onWebSocketMessage(event: MessageEvent): void {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 // The trail's dedupe state lives in the module: a fresh copy (and fresh stores) per test.
@@ -6,10 +6,21 @@ let dp: typeof import('$lib/utils/live/dataProcessing');
 let stores: typeof import('$lib/stores/shared');
 
 beforeEach(async () => {
+	vi.useFakeTimers();
 	vi.resetModules();
 	stores = await import('$lib/stores/shared');
 	dp = await import('$lib/utils/live/dataProcessing');
 });
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+/** The trail after the flush interval has passed: appends are queued until then. */
+function trail() {
+	vi.advanceTimersByTime(1000);
+	return get(stores.scatterplot_data);
+}
 
 /** Fixes of one device, `s` seconds before the test's clock. */
 function fixesOf(deviceId: number, now: number, ...s: number[]) {
@@ -27,7 +38,7 @@ function fixesOn(serverId: string, deviceId: number, now: number, ...s: number[]
 }
 
 const trailTimes = () =>
-	get(stores.scatterplot_data)
+	trail()
 		.map((p) => p.timestamp)
 		.sort();
 
@@ -38,9 +49,9 @@ describe('seedTrail', () => {
 		// Device 2 shares a fix time with device 1: a different fix.
 		const [b] = fixesOf(2, now, 30);
 		dp.seedTrail([a1, a2, a3]);
-		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		expect(trail()).toHaveLength(3);
 		dp.seedTrail([a2, a3, a4, b]);
-		expect(get(stores.scatterplot_data)).toHaveLength(5);
+		expect(trail()).toHaveLength(5);
 		expect(trailTimes()).toEqual(
 			[a1, a2, b, a3, a4].map((p) => p.fixTime).sort()
 		);
@@ -52,12 +63,12 @@ describe('seedTrail', () => {
 		dp.seedTrail([a1, a2]);
 		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a2 } }));
 		dp.processData();
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		expect(trail()).toHaveLength(2);
 		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a3 } }));
 		dp.processData();
-		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		expect(trail()).toHaveLength(3);
 		dp.seedTrail([a2, a3]);
-		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		expect(trail()).toHaveLength(3);
 	});
 
 	it('a batch ending on an older fix does not make the socket re-append its newest', () => {
@@ -66,12 +77,45 @@ describe('seedTrail', () => {
 		stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': a2 } }));
 		dp.seedTrail([a1, a2]);
 		dp.processData();
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		expect(trail()).toHaveLength(2);
 		// A backfill whose last fix for the device is older than the socket's.
 		dp.seedTrail([old]);
 		dp.processData();
 		dp.processData();
-		expect(get(stores.scatterplot_data)).toHaveLength(3);
+		expect(trail()).toHaveLength(3);
+	});
+});
+
+describe('trail writes', () => {
+	it('N appends inside one second make one scatterplot_data write, with every point', () => {
+		const now = Date.now();
+		let writes = 0;
+		const stop = stores.scatterplot_data.subscribe(() => writes++);
+		const base = writes;
+		for (let i = 0; i < 20; i++) dp.seedTrail(fixesOf(1, now, 100 - i));
+		vi.advanceTimersByTime(999);
+		expect(writes - base).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(writes - base).toBe(1);
+		expect(get(stores.scatterplot_data)).toHaveLength(20);
+		stop();
+	});
+
+	it('socket fixes are queued the same way and deduped against the queue', () => {
+		const now = Date.now();
+		let writes = 0;
+		const stop = stores.scatterplot_data.subscribe(() => writes++);
+		const base = writes;
+		const [a, b] = fixesOf(1, now, 20, 10);
+		for (const f of [a, b]) {
+			stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': f } }));
+			dp.processData();
+		}
+		dp.seedTrail([a, b]);
+		vi.advanceTimersByTime(1000);
+		expect(writes - base).toBe(1);
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		stop();
 	});
 });
 
@@ -82,9 +126,9 @@ describe('the same device id on two servers', () => {
 		const [b] = fixesOn('osm', 1, now, 30);
 		dp.seedTrail([a]);
 		dp.seedTrail([b]);
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		expect(trail()).toHaveLength(2);
 		dp.seedTrail([a, b]);
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		expect(trail()).toHaveLength(2);
 	});
 
 	it('makes one marker per ref, named from its own deviceData row, none without a row', () => {

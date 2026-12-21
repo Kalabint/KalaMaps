@@ -10,6 +10,7 @@
 
 import { tagFrame } from './relayFilter.js';
 import type { PushEvent, PushPosition } from './pushBus.js';
+import { deviceRefKey } from '../deviceRef.js';
 
 /** A push device's newest stored fix, as read from the DB. */
 export interface PushLatestRow {
@@ -46,7 +47,35 @@ export interface PushRelayDeps {
 /** How often a socket checks its push devices for going quiet. */
 export const PUSH_OFFLINE_CHECK_MS = 60_000;
 
+/**
+ * Devices the viewer does not follow reach the socket at most this often, as the
+ * newest fix per device. The followed device is sent as each event arrives.
+ */
+export const PUSH_OTHERS_INTERVAL_MS = 1000;
+
+/** A follow message longer than this many bytes is ignored. */
+export const PUSH_FOLLOW_MAX_BYTES = 256;
+
+/**
+ * The follow target of a client text frame `{"follow": "<serverId>:<deviceId>" | null}`.
+ * undefined = not a follow message (malformed, oversized, wrong type): ignore it.
+ */
+export function parseFollowMessage(raw: unknown): string | null | undefined {
+	if (typeof raw !== 'string' || Buffer.byteLength(raw) > PUSH_FOLLOW_MAX_BYTES) return undefined;
+	try {
+		const msg: unknown = JSON.parse(raw);
+		if (typeof msg !== 'object' || msg === null || !('follow' in msg)) return undefined;
+		const f = (msg as { follow: unknown }).follow;
+		if (f === null) return null;
+		return typeof f === 'string' ? f : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export interface PushRelay {
+	/** A text frame from the client; only a follow message has an effect. Never throws. */
+	onClientMessage(raw: unknown): void;
 	/** Reload every cached allowed set (call from the socket's re-check). */
 	refresh(): Promise<void>;
 	/** One frame per server with the visible devices and their newest fix. */
@@ -156,7 +185,33 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 			);
 		}
 	};
-	const stopTimer = (deps.every ?? defaultEvery)(sweep, PUSH_OFFLINE_CHECK_MS);
+	const every = deps.every ?? defaultEvery;
+	const stopSweep = every(sweep, PUSH_OFFLINE_CHECK_MS);
+
+	// The device the viewer follows (deviceRefKey) gets every event at once; the rest
+	// are held here as the newest in-window fix per device and flushed together.
+	let followed: string | null = null;
+	const pending = new Map<string, { serverId: string; deviceId: number; fix: PushPosition }>();
+	const sendPending = (
+		entries: Iterable<{ serverId: string; deviceId: number; fix: PushPosition }>
+	) => {
+		const byServer = new Map<string, { devices: unknown[]; positions: PushPosition[] }>();
+		for (const e of entries) {
+			let f = byServer.get(e.serverId);
+			if (!f) byServer.set(e.serverId, (f = { devices: [], positions: [] }));
+			f.devices.push({ id: e.deviceId, status: 'online', lastUpdate: e.fix.fixTime });
+			f.positions.push(e.fix);
+		}
+		for (const [serverId, f] of byServer) deps.send(tagFrame(JSON.stringify(f), serverId));
+	};
+	const flush = () => {
+		if (disposed || !pending.size) return;
+		const w = deps.view();
+		const out = [...pending.values()].filter((e) => !w.shareScoped && inWindow(e.fix, w));
+		pending.clear();
+		sendPending(out);
+	};
+	const stopFlush = every(flush, PUSH_OTHERS_INTERVAL_MS);
 
 	const allowedFor = (serverId: string): Promise<Set<number> | null> => {
 		let p = cache.get(serverId);
@@ -176,12 +231,19 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 			try {
 				const allowed = await allowedFor(ev.serverId);
 				if (disposed) return;
-				const frame = pushEventFrame(ev, allowed, deps.view());
-				if (frame !== null) {
+				const w = deps.view();
+				const frame = pushEventFrame(ev, allowed, w);
+				if (frame === null) return;
+				const newest = newestFix(ev.positions.filter((p) => inWindow(p, w)));
+				track(ev.serverId, ev.deviceId, newest.fixTime);
+				const key = deviceRefKey(ev);
+				if (key === followed) {
 					deps.send(frame);
-					const newest = newestFix(ev.positions.filter((p) => inWindow(p, deps.view())));
-					track(ev.serverId, ev.deviceId, newest.fixTime);
+					return;
 				}
+				const cur = pending.get(key);
+				if (!cur || Date.parse(newest.fixTime) >= Date.parse(cur.fix.fixTime))
+					pending.set(key, { serverId: ev.serverId, deviceId: ev.deviceId, fix: newest });
 			} catch (err) {
 				// Authorisation unknown: deny this event, never send unchecked.
 				console.error(
@@ -193,6 +255,18 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 	});
 
 	return {
+		onClientMessage(raw) {
+			const f = parseFollowMessage(raw);
+			if (f === undefined || disposed || f === followed) return;
+			followed = f;
+			// A held fix of the newly followed device goes out now, so no older one
+			// can overtake the immediate frames that follow.
+			const held = f === null ? undefined : pending.get(f);
+			if (held) {
+				pending.delete(f as string);
+				sendPending([held]);
+			}
+		},
 		async refresh() {
 			for (const serverId of [...cache.keys()]) {
 				try {
@@ -231,7 +305,9 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 		},
 		dispose() {
 			disposed = true;
-			stopTimer();
+			stopSweep();
+			stopFlush();
+			pending.clear();
 			online.clear();
 			unsubscribe();
 			cache.clear();

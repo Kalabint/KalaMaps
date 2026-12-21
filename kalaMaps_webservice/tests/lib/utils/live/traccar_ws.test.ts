@@ -7,25 +7,34 @@ import { get } from 'svelte/store';
 let stores: typeof import('$lib/stores/shared');
 let info: typeof import('$lib/stores/deviceInfo');
 let deliver: (frame: unknown) => void;
+let sockets: FakeSocket[];
+let ws: typeof import('$lib/utils/live/traccar_ws');
+
+class FakeSocket {
+	static CLOSED = 3;
+	static OPEN = 1;
+	readyState = 1;
+	sent: string[] = [];
+	onmessage: ((e: { data: string }) => void) | null = null;
+	onopen: (() => void) | null = null;
+	onerror = null;
+	onclose: ((e?: { code: number }) => void) | null = null;
+	constructor() {
+		deliver = (frame) => this.onmessage?.({ data: JSON.stringify(frame) });
+		sockets.push(this);
+	}
+	send(m: string) {
+		this.sent.push(m);
+	}
+}
 
 beforeEach(async () => {
 	vi.resetModules();
-	class FakeWS {
-		static CLOSED = 3;
-		static OPEN = 1;
-		readyState = 1;
-		onmessage: ((e: { data: string }) => void) | null = null;
-		onopen = null;
-		onerror = null;
-		onclose = null;
-		constructor() {
-			deliver = (frame) => this.onmessage?.({ data: JSON.stringify(frame) });
-		}
-	}
-	vi.stubGlobal('WebSocket', FakeWS);
+	sockets = [];
+	vi.stubGlobal('WebSocket', FakeSocket);
 	stores = await import('$lib/stores/shared');
 	info = await import('$lib/stores/deviceInfo');
-	const ws = await import('$lib/utils/live/traccar_ws');
+	ws = await import('$lib/utils/live/traccar_ws');
 	ws.openTRCWebSocket();
 });
 
@@ -101,5 +110,44 @@ describe('traccar_ws frames to LiveData keys', () => {
 		expect(live.positions['osmand:1'].speed).toBe(7);
 		expect(live.positions['trc:1'].speed).toBe(1);
 		expect(live.devices['trc:1'].name).toBe('T');
+	});
+});
+
+describe('traccar_ws follow frame', () => {
+	const follows = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m));
+
+	it('is sent on open, on every followDevice change, and again after a reconnect', () => {
+		vi.useFakeTimers();
+		try {
+			// Connecting: a change before the open is not sent, the open sends the value.
+			sockets[0].readyState = 0;
+			stores.followDevice.set('osmand:3');
+			sockets[0].readyState = FakeSocket.OPEN;
+			sockets[0].onopen?.();
+			expect(follows(sockets[0])).toEqual([{ follow: 'osmand:3' }]);
+			stores.followDevice.set('osmand:4');
+			stores.followDevice.set(null);
+			expect(follows(sockets[0])).toEqual([
+				{ follow: 'osmand:3' },
+				{ follow: 'osmand:4' },
+				{ follow: null }
+			]);
+			stores.followDevice.set('osmand:5');
+			sockets[0].readyState = FakeSocket.CLOSED;
+			sockets[0].onclose?.({ code: 1006 });
+			vi.advanceTimersByTime(1000);
+			expect(sockets).toHaveLength(2);
+			sockets[1].readyState = FakeSocket.OPEN;
+			sockets[1].onopen?.();
+			expect(follows(sockets[1])).toEqual([{ follow: 'osmand:5' }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('is not sent while the socket is not open', () => {
+		sockets[0].readyState = 0;
+		stores.followDevice.set('osmand:3');
+		expect(sockets[0].sent).toEqual([]);
 	});
 });

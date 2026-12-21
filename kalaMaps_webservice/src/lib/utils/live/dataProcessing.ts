@@ -51,8 +51,25 @@ function markOnTrail(deviceKey: string, fixTime: string): boolean {
 	return true;
 }
 
-/** Append points to the trail; prune older than MAX_TRAIL_AGE_MS on an interval. */
+// Points wait here and reach scatterplot_data in one write per interval: every
+// write copies the whole trail (60 min of every device) and re-renders the layer, so
+// writing per fix cost more than a fast feed leaves the main thread.
+const TRAIL_FLUSH_MS = 1000;
+let _pendingTrail: TrailPoint[] = [];
+let _flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Queue points for the trail; the next flush appends them and prunes on its interval. */
 function appendTrailPoints(newPoints: TrailPoint[]) {
+	_pendingTrail.push(...newPoints);
+	if (_flushTimer === null) _flushTimer = setTimeout(flushTrail, TRAIL_FLUSH_MS);
+}
+
+/** One scatterplot_data write for everything queued; prune older than MAX_TRAIL_AGE_MS on an interval. */
+function flushTrail() {
+	_flushTimer = null;
+	const newPoints = _pendingTrail;
+	_pendingTrail = [];
+	if (!newPoints.length) return;
 	scatterplot_data.update((currentData) => {
 		const combinedData = [...currentData, ...newPoints];
 		const now = Date.now();
