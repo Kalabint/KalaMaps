@@ -2,6 +2,8 @@
 -- Idempotent: bootstrapped on every start. The loader owns km_positions and
 -- km_loader_state; km_connections / km_devices / km_settings / km_jobs /
 -- km_workers belong to the webservice, km_pruned / km_pruner_state to the pruner.
+-- This file is the current shape only; what converts an older database is migrations.sql,
+-- applied just before it.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
 -- A rebuilt postgis image brings new PostGIS files, but the database keeps the version it
@@ -77,16 +79,3 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
 -- mark. Without it, a window floor inside a data gap re-fires the grow every
 -- tick forever: the re-sweep inserts nothing, so MIN(fixtime) never drops to
 -- the floor and the level-triggered check never settles.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['km_loader_state', 'grow_floor', 'timestamp without time zone']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;

@@ -6,19 +6,6 @@
 -- groups); the speed tdigest unions. m2 is stored but the coarse read path doesn't consume it.
 -- One-shot full rebuild (TRUNCATE + INSERT); fast (a GROUP BY over km_h3_agg, no beadwork).
 -- signed accel tdigest rolls up too (symmetric hard-accel/hard-brake shares at coarse zoom)
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['km_h3_agg_all', 'a_digest_state', 'tdigest']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;
 
 CREATE OR REPLACE FUNCTION km_h3_build_prerolls() RETURNS void LANGUAGE plpgsql AS $$
 DECLARE r smallint;

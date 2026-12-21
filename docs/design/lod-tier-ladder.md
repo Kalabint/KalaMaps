@@ -89,8 +89,8 @@ which tier's cadence a dwell bead satisfies, not a time value.
 
 ## Migration
 
-`pruner/migrations/2026-08-05_tier_log2.sql` renames, remaps and rebuilds the
-indexes. It does **not** insert the four coarse tiers and does not reprune;
+The last section of `pruner/migrations.sql` (run by hand, kept as a comment)
+renames, remaps and rebuilds the indexes. It does **not** insert the four coarse tiers and does not reprune;
 `pruner/reprune_coarse_tiers.py` does both, in one pass, and has been run
 (c171d56). `km_tiers` now carries the full 13-tier ladder above and
 every tier holds rows.

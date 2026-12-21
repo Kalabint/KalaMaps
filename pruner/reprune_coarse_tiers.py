@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Populate the four coarse tiers added by 2026-08-05_tier_log2.sql.
+"""Populate the four coarse tiers added by the LOD-ladder conversion kept (not run) at the end of pruner/migrations.sql.
 
 The dither chain runs finest -> coarsest, each tier decimating the previous
 survivor set, so inserting tiers ABOVE 1024 m leaves every set at 1024 m and
@@ -7,7 +7,7 @@ finer untouched. Only the rows already at d_log2 >= 10 need re-deciding: they
 ARE the 1024 m survivor set, and the new thresholds continue the chain upward
 from exactly there.
 
-Run once, after the migration:
+Run once, after that conversion:
     docker compose -f <compose> exec -T kalamaps_pruner python3 /app/reprune_coarse_tiers.py
 or against a local DB with POSTGRES_* set.
 

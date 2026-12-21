@@ -132,6 +132,7 @@ DERIVED_TABLES = (
 RULES_VERSION = "3"
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
+    "migrations.sql",  # an older database to the current shape; first, so the files below find it current
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
     "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver

@@ -1,31 +1,11 @@
 -- kalamaps_pruner owned tables (kalamaps_db). Idempotent: bootstrapped on every
--- start. km_positions belongs to the loader, not here.
+-- start. km_positions belongs to the loader, not here. This file is the current shape
+-- only; what converts an older database is migrations.sql, applied just before it.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 -- btree_gist lets the composite tile indexes below carry deviceid/fixtime
 -- alongside geom in one GiST.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
-
--- Migration: an old-shape km_pruned / km_pruner_state (no server_id, integer
--- deviceid, keyed (deviceid,id)) is DROPPED and recreated below in the composite
--- (server_id, deviceid, id) shape. km_pruned regenerates from km_positions on the
--- next pruner run and the cursor re-derives, so no data-preserving migration is
--- needed. Runs once (skips when server_id already present).
-DO $$
-BEGIN
-    IF to_regclass('km_pruned') IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'km_pruned' AND column_name = 'server_id'
-    ) THEN
-        DROP TABLE km_pruned;
-    END IF;
-    IF to_regclass('km_pruner_state') IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'km_pruner_state' AND column_name = 'server_id'
-    ) THEN
-        DROP TABLE km_pruner_state;
-    END IF;
-END $$;
 
 -- The pruned visual archive — replaces the 9 legacy kalaMaps_<D>m_<T>min tables.
 -- A 1:1 copy of the KEPT km_positions rows (every value verbatim — the pruner only
@@ -134,23 +114,3 @@ CREATE TABLE IF NOT EXISTS km_tiers (
     min_zoom    int NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
-
--- km_archive_gaps, a database function some builds created for the archive check, is
--- gone: the pruner runs that query itself (archive_gaps in pruner.py).
-DROP FUNCTION IF EXISTS km_archive_gaps(text, bigint, timestamp, timestamp);
-
--- The ids' sum beside the count: the same number of different rows (rows deleted, as many
--- others arrived) changes it. Beads written before it existed keep NULL, checked by count.
--- Columns added only when missing: an ADD COLUMN, even IF NOT EXISTS, takes an
--- ACCESS EXCLUSIVE lock and queues every reader of the table behind it while it waits.
-DO $$
-DECLARE c text[];
-BEGIN
-  FOREACH c SLICE 1 IN ARRAY ARRAY[
-    ['km_pruned', 'skipped_idsum', 'bigint']] LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = c[1]::regclass
-                      AND attname = c[2] AND NOT attisdropped) THEN
-      EXECUTE format('ALTER TABLE %I ADD COLUMN %I %s', c[1], c[2], c[3]);
-    END IF;
-  END LOOP;
-END $$;
