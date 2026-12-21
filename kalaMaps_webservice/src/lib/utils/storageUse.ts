@@ -29,6 +29,7 @@ export const CORE_TABLES: readonly string[] = [
 	'km_share_tokens',
 	'km_devices',
 	'km_device_access',
+	'km_deleted_devices',
 	'km_settings',
 	'km_connections',
 	'km_jobs',
