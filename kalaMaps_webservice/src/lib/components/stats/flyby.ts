@@ -42,6 +42,11 @@ export interface Corridor {
 	stats: ColumnStats;
 	colM: number;
 	routeKm: number;
+	/**
+	 * Axis km of column 0; absent = 0. The live corridor sits on the feed's distance
+	 * axis, so its columns start wherever the trail does.
+	 */
+	originKm?: number;
 	/** Top of the speed axis this grid's rows span, km/h. */
 	topKmh: number;
 	/** Speed edges the column CDFs are sampled at, km/h. */

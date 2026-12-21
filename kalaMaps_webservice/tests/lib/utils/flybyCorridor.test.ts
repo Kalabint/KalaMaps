@@ -4,10 +4,12 @@ import {
 	decimate,
 	haversineM,
 	rebuildReason,
-	snapForward,
+	offAheadM,
+	piecewiseLinear,
 	usablePrediction,
 	firstAhead,
 	trimTrail,
+	TRAIL_MAX_FIXES,
 	mergeByTime,
 	buildCorridorState,
 	buildFlyByState,
@@ -19,8 +21,14 @@ import {
 } from '$lib/utils/flybyCorridor';
 
 // The corridor is [where the device has been] ++ [where it is going], so these
-// cover the joins: cumulative distance, the forward snap that a doubling-back
-// route would otherwise break, and the trail window.
+// cover the joins: cumulative distance, the distance to the road ahead, the map
+// from the posted polyline onto the feed's axis, and the trail window.
+
+/** Fixes along `coords` whose x is the polyline's own distance, km. */
+function fixesAlong(coords: [number, number][], kmh = 90): Fix[] {
+	const cum = cumulativeM(coords);
+	return coords.map(([lon, lat], i) => ({ lon, lat, kmh, t: i * 1000, x: cum[i] / 1000 }));
+}
 
 /** A line of points heading east at roughly `stepM` spacing. */
 function line(n: number, stepM = 20, lon0 = 7.4, lat0 = 47.19): [number, number][] {
@@ -76,19 +84,25 @@ describe('usablePrediction', () => {
 });
 
 describe('rebuildReason', () => {
-	const base = { hasCorridor: true, movedM: 0, offM: 5, sinceForcedMs: 60_000 };
+	const base = {
+		hasCorridor: true,
+		movedKm: 0,
+		offM: 5 as number | null,
+		sinceForcedMs: 60_000,
+		pastEnd: false
+	};
 
 	it('builds the first corridor before anything has moved', () => {
 		expect(rebuildReason({ ...base, hasCorridor: false })).toBe('first');
 	});
 
 	it('rebuilds on movement', () => {
-		expect(rebuildReason({ ...base, movedM: REFRESH_M })).toBe('moved');
-		expect(rebuildReason({ ...base, movedM: REFRESH_M - 1 })).toBeNull();
+		expect(rebuildReason({ ...base, movedKm: REFRESH_M / 1000 })).toBe('moved');
+		expect(rebuildReason({ ...base, movedKm: (REFRESH_M - 1) / 1000 })).toBeNull();
 	});
 
-	it('rebuilds when the snap says this is the wrong road', () => {
-		// Replayed on a recorded journey the snap is p50 9 m, p90 16-20 m, so past
+	it('rebuilds when the road ahead is not the one the device is on', () => {
+		// Replayed on a recorded journey the distance is p50 9 m, p90 16-20 m, so past
 		// OFF_CORRIDOR_M the corridor ahead is a prediction that forked away.
 		expect(rebuildReason({ ...base, offM: OFF_CORRIDOR_M + 1 })).toBe('off-corridor');
 		expect(rebuildReason({ ...base, offM: OFF_CORRIDOR_M })).toBeNull();
@@ -107,11 +121,16 @@ describe('rebuildReason', () => {
 	});
 
 	it('lets movement through even inside the cooldown', () => {
-		expect(rebuildReason({ ...base, movedM: 300, offM: 500, sinceForcedMs: 0 })).toBe('moved');
+		expect(rebuildReason({ ...base, movedKm: 0.3, offM: 500, sinceForcedMs: 0 })).toBe('moved');
 	});
 
-	it('says nothing when there is no snap to judge', () => {
+	it('says nothing when there is no road ahead to judge against', () => {
 		expect(rebuildReason({ ...base, offM: null })).toBeNull();
+	});
+
+	it('rebuilds when the device has outrun the priced corridor, once per cooldown', () => {
+		expect(rebuildReason({ ...base, pastEnd: true })).toBe('past-end');
+		expect(rebuildReason({ ...base, pastEnd: true, sinceForcedMs: 1000 })).toBeNull();
 	});
 });
 
@@ -152,48 +171,72 @@ describe('decimate', () => {
 	});
 });
 
-describe('snapForward', () => {
+describe('offAheadM', () => {
 	const coords = line(200, 20);
 	const cum = cumulativeM(coords);
 
-	it('finds the position on the corridor', () => {
-		const s = snapForward(coords, cum, coords[50][0], coords[50][1], 0);
-		expect(s.idx).toBe(50);
-		expect(s.km).toBeCloseTo(1.0, 2);
-		expect(s.offM).toBeLessThan(1);
+	it('is the distance to the nearest vertex at or past the device on the axis', () => {
+		const d = offAheadM(coords, cum, 1.0, coords[50][0], coords[50][1]);
+		expect(d).toBeLessThan(1);
+		const off = offAheadM(coords, cum, 1.0, coords[50][0], coords[50][1] + 0.002);
+		expect(off).toBeGreaterThan(150);
 	});
 
-	it('does not jump back to an earlier pass of the same place', () => {
-		// A corridor that returns to its own start: naive nearest would snap home.
-		const there = line(100, 20);
-		const back = there.slice().reverse();
-		const loop = [...there, ...back];
-		const loopCum = cumulativeM(loop);
-		const atStartAgain = loop[loop.length - 1];
-		const s = snapForward(loop, loopCum, atStartAgain[0], atStartAgain[1], 150);
-		expect(s.idx).toBeGreaterThan(150);
-		expect(s.km).toBeGreaterThan(3);
+	it('is null when no vertex lies ahead', () => {
+		expect(offAheadM(coords, cum, 5, coords[199][0], coords[199][1])).toBeNull();
 	});
 
-	it('reports how far off the corridor the fix is', () => {
-		const s = snapForward(coords, cum, coords[10][0], coords[10][1] + 0.002, 0);
-		expect(s.offM).toBeGreaterThan(150);
+	it('judges by the axis, not by where the position is: a reversing device is far from what is ahead', () => {
+		// x says 2 km driven, the position has gone back to the 1 km mark: the
+		// vertices ahead on the axis (2 km on) are 1 km away.
+		const d = offAheadM(coords, cum, 2.0, coords[50][0], coords[50][1]);
+		expect(d).toBeGreaterThan(900);
+	});
+});
+
+describe('piecewiseLinear', () => {
+	it('interpolates, clamps the ends and survives a repeated x', () => {
+		const xs = [0, 1, 1, 3];
+		const ys = [0, 2, 5, 9];
+		expect(piecewiseLinear(xs, ys, 0.5)).toBe(1);
+		expect(piecewiseLinear(xs, ys, 2)).toBeCloseTo(7, 9);
+		expect(piecewiseLinear(xs, ys, -1)).toBe(0);
+		expect(piecewiseLinear(xs, ys, 9)).toBe(9);
 	});
 });
 
 describe('trimTrail', () => {
-	const fixes: Fix[] = line(500, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 100, t: i }));
+	const fixes: Fix[] = fixesAlong(line(500, 20));
 
-	it('keeps only the last trail window', () => {
+	it('keeps only the last trail window, by axis distance', () => {
 		const t = trimTrail(fixes, 2); // 2 km of a 10 km track
-		const km = cumulativeM(t.map((f) => [f.lon, f.lat]));
-		expect(km[km.length - 1] / 1000).toBeLessThanOrEqual(2.05);
-		expect(km[km.length - 1] / 1000).toBeGreaterThan(1.9);
+		expect(t[t.length - 1].x - t[0].x).toBeLessThanOrEqual(2);
+		expect(t[t.length - 1].x - t[0].x).toBeGreaterThan(1.95);
 		expect(t[t.length - 1]).toEqual(fixes[fixes.length - 1]);
+	});
+
+	it('caps a standing car at TRAIL_MAX_FIXES, newest kept', () => {
+		const parked: Fix[] = Array.from({ length: 20_000 }, (_, i) => ({
+			lon: 8,
+			lat: 47,
+			kmh: 0,
+			t: i * 100,
+			x: 3
+		}));
+		const t = trimTrail(parked);
+		expect(TRAIL_MAX_FIXES).toBe(10_000);
+		expect(t.length).toBe(TRAIL_MAX_FIXES);
+		expect(t[0].t).toBe(10_000 * 100);
+		expect(t[t.length - 1]).toBe(parked[19_999]);
 	});
 
 	it('keeps everything when the track is shorter than the window', () => {
 		expect(trimTrail(fixes.slice(0, 5), 6).length).toBe(5);
+	});
+
+	it('is not fooled by a position that doubles back: only x counts', () => {
+		const back = fixes.map((f, i) => ({ ...f, lon: fixes[Math.max(0, 250 - Math.abs(i - 250))].lon }));
+		expect(trimTrail(back, 2).length).toBe(trimTrail(fixes, 2).length);
 	});
 });
 
@@ -225,7 +268,7 @@ describe('mergeByTime', () => {
 });
 
 describe('buildFlyByState', () => {
-	const trail: Fix[] = line(100, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 90 + i * 0.1, t: i }));
+	const trail: Fix[] = fixesAlong(line(100, 20)).map((f, i) => ({ ...f, kmh: 90 + i * 0.1 }));
 	const ahead = line(100, 20, 7.4 + 0.0265, 47.19); // continues past the trail
 
 	/** One route-stats position per 40 m, all mass in the 100-102 km/h bucket. */
@@ -262,24 +305,76 @@ describe('buildFlyByState', () => {
 		expect(s.corridor!.routeKm).toBeGreaterThan(s.positionKm);
 	});
 
-	it('an out-and-back trail keeps each fix on its own leg', async () => {
-		// 1 km east, then back west along the same road 3 m to the north: the return
-		// leg's vertices are as near the outbound fixes as their own. Snapped to the
-		// nearest vertex, an outbound fix landed on the return leg, km ahead.
-		// Fixes every 5 m, thinned to 15 m; the return leg's vertices fall between
-		// the outbound ones, 7.5 m along and 3 m across, nearer than the fix's own.
-		const dLon = 1 / (111320 * Math.cos((47.19 * Math.PI) / 180));
-		const out = line(201, 5);
-		const back = line(201, 5, 7.4 + 7.5 * dLon, 47.19 + 3 / 110540).reverse();
-		const fixes: Fix[] = [...out, ...back].map(([lon, lat], i) => ({ lon, lat, kmh: 50, t: i * 360 }));
+	it('lays the response onto the feed axis: trail vertices at their fix x, predicted ones past the device', async () => {
+		// The odometer reads 10 % more than the geometry: fix i is at 22 m * i.
+		const odo = trail.map((f, i) => ({ ...f, x: i * 0.022 }));
+		const junctionKm = cumulativeM(trail.map((f) => [f.lon, f.lat]))[99] / 1000;
+		const edges = Array.from({ length: 96 }, (_, k) => k * 2);
+		const cdf = edges.map((_, k) => (k <= 50 ? 0 : 1));
+		const at = (cum_km: number, pos: number) => ({ pos, cum_km, n: 9, t: 30, cdf });
+		const stub = (async () => ({
+			ok: true,
+			json: async () => ({
+				mode: 'speed',
+				edges,
+				cells_total: 3,
+				cells_matched: 3,
+				// polyline km: the start, a trail vertex, the junction, 500 m of prediction
+				positions: [
+					at(0, 0),
+					at(1.0, 50),
+					at(junctionKm, 99),
+					at(junctionKm + 0.5, 124)
+				]
+			})
+		})) as unknown as typeof fetch;
+		const s = await buildFlyByState(odo, ahead, stub);
+		expect(s.error).toBeNull();
+		const km = s.positions.map((p) => p.cum_km);
+		expect(km[0]).toBeCloseTo(0, 6);
+		// polyline 1.0 km lies between trail fixes whose x run 10 % longer
+		expect(km[1]).toBeCloseTo(1.1, 2);
+		expect(km[2]).toBeCloseTo(99 * 0.022, 3);
+		// predicted: the newest fix's x plus the path length, which the odometer does not scale
+		expect(km[3]).toBeCloseTo(99 * 0.022 + 0.5, 3);
+		// the vertices' axis metres are what snapped consumers read
+		expect(s.cumM[0]).toBe(0);
+		expect(s.cumM[99] / 1000).toBeCloseTo(99 * 0.022, 3);
+		expect(s.cumM[s.cumM.length - 1]).toBeGreaterThan(s.cumM[99]);
+		for (let i = 1; i < s.cumM.length; i++) expect(s.cumM[i]).toBeGreaterThanOrEqual(s.cumM[i - 1]);
+		expect(s.positionKm).toBeCloseTo(99 * 0.022, 6);
+		expect(s.predictionFromKm).toBeCloseTo(s.positionKm, 6);
+	});
+
+	it('columns sit on a 20 m lattice of the axis, whatever the trail start', async () => {
+		const late = trail.map((f) => ({ ...f, x: 123.456 + f.x }));
+		const s = await buildFlyByState(late, ahead, fakeFetch);
+		const c = s.corridor!;
+		expect(c.originKm).toBeCloseTo(Math.floor(123.456 / 0.02) * 0.02, 9);
+		expect(c.originKm!).toBeLessThanOrEqual(123.456);
+		expect(((c.originKm! + c.routeKm) * 1000) % 20).toBeCloseTo(0, 4);
+		expect(c.colM).toBeCloseTo(20, 6);
+		// Sections are on the axis too.
+		for (const sec of s.sections) expect(sec.km0).toBeGreaterThanOrEqual(c.originKm! - 1e-9);
+	});
+
+	it('a trail that reverses keeps the feed x: positions go back, x does not', async () => {
+		// 1 km east, then back west along the road; the odometer keeps counting.
+		const out = line(51, 20);
+		const back = out.slice().reverse().slice(1);
+		const fixes: Fix[] = [...out, ...back].map(([lon, lat], i) => ({
+			lon,
+			lat,
+			kmh: 20,
+			t: i * 1000,
+			x: i * 0.02
+		}));
 		const s = await buildFlyByState(fixes, [], fakeFetch);
 		expect(s.error).toBeNull();
 		const km = s.trail.map((p) => p.km);
-		for (let i = 1; i < km.length; i++) expect(km[i]).toBeGreaterThanOrEqual(km[i - 1]);
-		expect(km[40]).toBeCloseTo(0.2, 2);
-		expect(km[200]).toBeCloseTo(1.0, 2);
-		expect(km[km.length - 1]).toBeCloseTo(s.positionKm, 6);
-		expect(s.positionKm).toBeCloseTo(2.0, 1);
+		for (let i = 1; i < km.length; i++) expect(km[i]).toBeGreaterThan(km[i - 1]);
+		expect(km[km.length - 1]).toBeCloseTo(2.0, 6);
+		expect(s.positionKm).toBeCloseTo(2.0, 6);
 	});
 
 	it('reports no prediction when there is none', async () => {
@@ -296,7 +391,7 @@ describe('buildFlyByState', () => {
 		const behind = line(40, 20, trail[trail.length - 1].lon - 50 * m);
 		const kmh = behind.slice(1).map((_, k) => k);
 		const s = await buildFlyByState(trail, behind, fakeFetch, {}, kmh);
-		const at = s.positionIdx;
+		const at = trail.length - 1;
 		expect(s.predictedKmh).toHaveLength(s.coords.length);
 		expect(s.predictedKmh.slice(0, at).every((v) => v === null)).toBe(true);
 		expect(s.predictedKmh[at]).toBe(2);
@@ -312,20 +407,19 @@ describe('buildFlyByState', () => {
 		expect(s.speedKmh).toBeCloseTo(trail[trail.length - 1].kmh, 6);
 	});
 
-	it('measures the trail on the corridor, not on the raw fixes', async () => {
-		// 5 m steps with 4 m of alternating lateral scatter: raw length far over the 15 m thinned one.
+	it("the trail's km are the fixes' own x, whatever the geometry thins to", async () => {
+		// 5 m steps with 4 m of alternating lateral scatter: the thinned polyline is
+		// shorter than the odometer, and the trail must not follow it.
 		const jitter: Fix[] = Array.from({ length: 400 }, (_, i) => ({
 			lon: 7.4 + i * 0.0000658,
 			lat: 47.19 + (i % 2 ? 0.000036 : 0),
 			kmh: 50,
-			t: i
+			t: i,
+			x: i * 0.005
 		}));
-		const rawKm = cumulativeM(jitter.map((f) => [f.lon, f.lat]))[jitter.length - 1] / 1000;
 		const s = await buildFlyByState(jitter, [], fakeFetch);
-		expect(rawKm - s.positionKm).toBeGreaterThan(0.3);
-		expect(s.trail[s.trail.length - 1].km).toBeCloseTo(s.positionKm, 6);
-		for (let i = 1; i < s.trail.length; i++)
-			expect(s.trail[i].km).toBeGreaterThanOrEqual(s.trail[i - 1].km);
+		expect(s.trail.map((p) => p.km)).toEqual(jitter.map((f) => f.x));
+		expect(s.positionKm).toBeCloseTo(399 * 0.005, 9);
 	});
 
 	it('refuses a corridor with nothing in it', async () => {
@@ -337,14 +431,14 @@ describe('buildFlyByState', () => {
 	it('refuses one too short to have shape', async () => {
 		// A device on foot: columnCountAt floors at one column, so this would
 		// otherwise draw a single cell's distribution across the whole canvas.
-		const crawl: Fix[] = line(4, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 4, t: i }));
+		const crawl: Fix[] = fixesAlong(line(4, 20), 4);
 		const s = await buildFlyByState(crawl, [], fakeFetch);
 		expect(s.error).toBe('not enough track yet');
 		expect(s.corridor).toBeNull();
 	});
 
 	it('draws one just past the floor', async () => {
-		const walked: Fix[] = line(12, 20).map(([lon, lat], i) => ({ lon, lat, kmh: 4, t: i }));
+		const walked: Fix[] = fixesAlong(line(12, 20), 4);
 		const s = await buildFlyByState(walked, [], fakeFetch);
 		expect(s.error).toBeNull();
 		expect(s.corridor!.routeKm).toBeGreaterThanOrEqual(MIN_CORRIDOR_KM);
@@ -385,11 +479,11 @@ describe('buildFlyByState', () => {
 		});
 
 		it('builds the same corridor the fly-by builds from the same geometry', async () => {
-			const fixes: Fix[] = planned.map(([lon, lat], i) => ({ lon, lat, kmh: 0, t: i }));
-			const viaFlyBy = await buildFlyByState(fixes, [], fakeFetch);
+			const viaFlyBy = await buildFlyByState(fixesAlong(planned, 0), [], fakeFetch);
 			const direct = await buildCorridorState(planned, 0, fakeFetch);
-			expect(direct.corridor!.routeKm).toBeCloseTo(viaFlyBy.corridor!.routeKm, 6);
-			expect(direct.corridor!.grid.nCols).toBe(viaFlyBy.corridor!.grid.nCols);
+			// The fly-by lays columns on the axis lattice: at most one column longer.
+			expect(Math.abs(direct.corridor!.routeKm - viaFlyBy.corridor!.routeKm)).toBeLessThanOrEqual(0.0201);
+			expect(Math.abs(direct.corridor!.grid.nCols - viaFlyBy.corridor!.grid.nCols)).toBeLessThanOrEqual(1);
 			expect(direct.sections.length).toBe(viaFlyBy.sections.length);
 		});
 

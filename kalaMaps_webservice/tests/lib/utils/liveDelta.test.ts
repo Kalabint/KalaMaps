@@ -219,6 +219,17 @@ describe('delta ledger', () => {
 			expect(led.pieces[i].t0).toBeCloseTo(led.pieces[i - 1].t1, 6);
 	});
 
+	it('pieces past the priced end wait for the next rebuild instead of banking unpriced', () => {
+		const tr = drive(49, 120); // 1.63 km driven
+		const cut = advanceLedger(emptyLedger(), cells, tr, g, undefined, 0.5);
+		expect(cut.pieces.length).toBe(5);
+		expect(cut.pieces.every((p) => p.usualS !== null)).toBe(true);
+		// The rebuild lands with the corridor priced further: the rest banks, priced.
+		const more = advanceLedger(cut, cells, tr, g, undefined, 2);
+		expect(more.pieces.length).toBe(16);
+		expect(more.pieces[5].t0).toBeCloseTo(cut.pieces[4].t1, 6);
+	});
+
 	it('a rebuilt trail that ends before the banked pieces banks nothing until it catches up', () => {
 		const tr = drive(49, 120);
 		const led = advanceLedger(emptyLedger(), cells, tr, g);

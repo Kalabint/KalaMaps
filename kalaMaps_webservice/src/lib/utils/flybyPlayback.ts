@@ -1,0 +1,233 @@
+/**
+ * Plays a stream of live fixes back as a smooth cursor, sampled once per frame.
+ *
+ * Fixes arrive when the network delivers them, not when the device took them:
+ * in bursts, a few seconds apart, or after a gap. The cursor must not follow
+ * arrival, so it is sampled at a point in device time that trails the stream:
+ *
+ *  - Clock. Device fix time maps to local time as local = a + b * fixTime. The
+ *    arrival of a fix is that line plus a delay that is never negative, so the
+ *    line is the lower edge of the (fix time, arrival) points: b is fitted on
+ *    their lower convex hull and a is the smallest offset left under it. That
+ *    stays right when fixes come in bursts (the newest of a burst has no delay)
+ *    and when the device clock does not run at real time (a clock at 0.8x
+ *    gives b = 1.25).
+ *  - Lag. The sample time is local now minus a lag that covers the largest
+ *    recent delay plus one fix spacing: the fix after the sample has then
+ *    already arrived, so the sample is always between two known fixes. It grows
+ *    at once and shrinks slowly, and is bounded to [LAG_MIN_MS, LAG_MAX_MS].
+ *  - Playhead. The sample time is not used raw: a playhead in device time moves
+ *    toward it at 1 + deficit / SERVO_TAU_MS of the nominal rate, kept within
+ *    [MIN_RATE, CATCHUP_RATE]. It never moves backwards, never passes the
+ *    newest fix (the cursor holds there, no extrapolation) and after a gap
+ *    catches up at a bounded rate instead of sprinting.
+ *
+ * Pure: arrival and now are arguments, so it runs under vitest.
+ */
+
+export interface PlaybackFix {
+	/** Device fix time, epoch ms. */
+	t: number;
+	/** Distance on the axis, km. */
+	x: number;
+	kmh: number;
+}
+
+export interface PlaybackSample {
+	x: number;
+	kmh: number;
+	/** The cursor is at the newest fix and nothing more will move it until a fix arrives. */
+	settled: boolean;
+	lagMs: number;
+}
+
+/** Bounds on the lag, ms: below the first a fix spacing runs dry; above the second the cursor is too far behind. */
+export const LAG_MIN_MS = 150;
+export const LAG_MAX_MS = 10_000;
+/** Fastest the playhead may catch up, as a multiple of device time. */
+export const CATCHUP_RATE = 1.5;
+/** Slowest it moves when it is ahead of its target. */
+export const MIN_RATE = 0.5;
+/** Time constant of the playhead's pull toward the sample time, device ms. */
+export const SERVO_TAU_MS = 2000;
+/** A playhead further behind its target than this jumps to within it: a tab left in the background, not a gap. */
+export const MAX_DEFICIT_MS = 30_000;
+/** Observations older than this (local ms) leave the clock fit. */
+export const FIT_WINDOW_MS = 120_000;
+/** The clock rate is fitted only over at least this span of device time; before it b = 1. */
+export const FIT_MIN_SPAN_MS = 15_000;
+/** Window of the largest-delay estimate, local ms. */
+export const DELAY_WINDOW_MS = 20_000;
+/** The lag shrinks by at most this much per ms of local time. */
+export const LAG_DOWN_RATE = 0.05;
+/** Bounds on the fitted b: a device clock outside them is not a clock. */
+const B_MIN = 0.25;
+const B_MAX = 4;
+const MAX_OBS = 256;
+const MAX_FIXES = 2000;
+const SPACING_N = 16;
+
+export interface Playback {
+	/** A live fix, with the local time (ms, any monotonic clock) it arrived at. */
+	push(fix: PlaybackFix, arrivalMs: number): void;
+	/** History: joins the buffer for interpolation, does not touch the clock fit. */
+	seed(fixes: readonly PlaybackFix[]): void;
+	/** The cursor at local time `nowMs` (same clock as the arrivals); null before any fix. */
+	sample(nowMs: number): PlaybackSample | null;
+	reset(): void;
+	readonly lagMs: number;
+	/** The fitted clock: local = a + b * (fix time - t0), relative to the first live fix. */
+	readonly model: { a: number; b: number };
+}
+
+/**
+ * Slope of the lower convex hull of points: the median of its edge slopes,
+ * weighted by their length in u. The hull's end points are often a delayed
+ * point of a burst; a fit through all its vertices tilts toward them, the
+ * weighted median does not.
+ */
+function hullSlope(pts: { u: number; w: number }[]): number | null {
+	const s = [...pts].sort((p, q) => p.u - q.u || p.w - q.w);
+	const hull: { u: number; w: number }[] = [];
+	for (const p of s) {
+		while (hull.length >= 2) {
+			const a = hull[hull.length - 2];
+			const b = hull[hull.length - 1];
+			if ((b.u - a.u) * (p.w - a.w) - (b.w - a.w) * (p.u - a.u) <= 0) hull.pop();
+			else break;
+		}
+		hull.push(p);
+	}
+	const edges: { k: number; len: number }[] = [];
+	for (let i = 1; i < hull.length; i++) {
+		const len = hull[i].u - hull[i - 1].u;
+		if (len > 0) edges.push({ k: (hull[i].w - hull[i - 1].w) / len, len });
+	}
+	if (!edges.length) return null;
+	edges.sort((p, q) => p.k - q.k);
+	const half = edges.reduce((m, e) => m + e.len, 0) / 2;
+	let run = 0;
+	for (const e of edges) {
+		run += e.len;
+		if (run >= half) return e.k;
+	}
+	return edges[edges.length - 1].k;
+}
+
+export function createPlayback(): Playback {
+	let fixes: PlaybackFix[] = [];
+	let obs: { u: number; w: number }[] = [];
+	let t0: number | null = null;
+	let a0 = 0;
+	let a = 0;
+	let b = 1;
+	let desiredLag = LAG_MIN_MS;
+	let lag = LAG_MIN_MS;
+	let ph: number | null = null;
+	let lastNow: number | null = null;
+
+	function insert(f: PlaybackFix): boolean {
+		let i = fixes.length;
+		while (i > 0 && fixes[i - 1].t > f.t) i--;
+		if (i > 0 && fixes[i - 1].t === f.t) return false;
+		fixes.splice(i, 0, f);
+		if (fixes.length > MAX_FIXES) fixes = fixes.slice(-MAX_FIXES);
+		return true;
+	}
+
+	function refit(): void {
+		if (obs.length === 0) return;
+		const span = Math.max(...obs.map((o) => o.u)) - Math.min(...obs.map((o) => o.u));
+		if (obs.length >= 3 && span >= FIT_MIN_SPAN_MS) {
+			const k = hullSlope(obs);
+			if (k !== null) b = Math.min(B_MAX, Math.max(B_MIN, k));
+		}
+		a = Math.min(...obs.map((o) => o.w - b * o.u));
+		const wNew = Math.max(...obs.map((o) => o.w));
+		let d = 0;
+		for (const o of obs) if (o.w >= wNew - DELAY_WINDOW_MS) d = Math.max(d, o.w - (a + b * o.u));
+		const gaps: number[] = [];
+		for (let i = Math.max(1, fixes.length - SPACING_N); i < fixes.length; i++) {
+			const g = fixes[i].t - fixes[i - 1].t;
+			if (g > 0) gaps.push(g);
+		}
+		gaps.sort((p, q) => p - q);
+		const spacing = (gaps.length ? gaps[gaps.length >> 1] : 0) * b;
+		const margin = Math.max(60, 0.1 * spacing);
+		desiredLag = Math.min(LAG_MAX_MS, Math.max(LAG_MIN_MS, d + spacing + margin));
+	}
+
+	return {
+		push(fix, arrivalMs) {
+			if (!insert(fix)) return;
+			if (t0 === null) {
+				t0 = fix.t;
+				a0 = arrivalMs;
+				lag = LAG_MIN_MS;
+			}
+			obs.push({ u: fix.t - t0, w: arrivalMs - a0 });
+			const wNew = arrivalMs - a0;
+			obs = obs.filter((o) => o.w >= wNew - FIT_WINDOW_MS).slice(-MAX_OBS);
+			refit();
+			if (desiredLag > lag) lag = desiredLag;
+		},
+		seed(history) {
+			for (const f of history) insert(f);
+		},
+		sample(nowMs) {
+			if (!fixes.length) return null;
+			const newest = fixes[fixes.length - 1];
+			if (t0 === null) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+			const dt = lastNow === null ? 0 : Math.max(0, nowMs - lastNow);
+			lastNow = nowMs;
+			if (lag > desiredLag) lag = Math.max(desiredLag, lag - LAG_DOWN_RATE * dt);
+			const newestU = newest.t - t0;
+			const firstU = fixes[0].t - t0;
+			const target = (nowMs - a0 - lag - a) / b;
+			if (ph === null) ph = Math.min(newestU, Math.max(firstU, target));
+			else {
+				const deficit = target - ph;
+				if (deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
+				const rate = Math.min(CATCHUP_RATE, Math.max(MIN_RATE, 1 + (target - ph) / SERVO_TAU_MS));
+				ph = Math.min(newestU, ph + (rate * dt) / b);
+			}
+			const t = t0 + ph;
+			let hi = fixes.length - 1;
+			if (t >= newest.t) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+			let lo = 0;
+			while (hi - lo > 1) {
+				const mid = (lo + hi) >> 1;
+				if (fixes[mid].t <= t) lo = mid;
+				else hi = mid;
+			}
+			const p = fixes[lo];
+			const q = fixes[hi];
+			if (t <= p.t) return { x: p.x, kmh: p.kmh, settled: false, lagMs: lag };
+			const f = (t - p.t) / (q.t - p.t);
+			return {
+				x: p.x + f * (q.x - p.x),
+				kmh: p.kmh + f * (q.kmh - p.kmh),
+				settled: false,
+				lagMs: lag
+			};
+		},
+		reset() {
+			fixes = [];
+			obs = [];
+			t0 = null;
+			a0 = 0;
+			a = 0;
+			b = 1;
+			desiredLag = LAG_MIN_MS;
+			lag = LAG_MIN_MS;
+			ph = null;
+			lastNow = null;
+		},
+		get lagMs() {
+			return lag;
+		},
+		get model() {
+			return { a, b };
+		}
+	};
+}

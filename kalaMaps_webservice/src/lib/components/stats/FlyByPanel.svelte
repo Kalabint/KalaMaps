@@ -23,6 +23,7 @@
 		type Section
 	} from '$lib/components/stats/flyby';
 	import { tipLeft } from '$lib/components/stats/routeChart';
+	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
 
@@ -38,6 +39,13 @@
 	 */
 	export let positionKm: number | null = 0;
 	export let speedKmh = 0;
+	/**
+	 * The live cursor's smooth sampler (flybyPlayback.ts). Set, the marker, the dot
+	 * and the Follow window take its sample once per frame and positionKm/speedKmh
+	 * only say that there is a cursor; null draws positionKm/speedKmh as given (a
+	 * recorded trip's cursor, which the caller already drives).
+	 */
+	export let playback: Playback | null = null;
 	/** The device's own fixes: distance along the corridor, speed and, for a trip, epoch ms. */
 	export let trail: TrailPoint[] = [];
 	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
@@ -63,10 +71,6 @@
 	const BAND_H = 22;
 	/** Where `now` sits across the plot. 0.5 = the middle. */
 	const ANCHOR = 0.5;
-	/** Bounds on the sampling lag, ms. Below the first the buffer runs dry between
-	    fixes; above the second the marker is too far behind to be useful. */
-	const LAG_MIN_MS = 400;
-	const LAG_MAX_MS = 3000;
 
 	let wrap: HTMLDivElement | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -80,22 +84,22 @@
 	export let hoverKm: number | null = null;
 	/** Identity of the route on screen; the zoom resets only when it changes. */
 	export let routeKey = '';
-	/** Where the marker is drawn: the fix buffer sampled at `now - lag`. */
+	/** Where the marker and the dot are drawn: the playback's sample, else the props. */
 	let shownKm = 0;
-	let lastCorridor: Corridor | null = null;
-	/** The two most recent positions and when they arrived, oldest first. */
-	let prev: { t: number; km: number } | null = null;
-	let cur: { t: number; km: number } | null = null;
-	/** Observed spacing of the last few fixes, ms; the lag follows it. */
-	let gaps: number[] = [];
-	let lagMs = 1000;
+	let shownKmh = 0;
 
 	$: routeKm = corridor?.routeKm ?? 0;
+	/** Axis km of the corridor's column 0: the live corridor lies on the feed's distance. */
+	$: org = corridor?.originKm ?? 0;
+	/** The sections on the corridor's own km, which windowFor clamps against. */
+	$: localSections = org
+		? sections.map((s) => ({ ...s, km0: s.km0 - org, km1: s.km1 - org }))
+		: sections;
 	$: topKmh = corridor?.topKmh ?? 1;
 	$: colM = corridor?.colM ?? 20;
 
 	const colOf = (km: number) =>
-		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor((km * 1000) / colM)));
+		Math.max(0, Math.min((corridor?.grid.nCols ?? 1) - 1, Math.floor(((km - org) * 1000) / colM)));
 	const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
 
 	/** gapSpeed at a distance: the entry whose km is nearest, or null past its ends. */
@@ -110,44 +114,6 @@
 			else hi = mid;
 		}
 		return Math.abs(g[lo].km - km) <= Math.abs(g[hi].km - km) ? g[lo].kmh : g[hi].kmh;
-	}
-
-	// Each new position joins a two-deep buffer with the time it arrived. The
-	// marker is not placed on it: it is placed where the buffer says the device was
-	// one fix interval ago, which is always BETWEEN two known positions.
-	//
-	// The previous version carried the marker forward at the last known speed and
-	// pulled it onto each fix as that fix landed. Pulling is proportional to the
-	// error, so it is hardest right after a fix and weakest just before the next
-	// one: a 90 s capture of a car at 123 km/h had 67% of each second's travel
-	// happening in its first half, a 2:1 speed swing once a second. followEngine.ts
-	// states the rule this broke, in its own header: the camera never chases raw
-	// fixes, it samples a buffer behind them, so it interpolates and never
-	// extrapolates.
-	$: if (positionKm != null && (positionKm !== cur?.km || corridor !== lastCorridor))
-		push(positionKm);
-
-	function push(km: number): void {
-		const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
-		// A rebuild re-measures the device against a corridor that starts somewhere
-		// else. The device did not move, so shift the buffer by the same amount
-		// rather than letting the change read as travel.
-		if (corridor !== lastCorridor) {
-			const shift = cur ? km - cur.km : 0;
-			if (prev) prev = { ...prev, km: prev.km + shift };
-			if (cur) cur = { ...cur, km: cur.km + shift };
-			shownKm += shift;
-			lastCorridor = corridor;
-			settled = false;
-			if (cur && cur.km === km) return; // no new fix, only a re-baseline
-		}
-		if (cur) {
-			gaps = [...gaps.slice(-4), t - cur.t];
-			const sorted = [...gaps].sort((a, b) => a - b);
-			lagMs = Math.max(LAG_MIN_MS, Math.min(LAG_MAX_MS, sorted[sorted.length >> 1]));
-		}
-		prev = cur;
-		cur = { t, km };
 	}
 
 	// A mode change lands on its window instead of easing in from the previous one.
@@ -170,25 +136,30 @@
 			return;
 		}
 
-		// Sample the buffer one interval back. Inside [prev, cur] that is a straight
-		// line, so the strip travels at a constant rate between fixes; past cur it
-		// clamps, so a stream that stops comes to rest on the last position instead
-		// of running on.
-		const sampleAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - lagMs;
+		// The playback samples the fixes a lag behind the stream: between two known
+		// fixes, at a steady rate, holding at the newest when the stream stops.
+		const smp = playback && positionKm != null ? playback.sample(performance.now()) : null;
 		let moving = false;
-		if (prev && cur && cur.t > prev.t) {
-			const u = Math.max(0, Math.min(1, (sampleAt - prev.t) / (cur.t - prev.t)));
-			shownKm = lerp(prev.km, cur.km, u);
-			moving = u < 1;
-		} else if (cur) {
-			shownKm = cur.km;
+		if (smp) {
+			shownKm = smp.x;
+			shownKmh = smp.kmh;
+			moving = !smp.settled;
+		} else {
+			shownKm = positionKm ?? 0;
+			shownKmh = speedKmh;
 		}
 
 		const [t0, t1] =
 			view && mode === 'whole'
 				? view
-				: windowFor(shownKm, mode, sections, routeKm, followSpanKm, ANCHOR);
-		const u = settled ? Math.min(1, dt * 6) : 1;
+				: mode === 'whole'
+					? [org, org + routeKm]
+					: ((w) => [w[0] + org, w[1] + org])(
+							windowFor(shownKm - org, mode, localSections, routeKm, followSpanKm, ANCHOR)
+						);
+		// A followed cursor already moves smoothly: easing the window after it would
+		// only put the cursor off its anchor by the lag of the ease.
+		const u = settled && !(smp && mode === 'follow') ? Math.min(1, dt * 6) : 1;
 		km0 = lerp(km0, t0, u);
 		km1 = lerp(km1, t1, u);
 		settled = true;
@@ -234,20 +205,19 @@
 			let s1: number;
 			let k0: number;
 			let k1: number;
+			// Source columns count from the corridor's own origin; k0/k1 are axis km.
+			const l0 = km0 - org;
 			if (pxPerCol >= 1) {
-				s0 = Math.max(0, Math.floor(km0 / colKm));
-				s1 = Math.min(n, Math.ceil(km1 / colKm));
-				k0 = s0 * colKm;
-				k1 = s1 * colKm;
+				s0 = Math.max(0, Math.floor(l0 / colKm));
+				s1 = Math.min(n, Math.ceil((km1 - org) / colKm));
 			} else {
 				const kmPerPx = span / pw;
-				k0 = Math.round(km0 / kmPerPx) * kmPerPx;
-				k1 = k0 + span;
-				s0 = Math.max(0, k0 / colKm);
-				s1 = Math.min(n, k1 / colKm);
-				k0 = s0 * colKm;
-				k1 = s1 * colKm;
+				const q0 = Math.round(l0 / kmPerPx) * kmPerPx;
+				s0 = Math.max(0, q0 / colKm);
+				s1 = Math.min(n, (q0 + span) / colKm);
 			}
+			k0 = org + s0 * colKm;
+			k1 = org + s1 * colKm;
 			if (s1 > s0) {
 				ctx.save();
 				ctx.beginPath();
@@ -335,7 +305,7 @@
 					started = false;
 					continue;
 				}
-				const x = X(((c + 0.5) * colM) / 1000);
+				const x = X(org + ((c + 0.5) * colM) / 1000);
 				const y = Y(q[c]);
 				if (!started) {
 					ctx.moveTo(x, y);
@@ -351,7 +321,7 @@
 			ctx.beginPath();
 			let on = false;
 			for (let c = colOf(km0), c1 = colOf(km1); c <= c1; c++) {
-				const km = ((c + 0.5) * colM) / 1000;
+				const km = org + ((c + 0.5) * colM) / 1000;
 				const kmh = corridor.stats.n[c] === 0 ? gapSpeedAt(km) : null;
 				if (kmh == null) {
 					on = false;
@@ -406,7 +376,7 @@
 				drawn = true;
 			} else ctx.lineTo(x, y);
 		}
-		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(speedKmh));
+		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(shownKmh));
 		ctx.stroke();
 
 		// The device's own speed as a dot and, beside it on a backing so the heatmap
@@ -434,7 +404,7 @@
 		};
 
 		if (hasCursor) {
-			speedDot(shownKm, speedKmh);
+			speedDot(shownKm, shownKmh);
 
 			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
 			ctx.lineWidth = 1;
@@ -502,7 +472,7 @@
 			{ v: topKmh, c: '#6b7280', w: false }
 		];
 		// The device's speed before the corridor's p50: on a collision it is the one kept.
-		const ownKmh = hasCursor ? speedKmh : (hoverKmh ?? 0);
+		const ownKmh = hasCursor ? shownKmh : (hoverKmh ?? 0);
 		if (ownKmh > 0) marks.push({ v: ownKmh, c: '#ffffff', w: true });
 		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
 
@@ -797,6 +767,7 @@
 		sections,
 		positionKm,
 		speedKmh,
+		playback,
 		trail,
 		gapSpeed,
 		predictionFromKm,
