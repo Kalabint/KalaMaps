@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { futurePathData } from '$lib/stores/shared';
-import { cumulativeM, emptyState, type FlyByState } from '$lib/utils/flybyCorridor';
+import { cumulativeM, emptyState, NO_TRACK, type FlyByState } from '$lib/utils/flybyCorridor';
 import type { Corridor } from '$lib/components/stats/flyby';
 
 // The network build is the only thing stubbed: trimTrail, offAheadM and
@@ -332,8 +332,29 @@ describe('createFlyBy', () => {
 			expect(times.length).toBeLessThanOrEqual(1 + Math.ceil(45 / 10));
 		});
 
+		it('asks again with the fix that reaches MIN_CORRIDOR_KM, once', async () => {
+			buildFlyByState.mockResolvedValue({ ...emptyState(), error: NO_TRACK });
+			const fly = createFlyBy();
+			// A second apart: every retry below is inside the cooldown and REFRESH_M.
+			const at = async (t: number, metres: number) => {
+				fly.tick(fix(8.0 + t * 0.00001, 1000 + t, 50, { tripOdometer: metres }));
+				await flush();
+			};
+			await at(0, 0);
+			await at(1, 120);
+			await at(2, 199);
+			expect(buildFlyByState).toHaveBeenCalledTimes(1);
+			await at(3, 200);
+			expect(buildFlyByState).toHaveBeenCalledTimes(2);
+			// That one failed too: no attempt per fix after it.
+			await at(4, 210);
+			await at(5, 230);
+			await at(6, 260);
+			expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		});
+
 		it('a parked car at 10 Hz does not ask for a corridor on every fix', async () => {
-			buildFlyByState.mockResolvedValue({ ...emptyState(), error: 'not enough track yet' });
+			buildFlyByState.mockResolvedValue({ ...emptyState(), error: NO_TRACK });
 			const fly = createFlyBy();
 			for (let i = 0; i < 600; i++) {
 				fly.tick(fix(8.0, 1000 + i / 10, 0));

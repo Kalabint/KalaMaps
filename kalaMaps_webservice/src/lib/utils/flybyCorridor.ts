@@ -97,6 +97,11 @@ export const COORD_STEP_M = 15;
  */
 export const MIN_CORRIDOR_KM = 0.2;
 
+/** Distance driven from a trail's first fix to its last, km. */
+export function drivenKm(trail: readonly { km: number }[]): number {
+	return trail.length ? trail[trail.length - 1].km - trail[0].km : 0;
+}
+
 export interface Fix {
 	lon: number;
 	lat: number;
@@ -378,6 +383,8 @@ export function piecewiseLinear(xs: readonly number[], ys: readonly number[], v:
 
 /** The state's `error` for a trail with no extent (a parked device): shown as a hint, not an error. */
 export const NOT_MOVING = 'The device is not moving: no route to analyse yet.';
+/** The state's `error` for under MIN_CORRIDOR_KM of track: a wait, not an error. */
+export const NO_TRACK = 'not enough track yet';
 
 /**
  * Price an arbitrary polyline: coords → route-stats → corridor, strip, sections.
@@ -409,7 +416,7 @@ export async function buildCorridorState(
 	const state = emptyState();
 	const coords = alreadyDecimated ? rawCoords.slice() : decimate(rawCoords);
 	if (coords.length < 2) {
-		state.error = 'not enough track yet';
+		state.error = NO_TRACK;
 		return state;
 	}
 
@@ -433,7 +440,7 @@ export async function buildCorridorState(
 	const cum = cumulativeM(coords);
 	const polyKm = cum[cum.length - 1] / 1000;
 	if (!(polyKm >= MIN_CORRIDOR_KM)) {
-		state.error = 'not enough track yet';
+		state.error = NO_TRACK;
 		return state;
 	}
 

@@ -37,7 +37,8 @@
 	} from '$lib/utils/tripRefine';
 	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
-	import { NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
+	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
+	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
@@ -1301,6 +1302,8 @@
 			{#if source === 'live'}
 				{#if $fly.error === NOT_MOVING}
 					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>
+				{:else if $fly.error === NO_TRACK}
+					<div class="status-row muted"><TrackProgress trail={$fly.trail} /></div>
 				{:else if $fly.error}
 					<div class="status-error">{$fly.error}</div>
 				{:else if $fly.corridor}
