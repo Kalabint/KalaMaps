@@ -10,7 +10,8 @@ const box = (page, pts) => page.evaluate((pts) => {
 	for (const p of pts) { const q = m.project([p.lng ?? p.longitude, p.lat ?? p.latitude]); x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
 	const s = document.querySelector('.sidebar.panel-open')?.getBoundingClientRect();
 	const any = document.querySelector('.sidebar')?.getBoundingClientRect();
-	return { x0: Math.round(x0), x1: Math.round(x1), y0: Math.round(y0), y1: Math.round(y1), w: Math.round(c.width), h: Math.round(c.height), panelRight: s ? Math.round(s.right - c.left) : 0, sidebarRight: any ? Math.round(any.right - c.left) : 0, zoom: +m.getZoom().toFixed(2) };
+	const at = m.getCenter();
+	return { lng: at.lng, lat: at.lat, bearing: m.getBearing(), x0: Math.round(x0), x1: Math.round(x1), y0: Math.round(y0), y1: Math.round(y1), w: Math.round(c.width), h: Math.round(c.height), panelRight: s ? Math.round(s.right - c.left) : 0, sidebarRight: any ? Math.round(any.right - c.left) : 0, zoom: +m.getZoom().toFixed(4) };
 }, pts);
 const line = (tag, b) => console.log(`${tag}: track x ${b.x0}..${b.x1} of ${b.w}, open panel to x ${b.panelRight}, zoom ${b.zoom}, under the panel: ${b.panelRight ? Math.max(0, Math.min(b.x1, b.panelRight) - b.x0) : 0} px of ${b.x1 - b.x0}`);
 h.run(async ({ page, check, base }) => {
@@ -25,21 +26,23 @@ h.run(async ({ page, check, base }) => {
 	await h.cameraSettled(page); await h.sleep(1500); await h.cameraSettled(page);
 	let b = await box(page, pts); line('A  /map, trip link, panel as it arrives', b);
 	check(b.x0 >= b.panelRight, 'A: the trip lies beside the open panel');
-	// B. close the panel: the view pans left by the panel's width, the zoom stays.
+	// B. close the panel: the camera and the track's place in the window stay.
 	const a = b;
+	const unchanged = (b) =>
+		Math.abs(b.lng - a.lng) < 1e-7 && Math.abs(b.lat - a.lat) < 1e-7 && b.zoom === a.zoom && b.bearing === a.bearing &&
+		['x0', 'x1', 'y0', 'y1'].every((k) => Math.abs(b[k] - a[k]) <= 1);
+	const shown = (b) => `x ${b.x0}..${b.x1} y ${b.y0}..${b.y1}, centre ${b.lng},${b.lat}, zoom ${b.zoom}, bearing ${b.bearing}`;
 	await page.click('[aria-label="Toggle devices"]');
 	await h.sleep(900);
 	await h.cameraSettled(page);
 	b = await box(page, pts);
 	line('B  panel closed', b);
-	check(Math.abs(b.zoom - a.zoom) < 0.01 && Math.abs(a.x0 - b.x0 - a.panelRight) <= 2, 'B: closing the panel pans the trip left by the panel width, same zoom', `x0 ${a.x0} -> ${b.x0}, panel ${a.panelRight}, zoom ${a.zoom} -> ${b.zoom}`);
-	check(b.x0 >= 0 && b.x1 <= b.w, 'B: the trip is still whole on the map');
-	// C. open it again: nothing that was in view goes under it, and the first view is back.
+	check(unchanged(b), 'B: closing the panel moves nothing', `${shown(a)} -> ${shown(b)}`);
+	// C. open it again: the same.
 	await page.click('[aria-label="Toggle devices"]');
 	await h.sleep(900);
 	await h.cameraSettled(page);
 	b = await box(page, pts);
 	line('C  panel opened again', b);
-	check(b.x0 >= b.panelRight, 'C: opening the panel keeps the trip clear of it');
-	check(Math.abs(b.x0 - a.x0) <= 2 && Math.abs(b.x1 - a.x1) <= 2 && Math.abs(b.zoom - a.zoom) < 0.01, 'C: the view from before closing is back', `x ${b.x0}..${b.x1} against ${a.x0}..${a.x1}`);
+	check(unchanged(b), 'C: opening the panel moves nothing', `${shown(a)} -> ${shown(b)}`);
 }, { viewport: { width: VW, height: VH } });
