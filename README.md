@@ -36,6 +36,15 @@ For routing, please set up your own OSRM instance and add its URL as `PUBLIC_OSR
 
 See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`docs/`](./docs/)) for installation, deployment, data flow, and architecture.
 
+## Pitfalls
+
+- `km_pruned` is the archive: once `km_positions` rolls it is the only full record. Never truncate or drop it. [`pruner/schema.sql`](pruner/schema.sql), [`docs/backups.md`](docs/backups.md)
+- fuposta's port 5000 has no authentication. Never publish it to the host. [`docker-compose.yml`](docker-compose.yml), [`docs/deployment.md`](docs/deployment.md)
+- Never bound a Traccar `/api/positions` read by `limit`: older Traccar ignores it and runs out of memory. [`loader/loader.py`](loader/loader.py) (`probe_earliest`, `fetch_window`)
+- Pin the compose project on a host with other compose projects: an unpinned `exec` can reach a same-named service elsewhere. [`AGENTS.md`](AGENTS.md)
+- A `km_tiers` edit reaches the tiles only after a webservice restart, and needs a pruner rebuild. [`kalamapsDb.ts`](kalaMaps_webservice/src/lib/server/storage/kalamapsDb.ts), [`docs/design/lod-tier-ladder.md`](docs/design/lod-tier-ladder.md)
+- Backups leave out the derived H3 tables; a restore rebuilds them. [`backup_tool/backup_script.sh`](backup_tool/backup_script.sh), [`docs/backups.md`](docs/backups.md)
+
 ## Development
 
 Setup, tests and conventions are in the [development guide](docs/development.md). Developed agent-assisted. Commit messages are kept plain (subject + body); see `.githooks/commit-msg`.
