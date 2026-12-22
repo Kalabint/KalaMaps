@@ -116,6 +116,19 @@ describe('startLiveBackfill', () => {
 		expect(get(LiveData)).toBe(before);
 	});
 
+	it("a position's own serverId wins over the answer's", async () => {
+		stop = startLiveBackfill();
+		await requests[0].answer([
+			{ deviceId: 1, fixTime: iso(T) },
+			{ deviceId: 4, serverId: 'osmand', fixTime: iso(T) }
+		]);
+		expect(get(liveBridge).positions.map((p) => [p.serverId, p.deviceId])).toEqual([
+			['s', 1],
+			['osmand', 4]
+		]);
+		expect(seedTrail).toHaveBeenCalledWith(get(liveBridge).positions);
+	});
+
 	it('socket loss then reopen: from = the newest fix held over all devices, minus the overlap', async () => {
 		hold([1, T - 30_000], [2, T]);
 		stop = startLiveBackfill();
