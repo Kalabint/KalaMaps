@@ -1089,8 +1089,8 @@
 		right: 0;
 		overflow-y: auto;
 		scrollbar-gutter: stable; /* same content width whether or not the tab overflows */
-		background: #181818;
-		color: #eee;
+		background: var(--km-surface-deep);
+		color: var(--km-text);
 	}
 	.wrap {
 		display: grid;
@@ -1194,12 +1194,12 @@
 		padding: 4px;
 		background: none;
 		border: none;
-		color: #777;
+		color: var(--km-text-faint-2);
 		cursor: pointer;
 	}
 	.star.on,
 	.star:hover {
-		color: #facc15;
+		color: var(--km-yellow);
 	}
 	.status {
 		margin-left: auto;
@@ -1208,13 +1208,13 @@
 		font-size: 12px;
 	}
 	.err {
-		color: #f87171;
+		color: var(--km-danger);
 	}
 	.spinner {
 		width: 14px;
 		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-primary);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -1228,7 +1228,7 @@
 		padding: 0 10px;
 		background: none;
 		border: none;
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 		font-size: 10.5px;
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
@@ -1254,10 +1254,10 @@
 		white-space: nowrap;
 	}
 	.dev small {
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 	}
 	.main {
-		color: #facc15;
+		color: var(--km-yellow);
 		font-size: 15px;
 	}
 	.spark,
@@ -1270,34 +1270,34 @@
 		align-items: flex-end;
 		gap: 2px;
 		height: 22px;
-		border-bottom: 1px solid #444;
+		border-bottom: 1px solid var(--km-border);
 	}
 	.spark i {
 		flex: 1;
-		background: #3b82f6;
+		background: var(--km-primary);
 		border-radius: 1px 1px 0 0;
 		opacity: 0.75;
 	}
 	.spark i.today {
-		background: #93c5fd;
+		background: var(--km-primary-hi);
 		opacity: 1;
 	}
 	.num {
 		min-width: 64px;
-		color: #bbb;
+		color: var(--km-text-4);
 		font-variant-numeric: tabular-nums;
 		text-align: right;
 		white-space: nowrap;
 	}
 	.num.strong {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 	}
 	.num.zero {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.idle .name {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 
 	.edit-seg {
@@ -1312,7 +1312,7 @@
 		font-size: 16px;
 	}
 	.edit-panel {
-		border-color: #3b82f6;
+		border-color: var(--km-primary);
 	}
 	.edit-panel .seg button:disabled,
 	.edit-bar .seg button:disabled {
@@ -1325,14 +1325,14 @@
 	}
 	.add-head {
 		margin-bottom: 6px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11px;
 		font-weight: 600;
 		letter-spacing: 0.6px;
 		text-transform: uppercase;
 	}
 	.row.add .material-icons {
-		color: #93c5fd;
+		color: var(--km-link);
 		font-size: 18px;
 	}
 	.row.add .rl {
@@ -1342,21 +1342,21 @@
 		flex-direction: column;
 	}
 	.row.add small {
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 		font-size: 10.5px;
 	}
 	.link {
 		padding: 0;
 		background: none;
 		border: none;
-		color: #93c5fd;
+		color: var(--km-link);
 		font: inherit;
 		cursor: pointer;
 	}
 	.slot.editing {
 		padding-top: 14px; /* room for the controls: a column clips what pokes out above its top card */
 		margin-bottom: 20px;
-		outline: 1px dashed #4a5a78;
+		outline: 1px dashed var(--km-blue-line);
 		outline-offset: 4px;
 		border-radius: 10px;
 	}
@@ -1366,8 +1366,8 @@
 	@keyframes moved-fade {
 		from {
 			box-shadow:
-				0 0 0 3px #3b82f6,
-				0 0 22px #3b82f6;
+				0 0 0 3px var(--km-primary),
+				0 0 22px var(--km-primary);
 		}
 		to {
 			box-shadow:
@@ -1378,16 +1378,16 @@
 	.slot.dragging {
 		z-index: 40;
 		opacity: 0.92;
-		outline-color: #3b82f6;
-		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+		outline-color: var(--km-primary);
+		box-shadow: 0 10px 30px var(--km-shadow-60);
 	}
 	.drop-line {
 		position: fixed;
 		z-index: 60;
 		height: 4px;
-		background: #3b82f6;
+		background: var(--km-primary);
 		border-radius: 2px;
-		box-shadow: 0 0 8px #3b82f6;
+		box-shadow: 0 0 8px var(--km-primary);
 		pointer-events: none;
 	}
 	/* The controls sit on the card's top edge, half over its border (the slot's padding holds the top half). */
@@ -1405,7 +1405,7 @@
 		display: none;
 		min-width: 0;
 		overflow: hidden;
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -1423,8 +1423,8 @@
 	}
 	.edit-bar .pill {
 		margin-left: auto;
-		background: #1b1b1b;
-		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+		background: var(--km-surface-sunk);
+		box-shadow: 0 1px 6px var(--km-shadow-50);
 	}
 	.edit-bar .pill button {
 		display: inline-flex;

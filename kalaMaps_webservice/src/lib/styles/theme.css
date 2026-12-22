@@ -1,0 +1,305 @@
+/* The app's colours: each one is defined here, once, as light-dark(bright, dark),
+   and everything else names it with var(--km-...). lint.sh fails on a colour
+   literal anywhere else, unless it is marked as a data colour (heat scale, device
+   and track colours, map markers), which looks the same in every mode.
+
+   The mode is the root's color-scheme: <html data-theme> is the user's
+   preference, written by the server (hooks.server.ts); auto follows the system.
+   light-dark() resolves against the color-scheme of the element that uses it, so
+   nothing outside this file sets color-scheme. */
+:root {
+	color-scheme: dark;
+}
+:root[data-theme='bright'] {
+	color-scheme: light;
+}
+:root[data-theme='auto'] {
+	color-scheme: light dark;
+}
+/* light-dark() only takes colours: a length that differs by mode is set by selector. */
+:root {
+	--flow-line: 2px;
+}
+:root[data-theme='bright'] {
+	--flow-line: 3px;
+}
+@media (prefers-color-scheme: light) {
+	:root[data-theme='auto'] {
+		--flow-line: 3px;
+	}
+}
+/* The white cards people without an account see (login, the share's secret gate and its
+   error) have one look and name their own colours. The browser's parts of them (scroll
+   bar, autofill, fields) stay as a page without a color-scheme draws them. */
+:root:has(.login-container, .gate-container, .error-container) {
+	color-scheme: normal;
+}
+
+:root {
+	/* ── Surfaces: a mirrored scale, the darkest in dark is the brightest in bright ── */
+	--km-surface-deep: light-dark(#ffffff, #161616);
+	--km-surface-sunk: light-dark(#ffffff, #1e1e1e);
+	--km-surface: light-dark(#f4f5f7, #2a2a2a);
+	--km-bg: light-dark(#e9ebef, #333333);
+	--km-surface-raised: light-dark(#e0e3e8, #3a3a3a);
+	--km-surface-strong: light-dark(#d4d8de, #444444);
+	/* Selection fill of the shared .km-bar strip and the active FoldLine row. */
+	--km-selected: light-dark(#c7ccd4, #525252);
+	--km-surface-blue: light-dark(#e8eef8, #1e2632);
+	--km-surface-hero: light-dark(#dde8fb, #1f2a3d);
+	--km-surface-marked: light-dark(#dcf0e2, #1f3a2c);
+
+	/* ── Cards on their own ground, set apart from it in bright (the settings area) ── */
+	--km-ground: light-dark(#dfe5ee, #333333);
+	--km-card: light-dark(#ffffff, #2a2a2a);
+	/* The top of a card's gradient, its foot, and what lies sunk in it. */
+	--km-card-top: light-dark(#ffffff, #3a3a3a);
+	--km-card-foot: light-dark(#eef2f8, transparent);
+	--km-card-sunk: light-dark(#eef2f8, #1e1e1e);
+	--km-card-border: light-dark(#bcc6d6, #444444);
+	--km-card-divider: light-dark(#cfd7e3, #374151);
+	--km-card-divider-soft: light-dark(#dde3ec, #333333);
+	--km-card-shadow: light-dark(rgba(20, 35, 60, 0.1), transparent);
+	--km-card-shadow-wide: light-dark(rgba(20, 35, 60, 0.07), transparent);
+
+	/* ── Text, strongest to faintest ── */
+	--km-text-strong: light-dark(#111418, #ffffff);
+	--km-text: light-dark(#1f2328, #eeeeee);
+	--km-text-2: light-dark(#262b31, #dddddd);
+	--km-text-3: light-dark(#30353c, #cccccc);
+	--km-text-4: light-dark(#383e45, #bbbbbb);
+	--km-text-5: light-dark(#41474f, #aaaaaa);
+	--km-text-muted: light-dark(#474e57, #9e9e9e);
+	--km-text-faint: light-dark(#4e555e, #888888);
+	--km-text-faint-2: light-dark(#565d66, #777777);
+	--km-text-faint-3: light-dark(#59606a, #666666);
+	--km-text-faint-4: light-dark(#5c636d, #555555);
+	--km-text-faint-5: light-dark(#636a74, #444444);
+	/* The bluish greys. */
+	--km-text-cool: light-dark(#2b3240, #d1d5db);
+	--km-text-cool-dim: light-dark(#4a5261, #9ca3af);
+	--km-text-cool-faint: light-dark(#565e6c, #6b7280);
+	--km-text-cool-slate: light-dark(#5a5a6b, #6a6a7a);
+	--km-text-blue-grey: light-dark(#3f5478, #9fb3d1);
+	/* Text, icons and thumbs on a solid accent, cta or danger fill: white in both modes. */
+	--km-on-accent: #ffffff;
+	--km-on-accent-soft: light-dark(#ffffff, #eeeeee);
+	--km-on-accent-70: rgba(255, 255, 255, 0.7);
+	--km-on-accent-15: rgba(255, 255, 255, 0.15);
+
+	/* ── Lines ── */
+	--km-line-faint: light-dark(#e6e8ec, #2a2a2a);
+	--km-divider-soft: light-dark(#e1e4e8, #333333);
+	--km-line-soft: light-dark(#dde0e5, #3a3a3a);
+	--km-divider: light-dark(#d5dae1, #374151);
+	--km-border: light-dark(#cfd4da, #444444);
+	--km-border-field: light-dark(#b8bec7, #525252);
+	--km-border-strong: light-dark(#b4bac3, #555555);
+	/* Around a legend swatch whose colour stands for one on the map and can be faint on a
+	   bright panel; dark needs none. */
+	--km-line-swatch: light-dark(#767d87, transparent);
+	--km-border-loud: light-dark(#949ba5, #737373);
+	--km-line-light: light-dark(#d5dae1, #eeeeee);
+
+	/* ── Accent (blue) ── */
+	--km-accent: light-dark(#235fae, #4a90e2);
+	--km-accent-hover: light-dark(#1c4f94, #5a9fe8);
+	--km-primary: light-dark(#1d5fd0, #3b82f6);
+	--km-primary-strong: light-dark(#1d4ed8, #2563eb);
+	--km-link: light-dark(#1a45bd, #93c5fd);
+	--km-primary-hi: light-dark(#0f2f6e, #93c5fd);
+	--km-focus: light-dark(#1a56b8, #6ab0ff);
+	--km-blue-sky: light-dark(#1d5fd0, #60a5fa);
+	--km-blue-cyan: light-dark(#0b6e99, #4fc3f7);
+	--km-blue-dim: light-dark(#2a6096, #6b9fd4);
+	--km-blue-baby: light-dark(#1e40af, #bfdbfe);
+	--km-blue-fill: light-dark(#6c9bd2, #3a6ea8);
+	--km-blue-border: light-dark(#b3c2de, #33415a);
+	--km-blue-line: light-dark(#8a9cc0, #4a5a78);
+
+	/* ── States ── */
+	--km-cta: light-dark(#27772c, #4caf50);
+	--km-cta-hover: light-dark(#1f6424, #45a049);
+	--km-ok-text: light-dark(#176c2f, #7ed492);
+	--km-ok-up: light-dark(#15703a, #4ade80);
+	--km-ok-pale: light-dark(#216b21, #88dd88);
+	--km-ok-pale-muted: light-dark(#1f6a37, #8fd19e);
+	--km-ok-hover: light-dark(#125a27, #8fe0a3);
+	--km-ok-dot: light-dark(#228a3e, #4cc46a);
+	--km-ok-mid: light-dark(#17713c, #3fb56a);
+	--km-ok-deep: light-dark(#1a6b31, #2fa84f);
+	--km-ok-border: light-dark(#8cc79a, #2c5e38);
+	--km-live: light-dark(#127a30, #34d15b);
+	--km-danger: light-dark(#b91c1c, #ff6b6b);
+	--km-danger-soft: light-dark(#a52a2a, #e08a8a);
+	--km-danger-soft-vivid: light-dark(#a82c2c, #ee8888);
+	--km-danger-pale: light-dark(#9c2222, #f0a0a0);
+	--km-danger-coral: light-dark(#b3261e, #ff8a80);
+	--km-danger-dot: light-dark(#c43c3c, #e05555);
+	--km-danger-fill: #c62828;
+	--km-warn-text: light-dark(#855600, #e3b341);
+	--km-warn-soft: light-dark(#7a5a12, #d9be7e);
+	--km-warn-pale: light-dark(#6f5a1c, #ddcc99);
+	--km-warn-mid: light-dark(#8c5600, #e8a838);
+	--km-warn-pipe: light-dark(#9a5b00, #f0a020);
+	--km-warn-gold: light-dark(#805500, #ffcc66);
+	--km-warn-dot: light-dark(#a96208, #e0922f);
+	--km-orange: light-dark(#b4470c, #fb923c);
+	--km-yellow: light-dark(#805e00, #facc15);
+	--km-amber: light-dark(#855600, #fbbf24);
+
+	/* ── Chart series on a panel ── */
+	--km-series-red: light-dark(#c81e1e, #ef4444);
+	--km-series-amber: light-dark(#9c5200, #f59e0b);
+	--km-series-gold: light-dark(#805e00, #eab308);
+	--km-series-green: light-dark(#12703a, #22c55e);
+	--km-series-teal: light-dark(#0f766e, #14b8a6);
+	--km-series-purple: light-dark(#7e22ce, #a855f7);
+	--km-series-violet: light-dark(#6d28d9, #a78bfa);
+	--km-series-alt: light-dark(#945800, #ff9f0a);
+	--km-series-speed: light-dark(#0a6c8c, #35c5f0);
+	--km-series-light: light-dark(#374151, #e5e7eb);
+	--km-proto: light-dark(#6d28d9, #7c3aed);
+
+	/* ── Canvas charts (FlyByPanel, route analysis) ── */
+	--km-chart-own-halo: light-dark(#ffffff, #000000);
+	--km-chart-halo: light-dark(rgba(255, 255, 255, 0.8), rgba(0, 0, 0, 0.75));
+	--km-chart-shade: light-dark(rgba(255, 255, 255, 0.45), rgba(10, 10, 12, 0.42));
+	--km-chart-plate: light-dark(rgba(255, 255, 255, 0.85), rgba(20, 20, 20, 0.76));
+	--km-chart-guide-25: light-dark(rgba(0, 0, 0, 0.3), rgba(255, 255, 255, 0.25));
+	--km-chart-guide-35: light-dark(rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.35));
+	--km-chart-guide-60: light-dark(rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.6));
+	--km-chart-guide-85: light-dark(rgba(0, 0, 0, 0.75), rgba(255, 255, 255, 0.85));
+	--km-chart-section: rgba(74, 144, 226, 0.3);
+	--km-chart-section-rest: rgba(120, 130, 145, 0.16);
+	--km-chart-section-done: rgba(74, 144, 226, 0.55);
+	--km-chart-section-line: rgba(74, 144, 226, 0.9);
+	--km-chart-section-rest-line: rgba(120, 130, 145, 0.35);
+	--km-chart-section-label: light-dark(#1d4ed8, #cfe3fb);
+	--km-chart-section-rest-label: light-dark(#4a5261, #8a93a1);
+	--km-chart-split: light-dark(rgba(150, 90, 0, 0.6), rgba(240, 166, 64, 0.55));
+	--km-chart-split-label: light-dark(#855600, rgba(240, 166, 64, 0.9));
+	--km-chart-predicted: light-dark(rgba(150, 90, 0, 0.85), rgba(240, 166, 64, 0.75));
+	--km-chart-predicted-label: light-dark(#855600, rgba(240, 166, 64, 0.95));
+	--km-chart-gap: light-dark(rgba(150, 90, 0, 0.85), rgba(240, 161, 58, 0.8));
+	--km-chart-spine-faint: light-dark(rgba(10, 108, 140, 0.45), rgba(127, 212, 232, 0.3));
+	--km-chart-spine: light-dark(rgba(10, 108, 140, 0.85), rgba(127, 212, 232, 0.75));
+	--km-chart-usual: light-dark(#b42323, #e06666);
+	--km-chart-axis-label: light-dark(#565d66, #7a7a7a);
+	--km-track: light-dark(#e0e3e8, #2e2e2e);
+
+	/* ── Live delta's density scale, from no drive to the most: it lies on a panel, so
+	   dense is light on the dark one and dark on the bright one ── */
+	--km-density-none: light-dark(rgba(147, 197, 253, 0), rgba(15, 23, 42, 0));
+	--km-density-low: light-dark(rgba(96, 165, 250, 0.7), rgba(30, 58, 138, 0.7));
+	--km-density-mid: light-dark(#0e7490, #0891b2);
+	--km-density-high: light-dark(#1d4ed8, #facc15);
+	--km-density-peak: light-dark(#172554, #fef9c3);
+
+	/* ── Controls ── */
+	--km-thumb-strong: light-dark(#41474f, #ffffff);
+	--km-thumb-off: light-dark(#6b737e, #b9b9b9);
+	--km-scrollbar: light-dark(#b4bac3, #c1c1c1);
+
+	/* ── Washes over a panel: half-transparent white in dark, black in bright ── */
+	--km-tint-05: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.05));
+	--km-tint-10: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+	--km-tint-15: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.15));
+	--km-tint-22: light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.22));
+	--km-tint-25: light-dark(rgba(0, 0, 0, 0.2), rgba(255, 255, 255, 0.25));
+	--km-tint-35: light-dark(rgba(0, 0, 0, 0.3), rgba(255, 255, 255, 0.35));
+	--km-tint-38: light-dark(rgba(0, 0, 0, 0.32), rgba(255, 255, 255, 0.38));
+	--km-inset: light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.25));
+	--km-grey-15: rgba(128, 128, 128, 0.15);
+	--km-grey-25: rgba(128, 128, 128, 0.25);
+	--km-grey-40: rgba(128, 128, 128, 0.4);
+
+	/* ── Coloured washes, the same in both modes ── */
+	--km-wash-blue-03: rgba(59, 130, 246, 0.03);
+	--km-wash-blue-15: rgba(59, 130, 246, 0.15);
+	--km-wash-blue-20: rgba(59, 130, 246, 0.2);
+	--km-wash-gblue-135: rgba(26, 115, 232, 0.135);
+	--km-wash-gblue-18: rgba(26, 115, 232, 0.18);
+	--km-wash-gblue-25: rgba(26, 115, 232, 0.25);
+	--km-wash-gblue-30: rgba(26, 115, 232, 0.3);
+	--km-wash-gblue-40: rgba(26, 115, 232, 0.4);
+	--km-wash-gblue-60: rgba(26, 115, 232, 0.6);
+	--km-wash-gblue-70: rgba(26, 115, 232, 0.7);
+	--km-wash-red-05: rgba(255, 107, 107, 0.05);
+	--km-wash-red-15: rgba(255, 107, 107, 0.15);
+	--km-wash-red-35: rgba(255, 107, 107, 0.35);
+	--km-wash-red-60: rgba(255, 107, 107, 0.6);
+	--km-wash-green-11: rgba(76, 175, 80, 0.11);
+	--km-wash-green-15: rgba(76, 175, 80, 0.15);
+	--km-wash-green-30: rgba(76, 175, 80, 0.3);
+	--km-wash-green-35: rgba(76, 175, 80, 0.35);
+	--km-wash-green-40: rgba(76, 175, 80, 0.4);
+	--km-wash-green-60: rgba(76, 175, 80, 0.6);
+	--km-wash-leaf-14: rgba(76, 196, 106, 0.14);
+	--km-wash-amber-07: rgba(227, 179, 65, 0.07);
+	--km-wash-amber-135: rgba(227, 179, 65, 0.135);
+	--km-wash-amber-25: rgba(227, 179, 65, 0.25);
+	--km-wash-sky-30: rgba(96, 165, 250, 0.3);
+	--km-wash-pulse-50: rgba(127, 180, 255, 0.5);
+	--km-wash-pulse-00: rgba(127, 180, 255, 0);
+	--km-wash-live-00: rgba(52, 209, 91, 0);
+	--km-wash-live-50: rgba(52, 209, 91, 0.5);
+	--km-wash-live-55: rgba(52, 209, 91, 0.55);
+	--km-wash-live-60: rgba(52, 209, 91, 0.6);
+	--km-wash-track-60: rgba(10, 132, 255, 0.6);
+	--km-wash-track-95: rgba(10, 132, 255, 0.95);
+	--km-wash-cta-90: rgba(70, 120, 220, 0.9);
+	--km-wash-bad: rgba(220, 60, 60, 0.15);
+	--km-wash-good: rgba(60, 180, 90, 0.15);
+	--km-wash-caution: rgba(220, 170, 40, 0.15);
+	--km-wash-conf-high: rgba(30, 142, 62, 0.3);
+	--km-wash-conf-med: rgba(180, 100, 0, 0.3);
+	--km-wash-conf-low: rgba(197, 34, 31, 0.3);
+	--km-danger-wash: light-dark(rgba(198, 40, 40, 0.1), rgba(255, 107, 107, 0.12));
+	--km-danger-line: light-dark(rgba(198, 40, 40, 0.4), rgba(255, 107, 107, 0.4));
+
+	/* ── Panels floating over the map, and their text ── */
+	--km-glass: light-dark(rgba(255, 255, 255, 0.92), rgba(20, 20, 20, 0.88));
+	--km-glass-hover: light-dark(rgba(238, 240, 243, 0.96), rgba(35, 35, 35, 0.95));
+	--km-glass-soft: light-dark(rgba(255, 255, 255, 0.9), rgba(30, 30, 30, 0.85));
+	--km-glass-tip: light-dark(rgba(255, 255, 255, 0.96), rgba(8, 8, 10, 0.94));
+	--km-glass-black: light-dark(rgba(255, 255, 255, 0.93), rgba(0, 0, 0, 0.78));
+	--km-glass-share: light-dark(rgba(255, 255, 255, 0.93), rgba(12, 14, 18, 0.84));
+	--km-glass-share-clear: light-dark(rgba(255, 255, 255, 0), rgba(12, 14, 18, 0));
+	--km-glass-share-hover: light-dark(rgba(241, 243, 246, 0.95), rgba(16, 19, 24, 0.88));
+	--km-glass-share-lift: light-dark(rgba(232, 235, 240, 0.96), rgba(28, 32, 40, 0.94));
+	--km-glass-text-50: light-dark(rgba(17, 20, 24, 0.7), rgba(255, 255, 255, 0.5));
+	--km-glass-text-60: light-dark(rgba(17, 20, 24, 0.72), rgba(255, 255, 255, 0.6));
+	--km-glass-text-70: light-dark(rgba(17, 20, 24, 0.78), rgba(255, 255, 255, 0.7));
+	--km-glass-text-85: light-dark(rgba(17, 20, 24, 0.86), rgba(255, 255, 255, 0.85));
+	--km-glass-text-95: light-dark(rgba(17, 20, 24, 0.92), rgba(255, 255, 255, 0.95));
+
+	/* ── Shadows: lighter in bright ── */
+	--km-shadow-20: light-dark(rgba(0, 0, 0, 0.07), rgba(0, 0, 0, 0.2));
+	--km-shadow-35: light-dark(rgba(0, 0, 0, 0.122), rgba(0, 0, 0, 0.35));
+	--km-shadow-40: light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.4));
+	--km-shadow-45: light-dark(rgba(0, 0, 0, 0.158), rgba(0, 0, 0, 0.45));
+	--km-shadow-50: light-dark(rgba(0, 0, 0, 0.175), rgba(0, 0, 0, 0.5));
+	--km-shadow-60: light-dark(rgba(0, 0, 0, 0.21), rgba(0, 0, 0, 0.6));
+	--km-shadow-70: light-dark(rgba(0, 0, 0, 0.245), rgba(0, 0, 0, 0.7));
+	--km-shadow-80: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.8));
+	--km-backdrop: light-dark(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.55));
+
+	/* ── Banners: solid state fills under white text ── */
+	--km-banner-blocking: #8f1d1d;
+	--km-banner-degraded: #8a5a0a;
+	--km-banner-local: #444444;
+
+	/* ── Paper: white in every mode (QR code, box-plot card, notes over the map) ── */
+	--km-paper: #ffffff;
+	--km-paper-ink: #000000;
+	--km-paper-title: #333333;
+	--km-paper-faint: #999999;
+	--km-paper-note: #888888;
+	--km-paper-grid-note: #e67e22;
+	--km-paper-box: #d3d3d3;
+	--km-paper-shadow-20: rgba(0, 0, 0, 0.2);
+	--km-paper-veil: rgba(255, 255, 255, 0.8);
+	--km-paper-veil-50: rgba(255, 255, 255, 0.5);
+	--km-page-under: #f3f4f6;
+}

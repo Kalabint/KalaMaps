@@ -125,6 +125,7 @@
 				type: 'fill',
 				source: 'pm-cells',
 				filter: ['get', 'visited'],
+				// theme-lint: data colour (places drawn on the base map)
 				paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
 			});
 			// Usual cells not visited in the range: outline only.
@@ -133,6 +134,7 @@
 				type: 'line',
 				source: 'pm-cells',
 				filter: ['!', ['get', 'visited']],
+				// theme-lint: data colour (places drawn on the base map)
 				paint: { 'line-color': '#3b82f6', 'line-width': 1 }
 			});
 			m.addLayer({
@@ -145,12 +147,14 @@
 				id: 'pm-links',
 				type: 'line',
 				source: 'pm-links',
+				// theme-lint: data colour (places drawn on the base map)
 				paint: { 'line-color': '#3b82f6', 'line-width': ['get', 'w'] }
 			});
 			m.addLayer({
 				id: 'pm-places',
 				type: 'circle',
 				source: 'pm-places',
+				// theme-lint: data colour (places drawn on the base map)
 				paint: {
 					'circle-color': ['case', ['get', 'sel'], '#93c5fd', '#2563eb'],
 					'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
@@ -348,6 +352,7 @@
 			{/each}
 		</div>
 		<div class="chart-key">
+			<!-- theme-lint: data colour (legend of the map layer) -->
 			{#if data.cells}<span><i style="background:#3b82f6"></i>usual places</span>{/if}
 			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
 		</div>
@@ -372,7 +377,7 @@
 						y={56 - (b / peak) * 56}
 						width="8"
 						height={(b / peak) * 56}
-						fill="#2563eb"
+						fill="var(--km-primary-strong)"
 						fill-opacity="0.35"><title>{h}:00, usual {b}</title></rect
 					>
 					<rect
@@ -380,10 +385,10 @@
 						y={56 - ((b + w) / peak) * 56}
 						width="8"
 						height={(w / peak) * 56}
-						fill="#2563eb"><title>{h}:00, range {w}</title></rect
+						fill="var(--km-primary-strong)"><title>{h}:00, range {w}</title></rect
 					>
 				{/each}
-				<rect x="0" y="55" width="240" height="1" fill="#444" />
+				<rect x="0" y="55" width="240" height="1" fill="var(--km-surface-strong)" />
 			</svg>
 			<div class="ticks">
 				{#each [0, 6, 12, 18] as h (h)}<span style:left="{(h / 24) * 100}%">{h}</span>{/each}
@@ -433,7 +438,7 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: #93c5fd;
+		color: var(--km-link);
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
@@ -443,7 +448,7 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: #3b82f6;
+		color: var(--km-primary);
 		font: inherit;
 		cursor: pointer;
 	}
@@ -451,14 +456,14 @@
 		text-decoration: underline;
 	}
 	.hdr {
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 12px;
 		line-height: 1.4;
 	}
 	.map {
 		height: 260px;
 		margin-top: 8px;
-		background: #1a1a1a;
+		background: var(--km-surface-deep);
 	}
 	.detail {
 		margin-top: 8px;
@@ -472,7 +477,7 @@
 	.ticks {
 		position: relative;
 		height: 13px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 10px;
 		line-height: 13px;
 	}
@@ -484,14 +489,14 @@
 		display: flex;
 		gap: 12px;
 		margin: 4px 0 8px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11px;
 	}
 	.sw {
 		display: inline-block;
 		width: 8px;
 		height: 8px;
-		background: #2563eb;
+		background: var(--km-primary-strong);
 	}
 	.sw.faint {
 		opacity: 0.35;
@@ -502,14 +507,14 @@
 	}
 	.row .dist {
 		min-width: 64px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		text-align: right;
 	}
 	.row.static {
 		cursor: default;
 	}
 	.row.static:hover {
-		border-color: #383838;
+		border-color: var(--km-line-soft);
 	}
 
 	/* The same elements, laid over the viewport: no second map, no reparenting. */
@@ -522,7 +527,7 @@
 		padding: 12px 14px;
 		border: 0;
 		border-radius: 0;
-		background: #222;
+		background: var(--km-surface-sunk);
 	}
 	.card.full .map {
 		flex: 1;

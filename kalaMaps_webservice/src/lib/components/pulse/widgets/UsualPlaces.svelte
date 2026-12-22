@@ -23,8 +23,16 @@
 	{@const pl = ctx.routine.places}
 	{@const top = pl.top.slice(0, 2)}
 	{@const parts = [
-		...top.map((share, i) => ({ label: `place ${i + 1}`, share, tone: i ? '#93c5fd' : '#2563eb' })),
-		{ label: 'rest', share: Math.max(0, 1 - top.reduce((a, b) => a + b, 0)), tone: '#444' }
+		...top.map((share, i) => ({
+			label: `place ${i + 1}`,
+			share,
+			tone: i ? 'var(--km-primary-hi)' : 'var(--km-primary-strong)'
+		})),
+		{
+			label: 'rest',
+			share: Math.max(0, 1 - top.reduce((a, b) => a + b, 0)),
+			tone: 'var(--km-surface-strong)'
+		}
 	]}
 	<section class="card">
 		<div class="card-head">

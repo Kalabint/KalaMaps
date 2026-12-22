@@ -94,9 +94,9 @@
 		bottom: 60px;
 		right: 230px; /* left of speed gauge (200px) + 20px margin + 10px gap */
 		z-index: 1100;
-		background: rgba(0, 0, 0, 0.75);
+		background: var(--km-glass-black);
 		border-radius: 12px;
-		box-shadow: 0 0 15px rgba(0, 0, 0, 0.8);
+		box-shadow: 0 0 15px var(--km-shadow-80);
 		padding: 10px 14px;
 		pointer-events: none;
 		user-select: none;
@@ -128,15 +128,15 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
-		color: #888;
+		color: var(--km-text-faint);
 	}
 
 	.eta-main {
 		font-size: 26px;
 		font-weight: 700;
-		color: #fff;
+		color: var(--km-text-strong);
 		line-height: 1;
-		text-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+		text-shadow: 0 0 4px var(--km-shadow-80);
 	}
 
 	.eta-right {
@@ -149,7 +149,7 @@
 
 	.remain-label {
 		font-size: 10px;
-		color: #666;
+		color: var(--km-text-faint-3);
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 	}
@@ -157,17 +157,17 @@
 	.remain-value {
 		font-size: 14px;
 		font-weight: 600;
-		color: #bbb;
+		color: var(--km-text-4);
 	}
 
 	.speed-hint {
 		margin-top: 5px;
 		font-size: 11px;
 		font-weight: 500;
-		color: #5cd87a; /* green = faster */
+		color: var(--km-ok-up); /* green = faster */
 	}
 
 	.speed-hint.slow {
-		color: #f47474; /* red = slower */
+		color: var(--km-danger); /* red = slower */
 	}
 </style>

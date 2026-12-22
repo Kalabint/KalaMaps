@@ -155,23 +155,23 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font: inherit;
 		cursor: pointer;
 	}
 	@media (hover: hover) {
 		.bar-col:hover {
-			background: #2a2a2a;
+			background: var(--km-surface);
 		}
 	}
 	.bar-col.sel {
-		background: #1c2230;
+		background: var(--km-surface-blue);
 	}
 	.bar-km {
 		position: relative;
 		align-self: stretch;
 		height: 13px;
-		color: #ddd;
+		color: var(--km-text-2);
 		font-size: 10.5px;
 		font-variant-numeric: tabular-nums;
 		line-height: 13px;
@@ -194,7 +194,7 @@
 		right: 0;
 	}
 	.bar-col.sel .bar-km {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 700;
 	}
 	.bar-track {
@@ -203,18 +203,18 @@
 		align-items: flex-end;
 		align-self: stretch;
 		padding: 0 1px;
-		border-bottom: 1px solid #444;
+		border-bottom: 1px solid var(--km-border);
 	}
 	.bar {
 		width: 100%;
-		background: #2563eb;
+		background: var(--km-primary-strong);
 		border-radius: 0;
 	}
 	.bar-col.today .bar {
-		background: #3b82f6;
+		background: var(--km-primary);
 	}
 	.bar-col.sel .bar {
-		background: #93c5fd;
+		background: var(--km-primary-hi);
 	}
 	.bar-day {
 		position: relative;
@@ -227,11 +227,11 @@
 		overflow: visible;
 	}
 	.bar-col.today .bar-day {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 700;
 	}
 	.bar-col.sel .bar-day {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 700;
 	}
 </style>

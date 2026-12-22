@@ -8,7 +8,7 @@
 	margin: -4px 0 14px;
 	font-size: 12.5px;
 	line-height: 1.5;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 
 /* A panel opened inside a block (guide, add form, setup, QR settings). */
@@ -37,7 +37,7 @@
 	border: none;
 	border-radius: var(--km-r-xs);
 	background: transparent;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-size: 16px;
 	line-height: 1;
 	cursor: pointer;
@@ -55,7 +55,7 @@
 	min-width: 0;
 	max-width: 42rem;
 	font-size: 0.8125rem;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 :is(.conn-page, .phone-card) .fld input:not([type='checkbox']),
 :is(.conn-page, .phone-card) .fld select {
@@ -68,7 +68,6 @@
 	color: var(--km-text-strong);
 	font-family: inherit;
 	font-size: 0.875rem;
-	color-scheme: dark;
 }
 :is(.conn-page, .phone-card) .fld select option {
 	background: var(--km-surface-sunk);
@@ -90,7 +89,7 @@
 }
 :is(.conn-page, .phone-card) .fld .hint {
 	font-size: 0.75rem;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 :is(.conn-page, .phone-card) .fld .fld-err {
 	font-size: 0.75rem;
@@ -147,12 +146,12 @@
 	cursor: default;
 }
 :is(.conn-page, .phone-card) .abtn.danger {
-	border-color: rgba(255, 107, 107, 0.4);
-	color: #e08a8a;
+	border-color: var(--km-danger-line);
+	color: var(--km-danger-soft);
 }
 :is(.conn-page, .phone-card) .abtn.danger:hover {
-	background: rgba(255, 107, 107, 0.12);
-	border-color: rgba(255, 107, 107, 0.6);
+	background: var(--km-danger-wash);
+	border-color: var(--km-wash-red-60);
 	color: var(--km-danger);
 }
 
@@ -165,7 +164,7 @@
 :is(.conn-page, .phone-card) .form-ok {
 	margin: 10px 0 0;
 	font-size: 0.8125rem;
-	color: #7ed492;
+	color: var(--km-ok-text);
 }
 :is(.conn-page, .phone-card) .msg {
 	margin: 0 0 10px;
@@ -175,14 +174,14 @@
 	line-height: 1.5;
 }
 :is(.conn-page, .phone-card) .msg.err {
-	background: rgba(255, 107, 107, 0.1);
-	border: 1px solid rgba(255, 107, 107, 0.35);
-	color: #f0a0a0;
+	background: var(--km-danger-wash);
+	border: 1px solid var(--km-wash-red-35);
+	color: var(--km-danger-pale);
 }
 :is(.conn-page, .phone-card) .msg.ok {
-	background: rgba(76, 175, 80, 0.1);
-	border: 1px solid rgba(76, 175, 80, 0.35);
-	color: #8fd99c;
+	background: var(--km-wash-green-11);
+	border: 1px solid var(--km-wash-green-35);
+	color: var(--km-ok-text);
 }
 :is(.conn-page, .phone-card) .msg p {
 	margin: 0;

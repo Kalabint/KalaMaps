@@ -153,7 +153,7 @@
 		gap: 6px;
 		margin-top: 6px;
 		font-size: 12px;
-		color: #f0b429;
+		color: var(--km-warn-text);
 	}
 	.pr-warn-sum {
 		padding: 0;
@@ -167,7 +167,7 @@
 	}
 	.pr-line {
 		font-size: 12px;
-		color: #ddd;
+		color: var(--km-text-2);
 	}
 	/* The surface is the dock's (BottomDock). */
 	.pr-panel {
@@ -185,7 +185,7 @@
 
 	.pr-head .material-icons {
 		font-size: 18px;
-		color: #4fc3f7;
+		color: var(--km-blue-cyan);
 	}
 
 	.pr-title.sk {
@@ -204,7 +204,7 @@
 	.pr-act {
 		background: none;
 		border: none;
-		color: #aaa;
+		color: var(--km-text-5);
 		cursor: pointer;
 		padding: 0;
 		display: flex;
@@ -214,11 +214,11 @@
 		margin-right: 6px;
 	}
 	.pr-act:hover {
-		color: #4a90e2;
+		color: var(--km-accent);
 	}
 
 	.pr-close:hover {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 
 	.pr-close .material-icons {
@@ -227,7 +227,7 @@
 	}
 
 	.pr-when {
-		color: #aaa;
+		color: var(--km-text-5);
 		font-size: 12px;
 		margin-bottom: 8px;
 	}
@@ -244,7 +244,7 @@
 	}
 
 	.pr-grid span {
-		color: #999;
+		color: var(--km-text-muted);
 		font-size: 11px;
 	}
 
@@ -254,6 +254,6 @@
 
 	.pr-error {
 		margin: 0;
-		color: #ef9a9a;
+		color: var(--km-danger-pale);
 	}
 </style>

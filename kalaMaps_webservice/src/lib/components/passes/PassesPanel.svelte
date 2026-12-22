@@ -72,7 +72,7 @@
 		flex-direction: column;
 		gap: 8px;
 		padding: 10px 12px;
-		border-top: 1px solid #525252;
+		border-top: 1px solid var(--km-border-field);
 		font-size: 13px;
 	}
 	.row {
@@ -82,10 +82,10 @@
 	}
 	.ctl input[type='number'] {
 		width: 64px;
-		background: #1e1e1e;
-		border: 1px solid #737373;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border-loud);
 		border-radius: 4px;
-		color: #fff;
+		color: var(--km-text-strong);
 		padding: 2px 6px;
 	}
 	.result {
@@ -93,13 +93,13 @@
 		font-size: 13px;
 	}
 	.hint {
-		color: #a3a3a3;
+		color: var(--km-text-muted);
 		margin: 8px 0;
 		padding: 0 12px;
 	}
 	.err {
 		padding: 0 12px;
-		color: #f87171;
+		color: var(--km-danger);
 	}
 	.sum {
 		display: flex;
@@ -112,7 +112,7 @@
 	.link {
 		background: none;
 		border: none;
-		color: #93c5fd;
+		color: var(--km-link);
 		cursor: pointer;
 		font-weight: 400;
 	}

@@ -77,32 +77,53 @@
 			aria-label="Each trip by start time and distance, against the trips before the range"
 		>
 			{#each KM_TICKS as k (k)}
-				<line x1={L} x2={W - R} y1={y(k)} y2={y(k)} stroke="#353535" stroke-width="1" />
-				<text x={L - 4} y={y(k)} class="s-lbl" fill="#777" text-anchor="end" dy="3.5"
-					>{kmLabel(k)}</text
+				<line
+					x1={L}
+					x2={W - R}
+					y1={y(k)}
+					y2={y(k)}
+					stroke="var(--km-divider-soft)"
+					stroke-width="1"
+				/>
+				<text
+					x={L - 4}
+					y={y(k)}
+					class="s-lbl"
+					fill="var(--km-text-faint-2)"
+					text-anchor="end"
+					dy="3.5">{kmLabel(k)}</text
 				>
 			{/each}
 			{#each HOUR_TICKS as h (h)}
-				<line x1={x(h)} x2={x(h)} y1={T} y2={H - BOT} stroke="#353535" stroke-width="1" />
+				<line
+					x1={x(h)}
+					x2={x(h)}
+					y1={T}
+					y2={H - BOT}
+					stroke="var(--km-divider-soft)"
+					stroke-width="1"
+				/>
 				<text
 					x={x(h)}
 					y={H - BOT + 12}
 					class="s-lbl"
-					fill="#777"
+					fill="var(--km-text-faint-2)"
 					text-anchor={h === 0 ? 'start' : h === 24 ? 'end' : 'middle'}>{h}</text
 				>
 			{/each}
-			<text x={L - 4} y={T - 1} class="s-lbl" fill="#777" text-anchor="end">km</text>
+			<text x={L - 4} y={T - 1} class="s-lbl" fill="var(--km-text-faint-2)" text-anchor="end"
+				>km</text
+			>
 			{#each rt.trips.pointsB ?? [] as p, i (i)}
-				<circle cx={x(p[0])} cy={y(p[1])} r="2.5" fill="#9e9e9e" opacity="0.55" />
+				<circle cx={x(p[0])} cy={y(p[1])} r="2.5" fill="var(--km-text-muted)" opacity="0.55" />
 			{/each}
 			{#each rt.trips.pointsW as p, i (i)}
 				<circle
 					cx={x(p[0])}
 					cy={y(p[1])}
 					r="3.5"
-					fill={p[2] === ctx.day ? '#93c5fd' : '#3b82f6'}
-					stroke="#222"
+					fill={p[2] === ctx.day ? 'var(--km-primary-hi)' : 'var(--km-primary)'}
+					stroke="var(--km-surface-sunk)"
 					stroke-width="1"
 				>
 					<title>{tip(p[0], p[1], p[2])}</title>
@@ -124,9 +145,12 @@
 		</svg>
 		<div class="chart-key">
 			{#if rt.trips.pointsB}<span
-					><i style="background:#9e9e9e;opacity:0.5;border-radius:50%"></i>56 days before</span
+					><i style="background:var(--km-text-muted);opacity:0.5;border-radius:50%"></i>56 days
+					before</span
 				>{/if}
-			<span><i style="background:#3b82f6;border-radius:50%"></i>{rangeLabel(ctx.range)}</span>
+			<span
+				><i style="background:var(--km-primary);border-radius:50%"></i>{rangeLabel(ctx.range)}</span
+			>
 		</div>
 	</section>
 {/if}

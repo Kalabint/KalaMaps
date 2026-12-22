@@ -14,7 +14,9 @@
 	// the start pin; dragging it then rewrites routePoints instead of re-querying.
 	export let map: maplibregl.Map | null = null;
 
+	// theme-lint: data colour (route start marker)
 	const START_COLOR = '#22c55e'; // green: origin
+	// theme-lint: data colour (route end marker)
 	const END_COLOR = '#ef4444'; // red: destination
 
 	let startMarker: maplibregl.Marker | null = null;

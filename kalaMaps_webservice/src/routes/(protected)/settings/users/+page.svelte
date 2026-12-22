@@ -421,7 +421,7 @@
 
 					{#if shown.length === 0}
 						<tr>
-							<td colspan="9" style="color:var(--km-text-dim)">
+							<td colspan="9" style="color:var(--km-text-muted)">
 								{data.users.length === 0 ? 'No users yet.' : `No account matches “${search}”.`}
 							</td>
 						</tr>
@@ -492,7 +492,7 @@
 
 	.edit-grid input::placeholder,
 	.search::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.edit-grid input:focus,
@@ -526,7 +526,7 @@
 	button {
 		padding: 0.5rem 1rem;
 		background: var(--km-accent);
-		color: #fff;
+		color: var(--km-on-accent);
 		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
@@ -539,7 +539,7 @@
 
 	button.ghost {
 		background: transparent;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		border-color: var(--km-border-strong);
 	}
 
@@ -580,7 +580,7 @@
 		background: none;
 		border: none;
 		border-radius: 0.25rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.iconbtn:hover {
@@ -589,7 +589,7 @@
 	}
 
 	.iconbtn.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
+		background: var(--km-danger-wash);
 		color: var(--km-danger);
 	}
 
@@ -626,7 +626,7 @@
 	}
 
 	.disabled-row td {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.exp {
@@ -653,7 +653,7 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.edit-grid input {
@@ -663,8 +663,6 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface);
-		/* dark native pickers (the date field's calendar + its indicator icon) */
-		color-scheme: dark;
 	}
 
 	.flags {
@@ -683,7 +681,7 @@
 
 	.devices-fieldset legend {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		padding: 0 0.375rem;
 	}
 
@@ -711,7 +709,7 @@
 	.devstate {
 		flex: 1 1 auto;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.devstate.err {
@@ -720,7 +718,7 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin: 0;
 	}
 

@@ -1172,11 +1172,11 @@
 		height: 4px;
 		margin-left: -20px;
 		border-radius: 2px;
-		background: #666;
+		background: var(--km-text-faint-3);
 	}
 	.dock-resize:hover::after,
 	.dock-resize.dragging::after {
-		background: #4a90e2;
+		background: var(--km-accent);
 	}
 	.map-dock {
 		position: absolute;
@@ -1189,9 +1189,9 @@
 		min-height: 0;
 		padding: 8px 10px;
 		box-sizing: border-box;
-		background: #161616;
-		border-top: 1px solid #333;
-		color: #eee;
+		background: var(--km-surface-deep);
+		border-top: 1px solid var(--km-divider-soft);
+		color: var(--km-text);
 	}
 	/* The Layers panel, as the mockup: a head, then a row per overlay with its
 	   controls under it while it is on. Scrolls itself, as DevicePanel does, and
@@ -1209,8 +1209,8 @@
 		flex-direction: column;
 		min-height: 0;
 		box-sizing: border-box;
-		background: #1e1e1e;
-		border-top: 1px solid #333;
+		background: var(--km-surface-sunk);
+		border-top: 1px solid var(--km-divider-soft);
 	}
 	/* A tab tool's panel: scrolls itself and clears the bottom menu, as the Layers panel does. */
 	.tab-panel {
@@ -1225,49 +1225,49 @@
 		font-weight: 600;
 		letter-spacing: 0.4px;
 		text-transform: uppercase;
-		color: #9ca3af;
-		background: #161616;
-		border-bottom: 1px solid #2a2a2a;
+		color: var(--km-text-cool-dim);
+		background: var(--km-surface-deep);
+		border-bottom: 1px solid var(--km-line-faint);
 	}
 	.lp-row {
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		padding: 10px 12px;
-		border-bottom: 1px solid #333;
+		border-bottom: 1px solid var(--km-divider-soft);
 		cursor: pointer;
 		user-select: none;
 	}
 	.lp-row:hover {
-		background: rgba(255, 255, 255, 0.06);
+		background: var(--km-tint-05);
 	}
 	.lp-row .material-icons {
 		font-size: 20px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 	}
 	.lp-name {
 		font-size: 14px;
 		font-weight: 500;
-		color: #e5e5e5;
+		color: var(--km-text);
 	}
 	.lp-row.on .material-icons {
-		color: #3b82f6;
+		color: var(--km-primary);
 	}
 	.lp-row.on .lp-name {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.lp-ctl {
 		padding: 8px 14px 12px 44px;
-		background: #181818;
-		border-bottom: 1px solid #333;
+		background: var(--km-surface-deep);
+		border-bottom: 1px solid var(--km-divider-soft);
 		font-size: 12px;
-		color: #ddd;
+		color: var(--km-text-2);
 	}
 	.panel-title {
 		font-size: 0.8em;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		color: #888;
+		color: var(--km-text-faint);
 		margin-bottom: 10px;
 	}
 </style>

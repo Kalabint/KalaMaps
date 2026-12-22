@@ -1217,6 +1217,7 @@
 						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
 							>{/if}
 					</div>
+					<!-- theme-lint: data colour (speed scale) -->
 					<div
 						class="legend-bar"
 						style="background: linear-gradient(to right,
@@ -1252,7 +1253,7 @@
 		align-items: center;
 		padding: 0 16px;
 		gap: 8px;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.sidebar-title {
 		font-weight: 700;
@@ -1264,7 +1265,7 @@
 	.panel-btn {
 		background: none;
 		border: none;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		padding: 8px;
 		display: flex;
 		align-items: center;
@@ -1275,10 +1276,10 @@
 		transition: color 0.15s;
 	}
 	.panel-btn:hover {
-		color: #eee;
+		color: var(--km-text);
 	}
 	.panel-btn.active {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.panel-btn .material-icons {
 		font-size: 24px;
@@ -1300,10 +1301,10 @@
 	.peek {
 		position: sticky;
 		bottom: 0;
-		background: #1e1e1e;
+		background: var(--km-surface-sunk);
 	}
 	.drives-step.ruled {
-		border-top: 1px solid #525252;
+		border-top: 1px solid var(--km-border-field);
 	}
 	.drives,
 	.by-device {
@@ -1337,7 +1338,7 @@
 	}
 	.hint {
 		font-size: 11px;
-		color: #aaa;
+		color: var(--km-text-5);
 		margin-bottom: 8px;
 	}
 
@@ -1346,8 +1347,8 @@
 		width: calc(100% + 2 * var(--drive-bleed));
 		margin-left: calc(-1 * var(--drive-bleed));
 		padding: 8px;
-		background: #4a90e2;
-		color: #fff;
+		background: var(--km-accent);
+		color: var(--km-on-accent);
 		border: none;
 		border-radius: 0;
 		cursor: pointer;
@@ -1357,16 +1358,16 @@
 		transition: background 0.15s;
 	}
 	.load-btn:hover:not(:disabled) {
-		background: #5a9fe8;
+		background: var(--km-accent-hover);
 	}
 	.load-btn:disabled {
-		background: #333;
-		color: #666;
+		background: var(--km-bg);
+		color: var(--km-text-faint-3);
 		cursor: default;
 	}
 
 	.error {
-		color: #ff6b6b;
+		color: var(--km-danger);
 		font-size: 11px;
 		margin-bottom: 8px;
 	}
@@ -1376,11 +1377,11 @@
 		gap: 6px;
 		margin-top: 8px;
 		font-size: 10px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.stat {
 		flex: 1 1 0;
-		background: #2a2a2a;
+		background: var(--km-surface);
 		border-radius: 4px;
 		padding: 3px 2px;
 		text-align: center;
@@ -1391,11 +1392,11 @@
 		display: block;
 		font-size: 13px;
 		font-weight: 700;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.detail-chip .stat-val {
 		font-size: 11px;
-		color: #4a90e2;
+		color: var(--km-accent);
 	}
 
 	.pos-info {
@@ -1406,24 +1407,24 @@
 	}
 	.pos-time {
 		font-size: 11px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.pos-speed {
 		font-size: 20px;
 		font-weight: 700;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.unit {
 		font-size: 11px;
 		font-weight: 400;
-		color: #888;
+		color: var(--km-text-faint);
 	}
 
 	.slider {
 		display: block;
 		width: 100%;
 		margin: 0 0 6px;
-		accent-color: #4a90e2;
+		accent-color: var(--km-accent);
 	}
 
 	.playback-row {
@@ -1433,10 +1434,10 @@
 		margin-bottom: 8px;
 	}
 	.play-btn {
-		background: #2a2a2a;
-		border: 1px solid #444;
+		background: var(--km-surface);
+		border: 1px solid var(--km-border);
 		border-radius: 4px;
-		color: #eee;
+		color: var(--km-text);
 		cursor: pointer;
 		padding: 4px 8px;
 		display: flex;
@@ -1447,12 +1448,13 @@
 		font-size: 20px;
 	}
 	.play-btn:hover {
-		background: #333;
+		background: var(--km-bg);
 	}
 	.play-btn.playing,
 	.play-btn.active {
-		background: #4a90e2;
-		border-color: #4a90e2;
+		background: var(--km-accent);
+		border-color: var(--km-accent);
+		color: var(--km-on-accent-soft);
 	}
 
 	.speed-group {
@@ -1463,13 +1465,13 @@
 	}
 	.speed-label {
 		font-size: 11px;
-		color: #eee;
+		color: var(--km-text);
 		min-width: 32px;
 		text-align: right;
 	}
 	.speed-slider {
 		width: 90px;
-		accent-color: #4a90e2;
+		accent-color: var(--km-accent);
 		cursor: pointer;
 	}
 
@@ -1481,7 +1483,7 @@
 	}
 	.progress-text {
 		font-size: 10px;
-		color: #555;
+		color: var(--km-text-faint-4);
 	}
 
 	.gap-toggle {
@@ -1489,7 +1491,7 @@
 		align-items: center;
 		gap: 6px;
 		font-size: 11px;
-		color: #555;
+		color: var(--km-text-faint-4);
 		cursor: pointer;
 		user-select: none;
 	}
@@ -1508,7 +1510,7 @@
 		display: flex;
 		justify-content: space-between;
 		font-size: 10px;
-		color: #888;
+		color: var(--km-text-faint);
 		margin-top: 1px;
 	}
 

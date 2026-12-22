@@ -422,6 +422,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 
 | Key | Accepts | Default | Meaning |
 |-----|---------|---------|---------|
+| `theme` | `dark`, `auto`, `bright` | `dark` | Interface colours, `auto` following the system; written by the server as `<html data-theme>`, `dark` on pages without a user |
 | `deviceSecondary` | `none`, `uniqueId`, `phone`, `model`, `contact`, `category` | `uniqueId` | Field on the second line of a sidebar device row |
 | `deviceBatteryText` | boolean | `true` | Numeric charge under the battery icon |
 | `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |

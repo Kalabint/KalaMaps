@@ -359,7 +359,7 @@
 
 	.placeholder {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		padding: 0 0.15rem;
 	}
 
@@ -394,13 +394,13 @@
 		cursor: pointer;
 		padding: 0 0.25rem;
 		border-radius: var(--km-r-xs);
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 0.9375rem;
 		line-height: 1;
 	}
 
 	.chip-x:hover {
-		background: rgba(255, 107, 107, 0.15);
+		background: var(--km-wash-red-15);
 		color: var(--km-danger);
 	}
 
@@ -416,7 +416,7 @@
 		border: 1px solid var(--km-border-strong);
 		border-radius: var(--km-r-md);
 		background: var(--km-surface-raised);
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+		box-shadow: 0 8px 24px var(--km-shadow-50);
 		overflow: hidden;
 	}
 
@@ -432,7 +432,7 @@
 	}
 
 	.filter::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.filter:focus {
@@ -474,7 +474,7 @@
 	.pacts button:hover {
 		background: var(--km-cta);
 		border-color: var(--km-cta-hover);
-		color: var(--km-text-strong);
+		color: var(--km-on-accent);
 	}
 
 	/* flex-shrinkable inside the panel's inline max-height: when neither side of the
@@ -529,13 +529,13 @@
 	}
 
 	.tick.plus {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.tick.on {
 		background: var(--km-cta);
 		border-color: var(--km-cta-hover);
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 
 	.oname {
@@ -556,7 +556,7 @@
 		padding: 0 0.3rem;
 		border: 1px solid var(--km-border-strong);
 		border-radius: var(--km-r-xs);
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 0.6875rem;
 	}
 
@@ -564,6 +564,6 @@
 		margin: 0;
 		padding: 0.5rem 0.4rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 </style>

@@ -9,7 +9,7 @@
 		f,
 		text,
 		sub = '',
-		tone = '#3b82f6',
+		tone = 'var(--km-primary)',
 		labelW = 44,
 		valueW = 52,
 		subW = 0
@@ -54,7 +54,7 @@
 	.lab {
 		flex: none;
 		width: var(--lw);
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		white-space: nowrap;
 	}
 	.track {
@@ -64,7 +64,7 @@
 		gap: 5px;
 		min-width: 0;
 		height: 12px;
-		background: #2a2a2a;
+		background: var(--km-surface);
 		overflow: hidden;
 	}
 	.fill {
@@ -73,17 +73,17 @@
 	}
 	.val {
 		flex: none;
-		color: #ddd;
+		color: var(--km-text-2);
 		white-space: nowrap;
 	}
 	.val.none {
 		margin-left: 4px;
-		color: #777;
+		color: var(--km-text-faint-2);
 	}
 	.sub {
 		flex: none;
 		width: var(--sw);
-		color: #777;
+		color: var(--km-text-faint-2);
 		text-align: right;
 		white-space: nowrap;
 	}

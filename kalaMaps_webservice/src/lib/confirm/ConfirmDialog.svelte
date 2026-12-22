@@ -73,26 +73,26 @@
 		width: min(440px, calc(100vw - 32px));
 		box-sizing: border-box;
 		padding: 18px 20px 16px;
-		border: 1px solid #555;
+		border: 1px solid var(--km-border-strong);
 		border-radius: 8px;
-		background: #2a2a2a;
-		color: #eee;
-		box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+		background: var(--km-surface);
+		color: var(--km-text);
+		box-shadow: 0 8px 28px var(--km-shadow-50);
 	}
 	.km-confirm::backdrop {
-		background: rgba(0, 0, 0, 0.55);
+		background: var(--km-backdrop);
 	}
 	h4 {
 		margin: 0 0 8px;
 		font-size: 15px;
 		font-weight: 600;
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	p {
 		margin: 0 0 16px;
 		font-size: 13.5px;
 		line-height: 1.45;
-		color: #ccc;
+		color: var(--km-text-3);
 		white-space: pre-line;
 	}
 	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
@@ -108,14 +108,14 @@
 		font-weight: 600;
 		padding: 7px 14px;
 		border-radius: 6px;
-		border: 1px solid #555;
-		background: #3a3a3a;
-		color: #eee;
+		border: 1px solid var(--km-border-strong);
+		background: var(--km-surface-raised);
+		color: var(--km-text);
 		text-decoration: none;
 	}
 	.links a:hover {
-		border-color: #777;
-		color: #fff;
+		border-color: var(--km-border-loud);
+		color: var(--km-text-strong);
 	}
 	.actions {
 		display: flex;
@@ -128,23 +128,23 @@
 		font-weight: 600;
 		padding: 7px 14px;
 		border-radius: 6px;
-		border: 1px solid #555;
+		border: 1px solid var(--km-border-strong);
 		cursor: pointer;
 	}
 	.cancel {
-		background: #3a3a3a;
-		color: #eee;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
 	}
 	.ok {
 		min-width: 9.5em;
-		background: #4caf50;
-		border-color: #4caf50;
-		color: #fff;
+		background: var(--km-cta);
+		border-color: var(--km-cta);
+		color: var(--km-on-accent);
 		font-variant-numeric: tabular-nums;
 	}
 	.ok.danger {
-		background: #c62828;
-		border-color: #c62828;
+		background: var(--km-danger-fill);
+		border-color: var(--km-danger-fill);
 	}
 	.ok:disabled {
 		opacity: 0.5;

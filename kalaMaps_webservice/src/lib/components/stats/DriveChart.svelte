@@ -70,13 +70,13 @@
 	} = $props();
 
 	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
-		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: '#3b82f6' },
-		{ key: 'rpm', label: 'RPM', unit: 'rpm', color: '#f59e0b' },
-		{ key: 'coolant', label: 'Coolant', unit: '°C', color: '#ef4444' },
-		{ key: 'throttle', label: 'Throttle', unit: '%', color: '#a855f7' },
-		{ key: 'load', label: 'Engine load', unit: '%', color: '#14b8a6' },
-		{ key: 'fuelRate', label: 'Fuel rate', unit: 'L/h', color: '#22c55e' },
-		{ key: 'volts', label: '12 V', unit: 'V', color: '#eab308' }
+		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: 'var(--km-primary)' },
+		{ key: 'rpm', label: 'RPM', unit: 'rpm', color: 'var(--km-series-amber)' },
+		{ key: 'coolant', label: 'Coolant', unit: '°C', color: 'var(--km-series-red)' },
+		{ key: 'throttle', label: 'Throttle', unit: '%', color: 'var(--km-series-purple)' },
+		{ key: 'load', label: 'Engine load', unit: '%', color: 'var(--km-series-teal)' },
+		{ key: 'fuelRate', label: 'Fuel rate', unit: 'L/h', color: 'var(--km-series-green)' },
+		{ key: 'volts', label: '12 V', unit: 'V', color: 'var(--km-series-gold)' }
 	];
 	const ROW_H = 58;
 	const ML = 6;
@@ -241,31 +241,31 @@
 		stroke-width: 1.4;
 	}
 	.base {
-		stroke: #333;
+		stroke: var(--km-bg);
 	}
 	.cursor {
-		stroke: #bbb;
+		stroke: var(--km-text-4);
 		stroke-dasharray: 2 3;
 	}
 	.lab {
-		fill: #9e9e9e;
+		fill: var(--km-text-muted);
 		font-size: 11px;
 	}
 	.val {
-		fill: #fff;
+		fill: var(--km-text-strong);
 		font-weight: 600;
 	}
 	.rng {
-		fill: #777;
+		fill: var(--km-text-faint-2);
 		font-size: 11px;
 		text-anchor: end;
 	}
 	.axis {
-		fill: #777;
+		fill: var(--km-text-faint-2);
 		font-size: 10px;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 </style>

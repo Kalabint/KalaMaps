@@ -38,36 +38,36 @@
 		gap: 14px;
 		padding: 8px 18px;
 		border-radius: 6px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+		box-shadow: 0 2px 10px var(--km-shadow-45);
 		max-width: calc(100vw - 32px);
 		box-sizing: border-box;
 		font-size: 14px;
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 
 	.blocking {
-		background-color: #8f1d1d;
+		background-color: var(--km-banner-blocking);
 	}
 
 	.degraded {
-		background-color: #8a5a0a;
+		background-color: var(--km-banner-degraded);
 	}
 
 	.local {
-		background-color: #444;
+		background-color: var(--km-banner-local);
 	}
 
 	.action {
-		color: #fff;
+		color: var(--km-on-accent);
 		font-weight: 600;
 		text-decoration: none;
-		border: 1px solid rgba(255, 255, 255, 0.7);
+		border: 1px solid var(--km-on-accent-70);
 		border-radius: 4px;
 		padding: 3px 12px;
 		white-space: nowrap;
 	}
 
 	.action:hover {
-		background-color: rgba(255, 255, 255, 0.15);
+		background-color: var(--km-on-accent-15);
 	}
 </style>

@@ -344,7 +344,7 @@
 	}
 	h3 {
 		margin: 0;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11px;
 		font-weight: 600;
 		text-transform: uppercase;
@@ -361,10 +361,10 @@
 		z-index: 1;
 		margin: 0 calc(-1 * var(--drive-bleed, 0px)) 8px;
 		padding: 6px var(--drive-bleed, 0px);
-		background: #1e1e1e;
+		background: var(--km-surface-sunk);
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 </style>

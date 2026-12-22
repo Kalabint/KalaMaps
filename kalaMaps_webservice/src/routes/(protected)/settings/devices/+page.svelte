@@ -648,14 +648,14 @@
 					{/each}
 					{#if data.devices.length > 0 && shown.length === 0}
 						<tr
-							><td colspan={4} style="color:var(--km-text-dim)"
+							><td colspan={4} style="color:var(--km-text-muted)"
 								>No device matches “{query.trim()}”.</td
 							></tr
 						>
 					{/if}
 					{#if data.devices.length === 0}
 						<tr
-							><td colspan={4} style="color:var(--km-text-dim)"
+							><td colspan={4} style="color:var(--km-text-muted)"
 								>No devices yet.
 								{#if data.isAdmin}
 									<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
@@ -672,10 +672,11 @@
 		</div>
 		<div class="legend">
 			<span class="legend-item"
-				><span class="material-icons" style="color:#3fb56a">toggle_on</span>On · up to date</span
+				><span class="material-icons" style="color:var(--km-ok-mid)">toggle_on</span>On · up to date</span
 			>
 			<span class="legend-item"
-				><span class="material-icons" style="color:#e0922f">toggle_on</span>On · catching up</span
+				><span class="material-icons" style="color:var(--km-warn-dot)">toggle_on</span>On · catching
+				up</span
 			>
 			<span class="legend-item"><span class="material-icons">toggle_off</span>Off</span>
 			<span class="legend-item"
@@ -752,7 +753,7 @@
 	}
 	.dev-search .material-icons {
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-search input {
 		flex: 1;
@@ -772,7 +773,7 @@
 		gap: 0.5rem 1.25rem;
 		margin-bottom: 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.bulk-group {
 		display: inline-flex;
@@ -810,7 +811,7 @@
 		margin-left: 0.6rem;
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		white-space: normal;
 	}
 	.dtable tbody td:first-child {
@@ -827,14 +828,14 @@
 		font-size: 11px;
 		line-height: 12px;
 		white-space: nowrap;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
 	/* To the loader's "Fetch positions", with this device chosen. */
 	.dev-load {
 		margin-left: 0.4rem;
 		vertical-align: -3px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		text-decoration: none;
 	}
 	/* The pencil is a button with the look of the link beside it. */
@@ -862,13 +863,13 @@
 		padding: 0.1rem 0.5rem;
 		font-size: 11px;
 		background: transparent;
-		border: 1px solid rgba(255, 107, 107, 0.4);
+		border: 1px solid var(--km-danger-line);
 		border-radius: 4px;
-		color: #e08a8a;
+		color: var(--km-danger-soft);
 		cursor: pointer;
 	}
 	.dev-delete:hover:not(:disabled) {
-		background: rgba(255, 107, 107, 0.12);
+		background: var(--km-danger-wash);
 		color: var(--km-danger);
 	}
 	.dev-delete:disabled {
@@ -905,7 +906,7 @@
 	.deleted-help {
 		margin: 0 0 10px;
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.deleted-list {
 		margin: 0;
@@ -925,10 +926,10 @@
 		border-bottom: none;
 	}
 	.del-when {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.del-state.removing {
-		color: #e0922f;
+		color: var(--km-warn-dot);
 	}
 	.undo-del {
 		margin-left: auto;
@@ -957,7 +958,7 @@
 		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
 	   no native <select> popup (which rendered white-on-white). */
@@ -969,7 +970,7 @@
 		padding: 0.5rem 0.5rem 0.3rem;
 		font-size: 0.78rem;
 		font-weight: 600;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		border-bottom: 1px solid var(--km-border);
 	}
 	.server-row .material-icons {
@@ -1000,7 +1001,7 @@
 		border: 0;
 		border-left: 1px solid var(--km-border);
 		background: var(--km-surface-raised);
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		padding: 0.25rem 0.6rem;
 		font-size: 0.8rem;
 		line-height: 1.2;
@@ -1019,7 +1020,7 @@
 	}
 	.seg-btn.active {
 		background: var(--km-cta);
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 	.seg-btn.off.active {
 		background: var(--km-border-strong);
@@ -1035,12 +1036,12 @@
 	   Off (not opted in) keeps the default grey toggle. A lagging aggregate isn't a
 	   defect — just a freshness glance. */
 	.toggle.behind input:checked + .track {
-		background: #e0922f;
-		border-color: #e0922f;
+		background: var(--km-warn-dot);
+		border-color: var(--km-warn-dot);
 	}
 	.toggle.fresh input:checked + .track {
-		background: #3fb56a;
-		border-color: #3fb56a;
+		background: var(--km-ok-mid);
+		border-color: var(--km-ok-mid);
 	}
 
 	@media (max-width: 1023px) {

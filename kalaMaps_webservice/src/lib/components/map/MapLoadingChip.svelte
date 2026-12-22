@@ -29,9 +29,9 @@
 		gap: 6px;
 		max-width: calc(100% - 20px);
 		padding: 4px 10px;
-		background: rgba(30, 30, 30, 0.85);
+		background: var(--km-glass-soft);
 		border-radius: 4px;
-		color: #ddd;
+		color: var(--km-text-2);
 		font-size: 12px;
 		pointer-events: none;
 	}
@@ -54,8 +54,8 @@
 		display: inline-block;
 		width: 12px;
 		height: 12px;
-		border: 2px solid #555;
-		border-top-color: #4a90e2;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}

@@ -91,14 +91,14 @@
 	}
 	h3 {
 		margin: 0;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11px;
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.6px;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 </style>

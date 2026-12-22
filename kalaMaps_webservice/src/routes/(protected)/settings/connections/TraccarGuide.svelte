@@ -281,7 +281,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.45rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.steps li.now,
 	.steps li.done {
@@ -300,10 +300,10 @@
 	.steps li.now .n {
 		background: var(--km-accent);
 		border-color: transparent;
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 	.steps li.done .n {
-		background: rgba(76, 175, 80, 0.3);
+		background: var(--km-wash-green-30);
 		border-color: transparent;
 	}
 	form {

@@ -116,11 +116,14 @@
 <style>
 	.flow {
 		--ok: var(--km-cta);
-		--warn: #f0a020;
+		--warn: var(--km-warn-pipe);
 		--off: var(--km-danger);
-		background: linear-gradient(180deg, var(--km-surface-raised) -60%, var(--km-surface) 55%);
+		background: linear-gradient(180deg, var(--km-card-top) -60%, var(--km-surface) 55%);
 		border: 1px solid var(--km-border);
 		border-radius: var(--km-r-md);
+		box-shadow:
+			0 1px 2px var(--km-card-shadow),
+			0 4px 14px var(--km-card-shadow-wide);
 		overflow: hidden;
 	}
 	/* One set of row tracks for all stations (subgrid): rail, title, internal name, the
@@ -147,7 +150,7 @@
 		--c: var(--off);
 	}
 	.st.current {
-		background: linear-gradient(180deg, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.03));
+		background: linear-gradient(180deg, var(--km-wash-blue-15), var(--km-wash-blue-03));
 		box-shadow: inset 0 2px 0 var(--km-accent);
 	}
 
@@ -161,7 +164,7 @@
 	.pipe {
 		--p: var(--ok);
 		flex: 1 1 auto;
-		height: 2px;
+		height: var(--flow-line);
 		position: relative;
 		background: var(--p);
 	}
@@ -179,7 +182,8 @@
 		background: none;
 	}
 	.pipe.flowing:not(.off):not(.none) {
-		background: linear-gradient(90deg, var(--p) 0 40%, #fff 50%, var(--p) 60% 100%) 0 0 / 300% 100%;
+		background: linear-gradient(90deg, var(--p) 0 40%, var(--km-on-accent) 50%, var(--p) 60% 100%) 0
+			0 / 300% 100%;
 		animation: flow-run 1.8s linear infinite;
 	}
 	.pipe .material-icons {
@@ -198,13 +202,14 @@
 		display: grid;
 		place-items: center;
 		border-radius: 50%;
-		background: var(--km-surface-sunk);
+		/* filled in the state's colour in bright, a ring around the panel in dark */
+		background: light-dark(var(--c), var(--km-surface-sunk));
 		border: 2px solid var(--c);
 		box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 16%, transparent);
 	}
 	.mark .material-icons {
 		font-size: 16px;
-		color: var(--c);
+		color: light-dark(var(--km-on-accent), var(--c));
 	}
 	.st.busy .mark .material-icons {
 		animation: flow-pulse 1.2s ease-in-out infinite;
@@ -243,7 +248,7 @@
 	.int {
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		overflow-wrap: anywhere;
 	}
 	h5 + .int {
@@ -297,10 +302,11 @@
 		flex-wrap: wrap;
 		gap: 4px 22px;
 		padding: 9px 16px;
+		background: var(--km-card-foot);
 		border-top: 1px solid var(--km-divider);
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	@keyframes flow-run {
@@ -349,7 +355,7 @@
 			height: auto;
 		}
 		.pipe {
-			width: 2px;
+			width: var(--flow-line);
 			height: auto;
 			min-height: 12px;
 		}

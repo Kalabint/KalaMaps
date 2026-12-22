@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssColour, themeVersion } from '$lib/theme';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
@@ -788,7 +789,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail);
+		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail, $themeVersion);
 		drawChart();
 	}
 
@@ -852,6 +853,15 @@
 		}
 	});
 
+	/** Canvas colours, read once per mode: a probe per call is too dear for a draw. */
+	const colours = new Map<string, string>();
+	function colour(name: string): string {
+		let c = colours.get(name);
+		if (!c) colours.set(name, (c = cssColour(name, chartWrap ?? undefined)));
+		return c;
+	}
+	$: if ($themeVersion !== undefined) colours.clear();
+
 	function drawChart() {
 		// Fold only. Speed goes through FlyByPanel above.
 		if (!chartCanvas || !chartWrap || !stats || stats.mode !== 'fold' || !route) return;
@@ -873,7 +883,7 @@
 		const plotW = Math.max(10, cssW - mL - mR);
 		const plotH = cssH - mT - mB;
 
-		ctx.fillStyle = '#1e1e1e';
+		ctx.fillStyle = colour('--km-surface-sunk');
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		const routeKm = statsKm || route.distanceKm;
@@ -896,8 +906,8 @@
 		const y = scaleLinear()
 			.domain([0, yMax])
 			.range([mT + plotH, mT]);
-		ctx.fillStyle = '#9e9e9e';
-		ctx.strokeStyle = '#9e9e9e';
+		ctx.fillStyle = colour('--km-text-muted');
+		ctx.strokeStyle = colour('--km-text-muted');
 		ctx.lineWidth = 1;
 		ctx.font = '10px sans-serif';
 
@@ -948,8 +958,8 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			for (const [w, c] of [
-				[4, 'rgba(0,0,0,0.7)'],
-				[2, '#fff']
+				[4, colour('--km-chart-halo')],
+				[2, colour('--km-text-strong')]
 			] as const) {
 				ctx.lineWidth = w;
 				ctx.strokeStyle = c;
@@ -969,7 +979,7 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			const ny = y(foldAt(clockMs, kind));
-			ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.lineWidth = 1;
 			ctx.setLineDash([4, 4]);
 			ctx.beginPath();
@@ -978,8 +988,8 @@
 			ctx.stroke();
 			ctx.setLineDash([]);
 			const nx = x(Math.min(toPolyKm($fly.positionKm), routeKm));
-			ctx.fillStyle = '#fff';
-			ctx.strokeStyle = '#000';
+			ctx.fillStyle = colour('--km-text-strong');
+			ctx.strokeStyle = colour('--km-chart-own-halo');
 			ctx.lineWidth = 2;
 			ctx.beginPath();
 			ctx.arc(nx, ny, 5, 0, Math.PI * 2);
@@ -989,7 +999,7 @@
 			const d = new Date(clockMs);
 			const label = `now ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 			ctx.font = '10px sans-serif';
-			ctx.fillStyle = '#fff';
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.textAlign = 'right';
 			ctx.textBaseline = ny - mT < 14 ? 'top' : 'bottom';
 			ctx.fillText(label, mL + plotW - 4, ny + (ny - mT < 14 ? 3 : -3));
@@ -998,7 +1008,7 @@
 		// Hover guide: vertical line + km label at the hovered distance.
 		if (hoverKm !== null) {
 			const gx = x(Math.min(hoverKm, routeKm));
-			ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.beginPath();
 			ctx.moveTo(gx, mT);
 			ctx.lineTo(gx, mT + plotH);
@@ -1012,7 +1022,7 @@
 				ctx.stroke();
 				ctx.setLineDash([]);
 			}
-			ctx.fillStyle = '#fff';
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
 			ctx.textBaseline = 'top';
@@ -1400,7 +1410,7 @@
 	}
 	.dock-source {
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 		white-space: nowrap;
 	}
 	.dock-status {
@@ -1427,24 +1437,24 @@
 	.btn {
 		flex: 1;
 		padding: 4px 0;
-		background: #2a2a2a;
-		color: #ccc;
-		border: 1px solid #444;
+		background: var(--km-surface);
+		color: var(--km-text-3);
+		border: 1px solid var(--km-border);
 		border-radius: 4px;
 		cursor: pointer;
 		font-size: 12px;
 		transition: background 0.15s;
 	}
 	.btn.active {
-		background: #4a90e2;
-		color: #fff;
-		border-color: #4a90e2;
+		background: var(--km-accent);
+		color: var(--km-on-accent);
+		border-color: var(--km-accent);
 	}
 	.btn:hover:not(.active):not(:disabled) {
-		background: #333;
+		background: var(--km-bg);
 	}
 	.btn:disabled {
-		color: #666;
+		color: var(--km-text-faint-3);
 		cursor: default;
 	}
 
@@ -1456,15 +1466,15 @@
 	.fold-tip {
 		position: absolute;
 		pointer-events: none;
-		background: rgba(8, 8, 10, 0.94);
-		border: 1px solid #3a3a3a;
+		background: var(--km-glass-tip);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 4px;
 		padding: 4px 8px;
 		font-size: 11.5px;
 		white-space: nowrap;
 	}
 	.fold-tip .k {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.chart-canvas {
 		display: block;
@@ -1472,7 +1482,7 @@
 		width: 100%;
 		height: 100%;
 		border-radius: 4px;
-		background: #1e1e1e;
+		background: var(--km-surface-sunk);
 	}
 
 	/* ── Status ── */
@@ -1481,14 +1491,14 @@
 		align-items: center;
 		gap: 8px;
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.spinner {
 		display: inline-block;
 		width: 12px;
 		height: 12px;
-		border: 2px solid #555;
-		border-top-color: #4a90e2;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -1502,27 +1512,27 @@
 		flex: 1 1 auto;
 		height: 6px;
 		min-width: 120px;
-		background: #2a2a2a;
+		background: var(--km-surface);
 		border-radius: 3px;
 		overflow: hidden;
 	}
 	.bar-fill {
 		height: 100%;
-		background: #4a90e2;
+		background: var(--km-accent);
 		transition: width 0.2s;
 	}
 	.status-ok {
 		display: flex;
 		justify-content: space-between;
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.muted {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 
 	.status-error {
 		font-size: 12px;
-		color: #f87171;
+		color: var(--km-danger);
 	}
 </style>

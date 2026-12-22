@@ -227,7 +227,7 @@
 	.unit {
 		min-width: 1.2em;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.switches {
 		display: flex;

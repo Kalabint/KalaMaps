@@ -51,7 +51,7 @@
 	}
 	.cf-label {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.cf-row {
 		display: flex;

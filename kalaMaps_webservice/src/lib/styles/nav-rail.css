@@ -7,7 +7,7 @@
 	display: flex;
 	align-items: center;
 	padding: 0 12px;
-	border-bottom: 1px solid var(--km-divider, #374151);
+	border-bottom: 1px solid var(--km-divider);
 	gap: 4px;
 }
 .sb-head .ibtn {
@@ -17,15 +17,15 @@
 	width: 36px;
 	height: 36px;
 	border-radius: var(--km-r-sm, 4px);
-	color: var(--km-text, #eee);
+	color: var(--km-text);
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	text-decoration: none;
 }
 .sb-head .ibtn:hover {
-	background: var(--km-surface-raised, #3a3a3a);
-	color: var(--km-text-strong, #fff);
+	background: var(--km-surface-raised);
+	color: var(--km-text-strong);
 }
 .sb-head .ibtn .material-icons {
 	font-size: 22px;
@@ -34,7 +34,7 @@
 	flex: 1;
 	font-size: 17px;
 	font-weight: 600;
-	color: var(--km-text-strong, #fff);
+	color: var(--km-text-strong);
 	padding-left: 4px;
 }
 .sb-list {
@@ -43,7 +43,7 @@
 	padding: 8px 8px 16px;
 }
 .sb-group + .sb-group {
-	border-top: 1px solid var(--km-divider-soft, #333);
+	border-top: 1px solid var(--km-divider-soft);
 	padding-top: 8px;
 	margin-top: 8px;
 }
@@ -55,19 +55,19 @@
 	font-weight: 700;
 	letter-spacing: 1.1px;
 	text-transform: uppercase;
-	color: var(--km-text-dim, #999);
+	color: var(--km-text-muted);
 	padding: 8px 12px 6px;
 }
 .sb-grouplabel .material-icons {
 	font-size: 13px;
-	color: var(--km-text-dim, #999);
+	color: var(--km-text-muted);
 }
 .nav-item {
 	display: flex;
 	align-items: center;
 	gap: 14px;
 	padding: 10px 12px;
-	color: var(--km-text, #eee);
+	color: var(--km-text);
 	text-decoration: none;
 	cursor: pointer;
 	border-radius: var(--km-r-sm, 4px);
@@ -80,21 +80,21 @@
 	margin-top: 1px;
 }
 .nav-item:hover {
-	background: var(--km-surface-raised, #3a3a3a);
-	color: var(--km-text-strong, #fff);
+	background: var(--km-surface-raised);
+	color: var(--km-text-strong);
 }
 .nav-item.active {
-	background: var(--km-surface-raised, #3a3a3a);
-	color: var(--km-text-strong, #fff);
+	background: var(--km-surface-raised);
+	color: var(--km-text-strong);
 	font-weight: 500;
 }
 .nav-item .material-icons {
 	font-size: 20px;
-	color: var(--km-text-muted, #9e9e9e);
+	color: var(--km-text-muted);
 	flex-shrink: 0;
 }
 .nav-item.active .material-icons {
-	color: var(--km-accent, #3b82f6);
+	color: var(--km-primary);
 }
 .nav-item .label {
 	flex: 1;
@@ -109,12 +109,12 @@
 	border-radius: 10px;
 }
 .nav-item .badge.run {
-	color: #7fb4ff;
-	background: rgba(59, 130, 246, 0.16);
+	color: var(--km-focus);
+	background: var(--km-wash-blue-15);
 }
 .nav-item .badge.dead {
-	color: var(--km-danger, #ff6b6b);
-	background: rgba(255, 107, 107, 0.14);
+	color: var(--km-danger);
+	background: var(--km-wash-red-15);
 }
 .nav-item .navdot {
 	width: 20px;
@@ -129,17 +129,17 @@
 	border-radius: 50%;
 }
 .sdot.alive {
-	background: #4cc46a;
+	background: var(--km-ok-dot);
 }
 .sdot.behind {
-	background: #e0922f;
+	background: var(--km-warn-dot);
 }
 .sdot.dead {
-	background: var(--km-danger, #ff6b6b);
+	background: var(--km-danger);
 }
 .sdot.unknown {
-	background: var(--km-text-dim, #999);
+	background: var(--km-text-muted);
 }
 .nav-item.active .navdot .sdot {
-	box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+	box-shadow: 0 0 0 3px var(--km-tint-05);
 }

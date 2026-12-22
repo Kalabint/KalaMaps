@@ -417,7 +417,7 @@
 		max-width: 100%;
 		padding: 6px;
 		border-radius: var(--km-r-sm);
-		background: #fff;
+		background: var(--km-paper);
 		box-sizing: border-box;
 	}
 	.qr :global(svg) {
@@ -427,7 +427,7 @@
 	}
 	figcaption {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.values {
 		flex: 1 1 auto;

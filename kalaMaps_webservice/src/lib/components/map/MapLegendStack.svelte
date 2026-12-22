@@ -52,9 +52,9 @@
 	}
 	.map-legend {
 		padding: 4px 8px 5px;
-		background: rgba(30, 30, 30, 0.85);
+		background: var(--km-glass-soft);
 		border-radius: 4px;
-		color: #ddd;
+		color: var(--km-text-2);
 	}
 	.lg-title {
 		display: flex;
@@ -66,14 +66,14 @@
 	}
 	.lg-title .material-icons {
 		font-size: 13px;
-		color: #3b82f6;
+		color: var(--km-primary);
 	}
 	.lg-measure {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		font-size: 10px;
-		color: #999;
+		color: var(--km-text-muted);
 	}
 	.lg-bar {
 		height: 8px;
@@ -85,7 +85,7 @@
 		justify-content: space-between;
 		font-size: 10px;
 		line-height: 12px;
-		color: #888;
+		color: var(--km-text-faint);
 		margin-top: 1px;
 	}
 </style>

@@ -108,19 +108,19 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		color: #ddd;
+		color: var(--km-text-2);
 		font-size: 12px;
 	}
 	.status-row {
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.status-row.idle {
 		visibility: hidden;
 	}
 	.fhint {
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.lh {
 		display: flex;
@@ -128,10 +128,10 @@
 		gap: 6px;
 		padding-top: 10px;
 		margin-top: 8px;
-		border-top: 1px solid #525252;
+		border-top: 1px solid var(--km-border-field);
 	}
 	.lh-title {
-		color: #999;
+		color: var(--km-text-muted);
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
@@ -143,7 +143,7 @@
 		gap: 8px;
 	}
 	b {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 		text-align: right;
 		font-variant-numeric: tabular-nums;
@@ -156,25 +156,25 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.zt-h {
-		color: #999;
+		color: var(--km-text-muted);
 		font-size: 11px;
 	}
 	.zt-z {
-		color: #999;
+		color: var(--km-text-muted);
 		text-align: right;
 	}
 	.zt-z.cur {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 	}
 	.zt input {
 		width: 100%;
 		min-width: 0;
 		padding: 1px 4px;
-		background: #1f1f1f;
-		border: 1px solid #525252;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border-field);
 		border-radius: 3px;
-		color: #fff;
+		color: var(--km-text-strong);
 		font-size: 12px;
 	}
 	.lh-actions {
@@ -186,14 +186,14 @@
 		flex: 1 1 0;
 		padding: 4px 6px;
 		background: transparent;
-		border: 1px solid #737373;
+		border: 1px solid var(--km-border-loud);
 		border-radius: 4px;
-		color: #fff;
+		color: var(--km-text-strong);
 		font-size: 12px;
 		cursor: pointer;
 	}
 	.lh-stat {
-		color: #aaa;
+		color: var(--km-text-5);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 		overflow: hidden;

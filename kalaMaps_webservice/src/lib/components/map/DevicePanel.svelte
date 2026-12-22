@@ -239,7 +239,7 @@
 
 {#if showRange}<TrackRange bind:t_start bind:t_end />{/if}
 <div
-	class="device-panel w-full h-full flex flex-col bg-neutral-800 shadow-sm"
+	class="device-panel w-full h-full flex flex-col bg-[color:var(--km-surface)] shadow-sm"
 	class:step={open !== undefined}
 >
 	{#if open !== undefined}
@@ -257,9 +257,11 @@
 	{/if}
 	<div class="relative" hidden={open === false}>
 		<div
-			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[#374151] to-transparent"
+			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[color:var(--km-divider)] to-transparent"
 		></div>
-		<div class="device-controls search-row bg-[#1e1e1e] border-b border-[#2a2a2a]">
+		<div
+			class="device-controls search-row bg-[color:var(--km-surface-sunk)] border-b border-[color:var(--km-line-faint)]"
+		>
 			<input
 				type="checkbox"
 				class="form-checkbox h-5 w-5 shrink-0 rounded"
@@ -321,7 +323,7 @@
 					<div class="px-3 py-2 flex items-start gap-3">
 						<input
 							type="checkbox"
-							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 text-primary-600 rounded border-neutral-300 focus:ring-primary-500"
+							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-2)] focus:ring-primary-500"
 							checked={selected}
 							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
@@ -329,7 +331,9 @@
 							disabled={device.disabled}
 						/>
 						<div class="min-w-0 flex-1">
-							<div class="device-name text-sm font-medium text-white truncate">
+							<div
+								class="device-name text-sm font-medium text-[color:var(--km-text-strong)] truncate"
+							>
 								<span class="color-dot" style:background={deviceCss(getDeviceRef(device))}></span>
 								{device.name ?? `Device ${deviceId}`}
 							</div>
@@ -413,7 +417,7 @@
 						{/if}
 					</div>
 				</button>
-				<div class="divider h-px bg-neutral-700"></div>
+				<div class="divider h-px bg-[color:var(--km-surface-strong)]"></div>
 			{/each}
 		{:else}
 			{#if devices.length === 0 && Object.keys($page.data.serverNames ?? {}).length === 0}
@@ -430,7 +434,9 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="p-4 text-center text-neutral-500 italic">No devices available.</div>
+				<div class="p-4 text-center text-[color:var(--km-text-faint-2)] italic">
+					No devices available.
+				</div>
 			{/if}
 		{/each}
 	</div>
@@ -440,13 +446,13 @@
 	.first-run {
 		padding: 1.25rem 1rem;
 		text-align: center;
-		color: #d4d4d4;
+		color: var(--km-text-2);
 	}
 	.first-run p {
 		margin: 0 0 0.75rem;
 	}
 	.first-run .who {
-		color: #a3a3a3;
+		color: var(--km-text-muted);
 		font-size: 0.875rem;
 	}
 	.first-run .actions {
@@ -459,8 +465,8 @@
 		display: inline-block;
 		padding: 0.45rem 0.9rem;
 		border-radius: 6px;
-		background: rgba(70, 120, 220, 0.9);
-		color: #fff;
+		background: var(--km-wash-cta-90);
+		color: var(--km-on-accent);
 		text-decoration: none;
 		font-size: 0.875rem;
 	}
@@ -480,7 +486,7 @@
 	.no-match {
 		padding: 10px 12px;
 		font-size: 12px;
-		color: #888;
+		color: var(--km-text-faint);
 	}
 	.search-row {
 		display: flex;
@@ -491,7 +497,7 @@
 	}
 	.search-row > .material-icons {
 		font-size: 18px;
-		color: #888;
+		color: var(--km-text-faint);
 	}
 	.search-row input[type='search'] {
 		flex: 1 1 auto;
@@ -499,7 +505,7 @@
 		padding: 4px 6px;
 		background: transparent;
 		border: none;
-		color: #fff;
+		color: var(--km-text-strong);
 		font-size: 13px;
 		outline: none;
 	}
@@ -535,25 +541,25 @@
 	}
 
 	.device-item:not(.selected):not(.followed):hover > div:first-child {
-		background-color: rgba(255, 255, 255, 0.1);
+		background-color: var(--km-tint-10);
 	}
 
 	/* Selected items */
 	.device-item.selected {
-		background-color: #1e1e1e;
+		background-color: var(--km-surface-sunk);
 	}
 
 	.device-item.selected:hover:not(:disabled) {
-		background-color: #3a3a3a !important;
+		background-color: var(--km-surface-raised) !important;
 	}
 
 	/* Followed items */
 	.device-item.followed {
-		background-color: #3a3a3a;
+		background-color: var(--km-surface-raised);
 	}
 
 	.device-item.followed:hover:not(:disabled) {
-		background-color: #4a4a4a !important;
+		background-color: var(--km-surface-strong) !important;
 	}
 
 	/* km_devices.disabled = the loader is not covering this device, so there is nothing of
@@ -576,9 +582,9 @@
 		font-weight: 600;
 		letter-spacing: 0.4px;
 		text-transform: uppercase;
-		color: #9ca3af;
-		background-color: #161616;
-		border-bottom: 1px solid #2a2a2a;
+		color: var(--km-text-cool-dim);
+		background-color: var(--km-surface-deep);
+		border-bottom: 1px solid var(--km-line-faint);
 	}
 
 	.show-disabled {
@@ -588,26 +594,26 @@
 		gap: 8px;
 		padding: 6px 12px;
 		font-size: 12px;
-		color: #9ca3af;
-		background-color: #161616;
-		border-bottom: 1px solid #2a2a2a;
+		color: var(--km-text-cool-dim);
+		background-color: var(--km-surface-deep);
+		border-bottom: 1px solid var(--km-line-faint);
 		cursor: pointer;
 		user-select: none;
 	}
 
 	.show-disabled input {
-		accent-color: #2563eb;
+		accent-color: var(--km-primary-strong);
 	}
 
 	/* Scrollbar: the shared .km-scroll class in app.css (on the element). */
 
 	/* Base text colours */
 	.device-name {
-		color: #f5f5f5; /* near white */
+		color: var(--km-text-strong); /* near white */
 	}
 
 	.device-meta {
-		color: #d1d5db; /* light grey */
+		color: var(--km-text-cool); /* light grey */
 	}
 
 	/* Status reading. Proportional now, not monospaced: the old fixed-width font was
@@ -620,13 +626,13 @@
 
 	/* Traccar's own status palette (getStatusColor): success / error / neutral. */
 	.status.online {
-		color: #4ade80; /* green-400 */
+		color: var(--km-ok-up); /* green-400 */
 	}
 	.status.offline {
-		color: #f87171; /* red-400 */
+		color: var(--km-danger); /* red-400 */
 	}
 	.status.unknown {
-		color: #9ca3af; /* neutral-400 — status unknown, or no timestamp to judge */
+		color: var(--km-text-cool-dim); /* neutral-400 — status unknown, or no timestamp to judge */
 	}
 
 	/* Power column: glyph over the reading, centred on the two text lines. ONE width
@@ -667,43 +673,43 @@
 	}
 
 	.power.ok {
-		color: #4ade80;
+		color: var(--km-ok-up);
 	}
 	.power.warn {
-		color: #fbbf24;
+		color: var(--km-amber);
 	}
 	.power.low {
-		color: #f87171;
+		color: var(--km-danger);
 	}
 
 	/* The charging bolt sits ON the fill, so it needs the row background's contrast. */
 	.power .bolt {
-		fill: #1e1e1e;
-		stroke: #1e1e1e;
+		fill: var(--km-surface-sunk);
+		stroke: var(--km-surface-sunk);
 		stroke-width: 0.6;
 	}
 
 	/* Adjust colours when a name is followed (darker background) */
 	.device-item.followed .device-name {
-		color: #ffffff;
+		color: var(--km-text-strong);
 	}
 
 	.device-item.followed .device-meta {
-		color: #e5e7eb;
+		color: var(--km-series-light);
 	}
 
 	/* Text color overrides for selected dark background */
 	.device-item.selected .device-name {
-		color: #f9fafb; /* neutral-100 */
+		color: var(--km-text-strong); /* neutral-100 */
 	}
 
 	.device-item.selected .device-meta {
-		color: #d1d5db; /* neutral-300 */
+		color: var(--km-text-cool); /* neutral-300 */
 	}
 
 	.device-controls {
 		position: relative;
-		background-color: #1e1e1e;
-		border-bottom: 1px solid #2a2a2a;
+		background-color: var(--km-surface-sunk);
+		border-bottom: 1px solid var(--km-line-faint);
 	}
 </style>

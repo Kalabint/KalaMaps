@@ -29,6 +29,7 @@
 		type Corridor,
 		type Section
 	} from '$lib/components/stats/flyby';
+	import { cssColour, themeVersion } from '$lib/theme';
 	import { tipLeft } from '$lib/components/stats/routeChart';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 	import { wheelPixels } from '$lib/utils/wheel';
@@ -122,6 +123,15 @@
 		return Math.abs(g[lo].km - km) <= Math.abs(g[hi].km - km) ? g[lo].kmh : g[hi].kmh;
 	}
 
+	/** Canvas colours, read once per mode: a probe per call is too dear for a draw. */
+	const colours = new Map<string, string>();
+	function colour(name: string): string {
+		let c = colours.get(name);
+		if (!c) colours.set(name, (c = cssColour(name, wrap ?? undefined)));
+		return c;
+	}
+	$: if ($themeVersion !== undefined) colours.clear();
+
 	// A mode change lands on its window instead of easing in from the previous one.
 	$: if (mode) settled = false;
 
@@ -196,7 +206,7 @@
 		const X = (km: number) => px + ((km - km0) / span) * pw;
 		const Y = (v: number) => py + ph * (1 - v / topKmh);
 
-		ctx.fillStyle = '#1e1e1e';
+		ctx.fillStyle = colour('--km-surface-sunk');
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		if (strip) {
@@ -238,7 +248,7 @@
 		const hasCursor = positionKm != null;
 		const nx = Math.max(px, Math.min(px + pw, X(shownKm)));
 		if (hasCursor) {
-			ctx.fillStyle = 'rgba(10,10,12,0.42)';
+			ctx.fillStyle = colour('--km-chart-shade');
 			ctx.fillRect(px, py, nx - px, ph);
 		}
 
@@ -251,23 +261,27 @@
 			const x0 = Math.max(px, X(s.km0));
 			const x1 = Math.min(px + pw, X(s.km1));
 			const cur = here != null && s.c0 === here.c0;
-			ctx!.fillStyle = cur ? 'rgba(74,144,226,0.30)' : 'rgba(120,130,145,0.16)';
+			ctx!.fillStyle = cur ? colour('--km-chart-section') : colour('--km-chart-section-rest');
 			ctx!.fillRect(x0, bandY, x1 - x0, BAND_H);
 			if (cur) {
 				// Progress through the section, not through its visible part: a long
 				// section is clipped by the window and the two differ.
 				const frac = Math.max(0, Math.min(1, (shownKm - s.km0) / Math.max(s.km1 - s.km0, 1e-6)));
-				ctx!.fillStyle = 'rgba(74,144,226,0.55)';
+				ctx!.fillStyle = colour('--km-chart-section-done');
 				ctx!.fillRect(x0, bandY + BAND_H - 3, (x1 - x0) * frac, 3);
 			}
-			ctx!.strokeStyle = cur ? 'rgba(74,144,226,0.9)' : 'rgba(120,130,145,0.35)';
+			ctx!.strokeStyle = cur
+				? colour('--km-chart-section-line')
+				: colour('--km-chart-section-rest-line');
 			ctx!.lineWidth = 1;
 			ctx!.strokeRect(x0 + 0.5, bandY + 0.5, x1 - x0 - 1, BAND_H - 1);
 			// "mid 50" needed explaining; the speed is the corridor's history for this
 			// stretch, not anything the device did.
 			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · usually ${s.vmax} km/h`;
 			ctx!.font = cur ? '600 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
-			ctx!.fillStyle = cur ? '#cfe3fb' : '#8a93a1';
+			ctx!.fillStyle = cur
+				? colour('--km-chart-section-label')
+				: colour('--km-chart-section-rest-label');
 			ctx!.textAlign = 'center';
 			ctx!.textBaseline = 'middle';
 			if (x1 - x0 > ctx!.measureText(label).width + 14)
@@ -279,7 +293,7 @@
 		for (const s of sections) {
 			for (const k of [s.km0, s.km1]) {
 				if (k <= km0 || k >= km1) continue;
-				ctx.strokeStyle = 'rgba(240,166,64,0.55)';
+				ctx.strokeStyle = colour('--km-chart-split');
 				ctx.lineWidth = 1;
 				ctx.setLineDash([4, 4]);
 				ctx.beginPath();
@@ -287,7 +301,7 @@
 				ctx.lineTo(X(k), py + ph);
 				ctx.stroke();
 				ctx.setLineDash([]);
-				ctx.fillStyle = 'rgba(240,166,64,0.9)';
+				ctx.fillStyle = colour('--km-chart-split-label');
 				ctx.textAlign = 'left';
 				ctx.textBaseline = 'top';
 				ctx.fillText(`${k.toFixed(1)} km`, X(k) + 4, py + 3);
@@ -296,9 +310,9 @@
 
 		// The corridor's p10 / p90 (faint) and p50, broken where there is no history.
 		const spines: [Float32Array, string, number, number[]][] = [
-			[corridor.stats.p10, 'rgba(127,212,232,0.3)', 1, [2, 4]],
-			[corridor.stats.p90, 'rgba(127,212,232,0.3)', 1, [2, 4]],
-			[corridor.stats.p50, 'rgba(127,212,232,0.75)', 1.3, [4, 3]]
+			[corridor.stats.p10, colour('--km-chart-spine-faint'), 1, [2, 4]],
+			[corridor.stats.p90, colour('--km-chart-spine-faint'), 1, [2, 4]],
+			[corridor.stats.p50, colour('--km-chart-spine'), 1.3, [4, 3]]
 		];
 		for (const [q, style, width, dash] of spines) {
 			ctx.strokeStyle = style;
@@ -323,7 +337,7 @@
 
 		// The holes in the spine, filled from gapSpeed where it has a value.
 		if (gapSpeed.length) {
-			ctx.strokeStyle = 'rgba(240,161,58,0.8)';
+			ctx.strokeStyle = colour('--km-chart-gap');
 			ctx.beginPath();
 			let on = false;
 			for (let c = colOf(km0), c1 = colOf(km1); c <= c1; c++) {
@@ -343,7 +357,7 @@
 		ctx.setLineDash([]);
 
 		if (predictionFromKm != null && predictionFromKm > km0 && predictionFromKm < km1) {
-			ctx.strokeStyle = 'rgba(240,166,64,0.75)';
+			ctx.strokeStyle = colour('--km-chart-predicted');
 			ctx.lineWidth = 1.2;
 			ctx.setLineDash([2, 4]);
 			ctx.beginPath();
@@ -360,14 +374,14 @@
 			const left = X(predictionFromKm) + 4;
 			const tx = left + tw > px + pw ? X(predictionFromKm) - 4 - tw : left;
 			const ty = py + ph - 6;
-			ctx.fillStyle = 'rgba(20,20,20,0.72)';
+			ctx.fillStyle = colour('--km-chart-plate');
 			ctx.fillRect(tx - 3, ty - 11, tw + 6, 14);
-			ctx.fillStyle = 'rgba(240,166,64,0.95)';
+			ctx.fillStyle = colour('--km-chart-predicted-label');
 			ctx.textAlign = 'left';
 			ctx.fillText(text, tx, ty);
 		}
 
-		ctx.strokeStyle = '#fff';
+		ctx.strokeStyle = colour('--km-text-strong');
 		ctx.lineWidth = 2;
 		ctx.beginPath();
 		let drawn = false;
@@ -389,11 +403,11 @@
 		// cannot hide it, a label.
 		const g = ctx;
 		const speedDot = (km: number, kmh: number) => {
-			g.fillStyle = '#fff';
+			g.fillStyle = colour('--km-text-strong');
 			g.beginPath();
 			g.arc(X(km), Y(kmh), 4.5, 0, Math.PI * 2);
 			g.fill();
-			g.strokeStyle = 'rgba(0,0,0,.8)';
+			g.strokeStyle = colour('--km-chart-halo');
 			g.lineWidth = 1.2;
 			g.stroke();
 			const label = `${Math.round(kmh)} km/h`;
@@ -401,9 +415,9 @@
 			const lw = g.measureText(label).width + 8;
 			const lx = X(km) + 8 + lw > px + pw ? X(km) - 8 - lw : X(km) + 8;
 			const ly = Math.max(py, Math.min(py + ph - 16, Y(kmh) - 8));
-			g.fillStyle = 'rgba(20,20,20,0.8)';
+			g.fillStyle = colour('--km-chart-plate');
 			g.fillRect(lx, ly, lw, 16);
-			g.fillStyle = '#fff';
+			g.fillStyle = colour('--km-text-strong');
 			g.textAlign = 'left';
 			g.textBaseline = 'middle';
 			g.fillText(label, lx + 4, ly + 8);
@@ -412,7 +426,7 @@
 		if (hasCursor) {
 			speedDot(shownKm, shownKmh);
 
-			ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.lineWidth = 1;
 			ctx.beginPath();
 			ctx.moveTo(nx, py);
@@ -421,28 +435,32 @@
 		}
 
 		if (hoverKm != null && hoverKm > km0 && hoverKm < km1) {
-			ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+			ctx.strokeStyle = colour('--km-chart-guide-35');
 			ctx.setLineDash([2, 3]);
 			ctx.beginPath();
 			ctx.moveTo(X(hoverKm), py);
 			ctx.lineTo(X(hoverKm), py + ph);
 			ctx.stroke();
 			// Two horizontal guides: the cursor's bucket (brighter) and the white line's value.
-			const guide = (v: number, a: number) => {
-				ctx!.strokeStyle = `rgba(255,255,255,${a})`;
+			const guide = (v: number, stroke: string) => {
+				ctx!.strokeStyle = stroke;
 				ctx!.beginPath();
 				ctx!.moveTo(px, Y(v));
 				ctx!.lineTo(px + pw, Y(v));
 				ctx!.stroke();
 			};
-			if (hoverKmh != null) guide(hoverKmh, 0.25);
-			if (hoverV != null) guide(hoverBucket ? (hoverBucket.lo + hoverBucket.hi) / 2 : hoverV, 0.6);
+			if (hoverKmh != null) guide(hoverKmh, colour('--km-chart-guide-25'));
+			if (hoverV != null)
+				guide(
+					hoverBucket ? (hoverBucket.lo + hoverBucket.hi) / 2 : hoverV,
+					colour('--km-chart-guide-60')
+				);
 			ctx.setLineDash([]);
 			if (hoverKmh != null) speedDot(hoverKm, hoverKmh);
 		}
 
-		ctx.strokeStyle = '#555';
-		ctx.fillStyle = '#9e9e9e';
+		ctx.strokeStyle = colour('--km-border-strong');
+		ctx.fillStyle = colour('--km-text-muted');
 		ctx.lineWidth = 1;
 		ctx.font = '10px system-ui, sans-serif';
 		ctx.textAlign = 'center';
@@ -474,13 +492,13 @@
 		const hereP50 =
 			hereCol != null && corridor.stats.n[hereCol] > 0 ? corridor.stats.p50[hereCol] : null;
 		const marks: { v: number; c: string; w: boolean }[] = [
-			{ v: 0, c: '#6b7280', w: false },
-			{ v: topKmh, c: '#6b7280', w: false }
+			{ v: 0, c: colour('--km-text-cool-faint'), w: false },
+			{ v: topKmh, c: colour('--km-text-cool-faint'), w: false }
 		];
 		// The device's speed before the corridor's p50: on a collision it is the one kept.
 		const ownKmh = hasCursor ? shownKmh : (hoverKmh ?? 0);
-		if (ownKmh > 0) marks.push({ v: ownKmh, c: '#ffffff', w: true });
-		if (hereP50 != null) marks.push({ v: hereP50, c: '#e06666', w: true });
+		if (ownKmh > 0) marks.push({ v: ownKmh, c: colour('--km-text-strong'), w: true });
+		if (hereP50 != null) marks.push({ v: hereP50, c: colour('--km-chart-usual'), w: true });
 
 		// Earlier in the list wins a collision: 0 and topKmh are the scale and must stay.
 		const MIN_GAP = 13;
@@ -499,8 +517,8 @@
 			ctx.fillText(String(Math.round(m.v)), px - 6, y);
 		}
 		ctx.font = '10px system-ui, sans-serif';
-		ctx.strokeStyle = '#3a3a3a';
-		ctx.fillStyle = '#7a7a7a';
+		ctx.strokeStyle = colour('--km-line-soft');
+		ctx.fillStyle = colour('--km-chart-axis-label');
 		ctx.save();
 		ctx.translate(12, py + ph / 2);
 		ctx.rotate(-Math.PI / 2);
@@ -778,7 +796,8 @@
 		hoverV,
 		hoverBucket,
 		hoverKmh,
-		view
+		view,
+		$themeVersion
 	);
 
 	/** Trail value at `km`, linear between the two fixes around it; null off its ends or without the field. */
@@ -890,13 +909,13 @@
 		touch-action: none;
 		width: 100%;
 		border-radius: 4px;
-		background: #1e1e1e;
+		background: var(--km-surface-sunk);
 	}
 	.tip {
 		position: absolute;
 		pointer-events: none;
-		background: rgba(8, 8, 10, 0.94);
-		border: 1px solid #3a3a3a;
+		background: var(--km-glass-tip);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 4px;
 		padding: 4px 8px;
 		font-size: 11.5px;
@@ -906,7 +925,7 @@
 		line-height: 1.3;
 	}
 	.tip .k {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.hint {
 		position: absolute;
@@ -915,7 +934,7 @@
 		align-items: center;
 		justify-content: center;
 		margin: 0;
-		color: #888;
+		color: var(--km-text-faint);
 		font-size: 12px;
 	}
 </style>

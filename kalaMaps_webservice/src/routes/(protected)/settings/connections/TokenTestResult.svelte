@@ -45,15 +45,15 @@
 		font-size: 0.9rem;
 	}
 	.msg.err {
-		background: rgba(220, 60, 60, 0.15);
-		color: #e88;
+		background: var(--km-wash-bad);
+		color: var(--km-danger-soft-vivid);
 	}
 	.msg.ok {
-		background: rgba(60, 180, 90, 0.15);
-		color: #8d8;
+		background: var(--km-wash-good);
+		color: var(--km-ok-pale);
 	}
 	.msg.warn {
-		background: rgba(220, 170, 40, 0.15);
-		color: #dc9;
+		background: var(--km-wash-caution);
+		color: var(--km-warn-pale);
 	}
 </style>

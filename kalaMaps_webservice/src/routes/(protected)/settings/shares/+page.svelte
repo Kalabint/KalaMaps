@@ -576,7 +576,7 @@
 	}
 
 	.empty {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-style: italic;
 	}
 
@@ -600,13 +600,13 @@
 	.quick {
 		margin: 0.5rem 0 0;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.quick button {
 		margin-left: 0.35rem;
 		padding: 0.15rem 0.5rem;
 		border-radius: 999px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
+		border: 1px solid var(--km-grey-40);
 		background: transparent;
 		color: inherit;
 		font-size: inherit;
@@ -617,11 +617,11 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.fld > label {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	/* ===== Device choice: the Devices page's search, with a list under it ===== */
@@ -646,7 +646,7 @@
 	}
 	.dev-search .material-icons {
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fld .dev-search input {
 		flex: 1;
@@ -659,7 +659,7 @@
 		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list {
 		position: absolute;
@@ -675,7 +675,7 @@
 		background: var(--km-surface-sunk);
 		border: 1px solid var(--km-border);
 		border-radius: 0.25rem;
-		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+		box-shadow: 0 6px 18px var(--km-shadow-35);
 	}
 	.dev-list li {
 		display: flex;
@@ -696,15 +696,15 @@
 	.dev-list .opt-uid {
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-server {
 		margin-left: auto;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-none {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		cursor: default;
 	}
 
@@ -723,8 +723,6 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface-sunk);
-		/* dark native pickers (datetime-local calendar + its indicator icon) */
-		color-scheme: dark;
 	}
 
 	.fld input:focus {
@@ -735,7 +733,7 @@
 	.create-btn {
 		padding: 0.5rem 1rem;
 		background: var(--km-accent);
-		color: #fff;
+		color: var(--km-on-accent);
 		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
@@ -753,14 +751,14 @@
 		gap: 0.5rem;
 		margin-bottom: 1rem;
 		padding: 0.6rem 0.75rem;
-		background: rgba(76, 175, 80, 0.1);
-		border: 1px solid rgba(76, 175, 80, 0.35);
+		background: var(--km-wash-green-11);
+		border: 1px solid var(--km-wash-green-35);
 		border-radius: 0.25rem;
 	}
 
 	.created-label {
 		font-size: 0.8125rem;
-		color: #8d8;
+		color: var(--km-ok-pale);
 	}
 
 	.share-url {
@@ -796,7 +794,7 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin: 0.5rem 0 0;
 	}
 
@@ -808,7 +806,7 @@
 	}
 
 	.form-ok {
-		color: #8d8;
+		color: var(--km-ok-pale);
 		font-size: 0.875rem;
 		margin: 0 0 1rem;
 	}
@@ -821,7 +819,7 @@
 		gap: 1rem;
 		margin-bottom: 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.only-active {
@@ -878,7 +876,7 @@
 
 	.expired-row td,
 	.revoked-row td {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-name {
@@ -891,13 +889,13 @@
 		margin-right: 0.35rem;
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-server {
 		display: block;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-problem {
@@ -914,7 +912,7 @@
 		white-space: nowrap;
 	}
 	.win-to {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.eternal {
@@ -963,7 +961,7 @@
 		flex-direction: column;
 		gap: 0.15rem;
 		font-size: 0.68rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.window-edit label em {
 		font-style: normal;
@@ -976,7 +974,6 @@
 		border-radius: 6px;
 		color: var(--km-text-strong);
 		background: var(--km-surface-sunk);
-		color-scheme: dark; /* dark native datetime picker + indicator */
 	}
 	.window-actions {
 		display: flex;
@@ -990,7 +987,6 @@
 		border-radius: 6px;
 		color: var(--km-text-strong);
 		background: var(--km-surface-sunk);
-		color-scheme: dark;
 	}
 	/* The native option popup rendered white-on-white — only the row under the cursor
 	   was legible. `color-scheme: dark` on the select alone did NOT fix it: the popup
@@ -1004,14 +1000,14 @@
 	button.setvalidity {
 		font-size: 0.72rem;
 		padding: 0.12rem 0.5rem;
-		border: 1px solid var(--km-border, rgba(128, 128, 128, 0.4));
+		border: 1px solid var(--km-border);
 		border-radius: 6px;
 		background: transparent;
 		color: inherit;
 		cursor: pointer;
 	}
 	button.setvalidity:hover {
-		background: rgba(128, 128, 128, 0.15);
+		background: var(--km-grey-15);
 	}
 
 	.tag {
@@ -1023,19 +1019,19 @@
 	}
 
 	.tag.active {
-		color: #7ed492;
-		background: rgba(76, 175, 80, 0.15);
+		color: var(--km-ok-text);
+		background: var(--km-wash-green-15);
 	}
 
 	.tag.protected {
-		color: var(--km-text-dim);
-		background: rgba(128, 128, 128, 0.15);
+		color: var(--km-text-muted);
+		background: var(--km-grey-15);
 	}
 
 	.tag.expired,
 	.tag.revoked {
 		color: var(--km-danger);
-		background: rgba(255, 107, 107, 0.14);
+		background: var(--km-wash-red-15);
 	}
 
 	.count {
@@ -1044,7 +1040,7 @@
 	}
 
 	.nolink {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 0.8rem;
 	}
 
@@ -1076,25 +1072,25 @@
 	}
 
 	.abtn.danger {
-		border-color: rgba(255, 107, 107, 0.4);
-		color: #e08a8a;
+		border-color: var(--km-danger-line);
+		color: var(--km-danger-soft);
 	}
 
 	.abtn.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
-		border-color: rgba(255, 107, 107, 0.6);
+		background: var(--km-danger-wash);
+		border-color: var(--km-wash-red-60);
 		color: var(--km-danger);
 	}
 
 	.abtn.reactivate {
-		border-color: rgba(76, 175, 80, 0.4);
-		color: #7ed492;
+		border-color: var(--km-wash-green-40);
+		color: var(--km-ok-text);
 	}
 
 	.abtn.reactivate:hover {
-		background: rgba(76, 175, 80, 0.12);
-		border-color: rgba(76, 175, 80, 0.6);
-		color: #8fe0a3;
+		background: var(--km-wash-green-11);
+		border-color: var(--km-wash-green-60);
+		color: var(--km-ok-hover);
 	}
 
 	@media (max-width: 1023px) {

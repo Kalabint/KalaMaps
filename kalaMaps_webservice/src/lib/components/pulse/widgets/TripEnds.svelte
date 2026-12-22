@@ -129,15 +129,21 @@
 			</div>
 			<div class="share-bar" role="img" aria-label="Trips that ended at a known place">
 				{#if rt.ends.tripsW > 0}
-					<i style:width="{(rt.ends.endsKnown / rt.ends.tripsW) * 100}%" style:background="#3b82f6"
+					<i
+						style:width="{(rt.ends.endsKnown / rt.ends.tripsW) * 100}%"
+						style:background="var(--km-primary)"
 					></i>
 				{/if}
 			</div>
 			<div class="chart-key">
-				<span><i style="background:#3b82f6"></i>known place <small>{rt.ends.endsKnown}</small></span
+				<span
+					><i style="background:var(--km-primary)"></i>known place
+					<small>{rt.ends.endsKnown}</small></span
 				>
 				<span
-					><i style="background:#2a2a2a;border:1px solid #444;box-sizing:border-box"></i>elsewhere
+					><i
+						style="background:var(--km-surface);border:1px solid var(--km-border);box-sizing:border-box"
+					></i>elsewhere
 					<small>{rt.ends.tripsW - rt.ends.endsKnown}</small></span
 				>
 			</div>
@@ -154,18 +160,37 @@
 					{#each g.edges as e (e.a + '-' + e.b)}
 						{@const p = g.nodes[e.a]}
 						{@const q = g.nodes[e.b]}
-						<line x1={p.px} y1={p.py} x2={q.px} y2={q.py} stroke="#3b82f6" stroke-width={e.w} />
+						<line
+							x1={p.px}
+							y1={p.py}
+							x2={q.px}
+							y2={q.py}
+							stroke="var(--km-primary)"
+							stroke-width={e.w}
+						/>
 					{/each}
 					{#each g.nodes as n (n.id)}
 						{#if n.elsewhere > 0}
-							<line x1={n.sx1} y1={n.sy1} x2={n.sx2} y2={n.sy2} stroke="#777" stroke-width="1" />
-							<text x={n.lx} y={n.ly} class="n-lbl" fill="#777" text-anchor="middle" dy="3.5"
-								>{n.elsewhere}</text
+							<line
+								x1={n.sx1}
+								y1={n.sy1}
+								x2={n.sx2}
+								y2={n.sy2}
+								stroke="var(--km-text-faint-2)"
+								stroke-width="1"
+							/>
+							<text
+								x={n.lx}
+								y={n.ly}
+								class="n-lbl"
+								fill="var(--km-text-faint-2)"
+								text-anchor="middle"
+								dy="3.5">{n.elsewhere}</text
 							>
 						{/if}
 					{/each}
 					{#each g.nodes as n (n.id)}
-						<circle cx={n.px} cy={n.py} r={n.r} fill="#2563eb" />
+						<circle cx={n.px} cy={n.py} r={n.r} fill="var(--km-primary-strong)" />
 					{/each}
 					{#each g.edges as e (e.a + '-' + e.b)}
 						{@const p = g.nodes[e.a]}
@@ -176,23 +201,29 @@
 								x={(p.px + q.px) / 2 - ((q.py - p.py) / len) * (e.w / 2 + 7)}
 								y={(p.py + q.py) / 2 + ((q.px - p.px) / len) * (e.w / 2 + 7)}
 								class="n-lbl"
-								fill="#9e9e9e"
+								fill="var(--km-text-muted)"
 								text-anchor="middle"
 								dy="3.5">{e.n}</text
 							>
 						{/if}
 					{/each}
 					{#each g.nodes as n (n.id)}
-						<text x={n.px} y={n.py - n.r - 3} class="n-lbl" fill="#9e9e9e" text-anchor="middle"
-							>#{n.id + 1}</text
+						<text
+							x={n.px}
+							y={n.py - n.r - 3}
+							class="n-lbl"
+							fill="var(--km-text-muted)"
+							text-anchor="middle">#{n.id + 1}</text
 						>
 					{/each}
 				</svg>
 				<div class="chart-key">
-					<span><i style="background:#2563eb;border-radius:50%"></i>place, sized by usual ends</span
+					<span
+						><i style="background:var(--km-primary-strong);border-radius:50%"></i>place, sized by
+						usual ends</span
 					>
-					<span><i style="background:#3b82f6;height:2px"></i>trips between</span>
-					<span><i style="background:#777;height:2px"></i>to elsewhere</span>
+					<span><i style="background:var(--km-primary);height:2px"></i>trips between</span>
+					<span><i style="background:var(--km-text-faint-2);height:2px"></i>to elsewhere</span>
 					{#if loops > 0}<span>same place <small>{loops}</small></span>{/if}
 				</div>
 			{/if}
