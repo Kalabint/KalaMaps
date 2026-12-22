@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
+	import { isLostSubmit, LOST_SUBMIT_MESSAGE } from '$lib/utils/forms';
 	import { page } from '$app/stores';
 	import { onMount } from 'svelte';
 
@@ -14,11 +16,14 @@
 	let loggingIn = false;
 
 	// Shared use:enhance callback for the three auth forms (setup/register/login).
-	const trackSubmit = () => {
+	const trackSubmit: SubmitFunction = () => {
 		loggingIn = true;
-		return async ({ update }: { update: () => Promise<void> }) => {
+		if (errorMessage === LOST_SUBMIT_MESSAGE) errorMessage = '';
+		return async ({ result, update }) => {
 			loggingIn = false;
-			await update();
+			// A lost post stays on this page with what was typed; signing in twice is harmless.
+			if (isLostSubmit(result)) errorMessage = LOST_SUBMIT_MESSAGE;
+			else await update();
 		};
 	};
 	let registering = false;

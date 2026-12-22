@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
-	import { confirmSubmit } from '$lib/utils/forms';
+	import { confirmSubmit, lostSubmit } from '$lib/utils/forms';
+	import type { ActionResult } from '@sveltejs/kit';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
 	import KmDateInput from '$lib/components/KmDateInput.svelte';
 	import { DATE_CEILING, dateFromDayText } from '$lib/utils/dateField';
@@ -32,9 +33,10 @@
 			result,
 			update
 		}: {
-			result: { type: string };
+			result: ActionResult;
 			update: (o?: { reset?: boolean }) => Promise<void>;
 		}) => {
+			if (lostSubmit(result)) return;
 			// A refused form keeps what was typed; a created user closes it.
 			await update({ reset: false });
 			if (result.type === 'success') creating = false;
@@ -70,9 +72,10 @@
 				result,
 				update
 			}: {
-				result: { type: string };
+				result: ActionResult;
 				update: (o?: { reset?: boolean }) => Promise<void>;
 			}) => {
+				if (lostSubmit(result)) return;
 				if (result.type === 'success') {
 					const pw = formElement.querySelector<HTMLInputElement>('input[name="password"]');
 					if (pw) pw.value = '';
@@ -133,10 +136,15 @@
 			result,
 			update
 		}: {
-			result: { type: string; data?: Record<string, unknown> };
+			result: ActionResult;
 			update: (o?: { reset?: boolean }) => Promise<void>;
 		}) => {
 			devBusy = false;
+			if (lostSubmit(result)) {
+				devState = 'idle';
+				devAgain = false;
+				return;
+			}
 			if (result.type === 'failure') {
 				devError = String(result.data?.devicesError ?? 'Change refused');
 				devState = 'idle';

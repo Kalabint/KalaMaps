@@ -1,5 +1,37 @@
-import type { SubmitFunction } from '@sveltejs/kit';
+import type { ActionResult, SubmitFunction } from '@sveltejs/kit';
 import { askConfirm, type ConfirmQuestion } from '$lib/confirm/store';
+import { clearNotice, raiseNotice } from '$lib/notices/store';
+import { isConnectionLost } from '$lib/utils/connectionLost';
+
+export const LOST_SUBMIT_MESSAGE = 'No connection. Please try again.';
+export const LOST_SUBMIT_NOTICE = 'submit-lost';
+
+/** A form post that got no answer. Applying that result would show the error page. */
+export function isLostSubmit(result: ActionResult): boolean {
+	return result.type === 'error' && isConnectionLost(result.error);
+}
+
+/**
+ * For a `use:enhance` callback under the protected layout: true means the post was
+ * lost, so return without `update()` and the page stays as typed. Says so in the
+ * app's banner until a later post is answered or the page changes.
+ */
+export function lostSubmit(result: ActionResult): boolean {
+	const lost = isLostSubmit(result);
+	if (lost) {
+		raiseNotice({ id: LOST_SUBMIT_NOTICE, severity: 'degraded', message: LOST_SUBMIT_MESSAGE });
+	} else {
+		clearNotice(LOST_SUBMIT_NOTICE);
+	}
+	return lost;
+}
+
+/** `use:enhance` with its default behaviour, except that a lost post keeps the page. */
+export const keepPage: SubmitFunction =
+	() =>
+	async ({ result, update }) => {
+		if (!lostSubmit(result)) await update();
+	};
 
 /**
  * Confirm gate for a `use:enhance` form.
@@ -33,7 +65,7 @@ import { askConfirm, type ConfirmQuestion } from '$lib/confirm/store';
  */
 export function confirmSubmit(question: ConfirmQuestion, then?: SubmitFunction): SubmitFunction {
 	return (input) => {
-		if (confirmed.delete(input.formElement)) return then?.(input);
+		if (confirmed.delete(input.formElement)) return (then ?? keepPage)(input);
 		input.cancel();
 		void askConfirm(question).then((ok) => {
 			if (!ok || !input.formElement.isConnected) return;
