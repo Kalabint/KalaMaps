@@ -3,23 +3,41 @@
   viewer keeps its own (tripshare/[token]/+error.svelte), which is nearer to it.
   Anyone who reaches a protected page is signed in (hooks.server.ts redirects the
   others), so the way back is the map; only a 401 sends to the login page.
+  A lost connection (hooks.client.ts) has its own face, which retries by itself.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
+	import { startReconnect } from '$lib/utils/reconnect';
 
 	const signIn = $derived(page.status === 401);
+	const lost = $derived(page.error?.connectionLost === true);
+	// the address of the navigation that failed, query included
+	const target = $derived(page.url.href);
+
+	let reconnect: ReturnType<typeof startReconnect> | undefined;
+	$effect(() => {
+		if (!lost) return;
+		reconnect = startReconnect(target);
+		return reconnect.stop;
+	});
 </script>
 
 <svelte:head>
-	<title>KalaMaps - {page.status}</title>
+	<title>KalaMaps - {lost ? 'No connection' : page.status}</title>
 </svelte:head>
 
 <div class="error-page">
 	<div class="error-card">
 		<img class="logo" src="/images/logo.svg?v=4" alt="KalaMaps" />
-		<h1>{page.status}</h1>
-		{#if page.error?.message}<p>{page.error.message}</p>{/if}
-		<a class="back" href={signIn ? '/' : '/map'}>{signIn ? 'Sign in' : 'Back to the map'}</a>
+		{#if lost}
+			<h1>No connection</h1>
+			<p>Trying again by itself.</p>
+			<button type="button" class="action" onclick={() => reconnect?.retry()}>Try again</button>
+		{:else}
+			<h1>{page.status}</h1>
+			{#if page.error?.message}<p>{page.error.message}</p>{/if}
+			<a class="action" href={signIn ? '/' : '/map'}>{signIn ? 'Sign in' : 'Back to the map'}</a>
+		{/if}
 	</div>
 </div>
 
@@ -70,9 +88,12 @@
 		line-height: 1.5;
 		overflow-wrap: anywhere;
 	}
-	.back {
+	.action {
 		margin-top: 24px;
 		padding: 10px 20px;
+		border: 0;
+		cursor: pointer;
+		font-family: inherit;
 		border-radius: 6px;
 		background: var(--km-cta);
 		color: var(--km-on-accent);
@@ -80,7 +101,7 @@
 		text-decoration: none;
 		transition: background 0.2s;
 	}
-	.back:hover {
+	.action:hover {
 		background: var(--km-cta-hover);
 	}
 </style>

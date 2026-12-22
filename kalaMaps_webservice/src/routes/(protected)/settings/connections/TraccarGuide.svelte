@@ -13,6 +13,7 @@
 	import type { PageData } from './$types';
 	import TokenTestResult from './TokenTestResult.svelte';
 	import { stripApi } from './tokenExpiry';
+	import { lostSubmit } from '$lib/utils/forms';
 
 	type ConnView = PageData['connections'][number];
 
@@ -88,14 +89,16 @@
 		busy = true;
 		return async ({ result, update }) => {
 			busy = false;
+			if (lostSubmit(result)) return;
 			await update({ reset: false });
 			if (result.type === 'success') saved = true;
 		};
 	};
 	const onSync: SubmitFunction = () => {
 		busy = true;
-		return async ({ update }) => {
+		return async ({ result, update }) => {
 			busy = false;
+			if (lostSubmit(result)) return;
 			await update();
 			onclose();
 		};

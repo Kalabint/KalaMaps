@@ -6,6 +6,8 @@
 	import { cardOpen } from '$lib/stores/cardDismissed';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
 	import { installNotices } from '$lib/notices/install';
+	import { clearNotice } from '$lib/notices/store';
+	import { LOST_SUBMIT_NOTICE } from '$lib/utils/forms';
 	import Banner from '$lib/notices/Banner.svelte';
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
 
@@ -26,6 +28,7 @@
 		const to = nav.to?.url;
 		if (!to || nav.willUnload || to.origin !== window.location.origin) return;
 		if (nav.from?.url.pathname !== to.pathname) cardOpen.close();
+		clearNotice(LOST_SUBMIT_NOTICE);
 		if (!keepsFollow(to.pathname)) followDevice.set(null);
 		if (nav.type === 'popstate' || to.search) return;
 		const q = carryQuery(to.pathname, new URL(window.location.href));

@@ -3,7 +3,7 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { confirmSubmit } from '$lib/utils/forms';
+	import { confirmSubmit, keepPage, lostSubmit } from '$lib/utils/forms';
 	import type { PageData, ActionData } from './$types';
 	import TraccarGuide from './TraccarGuide.svelte';
 	import PhoneGuide from './PhoneGuide.svelte';
@@ -243,7 +243,7 @@
 								? ` +${form.newDevices.length - 5} more`
 								: ''}
 						</p>
-						<form method="POST" action="?/coverage" use:enhance>
+						<form method="POST" action="?/coverage" use:enhance={keepPage}>
 							<input type="hidden" name="serverId" value={form.serverId} />
 							{#each form.newDevices as d (d.id)}
 								<input type="hidden" name="deviceIds" value={d.id} />
@@ -335,7 +335,7 @@
 									<div class="acts-row">
 										<button type="button" class="abtn" on:click={() => edit(c)}>Edit</button>
 										{#if c.apiUrl}
-											<form method="POST" action="?/sync" use:enhance>
+											<form method="POST" action="?/sync" use:enhance={keepPage}>
 												<input type="hidden" name="serverId" value={c.serverId} />
 												<button
 													type="submit"
@@ -355,7 +355,8 @@
 													danger: true
 												},
 												() =>
-													async ({ update }) => {
+													async ({ result, update }) => {
+														if (lostSubmit(result)) return;
 														await update();
 														reset();
 													}
@@ -413,6 +414,7 @@
 										: { ok: false, error: 'The test could not be run.', expiresAt: null };
 								return;
 							}
+							if (lostSubmit(result)) return;
 							await update({ reset: false });
 							if (result.type === 'success') reset();
 						};

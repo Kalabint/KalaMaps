@@ -2,7 +2,7 @@
 	import type { ActionData, PageData } from './$types';
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { confirmSubmit } from '$lib/utils/forms';
+	import { confirmSubmit, keepPage, lostSubmit } from '$lib/utils/forms';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import KmDateInput from '$lib/components/KmDateInput.svelte';
@@ -184,6 +184,7 @@
 			action="?/create"
 			use:enhance={() => {
 				return async ({ result, update }) => {
+					if (lostSubmit(result)) return;
 					await update();
 					setFrom(new Date());
 					if (result.type === 'success') {
@@ -391,7 +392,12 @@
 
 							<td class="window">
 								{#if editWindow === s.tokenHash}
-									<form method="POST" action="?/setWindow" use:enhance class="window-edit">
+									<form
+										method="POST"
+										action="?/setWindow"
+										use:enhance={keepPage}
+										class="window-edit"
+									>
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
 										<label>
 											<span>From</span>
@@ -432,7 +438,12 @@
 
 							<td>
 								{#if editValidity === s.tokenHash}
-									<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
+									<form
+										method="POST"
+										action="?/setValidity"
+										use:enhance={keepPage}
+										class="validity-edit"
+									>
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
 										<select name="ttlSeconds" aria-label="Change validity" required>
 											<option value="" disabled selected>– choose –</option>
@@ -491,7 +502,12 @@
 										>
 									{/if}
 									{#if editSecret === s.tokenHash}
-										<form method="POST" action="?/setSecret" use:enhance class="validity-edit">
+										<form
+											method="POST"
+											action="?/setSecret"
+											use:enhance={keepPage}
+											class="validity-edit"
+										>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<input
 												type="text"
@@ -507,7 +523,7 @@
 											>
 										</form>
 										{#if s.protected}
-											<form method="POST" action="?/clearSecret" use:enhance>
+											<form method="POST" action="?/clearSecret" use:enhance={keepPage}>
 												<input type="hidden" name="tokenHash" value={s.tokenHash} />
 												<button type="submit" class="setvalidity">Remove secret</button>
 											</form>
@@ -518,7 +534,7 @@
 										</button>
 									{/if}
 									{#if s.revoked}
-										<form method="POST" action="?/reactivate" use:enhance>
+										<form method="POST" action="?/reactivate" use:enhance={keepPage}>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn reactivate">Reactivate</button>
 										</form>

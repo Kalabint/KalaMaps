@@ -3,10 +3,13 @@
      its track polling and WebSocket, is not even mounted before that. -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { isLostSubmit, LOST_SUBMIT_MESSAGE } from '$lib/utils/forms';
 	import ShareViewer from './ShareViewer.svelte';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
+
+	let lost = $state(false);
 </script>
 
 <svelte:head>
@@ -24,7 +27,17 @@
 			</div>
 			<h1>This link needs a secret</h1>
 			<p class="body">Enter the secret you were given along with the link.</p>
-			<form method="POST" action="?/unlock" use:enhance>
+			<form
+				method="POST"
+				action="?/unlock"
+				use:enhance={() => {
+					lost = false;
+					return async ({ result, update }) => {
+						if (isLostSubmit(result)) lost = true;
+						else await update();
+					};
+				}}
+			>
 				<input
 					type="password"
 					name="secret"
@@ -33,7 +46,9 @@
 					aria-label="Secret"
 					required
 				/>
-				{#if form?.unlockError}<p class="err" role="alert">{form.unlockError}</p>{/if}
+				{#if lost || form?.unlockError}
+					<p class="err" role="alert">{lost ? LOST_SUBMIT_MESSAGE : form?.unlockError}</p>
+				{/if}
 				<button type="submit">Open</button>
 			</form>
 			<div class="footer">&copy; {new Date().getFullYear()} KalaMaps</div>
