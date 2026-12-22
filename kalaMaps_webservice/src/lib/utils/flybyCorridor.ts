@@ -260,7 +260,15 @@ export function usablePrediction(
  * `path.length` when `p` lies beyond the path's end.
  */
 export function firstAhead(p: [number, number], path: [number, number][]): number {
-	if (path.length < 2) return 0;
+	return projectOnto(p, path).first;
+}
+
+/** firstAhead's index, and the distance from `p` to the projection, metres. */
+function projectOnto(p: [number, number], path: [number, number][]) {
+	if (path.length < 2) {
+		const offM = path.length ? haversineM(p[0], p[1], path[0][0], path[0][1]) : Infinity;
+		return { first: 0, offM };
+	}
 	const kx = Math.cos((p[1] * Math.PI) / 180);
 	const xy = (q: [number, number]) => [(q[0] - p[0]) * kx, q[1] - p[1]];
 	let best = Infinity;
@@ -279,7 +287,35 @@ export function firstAhead(p: [number, number], path: [number, number][]): numbe
 			first = raw <= 0 ? i : raw <= 1 ? i + 1 : i + 2;
 		}
 	}
-	return first;
+	// The plane is in degrees of latitude.
+	return { first, offM: (Math.sqrt(best) * Math.PI * EARTH_R) / 180 };
+}
+
+/** A join shorter than this points wherever the fix's scatter puts it and draws a kink. */
+export const MIN_JOIN_M = 5;
+
+/**
+ * The predicted segments redrawn from `here`: one segment from `here` to the
+ * first vertex ahead, in the speed of the hop `here` is on, then the rest as
+ * they are. Empty when `here` is past the end or further than OFF_CORRIDOR_M
+ * from the path: that prediction is used up or for another road.
+ */
+export function anchorPrediction<T extends { path: number[][] }>(
+	segments: readonly T[],
+	here: [number, number]
+): T[] {
+	if (!segments.length) return [];
+	const path = [segments[0].path[0], ...segments.map((s) => s.path[1])] as [number, number][];
+	const { first, offM } = projectOnto(here, path);
+	if (offM > OFF_CORRIDOR_M || first >= path.length) return [];
+	let join = first;
+	while (
+		join + 1 < path.length &&
+		haversineM(here[0], here[1], path[join][0], path[join][1]) < MIN_JOIN_M
+	)
+		join++;
+	const on = segments[Math.max(0, first - 1)];
+	return [{ ...on, path: [here, path[join]] }, ...segments.slice(join)];
 }
 
 /** A standing car's counter does not advance, so the km trim alone keeps every fix; this bounds the per-tick work. */

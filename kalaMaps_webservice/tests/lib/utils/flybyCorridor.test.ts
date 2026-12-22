@@ -8,6 +8,8 @@ import {
 	piecewiseLinear,
 	usablePrediction,
 	firstAhead,
+	anchorPrediction,
+	MIN_JOIN_M,
 	trimTrail,
 	TRAIL_MAX_FIXES,
 	mergeByTime,
@@ -511,5 +513,89 @@ describe('buildFlyByState', () => {
 			expect(s.error).toBe('Route too short');
 			expect(s.corridor).toBeNull();
 		});
+	});
+});
+
+describe('anchorPrediction', () => {
+	/** `pts` as consecutive [from, to] segments, the k-th at k km/h. */
+	const segs = (pts: [number, number][]) =>
+		pts.slice(1).map((to, i) => ({ idx: i, path: [pts[i], to], speed: i }));
+	const road = line(11, 100);
+	const dLat = (m: number) => m / 111320;
+	/** `m` metres east along `road`, `side` metres north of it. */
+	const at = (m: number, side = 0): [number, number] => [
+		road[0][0] + ((road[1][0] - road[0][0]) * m) / 100,
+		road[0][1] + dLat(side)
+	];
+	const lengthM = (s: { path: number[][] }[]) =>
+		s.reduce((sum, { path: [a, b] }) => sum + haversineM(a[0], a[1], b[0], b[1]), 0);
+
+	it('starts at a car part-way along, drops what is behind, keeps speeds with their hops', () => {
+		const input = segs(road);
+		const before = structuredClone(input);
+		const here = at(250);
+		const out = anchorPrediction(input, here);
+		expect(out[0]).toEqual({ idx: 2, path: [here, road[3]], speed: 2 });
+		expect(out.slice(1)).toEqual(input.slice(3));
+		expect(input).toEqual(before);
+	});
+
+	it('joins a car beside the path to the vertex ahead, not the one behind', () => {
+		const here = at(205, 8);
+		expect(anchorPrediction(segs(road), here)[0]).toEqual({
+			idx: 2,
+			path: [here, road[3]],
+			speed: 2
+		});
+	});
+
+	it('joins past a vertex under MIN_JOIN_M away, unless it is the last', () => {
+		const here = at(300 - MIN_JOIN_M + 1);
+		const out = anchorPrediction(segs(road), here);
+		expect(out[0]).toEqual({ idx: 2, path: [here, road[4]], speed: 2 });
+		expect(out[1].idx).toBe(4);
+		const end = at(999);
+		expect(anchorPrediction(segs(road), end)).toEqual([
+			{ idx: 9, path: [end, road[10]], speed: 9 }
+		]);
+	});
+
+	it('draws from a car just short of the start to the first vertex', () => {
+		const here = at(-20);
+		const out = anchorPrediction(segs(road), here);
+		expect(out[0]).toEqual({ idx: 0, path: [here, road[0]], speed: 0 });
+		expect(out.slice(1)).toEqual(segs(road));
+	});
+
+	it('gives nothing past the end or further than OFF_CORRIDOR_M off', () => {
+		expect(anchorPrediction(segs(road), at(1010))).toEqual([]);
+		expect(anchorPrediction(segs(road), at(250, OFF_CORRIDOR_M + 5))).toEqual([]);
+		expect(anchorPrediction(segs(road), at(250, OFF_CORRIDOR_M - 5))).not.toEqual([]);
+	});
+
+	it('gives nothing for nothing', () => {
+		expect(anchorPrediction([], at(0))).toEqual([]);
+	});
+
+	it('keeps the near part of a path that loops back near its start', () => {
+		const loop = [at(0), at(200), at(200, 100), at(0, 100), at(0, 20), at(100, 20)];
+		const here = at(50, 3);
+		const out = anchorPrediction(segs(loop), here);
+		expect(out[0]).toEqual({ idx: 0, path: [here, loop[1]], speed: 0 });
+		expect(out).toHaveLength(loop.length - 1);
+	});
+
+	it('only ever shortens as the car moves along, and always starts at the car', () => {
+		const bend = [...line(6, 100), at(560, 60), at(600, 140)];
+		const input = segs(bend);
+		let prev = Infinity;
+		for (let m = 0; m < 500; m += 1) {
+			const here = at(m, 4);
+			const out = anchorPrediction(input, here);
+			expect(out[0].path[0]).toEqual(here);
+			const len = lengthM(out);
+			expect(len).toBeLessThanOrEqual(prev);
+			prev = len;
+		}
 	});
 });
