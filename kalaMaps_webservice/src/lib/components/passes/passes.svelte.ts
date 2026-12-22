@@ -281,6 +281,8 @@ export class PassesController {
 	/** Opens the drive in the point-route panel: the extent endpoint resolves it from a time inside the pass. */
 	open = (r: Row): void => {
 		this.chosen = r.key;
+		// The track loaded now is not the one being asked for: a new load brings a new array.
+		this.#framed = this.#path.current;
 		void selectPointRoute(r.deviceId, r.serverId, r.at);
 	};
 
@@ -552,7 +554,9 @@ export class PassesController {
 	#frameOpened(): void {
 		const path = this.#path.current;
 		const vm = this.#opts.viewport();
-		if (
+		// No drive chosen (a new search): the loaded track is left from an earlier pick, never to be framed.
+		if (this.chosen === null) this.#framed = path;
+		else if (
 			this.active &&
 			vm &&
 			this.marks.length < 2 &&
