@@ -26,7 +26,18 @@ export const DEVICE_SECONDARY_FIELDS = [
 
 export type DeviceSecondaryField = (typeof DEVICE_SECONDARY_FIELDS)[number]['value'];
 
+/** The interface's colour mode; `auto` follows the system's prefers-color-scheme. */
+export const THEMES = [
+	{ value: 'dark', label: 'Dark' },
+	{ value: 'auto', label: 'Auto (follows the system)' },
+	{ value: 'bright', label: 'Bright' }
+] as const;
+
+export type Theme = (typeof THEMES)[number]['value'];
+
 export interface UserPrefs {
+	/** Written by the server as `<html data-theme>` (hooks.server.ts). */
+	theme: Theme;
 	deviceSecondary: DeviceSecondaryField;
 	/** Whether the numeric charge (percent, or volts on a vehicle) sits under the battery icon. */
 	deviceBatteryText: boolean;
@@ -118,6 +129,8 @@ function isPulseWidgets(v: unknown): v is string[] | null {
 }
 
 export const USER_PREFS_DEFAULTS: UserPrefs = {
+	// Also what a page without a user gets: the look stays until the user chooses.
+	theme: 'dark',
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
 	deviceSecondary: 'uniqueId',
@@ -137,6 +150,11 @@ export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
 	return DEVICE_SECONDARY_FIELDS.some((f) => f.value === v);
 }
 
+/** True for a value this build still knows. */
+export function isTheme(v: unknown): v is Theme {
+	return THEMES.some((t) => t.value === v);
+}
+
 /**
  * One guard per preference — the only statement of what a valid value is.
  * normalizeUserPrefs() repairs a stored blob with it and the write endpoint
@@ -144,6 +162,7 @@ export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
  * tolerates cannot drift apart.
  */
 export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is UserPrefs[K] } = {
+	theme: isTheme,
 	deviceSecondary: isDeviceSecondaryField,
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',

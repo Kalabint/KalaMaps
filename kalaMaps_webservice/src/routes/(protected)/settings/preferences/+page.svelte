@@ -5,25 +5,41 @@
 	import {
 		DEFAULT_POSITION_ITEMS,
 		parsePositionItems,
-		type DeviceSecondaryField
+		THEMES,
+		type DeviceSecondaryField,
+		type Theme
 	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
+	import { applyTheme } from '$lib/theme';
 
 	export let data;
 
 	let busy = false;
 	let errorMsg = '';
 
-	async function save(patch: Record<string, unknown>) {
+	/** True when the server stored the patch. */
+	async function save(patch: Record<string, unknown>): Promise<boolean> {
 		busy = true;
 		try {
-			errorMsg = (await apiFetch('PUT', '/api/user/prefs', patch)).message;
+			const r = await apiFetch('PUT', '/api/user/prefs', patch);
+			errorMsg = r.message;
+			return r.ok;
 		} catch {
 			// A dropped request must not leave every control on the page disabled.
 			errorMsg = 'Could not reach the server.';
+			return false;
 		} finally {
 			busy = false;
 		}
+	}
+
+	let theme = data.prefs.theme as Theme;
+
+	async function setTheme(t: Theme) {
+		const stored = theme;
+		theme = t;
+		if (await save({ theme: t })) applyTheme(t);
+		else theme = stored;
 	}
 
 	// The stored value is one comma-separated string; the picker holds the keys in that
@@ -90,6 +106,38 @@
 			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
 		</div>
 	{/if}
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Appearance</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Colours</span></div>
+				<div class="desc">Auto follows the system. Maps and data colours stay the same.</div>
+			</div>
+			<div class="set-ctl">
+				<div class="seg" role="group" aria-label="Colours">
+					{#each THEMES as t (t.value)}
+						<button
+							type="button"
+							class:on={theme === t.value}
+							aria-pressed={theme === t.value}
+							title={t.label}
+							disabled={busy}
+							on:click={() => setTheme(t.value)}
+						>
+							{t.label.split(' ')[0]}
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	</div>
 
 	<div class="blk">
 		<div class="blk-head">
