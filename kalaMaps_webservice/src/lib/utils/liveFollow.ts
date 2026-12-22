@@ -5,6 +5,8 @@
 import { derived, writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
+import { liveServerId } from '$lib/stores/deviceInfo';
+import { linkedFollow } from '$lib/utils/urlState';
 import { deviceRefKey } from '$lib/deviceRef';
 import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
 import { createFlyBy, type FlyByEngine, type FlyByOptions } from '$lib/utils/flybyEngine';
@@ -53,6 +55,28 @@ export function followedName(
 	return row?.name ?? liveDevices?.[follow]?.name ?? null;
 }
 
+/**
+ * Follow the device the URL names (`?device=server:id`), decided once: as soon as
+ * the live server is known, or the device has a live position (without a Traccar
+ * upstream no live server ever is). A device followed already, or by the user
+ * before that, stays. Returns the unsubscribe.
+ */
+export function followLinked(
+	url: URL | undefined,
+	devices: readonly { serverId: string; id: number }[]
+): () => void {
+	let decided = false;
+	return derived([liveServerId, LiveData, followDevice], (v) => v).subscribe(
+		([live, data, follow]) => {
+			if (decided) return;
+			const key = follow === null ? linkedFollow(url, devices, live, data.positions) : null;
+			if (follow === null && key === null && live === null) return;
+			decided = true;
+			if (key !== null) followDevice.set(key);
+		}
+	);
+}
+
 export interface LiveFeedOptions {
 	/** Feed while true; default true. Switching it off keeps the device being fed. */
 	enabled?: boolean;
@@ -68,6 +92,8 @@ type FeedInputs = [boolean, string | null, FeedBridge, LiveSnapshot];
 
 /** The longest ticks wait for the held trail's backfill. */
 export const HOLD_MS = 5_000;
+/** The same with nothing held: shorter, nothing being on screen yet. */
+export const HOLD_FIRST_MS = 1_500;
 
 export interface LiveFeed {
 	setEnabled(on: boolean): void;
@@ -84,9 +110,10 @@ export interface LiveFeed {
  * holds is older than LIVE_TRAIL_MAX_AGE_MS. Subscribes only in `start()`, so a
  * callback never fires during the page's own init (its state may not exist yet).
  *
- * While the request for a held trail runs, ticks and batches wait: a newer fix
- * placed first would join the trail by a straight line and squeeze what the
- * answer brings in front of it.
+ * While the request runs, ticks and batches wait. A newer fix placed first would
+ * join a held trail by a straight line and squeeze what the answer brings in
+ * front of it; with nothing held it would be the axis' zero, and the history
+ * before it negative.
  */
 export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): LiveFeed {
 	const enabled = writable(opts.enabled ?? true);
@@ -121,9 +148,9 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 	async function backfill(ref: string): Promise<void> {
 		const ctl = (request = new AbortController());
 		const held = fly.newestT;
-		holding = held !== null;
+		holding = true;
 		const from = held === null ? '' : `&from=${Math.floor(held - OVERLAP_MS)}`;
-		const timer = setTimeout(release, HOLD_MS);
+		const timer = setTimeout(release, held === null ? HOLD_FIRST_MS : HOLD_MS);
 		try {
 			const { positions } = await fetchBridge(
 				`?device=${encodeURIComponent(ref)}${from}`,
@@ -131,6 +158,7 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 			);
 			if (ctl.signal.aborted) return;
 			const mine = positions.filter(isOf(ref));
+			if (!mine.length) return;
 			fly.seed(mine);
 			seedTrail(mine);
 		} catch {

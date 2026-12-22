@@ -125,7 +125,7 @@ export function linkedTrip(
 export function linkedFollow(
 	url: URL | undefined,
 	devices: readonly { serverId: string; id: number }[],
-	liveServerId: string,
+	liveServerId: string | null,
 	livePositions: Readonly<Record<string, unknown>> = {}
 ): string | null {
 	const device = linkedTrip(url, devices)?.device;

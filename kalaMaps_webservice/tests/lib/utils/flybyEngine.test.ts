@@ -217,6 +217,7 @@ describe('createFlyBy', () => {
 	});
 
 	it('rebuilds when a new prediction leaves the corridor ahead, not when it stays on it', async () => {
+		buildFlyByState.mockResolvedValue(builtState(true));
 		const fly = createFlyBy();
 		fly.tick(fix(8.0, 1000));
 		await vi.waitFor(() => expect(get(fly).corridor).not.toBeNull());
@@ -469,5 +470,84 @@ describe('placeFixes', () => {
 		expect(one).toEqual(placeFixes([], [raw(3, 8.002), raw(1, 8), raw(2, 8.001)]));
 		expect(one[0]).toBe(held[0]);
 		expect(held).toHaveLength(2);
+	});
+});
+
+describe('the first prediction', () => {
+	const ahead = () => [
+		{
+			path: [
+				[8.0, 47],
+				[8.002, 47]
+			],
+			speed_kmh: 50
+		}
+	];
+	beforeEach(() => {
+		buildFlyByState.mockReset();
+		buildFlyByState.mockResolvedValue(builtState());
+	});
+	afterEach(() => {
+		while (engines.length) engines.pop()!.destroy();
+		futurePathData.set([]);
+	});
+
+	it('arriving after a build without one rebuilds at once, once per prediction', async () => {
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		await flush();
+		buildFlyByState.mockResolvedValue(builtState(true));
+		futurePathData.set(ahead());
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		expect(buildFlyByState.mock.calls[1][1]).toHaveLength(2);
+		await flush();
+		expect(get(fly).predictionFromKm).toBe(0);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+	});
+
+	it('arriving during a build without one rebuilds after it', async () => {
+		let finish: (s: FlyByState) => void = () => {};
+		buildFlyByState.mockReturnValueOnce(new Promise<FlyByState>((r) => (finish = r)));
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		futurePathData.set(ahead());
+		expect(buildFlyByState).toHaveBeenCalledTimes(1);
+		buildFlyByState.mockResolvedValue(builtState(true));
+		finish(builtState());
+		await flush();
+		await flush();
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		expect(get(fly).predictionFromKm).toBe(0);
+	});
+
+	it('that is not usable rebuilds nothing', async () => {
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		// ~7.6 km away: another device's, say.
+		const far = [
+			{
+				path: [
+					[8.1, 47],
+					[8.102, 47]
+				],
+				speed_kmh: 50
+			}
+		];
+		futurePathData.set(far);
+		await flush();
+		futurePathData.set([...far]);
+		await flush();
+		expect(buildFlyByState).toHaveBeenCalledTimes(1);
+	});
+
+	it('whose build still has no predicted stretch is not asked again', async () => {
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		await flush();
+		futurePathData.set(ahead());
+		await flush();
+		await flush();
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		expect(get(fly).predictionFromKm).toBeNull();
 	});
 });

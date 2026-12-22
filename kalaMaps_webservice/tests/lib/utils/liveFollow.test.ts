@@ -1,9 +1,23 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
-import { createLiveFeed, followedName, followedRow, HOLD_MS } from '$lib/utils/liveFollow';
+import {
+	createLiveFeed,
+	followedName,
+	followedRow,
+	followLinked,
+	HOLD_FIRST_MS,
+	HOLD_MS
+} from '$lib/utils/liveFollow';
+import { liveServerId } from '$lib/stores/deviceInfo';
+import { get, type Writable } from 'svelte/store';
 import { OVERLAP_MS } from '$lib/utils/live/liveBackfill';
 import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
 import type { FlyByEngine } from '$lib/utils/flybyEngine';
+
+vi.mock('$lib/stores/deviceInfo', async () => {
+	const { writable } = await import('svelte/store');
+	return { liveServerId: writable(null) };
+});
 
 const seedTrail = vi.fn();
 vi.mock('$lib/utils/live/dataProcessing', () => ({ seedTrail: (...a: unknown[]) => seedTrail(...a) }));
@@ -85,6 +99,8 @@ function stubFetch() {
 		)
 	);
 }
+/** Answer the running request with nothing: the held ticks and batches go through. */
+const answered = () => requests[requests.length - 1].answer([]);
 const asFly = (f: ReturnType<typeof fakeFly>) => f as unknown as FlyByEngine;
 const SRV = 's';
 const pos = (deviceId: number, t = 1) => ({ deviceId, serverId: SRV, fixTime: t }) as never;
@@ -125,7 +141,7 @@ describe('createLiveFeed', () => {
 		stop();
 	});
 
-	it('resets on a device change, calls back, and ticks that device', () => {
+	it('resets on a device change, calls back, and ticks that device', async () => {
 		const fly = fakeFly();
 		const onDeviceChange = vi.fn();
 		const feed = createLiveFeed(asFly(fly), { onDeviceChange });
@@ -135,16 +151,18 @@ describe('createLiveFeed', () => {
 		followDevice.set('s:5');
 		expect(fly.reset).toHaveBeenCalledTimes(1);
 		expect(onDeviceChange).toHaveBeenCalledWith('s:5');
+		await answered();
 		live({ 's:5': pos(5), 's:6': pos(6) });
 		expect(fly.tick).toHaveBeenLastCalledWith(pos(5));
 		stop();
 	});
 
-	it('seeds once per bridge batch with only the followed device fixes', () => {
+	it('seeds once per bridge batch with only the followed device fixes', async () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly));
 		const stop = feed.start();
 		followDevice.set('s:5');
+		await answered();
 		liveBridge.set({ seq: 1, positions: [fix(5, 1), fix(6, 2), fix(5, 3)] });
 		expect(fly.seed).toHaveBeenCalledTimes(1);
 		expect(fly.seed).toHaveBeenLastCalledWith([fix(5, 1), fix(5, 3)]);
@@ -156,11 +174,12 @@ describe('createLiveFeed', () => {
 		stop();
 	});
 
-	it('does not seed a batch published before the start', () => {
+	it('does not seed a batch published before the start', async () => {
 		const fly = fakeFly();
 		followDevice.set('s:5');
 		liveBridge.set({ seq: 3, positions: [fix(5, 1)] });
 		const stop = createLiveFeed(asFly(fly)).start();
+		await answered();
 		live({ 's:5': pos(5) });
 		expect(fly.seed).not.toHaveBeenCalled();
 		liveBridge.set({ seq: 4, positions: [fix(5, 2)] });
@@ -174,9 +193,10 @@ describe('createLiveFeed', () => {
 		live({ 's:5': pos(5) });
 		const stop = createLiveFeed(asFly(fly)).start();
 		expect(requests.map((r) => r.url)).toEqual(['/api/live-bridge?device=s%3A5']);
-		// Nothing held, nothing to wait for.
-		expect(fly.tick).toHaveBeenCalledTimes(1);
+		expect(fly.tick).not.toHaveBeenCalled();
 		await requests[0].answer([{ deviceId: 5, fixTime: 't' }]);
+		// The history first: its oldest fix is the axis' zero.
+		expect(fly.seed.mock.invocationCallOrder[0]).toBeLessThan(fly.tick.mock.invocationCallOrder[0]);
 		const got = [{ deviceId: 5, fixTime: 't', serverId: SRV }];
 		expect(fly.seed).toHaveBeenCalledWith(got);
 		expect(seedTrail).toHaveBeenCalledWith(got);
@@ -204,6 +224,19 @@ describe('createLiveFeed', () => {
 		]);
 		expect(fly.tick.mock.calls).toEqual([[pos(5, 2)]]);
 		expect(fly.seed.mock.invocationCallOrder[1]).toBeLessThan(fly.tick.mock.invocationCallOrder[0]);
+		stop();
+	});
+
+	it('with nothing held the ticks wait only HOLD_FIRST_MS', () => {
+		vi.useFakeTimers();
+		const fly = fakeFly();
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
+		const stop = createLiveFeed(asFly(fly)).start();
+		vi.advanceTimersByTime(HOLD_FIRST_MS - 1);
+		expect(fly.tick).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(fly.tick).toHaveBeenCalledTimes(1);
 		stop();
 	});
 
@@ -265,7 +298,7 @@ describe('createLiveFeed', () => {
 		stop();
 	});
 
-	it('does nothing while disabled, and does not reset on off/on with the same device', () => {
+	it('does nothing while disabled, and does not reset on off/on with the same device', async () => {
 		const fly = fakeFly();
 		const feed = createLiveFeed(asFly(fly), { enabled: false });
 		const stop = feed.start();
@@ -275,6 +308,7 @@ describe('createLiveFeed', () => {
 		expect(fly.tick).not.toHaveBeenCalled();
 		feed.setEnabled(true);
 		expect(fly.reset).toHaveBeenCalledTimes(1);
+		await answered();
 		expect(fly.tick).toHaveBeenCalledTimes(1);
 		feed.setEnabled(false);
 		feed.setEnabled(true);
@@ -303,15 +337,62 @@ describe('createLiveFeed', () => {
 		expect(fly.seed).not.toHaveBeenCalledWith([fix(6, 1)]);
 	});
 
-	it('seeds and ticks only the followed server\'s device when two servers share an id', () => {
+	it('seeds and ticks only the followed server\'s device when two servers share an id', async () => {
 		const fly = fakeFly();
 		const stop = createLiveFeed(asFly(fly)).start();
 		followDevice.set('t:5');
+		await answered();
 		liveBridge.set({ seq: 1, positions: [fix(5, 1, 's'), fix(5, 2, 't'), fix(5, 3, 's')] });
 		expect(fly.seed).toHaveBeenLastCalledWith([fix(5, 2, 't')]);
 		const other = { deviceId: 5, serverId: 't', fixTime: 9 } as never;
 		live({ 's:5': pos(5), 't:5': other });
 		expect(fly.tick).toHaveBeenLastCalledWith(other);
+		stop();
+	});
+});
+
+describe('followLinked: the device a link names', () => {
+	const server = liveServerId as unknown as Writable<string | null>;
+	const devices = [
+		{ serverId: 's', id: 5 },
+		{ serverId: 's', id: 6 }
+	];
+	const url = new URL('http://km.test/statistics/live-delta?device=s:5');
+
+	beforeEach(() => {
+		followDevice.set(null);
+		server.set(null);
+		live({});
+	});
+
+	it('without a live server, follows once the device has a position', () => {
+		const stop = followLinked(url, devices);
+		live({ 's:6': pos(6) });
+		expect(get(followDevice)).toBeNull();
+		live({ 's:5': pos(5) });
+		expect(get(followDevice)).toBe('s:5');
+		// Decided once: an unfollow stays.
+		followDevice.set(null);
+		live({ 's:5': pos(5, 2) });
+		expect(get(followDevice)).toBeNull();
+		stop();
+	});
+
+	it('follows as soon as the live server is known', () => {
+		const stop = followLinked(url, devices);
+		server.set('s');
+		expect(get(followDevice)).toBe('s:5');
+		stop();
+	});
+
+	it('leaves a follow the user made meanwhile, also after it is dropped', () => {
+		const stop = followLinked(url, devices);
+		followDevice.set('s:6');
+		live({ 's:5': pos(5) });
+		expect(get(followDevice)).toBe('s:6');
+		followDevice.set(null);
+		server.set('s');
+		expect(get(followDevice)).toBeNull();
 		stop();
 	});
 });

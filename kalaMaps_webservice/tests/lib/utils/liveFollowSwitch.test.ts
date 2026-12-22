@@ -60,6 +60,23 @@ function stubNetwork() {
 describe('switching between the live pages', () => {
 	afterEach(() => vi.unstubAllGlobals());
 
+	it('a first follow answered quickly starts the axis at its oldest fix', async () => {
+		stubNetwork();
+		liveBridge.set({ seq: 0, positions: [] });
+		missed = [0, 1, 2, 3].map(at);
+		drive(3);
+		followDevice.set('s:5');
+		const fly = sharedFlyBy();
+		const stop = createLiveFeed(fly).start();
+		await vi.waitFor(() => expect(get(fly).trail).toHaveLength(4));
+		expect(get(fly).trail[0].km).toBe(0);
+		expect(get(fly).positionKm).toBeGreaterThan(0.1);
+		stop();
+		followDevice.set(null);
+		fly.reset();
+		missed = [];
+	});
+
 	it('keeps trail and corridor, asks only for the gap and swaps the statistics in', async () => {
 		stubNetwork();
 		liveBridge.set({ seq: 0, positions: [] });

@@ -40,10 +40,15 @@
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
-	import { linkedFollow } from '$lib/utils/urlState';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import { createLiveFeed, followedRow, followedName, sharedFlyBy } from '$lib/utils/liveFollow';
+	import {
+		createLiveFeed,
+		followedRow,
+		followedName,
+		followLinked,
+		sharedFlyBy
+	} from '$lib/utils/liveFollow';
 	import {
 		anchorPrediction,
 		corridorEndKm,
@@ -94,7 +99,6 @@
 	} from '$lib/utils/liveGroove';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
-	import { liveServerId } from '$lib/stores/deviceInfo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
@@ -522,17 +526,9 @@
 	onMount(() => {
 		setFuturePathHorizon(HORIZON_S);
 		stopFeed = feed.start();
-		// ?device=server:id, the app-wide device selection, is followed here once the
-		// live server is known, unless a device is followed already (the map's
-		// follow comes along).
-		const url = get(page).url;
-		let decided = false;
-		return liveServerId.subscribe((live) => {
-			if (decided || live === null) return;
-			decided = true;
-			const key = linkedFollow(url, data.authorizedDevices ?? [], live, get(LiveData).positions);
-			if (key !== null && get(followDevice) === null) followDevice.set(key);
-		});
+		// ?device=server:id, the app-wide device selection, is followed here unless a
+		// device is followed already (the map's follow comes along).
+		return followLinked(get(page).url, data.authorizedDevices ?? []);
 	});
 	onDestroy(() => {
 		stopFeed();
