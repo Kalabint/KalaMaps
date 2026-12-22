@@ -24,6 +24,7 @@ cd kalaMaps_webservice/tests/shell
 - `test_oidc_security.sh`: comprehensive OIDC security testing.
 - `test_mvt_filtering.sh`: MVT endpoint security and device-filtering tests.
 - `lib_test_users.sh`: shared authentication helpers sourced by the tests.
+- `osmand_replay.py`: replays `utrecht_trace_80k.sql.gz` against `/api/osmand`; not part of the orchestrator (usage in its docstring).
 
 ## Test fixtures
 

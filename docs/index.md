@@ -71,7 +71,7 @@ cp .env.template .env   # set KM_ADMIN_USERNAME/PASSWORD: seeds the first admin
 docker compose up -d
 ```
 
-Access the UI at the hostname configured in `docker-compose.yml` (default port `27155`) and log in as the seeded admin. See the [Installation Guide](installation.md) for full setup, and [Deployment](deployment.md) for production.
+Open the UI on port `27155` and log in as the seeded admin. See the [Installation Guide](installation.md) for full setup, and [Deployment](deployment.md) for production.
 
 ## Authentication
 
@@ -87,7 +87,7 @@ required for identity. Details and reasoning:
 
 ## Security
 
-- All UI and API routes are session-gated via the `(protected)` SvelteKit route group
+- Every route requires a session (`hooks.server.ts`), except the login pages, `/api/health`, `/api/osmand` (the device's unique id is the credential) and share-link paths
 - Device authorisation: users can only query data for devices granted to them (`km_device_access`, seeded from their own Traccar permissions on OIDC login)
 - SQL injection prevention: parameterised queries via the `pg` pool
 - HTTPS via your own reverse proxy: see [Deployment](deployment.md)

@@ -86,7 +86,7 @@ Once live, the card follows the pointer by a transform and nothing reflows until
 
 ## Places map (prototype)
 
-`places-map` shows where a device's trips start and end: the usual H3 cells as hexagons, the known places as circles sized by their starts and ends. Off by default; add it with Edit, then Add widget. The busiest place is selected on load; selecting another shows the departures from it per local hour (the range over the 56 days before it) and its destinations, with the straight-line distance. It fetches `/api/pulse/places` itself (`needs` is empty) for the page's range and refetches when device, zone or range change. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
+`places-map` shows where a device's trips start and end: the usual H3 cells as hexagons, the known places as circles sized by their starts and ends. On by default, at full width. The busiest place is selected on load; selecting another shows the departures from it per local hour (the range over the 56 days before it) and its destinations, with the straight-line distance. It fetches `/api/pulse/places` itself (`needs` is empty) for the page's range and refetches when device, zone or range change. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
 
 ## Needs and query cost
 

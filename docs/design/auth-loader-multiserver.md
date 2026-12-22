@@ -103,7 +103,7 @@ surface.
 
 ### A5: Admin-lockout guard: leave as-is · DECIDED (Tier 0)
 
-**What exists.** `users/+page.server.ts:59` is an identity check, "you cannot
+**What exists.** `users/+page.server.ts:64` is an identity check, "you cannot
 demote or disable yourself." It guards the acting admin's own click, nothing
 more. Independent of A4 (which is about OIDC-only graduation, not running out
 of usable admin accounts).
@@ -182,7 +182,7 @@ a row):
 
 ```
 km_connections            -- external systems; each row plays one or both roles
-  id            PK         -- text slug, stable by policy (the data-plane key if multi lands)
+  server_id     PK         -- text slug, stable by policy (the data-plane key if multi lands)
   name
   -- data-source role (Traccar REST), NULL if the row is not a data source:
   api_url
@@ -192,8 +192,10 @@ km_connections            -- external systems; each row plays one or both roles
   oidc_issuer
   oidc_client_id
   oidc_client_secret
+  oidc_redirect_uri
   oidc_enabled             -- gates the OIDC login button
   enabled                  -- gates loader fetch for the data-source role
+  last_auth_error          -- set when Traccar rejects the service token (401)
   created_at
 ```
 
@@ -201,10 +203,10 @@ km_connections            -- external systems; each row plays one or both roles
   half only. Capability = which half is filled, no role-flag/discriminator
   machinery.
 - Per-subsystem filters: loader uses
-  `WHERE service_token IS NOT NULL AND enabled`; OIDC login uses
-  `WHERE oidc_client_id IS NOT NULL AND oidc_enabled`. `km_users.oidc_issuer` →
+  `WHERE api_url IS NOT NULL AND service_token IS NOT NULL AND enabled`; OIDC
+  login uses `WHERE oidc_enabled AND oidc_issuer IS NOT NULL AND oidc_client_id IS NOT NULL`. `km_users.oidc_issuer` →
   the IdP key; `km_positions.server_id` (only if multi lands) → the data-source
-  key (`id`).
+  key (`server_id`).
 
 **What this changes vs the C1–C5 text:**
 
@@ -312,16 +314,16 @@ migration) that would otherwise have favoured a surrogate.
 
 ```
 km_devices       PK (server_id, device_id)
-km_positions     PK (server_id, device_id, id)   -- id = raw Traccar position id;
+km_positions     PK (server_id, deviceid, id)    -- id = raw Traccar position id;
                                                   --   ON CONFLICT DO NOTHING (idempotent)
-km_loader_state  PK (server_id, device_id)
-km_pruner_state  PK (server_id, device_id)
-km_pruned        PK (server_id, device_id, id)
+km_loader_state  PK (server_id, deviceid)
+km_pruner_state  PK (server_id, deviceid)
+km_pruned        PK (server_id, deviceid, id)
 km_device_access    grants carry (server_id, device_id)
 ```
 
-`X-Allowed-Devices` scope carries `(server_id, device_id)` pairs; the MVT
-`WHERE` matches pairs.
+The authorised scope (`authorizeDevices`) is `(server_id, device_id)` pairs;
+the MVT `WHERE` matches pairs.
 
 **Adjacent flag (RESOLVED 2026-07-07, isolation step 10).** The live-WebSocket
 relay no longer forwards a per-user Traccar token. It authenticates the browser

@@ -145,7 +145,7 @@ no service class). The isolation unit is the **device**;
 | device list, consent toggles             | grant join / `requireDeviceAccess`                                                                                                         |
 | live WebSocket                           | relay auths the browser by `km_session`, upstream via the login-provenance connection's SERVICE token, filters frames by `km_device_access` (admins unfiltered) |
 | worker data APIs                         | **the webservice is the only door**: worker ports stay docker-network-only; proxies enforce the session via `requireStatsAccess` (at least one device grant; admins always pass); consent is applied inside fuposta |
-| settings / jobs / schedules / users CRUD | admin-only, audited                                                                                                                        |
+| settings / jobs / users CRUD | admin-only, audited                                                                                                                        |
 | own password                             | session user only, refused when `readonly` (non-admin) or no local password; audited                                                      |
 
 An open live socket is checked again every `KM_WS_RECHECK_S` seconds (default

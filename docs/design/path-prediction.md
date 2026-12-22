@@ -7,7 +7,7 @@ nav_order: 11
 # Forward path prediction (`/predict-path`)
 
 What the on-map "future path" line is: a walk forward along the historical flow field held in
-`km_h3_agg`. Two modules, split so the algorithm can be run offline against the same data:
+`km_h3_agg`. Three modules, split so the algorithm can be run offline against the same data:
 
 - `future_position_stats/path_integrator.py`: the walk. Pure geometry plus a field accessor;
   no DB, no Flask.
@@ -35,8 +35,9 @@ score = al * log1p(n) * cos(turn)^TURN_P * vc
 
 Take the **argmax** over (bearing, mode). Heading is then low-passed toward the winner, so the fan centre carries
 momentum through cells where the field is ambiguous while the step itself goes where it scored.
-Speed starts from the device's actual speed (the client sends it) and relaxes toward the cell's
-historical pace over `TAU_S`.
+Speed starts from the device's actual speed (the client sends it) and relaxes over `TAU_S` toward a
+target pace. With `PACE = "pct"` (the default) the target is the speed at the same percentile, among
+the cell's speed deciles, as the device's speed in its start cell; `"cell"` targets the cell's mean.
 
 If the strict pass finds nothing, one relaxed pass widens the fan and drops the sample floor.
 If that also finds nothing the walk stops, and the response says so (`complete: false`).

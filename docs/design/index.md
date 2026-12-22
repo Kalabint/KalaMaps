@@ -21,6 +21,8 @@ says what comes next; these say how and why.
 - [Reachability flood benchmark](reachability-flood-bench.html): `/api/reachability` before/after — the batched-pop Dijkstra defect, the `km_h3_agg_by_dir` index shape, and why coarse-first / fast-skeleton-first search was rejected
 - [OsmAnd ingest](osmand-ingest.html): phones/trackers into `km_positions` without Traccar; Traccar-parity protocol, id = epoch ms, 200 only after commit, auto-registration as disabled and capped; receiver in the webservice, housekeeping in the loader
 - [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
+- [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
+- [Path prediction](path-prediction.html): `/predict-path` as a walk over the `km_h3_agg` flow field: fixed-distance steps, mode scoring, the dwell-speed gate, tile cache
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into

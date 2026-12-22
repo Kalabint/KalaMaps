@@ -40,7 +40,7 @@ skeleton and evicts least-recently-visible patches beyond a point budget.
 Eviction degrades a region back to coarse; it never removes coverage. This is
 what distinguishes the patch budget from the removed `MAX_LIVE_POINTS` cap:
 that cap sliced the merged array (coverage loss); this one drops refinement
-while the level-0 skeleton keeps covering the full time range.
+while the coarse skeleton keeps covering the full time range.
 
 ## Server contract
 
@@ -54,8 +54,8 @@ may exceed ±180 on antimeridian-spanning views).
   filter (whole world). The client-side `wrapLng` dance in `visibleSpanTs`
   is retired with it.
 - **Row cap, level step-down**: fetch at the zoom-resolved level with
-  `LIMIT cap+1` (cap 60,000). Overflow → drop two tier levels and retry,
-  floor 0. The response's `detail` reports the achieved tier. One query in the
+  `LIMIT cap+1` (cap 60,000). Overflow → drop two tier levels (towards
+  the coarsest `km_tiers` row) and retry; past the coarsest the rows are truncated. The response's `detail` reports the achieved tier. One query in the
   common case; bounded worst case. This also caps a pathological
   zoom=19-over-the-world request, which the un-capped time-window query never
   did.
@@ -76,7 +76,7 @@ may exceed ±180 on antimeridian-spanning views).
   eviction while playing): one storage, one merge path; `requestInner` /
   `maybeAdvance` semantics unchanged.
 - **requestVisible(rect, zoom)**: bracket ≤ the coarse bracket → no-op (the
-  skeleton *is* level 0). Covered by a held patch (rect ⊆ patch.bbox and
+  skeleton *is* the `COARSE_ZOOM` tier). Covered by a held patch (rect ⊆ patch.bbox and
   bracket ≤ patch.bracket) → touch LRU, no-op. Else fetch at 2× the viewport
   (small pans stay covered; bounds refetch waste on continuous panning) at the
   bracket's floor zoom.

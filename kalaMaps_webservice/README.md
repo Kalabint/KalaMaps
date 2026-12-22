@@ -12,7 +12,7 @@ npm install
 npm run dev -- --open
 ```
 
-The application runs at `http://localhost:5173` (or `https://localhost:5173` when started with `--https`) and reloads on code changes.
+The application runs at `http://localhost:5173` (`https://localhost:5173` when `localhost-key.pem` and `localhost.pem` exist in this directory) and reloads on code changes.
 
 ## Building & Preview
 

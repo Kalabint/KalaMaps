@@ -35,7 +35,7 @@ The three writers, one compose service each:
 
 - **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim**, speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
 - **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned`, a 1:1 copy of the *kept* rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_log2` (coarsest distance tier survived, keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest) and `t_log2` (NULL unless the point is a dwell bead; it holds the `log2_m` of the tier whose time cadence the bead satisfies, not a time value). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
-- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) in id order in 50k chunks, continuously over devices with `km_devices.h3_enabled` (one in-flight chunk per device, a device is resubmitted as soon as its chunk returns); the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor, this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
+- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) forward in (`fixtime`, `id`) order in 50k chunks, continuously over devices with `km_devices.h3_enabled` (one in-flight chunk per device, a device is resubmitted as soon as its chunk returns); the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor, this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
 
 All services heartbeat into `km_workers` and claim maintenance jobs from `km_jobs` (`FOR UPDATE SKIP LOCKED`); runtime tunables are `km_settings` overrides.
 
@@ -81,7 +81,7 @@ Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalam
 | `direction` | float | `course` |
 | `altitude` | float, verbatim; absent on a feature whose fix has none | `altitude` |
 
-**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default 13-tier ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
+**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
 
 | Zoom | Tier (`log2_m`) | Prune distance / snap grid |
 |------|-----------------|----------------------------|
@@ -114,7 +114,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 6. Deduplicate per `(server_id, deviceid, snapped_geom)`, keeping the newest point
 7. `ST_AsMVT` with `mvtConfig` extent/buffer/clip (`src/lib/server/config/index.ts`) → protobuf
 
-**Caching:** `Cache-Control: public, max-age=3600`; the source table is echoed in `X-KalaMaps-Source`.
+**Caching:** `Cache-Control: private, max-age=3600`; the source table is echoed in `X-KalaMaps-Source`.
 
 ---
 
@@ -135,6 +135,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 | `time_bin` | current hour-of-week | 0–167 (`none`) or 0–23 (`day`) |
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |
 | `accel_thresh` | 2.5 | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares |
+| `min_n` | 5 | Cells with fewer contributions are left out (clamp 1–1000) |
 
 **Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the contribution count (sufficiency gate; not a fix count, see [n/t weighting](design/h3-light-heavy-mode.html)); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
 
@@ -187,16 +188,16 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 ### Predict Path
 
-**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=` → `bp_predict_path.py`. `speed` (km/h) seeds the integrator with the device's pace; `horizon` is seconds (default 120, max 300). Dead-reckons up to `steps` (default 12, max 24) 10 s segments through the H3 grid using historical speed + heading. Heavy mode reads `km_h3_stats` (the only table with the 168-bin week-hour key); light reads `km_h3_agg`, so the week-hour tiers degrade to hour-of-day (`stats.py`). Response: `{segments: [{lon, lat, speed_kmh, heading, eta_s, tier}], horizon_s}`.
+**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=` → `bp_predict_path.py`. `speed` (km/h) seeds the integrator; without it the start cell's historical pace is used. `horizon` is seconds (default 120, clamped 10–300); `steps` is the legacy form (× 10 s) and applies only when `horizon` is absent. Algorithm: [Path prediction](design/path-prediction.html). It always reads `km_h3_agg`, also in heavy mode: `km_h3_stats` is per device and would only follow roads that device has driven. Response: `{segments: [{lon, lat, speed_kmh, heading, t_s, n, flow_heading, eta_s}], horizon_s, requested_horizon_s, complete, tiles_loaded}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the walk stopped short of the requested horizon.
 
 ### Route Stats
 
-**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?, accel?, hour_fallback?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`) and the "Live delta" prototype (`/statistics/live-delta`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point; consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells. A cell's `cum_km` is the middle of its stretch, from where the route enters it to where it enters the next cell, so a chart drawing the cell centred on it lines up with a trace drawn by distance.
+**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?, fold?, tz?, accel?, hour_fallback?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`) and the "Live delta" prototype (`/statistics/live-delta`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point; consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells. A cell's `cum_km` is the middle of its stretch, from where the route enters it to where it enters the next cell, so a chart drawing the cell centred on it lines up with a trace drawn by distance.
 
-- **`mode=speed`**: speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`. Speed-mode flags, off by default (the response is then unchanged):
+- **`mode=speed`**: speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. A position below the gate in its own cell is read from its ring-1 neighbours and marked `pooled: true`, as in [Cell Stats](#cell-stats). Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`. Speed-mode flags, off by default (the response is then unchanged):
   - `accel: true` adds `accel_edges` (−8…+8 m/s², 0.5 steps) and per position `acdf`, the merged signed-acceleration digest (`a_digest_state`, same rows as the speed digest) at those edges, null where no row has one, and `sum_speed`: `sum_speed / t` is the exact time-weighted mean speed (the CDF's 2 km/h bucket midpoints read 2.3 % fast over a 539-cell corridor).
   - `hour_fallback: true` with `hour`: the hour slice only where the cell itself has `Σn ≥ 30` in it (`/api/query`'s tier-2 floor, rows marked `hour: true`), the all-hours read (own cell, then ring-1 neighbours) everywhere else. `hour_of_day` is UTC.
-- **`mode=fold`**: minute-of-hour occupancy straight from `km_pruned`, opted-in devices only (`h3_enabled AND NOT disabled`, the ingestor's filter) (fold-at-build: a stored hour bin cannot be folded after the fact): rows join per cell via `ST_Intersects` with the cell boundary polygon, moving-only (≥ 5 km/h), course within ±90° of the route bearing at that cell, fixtime folded onto the 3600 s clock face in 15 s bins (240). Weight = `skipped_points + 1`: `km_pruned` is decimated and each kept row stands for that many source fixes, their times collapse onto the kept fixtime, a ≤ keepalive-interval smear, acceptable at 15 s bins. Response: `{bin_s, n_bins, min_kmh, cells_total, cells_matched, positions: [{pos, cum_km, w, bins}]}`.
+- **`mode=fold`**: occupancy folded onto a clock face, straight from `km_pruned`, opted-in devices only (`h3_enabled AND NOT disabled`, the ingestor's filter) (fold-at-build: a stored hour bin cannot be folded after the fact): rows join per cell via `ST_Intersects` with the cell boundary polygon, moving-only (≥ 5 km/h), course within ±90° of the route bearing at that cell, fixtime folded by `fold`: `hour` (default) the 3600 s clock face in 15 s bins (240); `day` the local day in 900 s bins (96); `week` the local ISO week in 3600 s bins (168). `day` and `week` cut on the IANA zone `tz` (default `UTC`, unknown → 400). Weight = `skipped_points + 1`: `km_pruned` is decimated and each kept row stands for that many source fixes, their times collapse onto the kept fixtime, a ≤ keepalive-interval smear, acceptable at 15 s bins. Response: `{fold, tz, bin_s, n_bins, min_kmh, cells_total, cells_matched, positions: [{pos, cum_km, w, bins}]}`.
 
 Per-request cell caps: `MAX_SPEED_CELLS = 20000`, `MAX_FOLD_CELLS = 8000` (~150 km route at fold), over-cap → 400. They bound one request's index-probe count (measured on `km_pruned`: 2576 fold cells → 668 ms, 3029 speed cells → 482 ms), not a known cliff.
 
@@ -225,18 +226,20 @@ The split exists because a (cell, direction pair) answer does not depend on the 
 
 ## Trip Replay
 
-**Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=&server=`
+**Path:** `GET /api/trip-replay/{deviceId}?from=&to=&zoom=&server=&bbox=`
 
 **Auth:** Session + device authorisation (403 if the device is not in the caller's authorised list). Optional `?server=` qualifies the device; without it the first authorised server carrying that id is used, deterministic, and never merges two servers' trajectories into one trip.
 
-Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_log2 >= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). Two extras over the MVT query:
+Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_log2 >= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). `from` and `to` are required (400). Two extras over the MVT query:
 
 - the range's true **first and last fixes are always included** regardless of LOD; at coarse levels the real trip endpoints usually carry a low `d_log2` (they survived only the fine tiers) and would be dropped, starting the overview/playhead mid-trip;
 - `(0, 0)` positions are excluded.
 
-**Response:** JSON `{ metadata: { layer, detail, pointCount }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer.
+With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is a viewport patch: an exact-geometry filter, no first/last anchors and no live tail. Both modes are capped (10 000 rows without `bbox`, 60 000 with); over the cap the query steps two tiers coarser until it fits, and `metadata.detail` reports the tier achieved. When `to` reaches now (within 60 s) the answer is extended past the pruned front by the live tail (`queryLiveTail`, then recent positions straight from Traccar).
 
-**Caching:** `Cache-Control: private, max-age=60`
+**Response:** JSON `{ metadata: { layer, detail, pointCount, distanceKm }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer. `distanceKm` is the full-detail chord sum over the window, computed only for a no-`bbox` request at `zoom` ≤ 6, else null.
+
+**Caching:** `Cache-Control: private, max-age=60`; `no-store` when the live tail applies.
 
 ### Extent
 
@@ -250,7 +253,7 @@ Returns ordered positions for one device over a time window, used by the replay 
 | `gap_s` | 900 | Silence in seconds that ends a trip; integer 1–21600, else 400 |
 | `server` | first authorised server carrying the id | Disambiguates the device |
 
-**Algorithm:** walks out from `at` over `km_pruned` at full detail (every `d_log2`) to the first gap longer than `gap_s` on each side. Full detail is the point: a parked device emits only dwell beads (`t_log2`), so it reads as the silence it is, whereas resolving the extent from an LOD tier would depend on how much ground the device covered. The scan opens at ±6 h around `at` and widens to ±24 h, then ±72 h, only while a side is unresolved (`EXTENT_SPAN_STEPS_H`, `storage/kalamapsDb.ts`). If `at` itself falls in a silence the SQL returns the run that ended before it; the route does not guard or flag this.
+**Algorithm:** walks out from `at` over `km_pruned` at full detail (every `d_log2`) to the first gap longer than `gap_s` on each side; the returned `from`/`to` are the first and last fix of that run that is not a dwell bead (the run's own edges when it holds beads only). Full detail is the point: a parked device emits only dwell beads (`t_log2`), so it reads as the silence it is, whereas resolving the extent from an LOD tier would depend on how much ground the device covered. The scan opens at ±6 h around `at` and widens to ±24 h, then ±72 h, only while a side is unresolved (`EXTENT_SPAN_STEPS_H`, `storage/kalamapsDb.ts`). If `at` itself falls in a silence the SQL returns the run that ended before it; the route does not guard or flag this.
 
 **Response:** `{extent: {from, to, truncated}, stats, quality}`, `from`/`to` ISO 8601. `truncated: true` = the run was still going at the edge of the widest scan, so `[from, to]` is a floor. No fixes within ±6 h of `at` → `{extent: null, stats: null}` (no `quality` key). The totals ride along with the extent because anything measured off the drawn track changes with the zoom.
 
@@ -263,7 +266,7 @@ Returns ordered positions for one device over a time window, used by the replay 
 
 ## Other Endpoints
 
-All session-gated in `src/hooks.server.ts`: a request under `/api/` without a valid session gets `401 {"error":"session_expired"}`. Beyond that, each entry names its own authorisation. The same file gzips JSON responses when the client accepts it; `application/octet-stream` (Heat) is left as is.
+Session-gated in `src/hooks.server.ts`: a request under `/api/` without a valid session gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
 
 ### Heat
 
@@ -282,15 +285,18 @@ All session-gated in `src/hooks.server.ts`: a request under `/api/` without a va
 
 **Filter and raster** (`src/lib/server/trackHeat.ts`, defaults and semantics in `HEAT_DEFAULTS` / `HeatSettings`):
 
-- An activity ends at a step with a gap over `maxGapS` (30 s) **plus the tier spacing at 1 m/s**, an implied speed over `maxKmh` (250), or a length over `stepX` (4) spacings, spacing = max(tier `distance_m`, `maxKmh`/3.6 m). The tier terms exist because a pruned step of D m takes D/v: a fixed 30 s would cut every walk at the coarse tiers.
+- An activity ends at a step with an implied speed over `maxKmh` (250). A step up to `maxStepM` = `stepX` (4) × max(tier `distance_m`, 69.4 m) is drawn whatever its time gap. A longer step ends the activity when its time gap exceeds `maxGapS` (30 s), or 3× the shorter neighbouring step where that is at most 60 s, unless the motion carries straight across it (similar speed and heading either side, at most 300 s and 4 × `maxStepM`): a tunnel or a ferry.
 - Stop filter: once the velocity averaged over `stopWinS` (60 s) falls below `stopMs` (0.5 m/s), later points within `stopR` (30 m) of the stop point are dropped.
-- Jitter: a normal offset of sigma `jitterM` (2 m), drawn **per UTC day** (seeded by the day number), not per activity: an activity's first kept fix changes with tier and viewport, which moved the offset on every zoom.
+- Jitter: a normal offset of sigma `jitterM` (default 0, off), drawn **per UTC day** (seeded by the day number), not per activity: an activity's first kept fix changes with tier and viewport, which moved the offset on every zoom.
 - Each activity is drawn as a Bresenham path between consecutive fixes, +1 per pixel, clipped to the window, so neighbouring windows draw the same global pixels without overlap.
-- Read margin: a segment crossing the window can start and end up to one maximum step outside it, so the `km_pruned` read box is padded by `ceil(stepX · max(tier distance_m, maxKmh/3.6) / metres-per-pixel)` px. `(0, 0)` rows are excluded. Runs through `kmQueryLong` (30 s statement timeout).
+- Read margin (`heatMargin`, `src/lib/server/heatBlocks.ts`): the `km_pruned` read box is padded by 5 × `maxStepM`, at least 1500 m, converted to px: the longest bridged silence plus the step beside it that judges it. `(0, 0)` rows are excluded. Runs through `kmQueryLong` (30 s statement timeout).
+- Counts are summed over time parts read and cached separately: the closed months, this month up to today (both cached, `HEAT_CACHE_MB`, default 128), and today live. A segment crossing a part boundary is dropped.
 
 **Response:** `Content-Type: application/octet-stream`. Body = zlib-deflated (`deflateSync`) little-endian `uint16` array of `w·h` counts, row-major from `(x0, y0)`, saturating at 65535. No `Content-Encoding` header is sent, so the client caches the compressed bytes and inflates when it composes. `Cache-Control: private, max-age=3600`.
 
-**`X-Heat-Stats`:** JSON `{activities, points, stopped, rows, marginPx, dbMs, decodeMs, rasterMs}`: activities drawn, points kept, points dropped by the stop filter, fixes read from `km_pruned` (margin included), the read margin in px, then wall-clock ms for the database read, the unpack + per-device time sort, and filter + jitter + raster.
+**`X-Heat-Cache`:** how each time part came: `hit`, `read` or `live`, joined with `+`.
+
+**`X-Heat-Stats`:** JSON `{activities, points, stopped, rows, marginPx, dbMs, decodeMs, rasterMs, cache}` (the first three absent when every part came from the cache; `cache` = the block cache counters): activities drawn, points kept, points dropped by the stop filter, fixes read from `km_pruned` (margin included), the read margin in px, then wall-clock ms for the database read, the unpack + per-device time sort, and filter + jitter + raster.
 
 ### Pulse
 
@@ -362,11 +368,11 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Path:** `GET /api/live-bridge[?from=<epoch ms>]`. The recent positions the map is blind to: on load, newer than the pruned/MVT layer and older than the first live WebSocket frame; after a socket loss, a hidden page or going offline, the fixes sent while the page was away. Seeds the client's live trail. The client's only caller is `src/lib/utils/live/liveBackfill.ts`: no `from` on load, then on the socket opening again, the page showing again or coming online, `from` = the newest `fixTime` the socket had delivered when the gap opened, minus `OVERLAP_MS` (60 s).
 
-**Auth:** Session + device filter through `allowedDeviceIds` (`src/lib/shared/relayDb.ts`: `km_device_access` allow minus block; admins unfiltered), the same resolver and filter as the WebSocket relay; not `authorizeDevices()`. The upstream Traccar is the viewer's login provenance (the enabled `km_connections` row whose `oidc_issuer` matches), else the sole enabled connection with a service token; with several and no match there is no upstream and the answer is `{positions: [], categories: {}}`. The service token never leaves the server.
+**Auth:** Session + device filter through `allowedDeviceIds` (`src/lib/shared/relayDb.ts`: `km_device_access` allow minus block; admins unfiltered), the same resolver and filter as the WebSocket relay; not `authorizeDevices()`. The upstream Traccar is the viewer's login provenance (the enabled `km_connections` row whose `oidc_issuer` matches), else the sole enabled connection with a service token; with several and no match there is no upstream and the answer is `{serverId: null, positions: [], categories: {}}`. The service token never leaves the server.
 
 **Data:** window `[max(from, now - 60 min), now]`; without `from`, or with one that is not a number, the last 10 minutes; a `from` after now gives an empty window (`bridgeWindow`, `src/lib/shared/liveTrail.ts`). The 60 min cap is `LIVE_TRAIL_MAX_AGE_MS`, the same constant the map trail prunes at. Devices = the viewer's set ∩ `km_devices.last_fixtime` inside the window. `last_fixtime` is Traccar's `lastUpdate`, refreshed by the device poller (`src/lib/server/devicePoller.ts`, cadence `DEVICE_POLL_MS`), so the filter lags the live edge by up to that interval. Positions come **straight from Traccar** (`/positions?deviceId=&from=&to=`, bounded by `from`/`to`, never `limit`; read in batches of 8 devices), not from `km_positions`/`km_pruned`, so a loader/pruner gap cannot blank the trail. No database writes.
 
-**Response:** `{positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed, altitude}`, `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
+**Response:** `{serverId, positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{deviceId, latitude, longitude, fixTime, speed, altitude}`, `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. No `Cache-Control`.
 
 ### Device Details
 
@@ -415,7 +421,8 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `deviceSecondary` | `none`, `uniqueId`, `phone`, `model`, `contact`, `category` | `uniqueId` | Field on the second line of a sidebar device row |
 | `deviceBatteryText` | boolean | `true` | Numeric charge under the battery icon |
 | `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |
-| `positionItems` | comma-separated keys of word characters, `.`, `-`, up to 300 characters | `fixTime,address,speed,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default |
+| `showInternalNames` | boolean | `false` | Settings pages: show internal names (setting keys, tables, job kinds) beside the plain labels |
+| `positionItems` | comma-separated keys of word characters, `.`, `-`, spaces, up to 300 characters | `fixTime,address,speed,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default |
 | `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
 | `pulseWidgets` | `null`, or up to 50 entries `id`, `id:full` or `id:col` (id matching `^[a-z][a-z0-9-]{0,39}$`, ids unique) | `null` | Ordered widgets of the Pulse Device tab with an optional width; `null` = the default layout. Ids no widget file defines are accepted (a layout outlives a removed widget) and dropped on render; see [Pulse widgets](design/pulse-widgets.html) |
 | `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
@@ -457,7 +464,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 |-------|----------|
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
 | `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
-| `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom), 13 tiers: read by pruner and MVT/trip-replay zoom resolution |
+| `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |
 | `km_workers` | Worker liveness heartbeats (the System page reads these) |
