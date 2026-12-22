@@ -22,10 +22,12 @@ import { KNOTS_TO_KMH } from '$lib/shared/units';
 import {
 	buildFlyByState,
 	corridorEndKm,
+	drivenKm,
 	emptyState,
 	haversineM,
 	offAheadM,
 	AHEAD_BACK_M,
+	MIN_CORRIDOR_KM,
 	OFF_CORRIDOR_COOLDOWN_MS,
 	OFF_CORRIDOR_M,
 	REFRESH_M,
@@ -162,6 +164,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	/** The x the corridor was last built at. */
 	let lastBuiltX: number | null = null;
 	let lastBuiltT = 0;
+	/** drivenKm of the trail the last build was given. */
+	let lastBuiltDrivenKm = 0;
 	let lastForcedT = 0;
 	let building = false;
 	/** Seeded fixes arrived while a build ran on the fixes before them. */
@@ -172,6 +176,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		source = null;
 		lastBuiltX = null;
 		lastBuiltT = 0;
+		lastBuiltDrivenKm = 0;
 		lastForcedT = 0;
 		building = false;
 		seededMidBuild = false;
@@ -194,6 +199,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 
 	async function rebuild(fix: Fix): Promise<void> {
 		building = true;
+		const driven = drivenKm(get(state).trail);
 		status.update((s) => ({ ...s, building: true }));
 		try {
 			// future_path.js stores segments as [from, to] pairs with the step's speed;
@@ -217,6 +223,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 				state.set(live(next));
 				lastBuiltX = fix.x;
 				lastBuiltT = fix.t;
+				lastBuiltDrivenKm = driven;
 			}
 		} finally {
 			building = false;
@@ -310,8 +317,13 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		});
 		// A build that came back without a corridor (not enough track, an error) is
 		// not asked again at every fix: a parked car sends 10 a second. It waits for
-		// REFRESH_M of travel, or the cooldown, past the attempt.
+		// REFRESH_M of travel, or the cooldown, past the attempt. The one exception
+		// is the fix that brings the trail to MIN_CORRIDOR_KM, which the last
+		// attempt was short of.
+		const reachedMin =
+			lastBuiltDrivenKm < MIN_CORRIDOR_KM && drivenKm(cur.trail) >= MIN_CORRIDOR_KM;
 		if (
+			!reachedMin &&
 			reason === 'first' &&
 			lastBuiltX !== null &&
 			fix.x - lastBuiltX < REFRESH_M / 1000 &&

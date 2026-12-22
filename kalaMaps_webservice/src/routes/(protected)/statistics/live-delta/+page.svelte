@@ -26,6 +26,7 @@
 		anchorPrediction,
 		corridorEndKm,
 		mergeByTime,
+		NO_TRACK,
 		NOT_MOVING
 	} from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
@@ -75,6 +76,7 @@
 	import { liveServerId } from '$lib/stores/deviceInfo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
+	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
 	import LiveDeltaChart, {
 		type Band,
 		type RiverPoint
@@ -90,8 +92,6 @@
 	}
 	export let data: PageData;
 
-	/** buildCorridorState's error for under MIN_CORRIDOR_KM of track. */
-	const NO_TRACK = 'not enough track yet';
 	/** Seconds the predicted path reaches ahead (fuposta's maximum). */
 	const HORIZON_S = 300;
 
@@ -574,9 +574,13 @@
 			{#if standing}
 				<span class="muted">no travel now: no delta, prediction or verdict</span>
 			{:else if waiting}
-				<span class="muted"
-					>{hasFix ? 'waiting for enough track' : 'waiting for the first fix'}</span
-				>
+				{#if $fly.error === NOT_MOVING}
+					<span class="muted">{NOT_MOVING}</span>
+				{:else if hasFix}
+					<span class="muted"><TrackProgress trail={$fly.trail} /></span>
+				{:else}
+					<span class="muted">waiting for the first fix</span>
+				{/if}
 			{:else if $fly.error}
 				<span class="err">{$fly.error}</span>
 			{:else}
