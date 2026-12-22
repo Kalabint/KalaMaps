@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
 import { updateURL } from '$lib/utils/viewStateUrl';
+import { cardCover, type Box } from '$lib/utils/cardPlacement';
 import type { Map } from '$lib/types/mapbox';
 
 vi.mock('$lib/stores/shared', () => ({
@@ -348,7 +349,12 @@ class ScreenMap {
 	getCanvas = () => ({
 		clientWidth: this.width,
 		clientHeight: 600,
-		getBoundingClientRect: () => ({ left: this.left })
+		getBoundingClientRect: () => ({
+			left: this.left,
+			top: 0,
+			right: this.left + this.width,
+			bottom: 600
+		})
 	});
 	unproject = ([x, y]: [number, number]) => ({
 		lng: this.center.lng + (x - this.width / 2) * 0.001,
@@ -501,5 +507,89 @@ describe('ViewportManager and a panel over the map', () => {
 		vm.followNow();
 		// 220 px right of the centre, at a quarter of the ground length per px
 		expect(map.center.lng).toBeCloseTo(-0.055, 9);
+	});
+
+	describe('and a card over its bottom', () => {
+		let card: Box | null;
+		/** The target's y in canvas px under the current camera. */
+		const targetY = () => 300 + (map.center.lat - target.latitude) / 0.001;
+		/** A 360 px card, centred, `top` px down the canvas. */
+		const cardAt = (top: number) => {
+			const left = (map.width - 360) / 2;
+			return { left, right: left + 360, top, bottom: top + 170 };
+		};
+
+		beforeEach(() => {
+			panelRight = 0;
+			map.width = 390;
+			card = null;
+			vm.coveredBottom = (canvas) => cardCover(canvas, card);
+		});
+
+		it('closed: the middle, or 2/3 of the height looking ahead', () => {
+			follow();
+			expect(targetY()).toBeCloseTo(300, 6);
+			map.pitch = 60;
+			vm.lookAhead(true);
+			frames(60);
+			expect(targetY()).toBeCloseTo(400, 3);
+		});
+
+		it('open on a narrow map: the middle of the height above it', () => {
+			card = cardAt(420);
+			follow();
+			expect(targetY()).toBeCloseTo(210, 6);
+		});
+
+		it('open on a narrow map, looking ahead: 2/3 of the height above it', () => {
+			card = cardAt(420);
+			map.pitch = 60;
+			vm.lookAhead(true);
+			follow();
+			expect(targetY()).toBeCloseTo(280, 6);
+		});
+
+		it('open on a wide map: as without it', () => {
+			map.width = 1000;
+			card = cardAt(420);
+			follow();
+			expect(targetY()).toBeCloseTo(300, 6);
+		});
+
+		it('dragged to the upper half: ignored', () => {
+			card = cardAt(20);
+			follow();
+			expect(targetY()).toBeCloseTo(300, 6);
+		});
+
+		it('opening and closing clear of the target does not move it', () => {
+			follow();
+			card = cardAt(420);
+			frames(10);
+			expect(targetY()).toBeCloseTo(300, 6);
+			card = null;
+			frames(10);
+			expect(targetY()).toBeCloseTo(300, 6);
+		});
+
+		it('opening over the target eases it above the card, where it stays on close', () => {
+			follow();
+			card = cardAt(340); // 40 px below the target, inside the margin
+			frames(1);
+			// 100 ms of a 0.4 s ease over the 130 px to y 170
+			expect(targetY()).toBeCloseTo(300 - 130 * (1 - Math.exp(-0.25)), 6);
+			frames(60);
+			expect(targetY()).toBeCloseTo(170, 2);
+			card = null;
+			frames(10);
+			expect(targetY()).toBeCloseTo(170, 2);
+		});
+
+		it('opening with no follow makes no camera call', () => {
+			card = cardAt(300);
+			frames(2);
+			expect(map.jumpTo).not.toHaveBeenCalled();
+			expect(map.flyTo).not.toHaveBeenCalled();
+		});
 	});
 });

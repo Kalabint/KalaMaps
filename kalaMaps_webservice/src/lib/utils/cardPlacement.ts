@@ -44,3 +44,16 @@ export function coveredBottom(container: Box, slot: Box | null | undefined): num
 	if (!slot || !spansMiddle(container, slot)) return 0;
 	return Math.max(0, Math.round(container.bottom - slot.top));
 }
+
+/**
+ * How far up from the map's bottom edge the floating device card covers it: to the
+ * card's top, while the card spans more than half the map's width (a phone) and its
+ * middle lies in the lower half. Zero otherwise: beside a narrow or a raised card
+ * the map is in view.
+ */
+export function cardCover(map: Box, card: Box | null | undefined): number {
+	if (!card) return 0;
+	const wide = card.right - card.left > (map.right - map.left) / 2;
+	const low = card.top + card.bottom > map.top + map.bottom;
+	return wide && low ? Math.max(0, Math.round(map.bottom - card.top)) : 0;
+}

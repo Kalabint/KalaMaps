@@ -32,14 +32,31 @@ const WHEEL_YIELD_MS = 250;
 // the wrong move — it would pan across half the world, and at high playback speed
 // the target outruns the pan anyway. Snap instead.
 const SNAP_VIEWPORTS = 1.5;
-// The held follow x is re-aimed once it is closer than this to the covering panel
-// or to a side of the canvas.
-const FOLLOW_X_MARGIN_PX = 60;
+// The held follow position is re-aimed once it is closer than this to what covers
+// the map or to an edge of the canvas.
+const FOLLOW_MARGIN_PX = 60;
 // Screen height of a looking-ahead follow target on a tilted map, from the top of
 // the canvas: the top two thirds show where it is heading.
 const LOOK_AHEAD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
+
+/** A held follow position along one axis, in px of the `free` uncovered length:
+ *  moved to the fraction `at` of it when `stale`, covered or within the margin of an end. */
+function holdIn(held: number, free: number, at: number, stale: boolean): number {
+	const margin = free >= 2 * FOLLOW_MARGIN_PX ? FOLLOW_MARGIN_PX : free / 4;
+	return stale || held < margin || held > free - margin ? free * at : held;
+}
+
+/** The canvas's left edge in window x, its size, and how much of its width (from the
+ *  left) and height (from the bottom) is covered. */
+interface FreeArea {
+	left: number;
+	width: number;
+	covered: number;
+	height: number;
+	under: number;
+}
 
 enum ViewportState {
 	IDLE,
@@ -111,6 +128,8 @@ export class ViewportManager {
 	private lastFollowMs = 0;
 	private aheadRequested = false; // see lookAhead
 	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
+	private holdY = 0.5; // wanted, see followY
+	private holdFocus = 0.5; // the focus holdY was chosen for
 	// The target's x while following, in window px: a panel floating in or out, or
 	// resizing the map container, does not move it. See followX.
 	private holdX = 0; // wanted
@@ -353,8 +372,9 @@ export class ViewportManager {
 		// snap (recenter stays closed and the tight follow below lands on it directly).
 		const focus = this.aheadRequested && pitch > TILT_ROTATION_THRESHOLD ? LOOK_AHEAD_Y : 0.5;
 		const ease = 1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S);
-		this.focusYNow = resuming ? focus : this.focusYNow + (focus - this.focusYNow) * ease;
-		const x = this.followX(resuming, ease);
+		const area = this.freeArea(); // one layout read for both axes
+		const x = this.followX(area, resuming, ease);
+		this.followY(area, focus, resuming, ease);
 		let aim = this.aimAt(target, bearing, x);
 
 		let snapZoom: number | undefined;
@@ -391,25 +411,34 @@ export class ViewportManager {
 	 * Canvas x for the target in this follow frame. On a resume it is the middle of
 	 * the part of the canvas no panel covers; after that it is held in window px. It
 	 * moves to the free middle again, eased, when the held x is under the panel or
-	 * within FOLLOW_X_MARGIN_PX of it or of a side, or the window's width changed.
+	 * within FOLLOW_MARGIN_PX of it or of a side, or the window's width changed.
 	 */
-	private followX(resuming: boolean, ease: number): number {
-		const { left, width, covered } = this.freeArea();
+	private followX(area: FreeArea, resuming: boolean, ease: number): number {
+		const { left, width, covered } = area;
 		const from = covered < width ? covered : 0;
-		const free = width - from;
-		const margin = free >= 2 * FOLLOW_X_MARGIN_PX ? FOLLOW_X_MARGIN_PX : free / 4;
 		const windowW = browser ? window.innerWidth : 0;
-		if (
-			resuming ||
-			windowW !== this.holdWindowW ||
-			this.holdX < left + from + margin ||
-			this.holdX > left + width - margin
-		) {
-			this.holdX = left + from + free / 2;
-			this.holdWindowW = windowW;
-		}
+		const stale = resuming || windowW !== this.holdWindowW;
+		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
+		this.holdWindowW = windowW;
 		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
 		return this.xNow - left;
+	}
+
+	/**
+	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
+	 * `focus` changes, it is that fraction of the canvas above its covered bottom; after
+	 * that it is held. It moves there again, eased, when the held height is under the
+	 * cover or within FOLLOW_MARGIN_PX of it.
+	 */
+	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
+		const { height, under } = area;
+		const free = under < height ? height - under : height;
+		if (free > 0) {
+			const stale = resuming || focus !== this.holdFocus;
+			this.holdY = holdIn(this.holdY * height, free, focus, stale) / height;
+			this.holdFocus = focus;
+		}
+		this.focusYNow = resuming ? this.holdY : this.focusYNow + (this.holdY - this.focusYNow) * ease;
 	}
 
 	/**
@@ -539,11 +568,24 @@ export class ViewportManager {
 	 */
 	public coveredLeft: (canvasLeft: number) => number = () => 0;
 
-	/** The canvas's left edge in window x, its width, and how much of that width is covered. */
-	private freeArea(): { left: number; width: number; covered: number } {
+	/**
+	 * Pixels of the canvas, from its bottom edge up, under a card that floats over the
+	 * map; `canvas` is its box in window px. Read by each follow frame, so the followed
+	 * device stays above the card. A card opening or closing moves the camera only
+	 * when it would hide the device.
+	 */
+	public coveredBottom: (canvas: DOMRect) => number = () => 0;
+
+	private freeArea(): FreeArea {
 		const canvas = this.map.getCanvas();
-		const { left } = canvas.getBoundingClientRect();
-		return { left, width: canvas.clientWidth, covered: this.coveredLeft(left) };
+		const box = canvas.getBoundingClientRect();
+		return {
+			left: box.left,
+			width: canvas.clientWidth,
+			covered: this.coveredLeft(box.left),
+			height: canvas.clientHeight,
+			under: this.coveredBottom(box)
+		};
 	}
 
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */

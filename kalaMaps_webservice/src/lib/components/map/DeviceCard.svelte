@@ -36,17 +36,19 @@
 	let {
 		devices = [],
 		prefs = USER_PREFS_DEFAULTS,
-		bottomInset = 0
+		bottomInset = 0,
+		card: cardEl = $bindable()
 	}: {
 		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
+		/** The card's element while it is open. */
+		card?: HTMLDivElement | null;
 	} = $props();
 
 	let off = $state({ x: 0, y: 0 });
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
-	let cardEl = $state<HTMLDivElement>();
 
 	// Each change of the follow is a fresh selection: the card starts at home
 	// (cardOpen closes itself on it, a click shows it; the drag offset starts at home on every mount).

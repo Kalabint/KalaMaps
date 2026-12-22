@@ -184,7 +184,7 @@
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
 	import MapLoadingChip from '$lib/components/map/MapLoadingChip.svelte';
 	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
-	import { coveredBottom } from '$lib/utils/cardPlacement';
+	import { cardCover, coveredBottom } from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
@@ -769,6 +769,7 @@
 	// live layers is asking to follow a device, and without the feed there are no
 	// fixes to push, which is why clicking a device did nothing off /map.
 	let viewportManager: ViewportManager | null = null;
+	let deviceCard = $state<HTMLDivElement | null>(null);
 
 	function pushFix(p: TraccarPosition | undefined): void {
 		// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
@@ -814,6 +815,8 @@
 		if (viewportManager) {
 			viewportManager.coveredLeft = (canvasLeft) =>
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
+			viewportManager.coveredBottom = (canvas) =>
+				cardCover(canvas, deviceCard?.getBoundingClientRect());
 			viewportManager.lookAhead(true);
 		}
 		viewport = viewportManager;
@@ -963,7 +966,7 @@
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
 		<MapLoadingChip />
-		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} />{/if}
+		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} bind:card={deviceCard} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
