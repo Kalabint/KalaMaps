@@ -10,6 +10,7 @@ import {
 	grooveProfile,
 	kde,
 	KDE_MIN_H_S,
+	passRows as linePasses,
 	passTimes,
 	quantile,
 	quartiles,
@@ -18,10 +19,13 @@ import {
 	traversals,
 	ANCHOR_M,
 	HEADING_SPAN,
+	MATCH_M,
+	MAX_SEG_S,
 	MIN_GROOVE_N,
 	type Anchor,
 	type Fix,
-	type PassRow
+	type PassRow,
+	type RecordFix
 } from '$lib/utils/liveGroove';
 
 /** Metres per degree of latitude; longitude at 47° scaled by cos. */
@@ -89,6 +93,93 @@ describe('anchorsFrom', () => {
 		// 30 m apart: no fix inside the departure disc.
 		expect(anchorsFrom(eastDrive(at(6, 0), HEADING_SPAN, 30))).toEqual([]);
 		expect(anchorsFrom(eastDrive(at(6, 0), HEADING_SPAN + 1, 30))).toHaveLength(1);
+	});
+});
+
+/** A record fix `m` metres east of anchor 0, `s` seconds after `t0`. */
+const rec = (t0: number, s: number, m: number, kmh = 36): RecordFix => ({
+	t: t0 + s * 1000,
+	lon: 7 + m / M_LON,
+	lat: LAT0,
+	kmh
+});
+
+describe('passRows', () => {
+	const t0 = at(6, 0);
+	const [, anchor] = anchorsAt(t0, 2);
+
+	it('finds a line passing an anchor that neither fix is near, at the time along it', () => {
+		const fixes = [rec(t0, 0, ANCHOR_M - 100), rec(t0, 16, ANCHOR_M + 60)];
+		expect(100).toBeGreaterThan(MATCH_M);
+		expect(60).toBeGreaterThan(MATCH_M);
+		const rows = linePasses([anchor], fixes);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].i).toBe(0);
+		expect(rows[0].t).toBeCloseTo(t0 + 10_000, -2);
+		expect(rows[0].d).toBeLessThan(1);
+	});
+
+	it('draws no line over more than MAX_SEG_S', () => {
+		const fixes = [rec(t0, 0, ANCHOR_M - 200), rec(t0, MAX_SEG_S + 1, ANCHOR_M + 200)];
+		expect(linePasses([anchor], fixes)).toEqual([]);
+	});
+
+	it('takes the direction of the line, and only a moving one', () => {
+		const back = [rec(t0, 0, ANCHOR_M + 60), rec(t0, 16, ANCHOR_M - 100)];
+		expect(linePasses([anchor], back)).toEqual([]);
+		const creeping = [rec(t0, 0, ANCHOR_M - 10), rec(t0, 20, ANCHOR_M + 10)];
+		expect(linePasses([anchor], creeping)).toEqual([]);
+	});
+});
+
+describe('record gaps', () => {
+	const anchors = anchorsAt(at(6, 36), 6);
+	const start = at(6, 36, 0, -7);
+	// Anchors 2 and 3 missed: 4 of 6 hit, under MIN_COVER of all six.
+	const passes = passTimes(passRows(start, [0, 20, null, null, 80, 100]), 6);
+	const whole = Array.from({ length: 101 }, (_, s) => rec(start, s, s * 10));
+
+	it('does not count anchors missed while the record had nothing', () => {
+		const holed = whole.filter((f) => f.t <= start + 30_000 || f.t >= start + 70_000);
+		expect(traversals(anchors, passes, holed)).toEqual([
+			{ start, el: [0, 20, null, null, 80, 100] }
+		]);
+	});
+
+	it('counts an anchor passed over while the record was not read', () => {
+		const split = whole
+			.filter((f) => f.t <= start + 30_000 || f.t >= start + 70_000)
+			.map((f) => ({ ...f, w: f.t <= start + 30_000 ? 1 : 2 }));
+		expect(traversals(anchors, passes, split)).toEqual([]);
+	});
+
+	it('counts an anchor the record was there for', () => {
+		expect(traversals(anchors, passes, whole)).toEqual([]);
+	});
+});
+
+describe('departure timing', () => {
+	const anchors = anchorsAt(at(6, 36), 6);
+	const start = at(6, 36, 0, -7);
+	const passes = passTimes(passRows(start, [0, 100, 120, 140, 160, 180]), 6);
+	// Seen moving at anchor 0, then standing until 60 s, moving from 61 s.
+	const record = [
+		rec(start, 0, 0),
+		...Array.from({ length: 60 }, (_, i) => rec(start, i + 1, 5, 0)),
+		rec(start, 61, 15),
+		rec(start, 62, 25)
+	];
+
+	it('times a trip that stood from when it set off, when today departed', () => {
+		expect(traversals(anchors, passes, record, true)).toEqual([
+			{ start: start + 61_000, el: [0, 39, 59, 79, 99, 119] }
+		]);
+	});
+
+	it('leaves it at the anchor-0 pass when today started mid-route', () => {
+		expect(traversals(anchors, passes, record, false)).toEqual([
+			{ start, el: [0, 100, 120, 140, 160, 180] }
+		]);
 	});
 });
 

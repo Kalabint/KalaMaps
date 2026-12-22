@@ -18,6 +18,7 @@
 		ledger: Ledger;
 		grooveFixes: GrooveFix[];
 		groove: GrooveResult | null;
+		back: { drive: number; departT: number | null } | null;
 	} | null = null;
 </script>
 
@@ -41,7 +42,7 @@
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import {
 		createLiveFeed,
 		followedRow,
@@ -72,6 +73,7 @@
 		advanceLedger,
 		cellsFrom,
 		clock,
+		departureIn,
 		displacementM,
 		driveState,
 		emptyLedger,
@@ -98,6 +100,8 @@
 		type Anchor as GrooveAnchor
 	} from '$lib/utils/liveGroove';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+	import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
+	import { fetchBridge } from '$lib/utils/live/liveBackfill';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
@@ -267,15 +271,24 @@
 	// ── Groove: the drive against this device's own clock times on the path ────
 	// The fly-by keeps TRAIL_KM of trail; the groove needs the drive from its start,
 	// so the fixes are kept here from the drive's start on. Asked again per new anchor.
+	// A ledger that began mid-drive (the trail is trimmed) has no departure: the
+	// last hour is asked once for it, and the groove alone starts there.
+	/** The answer for the ledger that started at `drive`. */
+	let back: { drive: number; departT: number | null } | null = resumed?.back ?? null;
+	let backAsked: number | null = back?.drive ?? null;
+	let backCtl: AbortController | null = null;
 	let grooveFixes: GrooveFix[] = resumed?.grooveFixes ?? [];
 	let groove: GrooveResult | null = resumed?.groove ?? null;
 	let grooveErr: string | null = null;
-	let grooveStart: number | null = resumed?.ledger.startT ?? null;
+	let grooveStart: number | null =
+		(back && back.drive === resumed?.ledger.startT ? back.departT : null) ??
+		resumed?.ledger.startT ??
+		null;
 	// Request bookkeeping, read only inside functions so that it re-runs no $: block:
 	// one request at a time, the newest anchors asked for next.
 	let grooveCtl: AbortController | null = null;
 	let grooveAskedN = 0;
-	let grooveWant: { key: string; anchors: GrooveAnchor[] } | null = null;
+	let grooveWant: { key: string; anchors: GrooveAnchor[]; departed: boolean } | null = null;
 	function dropGrooveRequest() {
 		grooveCtl?.abort();
 		grooveCtl = null;
@@ -284,13 +297,59 @@
 		groove = null;
 		grooveErr = null;
 	}
+	function dropBack() {
+		backCtl?.abort();
+		backCtl = null;
+		back = null;
+		backAsked = null;
+	}
 	function resetGroove() {
 		dropGrooveRequest();
+		dropBack();
 		grooveFixes = [];
 		grooveStart = null;
 	}
-	$: if (ledger.startT !== grooveStart) {
-		grooveStart = ledger.startT;
+	$: backT = back && back.drive === ledger.startT ? back.departT : null;
+	$: grooveFrom = backT ?? ledger.startT;
+	$: departed = backT !== null || ledger.departed;
+	$: if (moving && $followDevice !== null && ledger.startT !== null && !ledger.departed)
+		void askBack($followDevice, ledger.startT);
+	async function askBack(ref: string, drive: number) {
+		if (drive === backAsked) return;
+		backCtl?.abort();
+		const ctl = new AbortController();
+		backCtl = ctl;
+		backAsked = drive;
+		try {
+			const { positions } = await fetchBridge(
+				`?device=${encodeURIComponent(ref)}&from=${Date.now() - LIVE_TRAIL_MAX_AGE_MS}`,
+				ctl.signal
+			);
+			if (backCtl !== ctl || ledger.startT !== drive) return;
+			const fixes = positions
+				.filter((p) => deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }) === ref)
+				.flatMap((p) =>
+					p.fixTime && p.longitude != null && p.latitude != null
+						? [{ t: Date.parse(p.fixTime), lon: p.longitude, lat: p.latitude }]
+						: []
+				)
+				.sort((a, b) => a.t - b.t);
+			const departT = departureIn(fixes, grooveFixes);
+			if (departT !== null) {
+				// Before `back`, whose start would otherwise find nothing earlier to keep.
+				grooveFixes = mergeByTime(
+					grooveFixes,
+					fixes.filter((f) => f.t >= departT)
+				);
+				dropGrooveRequest();
+			}
+			back = { drive, departT };
+		} catch {
+			// The drive as held stays; this one is not asked again.
+		}
+	}
+	$: if (grooveFrom !== grooveStart) {
+		grooveStart = grooveFrom;
 		dropGrooveRequest();
 		if (grooveStart !== null) grooveFixes = grooveFixes.filter((f) => f.t >= grooveStart!);
 	}
@@ -306,15 +365,15 @@
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
 	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;
-	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors);
-	function wantGroove(key: string, anchors: GrooveAnchor[]) {
+	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors, departed);
+	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean) {
 		if (anchors.length === grooveAskedN) return;
-		grooveWant = { key, anchors };
+		grooveWant = { key, anchors, departed };
 		if (!grooveCtl) void askGroove();
 	}
 	async function askGroove() {
 		if (!grooveWant) return;
-		const { key, anchors } = grooveWant;
+		const { key, anchors, departed } = grooveWant;
 		grooveWant = null;
 		const ctl = new AbortController();
 		grooveCtl = ctl;
@@ -323,7 +382,7 @@
 			const res = await fetch(`/api/groove?device=${encodeURIComponent(key)}`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ anchors }),
+				body: JSON.stringify({ anchors, departed }),
 				signal: ctl.signal
 			});
 			if (!res.ok) throw new Error(`groove: HTTP ${res.status}`);
@@ -535,8 +594,10 @@
 		grooveCtl?.abort();
 		grooveCtl = null;
 		grooveWant = null;
+		backCtl?.abort();
+		backCtl = null;
 		if (browser) {
-			kept = { resets: fly.resets, ledger, grooveFixes, groove };
+			kept = { resets: fly.resets, ledger, grooveFixes, groove, back };
 			setFuturePathHorizon(null);
 		}
 	});

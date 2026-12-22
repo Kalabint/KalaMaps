@@ -106,3 +106,21 @@ describe('groove request abort', () => {
 		expect(socket.listenerCount('close')).toBe(0);
 	});
 });
+
+describe('groove departed', () => {
+	it('takes a boolean or nothing', async () => {
+		for (const departed of [undefined, true, false]) {
+			const res = await POST(event(new EventEmitter(), reads({ anchors: ANCHORS, departed })));
+			expect(res.status).toBe(200);
+		}
+	});
+
+	it('answers 400 on anything else, without reading', async () => {
+		for (const departed of [null, 1, 'true']) {
+			await expect(
+				POST(event(new EventEmitter(), reads({ anchors: ANCHORS, departed })))
+			).rejects.toMatchObject({ status: 400 });
+		}
+		expect(m.queryAnchorPasses).not.toHaveBeenCalled();
+	});
+});

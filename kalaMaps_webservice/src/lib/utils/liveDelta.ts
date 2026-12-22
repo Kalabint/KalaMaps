@@ -22,7 +22,7 @@
  */
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
-import { haversineM } from '$lib/utils/flybyCorridor';
+import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
@@ -417,6 +417,20 @@ export function driveState(trail: readonly TrailFix[], since = -Infinity): Drive
 }
 
 /**
+ * The departure of the drive under way, read by driveState from `fetched` and
+ * the `held` fixes together: for a page that holds the drive from mid-route
+ * only. null when none is seen, or `fetched` stops short of the held ones.
+ */
+export function departureIn(
+	fetched: readonly { t: number; lon: number; lat: number }[],
+	held: readonly { t: number; lon: number; lat: number }[]
+): number | null {
+	if (!fetched.length || !held.length || fetched[fetched.length - 1].t < held[0].t) return null;
+	const all = mergeByTime(fetched, held).map((f) => ({ ...f, km: 0, kmh: 0 }));
+	return driveState(all).departT;
+}
+
+/**
  * Whether the trail shows the standstill driveState reports: it covers STOP_S,
  * or a drive ended in it. Short of both, "not moving" may be a car only just
  * followed, and nothing is to be said yet.
@@ -440,10 +454,12 @@ export interface Ledger {
 	startT: number | null;
 	endT: number | null;
 	pieces: Piece[];
+	/** startT is a departure that was seen, not where the trail happens to begin. */
+	departed: boolean;
 }
 
 export function emptyLedger(): Ledger {
-	return { startT: null, endT: null, pieces: [] };
+	return { startT: null, endT: null, pieces: [], departed: false };
 }
 
 /**
@@ -465,8 +481,9 @@ export function advanceLedger(
 	if (trail.length < 2 || !drive.moving) return led;
 	let next = led;
 	if (drive.departT !== null && (next.startT === null || drive.departT > next.startT))
-		next = { startT: drive.departT, endT: drive.departT, pieces: [] };
-	if (next.endT === null) next = { startT: trail[0].t, endT: trail[0].t, pieces: [] };
+		next = { startT: drive.departT, endT: drive.departT, pieces: [], departed: true };
+	if (next.endT === null)
+		next = { startT: trail[0].t, endT: trail[0].t, pieces: [], departed: false };
 	// A rebuild's trail ends at the fix it was started on, so it can end before
 	// pieces already banked from fixes that arrived while it ran: wait for it.
 	if (next.endT! >= trail[trail.length - 1].t) return next;
