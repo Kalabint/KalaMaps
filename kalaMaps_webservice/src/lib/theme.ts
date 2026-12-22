@@ -9,7 +9,7 @@ import type { Theme } from '$lib/userPrefs';
 
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';
 
-/** Switches the loaded page; storing the preference is the caller's job. */
+/** Switches the loaded page. The root layout calls it, following the page data. */
 export function applyTheme(t: Theme): void {
 	document.documentElement.dataset.theme = t;
 }

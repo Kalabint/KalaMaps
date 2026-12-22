@@ -10,7 +10,6 @@
 		type Theme
 	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
-	import { applyTheme } from '$lib/theme';
 
 	export let data;
 
@@ -38,8 +37,8 @@
 	async function setTheme(t: Theme) {
 		const stored = theme;
 		theme = t;
-		if (await save({ theme: t })) applyTheme(t);
-		else theme = stored;
+		// apiFetch refreshes the data, from which the root layout switches the page.
+		if (!(await save({ theme: t }))) theme = stored;
 	}
 
 	// The stored value is one comma-separated string; the picker holds the keys in that
