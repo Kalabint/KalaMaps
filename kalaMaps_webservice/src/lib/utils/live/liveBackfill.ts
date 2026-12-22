@@ -81,16 +81,18 @@ export function startLiveBackfill(): () => void {
 			const res = await fetch(url, { signal: ctl.signal });
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
 			// Fixes and categories carry bare device ids of the one upstream the answer
-			// names; the refs are built here, as for /api/devices/details.
+			// names, a fix from another server (a push device) its own serverId; the
+			// refs are built here, as for /api/devices/details.
 			const body = (await res.json()) as {
 				serverId?: string | null;
-				positions?: Omit<BridgeFix, 'serverId'>[];
+				positions?: (Omit<BridgeFix, 'serverId'> & { serverId?: string })[];
 				categories?: Record<string, string>;
 			};
 			const serverId = body.serverId ?? get(liveServerId);
-			const positions: BridgeFix[] = serverId
-				? (body.positions ?? []).map((p) => ({ ...p, serverId }))
-				: [];
+			const positions: BridgeFix[] = (body.positions ?? []).flatMap((p) => {
+				const own = p.serverId ?? serverId;
+				return own ? [{ ...p, serverId: own }] : [];
+			});
 			const categories: Record<string, string> = {};
 			if (serverId)
 				for (const [id, c] of Object.entries(body.categories ?? {}))
