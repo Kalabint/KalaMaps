@@ -43,12 +43,32 @@ const LOOK_AHEAD_Y = 2 / 3;
 const UNDER_TOP_CARD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
+// A follow frame this close to the camera leaves it alone: far below what shows, also
+// in the magnified foreground of a pitched map, and above float round-off.
+const STILL_CENTER_PX = 0.01;
+const STILL_ZOOM = 1e-5;
+const STILL_BEARING_DEG = 0.001;
 
 /** A held follow position along one axis, in px of the `free` uncovered length:
  *  moved to the fraction `at` of it when `stale`, covered or within the margin of an end. */
 function holdIn(held: number, free: number, at: number, stale: boolean): number {
 	const margin = free >= 2 * FOLLOW_MARGIN_PX ? FOLLOW_MARGIN_PX : free / 4;
 	return stale || held < margin || held > free - margin ? free * at : held;
+}
+
+/** Whether what `wanted` sets is what `have` already shows, at `zoom`. */
+function isStill(have: ViewState, wanted: Partial<ViewState>, zoom: number): boolean {
+	const turn = (deg: number) => deg - 360 * Math.round(deg / 360); // shortest way round
+	const pxPerDeg = (512 * 2 ** zoom) / 360;
+	const x = turn(wanted.longitude! - have.longitude) * pxPerDeg;
+	const y =
+		((wanted.latitude! - have.latitude) * pxPerDeg) / Math.cos((have.latitude * Math.PI) / 180);
+	return (
+		Math.hypot(x, y) < STILL_CENTER_PX &&
+		(wanted.zoom === undefined || Math.abs(wanted.zoom - have.zoom) < STILL_ZOOM) &&
+		(wanted.bearing === undefined ||
+			Math.abs(turn(wanted.bearing - have.bearing)) < STILL_BEARING_DEG)
+	);
 }
 
 /** The canvas's left edge in window x, its size, and how much of its width (from the
@@ -521,19 +541,39 @@ export class ViewportManager {
 	 * centre; the bearing stays spring-smoothed by the caller. Store/URL stay in
 	 * sync as goTo would, minus the transition state machine (follow is one
 	 * continuous state, not a train of transitions).
+	 *
+	 * A camera already there is not moved or redrawn. The test is against the map, not
+	 * the last frame's target, so a slow creep adds up and a camera moved from outside
+	 * is put back.
 	 */
 	private driveFollow(viewState: Partial<ViewState>): void {
-		const next = { ...(get(viewStateStore) as ViewState), ...viewState };
-		this.map.jumpTo({
-			center: [next.longitude, next.latitude],
-			...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
-			...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
-		});
-		// Draw this camera now, in the frame that moves the DOM markers to it. Left to
-		// the map's own frame callback, the canvas came one frame later: that
-		// callback is queued ahead of this loop's, so it drew the previous camera
-		// and the markers twitched against the map with every uneven frame.
-		this.map.redraw();
+		const stored = get(viewStateStore) as ViewState;
+		const next = { ...stored, ...viewState };
+		const center = this.map.getCenter();
+		const zoom = this.map.getZoom();
+		const camera = {
+			longitude: center.lng,
+			latitude: center.lat,
+			zoom,
+			pitch: this.map.getPitch(),
+			bearing: this.map.getBearing()
+		};
+		if (isStill(camera, viewState, zoom)) {
+			// The store can still hold the destination of a flight (goTo) that never
+			// moved the camera; only then is it written without a camera move.
+			if (isStill(stored, viewState, zoom)) return;
+		} else {
+			this.map.jumpTo({
+				center: [next.longitude, next.latitude],
+				...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
+				...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
+			});
+			// Draw this camera now, in the frame that moves the DOM markers to it. Left to
+			// the map's own frame callback, the canvas came one frame later: that
+			// callback is queued ahead of this loop's, so it drew the previous camera
+			// and the markers twitched against the map with every uneven frame.
+			this.map.redraw();
+		}
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(next);
 		this.isUpdatingFromManager = false;
