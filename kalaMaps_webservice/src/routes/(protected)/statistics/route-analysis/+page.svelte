@@ -1300,7 +1300,7 @@
 			{#if source === 'live'}
 				{#if $fly.error === NOT_MOVING}
 					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>
-				{:else if $fly.error === NO_TRACK}
+				{:else if $fly.error === NO_TRACK || (!$fly.corridor && !$fly.error && $LiveData.positions?.[$followDevice ?? ''])}
 					<div class="status-row muted"><TrackProgress trail={$fly.trail} /></div>
 				{:else if $fly.error}
 					<div class="status-error">{$fly.error}</div>

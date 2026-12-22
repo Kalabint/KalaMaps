@@ -34,6 +34,7 @@ import {
 	REFRESH_M,
 	rebuildReason,
 	trimTrail,
+	usablePrediction,
 	NO_TRACK,
 	type Fix,
 	type FlyByState
@@ -190,6 +191,9 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	let building = false;
 	/** Seeded fixes arrived while a build ran on the fixes before them. */
 	let seededMidBuild = false;
+	/** The running build started without a prediction, and whether a usable one has arrived since. */
+	let buildingAhead = false;
+	let predictedMidBuild = false;
 	let statsBody = opts.statsBody;
 	/** The statsBody of the newest build. */
 	let askedWith = statsBody;
@@ -208,6 +212,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		lastForcedT = 0;
 		building = false;
 		seededMidBuild = false;
+		predictedMidBuild = false;
 		gen++;
 		resets++;
 		playback.reset();
@@ -227,28 +232,38 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		};
 	}
 
+	/** predict-path's path as future_path.js holds it, one vertex list. */
+	function predictedPath(): [number, number][] {
+		// Stored as [from, to] pairs with the step's speed: the path is their starts
+		// plus the final end.
+		const segs = get(futurePathData);
+		if (!segs.length) return [];
+		const end = segs[segs.length - 1].path[1];
+		return [...segs.map((s) => [s.path[0][0], s.path[0][1]] as [number, number]), [end[0], end[1]]];
+	}
+
+	/** Whether a build now would have a predicted stretch: the path starts at the newest fix. */
+	function hasUsablePrediction(): boolean {
+		const last = fixes[fixes.length - 1];
+		return usablePrediction([[last.lon, last.lat]], predictedPath()).length > 0;
+	}
+
 	async function rebuild(fix: Fix): Promise<void> {
 		const mine = ++gen;
 		building = true;
 		askedWith = statsBody;
+		buildingAhead = hasUsablePrediction();
+		predictedMidBuild = false;
 		const driven = drivenKm(get(state).trail);
 		status.update((s) => ({ ...s, building: true }));
 		try {
-			// future_path.js stores segments as [from, to] pairs with the step's speed;
-			// the path is their starts plus the final end, and the speeds go with it.
-			const segs = get(futurePathData);
-			const ahead: [number, number][] = segs.length
-				? [
-						...segs.map((s) => [s.path[0][0], s.path[0][1]] as [number, number]),
-						[segs[segs.length - 1].path[1][0], segs[segs.length - 1].path[1][1]] as [number, number]
-					]
-				: [];
 			const next = await buildFlyByState(
 				trimTrail(fixes),
-				ahead,
+				predictedPath(),
 				fetch,
 				statsBody?.(fix),
-				segs.map((s) => s.speed_kmh)
+				// The speeds go with the path, step by step.
+				get(futurePathData).map((s) => s.speed_kmh)
 			);
 			if (mine === gen && (next.corridor || next.error)) {
 				// The corridor is priced; where the device is does not depend on it.
@@ -262,7 +277,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 			if (mine === gen) {
 				building = false;
 				status.update((s) => ({ ...s, building: false }));
-				if (seededMidBuild && attached && fixes.length) {
+				if ((seededMidBuild || predictedMidBuild) && attached && fixes.length) {
 					seededMidBuild = false;
 					void rebuild(fixes[fixes.length - 1]);
 				}
@@ -299,10 +314,21 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 
 	// A new prediction that leaves the corridor ahead of the device means the
 	// chart is priced on a road the map no longer predicts: rebuild on it now
-	// rather than after REFRESH_M of travel.
+	// rather than after REFRESH_M of travel. The same for the first one, when what
+	// is on screen (or being built) has no predicted stretch: a device standing or
+	// slow would not get there for a long while.
 	const unsubPrediction = futurePathData.subscribe((segs) => {
 		const cur = get(state);
-		if (!attached || building || !cur.corridor || !segs.length || !fixes.length) return;
+		if (!attached || !segs.length || !fixes.length) return;
+		if (building) {
+			if (!buildingAhead && hasUsablePrediction()) predictedMidBuild = true;
+			return;
+		}
+		if (cur.predictionFromKm === null) {
+			if (hasUsablePrediction()) void rebuild(fixes[fixes.length - 1]);
+			return;
+		}
+		if (!cur.corridor) return;
 		const xM = fixes[fixes.length - 1].x * 1000;
 		const ahead = cur.coords.filter((_, i) => cur.cumM[i] >= xM - AHEAD_BACK_M);
 		if (ahead.length < 2) return;
@@ -377,7 +403,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		const mine = (attached = Symbol());
 		statsBody = wanted;
 		// Other statistics, or a batch whose rebuild the detach held back.
-		if (fixes.length && (askedWith !== statsBody || (seededMidBuild && !building))) {
+		const heldBack = (seededMidBuild || predictedMidBuild) && !building;
+		if (fixes.length && (askedWith !== statsBody || heldBack)) {
 			seededMidBuild = false;
 			void rebuild(fixes[fixes.length - 1]);
 		}
