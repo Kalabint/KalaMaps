@@ -12,6 +12,7 @@ import {
 	standingAt,
 	standingShown,
 	displacementM,
+	departureIn,
 	ledgerTotals,
 	meanKmh,
 	movingPercentile,
@@ -583,5 +584,29 @@ describe('the stretch ahead: projection and when at km', () => {
 		expect(whenAt(trail, null, 0.6)).toBeNull();
 		expect(whenAt([], outlook, 0.1)).toBeNull();
 		expect(whenAt(trail, null, 0.1)?.ahead).toBe(false);
+	});
+});
+
+describe('a drive joined mid-route', () => {
+	const cells = cellsFrom(corridor(200, speedCdf({ 49: 1 })), SPEED_EDGES);
+	/** 7 min standing at km 0, then 49 km/h. */
+	const still = Array.from({ length: 421 }, (_, s) => at(0, 0, s * 1000));
+	const away = drive(49, 120, 421_000, 0.014);
+	const all = [...still, ...away];
+	/** What a page opened a minute into the drive holds. */
+	const held = away.slice(60);
+
+	it('marks the ledger departed only when its start was seen as a departure', () => {
+		expect(advanceLedger(emptyLedger(), cells, held).departed).toBe(false);
+		const led = advanceLedger(emptyLedger(), cells, all);
+		expect(led.departed).toBe(true);
+		expect(led.startT).toBe(driveState(all).departT);
+		expect(emptyLedger().departed).toBe(false);
+	});
+
+	it('finds the departure in fetched fixes that run on to the held ones', () => {
+		expect(departureIn(all, held)).toBe(driveState(all).departT);
+		expect(departureIn(all.slice(0, 450), held)).toBeNull();
+		expect(departureIn(away, held)).toBeNull();
 	});
 });

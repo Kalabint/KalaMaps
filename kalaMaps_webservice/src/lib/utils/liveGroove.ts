@@ -9,11 +9,16 @@
  * clock: when you were at this point, minus when the groove usually is.
  *
  * Path identity is anchors every ANCHOR_M along the drive so far. A past pass of
- * an anchor is a km_pruned fix of the device within MATCH_M, moving, heading
- * within HEADING_TOL_DEG (direction is not optional: 75 one way
- * vs 31 the other on one corridor). A traversal is a pass at anchor 0 followed
- * by passes at later anchors in order, each step within STEP_FACTOR of today's
- * time for it, covering MIN_COVER of the anchors and the latest one.
+ * an anchor is the line between two consecutive km_pruned fixes of the device,
+ * at most MAX_SEG_S apart, coming within MATCH_M of it, moving, heading within
+ * HEADING_TOL_DEG (direction is not optional: 75 one way vs 31 the other on one
+ * corridor). The line, not the fixes: at speed two fixes straddle an anchor with
+ * neither near it. A traversal is a pass at anchor 0 followed by passes at later
+ * anchors in order, each step within STEP_FACTOR of today's time for it,
+ * covering MIN_COVER of the anchors the record could show, MIN_SEEN of all of
+ * them, and the latest one. When today's drive began at a departure, a past trip
+ * is timed from its own departure too, not from when it was first seen at
+ * anchor 0.
  *
  * Grooves are found in the traversals' start minutes and today's start falls
  * into the nearest one; it is not a band centred on today, which would move
@@ -24,7 +29,7 @@ import { bearingDeg } from '$lib/components/stats/cellInspector';
 
 /** Anchor spacing along the drive, metres. */
 export const ANCHOR_M = 200;
-/** A past fix within this of an anchor is a pass of it, metres. */
+/** A past line within this of an anchor is a pass of it, metres. */
 export const MATCH_M = 25;
 /** Heading tolerance of a pass against the anchor's heading, degrees. */
 export const HEADING_TOL_DEG = 60;
@@ -32,14 +37,18 @@ export const HEADING_TOL_DEG = 60;
 export const HEADING_SPAN = 5;
 /** A pass only counts moving above this, km/h: standing scatter has no heading. */
 export const PASS_MIN_KMH = 5;
+/** Longest time between two fixes read as one line; longer is a gap in the record, seconds. */
+export const MAX_SEG_S = 30;
 /** Fixes of one anchor closer in time than this are one pass, seconds. */
 export const PASS_SPLIT_S = 180;
 /** A traversal's step may take this many times today's time for it... */
 export const STEP_FACTOR = 3;
 /** ...but never less than this, seconds. */
 export const STEP_MIN_S = 120;
-/** Share of the anchors a traversal must pass. */
+/** Share of the observable anchors a traversal must pass. */
 export const MIN_COVER = 0.8;
+/** Share of all anchors it must pass, gaps or not: a path mostly unrecorded has no identity. */
+export const MIN_SEEN = 0.5;
 /** Half-width of a groove in the minute-of-hour fold, seconds. */
 export const GROOVE_HALF_S = 4 * 60;
 /** Traversals a groove needs to count as established. */
@@ -51,6 +60,7 @@ export const CAPTURE_MAX_S = 10 * 60;
 /** Most anchors one request matches; a longer drive is thinned evenly, ends kept. */
 export const MAX_ANCHORS = 150;
 const HOUR_S = 3600;
+export const M_PER_DEG = 111_320;
 
 export interface Fix {
 	/** Epoch ms. */
@@ -106,11 +116,65 @@ export function anchorsFrom(fixes: readonly Fix[], spacingM = ANCHOR_M): Anchor[
 	return out;
 }
 
-/** One km_pruned fix that matched an anchor: anchor index, fix time (epoch ms), distance (m). */
+/** One km_pruned fix as read: time (epoch ms), position, speed. */
+export interface RecordFix extends Fix {
+	kmh: number;
+	/** The stretch of the record it was read in: between two stretches lie fixes not read. */
+	w?: number;
+}
+
+/** One pass of an anchor: anchor index, time there (epoch ms, interpolated), distance (m). */
 export interface PassRow {
 	i: number;
 	t: number;
 	d: number;
+}
+
+/**
+ * Where the lines between consecutive fixes pass the anchors. `fixes` ascend by
+ * time and hold every fix of the device between any two at most MAX_SEG_S apart:
+ * a fix left out would join its neighbours by a line never driven.
+ */
+export function passRows(anchors: readonly Anchor[], fixes: readonly RecordFix[]): PassRow[] {
+	const padLat = MATCH_M / M_PER_DEG;
+	// Sorted by latitude: a line then visits only the anchors in its band.
+	const at = anchors
+		.map((a, i) => {
+			const kx = M_PER_DEG * Math.cos((a.lat * Math.PI) / 180);
+			return { ...a, i, kx, padLon: MATCH_M / kx };
+		})
+		.sort((a, b) => a.lat - b.lat);
+	const lats = at.map((a) => a.lat);
+	const out: PassRow[] = [];
+	for (let k = 1; k < fixes.length; k++) {
+		const p = fixes[k - 1];
+		const q = fixes[k];
+		const dt = (q.t - p.t) / 1000;
+		if (!(dt > 0) || dt > MAX_SEG_S) continue;
+		const west = Math.min(p.lon, q.lon);
+		const east = Math.max(p.lon, q.lon);
+		const south = Math.min(p.lat, q.lat);
+		const north = Math.max(p.lat, q.lat);
+		let h: number | null = null;
+		for (let j = above(lats, south - padLat, itself); j < at.length; j++) {
+			const a = at[j];
+			// The box first: nearly every line is nowhere near nearly every anchor.
+			if (a.lat > north + padLat) break;
+			if (a.lon < west - a.padLon || a.lon > east + a.padLon) continue;
+			const sx = (q.lon - p.lon) * a.kx;
+			const sy = (q.lat - p.lat) * M_PER_DEG;
+			const len2 = sx * sx + sy * sy;
+			if ((Math.sqrt(len2) / dt) * 3.6 <= PASS_MIN_KMH) break;
+			h ??= bearingDeg(p.lat, p.lon, q.lat, q.lon);
+			if (Math.abs(((h - a.h + 540) % 360) - 180) >= HEADING_TOL_DEG) continue;
+			const ax = (a.lon - p.lon) * a.kx;
+			const ay = (a.lat - p.lat) * M_PER_DEG;
+			const u = Math.max(0, Math.min(1, (ax * sx + ay * sy) / len2));
+			const d = Math.hypot(ax - u * sx, ay - u * sy);
+			if (d <= MATCH_M) out.push({ i: a.i, t: p.t + u * (q.t - p.t), d });
+		}
+	}
+	return out;
 }
 
 /**
@@ -139,22 +203,92 @@ export function passTimes(rows: readonly PassRow[], nAnchors: number): number[][
 }
 
 export interface Traversal {
-	/** Pass time at anchor 0, epoch ms. */
+	/** Pass time at anchor 0, or the departure from it, epoch ms. */
 	start: number;
 	/** Seconds from the start to each anchor; null where it was not passed. */
 	el: (number | null)[];
 }
 
-/** First index in an ascending list with a value above `v`. */
-function above(list: readonly number[], v: number): number {
+/** First index with a key above `v` in a list ascending by it. */
+function above<T>(list: readonly T[], v: number, key: (x: T) => number): number {
 	let lo = 0;
 	let hi = list.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >> 1;
-		if (list[mid] <= v) lo = mid + 1;
+		if (key(list[mid]) <= v) lo = mid + 1;
 		else hi = mid;
 	}
 	return lo;
+}
+
+const itself = (t: number) => t;
+const fixT = (f: RecordFix) => f.t;
+
+/**
+ * Whether the record stops for more than MAX_SEG_S somewhere between `a` and
+ * `b`. Only within a stretch read whole: time not read is not a gap.
+ */
+function gapBetween(record: readonly RecordFix[], a: number, b: number): boolean {
+	for (let k = Math.max(1, above(record, a, fixT)); k < record.length; k++) {
+		if (record[k - 1].t >= b) break;
+		const [p, q] = [record[k - 1], record[k]];
+		if (p.w === q.w && q.t - p.t > MAX_SEG_S * 1000) return true;
+	}
+	return false;
+}
+
+/** Missed anchors lying in a gap of the record: nothing could have shown them passed. */
+function unobserved(
+	el: readonly (number | null)[],
+	t0: number,
+	record: readonly RecordFix[]
+): number {
+	let n = 0;
+	let prev = 0;
+	for (let i = 1; i < el.length; i++) {
+		const e = el[i];
+		if (e === null) continue;
+		if (i - prev > 1 && gapBetween(record, t0 + el[prev]! * 1000, t0 + e * 1000)) n += i - prev - 1;
+		prev = i;
+	}
+	return n;
+}
+
+/**
+ * When a trip that stood between `a` and `b` within ANCHOR_M of `at` set off:
+ * its first moving fix after the last such standing one, at the latest `b`. `a`
+ * when it did not stand there. A stand further on (`b` can be far off when
+ * anchors were missed) is a stop on the way, not the departure.
+ */
+function departureAfter(record: readonly RecordFix[], at: Anchor, a: number, b: number): number {
+	let stood = false;
+	let k = above(record, a, fixT);
+	let go = b;
+	for (; k < record.length && record[k].t < b; k++) {
+		const f = record[k];
+		if (f.kmh >= PASS_MIN_KMH) {
+			if (stood && go === b) go = f.t;
+		} else if (haversineM(at.lon, at.lat, f.lon, f.lat) <= ANCHOR_M) {
+			stood = true;
+			go = b;
+		}
+	}
+	return stood ? go : a;
+}
+
+/** Longest a traversal may take from anchor `from` to the next one it passes, `to`, seconds. */
+function stepLimitS(anchors: readonly Anchor[], from: number, to: number): number {
+	return Math.max(STEP_FACTOR * ((anchors[to].t - anchors[from].t) / 1000), STEP_MIN_S);
+}
+
+/**
+ * Longest a whole traversal can take, seconds: every anchor passed, each step at
+ * its limit. A missed anchor's one wider step is never more than the two it spans.
+ */
+export function spanLimitS(anchors: readonly Anchor[]): number {
+	let s = 0;
+	for (let i = 1; i < anchors.length; i++) s += stepLimitS(anchors, i - 1, i);
+	return s;
 }
 
 /**
@@ -162,9 +296,17 @@ function above(list: readonly number[], v: number): number {
  * next pass at each later anchor after the last one reached, within
  * STEP_FACTOR × today's seconds since that anchor (at least STEP_MIN_S): a
  * missed anchor widens the next step instead of breaking the chain. Kept when
- * it passes MIN_COVER of the anchors including the last.
+ * it reaches the last anchor, passes MIN_COVER of those not lost to a gap in
+ * `record`, and MIN_SEEN of all of them. `departed` (today's drive began at a departure) times a trip that
+ * stood before its next anchor from when it set off, so that two waits of
+ * different length before the same departure are not two start times.
  */
-export function traversals(anchors: readonly Anchor[], passes: readonly number[][]): Traversal[] {
+export function traversals(
+	anchors: readonly Anchor[],
+	passes: readonly number[][],
+	record: readonly RecordFix[] = [],
+	departed = false
+): Traversal[] {
 	const n = anchors.length;
 	if (n < 2) return [];
 	const out: Traversal[] = [];
@@ -174,16 +316,22 @@ export function traversals(anchors: readonly Anchor[], passes: readonly number[]
 		let lastI = 0;
 		for (let i = 1; i < n; i++) {
 			const lst = passes[i] ?? [];
-			const j = above(lst, cur);
-			const lim = Math.max(STEP_FACTOR * ((anchors[i].t - anchors[lastI].t) / 1000), STEP_MIN_S);
-			if (j < lst.length && (lst[j] - cur) / 1000 <= lim) {
+			const j = above(lst, cur, itself);
+			if (j < lst.length && (lst[j] - cur) / 1000 <= stepLimitS(anchors, lastI, i)) {
 				cur = lst[j];
 				lastI = i;
 				el.push((cur - t0) / 1000);
 			} else el.push(null);
 		}
 		const hit = el.filter((e) => e !== null).length;
-		if (hit >= MIN_COVER * n && el[n - 1] !== null) out.push({ start: t0, el });
+		if (el[n - 1] === null || hit < MIN_SEEN * n) continue;
+		if (hit < MIN_COVER * (n - unobserved(el, t0, record))) continue;
+		const next = el.findIndex((e, i) => i > 0 && e !== null);
+		const start = departed ? departureAfter(record, anchors[0], t0, t0 + el[next]! * 1000) : t0;
+		// Two passes of anchor 0 during one wait set off once.
+		if (out.length && out[out.length - 1].start === start) continue;
+		const waited = (start - t0) / 1000;
+		out.push({ start, el: el.map((e, i) => (e === null ? null : i ? e - waited : 0)) });
 	}
 	return out;
 }
@@ -383,11 +531,16 @@ export interface GrooveResult {
 	tracks: (number | null)[][];
 }
 
-/** The whole figure from the anchors and the pass rows read for them. */
-export function grooveFor(anchors: readonly Anchor[], rows: readonly PassRow[]): GrooveResult {
+/** The whole figure from the anchors, their pass rows and the record they were found in. */
+export function grooveFor(
+	anchors: readonly Anchor[],
+	rows: readonly PassRow[],
+	record: readonly RecordFix[] = [],
+	departed = false
+): GrooveResult {
 	const base = { anchors: anchors.length, grooves: [], groove: null, points: [], tracks: [] };
 	if (anchors.length < 2) return { ...base, traversals: 0, reason: 'short' };
-	const trav = traversals(anchors, passTimes(rows, anchors.length));
+	const trav = traversals(anchors, passTimes(rows, anchors.length), record, departed);
 	if (trav.length < MIN_GROOVE_N)
 		return { ...base, traversals: trav.length, reason: 'few-traversals' };
 	const gs = findGrooves(trav.map((t) => t.start));
