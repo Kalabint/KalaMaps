@@ -38,11 +38,12 @@ See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`
 
 ## Pitfalls
 
-- `km_pruned` is the archive: once `km_positions` rolls it is the only full record. Never truncate or drop it. [`pruner/schema.sql`](pruner/schema.sql), [`docs/backups.md`](docs/backups.md)
-- fuposta's port 5000 has no authentication. Never publish it to the host. [`docker-compose.yml`](docker-compose.yml), [`docs/deployment.md`](docs/deployment.md)
+- `km_pruned` is the archive: once `km_positions` rolls it is the only full record. [`pruner/schema.sql`](pruner/schema.sql), [`docs/backups.md`](docs/backups.md)
+- fuposta's port 5000 has no authentication. [`docker-compose.yml`](docker-compose.yml), [`docs/deployment.md`](docs/deployment.md)
 - Never bound a Traccar `/api/positions` read by `limit`: older Traccar ignores it and runs out of memory. [`loader/loader.py`](loader/loader.py) (`probe_earliest`, `fetch_window`)
 - Pin the compose project on a host with other compose projects: an unpinned `exec` can reach a same-named service elsewhere. [`AGENTS.md`](AGENTS.md)
 - A `km_tiers` edit reaches the tiles only after a webservice restart, and needs a pruner rebuild. [`kalamapsDb.ts`](kalaMaps_webservice/src/lib/server/storage/kalamapsDb.ts), [`docs/design/lod-tier-ladder.md`](docs/design/lod-tier-ladder.md)
+- Opting a device out of H3 statistics takes effect at the ingestor's next device scan, not at the toggle: its cells are then remade without it, one by one. [`ingestor.sql`](future_position_stats/ingestor.sql) (`km_h3_drop`), [`docs/design/h3-light-heavy-mode.md`](docs/design/h3-light-heavy-mode.md)
 - Backups leave out the derived H3 tables; a restore rebuilds them. [`backup_tool/backup_script.sh`](backup_tool/backup_script.sh), [`docs/backups.md`](docs/backups.md)
 
 ## Development

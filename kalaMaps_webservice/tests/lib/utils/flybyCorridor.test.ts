@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
 	cumulativeM,
 	decimate,
@@ -14,6 +14,7 @@ import {
 	TRAIL_MAX_FIXES,
 	mergeByTime,
 	buildCorridorState,
+	NOT_MOVING,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
 	MIN_CORRIDOR_KM,
@@ -495,6 +496,15 @@ describe('buildFlyByState', () => {
 			const fast = await buildCorridorState(planned, 160, fakeFetch);
 			expect(fast.corridor!.topKmh).toBeGreaterThan(slow.corridor!.topKmh);
 			expect(fast.corridor!.topKmh).toBeGreaterThanOrEqual(160);
+		});
+
+		it('sends no request for a parked device and says so', async () => {
+			const here: [number, number] = [8.0, 47.0];
+			const fetchSpy = vi.fn(fakeFetch);
+			const s = await buildCorridorState([here, [...here] as [number, number]], 0, fetchSpy);
+			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(s.error).toBe(NOT_MOVING);
+			expect(s.corridor).toBeNull();
 		});
 
 		it('refuses geometry too short to have shape', async () => {

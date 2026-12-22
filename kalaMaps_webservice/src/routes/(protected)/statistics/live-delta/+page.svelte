@@ -22,7 +22,12 @@
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
-	import { anchorPrediction, corridorEndKm, mergeByTime } from '$lib/utils/flybyCorridor';
+	import {
+		anchorPrediction,
+		corridorEndKm,
+		mergeByTime,
+		NOT_MOVING
+	} from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
 	import {
 		drivenLineLayers,
@@ -208,7 +213,10 @@
 	 * track yet', under MIN_CORRIDOR_KM of trail and prediction). Nothing is known
 	 * about the travel then, so nothing is said about it.
 	 */
-	$: waiting = $followDevice !== null && !$fly.corridor && (!$fly.error || $fly.error === NO_TRACK);
+	$: waiting =
+		$followDevice !== null &&
+		!$fly.corridor &&
+		(!$fly.error || $fly.error === NO_TRACK || $fly.error === NOT_MOVING);
 	$: hasFix = $followDevice !== null && !!$LiveData.positions?.[$followDevice];
 	/** Since when; a device that never left in the trail has stood at least as long as the trail. */
 	$: standingSince =

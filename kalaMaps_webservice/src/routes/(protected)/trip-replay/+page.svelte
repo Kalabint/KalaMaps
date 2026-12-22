@@ -38,6 +38,7 @@
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
+	import { drivesInWindow, routeAnalysisLinked } from '$lib/utils/driveWindow';
 	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
 	import MergedDrives from '$lib/components/stats/MergedDrives.svelte';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
@@ -558,15 +559,11 @@
 	}
 
 	// Route analysis opens ONE trip, so a window holding several drives (a Pulse
-	// "Replay the day" link) cannot hand over. The count is of the drives the
-	// device's list has listed so far; a list not there yet counts none, so the
-	// segment stays on rather than guessing, and turns off when the list arrives.
-	function drivesIn(l: NonNullable<typeof loaded>, all: typeof feeds): number {
-		return (all[deviceRefKey(l)]?.drives ?? []).filter(
-			(d) => d.startedAt < l.to && d.endedAt > l.from
-		).length;
-	}
-	$: loadedDrives = loaded ? drivesIn(loaded, feeds) : 0;
+	// "Replay the day" link) cannot hand over. Until the device's list covers the
+	// window the count is unknown (null) and the segment is off, not guessed on.
+	$: loadedDrives = loaded
+		? drivesInWindow(feeds[deviceRefKey(loaded)], loaded.from, loaded.to)
+		: null;
 
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
@@ -1123,7 +1120,12 @@
 				<div class="trip">
 					<TripLinks
 						trip={loading ? undefined : (loaded ?? undefined)}
-						routeAnalysis={!loaded?.range && playWindows.length <= 1 && loadedDrives <= 1}
+						routeAnalysis={!!loaded &&
+							routeAnalysisLinked({
+								range: loaded.range,
+								playWindows: playWindows.length,
+								drives: loadedDrives
+							})}
 					/>
 				</div>
 			{/if}

@@ -37,13 +37,13 @@
 	} from '$lib/utils/tripRefine';
 	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
-	import { OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
+	import { NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
-	import { cumulativeKm, kmNearScreen, pointAtKm } from '$lib/utils/routeGeometry';
+	import { cumulativeKm, kmNearScreen, pointAtKm, routeHasExtent } from '$lib/utils/routeGeometry';
 	import { bearingBetween, type FollowSample } from '$lib/utils/follow/followEngine';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
@@ -401,6 +401,8 @@
 		// The live source prices its own speed corridor on each rebuild; only a fold
 		// is asked for here. The drive view reads the trip's own rows.
 		if (!route || mode === 'drive' || (source === 'live' && mode !== 'fold')) return;
+		// A parked followed device has no extent: not an error, the hint says so.
+		if (source === 'live' && !routeHasExtent(route.coords)) return;
 		const key = statsKey();
 		const reqKm = route.distanceKm;
 		const cached = statsCache.get(key);
@@ -1297,7 +1299,9 @@
 		{/if}
 		<div class="dock-status">
 			{#if source === 'live'}
-				{#if $fly.error}
+				{#if $fly.error === NOT_MOVING}
+					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>
+				{:else if $fly.error}
 					<div class="status-error">{$fly.error}</div>
 				{:else if $fly.corridor}
 					<div class="status-ok">
