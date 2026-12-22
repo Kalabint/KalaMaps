@@ -144,9 +144,9 @@
 		position: absolute;
 		top: 30px;
 		right: 60px;
-		background: #fff;
+		background: var(--km-paper);
 		border-radius: 8px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		box-shadow: 0 2px 10px var(--km-paper-shadow-20);
 		padding: 5px;
 		min-width: 300px;
 		max-width: 300px;
@@ -158,7 +158,7 @@
 	}
 
 	.transparent {
-		background: rgba(255, 255, 255, 0.5);
+		background: var(--km-paper-veil-50);
 		box-shadow: none;
 	}
 
@@ -172,7 +172,7 @@
 		margin: 0;
 		padding: 6px 24px 6px 4px;
 		font-size: 12px;
-		color: #888;
+		color: var(--km-paper-note);
 	}
 
 	.open {
@@ -180,82 +180,82 @@
 		top: 4px;
 		right: 4px;
 		font-size: 18px;
-		color: #666;
+		color: var(--km-paper-icon);
 		text-decoration: none;
 	}
 
 	.open:hover {
-		color: #000;
+		color: var(--km-paper-ink);
 	}
 
 	.grid {
-		stroke: #e3e3e3;
+		stroke: var(--km-paper-grid);
 		stroke-width: 1;
 	}
 
 	.axis {
 		font-size: 9px;
-		fill: #777;
+		fill: var(--km-paper-axis);
 	}
 
 	.band {
-		fill: rgba(120, 120, 120, 0.28);
+		fill: var(--km-paper-band);
 	}
 
 	.band.wide {
-		fill: rgba(120, 120, 120, 0.12);
+		fill: var(--km-paper-band-wide);
 	}
 
 	.median {
 		fill: none;
-		stroke: #666;
+		stroke: var(--km-paper-median);
 		stroke-width: 1;
 	}
 
 	.own {
 		fill: none;
-		stroke: #1a73e8;
+		stroke: var(--km-paper-own);
 		stroke-width: 2;
 		stroke-linejoin: round;
 	}
 
 	.predicted {
 		fill: none;
-		stroke: #1a73e8;
+		stroke: var(--km-paper-own);
 		stroke-width: 1.5;
 		stroke-dasharray: 4 3;
 	}
 
 	.now {
-		stroke: #222;
+		stroke: var(--km-paper-now);
 		stroke-width: 1;
 	}
 
 	.delta {
 		font-size: 12px;
 		font-weight: 600;
-		fill: #444;
+		fill: var(--km-paper-delta);
 	}
 
 	.delta.lost {
-		fill: #b3261e;
+		fill: var(--km-paper-lost);
 	}
 
 	.delta.won {
-		fill: #1b7a3b;
+		fill: var(--km-paper-won);
 	}
 
 	.speed {
 		font-size: 11px;
-		fill: #000;
+		fill: var(--km-paper-ink);
 	}
 
 	.quality {
 		font-size: 9px;
-		fill: #888;
+		fill: var(--km-paper-note);
 	}
 
 	.quality.fallback {
-		fill: #e67e22;
+		fill: var(--km-paper-grid-note);
 	}
 </style>

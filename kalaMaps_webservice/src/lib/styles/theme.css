@@ -290,7 +290,7 @@
 	--km-banner-degraded: #8a5a0a;
 	--km-banner-local: #444444;
 
-	/* ── Paper: white in every mode (QR code, box-plot card, notes over the map) ── */
+	/* ── Paper: white in every mode (QR code, box-plot card, route strip, notes over the map) ── */
 	--km-paper: #ffffff;
 	--km-paper-ink: #000000;
 	--km-paper-title: #333333;
@@ -301,5 +301,16 @@
 	--km-paper-shadow-20: rgba(0, 0, 0, 0.2);
 	--km-paper-veil: rgba(255, 255, 255, 0.8);
 	--km-paper-veil-50: rgba(255, 255, 255, 0.5);
+	--km-paper-icon: #666666;
+	--km-paper-axis: #777777;
+	--km-paper-grid: #e3e3e3;
+	--km-paper-band: rgba(120, 120, 120, 0.28);
+	--km-paper-band-wide: rgba(120, 120, 120, 0.12);
+	--km-paper-median: #666666;
+	--km-paper-own: #1a73e8;
+	--km-paper-now: #222222;
+	--km-paper-delta: #444444;
+	--km-paper-lost: #b3261e;
+	--km-paper-won: #1b7a3b;
 	--km-page-under: #f3f4f6;
 }
