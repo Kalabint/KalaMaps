@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
 import { updateURL } from '$lib/utils/viewStateUrl';
@@ -47,63 +47,13 @@ class MockMap {
 	jumpTo = vi.fn();
 	redraw = vi.fn();
 	scrollZoom = { isActive: vi.fn(() => false) };
-	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
+	getCanvas = vi.fn(() => ({
+		clientWidth: 400,
+		clientHeight: 300,
+		getBoundingClientRect: () => ({ left: 0 })
+	}));
 	// 1 px = 0.001°, screen y grows southward
 	unproject = vi.fn(([x, y]: [number, number]) => ({ lng: x * 0.001, lat: -y * 0.001 }));
-
-	on(event: string, handler: () => void) {
-		if (!this.listeners[event]) this.listeners[event] = [];
-		this.listeners[event].push(handler);
-	}
-
-	off(event: string, handler: () => void) {
-		if (this.listeners[event]) {
-			this.listeners[event] = this.listeners[event].filter((h) => h !== handler);
-		}
-	}
-
-	emit(event: string) {
-		if (this.listeners[event]) {
-			this.listeners[event].forEach((handler) => handler());
-		}
-	}
-}
-
-// A fake map with a camera the test can place anywhere, and a projection consistent
-// with it: unproject reads the current camera, as the real map does, so a view the
-// manager targets from one camera lands back exactly on it. 1 px = 0.001 deg at
-// zoom 10, canvas 400 x 300.
-class CameraMap {
-	private cam = { lng: 0, lat: 0, zoom: 10 };
-	private listeners: { [event: string]: (() => void)[] } = {};
-	moving = false;
-	flyTo = vi.fn((_options: { center: number[]; zoom: number }) => {
-		this.moving = true;
-	});
-	jumpTo = vi.fn((o: { center: { lng: number; lat: number } | number[]; zoom?: number }) => {
-		const c = Array.isArray(o.center) ? { lng: o.center[0], lat: o.center[1] } : o.center;
-		this.cam = { lng: c.lng, lat: c.lat, zoom: o.zoom ?? this.cam.zoom };
-		this.emit('moveend'); // a real jumpTo fires moveend
-	});
-	stop = vi.fn(() => {
-		this.moving = false;
-	});
-	getCenter = vi.fn(() => ({ lng: this.cam.lng, lat: this.cam.lat }));
-	getZoom = vi.fn(() => this.cam.zoom);
-	getPitch = vi.fn(() => 0);
-	getBearing = vi.fn(() => 0);
-	redraw = vi.fn();
-	scrollZoom = { isActive: vi.fn(() => false) };
-	getCanvas = vi.fn(() => ({ clientWidth: 400, clientHeight: 300 }));
-	isMoving = vi.fn(() => this.moving);
-	unproject = vi.fn(([x, y]: [number, number]) => {
-		const k = 0.001 * 2 ** (10 - this.cam.zoom);
-		return { lng: this.cam.lng + (x - 200) * k, lat: this.cam.lat - (y - 150) * k };
-	});
-	/** Places the camera, as an in-flight animation would carry it. */
-	setCamera(lng: number, lat: number, zoom: number): void {
-		this.cam = { lng, lat, zoom };
-	}
 
 	on(event: string, handler: () => void) {
 		if (!this.listeners[event]) this.listeners[event] = [];
@@ -174,36 +124,45 @@ describe('ViewportManager Priority System', () => {
 		expect(mockMap.easeTo).not.toHaveBeenCalled();
 	});
 
-	it('setFollowFocus puts the target at that height when tilted: the centre moves by the ground offset', () => {
+	it('lookAhead puts the target at 2/3 height on a tilted map only, and switching eases', () => {
 		vi.useFakeTimers();
 		const frame = (viewportManager as unknown as { followFrame: (t: object) => void }).followFrame.bind(
 			viewportManager
 		);
 		const target = { latitude: 0, longitude: 0, speed: 0 };
 		const lastCenter = () => mockMap.jumpTo.mock.calls.at(-1)![0].center;
+		const frames = (n: number) => {
+			for (let i = 0; i < n; i++) {
+				frame(target);
+				vi.advanceTimersByTime(100);
+			}
+		};
+		// canvas centre y 150 → lat -0.15; 2/3 height y 200 → lat -0.2; aim = target + 0.05 north
 
-		viewportManager.setFollowFocus(2 / 3);
-		for (let i = 0; i < 30; i++) {
-			frame(target);
-			vi.advanceTimersByTime(100);
-		}
-		// flat map: centred
+		// off, tilted: centred
+		mockMap.getPitch.mockReturnValue(60);
+		frames(30);
 		expect(lastCenter()[1]).toBeCloseTo(0, 9);
 
+		// on, flat: centred
+		mockMap.getPitch.mockReturnValue(0);
+		viewportManager.lookAhead(true);
+		frames(30);
+		expect(lastCenter()[1]).toBeCloseTo(0, 9);
+
+		// on, tilted: one frame eases part of the way, then lands
 		mockMap.getPitch.mockReturnValue(60);
-		for (let i = 0; i < 60; i++) {
-			frame(target);
-			vi.advanceTimersByTime(100);
-		}
-		// canvas centre y 150 → lat -0.15; 2/3 height y 200 → lat -0.2; aim = target + 0.05 north
+		frames(1);
+		expect(lastCenter()[1]).toBeCloseTo(0.05 * (1 - Math.exp(-0.25)), 6);
+		frames(60);
 		expect(lastCenter()[0]).toBeCloseTo(0, 9);
 		expect(lastCenter()[1]).toBeCloseTo(0.05, 6);
 
-		viewportManager.setFollowFocus(0.5);
-		for (let i = 0; i < 40; i++) {
-			frame(target);
-			vi.advanceTimersByTime(100);
-		}
+		// off again: eases back
+		viewportManager.lookAhead(false);
+		frames(1);
+		expect(lastCenter()[1]).toBeCloseTo(0.05 * Math.exp(-0.25), 6);
+		frames(40);
 		expect(lastCenter()[1]).toBeCloseTo(0, 3);
 		vi.useRealTimers();
 	});
@@ -249,7 +208,10 @@ describe('ViewportManager Priority System', () => {
 		vi.stubGlobal('cancelAnimationFrame', vi.fn());
 		const jumpTo = vi.fn();
 		(mockMap as unknown as { jumpTo: typeof jumpTo }).jumpTo = jumpTo;
-		(mockMap as unknown as { getCanvas: () => object }).getCanvas = () => ({ clientHeight: 300 });
+		(mockMap as unknown as { getCanvas: () => object }).getCanvas = () => ({
+			clientHeight: 300,
+			getBoundingClientRect: () => ({ left: 0 })
+		});
 		vi.useFakeTimers();
 		let ts = 0;
 		viewportManager.beginFollow(() => ({ latitude: 0, longitude: ts * 1e-6, speed: 0 }));
@@ -360,207 +322,184 @@ describe('ViewportManager Priority System', () => {
 			]);
 		});
 	});
+});
 
-	describe('coveredChanged', () => {
-		// MockMap: canvas 400 x 300, 1 px = 0.001 deg, zoom 10.
-		const still = () =>
-			((mockMap as unknown as { isMoving: () => boolean }).isMoving = vi.fn(() => false));
-		const last = () => mockMap.flyTo.mock.calls.at(-1)?.[0] as { center: number[]; zoom: number };
+// The canvas is a window onto a flat ground: 1 px = 0.001 deg at any zoom, its
+// left edge and size set by the test. A follow frame's jumpTo moves the centre,
+// so where the target shows on screen can be read back.
+class ScreenMap {
+	left = 0;
+	width = 1000;
+	center = { lng: 0, lat: 0 };
+	flyTo = vi.fn();
+	stop = vi.fn();
+	jumpTo = vi.fn((o: { center: [number, number] }) => {
+		this.center = { lng: o.center[0], lat: o.center[1] };
+	});
+	redraw = vi.fn();
+	on = vi.fn();
+	off = vi.fn();
+	getCenter = () => this.center;
+	getZoom = () => 10;
+	pitch = 0;
+	getPitch = () => this.pitch;
+	getBearing = () => 0;
+	scrollZoom = { isActive: () => false };
+	getCanvas = () => ({
+		clientWidth: this.width,
+		clientHeight: 600,
+		getBoundingClientRect: () => ({ left: this.left })
+	});
+	unproject = ([x, y]: [number, number]) => ({
+		lng: this.center.lng + (x - this.width / 2) * 0.001,
+		lat: this.center.lat - (y - 300) * 0.001
+	});
+}
 
-		it('records the first width and moves nothing', () => {
-			still();
-			viewportManager.coveredLeft = () => 100;
-			viewportManager.coveredChanged();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
+describe('ViewportManager and a panel over the map', () => {
+	const target = { latitude: 0, longitude: 0, speed: 0 };
+	let map: ScreenMap;
+	let vm: ViewportManager;
+	let panelRight: number; // window x of the panel's right edge, 0 = closed
+
+	/** The target's x in window px under the current camera. */
+	const targetX = () => map.left + map.width / 2 + (target.longitude - map.center.lng) / 0.001;
+	const frames = (n: number) => {
+		for (let i = 0; i < n; i++) {
+			vm.followNow();
+			vi.advanceTimersByTime(100);
+		}
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.useFakeTimers();
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		vi.stubGlobal('innerWidth', 1000);
+		store.value = { longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 };
+		map = new ScreenMap();
+		panelRight = 440;
+		vm = new ViewportManager(map as unknown as Map, {
+			longitude: 0,
+			latitude: 0,
+			zoom: 10,
+			pitch: 0,
+			bearing: 0
 		});
-
-		it('pans by the covered delta and keeps the zoom', () => {
-			still();
-			viewportManager.coveredChanged();
-			viewportManager.coveredLeft = () => 100;
-			viewportManager.coveredChanged();
-			// Content moves 100 px right: the canvas centre becomes what lay at x 100.
-			expect(last().zoom).toBeUndefined();
-			expect(last().center[0]).toBeCloseTo(100 * 0.001, 9);
-			expect(last().center[1]).toBeCloseTo(-150 * 0.001, 9);
-		});
-
-		it('a noted width moves nothing, and is what the next change starts from', () => {
-			still();
-			viewportManager.coveredLeft = () => 100;
-			viewportManager.coveredNoted();
-			viewportManager.coveredChanged();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			viewportManager.coveredLeft = () => 0;
-			viewportManager.coveredChanged();
-			// Closing pans back: the centre becomes what lay 100 px right of it.
-			expect(last().zoom).toBeUndefined();
-			expect(last().center[0]).toBeCloseTo(300 * 0.001, 9);
-		});
-
-		it('leaves a moving camera alone and still records the width', () => {
-			(mockMap as unknown as { isMoving: () => boolean }).isMoving = vi.fn(() => true);
-			viewportManager.coveredChanged();
-			viewportManager.coveredLeft = () => 100;
-			viewportManager.coveredChanged();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			still();
-			viewportManager.coveredChanged();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-		});
+		vm.coveredLeft = (canvasLeft) => (panelRight ? panelRight - canvasLeft : 0);
 	});
 
-	// Toggles that arrive while the panel transition still runs are measured against
-	// the camera it started from, so an even number of them lands back on the
-	// original view however fast they come.
-	describe('coveredChanged while a transition runs', () => {
-		let map: CameraMap;
-		let vm: ViewportManager;
-		const lastFly = () => map.flyTo.mock.calls.at(-1)![0];
-		const toggle = (covered: number) => {
-			vm.coveredLeft = () => covered;
-			vm.coveredChanged();
-		};
-
-		beforeEach(() => {
-			map = new CameraMap();
-			vm = new ViewportManager(map as unknown as Map, {
-				longitude: 0,
-				latitude: 0,
-				zoom: 10,
-				pitch: 0,
-				bearing: 0
-			});
-			vm.coveredLeft = () => 0;
-			vm.coveredNoted();
-		});
-
-		it('two fast toggles return to the start view', () => {
-			toggle(100);
-			// Content moves 100 px right: the centre is what lay 100 px left of it.
-			expect(lastFly().zoom).toBeUndefined();
-			expect(lastFly().center[0]).toBeCloseTo(-0.1, 9);
-			expect(lastFly().center[1]).toBeCloseTo(0, 9);
-			// Half-way through that animation the panel toggles back.
-			map.setCamera(-0.05, 0.01, 10);
-			toggle(0);
-			expect(map.flyTo).toHaveBeenCalledTimes(2);
-			// The second move is measured from the start view, not from the half-way
-			// camera: the target is the original view, and the camera eases back from
-			// where the viewer sees it.
-			expect(lastFly().zoom).toBeUndefined();
-			expect(lastFly().center[0]).toBeCloseTo(0, 9);
-			expect(lastFly().center[1]).toBeCloseTo(0, 9);
-			expect(map.getCenter().lng).toBeCloseTo(-0.05, 9);
-			expect(map.getZoom()).toBe(10);
-		});
-
-		it('four fast toggles do not drift', () => {
-			toggle(100);
-			map.setCamera(-0.05, 0.01, 10);
-			toggle(0);
-			expect(lastFly().center[0]).toBeCloseTo(0, 9);
-			map.setCamera(0.02, -0.01, 10);
-			toggle(100);
-			expect(lastFly().center[0]).toBeCloseTo(-0.1, 9);
-			map.setCamera(-0.03, 0.02, 10);
-			toggle(0);
-			expect(lastFly().center[0]).toBeCloseTo(0, 9);
-			expect(lastFly().center[1]).toBeCloseTo(0, 9);
-			expect(map.flyTo).toHaveBeenCalledTimes(4);
-			expect(map.getZoom()).toBe(10);
-		});
-
-		it('a slow pair still works: the next toggle measures the settled camera', () => {
-			toggle(100);
-			const opened = lastFly();
-			// The animation lands and settles, ending the transition.
-			map.setCamera(opened.center[0], opened.center[1], 10);
-			map.moving = false;
-			map.emit('moveend');
-			toggle(0);
-			// No start view to measure against: the settled camera is what moves.
-			expect(map.jumpTo).not.toHaveBeenCalled();
-			expect(lastFly().zoom).toBeUndefined();
-			expect(lastFly().center[0]).toBeCloseTo(0, 9);
-			expect(lastFly().center[1]).toBeCloseTo(0, 9);
-		});
-
-		it('a gesture during the transition retires the start view', () => {
-			toggle(100);
-			map.emit('dragstart');
-			map.emit('dragend');
-			map.moving = false;
-			map.setCamera(0.05, 0.02, 12);
-			toggle(0);
-			// Measured from the camera the gesture left, not from the retired start.
-			expect(map.jumpTo).not.toHaveBeenCalled();
-			expect(lastFly().zoom).toBeUndefined();
-			expect(lastFly().center[0]).toBeCloseTo(0.05 + 100 * 0.001 * 2 ** (10 - 12), 9);
-			expect(lastFly().center[1]).toBeCloseTo(0.02, 9);
-		});
+	afterEach(() => {
+		vm.endFollow();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	});
 
-	describe('fitBoundsSettled yields', () => {
-		let frames: Array<() => void>;
-		const settle = () => {
-			for (let i = 0; i < 5; i++) frames.splice(0).forEach((f) => f());
-		};
-		const box: [[number, number], [number, number]] = [
-			[1, 1],
-			[2, 2]
-		];
+	const follow = () => {
+		vm.beginFollow(() => target);
+		frames(15);
+	};
 
-		beforeEach(() => {
-			frames = [];
-			vi.stubGlobal(
-				'requestAnimationFrame',
-				vi.fn((f: () => void) => frames.push(f))
-			);
-			vi.stubGlobal('cancelAnimationFrame', vi.fn());
-			(mockMap as unknown as { cameraForBounds: () => object }).cameraForBounds = () => ({
-				center: { lng: 1.5, lat: 1.5 },
-				zoom: 12
-			});
-		});
+	it('a covered-width change with no follow makes no camera call', () => {
+		panelRight = 0;
+		frames(2);
+		panelRight = 440;
+		frames(2);
+		expect(map.flyTo).not.toHaveBeenCalled();
+		expect(map.jumpTo).not.toHaveBeenCalled();
+		expect(map.stop).not.toHaveBeenCalled();
+	});
 
-		it('fits when nothing took the camera', () => {
-			viewportManager.fitBoundsSettled(box);
-			settle();
-			expect(mockMap.flyTo).toHaveBeenCalledTimes(1);
-			vi.unstubAllGlobals();
-		});
+	it('a follow engaged with the panel open lands the target in the free middle', () => {
+		follow();
+		expect(targetX()).toBeCloseTo(720, 6);
+	});
 
-		it('drops the fit when a gesture or a wheel tick comes before it lands', () => {
-			viewportManager.fitBoundsSettled(box);
-			mockMap.emit('dragstart');
-			mockMap.emit('dragend');
-			settle();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			viewportManager.fitBoundsSettled(box);
-			mockMap.emit('wheel');
-			settle();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			vi.unstubAllGlobals();
-		});
+	it('looking ahead with the panel open: the free middle and 2/3 of the height', () => {
+		map.pitch = 60;
+		vm.lookAhead(true);
+		follow();
+		expect(targetX()).toBeCloseTo(720, 6);
+		// screen y of the target: 1 px = 0.001 deg, canvas 600 high
+		expect(300 + (map.center.lat - target.latitude) / 0.001).toBeCloseTo(400, 6);
+	});
 
-		it('drops the fit when the user moved the camera since the framing was asked for', () => {
-			const since = viewportManager.userMoveCount;
-			mockMap.emit('dragstart');
-			mockMap.emit('dragend');
-			viewportManager.fitBoundsSettled(box, {}, since);
-			settle();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			vi.unstubAllGlobals();
-		});
+	it('closing and opening a floating panel keeps the target where it was', () => {
+		follow();
+		panelRight = 0;
+		frames(10);
+		expect(targetX()).toBeCloseTo(720, 6);
+		panelRight = 440;
+		frames(10);
+		expect(targetX()).toBeCloseTo(720, 6);
+	});
 
-		it('drops the fit once a follow session is active', () => {
-			viewportManager.fitBoundsSettled(box);
-			viewportManager.beginFollow(() => null, undefined, true);
-			settle();
-			expect(mockMap.flyTo).not.toHaveBeenCalled();
-			viewportManager.endFollow();
-			vi.unstubAllGlobals();
-		});
+	it('a panel that resizes the map keeps the target where it was', () => {
+		panelRight = 0;
+		map.left = 300;
+		map.width = 700;
+		follow();
+		expect(targetX()).toBeCloseTo(650, 6);
+		map.left = 0;
+		map.width = 1000;
+		frames(10);
+		expect(targetX()).toBeCloseTo(650, 6);
+		map.left = 300;
+		map.width = 700;
+		frames(10);
+		expect(targetX()).toBeCloseTo(650, 6);
+	});
+
+	it('a held x that ends under the panel eases to the free middle without a jump', () => {
+		panelRight = 0;
+		follow();
+		expect(targetX()).toBeCloseTo(500, 6);
+		panelRight = 640;
+		frames(1);
+		// 100 ms of a 0.4 s ease over the 320 px to x 820
+		expect(targetX()).toBeCloseTo(500 + 320 * (1 - Math.exp(-0.25)), 6);
+		frames(60);
+		expect(targetX()).toBeCloseTo(820, 2);
+	});
+
+	it('a held x within the margin of the panel edge is re-aimed, one outside it is not', () => {
+		panelRight = 0;
+		follow();
+		panelRight = 440; // 60 px left of the target
+		frames(10);
+		expect(targetX()).toBeCloseTo(500, 6);
+		panelRight = 441;
+		frames(60);
+		expect(targetX()).toBeCloseTo(720.5, 2);
+	});
+
+	it('a window width change re-aims', () => {
+		follow();
+		panelRight = 0;
+		vi.stubGlobal('innerWidth', 900);
+		map.width = 900;
+		frames(60);
+		expect(targetX()).toBeCloseTo(450, 2);
+	});
+
+	it('a resume after a gesture re-aims at the free middle', () => {
+		follow();
+		panelRight = 0;
+		frames(5);
+		vm.userInteractionStarted();
+		vm.userInteractionEnded();
+		vi.advanceTimersByTime(2500);
+		frames(15);
+		expect(targetX()).toBeCloseTo(500, 6);
+	});
+
+	it('an off-leash engage snaps the target to the free middle at the new zoom', () => {
+		map.center = { lng: 50, lat: 0 };
+		store.value = { ...store.value, zoom: 10 };
+		vm.beginFollow(() => target, 12);
+		vm.followNow();
+		// 220 px right of the centre, at a quarter of the ground length per px
+		expect(map.center.lng).toBeCloseTo(-0.055, 9);
 	});
 });

@@ -32,8 +32,13 @@ const WHEEL_YIELD_MS = 250;
 // the wrong move — it would pan across half the world, and at high playback speed
 // the target outruns the pan anyway. Snap instead.
 const SNAP_VIEWPORTS = 1.5;
-// Time constant (s) of the eased change when setFollowFocus moves the target's
-// screen height.
+// The held follow x is re-aimed once it is closer than this to the covering panel
+// or to a side of the canvas.
+const FOLLOW_X_MARGIN_PX = 60;
+// Screen height of a looking-ahead follow target on a tilted map, from the top of
+// the canvas: the top two thirds show where it is heading.
+const LOOK_AHEAD_Y = 2 / 3;
+// Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
 
 enum ViewportState {
@@ -104,8 +109,13 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
-	private focusY = 0.5; // target's screen height while following, fraction of the canvas from the top
-	private focusYNow = 0.5; // applied value, eased toward focusY
+	private aheadRequested = false; // see lookAhead
+	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
+	// The target's x while following, in window px: a panel floating in or out, or
+	// resizing the map container, does not move it. See followX.
+	private holdX = 0; // wanted
+	private xNow = 0; // applied value, eased toward holdX
+	private holdWindowW = 0; // window width holdX was chosen at
 
 	// ── Follow session ──────────────────────────────────────────────────────
 	private engine = new FollowEngine(); // live buffer for pushFix-fed sessions
@@ -197,10 +207,10 @@ export class ViewportManager {
 		this.followRaf = requestAnimationFrame(this.followTick);
 	}
 
-	/** Screen height, as a fraction of the canvas from the top, where the follow target sits
-	 *  while the map is pitched past TILT_ROTATION_THRESHOLD; 0.5 below it. */
-	public setFollowFocus(y: number): void {
-		this.focusY = y;
+	/** Ask for the follow target below the middle (LOOK_AHEAD_Y) while the map is
+	 *  pitched past TILT_ROTATION_THRESHOLD. Off, or on a flatter map, it is centred. */
+	public lookAhead(on: boolean): void {
+		this.aheadRequested = on;
 	}
 
 	/** End the follow session: stop the loop, drop buffers, release transitions. */
@@ -341,16 +351,23 @@ export class ViewportManager {
 
 		// Engage/resume: ease onto the target — unless it is off-leash, in which case
 		// snap (recenter stays closed and the tight follow below lands on it directly).
-		const focus = pitch > TILT_ROTATION_THRESHOLD ? this.focusY : 0.5;
-		this.focusYNow = resuming
-			? focus
-			: this.focusYNow +
-				(focus - this.focusYNow) *
-					(1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S));
-		const aim = this.aimAt(target, bearing);
+		const focus = this.aheadRequested && pitch > TILT_ROTATION_THRESHOLD ? LOOK_AHEAD_Y : 0.5;
+		const ease = 1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S);
+		this.focusYNow = resuming ? focus : this.focusYNow + (focus - this.focusYNow) * ease;
+		const x = this.followX(resuming, ease);
+		let aim = this.aimAt(target, bearing, x);
 
 		let snapZoom: number | undefined;
 		if (resuming) snapZoom = this.openRecenter(aim, now);
+		if (snapZoom !== undefined) {
+			// The snap changes the zoom in this frame: the offset is a screen distance,
+			// so its ground length scales with it.
+			const k = 2 ** (this.map.getZoom() - snapZoom);
+			aim = {
+				lng: target.longitude + (aim.lng - target.longitude) * k,
+				lat: target.latitude + (aim.lat - target.latitude) * k
+			};
+		}
 
 		const frame = this.recenter.step(aim, now);
 		this.driveFollow(
@@ -371,21 +388,48 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Camera centre that puts the target at focusYNow of the canvas height. The offset
-	 * is the ground vector between the canvas centre and that height in the current
-	 * camera, rotated to `bearing` when this frame sets one, so it follows pitch, zoom
-	 * and bearing.
+	 * Canvas x for the target in this follow frame. On a resume it is the middle of
+	 * the part of the canvas no panel covers; after that it is held in window px. It
+	 * moves to the free middle again, eased, when the held x is under the panel or
+	 * within FOLLOW_X_MARGIN_PX of it or of a side, or the window's width changed.
 	 */
-	private aimAt(target: FollowSample, bearing?: number): { lng: number; lat: number } {
+	private followX(resuming: boolean, ease: number): number {
+		const { left, width, covered } = this.freeArea();
+		const from = covered < width ? covered : 0;
+		const free = width - from;
+		const margin = free >= 2 * FOLLOW_X_MARGIN_PX ? FOLLOW_X_MARGIN_PX : free / 4;
+		const windowW = browser ? window.innerWidth : 0;
+		if (
+			resuming ||
+			windowW !== this.holdWindowW ||
+			this.holdX < left + from + margin ||
+			this.holdX > left + width - margin
+		) {
+			this.holdX = left + from + free / 2;
+			this.holdWindowW = windowW;
+		}
+		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
+		return this.xNow - left;
+	}
+
+	/**
+	 * Camera centre that puts the target at canvas x `x` (default: the middle) and
+	 * focusYNow of the canvas height. The offset is the ground vector between the
+	 * canvas centre and that point in the current camera, rotated to `bearing` when
+	 * this frame sets one, so it follows pitch, zoom and bearing.
+	 */
+	private aimAt(target: FollowSample, bearing?: number, x?: number): { lng: number; lat: number } {
 		const aim = { lng: target.longitude, lat: target.latitude };
-		if (Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
 		const { clientWidth: w, clientHeight: h } = this.map.getCanvas();
 		if (!w || !h) return aim;
+		const atX = x ?? w / 2;
+		if (Math.abs(atX - w / 2) < 0.5 && Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
 		const c = this.map.unproject([w / 2, h / 2]);
-		const f = this.map.unproject([w / 2, h * this.focusYNow]);
+		const f = this.map.unproject([atX, h * this.focusYNow]);
 		const k = Math.cos((aim.lat * Math.PI) / 180);
 		let e = (c.lng - f.lng) * k,
 			n = c.lat - f.lat;
+		if (!Number.isFinite(e) || !Number.isFinite(n)) return aim;
 		if (bearing !== undefined) {
 			const d = ((bearing - this.map.getBearing()) * Math.PI) / 180;
 			[e, n] = [e * Math.cos(d) + n * Math.sin(d), n * Math.cos(d) - e * Math.sin(d)];
@@ -467,7 +511,7 @@ export class ViewportManager {
 	): void {
 		const pad = opts.padding ?? 60;
 		const cam = this.map.cameraForBounds(bounds, {
-			padding: { top: pad, bottom: pad, right: pad, left: pad + this.coveredLeft() },
+			padding: { top: pad, bottom: pad, right: pad, left: pad + this.freeArea().covered },
 			...(opts.maxZoom !== undefined ? { maxZoom: opts.maxZoom } : {})
 		});
 		if (!cam || !cam.center) return;
@@ -488,102 +532,18 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Pixels of the canvas, from its left edge, under a panel that floats over the
-	 * map. Read at each fit, so what is framed lands beside the panel, not under it.
+	 * Pixels of the canvas, from its left edge (window x `canvasLeft`), under a panel
+	 * that floats over the map. Read when the camera is framed (each fit, each follow
+	 * frame), so what is framed lands beside the panel. A panel opening or closing
+	 * does not itself move the camera.
 	 */
-	public coveredLeft: () => number = () => 0;
+	public coveredLeft: (canvasLeft: number) => number = () => 0;
 
-	/** The covered width the camera was last brought in line with; null before the first report. */
-	private lastCovered: number | null = null;
-
-	/**
-	 * The view the running panel transition started from: the camera before the
-	 * first toggle, the covered width it belonged to, and the user-move count at
-	 * that moment. A toggle that arrives while the transition still runs is
-	 * measured against this start, not against the half-way live camera, so an
-	 * even number of toggles lands back on the original view. It retires when the
-	 * transition ends or is cancelled, and a real gesture since the capture
-	 * (userMoves moved on) retires it too — the next toggle then measures the
-	 * live camera again, yielding to the gesture as it always did.
-	 */
-	private coveredBase: { camera: CameraOptions; covered: number; userMoves: number } | null = null;
-
-	/**
-	 * Records the covered width and leaves the camera: for the panel state a page
-	 * arrives with, and for one that changes with the layout, not at the user's hand.
-	 */
-	public coveredNoted(): void {
-		this.lastCovered = this.coveredLeft();
-	}
-
-	/** The map's current camera as jumpTo options. */
-	private cameraOptions(): CameraOptions {
-		return {
-			center: this.map.getCenter(),
-			zoom: this.map.getZoom(),
-			bearing: this.map.getBearing(),
-			pitch: this.map.getPitch()
-		};
-	}
-
-	/**
-	 * The view the canvas asks for when the panel-covered width goes from
-	 * `fromCovered` to `toCovered`, computed against the camera the map reads
-	 * right now. Only the centre moves: the map slides sideways by the change in
-	 * covered width, so the canvas centre becomes what lies that far to the other
-	 * side of it on screen today. Zoom, bearing and pitch stay as they are; the
-	 * zoom does not change when the panel opens or closes.
-	 */
-	private coveredView(fromCovered: number, toCovered: number): Partial<ViewState> {
+	/** The canvas's left edge in window x, its width, and how much of that width is covered. */
+	private freeArea(): { left: number; width: number; covered: number } {
 		const canvas = this.map.getCanvas();
-		const x = canvas.clientWidth / 2 - (toCovered - fromCovered);
-		const centre = this.map.unproject([x, canvas.clientHeight / 2]);
-		return { longitude: centre.lng, latitude: centre.lat };
-	}
-
-	/**
-	 * To be called when the user opens or closes the panel over the map's left.
-	 * The zoom does not change here, so the view only pans: content moves
-	 * right by the change in covered width when the panel opens, which keeps what
-	 * was in view out from under it (content at the right edge slides out of view
-	 * instead), and back left by the same amount when it closes. Zoom, bearing and
-	 * pitch stay exactly as they are, and closing gives the earlier view back.
-	 *
-	 * A toggle that arrives while a panel transition is still running is measured
-	 * against the camera that transition started from, not against the half-way
-	 * live camera (which would repeat the same move from a new position): the
-	 * start view is restored onto the map for the measurement, the live camera is
-	 * put back, and the new move eases from there to the view the new covered
-	 * width asks for from that start. An even number of toggles therefore always
-	 * lands back on the original view, however fast they come.
-	 *
-	 * A camera that is followed or held is left alone, as is one a gesture has
-	 * taken since the start view was captured.
-	 */
-	public coveredChanged(): void {
-		const now = this.coveredLeft();
-		const prev = this.lastCovered;
-		this.lastCovered = now;
-		// The width did not change: nothing to measure, whoever the camera belongs to.
-		if (prev === null || prev === now) return;
-		const base = this.coveredBase;
-		if (base && base.userMoves === this.userMoves && !this.followActive && !this.pointerDown) {
-			const live = this.cameraOptions();
-			this.map.jumpTo(base.camera);
-			const view = this.coveredView(base.covered, now);
-			this.map.jumpTo(live);
-			this.goTo(view, ViewportPriority.URL_SYNC);
-			// The retargeted transition starts from the same view; when it ends,
-			// the start view retires with it.
-			this.coveredBase = base;
-			return;
-		}
-		if (this.followActive || this.pointerDown || this.map.isMoving()) return;
-		const view = this.coveredView(prev, now);
-		const start = { camera: this.cameraOptions(), covered: prev, userMoves: this.userMoves };
-		this.cancelCurrentTransition();
-		this.goTo(view, ViewportPriority.URL_SYNC);
-		this.coveredBase = start;
+		const { left } = canvas.getBoundingClientRect();
+		return { left, width: canvas.clientWidth, covered: this.coveredLeft(left) };
 	}
 
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
@@ -672,10 +632,6 @@ export class ViewportManager {
 			this.isTransitioning = false;
 			this.currentPriority = null;
 			this.isUpdatingFromManager = false;
-			// The panel transition this camera belongs to is over: the next toggle
-			// measures the settled camera, not a start view from before.
-			this.coveredBase = null;
-
 			if (this.followActive) {
 				this.state = ViewportState.FOLLOWING;
 			} else {
@@ -727,9 +683,6 @@ export class ViewportManager {
 	 * detaching our bookkeeping is all that's needed.
 	 */
 	private cancelCurrentTransition(stopCamera = true): void {
-		// Whatever transition is running is over; a start view captured for one
-		// does not survive it (coveredChanged assigns a fresh one after moving).
-		this.coveredBase = null;
 		if (this.transitionTimeout) {
 			clearTimeout(this.transitionTimeout);
 			this.transitionTimeout = null;

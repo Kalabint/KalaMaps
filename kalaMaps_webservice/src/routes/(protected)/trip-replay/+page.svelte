@@ -9,7 +9,7 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import SidebarLayout, { sidebarCover } from '$lib/components/SidebarLayout.svelte';
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
@@ -75,13 +75,6 @@
 	let panelOpen = true;
 	/** The sidebar column: on desktop it floats over the left of the map. */
 	let sidebarEl: HTMLDivElement | undefined;
-	// A panel state that changed without the user's hand on it (the one the page
-	// arrives with, the layout crossing to or from the phone's) is only recorded.
-	$: {
-		void panelOpen;
-		void $isMobile;
-		viewportManager?.coveredNoted();
-	}
 	let fupostaOpen = false;
 
 	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
@@ -705,7 +698,7 @@
 		viewportManager?.endFollow();
 	}
 
-	$: viewportManager?.setFollowFocus(playing ? 2 / 3 : 0.5);
+	$: viewportManager?.lookAhead(playing);
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
@@ -886,12 +879,8 @@
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
 		});
-		viewportManager.coveredLeft = () =>
-			panelOpen && !$isMobile && sidebarEl
-				? sidebarEl.getBoundingClientRect().right - m.getContainer().getBoundingClientRect().left
-				: 0;
-		// The panel state the page arrives with belongs to the camera it arrives with.
-		viewportManager.coveredNoted();
+		viewportManager.coveredLeft = (canvasLeft) =>
+			sidebarCover(sidebarEl, panelOpen && !$isMobile, canvasLeft);
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 
@@ -1006,8 +995,6 @@
 					class:active={panelOpen}
 					on:click={() => {
 						panelOpen = !panelOpen;
-						// The camera keeps its view in the part of the map that is free now.
-						viewportManager?.coveredChanged();
 					}}
 					title="Trip controls"
 				>
