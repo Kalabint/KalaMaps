@@ -3,6 +3,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
+	import { pointsLabel, type DevicePoints } from '$lib/utils/pointCount';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -34,11 +35,14 @@
 		loaderDone: boolean;
 		prunerDone: boolean;
 		h3: 'off' | 'behind' | 'fresh';
+		points?: DevicePoints;
 	}
 	// device_id is unique only WITHIN a server, so progress is keyed by "serverId:deviceId".
 	let progress: Record<string, DeviceProgress> = {};
 	// Fresh volume: worker tables not created yet (pruner/fuposta still bootstrapping).
 	let bootstrapping = false;
+	// False until the first answer: the points line keeps its space until then.
+	let progressLoaded = false;
 	const POLL_MS = 5000;
 	const pkey = (serverId: string, deviceId: number) => `${serverId}:${deviceId}`;
 
@@ -50,6 +54,7 @@
 			const next: Record<string, DeviceProgress> = {};
 			for (const d of r.devices as DeviceProgress[]) next[pkey(d.serverId, d.deviceId)] = d;
 			progress = next;
+			progressLoaded = true;
 		} catch {
 			// transient — keep last good values
 		}
@@ -489,6 +494,12 @@
 						{/if}
 						{#each devices as d (d.serverId + ':' + d.id)}
 							{@const p = progress[d.serverId + ':' + d.id]}
+							{@const pts = pointsLabel(
+								p?.points,
+								d.coverage === 'window'
+									? windowChoice(d.coverage, d.coverageDays, data.windowDays).label
+									: null
+							)}
 							<tr class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}>
 								<td
 									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
@@ -555,9 +566,16 @@
 										>
 									</div>
 								</td>
-								<td class="bf-cell" data-l="Progress"
-									><BackfillBar {...p ?? { hasData: false }} /></td
-								>
+								<td class="bf-cell" data-l="Progress">
+									<div class="bf-stack" class:lined={pts || !progressLoaded}>
+										<BackfillBar {...p ?? { hasData: false }} />
+										{#if pts || !progressLoaded}
+											<div class="pt-count">
+												{#if pts}<span title={pts.title}>{pts.text}</span>{/if}
+											</div>
+										{/if}
+									</div>
+								</td>
 								<td class="pol-cell" data-l="Statistics">
 									{#if pendingOptOut[gateKey(d, 'h3')]}
 										<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
@@ -755,6 +773,20 @@
 	}
 	.dtable tbody td:first-child {
 		overflow-wrap: anywhere;
+	}
+	/* Stored positions, under the progress bar. The negative margins give back the line's
+	   height, so bar and line sit centred in a row as tall as one without it. */
+	.bf-stack.lined {
+		margin: -5px 0;
+	}
+	.pt-count {
+		height: 12px;
+		margin-top: -2px;
+		font-size: 11px;
+		line-height: 12px;
+		white-space: nowrap;
+		color: var(--km-text-dim);
+		font-variant-numeric: tabular-nums;
 	}
 	/* To the loader's "Fetch positions", with this device chosen. */
 	.dev-load {
@@ -1027,6 +1059,10 @@
 		}
 		.bf-cell {
 			grid-area: bf;
+		}
+		/* under its small "Progress" label the pair takes its own height */
+		.bf-stack.lined {
+			margin: 0;
 		}
 		.pol-cell {
 			grid-area: pol;

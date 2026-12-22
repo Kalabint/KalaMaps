@@ -4,6 +4,7 @@ import { logger } from '$lib/logger';
 import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 import { h3LagS, stageLags, workerOf, type StageLags } from '$lib/utils/stageLag';
 import { DEVICE_POLL_S } from '$lib/server/devicePoller';
+import type { DevicePoints } from '$lib/utils/pointCount';
 
 export interface WorkerStatus {
 	name: string;
@@ -201,21 +202,27 @@ export function estimateRows(r: TableStatRow): number {
 	return live > 0 ? live : Math.max(Math.round(r.reltuples), 0);
 }
 
+/** The statistics row estimateRows reads for one km table; null where there is no such table. */
+export async function tableStatRow(name: string): Promise<TableStatRow | null> {
+	// `written` is the insert counter the rate is taken from; a reset shows as a drop,
+	// which writeRate (pipelineFlow) already treats as no rate.
+	const est = await kmQuery<TableStatRow>(
+		`SELECT s.n_live_tup, c.reltuples::float8 AS reltuples, c.relpages,
+		        pg_relation_size(c.oid) / current_setting('block_size')::float8 AS pages,
+		        (s.last_vacuum IS NULL AND s.last_autovacuum IS NULL
+		         AND s.last_analyze IS NULL AND s.last_autoanalyze IS NULL) AS counters_reset,
+		        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
+		 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+		 WHERE c.relname = $1`,
+		[name]
+	);
+	return est.rows[0] ?? null;
+}
+
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
-		// `written` is the insert counter the rate is taken from; a reset shows as a drop,
-		// which writeRate (pipelineFlow) already treats as no rate.
-		const est = await kmQuery<TableStatRow>(
-			`SELECT s.n_live_tup, c.reltuples::float8 AS reltuples, c.relpages,
-			        pg_relation_size(c.oid) / current_setting('block_size')::float8 AS pages,
-			        (s.last_vacuum IS NULL AND s.last_autovacuum IS NULL
-			         AND s.last_analyze IS NULL AND s.last_autoanalyze IS NULL) AS counters_reset,
-			        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
-			 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
-			 WHERE c.relname = $1`,
-			[name]
-		);
-		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null, written: null };
+		const est = await tableStatRow(name);
+		if (!est) return { name, rows: null, latestFixtime: null, written: null };
 		let latest: string | null = null;
 		try {
 			// km_h3_agg has no row fixtime: its front is the ingestor's cursor
@@ -234,9 +241,9 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		}
 		return {
 			name,
-			rows: estimateRows(est.rows[0]),
+			rows: estimateRows(est),
 			latestFixtime: latest,
-			written: parseInt(est.rows[0].written)
+			written: parseInt(est.written)
 		};
 	} catch (err) {
 		logger.warn('kmTableStatus failed', {
@@ -268,6 +275,8 @@ export interface DeviceProgress {
 	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
 	// 'off' = not opted in; 'behind' = a real backlog of un-ingested clean rows; 'fresh' = caught up.
 	h3: 'off' | 'behind' | 'fresh';
+	/** Stored positions (devicePoints.ts); absent where they could not be read. */
+	points?: DevicePoints;
 }
 
 export interface BackfillProgress {
