@@ -44,6 +44,26 @@ beforeEach(() => {
 });
 
 describe('DeviceCard', () => {
+	it('the fix age counts up every second, like the route strip lag', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-22T15:00:30Z'));
+			LiveData.update((d) => ({
+				...d,
+				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], fixTime: '2026-12-22T15:00:00.000Z' } }
+			}));
+			const { getByTestId } = render(DeviceCard, { devices, prefs: { ...prefs, positionItems: 'fixTime' } });
+			pick('a1b2:7');
+			await tick();
+			const age = () => getByTestId('device-card').querySelector('[data-row=fixTime] td')?.textContent;
+			expect(age()).toContain('(30 seconds ago)');
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(age()).toContain('(35 seconds ago)');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('a follow set by code leaves the card closed', async () => {
 		const { queryByTestId } = render(DeviceCard, { devices, prefs });
 		followDevice.set('a1b2:7');

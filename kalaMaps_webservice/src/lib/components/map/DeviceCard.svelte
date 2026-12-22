@@ -46,6 +46,8 @@
 		card?: HTMLDivElement | null;
 	} = $props();
 
+	const CLOCK_TICK_MS = 1000;
+
 	let off = $state({ x: 0, y: 0 });
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
@@ -60,11 +62,13 @@
 	let id = $derived($followDevice);
 	let open = $derived(id !== null && $cardOpen);
 
-	// The relative times move on a clock tick, only while the card is up.
+	// The relative times move on a clock tick, only while the card is up. A 30 s tick
+	// left "Fix time (now)" standing for up to 30 s beside the strip's lag (measured on
+	// /map: card "now" at 6-8 s true age); the seconds ladder needs the 1 s.
 	$effect(() => {
 		if (!open) return;
 		now = Date.now();
-		const t = setInterval(() => (now = Date.now()), 30_000);
+		const t = setInterval(() => (now = Date.now()), CLOCK_TICK_MS);
 		return () => clearInterval(t);
 	});
 
