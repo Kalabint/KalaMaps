@@ -1,6 +1,11 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
 import { get } from 'svelte/store';
-import { scatterplot_data, iconLayer_data, type IconEntry } from '$lib/stores/shared';
+import {
+	scatterplot_data,
+	pendingTrail_data,
+	iconLayer_data,
+	type IconEntry
+} from '$lib/stores/shared';
 import { LIVE_TRAIL_MAX_AGE_MS as MAX_TRAIL_AGE_MS } from '$lib/shared/liveTrail';
 import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 
@@ -61,6 +66,7 @@ let _flushTimer: ReturnType<typeof setTimeout> | null = null;
 /** Queue points for the trail; the next flush appends them and prunes on its interval. */
 function appendTrailPoints(newPoints: TrailPoint[]) {
 	_pendingTrail.push(...newPoints);
+	pendingTrail_data.set([..._pendingTrail]);
 	if (_flushTimer === null) _flushTimer = setTimeout(flushTrail, TRAIL_FLUSH_MS);
 }
 
@@ -70,6 +76,9 @@ function flushTrail() {
 	const newPoints = _pendingTrail;
 	_pendingTrail = [];
 	if (!newPoints.length) return;
+	// Same synchronous step as the scatterplot_data write: no point is drawn by both
+	// layers, none is missing from both.
+	pendingTrail_data.set([]);
 	scatterplot_data.update((currentData) => {
 		const combinedData = [...currentData, ...newPoints];
 		const now = Date.now();

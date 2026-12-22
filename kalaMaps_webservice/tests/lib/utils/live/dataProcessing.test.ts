@@ -119,6 +119,40 @@ describe('trail writes', () => {
 	});
 });
 
+describe('pending trail', () => {
+	it('an append is in the pending store at once and not yet in scatterplot_data', () => {
+		const now = Date.now();
+		dp.seedTrail(fixesOf(1, now, 20, 10));
+		expect(get(stores.pendingTrail_data)).toHaveLength(2);
+		expect(get(stores.scatterplot_data)).toHaveLength(0);
+	});
+
+	it('the flush empties pending into scatterplot_data, no point in both', () => {
+		const now = Date.now();
+		dp.seedTrail(fixesOf(1, now, 20, 10));
+		vi.advanceTimersByTime(1000);
+		expect(get(stores.pendingTrail_data)).toHaveLength(0);
+		expect(get(stores.scatterplot_data)).toHaveLength(2);
+		dp.seedTrail(fixesOf(1, now, 5));
+		const inMain = get(stores.scatterplot_data).map((p) => p.timestamp);
+		const inPending = get(stores.pendingTrail_data).map((p) => p.timestamp);
+		expect(inPending).toHaveLength(1);
+		expect(inMain.filter((t) => inPending.includes(t))).toEqual([]);
+	});
+
+	it('fixes already on the trail do not appear in pending', () => {
+		const now = Date.now();
+		const [a, b] = fixesOf(1, now, 20, 10);
+		dp.seedTrail([a]);
+		vi.advanceTimersByTime(1000);
+		dp.seedTrail([a, b]);
+		const pending = get(stores.pendingTrail_data);
+		expect(pending.map((p) => p.timestamp)).toEqual([b.fixTime]);
+		dp.seedTrail([a, b]);
+		expect(get(stores.pendingTrail_data)).toHaveLength(1);
+	});
+});
+
 describe('the same device id on two servers', () => {
 	it('keeps trail dedupe apart: a fix time on one server does not hide the other\'s', () => {
 		const now = Date.now();
