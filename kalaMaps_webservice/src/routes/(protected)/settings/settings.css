@@ -58,8 +58,15 @@
 }
 /* ===== Main content ===== */
 .settings-main {
+	/* Everything in the area is a card or lies in one: the panel roles name the card
+	   colours here. */
+	--km-surface: var(--km-card);
+	--km-surface-sunk: var(--km-card-sunk);
+	--km-border: var(--km-card-border);
+	--km-divider: var(--km-card-divider);
+	--km-divider-soft: var(--km-card-divider-soft);
 	flex: 1;
-	background: var(--km-bg);
+	background: var(--km-ground);
 	overflow-y: auto;
 	display: flex;
 	flex-direction: column;

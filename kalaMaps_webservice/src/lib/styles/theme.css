@@ -16,6 +16,18 @@
 :root[data-theme='auto'] {
 	color-scheme: light dark;
 }
+/* light-dark() only takes colours: a length that differs by mode is set by selector. */
+:root {
+	--flow-line: 2px;
+}
+:root[data-theme='bright'] {
+	--flow-line: 3px;
+}
+@media (prefers-color-scheme: light) {
+	:root[data-theme='auto'] {
+		--flow-line: 3px;
+	}
+}
 /* The white cards people without an account see (login, the share's secret gate and its
    error) have one look and name their own colours. The browser's parts of them (scroll
    bar, autofill, fields) stay as a page without a color-scheme draws them. */
@@ -36,6 +48,19 @@
 	--km-surface-blue: light-dark(#e8eef8, #1e2632);
 	--km-surface-hero: light-dark(#dde8fb, #1f2a3d);
 	--km-surface-marked: light-dark(#dcf0e2, #1f3a2c);
+
+	/* ── Cards on their own ground, set apart from it in bright (the settings area) ── */
+	--km-ground: light-dark(#dfe5ee, #333333);
+	--km-card: light-dark(#ffffff, #2a2a2a);
+	/* The top of a card's gradient, its foot, and what lies sunk in it. */
+	--km-card-top: light-dark(#ffffff, #3a3a3a);
+	--km-card-foot: light-dark(#eef2f8, transparent);
+	--km-card-sunk: light-dark(#eef2f8, #1e1e1e);
+	--km-card-border: light-dark(#bcc6d6, #444444);
+	--km-card-divider: light-dark(#cfd7e3, #374151);
+	--km-card-divider-soft: light-dark(#dde3ec, #333333);
+	--km-card-shadow: light-dark(rgba(20, 35, 60, 0.1), transparent);
+	--km-card-shadow-wide: light-dark(rgba(20, 35, 60, 0.07), transparent);
 
 	/* ── Text, strongest to faintest ── */
 	--km-text-strong: light-dark(#111418, #ffffff);

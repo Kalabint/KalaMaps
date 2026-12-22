@@ -118,9 +118,12 @@
 		--ok: var(--km-cta);
 		--warn: var(--km-warn-pipe);
 		--off: var(--km-danger);
-		background: linear-gradient(180deg, var(--km-surface-raised) -60%, var(--km-surface) 55%);
+		background: linear-gradient(180deg, var(--km-card-top) -60%, var(--km-surface) 55%);
 		border: 1px solid var(--km-border);
 		border-radius: var(--km-r-md);
+		box-shadow:
+			0 1px 2px var(--km-card-shadow),
+			0 4px 14px var(--km-card-shadow-wide);
 		overflow: hidden;
 	}
 	/* One set of row tracks for all stations (subgrid): rail, title, internal name, the
@@ -161,7 +164,7 @@
 	.pipe {
 		--p: var(--ok);
 		flex: 1 1 auto;
-		height: 2px;
+		height: var(--flow-line);
 		position: relative;
 		background: var(--p);
 	}
@@ -199,13 +202,14 @@
 		display: grid;
 		place-items: center;
 		border-radius: 50%;
-		background: var(--km-surface-sunk);
+		/* filled in the state's colour in bright, a ring around the panel in dark */
+		background: light-dark(var(--c), var(--km-surface-sunk));
 		border: 2px solid var(--c);
 		box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 16%, transparent);
 	}
 	.mark .material-icons {
 		font-size: 16px;
-		color: var(--c);
+		color: light-dark(var(--km-on-accent), var(--c));
 	}
 	.st.busy .mark .material-icons {
 		animation: flow-pulse 1.2s ease-in-out infinite;
@@ -298,6 +302,7 @@
 		flex-wrap: wrap;
 		gap: 4px 22px;
 		padding: 9px 16px;
+		background: var(--km-card-foot);
 		border-top: 1px solid var(--km-divider);
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
@@ -350,7 +355,7 @@
 			height: auto;
 		}
 		.pipe {
-			width: 2px;
+			width: var(--flow-line);
 			height: auto;
 			min-height: 12px;
 		}
