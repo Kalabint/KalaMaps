@@ -24,7 +24,12 @@
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
 	import { corridorEndKm, mergeByTime } from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
-	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
+	import {
+		drivenLineLayers,
+		drivenSegments,
+		predictionLayers,
+		NO_DATA_COLOR
+	} from '$lib/utils/trackLine';
 	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
 	import { TURBO_GRADIENT } from '$lib/utils/trafficLayer';
 	import { markerLayer } from '$lib/utils/mapMarker';
@@ -143,7 +148,6 @@
 		cells = cellsFrom($fly.positions, $fly.edges);
 	}
 	$: trail = $fly.trail;
-	$: geom = { coords: $fly.coords, cumM: $fly.cumM };
 	// On a drive or standing, from displacement over time: standing banks nothing,
 	// shows no delta, prediction or verdict, and moving off starts a new ledger.
 	let drive: DriveState = { moving: false, departT: null, arriveT: null };
@@ -152,7 +156,7 @@
 		// ledger moves on with the state found.
 		drive = driveState(trail, ledger.startT ?? -Infinity);
 		if ($fly.corridor && trail.length > 1)
-			ledger = advanceLedger(ledger, cells, trail, geom, drive, corridorEndKm($fly.corridor));
+			ledger = advanceLedger(ledger, cells, trail, drive, corridorEndKm($fly.corridor));
 	}
 	$: moving = drive.moving;
 	/** Axis km where the priced corridor ends; the chart's right edge, or the device if it has outrun it. */
@@ -398,14 +402,17 @@
 	$: endPoint =
 		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;
 	$: deckLayerConfigs = [
-		...(ledger.pieces.length
-			? trackLineLayers({
-					idPrefix: 'live-delta-pieces',
-					casingPath: ledger.pieces.flatMap((p) => p.path),
-					segments: ledger.pieces.map((p, i) => ({ idx: i, path: p.path, speed: 0 })),
-					getColor: (d) => paceColor(ledger.pieces[d.idx].mineS, ledger.pieces[d.idx].usualS)
-				})
-			: []),
+		// Coloured by the piece's pace, so the speed the segments carry is unused.
+		...drivenLineLayers(
+			'live-delta-pieces',
+			ledger.pieces.flatMap((p, i) =>
+				drivenSegments(p.path.map(([lon, lat]) => ({ lon, lat, kmh: 0 }))).map((s) => ({
+					...s,
+					idx: i
+				}))
+			),
+			(d) => paceColor(ledger.pieces[d.idx].mineS, ledger.pieces[d.idx].usualS)
+		),
 		// Drawn as /map draws a prediction: speed colours, translucent. Turbo shares
 		// greens, amber and reds with the pace colours; what tells the two apart is
 		// the side of the device, the opacity, the end marker and the legend.

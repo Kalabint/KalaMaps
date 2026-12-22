@@ -8,6 +8,7 @@
  */
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
+import { decimateIdx } from '$lib/utils/flybyCorridor';
 
 /**
  * Casing 8 px, core 5 px: the outline the eye sees is the MARGIN either side of
@@ -99,6 +100,42 @@ export function coreLayer(
 		getColor: getColor ?? ((d: TrackSegment) => speedColorKmh(d.speed)),
 		getWidth: CORE_WIDTH
 	};
+}
+
+/**
+ * A driven line's segments from the device's own fixes, oldest first: thinned to
+ * COORD_STEP_M, ending at the newest fix, no zero-length segment. Each carries
+ * the speed of the fix it ends at.
+ */
+export function drivenSegments(
+	fixes: readonly { lon: number; lat: number; kmh: number }[]
+): TrackSegment[] {
+	const coords = fixes.map((f): [number, number] => [f.lon, f.lat]);
+	const out: TrackSegment[] = [];
+	let from: [number, number] | null = null;
+	for (const i of decimateIdx(coords)) {
+		const to = coords[i];
+		if (from && (from[0] !== to[0] || from[1] !== to[1]))
+			out.push({ idx: out.length, path: [from, to], speed: fixes[i].kmh });
+		from = to;
+	}
+	return out;
+}
+
+/** The trip line's pair for a line that is still being driven. */
+export function drivenLineLayers(
+	idPrefix: string,
+	segments: TrackSegment[],
+	getColor?: (d: TrackSegment) => [number, number, number, number]
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+): any[] {
+	if (!segments.length) return [];
+	// Cased per segment: on a real GPU the joints of one joined casing drew a
+	// black wedge off the last segment, which the 2-point core paths did not.
+	return [
+		casingLayer(`${idPrefix}-casing`, segments),
+		coreLayer(`${idPrefix}-core`, segments, getColor)
+	];
 }
 
 /**
