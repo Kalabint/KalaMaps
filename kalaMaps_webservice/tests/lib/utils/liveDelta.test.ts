@@ -10,6 +10,8 @@ import {
 	kmAtTime,
 	driveState,
 	standingAt,
+	standingShown,
+	displacementM,
 	ledgerTotals,
 	meanKmh,
 	movingPercentile,
@@ -254,6 +256,28 @@ describe('delta ledger', () => {
 		const led = advanceLedger(emptyLedger(), cells, tr);
 		expect(led.pieces).toHaveLength(0);
 		expect(led.startT).toBeNull();
+	});
+
+	const shown = (tr: TrailFix[]) => standingShown(tr, driveState(tr));
+
+	it('standing is said only when the trail shows it', () => {
+		// Just followed while driving: under 200 m, not moving by driveState, nothing to say.
+		const short = drive(37, 15); // 154 m
+		expect(driveState(short).moving).toBe(false);
+		expect(shown(short)).toBe(false);
+		expect(displacementM(short)).toBeCloseTo(154, 0);
+		// Past 200 m it is a drive.
+		expect(driveState(drive(37, 30)).moving).toBe(true);
+		expect(shown(drive(37, 30))).toBe(false);
+		// Parked: said once the trail covers STOP_S.
+		expect(shown(standing(0.5, 120, 0))).toBe(false);
+		expect(shown(standing(0.5, 660, 0))).toBe(true);
+		// A drive that ended shows it, however short the stop's share of the trail.
+		const arrive = drive(49, 90);
+		const end = arrive[arrive.length - 1];
+		const ended = [...arrive, ...standing(end.km, 600, end.t + 1000)];
+		expect(shown(ended)).toBe(true);
+		expect(shown([])).toBe(false);
 	});
 
 	it('under STOP_S of trail, it is a drive only once it has gone MIN_TRIP_EXTENT_M', () => {

@@ -1,5 +1,5 @@
 /**
- * The live pages' one reader of /api/live-bridge: the window on load, then the
+ * The live pages' reader of /api/live-bridge: the window on load, then the
  * fixes the page missed while it was away.
  *
  * The socket (traccar_ws.ts) carries fixes only while it is open and the page
@@ -47,6 +47,36 @@ export const newestHeld = (): number | null =>
 	newestOf(Object.values(get(LiveData).positions ?? {}));
 
 /**
+ * One /api/live-bridge answer, its fixes and categories under device refs;
+ * throws when there is none. Also the fly-by feed's read for its one device.
+ */
+export async function fetchBridge(
+	query: string,
+	signal: AbortSignal
+): Promise<{ positions: BridgeFix[]; categories: Record<string, string> }> {
+	const res = await fetch(`/api/live-bridge${query}`, { signal });
+	if (!res.ok) throw new Error(`HTTP ${res.status}`);
+	// Fixes and categories carry bare device ids of the one upstream the answer
+	// names, a fix from another server (a push device) its own serverId; the
+	// refs are built here, as for /api/devices/details.
+	const body = (await res.json()) as {
+		serverId?: string | null;
+		positions?: (Omit<BridgeFix, 'serverId'> & { serverId?: string })[];
+		categories?: Record<string, string>;
+	};
+	const serverId = body.serverId ?? get(liveServerId);
+	const positions: BridgeFix[] = (body.positions ?? []).flatMap((p) => {
+		const own = p.serverId ?? serverId;
+		return own ? [{ ...p, serverId: own }] : [];
+	});
+	const categories: Record<string, string> = {};
+	if (serverId)
+		for (const [id, c] of Object.entries(body.categories ?? {}))
+			categories[deviceRefKey({ serverId, deviceId: Number(id) })] = c;
+	return { positions, categories };
+}
+
+/**
  * Fetches the load window now and every gap after; returns the stop. One request
  * in flight at a time: a recovery while one runs asks again once it lands, from
  * the earliest start still missing.
@@ -75,26 +105,9 @@ export function startLiveBackfill(): () => void {
 	async function ask(from: number | null): Promise<void> {
 		busy = true;
 		if (from !== null) since = null;
-		const url =
-			from === null ? '/api/live-bridge' : `/api/live-bridge?from=${Math.floor(from - OVERLAP_MS)}`;
+		const query = from === null ? '' : `?from=${Math.floor(from - OVERLAP_MS)}`;
 		try {
-			const res = await fetch(url, { signal: ctl.signal });
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
-			// Fixes and categories carry bare device ids of the one upstream the answer
-			// names; the refs are built here, as for /api/devices/details.
-			const body = (await res.json()) as {
-				serverId?: string | null;
-				positions?: Omit<BridgeFix, 'serverId'>[];
-				categories?: Record<string, string>;
-			};
-			const serverId = body.serverId ?? get(liveServerId);
-			const positions: BridgeFix[] = serverId
-				? (body.positions ?? []).map((p) => ({ ...p, serverId }))
-				: [];
-			const categories: Record<string, string> = {};
-			if (serverId)
-				for (const [id, c] of Object.entries(body.categories ?? {}))
-					categories[deviceRefKey({ serverId, deviceId: Number(id) })] = c;
+			const { positions, categories } = await fetchBridge(query, ctl.signal);
 			liveBridge.set({ seq: get(liveBridge).seq + 1, positions });
 			deviceCategories.set(categories);
 			seedTrail(positions);

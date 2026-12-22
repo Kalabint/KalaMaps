@@ -12,7 +12,8 @@
  * into a smooth cursor (flybyPlayback.ts); the store holds the fixes themselves.
  *
  * It exists as a module because two pages need this loop and a copy on each is
- * how they drift apart. Everything here is fed by arguments and stores; nothing
+ * how they drift apart. Both show one engine (liveFollow.ts), so trail, corridor
+ * and cursor survive the switch between them. Everything here is fed by arguments and stores; nothing
  * reads the DOM, so it runs under vitest.
  */
 import { get, writable, type Readable } from 'svelte/store';
@@ -33,9 +34,11 @@ import {
 	REFRESH_M,
 	rebuildReason,
 	trimTrail,
+	NO_TRACK,
 	type Fix,
 	type FlyByState
 } from '$lib/utils/flybyCorridor';
+import { DEFAULT_COL_M } from '$lib/components/stats/flyby';
 import {
 	counterOf,
 	pickSource,
@@ -82,6 +85,19 @@ export interface FlyByEngine extends Readable<FlyByState> {
 	 * parked device sends no tick to wait for.
 	 */
 	seed(history: LivePosition[]): void;
+	/**
+	 * A page shows the engine and wants `statsBody`'s statistics; a corridor asked
+	 * with others is rebuilt at once, the old one staying until the new one is there.
+	 * Returns the detach, after which nothing is requested on the engine's own
+	 * account. A detach that a later attach overtook does nothing.
+	 */
+	attach(statsBody?: FlyByOptions['statsBody']): () => void;
+	/** The device the trail belongs to (a deviceRefKey), as the feed last set it. */
+	device: string | null;
+	/** The newest held fix's time, epoch ms; null when nothing is held. */
+	readonly newestT: number | null;
+	/** How often reset() ran: whether state derived from the trail still belongs to it. */
+	readonly resets: number;
 	/** Stop following the prediction store. */
 	destroy(): void;
 	status: Readable<FlyByStatus>;
@@ -130,12 +146,16 @@ export function placeFixes(held: readonly HeldFix[], incoming: readonly RawFix[]
 		fresh.push(f);
 	}
 	if (!fresh.length) return held.slice();
+	const pt = (r: RawFix): DistancePoint => ({ lon: r.lon, lat: r.lat, v: r.v });
+	// The usual case, one fix newer than all held: nothing to sort.
+	const last = held[held.length - 1];
+	if (last && fresh.length === 1 && fresh[0].t > last.t)
+		return [...held, { ...fresh[0], x: last.x + stepKm(pt(last), pt(fresh[0])) }];
 	type Slot = { f: RawFix; x: number | null; added: boolean };
 	const slots: Slot[] = [
 		...held.map((f): Slot => ({ f, x: f.x, added: false })),
 		...fresh.map((f): Slot => ({ f, x: null, added: true }))
 	].sort((a, b) => a.f.t - b.f.t);
-	const pt = (r: RawFix): DistancePoint => ({ lon: r.lon, lat: r.lat, v: r.v });
 	const firstHeld = slots.findIndex((s) => s.x !== null);
 	if (firstHeld < 0) slots[0].x = 0;
 	// Before the first held fix: backwards from it.
@@ -170,6 +190,14 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	let building = false;
 	/** Seeded fixes arrived while a build ran on the fixes before them. */
 	let seededMidBuild = false;
+	let statsBody = opts.statsBody;
+	/** The statsBody of the newest build. */
+	let askedWith = statsBody;
+	/** Numbers the builds: only the newest may publish. */
+	let gen = 0;
+	/** The newest attach; null once it detached. */
+	let attached: symbol | null = Symbol();
+	let resets = 0;
 
 	function reset(): void {
 		fixes = [];
@@ -180,6 +208,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		lastForcedT = 0;
 		building = false;
 		seededMidBuild = false;
+		gen++;
+		resets++;
 		playback.reset();
 		state.set(emptyState());
 		status.set({ building: false, offRouteM: 0 });
@@ -198,7 +228,9 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	}
 
 	async function rebuild(fix: Fix): Promise<void> {
+		const mine = ++gen;
 		building = true;
+		askedWith = statsBody;
 		const driven = drivenKm(get(state).trail);
 		status.update((s) => ({ ...s, building: true }));
 		try {
@@ -215,10 +247,10 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 				trimTrail(fixes),
 				ahead,
 				fetch,
-				opts.statsBody?.(fix),
+				statsBody?.(fix),
 				segs.map((s) => s.speed_kmh)
 			);
-			if (next.corridor || next.error) {
+			if (mine === gen && (next.corridor || next.error)) {
 				// The corridor is priced; where the device is does not depend on it.
 				state.set(live(next));
 				lastBuiltX = fix.x;
@@ -226,11 +258,14 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 				lastBuiltDrivenKm = driven;
 			}
 		} finally {
-			building = false;
-			status.update((s) => ({ ...s, building: false }));
-			if (seededMidBuild && fixes.length) {
-				seededMidBuild = false;
-				void rebuild(fixes[fixes.length - 1]);
+			// A build overtaken (other statistics, a reset) leaves the flags to its successor.
+			if (mine === gen) {
+				building = false;
+				status.update((s) => ({ ...s, building: false }));
+				if (seededMidBuild && attached && fixes.length) {
+					seededMidBuild = false;
+					void rebuild(fixes[fixes.length - 1]);
+				}
 			}
 		}
 	}
@@ -267,7 +302,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 	// rather than after REFRESH_M of travel.
 	const unsubPrediction = futurePathData.subscribe((segs) => {
 		const cur = get(state);
-		if (building || !cur.corridor || !segs.length || !fixes.length) return;
+		if (!attached || building || !cur.corridor || !segs.length || !fixes.length) return;
 		const xM = fixes[fixes.length - 1].x * 1000;
 		const ahead = cur.coords.filter((_, i) => cur.cumM[i] >= xM - AHEAD_BACK_M);
 		if (ahead.length < 2) return;
@@ -317,24 +352,38 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		});
 		// A build that came back without a corridor (not enough track, an error) is
 		// not asked again at every fix: a parked car sends 10 a second. It waits for
-		// REFRESH_M of travel, or the cooldown, past the attempt. The one exception
-		// is the fix that brings the trail to MIN_CORRIDOR_KM, which the last
-		// attempt was short of.
-		const reachedMin =
-			lastBuiltDrivenKm < MIN_CORRIDOR_KM && drivenKm(cur.trail) >= MIN_CORRIDOR_KM;
+		// REFRESH_M of travel, or the cooldown, past the attempt. Short of track is
+		// different, the progress bar being full then: the fix that brings the trail
+		// to MIN_CORRIDOR_KM asks, and past it every DEFAULT_COL_M of travel does.
 		if (
-			!reachedMin &&
 			reason === 'first' &&
 			lastBuiltX !== null &&
-			fix.x - lastBuiltX < REFRESH_M / 1000 &&
 			fix.t - lastBuiltT < OFF_CORRIDOR_COOLDOWN_MS
-		)
-			reason = null;
+		) {
+			const longEnough = drivenKm(cur.trail) >= MIN_CORRIDOR_KM;
+			const retryM = cur.error !== NO_TRACK ? REFRESH_M : longEnough ? DEFAULT_COL_M : Infinity;
+			const reachedMin = longEnough && lastBuiltDrivenKm < MIN_CORRIDOR_KM;
+			// Less a millimetre: x is a sum of steps.
+			if (!reachedMin && (fix.x - lastBuiltX) * 1000 < retryM - 0.001) reason = null;
+		}
 		status.update((s) => ({ ...s, offRouteM: offM ?? 0 }));
 		if (!building && reason) {
 			if (reason === 'off-corridor' || reason === 'past-end') lastForcedT = fix.t;
 			void rebuild(fix);
 		}
+	}
+
+	function attach(wanted?: FlyByOptions['statsBody']): () => void {
+		const mine = (attached = Symbol());
+		statsBody = wanted;
+		// Other statistics, or a batch whose rebuild the detach held back.
+		if (fixes.length && (askedWith !== statsBody || (seededMidBuild && !building))) {
+			seededMidBuild = false;
+			void rebuild(fixes[fixes.length - 1]);
+		}
+		return () => {
+			if (attached === mine) attached = null;
+		};
 	}
 
 	return {
@@ -343,6 +392,14 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		tick,
 		reset,
 		seed,
+		attach,
+		device: null,
+		get newestT() {
+			return fixes.length ? fixes[fixes.length - 1].t : null;
+		},
+		get resets() {
+			return resets;
+		},
 		destroy: unsubPrediction,
 		playback,
 		get source() {

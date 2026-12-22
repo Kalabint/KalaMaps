@@ -910,7 +910,12 @@
 		let stopBackfill = () => {};
 		if (g.live) {
 			openTRCWebSocket();
-			followDevice.subscribe(() => clearFuturePath());
+			// Not for the follow a page arrives with: the prediction is still its own.
+			let predictedFor = get(followDevice);
+			followDevice.subscribe((follow) => {
+				if (follow !== predictedFor || follow === null) clearFuturePath();
+				predictedFor = follow;
+			});
 			// The fixes the map is otherwise blind to: on load the window newer than
 			// the MVT tiles and older than the first WS frame, then whatever the page
 			// missed while away. Best-effort, trail only.

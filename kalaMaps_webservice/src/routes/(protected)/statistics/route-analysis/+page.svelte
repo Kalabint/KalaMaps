@@ -26,8 +26,7 @@
 		type PointRouteStats
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { createFlyBy } from '$lib/utils/flybyEngine';
-	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
+	import { createLiveFeed, followedRow, followedName, sharedFlyBy } from '$lib/utils/liveFollow';
 	import {
 		createTripDetail,
 		markerAt,
@@ -274,7 +273,7 @@
 	}
 	$: if ($pointRouteStats && get(followDevice) !== null) followDevice.set(null);
 
-	const fly = createFlyBy();
+	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
 	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
 	// the stretch it is on. A source with no cursor can only be Whole.
@@ -845,7 +844,6 @@
 		abort?.abort();
 		seriesCtl?.abort();
 		stopFeed();
-		fly.destroy();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
 		if (browser) {

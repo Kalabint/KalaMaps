@@ -10,6 +10,7 @@
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
 //   - latestPushPositions()  newest fix of every enabled push device (initial live state)
+//   - fetchPushedWindow()    push devices' fixes in a bounded window (/api/live-bridge)
 
 import { createHash } from 'node:crypto';
 import pg from 'pg';
@@ -247,18 +248,27 @@ export async function allowedDeviceIds(
 }
 
 /**
- * The newest clean fix of every enabled push device: km_devices.source <> 'traccar'
- * on a server_id without an enabled data source (the loader's push_units rule).
- * One index probe per device on km_positions (server_id, deviceid, fixtime); no
+ * An enabled push device, as a predicate on km_devices d: source <> 'traccar' on a
+ * server_id without an enabled data source (the loader's push_units rule).
+ */
+const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
+	AND NOT EXISTS (SELECT 1 FROM km_connections c
+	                 WHERE c.server_id = d.server_id AND c.enabled
+	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
+
+/** A naive-UTC timestamp column as ISO 8601 with Z. */
+const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+/**
+ * The newest clean fix of every enabled push device. One index probe per device on km_positions (server_id, deviceid, fixtime); no
  * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
  * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
  */
 export async function latestPushPositions(): Promise<PushLatestRow[]> {
-	const iso = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 	const r = await pool().query(
 		`SELECT d.server_id, d.device_id, d.name,
-		        p.id, ${iso('p.fixtime')} AS fix_time,
-		        ${iso("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
+		        p.id, ${isoSql('p.fixtime')} AS fix_time,
+		        ${isoSql("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
 		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
 		   FROM km_devices d
 		   LEFT JOIN LATERAL (
@@ -266,10 +276,7 @@ export async function latestPushPositions(): Promise<PushLatestRow[]> {
 		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
 		           AND q.is_spike IS NOT TRUE
 		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
-		  WHERE NOT d.disabled AND d.source <> 'traccar'
-		    AND NOT EXISTS (SELECT 1 FROM km_connections c
-		                     WHERE c.server_id = d.server_id AND c.enabled
-		                       AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)
+		  WHERE ${PUSH_DEVICE_SQL}
 		  ORDER BY d.server_id, d.device_id`
 	);
 	return r.rows.map((row): PushLatestRow => {
@@ -304,6 +311,80 @@ export async function latestPushPositions(): Promise<PushLatestRow[]> {
 		}
 		return { serverId, deviceId, name: String(row.name), position };
 	});
+}
+
+/** One push device's fix in a window; speed in KNOTS, as stored. */
+export interface PushedWindowPosition {
+	serverId: string;
+	deviceId: number;
+	latitude: number;
+	longitude: number;
+	fixTime: string;
+	speed: number;
+	altitude?: number;
+}
+
+/**
+ * The push devices' clean fixes in [from, to], from km_positions: the webservice
+ * writes it on receipt, so it is their source. Only devices the viewer may see
+ * (allowedDeviceIds per server_id, as the push relay) with last_fixtime inside
+ * the window; `only` narrows to that device. At most one fix per second and
+ * device, its newest: a fast device sends 10/s. Unordered across devices.
+ */
+export async function fetchPushedWindow(
+	from: Date,
+	to: Date,
+	viewer: { id: number; isAdmin: boolean },
+	only?: { serverId: string; deviceId: number }
+): Promise<PushedWindowPosition[]> {
+	const found = await pool().query(
+		`SELECT d.server_id, d.device_id
+		   FROM km_devices d
+		  WHERE ${PUSH_DEVICE_SQL} AND d.last_fixtime >= $1
+		  ${only ? 'AND d.server_id = $2 AND d.device_id = $3' : ''}`,
+		only ? [from, only.serverId, only.deviceId] : [from]
+	);
+	const allowed = new Map<string, Set<number> | null>();
+	const servers: string[] = [];
+	const ids: number[] = [];
+	for (const row of found.rows) {
+		const serverId = String(row.server_id);
+		const deviceId = Number(row.device_id);
+		if (!allowed.has(serverId))
+			allowed.set(serverId, await allowedDeviceIds(serverId, viewer.id, viewer.isAdmin));
+		const set = allowed.get(serverId) as Set<number> | null;
+		if (set !== null && !set.has(deviceId)) continue;
+		servers.push(serverId);
+		ids.push(deviceId);
+	}
+	if (!ids.length) return [];
+	// One (server_id, deviceid, fixtime) index range per device. fixtime is naive
+	// UTC: the bounds go as ISO strings, a Date would be sent in local time.
+	const r = await pool().query(
+		`SELECT d.server_id, d.device_id, ${isoSql('p.fixtime')} AS fix_time,
+		        p.lat, p.lon, p.speed, p.altitude
+		   FROM unnest($1::text[], $2::bigint[]) AS d(server_id, device_id)
+		  CROSS JOIN LATERAL (
+		        SELECT DISTINCT ON (date_trunc('second', q.fixtime))
+		               q.fixtime, q.lat, q.lon, q.speed, q.altitude
+		          FROM km_positions q
+		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		           AND q.fixtime >= $3 AND q.fixtime <= $4
+		           AND q.is_spike IS NOT TRUE
+		         ORDER BY date_trunc('second', q.fixtime), q.fixtime DESC) p`,
+		[servers, ids, from.toISOString(), to.toISOString()]
+	);
+	return r.rows.map(
+		(row): PushedWindowPosition => ({
+			serverId: String(row.server_id),
+			deviceId: Number(row.device_id),
+			latitude: Number(row.lat),
+			longitude: Number(row.lon),
+			fixTime: row.fix_time,
+			speed: Number(row.speed ?? 0),
+			altitude: row.altitude === null ? undefined : Number(row.altitude)
+		})
+	);
 }
 
 // Bounded fan-out batch size: per-device REST reads run in groups of this many,

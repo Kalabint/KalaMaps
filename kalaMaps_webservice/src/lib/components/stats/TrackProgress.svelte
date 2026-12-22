@@ -4,9 +4,11 @@
 
 	/** The fly state's trail. */
 	export let trail: readonly { km: number }[];
+	/** The figure to show instead of the distance driven, m. */
+	export let metres: number | undefined = undefined;
 
 	const max = MIN_CORRIDOR_KM * 1000;
-	$: value = Math.min(max, Math.max(0, drivenKm(trail) * 1000));
+	$: value = Math.min(max, Math.max(0, metres ?? drivenKm(trail) * 1000));
 </script>
 
 <span class="track-progress">

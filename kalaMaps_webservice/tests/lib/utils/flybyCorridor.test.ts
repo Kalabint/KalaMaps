@@ -15,6 +15,7 @@ import {
 	mergeByTime,
 	buildCorridorState,
 	NOT_MOVING,
+	NO_TRACK,
 	buildFlyByState,
 	OFF_CORRIDOR_COOLDOWN_MS,
 	MIN_CORRIDOR_KM,
@@ -427,7 +428,7 @@ describe('buildFlyByState', () => {
 
 	it('refuses a corridor with nothing in it', async () => {
 		const s = await buildFlyByState([], [], fakeFetch);
-		expect(s.error).toBe('not enough track yet');
+		expect(s.error).toBe(NO_TRACK);
 		expect(s.corridor).toBeNull();
 	});
 
@@ -436,7 +437,7 @@ describe('buildFlyByState', () => {
 		// otherwise draw a single cell's distribution across the whole canvas.
 		const crawl: Fix[] = fixesAlong(line(4, 20), 4);
 		const s = await buildFlyByState(crawl, [], fakeFetch);
-		expect(s.error).toBe('not enough track yet');
+		expect(s.error).toBe(NO_TRACK);
 		expect(s.corridor).toBeNull();
 	});
 
@@ -507,9 +508,11 @@ describe('buildFlyByState', () => {
 			expect(s.corridor).toBeNull();
 		});
 
-		it('refuses geometry too short to have shape', async () => {
-			const s = await buildCorridorState(line(4, 20), 0, fakeFetch);
-			expect(s.error).toBe('not enough track yet');
+		it('refuses geometry too short to have shape, without asking', async () => {
+			const fetchImpl = vi.fn(fakeFetch);
+			const s = await buildCorridorState(line(4, 20), 0, fetchImpl);
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(s.error).toBe(NO_TRACK);
 			expect(s.corridor).toBeNull();
 		});
 
