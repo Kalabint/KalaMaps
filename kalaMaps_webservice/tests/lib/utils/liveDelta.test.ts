@@ -20,6 +20,9 @@ import {
 	speedHere,
 	timeAtKm,
 	valueAtCdf,
+	projectionPoints,
+	whenAt,
+	type Outlook,
 	type Piece,
 	type TrailFix
 } from '$lib/utils/liveDelta';
@@ -502,5 +505,59 @@ describe('pieces', () => {
 			[trail[1].lon, trail[1].lat],
 			[north.lon, north.lat]
 		]);
+	});
+});
+
+describe('the stretch ahead: projection and when at km', () => {
+	const moving = speedCdf({ 36: 1 });
+	const stopping = speedCdf({ 1: 0.5, 36: 0.5 });
+	// 1 km of cells, a stretch of stop cells and a hole without history.
+	const rows = corridor(50, moving).map((r, i) =>
+		i >= 20 && i < 25 ? { ...r, cdf: stopping } : r
+	);
+	const cells = cellsFrom(
+		rows.filter((r) => r.pos < 30 || r.pos >= 35),
+		SPEED_EDGES
+	);
+	const trail = drive(36, 20, 1_000_000);
+	const km0 = trail[trail.length - 1].km;
+	const outlook: Outlook = { cells, fromKm: km0, toKm: 0.9, ratio: 1.3, deltaS: 4 };
+
+	it('gives at every cell the delta projectAhead gives there', () => {
+		const pts = projectionPoints(outlook);
+		expect(pts[0]).toEqual({ km: km0, v: 4 });
+		expect(pts[pts.length - 1].km).toBeCloseTo(0.9, 9);
+		expect(pts.length).toBeGreaterThan(20);
+		for (const p of pts.slice(1)) {
+			const a = projectAhead(cells, km0, p.km, 1.3)!;
+			expect(p.v).toBeCloseTo(4 + a.projectedS - a.usualS, 9);
+		}
+	});
+
+	it('takes the time behind from the trail and counts ago from the newest fix', () => {
+		const w = whenAt(trail, outlook, 0.05)!;
+		expect(w.ahead).toBe(false);
+		expect(w.t).toBeCloseTo(1_005_000, 3);
+		expect(!w.ahead && w.agoS).toBeCloseTo(15, 6);
+	});
+
+	it('adds the projected seconds to the newest fix ahead', () => {
+		const w = whenAt(trail, outlook, 0.6)!;
+		const a = projectAhead(cells, km0, 0.6, 1.3)!;
+		expect(w).toEqual({
+			ahead: true,
+			t: 1_020_000 + a.projectedS * 1000,
+			usualT: 1_020_000 + a.usualS * 1000,
+			inS: a.projectedS,
+			deltaS: 4 + a.projectedS - a.usualS
+		});
+	});
+
+	it('gives no time before the trail, past the predicted end or without an outlook', () => {
+		expect(whenAt(trail, outlook, -0.1)).toBeNull();
+		expect(whenAt(trail, outlook, 0.95)).toBeNull();
+		expect(whenAt(trail, null, 0.6)).toBeNull();
+		expect(whenAt([], outlook, 0.1)).toBeNull();
+		expect(whenAt(trail, null, 0.1)?.ahead).toBe(false);
 	});
 });

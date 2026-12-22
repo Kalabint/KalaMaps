@@ -658,3 +658,82 @@ function harderShare(
 	if (a < 0) return zero > 1e-9 ? (zero - at) / zero : null;
 	return total - zero > 1e-9 ? (at - zero) / (total - zero) : null;
 }
+
+/** The stretch ahead as priced now: what the projected delta line and a place ahead read. */
+export interface Outlook {
+	cells: readonly Cell[];
+	/** The newest fix's km. */
+	fromKm: number;
+	/** Where the predicted path ends. */
+	toKm: number;
+	/** The pace ratio (paceRatio). */
+	ratio: number;
+	/** The running delta at fromKm, s. */
+	deltaS: number;
+}
+
+/**
+ * The projected delta at the end of every cell ahead: at each, deltaS plus
+ * projectAhead's projected minus usual seconds up to there, summed in one pass.
+ */
+export function projectionPoints(o: Outlook): { km: number; v: number }[] {
+	const out = [{ km: o.fromKm, v: o.deltaS }];
+	let extra = 0;
+	let covered = 0;
+	for (const c of o.cells) {
+		if (c.km0 >= o.toKm) break;
+		const b = Math.min(o.toKm, c.km1);
+		const ov = b - Math.max(o.fromKm, c.km0);
+		if (ov <= 0) continue;
+		if (Number.isFinite(c.paceS)) {
+			const s = ov * c.paceS;
+			extra += c.stopShare > LOW_STOP ? 0 : s * o.ratio - s;
+			covered += ov;
+		}
+		if (covered > 0) out.push({ km: b, v: o.deltaS + (extra * (b - o.fromKm)) / covered });
+	}
+	return out;
+}
+
+/** When the device was, or is expected to be, at a place. */
+export type When =
+	| { ahead: false; t: number; agoS: number }
+	| { ahead: true; t: number; usualT: number; inS: number; deltaS: number };
+
+/**
+ * When at `km`. Up to the newest fix: the trail's own time. Past it: the newest
+ * fix's time plus the projected seconds. "ago" and "in" count from the newest
+ * fix, not from this clock: the feed may run on another one. Null before the
+ * trail, past the predicted end, and ahead without an outlook or any history.
+ */
+export function whenAt(
+	trail: readonly TrailFix[],
+	outlook: Outlook | null,
+	km: number
+): When | null {
+	const newest = trail[trail.length - 1];
+	if (!newest) return null;
+	if (km <= newest.km) {
+		const t = timeAtKm(trail, km);
+		return t === null ? null : { ahead: false, t, agoS: (newest.t - t) / 1000 };
+	}
+	if (!outlook || km > outlook.toKm) return null;
+	const p = projectAhead(outlook.cells, outlook.fromKm, km, outlook.ratio);
+	if (!p) return null;
+	return {
+		ahead: true,
+		t: newest.t + p.projectedS * 1000,
+		usualT: newest.t + p.usualS * 1000,
+		inS: p.projectedS,
+		deltaS: outlook.deltaS + p.projectedS - p.usualS
+	};
+}
+
+/** A time of day, to the second. */
+export const clock = (ms: number) =>
+	new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+/** Seconds → "m:ss", without a sign. */
+export const mmss = (s: number) => {
+	const a = Math.round(Math.abs(s));
+	return `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+};

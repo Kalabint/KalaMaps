@@ -14,11 +14,18 @@
 	 */
 	import { onMount, onDestroy } from 'svelte';
 	import {
+		ANCHOR,
+		FOLLOW_SPAN_KM,
+		MIN_SPAN_KM,
 		SPEED_EDGES,
+		TICK_MIN_PX,
+		TICK_STEPS_KM,
+		WHEEL_ZOOM,
 		bucketAt,
 		sectionAtKm,
 		shareBelow,
 		windowFor,
+		zoomedSpan,
 		type Corridor,
 		type Section
 	} from '$lib/components/stats/flyby';
@@ -54,7 +61,7 @@
 	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
 	export let predictionFromKm: number | null = null;
 	export let mode: 'follow' | 'section' | 'whole' = 'section';
-	export let followSpanKm = 4;
+	export let followSpanKm = FOLLOW_SPAN_KM;
 	export let height = 260;
 	/** Take the height of the slot instead of `height`: on a phone the fixed
 	    box leaves most of the screen empty. */
@@ -70,8 +77,6 @@
 	const MT = 40;
 	const MB = 26;
 	const BAND_H = 22;
-	/** Where `now` sits across the plot. 0.5 = the middle. */
-	const ANCHOR = 0.5;
 
 	let wrap: HTMLDivElement | null = null;
 	let canvas: HTMLCanvasElement | null = null;
@@ -533,9 +538,6 @@
 	// Wheel zooms around the pointer, drag pans, double-click shows the whole
 	// corridor again. With a cursor the window follows the device, so the wheel
 	// scales the followed span instead.
-	const MIN_SPAN_KM = 0.2;
-	const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
-	const TICK_MIN_PX = 44;
 	/** The zoomed km window; null = the mode's own window. */
 	export let view: [number, number] | null = null;
 	let drag: { x: number; k0: number; k1: number } | null = null;
@@ -566,14 +568,14 @@
 			view = clampView(view[0] + dkm, view[1] + dkm);
 			return;
 		}
-		zoomBy(Math.exp(d.dy * 0.0015), e.clientX);
+		zoomBy(Math.exp(d.dy * WHEEL_ZOOM), e.clientX);
 	}
 
 	/** Scale the km window by `f` (<1 zooms in) around the km under `clientX`; a followed device scales the followed span instead. */
 	function zoomBy(f: number, clientX: number) {
 		if (!canvas || !corridor || routeKm <= 0) return;
 		if (positionKm != null) {
-			followSpanKm = Math.max(MIN_SPAN_KM, Math.min(routeKm, followSpanKm * f));
+			followSpanKm = zoomedSpan(followSpanKm, f, routeKm);
 			return;
 		}
 		const r = canvas.getBoundingClientRect();
