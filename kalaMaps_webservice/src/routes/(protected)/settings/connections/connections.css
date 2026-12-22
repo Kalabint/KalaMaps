@@ -1,10 +1,10 @@
 /* Settings > Connections: the pieces its blocks share (page, TraccarGuide, PhoneGuide,
    QrSettings, CopyField), in the look of the other settings pages: the Share links form
    card and row actions, settings.css' blocks, tables, buttons and toggles. Scoped to
-   .conn-page, so nothing here reaches another page. */
+   .conn-page and to PhoneCard's root (.phone-card, also on Settings > Devices). */
 
 /* One muted line under a block head: what the block is. */
-.conn-page .blk-desc {
+:is(.conn-page, .phone-card) .blk-desc {
 	margin: -4px 0 14px;
 	font-size: 12.5px;
 	line-height: 1.5;
@@ -12,27 +12,27 @@
 }
 
 /* A panel opened inside a block (guide, add form, setup, QR settings). */
-.conn-page .card {
+:is(.conn-page, .phone-card) .card {
 	margin-top: 14px;
 	padding: 16px 18px 18px;
 	background: var(--km-surface);
 	border: 1px solid var(--km-border);
 	border-radius: var(--km-r-md);
 }
-.conn-page .card-head {
+:is(.conn-page, .phone-card) .card-head {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
 	margin-bottom: 12px;
 }
-.conn-page .card-head h2 {
+:is(.conn-page, .phone-card) .card-head h2 {
 	margin: 0;
 	font-size: 15px;
 	font-weight: 600;
 	color: var(--km-text-strong);
 }
-.conn-page .card-x {
+:is(.conn-page, .phone-card) .card-x {
 	padding: 2px 8px;
 	border: none;
 	border-radius: var(--km-r-xs);
@@ -42,13 +42,13 @@
 	line-height: 1;
 	cursor: pointer;
 }
-.conn-page .card-x:hover {
+:is(.conn-page, .phone-card) .card-x:hover {
 	background: var(--km-surface-raised);
 	color: var(--km-text-strong);
 }
 
 /* Labelled fields, as on Share links. */
-.conn-page .fld {
+:is(.conn-page, .phone-card) .fld {
 	display: flex;
 	flex-direction: column;
 	gap: 0.3rem;
@@ -57,8 +57,8 @@
 	font-size: 0.8125rem;
 	color: var(--km-text-dim);
 }
-.conn-page .fld input:not([type='checkbox']),
-.conn-page .fld select {
+:is(.conn-page, .phone-card) .fld input:not([type='checkbox']),
+:is(.conn-page, .phone-card) .fld select {
 	box-sizing: border-box;
 	height: 38px;
 	padding: 0 0.6rem;
@@ -70,35 +70,35 @@
 	font-size: 0.875rem;
 	color-scheme: dark;
 }
-.conn-page .fld select option {
+:is(.conn-page, .phone-card) .fld select option {
 	background: var(--km-surface-sunk);
 	color: var(--km-text-strong);
 }
-.conn-page .fld input.mono {
+:is(.conn-page, .phone-card) .fld input.mono {
 	font-family: ui-monospace, Menlo, monospace;
 }
-.conn-page .fld input:focus,
-.conn-page .fld select:focus {
+:is(.conn-page, .phone-card) .fld input:focus,
+:is(.conn-page, .phone-card) .fld select:focus {
 	border-color: var(--km-accent);
 	outline: none;
 }
-.conn-page .fld input[aria-invalid='true'] {
+:is(.conn-page, .phone-card) .fld input[aria-invalid='true'] {
 	border-color: var(--km-danger);
 }
-.conn-page .fld input[readonly] {
+:is(.conn-page, .phone-card) .fld input[readonly] {
 	opacity: 0.6;
 }
-.conn-page .fld .hint {
+:is(.conn-page, .phone-card) .fld .hint {
 	font-size: 0.75rem;
 	color: var(--km-text-dim);
 }
-.conn-page .fld .fld-err {
+:is(.conn-page, .phone-card) .fld .fld-err {
 	font-size: 0.75rem;
 	color: var(--km-danger);
 }
 
 /* A switch with its label beside it. */
-.conn-page .switch {
+:is(.conn-page, .phone-card) .switch {
 	display: inline-flex;
 	align-items: center;
 	gap: 10px;
@@ -106,26 +106,26 @@
 	color: var(--km-text);
 	cursor: pointer;
 }
-.conn-page .toggle input:focus-visible + .track {
+:is(.conn-page, .phone-card) .toggle input:focus-visible + .track {
 	outline: 1px solid var(--km-accent);
 	outline-offset: 2px;
 }
 
 /* The buttons under a form or panel. */
-.conn-page .acts {
+:is(.conn-page, .phone-card) .acts {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	margin-top: 16px;
 }
-.conn-page .btn:disabled {
+:is(.conn-page, .phone-card) .btn:disabled {
 	opacity: 0.5;
 	cursor: default;
 }
 
 /* Row actions, as on Share links. */
-.conn-page .abtn {
+:is(.conn-page, .phone-card) .abtn {
 	display: inline-block;
 	padding: 0.25rem 0.6rem;
 	border-radius: var(--km-r-sm);
@@ -138,65 +138,65 @@
 	white-space: nowrap;
 	cursor: pointer;
 }
-.conn-page .abtn:hover:not(:disabled) {
+:is(.conn-page, .phone-card) .abtn:hover:not(:disabled) {
 	border-color: var(--km-accent);
 	color: var(--km-text-strong);
 }
-.conn-page .abtn:disabled {
+:is(.conn-page, .phone-card) .abtn:disabled {
 	opacity: 0.5;
 	cursor: default;
 }
-.conn-page .abtn.danger {
+:is(.conn-page, .phone-card) .abtn.danger {
 	border-color: rgba(255, 107, 107, 0.4);
 	color: #e08a8a;
 }
-.conn-page .abtn.danger:hover {
+:is(.conn-page, .phone-card) .abtn.danger:hover {
 	background: rgba(255, 107, 107, 0.12);
 	border-color: rgba(255, 107, 107, 0.6);
 	color: var(--km-danger);
 }
 
 /* Results and errors. */
-.conn-page .form-error {
+:is(.conn-page, .phone-card) .form-error {
 	margin: 10px 0 0;
 	font-size: 0.8125rem;
 	color: var(--km-danger);
 }
-.conn-page .form-ok {
+:is(.conn-page, .phone-card) .form-ok {
 	margin: 10px 0 0;
 	font-size: 0.8125rem;
 	color: #7ed492;
 }
-.conn-page .msg {
+:is(.conn-page, .phone-card) .msg {
 	margin: 0 0 10px;
 	padding: 9px 12px;
 	border-radius: var(--km-r-sm);
 	font-size: 0.8125rem;
 	line-height: 1.5;
 }
-.conn-page .msg.err {
+:is(.conn-page, .phone-card) .msg.err {
 	background: rgba(255, 107, 107, 0.1);
 	border: 1px solid rgba(255, 107, 107, 0.35);
 	color: #f0a0a0;
 }
-.conn-page .msg.ok {
+:is(.conn-page, .phone-card) .msg.ok {
 	background: rgba(76, 175, 80, 0.1);
 	border: 1px solid rgba(76, 175, 80, 0.35);
 	color: #8fd99c;
 }
-.conn-page .msg p {
+:is(.conn-page, .phone-card) .msg p {
 	margin: 0;
 }
 
 @media (max-width: 1023px) {
-	.conn-page .card {
+	:is(.conn-page, .phone-card) .card {
 		padding: 14px 12px 16px;
 	}
-	.conn-page .fld input:not([type='checkbox']),
-	.conn-page .fld select {
+	:is(.conn-page, .phone-card) .fld input:not([type='checkbox']),
+	:is(.conn-page, .phone-card) .fld select {
 		width: 100%;
 	}
-	.conn-page .abtn {
+	:is(.conn-page, .phone-card) .abtn {
 		min-height: 34px;
 	}
 }
