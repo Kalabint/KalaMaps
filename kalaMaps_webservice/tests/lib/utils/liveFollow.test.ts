@@ -395,4 +395,30 @@ describe('followLinked: the device a link names', () => {
 		expect(get(followDevice)).toBeNull();
 		stop();
 	});
+
+	it('keeps a follow held in memory when the link names another device', () => {
+		followDevice.set('s:6');
+		server.set('s');
+		const stop = followLinked(url, devices);
+		live({ 's:5': pos(5) });
+		expect(get(followDevice)).toBe('s:6');
+		stop();
+	});
+
+	it('does not follow a device that is not live (another server, no position)', () => {
+		const stop = followLinked(new URL('http://km.test/statistics/route-analysis?device=o:5'), [
+			{ serverId: 'o', id: 5 }
+		]);
+		server.set('s');
+		live({ 's:5': pos(5) });
+		expect(get(followDevice)).toBeNull();
+		stop();
+	});
+
+	it('does not follow a device the account is not authorised for', () => {
+		const stop = followLinked(url, [{ serverId: 's', id: 6 }]);
+		server.set('s');
+		expect(get(followDevice)).toBeNull();
+		stop();
+	});
 });

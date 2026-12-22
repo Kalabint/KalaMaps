@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	fromLink,
 	AHEAD_KM,
 	BACK_KM,
 	bandPoints,
@@ -283,5 +284,26 @@ describe('routeStrip', () => {
 		expect(s.quality?.n).toBe(50);
 		expect(s.lo).toBeLessThanOrEqual(Math.min(...s.band[0].map((p) => p.p05)));
 		expect(s.hi).toBeGreaterThanOrEqual(Math.max(...s.band[0].map((p) => p.p95)));
+	});
+});
+
+describe('fromLink', () => {
+	const strip = document.createElement('div');
+	strip.innerHTML = '<a href="/x"><span class="i">icon</span></a><p>text</p>';
+	const hit = (el: Element) => {
+		let seen = false;
+		strip.addEventListener('click', (e) => (seen = fromLink(e)), { once: true });
+		el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		return seen;
+	};
+
+	it('is true for the link and for anything inside it', () => {
+		expect(hit(strip.querySelector('a')!)).toBe(true);
+		expect(hit(strip.querySelector('.i')!)).toBe(true);
+	});
+
+	it('is false for the rest of the card', () => {
+		expect(hit(strip.querySelector('p')!)).toBe(false);
+		expect(hit(strip)).toBe(false);
 	});
 });

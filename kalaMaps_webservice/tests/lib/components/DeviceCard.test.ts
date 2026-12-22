@@ -130,22 +130,22 @@ describe('DeviceCard', () => {
 		expect(actions.map((a) => a.getAttribute('data-action'))).toEqual([
 			'Replay',
 			'Drives',
+			'Pulse',
 			'Route analysis',
-			'Live delta',
 			'Device settings'
 		]);
 		expect(actions.map((a) => a.getAttribute('href'))).toEqual([
 			'/trip-replay?device=a1b2%3A7',
 			'/statistics/drives?device=a1b2%3A7',
+			'/statistics?device=a1b2%3A7',
 			'/statistics/route-analysis?device=a1b2%3A7',
-			'/statistics/live-delta?device=a1b2%3A7',
 			'/settings/devices?device=a1b2%3A7'
 		]);
-		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('route');
-		expect(actions[3].querySelector('.material-icons')?.textContent).toBe('speed');
+		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('timeline');
+		expect(actions[3].querySelector('.material-icons')?.textContent).toBe('route');
 	});
 
-	it('an account without stats access gets no Route analysis or Live delta action', async () => {
+	it('an account without stats access gets no Route analysis action, but keeps Pulse', async () => {
 		page.set({
 			url: new URL('http://km.test/map'),
 			data: { user: { isAdmin: false }, authorizedDevices: [] }
@@ -156,7 +156,7 @@ describe('DeviceCard', () => {
 		const names = [...getByTestId('device-card').querySelectorAll('[data-action]')].map((a) =>
 			a.getAttribute('data-action')
 		);
-		expect(names).toEqual(['Replay', 'Drives', 'Device settings']);
+		expect(names).toEqual(['Replay', 'Drives', 'Pulse', 'Device settings']);
 	});
 
 	it('the same id on two servers: each name, row values and page link stay its own', async () => {

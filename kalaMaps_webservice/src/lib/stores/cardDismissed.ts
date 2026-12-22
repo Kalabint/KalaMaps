@@ -25,24 +25,33 @@ export function createCardOpen(follow: Readable<string | null>) {
 
 export const cardOpen = createCardOpen(followDevice);
 
+/** /map is where the card belongs; elsewhere it would cover the page's own map. */
+export const isMapPath = (pathname: string) => pathname === '/map' || pathname.startsWith('/map/');
+
 /**
  * What a click on a device does. Only a click on the followed device with its
  * card open clears the follow; with the card closed (a follow set by code, or
- * closed with the x) it shows the card and keeps the follow.
+ * closed with the x) it shows the card and keeps the follow. A click on another
+ * device follows it and, on /map only, shows its card too.
  */
 export function clickAction(
 	followed: string | null,
 	key: string,
-	open: boolean
-): 'follow' | 'show' | 'unfollow' {
-	if (followed !== key) return 'follow';
+	open: boolean,
+	onMap = true
+): 'follow' | 'followOnly' | 'show' | 'unfollow' {
+	if (followed !== key) return onMap ? 'follow' : 'followOnly';
 	return open ? 'unfollow' : 'show';
 }
 
-/** Applies clickAction to the live stores; shared by the marker and the list row. */
-export function selectDevice(key: string) {
-	const action = clickAction(get(followDevice), key, get(cardOpen));
+/**
+ * Applies clickAction to the live stores; shared by the marker and the list row.
+ * The pathname comes from the call site, so this module needs no `$app` store.
+ */
+export function selectDevice(key: string, pathname: string) {
+	const action = clickAction(get(followDevice), key, get(cardOpen), isMapPath(pathname));
 	if (action === 'unfollow') followDevice.set(null);
+	else if (action === 'followOnly') followDevice.set(key);
 	else {
 		if (action === 'follow') followDevice.set(key);
 		cardOpen.show();

@@ -16,6 +16,8 @@ const row = (container: HTMLElement, key: string) =>
 	container.querySelector(`[data-key="${key}"]`) as HTMLElement;
 
 beforeEach(() => {
+	// The card opens on a first click only on /map, which these clicks assume.
+	window.history.replaceState({}, '', '/map');
 	// jsdom has no scrollIntoView; the panel scrolls the followed row into view.
 	Element.prototype.scrollIntoView = vi.fn();
 	followDevice.set(null);

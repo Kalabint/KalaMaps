@@ -20,6 +20,7 @@
 		type KmPoint
 	} from '$lib/utils/mapRouteStrip';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { fromLink } from '$lib/utils/mapRouteStrip';
 
 	const dispatch = createEventDispatcher<{ hide: void }>();
 
@@ -27,10 +28,18 @@
 	// it, so this strip starts the feed on mount and stops it on destroy.
 	const fly = sharedFlyBy();
 	const feed = createLiveFeed(fly, { statsBody: stripStats });
-	const tool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	// Route analysis first, Live delta right of it: the strip's two ways on.
+	const tools = ['/statistics/route-analysis', '/statistics/live-delta'].map(
+		(href) => STATS_TOOLS.find((t) => t.href === href)!
+	);
+	// The ref holds a colon, so it goes through URLSearchParams as DeviceCard does.
+	$: device = $followDevice ? `?${new URLSearchParams({ device: $followDevice })}` : '';
 
 	let isTransparent = false;
-	const toggleTransparency = () => (isTransparent = !isTransparent);
+	// A link inside the card navigates on its own; the card's toggles skip it.
+	const toggleTransparency = (e: Event) => {
+		if (!fromLink(e)) isTransparent = !isTransparent;
+	};
 	// The parent owns visibility (the `fupostaVisible` store): the strip only asks.
 	const hideComponent = () => dispatch('hide');
 
@@ -51,6 +60,9 @@
 	const WIDTH = 300;
 	const HEIGHT = 100;
 	const PLOT = { left: 10, right: 290, top: 32, bottom: 82 };
+	// Two 18 px links with a 4 px gap and 4 px from the edge reach 44 px in; the dot
+	// (r 3.5) stays left of them whether the strip is 300 or 310 px wide.
+	const DOT_X = PLOT.right - 40;
 
 	let cellsOf: unknown = null;
 	let cells: ReturnType<typeof cellsFrom> = [];
@@ -93,9 +105,11 @@
 		role="button"
 		tabindex="0"
 		on:click={toggleTransparency}
-		on:dblclick|stopPropagation={hideComponent}
+		on:dblclick|stopPropagation={(e) => {
+			if (!fromLink(e)) hideComponent();
+		}}
 		on:keydown={(e) => {
-			if (e.key === 'Enter' || e.key === ' ') toggleTransparency();
+			if (e.key === 'Enter' || e.key === ' ') toggleTransparency(e);
 		}}
 	>
 		{#if parked}
@@ -134,7 +148,7 @@
 					>{#if lagText}<tspan class="lag" dx="8">{lagText}</tspan>{/if}</text
 				>
 				{#if quality}
-					<circle class="quality" class:fallback cx={PLOT.right - 22} cy="12" r="3.5">
+					<circle class="quality" class:fallback cx={DOT_X} cy="12" r="3.5">
 						<title>{quality}</title>
 					</circle>
 				{/if}
@@ -144,16 +158,15 @@
 				<text class="axis" x={PLOT.right} y="96" text-anchor="end">{labels.right}</text>
 			</svg>
 		{/if}
-		<!-- A link inside the toggling card: its clicks and keys are its own. -->
-		<a
-			class="open material-icons"
-			href={tool.href}
-			title={tool.name}
-			aria-label={tool.name}
-			on:click|stopPropagation
-			on:dblclick|stopPropagation
-			on:keydown|stopPropagation>{tool.icon}</a
-		>
+		{#each tools as tool, i (tool.href)}
+			<a
+				class="open material-icons"
+				style:right="{4 + (tools.length - 1 - i) * 22}px"
+				href={`${tool.href}${device}`}
+				title={tool.name}
+				aria-label={tool.name}>{tool.icon}</a
+			>
+		{/each}
 	</div>
 {/if}
 
@@ -188,7 +201,7 @@
 
 	.muted {
 		margin: 0;
-		padding: 6px 24px 6px 4px;
+		padding: 6px 48px 6px 4px;
 		font-size: 12px;
 		color: var(--km-text-faint);
 	}
@@ -196,7 +209,6 @@
 	.open {
 		position: absolute;
 		top: 4px;
-		right: 4px;
 		font-size: 18px;
 		color: var(--km-text-faint-3);
 		text-decoration: none;

@@ -277,3 +277,9 @@ export function gapKm(lagS: number | null, kmh: number): number {
 	if (lagS === null || lagS < LAG_SHOW_S || !(kmh > 0)) return 0;
 	return Math.min(AHEAD_KM, (kmh * lagS) / 3600);
 }
+
+/** Whether the event comes from inside a link of the card, which handles it itself. */
+export function fromLink(e: Event): boolean {
+	const target = e.target;
+	return target instanceof Element && target.closest('a') !== null;
+}

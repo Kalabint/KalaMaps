@@ -27,7 +27,13 @@
 		type PointRouteStats
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { createLiveFeed, followedRow, followedName, sharedFlyBy } from '$lib/utils/liveFollow';
+	import {
+		createLiveFeed,
+		followLinked,
+		followedRow,
+		followedName,
+		sharedFlyBy
+	} from '$lib/utils/liveFollow';
 	import {
 		createTripDetail,
 		markerAt,
@@ -799,6 +805,7 @@
 	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
 	let stopFeed = () => {};
+	let stopLinked = () => {};
 	onMount(() => {
 		stopFeed = feed.start();
 		// A trip named in the URL is a deliberate arrival: load it before anything
@@ -830,6 +837,11 @@
 		writeUrl();
 		// The live source reads $LiveData, which is only fed while the socket is up.
 		openTRCWebSocket();
+		// A bare ?device= (no planned route, no stored drive) is the app-wide follow:
+		// recovered here after a reload or full load, which lose the in-memory one.
+		// A planned route or a drive window is a deliberate source of its own.
+		if (q.src !== 'route' && !link?.window)
+			stopLinked = followLinked(get(page).url, data.authorizedDevices ?? []);
 	});
 
 	let clockMs = Date.now();
@@ -839,6 +851,7 @@
 	let restoreSelection = () => {};
 
 	onDestroy(() => {
+		stopLinked();
 		restoreSelection();
 		if (clockTimer) clearInterval(clockTimer);
 		resizeObs?.disconnect();

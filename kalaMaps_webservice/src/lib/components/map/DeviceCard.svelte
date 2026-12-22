@@ -87,23 +87,19 @@
 	// The ref holds a colon, so it goes through URLSearchParams as tripHref does.
 	let device = $derived(ref ? `?${new URLSearchParams({ device: ref })}` : '');
 	// The statistics menu's own entry, so the card names it identically.
-	const liveDelta = STATS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
+	const pulse = STATS_TOOLS.find((t) => t.href === '/statistics')!;
 	let actions = $derived([
 		...(ref
 			? [
 					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay${device}` },
 					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives${device}` },
+					{ icon: pulse.icon, label: pulse.name, href: `${pulse.href}${device}` },
 					...($statsAccess
 						? [
 								{
 									icon: 'route',
 									label: 'Route analysis',
 									href: `/statistics/route-analysis${device}`
-								},
-								{
-									icon: liveDelta.icon,
-									label: liveDelta.name,
-									href: `${liveDelta.href}${device}`
 								}
 							]
 						: [])
