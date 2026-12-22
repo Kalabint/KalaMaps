@@ -1,3 +1,4 @@
+@import './lib/styles/theme.css';
 @import 'tailwindcss';
 /* class strategy: only elements carrying form-* classes are styled (one
    form-checkbox in DevicePanel); the default base strategy would restyle every
@@ -7,9 +8,6 @@
 }
 
 :root {
-	/* Selection fill of the shared .km-bar strip and the active FoldLine row: the one
-	   place this colour is set. */
-	--km-selected: #525252;
 	/* The default menu width: every dropdown and menu popup that has no reason of its
 	   own sizes to this. Set here, once; the others inherit it. */
 	--km-menu-width: 200px;
@@ -25,23 +23,22 @@
 	min-width: var(--km-menu-width);
 	box-sizing: border-box;
 	padding: 7px 9px;
-	background: #1e1e1e;
-	color: #eee;
-	border: 1px solid #444;
+	background: var(--km-surface-sunk);
+	color: var(--km-text);
+	border: 1px solid var(--km-border);
 	border-radius: 4px;
 	font-size: 13px;
-	color-scheme: dark;
 }
 .km-select:focus {
-	border-color: #3b82f6;
+	border-color: var(--km-primary);
 	outline: none;
 }
 /* The native options popup does NOT inherit the control's colours; it renders
    on the UA default (light), which swallowed the dark text. Options carry
    their own solid colours, set here once for every dropdown. */
 .km-select option {
-	background: #1e1e1e;
-	color: #eee;
+	background: var(--km-surface-sunk);
+	color: var(--km-text);
 }
 
 /* The app's scrollbar, for any panel scrolling on a dark surface — without it the
@@ -51,7 +48,7 @@
    growing its own. Wear it wherever you set overflow: auto on a dark panel. */
 .km-scroll {
 	scrollbar-width: thin; /* Firefox / standard */
-	scrollbar-color: #c1c1c1 transparent;
+	scrollbar-color: var(--km-scrollbar) transparent;
 }
 .km-scroll::-webkit-scrollbar {
 	width: 6px;
@@ -61,7 +58,7 @@
 	background: transparent;
 }
 .km-scroll::-webkit-scrollbar-thumb {
-	background-color: #c1c1c1;
+	background-color: var(--km-scrollbar);
 	border-radius: 3px;
 }
 
@@ -70,8 +67,8 @@
 .seg {
 	display: flex;
 	gap: 2px;
-	background: #232323;
-	border: 1px solid #3a3a3a;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-soft);
 	border-radius: 8px;
 	padding: 2px;
 }
@@ -80,7 +77,7 @@
 .seg span.on {
 	background: none;
 	border: none;
-	color: #9e9e9e;
+	color: var(--km-text-muted);
 	font: inherit;
 	font-size: 13px;
 	font-weight: 600;
@@ -90,15 +87,15 @@
 	cursor: pointer;
 }
 .seg .on {
-	background: #3b82f6;
-	color: #fff;
+	background: var(--km-primary);
+	color: var(--km-on-accent);
 }
 
 /* A loading shell: the element keeps the size its content will have and shows as a
    pulsing bar, so nothing around it moves when the content arrives. Shared by the
    drive card, TripLinks and trip-replay's playback block. */
 .sk {
-	background: #2c2c2c !important;
+	background: var(--km-surface) !important;
 	border-radius: 3px;
 	color: transparent !important;
 	animation: sk-pulse 1.2s ease-in-out infinite;
@@ -120,9 +117,9 @@
 .km-bar {
 	display: flex;
 	gap: 0;
-	background: #1e1e1e;
-	border-top: 1px solid #2a2a2a;
-	border-bottom: 1px solid #2a2a2a;
+	background: var(--km-surface-sunk);
+	border-top: 1px solid var(--km-line-faint);
+	border-bottom: 1px solid var(--km-line-faint);
 	border-radius: 0;
 }
 .km-bar > * {
@@ -135,7 +132,7 @@
 	background: none;
 	border: 0;
 	border-radius: 0;
-	color: #fff;
+	color: var(--km-text-strong);
 	font: inherit;
 	font-size: 12px;
 	font-weight: 500;
@@ -144,17 +141,17 @@
 	cursor: pointer;
 }
 .km-bar > * + * {
-	border-left: 1px solid #374151;
+	border-left: 1px solid var(--km-divider);
 }
 .km-bar > :not(.on, [aria-pressed='true']):hover {
-	background: #3a3a3a;
+	background: var(--km-surface-raised);
 }
 .km-bar > .on,
 .km-bar > [aria-pressed='true'] {
 	background: var(--km-selected);
 }
 .km-bar > :focus-visible {
-	outline: 2px solid #6ab0ff;
+	outline: 2px solid var(--km-focus);
 	outline-offset: -2px;
 }
 
@@ -187,22 +184,22 @@
 	width: 29px;
 	height: 29px;
 	padding: 0;
-	background: #1e1e1e;
-	border: 1px solid #2a2a2a;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-faint);
 	border-radius: 4px;
-	color: #eee;
+	color: var(--km-text);
 	font: inherit;
 	cursor: pointer;
 }
 .km-place .km-place-open:not(:disabled):hover,
 .km-place .km-place-close:not(:disabled):hover {
-	background: #2c2c2c;
+	background: var(--km-surface);
 }
 .km-place .material-icons {
 	font-size: 18px;
 }
 .km-place :focus-visible {
-	outline: 2px solid #6ab0ff;
+	outline: 2px solid var(--km-focus);
 	outline-offset: 1px;
 }
 /* While the box is open its corner paints above the speed gauges. Stacking: the
@@ -220,8 +217,8 @@
 	width: 260px;
 	max-width: calc(100vw - 20px);
 	margin-top: 4px;
-	background: #1e1e1e;
-	border: 1px solid #2a2a2a;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-faint);
 	border-radius: 4px;
 	overflow: hidden;
 }
@@ -238,17 +235,16 @@
 	padding: 0 6px;
 	background: none;
 	border: none;
-	color: #fff;
+	color: var(--km-text-strong);
 	font: inherit;
 	font-size: 13px;
-	color-scheme: dark;
 	outline: none;
 }
 /* The rule under the box belongs to whatever is under the bar, so an empty box
    is a box and not a bar with a line under it. */
 .km-place-list,
 .km-place-note {
-	border-top: 1px solid #2a2a2a;
+	border-top: 1px solid var(--km-line-faint);
 }
 .km-place-list {
 	max-height: 240px;
@@ -258,7 +254,7 @@
 	overflow-y: auto;
 }
 .km-place-list > li + li {
-	border-top: 1px solid #2a2a2a;
+	border-top: 1px solid var(--km-line-faint);
 }
 /* A result is one line: Nominatim's name is cut to two parts by addressSearch.ts,
    and what is still too long for the box is cut here. */
@@ -270,7 +266,7 @@
 	background: none;
 	border: 0;
 	border-radius: 0;
-	color: #eee;
+	color: var(--km-text);
 	font: inherit;
 	font-size: 12px;
 	line-height: 1.35;
@@ -281,11 +277,11 @@
 	text-overflow: ellipsis;
 }
 .km-place .km-place-result:not(:disabled):hover {
-	background: #2c2c2c;
+	background: var(--km-surface);
 }
 .km-place-note {
 	margin: 0;
 	padding: 7px 9px;
-	color: #888;
+	color: var(--km-text-faint);
 	font-size: 12px;
 }
