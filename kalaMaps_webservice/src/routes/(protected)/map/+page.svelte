@@ -21,6 +21,7 @@
 	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
 	import PassesPanel from '$lib/components/passes/PassesPanel.svelte';
 	import { PassesController } from '$lib/components/passes/passes.svelte';
+	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
@@ -325,13 +326,16 @@
 		// MapWorkspace draws the open drive (point-route line) while the tool is on.
 		drawSelected: false,
 		onlayers: (l) => (passesLayers = l),
-		onloading: (on) => setLayerLoading('Passes', on)
+		onloading: (on) => setLayerLoading('Passes', on),
+		onspot: () => void afterSpotClick(() => (passesDevicesOpen = false))
 	});
 	$: passes.setRange(t_start, t_end);
 	onDestroy(() => passes.destroy());
-	// The tab's device list starts open: the query needs a selection, and the
-	// fold line then keeps the selection in view once it is folded.
+	// The tab's device list is folded on entry once devices are selected, and on a
+	// spot click, so the results are in view (passesFold); the fold line keeps the
+	// selection in sight.
 	let passesDevicesOpen = true;
+	onDestroy(watchPassesEntry((open) => (passesDevicesOpen = open)));
 
 	// ── What is loading, for the map's own indicator (MapLoadingChip) ─────────
 	// Each overlay's loading state as it already keeps it, reported by the name

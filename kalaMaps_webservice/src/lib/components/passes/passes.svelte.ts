@@ -97,6 +97,8 @@ export interface PassesOptions {
 	onlayers?: (configs: unknown[]) => void;
 	/** Called whenever the search's loading state changes (for a host that shows it somewhere else). */
 	onloading?: (on: boolean) => void;
+	/** Called once for each map click that sets the spot (not for a picked drive or a re-search). */
+	onspot?: () => void;
 }
 
 export class PassesController {
@@ -345,7 +347,10 @@ export class PassesController {
 			if (mode && (!get(passesMode) || get(editingEndpoint) !== null)) return;
 			const hit = this.#driveAt(e);
 			if (hit) void this.#selectDrive(hit);
-			else this.spot = { lng: e.lngLat.lng, lat: e.lngLat.lat };
+			else {
+				this.spot = { lng: e.lngLat.lng, lat: e.lngLat.lat };
+				this.#opts.onspot?.();
+			}
 		};
 		m.on('click', onClick);
 		// Camera settled: refine the marked drives to what the map shows (as trip-replay does).
