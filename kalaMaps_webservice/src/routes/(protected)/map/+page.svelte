@@ -23,7 +23,7 @@
 	import { PassesController } from '$lib/components/passes/passes.svelte';
 	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
-	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import MapRouteStrip from '$lib/components/map/MapRouteStrip.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { setLayerLoading } from '$lib/stores/mapLoading';
@@ -497,7 +497,7 @@
 		{/if}
 		<VehicleGauges />
 		{#if $statsAccess && $fupostaVisible}
-			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
+			<MapRouteStrip on:hide={() => fupostaVisible.set(false)} />
 		{/if}
 		<RouteEtaOverlay />
 	{/snippet}
