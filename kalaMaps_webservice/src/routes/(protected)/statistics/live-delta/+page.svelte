@@ -43,10 +43,12 @@
 		accelSeries,
 		advanceLedger,
 		cellsFrom,
+		clock,
 		driveState,
 		emptyLedger,
 		kmAtTime,
 		ledgerTotals,
+		mmss,
 		paceRatio,
 		pathBetween,
 		projectAhead,
@@ -56,7 +58,8 @@
 		MIN_PIECE_COVER,
 		type DriveState,
 		STOP_S,
-		type Ledger
+		type Ledger,
+		type Outlook
 	} from '$lib/utils/liveDelta';
 	import {
 		anchorsFrom,
@@ -376,15 +379,35 @@
 		if (lastFix && open) out.push({ km: lastFix.km, v: totals.deltaS });
 		return out;
 	})();
-	$: projection =
-		ahead && $fly.corridor
+	$: outlook = (
+		ahead
 			? {
-					km0: $fly.positionKm,
-					v0: totals.deltaS,
-					km1: endKm,
-					v1: deltaAtArrival!
+					cells,
+					fromKm: $fly.positionKm,
+					toKm: endKm,
+					ratio: pace.ratio,
+					deltaS: totals.deltaS
 				}
-			: null;
+			: null
+	) satisfies Outlook | null;
+
+	// ── Map: the place the pointer is on in the chart ──────────────────────────
+	// Behind the newest fix from the device's own fixes, past it from the corridor.
+	let hoverKm: number | null = null;
+	function placeAt(km: number): [number, number] | undefined {
+		if (!lastFix || !$fly.corridor) return;
+		if (km > lastFix.km)
+			return km <= endKm ? pathBetween($fly.coords, $fly.cumM, km, km)[0] : undefined;
+		if (km < trail[0].km) return;
+		return pathBetween(
+			trail.map((f): [number, number] => [f.lon, f.lat]),
+			trail.map((f) => f.km * 1000),
+			km,
+			km
+		)[0];
+	}
+	// trail and endKm are named so that a new fix or corridor moves the marker.
+	$: hoverPoint = hoverKm !== null && trail && endKm >= 0 ? placeAt(hoverKm) : undefined;
 
 	// ── Map: the drive so far coloured by its pace against the usual ────────────
 	/** log2(mine / usual), ±LOG_SPAN saturates: green faster, amber usual, red slower. */
@@ -413,7 +436,7 @@
 			: [];
 	$: endPoint =
 		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;
-	$: deckLayerConfigs = [
+	$: driveLayers = [
 		// Coloured by the piece's pace, so the speed the segments carry is unused.
 		...drivenLineLayers(
 			'live-delta-pieces',
@@ -431,14 +454,12 @@
 		...predictionLayers('live-delta-ahead', aheadSegments),
 		...(endPoint ? [markerLayer('live-delta-arrival', endPoint, 'cursor')] : [])
 	];
+	// Apart from the rest: the pointer moves it without rebuilding the drive's lines.
+	$: deckLayerConfigs = hoverPoint
+		? [...driveLayers, markerLayer('live-delta-hover', hoverPoint, 'hover')]
+		: driveLayers;
 
 	// ── Formatting ──────────────────────────────────────────────────────────────
-	const clock = (ms: number) =>
-		new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-	const mmss = (s: number) => {
-		const a = Math.round(Math.abs(s));
-		return `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
-	};
 	const signedMmss = (s: number) => `${s >= 0 ? '+' : '−'}${mmss(s)}`;
 	/** Minutes into the hour → ":mm:ss". */
 	const minuteOfHour = (m: number) => {
@@ -671,7 +692,9 @@
 				{speedBand}
 				speed={trail.map((f) => ({ km: f.km, v: f.kmh }))}
 				delta={deltaSeries}
-				{projection}
+				{trail}
+				{outlook}
+				bind:hoverKm
 				positionKm={$fly.positionKm}
 				aheadFromKm={$fly.predictionFromKm}
 				{originKm}

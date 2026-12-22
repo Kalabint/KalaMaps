@@ -1,10 +1,17 @@
 <!--
-  The live drive along distance, three rows on one km axis: speed against the
+  The live drive along distance, three rows on one km axis. The device stands in
+  the middle and the road glides under it, as in Route analysis: driven to the
+  left, expected to the right. The rows: speed against the
   usual moving speed band (p10–p90, median line), the running delta with its
   projection over the stretch ahead, and the clock against the device's groove as a spectrum: per anchor,
   the density of its past traversals' clocks around the groove's median (the
   centre line), today's offset from it as a line over it; later is up. The stretch ahead (the prediction) is shaded; the device is
-  the vertical line. Hovering reads all rows at that km.
+  the vertical line. Hovering tells where and when: a tooltip with the time there,
+  and hoverKm for the map.
+
+  What slides is drawn once around a reference km, a margin beyond the window,
+  and a frame only moves it; it is redrawn when the window leaves the margin, or
+  when the data, the span or the width change.
 -->
 <script module lang="ts">
 	/** A span of the corridor and the usual band over it: p10, median, p90. */
@@ -26,14 +33,36 @@
 </script>
 
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import {
+		ANCHOR,
+		FOLLOW_SPAN_KM,
+		TICK_MIN_PX,
+		TICK_STEPS_KM,
+		WHEEL_ZOOM,
+		windowFor,
+		zoomedSpan
+	} from '$lib/components/stats/flyby';
+	import { tipLeft } from '$lib/components/stats/routeChart';
 	import { kde } from '$lib/utils/liveGroove';
+	import {
+		clock,
+		mmss,
+		projectionPoints,
+		whenAt,
+		type Outlook,
+		type TrailFix
+	} from '$lib/utils/liveDelta';
+	import { wheelPixels } from '$lib/utils/wheel';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	let {
 		speedBand,
 		speed,
 		delta,
-		projection,
+		trail = [],
+		outlook = null,
+		hoverKm = $bindable(null),
 		positionKm,
 		aheadFromKm,
 		routeKm,
@@ -49,19 +78,22 @@
 		speed: { km: number; v: number }[];
 		/** Running delta, s, at the end of each piece on this corridor. */
 		delta: { km: number; v: number }[];
-		/** Delta now and at the end of the stretch ahead. */
-		projection: { km0: number; v0: number; km1: number; v1: number } | null;
-		/** The newest fix's x on the distance axis: the readout's km; the line itself follows `playback`. */
+		/** The device's fixes: the times of the places behind. */
+		trail?: readonly TrailFix[];
+		/** The stretch ahead as priced; null without a prediction. */
+		outlook?: Outlook | null;
+		/** The km under the pointer, for the map; null without a pointer. */
+		hoverKm?: number | null;
+		/** The newest fix's x on the distance axis: the readout's km; the window itself follows `playback`. */
 		positionKm: number | null;
 		aheadFromKm: number | null;
 		/** Length of the km axis, from `originKm`. */
 		routeKm: number;
-		/** Axis km at the left edge of the plot. */
+		/** Axis km where the km axis starts. */
 		originKm?: number;
 		/**
-		 * The live cursor's sampler: the now line and the speed dot follow it every
-		 * animation frame, by moving those two elements only. Null: the line stands
-		 * at positionKm.
+		 * The live cursor's sampler: the window and the speed dot follow it every
+		 * animation frame. Null: the window stands at positionKm.
 		 */
 		playback?: Playback | null;
 		/** The groove along the drive; empty without one. */
@@ -86,12 +118,39 @@
 	const CLOCK_HEAD = 13;
 	const H = ROWS.reduce((s, r) => s + r.h + GAP, 0) + AXIS + CLOCK_HEAD;
 
-	let W = $state(600);
-	let hoverKm = $state<number | null>(null);
+	/** Drawn beyond each side of the window, in spans. */
+	const MARGIN = 0.5;
+	/** The window moves this far from the reference km, in spans, before a redraw. */
+	const DRIFT = 0.4;
+	/** A resting pointer's km leaves the component at most this often, ms. */
+	const HOVER_MS = 100;
 
-	const x = (km: number) => ML + ((km - originKm) / Math.max(routeKm, 1e-6)) * (W - ML - MR);
+	const uid = $props.id();
+	let W = $state(600);
+	let spanKm = $state(FOLLOW_SPAN_KM);
+	/** The km the sliding layers are drawn around. */
+	let refKm = $state<number | null>(null);
+
+	// Without a position there is no window to follow: the whole axis is shown.
+	const span = $derived(positionKm === null ? Math.max(routeKm, 1e-6) : spanKm);
+	const home = $derived(positionKm ?? originKm + routeKm * ANCHOR);
+	const ref = $derived(positionKm === null ? home : (refKm ?? positionKm));
+	const plotW = $derived(Math.max(1, W - ML - MR));
+	const midX = $derived(ML + plotW * ANCHOR);
+	const pxPerKm = $derived(plotW / span);
+	const windowAt = (km: number) => windowFor(km, 'follow', [], routeKm, span, ANCHOR);
+	/** The km drawn: the window around `ref` and a margin. */
+	const lo = $derived(windowAt(ref)[0] - MARGIN * span);
+	const hi = $derived(windowAt(ref)[1] + MARGIN * span);
+	/** Where a km is drawn while the window stands at `ref`. */
+	const x = (km: number) => midX + (km - ref) * pxPerKm;
 	const top = (i: number) =>
 		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 2 ? CLOCK_HEAD : 0);
+
+	/** The points from `lo` to `hi` and one beyond each end, so lines reach the edges. */
+	function visible<T extends { km: number }>(pts: readonly T[]): T[] {
+		return pts.filter((p, k) => (pts[k + 1] ?? p).km >= lo && (pts[k - 1] ?? p).km <= hi);
+	}
 
 	function extent(vals: number[], pad: number, floor: [number, number]): [number, number] {
 		let lo = floor[0];
@@ -105,16 +164,30 @@
 		return [lo - span * pad, hi + span * pad];
 	}
 
-	const speedDom = $derived(
-		extent([...speedBand.map((b) => b.hi), ...speed.map((p) => p.v)], 0.05, [0, 30])
-	);
-	const deltaDom = $derived(
-		extent(
-			[...delta.map((p) => p.v), ...(projection ? [projection.v0, projection.v1] : [])],
+	const projected = $derived(outlook ? projectionPoints(outlook) : []);
+
+	// The scales are over all the data, not the window, and rounded outwards, so
+	// that they do not move with every fix.
+	const speedDom = $derived.by((): [number, number] => {
+		const [, hiV] = extent(
+			[...speedBand.map((b) => b.hi), ...speed.map((p) => p.v)],
+			0.05,
+			[0, 30]
+		);
+		return [0, Math.ceil(hiV / 20) * 20];
+	});
+	const deltaStep = (v: number) => (Math.abs(v) > 300 ? 60 : Math.abs(v) > 50 ? 10 : 5);
+	const deltaDom = $derived.by((): [number, number] => {
+		const [a, b] = extent(
+			[...delta, ...projected].map((p) => p.v),
 			0.1,
 			[-5, 5]
-		)
-	);
+		);
+		return [
+			Math.floor(a / deltaStep(a)) * deltaStep(a),
+			Math.ceil(b / deltaStep(b)) * deltaStep(b)
+		];
+	});
 
 	/** A river value at `km`, linear between its points; null outside them. */
 	function riverAt(km: number, key: 'q1' | 'q3' | 'mid'): number | null {
@@ -142,7 +215,7 @@
 			const d = r.vals.map((v) => Math.abs(v - r.mid)).sort((a, b) => a - b);
 			if (d.length) span = Math.max(span, d[Math.floor(0.9 * (d.length - 1))]);
 		}
-		return span;
+		return Math.ceil(span / 30) * 30;
 	});
 	const clockDom = $derived([-clockSpan, clockSpan] as [number, number]);
 
@@ -151,43 +224,47 @@
 	/**
 	 * The spectrum: one column per anchor, half way to each neighbour (at most
 	 * 100 m), cells coloured by the members' clock density there around the
-	 * median, scaled to the densest cell in view.
+	 * median, scaled to the densest cell of the drive.
 	 */
-	const spectrum = $derived.by(() => {
-		const h = ROWS[2].h / SPECTRUM_BINS;
+	const columns = $derived.by(() => {
 		const ys = Array.from(
 			{ length: SPECTRUM_BINS },
 			(_, b) => clockSpan - ((b + 0.5) * 2 * clockSpan) / SPECTRUM_BINS
 		);
-		const cols = river.map((r, k) => {
+		return river.map((r, k) => {
 			const prev = river[k - 1]?.km;
 			const next = river[k + 1]?.km;
 			const half = (o: number | undefined) =>
 				o === undefined ? 0.1 : Math.abs(r.km - o) > 0.5 ? 0.1 : Math.abs(r.km - o) / 2;
 			return {
-				x0: x(r.km - half(prev ?? next)),
-				x1: x(r.km + half(next ?? prev)),
+				km0: r.km - half(prev ?? next),
+				km1: r.km + half(next ?? prev),
 				dens: kde(
 					r.vals.map((v) => v - r.mid),
 					ys
 				)
 			};
 		});
+	});
+	const spectrum = $derived.by(() => {
+		const h = ROWS[2].h / SPECTRUM_BINS;
 		let max = 0;
-		for (const c of cols) for (const d of c.dens) max = Math.max(max, d);
+		for (const c of columns) for (const d of c.dens) max = Math.max(max, d);
 		const out: { x: number; y: number; w: number; h: number; fill: string }[] = [];
-		for (const c of cols)
+		for (const c of columns) {
+			if (c.km1 < lo || c.km0 > hi) continue;
 			c.dens.forEach((d, b) => {
 				const t = max > 0 ? d / max : 0;
 				if (t >= 0.04)
 					out.push({
-						x: c.x0,
+						x: x(c.km0),
 						y: top(2) + b * h,
-						w: Math.max(1, c.x1 - c.x0),
+						w: Math.max(1, x(c.km1) - x(c.km0)),
 						h,
 						fill: spectrumColor(t)
 					});
 			});
+		}
 		return out;
 	});
 
@@ -215,9 +292,10 @@
 	 */
 	const todayPaths = $derived.by(() => {
 		const out = { in: '', late: '', early: '' };
-		for (let k = 1; k < todayOff.length; k++) {
-			const a = todayOff[k - 1];
-			const b = todayOff[k];
+		const pts = visible(todayOff);
+		for (let k = 1; k < pts.length; k++) {
+			const a = pts[k - 1];
+			const b = pts[k];
 			if (b.km - a.km > 0.5) continue;
 			const m = riverAt(b.km, 'mid')!;
 			const q1 = riverAt(b.km, 'q1')! - m;
@@ -297,56 +375,168 @@
 		return bands.find((b) => km >= b.km0 && km < b.km1) ?? null;
 	}
 
+	const bands = $derived(speedBand.filter((b) => b.km1 >= lo && b.km0 <= hi));
+	const ownPath = $derived(linePath(visible(speed), 0, speedDom));
+	const deltaPath = $derived(linePath(visible(delta), 1, deltaDom));
+	// The window trails the newest fix: the dashed line takes over at the car with
+	// the delta already known there, and goes on through the cells ahead.
+	const aheadPath = $derived(linePath(visible([...delta, ...projected]), 1, deltaDom, Infinity));
+
 	const ticks = $derived.by(() => {
-		const step = routeKm > 12 ? 2 : routeKm > 5 ? 1 : routeKm > 2 ? 0.5 : 0.2;
+		const step =
+			TICK_STEPS_KM.find((st) => st * pxPerKm >= TICK_MIN_PX) ??
+			TICK_STEPS_KM[TICK_STEPS_KM.length - 1];
 		const out: number[] = [];
-		for (let k = Math.ceil(originKm / step) * step; k <= originKm + routeKm + 1e-9; k += step)
+		const end = Math.min(hi, originKm + routeKm);
+		for (let k = Math.ceil(Math.max(lo, originKm) / step) * step; k <= end + 1e-9; k += step)
 			out.push(Math.round(k * 10) / 10);
 		return out;
 	});
 
-	const at = $derived(hoverKm ?? positionKm);
-	const readout = $derived.by(() => {
-		if (at === null) return null;
-		const sb = bandAt(speedBand, at);
-		const sp = nearest(speed, at);
-		const de = nearest(delta, at, 0.15);
-		const gm = riverAt(at, 'mid');
-		const gq1 = riverAt(at, 'q1');
-		const gq3 = riverAt(at, 'q3');
-		const td = nearest(todayOff, at, 0.15);
-		return { km: at, sb, sp, de, gm, gq1, gq3, td };
+	/** Every row's figures at `km`. */
+	function figuresAt(km: number) {
+		return {
+			km,
+			sb: bandAt(speedBand, km),
+			sp: nearest(speed, km),
+			de: nearest(delta, km, 0.15),
+			gm: riverAt(km, 'mid'),
+			gq1: riverAt(km, 'q1'),
+			gq3: riverAt(km, 'q3'),
+			td: nearest(todayOff, km, 0.15)
+		};
+	}
+	/** The car's own place. */
+	const readout = $derived(positionKm === null ? null : figuresAt(positionKm));
+	const newest = $derived(trail.length ? trail[trail.length - 1] : null);
+	/** The place under the pointer. */
+	const tip = $derived.by(() => {
+		if (hoverKm === null) return null;
+		const ahead = positionKm !== null && hoverKm > positionKm;
+		return { ...figuresAt(hoverKm), ahead, when: whenAt(trail, outlook, hoverKm) };
+	});
+	let tipW = $state(0);
+
+	// ── Pointer: hover, wheel, pinch ────────────────────────────────────────────
+	/** The pointer's x over the plot; the hover line stays with it while the road slides. */
+	let pointer = $state<number | null>(null);
+	/** The km the window stands at. */
+	let centre = 0;
+	let lastRead = 0;
+	/** The km under the pointer, into hoverKm; unforced at most every HOVER_MS. */
+	function readHover(force: boolean) {
+		if (pointer === null) {
+			hoverKm = null;
+			return;
+		}
+		const now = performance.now();
+		if (!force && now - lastRead < HOVER_MS) return;
+		lastRead = now;
+		hoverKm = windowAt(centre)[0] + (pointer - ML) / pxPerKm;
+	}
+	// The map marker goes with the chart.
+	$effect(() => () => {
+		hoverKm = null;
 	});
 
-	function onMove(e: PointerEvent) {
+	function point(e: PointerEvent) {
 		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
 		const px = e.clientX - r.left;
-		hoverKm = px < ML || px > W - MR ? null : originKm + ((px - ML) / (W - ML - MR)) * routeKm;
+		const py = e.clientY - r.top;
+		pointer = px < ML || px > W - MR || py < 0 || py > H ? null : px;
+		readHover(true);
 	}
-	// The now line, the speed dot and the clip that ends the own line at them move per
-	// frame; nothing else on the chart does. Re-run when what places them changes.
-	let nowEl: SVGLineElement | undefined = $state();
+	function unpoint() {
+		pointer = null;
+		readHover(true);
+	}
+
+	function zoom(f: number) {
+		if (positionKm !== null) spanKm = zoomedSpan(spanKm, f, routeKm);
+	}
+	// A horizontal or Shift wheel is a pan, which a followed window does not have.
+	function onWheel(e: WheelEvent) {
+		e.preventDefault();
+		const d = wheelPixels(e, plotW);
+		if (e.shiftKey || Math.abs(d.dx) > Math.abs(d.dy)) return;
+		zoom(Math.exp(d.dy * WHEEL_ZOOM));
+	}
+
+	/** Touches on the chart, by pointer id: x. */
+	const touches = new Map<number, number>();
+	/** The two touches' distance at the last move. */
+	let pinch: number | null = null;
+	const apart = () => {
+		const [p, q] = [...touches.values()];
+		return Math.abs(p - q);
+	};
+	function onDown(e: PointerEvent) {
+		if (e.pointerType !== 'touch') return;
+		touches.set(e.pointerId, e.clientX);
+		(e.currentTarget as SVGElement).setPointerCapture(e.pointerId);
+		if (touches.size === 1) point(e);
+		else if (touches.size === 2) {
+			pinch = apart();
+			unpoint();
+		}
+	}
+	function onMove(e: PointerEvent) {
+		if (touches.has(e.pointerId)) {
+			touches.set(e.pointerId, e.clientX);
+			if (pinch !== null) {
+				const d = apart();
+				if (pinch > 0 && d > 0) zoom(pinch / d);
+				pinch = d;
+				return;
+			}
+		}
+		point(e);
+	}
+	/** A lifted finger leaves the place standing, unless it left the plot. */
+	function onUp(e: PointerEvent) {
+		if (!touches.delete(e.pointerId)) return;
+		if (touches.size < 2) pinch = null;
+		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
+		const px = e.clientX - r.left;
+		const py = e.clientY - r.top;
+		if (px < ML || px > W - MR || py < 0 || py > H) unpoint();
+	}
+
+	// ── Per frame ───────────────────────────────────────────────────────────────
+	// A frame moves the sliding layers and the speed dot; nothing else.
+	const layers = new Set<SVGGElement>();
+	function slides(el: SVGGElement) {
+		layers.add(el);
+		return { destroy: () => void layers.delete(el) };
+	}
 	let dotEl: SVGCircleElement | undefined = $state();
-	let clipEl: SVGRectElement | undefined = $state();
-	function place(km: number, kmh: number) {
-		const px = Math.max(ML, Math.min(W - MR, x(km)));
-		nowEl?.setAttribute('x1', String(px));
-		nowEl?.setAttribute('x2', String(px));
-		dotEl?.setAttribute('cx', String(px));
+	function place(km: number, kmh: number, still: boolean) {
+		centre = km;
+		// Out of the drawn margin: redraw around here; the effect places it after.
+		if (positionKm !== null && (refKm === null || Math.abs(km - refKm) > DRIFT * span)) {
+			refKm = km;
+			return;
+		}
+		const shift = `translate(${((ref - km) * pxPerKm).toFixed(2)},0)`;
+		for (const el of layers) el.setAttribute('transform', shift);
 		dotEl?.setAttribute('cy', String(yIn(0, speedDom, kmh)));
-		clipEl?.setAttribute('width', String(Math.max(0, px - ML)));
+		untrack(() => readHover(still));
 	}
 	$effect(() => {
-		if (!playback || positionKm === null) return;
-		// Read so that a new fix, a resize or a new corridor restarts the loop.
-		void [positionKm, W, originKm, routeKm, speedDom];
+		// Read so that a new fix, a resize, a zoom or a redraw restarts the loop.
+		void [positionKm, W, originKm, routeKm, span, refKm, speedDom, speed];
+		const kmh = speed.length ? speed[speed.length - 1].v : 0;
+		if (!playback || positionKm === null) {
+			place(home, kmh, true);
+			return;
+		}
 		let raf = 0;
 		const frame = () => {
 			const s = playback.sample(performance.now());
 			if (s) {
-				place(s.x, s.kmh);
+				place(s.x, s.kmh, s.settled);
 				if (s.settled) return;
-			}
+			} else place(positionKm, kmh, true);
 			raf = requestAnimationFrame(frame);
 		};
 		frame();
@@ -364,6 +554,7 @@
 <div class="ldc" bind:clientWidth={W}>
 	{#if readout}
 		<div class="ldc-read">
+			{#if newest}<b class="t">{clock(newest.t)}</b>{/if}
 			<b>{readout.km.toFixed(2)} km</b>
 			{#if readout.sp}<span>you <b>{f0(readout.sp.v)}</b> km/h</span>{/if}
 			{#if readout.sb}<span class="k"
@@ -381,68 +572,83 @@
 		height={H}
 		role="img"
 		aria-label="Speed, delta and clock against the groove along the travel"
+		onpointerdown={onDown}
 		onpointermove={onMove}
-		onpointerleave={() => (hoverKm = null)}
+		onpointerup={onUp}
+		onpointercancel={onUp}
+		onpointerleave={(e) => e.pointerType !== 'touch' && unpoint()}
+		onwheel={onWheel}
 	>
-		{#if aheadFromKm !== null}
-			<rect
-				class="ahead"
-				x={x(aheadFromKm)}
-				y={0}
-				width={Math.max(0, x(routeKm) - x(aheadFromKm))}
-				height={H - AXIS}
-			/>
-		{/if}
+		<defs>
+			<clipPath id="{uid}-plot"><rect x={ML} y={0} width={plotW} height={H} /></clipPath>
+			<clipPath id="{uid}-driven"
+				><rect x={ML} y={0} width={midX - ML} height={H - AXIS} /></clipPath
+			>
+			<clipPath id="{uid}-expected"
+				><rect x={midX} y={0} width={ML + plotW - midX} height={H - AXIS} /></clipPath
+			>
+		</defs>
+
+		<g clip-path="url(#{uid}-plot)">
+			<g use:slides>
+				{#if aheadFromKm !== null}
+					<rect
+						class="ahead"
+						x={x(Math.max(aheadFromKm, lo))}
+						y={0}
+						width={Math.max(0, x(Math.min(originKm + routeKm, hi)) - x(Math.max(aheadFromKm, lo)))}
+						height={H - AXIS}
+					/>
+				{/if}
+			</g>
+		</g>
 		{#each ROWS as row, i (row.key)}
 			<rect class="row-bg" x={ML} y={top(i)} width={Math.max(0, W - ML - MR)} height={row.h} />
 			<text class="lbl" x={4} y={top(i) + row.h / 2 + 4}>{row.label}</text>
 		{/each}
-
-		<!-- Speed -->
-		<path class="band" d={bandPath(speedBand, 0, speedDom)} />
-		<path class="mid" d={midPath(speedBand, 0, speedDom)} />
-		<clipPath id="ldc-own-clip"
-			><rect
-				bind:this={clipEl}
-				x={ML}
-				y={top(0)}
-				width={playback ? 0 : Math.max(0, W - ML - MR)}
-				height={ROWS[0].h}
-			/></clipPath
-		>
-		<path
-			class="own"
-			d={linePath(speed, 0, speedDom)}
-			clip-path={playback ? 'url(#ldc-own-clip)' : null}
-		/>
-		<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
-		<text class="tick-y" x={ML - 3} y={top(0) + ROWS[0].h}>{f0(Math.max(0, speedDom[0]))}</text>
-
-		<!-- Delta -->
 		<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, deltaDom, 0)} y2={yIn(1, deltaDom, 0)} />
-		<path class="delta" d={linePath(delta, 1, deltaDom)} />
-		{#if projection}
-			<line
-				class="proj"
-				x1={x(projection.km0)}
-				y1={yIn(1, deltaDom, projection.v0)}
-				x2={x(projection.km1)}
-				y2={yIn(1, deltaDom, projection.v1)}
-			/>
+
+		<!-- Under the car and past it alike: the usual speed and the groove -->
+		<g clip-path="url(#{uid}-plot)">
+			<g class="slide" use:slides>
+				<path class="band" d={bandPath(bands, 0, speedDom)} />
+				<path class="mid" d={midPath(bands, 0, speedDom)} />
+				{#each spectrum as c, k (k)}
+					<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
+				{/each}
+			</g>
+		</g>
+		{#if river.length}
+			<line class="centre" x1={ML} x2={W - MR} y1={yIn(2, clockDom, 0)} y2={yIn(2, clockDom, 0)} />
 		{/if}
+
+		<!-- Driven: ends at the car -->
+		<g clip-path="url(#{uid}-driven)">
+			<g use:slides>
+				<path class="own" d={ownPath} />
+				<path class="delta" d={deltaPath} />
+				{#if river.length}
+					<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
+					<path class="today" d={todayPaths.in} />
+					<path class="today late" d={todayPaths.late} />
+					<path class="today early" d={todayPaths.early} />
+				{/if}
+			</g>
+		</g>
+		<!-- Expected: starts at the car -->
+		<g clip-path="url(#{uid}-expected)">
+			<g use:slides>
+				{#if aheadPath}
+					<path class="proj" data-outlook={outlook ? '' : null} d={aheadPath} />
+				{/if}
+			</g>
+		</g>
+
+		<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
+		<text class="tick-y" x={ML - 3} y={top(0) + ROWS[0].h}>{f0(speedDom[0])}</text>
 		<text class="tick-y" x={ML - 3} y={top(1) + 9}>{f0(deltaDom[1])}</text>
 		<text class="tick-y" x={ML - 3} y={top(1) + ROWS[1].h}>{f0(deltaDom[0])}</text>
-
-		<!-- Clock against the groove: later is up -->
 		{#if river.length}
-			{#each spectrum as c, k (k)}
-				<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
-			{/each}
-			<line class="centre" x1={ML} x2={W - MR} y1={yIn(2, clockDom, 0)} y2={yIn(2, clockDom, 0)} />
-			<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
-			<path class="today" d={todayPaths.in} />
-			<path class="today late" d={todayPaths.late} />
-			<path class="today early" d={todayPaths.early} />
 			<text class="river-lbl" x={ML} y={top(2) - 3}
 				>{riverLabel}{W >= 640
 					? ' · centre: its median · brighter: more past runs · line: today, red later / green earlier than its IQR'
@@ -457,30 +663,56 @@
 		{/if}
 
 		{#if positionKm !== null}
-			<line
-				bind:this={nowEl}
-				class="now"
-				x1={x(positionKm)}
-				x2={x(positionKm)}
-				y1={0}
-				y2={H - AXIS}
-			/>
-			<circle
-				bind:this={dotEl}
-				class="dot"
-				cx={x(positionKm)}
-				cy={yIn(0, speedDom, speed.length ? speed[speed.length - 1].v : 0)}
-				r="3.5"
-			/>
+			<line class="now" x1={midX} x2={midX} y1={0} y2={H - AXIS} />
+			<circle bind:this={dotEl} class="dot" cx={midX} r="3.5" />
 		{/if}
-		{#if hoverKm !== null}
-			<line class="hover" x1={x(hoverKm)} x2={x(hoverKm)} y1={0} y2={H - AXIS} />
+		{#if pointer !== null}
+			<line class="hover" x1={pointer} x2={pointer} y1={0} y2={H - AXIS} />
 		{/if}
-		{#each ticks as t (t)}
-			<text class="tick-x" x={x(t)} y={H - 4}>{t}</text>
-		{/each}
-		<text class="tick-x unit" x={W - MR} y={H - 4}>km</text>
+		<g clip-path="url(#{uid}-plot)">
+			<g use:slides>
+				{#each ticks as t (t)}
+					<text class="tick-x" x={x(t)} y={H - 4}>{t}</text>
+				{/each}
+			</g>
+		</g>
+		<text class="tick-x unit" x={ML - 3} y={H - 4}>km</text>
 	</svg>
+	{#if tip && pointer !== null}
+		<div
+			class="tip"
+			style:left="{tipLeft(pointer, tipW, W)}px"
+			style:bottom="{H + 2}px"
+			bind:offsetWidth={tipW}
+		>
+			{#if tip.when}
+				<div class="when">
+					<b>{clock(tip.when.t)}</b>
+					{#if tip.when.ahead}
+						· in {mmss(tip.when.inS)} <span class="k">· usual {clock(tip.when.usualT)}</span>
+					{:else}
+						· {mmss(tip.when.agoS)} ago
+					{/if}
+				</div>
+			{/if}
+			<div class="figs">
+				<span>{tip.km.toFixed(2)} km</span>
+				{#if tip.ahead}
+					{#if tip.sb}<span
+							>usual <b>{f0(tip.sb.mid)}</b> ({f0(tip.sb.lo)}–{f0(tip.sb.hi)}) km/h</span
+						>{/if}
+					{#if tip.when?.ahead}<span>Δ <b>{f1(tip.when.deltaS)}</b> s</span>{/if}
+				{:else}
+					{#if tip.sp}<span>you <b>{f0(tip.sp.v)}</b> km/h</span>{/if}
+					{#if tip.de}<span>Δ <b>{f1(tip.de.v)}</b> s</span>{/if}
+					{#if tip.td}<span>vs groove <b>{fms(tip.td.v)}</b></span>{/if}
+				{/if}
+				{#if tip.gm !== null && tip.gq1 !== null && tip.gq3 !== null}<span class="k"
+						>its IQR {fms(tip.gq1 - tip.gm)}…{fms(tip.gq3 - tip.gm)}</span
+					>{/if}
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -503,6 +735,29 @@
 	svg {
 		display: block;
 		touch-action: none;
+		user-select: none;
+	}
+	.tip {
+		position: absolute;
+		pointer-events: none;
+		width: max-content;
+		max-width: 100%;
+		box-sizing: border-box;
+		background: rgba(8, 8, 10, 0.94);
+		border: 1px solid #3a3a3a;
+		border-radius: 4px;
+		padding: 4px 8px;
+		font-size: 11.5px;
+		line-height: 1.3;
+		color: #ddd;
+	}
+	.tip .k {
+		color: #888;
+	}
+	.figs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 10px;
 	}
 	.row-bg {
 		fill: #1e1e1e;
@@ -589,6 +844,7 @@
 		font-size: 11px;
 	}
 	.proj {
+		fill: none;
 		stroke: #fbbf24;
 		stroke-width: 1.4;
 		stroke-dasharray: 4 3;
