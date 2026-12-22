@@ -18,6 +18,11 @@ describe('TrackProgress', () => {
 		expect(text).toBe(`${NO_TRACK} 120 / 200 m`);
 	});
 
+	it('shows a figure given to it instead', () => {
+		const { container } = render(TrackProgress, { trail: [{ km: 0 }, { km: 1 }], metres: 80 });
+		expect(container.querySelector('progress')!.value).toBe(80);
+	});
+
 	it.each([
 		['an empty trail', [], 0],
 		['a last fix behind the first', [1, 0.9], 0],

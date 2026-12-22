@@ -67,6 +67,7 @@
 		advanceLedger,
 		cellsFrom,
 		clock,
+		displacementM,
 		driveState,
 		emptyLedger,
 		kmAtTime,
@@ -77,6 +78,7 @@
 		projectAhead,
 		segmentsBetween,
 		speedHere,
+		standingShown,
 		usualOver,
 		MIN_PIECE_COVER,
 		type DriveState,
@@ -230,17 +232,18 @@
 		moving && $fly.corridor && $fly.accelEdges
 			? accelHere(cells, $fly.accelEdges, $fly.positionKm, accelLatest?.a ?? null)
 			: null;
-	/** Not on a drive, by driveState: it needs a corridor, whose trail it reads. */
-	$: standing = $followDevice !== null && !!$fly.corridor && !moving;
+	/** Not on a drive, and the trail shows it; it needs a corridor, whose trail it reads. */
+	$: standing = $followDevice !== null && !!$fly.corridor && standingShown(trail, drive);
 	/**
-	 * No corridor yet: no fix, or too little track for one (the engine's 'not enough
-	 * track yet', under MIN_CORRIDOR_KM of trail and prediction). Nothing is known
-	 * about the travel then, so nothing is said about it.
+	 * Nothing is known about the travel yet, so nothing is said about it: no fix, too
+	 * little track for a corridor (the engine's 'not enough track yet'), or a corridor
+	 * (a predicted path makes one early) on a trail that shows neither a drive nor a stop.
 	 */
 	$: waiting =
 		$followDevice !== null &&
-		!$fly.corridor &&
-		(!$fly.error || $fly.error === NO_TRACK || $fly.error === NOT_MOVING);
+		($fly.corridor
+			? !moving && !standing
+			: !$fly.error || $fly.error === NO_TRACK || $fly.error === NOT_MOVING);
 	$: hasFix = $followDevice !== null && !!$LiveData.positions?.[$followDevice];
 	/** Since when; a device that never left in the trail has stood at least as long as the trail. */
 	$: standingSince =
@@ -602,8 +605,10 @@
 			{:else if waiting}
 				{#if $fly.error === NOT_MOVING}
 					<span class="muted">{NOT_MOVING}</span>
-				{:else if hasFix}
-					<span class="muted"><TrackProgress trail={$fly.trail} /></span>
+				{:else if hasFix || trail.length}
+					<span class="muted"
+						><TrackProgress {trail} metres={trail.length ? displacementM(trail) : 0} /></span
+					>
 				{:else}
 					<span class="muted">waiting for the first fix</span>
 				{/if}
@@ -646,7 +651,7 @@
 					</div>
 				</div>
 			</div>
-		{:else if $fly.corridor}
+		{:else if $fly.corridor && !waiting}
 			<div class="ld-nums">
 				<!-- d. LIVE DELTA -->
 				<div class="num" data-k="delta" data-start={ledger.startT}>

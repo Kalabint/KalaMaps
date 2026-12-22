@@ -417,6 +417,22 @@ export function driveState(trail: readonly TrailFix[], since = -Infinity): Drive
 }
 
 /**
+ * Whether the trail shows the standstill driveState reports: it covers STOP_S,
+ * or a drive ended in it. Short of both, "not moving" may be a car only just
+ * followed, and nothing is to be said yet.
+ */
+export function standingShown(trail: readonly TrailFix[], drive: DriveState): boolean {
+	if (drive.moving || drive.arriveT === null) return false;
+	return drive.arriveT > trail[0].t || trail[trail.length - 1].t - trail[0].t >= STOP_S * 1000;
+}
+
+/** The trail's furthest reach from its newest fix, m: what a short trail needs to be a drive. */
+export function displacementM(trail: readonly TrailFix[]): number {
+	const here = trail[trail.length - 1];
+	return trail.reduce((m, f) => Math.max(m, haversineM(f.lon, f.lat, here.lon, here.lat)), 0);
+}
+
+/**
  * The drive so far, piece by piece. Keyed by time, not km: the corridor and its
  * km origin change on every rebuild, the clock of a passed piece does not.
  */
