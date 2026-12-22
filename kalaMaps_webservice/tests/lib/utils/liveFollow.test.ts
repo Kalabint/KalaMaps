@@ -1,7 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
-import { createLiveFeed, followedName, followedRow } from '$lib/utils/liveFollow';
+import { createLiveFeed, followedName, followedRow, HOLD_MS } from '$lib/utils/liveFollow';
+import { OVERLAP_MS } from '$lib/utils/live/liveBackfill';
+import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
 import type { FlyByEngine } from '$lib/utils/flybyEngine';
+
+const seedTrail = vi.fn();
+vi.mock('$lib/utils/live/dataProcessing', () => ({ seedTrail: (...a: unknown[]) => seedTrail(...a) }));
 
 const DEVICES = [
 	{ id: 1, serverId: 10, name: 'Other server' },
@@ -34,7 +39,51 @@ describe('followedRow / followedName', () => {
 });
 
 function fakeFly() {
-	return { reset: vi.fn(), seed: vi.fn(), tick: vi.fn() };
+	const detach = vi.fn();
+	return {
+		reset: vi.fn(),
+		seed: vi.fn(),
+		tick: vi.fn(),
+		attach: vi.fn(() => detach),
+		detach,
+		device: null as string | null,
+		newestT: null as number | null
+	};
+}
+
+/** The per-device requests, each answered or failed by the test. */
+let requests: {
+	url: string;
+	signal: AbortSignal;
+	answer: (positions: unknown[]) => Promise<void>;
+	fail: () => Promise<void>;
+}[] = [];
+const flush = () => new Promise((r) => setTimeout(r, 0));
+function stubFetch() {
+	requests = [];
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(
+			(url: string, init: RequestInit) =>
+				new Promise<Response>((resolve, reject) => {
+					const signal = init.signal!;
+					signal.addEventListener('abort', () => reject(new DOMException('a', 'AbortError')));
+					requests.push({
+						url,
+						signal,
+						answer: async (positions) => {
+							resolve(new Response(JSON.stringify({ serverId: SRV, positions })));
+							await flush();
+							await flush();
+						},
+						fail: async () => {
+							resolve(new Response('', { status: 502 }));
+							await flush();
+						}
+					});
+				})
+		)
+	);
 }
 const asFly = (f: ReturnType<typeof fakeFly>) => f as unknown as FlyByEngine;
 const SRV = 's';
@@ -46,7 +95,14 @@ function live(positions: Record<string, unknown>) {
 }
 
 describe('createLiveFeed', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
 	beforeEach(() => {
+		stubFetch();
+		seedTrail.mockReset();
 		followDevice.set(null);
 		liveBridge.set({ seq: 0, positions: [] });
 		live({});
@@ -100,14 +156,112 @@ describe('createLiveFeed', () => {
 		stop();
 	});
 
-	it('seeds an existing batch when the device is picked, once', () => {
+	it('does not seed a batch published before the start', () => {
 		const fly = fakeFly();
-		liveBridge.set({ seq: 3, positions: [fix(5, 1)] });
-		const feed = createLiveFeed(asFly(fly));
-		const stop = feed.start();
-		expect(fly.seed).not.toHaveBeenCalled();
 		followDevice.set('s:5');
-		expect(fly.seed).toHaveBeenCalledTimes(1);
+		liveBridge.set({ seq: 3, positions: [fix(5, 1)] });
+		const stop = createLiveFeed(asFly(fly)).start();
+		live({ 's:5': pos(5) });
+		expect(fly.seed).not.toHaveBeenCalled();
+		liveBridge.set({ seq: 4, positions: [fix(5, 2)] });
+		expect(fly.seed).toHaveBeenCalledWith([fix(5, 2)]);
+		stop();
+	});
+
+	it('asks for the followed device alone, without `from` when nothing is held', async () => {
+		const fly = fakeFly();
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
+		const stop = createLiveFeed(asFly(fly)).start();
+		expect(requests.map((r) => r.url)).toEqual(['/api/live-bridge?device=s%3A5']);
+		// Nothing held, nothing to wait for.
+		expect(fly.tick).toHaveBeenCalledTimes(1);
+		await requests[0].answer([{ deviceId: 5, fixTime: 't' }]);
+		const got = [{ deviceId: 5, fixTime: 't', serverId: SRV }];
+		expect(fly.seed).toHaveBeenCalledWith(got);
+		expect(seedTrail).toHaveBeenCalledWith(got);
+		stop();
+	});
+
+	it('asks from the newest held fix, and ticks once the hole is filled', async () => {
+		const fly = fakeFly();
+		const held = Date.now() - 90_000;
+		fly.device = 's:5';
+		fly.newestT = held;
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
+		const stop = createLiveFeed(asFly(fly)).start();
+		expect(fly.reset).not.toHaveBeenCalled();
+		expect(requests[0].url).toBe(`/api/live-bridge?device=s%3A5&from=${held - OVERLAP_MS}`);
+		live({ 's:5': pos(5, 2) });
+		liveBridge.set({ seq: 1, positions: [fix(5, 9)] });
+		expect(fly.tick).not.toHaveBeenCalled();
+		expect(fly.seed).not.toHaveBeenCalled();
+		await requests[0].answer([{ deviceId: 5, fixTime: 't' }]);
+		expect(fly.seed.mock.calls).toEqual([
+			[[{ deviceId: 5, fixTime: 't', serverId: SRV }]],
+			[[fix(5, 9)]]
+		]);
+		expect(fly.tick.mock.calls).toEqual([[pos(5, 2)]]);
+		expect(fly.seed.mock.invocationCallOrder[1]).toBeLessThan(fly.tick.mock.invocationCallOrder[0]);
+		stop();
+	});
+
+	it('keeps the held trail when the request fails, and asks no more', async () => {
+		const fly = fakeFly();
+		fly.device = 's:5';
+		fly.newestT = Date.now();
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
+		const stop = createLiveFeed(asFly(fly)).start();
+		await requests[0].fail();
+		expect(fly.tick).toHaveBeenCalledTimes(1);
+		live({ 's:5': pos(5, 2) });
+		expect(fly.tick).toHaveBeenCalledTimes(2);
+		expect(fly.reset).not.toHaveBeenCalled();
+		expect(requests).toHaveLength(1);
+		stop();
+	});
+
+	it('a request that hangs holds the ticks only for HOLD_MS', () => {
+		vi.useFakeTimers();
+		const fly = fakeFly();
+		fly.device = 's:5';
+		fly.newestT = Date.now();
+		followDevice.set('s:5');
+		live({ 's:5': pos(5) });
+		const stop = createLiveFeed(asFly(fly)).start();
+		vi.advanceTimersByTime(HOLD_MS - 1);
+		expect(fly.tick).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(fly.tick).toHaveBeenCalledTimes(1);
+		stop();
+	});
+
+	it('aborts the request on a device change and on stop, detaching the engine', () => {
+		const fly = fakeFly();
+		followDevice.set('s:5');
+		const stop = createLiveFeed(asFly(fly)).start();
+		followDevice.set('s:6');
+		expect(requests.map((r) => r.signal.aborted)).toEqual([true, false]);
+		expect(fly.device).toBe('s:6');
+		fly.detach.mockClear();
+		stop();
+		expect(requests[1].signal.aborted).toBe(true);
+		expect(fly.detach).toHaveBeenCalledTimes(1);
+	});
+
+	it('resets a held trail older than LIVE_TRAIL_MAX_AGE_MS, and asks without `from`', () => {
+		const fly = fakeFly();
+		const onDeviceChange = vi.fn();
+		fly.device = 's:5';
+		fly.newestT = Date.now() - LIVE_TRAIL_MAX_AGE_MS - 1000;
+		fly.reset.mockImplementation(() => (fly.newestT = null));
+		followDevice.set('s:5');
+		const stop = createLiveFeed(asFly(fly), { onDeviceChange }).start();
+		expect(fly.reset).toHaveBeenCalledTimes(1);
+		expect(onDeviceChange).toHaveBeenCalledWith('s:5');
+		expect(requests[0].url).toBe('/api/live-bridge?device=s%3A5');
 		stop();
 	});
 

@@ -425,6 +425,14 @@ export async function buildCorridorState(
 		return state;
 	}
 
+	// Before the fetch: a polyline too short to draw is not worth pricing.
+	const cum = cumulativeM(coords);
+	const polyKm = cum[cum.length - 1] / 1000;
+	if (!(polyKm >= MIN_CORRIDOR_KM)) {
+		state.error = NO_TRACK;
+		return state;
+	}
+
 	const res = await fetchImpl('/api/route-stats', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
@@ -436,13 +444,6 @@ export async function buildCorridorState(
 		return state;
 	}
 	const stats = payload as RouteStatsSpeed;
-
-	const cum = cumulativeM(coords);
-	const polyKm = cum[cum.length - 1] / 1000;
-	if (!(polyKm >= MIN_CORRIDOR_KM)) {
-		state.error = NO_TRACK;
-		return state;
-	}
 
 	// Polyline km → axis km. Identity without an axis.
 	const polyKms = cum.map((m) => m / 1000);

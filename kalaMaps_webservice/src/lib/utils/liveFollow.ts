@@ -1,11 +1,19 @@
 // What a page needs to follow a live device: which row it is, and the fly-by
-// engine kept fed with its fixes. Route analysis and live delta share this, so
-// the two cannot drift apart again.
+// engine kept fed with its fixes. Route analysis and live delta share this, and
+// the engine itself, so the two cannot drift apart and a switch between them
+// keeps the route.
 import { derived, writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
-import type { FlyByEngine } from '$lib/utils/flybyEngine';
+import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
+import { createFlyBy, type FlyByEngine, type FlyByOptions } from '$lib/utils/flybyEngine';
+import { fetchBridge, OVERLAP_MS } from '$lib/utils/live/liveBackfill';
+import { seedTrail } from '$lib/utils/live/dataProcessing';
+
+let shared: FlyByEngine | null = null;
+/** The engine of both live pages, created on first use. */
+export const sharedFlyBy = (): FlyByEngine => (shared ??= createFlyBy());
 
 interface DeviceRow {
 	id: number;
@@ -48,70 +56,141 @@ export function followedName(
 export interface LiveFeedOptions {
 	/** Feed while true; default true. Switching it off keeps the device being fed. */
 	enabled?: boolean;
-	/** The followed device changed while on; the fly-by is already reset. */
+	/** The statistics this page's corridor asks for (flybyEngine's attach). */
+	statsBody?: FlyByOptions['statsBody'];
+	/** The engine was reset: another device, or a held trail too old to carry on. */
 	onDeviceChange?: (device: string | null) => void;
 }
 
 type FeedBridge = Parameters<typeof liveBridge.set>[0];
 type LiveSnapshot = Parameters<typeof LiveData.set>[0];
+type FeedInputs = [boolean, string | null, FeedBridge, LiveSnapshot];
+
+/** The longest ticks wait for the held trail's backfill. */
+export const HOLD_MS = 5_000;
 
 export interface LiveFeed {
 	setEnabled(on: boolean): void;
-	/** Subscribe and feed; returns the unsubscribe. Nothing is fed or called back before it. */
+	/** Subscribe and feed; returns the stop. Nothing is fed or called back before it. */
 	start(): () => void;
 }
 
 /**
- * Feeds `fly` from the stores while enabled: reset when the followed device differs
- * from the one fed, seed once per live-bridge batch with that device's fixes, tick
- * with its position on every LiveData change. Subscribes only in `start()`, so a
+ * Feeds `fly` from the stores while enabled. On start, on a device change and on
+ * being switched on again it asks /api/live-bridge for the followed device's
+ * fixes since the newest held one; then it seeds once per later live-bridge
+ * batch and ticks with the device's position on every LiveData change. The engine
+ * is reset when the followed device differs from the one it holds, or what it
+ * holds is older than LIVE_TRAIL_MAX_AGE_MS. Subscribes only in `start()`, so a
  * callback never fires during the page's own init (its state may not exist yet).
+ *
+ * While the request for a held trail runs, ticks and batches wait: a newer fix
+ * placed first would join the trail by a straight line and squeeze what the
+ * answer brings in front of it.
  */
 export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): LiveFeed {
 	const enabled = writable(opts.enabled ?? true);
 	const setEnabled = (on: boolean) => enabled.set(on);
 	if (!browser) return { setEnabled, start: () => () => {} };
 
-	let device: string | null = null;
-	let seededSeq = 0;
 	let prevFollow: string | null | undefined;
 	let prevSeq: number | undefined;
 	let prevLive: unknown;
 	let prevOn = false;
+	let inputsNow: FeedInputs;
+	let holding = false;
+	let request: AbortController | null = null;
+	let detach: (() => void) | null = null;
 
-	const inputs = derived([enabled, followDevice, liveBridge, LiveData], (v) => v);
-	const handle = ([on, follow, bridge, live]: [
-		boolean,
-		string | null,
-		FeedBridge,
-		LiveSnapshot
-	]) => {
-		const followChanged = follow !== prevFollow || on !== prevOn;
-		const seqChanged = bridge.seq !== prevSeq || followChanged;
-		const liveChanged = live !== prevLive || followChanged;
-		prevFollow = follow;
-		prevSeq = bridge.seq;
-		prevLive = live;
-		prevOn = on;
-		if (!on) return;
-		if (follow !== device) {
-			device = follow;
-			fly.reset();
-			seededSeq = 0;
-			opts.onDeviceChange?.(device);
-		}
-		if (seqChanged && device !== null && bridge.seq !== seededSeq) {
-			seededSeq = bridge.seq;
-			fly.seed(
-				bridge.positions.filter(
-					(p) => deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }) === device
-				)
+	const inputs = derived([enabled, followDevice, liveBridge, LiveData], (v) => v as FeedInputs);
+	const isOf = (ref: string) => (p: { serverId: string; deviceId: number }) =>
+		deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }) === ref;
+
+	function drop(): void {
+		request?.abort();
+		request = null;
+		holding = false;
+	}
+
+	function release(): void {
+		if (!holding) return;
+		holding = false;
+		handle(inputsNow);
+	}
+
+	async function backfill(ref: string): Promise<void> {
+		const ctl = (request = new AbortController());
+		const held = fly.newestT;
+		holding = held !== null;
+		const from = held === null ? '' : `&from=${Math.floor(held - OVERLAP_MS)}`;
+		const timer = setTimeout(release, HOLD_MS);
+		try {
+			const { positions } = await fetchBridge(
+				`?device=${encodeURIComponent(ref)}${from}`,
+				ctl.signal
 			);
+			if (ctl.signal.aborted) return;
+			const mine = positions.filter(isOf(ref));
+			fly.seed(mine);
+			seedTrail(mine);
+		} catch {
+			// The held trail stays; the socket and liveBackfill's recoveries go on.
+		} finally {
+			clearTimeout(timer);
+			if (request === ctl) release();
 		}
-		if (liveChanged && live && follow !== null) fly.tick(live.positions[follow]);
-	};
+	}
+
+	/** (Re)start on the followed device: reset if need be, attach, ask for the gap. */
+	function begin(follow: string | null, seq: number): void {
+		const held = fly.newestT;
+		if (follow !== fly.device || (held !== null && Date.now() - held > LIVE_TRAIL_MAX_AGE_MS)) {
+			fly.reset();
+			fly.device = follow;
+			opts.onDeviceChange?.(follow);
+		}
+		detach = fly.attach(opts.statsBody);
+		// A batch already published can be old, and would leave a hole before it.
+		prevSeq = seq;
+		prevLive = undefined;
+		if (follow !== null) void backfill(follow);
+	}
+
+	function handle(v: FeedInputs): void {
+		inputsNow = v;
+		const [on, follow, bridge, live] = v;
+		const restarted = follow !== prevFollow || on !== prevOn;
+		prevFollow = follow;
+		prevOn = on;
+		if (restarted) {
+			drop();
+			detach?.();
+			detach = null;
+			if (on) begin(follow, bridge.seq);
+		}
+		if (!on || holding || follow === null) return;
+		if (bridge.seq !== prevSeq) {
+			prevSeq = bridge.seq;
+			fly.seed(bridge.positions.filter(isOf(follow)));
+		}
+		if (live !== prevLive) {
+			prevLive = live;
+			if (live) fly.tick(live.positions[follow]);
+		}
+	}
+
 	return {
 		setEnabled,
-		start: () => inputs.subscribe(handle)
+		start() {
+			const unsubscribe = inputs.subscribe(handle);
+			return () => {
+				unsubscribe();
+				drop();
+				detach?.();
+				detach = null;
+				prevOn = false;
+				prevFollow = undefined;
+			};
+		}
 	};
 }

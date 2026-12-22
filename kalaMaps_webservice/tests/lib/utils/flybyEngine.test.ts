@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { futurePathData } from '$lib/stores/shared';
 import { cumulativeM, emptyState, NO_TRACK, type FlyByState } from '$lib/utils/flybyCorridor';
+import { placeFixes } from '$lib/utils/flybyEngine';
 import type { Corridor } from '$lib/components/stats/flyby';
 
 // The network build is the only thing stubbed: trimTrail, offAheadM and
@@ -332,7 +333,7 @@ describe('createFlyBy', () => {
 			expect(times.length).toBeLessThanOrEqual(1 + Math.ceil(45 / 10));
 		});
 
-		it('asks again with the fix that reaches MIN_CORRIDOR_KM, once', async () => {
+		it('asks again with the fix that reaches MIN_CORRIDOR_KM, then every 20 m', async () => {
 			buildFlyByState.mockResolvedValue({ ...emptyState(), error: NO_TRACK });
 			const fly = createFlyBy();
 			// A second apart: every retry below is inside the cooldown and REFRESH_M.
@@ -346,11 +347,15 @@ describe('createFlyBy', () => {
 			expect(buildFlyByState).toHaveBeenCalledTimes(1);
 			await at(3, 200);
 			expect(buildFlyByState).toHaveBeenCalledTimes(2);
-			// That one failed too: no attempt per fix after it.
+			// That one failed too: no attempt per fix, one per 20 m of travel.
 			await at(4, 210);
-			await at(5, 230);
-			await at(6, 260);
+			await at(5, 219);
 			expect(buildFlyByState).toHaveBeenCalledTimes(2);
+			await at(6, 220);
+			expect(buildFlyByState).toHaveBeenCalledTimes(3);
+			await at(7, 230);
+			await at(8, 240);
+			expect(buildFlyByState).toHaveBeenCalledTimes(4);
 		});
 
 		it('a parked car at 10 Hz does not ask for a corridor on every fix', async () => {
@@ -365,5 +370,104 @@ describe('createFlyBy', () => {
 			expect(buildFlyByState.mock.calls.length).toBeLessThanOrEqual(8);
 			expect(buildFlyByState.mock.calls.length).toBeGreaterThanOrEqual(2);
 		});
+	});
+});
+
+describe('a shared engine between two pages', () => {
+	const body = () => ({ accel: true });
+	beforeEach(() => {
+		buildFlyByState.mockReset();
+		buildFlyByState.mockResolvedValue(builtState());
+	});
+	afterEach(() => {
+		while (engines.length) engines.pop()!.destroy();
+		futurePathData.set([]);
+	});
+
+	async function withCorridor() {
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		await flush();
+		return fly;
+	}
+
+	it('the same statistics on return: the corridor stays and nothing is asked', async () => {
+		const fly = await withCorridor();
+		fly.attach()();
+		fly.attach();
+		expect(get(fly).corridor).not.toBeNull();
+		expect(buildFlyByState).toHaveBeenCalledTimes(1);
+	});
+
+	it('other statistics swap in later, the old corridor staying meanwhile', async () => {
+		const fly = await withCorridor();
+		const old = get(fly).corridor;
+		let finish: (s: FlyByState) => void = () => {};
+		buildFlyByState.mockReturnValueOnce(new Promise<FlyByState>((r) => (finish = r)));
+		fly.attach(body);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		expect(buildFlyByState.mock.calls[1][3]).toEqual({ accel: true });
+		expect(get(fly).corridor).toBe(old);
+		const next = builtState();
+		finish(next);
+		await flush();
+		expect(get(fly).corridor).toBe(next.corridor);
+	});
+
+	it('a build started for the page left behind is dropped', async () => {
+		let finishOld: (s: FlyByState) => void = () => {};
+		let finishNew: (s: FlyByState) => void = () => {};
+		buildFlyByState
+			.mockReturnValueOnce(new Promise<FlyByState>((r) => (finishOld = r)))
+			.mockReturnValueOnce(new Promise<FlyByState>((r) => (finishNew = r)));
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		fly.attach(body);
+		const fresh = builtState();
+		finishNew(fresh);
+		await flush();
+		finishOld(builtState());
+		await flush();
+		expect(get(fly).corridor).toBe(fresh.corridor);
+		expect(get(fly.status).building).toBe(false);
+	});
+
+	it('a build from before a reset is dropped', async () => {
+		let finish: (s: FlyByState) => void = () => {};
+		buildFlyByState.mockReturnValueOnce(new Promise<FlyByState>((r) => (finish = r)));
+		const fly = createFlyBy();
+		fly.tick(fix(8.0, 1000));
+		fly.reset();
+		finish(builtState());
+		await flush();
+		expect(get(fly).corridor).toBeNull();
+		expect(fly.resets).toBe(1);
+		expect(fly.newestT).toBeNull();
+	});
+
+	it('asks for nothing once detached, and a detach overtaken by an attach does nothing', async () => {
+		const fly = await withCorridor();
+		const off = fly.attach();
+		const on = fly.attach();
+		off();
+		// ~110 m north of the corridor: rebuilds while attached.
+		const stray = [{ path: [[8.0, 47], [8.002, 47.001]], speed_kmh: 50 }];
+		futurePathData.set(stray);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+		await flush();
+		on();
+		futurePathData.set([...stray]);
+		expect(buildFlyByState).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('placeFixes', () => {
+	it('appends a newer fix as a full sort would place it', () => {
+		const raw = (t: number, lon: number) => ({ lon, lat: 47, kmh: 0, t, v: null });
+		const held = placeFixes([], [raw(1, 8), raw(2, 8.001)]);
+		const one = placeFixes(held, [raw(3, 8.002)]);
+		expect(one).toEqual(placeFixes([], [raw(3, 8.002), raw(1, 8), raw(2, 8.001)]));
+		expect(one[0]).toBe(held[0]);
+		expect(held).toHaveLength(2);
 	});
 });

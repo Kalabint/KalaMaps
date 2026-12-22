@@ -1,3 +1,26 @@
+<script module lang="ts">
+	import type { Fix } from '$lib/utils/flybyCorridor';
+	import type { Ledger } from '$lib/utils/liveDelta';
+	import type { Fix as GrooveFix, GrooveResult } from '$lib/utils/liveGroove';
+
+	// The hour is the newest fix's UTC hour (km_h3_agg.hour_of_day is UTC), so a
+	// replayed drive is priced at its own hour, not at the wall clock's. One
+	// function for every visit: the engine rebuilds when the statistics change.
+	const deltaStats = (fix: Fix) => ({
+		accel: true,
+		hour: new Date(fix.t).getUTCHours(),
+		hour_fallback: true
+	});
+
+	/** The drive as this page had it when left; `resets` says which trail it belongs to. */
+	let kept: {
+		resets: number;
+		ledger: Ledger;
+		grooveFixes: GrooveFix[];
+		groove: GrooveResult | null;
+	} | null = null;
+</script>
+
 <script lang="ts">
 	// Prototype. A followed device on the move against all history on the road it
 	// is on: the stretch behind (this drive vs the usual), the stretch ahead along
@@ -20,8 +43,7 @@
 	import { linkedFollow } from '$lib/utils/urlState';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import { createFlyBy } from '$lib/utils/flybyEngine';
-	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
+	import { createLiveFeed, followedRow, followedName, sharedFlyBy } from '$lib/utils/liveFollow';
 	import {
 		anchorPrediction,
 		corridorEndKm,
@@ -59,7 +81,6 @@
 		MIN_PIECE_COVER,
 		type DriveState,
 		STOP_S,
-		type Ledger,
 		type Outlook
 	} from '$lib/utils/liveDelta';
 	import {
@@ -67,9 +88,7 @@
 		circDiff,
 		clockAt,
 		MIN_GROOVE_N,
-		type Anchor as GrooveAnchor,
-		type Fix as GrooveFix,
-		type GrooveResult
+		type Anchor as GrooveAnchor
 	} from '$lib/utils/liveGroove';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
@@ -126,20 +145,21 @@
 	});
 
 	// ── The live source: route analysis's fly-by, asked for acceleration and the hour ──
-	// The hour is the newest fix's UTC hour (km_h3_agg.hour_of_day is UTC), so a
-	// replayed drive is priced at its own hour, not at the wall clock's.
-	const fly = createFlyBy({
-		statsBody: (fix) => ({ accel: true, hour: new Date(fix.t).getUTCHours(), hour_fallback: true })
-	});
+	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
-	let ledger: Ledger = emptyLedger();
+	const resumed = kept?.resets === fly.resets ? kept : null;
+	let ledger: Ledger = resumed?.ledger ?? emptyLedger();
 	const feed = createLiveFeed(fly, {
+		statsBody: deltaStats,
 		onDeviceChange: () => {
 			ledger = emptyLedger();
 			resetGroove();
 		}
 	});
 
+	// Declared apart: with a module script, svelte-check moves a snippet that reads
+	// an undeclared `$:` name out of this script.
+	let liveLabel: string | null;
 	/** The followed device's row: the one whose own (server, id) is the follow. */
 	$: followed = followedRow(data.authorizedDevices, $followDevice);
 	$: liveLabel =
@@ -163,7 +183,8 @@
 		// One block: the departure search is bounded by the ledger's start, and the
 		// ledger moves on with the state found.
 		drive = driveState(trail, ledger.startT ?? -Infinity);
-		if ($fly.corridor && trail.length > 1)
+		// Only on this page's own statistics: a banked piece is not priced again.
+		if ($fly.corridor && $fly.accelEdges && trail.length > 1)
 			ledger = advanceLedger(ledger, cells, trail, drive, corridorEndKm($fly.corridor));
 	}
 	$: moving = drive.moving;
@@ -239,10 +260,10 @@
 	// ── Groove: the drive against this device's own clock times on the path ────
 	// The fly-by keeps TRAIL_KM of trail; the groove needs the drive from its start,
 	// so the fixes are kept here from the drive's start on. Asked again per new anchor.
-	let grooveFixes: GrooveFix[] = [];
-	let groove: GrooveResult | null = null;
+	let grooveFixes: GrooveFix[] = resumed?.grooveFixes ?? [];
+	let groove: GrooveResult | null = resumed?.groove ?? null;
 	let grooveErr: string | null = null;
-	let grooveStart: number | null = null;
+	let grooveStart: number | null = resumed?.ledger.startT ?? null;
 	// Request bookkeeping, read only inside functions so that it re-runs no $: block:
 	// one request at a time, the newest anchors asked for next.
 	let grooveCtl: AbortController | null = null;
@@ -512,8 +533,13 @@
 	});
 	onDestroy(() => {
 		stopFeed();
-		fly.destroy();
-		if (browser) setFuturePathHorizon(null);
+		grooveCtl?.abort();
+		grooveCtl = null;
+		grooveWant = null;
+		if (browser) {
+			kept = { resets: fly.resets, ledger, grooveFixes, groove };
+			setFuturePathHorizon(null);
+		}
 	});
 	$: if ($isMobile && $followDevice !== null) filtersOpen = false;
 </script>
