@@ -4,6 +4,7 @@ import { ViewportPriority } from '$lib/types/mapbox';
 import { updateURL } from '$lib/utils/viewStateUrl';
 import { cardCover, cardCoverTop, type Box } from '$lib/utils/cardPlacement';
 import type { Map } from '$lib/types/mapbox';
+import { viewStateStore } from '$lib/stores/viewState';
 
 vi.mock('$lib/stores/shared', () => ({
 	LiveData: { subscribe: vi.fn() },
@@ -131,7 +132,13 @@ describe('ViewportManager Priority System', () => {
 			viewportManager
 		);
 		const target = { latitude: 0, longitude: 0, speed: 0 };
-		const lastCenter = () => mockMap.jumpTo.mock.calls.at(-1)![0].center;
+		// A camera already on the aim gets no jumpTo, so read where the camera is.
+		let at = { lng: 0, lat: 0 };
+		mockMap.getCenter.mockImplementation(() => at);
+		mockMap.jumpTo.mockImplementation((o: { center: [number, number] }) => {
+			at = { lng: o.center[0], lat: o.center[1] };
+		});
+		const lastCenter = () => [at.lng, at.lat];
 		const frames = (n: number) => {
 			for (let i = 0; i < n; i++) {
 				frame(target);
@@ -157,7 +164,7 @@ describe('ViewportManager Priority System', () => {
 		expect(lastCenter()[1]).toBeCloseTo(0.05 * (1 - Math.exp(-0.25)), 6);
 		frames(60);
 		expect(lastCenter()[0]).toBeCloseTo(0, 9);
-		expect(lastCenter()[1]).toBeCloseTo(0.05, 6);
+		expect(lastCenter()[1]).toBeCloseTo(0.05, 5);
 
 		// off again: eases back
 		viewportManager.lookAhead(false);
@@ -334,8 +341,10 @@ class ScreenMap {
 	center = { lng: 0, lat: 0 };
 	flyTo = vi.fn();
 	stop = vi.fn();
-	jumpTo = vi.fn((o: { center: [number, number] }) => {
+	bearing = 0;
+	jumpTo = vi.fn((o: { center: [number, number]; bearing?: number }) => {
 		this.center = { lng: o.center[0], lat: o.center[1] };
+		this.bearing = o.bearing ?? this.bearing;
 	});
 	redraw = vi.fn();
 	on = vi.fn();
@@ -344,7 +353,7 @@ class ScreenMap {
 	getZoom = () => 10;
 	pitch = 0;
 	getPitch = () => this.pitch;
-	getBearing = () => 0;
+	getBearing = () => this.bearing;
 	scrollZoom = { isActive: () => false };
 	getCanvas = () => ({
 		clientWidth: this.width,
@@ -509,6 +518,77 @@ describe('ViewportManager and a panel over the map', () => {
 		expect(map.center.lng).toBeCloseTo(-0.055, 9);
 	});
 
+	describe('and a camera that is already there', () => {
+		/** Ground length of one screen pixel at the fake's zoom 10, in degrees. */
+		const PX = 360 / (512 * 2 ** 10);
+		let at: { latitude: number; longitude: number; speed: number };
+		const drive = (view: object) =>
+			(vm as unknown as { driveFollow: (v: object) => void }).driveFollow(view);
+
+		beforeEach(() => {
+			panelRight = 0;
+			at = { latitude: 0, longitude: 0.01, speed: 0 };
+			vm.beginFollow(() => at);
+			frames(15);
+			vi.clearAllMocks();
+		});
+
+		it('a standing target makes no jumpTo, redraw, store or URL write', () => {
+			expect(map.center.lng).toBeCloseTo(at.longitude, 9);
+			frames(30);
+			expect(map.jumpTo).not.toHaveBeenCalled();
+			expect(map.redraw).not.toHaveBeenCalled();
+			expect(viewStateStore.set).not.toHaveBeenCalled();
+			expect(updateURL).not.toHaveBeenCalled();
+		});
+
+		it('a target creeping less than the tolerance per frame is still followed', () => {
+			for (let i = 0; i < 1000; i++) {
+				at = { ...at, longitude: at.longitude + 0.001 * PX };
+				frames(1);
+				expect(Math.abs(at.longitude - map.center.lng)).toBeLessThan(0.02 * PX);
+			}
+			expect(map.jumpTo.mock.calls.length).toBeGreaterThan(0);
+			expect(map.jumpTo.mock.calls.length).toBeLessThan(1000);
+		});
+
+		it('a moving target drives every frame', () => {
+			for (let i = 0; i < 10; i++) {
+				at = { ...at, longitude: at.longitude + PX };
+				frames(1);
+			}
+			expect(map.jumpTo).toHaveBeenCalledTimes(10);
+			expect(map.redraw).toHaveBeenCalledTimes(10);
+		});
+
+		it('the bearing alone drives, the shortest way round', () => {
+			const view = { longitude: map.center.lng, latitude: map.center.lat };
+			drive({ ...view, bearing: 1 });
+			expect(map.jumpTo).toHaveBeenCalledTimes(1);
+			map.bearing = -180;
+			drive({ ...view, bearing: 180 });
+			expect(map.jumpTo).toHaveBeenCalledTimes(1);
+		});
+
+		it('a camera moved by something else is put back', () => {
+			map.center = { lng: map.center.lng + 5 * PX, lat: 0 };
+			frames(1);
+			expect(map.jumpTo).toHaveBeenCalledTimes(1);
+			expect(map.center.lng).toBeCloseTo(at.longitude, 9);
+		});
+
+		// goTo writes its destination to the store before the camera gets there.
+		it('a store left on another view is written without moving the camera', () => {
+			store.value = { ...store.value, longitude: 1, latitude: 1 };
+			frames(1);
+			expect(map.jumpTo).not.toHaveBeenCalled();
+			expect(map.redraw).not.toHaveBeenCalled();
+			expect(store.value.longitude).toBeCloseTo(at.longitude, 9);
+			expect(store.value.latitude).toBeCloseTo(0, 9);
+			expect(updateURL).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('and a card over its bottom', () => {
 		let card: Box | null;
 		/** The target's y in canvas px under the current camera. */
@@ -532,7 +612,7 @@ describe('ViewportManager and a panel over the map', () => {
 			map.pitch = 60;
 			vm.lookAhead(true);
 			frames(60);
-			expect(targetY()).toBeCloseTo(400, 3);
+			expect(targetY()).toBeCloseTo(400, 2);
 		});
 
 		it('open on a narrow map: the middle of the height above it', () => {
