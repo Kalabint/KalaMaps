@@ -35,8 +35,10 @@ const SNAP_VIEWPORTS = 1.5;
 // The held follow x is re-aimed once it is closer than this to the covering panel
 // or to a side of the canvas.
 const FOLLOW_X_MARGIN_PX = 60;
-// Time constant (s) of the eased change when setFollowFocus moves the target's
-// screen height.
+// Screen height of a looking-ahead follow target on a tilted map, from the top of
+// the canvas: the top two thirds show where it is heading.
+const LOOK_AHEAD_Y = 2 / 3;
+// Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
 
 enum ViewportState {
@@ -107,8 +109,8 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
-	private focusY = 0.5; // target's screen height while following, fraction of the canvas from the top
-	private focusYNow = 0.5; // applied value, eased toward focusY
+	private aheadRequested = false; // see lookAhead
+	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
 	// The target's x while following, in window px: a panel floating in or out, or
 	// resizing the map container, does not move it. See followX.
 	private holdX = 0; // wanted
@@ -205,10 +207,10 @@ export class ViewportManager {
 		this.followRaf = requestAnimationFrame(this.followTick);
 	}
 
-	/** Screen height, as a fraction of the canvas from the top, where the follow target sits
-	 *  while the map is pitched past TILT_ROTATION_THRESHOLD; 0.5 below it. */
-	public setFollowFocus(y: number): void {
-		this.focusY = y;
+	/** Ask for the follow target below the middle (LOOK_AHEAD_Y) while the map is
+	 *  pitched past TILT_ROTATION_THRESHOLD. Off, or on a flatter map, it is centred. */
+	public lookAhead(on: boolean): void {
+		this.aheadRequested = on;
 	}
 
 	/** End the follow session: stop the loop, drop buffers, release transitions. */
@@ -349,7 +351,7 @@ export class ViewportManager {
 
 		// Engage/resume: ease onto the target — unless it is off-leash, in which case
 		// snap (recenter stays closed and the tight follow below lands on it directly).
-		const focus = pitch > TILT_ROTATION_THRESHOLD ? this.focusY : 0.5;
+		const focus = this.aheadRequested && pitch > TILT_ROTATION_THRESHOLD ? LOOK_AHEAD_Y : 0.5;
 		const ease = 1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S);
 		this.focusYNow = resuming ? focus : this.focusYNow + (focus - this.focusYNow) * ease;
 		const x = this.followX(resuming, ease);

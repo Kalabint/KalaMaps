@@ -1,3 +1,11 @@
+<script module lang="ts">
+	/** Canvas px, from its left edge at window x `canvasLeft`, under the desktop column
+	 *  `el` while it floats over the map (`floating`: a panel is open, not a phone). */
+	export function sidebarCover(el: Element | undefined, floating: boolean, canvasLeft: number) {
+		return floating && el ? el.getBoundingClientRect().right - canvasLeft : 0;
+	}
+</script>
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import BottomDock from '$lib/components/BottomDock.svelte';

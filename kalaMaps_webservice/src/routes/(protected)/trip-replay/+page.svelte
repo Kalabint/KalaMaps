@@ -9,7 +9,7 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import MapShell from '$lib/components/map/MapShell.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import SidebarLayout, { sidebarCover } from '$lib/components/SidebarLayout.svelte';
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
@@ -698,7 +698,7 @@
 		viewportManager?.endFollow();
 	}
 
-	$: viewportManager?.setFollowFocus(playing ? 2 / 3 : 0.5);
+	$: viewportManager?.lookAhead(playing);
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
 	$: currentPos = interpPos ?? positions[currentIndex] ?? null;
@@ -880,9 +880,7 @@
 			onFollowDisengage: () => (followMode = false)
 		});
 		viewportManager.coveredLeft = (canvasLeft) =>
-			panelOpen && !$isMobile && sidebarEl
-				? sidebarEl.getBoundingClientRect().right - canvasLeft
-				: 0;
+			sidebarCover(sidebarEl, panelOpen && !$isMobile, canvasLeft);
 
 		m.on('load', () => setTimeout(() => m.resize(), 100));
 

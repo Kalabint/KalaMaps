@@ -94,7 +94,7 @@
 	import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
-	import SidebarLayout from '$lib/components/SidebarLayout.svelte';
+	import SidebarLayout, { sidebarCover } from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
@@ -813,9 +813,8 @@
 		// Desktop: the open sidebar column floats over the left of the map.
 		if (viewportManager) {
 			viewportManager.coveredLeft = (canvasLeft) =>
-				panelOpen && !isMobileView && sidebarEl
-					? sidebarEl.getBoundingClientRect().right - canvasLeft
-					: 0;
+				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
+			viewportManager.lookAhead(true);
 		}
 		viewport = viewportManager;
 		// The address search joins the navigation control in the top-right group. A
