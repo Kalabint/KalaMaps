@@ -2,8 +2,9 @@ import { get, writable, type Readable } from 'svelte/store';
 import { followDevice } from './shared';
 
 /**
- * Whether the device card is open, kept outside the component so it survives
- * /map being mounted again. The card opens only through show(), called by the
+ * Whether the device card is open, kept outside the component: the layout closes
+ * it on every change of page (a change of the query alone is the same page), and
+ * the follow stays. The card opens only through show(), called by the
  * two user selections (a live marker, a device row) right after they set the
  * follow; a click on the followed device whose card is closed shows it again
  * (see clickAction). Any change of the follow, whoever makes it (a click, a page's own
