@@ -22,7 +22,7 @@
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { createFlyBy } from '$lib/utils/flybyEngine';
 	import { createLiveFeed, followedRow, followedName } from '$lib/utils/liveFollow';
-	import { corridorEndKm, mergeByTime } from '$lib/utils/flybyCorridor';
+	import { anchorPrediction, corridorEndKm, mergeByTime } from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
 	import {
 		drivenLineLayers,
@@ -394,10 +394,14 @@
 	// end marker and the arrival read, in predict-path's speeds from the build.
 	// $futurePathData is refetched every MIN_MOVE_M (future_path.js) and the
 	// corridor every REFRESH_M, so the map's prediction layer would draw a
-	// different path beside these.
+	// different path beside these. It is cut at the newest fix by projection over
+	// the whole predicted half, not by km: the geometry is older than the fix.
 	$: aheadSegments =
-		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? segmentsBetween($fly.coords, $fly.cumM, $fly.predictedKmh, $fly.positionKm, endKm)
+		moving && lastFix && $fly.corridor && $fly.predictionFromKm !== null
+			? anchorPrediction(
+					segmentsBetween($fly.coords, $fly.cumM, $fly.predictedKmh, $fly.predictionFromKm, endKm),
+					[lastFix.lon, lastFix.lat]
+				)
 			: [];
 	$: endPoint =
 		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;

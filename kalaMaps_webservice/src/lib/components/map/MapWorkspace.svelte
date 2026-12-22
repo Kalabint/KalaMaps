@@ -175,6 +175,7 @@
 	import { processData } from '$lib/utils/live/dataProcessing';
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import { anchorPrediction } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
@@ -599,6 +600,18 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
+	// The prediction is asked for again only every 50 m (future_path.js); in
+	// between it is drawn from the followed car's newest fix, not from behind it.
+	let drawnPrediction = $derived.by(() => {
+		const segments = $futurePathData.map((seg, i) => ({
+			idx: i,
+			path: seg.path,
+			speed: seg.speed_kmh
+		}));
+		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
+		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
+		return anchorPrediction(segments, [p.longitude, p.latitude]);
+	});
 	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
 	// updateState whether or not it is visible, so a hidden cloud still loaded.
 	let allLayers = $derived([
@@ -614,12 +627,7 @@
 				]),
 		...toolLayers,
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction
-			? predictionLayers(
-					'future-path',
-					$futurePathData.map((seg, i) => ({ idx: i, path: seg.path, speed: seg.speed_kmh }))
-				)
-			: []),
+		...(g.prediction ? predictionLayers('future-path', drawnPrediction) : []),
 		...(g.pointRoute && drawnPointRoute.length > 1
 			? trackLineLayers({
 					idPrefix: 'point-route',
