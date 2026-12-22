@@ -57,3 +57,16 @@ export function cardCover(map: Box, card: Box | null | undefined): number {
 	const low = card.top + card.bottom > map.top + map.bottom;
 	return wide && low ? Math.max(0, Math.round(map.bottom - card.top)) : 0;
 }
+
+/**
+ * How far down from the map's top edge a floating card covers it: to the card's
+ * bottom, while the card spans more than half the map's width (a phone) and its
+ * middle lies in the upper half. Zero otherwise: a card in a corner of a wide map
+ * leaves the middle in view.
+ */
+export function cardCoverTop(map: Box, card: Box | null | undefined): number {
+	if (!card) return 0;
+	const wide = card.right - card.left > (map.right - map.left) / 2;
+	const high = card.top + card.bottom < map.top + map.bottom;
+	return wide && high ? Math.max(0, Math.round(card.bottom - map.top)) : 0;
+}

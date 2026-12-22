@@ -38,6 +38,9 @@ const FOLLOW_MARGIN_PX = 60;
 // Screen height of a looking-ahead follow target on a tilted map, from the top of
 // the canvas: the top two thirds show where it is heading.
 const LOOK_AHEAD_Y = 2 / 3;
+// With a card over the top of the canvas the target sits this far down the free
+// area, flat or tilted: the card must not hide it, and the road ahead stays in view.
+const UNDER_TOP_CARD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
 
@@ -49,13 +52,14 @@ function holdIn(held: number, free: number, at: number, stale: boolean): number 
 }
 
 /** The canvas's left edge in window x, its size, and how much of its width (from the
- *  left) and height (from the bottom) is covered. */
+ *  left) and height (from the bottom and from the top) is covered. */
 interface FreeArea {
 	left: number;
 	width: number;
 	covered: number;
 	height: number;
 	under: number;
+	above: number;
 }
 
 enum ViewportState {
@@ -130,6 +134,7 @@ export class ViewportManager {
 	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
 	private holdY = 0.5; // wanted, see followY
 	private holdFocus = 0.5; // the focus holdY was chosen for
+	private holdTop = 0; // the covered top holdY was chosen for
 	// The target's x while following, in window px: a panel floating in or out, or
 	// resizing the map container, does not move it. See followX.
 	private holdX = 0; // wanted
@@ -426,17 +431,24 @@ export class ViewportManager {
 
 	/**
 	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
-	 * `focus` changes, it is that fraction of the canvas above its covered bottom; after
-	 * that it is held. It moves there again, eased, when the held height is under the
-	 * cover or within FOLLOW_MARGIN_PX of it.
+	 * `focus` or the covered top changes, it is that fraction of the canvas between its
+	 * covered top and bottom; after that it is held. It moves there again, eased, when
+	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it. A covered top
+	 * puts the target at UNDER_TOP_CARD_Y of that height, whatever `focus` is.
 	 */
 	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
 		const { height, under } = area;
-		const free = under < height ? height - under : height;
+		const bottom = under < height ? under : 0;
+		// Covers that overlap, or leave little room, fall back to the bottom one alone.
+		const top =
+			area.above > 0 && height - bottom - area.above >= 2 * FOLLOW_MARGIN_PX ? area.above : 0;
+		const free = height - bottom - top;
+		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
 		if (free > 0) {
-			const stale = resuming || focus !== this.holdFocus;
-			this.holdY = holdIn(this.holdY * height, free, focus, stale) / height;
-			this.holdFocus = focus;
+			const stale = resuming || at !== this.holdFocus || top !== this.holdTop;
+			this.holdY = (top + holdIn(this.holdY * height - top, free, at, stale)) / height;
+			this.holdFocus = at;
+			this.holdTop = top;
 		}
 		this.focusYNow = resuming ? this.holdY : this.focusYNow + (this.holdY - this.focusYNow) * ease;
 	}
@@ -539,8 +551,10 @@ export class ViewportManager {
 		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
 	): void {
 		const pad = opts.padding ?? 60;
+		const room = this.freeArea();
+		if (room.above + 2 * pad >= room.height) room.above = 0;
 		const cam = this.map.cameraForBounds(bounds, {
-			padding: { top: pad, bottom: pad, right: pad, left: pad + this.freeArea().covered },
+			padding: { top: pad + room.above, bottom: pad, right: pad, left: pad + room.covered },
 			...(opts.maxZoom !== undefined ? { maxZoom: opts.maxZoom } : {})
 		});
 		if (!cam || !cam.center) return;
@@ -576,6 +590,13 @@ export class ViewportManager {
 	 */
 	public coveredBottom: (canvas: DOMRect) => number = () => 0;
 
+	/**
+	 * Pixels of the canvas, from its top edge down, under a card that floats over the
+	 * map; `canvas` is its box in window px. Read like `coveredBottom`. Zero for a
+	 * page with no such card.
+	 */
+	public coveredTop: (canvas: DOMRect) => number = () => 0;
+
 	private freeArea(): FreeArea {
 		const canvas = this.map.getCanvas();
 		const box = canvas.getBoundingClientRect();
@@ -584,7 +605,8 @@ export class ViewportManager {
 			width: canvas.clientWidth,
 			covered: this.coveredLeft(box.left),
 			height: canvas.clientHeight,
-			under: this.coveredBottom(box)
+			under: this.coveredBottom(box),
+			above: Math.max(0, this.coveredTop(box))
 		};
 	}
 
