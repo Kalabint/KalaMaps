@@ -104,7 +104,7 @@
 <style>
 	.rail {
 		flex: 0 0 auto;
-		border-bottom: 1px solid #374151;
+		border-bottom: 1px solid var(--km-divider);
 	}
 	.rail.mini {
 		padding: 8px 6px;
@@ -120,6 +120,6 @@
 		height: 8px;
 		padding: 0;
 		border-radius: 50%;
-		background: var(--km-danger, #ff6b6b);
+		background: var(--km-danger);
 	}
 </style>

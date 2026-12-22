@@ -113,8 +113,8 @@
 
 <style>
 	.bottom-menu {
-		background-color: #1e1e1e;
-		border-top: 1px solid #333;
+		background-color: var(--km-surface-sunk);
+		border-top: 1px solid var(--km-divider-soft);
 		z-index: 100;
 		height: 56px;
 		display: flex;
@@ -170,12 +170,12 @@
 		border: none;
 		cursor: pointer;
 		padding: 0;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-family: inherit;
 	}
 
 	.menu-item.active {
-		color: #ffffff;
+		color: var(--km-text-strong);
 		font-weight: 500;
 	}
 
@@ -196,9 +196,9 @@
 		right: 16px;
 		/* The app's default menu width (app.css); a long username may still grow it. */
 		min-width: var(--km-menu-width);
-		background-color: #2a2a2a;
+		background-color: var(--km-surface);
 		border-radius: 4px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		box-shadow: 0 2px 10px var(--km-shadow-20);
 		overflow: hidden;
 		z-index: 1000;
 	}
@@ -207,18 +207,18 @@
 		display: flex;
 		flex-direction: column;
 		padding: 10px 24px 8px;
-		border-bottom: 1px solid #444;
+		border-bottom: 1px solid var(--km-border);
 		cursor: default;
 	}
 
 	.account-name {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 		white-space: nowrap;
 	}
 
 	.account-username {
-		color: #999;
+		color: var(--km-text-dim);
 		font-size: 12px;
 		white-space: nowrap;
 	}
@@ -230,18 +230,18 @@
 
 	.account-menu-item {
 		padding: 12px 24px;
-		color: #fff;
+		color: var(--km-text-strong);
 		cursor: pointer;
 		white-space: nowrap;
 		transition: background-color 0.2s;
 	}
 
 	.account-menu-item:hover {
-		background-color: rgba(255, 255, 255, 0.1);
+		background-color: var(--km-tint-10);
 	}
 
 	.account-menu-item.logout {
-		color: #ff6b6b;
-		border-top: 1px solid #444;
+		color: var(--km-danger);
+		border-top: 1px solid var(--km-border);
 	}
 </style>

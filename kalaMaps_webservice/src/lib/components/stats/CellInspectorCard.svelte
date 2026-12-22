@@ -72,6 +72,7 @@
 			{/each}
 			{#each petals as p (p.startAngle)}
 				{#if p.radius > 0}
+					<!-- theme-lint: data colour (edge between the speed-coloured petals) -->
 					<path
 						d={petalPath(
 							C,
@@ -112,11 +113,11 @@
 	.cell-card {
 		pointer-events: auto;
 		width: 200px;
-		background: rgba(20, 20, 20, 0.88);
+		background: var(--km-glass);
 		backdrop-filter: blur(6px);
 		border-radius: 10px;
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-		color: #eee;
+		box-shadow: 0 4px 16px var(--km-shadow-40);
+		color: var(--km-text);
 		padding: 8px 10px 10px;
 		font-size: 12px;
 	}
@@ -134,16 +135,16 @@
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: #9cf;
+		color: var(--km-blue-ice);
 	}
 	.pinned .card-title {
-		color: #fc6;
+		color: var(--km-warn-gold);
 	}
 	.cell-id {
 		margin-left: auto;
 		font-family: monospace;
 		font-size: 10px;
-		color: #888;
+		color: var(--km-text-faint);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		max-width: 90px;
@@ -152,13 +153,13 @@
 	.close-btn {
 		background: none;
 		border: none;
-		color: #aaa;
+		color: var(--km-text-5);
 		cursor: pointer;
 		padding: 0;
 		line-height: 0;
 	}
 	.close-btn:hover {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.close-btn .material-icons {
 		font-size: 16px;
@@ -169,7 +170,7 @@
 		gap: 2px 8px;
 	}
 	.k {
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.v {
 		text-align: right;
@@ -181,18 +182,18 @@
 	}
 	.ring {
 		fill: none;
-		stroke: rgba(255, 255, 255, 0.12);
+		stroke: var(--km-tint-10);
 		stroke-width: 1;
 	}
 	.north {
-		fill: #999;
+		fill: var(--km-text-dim);
 		font-size: 8px;
 		text-anchor: middle;
 	}
 	.rose-note {
 		margin-top: 8px;
 		text-align: center;
-		color: #888;
+		color: var(--km-text-faint);
 		font-style: italic;
 	}
 	.rose-legend {
@@ -201,7 +202,7 @@
 		align-items: center;
 		margin-top: 4px;
 		font-size: 10px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.swatch-row {
 		display: inline-flex;

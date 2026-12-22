@@ -672,10 +672,11 @@
 		</div>
 		<div class="legend">
 			<span class="legend-item"
-				><span class="material-icons" style="color:#3fb56a">toggle_on</span>On · up to date</span
+				><span class="material-icons" style="color:var(--km-ok-mid)">toggle_on</span>On · up to date</span
 			>
 			<span class="legend-item"
-				><span class="material-icons" style="color:#e0922f">toggle_on</span>On · catching up</span
+				><span class="material-icons" style="color:var(--km-warn-dot)">toggle_on</span>On · catching
+				up</span
 			>
 			<span class="legend-item"><span class="material-icons">toggle_off</span>Off</span>
 			<span class="legend-item"
@@ -862,13 +863,13 @@
 		padding: 0.1rem 0.5rem;
 		font-size: 11px;
 		background: transparent;
-		border: 1px solid rgba(255, 107, 107, 0.4);
+		border: 1px solid var(--km-danger-line);
 		border-radius: 4px;
-		color: #e08a8a;
+		color: var(--km-danger-soft);
 		cursor: pointer;
 	}
 	.dev-delete:hover:not(:disabled) {
-		background: rgba(255, 107, 107, 0.12);
+		background: var(--km-danger-wash);
 		color: var(--km-danger);
 	}
 	.dev-delete:disabled {
@@ -928,7 +929,7 @@
 		color: var(--km-text-dim);
 	}
 	.del-state.removing {
-		color: #e0922f;
+		color: var(--km-warn-dot);
 	}
 	.undo-del {
 		margin-left: auto;
@@ -1019,7 +1020,7 @@
 	}
 	.seg-btn.active {
 		background: var(--km-cta);
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 	.seg-btn.off.active {
 		background: var(--km-border-strong);
@@ -1035,12 +1036,12 @@
 	   Off (not opted in) keeps the default grey toggle. A lagging aggregate isn't a
 	   defect — just a freshness glance. */
 	.toggle.behind input:checked + .track {
-		background: #e0922f;
-		border-color: #e0922f;
+		background: var(--km-warn-dot);
+		border-color: var(--km-warn-dot);
 	}
 	.toggle.fresh input:checked + .track {
-		background: #3fb56a;
-		border-color: #3fb56a;
+		background: var(--km-ok-mid);
+		border-color: var(--km-ok-mid);
 	}
 
 	@media (max-width: 1023px) {

@@ -300,10 +300,10 @@
 	.steps li.now .n {
 		background: var(--km-accent);
 		border-color: transparent;
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 	.steps li.done .n {
-		background: rgba(76, 175, 80, 0.3);
+		background: var(--km-wash-green-30);
 		border-color: transparent;
 	}
 	form {

@@ -578,7 +578,7 @@
 	.onboard {
 		margin-top: 0.5rem;
 		padding-top: 0.5rem;
-		border-top: 1px solid rgba(128, 128, 128, 0.25);
+		border-top: 1px solid var(--km-grey-25);
 	}
 	.h3-optin {
 		display: flex;
@@ -611,7 +611,7 @@
 
 	/* ===== The connection table ===== */
 	.conns tr.err {
-		background: rgba(255, 107, 107, 0.05);
+		background: var(--km-wash-red-05);
 	}
 	.ident {
 		display: flex;
@@ -637,24 +637,24 @@
 		height: 9px;
 		border-radius: 50%;
 		flex: 0 0 auto;
-		background: #888;
+		background: var(--km-text-faint);
 	}
 	.dot.ok {
-		background: #3fb56a;
+		background: var(--km-ok-mid);
 	}
 	.dot.warn {
-		background: #e0922f;
+		background: var(--km-warn-dot);
 	}
 	.dot.err {
-		background: #e05555;
+		background: var(--km-danger-dot);
 	}
 	.dot.off {
-		background: #888;
+		background: var(--km-text-faint);
 		opacity: 0.5;
 	}
 	.dot.none {
 		background: transparent;
-		border: 1px solid rgba(128, 128, 128, 0.4);
+		border: 1px solid var(--km-grey-40);
 	}
 	.uses {
 		display: flex;
@@ -681,12 +681,12 @@
 		background: var(--km-surface-raised);
 	}
 	.tag.on {
-		color: #7ed492;
-		background: rgba(76, 196, 106, 0.14);
+		color: var(--km-ok-text);
+		background: var(--km-wash-leaf-14);
 	}
 	.tag.key {
-		color: #9ec3f0;
-		background: rgba(59, 130, 246, 0.14);
+		color: var(--km-blue-pale);
+		background: var(--km-wash-blue-15);
 	}
 	.status {
 		font-size: 12.5px;
@@ -696,7 +696,7 @@
 		color: var(--km-danger);
 	}
 	.status.warn {
-		color: #e3b341;
+		color: var(--km-warn-text);
 	}
 	.remedy {
 		margin-top: 6px;

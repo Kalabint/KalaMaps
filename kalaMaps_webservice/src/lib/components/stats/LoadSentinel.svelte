@@ -38,14 +38,14 @@
 
 <style>
 	.err {
-		color: #f87171;
+		color: var(--km-danger-text);
 		font-size: 12px;
 	}
 	.spinner {
 		width: 14px;
 		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-primary);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -61,10 +61,10 @@
 		min-height: 20px;
 	}
 	.more {
-		background: #232323;
-		border: 1px solid #3a3a3a;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 8px;
-		color: #ccc;
+		color: var(--km-text-3);
 		padding: 6px 12px;
 		font: inherit;
 		font-size: 13px;

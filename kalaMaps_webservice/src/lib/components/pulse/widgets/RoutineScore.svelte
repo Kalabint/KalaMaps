@@ -62,7 +62,7 @@
 		position: relative;
 		height: 16px;
 		margin-top: 10px;
-		background: #2a2a2a;
+		background: var(--km-surface);
 	}
 	.bullet i {
 		position: absolute;
@@ -70,24 +70,24 @@
 		bottom: 0;
 	}
 	.band {
-		background: #444;
+		background: var(--km-surface-strong);
 	}
 	.med {
 		width: 2px;
 		margin-left: -1px;
-		background: #9e9e9e;
+		background: var(--km-text-muted);
 	}
 	.now {
 		top: 5px !important;
 		bottom: 5px !important;
 		left: 0;
-		background: #3b82f6;
+		background: var(--km-primary);
 	}
 	.ends {
 		display: flex;
 		justify-content: space-between;
 		margin-top: 3px;
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 10px;
 		font-variant-numeric: tabular-nums;
 	}

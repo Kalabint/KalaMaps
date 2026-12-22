@@ -271,11 +271,11 @@
 		max-height: 100%;
 		display: flex;
 		flex-direction: column;
-		background: #1e1e1e;
-		color: #eee;
-		border: 1px solid #374151;
+		background: var(--km-surface-sunk);
+		color: var(--km-text);
+		border: 1px solid var(--km-divider);
 		border-radius: 8px;
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+		box-shadow: 0 4px 16px var(--km-shadow-50);
 		overflow: hidden;
 	}
 	.dc-head {
@@ -283,8 +283,8 @@
 		align-items: center;
 		gap: 8px;
 		padding: 6px 6px 6px 12px;
-		background: #2a2a2a;
-		border-bottom: 1px solid #374151;
+		background: var(--km-surface);
+		border-bottom: 1px solid var(--km-divider);
 		cursor: grab;
 		touch-action: none;
 		user-select: none;
@@ -311,14 +311,14 @@
 		border: 0;
 		border-radius: 6px;
 		background: transparent;
-		color: #bbb;
+		color: var(--km-text-4);
 		cursor: pointer;
 		text-decoration: none;
 	}
 	.dc-close:hover,
 	.dc-foot a:hover {
-		background: rgba(255, 255, 255, 0.08);
-		color: #fff;
+		background: var(--km-tint-10);
+		color: var(--km-text-strong);
 	}
 	.dc-close .material-icons,
 	.dc-foot .material-icons {
@@ -343,7 +343,7 @@
 	th {
 		width: 38%;
 		font-weight: 400;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	td {
 		overflow-wrap: anywhere;
@@ -352,12 +352,12 @@
 		margin: 0;
 		padding: 8px 12px;
 		font-size: 13px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.dc-foot {
 		display: flex;
 		gap: 2px;
 		padding: 4px 6px;
-		border-top: 1px solid #374151;
+		border-top: 1px solid var(--km-divider);
 	}
 </style>

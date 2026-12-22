@@ -92,7 +92,7 @@
 		display: contents;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 	.day {
@@ -101,7 +101,7 @@
 		gap: 8px;
 		margin: 12px 0 4px;
 		padding-bottom: 4px;
-		border-bottom: 1px solid #333;
+		border-bottom: 1px solid var(--km-divider-soft);
 		font-size: 13px;
 		font-weight: 600;
 		/* Clicks and slides mark rows (slideMark); they must not select the text. */
@@ -112,7 +112,7 @@
 		cursor: pointer;
 	}
 	.day.pick:hover {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.row {
 		display: grid;
@@ -125,7 +125,7 @@
 		background: none;
 		border: none;
 		border-radius: 0;
-		color: #ddd;
+		color: var(--km-text-2);
 		font: inherit;
 		font-size: 13px;
 		text-align: left;
@@ -139,26 +139,26 @@
 	}
 	.row:hover,
 	.row.open {
-		background: #2b2b2b;
+		background: var(--km-surface);
 	}
 	.row.marked {
-		background: #1f3a2c;
-		box-shadow: inset 3px 0 #22c55e;
+		background: var(--km-surface-marked);
+		box-shadow: inset 3px 0 var(--km-series-green);
 	}
 	.row.open {
-		box-shadow: inset 3px 0 #3b82f6;
+		box-shadow: inset 3px 0 var(--km-primary);
 	}
 	.when {
 		white-space: nowrap;
 	}
 	.km {
 		font-weight: 600;
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.tag {
 		white-space: nowrap;
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	/* The list's own width, not the screen's: Replay's side panel is a phone's width. */
 	@container (max-width: 560px) {

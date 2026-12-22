@@ -34,7 +34,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		color: #ddd;
+		color: var(--km-text-2);
 		font-size: 12px;
 	}
 	.fld {
@@ -44,30 +44,30 @@
 	}
 	.fld > span {
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.fld strong {
-		color: #eee;
+		color: var(--km-text);
 	}
 	.fld input[type='range'] {
-		accent-color: #4a90e2;
+		accent-color: var(--km-accent);
 		cursor: pointer;
 	}
 	.hint {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.status-row {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.spinner {
 		display: inline-block;
 		width: 12px;
 		height: 12px;
-		border: 2px solid #555;
-		border-top-color: #4a90e2;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -79,12 +79,12 @@
 	.status-ok {
 		display: flex;
 		gap: 10px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.muted {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.status-error {
-		color: #f87171;
+		color: var(--km-danger-text);
 	}
 </style>

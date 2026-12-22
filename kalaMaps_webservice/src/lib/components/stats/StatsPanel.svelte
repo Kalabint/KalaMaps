@@ -22,7 +22,7 @@
 		flex: 1 1 0;
 		min-height: 220px;
 		height: auto;
-		border-top: 2px solid #525252;
+		border-top: 2px solid var(--km-border-field);
 		background: transparent;
 		box-shadow: none;
 	}

@@ -229,13 +229,10 @@ export function buildCorridor(
  * inline this same loop.
  *
  * Row 0 of the grid is 0 km/h and row 0 of the image is the top, so the rows are
- * emitted upside down. Empty columns take the panel background, not a colour, so
+ * emitted upside down. Empty columns stay transparent, so the panel shows through and
  * a corridor with no history stays a hole.
  */
-export function bakeStrip(
-	grid: Grid,
-	background: [number, number, number] = [30, 30, 30]
-): HTMLCanvasElement {
+export function bakeStrip(grid: Grid): HTMLCanvasElement {
 	const { values, nCols, nRows } = grid;
 	const canvas = document.createElement('canvas');
 	canvas.width = nCols;
@@ -253,12 +250,8 @@ export function bakeStrip(
 				img.data[o] = cr;
 				img.data[o + 1] = cg;
 				img.data[o + 2] = cb;
-			} else {
-				img.data[o] = background[0];
-				img.data[o + 1] = background[1];
-				img.data[o + 2] = background[2];
+				img.data[o + 3] = 255;
 			}
-			img.data[o + 3] = 255;
 		}
 	}
 	ctx.putImageData(img, 0, 0);

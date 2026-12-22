@@ -95,12 +95,12 @@
 		gap: 1px;
 		height: 16px;
 		margin-top: 3px;
-		border-bottom: 1px solid #444;
+		border-bottom: 1px solid var(--km-border);
 	}
 	.spark i {
 		flex: 1;
 		min-width: 1px;
-		background: #3b82f6;
+		background: var(--km-primary);
 	}
 	.squares {
 		display: flex;
@@ -112,14 +112,14 @@
 		box-sizing: border-box;
 		width: 8px;
 		height: 8px;
-		border: 1px solid #555;
+		border: 1px solid var(--km-border-strong);
 	}
 	.squares i.on {
-		background: #3b82f6;
-		border-color: #3b82f6;
+		background: var(--km-primary);
+		border-color: var(--km-primary);
 	}
 	.squares i.gap {
-		border: 1px dashed #333;
+		border: 1px dashed var(--km-divider-soft);
 	}
 	.grid2 {
 		display: grid;
@@ -127,10 +127,10 @@
 		gap: 8px;
 	}
 	.streak .material-icons {
-		color: #666;
+		color: var(--km-text-faint-3);
 		font-size: 18px;
 	}
 	.streak.hot .material-icons {
-		color: #fb923c;
+		color: var(--km-orange);
 	}
 </style>

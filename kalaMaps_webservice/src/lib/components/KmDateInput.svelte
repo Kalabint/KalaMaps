@@ -127,15 +127,15 @@
 <style>
 	/* Date inputs dark background */
 	.km-date :global(.date-picker-svelte-input) {
-		background-color: #1f2937; /* gray-800 */
-		color: #f9fafb; /* gray-100 */
-		border-color: #374151; /* gray-700 */
+		background-color: var(--km-surface-blue); /* gray-800 */
+		color: var(--km-text-strong); /* gray-100 */
+		border-color: var(--km-divider); /* gray-700 */
 	}
 
 	/* The library paints a disabled field light; here it goes dark and muted. */
 	.km-date.is-disabled {
 		--date-picker-background: var(--km-selected);
-		--date-picker-foreground: #9ca3af;
+		--date-picker-foreground: var(--km-text-cool-dim);
 	}
 
 	.km-date :global(.date-picker-calendar-container) {

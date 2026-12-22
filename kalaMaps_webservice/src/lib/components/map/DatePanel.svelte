@@ -169,15 +169,19 @@
 </script>
 
 <div
-	class="side-panel date-panel bg-[#2a2a2a] text-white border border-neutral-600 shadow-sm"
+	class="side-panel date-panel bg-[color:var(--km-surface)] text-[color:var(--km-text-strong)] border border-[color:var(--km-border-field)] shadow-sm"
 	class:inline
 >
-	<h3 class="text-lg font-semibold text-white text-center py-2 border-b border-neutral-600">
+	<h3
+		class="text-lg font-semibold text-[color:var(--km-text-strong)] text-center py-2 border-b border-[color:var(--km-border-field)]"
+	>
 		Date Selector
 	</h3>
 	<!-- Presets first: the one-tap ranges are the common case; exact dates below. -->
 	<div class="panel-section px-4 py-2">
-		<h4 class="text-sm font-semibold text-center text-white mb-2">Presets</h4>
+		<h4 class="text-sm font-semibold text-center text-[color:var(--km-text-strong)] mb-2">
+			Presets
+		</h4>
 		<div class="panel-controls flex flex-wrap gap-2">
 			<button
 				class="btn-panel"
@@ -212,7 +216,7 @@
 		</div>
 	</div>
 
-	<div class="date-inputs border-t border-neutral-600 px-4 py-2">
+	<div class="date-inputs border-t border-[color:var(--km-border-field)] px-4 py-2">
 		<label class="flex items-center justify-between gap-2">
 			Start:
 			<KmDateInput bind:value={startVal} width="150px" placeholder="Start date/time" />
@@ -224,8 +228,8 @@
 	</div>
 
 	<!-- New Shift Controls -->
-	<div class="panel-section border-t border-neutral-600 px-4 py-2">
-		<h4 class="text-sm font-semibold text-center text-white mb-3">Shift</h4>
+	<div class="panel-section border-t border-[color:var(--km-border-field)] px-4 py-2">
+		<h4 class="text-sm font-semibold text-center text-[color:var(--km-text-strong)] mb-3">Shift</h4>
 		<!-- Target selection -->
 		<div class="flex justify-center gap-2 mb-2">
 			{#each ['start', 'range', 'end'] as t (t)}
@@ -273,7 +277,7 @@
 					</div>
 				{/each}
 			</div>
-			<div class="text-xs text-gray-400 text-center">
+			<div class="text-xs text-[color:var(--km-text-cool-dim)] text-center">
 				Tap left/right side of each unit to shift time
 			</div>
 		</div>
@@ -289,8 +293,8 @@
 		justify-content: center;
 		width: 100%;
 		min-height: 44px;
-		background: rgba(255, 255, 255, 0.08);
-		border: 1px solid rgba(255, 255, 255, 0.2);
+		background: var(--km-tint-10);
+		border: 1px solid var(--km-tint-22);
 		border-radius: 6px;
 		overflow: hidden;
 		transition: all 0.2s ease;
@@ -298,9 +302,9 @@
 	}
 
 	.split-container:hover {
-		background: rgba(255, 255, 255, 0.15);
+		background: var(--km-tint-15);
 		transform: translateY(-1px);
-		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+		box-shadow: 0 2px 8px var(--km-shadow-20);
 	}
 
 	.split-container:active {
@@ -312,7 +316,7 @@
 		padding: 0;
 		margin: 0;
 		font: inherit;
-		color: rgba(255, 255, 255, 0.7);
+		color: var(--km-glass-text-70);
 		cursor: pointer;
 		position: absolute;
 		top: 0;
@@ -333,11 +337,11 @@
 	}
 
 	.split-button.left:hover {
-		background: linear-gradient(90deg, rgba(59, 130, 246, 0.2) 0%, transparent 50%);
+		background: linear-gradient(90deg, var(--km-wash-blue-20) 0%, transparent 50%);
 	}
 
 	.split-button.right:hover {
-		background: linear-gradient(90deg, transparent 50%, rgba(59, 130, 246, 0.2) 100%);
+		background: linear-gradient(90deg, transparent 50%, var(--km-wash-blue-20) 100%);
 	}
 
 	.split-text {
@@ -357,7 +361,7 @@
 		position: absolute;
 		border-radius: 4px;
 		padding: 0px;
-		box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+		box-shadow: 0 2px 4px var(--km-shadow-20);
 		z-index: 10;
 		display: flex;
 		flex-direction: column;
@@ -372,7 +376,7 @@
 		top: 10px;
 		right: 0;
 		width: 300px;
-		background: #2a2a2a;
+		background: var(--km-surface);
 	}
 	.date-panel.inline {
 		position: static;
@@ -398,7 +402,7 @@
 
 	/* Section styling */
 	.panel-section {
-		border-top: 1px solid #eee;
+		border-top: 1px solid var(--km-line-light);
 		padding-top: 8px;
 		margin-bottom: 8px;
 	}
@@ -407,7 +411,7 @@
 		font-size: 13px;
 		font-weight: 600;
 		text-align: center;
-		color: #555;
+		color: var(--km-text-faint-4);
 	}
 
 	/* Shared panel controls base style */
@@ -427,17 +431,17 @@
 		font-size: 12px;
 		line-height: 16px;
 		font-weight: 500;
-		color: #fff;
+		color: var(--km-text-strong);
 		background-color: transparent;
-		border: 1px solid #737373;
+		border: 1px solid var(--km-border-loud);
 		border-radius: 4px;
 		cursor: pointer;
 	}
 	.btn-panel:hover {
-		background-color: #404040;
+		background-color: var(--km-surface-strong);
 	}
 	.btn-panel.active {
-		background-color: rgba(255, 255, 255, 0.2);
+		background-color: var(--km-tint-22);
 	}
 	.btn-panel:disabled {
 		opacity: 0.5;

@@ -19,6 +19,7 @@
 	/** In a container's flow (the statistics panel): no drag, no minimise, no floating chrome. */
 	export let inline = false;
 
+	// theme-lint: data colour (alternative routes on the map)
 	const ROUTE_COLORS = ['rgb(255,50,50)', 'rgb(100,50,255)', 'rgb(50,255,50)', 'rgb(255,255,100)'];
 
 	// ── Drag state ────────────────────────────────────────────────────────────
@@ -288,7 +289,8 @@
 			{#each $routeLayerData as _layer, i (i)}
 				{@const info = $routeInfo[i]}
 				<div class="route-row">
-					<span class="color-dot" style="background:{ROUTE_COLORS[i] ?? '#888'}"></span>
+					<span class="color-dot" style="background:{ROUTE_COLORS[i] ?? 'var(--km-text-faint)'}"
+					></span>
 					<div class="route-times">
 						<span class="osrm-time">{fmtDuration(info?.duration ?? null)}</span>
 						<span class="distance">{fmtDistance(info?.distance ?? null)}</span>
@@ -371,16 +373,16 @@
 	.route-panel {
 		position: absolute;
 		z-index: 1100;
-		background: rgba(20, 20, 20, 0.88);
+		background: var(--km-glass);
 		backdrop-filter: blur(6px);
-		border: 1px solid rgba(255, 255, 255, 0.1);
+		border: 1px solid var(--km-tint-10);
 		border-radius: 10px;
 		padding: 8px 12px 12px;
 		min-width: 220px;
 		max-width: 260px;
-		box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+		box-shadow: 0 4px 20px var(--km-shadow-50);
 		font-size: 13px;
-		color: #eee;
+		color: var(--km-text);
 		user-select: none;
 		cursor: grab;
 		touch-action: none;
@@ -403,7 +405,7 @@
 	.route-panel.dragging,
 	.route-chip.dragging {
 		cursor: grabbing;
-		box-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
+		box-shadow: 0 8px 32px var(--km-shadow-70);
 	}
 
 	/* ── Header ─────────────────────────────────────────────────────────────── */
@@ -420,7 +422,7 @@
 
 	.drag-hint {
 		font-size: 16px;
-		color: #444;
+		color: var(--km-text-faint-5);
 		flex-shrink: 0;
 	}
 
@@ -430,7 +432,7 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 
 	/* Compact profile indicator shown in header when settings collapsed */
@@ -438,11 +440,11 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		background: rgba(26, 115, 232, 0.18);
-		border: 1px solid rgba(26, 115, 232, 0.4);
+		background: var(--km-wash-gblue-18);
+		border: 1px solid var(--km-wash-gblue-40);
 		border-radius: 5px;
 		cursor: pointer;
-		color: #6faff5;
+		color: var(--km-blue-mid);
 		padding: 3px 5px;
 		line-height: 1;
 		flex-shrink: 0;
@@ -459,15 +461,15 @@
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
-		background: #6faff5;
-		border: 1px solid rgba(20, 20, 20, 0.88);
+		background: var(--km-blue-mid);
+		border: 1px solid var(--km-glass);
 	}
 
 	.chevron-btn {
 		background: none;
 		border: none;
 		cursor: pointer;
-		color: #555;
+		color: var(--km-text-faint-4);
 		padding: 0;
 		display: flex;
 		align-items: center;
@@ -475,7 +477,7 @@
 		transition: color 0.15s;
 	}
 	.chevron-btn:hover {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.chevron-btn .material-icons {
 		font-size: 18px;
@@ -485,7 +487,7 @@
 		background: none;
 		border: none;
 		cursor: pointer;
-		color: #555;
+		color: var(--km-text-faint-4);
 		padding: 0;
 		display: flex;
 		align-items: center;
@@ -495,7 +497,7 @@
 		padding-bottom: 4px;
 	}
 	.minimize-btn:hover {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.minimize-btn .material-icons {
 		font-size: 18px;
@@ -505,7 +507,7 @@
 		background: none;
 		border: none;
 		cursor: pointer;
-		color: #666;
+		color: var(--km-text-faint-3);
 		padding: 0;
 		display: flex;
 		align-items: center;
@@ -513,7 +515,7 @@
 		transition: color 0.15s;
 	}
 	.close-btn:hover {
-		color: #f47474;
+		color: var(--km-danger-text);
 	}
 	.close-btn .material-icons {
 		font-size: 16px;
@@ -526,29 +528,29 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		background: rgba(20, 20, 20, 0.9);
+		background: var(--km-glass);
 		backdrop-filter: blur(6px);
-		border: 1px solid rgba(255, 255, 255, 0.12);
+		border: 1px solid var(--km-tint-10);
 		border-radius: 20px;
 		padding: 6px 8px 6px 10px;
 		cursor: pointer;
 		user-select: none;
-		box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+		box-shadow: 0 2px 12px var(--km-shadow-50);
 		transition: background 0.15s;
 	}
 	.route-chip:hover {
-		background: rgba(35, 35, 35, 0.95);
+		background: var(--km-glass-hover);
 	}
 
 	.chip-icon {
 		font-size: 16px;
-		color: #6faff5;
+		color: var(--km-blue-mid);
 	}
 
 	.chip-time {
 		font-size: 13px;
 		font-weight: 600;
-		color: #eee;
+		color: var(--km-text);
 		white-space: nowrap;
 	}
 
@@ -556,7 +558,7 @@
 		background: none;
 		border: none;
 		cursor: pointer;
-		color: #555;
+		color: var(--km-text-faint-4);
 		padding: 2px;
 		display: flex;
 		align-items: center;
@@ -566,8 +568,8 @@
 			background 0.15s;
 	}
 	.chip-clear-btn:hover {
-		color: #f47474;
-		background: rgba(255, 255, 255, 0.06);
+		color: var(--km-danger-text);
+		background: var(--km-tint-05);
 	}
 	.chip-clear-btn .material-icons {
 		font-size: 14px;
@@ -587,10 +589,10 @@
 		align-items: center;
 		gap: 2px;
 		padding: 6px 4px;
-		background: rgba(255, 255, 255, 0.07);
-		border: 1px solid rgba(255, 255, 255, 0.1);
+		background: var(--km-tint-05);
+		border: 1px solid var(--km-tint-10);
 		border-radius: 6px;
-		color: #999;
+		color: var(--km-text-dim);
 		cursor: pointer;
 		font-family: inherit;
 		font-size: 10px;
@@ -608,13 +610,13 @@
 	}
 
 	.profile-btn:hover:not(:disabled) {
-		background: rgba(255, 255, 255, 0.12);
-		color: #ddd;
+		background: var(--km-tint-10);
+		color: var(--km-text-2);
 	}
 	.profile-btn.active {
-		background: rgba(26, 115, 232, 0.25);
-		border-color: rgba(26, 115, 232, 0.6);
-		color: #6faff5;
+		background: var(--km-wash-gblue-25);
+		border-color: var(--km-wash-gblue-60);
+		color: var(--km-blue-mid);
 	}
 	.profile-btn:disabled {
 		opacity: 0.35;
@@ -630,7 +632,7 @@
 
 	.row-label {
 		font-size: 12px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 
 	.toggle-btn {
@@ -638,7 +640,7 @@
 		width: 36px;
 		height: 20px;
 		border-radius: 10px;
-		background: rgba(255, 255, 255, 0.15);
+		background: var(--km-tint-15);
 		border: none;
 		cursor: pointer;
 		padding: 0;
@@ -646,7 +648,7 @@
 		flex-shrink: 0;
 	}
 	.toggle-btn.on {
-		background: rgba(26, 115, 232, 0.7);
+		background: var(--km-wash-gblue-70);
 	}
 	.toggle-btn:disabled {
 		opacity: 0.35;
@@ -660,8 +662,8 @@
 		width: 16px;
 		height: 16px;
 		border-radius: 50%;
-		background: #fff;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+		background: var(--km-thumb);
+		box-shadow: 0 1px 3px var(--km-shadow-40);
 		transition: transform 0.2s;
 	}
 	.toggle-btn.on .toggle-thumb {
@@ -671,7 +673,7 @@
 	/* ── Divider ────────────────────────────────────────────────────────────── */
 	.divider {
 		height: 1px;
-		background: rgba(255, 255, 255, 0.1);
+		background: var(--km-tint-10);
 		margin: 10px 0;
 	}
 	.divider.thin {
@@ -704,11 +706,11 @@
 	.osrm-time {
 		font-weight: 600;
 		font-size: 14px;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.distance {
 		font-size: 11px;
-		color: #777;
+		color: var(--km-text-faint-2);
 	}
 
 	/* ── ETA column ─────────────────────────────────────────────────────────── */
@@ -722,29 +724,29 @@
 
 	.eta-fetching {
 		font-size: 11px;
-		color: #555;
+		color: var(--km-text-faint-4);
 		font-style: italic;
 	}
 	.eta-unavail {
 		font-size: 11px;
-		color: #555;
+		color: var(--km-text-faint-4);
 		font-style: italic;
 	}
 	.eta-label {
 		font-size: 10px;
-		color: #666;
+		color: var(--km-text-faint-3);
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 	}
 	.eta-value {
 		font-size: 13px;
 		font-weight: 600;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 
 	.eta-bounds {
 		font-size: 10px;
-		color: #6a6a7a;
+		color: var(--km-text-cool-slate);
 		letter-spacing: 0.02em;
 		white-space: nowrap;
 	}
@@ -756,16 +758,16 @@
 		border-radius: 3px;
 	}
 	.conf-badge.high {
-		background: rgba(30, 142, 62, 0.3);
-		color: #5cd87a;
+		background: var(--km-wash-conf-high);
+		color: var(--km-ok-soft);
 	}
 	.conf-badge.med {
-		background: rgba(180, 100, 0, 0.3);
-		color: #e8a838;
+		background: var(--km-wash-conf-med);
+		color: var(--km-warn-mid);
 	}
 	.conf-badge.low {
-		background: rgba(197, 34, 31, 0.3);
-		color: #f47474;
+		background: var(--km-wash-conf-low);
+		color: var(--km-danger-text);
 	}
 
 	/* ── Endpoint section ───────────────────────────────────────────────────── */
@@ -784,7 +786,7 @@
 		transition: background 0.15s;
 	}
 	.ep-row.editing {
-		background: rgba(26, 115, 232, 0.12);
+		background: var(--km-wash-gblue-135);
 		padding: 3px 4px;
 		margin: 0 -4px;
 	}
@@ -796,16 +798,16 @@
 		text-align: center;
 	}
 	.ep-start {
-		color: #4caf50;
+		color: var(--km-cta);
 	}
 	.ep-end {
-		color: #f47474;
+		color: var(--km-danger-text);
 	}
 
 	.ep-connector {
 		width: 1px;
 		height: 8px;
-		background: rgba(255, 255, 255, 0.15);
+		background: var(--km-tint-15);
 		margin: 0 7px;
 		flex-shrink: 0;
 	}
@@ -813,7 +815,7 @@
 	.ep-coord {
 		flex: 1;
 		font-size: 11px;
-		color: #888;
+		color: var(--km-text-faint);
 		font-variant-numeric: tabular-nums;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -825,7 +827,7 @@
 		background: none;
 		border: none;
 		cursor: pointer;
-		color: #555;
+		color: var(--km-text-faint-4);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -839,10 +841,10 @@
 		font-size: 16px;
 	}
 	.ep-edit-btn:hover {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.ep-edit-btn.active {
-		color: #6faff5;
+		color: var(--km-blue-mid);
 	}
 
 	/* ── Map-click hint ─────────────────────────────────────────────────────── */
@@ -852,11 +854,11 @@
 		gap: 5px;
 		margin-top: 8px;
 		padding: 6px 8px;
-		background: rgba(26, 115, 232, 0.15);
-		border: 1px solid rgba(26, 115, 232, 0.3);
+		background: var(--km-wash-gblue-135);
+		border: 1px solid var(--km-wash-gblue-30);
 		border-radius: 6px;
 		font-size: 11px;
-		color: #6faff5;
+		color: var(--km-blue-mid);
 		animation: pulse-border 1.5s ease-in-out infinite;
 	}
 
@@ -867,10 +869,10 @@
 	@keyframes pulse-border {
 		0%,
 		100% {
-			border-color: rgba(26, 115, 232, 0.3);
+			border-color: var(--km-wash-gblue-30);
 		}
 		50% {
-			border-color: rgba(26, 115, 232, 0.7);
+			border-color: var(--km-wash-gblue-70);
 		}
 	}
 </style>

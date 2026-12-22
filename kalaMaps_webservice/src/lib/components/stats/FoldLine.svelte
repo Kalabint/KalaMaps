@@ -40,8 +40,8 @@
 		padding: 10px 14px;
 		background: none;
 		border: none;
-		border-top: 1px solid #525252;
-		color: #eee;
+		border-top: 1px solid var(--km-border-field);
+		color: var(--km-text);
 		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
@@ -49,7 +49,7 @@
 	.fold-line .material-icons {
 		flex: 0 0 auto;
 		font-size: 18px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.fl-text {
 		flex: 1 1 auto;
@@ -65,6 +65,6 @@
 	.fold-line.active .material-icons,
 	.fold-line:hover,
 	.fold-line:hover .material-icons {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 </style>

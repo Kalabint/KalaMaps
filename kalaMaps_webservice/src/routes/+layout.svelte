@@ -15,7 +15,7 @@
 	$: if (browser && !$page.error) applyTheme(theme);
 </script>
 
-<div class="min-h-dvh bg-gray-100">
+<div class="min-h-dvh bg-[color:var(--km-page-under)]">
 	<main>
 		<slot />
 	</main>

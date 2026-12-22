@@ -89,7 +89,7 @@
 		display: flex;
 		flex-direction: column;
 		background: transparent;
-		color: #eee;
+		color: var(--km-text);
 	}
 
 	@media (min-width: 1024px) {
@@ -117,19 +117,19 @@
 
 	.sidebar-header {
 		padding: 0;
-		border-bottom: 1px solid #374151;
-		background-color: #2a2a2a;
+		border-bottom: 1px solid var(--km-divider);
+		background-color: var(--km-surface);
 		pointer-events: auto;
 		position: relative;
 		flex-shrink: 0;
 	}
 
 	.sidebar-header :global(.top-bar) {
-		background-color: #2a2a2a;
+		background-color: var(--km-surface);
 	}
 
 	.panel-container {
-		background-color: #1e1e1e;
+		background-color: var(--km-surface-sunk);
 		flex: 1 1 auto;
 		pointer-events: auto;
 		position: relative;

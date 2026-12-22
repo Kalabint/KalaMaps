@@ -18,9 +18,9 @@
 		box-sizing: border-box;
 		max-height: 50dvh;
 		overflow-y: auto;
-		background: #1e1e1e;
-		border-top: 1px solid #525252;
-		color: #eee;
+		background: var(--km-surface-sunk);
+		border-top: 1px solid var(--km-border-field);
+		color: var(--km-text);
 		pointer-events: auto;
 	}
 	.bottom-dock:not(:has(*)) {

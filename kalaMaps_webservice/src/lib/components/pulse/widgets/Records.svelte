@@ -73,7 +73,7 @@
 
 <style>
 	.rec .material-icons {
-		color: #93c5fd;
+		color: var(--km-link);
 		font-size: 18px;
 	}
 	.rec .rl {
@@ -82,7 +82,7 @@
 		flex-direction: column;
 	}
 	.rec small {
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 		font-size: 10.5px;
 	}
 	.rec b {

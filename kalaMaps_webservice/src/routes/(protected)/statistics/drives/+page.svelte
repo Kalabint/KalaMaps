@@ -323,8 +323,8 @@
 		top: 0;
 		right: 0;
 		overflow-y: auto;
-		background: #181818;
-		color: #eee;
+		background: var(--km-surface-deep);
+		color: var(--km-text);
 	}
 	.wrap {
 		--drive-bleed: 18px; /* = the side padding below */
@@ -352,12 +352,12 @@
 		font-size: 12px;
 	}
 	.err {
-		color: #f87171;
+		color: var(--km-danger-text);
 	}
 	.sel {
 		padding: 10px 14px;
-		background: #1e2632;
-		border: 1px solid #33415a;
+		background: var(--km-surface-blue);
+		border: 1px solid var(--km-blue-border);
 		border-radius: 10px;
 	}
 	.sel-head {
@@ -368,7 +368,7 @@
 	}
 	.sel-head h3 {
 		margin: 0;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11px;
 		font-weight: 600;
 		text-transform: uppercase;
@@ -377,16 +377,16 @@
 	.sel-head button {
 		padding: 2px 8px;
 		background: none;
-		border: 1px solid #3a3a3a;
+		border: 1px solid var(--km-line-soft);
 		border-radius: 6px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
 	}
 	.sel-head button:hover {
-		color: #eee;
-		border-color: #6ab0ff;
+		color: var(--km-text);
+		border-color: var(--km-focus);
 	}
 	.sel-stats {
 		margin: 6px 0 0;
@@ -394,7 +394,7 @@
 		line-height: 1.5;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 	.chart {
@@ -407,17 +407,17 @@
 	}
 	.cmp {
 		margin: 0;
-		color: #c8c8c8;
+		color: var(--km-text-3);
 		font-size: 13px;
 	}
 	.cmp a {
-		color: #c8c8c8;
-		text-decoration: underline dotted #777;
+		color: var(--km-text-3);
+		text-decoration: underline dotted var(--km-text-faint-2);
 		text-underline-offset: 3px;
 	}
 	.cmp a:hover {
-		color: #6ab0ff;
-		text-decoration-color: #6ab0ff;
+		color: var(--km-focus);
+		text-decoration-color: var(--km-focus);
 	}
 	@media (max-width: 600px) {
 		.wrap {

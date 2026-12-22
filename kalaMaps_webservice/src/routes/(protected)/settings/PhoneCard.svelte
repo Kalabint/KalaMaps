@@ -417,7 +417,7 @@
 		max-width: 100%;
 		padding: 6px;
 		border-radius: var(--km-r-sm);
-		background: #fff;
+		background: var(--km-paper);
 		box-sizing: border-box;
 	}
 	.qr :global(svg) {

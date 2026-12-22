@@ -125,8 +125,8 @@
 				<rect x={ML} y={MT - 1} width={PW} height={H - MT - MB + 2} />
 			</clipPath>
 			<linearGradient id="pc-fill" x1="0" y1="0" x2="0" y2="1">
-				<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35" />
-				<stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+				<stop offset="0%" stop-color="var(--km-primary)" stop-opacity="0.35" />
+				<stop offset="100%" stop-color="var(--km-primary)" stop-opacity="0" />
 			</linearGradient>
 		</defs>
 		{#each yTicks as v (v)}
@@ -202,71 +202,71 @@
 		gap: 12px;
 		min-height: 18px;
 		font-size: 11.5px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
 	.cap b {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.cap .me {
-		color: #60a5fa;
+		color: var(--km-blue-sky);
 	}
 	.cap .ty {
-		color: #d1d5db;
+		color: var(--km-text-cool);
 	}
 	.cap .ot {
-		color: #6b7280;
+		color: var(--km-text-cool-faint);
 	}
 	svg {
 		display: block;
 		touch-action: pan-y;
 	}
 	.grid {
-		stroke: #333;
+		stroke: var(--km-bg);
 		stroke-width: 1;
 	}
 	.grid.v {
-		stroke: #2a2a2a;
+		stroke: var(--km-surface);
 	}
 	.tick {
-		fill: #8a8a8a;
+		fill: var(--km-text-faint);
 		font-size: 10px;
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
-		fill: #3b82f6;
+		fill: var(--km-primary);
 		opacity: 0.12;
 	}
 	.other {
 		fill: none;
-		stroke: #6b7280;
+		stroke: var(--km-text-cool-faint);
 		stroke-width: 1;
 		opacity: 0.45;
 	}
 	.typical {
 		fill: none;
-		stroke: #d1d5db;
+		stroke: var(--km-text-cool);
 		stroke-width: 1.5;
 		stroke-dasharray: 5 4;
 	}
 	path.me {
 		fill: none;
-		stroke: #3b82f6;
+		stroke: var(--km-primary);
 		stroke-width: 2.5;
 		stroke-linejoin: round;
 	}
 	.end,
 	.tick-dot {
-		fill: #3b82f6;
-		stroke: #1e1e1e;
+		fill: var(--km-primary);
+		stroke: var(--km-surface-sunk);
 		stroke-width: 1.5;
 	}
 	.ty-dot {
-		fill: #d1d5db;
+		fill: var(--km-text-cool);
 	}
 	.beat {
 		fill: none;
-		stroke: #3b82f6;
+		stroke: var(--km-primary);
 		stroke-width: 2;
 		transform-box: fill-box;
 		transform-origin: center;
@@ -285,24 +285,24 @@
 	.trip,
 	.total {
 		paint-order: stroke;
-		stroke: #1c2230;
+		stroke: var(--km-surface-blue);
 		stroke-width: 3px;
 		stroke-linejoin: round;
 	}
 	.trip {
-		fill: #bfdbfe;
+		fill: var(--km-blue-baby);
 		font-size: 10px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}
 	.total {
-		fill: #fff;
+		fill: var(--km-text-strong);
 		font-size: 13px;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 	}
 	.cursor {
-		stroke: #9ca3af;
+		stroke: var(--km-text-cool-dim);
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
 	}
