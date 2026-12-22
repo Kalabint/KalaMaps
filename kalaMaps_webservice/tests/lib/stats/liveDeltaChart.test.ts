@@ -12,6 +12,8 @@ const MID = 316;
 /** px per km at the initial 4 km span. */
 const PX_KM = 552 / 4;
 
+/** The height the slot gives a filling chart. */
+let slot = 0;
 let frames: FrameRequestCallback[] = [];
 let now = 0;
 /** One animation frame. */
@@ -35,6 +37,7 @@ beforeAll(() => {
 		}
 	);
 	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(W);
+	vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => slot);
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
 afterAll(() => {
@@ -44,6 +47,7 @@ afterAll(() => {
 beforeEach(() => {
 	cleanup();
 	frames = [];
+	slot = 0;
 });
 
 const T0 = Date.UTC(2026, 0, 1, 12);
@@ -155,6 +159,14 @@ describe('LiveDeltaChart', () => {
 		expect(c.tip()).toBeNull();
 	});
 
+	it('drops the place when a scroll takes the pointer', async () => {
+		const c = chart(5);
+		await frame();
+		await c.pointer('pointermove', MID - PX_KM);
+		await c.pointer('pointercancel', MID - PX_KM);
+		expect(c.tip()).toBeNull();
+	});
+
 	it('moves a resting pointer’s km with the road, about ten times a second', async () => {
 		const c = chart(5);
 		await frame();
@@ -180,5 +192,63 @@ describe('LiveDeltaChart', () => {
 		});
 		await tick();
 		expect(r.container.querySelector('line.now')!.getAttribute('x1')).toBe(String(MID));
+	});
+});
+
+describe('LiveDeltaChart in a slot', () => {
+	const river = [1, 2].map((km) => ({ km, q1: -5, mid: 0, q3: 5, vals: [-5, 0, 5] }));
+	async function sized(height: number, groove: boolean) {
+		slot = height;
+		const { container } = render(LiveDeltaChart, {
+			props: {
+				speedBand: [],
+				speed: [],
+				delta: [],
+				positionKm: 5,
+				aheadFromKm: null,
+				routeKm: 8,
+				river: groove ? river : [],
+				riverNote: groove ? null : 'no groove: looking…',
+				fill: true
+			}
+		});
+		await tick();
+		const svg = container.querySelector('svg')!;
+		return {
+			height: Number(svg.getAttribute('height')),
+			rows: [...svg.querySelectorAll('rect.row-bg')].map((r) => Number(r.getAttribute('height'))),
+			note: svg.querySelector('.river-note'),
+			axis: Number(svg.querySelector('.tick-x.unit')!.getAttribute('y'))
+		};
+	}
+
+	it('shares the height of the slot between the rows, the axis last', async () => {
+		const low = await sized(257, true);
+		cleanup();
+		const high = await sized(400, true);
+		expect(low.height).toBe(257);
+		expect(low.rows).toEqual([72, 46, 96]);
+		expect(high.height).toBe(400);
+		expect(high.axis).toBe(396);
+		expect(high.rows.reduce((a, b) => a + b)).toBeCloseTo(214 + 143, 9);
+		high.rows.forEach((h, i) => expect(h).toBeGreaterThan(low.rows[i]));
+	});
+
+	it('holds the minimum in a slot too low for it', async () => {
+		const c = await sized(100, true);
+		expect(c.rows).toEqual([48, 32, 56]);
+		expect(c.height).toBe(179);
+	});
+
+	it('gives the clock row one line without a groove', async () => {
+		const c = await sized(400, false);
+		expect(c.rows).toHaveLength(2);
+		expect(c.note!.textContent).toBe('no groove: looking…');
+		// Both rows, their gaps, the note's line and the axis fill the slot.
+		expect(c.rows[0] + c.rows[1] + 2 * 4 + 14 + 4 + 18).toBeCloseTo(400, 9);
+		cleanup();
+		const low = await sized(100, false);
+		expect(low.rows).toEqual([48, 32]);
+		expect(low.height).toBe(124);
 	});
 });

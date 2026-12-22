@@ -735,6 +735,7 @@
 				{riverToday}
 				{riverLabel}
 				{riverNote}
+				fill
 			/>
 		{/if}
 	</div>

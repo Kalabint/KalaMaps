@@ -11,7 +11,11 @@
 
   What slides is drawn once around a reference km, a margin beyond the window,
   and a frame only moves it; it is redrawn when the window leaves the margin, or
-  when the data, the span or the width change.
+  when the data, the span or the size change.
+
+  With `fill` the chart takes the height left in its flex column and the rows
+  share it, down to a minimum each; below that the column scrolls. Without a
+  groove the clock row is only its note.
 -->
 <script module lang="ts">
 	/** A span of the corridor and the usual band over it: p10, median, p90. */
@@ -71,7 +75,8 @@
 		river = [],
 		riverToday = [],
 		riverLabel = '',
-		riverNote = null
+		riverNote = null,
+		fill = false
 	}: {
 		speedBand: Band[];
 		/** The device's own speed at each fix, km along the corridor. */
@@ -103,20 +108,24 @@
 		riverLabel?: string;
 		/** Shown in the clock row instead of a river: why there is none. */
 		riverNote?: string | null;
+		/** Take the height of the slot, as FlyByPanel's `fill`. */
+		fill?: boolean;
 	} = $props();
 
 	const ML = 40;
 	const MR = 8;
-	const ROWS = [
-		{ key: 'speed', label: 'km/h', h: 72 },
-		{ key: 'delta', label: 'Δ s', h: 46 },
-		{ key: 'clock', label: 'clock', h: 96 }
-	] as const;
+	/** Row heights: `h` unless `fill` shares out another height, never under `min`. */
+	const ROWS: readonly { key: string; label: string; h: number; min: number }[] = [
+		{ key: 'speed', label: 'km/h', h: 72, min: 48 },
+		{ key: 'delta', label: 'Δ s', h: 46, min: 32 },
+		{ key: 'clock', label: 'clock', h: 96, min: 56 }
+	];
 	const GAP = 4;
 	const AXIS = 18;
 	/** Room above the clock row for its legend, so the legend never covers the trace. */
 	const CLOCK_HEAD = 13;
-	const H = ROWS.reduce((s, r) => s + r.h + GAP, 0) + AXIS + CLOCK_HEAD;
+	/** The clock row without a groove: its note. */
+	const NOTE_H = 14;
 
 	/** Drawn beyond each side of the window, in spans. */
 	const MARGIN = 0.5;
@@ -144,8 +153,27 @@
 	const hi = $derived(windowAt(ref)[1] + MARGIN * span);
 	/** Where a km is drawn while the window stands at `ref`. */
 	const x = (km: number) => midX + (km - ref) * pxPerKm;
+
+	/** The height `fill` gives the plot; 0 until measured. */
+	let slotH = $state(0);
+	const rows = $derived(river.length ? ROWS : ROWS.slice(0, 2));
+	/** What is not shared between the rows: gaps, the axis, the clock row's head or note. */
+	const fixedH = $derived(
+		AXIS + rows.length * GAP + (river.length ? CLOCK_HEAD : riverNote ? NOTE_H + GAP : 0)
+	);
+	const minH = $derived(rows.reduce((s, r) => s + r.min, fixedH));
+	const usualH = $derived(rows.reduce((s, r) => s + r.h, fixedH));
+	/** The svg's height. */
+	const H = $derived(fill && slotH ? Math.max(minH, slotH) : usualH);
+	/** Each row from its minimum, in the proportion that gives `h` at the usual height. */
+	const rowH = $derived.by(() => {
+		const share = (H - minH) / (usualH - minH);
+		const out: number[] = rows.map((r) => r.min + (r.h - r.min) * share);
+		if (!river.length) out.push(riverNote ? NOTE_H : 0);
+		return out;
+	});
 	const top = (i: number) =>
-		ROWS.slice(0, i).reduce((s, r) => s + r.h + GAP, 0) + (i >= 2 ? CLOCK_HEAD : 0);
+		rowH.slice(0, i).reduce((s, h) => s + h + GAP, 0) + (i >= 2 && river.length ? CLOCK_HEAD : 0);
 
 	/** The points from `lo` to `hi` and one beyond each end, so lines reach the edges. */
 	function visible<T extends { km: number }>(pts: readonly T[]): T[] {
@@ -247,7 +275,7 @@
 		});
 	});
 	const spectrum = $derived.by(() => {
-		const h = ROWS[2].h / SPECTRUM_BINS;
+		const h = rowH[2] / SPECTRUM_BINS;
 		let max = 0;
 		for (const c of columns) for (const d of c.dens) max = Math.max(max, d);
 		const out: { x: number; y: number; w: number; h: number; fill: string }[] = [];
@@ -308,7 +336,7 @@
 	});
 
 	function yIn(i: number, dom: [number, number], v: number): number {
-		const h = ROWS[i].h;
+		const h = rowH[i];
 		const c = Math.max(dom[0], Math.min(dom[1], v));
 		return top(i) + h - ((c - dom[0]) / (dom[1] - dom[0])) * h;
 	}
@@ -502,6 +530,13 @@
 		if (px < ML || px > W - MR || py < 0 || py > H) unpoint();
 	}
 
+	/** A vertical swipe that starts to scroll the column takes the pointer: nothing was picked. */
+	function onCancel(e: PointerEvent) {
+		touches.delete(e.pointerId);
+		if (touches.size < 2) pinch = null;
+		unpoint();
+	}
+
 	// ── Per frame ───────────────────────────────────────────────────────────────
 	// A frame moves the sliding layers and the speed dot; nothing else.
 	const layers = new Set<SVGGElement>();
@@ -524,7 +559,7 @@
 	}
 	$effect(() => {
 		// Read so that a new fix, a resize, a zoom or a redraw restarts the loop.
-		void [positionKm, W, originKm, routeKm, span, refKm, speedDom, speed];
+		void [positionKm, W, H, originKm, routeKm, span, refKm, speedDom, speed];
 		const kmh = speed.length ? speed[speed.length - 1].v : 0;
 		if (!playback || positionKm === null) {
 			place(home, kmh, true);
@@ -551,7 +586,7 @@
 	};
 </script>
 
-<div class="ldc" bind:clientWidth={W}>
+<div class="ldc" class:fill bind:clientWidth={W}>
 	{#if readout}
 		<div class="ldc-read">
 			{#if newest}<b class="t">{clock(newest.t)}</b>{/if}
@@ -567,117 +602,134 @@
 				>{/if}
 		</div>
 	{/if}
-	<svg
-		width={W}
-		height={H}
-		role="img"
-		aria-label="Speed, delta and clock against the groove along the travel"
-		onpointerdown={onDown}
-		onpointermove={onMove}
-		onpointerup={onUp}
-		onpointercancel={onUp}
-		onpointerleave={(e) => e.pointerType !== 'touch' && unpoint()}
-		onwheel={onWheel}
+	<!-- The svg lies out of flow, so its height never feeds the slot it is measured from. -->
+	<div
+		class="plot"
+		style:height={fill ? null : `${H}px`}
+		style:min-height={fill ? `${minH}px` : null}
+		bind:clientHeight={slotH}
 	>
-		<defs>
-			<clipPath id="{uid}-plot"><rect x={ML} y={0} width={plotW} height={H} /></clipPath>
-			<clipPath id="{uid}-driven"
-				><rect x={ML} y={0} width={midX - ML} height={H - AXIS} /></clipPath
-			>
-			<clipPath id="{uid}-expected"
-				><rect x={midX} y={0} width={ML + plotW - midX} height={H - AXIS} /></clipPath
-			>
-		</defs>
+		<svg
+			width={W}
+			height={H}
+			role="img"
+			aria-label="Speed, delta and clock against the groove along the travel"
+			onpointerdown={onDown}
+			onpointermove={onMove}
+			onpointerup={onUp}
+			onpointercancel={onCancel}
+			onpointerleave={(e) => e.pointerType !== 'touch' && unpoint()}
+			onwheel={onWheel}
+		>
+			<defs>
+				<clipPath id="{uid}-plot"><rect x={ML} y={0} width={plotW} height={H} /></clipPath>
+				<clipPath id="{uid}-driven"
+					><rect x={ML} y={0} width={midX - ML} height={H - AXIS} /></clipPath
+				>
+				<clipPath id="{uid}-expected"
+					><rect x={midX} y={0} width={ML + plotW - midX} height={H - AXIS} /></clipPath
+				>
+			</defs>
 
-		<g clip-path="url(#{uid}-plot)">
-			<g use:slides>
-				{#if aheadFromKm !== null}
-					<rect
-						class="ahead"
-						x={x(Math.max(aheadFromKm, lo))}
-						y={0}
-						width={Math.max(0, x(Math.min(originKm + routeKm, hi)) - x(Math.max(aheadFromKm, lo)))}
-						height={H - AXIS}
-					/>
-				{/if}
+			<g clip-path="url(#{uid}-plot)">
+				<g use:slides>
+					{#if aheadFromKm !== null}
+						<rect
+							class="ahead"
+							x={x(Math.max(aheadFromKm, lo))}
+							y={0}
+							width={Math.max(
+								0,
+								x(Math.min(originKm + routeKm, hi)) - x(Math.max(aheadFromKm, lo))
+							)}
+							height={H - AXIS}
+						/>
+					{/if}
+				</g>
 			</g>
-		</g>
-		{#each ROWS as row, i (row.key)}
-			<rect class="row-bg" x={ML} y={top(i)} width={Math.max(0, W - ML - MR)} height={row.h} />
-			<text class="lbl" x={4} y={top(i) + row.h / 2 + 4}>{row.label}</text>
-		{/each}
-		<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, deltaDom, 0)} y2={yIn(1, deltaDom, 0)} />
+			{#each rows as row, i (row.key)}
+				<rect class="row-bg" x={ML} y={top(i)} width={Math.max(0, W - ML - MR)} height={rowH[i]} />
+				<text class="lbl" x={4} y={top(i) + rowH[i] / 2 + 4}>{row.label}</text>
+			{/each}
+			<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, deltaDom, 0)} y2={yIn(1, deltaDom, 0)} />
 
-		<!-- Under the car and past it alike: the usual speed and the groove -->
-		<g clip-path="url(#{uid}-plot)">
-			<g class="slide" use:slides>
-				<path class="band" d={bandPath(bands, 0, speedDom)} />
-				<path class="mid" d={midPath(bands, 0, speedDom)} />
-				{#each spectrum as c, k (k)}
-					<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
-				{/each}
+			<!-- Under the car and past it alike: the usual speed and the groove -->
+			<g clip-path="url(#{uid}-plot)">
+				<g class="slide" use:slides>
+					<path class="band" d={bandPath(bands, 0, speedDom)} />
+					<path class="mid" d={midPath(bands, 0, speedDom)} />
+					{#each spectrum as c, k (k)}
+						<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
+					{/each}
+				</g>
 			</g>
-		</g>
-		{#if river.length}
-			<line class="centre" x1={ML} x2={W - MR} y1={yIn(2, clockDom, 0)} y2={yIn(2, clockDom, 0)} />
-		{/if}
+			{#if river.length}
+				<line
+					class="centre"
+					x1={ML}
+					x2={W - MR}
+					y1={yIn(2, clockDom, 0)}
+					y2={yIn(2, clockDom, 0)}
+				/>
+			{/if}
 
-		<!-- Driven: ends at the car -->
-		<g clip-path="url(#{uid}-driven)">
-			<g use:slides>
-				<path class="own" d={ownPath} />
-				<path class="delta" d={deltaPath} />
-				{#if river.length}
-					<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
-					<path class="today" d={todayPaths.in} />
-					<path class="today late" d={todayPaths.late} />
-					<path class="today early" d={todayPaths.early} />
-				{/if}
+			<!-- Driven: ends at the car -->
+			<g clip-path="url(#{uid}-driven)">
+				<g use:slides>
+					<path class="own" d={ownPath} />
+					<path class="delta" d={deltaPath} />
+					{#if river.length}
+						<path class="today-case" d={todayPaths.in + todayPaths.late + todayPaths.early} />
+						<path class="today" d={todayPaths.in} />
+						<path class="today late" d={todayPaths.late} />
+						<path class="today early" d={todayPaths.early} />
+					{/if}
+				</g>
 			</g>
-		</g>
-		<!-- Expected: starts at the car -->
-		<g clip-path="url(#{uid}-expected)">
-			<g use:slides>
-				{#if aheadPath}
-					<path class="proj" data-outlook={outlook ? '' : null} d={aheadPath} />
-				{/if}
+			<!-- Expected: starts at the car -->
+			<g clip-path="url(#{uid}-expected)">
+				<g use:slides>
+					{#if aheadPath}
+						<path class="proj" data-outlook={outlook ? '' : null} d={aheadPath} />
+					{/if}
+				</g>
 			</g>
-		</g>
 
-		<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
-		<text class="tick-y" x={ML - 3} y={top(0) + ROWS[0].h}>{f0(speedDom[0])}</text>
-		<text class="tick-y" x={ML - 3} y={top(1) + 9}>{f0(deltaDom[1])}</text>
-		<text class="tick-y" x={ML - 3} y={top(1) + ROWS[1].h}>{f0(deltaDom[0])}</text>
-		{#if river.length}
-			<text class="river-lbl" x={ML} y={top(2) - 3}
-				>{riverLabel}{W >= 640
-					? ' · centre: its median · brighter: more past runs · line: today, red later / green earlier than its IQR'
-					: ''}</text
-			>
-			<text class="river-dir" x={W - MR - 4} y={top(2) + 11}>late ↑</text>
-			<text class="river-dir" x={W - MR - 4} y={top(2) + ROWS[2].h - 4}>early ↓</text>
-			<text class="tick-y" x={ML - 3} y={top(2) + 9}>{fms(clockDom[1])}</text>
-			<text class="tick-y" x={ML - 3} y={top(2) + ROWS[2].h}>{fms(clockDom[0])}</text>
-		{:else if riverNote}
-			<text class="river-note" x={ML + 8} y={top(2) + ROWS[2].h / 2 + 4}>{riverNote}</text>
-		{/if}
+			<text class="tick-y" x={ML - 3} y={top(0) + 9}>{f0(speedDom[1])}</text>
+			<text class="tick-y" x={ML - 3} y={top(0) + rowH[0]}>{f0(speedDom[0])}</text>
+			<text class="tick-y" x={ML - 3} y={top(1) + 9}>{f0(deltaDom[1])}</text>
+			<text class="tick-y" x={ML - 3} y={top(1) + rowH[1]}>{f0(deltaDom[0])}</text>
+			{#if river.length}
+				<text class="river-lbl" x={ML} y={top(2) - 3}
+					>{riverLabel}{W >= 640
+						? ' · centre: its median · brighter: more past runs · line: today, red later / green earlier than its IQR'
+						: ''}</text
+				>
+				<text class="river-dir" x={W - MR - 4} y={top(2) + 11}>late ↑</text>
+				<text class="river-dir" x={W - MR - 4} y={top(2) + rowH[2] - 4}>early ↓</text>
+				<text class="tick-y" x={ML - 3} y={top(2) + 9}>{fms(clockDom[1])}</text>
+				<text class="tick-y" x={ML - 3} y={top(2) + rowH[2]}>{fms(clockDom[0])}</text>
+			{:else if riverNote}
+				<text class="river-note" x={ML} y={top(2) + NOTE_H - 3}>{riverNote}</text>
+			{/if}
 
-		{#if positionKm !== null}
-			<line class="now" x1={midX} x2={midX} y1={0} y2={H - AXIS} />
-			<circle bind:this={dotEl} class="dot" cx={midX} r="3.5" />
-		{/if}
-		{#if pointer !== null}
-			<line class="hover" x1={pointer} x2={pointer} y1={0} y2={H - AXIS} />
-		{/if}
-		<g clip-path="url(#{uid}-plot)">
-			<g use:slides>
-				{#each ticks as t (t)}
-					<text class="tick-x" x={x(t)} y={H - 4}>{t}</text>
-				{/each}
+			{#if positionKm !== null}
+				<line class="now" x1={midX} x2={midX} y1={0} y2={H - AXIS} />
+				<circle bind:this={dotEl} class="dot" cx={midX} r="3.5" />
+			{/if}
+			{#if pointer !== null}
+				<line class="hover" x1={pointer} x2={pointer} y1={0} y2={H - AXIS} />
+			{/if}
+			<g clip-path="url(#{uid}-plot)">
+				<g use:slides>
+					{#each ticks as t (t)}
+						<text class="tick-x" x={x(t)} y={H - 4}>{t}</text>
+					{/each}
+				</g>
 			</g>
-		</g>
-		<text class="tick-x unit" x={ML - 3} y={H - 4}>km</text>
-	</svg>
+			<text class="tick-x unit" x={ML - 3} y={H - 4}>km</text>
+		</svg>
+	</div>
 	{#if tip && pointer !== null}
 		<div
 			class="tip"
@@ -720,6 +772,19 @@
 		width: 100%;
 		position: relative;
 	}
+	/* Grows into what the column has left and never under its own minimum. */
+	.ldc.fill {
+		flex: 1 0 auto;
+		display: flex;
+		flex-direction: column;
+	}
+	.plot {
+		position: relative;
+		overflow: hidden;
+	}
+	.ldc.fill .plot {
+		flex: 1 1 0;
+	}
 	.ldc-read {
 		display: flex;
 		flex-wrap: wrap;
@@ -734,7 +799,11 @@
 	}
 	svg {
 		display: block;
-		touch-action: none;
+		position: absolute;
+		top: 0;
+		left: 0;
+		/* A vertical swipe scrolls the column; taps, sideways drags and the pinch stay here. */
+		touch-action: pan-y;
 		user-select: none;
 	}
 	.tip {
