@@ -29,6 +29,8 @@ Env:
     KM_PRUNER_SOURCE_TABLE source table (default km_positions)
     KM_PRUNER_SOURCE_KNOTS '1' = source speed is knots, convert ×1.852 (default 1)
     KM_PRUNER_LOOKBACK_S   backward context window (default 21600 = 6 h)
+    KM_PRUNER_LOOKBACK_ROWS clean rows of that window a band reads at most (default 21600 =
+                           6 h at 1 fix/s); reaches back further to the bead it continues from
     KM_PRUNER_IDLE_S       despiked-front static this long = stream ended, commit its tail (default 900)
     KM_PRUNER_INITIAL_S    first-touch incremental window (default 86400 = 1 d)
     KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
@@ -52,7 +54,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import psycopg2
 import psycopg2.extras
-from pruner_core import Point, RobustConfig, assign_levels, prune
+from pruner_core import Kept, Point, RobustConfig, assign_levels, prune
 from value_notes import band_notes, encode, sample
 
 logging.basicConfig(
@@ -86,6 +88,9 @@ HORIZON_S = 300.0
 IDLE_S = float(os.environ.get("KM_PRUNER_IDLE_S", 900))
 FIXTIME_RES_S = 1e-6  # fixtime resolution (timestamp, microseconds)
 LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
+# Second bound on the backward context: without it the rows read per band grow with the fix
+# rate (10 fix/s: ten times the rows of 1 fix/s for the same new data). See _context_start.
+LOOKBACK_ROWS = max(1, int(os.environ.get("KM_PRUNER_LOOKBACK_ROWS", 21600)))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
 # verify_archive repairs for at most this long per device per slice, so a big device's
@@ -502,6 +507,96 @@ def _fetch_rows(km, server_id, device, start_epoch, end_epoch):
         return cur.fetchall()
 
 
+def _context_start(km, server_id, device, commit_start, commit_end, after=None):
+    """(epoch, capped): where a band's backward context starts, and whether the row cap left
+    rows of the LOOKBACK_S window out. The context starts LOOKBACK_S before commit_start, or at
+    the LOOKBACK_ROWS-th clean row before commit_start when that is later.
+
+    The bead `after`, which the band continues from, stays inside a capped context while it is
+    within LOOKBACK_S: prune_band credits the rows since that bead from the fetched rows. Once
+    the band ends more than keepalive_sec past it a bead is due, and the context starts at
+    `after` itself, so the machine counts the keepalive from the archive's bead: from any other
+    start the due bead lands late, or (a stop holding more than LOOKBACK_ROWS rows per
+    keepalive interval) never. Such a band reads the rows since `after`, however many."""
+    floor = commit_start - LOOKBACK_S
+    with km.cursor() as cur:
+        # the cap's row and the one before it: with nothing before it the cap cuts nothing
+        cur.execute(
+            f"SELECT fixtime FROM {SRC_TABLE} WHERE server_id = %s AND deviceid = %s "
+            "AND is_spike = false AND fixtime >= %s AND fixtime < %s "
+            "ORDER BY fixtime DESC OFFSET %s LIMIT 2",
+            (server_id, device, _ts(floor), _ts(commit_start), LOOKBACK_ROWS - 1),
+        )
+        rows = cur.fetchall()
+    km.commit()
+    if len(rows) < 2:
+        return floor, False
+    start = _epoch(rows[0][0])
+    if after is not None:
+        bead = max(floor, _epoch(after[0]))
+        due = commit_end - bead > RobustConfig().keepalive_sec
+        start = bead if due else min(start, bead)
+    return start, start > floor
+
+
+def _space_beads(kept, raw, after, src_rows):
+    """For a band whose context the row cap shortened: drop the beads that come within
+    keepalive_sec of the kept row before them, starting from the bead `after`.
+
+    The machine counts the keepalive from the start of its context. That start moves with every
+    band, so in a stop that began before a context longer than keepalive_sec, each band lays
+    its beads at new times and one more of them is committed per run. The archive's last row
+    holds the cadence instead. A gap-close keep (the last fix before a silence) stays."""
+    keepalive = RobustConfig().keepalive_sec
+    nxt = {a[0]: float(b[1]) for a, b in zip(src_rows, src_rows[1:])}
+    last_key = after
+    last_t = None if after is None else _epoch(after[0])
+    out = []
+    for k in kept:
+        key = (raw[k.p.id][4], k.p.id)
+        if last_key is None or key > last_key:
+            if (
+                k.kind == 1
+                and last_t is not None
+                and k.p.t - last_t <= keepalive
+                and nxt.get(k.p.id, k.p.t) - k.p.t <= keepalive
+            ):
+                continue
+            last_key, last_t = key, k.p.t
+        out.append(k)
+    return out
+
+
+def _level_input(km, server_id, device, floor, after, raw, src_rows, kept):
+    """What assign_levels runs over in a band the row cap shortened: the archive's rows from
+    `floor` up to the bead `after` (with no such bead: up to the context), then the machine's.
+
+    A tier gets rows only where the chain has travelled its distance, or waited its time, since
+    the tier's last pick. A context cut by the row cap covers less ground and time than
+    LOOKBACK_S, and the coarse tiers would starve. The archive's rows are what stays stored up
+    to `after`, so with them the chain runs over LOOKBACK_S again. All of them: a filtered
+    lead shifts the picks of the tiers above the filter."""
+    upto = after[0] if after is not None else src_rows[0][4]
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT id, EXTRACT(EPOCH FROM fixtime), ST_X(geom), ST_Y(geom), t_log2 IS NOT NULL, "
+            "fixtime FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+            "AND fixtime >= %s AND fixtime <= %s ORDER BY fixtime, id",
+            (server_id, device, _ts(floor), upto),
+        )
+        rows = cur.fetchall()
+    km.commit()
+    first = after if after is not None else (upto, src_rows[0][0])
+    lead = [
+        Kept(Point(r[0], float(r[1]), r[2], r[3], 0.0), int(r[4]))
+        for r in rows
+        if ((r[5], r[0]) <= first if after is not None else (r[5], r[0]) < first)
+    ]
+    if after is not None:
+        kept = [k for k in kept if (raw[k.p.id][4], k.p.id) > after]
+    return lead + kept
+
+
 def _point(r):
     # algorithm needs km/h; speed is the only converted value, and only here
     return Point(
@@ -599,7 +694,7 @@ def _last_bead_before(km, server_id, device, before):
 def prune_band(
     km, server_id, device, commit_start, commit_end, tiers, after=None, close_next=False
 ):
-    """Reprocess [commit_start-LOOKBACK, commit_end+HORIZON) for context, commit
+    """Reprocess [_context_start, commit_end+HORIZON) for context, commit
     the kept points in [commit_start, commit_end) (delete-and-replace the band).
     commit_start may be None (from the beginning). `after`, a bead's (fixtime, id), makes
     the span start right AFTER that bead instead (commit_start is then its epoch): the run
@@ -614,7 +709,11 @@ def prune_band(
     here. The live-edge 300 s machine horizon still applies, via commit_end
     (process_device_incremental). Returns (kept_committed, max_id, commit_end)."""
     notes_on = _has_notes(km)
-    fetch_start = None if commit_start is None else commit_start - LOOKBACK_S
+    fetch_start, capped = (
+        (None, False)
+        if commit_start is None
+        else _context_start(km, server_id, device, commit_start, commit_end, after)
+    )
     src_rows = _fetch_rows(km, server_id, device, fetch_start, commit_end + HORIZON_S)
 
     lo = None if commit_start is None else _ts(commit_start)
@@ -634,7 +733,12 @@ def prune_band(
     commit = []
     if len(src_rows) >= 2:
         kept = prune([_point(r) for r in src_rows], RobustConfig(gap_close_keep=notes_on))
-        levels = assign_levels(kept, tiers)
+        chain = kept
+        if capped:
+            kept = _space_beads(kept, raw, after, src_rows)
+            floor = commit_start - LOOKBACK_S
+            chain = _level_input(km, server_id, device, floor, after, raw, src_rows, kept)
+        levels = assign_levels(chain, tiers)
         commit = [k for k in kept if in_span(raw[k.p.id])]
     span_keys = [(r[4], r[0]) for r in src_rows if in_span(r)]
     rep, _trailing = forward_credit(span_keys, {(raw[k.p.id][4], k.p.id) for k in commit})
@@ -1749,7 +1853,8 @@ def run_job(km, job, tiers, now_ts):
 
 def main():
     log.info(
-        f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} lookback={LOOKBACK_S:.0f}s"
+        f"Pruner starting | source={KM_DB}.{SRC_TABLE} knots={SRC_KNOTS} "
+        f"lookback={LOOKBACK_S:.0f}s/{LOOKBACK_ROWS} rows"
     )
     start_health_server()
     km = connect_with_retry()

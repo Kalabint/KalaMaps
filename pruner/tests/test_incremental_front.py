@@ -143,6 +143,9 @@ class _RecKm:
     def execute(self, sql, params=None):
         pass
 
+    def fetchall(self):
+        return []  # _context_start: the row cap cuts nothing
+
     def commit(self):
         pass
 

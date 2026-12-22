@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import math
 import random
+from bisect import bisect_left, bisect_right, insort
 from collections import deque
 from dataclasses import dataclass
-from statistics import median
 from typing import NamedTuple
 
 
@@ -51,6 +51,68 @@ def _m(lat1, lon1, lat2, lon2):
     dl = math.radians(lon2 - lon1)
     x = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return _R * 2 * math.asin(math.sqrt(x))
+
+
+def _median(v):
+    """statistics.median of an already sorted list, same arithmetic."""
+    n = len(v)
+    i = n // 2
+    return v[i] if n % 2 else (v[i - 1] + v[i]) / 2
+
+
+def _within(v, centre, half):
+    return bisect_right(v, centre + half) - bisect_left(v, centre - half)
+
+
+class _Window:
+    """The machine's trailing window: the fixes in arrival order, plus their latitudes,
+    longitudes and speeds kept sorted, so a median costs a lookup instead of a sort."""
+
+    def __init__(self, first: Point):
+        self.points = deque([first])
+        self.lats, self.lons, self.speeds = [first.lat], [first.lon], [first.speed]
+
+    def __len__(self):
+        return len(self.points)
+
+    def append(self, p: Point):
+        self.points.append(p)
+        insort(self.lats, p.lat)
+        insort(self.lons, p.lon)
+        insort(self.speeds, p.speed)
+
+    def popleft(self):
+        p = self.points.popleft()
+        del self.lats[bisect_left(self.lats, p.lat)]
+        del self.lons[bisect_left(self.lons, p.lon)]
+        del self.speeds[bisect_left(self.speeds, p.speed)]
+
+    def centre(self):
+        return _median(self.lats), _median(self.lons)
+
+    def speed(self):
+        return _median(self.speeds)
+
+    def scatter(self, clat, clon, floor):
+        """max(floor, median distance of the window's fixes from (clat, clon)).
+
+        Most standing windows lie within `floor`, which needs no distance at all: a fix
+        within 0.7 * floor of the centre in latitude and in longitude is within floor of it,
+        and when more than half the window is, so is the median. The sorted lists give a
+        lower bound of that number. Otherwise every distance is computed."""
+        n = len(self.points)
+        dlat = math.degrees(0.7 * floor / _R)
+        cos = math.cos(math.radians(clat))
+        if cos > 0.01:
+            both = _within(self.lats, clat, dlat) + _within(self.lons, clon, dlat / cos) - n
+            if both > n // 2:
+                return floor
+        d = sorted(_m(p.lat, p.lon, clat, clon) for p in self.points)
+        return max(floor, _median(d))
+
+    def all_within(self, clat, clon, radius):
+        """max(distance from (clat, clon)) < radius, ending at the first fix outside."""
+        return all(_m(p.lat, p.lon, clat, clon) < radius for p in self.points)
 
 
 @dataclass
@@ -103,7 +165,7 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
     out: list[Kept] = [Kept(points[0], 0)]
     last = points[0]
     state = "STOPPED"
-    win = deque([points[0]])
+    win = _Window(points[0])
     pending: list = []
     reserve = cfg.exit_budget_m
     calm_since = None
@@ -116,14 +178,11 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
         prev = cur
         if state == "STOPPED":
             win.append(cur)
-            while len(win) > 1 and cur.t - win[0].t > cfg.window_sec:
+            while len(win) > 1 and cur.t - win.points[0].t > cfg.window_sec:
                 win.popleft()
-            clat = median(p.lat for p in win)
-            clon = median(p.lon for p in win)
-            scat = max(cfg.min_scatter_m, median(_m(p.lat, p.lon, clat, clon) for p in win))
-            bar = cfg.confirm_k * scat
+            clat, clon = win.centre()
             if not pending or not cfg.freeze_exit_ref:
-                f_lat, f_lon, f_bar = clat, clon, bar
+                f_lat, f_lon, f_bar = clat, clon, None  # the bar: computed below if needed
             d = _m(cur.lat, cur.lon, f_lat, f_lon)
             # Displacement from the dwell ANCHOR (the last kept point) against a FIXED
             # bar. The adaptive bar cannot see sustained sub-gate drift: both d (from
@@ -139,11 +198,16 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                 out.append(Kept(cur, 1))
                 last = cur
 
-            active = (
-                d > f_bar
-                or d_anchor > anchor_bar
-                or (cfg.speed_gate_kmh > 0.0 and cur.speed > cfg.speed_gate_kmh)
+            active = d_anchor > anchor_bar or (
+                cfg.speed_gate_kmh > 0.0 and cur.speed > cfg.speed_gate_kmh
             )
+            # A bar is confirm_k times a scatter of at least min_scatter_m, so it is never
+            # below anchor_bar: a calm fix within that of the reference needs no scatter.
+            if active or d > anchor_bar:
+                bar = cfg.confirm_k * win.scatter(clat, clon, cfg.min_scatter_m)
+                if f_bar is None:
+                    f_bar = bar
+                active = active or d > f_bar
             if active:
                 calm_since = None
                 pending.append(cur)
@@ -175,7 +239,7 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                             out.append(Kept(cur, 0))
                             last = cur
                         state = "MOVING"
-                        win = deque([cur])
+                        win = _Window(cur)
                         pending = []
                     else:
                         pending = []
@@ -186,7 +250,7 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                 quiet = (
                     not cfg.confident_calm
                     or cfg.speed_gate_kmh <= 0.0
-                    or median(p.speed for p in win) < cfg.speed_gate_kmh
+                    or win.speed() < cfg.speed_gate_kmh
                 )
                 if quiet and cur.t - calm_since >= cfg.calm_sec:
                     pending = []
@@ -202,12 +266,11 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
             # lay exactly settle_sec back: 1 Hz integer-second fixes settled, 45/61/90/3600 s
             # or 1.3 s spacing never did (a parked tracker with hourly fixes, stayed MOVING
             # and kept no bead for days; MOVING has no keepalive).
-            while len(win) > 1 and cur.t - win[1].t >= cfg.settle_sec:
+            while len(win) > 1 and cur.t - win.points[1].t >= cfg.settle_sec:
                 win.popleft()
-            if cur.t - win[0].t >= cfg.settle_sec:
-                slat = median(p.lat for p in win)
-                slon = median(p.lon for p in win)
-                if max(_m(p.lat, p.lon, slat, slon) for p in win) < cfg.min_scatter_m:
+            if cur.t - win.points[0].t >= cfg.settle_sec:
+                slat, slon = win.centre()
+                if win.all_within(slat, slon, cfg.min_scatter_m):
                     if last.id != cur.id:
                         out.append(Kept(cur, 0))
                         last = cur
