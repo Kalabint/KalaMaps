@@ -131,18 +131,21 @@ describe('DeviceCard', () => {
 			'Replay',
 			'Drives',
 			'Route analysis',
+			'Live delta',
 			'Device settings'
 		]);
 		expect(actions.map((a) => a.getAttribute('href'))).toEqual([
 			'/trip-replay?device=a1b2%3A7',
 			'/statistics/drives?device=a1b2%3A7',
 			'/statistics/route-analysis?device=a1b2%3A7',
+			'/statistics/live-delta?device=a1b2%3A7',
 			'/settings/devices?device=a1b2%3A7'
 		]);
 		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('route');
+		expect(actions[3].querySelector('.material-icons')?.textContent).toBe('speed');
 	});
 
-	it('an account without stats access gets no Route analysis action', async () => {
+	it('an account without stats access gets no Route analysis or Live delta action', async () => {
 		page.set({
 			url: new URL('http://km.test/map'),
 			data: { user: { isAdmin: false }, authorizedDevices: [] }

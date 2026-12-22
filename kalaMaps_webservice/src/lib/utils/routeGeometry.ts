@@ -10,6 +10,24 @@ export function haversineKm(a: [number, number], b: [number, number]): number {
 	return 2 * R_KM * Math.asin(Math.sqrt(h));
 }
 
+/**
+ * Shortest segment, metres, that /api/route-stats counts: `unroll_route` in
+ * future_position_stats/bp_route_stats.py skips segments under 0.1 m, and a
+ * route with none left answers 400 "Route too short".
+ */
+export const MIN_SEGMENT_M = 0.1;
+
+/**
+ * Whether the server could price this route: at least one segment of
+ * MIN_SEGMENT_M or more. A parked device's trail (identical or sub-0.1 m
+ * points) has none, so no request is worth sending.
+ */
+export function routeHasExtent(coords: readonly [number, number][]): boolean {
+	for (let i = 1; i < coords.length; i++)
+		if (haversineKm(coords[i - 1], coords[i]) * 1000 >= MIN_SEGMENT_M) return true;
+	return false;
+}
+
 /** Cumulative km at each route vertex (index 0 = 0). Compute once per route. */
 export function cumulativeKm(coords: [number, number][]): Float64Array {
 	const out = new Float64Array(coords.length);

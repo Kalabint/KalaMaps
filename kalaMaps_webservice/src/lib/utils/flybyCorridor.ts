@@ -23,6 +23,7 @@ import {
 	type Corridor,
 	type Section
 } from '$lib/components/stats/flyby';
+import { routeHasExtent } from '$lib/utils/routeGeometry';
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 
 const EARTH_R = 6_371_000;
@@ -375,6 +376,9 @@ export function piecewiseLinear(xs: readonly number[], ys: readonly number[], v:
 	return d > 0 ? ys[lo] + ((ys[hi] - ys[lo]) * (v - xs[lo])) / d : ys[hi];
 }
 
+/** The state's `error` for a trail with no extent (a parked device): shown as a hint, not an error. */
+export const NOT_MOVING = 'The device is not moving: no route to analyse yet.';
+
 /**
  * Price an arbitrary polyline: coords → route-stats → corridor, strip, sections.
  *
@@ -406,6 +410,11 @@ export async function buildCorridorState(
 	const coords = alreadyDecimated ? rawCoords.slice() : decimate(rawCoords);
 	if (coords.length < 2) {
 		state.error = 'not enough track yet';
+		return state;
+	}
+
+	if (!routeHasExtent(coords)) {
+		state.error = NOT_MOVING;
 		return state;
 	}
 
