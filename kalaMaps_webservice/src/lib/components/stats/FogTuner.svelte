@@ -63,12 +63,12 @@
 		flex-direction: column;
 		gap: 6px;
 		padding: 10px 14px;
-		border-top: 1px solid #525252;
-		color: #ddd;
+		border-top: 1px solid var(--km-border-field);
+		color: var(--km-text-2);
 		font-size: 12px;
 	}
 	.ft-title {
-		color: #999;
+		color: var(--km-text-dim);
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
@@ -80,7 +80,7 @@
 		gap: 8px;
 	}
 	b {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 		text-align: right;
 		font-variant-numeric: tabular-nums;
@@ -94,13 +94,13 @@
 		flex: 1 1 0;
 		padding: 4px 6px;
 		background: transparent;
-		border: 1px solid #737373;
+		border: 1px solid var(--km-border-loud);
 		border-radius: 4px;
-		color: #fff;
+		color: var(--km-text-strong);
 		font-size: 12px;
 		cursor: pointer;
 	}
 	.ft-actions button:hover {
-		background: #404040;
+		background: var(--km-surface-strong);
 	}
 </style>

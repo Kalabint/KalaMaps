@@ -565,12 +565,12 @@
 		top: 50%;
 		left: 50%;
 		transform: translate(-50%, -50%);
-		background: rgba(255, 255, 255, 0.8);
+		background: var(--km-paper-veil);
 		padding: 20px;
 		border-radius: 5px;
 		z-index: 10;
 		font-size: 1.2em;
-		color: #333;
+		color: var(--km-paper-title);
 	}
 
 	:global(.maplibregl-canvas) {
@@ -583,8 +583,8 @@
 	:global(.deck-tooltip) {
 		font-family: Arial, sans-serif;
 		font-size: 12px;
-		background: rgba(0, 0, 0, 0.8);
-		color: white;
+		background: var(--km-glass-black-80);
+		color: var(--km-text-strong);
 		padding: 5px 8px;
 		border-radius: 4px;
 		pointer-events: none; /* Important */

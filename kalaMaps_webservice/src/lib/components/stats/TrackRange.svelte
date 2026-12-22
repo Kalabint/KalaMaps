@@ -46,7 +46,7 @@
 	/* Same rule as the range line's top border: closes the expanded panel off from
 	   whatever sits below (the device list). */
 	.tr-panel {
-		border-bottom: 1px solid #525252;
+		border-bottom: 1px solid var(--km-border-field);
 	}
 	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
 	.tr-panel > :global(.side-panel) {
@@ -56,7 +56,7 @@
 		max-height: none;
 		overflow: visible;
 		border: none;
-		border-top: 1px solid #525252;
+		border-top: 1px solid var(--km-border-field);
 		border-radius: 0;
 		background: transparent;
 		box-shadow: none;

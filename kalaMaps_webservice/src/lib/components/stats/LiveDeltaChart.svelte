@@ -311,6 +311,7 @@
 		const [t1, r1, g1, b1, a1] = stops[k];
 		const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
 		const m = (u: number, v: number) => u + (v - u) * f;
+		// theme-lint: data colour (river density scale)
 		return `rgba(${Math.round(m(r0, r1))},${Math.round(m(g0, g1))},${Math.round(m(b0, b1))},${m(a0, a1).toFixed(2)})`;
 	}
 
@@ -790,12 +791,12 @@
 		flex-wrap: wrap;
 		gap: 2px 12px;
 		font-size: 11.5px;
-		color: #ddd;
+		color: var(--km-text-2);
 		min-height: 16px;
 		margin-bottom: 2px;
 	}
 	.ldc-read .k {
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	svg {
 		display: block;
@@ -812,16 +813,16 @@
 		width: max-content;
 		max-width: 100%;
 		box-sizing: border-box;
-		background: rgba(8, 8, 10, 0.94);
-		border: 1px solid #3a3a3a;
+		background: var(--km-glass-tip);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 4px;
 		padding: 4px 8px;
 		font-size: 11.5px;
 		line-height: 1.3;
-		color: #ddd;
+		color: var(--km-text-2);
 	}
 	.tip .k {
-		color: #888;
+		color: var(--km-text-faint);
 	}
 	.figs {
 		display: flex;
@@ -829,22 +830,22 @@
 		gap: 0 10px;
 	}
 	.row-bg {
-		fill: #1e1e1e;
+		fill: var(--km-surface-sunk);
 	}
 	.ahead {
-		fill: rgba(255, 255, 255, 0.05);
+		fill: var(--km-tint-05);
 	}
 	.lbl {
-		fill: #9e9e9e;
+		fill: var(--km-text-muted);
 		font-size: 10px;
 	}
 	.tick-y {
-		fill: #777;
+		fill: var(--km-text-faint-2);
 		font-size: 9.5px;
 		text-anchor: end;
 	}
 	.tick-x {
-		fill: #9e9e9e;
+		fill: var(--km-text-muted);
 		font-size: 10px;
 		text-anchor: middle;
 	}
@@ -852,84 +853,84 @@
 		text-anchor: end;
 	}
 	.band {
-		fill: rgba(96, 165, 250, 0.3);
+		fill: var(--km-wash-sky-30);
 	}
 	.mid {
 		fill: none;
-		stroke: #60a5fa;
+		stroke: var(--km-blue-sky);
 		stroke-width: 1;
 	}
 	.own {
 		fill: none;
-		stroke: #fff;
+		stroke: var(--km-chart-own);
 		stroke-width: 1.6;
 	}
 	.zero {
-		stroke: #555;
+		stroke: var(--km-text-faint-4);
 		stroke-width: 1;
 	}
 	.delta {
 		fill: none;
-		stroke: #fbbf24;
+		stroke: var(--km-amber);
 		stroke-width: 1.8;
 	}
 	.cell {
 		shape-rendering: crispEdges;
 	}
 	.centre {
-		stroke: rgba(255, 255, 255, 0.45);
+		stroke: var(--km-glass-text-45);
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
 	}
 	.today-case {
 		fill: none;
-		stroke: rgba(0, 0, 0, 0.75);
+		stroke: var(--km-chart-halo-75);
 		stroke-width: 3.6;
 		stroke-linecap: round;
 	}
 	.today {
 		fill: none;
-		stroke: #fff;
+		stroke: var(--km-chart-own);
 		stroke-width: 1.8;
 		stroke-linecap: round;
 	}
 	.today.late {
-		stroke: #f87171;
+		stroke: var(--km-danger-text);
 	}
 	.today.early {
-		stroke: #4ade80;
+		stroke: var(--km-ok-up);
 	}
 	.river-lbl {
-		fill: #cbd5e1;
+		fill: var(--km-text-cool);
 		font-size: 10px;
 	}
 	.river-dir {
-		fill: #777;
+		fill: var(--km-text-faint-2);
 		font-size: 9.5px;
 		text-anchor: end;
 	}
 	.river-note {
-		fill: #888;
+		fill: var(--km-text-faint);
 		font-size: 11px;
 	}
 	.proj {
 		fill: none;
-		stroke: #fbbf24;
+		stroke: var(--km-amber);
 		stroke-width: 1.4;
 		stroke-dasharray: 4 3;
 	}
 	.now {
-		stroke: #fff;
+		stroke: var(--km-chart-own);
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
 	}
 	.dot {
-		fill: #fff;
-		stroke: rgba(0, 0, 0, 0.8);
+		fill: var(--km-chart-own);
+		stroke: var(--km-chart-halo-80);
 		stroke-width: 1.2;
 	}
 	.hover {
-		stroke: rgba(255, 255, 255, 0.6);
+		stroke: var(--km-glass-text-60);
 		stroke-width: 1;
 	}
 </style>

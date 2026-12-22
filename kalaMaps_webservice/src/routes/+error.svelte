@@ -24,17 +24,7 @@
 </div>
 
 <style>
-	/* The settings area's tokens (settings.css), for this page alone. */
 	.error-page {
-		--km-bg: #333;
-		--km-surface: #2a2a2a;
-		--km-border: #444;
-		--km-text: #eee;
-		--km-text-strong: #fff;
-		--km-text-muted: #9e9e9e;
-		--km-cta: #4caf50;
-		--km-cta-hover: #45a049;
-
 		position: fixed;
 		inset: 0;
 		display: flex;
@@ -85,7 +75,7 @@
 		padding: 10px 20px;
 		border-radius: 6px;
 		background: var(--km-cta);
-		color: #fff;
+		color: var(--km-on-accent);
 		font-size: 15px;
 		text-decoration: none;
 		transition: background 0.2s;

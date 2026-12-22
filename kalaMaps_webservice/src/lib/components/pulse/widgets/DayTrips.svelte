@@ -104,24 +104,24 @@
 	.strip {
 		position: relative;
 		height: 14px;
-		background: #2a2a2a;
-		border-bottom: 1px solid #444;
+		background: var(--km-surface);
+		border-bottom: 1px solid var(--km-border);
 	}
 	.strip i {
 		position: absolute;
 		top: 0;
 		bottom: 0;
 		min-width: 2px;
-		background: #3b82f6;
+		background: var(--km-primary);
 	}
 	.strip i.hot {
-		background: #93c5fd;
+		background: var(--km-primary-hi);
 	}
 	.ticks {
 		position: relative;
 		height: 14px;
 		margin-bottom: 8px;
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 10px;
 		font-variant-numeric: tabular-nums;
 	}
@@ -146,18 +146,18 @@
 		flex: 1;
 		min-width: 30px;
 		height: 6px;
-		background: #333;
+		background: var(--km-bg);
 		border-radius: 3px;
 		overflow: hidden;
 	}
 	.trip .meter i {
 		display: block;
 		height: 100%;
-		background: #3b82f6;
+		background: var(--km-primary);
 	}
 	.trip .dur,
 	.trip .kmh {
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 11.5px;
 		white-space: nowrap;
 	}
@@ -169,11 +169,11 @@
 		white-space: nowrap;
 	}
 	.go {
-		color: #666;
+		color: var(--km-text-faint-3);
 		font-size: 18px;
 	}
 	.row:hover .go {
-		color: #3b82f6;
+		color: var(--km-primary);
 	}
 	@media (max-width: 520px) {
 		.trip .kmh,
@@ -185,7 +185,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		color: #93c5fd;
+		color: var(--km-link);
 		font-size: 12px;
 		text-decoration: none;
 	}

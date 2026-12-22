@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
 	import { get } from 'svelte/store';
+	import { cssColour, themeVersion } from '$lib/theme';
 	import {
 		accelThresh,
 		collapseMode,
@@ -71,23 +72,31 @@
 		if (!canvas) return;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
+		void $themeVersion; // repaint in the new mode's colours
+		const el = canvas;
+		const colour = (name: string) => cssColour(name, el.parentElement ?? undefined);
 		canvas.width = canvas.offsetWidth || 208;
 		const w = canvas.width;
 		const h = canvas.height;
-		ctx.fillStyle = '#2e2e2e';
+		ctx.fillStyle = colour('--km-track');
 		ctx.fillRect(0, 0, w, h);
 		if (week) {
 			for (let d = 0; d < 7; d++) {
 				const cached = loaded[d * 24 + hour];
 				const x1 = Math.floor((d / 7) * w);
 				const x2 = Math.floor(((d + 1) / 7) * w) - 1;
-				ctx.fillStyle = d === day ? '#5a9ef0' : cached ? '#3a6ea8' : '#2e2e2e';
+				ctx.fillStyle =
+					d === day
+						? colour('--km-blue-cursor')
+						: cached
+							? colour('--km-blue-fill')
+							: colour('--km-track');
 				if (cached || d === day) ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h);
 			}
 			return;
 		}
 		const total = loaded.length;
-		ctx.fillStyle = '#3a6ea8';
+		ctx.fillStyle = colour('--km-blue-fill');
 		for (let i = 0; i < total; i++) {
 			if (!loaded[i]) continue;
 			const x1 = Math.floor((i / total) * w);
@@ -280,7 +289,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		color: #ddd;
+		color: var(--km-text-2);
 		font-size: 12px;
 	}
 	.fld {
@@ -290,25 +299,25 @@
 	}
 	.fld > span {
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.fhint {
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.section-label {
 		font-size: 0.85em;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.value-label {
-		color: #eee;
+		color: var(--km-text);
 		font-weight: 600;
 	}
 	.sep {
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.avg {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 0.85em;
 	}
 	.time-row {
@@ -324,7 +333,7 @@
 	.floor-row input[type='range'] {
 		flex: 1;
 		min-width: 0;
-		accent-color: #4a90e2;
+		accent-color: var(--km-accent);
 		cursor: pointer;
 	}
 	.floor-row .value-label {
@@ -332,10 +341,10 @@
 		font-size: 0.85em;
 	}
 	.play-btn {
-		background: #333;
-		border: 1px solid #555;
+		background: var(--km-bg);
+		border: 1px solid var(--km-border-strong);
 		border-radius: 4px;
-		color: #ccc;
+		color: var(--km-text-3);
 		cursor: pointer;
 		font-size: 11px;
 		padding: 2px 7px;
@@ -343,12 +352,12 @@
 		flex-shrink: 0;
 	}
 	.play-btn:hover {
-		background: #444;
+		background: var(--km-surface-strong);
 	}
 	.play-btn.playing {
-		background: #4a90e2;
-		color: #fff;
-		border-color: #4a90e2;
+		background: var(--km-accent);
+		color: var(--km-on-accent);
+		border-color: var(--km-accent);
 	}
 	/* The slider over its cached-bins line. */
 	.slider-wrap {
@@ -392,8 +401,8 @@
 		width: 16px;
 		height: 16px;
 		border-radius: 50%;
-		background: #ffffff;
-		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+		background: var(--km-thumb-strong);
+		box-shadow: 0 1px 4px var(--km-shadow-60);
 		cursor: pointer;
 		margin-top: -1px;
 	}
@@ -401,14 +410,14 @@
 		width: 16px;
 		height: 16px;
 		border-radius: 50%;
-		background: #ffffff;
-		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+		background: var(--km-thumb-strong);
+		box-shadow: 0 1px 4px var(--km-shadow-60);
 		cursor: pointer;
 		border: none;
 	}
 	.cache-label {
 		font-size: 10px;
-		color: #777;
+		color: var(--km-text-faint-2);
 		text-align: right;
 	}
 	.prefetch-dot {
@@ -417,7 +426,7 @@
 		height: 7px;
 		margin-left: 6px;
 		border-radius: 50%;
-		background: #4a90e2;
+		background: var(--km-accent);
 		animation: pulse 1s ease-in-out infinite;
 	}
 	@keyframes pulse {
@@ -437,12 +446,12 @@
 	.day-tick {
 		font-size: 11px;
 		font-weight: 600;
-		color: #666;
+		color: var(--km-text-faint-3);
 		flex: 1;
 		text-align: center;
 	}
 	.day-tick.active {
-		color: #4a90e2;
+		color: var(--km-accent);
 	}
 	.btn-group {
 		display: flex;
@@ -452,19 +461,19 @@
 	.btn {
 		padding: 6px 10px;
 		white-space: nowrap;
-		background: #2a2a2a;
-		color: #ccc;
-		border: 1px solid #444;
+		background: var(--km-surface);
+		color: var(--km-text-3);
+		border: 1px solid var(--km-border);
 		border-radius: 4px;
 		cursor: pointer;
 		font-size: 12px;
 	}
 	.btn.active {
-		background: #4a90e2;
-		color: #fff;
-		border-color: #4a90e2;
+		background: var(--km-accent);
+		color: var(--km-on-accent);
+		border-color: var(--km-accent);
 	}
 	.btn:hover:not(.active) {
-		background: #333;
+		background: var(--km-bg);
 	}
 </style>

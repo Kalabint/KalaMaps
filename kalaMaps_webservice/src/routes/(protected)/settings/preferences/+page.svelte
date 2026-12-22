@@ -322,6 +322,6 @@
 	}
 
 	.pw-result.bad {
-		color: #d9be7e;
+		color: var(--km-warn-soft);
 	}
 </style>

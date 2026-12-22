@@ -116,7 +116,7 @@
 <style>
 	.flow {
 		--ok: var(--km-cta);
-		--warn: #f0a020;
+		--warn: var(--km-warn-pipe);
 		--off: var(--km-danger);
 		background: linear-gradient(180deg, var(--km-surface-raised) -60%, var(--km-surface) 55%);
 		border: 1px solid var(--km-border);
@@ -147,7 +147,7 @@
 		--c: var(--off);
 	}
 	.st.current {
-		background: linear-gradient(180deg, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.03));
+		background: linear-gradient(180deg, var(--km-wash-blue-15), var(--km-wash-blue-03));
 		box-shadow: inset 0 2px 0 var(--km-accent);
 	}
 
@@ -179,7 +179,8 @@
 		background: none;
 	}
 	.pipe.flowing:not(.off):not(.none) {
-		background: linear-gradient(90deg, var(--p) 0 40%, #fff 50%, var(--p) 60% 100%) 0 0 / 300% 100%;
+		background: linear-gradient(90deg, var(--p) 0 40%, var(--km-on-accent) 50%, var(--p) 60% 100%) 0
+			0 / 300% 100%;
 		animation: flow-run 1.8s linear infinite;
 	}
 	.pipe .material-icons {

@@ -237,7 +237,7 @@
 		inset: 0;
 	}
 	.page-container.docked {
-		background: #111;
+		background: var(--km-surface-deep);
 	}
 
 	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the

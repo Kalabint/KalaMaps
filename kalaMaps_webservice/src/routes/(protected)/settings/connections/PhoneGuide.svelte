@@ -310,8 +310,8 @@
 		text-align: right;
 	}
 	.mini-badge.pend {
-		color: #e3b341;
-		background: rgba(227, 179, 65, 0.14);
+		color: var(--km-warn-text);
+		background: var(--km-wash-amber-135);
 	}
 	.starts {
 		margin-top: 14px;

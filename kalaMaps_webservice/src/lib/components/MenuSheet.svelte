@@ -129,17 +129,17 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		padding: 6px 16px 6px;
-		background-color: #1e1e1e;
-		border: 1px solid #333;
+		background-color: var(--km-surface-sunk);
+		border: 1px solid var(--km-divider-soft);
 		border-bottom: none;
 		border-radius: 12px 12px 0 0;
-		box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.45);
+		box-shadow: 0 -6px 20px var(--km-shadow-45);
 	}
 	.grab {
 		width: 36px;
 		height: 4px;
 		margin: 0 auto 8px;
 		border-radius: 2px;
-		background: #555;
+		background: var(--km-border-strong);
 	}
 </style>

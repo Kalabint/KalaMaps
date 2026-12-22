@@ -108,8 +108,8 @@
 
 <style>
 	.hero {
-		background: linear-gradient(160deg, #1f2a3d 0%, #222 45%);
-		border-color: #2d3f5e;
+		background: linear-gradient(160deg, var(--km-surface-hero) 0%, var(--km-surface-sunk) 45%);
+		border-color: var(--km-blue-border-dim);
 	}
 	.hero-top {
 		display: flex;
@@ -119,11 +119,11 @@
 		margin-bottom: 6px;
 	}
 	.eyebrow {
-		color: #9fb3d1;
+		color: var(--km-text-blue-grey);
 		font-size: 12px;
 	}
 	.big {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-size: 44px;
 		font-weight: 700;
 		line-height: 1.1;
@@ -131,23 +131,23 @@
 	}
 	.big .unit {
 		margin-left: 6px;
-		color: #9fb3d1;
+		color: var(--km-text-blue-grey);
 		font-size: 18px;
 		font-weight: 500;
 	}
 	.big.quiet {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.delta {
-		color: #bbb;
+		color: var(--km-text-4);
 		font-size: 12.5px;
 		font-variant-numeric: tabular-nums;
 	}
 	.delta.up {
-		color: #4ade80;
+		color: var(--km-ok-up);
 	}
 	.delta.down {
-		color: #fca5a5;
+		color: var(--km-danger-pale);
 	}
 	.hero-tiles {
 		display: flex;
@@ -160,12 +160,12 @@
 		flex-direction: column;
 		min-width: 78px;
 		padding: 7px 10px;
-		background: rgba(0, 0, 0, 0.25);
-		border: 1px solid #3a4a66;
+		background: var(--km-inset);
+		border: 1px solid var(--km-blue-border-2);
 		border-radius: 8px;
 	}
 	.mini span {
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 10.5px;
 	}
 	.mini b {
@@ -174,12 +174,12 @@
 		white-space: nowrap;
 	}
 	.mini small {
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 10px;
 		font-weight: 400;
 	}
 	.mini.accent {
-		border-color: #2c5e38;
+		border-color: var(--km-ok-border);
 	}
 	.chart-ph {
 		height: 248px;

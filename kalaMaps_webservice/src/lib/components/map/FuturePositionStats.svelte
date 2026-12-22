@@ -205,9 +205,9 @@
 			.attr('transform', `translate(0,${height - margin.bottom})`)
 			.call(axisBottom(x).ticks(5));
 
-		xAxis.selectAll('path').style('stroke', 'black');
-		xAxis.selectAll('line').style('stroke', 'black');
-		xAxis.selectAll('text').style('fill', 'black');
+		xAxis.selectAll('path').style('stroke', 'var(--km-paper-ink)');
+		xAxis.selectAll('line').style('stroke', 'var(--km-paper-ink)');
+		xAxis.selectAll('text').style('fill', 'var(--km-paper-ink)');
 
 		const boxHeight = 30;
 		const centerY = y(0.5);
@@ -218,8 +218,8 @@
 			.attr('y', centerY - boxHeight / 2)
 			.attr('width', Math.max(0, x(data.p75) - x(data.p25)))
 			.attr('height', boxHeight)
-			.attr('fill', 'lightgray')
-			.attr('stroke', 'black');
+			.attr('fill', 'var(--km-paper-box)')
+			.attr('stroke', 'var(--km-paper-ink)');
 
 		svg
 			.append('line')
@@ -227,7 +227,7 @@
 			.attr('x2', x(data.p50))
 			.attr('y1', centerY - boxHeight / 2)
 			.attr('y2', centerY + boxHeight / 2)
-			.attr('stroke', 'black')
+			.attr('stroke', 'var(--km-paper-ink)')
 			.attr('stroke-width', 2);
 
 		svg
@@ -236,7 +236,7 @@
 			.attr('x2', x(data.p25))
 			.attr('y1', centerY)
 			.attr('y2', centerY)
-			.attr('stroke', 'black')
+			.attr('stroke', 'var(--km-paper-ink)')
 			.attr('stroke-width', 2);
 
 		svg
@@ -245,7 +245,7 @@
 			.attr('x2', x(data.p95))
 			.attr('y1', centerY)
 			.attr('y2', centerY)
-			.attr('stroke', 'black')
+			.attr('stroke', 'var(--km-paper-ink)')
 			.attr('stroke-width', 2);
 
 		svg
@@ -254,7 +254,7 @@
 			.attr('x2', x(data.p05))
 			.attr('y1', centerY - boxHeight / 4)
 			.attr('y2', centerY + boxHeight / 4)
-			.attr('stroke', 'black')
+			.attr('stroke', 'var(--km-paper-ink)')
 			.attr('stroke-width', 2);
 
 		svg
@@ -263,7 +263,7 @@
 			.attr('x2', x(data.p95))
 			.attr('y1', centerY - boxHeight / 4)
 			.attr('y2', centerY + boxHeight / 4)
-			.attr('stroke', 'black')
+			.attr('stroke', 'var(--km-paper-ink)')
 			.attr('stroke-width', 2);
 
 		svg
@@ -272,6 +272,7 @@
 			.attr('x2', x(speed))
 			.attr('y1', centerY - boxHeight)
 			.attr('y2', centerY + boxHeight)
+			// theme-lint: data colour (median line of the box plot)
 			.attr('stroke', 'red')
 			.attr('stroke-width', 2);
 
@@ -281,7 +282,7 @@
 			.attr('y', margin.top)
 			.attr('text-anchor', 'end')
 			.style('font-size', '12px')
-			.style('fill', 'black')
+			.style('fill', 'var(--km-paper-ink)')
 			.text(data.n > 200000 ? 'Points: too many' : `Points: ${data.n}`);
 
 		const cv = data.mean_speed && data.stddev != null ? data.stddev / data.mean_speed : null;
@@ -292,7 +293,7 @@
 				.attr('y', margin.top + 15)
 				.attr('text-anchor', 'end')
 				.style('font-size', '12px')
-				.style('fill', 'black')
+				.style('fill', 'var(--km-paper-ink)')
 				.text(`CV: ${cv.toFixed(3)}`);
 		}
 
@@ -305,7 +306,7 @@
 				.attr('y', margin.top + 30)
 				.attr('text-anchor', 'end')
 				.style('font-size', '11px')
-				.style('fill', isGrid ? '#e67e22' : '#888')
+				.style('fill', isGrid ? 'var(--km-paper-grid-note)' : 'var(--km-paper-note)')
 				.text(resolution);
 		}
 	}
@@ -371,9 +372,9 @@
 		position: absolute;
 		top: 30px;
 		right: 60px;
-		background: #fff;
+		background: var(--km-paper);
 		border-radius: 8px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+		box-shadow: 0 2px 10px var(--km-paper-shadow-20);
 		padding: 5px;
 		min-width: 300px;
 		min-height: 110px;
@@ -393,7 +394,7 @@
 	}
 
 	.transparent {
-		background: rgba(255, 255, 255, 0.5);
+		background: var(--km-paper-veil-50);
 		box-shadow: none;
 	}
 
@@ -406,10 +407,10 @@
 		justify-content: center;
 		width: 34px;
 		height: 34px;
-		background: #fff;
+		background: var(--km-paper);
 		border-radius: 8px;
-		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-		color: #999;
+		box-shadow: 0 2px 10px var(--km-paper-shadow-20);
+		color: var(--km-paper-faint);
 		z-index: 100;
 	}
 

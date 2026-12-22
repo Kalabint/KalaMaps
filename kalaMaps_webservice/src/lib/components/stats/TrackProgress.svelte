@@ -28,6 +28,6 @@
 	progress {
 		width: 80px;
 		height: 6px;
-		accent-color: var(--km-accent, #4a90e2);
+		accent-color: var(--km-accent);
 	}
 </style>

@@ -50,7 +50,7 @@
 	.bf-label {
 		flex: 0 0 auto;
 		font-size: 0.8rem;
-		color: var(--km-text, #ddd);
+		color: var(--km-text);
 		min-width: 7rem;
 	}
 	.bf-track {
@@ -58,14 +58,14 @@
 		flex: 1 1 auto;
 		height: 8px;
 		border-radius: 4px;
-		background: rgba(255, 255, 255, 0.08);
+		background: var(--km-tint-10);
 		overflow: hidden;
 	}
 	/* loaded but not yet pruned (lighter) */
 	.bf-loaded {
 		position: absolute;
 		inset: 0 auto 0 0;
-		background: #3a6ea5;
+		background: var(--km-blue-fill);
 		opacity: 0.55;
 	}
 	.bf-loaded.done {
@@ -75,10 +75,10 @@
 	.bf-pruned {
 		position: absolute;
 		inset: 0 auto 0 0;
-		background: #4cc46a;
+		background: var(--km-ok-dot);
 	}
 	.bf-pruned.done {
-		background: #2fa84f;
+		background: var(--km-ok-deep);
 	}
 	/* two fronts: loaded (blue) / pruned (green), tied to the fill colours so the
 	   number is unambiguous — a freshly loaded device reads "100% / 0%", not "0%" */
@@ -91,16 +91,16 @@
 		white-space: nowrap;
 	}
 	.bf-num.loaded {
-		color: #6b9fd4;
+		color: var(--km-blue-dim);
 	}
 	.bf-num.pruned {
-		color: #4cc46a;
+		color: var(--km-ok-dot);
 	}
 	.bf-num.pruned.done {
-		color: #2fa84f;
+		color: var(--km-ok-deep);
 	}
 	.bf-sep {
-		color: var(--km-text-dim, #9aa);
+		color: var(--km-text-dim);
 		opacity: 0.5;
 		margin: 0 0.15rem;
 	}

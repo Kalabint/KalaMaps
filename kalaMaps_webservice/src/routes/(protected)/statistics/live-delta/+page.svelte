@@ -623,9 +623,13 @@
 			{/if}
 			{#if $fly.corridor && moving}<span class="legend">
 					<span class="lead">so far</span>
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#22c55e"></span>faster
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#facc15"></span>usual
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#ef4444"></span>slower than usual, per 100 m on the map
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#828282"></span>no history
 					<span class="lead">ahead, translucent, to the end marker: predicted speed</span>
 					0<span class="sw ramp" style="background:{TURBO_GRADIENT}"></span>{SPEED_SCALE_KMH}+ km/h
@@ -755,12 +759,12 @@
 		letter-spacing: 0.05em;
 		padding: 2px 8px;
 		border-radius: 3px;
-		background: #7c3aed;
-		color: #fff;
+		background: var(--km-proto);
+		color: var(--km-on-accent);
 	}
 	.fhint {
 		font-size: 12px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	@media (max-width: 1023px) {
 		.cp-head {
@@ -780,7 +784,7 @@
 		flex-wrap: wrap;
 		gap: 4px 12px;
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.ld-status .dev {
 		font-weight: 600;
@@ -792,14 +796,14 @@
 	}
 	.num .k {
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-dim);
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
 	}
 	.num .v {
 		font-size: 22px;
 		font-weight: 600;
-		color: #eee;
+		color: var(--km-text);
 		line-height: 1.15;
 		font-variant-numeric: tabular-nums;
 	}
@@ -809,17 +813,17 @@
 	.num .v small {
 		font-size: 12px;
 		font-weight: 400;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.num .v.lost {
-		color: #f87171;
+		color: var(--km-danger-text);
 	}
 	.num .v.gained {
-		color: #4ade80;
+		color: var(--km-ok-up);
 	}
 	.num .s {
 		font-size: 11.5px;
-		color: #aaa;
+		color: var(--km-text-5);
 		font-variant-numeric: tabular-nums;
 	}
 	.legend {
@@ -829,7 +833,7 @@
 		align-items: center;
 		gap: 4px;
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-dim);
 	}
 	.legend .sw {
 		display: inline-block;
@@ -840,7 +844,7 @@
 	}
 	.legend .lead {
 		margin-left: 10px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.legend .sw.ramp {
 		width: 48px;
@@ -848,10 +852,10 @@
 		margin-left: 2px;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 	}
 	.err {
-		color: #f87171;
+		color: var(--km-danger-text);
 	}
 	@media (max-width: 1023px) {
 		.ld-nums {

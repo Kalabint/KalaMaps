@@ -6,7 +6,7 @@
    The mode is the root's color-scheme: <html data-theme> is the user's
    preference, written by the server (hooks.server.ts); auto follows the system.
    light-dark() resolves against the color-scheme of the element that uses it, so
-   nothing else in the app sets color-scheme. */
+   nothing outside this file sets color-scheme. */
 :root {
 	color-scheme: dark;
 }
@@ -15,6 +15,12 @@
 }
 :root[data-theme='auto'] {
 	color-scheme: light dark;
+}
+/* The white cards people without an account see (login, the share's secret gate and its
+   error) have one look and name their own colours. The browser's parts of them (scroll
+   bar, autofill, fields) stay as a page without a color-scheme draws them. */
+:root:has(.login-container, .gate-container, .error-container) {
+	color-scheme: normal;
 }
 
 :root {
@@ -57,6 +63,7 @@
 	--km-text-blue-grey: light-dark(#3f5478, #9fb3d1);
 	/* Text and icons on a solid accent, cta or danger fill: white in both modes. */
 	--km-on-accent: #ffffff;
+	--km-on-accent-soft: light-dark(#ffffff, #eeeeee);
 	--km-on-accent-70: rgba(255, 255, 255, 0.7);
 	--km-on-accent-15: rgba(255, 255, 255, 0.15);
 
@@ -77,6 +84,7 @@
 	--km-primary: light-dark(#1d5fd0, #3b82f6);
 	--km-primary-strong: light-dark(#1d4ed8, #2563eb);
 	--km-link: light-dark(#1d4ed8, #93c5fd);
+	--km-primary-hi: light-dark(#0f2f6e, #93c5fd);
 	--km-focus: light-dark(#1d5fd0, #6ab0ff);
 	--km-blue-info: light-dark(#1a56b8, #7fb4ff);
 	--km-blue-pale: light-dark(#21538f, #9ec3f0);
@@ -128,6 +136,7 @@
 	--km-warn-dot: light-dark(#a96208, #e0922f);
 	--km-orange: light-dark(#b4470c, #fb923c);
 	--km-yellow: light-dark(#805e00, #facc15);
+	--km-amber: light-dark(#855600, #fbbf24);
 
 	/* ── Chart series on a panel ── */
 	--km-series-red: light-dark(#c81e1e, #ef4444);
@@ -153,8 +162,6 @@
 	--km-chart-plate-80: light-dark(rgba(255, 255, 255, 0.85), rgba(20, 20, 20, 0.8));
 	--km-chart-guide-25: light-dark(rgba(0, 0, 0, 0.3), rgba(255, 255, 255, 0.25));
 	--km-chart-guide-35: light-dark(rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.35));
-	--km-chart-guide-45: light-dark(rgba(0, 0, 0, 0.5), rgba(255, 255, 255, 0.45));
-	--km-chart-guide-55: light-dark(rgba(0, 0, 0, 0.55), rgba(255, 255, 255, 0.55));
 	--km-chart-guide-60: light-dark(rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.6));
 	--km-chart-guide-80: light-dark(rgba(0, 0, 0, 0.7), rgba(255, 255, 255, 0.8));
 	--km-chart-guide-85: light-dark(rgba(0, 0, 0, 0.75), rgba(255, 255, 255, 0.85));
@@ -191,7 +198,6 @@
 	--km-tint-25: light-dark(rgba(0, 0, 0, 0.2), rgba(255, 255, 255, 0.25));
 	--km-tint-35: light-dark(rgba(0, 0, 0, 0.3), rgba(255, 255, 255, 0.35));
 	--km-tint-38: light-dark(rgba(0, 0, 0, 0.32), rgba(255, 255, 255, 0.38));
-	--km-tint-50: light-dark(rgba(0, 0, 0, 0.42), rgba(255, 255, 255, 0.5));
 	--km-inset: light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.25));
 	--km-grey-15: rgba(128, 128, 128, 0.15);
 	--km-grey-25: rgba(128, 128, 128, 0.25);
@@ -263,13 +269,11 @@
 	--km-glass-text-95: light-dark(rgba(17, 20, 24, 0.92), rgba(255, 255, 255, 0.95));
 
 	/* ── Shadows: lighter in bright ── */
-	--km-shadow-10: light-dark(rgba(0, 0, 0, 0.035), rgba(0, 0, 0, 0.1));
 	--km-shadow-20: light-dark(rgba(0, 0, 0, 0.07), rgba(0, 0, 0, 0.2));
 	--km-shadow-35: light-dark(rgba(0, 0, 0, 0.122), rgba(0, 0, 0, 0.35));
 	--km-shadow-40: light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.4));
 	--km-shadow-45: light-dark(rgba(0, 0, 0, 0.158), rgba(0, 0, 0, 0.45));
 	--km-shadow-50: light-dark(rgba(0, 0, 0, 0.175), rgba(0, 0, 0, 0.5));
-	--km-shadow-55: light-dark(rgba(0, 0, 0, 0.193), rgba(0, 0, 0, 0.55));
 	--km-shadow-60: light-dark(rgba(0, 0, 0, 0.21), rgba(0, 0, 0, 0.6));
 	--km-shadow-70: light-dark(rgba(0, 0, 0, 0.245), rgba(0, 0, 0, 0.7));
 	--km-shadow-80: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.8));
@@ -280,27 +284,16 @@
 	--km-banner-degraded: #8a5a0a;
 	--km-banner-local: #444444;
 
-	/* ── Paper: white cards that are white in every mode (login, share gate, QR, map notes) ── */
+	/* ── Paper: white in every mode (QR code, box-plot card, notes over the map) ── */
 	--km-paper: #ffffff;
 	--km-paper-ink: #000000;
 	--km-paper-title: #333333;
-	--km-paper-muted: #666666;
 	--km-paper-faint: #999999;
-	--km-paper-line: #dddddd;
-	--km-paper-line-soft: #e0e0e0;
-	--km-paper-line-strong: #cccccc;
-	--km-paper-blue: #2196f3;
-	--km-paper-blue-hover: #1e88e5;
-	--km-paper-blue-off: #90caf9;
-	--km-paper-green: #4caf50;
-	--km-paper-green-hover: #45a049;
-	--km-paper-error-bg: #ffeeee;
-	--km-paper-error-line: #ffcccc;
-	--km-paper-error-text: #cc3333;
-	--km-paper-error: #e74c3c;
-	--km-paper-error-2: #c0392b;
-	--km-paper-shadow: rgba(0, 0, 0, 0.1);
+	--km-paper-note: #888888;
+	--km-paper-grid-note: #e67e22;
+	--km-paper-box: #d3d3d3;
 	--km-paper-shadow-20: rgba(0, 0, 0, 0.2);
 	--km-paper-veil: rgba(255, 255, 255, 0.8);
 	--km-paper-veil-50: rgba(255, 255, 255, 0.5);
+	--km-page-under: #f3f4f6;
 }

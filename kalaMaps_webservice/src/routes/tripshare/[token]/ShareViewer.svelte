@@ -1517,22 +1517,22 @@
 		flex-wrap: wrap;
 		padding: 9px 14px;
 		box-sizing: border-box;
-		background: rgba(12, 14, 18, 0.78);
-		color: rgba(255, 255, 255, 0.95);
+		background: var(--km-glass-share);
+		color: var(--km-glass-text-95);
 		font:
 			500 13px/1.25 -apple-system,
 			BlinkMacSystemFont,
 			'Segoe UI',
 			Roboto,
 			sans-serif;
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+		box-shadow: 0 4px 16px var(--km-shadow-35);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
 		cursor: pointer;
 		user-select: none;
 	}
 	.topbar:hover {
-		background: rgba(16, 19, 24, 0.86);
+		background: var(--km-glass-share-hover);
 	}
 
 	.lead {
@@ -1545,7 +1545,7 @@
 		font-size: 10px;
 		letter-spacing: 0.04em;
 		text-transform: uppercase;
-		color: rgba(255, 255, 255, 0.5);
+		color: var(--km-glass-text-50);
 	}
 	.lead-value {
 		display: flex;
@@ -1561,20 +1561,20 @@
 		width: 8px;
 		height: 8px;
 		border-radius: 50%;
-		background: rgba(255, 255, 255, 0.35);
+		background: var(--km-tint-35);
 		flex-shrink: 0;
 	}
 	.dot.live {
-		background: #34d15b;
-		box-shadow: 0 0 0 0 rgba(52, 209, 91, 0.6);
+		background: var(--km-live);
+		box-shadow: 0 0 0 0 var(--km-wash-live-60);
 		animation: pulse 1.8s ease-out infinite;
 	}
 	.age {
 		font-size: 12px;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--km-glass-text-60);
 	}
 	.age.live {
-		color: #34d15b;
+		color: var(--km-live);
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
@@ -1599,7 +1599,7 @@
 		gap: 1px;
 		padding: 4px 10px;
 		border-radius: 7px;
-		background: rgba(255, 255, 255, 0.07);
+		background: var(--km-tint-05);
 		flex-shrink: 0;
 	}
 	.chip .val {
@@ -1610,7 +1610,7 @@
 	}
 	.chip .lbl {
 		font-size: 10px;
-		color: rgba(255, 255, 255, 0.55);
+		color: var(--km-glass-text-55);
 		white-space: nowrap;
 	}
 
@@ -1624,28 +1624,28 @@
 	}
 	.window {
 		font-size: 11px;
-		color: rgba(255, 255, 255, 0.45);
+		color: var(--km-glass-text-45);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
 	.meta .warn {
 		font-size: 11px;
-		color: #ff8a80;
+		color: var(--km-danger-coral);
 	}
 	.meta .muted {
 		font-size: 11px;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--km-glass-text-60);
 	}
 
 	@keyframes pulse {
 		0% {
-			box-shadow: 0 0 0 0 rgba(52, 209, 91, 0.55);
+			box-shadow: 0 0 0 0 var(--km-wash-live-55);
 		}
 		70% {
-			box-shadow: 0 0 0 7px rgba(52, 209, 91, 0);
+			box-shadow: 0 0 0 7px var(--km-wash-live-00);
 		}
 		100% {
-			box-shadow: 0 0 0 0 rgba(52, 209, 91, 0);
+			box-shadow: 0 0 0 0 var(--km-wash-live-00);
 		}
 	}
 
@@ -1727,19 +1727,19 @@
 		padding: 0;
 		border: none;
 		border-radius: 8px;
-		background: rgba(12, 14, 18, 0.78);
-		color: rgba(255, 255, 255, 0.9);
-		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+		background: var(--km-glass-share);
+		color: var(--km-glass-text-92);
+		box-shadow: 0 2px 8px var(--km-shadow-40);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
 		cursor: pointer;
 	}
 	.graphtoggle:hover {
-		background: rgba(16, 19, 24, 0.9);
+		background: var(--km-glass-share-hover);
 	}
 	.graphtoggle.active {
-		color: #34d15b;
-		box-shadow: 0 0 0 1px rgba(52, 209, 91, 0.5);
+		color: var(--km-live);
+		box-shadow: 0 0 0 1px var(--km-wash-live-50);
 	}
 	.graphtoggle svg {
 		width: 20px;
@@ -1759,11 +1759,11 @@
 		padding: 8px 10px 6px;
 		box-sizing: border-box;
 		border-radius: 10px;
-		background: rgba(12, 14, 18, 0.86);
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+		background: var(--km-glass-share-87);
+		box-shadow: 0 6px 20px var(--km-shadow-45);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
-		color: rgba(255, 255, 255, 0.92);
+		color: var(--km-glass-text-92);
 	}
 	.graphhead {
 		display: flex;
@@ -1790,7 +1790,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		color: rgba(255, 255, 255, 0.7);
+		color: var(--km-glass-text-70);
 	}
 	.gk::before {
 		content: '';
@@ -1799,22 +1799,22 @@
 		border-radius: 2px;
 	}
 	.gk-alt::before {
-		background: #ff9f0a;
+		background: var(--km-series-alt);
 	}
 	.gk-sp::before {
-		background: #35c5f0;
+		background: var(--km-series-speed);
 	}
 	.gclose {
 		border: none;
 		background: transparent;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--km-glass-text-60);
 		font-size: 18px;
 		line-height: 1;
 		padding: 0 2px;
 		cursor: pointer;
 	}
 	.gclose:hover {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.greset {
 		border: none;
@@ -1822,12 +1822,12 @@
 		padding: 2px 7px;
 		font-size: 10px;
 		font-weight: 700;
-		background: rgba(255, 255, 255, 0.12);
-		color: rgba(255, 255, 255, 0.85);
+		background: var(--km-tint-10);
+		color: var(--km-glass-text-85);
 		cursor: pointer;
 	}
 	.greset:hover {
-		background: rgba(255, 255, 255, 0.22);
+		background: var(--km-tint-22);
 	}
 	/* Interaction surface: swallow touch gestures (pinch/pan) instead of scrolling
 	   the page, and hint the tap-to-jump affordance. */
@@ -1842,7 +1842,7 @@
 		align-items: center;
 		justify-content: center;
 		font-size: 12px;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--km-glass-text-60);
 	}
 	.gsvg {
 		display: block;
@@ -1851,18 +1851,18 @@
 	}
 	.gline-alt {
 		fill: none;
-		stroke: #ff9f0a;
+		stroke: var(--km-series-alt);
 		stroke-width: 1.6;
 		stroke-linejoin: round;
 	}
 	.gline-sp {
 		fill: none;
-		stroke: #35c5f0;
+		stroke: var(--km-series-speed);
 		stroke-width: 1.6;
 		stroke-linejoin: round;
 	}
 	.gcursor {
-		stroke: rgba(255, 255, 255, 0.55);
+		stroke: var(--km-glass-text-55);
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
 	}
@@ -1872,11 +1872,11 @@
 		gap: 8px;
 		margin-top: 2px;
 		font-size: 10px;
-		color: rgba(255, 255, 255, 0.5);
+		color: var(--km-glass-text-50);
 		font-variant-numeric: tabular-nums;
 	}
 	.gaxis .gmid {
-		color: rgba(255, 255, 255, 0.7);
+		color: var(--km-glass-text-70);
 		text-align: center;
 	}
 
@@ -1893,28 +1893,28 @@
 		gap: 10px;
 		padding: 12px 18px;
 		border-radius: 12px;
-		background: rgba(12, 14, 18, 0.82);
-		color: rgba(255, 255, 255, 0.92);
+		background: var(--km-glass-share);
+		color: var(--km-glass-text-92);
 		font:
 			600 14px/1.2 -apple-system,
 			BlinkMacSystemFont,
 			'Segoe UI',
 			Roboto,
 			sans-serif;
-		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+		box-shadow: 0 6px 20px var(--km-shadow-45);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
 		pointer-events: none;
 	}
 	.loadstate .lserr {
-		color: #ff8a80;
+		color: var(--km-danger-coral);
 	}
 	.spinner {
 		width: 18px;
 		height: 18px;
 		border-radius: 50%;
-		border: 2.5px solid rgba(255, 255, 255, 0.25);
-		border-top-color: #34d15b;
+		border: 2.5px solid var(--km-tint-25);
+		border-top-color: var(--km-live);
 		animation: spin 0.8s linear infinite;
 	}
 	@keyframes spin {
@@ -1935,14 +1935,14 @@
 		z-index: 6;
 		padding: 8px 16px calc(10px + env(safe-area-inset-bottom, 0px));
 		box-sizing: border-box;
-		background: linear-gradient(to top, rgba(12, 14, 18, 0.82), rgba(12, 14, 18, 0));
+		background: linear-gradient(to top, var(--km-glass-share), var(--km-glass-share-clear));
 		pointer-events: none;
 	}
 	.tl-track {
 		position: relative;
 		height: 12px;
 		border-radius: 6px;
-		background: rgba(255, 255, 255, 0.16);
+		background: var(--km-tint-15);
 		cursor: pointer;
 		pointer-events: auto;
 		touch-action: none;
@@ -1973,7 +1973,7 @@
 		top: 0;
 		bottom: 0;
 		border-radius: 6px;
-		background: rgba(10, 132, 255, 0.6);
+		background: var(--km-wash-track-60);
 		pointer-events: none;
 	}
 	.tl-head {
@@ -1984,13 +1984,13 @@
 		margin-left: -8px;
 		transform: translateY(-50%);
 		border-radius: 50%;
-		background: #fff;
-		border: 2px solid rgba(10, 132, 255, 0.95);
-		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+		background: var(--km-thumb);
+		border: 2px solid var(--km-wash-track-95);
+		box-shadow: 0 1px 4px var(--km-shadow-50);
 		pointer-events: none;
 	}
 	.tl-head.scrub {
-		border-color: #ff9f0a;
+		border-color: var(--km-series-alt);
 	}
 	.tl-live {
 		position: absolute;
@@ -2000,12 +2000,12 @@
 		height: 10px;
 		margin-top: -5px;
 		border-radius: 50%;
-		background: rgba(255, 255, 255, 0.4);
+		background: var(--km-tint-38);
 		pointer-events: none;
 	}
 	.tl-live.on {
-		background: #34d15b;
-		box-shadow: 0 0 0 0 rgba(52, 209, 91, 0.6);
+		background: var(--km-live);
+		box-shadow: 0 0 0 0 var(--km-wash-live-60);
 		animation: pulse 1.8s ease-out infinite;
 	}
 	.tl-labels {
@@ -2016,14 +2016,14 @@
 		gap: 8px;
 		margin-top: 5px;
 		font-size: 11px;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--km-glass-text-60);
 		font-variant-numeric: tabular-nums;
 		pointer-events: none;
 	}
 	.tl-now {
 		flex: 1 1 auto;
 		text-align: center;
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.tl-btns {
 		display: flex;
@@ -2048,31 +2048,31 @@
 		   larger). */
 		height: 28px;
 		box-sizing: border-box;
-		border: 1px solid rgba(255, 255, 255, 0.22);
+		border: 1px solid var(--km-tint-22);
 		border-radius: 6px;
 		padding: 3px 9px;
 		font-size: 11px;
 		font-weight: 700;
 		letter-spacing: 0.04em;
-		background: rgba(12, 14, 18, 0.88);
-		color: #fff;
-		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+		background: var(--km-glass-share-87);
+		color: var(--km-text-strong);
+		box-shadow: 0 1px 6px var(--km-shadow-45);
 		backdrop-filter: blur(6px);
 		-webkit-backdrop-filter: blur(6px);
 		cursor: pointer;
 	}
 	.tl-livebtn:hover:not(:disabled) {
-		background: rgba(28, 32, 40, 0.94);
-		border-color: rgba(255, 255, 255, 0.38);
+		background: var(--km-glass-share-lift);
+		border-color: var(--km-tint-38);
 	}
 	.tl-livebtn.live {
-		color: #34d15b;
-		border-color: rgba(52, 209, 91, 0.55);
-		background: rgba(12, 14, 18, 0.9);
+		color: var(--km-live);
+		border-color: var(--km-wash-live-55);
+		background: var(--km-glass-share-hover);
 	}
 	.tl-livebtn:disabled {
 		cursor: default;
-		color: rgba(255, 255, 255, 0.55);
+		color: var(--km-glass-text-55);
 	}
 
 	/* Follow toggle: icon-only, so a fourth control fits the bar. Box model, height and
@@ -2088,7 +2088,7 @@
 		fill: currentColor;
 	}
 	.followbtn.live {
-		box-shadow: 0 0 0 1px rgba(52, 209, 91, 0.5);
+		box-shadow: 0 0 0 1px var(--km-wash-live-50);
 	}
 
 	/* Touch: on a phone the play bar was a row of 11px/20px-tall buttons squeezed
@@ -2128,7 +2128,7 @@
 			line-height: 1.2;
 			white-space: nowrap; /* "zurück zu LIVE" was breaking across two lines */
 			border-radius: 10px;
-			background: rgba(255, 255, 255, 0.14);
+			background: var(--km-tint-15);
 		}
 		/* The speed chip and the follow icon are narrow — don't let either take an equal
 		   share of the row; the two text buttons get the rest. */

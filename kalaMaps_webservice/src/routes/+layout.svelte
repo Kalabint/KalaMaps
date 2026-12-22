@@ -4,7 +4,7 @@
 	import 'material-icons/iconfont/filled.css';
 </script>
 
-<div class="min-h-dvh bg-gray-100">
+<div class="min-h-dvh bg-[color:var(--km-page-under)]">
 	<main>
 		<slot />
 	</main>

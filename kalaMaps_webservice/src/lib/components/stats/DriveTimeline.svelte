@@ -220,10 +220,10 @@
 	}
 	.sel {
 		font-size: 13px;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 	.tl-scroll {
@@ -240,23 +240,23 @@
 		outline: none;
 	}
 	.band {
-		fill: rgba(59, 130, 246, 0.14);
+		fill: var(--km-wash-blue-15);
 	}
 	.bar {
-		fill: #5a5a5a;
+		fill: var(--km-text-faint-4);
 	}
 	.bar.on {
-		fill: #3b82f6;
+		fill: var(--km-primary);
 	}
 	.tick {
-		stroke: #3a3a3a;
+		stroke: var(--km-surface-raised);
 	}
 	.month {
-		fill: #9e9e9e;
+		fill: var(--km-text-muted);
 		font-size: 11px;
 		cursor: pointer;
 	}
 	.month:hover {
-		fill: #fff;
+		fill: var(--km-text-strong);
 	}
 </style>

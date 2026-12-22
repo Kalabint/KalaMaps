@@ -36,7 +36,13 @@
 		</div>
 		<div class="bars">
 			<HBar label={rangeLabel(ctx.range)} f={cd.newRange / peak} text={cd.newRange} valueW={40} />
-			<HBar label="before" f={cd.prevRange / peak} text={cd.prevRange} tone="#93c5fd" valueW={40} />
+			<HBar
+				label="before"
+				f={cd.prevRange / peak}
+				text={cd.prevRange}
+				tone="var(--km-primary-hi)"
+				valueW={40}
+			/>
 		</div>
 	</section>
 {/if}

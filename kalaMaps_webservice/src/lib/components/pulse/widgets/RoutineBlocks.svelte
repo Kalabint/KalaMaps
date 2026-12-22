@@ -89,7 +89,7 @@
 		grid-template-columns: 34px minmax(0, 1fr);
 		font-size: 10.5px;
 		font-variant-numeric: tabular-nums;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 	}
 	.days {
 		position: relative;
@@ -103,7 +103,7 @@
 		white-space: nowrap;
 	}
 	.dl.sel {
-		color: #eee;
+		color: var(--km-text);
 		font-weight: 700;
 	}
 	.grid {

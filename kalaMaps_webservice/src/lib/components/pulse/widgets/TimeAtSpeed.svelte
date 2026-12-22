@@ -23,8 +23,9 @@
 	const bandTotal = $derived(bands.reduce((a, b) => a + b.seconds, 0));
 	function bandCss(label: string): string {
 		const band = SPEED_BANDS.find((b) => b.label === label);
-		if (!band) return '#3b82f6';
+		if (!band) return 'var(--km-primary)';
 		const [r, g, b] = speedBandColor(band);
+		// theme-lint: data colour (speed scale)
 		return `rgb(${r}, ${g}, ${b})`;
 	}
 </script>
@@ -58,7 +59,7 @@
 	.bandbar {
 		display: flex;
 		height: 14px;
-		background: #1a1a1a;
+		background: var(--km-surface-deep);
 		border-radius: 5px;
 		overflow: hidden;
 	}
@@ -67,7 +68,7 @@
 		flex-wrap: wrap;
 		gap: 4px 10px;
 		margin-top: 6px;
-		color: #bbb;
+		color: var(--km-text-4);
 		font-size: 11px;
 	}
 	.legend span {
@@ -81,6 +82,6 @@
 		border-radius: 2px;
 	}
 	.legend small {
-		color: #777;
+		color: var(--km-text-faint-2);
 	}
 </style>

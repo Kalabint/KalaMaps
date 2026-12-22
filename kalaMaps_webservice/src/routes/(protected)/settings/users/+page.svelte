@@ -526,7 +526,7 @@
 	button {
 		padding: 0.5rem 1rem;
 		background: var(--km-accent);
-		color: #fff;
+		color: var(--km-on-accent);
 		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
@@ -589,7 +589,7 @@
 	}
 
 	.iconbtn.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
+		background: var(--km-danger-wash);
 		color: var(--km-danger);
 	}
 
@@ -663,8 +663,6 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface);
-		/* dark native pickers (the date field's calendar + its indicator icon) */
-		color-scheme: dark;
 	}
 
 	.flags {

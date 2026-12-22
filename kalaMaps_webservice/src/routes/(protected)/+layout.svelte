@@ -55,7 +55,7 @@
 	   off pull-to-refresh. The dark root covers whatever still peeks through. */
 	:global(html) {
 		overscroll-behavior: none;
-		background-color: #333;
+		background-color: var(--km-bg);
 	}
 
 	:global(body) {
@@ -64,7 +64,7 @@
 		font-family:
 			-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans',
 			'Helvetica Neue', sans-serif;
-		background-color: #333;
-		color: #eee;
+		background-color: var(--km-bg);
+		color: var(--km-text);
 	}
 </style>

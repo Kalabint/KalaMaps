@@ -11,6 +11,9 @@
 	/* The default menu width: every dropdown and menu popup that has no reason of its
 	   own sizes to this. Set here, once; the others inherit it. */
 	--km-menu-width: 200px;
+	/* What text shows where nothing names a colour: black, also under the root's dark
+	   color-scheme, whose own default is white. */
+	color: var(--km-paper-ink);
 }
 
 /* The app's default dropdown: the one look and the one default width for every

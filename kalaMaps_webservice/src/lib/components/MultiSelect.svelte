@@ -400,7 +400,7 @@
 	}
 
 	.chip-x:hover {
-		background: rgba(255, 107, 107, 0.15);
+		background: var(--km-wash-red-15);
 		color: var(--km-danger);
 	}
 
@@ -416,7 +416,7 @@
 		border: 1px solid var(--km-border-strong);
 		border-radius: var(--km-r-md);
 		background: var(--km-surface-raised);
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+		box-shadow: 0 8px 24px var(--km-shadow-50);
 		overflow: hidden;
 	}
 
@@ -474,7 +474,7 @@
 	.pacts button:hover {
 		background: var(--km-cta);
 		border-color: var(--km-cta-hover);
-		color: var(--km-text-strong);
+		color: var(--km-on-accent);
 	}
 
 	/* flex-shrinkable inside the panel's inline max-height: when neither side of the
@@ -535,7 +535,7 @@
 	.tick.on {
 		background: var(--km-cta);
 		border-color: var(--km-cta-hover);
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 
 	.oname {

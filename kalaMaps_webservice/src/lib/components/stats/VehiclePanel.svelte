@@ -232,13 +232,13 @@
 	}
 
 	const COLORS = {
-		band: '#3b82f6',
-		line: '#e5e7eb',
-		good: '#4ade80',
-		warn: '#f59e0b',
-		hot: '#fb923c',
-		oil: '#a78bfa',
-		cool: '#60a5fa'
+		band: 'var(--km-primary)',
+		line: 'var(--km-series-light)',
+		good: 'var(--km-ok-up)',
+		warn: 'var(--km-series-amber)',
+		hot: 'var(--km-orange)',
+		oil: 'var(--km-series-violet)',
+		cool: 'var(--km-blue-sky)'
 	};
 
 	const fuelChart = $derived.by((): Chart | null => {
@@ -653,8 +653,8 @@
 	.card {
 		min-width: 0;
 		padding: 12px 14px;
-		background: #222;
-		border: 1px solid #353535;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-divider-soft);
 		border-radius: 10px;
 	}
 	.card-head {
@@ -667,19 +667,19 @@
 	}
 	h3 {
 		margin: 0;
-		color: #a8a8a8;
+		color: var(--km-text-5);
 		font-size: 12px;
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.6px;
 	}
 	.muted {
-		color: #8f8f8f;
+		color: var(--km-text-8f);
 		font-size: 12.5px;
 	}
 	.hint {
 		margin: 4px 0;
-		color: #888;
+		color: var(--km-text-faint);
 		font-size: 13px;
 	}
 
@@ -704,16 +704,16 @@
 		gap: 4px;
 		min-width: 0;
 		padding: 12px 14px;
-		background: #282828;
-		border: 1px solid #323232;
+		background: var(--km-surface);
+		border: 1px solid var(--km-divider-soft);
 		border-radius: 9px;
 	}
 	.tile span {
-		color: #b0b0b0;
+		color: var(--km-text-5);
 		font-size: 12.5px;
 	}
 	.tile b {
-		color: #f2f2f2;
+		color: var(--km-text-bright);
 		font-size: 24px;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
@@ -723,7 +723,7 @@
 		opacity: var(--fresh, 1);
 	}
 	.tile small {
-		color: #b0b0b0;
+		color: var(--km-text-5);
 		font-size: 12.5px;
 		font-weight: 400;
 	}
@@ -732,11 +732,11 @@
 		font-size: 13px;
 	}
 	.tile .age {
-		color: #8f8f8f;
+		color: var(--km-text-8f);
 		font-size: 12px;
 	}
 	.tile.alert b {
-		color: #f87171;
+		color: var(--km-danger-text);
 	}
 
 	.engine {
@@ -757,12 +757,12 @@
 		flex-wrap: wrap;
 		gap: 2px 12px;
 		min-height: 18px;
-		color: #a8a8a8;
+		color: var(--km-text-5);
 		font-size: 12.5px;
 		font-variant-numeric: tabular-nums;
 	}
 	.cap b {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.cap .lg {
 		display: flex;
@@ -783,16 +783,16 @@
 		touch-action: pan-y;
 	}
 	.grid {
-		stroke: #333;
+		stroke: var(--km-bg);
 		stroke-width: 1;
 	}
 	.tick {
-		fill: #9a9a9a;
+		fill: var(--km-text-dim);
 		font-size: 11px;
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
-		fill: #3b82f6;
+		fill: var(--km-primary);
 		opacity: 0.14;
 	}
 	.mark {
@@ -817,7 +817,7 @@
 	}
 	th {
 		padding: 0 10px 6px 0;
-		color: #9a9a9a;
+		color: var(--km-text-dim);
 		font-size: 11.5px;
 		font-weight: 600;
 		text-align: left;
@@ -826,7 +826,7 @@
 	}
 	td {
 		padding: 7px 10px 7px 0;
-		border-top: 1px solid #333;
+		border-top: 1px solid var(--km-divider-soft);
 		white-space: nowrap;
 	}
 	@media (max-width: 520px) {

@@ -60,7 +60,9 @@
 	const DEFAULT_ICON = 'location_on';
 
 	/** Traccar's getStatusColor: success, error, neutral. */
+	// theme-lint: data colour (device status on a map marker)
 	const STATUS: Record<string, string> = { online: '#2e7d32', offline: '#d32f2f' };
+	// theme-lint: data colour (device status on a map marker)
 	const NEUTRAL = '#757575';
 
 	interface Shown {
@@ -238,11 +240,14 @@
 		width: 30px;
 		height: 30px;
 		border-radius: 50%;
+		/* theme-lint: data colour (device markers on the map) */
 		background: #fff;
+		/* theme-lint: data colour (device markers on the map) */
 		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm.followed .ldm-dot) {
 		box-shadow:
+			/* theme-lint: data colour (device markers on the map) */
 			0 0 0 3px #3b82f6,
 			0 1px 3px rgba(0, 0, 0, 0.45);
 	}
@@ -252,6 +257,7 @@
 		font:
 			700 13px system-ui,
 			sans-serif;
+		/* theme-lint: data colour (device markers on the map) */
 		color: #333;
 	}
 	:global(.ldm-icon) {
@@ -267,8 +273,10 @@
 		font:
 			600 11px system-ui,
 			sans-serif;
+		/* theme-lint: data colour (device markers on the map) */
 		color: #fff;
 		text-shadow:
+			/* theme-lint: data colour (device markers on the map) */
 			0 0 2px #000,
 			0 0 2px #000,
 			0 0 3px #000;
