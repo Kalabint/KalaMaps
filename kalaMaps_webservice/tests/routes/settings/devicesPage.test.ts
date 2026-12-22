@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/svelte';
+import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { openQuestion } from '$lib/confirm/store';
+import { invalidateAll } from '$app/navigation';
 
 vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
 vi.stubGlobal(
@@ -38,11 +39,11 @@ const page = (isAdmin: boolean, devices: unknown[], deleted: unknown[] = []) =>
 const TRACCAR = dev({ serverId: 'tc', id: 1, name: 'Car', uniqueId: 'car-1', source: 'traccar' });
 
 describe('Devices page: phone rows', () => {
-	it('a phone has no Traccar fetch link; an admin gets the Edit link to Connections', () => {
+	it('a phone has no Traccar fetch link; an admin gets the Edit button', () => {
 		const { container } = render(DevicesPage, { data: page(true, [dev({})]) });
 		expect(container.querySelector('a[href*="/settings/services/loader"]')).toBeNull();
-		const edit = container.querySelector('a[title="Edit name and identifier"]');
-		expect(edit?.getAttribute('href')).toBe('/settings/connections?edit=1#phone');
+		const edit = container.querySelector('button[title="Edit name and identifier"]');
+		expect(edit).toHaveAttribute('aria-expanded', 'false');
 		expect(container.querySelector('.dev-uid')?.getAttribute('title')).toBe(
 			'Identifier the phone sends'
 		);
@@ -51,7 +52,7 @@ describe('Devices page: phone rows', () => {
 	it('a non-admin gets neither icon on a phone row', () => {
 		const { container } = render(DevicesPage, { data: page(false, [dev({})]) });
 		expect(container.querySelector('a[href*="/settings/services/loader"]')).toBeNull();
-		expect(container.querySelector('a[title="Edit name and identifier"]')).toBeNull();
+		expect(container.querySelector('[title="Edit name and identifier"]')).toBeNull();
 	});
 
 	it.each(['osm', 'sim'])('a %s row has no fetch link, no edit icon, generic identifier title', (source) => {
@@ -59,7 +60,7 @@ describe('Devices page: phone rows', () => {
 			data: page(true, [dev({ serverId: source, source })])
 		});
 		expect(container.querySelector('a[href*="/settings/services/loader"]')).toBeNull();
-		expect(container.querySelector('a[title="Edit name and identifier"]')).toBeNull();
+		expect(container.querySelector('[title="Edit name and identifier"]')).toBeNull();
 		expect(container.querySelector('.dev-uid')?.getAttribute('title')).toBe('Identifier');
 	});
 
@@ -69,7 +70,7 @@ describe('Devices page: phone rows', () => {
 			container.querySelector('a[href="/settings/services/loader?fetch=1#fetch"]')
 		).not.toBeNull();
 		expect(container.querySelector('.dev-uid')?.getAttribute('title')).toBe('Identifier in Traccar');
-		expect(container.querySelector('a[title="Edit name and identifier"]')).toBeNull();
+		expect(container.querySelector('[title="Edit name and identifier"]')).toBeNull();
 	});
 });
 
@@ -233,4 +234,67 @@ describe('Devices page: a linked ?device=', () => {
 			expect(scrolled).not.toHaveBeenCalled();
 		}
 	);
+});
+
+describe('Devices page: the phone card under its row', () => {
+	const PHONES = [dev({}), dev({ id: 2, name: 'Second', uniqueId: 'sp2' })];
+	const draw = (devices = PHONES) => render(DevicesPage, { data: page(true, devices) });
+	const rows = (c: HTMLElement) => [...c.querySelectorAll('.dtable > tbody > tr')];
+	const pencil = (r: ReturnType<typeof draw>, name: string) =>
+		r.getByRole('button', { name: `Edit ${name}` });
+
+	it('opens under its own row, moves to another, closes on a second click', async () => {
+		const r = draw();
+		await fireEvent.click(pencil(r, 'Kala phone'));
+		expect(rows(r.container)).toHaveLength(3);
+		expect(rows(r.container)[0]).toHaveClass('km-open');
+		expect(rows(r.container)[1].querySelector('td')).toHaveAttribute('colspan', '4');
+		expect(rows(r.container)[1]).toContainElement(r.getByTestId('phone-save'));
+		expect(document.activeElement).toBe(r.getByTestId('phone-name'));
+		await fireEvent.click(pencil(r, 'Second'));
+		expect(rows(r.container)[2]).toContainElement(r.getByTestId('phone-save'));
+		expect(rows(r.container)[0]).not.toHaveClass('km-open');
+		expect((r.getByTestId('phone-uid') as HTMLInputElement).value).toBe('sp2');
+		await fireEvent.click(pencil(r, 'Second'));
+		expect(r.queryByTestId('phone-save')).toBeNull();
+		expect(rows(r.container)).toHaveLength(2);
+	});
+
+	it('a save reloads the data, and the list then shows the new name', async () => {
+		vi.mocked(invalidateAll).mockClear();
+		const r = draw();
+		await fireEvent.click(pencil(r, 'Kala phone'));
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 200 }));
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'Renamed' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(invalidateAll).toHaveBeenCalledOnce());
+		expect(fetch).toHaveBeenCalledWith('/api/devices/1/phone', expect.objectContaining({ method: 'PATCH' }));
+		expect(r.queryByTestId('phone-save')).toBeNull();
+		await r.rerender({ data: page(true, [dev({ name: 'Renamed' }), PHONES[1]]) });
+		expect(rows(r.container)[0]).toHaveTextContent('Renamed');
+	});
+
+	it('a new identifier shows the setup under the same row, with the saved QR settings', async () => {
+		const r = render(DevicesPage, {
+			data: { ...(page(true, PHONES) as object), qrParams: { interval: 60 } } as never
+		});
+		await fireEvent.click(pencil(r, 'Second'));
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 200 }));
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'fresh' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.getByTestId('phone-created')).toBeInTheDocument());
+		expect(rows(r.container)[2]).toContainElement(r.getByTestId('phone-created'));
+		expect(r.getByTestId('phone-created-url')).toHaveTextContent(`${location.origin}/api/osmand`);
+	});
+
+	it('a data refresh keeps the card and what is typed', async () => {
+		const r = draw();
+		await fireEvent.click(pencil(r, 'Second'));
+		const input = r.getByTestId('phone-name') as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: 'half typed' } });
+		await r.rerender({ data: page(true, [dev({ lastFixtime: null }), { ...PHONES[1] }]) });
+		expect(r.getByTestId('phone-name')).toBe(input);
+		expect(input.value).toBe('half typed');
+		expect(rows(r.container)[2]).toContainElement(input);
+	});
 });

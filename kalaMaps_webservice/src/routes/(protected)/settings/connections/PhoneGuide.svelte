@@ -1,16 +1,19 @@
 <!--
-  The Phones block of Connections: the phones on the OsmAnd receiver, adding or editing one
-  (the panel then turns into its setup: QR and values), the QR settings, the auto-register
-  switch and the generic addresses for a manual setup.
+  The Phones block of Connections: the phones on the OsmAnd receiver, the card to add, edit
+  or set one up (PhoneCard), the auto-register switch and the generic addresses for a manual
+  setup. A phone's card opens under its row; the add card, the QR settings alone, and a setup
+  whose phone is not in the list yet, below the table.
 -->
 <script lang="ts">
-	import { onMount, tick, untrack } from 'svelte';
-	import { renderSVG } from 'uqr';
+	import { onMount, untrack } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { DEFAULT_QR_PARAMS, type QrParams } from '$lib/shared/phoneQr';
-	import { phoneSetup, phoneQrUrl, generatePhoneId, errorOf } from './phoneSetup';
+	import { phoneSetup, errorOf } from './phoneSetup';
 	import { ago } from './ago';
+	import PhoneCard, { focusCard, type CardState } from '../PhoneCard.svelte';
+	import CardRow from '../CardRow.svelte';
+	import { reveal } from '../reveal';
 	import CopyField from './CopyField.svelte';
-	import QrSettings from './QrSettings.svelte';
 
 	type Phone = {
 		serverId: string;
@@ -48,156 +51,76 @@
 
 	let setup = $derived(phoneSetup(origin));
 
-	// One panel at a time: the add or edit form, or a phone's setup (QR and values). The setup
-	// after an identifier change carries `renamed`: the phone still sends the old one.
-	type Panel =
-		| { kind: 'add' }
-		| { kind: 'edit'; serverId: string; id: number; name: string; uniqueId: string }
-		| { kind: 'setup'; name: string; uniqueId: string; renamed?: boolean }
-		| null;
+	// One card at a time.
 	const editStart = untrack(() => phones.find((p) => p.id === startEditId));
-	let panel = $state<Panel>(
-		untrack(() =>
-			editStart
-				? {
-						kind: 'edit',
-						serverId: editStart.serverId,
-						id: editStart.id,
-						name: editStart.name,
-						uniqueId: editStart.uniqueId ?? ''
-					}
-				: startAdding
-					? { kind: 'add' }
-					: null
-		)
+	const editState = (p: Phone): CardState => ({
+		kind: 'edit',
+		serverId: p.serverId,
+		id: p.id,
+		name: p.name,
+		uniqueId: p.uniqueId ?? ''
+	});
+	let panel = $state<CardState | null>(
+		untrack(() => (editStart ? editState(editStart) : startAdding ? { kind: 'add' } : null))
 	);
-	let showQr = $state(false);
-	// Saved here, so a save shows in the open QR at once.
+	// Saved QR settings stay for the next card.
 	let params = $state<QrParams>(untrack(() => qrParams));
-
-	// The add form. The id is generated in the browser (crypto), never during SSR.
-	let name = $state(editStart?.name ?? '');
-	let uniqueId = $state(editStart?.uniqueId ?? '');
+	/** A save is on its way: the row buttons wait for it. */
 	let adding = $state(false);
-	let addError = $state('');
-	let nameError = $state('');
-	let uidError = $state('');
-	let nameInput: HTMLInputElement | undefined = $state();
-	const UNIQUE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
-	async function openAdd() {
-		panel = { kind: 'add' };
-		name = '';
-		uniqueId = generatePhoneId();
-		addError = nameError = uidError = '';
-		await tick();
-		nameInput?.focus();
-	}
-	async function openEdit(p: Phone) {
-		showQr = false;
-		panel = {
-			kind: 'edit',
-			serverId: p.serverId,
-			id: p.id,
-			name: p.name,
-			uniqueId: p.uniqueId ?? ''
-		};
-		name = p.name;
-		uniqueId = p.uniqueId ?? '';
-		addError = nameError = uidError = '';
-		await tick();
-		nameInput?.focus();
-	}
-	function openQr() {
-		if (panel?.kind === 'add' || panel?.kind === 'edit') panel = null;
-		showQr = true;
-	}
-	onMount(() => {
-		if (panel?.kind === 'edit') nameInput?.focus({ preventScroll: true });
-		if (panel?.kind !== 'add') return;
-		if (!uniqueId) uniqueId = generatePhoneId();
-		nameInput?.focus({ preventScroll: true }); // the page scrolls to the block itself
+	/** The phone whose row the open card belongs under; none puts it below the table. */
+	let openPhone = $derived.by(() => {
+		const cur = panel;
+		if (!cur || cur.kind === 'add' || cur.kind === 'qr') return undefined;
+		return phones.find((p) =>
+			cur.id === undefined
+				? p.uniqueId === cur.uniqueId
+				: p.serverId === cur.serverId && p.id === cur.id
+		);
 	});
 
-	async function addPhone() {
-		const cur = panel;
-		const uid = uniqueId.trim();
-		const nm = name.trim();
-		nameError = nm ? '' : 'Enter a name.';
-		uidError = UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
-		if (nameError || uidError) return;
-		adding = true;
-		addError = '';
-		try {
-			const res = await fetch('/api/devices/phone', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ name: nm, uniqueId: uid })
-			});
-			if (!res.ok) {
-				const msg = await errorOf(res);
-				if (panel === cur) addError = msg; // not into another card
-				return;
-			}
-			if (panel === cur) panel = { kind: 'setup', name: nm, uniqueId: uid };
-			onadded?.();
-		} catch {
-			if (panel === cur) addError = 'The request failed.';
-		} finally {
-			adding = false;
-		}
+	// A second click on the same row's button closes its card.
+	function openEdit(p: Phone) {
+		panel = panel?.kind === 'edit' && openPhone === p ? null : editState(p);
+	}
+	function openSetup(p: Phone) {
+		panel =
+			panel?.kind === 'setup' && openPhone === p
+				? null
+				: {
+						kind: 'setup',
+						serverId: p.serverId,
+						id: p.id,
+						name: p.name,
+						uniqueId: p.uniqueId ?? '',
+						qr: panel?.kind === 'qr'
+					};
 	}
 
-	async function savePhone() {
-		if (panel?.kind !== 'edit') return;
-		const cur = panel;
-		const uid = uniqueId.trim();
-		const nm = name.trim();
-		nameError = nm ? '' : 'Enter a name.';
-		// An unchanged identifier is not checked: the receiver also accepts ones the add rule
-		// refuses (auto-registered 'Pixel 7'), and such a phone must still be renamable.
-		const uidChanged = uid !== cur.uniqueId;
-		uidError = !uidChanged || UNIQUE_ID.test(uid) ? '' : 'Letters, digits, . _ - (up to 64).';
-		if (nameError || uidError) return;
-		const change: { name?: string; uniqueId?: string } = {};
-		if (nm !== cur.name) change.name = nm;
-		if (uidChanged) change.uniqueId = uid;
-		if (!change.name && !change.uniqueId) {
-			panel = null;
-			return;
-		}
-		adding = true;
-		addError = '';
-		try {
-			const res = await fetch(`/api/devices/${cur.id}/phone`, {
-				method: 'PATCH',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ serverId: cur.serverId, ...change })
-			});
-			if (!res.ok) {
-				const msg = await errorOf(res);
-				if (panel === cur) {
-					if (res.status === 409) uidError = msg;
-					else addError = msg;
-				}
-				return;
-			}
-			if (panel === cur)
-				panel = change.uniqueId ? { kind: 'setup', name: nm, uniqueId: uid, renamed: true } : null;
-			onedited?.();
-		} catch {
-			if (panel === cur) addError = 'The request failed.';
-		} finally {
-			adding = false;
-		}
+	// Arriving by ?edit or ?guide=phone. The router scrolls to #phone, and resets focus from
+	// a timer, after this has mounted; a full load scrolls to the hash as late as `load`. So
+	// the card (else the block) is placed again after each of those.
+	let block: HTMLElement | undefined = $state();
+	let arriving = untrack(() => startAdding || startEditId !== null);
+	function arrive() {
+		const card = block?.querySelector<HTMLElement>('[data-card]');
+		if (!card) return block?.scrollIntoView?.();
+		focusCard(card);
+		reveal(card);
 	}
-
-	let shown = $derived(panel?.kind === 'setup' ? panel : null);
-	let shownSetup = $derived(shown ? phoneSetup(origin, shown.uniqueId) : null);
-	// Rendered here from our own string (the id is URL-encoded).
-	let qrSvg = $derived(
-		shown ? renderSVG(phoneQrUrl(origin, shown.uniqueId, params), { border: 4, ecc: 'M' }) : ''
-	);
+	afterNavigate(() => {
+		if (!arriving) return;
+		arriving = false;
+		setTimeout(arrive);
+	});
+	onMount(() => {
+		if (!arriving) return;
+		if (!panel) block?.scrollIntoView?.();
+		if (document.readyState === 'complete') return;
+		const onload = () => setTimeout(arrive);
+		window.addEventListener('load', onload, { once: true });
+		return () => window.removeEventListener('load', onload);
+	});
 
 	let toggleError = $state('');
 	async function setAutoRegister(box: HTMLInputElement) {
@@ -216,7 +139,23 @@
 	}
 </script>
 
-<div class="blk" id="phone">
+{#snippet cards()}
+	{#if panel}
+		<PhoneCard
+			card={panel}
+			{origin}
+			qrParams={params}
+			onchange={(from, to) => {
+				if (panel === from) panel = to;
+			}}
+			onsaved={(what) => (what === 'add' ? onadded : onedited)?.()}
+			onbusy={(busy) => (adding = busy)}
+			onqrsaved={(p) => (params = p)}
+		/>
+	{/if}
+{/snippet}
+
+<div class="blk" id="phone" bind:this={block}>
 	<div class="blk-head">
 		<div class="lhs">
 			<h4>Phones</h4>
@@ -243,7 +182,7 @@
 				</thead>
 				<tbody>
 					{#each phones as p (`${p.serverId}:${p.id}`)}
-						<tr>
+						<tr class:km-open={openPhone === p}>
 							<td class="c-name">
 								<span class="dev-name">{p.name}</span>
 								<span class="dev-id internal">#{p.id}</span>
@@ -263,12 +202,7 @@
 							<td class="c-fix">{p.lastFixtime ? ago(p.lastFixtime) : 'no fix yet'}</td>
 							<td class="c-act">
 								{#if p.uniqueId}
-									<button
-										type="button"
-										class="abtn"
-										disabled={adding}
-										onclick={() =>
-											(panel = { kind: 'setup', name: p.name, uniqueId: p.uniqueId ?? '' })}
+									<button type="button" class="abtn" disabled={adding} onclick={() => openSetup(p)}
 										>Setup</button
 									>
 								{/if}
@@ -277,152 +211,34 @@
 								>
 							</td>
 						</tr>
+						{#if openPhone === p}
+							<CardRow colspan={5}>{@render cards()}</CardRow>
+						{/if}
 					{/each}
 				</tbody>
 			</table>
 		</div>
 	{/if}
 
-	{#if panel?.kind === 'add' || panel?.kind === 'edit'}
-		{@const editing = panel.kind === 'edit'}
-		<section class="card" aria-label={editing ? 'Edit a phone' : 'Add a phone'}>
-			<div class="card-head">
-				<h2>{editing ? 'Edit phone' : 'Add a phone'}</h2>
-				<button
-					type="button"
-					class="card-x"
-					onclick={() => (panel = null)}
-					aria-label="Close the form">✕</button
-				>
-			</div>
-			<form
-				class="add"
-				novalidate
-				onsubmit={(e) => {
-					e.preventDefault();
-					if (editing) savePhone();
-					else addPhone();
-				}}
-			>
-				<div class="fields">
-					<label class="fld f-name">
-						<span>Name</span>
-						<input
-							data-testid="phone-name"
-							bind:this={nameInput}
-							bind:value={name}
-							oninput={() => (nameError = '')}
-							maxlength="100"
-							autocomplete="off"
-							aria-invalid={nameError ? 'true' : undefined}
-						/>
-						{#if nameError}<span class="fld-err">{nameError}</span>{/if}
-					</label>
-					<div class="fld f-uid">
-						<label for="phone-uid">Identifier</label>
-						<div class="uid-row">
-							<input
-								id="phone-uid"
-								class="mono"
-								data-testid="phone-uid"
-								bind:value={uniqueId}
-								oninput={() => (uidError = '')}
-								maxlength="64"
-								autocomplete="off"
-								spellcheck="false"
-								aria-invalid={uidError ? 'true' : undefined}
-							/>
-							<button
-								type="button"
-								class="btn btn-ghost"
-								data-testid="phone-generate"
-								onclick={() => {
-									uniqueId = generatePhoneId();
-									uidError = '';
-								}}>New id</button
-							>
-						</div>
-						{#if uidError}<span class="fld-err">{uidError}</span>{/if}
-					</div>
-				</div>
-				{#if addError}<p class="form-error" data-testid="phone-add-error">{addError}</p>{/if}
-				<div class="acts">
-					<button
-						type="submit"
-						class="btn btn-accent"
-						data-testid={editing ? 'phone-save' : 'phone-add'}
-						disabled={adding}
-						>{editing ? (adding ? 'Saving…' : 'Save') : adding ? 'Adding…' : 'Add'}</button
-					>
-					<button type="button" class="btn btn-ghost" onclick={() => (panel = null)}>Cancel</button>
-				</div>
-			</form>
-		</section>
-	{:else if shown && shownSetup}
-		<section class="card" data-testid="phone-created" aria-label="Set up {shown.name}">
-			<div class="card-head">
-				<h2>{shown.name}</h2>
-				<button
-					type="button"
-					class="card-x"
-					onclick={() => (panel = null)}
-					aria-label="Close the setup">✕</button
-				>
-			</div>
-			<div class="setup">
-				<figure class="qr-tile">
-					<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr output for our own validated string -->
-					<div class="qr" data-testid="phone-qr">{@html qrSvg}</div>
-					<figcaption>Scan with Traccar Client</figcaption>
-				</figure>
-				<div class="values">
-					<CopyField label="Identifier" value={shown.uniqueId} testid="phone-created-uid" />
-					<CopyField
-						label="Server URL (Traccar Client)"
-						value={shownSetup.url}
-						testid="phone-created-url"
-					/>
-					<CopyField
-						label="Web address (OsmAnd online tracking)"
-						value={shownSetup.osmand}
-						testid="phone-created-osmand"
-					/>
-				</div>
-			</div>
-			{#if shown.renamed}
-				<p class="renamed" data-testid="phone-renamed">
-					The phone keeps sending the old identifier until it scans this QR or the identifier is
-					changed in the app. Those fixes are refused, or with auto-register on they re-appear as a
-					pending device: Dismiss it, do not enable it.
-				</p>
-			{/if}
-			<div class="acts">
-				<button type="button" class="btn btn-accent" onclick={() => (panel = null)}>Done</button>
-				{#if !showQr}
-					<button type="button" class="btn btn-ghost" onclick={() => (showQr = true)}
-						>QR settings</button
-					>
-				{/if}
-			</div>
-		</section>
+	{#if !openPhone}
+		{@render cards()}
 	{/if}
 
-	{#if showQr}
-		<QrSettings {params} onsaved={(p) => (params = p)} onclose={() => (showQr = false)} />
-	{/if}
-
-	{#if !panel}
+	{#if !panel || panel.kind === 'qr'}
 		<div class="acts starts">
 			<button
 				type="button"
 				class="btn btn-accent"
 				data-testid="phone-open"
 				disabled={adding}
-				onclick={openAdd}>Add a phone</button
+				onclick={() => (panel = { kind: 'add' })}>Add a phone</button
 			>
-			{#if !showQr}
-				<button type="button" class="btn btn-ghost" disabled={adding} onclick={openQr}
-					>QR settings</button
+			{#if !panel}
+				<button
+					type="button"
+					class="btn btn-ghost"
+					disabled={adding}
+					onclick={() => (panel = { kind: 'qr' })}>QR settings</button
 				>
 			{/if}
 		</div>
@@ -497,77 +313,8 @@
 		color: #e3b341;
 		background: rgba(227, 179, 65, 0.14);
 	}
-	.renamed {
-		margin: 12px 0 0;
-		font-size: 0.8125rem;
-		color: var(--km-text-muted);
-	}
 	.starts {
 		margin-top: 14px;
-	}
-	.fields {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px 16px;
-	}
-	/* .fields in the selector: it must outrank connections.css' field width. */
-	.fields .f-name {
-		flex: 1 1 14rem;
-		max-width: 24rem;
-	}
-	.fields .f-uid {
-		flex: 1 1 18rem;
-		max-width: 28rem;
-	}
-	.uid-row {
-		display: flex;
-		gap: 8px;
-	}
-	.uid-row input {
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	.uid-row .btn {
-		padding: 0 14px;
-		white-space: nowrap;
-	}
-	.setup {
-		display: flex;
-		align-items: flex-start;
-		gap: 22px;
-	}
-	.qr-tile {
-		flex: 0 0 auto;
-		margin: 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 8px;
-	}
-	.qr {
-		width: 220px;
-		max-width: 100%;
-		padding: 6px;
-		border-radius: var(--km-r-sm);
-		background: #fff;
-		box-sizing: border-box;
-	}
-	.qr :global(svg) {
-		display: block;
-		width: 100%;
-		height: auto;
-	}
-	figcaption {
-		font-size: 0.8125rem;
-		color: var(--km-text-dim);
-	}
-	.values {
-		flex: 1 1 auto;
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		max-width: 46rem;
 	}
 	.autoreg {
 		margin-top: 18px;
@@ -640,21 +387,6 @@
 		}
 		.c-act {
 			grid-area: act;
-		}
-		.fields .f-name,
-		.fields .f-uid {
-			flex-basis: 100%;
-			max-width: none;
-		}
-		.uid-row .btn {
-			min-height: 36px;
-		}
-		.setup {
-			flex-direction: column;
-			align-items: stretch;
-		}
-		.qr-tile {
-			align-self: center;
 		}
 	}
 </style>

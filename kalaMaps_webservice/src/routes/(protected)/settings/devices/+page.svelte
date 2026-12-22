@@ -3,6 +3,8 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
+	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
+	import CardRow from '../CardRow.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -72,6 +74,25 @@
 	// A heading per server whenever the list spans several, whatever the search leaves:
 	// a found row keeps saying which server it is on.
 	$: showSections = new Set(data.devices.map((d) => d.serverId)).size > 1;
+
+	// ── A phone's card under its row: the pencil opens it, a second click closes it ──
+	let card: CardState | null = null;
+	let saving = false;
+	let qrParams = data.qrParams;
+	const isRow = (c: CardState | null, d: Dev) =>
+		!!c && 'id' in c && c.id === d.id && c.serverId === d.serverId;
+	function editPhone(d: Dev) {
+		card =
+			card?.kind === 'edit' && isRow(card, d)
+				? null
+				: {
+						kind: 'edit',
+						serverId: d.serverId,
+						id: d.id,
+						name: d.name,
+						uniqueId: d.uniqueId ?? ''
+					};
+	}
 
 	// The device a link asked for (?device=, the trip slice's key): its row is marked
 	// and brought into view once. An unlisted or foreign key matches no row.
@@ -489,7 +510,10 @@
 						{/if}
 						{#each devices as d (d.serverId + ':' + d.id)}
 							{@const p = progress[d.serverId + ':' + d.id]}
-							<tr class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}>
+							<tr
+								class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}
+								class:km-open={isRow(card, d)}
+							>
 								<td
 									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
 									>{#if d.uniqueId}<span
@@ -505,11 +529,14 @@
 											title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
 											aria-label={`Load a period again for ${d.name}`}
 											><span class="material-icons">history</span></a
-										>{:else if d.source === 'osmand' && data.isAdmin}<a
+										>{:else if d.source === 'osmand' && data.isAdmin}<button
+											type="button"
 											class="dev-load dev-edit"
-											href={`/settings/connections?edit=${d.id}#phone`}
+											disabled={saving}
+											aria-expanded={isRow(card, d)}
 											title="Edit name and identifier"
-											aria-label={`Edit ${d.name}`}><span class="material-icons">edit</span></a
+											aria-label={`Edit ${d.name}`}
+											on:click={() => editPhone(d)}><span class="material-icons">edit</span></button
 										>{/if}{#if data.isAdmin && d.dismissable}<button
 											type="button"
 											class="dev-dismiss"
@@ -584,6 +611,21 @@
 									{/if}
 								</td>
 							</tr>
+							{#if card && isRow(card, d)}
+								<CardRow colspan={4}>
+									<PhoneCard
+										{card}
+										origin={window.location.origin}
+										{qrParams}
+										onchange={(from, to) => {
+											if (card === from) card = to;
+										}}
+										onsaved={() => invalidateAll()}
+										onbusy={(b) => (saving = b)}
+										onqrsaved={(p) => (qrParams = p)}
+									/>
+								</CardRow>
+							{/if}
 						{/each}
 					{/each}
 					{#if data.devices.length > 0 && shown.length === 0}
@@ -762,6 +804,15 @@
 		vertical-align: -3px;
 		color: var(--km-text-dim);
 		text-decoration: none;
+	}
+	/* The pencil is a button with the look of the link beside it. */
+	button.dev-edit {
+		width: auto;
+		min-height: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
 	}
 	.dev-load .material-icons {
 		font-size: 16px;

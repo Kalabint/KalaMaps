@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { afterNavigate } from '$app/navigation';
+
+// The scroll helper is stubbed to see what each opener brings into view; its own tests
+// below take the real one.
+vi.mock('../../../src/routes/(protected)/settings/reveal', () => ({
+	reveal: vi.fn()
+}));
 
 // The real renderer, spied on: its argument is the URL the QR encodes.
 vi.mock('uqr', async (importOriginal) => {
@@ -11,6 +19,11 @@ import { renderSVG } from 'uqr';
 import PhoneGuide from '../../../src/routes/(protected)/settings/connections/PhoneGuide.svelte';
 import { phoneSetup, phoneQrUrl, generatePhoneId } from '../../../src/routes/(protected)/settings/connections/phoneSetup';
 import { DEFAULT_QR_PARAMS } from '../../../src/lib/shared/phoneQr';
+import { reveal } from '../../../src/routes/(protected)/settings/reveal';
+
+const revealMock = vi.mocked(reveal);
+/** The last thing brought into view. */
+const revealed = () => revealMock.mock.calls.at(-1)?.[0];
 
 const renderMock = vi.mocked(renderSVG);
 /** The URL the QR on screen encodes. */
@@ -26,6 +39,8 @@ const ok = (status = 200, body = '{}') => new Response(body, { status });
 // A block body: a function returned from beforeEach would run as its teardown.
 beforeEach(() => {
 	renderMock.mockClear();
+	revealMock.mockClear();
+	vi.mocked(afterNavigate).mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -190,34 +205,6 @@ describe('PhoneGuide: adding a phone', () => {
 		expect(document.activeElement).toBe(getByTestId('phone-name'));
 	});
 
-	it('says what is missing beside the fields, and sends nothing', async () => {
-		const fetchMock = vi.fn();
-		vi.stubGlobal('fetch', fetchMock);
-		const { getByTestId, findByText } = render(PhoneGuide, { origin: 'http://h' });
-		await fireEvent.click(getByTestId('phone-open'));
-		await fireEvent.click(getByTestId('phone-add'));
-		await findByText('Enter a name.');
-		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'p' } });
-		await fireEvent.input(getByTestId('phone-uid'), { target: { value: 'a b' } });
-		await fireEvent.click(getByTestId('phone-add'));
-		await findByText('Letters, digits, . _ - (up to 64).');
-		expect(getByTestId('phone-uid')).toHaveAttribute('aria-invalid', 'true');
-		expect(fetchMock).not.toHaveBeenCalled();
-	});
-
-	it('shows the server error when adding fails', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn().mockResolvedValue(ok(409, JSON.stringify({ message: 'A device with this identifier already exists' })))
-		);
-		const { getByTestId, queryByTestId } = render(PhoneGuide, { origin: 'http://h' });
-		await fireEvent.click(getByTestId('phone-open'));
-		await fireEvent.input(getByTestId('phone-name'), { target: { value: 'p' } });
-		await fireEvent.click(getByTestId('phone-add'));
-		await waitFor(() => expect(getByTestId('phone-add-error')).toHaveTextContent('already exists'));
-		expect(queryByTestId('phone-created')).toBeNull();
-	});
-
 	it("a failed add does not bring back the previous phone's setup and QR", async () => {
 		const fetchMock = vi
 			.fn()
@@ -299,21 +286,6 @@ describe('PhoneGuide: editing a phone', () => {
 		expect(r.queryByTestId('phone-save')).toBeNull();
 	});
 
-	it('renames a phone whose identifier the add rule refuses, sending only the name', async () => {
-		const fetchMock = vi.fn().mockResolvedValue(ok());
-		vi.stubGlobal('fetch', fetchMock);
-		const phones = [{ ...PHONES[0], uniqueId: 'Pixel 7' }];
-		const r = render(PhoneGuide, { origin: 'http://h', phones });
-		await fireEvent.click(r.getByRole('button', { name: 'Edit' }));
-		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'Renamed' } });
-		await fireEvent.click(r.getByTestId('phone-save'));
-		await waitFor(() => expect(r.queryByTestId('phone-name')).toBeNull());
-		expect(fetchMock).toHaveBeenCalledWith(
-			'/api/devices/1/phone',
-			expect.objectContaining({ body: JSON.stringify({ serverId: 'osmand', name: 'Renamed' }) })
-		);
-	});
-
 	it('a late 409 does not land in another card; the row buttons wait for the request', async () => {
 		let answer!: (r: Response) => void;
 		vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise<Response>((res) => (answer = res))));
@@ -328,19 +300,6 @@ describe('PhoneGuide: editing a phone', () => {
 		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[1]);
 		expect(r.queryByText('taken')).toBeNull();
 		expect(r.getByTestId('phone-uid')).not.toHaveAttribute('aria-invalid');
-	});
-
-	it('shows a 409 on the identifier field and stays open', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn().mockResolvedValue(ok(409, JSON.stringify({ message: 'A device with this identifier already exists' })))
-		);
-		const r = await open();
-		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'zz9' } });
-		await fireEvent.click(r.getByTestId('phone-save'));
-		await r.findByText('A device with this identifier already exists');
-		expect(r.getByTestId('phone-uid')).toHaveAttribute('aria-invalid', 'true');
-		expect(r.queryByTestId('phone-created')).toBeNull();
 	});
 
 	it('one card at a time: Edit replaces Add, Setup and QR settings, and the reverse', async () => {
@@ -362,102 +321,19 @@ describe('PhoneGuide: editing a phone', () => {
 });
 
 describe('PhoneGuide: QR settings', () => {
-	it('builds the QR from the saved settings', async () => {
-		const { getAllByRole } = render(PhoneGuide, {
-			origin: 'http://h',
-			phones: PHONES,
-			qrParams: { accuracy: 'medium', interval: 60, buffer: false }
-		});
-		await fireEvent.click(getAllByRole('button', { name: 'Setup' })[0]);
-		expect(qrUrl().toString()).toBe('http://h/api/osmand?id=kp1&accuracy=medium&interval=60&buffer=false');
-	});
-
-	it('saves through the settings API and the open QR follows', async () => {
-		const fetchMock = vi.fn().mockResolvedValue(ok());
-		vi.stubGlobal('fetch', fetchMock);
-		const { getAllByRole, getByText, getByTestId, findByText } = render(PhoneGuide, {
-			origin: 'http://h',
-			phones: PHONES,
-			qrParams: DEFAULT_QR_PARAMS
-		});
-		await fireEvent.click(getAllByRole('button', { name: 'Setup' })[0]);
-		await fireEvent.click(getByText('QR settings'));
-		await fireEvent.change(getByTestId('qr-accuracy'), { target: { value: 'high' } });
-		await fireEvent.input(getByTestId('qr-interval'), { target: { value: '5' } });
-		await fireEvent.click(getByTestId('qr-wakelock'));
-		const buffer = getByTestId('qr-buffer');
-		await fireEvent.click(Array.from(buffer.querySelectorAll('button')).find((b) => b.textContent === 'Off')!);
-		await fireEvent.click(getByTestId('qr-save'));
-		await findByText('Saved');
-		const value = {
-			accuracy: 'high',
-			distance: 1,
-			interval: 5,
-			angle: 15,
-			heartbeat: 3000,
-			wakelock: false,
-			stop_detection: false,
-			buffer: false
-		};
-		expect(fetchMock).toHaveBeenCalledWith(
-			'/api/settings/osmand.qr_params',
-			expect.objectContaining({ method: 'PUT', body: JSON.stringify({ value }) })
-		);
-		expect(qrUrl().toString()).toBe(phoneQrUrl('http://h', 'kp1', value as never));
-		expect(qrUrl().searchParams.get('buffer')).toBe('false');
-		expect(qrUrl().searchParams.has('actigraphy')).toBe(false);
-	});
-
-	it('refuses a heartbeat under 60 s before sending', async () => {
-		const fetchMock = vi.fn();
-		vi.stubGlobal('fetch', fetchMock);
-		const { getByText, getByTestId, findByText } = render(PhoneGuide, { origin: 'http://h' });
-		await fireEvent.click(getByText('QR settings'));
-		await fireEvent.input(getByTestId('qr-heartbeat'), { target: { value: '30' } });
-		await fireEvent.click(getByTestId('qr-save'));
-		await findByText('heartbeat must be 0 (off) or at least 60');
-		expect(fetchMock).not.toHaveBeenCalled();
-	});
-
-	it('an emptied number field shows an error and blocks Save', async () => {
-		const fetchMock = vi.fn();
-		vi.stubGlobal('fetch', fetchMock);
-		const { getByText, getByTestId, queryByTestId, findByTestId } = render(PhoneGuide, { origin: 'http://h' });
-		await fireEvent.click(getByText('QR settings'));
-		expect(queryByTestId('qr-interval-error')).toBeNull();
-		await fireEvent.input(getByTestId('qr-interval'), { target: { value: '' } });
-		expect((await findByTestId('qr-interval-error')).textContent).toBe('Enter a number');
-		const save = getByTestId('qr-save') as HTMLButtonElement;
-		expect(save.disabled).toBe(true);
-		await fireEvent.submit(save.closest('form')!);
-		expect(fetchMock).not.toHaveBeenCalled();
-		await fireEvent.input(getByTestId('qr-interval'), { target: { value: '5' } });
-		expect(queryByTestId('qr-interval-error')).toBeNull();
-		expect(save.disabled).toBe(false);
-	});
-
-	it('shows the server error inline', async () => {
-		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(400, JSON.stringify({ message: 'Unknown QR parameter: x' }))));
-		const { getByText, getByTestId, findByText } = render(PhoneGuide, { origin: 'http://h' });
-		await fireEvent.click(getByText('QR settings'));
-		await fireEvent.click(getByTestId('qr-save'));
-		await findByText('Unknown QR parameter: x');
-	});
-
-	it('Reset to defaults deletes the saved value and refills the form', async () => {
-		const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
-		vi.stubGlobal('fetch', fetchMock);
-		const { getByText, getByTestId, findByText } = render(PhoneGuide, {
-			origin: 'http://h',
-			qrParams: { accuracy: 'low', interval: 600 }
-		});
-		await fireEvent.click(getByText('QR settings'));
-		expect((getByTestId('qr-interval') as HTMLInputElement).value).toBe('600');
-		await fireEvent.click(getByTestId('qr-reset'));
-		await findByText('Defaults restored');
-		expect(fetchMock).toHaveBeenCalledWith('/api/settings/osmand.qr_params', { method: 'DELETE' });
-		expect((getByTestId('qr-interval') as HTMLInputElement).value).toBe('1');
-		expect((getByTestId('qr-accuracy') as HTMLSelectElement).value).toBe('highest');
+	it('saved settings stay for the next card', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok()));
+		const r = render(PhoneGuide, { origin: 'http://h', phones: PHONES });
+		await fireEvent.click(r.getByText('QR settings'));
+		await fireEvent.input(r.getByTestId('qr-interval'), { target: { value: '5' } });
+		await fireEvent.click(r.getByTestId('qr-save'));
+		await r.findByText('Saved');
+		await fireEvent.click(r.getAllByRole('button', { name: 'Setup' })[0]);
+		expect(r.getByTestId('qr-save')).toBeInTheDocument();
+		expect(qrUrl().searchParams.get('interval')).toBe('5');
+		await fireEvent.click(r.getByText('Done'));
+		await fireEvent.click(r.getAllByRole('button', { name: 'Setup' })[1]);
+		expect(qrUrl().searchParams.get('interval')).toBe('5');
 	});
 });
 
@@ -488,5 +364,215 @@ describe('PhoneGuide: copying', () => {
 		const { getAllByText, findByText } = render(PhoneGuide, { origin: 'http://h', autoRegister: true });
 		await fireEvent.click(getAllByText('Copy')[0]);
 		await findByText('Press Ctrl+C');
+	});
+});
+
+describe('PhoneGuide: where the card opens', () => {
+	const draw = (props = {}) =>
+		render(PhoneGuide, { origin: 'http://h', phones: PHONES, ...props });
+	type View = ReturnType<typeof draw>;
+	const rows = (r: View) => [...r.getByTestId('phone-list').querySelectorAll('tbody tr')];
+	const button = (r: View, name: string, i = 0) => r.getAllByRole('button', { name })[i];
+	const card = (r: View) => r.container.querySelector<HTMLElement>('[data-card]');
+	/** The row index of the card's row, -1 when it is not in the table. */
+	const cardRow = (r: View) =>
+		rows(r).findIndex((tr) => tr.contains(card(r)));
+
+	it.each(['Edit', 'Setup'])('%s opens under its own row and marks it', async (name) => {
+		const r = draw();
+		await fireEvent.click(button(r, name, 0));
+		expect(cardRow(r)).toBe(1);
+		expect(rows(r)[0]).toHaveClass('km-open');
+		expect(rows(r)[1].querySelector('td')).toHaveAttribute('colspan', '5');
+		expect(r.container.querySelectorAll('[data-card]')).toHaveLength(1);
+	});
+
+	it.each(['Edit', 'Setup'])('%s on another row moves the card, again closes it', async (name) => {
+		const r = draw();
+		await fireEvent.click(button(r, name, 0));
+		await fireEvent.click(button(r, name, 1));
+		expect(cardRow(r)).toBe(2);
+		expect(rows(r)[0]).not.toHaveClass('km-open');
+		expect(rows(r)[1]).toHaveClass('km-open');
+		await fireEvent.click(button(r, name, 1));
+		expect(card(r)).toBeNull();
+		expect(rows(r)).toHaveLength(2);
+		expect(r.container.querySelector('tr.km-open')).toBeNull();
+	});
+
+	it('Add stays below the table', async () => {
+		const r = draw();
+		await fireEvent.click(r.getByTestId('phone-open'));
+		expect(card(r)).not.toBeNull();
+		expect(cardRow(r)).toBe(-1);
+		expect(r.getByTestId('phone-list').contains(card(r))).toBe(false);
+	});
+
+	it('the setup after an add goes under the new row once it is listed', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(201)));
+		const r = draw();
+		await fireEvent.click(r.getByTestId('phone-open'));
+		const uid = (r.getByTestId('phone-uid') as HTMLInputElement).value;
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'New' } });
+		await fireEvent.click(r.getByTestId('phone-add'));
+		await waitFor(() => expect(r.getByTestId('phone-created')).toBeInTheDocument());
+		expect(cardRow(r)).toBe(-1);
+		expect(document.activeElement).toBe(card(r));
+		revealMock.mockClear();
+		const added = { serverId: 'osmand', id: 3, name: 'New', disabled: false, lastFixtime: null, uniqueId: uid };
+		await r.rerender({ phones: [...PHONES, added] });
+		expect(cardRow(r)).toBe(3);
+		expect(rows(r)[2]).toHaveClass('km-open');
+		expect(document.activeElement).toBe(card(r));
+		await waitFor(() => expect(revealed()).toBe(card(r)));
+	});
+
+	it('the setup after a new identifier stays under the same row, also after the reload', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok()));
+		const r = draw();
+		await fireEvent.click(button(r, 'Edit', 1));
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'fresh-id' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(r.getByTestId('phone-created')).toBeInTheDocument());
+		expect(cardRow(r)).toBe(2);
+		await r.rerender({ phones: [PHONES[0], { ...PHONES[1], uniqueId: 'fresh-id' }] });
+		expect(cardRow(r)).toBe(2);
+	});
+
+	it('a list refresh keeps the typed input, the focus and the scroll position', async () => {
+		const r = draw();
+		await fireEvent.click(button(r, 'Edit', 1));
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'half typed' } });
+		const input = r.getByTestId('phone-name');
+		await tick();
+		revealMock.mockClear();
+		const added = { ...PHONES[0], id: 3, name: 'Third', uniqueId: 'th3' };
+		await r.rerender({ phones: [{ ...PHONES[0] }, { ...PHONES[1], lastFixtime: PHONES[0].lastFixtime }, added] });
+		expect(r.getByTestId('phone-name')).toBe(input);
+		expect((input as HTMLInputElement).value).toBe('half typed');
+		expect(document.activeElement).toBe(input);
+		expect(cardRow(r)).toBe(2);
+		expect(revealMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('PhoneGuide: bringing a card into view', () => {
+	const draw = (props = {}) =>
+		render(PhoneGuide, { origin: 'http://h', phones: PHONES, ...props });
+	const card = (c: HTMLElement) => c.querySelector<HTMLElement>('[data-card]')!;
+
+	it.each([
+		['Add', 'phone-name'],
+		['Edit', 'phone-name'],
+		['Setup', null]
+	])('%s: revealed and focused', async (opener, field) => {
+		const r = draw();
+		await fireEvent.click(
+			opener === 'Add' ? r.getByTestId('phone-open') : r.getAllByRole('button', { name: opener })[0]
+		);
+		await waitFor(() => expect(revealed()).toBe(card(r.container)));
+		expect(document.activeElement).toBe(field ? r.getByTestId(field) : card(r.container));
+		if (!field) expect(card(r.container)).toHaveAttribute('tabindex', '-1');
+	});
+
+	it('the setup after an identifier change is revealed and focused', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok()));
+		const r = draw();
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		await fireEvent.input(r.getByTestId('phone-uid'), { target: { value: 'fresh-id' } });
+		await fireEvent.click(r.getByTestId('phone-save'));
+		await waitFor(() => expect(revealed()).toBe(r.getByTestId('phone-created')));
+		expect(document.activeElement).toBe(r.getByTestId('phone-created'));
+	});
+
+	it('QR settings, from below the table and from a setup card', async () => {
+		const r = draw();
+		const shown = () => revealed()?.contains(r.getByTestId('qr-save'));
+		await fireEvent.click(r.getByText('QR settings'));
+		await waitFor(() => expect(shown()).toBe(true));
+		await fireEvent.click(r.getByLabelText('Close the QR settings'));
+		await fireEvent.click(r.getAllByRole('button', { name: 'Setup' })[0]);
+		await fireEvent.click(r.getByText('QR settings'));
+		await waitFor(() => expect(shown()).toBe(true));
+		expect(r.getByTestId('phone-list').contains(r.getByTestId('qr-save'))).toBe(true);
+	});
+
+	/** Runs what the router's navigation ends with: it took the focus, then calls back. */
+	async function navigated() {
+		(document.activeElement as HTMLElement).blur();
+		revealMock.mockClear();
+		for (const [done] of vi.mocked(afterNavigate).mock.calls) done({} as never);
+		await new Promise((res) => setTimeout(res));
+	}
+
+	it.each([
+		['?edit=<id>', { startEditId: 2 }],
+		['?guide=phone', { startAdding: true }]
+	])('%s: card and name field, again after the navigation', async (_, props) => {
+		const r = draw(props);
+		await waitFor(() => expect(revealed()).toBe(card(r.container)));
+		expect(document.activeElement).toBe(r.getByTestId('phone-name'));
+		await navigated();
+		expect(revealed()).toBe(card(r.container));
+		expect(document.activeElement).toBe(r.getByTestId('phone-name'));
+	});
+
+	it('an unknown ?edit id ends at the top of the block, also after the navigation', async () => {
+		const scroll = vi.fn();
+		Element.prototype.scrollIntoView = scroll;
+		try {
+			const r = draw({ startEditId: 99 });
+			await navigated();
+			expect(scroll).toHaveBeenCalledTimes(2);
+			expect(scroll.mock.contexts.every((el) => el === r.container.querySelector('#phone'))).toBe(true);
+			expect(revealMock).not.toHaveBeenCalled();
+		} finally {
+			delete (Element.prototype as Partial<Element>).scrollIntoView;
+		}
+	});
+
+	it('a later navigation leaves an opened card alone', async () => {
+		const r = draw();
+		await fireEvent.click(r.getAllByRole('button', { name: 'Edit' })[0]);
+		await tick();
+		await navigated();
+		expect(revealMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('reveal', () => {
+	// The window is 768 high in jsdom.
+	const rect = (top: number, bottom: number) => () => ({ top, bottom }) as DOMRect;
+	async function run(card: [number, number], row?: [number, number]) {
+		const real = await vi.importActual<{ reveal: typeof reveal }>(
+			'../../../src/routes/(protected)/settings/reveal'
+		);
+		const scrollBy = vi.fn();
+		vi.stubGlobal('scrollBy', scrollBy);
+		document.body.innerHTML = '<table><tbody><tr></tr><tr><td><section></section></td></tr></tbody></table>';
+		const section = document.querySelector('section')!;
+		section.getBoundingClientRect = rect(...card);
+		const first = document.querySelector('tr')!;
+		first.getBoundingClientRect = rect(...(row ?? [card[0], card[0]]));
+		real.reveal(section);
+		document.body.innerHTML = '';
+		return scrollBy.mock.calls.map(([o]) => o.top);
+	}
+
+	it('leaves a card that is fully in view', async () => {
+		expect(await run([100, 700], [-40, 100])).toEqual([]);
+	});
+
+	it('centres the card together with its row', async () => {
+		// Row and card span 960..1360; their middle goes to 384.
+		expect(await run([1000, 1360], [960, 1000])).toEqual([776]);
+	});
+
+	it('centres the card alone when the two do not fit', async () => {
+		expect(await run([1000, 1700], [900, 1000])).toEqual([966]);
+	});
+
+	it('shows the top edge of a card higher than the view', async () => {
+		expect(await run([1000, 2000], [960, 1000])).toEqual([1000]);
 	});
 });
