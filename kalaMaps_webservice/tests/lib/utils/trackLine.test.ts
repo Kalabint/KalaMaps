@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { predictionLayers } from '$lib/utils/trackLine';
+import { drivenLineLayers, drivenSegments, predictionLayers } from '$lib/utils/trackLine';
+import { COORD_STEP_M, haversineM } from '$lib/utils/flybyCorridor';
 import { speedColorKmh } from '$lib/utils/colormap';
 
 // /map's prediction and live delta's stretch ahead are both drawn through here.
@@ -27,5 +28,72 @@ describe('predictionLayers', () => {
 
 	it('draws nothing without segments', () => {
 		expect(predictionLayers('p', [])).toEqual([]);
+	});
+});
+
+/** A fix `m` metres due east of 7.4, 47.19. */
+const fix = (m: number, kmh = 36) => ({
+	lon: 7.4 + m / (111_195 * Math.cos((47.19 * Math.PI) / 180)),
+	lat: 47.19,
+	kmh
+});
+const lengthM = (s: { path: number[][] }) =>
+	haversineM(s.path[0][0], s.path[0][1], s.path[1][0], s.path[1][1]);
+
+describe('drivenSegments', () => {
+	it('ends at the newest fix and uses only fix positions', () => {
+		const fixes = [0, 20, 40, 45].map((m) => fix(m));
+		const segs = drivenSegments(fixes);
+		const positions = fixes.map((f) => [f.lon, f.lat]);
+		for (const s of segs) for (const v of s.path) expect(positions).toContainEqual(v);
+		expect(segs[0].path[0]).toEqual(positions[0]);
+		expect(segs[segs.length - 1].path[1]).toEqual(positions[3]);
+		expect(segs.map((s) => s.idx)).toEqual([0, 1, 2]);
+	});
+
+	it('gives a parked car no zero-length segment, at the end or in the middle', () => {
+		const parked = (m: number) => Array.from({ length: 30 }, () => fix(m, 0));
+		const segs = drivenSegments([fix(0), ...parked(20), fix(40), ...parked(60)]);
+		expect(segs).toHaveLength(3);
+		for (const s of segs) expect(lengthM(s)).toBeGreaterThan(0);
+		expect(segs[2].path[1]).toEqual([fix(60).lon, fix(60).lat]);
+		// Parked within a step of the last kept fix: the line still reaches it.
+		const near = drivenSegments([fix(0), fix(20), ...parked(25)]);
+		expect(near).toHaveLength(2);
+		for (const s of near) expect(lengthM(s)).toBeGreaterThan(0);
+		expect(near[1].path[1]).toEqual([fix(25).lon, fix(25).lat]);
+	});
+
+	it('thins to COORD_STEP_M, apart from the last segment', () => {
+		const segs = drivenSegments(Array.from({ length: 101 }, (_, i) => fix(i * 4)));
+		expect(segs.length).toBeGreaterThan(1);
+		for (const s of segs.slice(0, -1)) {
+			expect(lengthM(s)).toBeGreaterThanOrEqual(COORD_STEP_M);
+			expect(lengthM(s)).toBeLessThan(COORD_STEP_M + 4);
+		}
+		expect(segs[segs.length - 1].path[1]).toEqual([fix(400).lon, fix(400).lat]);
+	});
+
+	it('gives each segment the speed of the fix it ends at', () => {
+		const segs = drivenSegments([fix(0, 10), fix(20, 20), fix(25, 25), fix(40, 30)]);
+		expect(segs.map((s) => s.speed)).toEqual([20, 30]);
+	});
+
+	it('gives nothing for fewer than two distinct points', () => {
+		for (const fixes of [[], [fix(0)], [fix(0), fix(0)], [fix(0), fix(0), fix(0)]]) {
+			expect(drivenSegments(fixes)).toEqual([]);
+			expect(drivenLineLayers('p', drivenSegments(fixes))).toEqual([]);
+		}
+	});
+});
+
+describe('drivenLineLayers', () => {
+	it('cases each segment on its own', () => {
+		const segs = drivenSegments([fix(0), fix(20), fix(40)]);
+		const [casing, core] = drivenLineLayers('p', segs);
+		expect(casing.id).toBe('p-casing');
+		expect(casing.data.map(casing.getPath)).toEqual(segs.map((s) => s.path));
+		expect(core.id).toBe('p-core');
+		expect(core.data).toBe(segs);
 	});
 });

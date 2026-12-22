@@ -35,7 +35,7 @@
 		tripViews,
 		type LayerTier
 	} from '$lib/utils/tripRefine';
-	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
@@ -1062,25 +1062,9 @@
 			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
 			: null;
 	$: deckLayerConfigs = [
-		// The live trail in the track line's own speed colours, up to the device.
-		// The part ahead is the map's prediction layer.
-		...(source === 'live' && activeCoords && $fly.corridor
-			? (() => {
-					// Up to the newest fix, not to where the corridor was built.
-					const upTo = $fly.positionKm * 1000;
-					const behind = activeCoords.filter((_, i) => $fly.cumM[i] <= upTo);
-					if (behind.length < 2) return [];
-					return trackLineLayers({
-						idPrefix: 'flyby-trail',
-						casingPath: behind.map((c) => [c[0], c[1]]),
-						segments: behind.slice(1).map((c, i) => ({
-							idx: i,
-							path: [behind[i], c] as number[][],
-							speed: speedAtKm($fly.trail, $fly.cumM[i + 1] / 1000)
-						}))
-					});
-				})()
-			: []),
+		// The live trail in the track line's own speed colours, from the device's own
+		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
+		...(source === 'live' ? drivenLineLayers('flyby-trail', drivenSegments($fly.trail)) : []),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];

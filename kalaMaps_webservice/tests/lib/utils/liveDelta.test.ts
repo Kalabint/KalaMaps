@@ -56,15 +56,6 @@ function corridor(
 	}));
 }
 
-/** Straight line along the corridor km axis for the piece geometry. */
-function geom(km: number) {
-	const n = Math.round(km * 1000) + 1;
-	return {
-		coords: Array.from({ length: n }, (_, i) => [7.4 + i * 1e-5, 47.19] as [number, number]),
-		cumM: Array.from({ length: n }, (_, i) => i)
-	};
-}
-
 /** Degrees of longitude per km due east at lat 47.19. */
 const LON_PER_KM = 1 / (111.32 * Math.cos((47.19 * Math.PI) / 180));
 /** A fix at `km` due east of 7.4, 47.19, with the corridor km equal to the ground km. */
@@ -184,13 +175,12 @@ describe('trail time and km', () => {
 describe('delta ledger', () => {
 	const cdf = speedCdf({ 49: 1 }); // usual 49 km/h everywhere
 	const cells = cellsFrom(corridor(100, cdf), SPEED_EDGES); // 2 km
-	const g = geom(2);
 
 	it('a drive at the usual speed is on pace; slower loses exactly its extra time', () => {
-		const on = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(49, 120), g));
+		const on = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(49, 120)));
 		expect(Math.abs(on.deltaS)).toBeLessThan(0.5);
 		// 1 km at 40 instead of 49: 90 s against 73.47 s.
-		const slow = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(40, 90), g));
+		const slow = ledgerTotals(advanceLedger(emptyLedger(), cells, drive(40, 90)));
 		expect(slow.pricedKm).toBeCloseTo(1, 5);
 		expect(slow.deltaS).toBeCloseTo(90 - 3600 / 49, 0);
 	});
@@ -202,7 +192,7 @@ describe('delta ledger', () => {
 		);
 		// The cell before the hole stretches across it (split over the missing cells),
 		// so take the hole out of the paces too: the piece only counts covered length.
-		const led = advanceLedger(emptyLedger(), holed, drive(40, 90), g);
+		const led = advanceLedger(emptyLedger(), holed, drive(40, 90));
 		const t = ledgerTotals(led);
 		expect(t.km).toBeCloseTo(1, 5);
 		expect(led.pieces.length).toBe(10);
@@ -210,9 +200,9 @@ describe('delta ledger', () => {
 
 	it('banks only new pieces as the trail grows, keyed by time', () => {
 		const tr = drive(49, 150);
-		let led = advanceLedger(emptyLedger(), cells, tr.slice(0, 61), g);
+		let led = advanceLedger(emptyLedger(), cells, tr.slice(0, 61));
 		const first = led.pieces.length;
-		led = advanceLedger(led, cells, tr, g);
+		led = advanceLedger(led, cells, tr);
 		expect(first).toBe(8); // 61 s at 49 km/h = 0.83 km
 		expect(led.pieces.length).toBe(20);
 		for (let i = 1; i < led.pieces.length; i++)
@@ -221,22 +211,22 @@ describe('delta ledger', () => {
 
 	it('pieces past the priced end wait for the next rebuild instead of banking unpriced', () => {
 		const tr = drive(49, 120); // 1.63 km driven
-		const cut = advanceLedger(emptyLedger(), cells, tr, g, undefined, 0.5);
+		const cut = advanceLedger(emptyLedger(), cells, tr, undefined, 0.5);
 		expect(cut.pieces.length).toBe(5);
 		expect(cut.pieces.every((p) => p.usualS !== null)).toBe(true);
 		// The rebuild lands with the corridor priced further: the rest banks, priced.
-		const more = advanceLedger(cut, cells, tr, g, undefined, 2);
+		const more = advanceLedger(cut, cells, tr, undefined, 2);
 		expect(more.pieces.length).toBe(16);
 		expect(more.pieces[5].t0).toBeCloseTo(cut.pieces[4].t1, 6);
 	});
 
 	it('a rebuilt trail that ends before the banked pieces banks nothing until it catches up', () => {
 		const tr = drive(49, 120);
-		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		const led = advanceLedger(emptyLedger(), cells, tr);
 		// The rebuild started 20 s ago: its trail has the first 100 fixes only.
-		const again = advanceLedger(led, cells, tr.slice(0, 101), g);
+		const again = advanceLedger(led, cells, tr.slice(0, 101));
 		expect(again).toBe(led);
-		const later = advanceLedger(again, cells, drive(49, 140), g);
+		const later = advanceLedger(again, cells, drive(49, 140));
 		expect(ledgerTotals(later).km).toBeCloseTo(Math.floor((49 * 140) / 360) / 10, 5);
 	});
 
@@ -244,7 +234,7 @@ describe('delta ledger', () => {
 		// km jumps 0.5 km ahead at 10 s (a fix read on another pass of the same road),
 		// then the trail carries on from there.
 		const tr = drive(49, 120).map((f, i) => (i >= 10 ? { ...f, km: f.km + 0.5 } : f));
-		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		const led = advanceLedger(emptyLedger(), cells, tr);
 		const tot = ledgerTotals(led);
 		expect(tot.mineS).toBeLessThanOrEqual((tr[tr.length - 1].t - tr[0].t) / 1000);
 		for (let i = 1; i < led.pieces.length; i++)
@@ -258,7 +248,7 @@ describe('delta ledger', () => {
 		const d = driveState(tr);
 		expect(d.moving).toBe(false);
 		expect(d.arriveT).toBe(0);
-		const led = advanceLedger(emptyLedger(), cells, tr, g);
+		const led = advanceLedger(emptyLedger(), cells, tr);
 		expect(led.pieces).toHaveLength(0);
 		expect(led.startT).toBeNull();
 	});
@@ -280,9 +270,9 @@ describe('delta ledger', () => {
 		expect(d.arriveT).toBeLessThanOrEqual(end.t - 13000);
 
 		// Banked while the approach was a drive, then nothing more while it stands.
-		let led = advanceLedger(emptyLedger(), cells, arrive, g);
+		let led = advanceLedger(emptyLedger(), cells, arrive);
 		const banked = led.pieces.length;
-		for (let n = 10; n <= stop.length; n += 10) led = advanceLedger(led, cells, [...arrive, ...stop.slice(0, n)], g);
+		for (let n = 10; n <= stop.length; n += 10) led = advanceLedger(led, cells, [...arrive, ...stop.slice(0, n)]);
 		// Until STOP_S has passed it may still count as the drive: the stop's own
 		// minutes are then cut off at the arrival.
 		const fin = ledgerTotals(led, null, d.arriveT!);
@@ -296,7 +286,7 @@ describe('delta ledger', () => {
 		const d2 = driveState(tr2);
 		expect(d2.moving).toBe(true);
 		expect(d2.departT).toBeGreaterThan(stop[stop.length - 1].t);
-		const led2 = advanceLedger(led, cells, tr2, g);
+		const led2 = advanceLedger(led, cells, tr2);
 		expect(led2.startT).toBe(d2.departT);
 		expect(Math.abs(ledgerTotals(led2).deltaS)).toBeLessThan(0.5);
 		expect(ledgerTotals(led2).mineS).toBeLessThan(60);
@@ -319,16 +309,16 @@ describe('delta ledger', () => {
 			const upTo = (s: number) => real.filter((f) => f.t <= s * 1000);
 			// Socket lost after 30 s, back at 95 s.
 			const holed = upTo(100).filter((f) => f.t <= 30_000 || f.t >= 95_000);
-			const led = advanceLedger(emptyLedger(), cells, holed, g);
+			const led = advanceLedger(emptyLedger(), cells, holed);
 			// The hole's pieces split its 65 s evenly over its km.
 			const inHole = led.pieces.filter((p) => p.t0 >= 30_000 && p.t1 <= 95_000);
 			expect(inHole.length).toBeGreaterThanOrEqual(3);
 			for (const p of inHole) expect(p.mineS).toBeCloseTo(inHole[0].mineS, 6);
 
 			// The hole fills, no newer fix yet: nothing is re-priced.
-			expect(advanceLedger(led, cells, upTo(100), g)).toBe(led);
+			expect(advanceLedger(led, cells, upTo(100))).toBe(led);
 			// Newer fixes bank from the ledger's end on the filled trail.
-			const later = advanceLedger(led, cells, upTo(120), g);
+			const later = advanceLedger(led, cells, upTo(120));
 			expect(later.pieces.slice(0, led.pieces.length)).toEqual(led.pieces);
 			expect(later.pieces.length).toBeGreaterThan(led.pieces.length);
 			for (let i = 1; i < later.pieces.length; i++)
@@ -338,7 +328,7 @@ describe('delta ledger', () => {
 
 			// What the filled trail alone would have banked inside the hole: 18 s per
 			// 100 m at 20 km/h, not the even split.
-			const fresh = advanceLedger(emptyLedger(), cells, upTo(120), g);
+			const fresh = advanceLedger(emptyLedger(), cells, upTo(120));
 			const slow = fresh.pieces.filter((p) => p.t0 >= 31_000 && p.t1 <= 89_000);
 			for (const p of slow) expect(p.mineS).toBeCloseTo(18, 0);
 			expect(inHole[0].mineS).not.toBeCloseTo(18, 0);
@@ -352,13 +342,13 @@ describe('delta ledger', () => {
 			const holed = [...a, ...away.slice(30)];
 
 			// Across the hole the stop reads as a crawl: hundreds of seconds lost.
-			const led = advanceLedger(emptyLedger(), cells, holed, g);
+			const led = advanceLedger(emptyLedger(), cells, holed);
 			expect(led.startT).toBe(0);
 			expect(ledgerTotals(led).deltaS).toBeGreaterThan(100);
 
 			const d = driveState(filled, led.startT!);
 			expect(d.departT).toBeGreaterThan(stop[0].t);
-			const after = advanceLedger(led, cells, filled, g, d);
+			const after = advanceLedger(led, cells, filled, d);
 			expect(after.startT).toBe(d.departT);
 			for (const p of after.pieces) expect(p.t0).toBeGreaterThanOrEqual(d.departT!);
 			expect(Math.abs(ledgerTotals(after).deltaS)).toBeLessThan(5);
@@ -496,9 +486,21 @@ describe('segments between two km', () => {
 describe('pieces', () => {
 	it('carry their own geometry, so a banked piece survives a rebuild', () => {
 		const cells = cellsFrom(corridor(50, speedCdf({ 49: 1 })), SPEED_EDGES);
-		const ps = piecesAlong(cells, drive(49, 60), 0, 0.8, geom(1));
+		const ps = piecesAlong(cells, drive(49, 60), 0, 0.8);
 		expect(ps).toHaveLength(8);
 		expect(ps[0].path[0][0]).toBeCloseTo(7.4, 8);
-		expect(ps[0].path[ps[0].path.length - 1][0]).toBeCloseTo(7.4 + 100e-5, 8);
+		expect(ps[0].path[ps[0].path.length - 1][0]).toBeCloseTo(7.4 + 0.1 * LON_PER_KM, 8);
+	});
+
+	it("take their geometry from the fixes, not from the corridor's", () => {
+		const cells = cellsFrom(corridor(50, speedCdf({ 49: 1 })), SPEED_EDGES);
+		// A turn north after 40 m, which no straight corridor has.
+		const north = { ...at(0.08, 36, 8000), lon: 7.4 + 0.04 * LON_PER_KM, lat: 47.1904 };
+		const trail = [at(0, 36, 0), at(0.04, 36, 4000), north, { ...north, km: 0.12, t: 12000 }];
+		const [p] = piecesAlong(cells, trail, 0, 0.1);
+		expect(p.path.slice(1, 3)).toEqual([
+			[trail[1].lon, trail[1].lat],
+			[north.lon, north.lat]
+		]);
 	});
 });

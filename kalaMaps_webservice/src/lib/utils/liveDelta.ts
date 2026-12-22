@@ -254,7 +254,7 @@ export interface Piece {
 	usualS: number | null;
 	deltaS: number | null;
 	stopShare: number;
-	/** The piece's geometry on the corridor it was priced on: [lon, lat] pairs. */
+	/** The piece's geometry from the device's fixes, ends interpolated: [lon, lat] pairs. */
 	path: [number, number][];
 }
 
@@ -335,11 +335,14 @@ export function piecesAlong(
 	trail: readonly TrailFix[],
 	fromKm: number,
 	toKm: number,
-	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
 	pieceKm = PIECE_M / 1000,
 	fromT = -Infinity
 ): Piece[] {
 	const out: Piece[] = [];
+	// Driven geometry comes from the fixes: past the point the corridor was built
+	// at, its vertices are a prediction.
+	const coords = trail.map((f): [number, number] => [f.lon, f.lat]);
+	const cumM = trail.map((f) => f.km * 1000);
 	let prevT = fromT;
 	for (let a = fromKm; a + pieceKm <= toKm + 1e-9; a += pieceKm) {
 		const b = a + pieceKm;
@@ -361,7 +364,7 @@ export function piecesAlong(
 			usualS,
 			deltaS: usualS === null ? null : mineS - usualS,
 			stopShare: u.stopShare,
-			path: pathBetween(geom.coords, geom.cumM, a, b)
+			path: pathBetween(coords, cumM, a, b)
 		});
 	}
 	return out;
@@ -436,7 +439,6 @@ export function advanceLedger(
 	led: Ledger,
 	cells: readonly Cell[],
 	trail: readonly TrailFix[],
-	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
 	drive: DriveState = driveState(trail, led.startT ?? -Infinity),
 	/**
 	 * Axis km up to which the corridor is priced. Pieces past it wait for the next
@@ -458,7 +460,7 @@ export function advanceLedger(
 		pricedUntilKm,
 		trail.reduce((m, f) => Math.max(m, f.km), -Infinity)
 	);
-	const fresh = piecesAlong(cells, trail, fromKm, nowKm, geom, undefined, next.endT!);
+	const fresh = piecesAlong(cells, trail, fromKm, nowKm, undefined, next.endT!);
 	if (!fresh.length) return next;
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };
 }
