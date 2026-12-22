@@ -24,6 +24,7 @@
 	} from '$lib/components/stats/flyby';
 	import { tipLeft } from '$lib/components/stats/routeChart';
 	import type { Playback } from '$lib/utils/flybyPlayback';
+	import { wheelPixels } from '$lib/utils/wheel';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
 
@@ -556,20 +557,16 @@
 	function onWheel(e: WheelEvent) {
 		if (!canvas || !corridor || routeKm <= 0) return;
 		e.preventDefault();
-		const px = e.deltaMode === 1 ? 16 : 1;
-		const dx = e.shiftKey
-			? e.deltaX || e.deltaY
-			: Math.abs(e.deltaX) > Math.abs(e.deltaY)
-				? e.deltaX
-				: 0;
+		const d = wheelPixels(e, canvas.getBoundingClientRect().width);
+		const dx = e.shiftKey ? d.dx || d.dy : Math.abs(d.dx) > Math.abs(d.dy) ? d.dx : 0;
 		if (dx) {
 			if (!view || positionKm != null) return;
 			const w = canvas.getBoundingClientRect().width - ML - MR;
-			const dkm = ((dx * px) / w) * (view[1] - view[0]);
+			const dkm = (dx / w) * (view[1] - view[0]);
 			view = clampView(view[0] + dkm, view[1] + dkm);
 			return;
 		}
-		zoomBy(Math.exp(e.deltaY * 0.0015), e.clientX);
+		zoomBy(Math.exp(d.dy * 0.0015), e.clientX);
 	}
 
 	/** Scale the km window by `f` (<1 zooms in) around the km under `clientX`; a followed device scales the followed span instead. */
