@@ -31,6 +31,7 @@
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
 	import { clampOffset } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { STATS_TOOLS } from '$lib/components/stats/tools';
 
 	let {
 		devices = [],
@@ -83,6 +84,8 @@
 	let ref = $derived(id);
 	// The ref holds a colon, so it goes through URLSearchParams as tripHref does.
 	let device = $derived(ref ? `?${new URLSearchParams({ device: ref })}` : '');
+	// The statistics menu's own entry, so the card names it identically.
+	const liveDelta = STATS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
 	let actions = $derived([
 		...(ref
 			? [
@@ -94,6 +97,11 @@
 									icon: 'route',
 									label: 'Route analysis',
 									href: `/statistics/route-analysis${device}`
+								},
+								{
+									icon: liveDelta.icon,
+									label: liveDelta.name,
+									href: `${liveDelta.href}${device}`
 								}
 							]
 						: [])

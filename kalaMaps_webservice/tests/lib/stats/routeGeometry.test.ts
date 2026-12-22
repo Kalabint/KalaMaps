@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { haversineKm, cumulativeKm, kmNearScreen, pointAtKm } from '$lib/utils/routeGeometry';
+import {
+	haversineKm,
+	cumulativeKm,
+	kmNearScreen,
+	pointAtKm,
+	routeHasExtent,
+	MIN_SEGMENT_M
+} from '$lib/utils/routeGeometry';
 
 describe('routeGeometry', () => {
 	const line: [number, number][] = [
@@ -91,5 +98,25 @@ describe('kmNearScreen: the route point under a map pointer', () => {
 
 	it('under two vertices there is no line', () => {
 		expect(kmNearScreen([[8, 47]], new Float64Array(1), [0, 100], 16, view)).toBeNull();
+	});
+});
+
+describe('routeHasExtent', () => {
+	const p: [number, number] = [8.0, 47.0];
+	// ~111.2 km per degree of latitude
+	const north = (m: number): [number, number] => [8.0, 47.0 + m / 111_195];
+	it('is false for empty, one point and identical points', () => {
+		expect(routeHasExtent([])).toBe(false);
+		expect(routeHasExtent([p])).toBe(false);
+		expect(routeHasExtent([p, p])).toBe(false);
+		expect(routeHasExtent([p, [...p], p])).toBe(false);
+	});
+	it('sits on the server minimum segment', () => {
+		expect(MIN_SEGMENT_M).toBe(0.1);
+		expect(routeHasExtent([p, north(0.09)])).toBe(false);
+		expect(routeHasExtent([p, north(0.11)])).toBe(true);
+	});
+	it('is true when any later segment has extent', () => {
+		expect(routeHasExtent([p, p, north(5)])).toBe(true);
 	});
 });
