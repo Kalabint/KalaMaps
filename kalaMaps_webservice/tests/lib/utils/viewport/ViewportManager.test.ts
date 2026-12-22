@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ViewportManager } from '../../../../src/lib/utils/viewport/ViewportManager';
 import { ViewportPriority } from '$lib/types/mapbox';
 import { updateURL } from '$lib/utils/viewStateUrl';
-import { cardCover, type Box } from '$lib/utils/cardPlacement';
+import { cardCover, cardCoverTop, type Box } from '$lib/utils/cardPlacement';
 import type { Map } from '$lib/types/mapbox';
 
 vi.mock('$lib/stores/shared', () => ({
@@ -590,6 +590,79 @@ describe('ViewportManager and a panel over the map', () => {
 			frames(2);
 			expect(map.jumpTo).not.toHaveBeenCalled();
 			expect(map.flyTo).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('and a card over its top', () => {
+		let strip: Box | null;
+		let card: Box | null;
+		/** The target's y in canvas px under the current camera. */
+		const targetY = () => 300 + (map.center.lat - target.latitude) / 0.001;
+		/** A 300 px strip, centred, whose bottom edge is `bottom` px down the canvas. */
+		const stripTo = (bottom: number) => ({ left: 45, right: 345, top: bottom - 107, bottom });
+		const cardAt = (top: number) => ({ left: 15, right: 375, top, bottom: top + 170 });
+
+		beforeEach(() => {
+			panelRight = 0;
+			map.width = 390;
+			strip = null;
+			card = null;
+			vm.coveredTop = (canvas) => cardCoverTop(canvas, strip);
+			vm.coveredBottom = (canvas) => cardCover(canvas, card);
+		});
+
+		it('closed: the middle, as before', () => {
+			follow();
+			expect(targetY()).toBeCloseTo(300, 6);
+		});
+
+		it('a strip puts the target 1/3 from the bottom of the area below it, on a flat map', () => {
+			strip = stripTo(190);
+			follow();
+			expect(targetY()).toBeCloseTo(190 + ((600 - 190) * 2) / 3, 6);
+		});
+
+		it('with a card at the bottom too, 1/3 from the bottom of what is left between them', () => {
+			strip = stripTo(190);
+			card = cardAt(420);
+			follow();
+			expect(targetY()).toBeCloseTo(190 + ((420 - 190) * 2) / 3, 6);
+		});
+
+		it('a strip on a wide map does not count', () => {
+			map.width = 1000;
+			strip = { left: 20, right: 320, top: 80, bottom: 187 };
+			follow();
+			expect(targetY()).toBeCloseTo(300, 6);
+		});
+
+		it('covers that overlap fall back to the bottom card alone', () => {
+			strip = stripTo(190);
+			card = { left: 15, right: 375, top: 300, bottom: 600 };
+			follow();
+			expect(targetY()).toBeCloseTo(150, 6);
+			expect(Number.isFinite(map.center.lat)).toBe(true);
+		});
+
+		it('appearing and going eases rather than jumps', () => {
+			follow();
+			strip = stripTo(190);
+			frames(1);
+			const placed = 190 + ((600 - 190) * 2) / 3;
+			expect(targetY()).toBeCloseTo(300 + (placed - 300) * (1 - Math.exp(-0.25)), 6);
+			frames(60);
+			expect(targetY()).toBeCloseTo(placed, 2);
+			strip = null;
+			frames(1);
+			expect(targetY()).toBeCloseTo(300 + (placed - 300) * Math.exp(-0.25), 3);
+			frames(60);
+			expect(targetY()).toBeCloseTo(300, 2);
+		});
+
+		it('with no follow it makes no camera call', () => {
+			strip = stripTo(190);
+			frames(2);
+			expect(map.jumpTo).not.toHaveBeenCalled();
 		});
 	});
 });

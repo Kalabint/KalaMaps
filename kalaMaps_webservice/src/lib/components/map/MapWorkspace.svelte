@@ -184,7 +184,7 @@
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
 	import MapLoadingChip from '$lib/components/map/MapLoadingChip.svelte';
 	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
-	import { cardCover, coveredBottom } from '$lib/utils/cardPlacement';
+	import { cardCover, cardCoverTop, coveredBottom } from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
@@ -817,6 +817,9 @@
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
 			viewportManager.coveredBottom = (canvas) =>
 				cardCover(canvas, deviceCard?.getBoundingClientRect());
+			// Read per frame: the strip is the map page's overlay, rendered inside the container.
+			viewportManager.coveredTop = (canvas) =>
+				cardCoverTop(canvas, container.querySelector('.strip')?.getBoundingClientRect());
 			viewportManager.lookAhead(true);
 		}
 		viewport = viewportManager;

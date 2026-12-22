@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { clampOffset, coveredBottom } from '$lib/utils/cardPlacement';
+import { cardCoverTop, clampOffset, coveredBottom } from '$lib/utils/cardPlacement';
 
 const bounds = { left: 100, top: 0, right: 500, bottom: 400 };
 const home = { left: 200, top: 300, right: 400, bottom: 380 };
@@ -27,5 +27,26 @@ describe('coveredBottom', () => {
 		expect(coveredBottom(container, null)).toBe(0);
 		expect(coveredBottom(container, { left: 0, top: 700, right: 400, bottom: 760 })).toBe(0);
 		expect(coveredBottom({ ...container, right: 1200 }, { left: 40, top: 500, right: 440, bottom: 800 })).toBe(0);
+	});
+});
+
+describe('cardCoverTop', () => {
+	const map = { left: 0, top: 0, right: 390, bottom: 800 };
+
+	it('counts a wide card in the upper half down to its bottom', () => {
+		expect(cardCoverTop(map, { left: 45, top: 80, right: 345, bottom: 187 })).toBe(187);
+	});
+	it('measures from the map top, not the window top', () => {
+		expect(cardCoverTop({ ...map, top: 50, bottom: 850 }, { left: 45, top: 130, right: 345, bottom: 237 })).toBe(187);
+	});
+	it('ignores a card no wider than half the map', () => {
+		expect(cardCoverTop({ ...map, right: 1000 }, { left: 20, top: 80, right: 320, bottom: 187 })).toBe(0);
+	});
+	it('ignores a card whose middle is in the lower half', () => {
+		expect(cardCoverTop(map, { left: 20, top: 500, right: 370, bottom: 700 })).toBe(0);
+	});
+	it('is zero with no card', () => {
+		expect(cardCoverTop(map, null)).toBe(0);
+		expect(cardCoverTop(map, undefined)).toBe(0);
 	});
 });
