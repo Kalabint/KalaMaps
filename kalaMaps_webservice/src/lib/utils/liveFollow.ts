@@ -57,9 +57,10 @@ export function followedName(
 
 /**
  * Follow the device the URL names (`?device=server:id`), decided once: as soon as
- * the live server is known, or the device has a live position (without a Traccar
- * upstream no live server ever is). A device followed already, or by the user
- * before that, stays. Returns the unsubscribe.
+ * the live server is known, or a position of the device is in the feed (without a
+ * Traccar upstream no live server ever is). A device followed already, or by the
+ * user before that, stays. A silent device is followed too: linkedFollow checks
+ * the server, not the age of the fix. Returns the unsubscribe.
  */
 export function followLinked(
 	url: URL | undefined,

@@ -118,9 +118,14 @@ export function linkedTrip(
 
 /**
  * The device a live page follows on arrival: the URL's (linkedTrip), as its
- * deviceRefKey, when it is live: on the live Traccar upstream, or holding a live
- * position of any server (`livePositions`, LiveData.positions). Anything else
- * names nobody here.
+ * deviceRefKey, when the live map knows it: it is on the live Traccar upstream,
+ * or a position of it from any server is in the feed (`livePositions`,
+ * LiveData.positions). Anything else names nobody here.
+ *
+ * This is a check of where the device comes from, written so that a device id
+ * of another server is not taken for the live server's device with that id. It
+ * says nothing about how old the last fix is: a device that has been silent for
+ * weeks passes it.
  */
 export function linkedFollow(
 	url: URL | undefined,
